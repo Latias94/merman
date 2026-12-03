@@ -5,12 +5,16 @@ from __future__ import annotations
 
 import argparse
 import base64
+import gzip
 import hashlib
 import json
+import os
+import stat
 import sys
 import tarfile
+import zlib
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, BinaryIO
 
 try:
     from scripts.npm_package_group import (
@@ -20,6 +24,7 @@ try:
         PackageGroupError,
         ReconciliationError,
         reconcile_group,
+        resolve_tarball_path,
         validate_registry_manifest,
         write_reconciliation_report,
     )
@@ -31,6 +36,7 @@ except ModuleNotFoundError:
         PackageGroupError,
         ReconciliationError,
         reconcile_group,
+        resolve_tarball_path,
         validate_registry_manifest,
         write_reconciliation_report,
     )
@@ -39,6 +45,8 @@ except ModuleNotFoundError:
 MANIFEST_NAME = "node-package-group.json"
 MAX_PACKED_BYTES = 64 * 1024 * 1024
 MAX_UNPACKED_BYTES = 128 * 1024 * 1024
+MAX_TAR_METADATA_BYTES = 16 * 1024 * 1024
+MAX_PACKAGE_JSON_BYTES = 1024 * 1024
 MAX_MEMBERS = 5000
 REPOSITORY = {
     "type": "git",
@@ -206,43 +214,98 @@ def safe_member_name(member: tarfile.TarInfo) -> str:
     name = PurePosixPath(member.name)
     if name.is_absolute() or ".." in name.parts or not name.parts or name.parts[0] != "package":
         raise PackageGroupError(f"unsafe npm tarball member {member.name!r}")
-    if member.issym() or member.islnk() or member.isdev():
+    is_regular = member.isreg() and not getattr(member, "sparse", None)
+    if not (member.isdir() or is_regular):
         raise PackageGroupError(f"unsupported npm tarball member type {member.name!r}")
     return name.as_posix()
 
 
-def read_tarball_manifest(path: Path) -> tuple[dict[str, Any], set[str], int]:
-    if not path.is_file() or path.stat().st_size > MAX_PACKED_BYTES:
-        raise PackageGroupError(f"Node npm tarball is missing or too large: {path}")
+class _LimitedReader:
+    def __init__(self, source: BinaryIO, limit: int) -> None:
+        self.source = source
+        self.limit = limit
+        self.consumed = 0
+
+    def read(self, size: int = -1) -> bytes:
+        remaining = self.limit - self.consumed
+        requested = remaining + 1 if size < 0 else min(size, remaining + 1)
+        data = self.source.read(requested)
+        self.consumed += len(data)
+        if self.consumed > self.limit:
+            raise PackageGroupError("npm tarball decompressed stream exceeds the size limit")
+        return data
+
+
+def _open_regular_tarball(path: Path) -> BinaryIO:
+    if path.is_symlink() or (hasattr(path, "is_junction") and path.is_junction()):
+        raise PackageGroupError(f"Node npm tarball must not be a symlink: {path}")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
-        with tarfile.open(path, "r:gz") as archive:
-            members = archive.getmembers()
-            if len(members) > MAX_MEMBERS:
-                raise PackageGroupError(f"{path.name} contains too many files")
-            names: set[str] = set()
-            unpacked = 0
-            package_json_member: tarfile.TarInfo | None = None
-            for member in members:
-                name = safe_member_name(member)
-                if name in names:
-                    raise PackageGroupError(f"{path.name} contains duplicate member {name}")
-                names.add(name)
-                if member.isfile():
-                    unpacked += member.size
-                    if unpacked > MAX_UNPACKED_BYTES:
-                        raise PackageGroupError(f"{path.name} expands beyond the size limit")
-                if name == "package/package.json":
-                    package_json_member = member
-            if package_json_member is None:
-                raise PackageGroupError(f"{path.name} has no package/package.json")
-            handle = archive.extractfile(package_json_member)
-            if handle is None:
-                raise PackageGroupError(f"cannot read package.json from {path.name}")
-            manifest = json.loads(handle.read().decode("utf-8"))
-    except (tarfile.TarError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        descriptor = os.open(path, flags)
+    except OSError as exc:
+        raise PackageGroupError(f"Node npm tarball is missing or unreadable: {path}") from exc
+    try:
+        metadata = os.fstat(descriptor)
+        if not stat.S_ISREG(metadata.st_mode):
+            raise PackageGroupError(f"Node npm tarball must be a regular file: {path}")
+        if metadata.st_size > MAX_PACKED_BYTES:
+            raise PackageGroupError(f"Node npm tarball is too large: {path}")
+    except BaseException:
+        os.close(descriptor)
+        raise
+    return os.fdopen(descriptor, "rb")
+
+
+def read_tarball_manifest(path: Path) -> tuple[dict[str, Any], set[str], int]:
+    decompressed_limit = MAX_UNPACKED_BYTES + MAX_TAR_METADATA_BYTES
+    try:
+        with _open_regular_tarball(path) as compressed:
+            with gzip.GzipFile(fileobj=compressed, mode="rb") as uncompressed:
+                bounded = _LimitedReader(uncompressed, decompressed_limit)
+                with tarfile.open(mode="r|", fileobj=bounded) as archive:
+                    names: set[str] = set()
+                    seen_members: set[str] = set()
+                    unpacked = 0
+                    manifest: dict[str, Any] | None = None
+                    for count, member in enumerate(archive, start=1):
+                        if count > MAX_MEMBERS:
+                            raise PackageGroupError(f"{path.name} contains too many files")
+                        name = safe_member_name(member)
+                        if name in seen_members:
+                            raise PackageGroupError(f"{path.name} contains duplicate member {name}")
+                        seen_members.add(name)
+                        if member.isdir():
+                            continue
+                        names.add(name)
+                        if member.size < 0:
+                            raise PackageGroupError(f"{path.name} contains invalid member size {name}")
+                        unpacked += member.size
+                        if unpacked > MAX_UNPACKED_BYTES:
+                            raise PackageGroupError(f"{path.name} expands beyond the size limit")
+                        if name == "package/package.json":
+                            if member.size > MAX_PACKAGE_JSON_BYTES:
+                                raise PackageGroupError(
+                                    f"{path.name} package.json exceeds the {MAX_PACKAGE_JSON_BYTES} byte limit"
+                                )
+                            handle = archive.extractfile(member)
+                            if handle is None:
+                                raise PackageGroupError(f"cannot read package.json from {path.name}")
+                            with handle:
+                                raw_manifest = handle.read(MAX_PACKAGE_JSON_BYTES + 1)
+                            if len(raw_manifest) > MAX_PACKAGE_JSON_BYTES:
+                                raise PackageGroupError(
+                                    f"{path.name} package.json exceeds the {MAX_PACKAGE_JSON_BYTES} byte limit"
+                                )
+                            parsed = json.loads(raw_manifest.decode("utf-8"))
+                            if not isinstance(parsed, dict):
+                                raise PackageGroupError(f"{path.name} package.json must be an object")
+                            manifest = parsed
+                    if manifest is None:
+                        raise PackageGroupError(f"{path.name} has no package/package.json")
+    except PackageGroupError:
+        raise
+    except (OSError, EOFError, zlib.error, tarfile.TarError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise PackageGroupError(f"invalid npm tarball {path}: {exc}") from exc
-    if not isinstance(manifest, dict):
-        raise PackageGroupError(f"{path.name} package.json must be an object")
     return manifest, names, unpacked
 
 
@@ -387,7 +450,11 @@ def create_manifest(
             f"Node descriptor version is {descriptor['version']}, expected {version}"
         )
     records = [
-        inspect_tarball(path, descriptor, version)
+        inspect_tarball(
+            resolve_tarball_path(artifact_dir, path.name, require_file=True),
+            descriptor,
+            version,
+        )
         for path in sorted(artifact_dir.glob("*.tgz"))
     ]
     by_name = {record["name"]: record for record in records}
@@ -434,7 +501,14 @@ def verify_artifact(
         raise PackageGroupError("descriptor is required to verify Node package contents")
     observed = {
         record["name"]: inspect_tarball(
-            artifact_dir / record["tarball"], descriptor, manifest["version"]
+            resolve_tarball_path(
+                artifact_dir,
+                record["tarball"],
+                owner=f"{record['name']} tarball",
+                require_file=True,
+            ),
+            descriptor,
+            manifest["version"],
         )
         for record in manifest["packages"]
     }

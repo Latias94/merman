@@ -1,7 +1,10 @@
 use merman_render_core::config::{
-    ConfigLookup, config_bool, config_f64, config_string, json_mermaid_font_size_number, value_at,
+    ConfigLookup, config_bool, config_f64, config_string, json_css_number_or_string,
+    json_mermaid_font_size_number, value_at,
 };
 use serde_json::Value;
+
+use crate::geometry_limits::{invalid_literal_length, nonnegative_svg_number};
 
 const DEFAULT_TEXT_POSITION: f64 = 0.75;
 const DEFAULT_DONUT_HOLE: f64 = 0.0;
@@ -11,7 +14,11 @@ const DEFAULT_USE_MAX_WIDTH: bool = true;
 /// Mirror parseFontSize: numbers stay fractional; strings use parseInt(_, 10), even with CSS units.
 pub(super) fn pie_outer_stroke_width(config: &impl ConfigLookup) -> f64 {
     value_at(config, &["themeVariables", "pieOuterStrokeWidth"])
+        .filter(|value| {
+            !json_css_number_or_string(value).is_some_and(|css| invalid_literal_length(&css))
+        })
         .and_then(json_mermaid_font_size_number)
+        .filter(|width| nonnegative_svg_number(*width))
         .unwrap_or(2.0)
 }
 

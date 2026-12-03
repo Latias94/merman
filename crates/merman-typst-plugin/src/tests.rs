@@ -345,6 +345,54 @@ fn typst_data_execution_preserves_options_json_byte_ceiling() {
 
 #[cfg(feature = "svg")]
 #[test]
+fn theme_preset_export_returns_bounded_invalid_id_envelopes() {
+    let oversized = [b'x'; 129];
+    let oversized_escapes = vec![0x01; 8192];
+    let oversized_invalid_utf8 = vec![0xff; 8192];
+    let length_error = "theme preset id must contain 1 to 128 UTF-8 bytes";
+    let control_error = "theme preset id must not contain control characters";
+    let operation = "export-theme-preset";
+    for (id, message) in [
+        (oversized.as_slice(), length_error),
+        (oversized_escapes.as_slice(), length_error),
+        (oversized_invalid_utf8.as_slice(), length_error),
+        (b"studio\x1f", control_error),
+        (b"studio\x7f", control_error),
+        (b"\xff", "theme preset id must be valid UTF-8"),
+        (b"not-a-preset", "unknown theme.preset `not-a-preset`"),
+        (br#"escaped\"preset"#, "unknown theme.preset"),
+    ] {
+        let bytes = theme_operation_json(operation.as_bytes(), id, b"");
+        let payload: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_error_envelope(&payload, operation, "MERMAN_INVALID_ARGUMENT");
+        assert_eq!(payload["message"], message);
+        assert!(bytes.len() < 256);
+    }
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn theme_preset_export_checks_options_before_the_id() {
+    let operation = "export-theme-preset";
+    let malformed = theme_operation_json(operation.as_bytes(), b"", b"{");
+    let payload: Value = serde_json::from_slice(&malformed).unwrap();
+    assert_error_envelope(&payload, operation, "MERMAN_OPTIONS_JSON_ERROR");
+    assert_eq!(payload["code"], 3);
+
+    let max = merman_bindings_core::BINDING_OPTIONS_JSON_MAX_BYTES;
+    let oversized = vec![b' '; max + 1];
+    let rejected = theme_operation_json(operation.as_bytes(), b"", &oversized);
+    let payload: Value = serde_json::from_slice(&rejected).unwrap();
+    assert_error_envelope(&payload, operation, "MERMAN_RESOURCE_LIMIT_EXCEEDED");
+    assert_eq!(payload["code"], 10);
+    let details = &payload["details"]["resource"];
+    assert_eq!(details["limit_id"], "max_options_json_bytes");
+    assert_eq!(details["actual"], oversized.len());
+    assert_eq!(details["max"], max);
+}
+
+#[cfg(feature = "svg")]
+#[test]
 fn theme_operation_json_exports_and_resolves_a_v2_theme() {
     let payload: Value = serde_json::from_slice(&theme_operation_json(
         b"export-theme-preset",
@@ -932,6 +980,86 @@ fn render_svg_json_defaults_raw_options_to_resvg_safe() {
     assert_success_envelope(&payload, RENDER_OPERATION);
     let svg = payload["data"]["svg"].as_str().unwrap();
     assert!(svg.contains("<foreignObject"), "{svg}");
+}
+
+#[cfg(all(feature = "svg", feature = "diagram-flowchart"))]
+#[test]
+fn render_svg_json_admits_the_original_options_byte_boundary() {
+    let source = b"flowchart TD\nA[Hello] --> B[World]";
+    let max = merman_bindings_core::BINDING_OPTIONS_JSON_MAX_BYTES;
+    let fields = br#""svg": { "diagram_id": "boundary" }}"#;
+    let mut options = vec![b' '; max - fields.len()];
+    options[0] = b'{';
+    options.extend_from_slice(fields);
+    assert_eq!(options.len(), max);
+
+    let payload: Value = serde_json::from_slice(&render_svg_json(source, &options)).unwrap();
+    assert_success_envelope(&payload, RENDER_OPERATION);
+    let svg = payload["data"]["svg"].as_str().unwrap();
+    assert!(svg.contains("id=\"boundary\""), "{svg}");
+    assert!(svg.contains(">Hello</text>"), "{svg}");
+    assert!(!svg.contains("<foreignObject"), "{svg}");
+
+    options.push(b' ');
+    let payload: Value = serde_json::from_slice(&render_svg_json(source, &options)).unwrap();
+    assert_error_envelope(&payload, RENDER_OPERATION, "MERMAN_RESOURCE_LIMIT_EXCEEDED");
+    let details = &payload["details"]["resource"];
+    assert_eq!(details["limit_id"], "max_options_json_bytes");
+    assert_eq!(details["actual"], options.len());
+    assert_eq!(details["max"], max);
+}
+
+#[cfg(feature = "svg")]
+#[test]
+fn svg_pipeline_default_preserves_wire_diagnostics() {
+    let max = merman_bindings_core::BINDING_OPTIONS_JSON_MAX_BYTES;
+    for input in [b"{\n".as_slice(), br#"{"site_config":{"number":1e400}}"#] {
+        let mut options = input.to_vec();
+        options.resize(max, b' ');
+        let error = reference_options_json(OperationKey::Svg, &options).unwrap_err();
+        assert_eq!(
+            error.status(),
+            merman_bindings_core::BindingStatus::OptionsJsonError
+        );
+        assert_eq!(
+            render_svg_json(b"", &options),
+            typst_binding_error_payload(RENDER_OPERATION, &error),
+        );
+    }
+}
+
+#[cfg(all(feature = "svg", feature = "diagram-flowchart"))]
+#[test]
+fn svg_pipeline_default_does_not_count_toward_the_compact_options_budget() {
+    let source = b"flowchart TD\nA[Hello] --> B[World]";
+    let max = merman_bindings_core::BINDING_OPTIONS_JSON_MAX_BYTES;
+    let (_, layout_work) = typst_layout_work_ceiling(OperationKey::Svg).unwrap();
+    for (svg_options, expect_foreign_object) in [
+        (json!({ "diagram_id": "compact" }), false),
+        (
+            json!({ "diagram_id": "compact", "pipeline": " PaRiTy " }),
+            true,
+        ),
+    ] {
+        let mut options = json!({
+            "site_config": { "padding": "" },
+            "svg": svg_options,
+            "resources": {
+                "profile": "constrained",
+                "limits": { LAYOUT_WORK_LIMIT: layout_work },
+            },
+            "runtime_policy": "deterministic",
+            "environment": { "math_renderer": "none" },
+        });
+        let empty_options_len = serde_json::to_vec(&options).unwrap().len();
+        options["site_config"]["padding"] = Value::from("x".repeat(max - empty_options_len));
+        let options = serde_json::to_vec(&options).unwrap();
+        assert_eq!(options.len(), max);
+        let payload: Value = serde_json::from_slice(&render_svg_json(source, &options)).unwrap();
+        assert_success_envelope(&payload, RENDER_OPERATION);
+        let svg = payload["data"]["svg"].as_str().unwrap();
+        assert_eq!(svg.contains("<foreignObject"), expect_foreign_object);
+    }
 }
 
 #[cfg(all(feature = "layout-dagre", feature = "diagram-flowchart"))]

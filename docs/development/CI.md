@@ -87,10 +87,11 @@ The core, native Node, and SVG/browser owners publish separate same-run results 
   `linux-x64` (`ubuntu-24.04`) while Windows `build-test` validates PowerShell CLI completions;
   `main` pushes, standalone dispatches, and release preflight run all four desktop platforms and
   the three non-Linux CLI analysis/complete profiles;
-- GNU archives and containers run `x86_64-unknown-linux-gnu` on pull requests and both `x86_64`
-  and `aarch64` (plus `cli-analysis`) on `main` pushes and release preflight. The `setup-action`
-  check is gated on the `github_action` sub-lane because it verifies the published release
-  installer action. Arch has its own source-build owner validating the published release snapshot,
+- GNU archives and containers run `x86_64-unknown-linux-gnu` for selected packaging pull requests
+  and merge-queue runs, and both `x86_64` and `aarch64` (plus `cli-analysis`) on the selected
+  push, scheduled, and full manual runs. Release preflight independently qualifies both targets.
+  The published `setup-action` check runs only for the `github_action` sub-lane and can run without
+  building archives. Arch has its own source-build owner validating the published release snapshot,
   selected on Arch-input diffs, weekly schedules, and `all_owners=true`. VS Code package builds
   run alongside the editor contract;
 - Central CI passes its immutable source SHA directly into the runtime workflow. Standalone
@@ -107,10 +108,35 @@ a runtime target has been met.
 The feature, theme, and Shoal stress jobs require the `core` selector together with their
 respective sub-lanes (`feature_matrix`, `theme_contracts`, `shoal_stress`) and contribute
 required results to `pr-gate` whenever selected. Their Cargo recipes select features for each
-check. Ordinary CI jobs retain `Swatinem/rust-cache` with `cache-targets: false` for crates.io
-registry caching and use `sccache` (backed by GitHub Actions Cache) for content-addressed
-per-crate compilation reuse across runs and sibling jobs; release and preflight workflows stay
-hermetic without `sccache`.
+check.
+
+### Rust dependency caches
+
+`Update Rust Caches` is the only writer for five shared pools. It runs on `main` when Cargo
+manifests, lockfiles, or build inputs change, and also runs weekly and on manual dispatch:
+
+| Pool | Consumers | Warm recipe |
+| --- | --- | --- |
+| `ci-linux-core-dev` | Linux `build-test`, CLI, feature, Shoal, and theme contracts | Workspace library tests and the Shoal CLI build |
+| `ci-linux-core-release` | Linux `svg-parity` | Release `xtask` with `render-parity` |
+| `ci-linux-native-sdk` | Linux C ABI example and Python wheel | C ABI, Linux wheel library, and the Python binding generator |
+| `ci-typst-wasm` | Typst package and compatibility | The published Typst plugin recipe in `target/wasm-build` |
+| `ci-build-test-host` | macOS and Windows `build-test` | Workspace and all-target checks, with a separate cache per OS and architecture |
+
+The six Linux core jobs install `lld` and use the same host-target linker flag as their cache
+warmer. WASM and Android cross targets, macOS, Windows, and release workflows keep their original
+linker configuration. Shared consumers only restore caches so a narrower job cannot publish an
+incomplete entry before the warmer. The pinned `Swatinem/rust-cache` action keeps Rust dependency
+artifacts, not workspace crates, executable tools, or delivery artifacts, in these pools.
+
+Specialized jobs keep separate caches when the compiler, target, or build profile differs.
+This includes GNU baseline archives, Apple slices, Android NDK builds, and nightly fuzz compile
+checks. Specialized saves only happen from
+`main` after successful checks. The Nix store cache also allows saves only on `main`.
+The security audit mostly reuses Cargo registry data because its
+policy checks do not compile the workspace. There is no `sccache` step, and these changes do not
+alter release or preflight cache policy. Check real cache sizes, hit rates, and eviction after
+the first main warm run before treating the repository's cache budget as verified.
 
 On macOS safety-net runs, the full workspace suite completes before
 `cargo clean --workspace --profile dev` reclaims its workspace artifacts. The subsequent
@@ -129,7 +155,7 @@ The platform owner separates compiler compatibility from Apple SDK integration:
   declarations with the official Swift **5.9.2** Linux compiler, pinned by container digest.
   A temporary module map omits the published map's Darwin imports. This exercises the real
   pre-Swift-6 compiler branches; a new compiler's `-swift-version 5` mode is not a substitute.
-- `apple-uniffi-smoke` runs on `macos-26` with `sccache`. On pull requests and merge-queue runs,
+- `apple-uniffi-smoke` runs on `macos-26` with a Rust dependency cache. On pull requests and merge-queue runs,
   it builds the two Apple Silicon smoke slices (`aarch64-apple-darwin` and `aarch64-apple-ios-sim`)
   via `scripts/build-apple-xcframework.sh --smoke-slices`, checks binding freshness and API 7
   rejection, packages a local SwiftPM smoke archive (`--allow-smoke-slices`), and compiles and
@@ -140,7 +166,7 @@ The platform owner separates compiler compatibility from Apple SDK integration:
   iOS 14 target is a build check; execution uses an installed simulator runtime, not proof of the
   minimum supported OS.
 - `android-instrumentation` runs Android JVM contract tests and the x86_64 KVM emulator smoke on
-  `ubuntu-26.04` with `sccache`. On pull requests and merge-queue runs, it compiles only the
+  `ubuntu-26.04` with an NDK-versioned Rust dependency cache. On pull requests and merge-queue runs, it compiles only the
   emulator-executed `x86_64-linux-android` native slice (`--android-targets x86_64-linux-android`);
   `main` pushes, scheduled runs, and release qualification build both `aarch64-linux-android` and
   `x86_64-linux-android`.
@@ -208,16 +234,26 @@ The hygiene job and `xtask verify-generated` compare the shipped Python support 
 their source templates without building a wheel. The Python wheel job runs the SDK tests against
 the newly installed wheel in the same isolated environment as the standalone smoke script.
 
-The central `CI` workflow is the pull-request and merge-queue orchestrator. Its Schema v3 planner
+The central `CI` workflow is the pull-request and merge-queue orchestrator. Its Schema v4 planner
 compares the trusted base and head commits with a NUL-delimited Git name-status diff, selects
-owner jobs, bounded sub-lanes (`host_matrix`, `feature_matrix`, `theme_contracts`, `shoal_stress`,
-`parser_diff`, `github_action`), and fuzz target groups (`fuzz_targets`), and records the reasons
-in one validated JSON document. The detailed plan remains at the producer boundary; only fixed-size
-selectors cross into downstream jobs. Unknown paths, global-authority workflow or classifier
-changes, malformed diffs, and missing Git objects select every owner, every sub-lane, and all
-fuzz targets. Single-owner workflows and hygiene-only repository metadata/documentation paths stay
-scoped to their owners rather than failing broad. A valid empty diff is the only case that runs no
-owner job.
+owner jobs, bounded sub-lanes, and fuzz target groups (`fuzz_targets`), and records the reasons
+in one validated JSON document. The detailed plan remains at the producer boundary and only
+fixed-size selectors cross into downstream jobs. Unknown paths and shared-authority changes
+select every owner, every sub-lane, and all fuzz target groups. A malformed or unavailable diff
+also selects everything. The three expensive sub-lanes below are path-scoped on classified PRs.
+Single-owner workflows and hygiene-only metadata stay scoped, and a valid empty diff runs no owner job.
+
+| Expensive sub-lane | Pull request trigger |
+| --- | --- |
+| `nix_package` | `flake.nix`, `flake.lock`, `default.nix`, `nix/`, or the CLI installation verifier and its helper |
+| `cli_archives` | CLI assets, distribution and container inputs, cargo-dist configuration, CLI/LSP manifests, or the scripts that generate or verify those packages |
+| `fuzz_runtime` | `fuzz/`, the Tree-sitter seed corpus under `distribution/tree-sitter-mermaid/fuzz/corpus/`, or `.github/workflows/fuzz.yml`. Other changes selecting `fuzz` still run the required locked compile check |
+
+Python-only templates under `crates/merman-uniffi/python/` select the Python wheel and hygiene
+owners. Changes to `binding_contract.py` or `resource_options.py` in either the templates or the
+published package also select `core` so `xtask verify-generated` checks them against Rust.
+Rust UniFFI code and Cargo manifests keep their native checks. CLI Markdown source and
+packaging assets retain CLI and core checks without adding the Shoal stress corpus.
 
 Changes to `package.json` and `package-lock.json` also select the npm audit. Changes to
 `Cargo.toml`, `Cargo.lock`, or a canonical generated Rust license report select the Rust security
@@ -241,11 +277,17 @@ separate comment-writing job.
 Reusable owner workflows do not start independent pull-request runs. The central orchestrator calls
 them after classification, so one owner executes once and its result is available directly to
 `pr-gate`. Merge-queue runs expand `core` changes to include `host_matrix`, `feature_matrix`, and
-`theme_contracts`. Main pushes run the full live-code safety net (`--push-full`: every live-code
-owner, SVG parity, every core sub-lane, and all fuzz targets), while diff-gating the two immutable
-release-snapshot checks (`arch` and `github_action`, failing closed on missing base revisions).
-The [Pages Web build rule](#github-pages-and-playground) changes only the Web owner. A
-weekly and manually dispatchable core safety-net run executes the full workspace on Linux, macOS,
+`theme_contracts`. Merge-queue runs and pushes to `main` or `master` also enable the expensive
+sub-lanes for any selected CLI or fuzz owner. Pushes are diff-scoped (`--push-diff`) and fall back
+to a full live-owner sweep when the diff is unavailable. That fallback checks the two immutable
+release snapshots (`arch` and `github_action`) if it cannot rule out a change to their inputs.
+CI and its reusable owners group pushes by SHA so each push verifies its own `before..sha` diff.
+New pull-request and merge-queue runs supersede older runs for the same ref. Each scheduled or
+manual CI run has its own group. The weekly full-owner sweep covers checks not repeated by the
+next diff-scoped push.
+The [Pages Web build rule](#github-pages-and-playground) can remove the Web owner from a classified
+push plan. Plans marked `fallback` keep every owner. A weekly and manually dispatchable core
+safety-net run executes the full workspace on Linux, macOS,
 and Windows alongside `arch` (weekly) and SVG parity; routine pull requests and main pushes keep the full
 Linux suite while host runners compile the workspace and run focused filesystem, process, FFI, and
 ELK stack-safety contracts. The historical KTD23 retirement authorization and its dedicated
@@ -445,7 +487,7 @@ resulting site. Generated-source freshness remains owned by the central CI workf
 requests. The independent Pages workflow runs the deployable browser projections on matching pushes
 and manual deployment runs.
 
-For an ordinary fast-forward push to `main`, CI leaves Web verification to that Pages run when the
+For a classified fast-forward push to `main`, CI leaves Web verification to that Pages run when the
 event's before and after commits produce a two-point diff of at most 300 paths with a definite
 match for the Pages path filter. CI counts both paths of a move and keeps the Web owner when a
 rename across the filter makes the match uncertain or when either Pages workflow changes. Other
@@ -487,11 +529,11 @@ than immediate merge feedback.
 
 `cargo-fuzz` uses a pinned Rust nightly toolchain because sanitizer-backed fuzz instrumentation
 requires it. The workspace and release artifacts continue to use the pinned stable Rust toolchain.
-Pull requests and `main` pushes batch the planner-selected fuzz target groups (`parse`, `render`,
-`svg`, `ffi`, `tree-sitter`, or `all`) onto at most two regression runners (`merman` and
-`tree-sitter`) sharing `fuzz/target` and `sccache`, replaying every committed seed, corpus entry,
-and crash regression without mutation. Scheduled and manually dispatched fuzz runs preserve
-per-target parallel runners for randomized discovery.
+When `fuzz_runtime` is selected, a central CI call batches the planner-selected groups onto at
+most two regression runners (`merman` and `tree-sitter`). They replay committed seeds, corpus
+entries, and crash regressions without mutation. The locked compile check caches nightly
+dependency artifacts from `fuzz/target` separately from the sanitizer runs. The standalone weekly
+and manual `Fuzz` workflow retains per-target randomized discovery in parallel.
 
 Performance contract jobs use the pull request's merge revision so the checked-out Cargo features
 match the workflow's build recipes even when the contributor branch predates a feature change.

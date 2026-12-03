@@ -77,7 +77,8 @@ impl<'source> Projection<'source> {
                     return;
                 }
                 Block::Html(end) => {
-                    if end.reached(prefix.rest()) {
+                    let content_start = start + prefix.offset;
+                    if self.close_html_line(end, content_start, prefix.rest()) {
                         self.block = Block::Boundary;
                     }
                     return;
@@ -122,8 +123,10 @@ impl<'source> Projection<'source> {
                 && table_separator(content) == Some(columns)
             {
                 Block::Table
-            } else if let Some(end) = HtmlEnd::opening(content, paragraph || table) {
-                if end.reached(content) {
+            } else if let Some(end) =
+                HtmlEnd::opening(content, paragraph || table, start + prefix.offset)
+            {
+                if self.close_html_line(end, start + prefix.offset, content) {
                     Block::Boundary
                 } else {
                     Block::Html(end)
@@ -201,6 +204,44 @@ impl<'source> Projection<'source> {
                 if *byte == b'~' {
                     *byte = b'x';
                 }
+            }
+        }
+    }
+
+    fn close_html_line(&mut self, end: HtmlEnd, content_start: usize, content: &str) -> bool {
+        match end {
+            HtmlEnd::Marker(marker) => content.contains(marker),
+            HtmlEnd::BlankLine => blank(content),
+            HtmlEnd::Type1 {
+                tag: open_tag,
+                open_tag_start,
+            } => {
+                let Some((close_rel, close_tag)) = find_type1_html_end_tag(content) else {
+                    return false;
+                };
+                // pulldown-cmark 0.13 matches Type 1 end tags case-sensitively and only
+                // against the opening tag's lowercase name. Project uppercase or
+                // cross-tag CommonMark §4.6 closers with equal-length ASCII edits so
+                // pulldown-cmark closes the HTML block on the exact same line while all
+                // source byte offsets stay unchanged.
+                if !content.contains(open_tag.expected_closer()) {
+                    let close_start = content_start + close_rel.start;
+                    let close_end = content_start + close_rel.end;
+                    if open_tag == close_tag {
+                        self.edit(close_start..close_end).make_ascii_lowercase();
+                    } else {
+                        if open_tag != Type1Tag::Pre {
+                            let opener =
+                                self.edit(open_tag_start..open_tag_start + open_tag.opener_len());
+                            opener.fill(b' ');
+                            opener[..3].copy_from_slice(b"pre");
+                        }
+                        let closer = self.edit(close_start..close_end);
+                        closer.fill(b' ');
+                        closer[..6].copy_from_slice(b"</pre>");
+                    }
+                }
+                true
             }
         }
     }
@@ -538,20 +579,66 @@ fn table_row(mut prefix: Prefix<'_>) -> bool {
     let content = prefix.rest();
     !(blank(content)
         || Fence::opening(content).is_some_and(|fence| fence.marker != b':')
-        || HtmlEnd::opening(content, true).is_some()
+        || HtmlEnd::opening(content, true, 0).is_some()
         || thematic_break(prefix, &mut 0)
         || atx_heading(content)
         || prefix.open_container(0, false).is_some())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Type1Tag {
+    Pre,
+    Style,
+    Script,
+    Textarea,
+}
+
+impl Type1Tag {
+    fn from_tag(tag: &str) -> Option<Self> {
+        if tag.eq_ignore_ascii_case("pre") {
+            Some(Self::Pre)
+        } else if tag.eq_ignore_ascii_case("style") {
+            Some(Self::Style)
+        } else if tag.eq_ignore_ascii_case("script") {
+            Some(Self::Script)
+        } else if tag.eq_ignore_ascii_case("textarea") {
+            Some(Self::Textarea)
+        } else {
+            None
+        }
+    }
+
+    fn expected_closer(self) -> &'static str {
+        match self {
+            Self::Pre => "</pre>",
+            Self::Style => "</style>",
+            Self::Script => "</script>",
+            Self::Textarea => "</textarea>",
+        }
+    }
+
+    fn opener_len(self) -> usize {
+        match self {
+            Self::Pre => 3,
+            Self::Style => 5,
+            Self::Script => 6,
+            Self::Textarea => 8,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 enum HtmlEnd {
     Marker(&'static str),
+    Type1 {
+        tag: Type1Tag,
+        open_tag_start: usize,
+    },
     BlankLine,
 }
 
 impl HtmlEnd {
-    fn opening(content: &str, paragraph: bool) -> Option<Self> {
+    fn opening(content: &str, paragraph: bool, content_start: usize) -> Option<Self> {
         let tail = content.strip_prefix('<')?;
         for (opener, closer) in [("!--", "-->"), ("?", "?>"), ("![CDATA[", "]]>")] {
             if tail.starts_with(opener) {
@@ -580,17 +667,12 @@ impl HtmlEnd {
                 .chars()
                 .next()
                 .is_none_or(|ch| horizontal_space(ch) || ch == '>')
+            && let Some(type1) = Type1Tag::from_tag(tag)
         {
-            for (opener, closer) in [
-                ("pre", "</pre>"),
-                ("style", "</style>"),
-                ("script", "</script>"),
-                ("textarea", "</textarea>"),
-            ] {
-                if tag.eq_ignore_ascii_case(opener) {
-                    return Some(Self::Marker(closer));
-                }
-            }
+            return Some(Self::Type1 {
+                tag: type1,
+                open_tag_start: content_start + 1,
+            });
         }
         const BLOCK_TAGS: &str = "address article aside base basefont blockquote body caption center col \
             colgroup dd details dialog dir div dl dt fieldset figcaption figure footer form frame \
@@ -604,13 +686,32 @@ impl HtmlEnd {
                     .any(|name| tag.eq_ignore_ascii_case(name));
         (block_tag || (!paragraph && complete_html_tag(rest, closing))).then_some(Self::BlankLine)
     }
+}
 
-    fn reached(self, content: &str) -> bool {
-        match self {
-            Self::Marker(marker) => content.contains(marker),
-            Self::BlankLine => blank(content),
+/// CommonMark 0.31.2 §4.6 condition 1: any `</pre>`, `</script>`, `</style>`,
+/// or `</textarea>` end tag (case-insensitive, not required to match the opening
+/// tag) closes a Type 1 HTML block.
+fn find_type1_html_end_tag(content: &str) -> Option<(Range<usize>, Type1Tag)> {
+    const CLOSERS: [(&[u8], Type1Tag); 4] = [
+        (b"pre>", Type1Tag::Pre),
+        (b"script>", Type1Tag::Script),
+        (b"style>", Type1Tag::Style),
+        (b"textarea>", Type1Tag::Textarea),
+    ];
+    let bytes = content.as_bytes();
+    let mut index = 0;
+    while let Some(rel) = bytes[index..].windows(2).position(|pair| pair == b"</") {
+        let start = index + rel;
+        let tag_start = start + 2;
+        let tail = &bytes[tag_start..];
+        for (closer, tag) in CLOSERS {
+            if tail.len() >= closer.len() && tail[..closer.len()].eq_ignore_ascii_case(closer) {
+                return Some((start..tag_start + closer.len(), tag));
+            }
         }
+        index = tag_start;
     }
+    None
 }
 
 fn complete_html_tag(mut rest: &str, closing: bool) -> bool {
@@ -694,5 +795,65 @@ mod tests {
                     .all(|chart| { chart.definition() == "flowchart LR\n~~~~~\n<!--\n:::\n" })
             );
         }
+    }
+
+    #[test]
+    fn type1_html_blocks_close_case_insensitively_before_mermaid_fences() {
+        for (open, close) in [
+            ("<pre>", "</PRE>"),
+            ("<PRE>", "</PrE>"),
+            ("<style>", "</STYLE>"),
+            ("<script>", "</SCRIPT>"),
+            ("<textarea>", "</TEXTAREA>"),
+            // CommonMark 0.31.2 §4.6 condition 1: any Type 1 end tag closes the block.
+            ("<pre>", "</STYLE>"),
+            ("<textarea>", "</PRE>"),
+        ] {
+            let source = format!(
+                "{open}\n:::mermaid\nflowchart TD\nIGNORED-->NO\n:::\n{close}\n\n:::mermaid\nflowchart LR\nA-->B\n:::\n\n```mermaid\nflowchart TD\nC-->D\n```\n"
+            );
+            let projected = project(&source);
+            assert_eq!(projected.len(), source.len());
+
+            let document = super::super::scan(&source, None, None).expect("scan");
+            assert_eq!(
+                document.charts.len(),
+                2,
+                "failed for {open}..{close}; projected:\n{projected}"
+            );
+            assert_eq!(document.charts[0].definition(), "flowchart LR\nA-->B\n");
+            assert_eq!(document.charts[1].definition(), "flowchart TD\nC-->D\n");
+        }
+    }
+
+    #[test]
+    fn type1_html_blocks_close_on_same_line_and_inside_blockquotes_with_uppercase_end_tag() {
+        for line in [
+            "<PRE>inline</PRE>",
+            "<style>body{}</STYLE>",
+            "<script>x</SCRIPT>",
+            "<textarea>text</TEXTAREA>",
+            "<pre><span>nested</span></PRE>",
+            "<STYLE>inline</TEXTAREA>",
+        ] {
+            let source = format!("{line}\n:::mermaid\nflowchart LR\nA-->B\n:::\n");
+            assert_eq!(project(&source).len(), source.len());
+            let document = super::super::scan(&source, None, None).expect("scan");
+            assert_eq!(
+                document.charts.len(),
+                1,
+                "same-line Type 1 HTML block {line:?} swallowed following :::mermaid fence"
+            );
+            assert_eq!(document.charts[0].definition(), "flowchart LR\nA-->B\n");
+        }
+
+        let quoted = "> <TEXTAREA>\n> :::mermaid\n> ignored\n> :::\n> </PRE>\n>\n> :::mermaid\n> flowchart LR\n> Q-->R\n> :::\n";
+        assert_eq!(project(quoted).len(), quoted.len());
+        let document = super::super::scan(quoted, None, None).expect("scan");
+        assert_eq!(document.charts.len(), 1);
+        assert_eq!(document.charts[0].definition(), "flowchart LR\nQ-->R\n");
+
+        let lowercase = "<pre>\nbody\n</pre>\n\n```mermaid\nflowchart LR\nA-->B\n```\n";
+        assert!(matches!(project(lowercase), Cow::Borrowed(_)));
     }
 }

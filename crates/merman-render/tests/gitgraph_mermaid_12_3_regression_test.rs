@@ -2,14 +2,16 @@ use kurbo::{Affine, BezPath, Line, ParamCurve, PathSeg, Point, Shape};
 use merman_core::{MermaidEngine, ParseOptions};
 use merman_model::families::git_graph::GitGraphDiagramModel;
 use merman_model::presentation::RenderSemanticModel;
-use merman_render::LayoutOptions;
+use merman_model::{OperationControl, OperationPhase};
 use merman_render::environment::RenderEnvironment;
 use merman_render::family;
 use merman_render::model::GitGraphDiagramLayout;
+use merman_render::resources::{RenderResourcePolicy, ResourceLimitId};
 use merman_render::svg::{
     SvgDebugOptions, SvgOutputPolicy, SvgPipeline, SvgPipelinePreset, SvgRenderOptions,
 };
 use merman_render::theme::{Appearance, NativeTheme};
+use merman_render::{Error, LayoutOptions};
 use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 use serde_json::{Value, json};
 
@@ -85,12 +87,110 @@ fn configured(config: Value, source: &str) -> String {
     format!("---\nconfig: {config}\n---\n{source}")
 }
 
+#[test]
+fn gitgraph_preparation_honors_host_work_budget_and_mid_layout_cancellation() {
+    let parse = |source: &str| {
+        MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation()
+    };
+    let commit_count = 256;
+    let short = parse("gitGraph\ncommit id:\"first\"\n");
+    let long_source = format!("gitGraph\n{}", "commit\n".repeat(commit_count));
+    let long = parse(&long_source);
+    let options = LayoutOptions::headless_svg_defaults();
+    let policy = |work| {
+        RenderResourcePolicy::interactive()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, work)
+            .unwrap()
+    };
+    let exact = 3 * commit_count - 1;
+    let full = RenderEnvironment::deterministic().with_resource_policy(policy(exact));
+    assert!(family::prepare(&long, &options, full.begin_session().unwrap()).is_ok());
+    let tight = RenderEnvironment::deterministic().with_resource_policy(policy(exact - 1));
+    let Err(Error::ResourceLimitExceeded(error)) =
+        family::prepare(&long, &options, tight.begin_session().unwrap())
+    else {
+        panic!("expected host layout budget to reject the final edge");
+    };
+    assert_eq!(error.limit, "max_layout_work_units");
+    assert_eq!(error.actual, exact);
+
+    let controlled_session = || {
+        let control = OperationControl::new();
+        let session = full.begin_session_with_control(control.clone()).unwrap();
+        control.cancel_after_checkpoints(commit_count + 64);
+        session
+    };
+    assert!(family::prepare(&short, &options, controlled_session()).is_ok());
+    let Err(Error::Cancelled(error)) = family::prepare(&long, &options, controlled_session())
+    else {
+        panic!("expected the host cancellation schedule to reach the commit passes");
+    };
+    assert_eq!(error.phase, OperationPhase::Layout);
+}
+
 fn has_class(node: roxmltree::Node<'_, '_>, class: &str) -> bool {
     node.attribute("class").is_some_and(|classes| {
         classes
             .split_ascii_whitespace()
             .any(|candidate| candidate == class)
     })
+}
+
+#[test]
+fn parity_svg_preserves_classic_merge_and_cherry_pick_detours_in_order() {
+    let (_, _, svg) = inspect(include_str!(
+        "../../../fixtures/gitgraph/upstream_cherry_pick_merge_commits.mmd"
+    ));
+    let document = roxmltree::Document::parse(&svg).unwrap();
+    let arrows: Vec<_> = document
+        .descendants()
+        .filter(|node| node.has_tag_name("path") && has_class(*node, "arrow"))
+        .map(|node| {
+            (
+                node.attribute("class").unwrap(),
+                node.attribute("d").unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        arrows,
+        [
+            (
+                "arrow arrow1",
+                "M 10 -2 L 10 68 A 20 20, 0, 0, 0, 30 88 L 60 88"
+            ),
+            ("arrow arrow1", "M 60 88 L 110 88"),
+            ("arrow arrow0", "M 10 -2 L 160 -2"),
+            (
+                "arrow arrow1",
+                "M 110 88 L 140 88 A 20 20, 0, 0, 0, 160 68 L 160 -2"
+            ),
+            (
+                "arrow arrow2",
+                "M 10 -2 L 10 158 A 20 20, 0, 0, 0, 30 178 L 210 178"
+            ),
+            ("arrow arrow2", "M 210 178 L 260 178"),
+            (
+                "arrow arrow2",
+                "M 160 -2 L 160 60 A 10 10, 0, 0, 0, 170 70 L 250 70 A 10 10, 0, 0, 1, 260 80 L 260 178"
+            ),
+            ("arrow arrow2", "M 260 178 L 310 178"),
+            ("arrow arrow2", "M 310 178 L 360 178"),
+            (
+                "arrow arrow2",
+                "M 160 -2 L 160 45.6 A 10 10, 0, 0, 0, 170 55.6 L 350 55.6 A 10 10, 0, 0, 1, 360 65.6 L 360 178"
+            ),
+            ("arrow arrow2", "M 360 178 L 410 178"),
+            (
+                "arrow arrow2",
+                "M 160 -2 L 160 34.08 A 10 10, 0, 0, 0, 170 44.08 L 400 44.08 A 10 10, 0, 0, 1, 410 54.08 L 410 178"
+            ),
+        ]
+    );
 }
 
 fn svg_arrow(

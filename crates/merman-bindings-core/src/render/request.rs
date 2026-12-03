@@ -844,7 +844,11 @@ fn classify_render_error(
             err.id,
             err.actual,
             err.maximum,
-            profile.id(),
+            err.provenance
+                .as_ref()
+                .and_then(|provenance| provenance.profile)
+                .unwrap_or(profile)
+                .id(),
             err.to_string(),
         ),
         merman::RenderError::Svg(err @ merman::svg::RenderError::MissingCapability { .. }) => {
@@ -881,16 +885,34 @@ fn classify_render_error(
         }
         merman::RenderError::RuntimePolicy(err) => runtime_policy_error(err),
         #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
-        merman::RenderError::Export(err) => match err.resource_limit_details() {
-            Some(details) => BindingError::resource_limit(
-                details.phase,
-                details.limit_id,
-                details.actual,
-                details.max,
-                profile.id(),
-                err.to_string(),
+        merman::RenderError::Export(err) => match err.into_operation_terminal() {
+            Ok(terminal) => classify_render_error(
+                merman::svg::RenderError::OperationResourceTerminal(terminal).into(),
+                profile,
             ),
-            None => BindingError::new(BindingStatus::RenderError, err.to_string()),
+            Err(err) => match err.resource_limit_details() {
+                Some(details) => BindingError::resource_limit_with_cause(
+                    match details.cause {
+                        merman::svg::export::ExportResourceLimitCause::Ceiling => {
+                            BindingResourceLimitCause::Ceiling
+                        }
+                        merman::svg::export::ExportResourceLimitCause::ArithmeticOverflow => {
+                            BindingResourceLimitCause::ArithmeticOverflow
+                        }
+                        _ => BindingResourceLimitCause::Ceiling,
+                    },
+                    details.phase,
+                    details.limit_id,
+                    details.actual,
+                    details.max,
+                    err.resource_limit_provenance()
+                        .and_then(|provenance| provenance.profile)
+                        .unwrap_or(profile)
+                        .id(),
+                    err.to_string(),
+                ),
+                None => BindingError::new(BindingStatus::RenderError, err.to_string()),
+            },
         },
         merman::RenderError::UnsupportedTarget(target) => BindingError::internal(format!(
             "renderer returned unsupported target `{target}` for an admitted binding operation"
@@ -1379,5 +1401,397 @@ mod tests {
         assert_eq!(first, second);
         assert_eq!(first.unix_millis(), 1_781_046_000_000);
         assert_eq!(first.local_time_zone().fixed_offset_minutes(), Some(60));
+    }
+
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[test]
+    fn export_operation_and_overflow_errors_preserve_binding_status_and_cause() {
+        use merman::model::{
+            CancelReason, OperationCancelled, OperationLedgerError, OperationPhase,
+            OperationResourceDomain, OperationResourceLimitExceeded, OperationResourceProvenance,
+            resources::ResourceProfile,
+        };
+        use merman::svg::export::ExportError;
+
+        let profile = ResourceProfile::Constrained;
+
+        let cancelled = classify_render_error(
+            merman::RenderError::Export(ExportError::Cancelled(OperationCancelled {
+                phase: OperationPhase::Export,
+                reason: CancelReason::DeadlineExceeded,
+            })),
+            profile,
+        );
+        assert_eq!(cancelled.status(), BindingStatus::Cancelled);
+        let cancel_details = cancelled
+            .cancellation_details()
+            .expect("export cancellation details");
+        assert_eq!(cancel_details.phase, "export");
+        assert_eq!(cancel_details.reason, "deadline_exceeded");
+        assert!(cancelled.resource_details().is_none());
+
+        let terminal_cancelled = classify_render_error(
+            merman::RenderError::Export(ExportError::OperationResourceTerminal(
+                OperationLedgerError::Cancelled(OperationCancelled {
+                    phase: OperationPhase::Layout,
+                    reason: CancelReason::Requested,
+                }),
+            )),
+            profile,
+        );
+        assert_eq!(terminal_cancelled.status(), BindingStatus::Cancelled);
+        let cancel_details = terminal_cancelled
+            .cancellation_details()
+            .expect("operation terminal cancellation details");
+        assert_eq!(cancel_details.phase, "layout");
+        assert_eq!(cancel_details.reason, "requested");
+        assert!(terminal_cancelled.resource_details().is_none());
+
+        let terminal_limit = classify_render_error(
+            merman::RenderError::Export(ExportError::OperationResourceTerminal(
+                OperationResourceLimitExceeded {
+                    id: "max_encoded_output_bytes",
+                    phase: OperationPhase::Export,
+                    resource_phase: "encoded_output",
+                    limit: 128,
+                    consumed: 100,
+                    requested: 29,
+                    provenance: OperationResourceProvenance::new(
+                        OperationResourceDomain::Export,
+                        None,
+                        [],
+                    ),
+                }
+                .into(),
+            )),
+            profile,
+        );
+        assert_eq!(
+            terminal_limit.status(),
+            BindingStatus::ResourceLimitExceeded
+        );
+        let details = terminal_limit
+            .resource_details()
+            .expect("operation terminal resource details");
+        assert_eq!(details.limit_id, "max_encoded_output_bytes");
+        assert_eq!(details.phase, "encoded_output");
+        assert_eq!(details.actual, 129);
+        assert_eq!(details.max, 128);
+        assert_eq!(details.profile, "constrained");
+        assert_eq!(details.cause, BindingResourceLimitCause::Ceiling);
+
+        let terminal_overflow = classify_render_error(
+            merman::RenderError::Export(ExportError::OperationResourceTerminal(
+                OperationLedgerError::ArithmeticOverflow {
+                    id: "max_svg_bytes",
+                    phase: OperationPhase::Postprocess,
+                    resource_phase: "svg_postprocess",
+                    actual: u64::MAX,
+                    maximum: 17,
+                    provenance: OperationResourceProvenance::new(
+                        OperationResourceDomain::Render,
+                        Some(profile),
+                        [],
+                    ),
+                },
+            )),
+            profile,
+        );
+        assert_eq!(
+            terminal_overflow.status(),
+            BindingStatus::ResourceLimitExceeded
+        );
+        let details = terminal_overflow
+            .resource_details()
+            .expect("operation terminal overflow details");
+        assert_eq!(details.limit_id, "max_svg_bytes");
+        assert_eq!(details.phase, "svg_postprocess");
+        assert_eq!(details.actual, u64::MAX);
+        assert_eq!(details.max, 17);
+        assert_eq!(details.profile, "constrained");
+        assert_eq!(details.cause, BindingResourceLimitCause::ArithmeticOverflow);
+
+        let direct_overflow = classify_render_error(
+            merman::RenderError::Export(ExportError::ResourceArithmeticOverflow {
+                limit_id: "max_export_bytes",
+                phase: "export",
+                actual: u64::MAX,
+                max: 1024,
+            }),
+            profile,
+        );
+        assert_eq!(
+            direct_overflow.status(),
+            BindingStatus::ResourceLimitExceeded
+        );
+        let details = direct_overflow
+            .resource_details()
+            .expect("direct export overflow details");
+        assert_eq!(details.limit_id, "max_export_bytes");
+        assert_eq!(details.phase, "export");
+        assert_eq!(details.actual, u64::MAX);
+        assert_eq!(details.max, 1024);
+        assert_eq!(details.profile, "constrained");
+        assert_eq!(details.cause, BindingResourceLimitCause::ArithmeticOverflow);
+    }
+
+    #[cfg(all(
+        feature = "native-fonts",
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf"
+    ))]
+    #[test]
+    fn export_native_font_context_operation_terminals_classify_cancellation_limit_and_overflow() {
+        use merman::model::{
+            OperationControl, OperationPhase, OperationResourceDomain,
+            OperationResourceLimitExceeded, OperationResourceProvenance,
+            resources::ResourceProfile,
+        };
+        use merman::svg::export::{
+            NativeFontContext, NativeFontLimits, PdfOptions, RasterOptions, svg_to_jpeg_controlled,
+            svg_to_pdf_controlled, svg_to_png_controlled,
+        };
+
+        let profile = ResourceProfile::Constrained;
+        let session = merman::svg::RenderEnvironment::deterministic()
+            .begin_session()
+            .expect("deterministic render session");
+        let svg = merman::svg::finalize_resvg_svg(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="24"><text x="4" y="16">Hello</text></svg>"#,
+            &session,
+        )
+        .expect("sealed SVG");
+        let font_bytes = include_bytes!("../../../merman-export/tests/fonts/Cousine-Regular.ttf");
+
+        let new_context = |c_ctx: &OperationControl| {
+            NativeFontContext::from_font_bytes(
+                [font_bytes.to_vec()],
+                NativeFontLimits::default(),
+                c_ctx,
+            )
+            .expect("fixture native font context")
+        };
+
+        // 1) Cancelled font context + live request control across PNG, JPEG, and PDF exports.
+        let c_ctx = OperationControl::new();
+        let ctx = new_context(&c_ctx);
+        c_ctx.cancel();
+        let png_export = || {
+            svg_to_png_controlled(
+                &svg,
+                &RasterOptions::default().with_font_context(ctx.clone()),
+                OperationControl::new(),
+            )
+            .expect_err("cancelled font context must fail PNG export")
+        };
+        let jpeg_export = || {
+            svg_to_jpeg_controlled(
+                &svg,
+                &RasterOptions::default().with_font_context(ctx.clone()),
+                OperationControl::new(),
+            )
+            .expect_err("cancelled font context must fail JPEG export")
+        };
+        let pdf_export = || {
+            svg_to_pdf_controlled(
+                &svg,
+                &PdfOptions::default().with_font_context(ctx.clone()),
+                OperationControl::new(),
+            )
+            .expect_err("cancelled font context must fail PDF export")
+        };
+        for render_error in [
+            merman::RenderError::from(png_export()),
+            merman::RenderError::Export(png_export()),
+            merman::RenderError::from(jpeg_export()),
+            merman::RenderError::Export(jpeg_export()),
+            merman::RenderError::from(pdf_export()),
+            merman::RenderError::Export(pdf_export()),
+        ] {
+            let classified = classify_render_error(render_error, profile);
+            assert_eq!(classified.status(), BindingStatus::Cancelled);
+            let details = classified
+                .cancellation_details()
+                .expect("cancellation details");
+            assert_eq!(details.phase, "layout");
+            assert_eq!(details.reason, "requested");
+            assert!(classified.resource_details().is_none());
+        }
+
+        // 2) Resource-limit terminated font context + live request control.
+        let c_ctx = OperationControl::new();
+        let ctx = new_context(&c_ctx);
+        c_ctx.terminate_resource_limit(OperationResourceLimitExceeded {
+            id: "native_font_measurements",
+            phase: OperationPhase::Layout,
+            resource_phase: "native-font-measurement",
+            limit: 64,
+            consumed: 60,
+            requested: 5,
+            provenance: OperationResourceProvenance::new(
+                OperationResourceDomain::Render,
+                Some(profile),
+                [],
+            ),
+        });
+        let png_export = || {
+            svg_to_png_controlled(
+                &svg,
+                &RasterOptions::default().with_font_context(ctx.clone()),
+                OperationControl::new(),
+            )
+            .expect_err("resource-limited font context must fail PNG export")
+        };
+        let jpeg_export = || {
+            svg_to_jpeg_controlled(
+                &svg,
+                &RasterOptions::default().with_font_context(ctx.clone()),
+                OperationControl::new(),
+            )
+            .expect_err("resource-limited font context must fail JPEG export")
+        };
+        let pdf_export = || {
+            svg_to_pdf_controlled(
+                &svg,
+                &PdfOptions::default().with_font_context(ctx.clone()),
+                OperationControl::new(),
+            )
+            .expect_err("resource-limited font context must fail PDF export")
+        };
+        for render_error in [
+            merman::RenderError::from(png_export()),
+            merman::RenderError::Export(png_export()),
+            merman::RenderError::from(jpeg_export()),
+            merman::RenderError::Export(jpeg_export()),
+            merman::RenderError::from(pdf_export()),
+            merman::RenderError::Export(pdf_export()),
+        ] {
+            let classified = classify_render_error(render_error, ResourceProfile::Interactive);
+            assert_eq!(classified.status(), BindingStatus::ResourceLimitExceeded);
+            let details = classified.resource_details().expect("resource details");
+            assert_eq!(details.limit_id, "native_font_measurements");
+            assert_eq!(details.phase, "native-font-measurement");
+            assert_eq!(details.actual, 65);
+            assert_eq!(details.max, 64);
+            assert_eq!(details.profile, "constrained");
+            assert_eq!(details.cause, BindingResourceLimitCause::Ceiling);
+            assert!(classified.cancellation_details().is_none());
+        }
+
+        // 3) Arithmetic-overflow terminated font context + live request control.
+        let c_ctx = OperationControl::new();
+        let ctx = new_context(&c_ctx);
+        c_ctx.terminate_resource_overflow(
+            "max_svg_bytes",
+            OperationPhase::Postprocess,
+            "svg_postprocess",
+            u64::MAX,
+            17,
+            OperationResourceProvenance::new(OperationResourceDomain::Render, Some(profile), []),
+        );
+        let png_export = || {
+            svg_to_png_controlled(
+                &svg,
+                &RasterOptions::default().with_font_context(ctx.clone()),
+                OperationControl::new(),
+            )
+            .expect_err("overflow-terminated font context must fail PNG export")
+        };
+        let jpeg_export = || {
+            svg_to_jpeg_controlled(
+                &svg,
+                &RasterOptions::default().with_font_context(ctx.clone()),
+                OperationControl::new(),
+            )
+            .expect_err("overflow-terminated font context must fail JPEG export")
+        };
+        let pdf_export = || {
+            svg_to_pdf_controlled(
+                &svg,
+                &PdfOptions::default().with_font_context(ctx.clone()),
+                OperationControl::new(),
+            )
+            .expect_err("overflow-terminated font context must fail PDF export")
+        };
+        for render_error in [
+            merman::RenderError::from(png_export()),
+            merman::RenderError::Export(png_export()),
+            merman::RenderError::from(jpeg_export()),
+            merman::RenderError::Export(jpeg_export()),
+            merman::RenderError::from(pdf_export()),
+            merman::RenderError::Export(pdf_export()),
+        ] {
+            let classified = classify_render_error(render_error, ResourceProfile::Interactive);
+            assert_eq!(classified.status(), BindingStatus::ResourceLimitExceeded);
+            let details = classified
+                .resource_details()
+                .expect("overflow resource details");
+            assert_eq!(details.limit_id, "max_svg_bytes");
+            assert_eq!(details.phase, "svg_postprocess");
+            assert_eq!(details.actual, u64::MAX);
+            assert_eq!(details.max, 17);
+            assert_eq!(details.profile, "constrained");
+            assert_eq!(details.cause, BindingResourceLimitCause::ArithmeticOverflow);
+            assert!(classified.cancellation_details().is_none());
+        }
+    }
+
+    #[test]
+    fn resource_limit_classification_prefers_explicit_provenance_profile() {
+        use merman::model::{
+            OperationPhase, OperationResourceDomain, OperationResourceLimitExceeded,
+            OperationResourceProvenance, resources::ResourceProfile,
+        };
+
+        let explicit_profile_error = classify_render_error(
+            merman::svg::RenderError::OperationResourceTerminal(
+                OperationResourceLimitExceeded {
+                    id: "max_svg_bytes",
+                    phase: OperationPhase::Postprocess,
+                    resource_phase: "svg_postprocess",
+                    limit: 128,
+                    consumed: 120,
+                    requested: 9,
+                    provenance: OperationResourceProvenance::new(
+                        OperationResourceDomain::Render,
+                        Some(ResourceProfile::Constrained),
+                        [],
+                    ),
+                }
+                .into(),
+            )
+            .into(),
+            ResourceProfile::Interactive,
+        );
+        let details = explicit_profile_error
+            .resource_details()
+            .expect("explicit provenance resource details");
+        assert_eq!(details.profile, "constrained");
+
+        let fallback_profile_error = classify_render_error(
+            merman::svg::RenderError::OperationResourceTerminal(
+                OperationResourceLimitExceeded {
+                    id: "max_svg_bytes",
+                    phase: OperationPhase::Postprocess,
+                    resource_phase: "svg_postprocess",
+                    limit: 128,
+                    consumed: 120,
+                    requested: 9,
+                    provenance: OperationResourceProvenance::new(
+                        OperationResourceDomain::Render,
+                        None,
+                        [],
+                    ),
+                }
+                .into(),
+            )
+            .into(),
+            ResourceProfile::Interactive,
+        );
+        let details = fallback_profile_error
+            .resource_details()
+            .expect("fallback provenance resource details");
+        assert_eq!(details.profile, "interactive");
     }
 }

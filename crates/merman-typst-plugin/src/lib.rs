@@ -195,27 +195,20 @@ fn typst_theme_payload(
     }
 }
 
-fn admit_typst_operation_id(
-    operation_id: &[u8],
-) -> Result<&str, merman_bindings_core::BindingError> {
-    if operation_id.is_empty() || operation_id.len() > TYPST_OPERATION_ID_MAX_UTF8_BYTES {
-        return Err(merman_bindings_core::BindingError::invalid_argument(
-            format!(
-                "theme operation id must contain 1 to {TYPST_OPERATION_ID_MAX_UTF8_BYTES} UTF-8 bytes"
-            ),
-        ));
+fn admit_typst_operation_id(id: &[u8]) -> Result<&str, BindingError> {
+    if id.is_empty() || id.len() > TYPST_OPERATION_ID_MAX_UTF8_BYTES {
+        return Err(BindingError::invalid_argument(format!(
+            "theme operation id must contain 1 to {TYPST_OPERATION_ID_MAX_UTF8_BYTES} UTF-8 bytes"
+        )));
     }
-    let operation_id = std::str::from_utf8(operation_id).map_err(|_| {
-        merman_bindings_core::BindingError::invalid_argument(
-            "theme operation id must be valid UTF-8",
-        )
-    })?;
-    if operation_id.chars().any(char::is_control) {
-        return Err(merman_bindings_core::BindingError::invalid_argument(
+    let id = std::str::from_utf8(id)
+        .map_err(|_| BindingError::invalid_argument("theme operation id must be valid UTF-8"))?;
+    if id.chars().any(char::is_control) {
+        return Err(BindingError::invalid_argument(
             "theme operation id must not contain control characters",
         ));
     }
-    Ok(operation_id)
+    Ok(id)
 }
 
 fn typst_success_payload(operation: &str, data: Value, metadata: Option<Value>) -> Vec<u8> {
@@ -292,79 +285,30 @@ fn execute_typst_once(
     source: &[u8],
     options_json: &[u8],
 ) -> Result<(Vec<u8>, Option<Value>), BindingError> {
-    #[cfg(feature = "svg")]
-    let svg_options;
-    #[cfg(feature = "svg")]
-    let options_json = if operation == OperationKey::Svg {
-        svg_options = with_default_svg_pipeline(options_json)?;
-        svg_options.as_ref()
-    } else {
-        options_json
-    };
+    let request =
+        BindingOperationRequest::new(operation.id(), source).with_options_json(options_json);
     let ceiling_override = typst_layout_work_ceiling(operation);
+    #[cfg(feature = "svg")]
+    if operation == OperationKey::Svg {
+        let result = typst_artifact_contract().execute_svg_with_pipeline_default(
+            request,
+            TYPST_RESOURCE_PROFILE,
+            ceiling_override.as_slice(),
+            &[LAYOUT_WORK_LIMIT],
+            "resvg-safe",
+            apply_typst_options_policy,
+        )?;
+        let (_, _, data, metadata) = result.into_parts();
+        return Ok((data, metadata.theme_outcome().cloned()));
+    }
     typst_artifact_contract().execute_once_with_resource_ceiling(
-        BindingOperationRequest::new(operation.id(), source).with_options_json(options_json),
+        request,
         TYPST_RESOURCE_PROFILE,
         ceiling_override.as_slice(),
         &[LAYOUT_WORK_LIMIT],
         operation == OperationKey::Svg,
         apply_typst_options_policy,
     )
-}
-
-#[cfg(feature = "svg")]
-fn with_default_svg_pipeline(options: &[u8]) -> Result<std::borrow::Cow<'_, [u8]>, BindingError> {
-    use serde_json::value::RawValue;
-    use std::{borrow::Cow, collections::BTreeMap};
-
-    type Object<'a> = BTreeMap<String, &'a RawValue>;
-    const PIPELINE: &str = r#""resvg-safe""#;
-    const SVG_OPTIONS: &str = r#"{"pipeline":"resvg-safe"}"#;
-
-    merman_bindings_core::enforce_options_json_byte_budget(options)?;
-    if options.is_empty() {
-        return Ok(Cow::Borrowed(br#"{"svg":{"pipeline":"resvg-safe"}}"#));
-    }
-    let Ok(root) = serde_json::from_slice::<&RawValue>(options) else {
-        return Ok(Cow::Borrowed(options));
-    };
-    if !root.get().starts_with('{') {
-        return Ok(Cow::Borrowed(options));
-    }
-    let Ok(fields) = serde_json::from_str::<Object<'_>>(root.get()) else {
-        return Ok(Cow::Borrowed(options));
-    };
-    let offset = |value: &RawValue| value.get().as_ptr().addr() - options.as_ptr().addr();
-    let insertion = |object: &RawValue, empty: bool, field: &str| {
-        let start = offset(object) + 1;
-        (
-            start,
-            start,
-            format!("{field}{}", if empty { "" } else { "," }),
-        )
-    };
-    let replace = |value: &RawValue, replacement: &str| {
-        let start = offset(value);
-        (start, start + value.get().len(), replacement.to_owned())
-    };
-    let (start, end, replacement) = match fields.get("svg") {
-        None => insertion(root, fields.is_empty(), &format!(r#""svg":{SVG_OPTIONS}"#)),
-        Some(svg) if svg.get() == "null" => replace(svg, SVG_OPTIONS),
-        Some(svg) if !svg.get().starts_with('{') => return Ok(Cow::Borrowed(options)),
-        Some(svg) => {
-            let Ok(fields) = serde_json::from_str::<Object<'_>>(svg.get()) else {
-                return Ok(Cow::Borrowed(options));
-            };
-            match fields.get("pipeline") {
-                None => insertion(svg, fields.is_empty(), &format!(r#""pipeline":{PIPELINE}"#)),
-                Some(pipeline) if pipeline.get() == "null" => replace(pipeline, PIPELINE),
-                Some(_) => return Ok(Cow::Borrowed(options)),
-            }
-        }
-    };
-    Ok(Cow::Owned(
-        [&options[..start], replacement.as_bytes(), &options[end..]].concat(),
-    ))
 }
 
 fn typst_layout_work_ceiling(operation: OperationKey) -> Option<(&'static str, usize)> {

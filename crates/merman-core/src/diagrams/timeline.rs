@@ -12,6 +12,7 @@ use merman_core_structured::timeline::{
     TimelineEventIssue, TimelineObservation, TimelineSource, TimelineSourceIssue,
     parse_timeline_semantic_source_controlled,
 };
+use merman_model::OperationLedgerError;
 #[cfg(feature = "compat-json")]
 use serde_json::Value;
 #[cfg(test)]
@@ -74,9 +75,29 @@ struct TimelineParseIssue {
     span: SourceSpan,
 }
 
+#[cfg(feature = "editor-facts")]
+impl TimelineParseIssue {
+    fn record_recovery(&self, facts: &mut EditorSemanticFacts) {
+        facts.mark_recovered_from_parse_error(
+            format!(
+                "timeline parser recovered after parse error: {}",
+                self.error
+            ),
+            Some(self.span),
+        );
+    }
+}
+
 struct TimelineParseOutcome {
     source: TimelineSemanticSource,
     issues: Vec<TimelineParseIssue>,
+}
+
+#[derive(Debug)]
+struct TimelineResourceFailure {
+    error: Box<Error>,
+    #[cfg(feature = "editor-facts")]
+    editor_facts: Option<Box<EditorSemanticFacts>>,
 }
 
 impl TimelineParseOutcome {
@@ -104,13 +125,7 @@ impl TimelineParseOutcome {
             let mut editor_facts = this.source.editor_facts.take().unwrap_or_default();
             let mut first_error = None;
             for issue in this.issues {
-                editor_facts.mark_recovered_from_parse_error(
-                    format!(
-                        "timeline parser recovered after parse error: {}",
-                        issue.error
-                    ),
-                    Some(issue.span),
-                );
+                issue.record_recovery(&mut editor_facts);
                 if first_error.is_none() {
                     first_error = Some(issue.error);
                 }
@@ -334,13 +349,22 @@ pub(crate) fn parse_timeline_json_and_editor_facts(
     meta: &SourcePresentationMetadata,
     control: &OperationControl,
 ) -> OperationControlResult<crate::family::CombinedSemanticParse> {
-    Ok(construct_timeline_semantic_source_controlled(
-        code,
-        &meta.diagram_type,
-        EditorFactsDemand::Capture,
-        control,
-    )?
-    .into_combined(meta))
+    Ok(
+        match construct_timeline_semantic_source_controlled(
+            code,
+            &meta.diagram_type,
+            EditorFactsDemand::Capture,
+            control,
+        )? {
+            Ok(outcome) => outcome.into_combined(meta),
+            Err(failure) => crate::family::CombinedSemanticParse::from_parts(
+                Err(*failure.error),
+                *failure
+                    .editor_facts
+                    .expect("timeline capture retains partial facts"),
+            ),
+        },
+    )
 }
 
 #[cfg(feature = "compat-json")]
@@ -379,7 +403,8 @@ pub(crate) fn parse_timeline_model_for_render_controlled(
         EditorFactsDemand::Omit,
         control,
     )?
-    .into_strict_source();
+    .map_err(|failure| *failure.error)
+    .and_then(TimelineParseOutcome::into_strict_source);
     let source = match source {
         Ok(source) => source,
         Err(error) => return Ok(Err(error)),
@@ -395,17 +420,24 @@ pub(crate) fn parse_timeline_semantic_model_controlled(
     #[cfg(feature = "editor-facts")] editor_demand: EditorFactsDemand,
     control: &OperationControl,
 ) -> OperationControlResult<crate::family::SemanticConstruction<TimelineDiagramModel>> {
-    let construction = construct_timeline_semantic_source_controlled(
+    let outcome = construct_timeline_semantic_source_controlled(
         code,
         diagram_type,
         #[cfg(feature = "editor-facts")]
         editor_demand,
         control,
-    )?
-    .into_semantic_construction(
-        #[cfg(feature = "editor-facts")]
-        editor_demand,
-    );
+    )?;
+    let construction = match outcome {
+        Ok(outcome) => outcome.into_semantic_construction(
+            #[cfg(feature = "editor-facts")]
+            editor_demand,
+        ),
+        Err(failure) => crate::family::SemanticConstruction {
+            model: Err(*failure.error),
+            #[cfg(feature = "editor-facts")]
+            editor_facts: failure.editor_facts.map(|facts| *facts),
+        },
+    };
     Ok(construction.map_model(|mut source| {
         sanitize_common_db_fields(&mut source.model, config);
         source.model
@@ -422,6 +454,7 @@ fn construct_timeline_semantic_source(code: &str, diagram_type: &str) -> Timelin
         &OperationControl::new(),
     )
     .expect("a private parse control cannot be cancelled")
+    .expect("a private parse control has no input limits")
 }
 
 fn construct_timeline_semantic_source_controlled(
@@ -429,7 +462,7 @@ fn construct_timeline_semantic_source_controlled(
     diagram_type: &str,
     #[cfg(feature = "editor-facts")] editor_demand: EditorFactsDemand,
     control: &OperationControl,
-) -> OperationControlResult<TimelineParseOutcome> {
+) -> OperationControlResult<std::result::Result<TimelineParseOutcome, TimelineResourceFailure>> {
     control.checkpoint()?;
     #[cfg(test)]
     TIMELINE_SYNTAX_CONSTRUCTION_COUNT.set(TIMELINE_SYNTAX_CONSTRUCTION_COUNT.get() + 1);
@@ -443,7 +476,7 @@ fn construct_timeline_semantic_source_controlled(
     #[cfg(not(feature = "editor-facts"))]
     let capture_facts = false;
     let mut issues = Vec::new();
-    let parsed = parse_timeline_semantic_source_controlled(
+    let parsed = match parse_timeline_semantic_source_controlled(
         code,
         capture_facts,
         &mut |observation| match observation {
@@ -460,8 +493,26 @@ fn construct_timeline_semantic_source_controlled(
             TimelineObservation::Fact(_) => {}
         },
         control,
-    )?;
-    Ok(TimelineParseOutcome {
+    ) {
+        Ok(parsed) => parsed,
+        Err(OperationLedgerError::Cancelled(cancelled)) => return Err(cancelled),
+        Err(resource) => {
+            let message = resource.to_string();
+            #[cfg(feature = "editor-facts")]
+            if let Some(facts) = editor_facts.as_mut() {
+                for issue in &issues {
+                    issue.record_recovery(facts);
+                }
+                facts.mark_recovered_from_parse_error(message.clone(), None);
+            }
+            return Ok(Err(TimelineResourceFailure {
+                error: Box::new(Error::diagram_parse_fallback(diagram_type, message)),
+                #[cfg(feature = "editor-facts")]
+                editor_facts: editor_facts.map(Box::new),
+            }));
+        }
+    };
+    Ok(Ok(TimelineParseOutcome {
         source: TimelineSemanticSource {
             model: parsed.model,
             #[cfg(feature = "presentation")]
@@ -474,12 +525,51 @@ fn construct_timeline_semantic_source_controlled(
             editor_facts,
         },
         issues,
-    })
+    }))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(all(feature = "compat-json", feature = "editor-facts"))]
+    #[test]
+    fn timeline_compat_resource_failure_keeps_partial_editor_facts() {
+        use merman_model::resources::{InputResourceLimitId, InputResourcePolicy, ResourceProfile};
+        let meta = SourcePresentationMetadata {
+            diagram_type: "timeline".to_owned(),
+            config: crate::MermaidConfig::empty_object(),
+            effective_config: crate::presentation::SourcePresentationConfig::empty_object(),
+            title: None,
+        };
+        let policy = InputResourcePolicy::for_profile(ResourceProfile::Constrained)
+            .with_limit(InputResourceLimitId::MaxModelItems, 1)
+            .unwrap();
+        let control = OperationControl::new().with_input_resource_policy(policy);
+        let source = "timeline\n: orphan\nsection First\nPay\n";
+        let (model, facts) = parse_timeline_json_and_editor_facts(source, &meta, &control)
+            .unwrap()
+            .into_parts();
+        assert!(model.is_err());
+        assert_eq!(
+            facts.completeness,
+            crate::EditorSemanticCompleteness::Recovered
+        );
+        assert!(facts.symbols.iter().any(|symbol| symbol.name == "First"));
+        let [earlier, limit] = facts.diagnostics.as_slice() else {
+            panic!("expected both the earlier parse diagnostic and the resource limit");
+        };
+        let orphan = source.find("orphan").unwrap();
+        assert_eq!(
+            earlier.span,
+            Some(SourceSpan::new(orphan, orphan + "orphan".len()))
+        );
+        assert!(earlier.message.contains("event without a preceding task"));
+        assert!(limit.message.contains("max_model_items"));
+        assert!(
+            matches!(control.terminal_checkpoint_at(merman_model::OperationPhase::Semantic), Err(OperationLedgerError::ResourceLimitExceeded(error)) if error.id == "max_model_items" && error.requested == 2)
+        );
+    }
 
     #[test]
     fn timeline_multiline_title_and_section_consume_one_separator_and_keep_payloads() {
@@ -882,7 +972,8 @@ mod tests {
                     EditorFactsDemand::Capture,
                     &control,
                 )
-                .expect("malformed event lines must not replay suffixes");
+                .expect("malformed event lines must not replay suffixes")
+                .unwrap();
                 assert_eq!(outcome.issues.len(), count);
                 assert_eq!(outcome.source.model.tasks.len(), 2);
                 assert_eq!(outcome.source.model.tasks[0].events.len(), event_count);
@@ -1522,6 +1613,7 @@ mod tests {
                 EditorFactsDemand::Capture,
                 &OperationControl::new(),
             )
+            .unwrap()
             .unwrap();
             assert_eq!(outcome.issues.len(), 1, "{source}");
             assert_eq!(outcome.source.model.sections, ["A", "B"]);

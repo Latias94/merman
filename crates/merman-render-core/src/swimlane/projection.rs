@@ -1,8 +1,9 @@
 //! Common layout projection for the measured Swimlane provider.
 
-use super::working::{WorkingLayout, WorkingNodeKind};
+use super::working::{WorkingLayout, WorkingNode, WorkingNodeKind};
 use crate::{
-    Bounds, SwimlaneDirection, SwimlaneEdgeLayout, SwimlaneLaneLayout, SwimlaneNodeLayout,
+    Bounds, Error, Result, SwimlaneDirection, SwimlaneEdgeLayout, SwimlaneLaneLayout,
+    SwimlaneNodeLayout,
 };
 use std::collections::HashMap;
 
@@ -15,30 +16,85 @@ pub type SwimlaneLayoutParts = (
     Option<Bounds>,
 );
 
+fn node_output_bounds(node: &WorkingNode) -> Bounds {
+    let (width, height) = if node.kind == WorkingNodeKind::EdgeLabel {
+        (node.label_width, node.label_height)
+    } else {
+        (node.width, node.height)
+    };
+    Bounds::from_center(node.x, node.y, width, height)
+}
+
+pub(super) fn validate_geometry(layout: &WorkingLayout) -> Result<()> {
+    let finite_bounds = |bounds: &Bounds| {
+        bounds
+            .corner_points()
+            .into_iter()
+            .all(|(x, y)| x.is_finite() && y.is_finite())
+    };
+    let mut output = None;
+    for node in layout.nodes.values() {
+        let bounds = Bounds::from_center(node.x, node.y, node.width, node.height);
+        let projected = node_output_bounds(node);
+        if ![
+            node.x,
+            node.y,
+            node.width,
+            node.height,
+            node.label_width,
+            node.label_height,
+            node.padding,
+        ]
+        .into_iter()
+        .all(f64::is_finite)
+            || !finite_bounds(&bounds)
+            || !finite_bounds(&projected)
+            || node.content_top.is_some_and(|top| !top.is_finite())
+            || node.title_rect.as_ref().is_some_and(|rect| {
+                ![rect.left, rect.right, rect.top, rect.bottom]
+                    .into_iter()
+                    .all(f64::is_finite)
+            })
+        {
+            return Err(Error::InvalidModel {
+                message: format!("Swimlane node `{}` has non-finite geometry", node.id),
+            });
+        }
+        if node.kind != WorkingNodeKind::Dummy {
+            Bounds::accumulate_points(&mut output, projected.corner_points());
+        }
+    }
+    for edge in &layout.original_edges {
+        for point in &edge.points {
+            if !point.x.is_finite() || !point.y.is_finite() {
+                return Err(Error::InvalidModel {
+                    message: format!("Swimlane edge `{}` has a non-finite point", edge.id),
+                });
+            }
+            Bounds::accumulate_points(&mut output, [(point.x, point.y)]);
+        }
+    }
+    if output.is_some_and(|bounds| {
+        !(bounds.max_x - bounds.min_x).is_finite() || !(bounds.max_y - bounds.min_y).is_finite()
+    }) {
+        return Err(Error::InvalidModel {
+            message: "Swimlane has non-finite overall bounds".into(),
+        });
+    }
+    Ok(())
+}
+
 fn output_bounds(layout: &WorkingLayout) -> Option<Bounds> {
-    let mut points = Vec::new();
-    for node in layout
+    let node_points = layout
         .nodes
         .values()
         .filter(|node| node.kind != WorkingNodeKind::Dummy)
-    {
-        let width = if node.kind == WorkingNodeKind::EdgeLabel {
-            node.label_width
-        } else {
-            node.width
-        };
-        let height = if node.kind == WorkingNodeKind::EdgeLabel {
-            node.label_height
-        } else {
-            node.height
-        };
-        points.push((node.x - width / 2.0, node.y - height / 2.0));
-        points.push((node.x + width / 2.0, node.y + height / 2.0));
-    }
-    for edge in &layout.original_edges {
-        points.extend(edge.points.iter().map(|point| (point.x, point.y)));
-    }
-    Bounds::from_points(points)
+        .flat_map(|node| node_output_bounds(node).corner_points());
+    let edge_points = layout
+        .original_edges
+        .iter()
+        .flat_map(|edge| edge.points.iter().map(|point| (point.x, point.y)));
+    Bounds::from_points(node_points.chain(edge_points))
 }
 
 /// Projects measured nodes and original edge occurrences in their working order.

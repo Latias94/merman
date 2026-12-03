@@ -15,10 +15,10 @@ use merman_render_core::{
     mermaid_style::resolve_explicit_css_absolute_font_size_px,
     number_format::canonicalize_number,
     paint_scene::{
-        self, PaintScene, SceneBox, SceneCircle, SceneColor, SceneFontFamily, SceneGroup,
-        SceneItem, SceneMarker, SceneMarkerOrient, SceneMarkerRef, SceneMarkerUnits, SceneMetadata,
-        ScenePaint, ScenePath, ScenePathCommand, SceneRect, SceneRole, SceneStroke, SceneText,
-        SceneTextAnchor, SceneTextBaseline, SceneTextStyle, SceneViewport,
+        self, PaintScene, SceneBox, SceneCircle, SceneColor, SceneEdgeLayers, SceneFontFamily,
+        SceneGroup, SceneItem, SceneMarker, SceneMarkerOrient, SceneMarkerRef, SceneMarkerUnits,
+        SceneMetadata, ScenePaint, ScenePath, ScenePathCommand, SceneRect, SceneRole, SceneStroke,
+        SceneText, SceneTextAnchor, SceneTextBaseline, SceneTextStyle, SceneViewport,
     },
     resources::{OperationWorkError, OperationWorkMeter, PreparedTextRetainedReservation},
     root_svg::RootViewportSpec,
@@ -272,6 +272,7 @@ enum Item<'a> {
         dy: f64,
         anchor: SceneTextAnchor,
         baseline: SceneTextBaseline,
+        reserved_bounds: Option<SceneBox>,
     },
 }
 
@@ -317,6 +318,7 @@ impl Item<'_> {
                 dy,
                 anchor,
                 baseline,
+                reserved_bounds,
             } => {
                 let mut style = styles[*role as usize]
                     .ok_or_else(|| invalid("Sequence compact text lacks a resolved style"))?;
@@ -329,6 +331,7 @@ impl Item<'_> {
                     dy: *dy,
                     anchor: *anchor,
                     baseline: *baseline,
+                    reserved_bounds: *reserved_bounds,
                     style,
                 })
             }
@@ -454,6 +457,7 @@ impl<'a> Projected<'a> {
                 id: None,
                 role: *role,
                 effects: None,
+                interaction: None,
                 items: &items[range.clone()],
             });
         }
@@ -624,6 +628,7 @@ fn actor<'a>(
                 dy: actor_label_dy(index, line_count, size),
                 anchor: SceneTextAnchor::Middle,
                 baseline: SceneTextBaseline::Central,
+                reserved_bounds: Some(bounds(node)),
             })?;
         }
     }
@@ -635,6 +640,7 @@ struct DrawnRows {
     origin: [f64; 2],
     anchor: SceneTextAnchor,
     margin: f64,
+    reserved_bounds: SceneBox,
 }
 
 fn drawn_rows<'a>(
@@ -676,6 +682,7 @@ fn drawn_rows<'a>(
             dy: role.terminal_text_style().font_size,
             anchor: rows.anchor,
             baseline: SceneTextBaseline::Middle,
+            reserved_bounds: Some(rows.reserved_bounds),
         })?;
     }
     Ok(())
@@ -729,6 +736,7 @@ fn project_number_badge(
         dy: 0.0,
         anchor: SceneTextAnchor::Middle,
         baseline: SceneTextBaseline::Alphabetic,
+        reserved_bounds: None,
     })?;
     let [center_x, center_y] = circle.center.map(canonicalize_number);
     let diameter = 2.0 * circle.radius;
@@ -774,6 +782,16 @@ pub fn render_compact(
     sidecar.write_svg(request.diagram_id)
 }
 
+/// Projects the same positioned and styled scene used by NativeCompact SVG.
+pub fn with_compact_scene<T>(
+    request: &SequenceSvgRequest<'_>,
+    policy: SequenceCompactPolicy<'_>,
+    visit: impl FnOnce(&PaintScene<'_>, SceneEdgeLayers<'_>, SvgId<'_>) -> merman_render_core::Result<T>,
+) -> Result<T> {
+    let sidecar = prepare_sequence_compact(request, policy)?;
+    sidecar.with_scene(request.diagram_id, visit)
+}
+
 struct SequenceCompactPrepared<'a> {
     viewport: SceneViewport,
     accessible_title: Option<Label<'a>>,
@@ -785,6 +803,20 @@ struct SequenceCompactPrepared<'a> {
 
 impl SequenceCompactPrepared<'_> {
     fn write_svg(&self, diagram_id: SvgId<'_>) -> Result<String> {
+        self.with_scene(diagram_id, |scene, layers, id| {
+            paint_scene::write_svg_with_edge_layers(scene, id, self.projected.meter, layers)
+        })
+    }
+
+    fn with_scene<T>(
+        &self,
+        diagram_id: SvgId<'_>,
+        visit: impl FnOnce(
+            &PaintScene<'_>,
+            SceneEdgeLayers<'_>,
+            SvgId<'_>,
+        ) -> merman_render_core::Result<T>,
+    ) -> Result<T> {
         let meter = self.projected.meter;
         meter.checkpoint(OperationPhase::Emit)?;
         let families = self
@@ -811,7 +843,7 @@ impl SequenceCompactPrepared<'_> {
             markers: self.marker.as_slice(),
             groups: &groups,
         };
-        Ok(paint_scene::write_svg(&scene, diagram_id, meter)?)
+        Ok(visit(&scene, SceneEdgeLayers::default(), diagram_id)?)
     }
 }
 
@@ -1076,6 +1108,7 @@ fn prepare_sequence_compact<'a>(
                     origin,
                     anchor: scene_anchor(anchor),
                     margin,
+                    reserved_bounds: rect,
                 },
                 prepared,
                 config,
@@ -1132,14 +1165,26 @@ fn prepare_sequence_compact<'a>(
                 &settings.message_align,
             );
             let start = projected.items.len();
+            let anchor = scene_anchor(anchor);
+            let x = x.round();
             drawn_rows(
                 &mut projected,
                 message.message_text(),
                 DrawnRows {
                     role: TextRole::Message,
-                    origin: [x.round(), label.y],
-                    anchor: scene_anchor(anchor),
+                    origin: [x, label.y],
+                    anchor,
                     margin,
+                    reserved_bounds: SceneBox {
+                        x: x - match anchor {
+                            SceneTextAnchor::Start => 0.0,
+                            SceneTextAnchor::Middle => label.width / 2.0,
+                            SceneTextAnchor::End => label.width,
+                        },
+                        y: label.y,
+                        width: label.width,
+                        height: label.height,
+                    },
                 },
                 prepared,
                 config,
@@ -1256,6 +1301,7 @@ fn prepare_sequence_compact<'a>(
                     SceneTextAnchor::Start
                 },
                 baseline: SceneTextBaseline::Alphabetic,
+                reserved_bounds: None,
             })?;
         }
         projected.group(SceneRole::Annotation, start)?;

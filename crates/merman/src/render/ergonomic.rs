@@ -360,10 +360,15 @@ impl Renderer {
     }
 
     #[cfg(any(feature = "svg", feature = "ascii"))]
-    fn render_typed_target(
+    fn render_typed_target(&self, request: RenderRequest<'_>) -> Result<RenderOutput, RenderError> {
+        self.render(self.with_ergonomic_input_defaults(request))
+    }
+
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    pub(super) fn with_ergonomic_input_defaults<'a>(
         &self,
-        mut request: RenderRequest<'_>,
-    ) -> Result<RenderOutput, RenderError> {
+        mut request: RenderRequest<'a>,
+    ) -> RenderRequest<'a> {
         if request.resources.is_none() {
             let policy = match (self.configured_input_policy(), self.resources_explicit) {
                 (Some(configured), true) => Some(configured.meet(&self.resources)),
@@ -378,7 +383,7 @@ impl Renderer {
             request.resources = policy;
         }
         request.allow_missing_diagram = true;
-        self.render(request)
+        request
     }
 
     #[cfg(any(feature = "svg", feature = "ascii"))]
@@ -415,6 +420,12 @@ impl Renderer {
             .and_then(|defaults| defaults.svg_environment.as_deref())
             .map(|environment| SvgRequest::for_environment(environment.0.clone()))
             .unwrap_or_default()
+    }
+
+    /// Copies the graphical environment configured on the renderer builder.
+    #[cfg(feature = "native-compact")]
+    pub fn default_draw_list_request(&self) -> super::DrawListRequest {
+        self.default_graphical_request().into()
     }
 
     /// Copies the SVG target used by [`Self::render_svg`], including the configured theme,

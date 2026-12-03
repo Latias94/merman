@@ -47,14 +47,14 @@ use std::{cell::RefCell, sync::Arc};
 mod render_operation;
 
 #[cfg(feature = "svg")]
-mod render_source;
-#[cfg(feature = "svg")]
-pub use render_source::WasmPreparedSource;
-
-#[cfg(feature = "svg")]
 mod render_session;
 #[cfg(feature = "svg")]
 pub use render_session::WasmRenderSession;
+
+#[cfg(feature = "svg")]
+mod render_source;
+#[cfg(feature = "svg")]
+pub use render_source::WasmPreparedSource;
 
 #[cfg(feature = "editor")]
 mod editor_language;
@@ -213,6 +213,7 @@ pub fn render_svg_with_text_measurer(
     options_json: Option<String>,
     callback: js_sys::Function,
 ) -> Result<String, JsValue> {
+    let callback = validate_host_text_measure_callback(callback)?;
     with_host_text_measure_callback(callback, || {
         let services = merman_bindings_core::BindingEngineServices::new()
             .with_host_text_measurer(Arc::new(WasmHostTextMeasurer));
@@ -232,6 +233,7 @@ pub fn render_svg_result_with_text_measurer(
     options_json: Option<String>,
     callback: js_sys::Function,
 ) -> Result<JsValue, JsValue> {
+    let callback = validate_host_text_measure_callback(callback)?;
     with_host_text_measure_callback(callback, || {
         let services = merman_bindings_core::BindingEngineServices::new()
             .with_host_text_measurer(Arc::new(WasmHostTextMeasurer));
@@ -254,6 +256,7 @@ pub fn layout_json_with_text_measurer(
     options_json: Option<String>,
     callback: js_sys::Function,
 ) -> Result<String, JsValue> {
+    let callback = validate_host_text_measure_callback(callback)?;
     with_host_text_measure_callback(callback, || {
         let services = merman_bindings_core::BindingEngineServices::new()
             .with_host_text_measurer(Arc::new(WasmHostTextMeasurer));
@@ -273,6 +276,7 @@ pub fn edge_geometry_json_with_text_measurer(
     options_json: Option<String>,
     callback: js_sys::Function,
 ) -> Result<String, JsValue> {
+    let callback = validate_host_text_measure_callback(callback)?;
     with_host_text_measure_callback(callback, || {
         let services = merman_bindings_core::BindingEngineServices::new()
             .with_host_text_measurer(Arc::new(WasmHostTextMeasurer));
@@ -939,10 +943,60 @@ impl Drop for HostTextMeasureCallbackGuard {
 }
 
 #[cfg(all(feature = "svg", target_arch = "wasm32"))]
-fn with_host_text_measure_callback<R>(callback: js_sys::Function, f: impl FnOnce() -> R) -> R {
-    let previous_callback = HOST_TEXT_MEASURE_CALLBACK.with(|slot| slot.replace(Some(callback)));
+struct HostTextMeasureCallback(js_sys::Function);
+
+#[cfg(all(feature = "svg", target_arch = "wasm32"))]
+fn validate_host_text_measure_callback(
+    callback: js_sys::Function,
+) -> Result<HostTextMeasureCallback, JsValue> {
+    if !callback.is_function() {
+        return Err(serialize_error(invalid_host_text_measure_callback()));
+    }
+    Ok(HostTextMeasureCallback(callback))
+}
+
+#[cfg(all(feature = "svg", target_arch = "wasm32"))]
+fn serialize_error(error: BindingError) -> JsValue {
+    use wasm_bindgen::JsCast;
+
+    let serialized = (|| {
+        let serde_json::Value::Object(fields) = binding_error_payload_value(&error).ok()? else {
+            return None;
+        };
+        let output = js_sys::Object::create(JsValue::NULL.unchecked_ref::<js_sys::Object>());
+        for (name, value) in fields {
+            let value = js_sys::JSON::parse(&value.to_string()).ok()?;
+            if !js_sys::Reflect::set(&output, &JsValue::from_str(&name), &value).ok()? {
+                return None;
+            }
+        }
+        let prototype = js_sys::Reflect::get_prototype_of(&js_sys::Object::new()).ok()?;
+        js_sys::Object::try_set_prototype_of(&output, &prototype)
+            .ok()
+            .map(Into::into)
+    })();
+    serialized.unwrap_or_else(|| {
+        JsValue::from_str(&format!(
+            "{}: {}",
+            error.status().code_name(),
+            error.message()
+        ))
+    })
+}
+
+#[cfg(all(feature = "svg", target_arch = "wasm32"))]
+fn with_host_text_measure_callback<T>(
+    callback: HostTextMeasureCallback,
+    run: impl FnOnce() -> T,
+) -> T {
+    let previous_callback = HOST_TEXT_MEASURE_CALLBACK.with(|slot| slot.replace(Some(callback.0)));
     let _guard = HostTextMeasureCallbackGuard { previous_callback };
-    f()
+    run()
+}
+
+#[cfg(all(feature = "svg", any(target_arch = "wasm32", test)))]
+fn invalid_host_text_measure_callback() -> BindingError {
+    BindingError::invalid_argument("host text measurer callback must be a function")
 }
 
 #[cfg(all(feature = "svg", target_arch = "wasm32"))]
@@ -972,3 +1026,48 @@ fn wasm_wrap_mode(wrap_mode: WrapMode) -> &'static str {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, feature = "svg"))]
+mod host_text_measure_callback_tests {
+    use super::*;
+
+    #[test]
+    fn invalid_callback_has_structured_argument_error() {
+        let payload = binding_error_payload_value(&invalid_host_text_measure_callback()).unwrap();
+        assert_eq!(payload["ok"], false);
+        assert_eq!(payload["code_name"], "MERMAN_INVALID_ARGUMENT");
+        assert_eq!(payload["kind"], "generic");
+        assert_eq!(
+            payload["message"],
+            "host text measurer callback must be a function"
+        );
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    #[test]
+    fn non_functions_leave_the_outer_active_callback_and_empty_scope_untouched() {
+        use wasm_bindgen::JsCast;
+
+        let outer = js_sys::Function::new_no_args("return null");
+        let callback = validate_host_text_measure_callback(outer.clone()).unwrap();
+        with_host_text_measure_callback(callback, || {
+            for value in [
+                JsValue::NULL,
+                JsValue::UNDEFINED,
+                js_sys::Object::new().into(),
+                JsValue::from_f64(123.0),
+            ] {
+                let callback = value.unchecked_into::<js_sys::Function>();
+                let Err(error) = validate_host_text_measure_callback(callback) else {
+                    panic!("non-functions must fail before rendering");
+                };
+                let payload: serde_json::Value = serde_wasm_bindgen::from_value(error).unwrap();
+                assert_eq!(payload["code_name"], "MERMAN_INVALID_ARGUMENT");
+                HOST_TEXT_MEASURE_CALLBACK.with(|slot| {
+                    assert_eq!(slot.borrow().as_ref(), Some(&outer));
+                });
+            }
+        });
+        HOST_TEXT_MEASURE_CALLBACK.with(|slot| assert!(slot.borrow().is_none()));
+    }
+}

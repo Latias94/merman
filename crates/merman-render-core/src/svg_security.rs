@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use merman_model::text::{decode_mermaid_entity_placeholders, is_xml_1_0_char};
 
 /// Identifies the representation layer of an SVG URI attribute.
@@ -35,6 +37,30 @@ impl SerializedMermaidNavigationHref {
     }
 }
 
+/// An admitted navigation URL with an unescaped attribute value.
+#[derive(Debug)]
+pub struct ResolvedMermaidNavigationHref<'a> {
+    value: Cow<'a, str>,
+    loose_entity_source: Option<&'a str>,
+}
+
+impl ResolvedMermaidNavigationHref<'_> {
+    pub fn as_str(&self) -> &str {
+        &self.value
+    }
+
+    /// Serializes the admitted value, retaining Mermaid's original entity spelling in loose SVG.
+    pub fn serialize_for_svg(&self) -> SerializedMermaidNavigationHref {
+        let serialized = if let Some(source) = self.loose_entity_source {
+            let escaped = serialize_svg_attribute_value(source);
+            decode_mermaid_entity_placeholders(&escaped).into_owned()
+        } else {
+            serialize_svg_attribute_value(&self.value)
+        };
+        SerializedMermaidNavigationHref(serialized.into_boxed_str())
+    }
+}
+
 /// Applies Mermaid's final renderer-created navigation transition.
 ///
 /// Mermaid serializes its renderer DOM, restores `encodeEntities` placeholders, and then applies
@@ -44,25 +70,44 @@ pub fn prepare_mermaid_navigation_href(
     value: &str,
     security: MermaidNavigationSecurity,
 ) -> Option<SerializedMermaidNavigationHref> {
+    resolve_mermaid_navigation_href(value, security).map(|href| href.serialize_for_svg())
+}
+
+/// Resolves the attribute value as seen by a host after Mermaid's final navigation cleanup.
+pub fn resolve_mermaid_navigation_href(
+    value: &str,
+    security: MermaidNavigationSecurity,
+) -> Option<ResolvedMermaidNavigationHref<'_>> {
     if !value.chars().all(is_xml_1_0_char) {
         return None;
+    }
+    let loose = security == MermaidNavigationSecurity::Loose;
+    if loose && !value.contains("ﬂ°") && !value.contains("¶ß") {
+        return Some(ResolvedMermaidNavigationHref {
+            value: Cow::Borrowed(value),
+            loose_entity_source: None,
+        });
     }
     let serialized_before_cleanup = serialize_svg_attribute_value(value);
     let cleaned_serialized = decode_mermaid_entity_placeholders(&serialized_before_cleanup);
 
-    if security == MermaidNavigationSecurity::Loose {
-        return Some(SerializedMermaidNavigationHref(
-            cleaned_serialized.into_owned().into_boxed_str(),
-        ));
+    if loose {
+        return Some(ResolvedMermaidNavigationHref {
+            value: Cow::Owned(merman_markup::sanitize::decode_attr_html_entities(
+                &cleaned_serialized,
+            )),
+            loose_entity_source: Some(value),
+        });
     }
 
     let normalized_dom = admit_mermaid_svg_uri_attribute(
         cleaned_serialized.as_ref(),
         MermaidSvgUriRepresentation::SerializedSvg,
     )?;
-    Some(SerializedMermaidNavigationHref(
-        serialize_svg_attribute_value(&normalized_dom).into_boxed_str(),
-    ))
+    Some(ResolvedMermaidNavigationHref {
+        value: Cow::Owned(normalized_dom),
+        loose_entity_source: None,
+    })
 }
 
 /// Normalizes a URI attribute at a declared SVG representation boundary.
@@ -106,7 +151,7 @@ fn serialize_svg_attribute_value(value: &str) -> String {
 mod tests {
     use super::{
         MermaidNavigationSecurity, MermaidSvgUriRepresentation, admit_mermaid_svg_uri_attribute,
-        prepare_mermaid_navigation_href,
+        prepare_mermaid_navigation_href, resolve_mermaid_navigation_href,
     };
 
     fn strict(value: &str) -> Option<String> {
@@ -152,6 +197,22 @@ mod tests {
             "javascript&colon;alert(1)"
         );
         assert_eq!(loose("A&B"), "A&amp;B");
+    }
+
+    #[test]
+    fn resolved_navigation_decodes_only_restored_entities() {
+        let raw = "https://example.test/?a=1ﬂ°amp¶ßb=&amp;";
+        for security in [
+            MermaidNavigationSecurity::Sanitized,
+            MermaidNavigationSecurity::Loose,
+        ] {
+            let href = resolve_mermaid_navigation_href(raw, security).unwrap();
+            assert_eq!(href.as_str(), "https://example.test/?a=1&b=&amp;");
+            assert_eq!(
+                href.serialize_for_svg().as_serialized_str(),
+                "https://example.test/?a=1&amp;b=&amp;amp;"
+            );
+        }
     }
 
     #[test]

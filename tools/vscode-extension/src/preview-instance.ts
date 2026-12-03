@@ -126,21 +126,28 @@ export class PreviewInstance implements vscode.Disposable {
 
     const openGeneration = ++this.openGeneration;
     const shouldRetargetSource = !this.panel || !this.session.isLocked || !this.session.snapshot;
-    if (shouldRetargetSource) {
-      await this.openResource(target, openGeneration);
-      if (!this.isCurrentOpen(openGeneration)) {
-        return;
+    try {
+      if (shouldRetargetSource) {
+        await this.openResource(target, openGeneration);
+        if (!this.isCurrentOpen(openGeneration)) {
+          return;
+        }
       }
-    }
-    let panel = this.panel;
-    if (!panel) {
-      panel = this.createPanel();
-    } else {
-      panel.reveal(panel.viewColumn, true);
-    }
+      let panel = this.panel;
+      if (!panel) {
+        panel = this.createPanel();
+      } else {
+        panel.reveal(panel.viewColumn, true);
+      }
 
-    this.ensureWebviewHtml(panel);
-    await this.initializeThemes();
+      this.ensureWebviewHtml(panel);
+      await this.initializeThemes();
+    } catch (error) {
+      if (this.isCurrentOpen(openGeneration)) {
+        throw error;
+      }
+      return;
+    }
     if (this.isCurrentOpen(openGeneration)) {
       this.scheduleRefresh(shouldRetargetSource ? "manual-open" : "panel-visible", true);
     }
@@ -277,6 +284,9 @@ export class PreviewInstance implements vscode.Disposable {
     }
     if (!this.session.setLocked(locked)) {
       return false;
+    }
+    if (locked) {
+      this.openGeneration += 1;
     }
     this.scheduleRefresh("lock", true);
     if (notify) {

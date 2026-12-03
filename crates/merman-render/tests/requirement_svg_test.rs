@@ -156,6 +156,62 @@ fn requirement_source() -> &'static str {
 "#
 }
 
+#[test]
+fn requirement_rejects_oversized_host_dimensions_on_svg_remeasurement() {
+    use merman_render::environment::{
+        HostMeasurementResult, HostTextMeasurement, HostTextMeasurementRequest, HostTextMeasurer,
+        TextMeasurementPhase,
+    };
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[derive(Default)]
+    struct OversizedDimensions(AtomicBool);
+
+    impl HostTextMeasurer for OversizedDimensions {
+        fn measure(&self, request: HostTextMeasurementRequest<'_>) -> HostMeasurementResult {
+            Ok(
+                (request.operation == TextMeasurementOperation::MermaidCalculateTextDimensions
+                    && self.0.load(Ordering::Relaxed))
+                .then_some(HostTextMeasurement::Metrics(TextMetrics {
+                    width: i64::MAX as f64,
+                    height: 16.0,
+                    line_count: 1,
+                })),
+            )
+        }
+    }
+
+    let parsed = classic_engine()
+        .parse_diagram_for_render_model_sync(requirement_source(), ParseOptions::strict())
+        .unwrap()
+        .unwrap()
+        .into_presentation();
+    let host = Arc::new(OversizedDimensions::default());
+    let identity = TextMeasurementProfileIdentity::new(
+        MeasurementProfileId::new("test.requirement-oversized-dimensions").unwrap(),
+        "1",
+    )
+    .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .with_text_measurement_policy(TextMeasurementPolicy::host_display(
+            identity,
+            host.clone(),
+            [TextMeasurementPhase::SvgBBox],
+        ))
+        .begin_session()
+        .unwrap();
+    let prepared = family::prepare(&parsed, &LayoutOptions::default(), session).unwrap();
+    host.0.store(true, Ordering::Relaxed);
+    let error = prepared
+        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+        .err()
+        .expect("SVG remeasurement must reject the oversized host result");
+    assert!(
+        matches!(&error, merman_render::Error::InvalidModel { message } if message.contains("text dimension")),
+        "{error:?}"
+    );
+}
+
 #[cfg(feature = "layout-shoal")]
 #[test]
 fn shoal_requirement_adapts_all_rows_on_authored_opaque_fills() {

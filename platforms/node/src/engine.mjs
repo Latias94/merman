@@ -11,6 +11,9 @@ import {
   NODE_TRANSPORT_LIMITS,
   NODE_WIRE_CONTRACT,
   abortError,
+  addJsonEnvelopeBytes,
+  addJsonEnvelopeStringBytes,
+  assertOperationSignal,
   assertUtf8Field,
   decodeWireInvocationError,
   decodeWireResponse,
@@ -30,6 +33,7 @@ import {
   BINDING_TRANSPORT_EXPOSURE_SPECS,
   CAPABILITY_SPECS,
   CONSTRUCTOR_SERVICE_SPECS,
+  ICON_REGISTRY_CONSTRUCTOR_SERVICE_ID,
   METADATA_SPECS,
   RUNTIME_CATALOG_FIELD_IDENTIFIER_PATTERN,
   RUNTIME_CATALOG_IDENTIFIER_PATTERN,
@@ -112,6 +116,13 @@ const SVG_REQUEST_FRAME_BYTES = '{"operation_id":"svg","source":"","uri":null,"i
 const SVG_OPTIONS_FRAME_BYTES = ',"options_json":""'.length;
 const SVG_TIMEOUT_FRAME_BYTES = ',"operation_control":{"timeout_ms":}'.length;
 const SVG_ID_OPTIONS_BYTES = '{"svg":{"diagram_id":""}}'.length;
+const ICON_PACK_ENTRY_JSON_FRAME_BYTES = '{"json":}'.length;
+const ICON_PACK_REGISTRATION_NAME_KEY_BYTES = ',"registrationName":'.length;
+const ICON_PACK_ENVELOPE_MIN_ENTRY_BYTES = '{"json":""}'.length;
+const ICON_PACK_ENVELOPE_ARRAY_FRAME_BYTES = "[]".length;
+const ICON_PACK_ENVELOPE_OVERHEAD_PER_PACK = '{"json":"","registrationName":""},'.length;
+export const ICON_PACK_MAX_ENVELOPE_PACKS = 1024;
+export const ICON_PACK_MAX_ENVELOPE_BYTES = deriveIconPackMaxEnvelopeBytes();
 // Reserve the largest timeout and six escaped bytes per admitted options byte.
 const DIRECT_SVG_SOURCE_UNIT_BOUND = Math.floor(Math.min(
   NODE_TRANSPORT_FIELD_LIMITS.source_utf8_bytes / 3,
@@ -161,25 +172,129 @@ export async function createNodeEngine(
   }
 }
 
-function encodeIconPacks(packs) {
+function deriveIconPackMaxEnvelopeBytes() {
+  const spec = CONSTRUCTOR_SERVICE_SPEC_BY_ID.get(ICON_REGISTRY_CONSTRUCTOR_SERVICE_ID);
+  if (spec === undefined) {
+    throw new Error("Generated binding contract is missing the icon-registry constructor service.");
+  }
+  const limitById = new Map(spec.resource_limits.map((limit) => [limit.id, limit.value]));
+  const maxPacks = limitById.get("max_icon_registry_packs");
+  const maxInputBytes = limitById.get("max_icon_registry_input_bytes");
+  const maxPrefixBytes = limitById.get("max_icon_registry_prefix_bytes");
+  if (
+    !positiveSafeInteger(maxPacks) ||
+    !positiveSafeInteger(maxInputBytes) ||
+    !positiveSafeInteger(maxPrefixBytes)
+  ) {
+    throw new Error("Generated binding contract is missing icon-registry envelope resource limits.");
+  }
+  // Matches `build_icon_registry_from_json` in `crates/merman-bindings-core/src/services.rs`.
+  return (
+    6 * (maxInputBytes + maxPacks * maxPrefixBytes) +
+    maxPacks * ICON_PACK_ENVELOPE_OVERHEAD_PER_PACK +
+    ICON_PACK_ENVELOPE_ARRAY_FRAME_BYTES
+  );
+}
+
+export function encodeIconPacks(packs, maxEnvelopeBytes = ICON_PACK_MAX_ENVELOPE_BYTES) {
+  if (!Number.isSafeInteger(maxEnvelopeBytes) || maxEnvelopeBytes < 0) {
+    throw new RangeError("iconPacks maxEnvelopeBytes must be a non-negative safe integer.");
+  }
   if (packs === undefined) return undefined;
   if (!Array.isArray(packs)) throw new TypeError("iconPacks must be an array.");
-  const normalized = [];
-  for (const pack of packs) {
-    if (!isPlainObject(pack) || typeof pack.json !== "string") {
+
+  const packCount = packs.length;
+  if (!Number.isSafeInteger(packCount) || packCount < 0) {
+    throw new TypeError("iconPacks must be an array.");
+  }
+  if (packCount > ICON_PACK_MAX_ENVELOPE_PACKS) {
+    throw new MermanInvalidTransportError(
+      `Merman transport iconPacks exceeds the ${ICON_PACK_MAX_ENVELOPE_PACKS}-pack wire limit.`,
+    );
+  }
+  const budget = { label: "iconPacks", max: maxEnvelopeBytes, used: 0 };
+  addJsonEnvelopeBytes(budget, ICON_PACK_ENVELOPE_ARRAY_FRAME_BYTES);
+  if (packCount > 0) {
+    // Reject arrays whose minimum possible encoded envelope already exceeds the wire ceiling
+    // before materializing Reflect.ownKeys() on oversized inputs.
+    const minContentBytes = packCount * ICON_PACK_ENVELOPE_MIN_ENTRY_BYTES + (packCount - 1);
+    if (minContentBytes > budget.max - budget.used) {
+      addJsonEnvelopeBytes(budget, minContentBytes);
+    }
+  }
+
+  const packKeys = Reflect.ownKeys(packs);
+  if (packKeys.some((key) => typeof key === "symbol")) {
+    throw new TypeError("iconPacks must not contain symbol keys.");
+  }
+  if (packKeys.length < packCount + 1) {
+    throw new TypeError("iconPacks arrays must not contain holes.");
+  }
+  if (packKeys.length !== packCount + 1) {
+    throw new TypeError("iconPacks arrays must not contain custom properties.");
+  }
+
+  const normalized = Object.setPrototypeOf([], null);
+  for (let index = 0; index < packCount; index += 1) {
+    const elementDescriptor = Object.getOwnPropertyDescriptor(packs, String(index));
+    if (elementDescriptor === undefined) {
+      throw new TypeError("iconPacks arrays must not contain holes.");
+    }
+    if (!elementDescriptor.enumerable || !("value" in elementDescriptor)) {
+      throw new TypeError(`iconPacks[${index}] must be an enumerable data property.`);
+    }
+    const pack = elementDescriptor.value;
+    if (!isPlainObject(pack)) {
       throw new TypeError("iconPacks entries must contain an already loaded JSON string.");
     }
-    if (Object.keys(pack).some((key) => key !== "json" && key !== "registrationName")) {
-      throw new TypeError("iconPacks entries only accept json and registrationName.");
+
+    let json;
+    let hasJson = false;
+    let registrationName;
+    for (const key of Reflect.ownKeys(pack)) {
+      if (typeof key === "symbol") {
+        throw new TypeError(`iconPacks[${index}] must not contain symbol keys.`);
+      }
+      if (key !== "json" && key !== "registrationName") {
+        throw new TypeError("iconPacks entries only accept json and registrationName.");
+      }
+      const descriptor = Object.getOwnPropertyDescriptor(pack, key);
+      if (!descriptor?.enumerable || !("value" in descriptor)) {
+        throw new TypeError(`iconPacks[${index}].${key} must be an enumerable data property.`);
+      }
+      if (key === "json") {
+        json = descriptor.value;
+        hasJson = true;
+      } else {
+        registrationName = descriptor.value;
+      }
     }
-    if (pack.registrationName !== undefined && typeof pack.registrationName !== "string") {
+
+    if (!hasJson || typeof json !== "string") {
+      throw new TypeError("iconPacks entries must contain an already loaded JSON string.");
+    }
+    if (registrationName !== undefined && typeof registrationName !== "string") {
       throw new TypeError("iconPacks registrationName must be a string.");
     }
-    normalized.push({
-      json: pack.json,
-      ...(pack.registrationName === undefined ? {} : { registrationName: pack.registrationName }),
-    });
+
+    if (index > 0) addJsonEnvelopeBytes(budget, 1);
+    addJsonEnvelopeBytes(budget, ICON_PACK_ENTRY_JSON_FRAME_BYTES);
+    addJsonEnvelopeStringBytes(json, `iconPacks[${index}].json`, budget);
+
+    const entry = Object.create(null);
+    entry.json = json;
+    if (registrationName !== undefined) {
+      addJsonEnvelopeBytes(budget, ICON_PACK_REGISTRATION_NAME_KEY_BYTES);
+      addJsonEnvelopeStringBytes(
+        registrationName,
+        `iconPacks[${index}].registrationName`,
+        budget,
+      );
+      entry.registrationName = registrationName;
+    }
+    normalized[index] = entry;
   }
+
   return JSON.stringify(normalized);
 }
 
@@ -382,6 +497,7 @@ export class MermanEngine {
     try {
       const { signal, timeoutMs } = options;
       this.#executor.assertOpen();
+      assertOperationSignal(signal);
       const directSvg = this.#usesDirectSvg(request, includeMetadata);
       const prepared = prepareOperationRequest(request, { timeoutMs, directSvg });
       const { expectation } = prepared;

@@ -5,7 +5,8 @@ use super::{
 };
 use merman_core_preprocess::scan::LineCursor;
 use merman_model::families::timeline::{TimelineDiagramModel, TimelineDirection, TimelineTask};
-use merman_model::{OperationControl, OperationControlResult, SourceSpan};
+use merman_model::operation::ModelMaterializationBudget;
+use merman_model::{OperationControl, OperationControlResult, OperationLedgerError, SourceSpan};
 
 #[derive(Debug, Clone, Copy)]
 pub enum TimelineSourceIssue<'source> {
@@ -55,32 +56,79 @@ struct TimelineDb {
     title: String,
     acc_title: String,
     acc_descr: String,
-    current_section: String,
     current_section_index: Option<usize>,
     sections: Vec<String>,
     tasks: Vec<TimelineTask>,
     next_id: i64,
+    task_budget: ModelMaterializationBudget,
 }
 
 impl TimelineDb {
-    fn add_section(&mut self, text: &str) {
-        self.current_section = text.to_string();
+    fn add_section(
+        &mut self,
+        text: &str,
+        control: &OperationControl,
+    ) -> Result<(), OperationLedgerError> {
+        self.task_budget
+            .charge(control, Some(1), Some(text.len()))?;
         self.current_section_index = Some(self.sections.len());
         self.sections.push(text.to_string());
+        Ok(())
     }
 
-    fn add_task(&mut self, period: &str) {
+    fn add_task(
+        &mut self,
+        period: &str,
+        events: &[TimelineSource<'_>],
+        control: &OperationControl,
+    ) -> Result<(), OperationLedgerError> {
+        self.charge_task_events(
+            Some(1),
+            self.current_section_index
+                .map_or(0, |index| self.sections[index].len())
+                .checked_mul(2)
+                .and_then(|bytes| bytes.checked_add(period.len())),
+            events,
+            control,
+        )?;
         let id = self.next_id;
         self.next_id += 1;
+        let section = self
+            .current_section_index
+            .map_or("", |index| self.sections[index].as_str());
         self.tasks.push(TimelineTask {
             id,
-            section: self.current_section.clone(),
+            section: section.to_owned(),
             section_index: self.current_section_index,
-            task_type: self.current_section.clone(),
+            task_type: section.to_owned(),
             task: period.to_string(),
             score: 0,
             events: Vec::new(),
         });
+        Ok(())
+    }
+
+    fn charge_task_events(
+        &mut self,
+        items: Option<usize>,
+        mut bytes: Option<usize>,
+        events: &[TimelineSource<'_>],
+        control: &OperationControl,
+    ) -> Result<(), OperationLedgerError> {
+        if self.task_budget.is_enabled() {
+            for (index, event) in events.iter().enumerate() {
+                if index.is_multiple_of(128) {
+                    control.checkpoint()?;
+                }
+                bytes = bytes.and_then(|bytes| bytes.checked_add(event.text.len()));
+            }
+            self.task_budget.charge(
+                control,
+                items.and_then(|items| items.checked_add(events.len())),
+                bytes,
+            )?;
+        }
+        Ok(())
     }
 
     fn add_events<'source>(
@@ -121,15 +169,18 @@ fn scan_timeline_events<'source>(
 
 /// Builds the model and reports borrowed observations in source order.
 ///
-/// Facts are optional, but issues are always reported. On cancellation there is no model.
+/// Facts are optional, but issues are always reported. Terminal failures return no model.
 pub fn parse_timeline_semantic_source_controlled<'source>(
     code: &'source str,
     capture_facts: bool,
     observe: &mut dyn FnMut(TimelineObservation<'source>),
     control: &OperationControl,
-) -> OperationControlResult<TimelineParsedSource> {
+) -> Result<TimelineParsedSource, OperationLedgerError> {
     control.checkpoint()?;
-    let mut db = TimelineDb::default();
+    let mut db = TimelineDb {
+        task_budget: ModelMaterializationBudget::new(control),
+        ..TimelineDb::default()
+    };
     let mut lines = LineCursor::new(code);
     let mut header_seen = false;
 
@@ -243,13 +294,16 @@ pub fn parse_timeline_semantic_source_controlled<'source>(
                     statement: SourceSpan::new(statement.start, value.end()),
                 }));
             }
-            db.add_section(value.text);
+            db.add_section(value.text, control)?;
             lines.resume_at(value.end());
             continue;
         }
 
         if statement.text.starts_with(':') {
             let parsed = scan_timeline_events(statement, &mut lines, control)?;
+            if !db.tasks.is_empty() {
+                db.charge_task_events(Some(0), Some(0), &parsed.events, control)?;
+            }
             db.add_events(parsed, statement, capture_facts, observe);
             continue;
         }
@@ -265,11 +319,12 @@ pub fn parse_timeline_semantic_source_controlled<'source>(
                 statement: statement.span(),
             }));
         }
-        db.add_task(parsed.period.text);
-
         if let TimelinePeriodSuffix::Events(events_source) = parsed.suffix {
             let events = scan_timeline_events(events_source, &mut lines, control)?;
+            db.add_task(parsed.period.text, &events.events, control)?;
             db.add_events(events, events_source, capture_facts, observe);
+        } else {
+            db.add_task(parsed.period.text, &[], control)?;
         }
     }
 
@@ -288,6 +343,84 @@ pub fn parse_timeline_semantic_source_controlled<'source>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use merman_model::resources::{InputResourceLimitId, InputResourcePolicy, ResourceProfile};
+
+    #[test]
+    fn timeline_admits_section_copies_and_inline_events_before_pushing_a_period() {
+        let policy = InputResourcePolicy::for_profile(ResourceProfile::Constrained)
+            .with_limit(InputResourceLimitId::MaxModelTextBytes, 9)
+            .unwrap();
+        let control = OperationControl::new().with_input_resource_policy(policy);
+        let mut db = TimelineDb {
+            task_budget: ModelMaterializationBudget::new(&control),
+            ..TimelineDb::default()
+        };
+        db.add_section("北", &control).unwrap();
+        let error = db
+            .add_task("Pay", &[TimelineSource::new("京", 0)], &control)
+            .unwrap_err();
+        assert!(
+            matches!(error, OperationLedgerError::ResourceLimitExceeded(error)
+            if error.id == "max_model_text_bytes" && error.requested == 15 && error.limit == 9)
+        );
+        assert!(db.tasks.is_empty());
+        assert_eq!(db.next_id, 0);
+
+        let parsed = parse_timeline_semantic_source_controlled(
+            "timeline\nsection Plan\nFirst: Go\nsection Plan\nSecond\n: Done\n",
+            false,
+            &mut |_| {},
+            &OperationControl::new(),
+        )
+        .unwrap();
+        for (index, task) in parsed.model.tasks.iter().enumerate() {
+            assert_eq!(
+                (
+                    task.section.as_str(),
+                    task.task_type.as_str(),
+                    task.section_index
+                ),
+                ("Plan", "Plan", Some(index))
+            );
+        }
+        assert_eq!(parsed.model.tasks[1].events, ["Done"]);
+    }
+
+    #[test]
+    fn timeline_charges_each_section_at_its_retained_size() {
+        use merman_model::SemanticDiagramModel;
+        use merman_model::resources::model_complexity_from_semantic_model;
+        let source = "timeline\nsection 北\nsection 京\n";
+        let parse = |source, control: &OperationControl| {
+            parse_timeline_semantic_source_controlled(source, false, &mut |_| {}, control)
+                .map(|parsed| SemanticDiagramModel::Timeline(parsed.model))
+        };
+        let control = OperationControl::new();
+        let full = model_complexity_from_semantic_model(&parse(source, &control).unwrap());
+        let empty = model_complexity_from_semantic_model(&parse("timeline\n", &control).unwrap());
+        assert_eq!(full.text_bytes - empty.text_bytes, "北京".len());
+        for (id, exact) in [
+            (InputResourceLimitId::MaxModelItems, 2),
+            (
+                InputResourceLimitId::MaxModelTextBytes,
+                full.text_bytes - empty.text_bytes,
+            ),
+        ] {
+            let policy = InputResourcePolicy::for_profile(ResourceProfile::Constrained)
+                .with_limit(id, exact)
+                .unwrap();
+            assert!(
+                parse(
+                    source,
+                    &OperationControl::new().with_input_resource_policy(policy)
+                )
+                .is_ok()
+            );
+            assert!(
+                matches!(parse(source, &OperationControl::new().with_input_resource_policy(policy.with_limit(id, exact - 1).unwrap())), Err(OperationLedgerError::ResourceLimitExceeded(error)) if error.id == id.as_str() && error.requested == exact as u64)
+            );
+        }
+    }
 
     #[test]
     fn timeline_source_builds_model_and_reports_recovery_in_order() {

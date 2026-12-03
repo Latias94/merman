@@ -2,6 +2,14 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(any(
+    feature = "diagram-pie",
+    feature = "diagram-quadrant-chart",
+    feature = "diagram-radar",
+    feature = "diagram-wardley"
+))]
+mod geometry_limits;
+
 #[cfg(feature = "diagram-pie")]
 #[doc(hidden)]
 pub mod pie;

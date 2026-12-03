@@ -6,6 +6,8 @@ use merman_render_core::{
     text::{DeterministicTextMeasurer, TextMeasurer},
 };
 
+use crate::geometry_limits::{nonnegative_svg_number, require_geometry, svg_number};
+
 use super::config::RadarLayoutSettings;
 use super::model::{
     RadarAxisLayout, RadarCurveLayout, RadarDiagramLayout, RadarGraticuleShapeLayout,
@@ -17,6 +19,7 @@ pub(super) const AXIS_LABEL_GAP: f64 = 4.0;
 pub(super) const LEGEND_SWATCH_SIZE: f64 = 12.0;
 pub(super) const LEGEND_TEXT_OFFSET: f64 = 16.0;
 const LEGEND_ROW_PITCH: f64 = 20.0;
+const MAX_TICKS: f64 = 32.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RadarLayoutWork {
@@ -85,18 +88,15 @@ struct RadarTicks {
 }
 
 impl RadarTicks {
-    fn new(value: f64) -> Self {
-        Self {
+    fn new(value: f64) -> Result<Self> {
+        require_geometry(
+            value.is_finite() && value <= MAX_TICKS,
+            "Radar ticks (expected a finite count up to 32)",
+        )?;
+        Ok(Self {
             value,
-            // JavaScript's `i < ticks` performs no iterations for NaN or negatives.
-            // Saturating positive infinity lets the work policy reject unbounded work
-            // without changing canonical model state. Source ticks are already <= 32.
-            iterations: if value > 0.0 {
-                value.ceil() as usize
-            } else {
-                0
-            },
-        }
+            iterations: value.max(0.0).ceil() as usize,
+        })
     }
 }
 
@@ -131,9 +131,13 @@ fn polar_xy(radius: f64, angle: f64) -> LayoutPoint {
     }
 }
 
-fn closed_round_curve_path(points: &[LayoutPoint], tension: f64) -> String {
+fn closed_round_curve_path(
+    points: &[LayoutPoint],
+    tension: f64,
+    (center_x, center_y): (f64, f64),
+) -> Result<String> {
     if points.is_empty() {
-        return String::new();
+        return Ok(String::new());
     }
     let mut out = String::new();
     let p0 = points[0].clone();
@@ -157,6 +161,20 @@ fn closed_round_curve_path(points: &[LayoutPoint], tension: f64) -> String {
             x: p2.x - (p3.x - p1.x) * tension,
             y: p2.y - (p3.y - p1.y) * tension,
         };
+        require_geometry(
+            [
+                (cp1.x, center_x, [p0.x, p1.x, p2.x]),
+                (cp1.y, center_y, [p0.y, p1.y, p2.y]),
+                (cp2.x, center_x, [p1.x, p2.x, p3.x]),
+                (cp2.y, center_y, [p1.y, p2.y, p3.y]),
+            ]
+            .into_iter()
+            .all(|(coordinate, center, inputs)| {
+                (svg_number(coordinate) && svg_number(center + coordinate))
+                    || inputs.into_iter().any(|input| !input.is_finite())
+            }),
+            "Radar curve control points",
+        )?;
 
         out.push_str(&format!(
             " C{},{} {},{} {},{}",
@@ -169,7 +187,7 @@ fn closed_round_curve_path(points: &[LayoutPoint], tension: f64) -> String {
         ));
     }
     out.push_str(" Z");
-    out
+    Ok(out)
 }
 
 /// Lays out a Radar model under the cumulative work meter owned by the render operation.
@@ -216,18 +234,44 @@ pub(super) fn layout_radar_geometry(
     let axis_label_factor = cfg.axis_label_factor;
     let curve_tension = cfg.curve_tension;
 
+    for (field, value) in [
+        ("Radar width", width),
+        ("Radar height", height),
+        ("Radar marginLeft", margin_left),
+        ("Radar marginRight", margin_right),
+        ("Radar marginTop", margin_top),
+        ("Radar marginBottom", margin_bottom),
+        ("Radar axisScaleFactor", axis_scale_factor),
+        ("Radar axisLabelFactor", axis_label_factor),
+    ] {
+        require_geometry(nonnegative_svg_number(value), field)?;
+    }
+    require_geometry(svg_number(curve_tension), "Radar curveTension")?;
+    let graticule = model.options.graticule.trim();
+    require_geometry(matches!(graticule, "circle" | "polygon"), "Radar graticule")?;
+
     let svg_width = width + margin_left + margin_right;
     let svg_height = height + margin_top + margin_bottom;
+    require_geometry(
+        svg_width > 0.0 && svg_height > 0.0 && svg_number(svg_width) && svg_number(svg_height),
+        "Radar viewport",
+    )?;
 
     let center_x = margin_left + width / 2.0;
     let center_y = margin_top + height / 2.0;
     let base_radius = (width / 2.0).min(height / 2.0);
     let radius = base_radius;
+    let axis_radius = base_radius * axis_scale_factor;
+    let axis_label_radius = base_radius * axis_label_factor;
+    require_geometry(
+        nonnegative_svg_number(axis_radius) && nonnegative_svg_number(axis_label_radius),
+        "Radar axis radii",
+    )?;
 
     let title_y = -center_y;
 
     let axis_count = model.axes.len();
-    let ticks = RadarTicks::new(model.options.ticks);
+    let ticks = RadarTicks::new(model.options.ticks)?;
     let layout_work = RadarLayoutWork::from_model(model, ticks.iterations, work_meter)?;
     work_meter.charge(layout_work.total())?;
     let mut axes: Vec<RadarAxisLayout> = Vec::new();
@@ -236,8 +280,19 @@ pub(super) fn layout_radar_geometry(
             work_meter.checkpoint(OperationPhase::Layout)?;
             let angle = -std::f64::consts::FRAC_PI_2
                 + (i as f64) * (std::f64::consts::TAU / (axis_count as f64));
-            let line = polar_xy(base_radius * axis_scale_factor, angle);
-            let label = polar_xy(base_radius * axis_label_factor, angle);
+            let line = polar_xy(axis_radius, angle);
+            let label = polar_xy(axis_label_radius, angle);
+            require_geometry(
+                [
+                    line.x + center_x,
+                    line.y + center_y,
+                    label.x + center_x,
+                    label.y + center_y,
+                ]
+                .into_iter()
+                .all(svg_number),
+                "Radar axis positions",
+            )?;
             axes.push(RadarAxisLayout {
                 label: axis.label.clone(),
                 angle,
@@ -250,35 +305,56 @@ pub(super) fn layout_radar_geometry(
     }
 
     let mut graticules: Vec<RadarGraticuleShapeLayout> = Vec::new();
-    if ticks.iterations > 0 {
-        for t in 1..=ticks.iterations {
-            work_meter.checkpoint(OperationPhase::Layout)?;
-            let r = base_radius * (t as f64) / ticks.value;
-            if model.options.graticule.trim() == "polygon" {
-                let points = if axis_count == 0 {
-                    Vec::new()
-                } else {
-                    let mut points = Vec::with_capacity(axis_count);
-                    for axis_index in 0..axis_count {
-                        work_meter.checkpoint(OperationPhase::Layout)?;
-                        let angle = -std::f64::consts::FRAC_PI_2
-                            + (axis_index as f64) * (std::f64::consts::TAU / (axis_count as f64));
-                        points.push(polar_xy(r, angle));
-                    }
-                    points
-                };
-                graticules.push(RadarGraticuleShapeLayout {
-                    kind: "polygon".to_string(),
-                    r: None,
-                    points,
-                });
+    for t in 1..=ticks.iterations {
+        work_meter.checkpoint(OperationPhase::Layout)?;
+        let radius = base_radius * (t as f64) / ticks.value;
+        let preserve_subnormal_overflow = ticks.value.is_subnormal() && !radius.is_finite();
+        require_geometry(
+            preserve_subnormal_overflow || nonnegative_svg_number(radius),
+            "Radar graticule radius",
+        )?;
+        if graticule == "polygon" {
+            let points = if axis_count == 0 {
+                Vec::new()
             } else {
-                graticules.push(RadarGraticuleShapeLayout {
-                    kind: "circle".to_string(),
-                    r: Some(r),
-                    points: Vec::new(),
-                });
-            }
+                let mut points = Vec::with_capacity(axis_count);
+                for axis_index in 0..axis_count {
+                    work_meter.checkpoint(OperationPhase::Layout)?;
+                    let angle = -std::f64::consts::FRAC_PI_2
+                        + (axis_index as f64) * (std::f64::consts::TAU / (axis_count as f64));
+                    let point = polar_xy(radius, angle);
+                    require_geometry(
+                        preserve_subnormal_overflow
+                            || (svg_number(center_x + point.x) && svg_number(center_y + point.y)),
+                        "Radar graticule bounds",
+                    )?;
+                    points.push(point);
+                }
+                points
+            };
+            graticules.push(RadarGraticuleShapeLayout {
+                kind: "polygon".to_string(),
+                r: None,
+                points,
+            });
+        } else {
+            require_geometry(
+                preserve_subnormal_overflow
+                    || [
+                        center_x - radius,
+                        center_x + radius,
+                        center_y - radius,
+                        center_y + radius,
+                    ]
+                    .into_iter()
+                    .all(svg_number),
+                "Radar graticule bounds",
+            )?;
+            graticules.push(RadarGraticuleShapeLayout {
+                kind: "circle".to_string(),
+                r: Some(radius),
+                points: Vec::new(),
+            });
         }
     }
 
@@ -310,13 +386,19 @@ pub(super) fn layout_radar_geometry(
                 let angle = -std::f64::consts::FRAC_PI_2
                     + (i as f64) * (std::f64::consts::TAU / (axis_count as f64));
                 let radius = relative_radius(entry, min_value, max_value, base_radius);
+                let nonfinite_source =
+                    !entry.is_finite() || !min_value.is_finite() || !max_value.is_finite();
+                require_geometry(
+                    nonnegative_svg_number(radius) || (nonfinite_source && !radius.is_finite()),
+                    "Radar projected curve radius",
+                )?;
                 points.push(polar_xy(radius, angle));
             }
         }
-        let path_d = if model.options.graticule.trim() == "polygon" {
+        let path_d = if graticule == "polygon" {
             String::new()
         } else {
-            closed_round_curve_path(&points, curve_tension)
+            closed_round_curve_path(&points, curve_tension, (center_x, center_y))?
         };
         curves.push(RadarCurveLayout {
             label: curve.label.clone(),
@@ -409,6 +491,12 @@ pub(super) fn fit_radar_legend(
             .measure_svg_raw_text_hanging_bbox_y_offset_px(&item.label, &legend_style)
             .filter(|value| value.is_finite())
             .unwrap_or(-legend_style.font_size / 4.0);
+        require_geometry(
+            nonnegative_svg_number(metrics.width)
+                && nonnegative_svg_number(metrics.height)
+                && svg_number(offset),
+            "Radar legend text measurement",
+        )?;
         ink_top = ink_top.min(offset);
         ink_bottom = ink_bottom.max(offset + metrics.height);
         ink_width = ink_width.max(LEGEND_TEXT_OFFSET + metrics.width);
@@ -428,10 +516,14 @@ pub(super) fn fit_radar_legend(
         for shape in &layout.graticules {
             meter.charge(shape.points.len().max(1))?;
             if let Some(radius) = shape.r {
-                plot_right = plot_right.max(radius);
+                if svg_number(radius) {
+                    plot_right = plot_right.max(radius);
+                }
             } else {
                 for point in &shape.points {
-                    plot_right = plot_right.max(point.x);
+                    if svg_number(point.x) {
+                        plot_right = plot_right.max(point.x);
+                    }
                 }
             }
         }
@@ -457,13 +549,15 @@ pub(super) fn fit_radar_legend(
         item.x = x;
         item.y = y + index as f64 * row_pitch;
     }
-    layout.svg_width = layout
-        .svg_width
-        .max(center_x + x + ink_width + AXIS_LABEL_GAP);
     let last_y = y + (layout.legend_items.len() - 1) as f64 * row_pitch;
-    layout.svg_height = layout
-        .svg_height
-        .max(center_y + last_y + ink_bottom + AXIS_LABEL_GAP);
+    let right = center_x + x + ink_width + AXIS_LABEL_GAP;
+    let bottom = center_y + last_y + ink_bottom + AXIS_LABEL_GAP;
+    require_geometry(
+        [x, y, last_y, right, bottom].into_iter().all(svg_number),
+        "Radar legend bounds",
+    )?;
+    layout.svg_width = layout.svg_width.max(right);
+    layout.svg_height = layout.svg_height.max(bottom);
     if let Some(bounds) = &mut layout.bounds {
         bounds.max_x = layout.svg_width;
         bounds.max_y = layout.svg_height;
@@ -613,7 +707,7 @@ mod tests {
     }
 
     #[test]
-    fn radar_programmatic_nonfinite_numbers_propagate_through_layout() {
+    fn radar_preserves_nonfinite_curve_geometry_from_source_numbers() {
         for (entry, min, max) in [
             (f64::NAN, 0.0, None),
             (1.0, f64::NEG_INFINITY, Some(3.0)),
@@ -624,14 +718,20 @@ mod tests {
             model.curves[0].entries[0] = entry;
             model.options.min = min;
             model.options.max = max;
-            let layout = layout_radar_diagram_typed(&model, &json!({})).unwrap();
-            assert!(
-                layout.curves[0]
-                    .points
-                    .iter()
-                    .all(|point| point.x.is_nan() && point.y.is_nan())
-            );
-            assert!(layout.curves[0].path_d.starts_with("MNaN,NaN CNaN,NaN"));
+            for graticule in ["circle", "polygon"] {
+                model.options.graticule = graticule.to_owned();
+                let layout = layout_radar_diagram_typed(&model, &json!({})).unwrap();
+                let curve = &layout.curves[0];
+                assert!(
+                    curve
+                        .points
+                        .iter()
+                        .all(|point| point.x.is_nan() && point.y.is_nan())
+                );
+                if graticule == "circle" {
+                    assert!(curve.path_d.starts_with("MNaN,NaN CNaN,NaN"));
+                }
+            }
         }
     }
 
@@ -641,7 +741,7 @@ mod tests {
             for (ticks, radii) in [
                 (2.0, vec![150.0, 300.0]),
                 (2.5, vec![120.0, 240.0, 360.0]),
-                (0.5, vec![600.0]),
+                (0.1, vec![3000.0]),
                 (0.0, Vec::new()),
             ] {
                 let mut model = radar_model_with_entries(&[&[1, 2, 3]]);
@@ -664,14 +764,74 @@ mod tests {
     }
 
     #[test]
-    fn radar_nonpositive_or_nan_typed_ticks_do_not_generate_iterations() {
-        for value in [0.0, -0.0, -1.0, -0.5, f64::NAN, f64::NEG_INFINITY] {
-            let ticks = RadarTicks::new(value);
-            assert_eq!(ticks.iterations, 0, "{value}");
-            assert_eq!(ticks.value.to_bits(), value.to_bits());
+    fn radar_rejects_fractional_graticules_with_unrepresentable_radii_or_bounds() {
+        let mut model = radar_model_with_entries(&[]);
+        model.axes.push(RadarAxis {
+            name: "D".into(),
+            label: "D".into(),
+        });
+        model.options.show_legend = false;
+        for graticule in ["circle", "polygon"] {
+            model.options.graticule = graticule.into();
+            for (size, ticks, field) in [
+                (1e38, 0.1, "Radar graticule radius"),
+                (3e38, 1.5, "Radar graticule bounds"),
+            ] {
+                model.options.ticks = ticks;
+                let config = json!({"radar": {"width": size, "height": size}});
+                let result = layout_radar_diagram_typed(&model, &config);
+                assert!(
+                    matches!(result, Err(Error::InvalidModel { message }) if message.contains(field)),
+                    "{graticule}, size={size}, ticks={ticks}: expected {field} error"
+                );
+            }
         }
-        assert_eq!(RadarTicks::new(u64::MAX as f64).iterations, usize::MAX);
-        assert_eq!(RadarTicks::new(f64::INFINITY).iterations, usize::MAX);
+    }
+
+    #[test]
+    fn radar_tick_counts_remain_bounded() {
+        for value in [f64::NAN, f64::NEG_INFINITY, f64::INFINITY, 1e308, 32.1] {
+            assert!(
+                matches!(RadarTicks::new(value), Err(Error::InvalidModel { .. })),
+                "{value}"
+            );
+        }
+        assert_eq!(RadarTicks::new(-1e308).unwrap().iterations, 0);
+        assert_eq!(RadarTicks::new(0.0).unwrap().iterations, 0);
+        assert_eq!(RadarTicks::new(0.1).unwrap().iterations, 1);
+        assert_eq!(RadarTicks::new(32.0).unwrap().iterations, 32);
+    }
+
+    #[test]
+    fn radar_rejects_invalid_dimensions_and_unrepresentable_control_points() {
+        let model = radar_model_with_entries(&[&[1, 2, 3]]);
+        for (field, value, error_field) in [
+            ("curveTension", 1e308, "curveTension"),
+            ("curveTension", 1e38, "curve control points"),
+            ("width", -1.0, "width"),
+            ("height", -1.0, "height"),
+            ("marginTop", -1.0, "marginTop"),
+        ] {
+            let result = layout_radar_diagram_typed(&model, &json!({"radar": {(field): value}}));
+            assert!(
+                matches!(result, Err(Error::InvalidModel { message }) if message.contains(error_field))
+            );
+        }
+    }
+
+    #[test]
+    fn radar_rejects_control_points_that_overflow_after_translation() {
+        let mut model = radar_model_with_entries(&[&[1, 1, 1, 1]]);
+        model.axes.push(RadarAxis {
+            name: "D".to_owned(),
+            label: "D".to_owned(),
+        });
+        model.options.show_legend = false;
+        let config = json!({"radar": {"width": 3.2e38, "height": 3.2e38, "curveTension": 1.0}});
+        let result = layout_radar_diagram_typed(&model, &config);
+        assert!(
+            matches!(result, Err(Error::InvalidModel { message }) if message.contains("curve control points"))
+        );
     }
 
     #[test]
@@ -805,20 +965,16 @@ mod tests {
 
     #[test]
     fn radar_unbounded_typed_tick_counts_are_rejected_without_rewriting_the_model() {
-        let limits = RenderResourcePolicy::unbounded_for_trusted_input()
-            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 1)
-            .unwrap();
-
         for ticks in [u64::MAX as f64, f64::INFINITY] {
             let mut model = RadarDiagramModel::default();
             model.options.ticks = ticks;
-            let error = layout_radar_diagram_typed_with_resource_policy(&model, &json!({}), limits)
-                .unwrap_err();
-            let Error::ResourceLimitExceeded(error) = error else {
-                panic!("expected resource limit error");
-            };
-            assert_eq!(error.limit, "max_layout_work_units");
-            assert_eq!(error.actual, usize::MAX);
+            let meter =
+                OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+            let result = layout_radar_diagram_typed_with_work_meter(&model, &json!({}), &meter);
+            assert!(
+                matches!(result, Err(Error::InvalidModel { message }) if message.contains("ticks"))
+            );
+            assert_eq!(meter.used(), 0);
             assert_eq!(model.options.ticks.to_bits(), ticks.to_bits());
         }
     }

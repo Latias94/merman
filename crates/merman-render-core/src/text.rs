@@ -8,11 +8,13 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(feature = "text-layout")]
 mod common_dimensions;
-#[cfg(all(feature = "text-layout", feature = "svg-output"))]
-pub use common_dimensions::measure_mermaid_text_dimensions_with_checkpoint;
 #[cfg(feature = "text-layout")]
 pub use common_dimensions::{
     MERMAID_CREATE_TEXT_DEFAULT_WIDTH_PX, MermaidTextDimensions, measure_mermaid_text_dimensions,
+};
+#[cfg(all(feature = "text-layout", feature = "svg-output"))]
+pub use common_dimensions::{
+    measure_mermaid_padded_text_width, measure_mermaid_text_dimensions_with_checkpoint,
 };
 #[cfg(feature = "text-layout")]
 mod create_text;
@@ -72,9 +74,15 @@ pub use svg_metrics::{
     svg_text_vertical_extents_px, svg_title_bbox_vertical_extents_px,
     svg_wrapped_first_line_bbox_height_px,
 };
+#[cfg(all(feature = "text-layout", feature = "svg-output", feature = "svg-parse"))]
+#[doc(hidden)]
+pub use svg_word_wrap::wrap_class_svg_type_lines;
 #[cfg(all(feature = "text-layout", feature = "svg-output"))]
 #[doc(hidden)]
-pub use svg_word_wrap::flowchart_wrap_svg_source_word_lines;
+pub use svg_word_wrap::{
+    flowchart_wrap_svg_source_word_lines, has_builtin_svg_computed_length,
+    svg_computed_length_fits, svg_computed_length_split_prefix, wrap_class_svg_plain_text,
+};
 #[cfg(all(feature = "text-layout", feature = "svg-output"))]
 pub use wrap::wrap_label_like_mermaid_lines_with_checkpoint;
 #[cfg(feature = "text-layout")]

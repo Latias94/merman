@@ -42,6 +42,10 @@ pub fn prepare_wardley_diagram(
     measurer: &dyn TextMeasurer,
 ) -> Result<(WardleyDiagramLayout, WardleyStyle)> {
     let style = WardleyStyle::resolve(config, native);
+    crate::geometry_limits::require_geometry(
+        crate::geometry_limits::nonnegative_svg_number(style.paint_binding().connector_width),
+        "Wardley connector stroke width",
+    )?;
     let mut annotation_style = None;
     let mut measure_annotation = |text: &str, font_size, measurement| {
         let text_style = annotation_style.get_or_insert_with(|| TextStyle {
@@ -69,7 +73,7 @@ pub fn prepare_wardley_diagram(
         &mut measure_annotation,
     )?;
     if style.is_native() {
-        geometry::fit_native_geometry(model, &mut layout, &style, measurer, measure_annotation);
+        geometry::fit_native_geometry(model, &mut layout, &style, measurer, measure_annotation)?;
     }
     Ok((layout, style))
 }

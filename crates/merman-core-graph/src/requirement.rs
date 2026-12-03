@@ -6,10 +6,37 @@ use merman_model::families::requirement::{
     RequirementRelationship,
 };
 use merman_model::text::is_ecmascript_whitespace;
-use merman_model::{OperationControl, OperationControlResult, SourceSpan};
-use std::collections::{BTreeMap, HashMap};
+use merman_model::{OperationCancelled, OperationControl, OperationControlResult, SourceSpan};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 type SyntaxResult<T> = Result<T, String>;
+type StatementResult<T> = Result<T, StatementError>;
+
+#[derive(Debug)]
+enum StatementError {
+    Syntax(String),
+    Cancelled(OperationCancelled),
+}
+
+impl From<String> for StatementError {
+    fn from(error: String) -> Self {
+        Self::Syntax(error)
+    }
+}
+
+impl From<OperationCancelled> for StatementError {
+    fn from(error: OperationCancelled) -> Self {
+        Self::Cancelled(error)
+    }
+}
+
+fn list_checkpoint(control: &OperationControl, index: usize) -> OperationControlResult<()> {
+    if index.is_multiple_of(128) {
+        control.checkpoint()?;
+    }
+    Ok(())
+}
 
 #[derive(Debug)]
 pub struct RequirementSourceIssue {
@@ -117,9 +144,9 @@ pub enum RequirementEntityKind {
 #[cfg(feature = "editor-facts")]
 impl RequirementEntities<'_> {
     pub fn get(&self, name: &str) -> Option<RequirementEntityKind> {
-        if self.0.requirements.contains_key(name) {
+        if self.0.requirement_index.contains_key(name) {
             Some(RequirementEntityKind::Requirement)
-        } else if self.0.elements.contains_key(name) {
+        } else if self.0.element_index.contains_key(name) {
             Some(RequirementEntityKind::Element)
         } else {
             None
@@ -161,18 +188,27 @@ impl ElementBuilder {
     }
 }
 
-#[derive(Debug, Default, Clone)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum StyleTarget {
+    Requirement(usize),
+    Element(usize),
+}
+
+struct ClassDefinition {
+    class: RequirementClass,
+    cost: StyleCost,
+}
+
 struct RequirementDb {
     direction: String,
     relations: Vec<RequirementRelationship>,
 
-    requirements: HashMap<String, RequirementNode>,
-    requirement_order: Vec<String>,
-
-    elements: HashMap<String, RequirementElement>,
-    element_order: Vec<String>,
-
-    classes: HashMap<String, RequirementClass>,
+    requirements: Vec<RequirementNode>,
+    requirement_index: HashMap<String, usize>,
+    elements: Vec<RequirementElement>,
+    element_index: HashMap<String, usize>,
+    classes: HashMap<String, ClassDefinition>,
+    class_members: HashMap<Cow<'static, str>, HashSet<StyleTarget>>,
 }
 
 impl RequirementDb {
@@ -180,11 +216,12 @@ impl RequirementDb {
         Self {
             direction: "TB".to_string(),
             relations: Vec::new(),
-            requirements: HashMap::new(),
-            requirement_order: Vec::new(),
-            elements: HashMap::new(),
-            element_order: Vec::new(),
+            requirements: Vec::new(),
+            requirement_index: HashMap::new(),
+            elements: Vec::new(),
+            element_index: HashMap::new(),
             classes: HashMap::new(),
+            class_members: HashMap::new(),
         }
     }
 
@@ -193,40 +230,38 @@ impl RequirementDb {
     }
 
     fn add_requirement(&mut self, name: &str, requirement_type: &str, b: RequirementBuilder) {
-        if self.requirements.contains_key(name) {
+        if self.requirement_index.contains_key(name) {
             return;
         }
-        self.requirement_order.push(name.to_string());
-        self.requirements.insert(
-            name.to_string(),
-            RequirementNode {
-                name: name.to_string(),
-                node_type: requirement_type.to_string(),
-                requirement_id: b.requirement_id,
-                text: b.text,
-                risk: b.risk,
-                verify_method: b.verify_method,
-                css_styles: Vec::new(),
-                classes: vec!["default".to_string()],
-            },
-        );
+        let index = self.requirements.len();
+        self.requirement_index.insert(name.to_string(), index);
+        self.add_default_class_member(StyleTarget::Requirement(index));
+        self.requirements.push(RequirementNode {
+            name: name.to_string(),
+            node_type: requirement_type.to_string(),
+            requirement_id: b.requirement_id,
+            text: b.text,
+            risk: b.risk,
+            verify_method: b.verify_method,
+            css_styles: Vec::new(),
+            classes: vec!["default".to_string()],
+        });
     }
 
     fn add_element(&mut self, name: &str, b: ElementBuilder) {
-        if self.elements.contains_key(name) {
+        if self.element_index.contains_key(name) {
             return;
         }
-        self.element_order.push(name.to_string());
-        self.elements.insert(
-            name.to_string(),
-            RequirementElement {
-                name: name.to_string(),
-                element_type: b.element_type,
-                doc_ref: b.doc_ref,
-                css_styles: Vec::new(),
-                classes: vec!["default".to_string()],
-            },
-        );
+        let index = self.elements.len();
+        self.element_index.insert(name.to_string(), index);
+        self.add_default_class_member(StyleTarget::Element(index));
+        self.elements.push(RequirementElement {
+            name: name.to_string(),
+            element_type: b.element_type,
+            doc_ref: b.doc_ref,
+            css_styles: Vec::new(),
+            classes: vec!["default".to_string()],
+        });
     }
 
     fn add_relationship(&mut self, relationship_type: &str, src: &str, dst: &str) {
@@ -237,132 +272,307 @@ impl RequirementDb {
         });
     }
 
-    fn set_css_style(&mut self, ids: &[String], styles: &[String]) {
-        for id in ids {
-            let node_req = self.requirements.get_mut(id);
-            if let Some(node) = node_req {
-                push_styles(&mut node.css_styles, styles);
-                continue;
-            }
-            let node_el = self.elements.get_mut(id);
-            if let Some(node) = node_el {
-                push_styles(&mut node.css_styles, styles);
-                continue;
-            }
-        }
+    fn style_target(&self, id: &str) -> Option<StyleTarget> {
+        self.requirement_index
+            .get(id)
+            .copied()
+            .map(StyleTarget::Requirement)
+            .or_else(|| {
+                self.element_index
+                    .get(id)
+                    .copied()
+                    .map(StyleTarget::Element)
+            })
     }
 
-    fn set_class(&mut self, ids: &[String], class_names: &[String]) {
-        for id in ids {
-            if let Some(node) = self.requirements.get_mut(id) {
-                for cls in class_names {
-                    node.classes.push(cls.clone());
-                    if let Some(def) = self.classes.get(cls) {
-                        node.css_styles.extend(def.styles.iter().cloned());
-                    }
-                }
-                continue;
-            }
-            if let Some(node) = self.elements.get_mut(id) {
-                for cls in class_names {
-                    node.classes.push(cls.clone());
-                    if let Some(def) = self.classes.get(cls) {
-                        node.css_styles.extend(def.styles.iter().cloned());
-                    }
-                }
-            }
-        }
+    fn add_default_class_member(&mut self, target: StyleTarget) {
+        self.class_members
+            .entry(Cow::Borrowed("default"))
+            .or_default()
+            .insert(target);
     }
 
-    fn define_class(&mut self, ids: &[String], styles: &[String]) {
-        for id in ids {
-            let style_class =
-                self.classes
-                    .entry(id.to_string())
-                    .or_insert_with(|| RequirementClass {
-                        id: id.to_string(),
-                        styles: Vec::new(),
-                        text_styles: Vec::new(),
-                    });
-
-            for s in styles {
-                if s.contains("color") {
-                    let new_style = s.replacen("fill", "bgFill", 1);
-                    style_class.text_styles.push(new_style);
-                }
-                style_class.styles.push(s.clone());
-            }
-
-            for req_name in &self.requirement_order {
-                if let Some(req) = self.requirements.get_mut(req_name)
-                    && req.classes.iter().any(|c| c == id)
-                {
-                    req.css_styles.extend(
-                        styles
-                            .iter()
-                            .flat_map(|s| s.split(','))
-                            .map(|s| s.to_string()),
-                    );
-                }
-            }
-            for el_name in &self.element_order {
-                if let Some(el) = self.elements.get_mut(el_name)
-                    && el.classes.iter().any(|c| c == id)
-                {
-                    el.css_styles.extend(
-                        styles
-                            .iter()
-                            .flat_map(|s| s.split(','))
-                            .map(|s| s.to_string()),
-                    );
-                }
-            }
-        }
-    }
-
-    fn to_render_model(
-        &self,
+    fn into_render_model(
+        self,
         acc_title: Option<String>,
         acc_descr: Option<String>,
-    ) -> RequirementDiagramModel {
-        let requirements = self
-            .requirement_order
-            .iter()
-            .filter_map(|k| self.requirements.get(k))
-            .cloned()
-            .collect::<Vec<_>>();
-
-        let elements = self
-            .element_order
-            .iter()
-            .filter_map(|k| self.elements.get(k))
-            .cloned()
-            .collect::<Vec<_>>();
-
+        control: &OperationControl,
+    ) -> OperationControlResult<RequirementDiagramModel> {
         let mut classes = BTreeMap::new();
-        for (k, c) in &self.classes {
-            classes.insert(k.clone(), c.clone());
+        for (index, (id, definition)) in self.classes.into_iter().enumerate() {
+            list_checkpoint(control, index)?;
+            classes.insert(id, definition.class);
         }
-
-        RequirementDiagramModel {
+        Ok(RequirementDiagramModel {
             acc_title,
             acc_descr,
-            direction: self.direction.clone(),
-            requirements,
-            elements,
-            relationships: self.relations.clone(),
+            direction: self.direction,
+            requirements: self.requirements,
+            elements: self.elements,
+            relationships: self.relations,
             classes,
+        })
+    }
+}
+
+fn target_styles<'a>(
+    requirements: &'a mut [RequirementNode],
+    elements: &'a mut [RequirementElement],
+    target: StyleTarget,
+) -> (&'a mut Vec<String>, &'a mut Vec<String>) {
+    match target {
+        StyleTarget::Requirement(index) => {
+            let node = &mut requirements[index];
+            (&mut node.classes, &mut node.css_styles)
+        }
+        StyleTarget::Element(index) => {
+            let node = &mut elements[index];
+            (&mut node.classes, &mut node.css_styles)
         }
     }
 }
 
-fn push_styles(out: &mut Vec<String>, styles: &[String]) {
-    for s in styles {
-        if s.contains(',') {
-            out.extend(s.split(',').map(|p| p.to_string()));
-        } else {
-            out.push(s.to_string());
+#[derive(Debug)]
+enum StyleReplayError {
+    Cancelled(OperationCancelled),
+    Limit(&'static str, usize),
+}
+
+impl From<OperationCancelled> for StyleReplayError {
+    fn from(error: OperationCancelled) -> Self {
+        Self::Cancelled(error)
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct StyleCost {
+    items: usize,
+    bytes: usize,
+}
+
+impl StyleCost {
+    fn string(bytes: usize) -> Self {
+        Self { items: 1, bytes }
+    }
+
+    fn checked(items: Option<usize>, bytes: Option<usize>) -> Result<Self, StyleReplayError> {
+        const MAX_ITEMS: usize = 200_000;
+        const MAX_BYTES: usize = 16 * 1024 * 1024;
+        Ok(Self {
+            items: items
+                .filter(|&items| items <= MAX_ITEMS)
+                .ok_or(StyleReplayError::Limit("items", MAX_ITEMS))?,
+            bytes: bytes
+                .filter(|&bytes| bytes <= MAX_BYTES)
+                .ok_or(StyleReplayError::Limit("UTF-8 bytes", MAX_BYTES))?,
+        })
+    }
+
+    fn add(self, other: Self) -> Result<Self, StyleReplayError> {
+        Self::checked(
+            self.items.checked_add(other.items),
+            self.bytes.checked_add(other.bytes),
+        )
+    }
+
+    fn repeat(self, copies: usize) -> Result<Self, StyleReplayError> {
+        Self::checked(
+            self.items.checked_mul(copies),
+            self.bytes.checked_mul(copies),
+        )
+    }
+}
+
+struct StyleReplay<'a> {
+    control: &'a OperationControl,
+    used: StyleCost,
+}
+
+impl StyleReplay<'_> {
+    fn append<'a>(
+        &self,
+        target: &mut Vec<String>,
+        styles: impl Iterator<Item = &'a str>,
+    ) -> OperationControlResult<()> {
+        for (index, style) in styles.enumerate() {
+            list_checkpoint(self.control, index)?;
+            target.push(style.to_owned());
         }
+        Ok(())
+    }
+
+    fn cost(&self, styles: &ParsedRequirementStyles<'_>) -> Result<StyleCost, StyleReplayError> {
+        let mut cost = StyleCost::default();
+        for style in styles.values(self.control) {
+            cost = cost.add(StyleCost::string(style?.len()))?;
+        }
+        Ok(cost)
+    }
+
+    fn set_css_style(
+        &mut self,
+        db: &mut RequirementDb,
+        ids: &[ParsedRequirementId],
+        styles: &ParsedRequirementStyles<'_>,
+    ) -> Result<(), StyleReplayError> {
+        let mut admitted: Option<(StyleCost, Vec<&str>)> = None;
+        for (index, id) in ids.iter().enumerate() {
+            list_checkpoint(self.control, index)?;
+            if let Some(target) = db.style_target(&id.value) {
+                let values = match &mut admitted {
+                    Some((cost, values)) => {
+                        self.used = self.used.add(*cost)?;
+                        values
+                    }
+                    None => {
+                        let cost = self.cost(styles)?;
+                        self.used = self.used.add(cost)?;
+                        let values = styles
+                            .values(self.control)
+                            .collect::<OperationControlResult<_>>()?;
+                        &mut admitted.insert((cost, values)).1
+                    }
+                };
+                let (_, css) = target_styles(&mut db.requirements, &mut db.elements, target);
+                self.append(css, values.iter().copied())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn set_class(
+        &mut self,
+        db: &mut RequirementDb,
+        ids: &[ParsedRequirementId],
+        class_names: &[ParsedRequirementId],
+    ) -> Result<(), StyleReplayError> {
+        for (index, id) in ids.iter().enumerate() {
+            list_checkpoint(self.control, index)?;
+            let Some(target) = db.style_target(&id.value) else {
+                continue;
+            };
+            for (index, class) in class_names.iter().enumerate() {
+                list_checkpoint(self.control, index)?;
+                let class = class.value.as_str();
+                let definition = db.classes.get(class);
+                let members = db.class_members.get_mut(class);
+                let class_cost = StyleCost::string(class.len());
+                let mut cost =
+                    class_cost.add(definition.map_or(StyleCost::default(), |def| def.cost))?;
+                if members.is_none() {
+                    cost = cost.add(class_cost)?;
+                }
+                self.used = self.used.add(cost)?;
+                let (classes, css) = target_styles(&mut db.requirements, &mut db.elements, target);
+                classes.push(class.to_owned());
+                if let Some(definition) = definition {
+                    self.append(css, definition.class.styles.iter().map(String::as_str))?;
+                }
+                if let Some(members) = members {
+                    members.insert(target);
+                } else {
+                    db.class_members
+                        .insert(Cow::Owned(class.to_owned()), HashSet::from([target]));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn admit_class_definition(
+        &mut self,
+        db: &RequirementDb,
+        ids: &[ParsedRequirementId],
+        styles: &ParsedRequirementStyles<'_>,
+    ) -> Result<StyleCost, StyleReplayError> {
+        let mut used = self.used;
+        let mut new_ids = HashSet::new();
+        let mut copies = 0usize;
+        for (index, id) in ids.iter().enumerate() {
+            list_checkpoint(self.control, index)?;
+            let id = id.value.as_str();
+            let members = db.class_members.get(id).map_or(0, HashSet::len);
+            copies = StyleCost::checked(
+                copies
+                    .checked_add(members)
+                    .and_then(|count| count.checked_add(1)),
+                Some(0),
+            )?
+            .items;
+            if !db.classes.contains_key(id) && !new_ids.contains(id) {
+                used = used.add(StyleCost::string(id.len()).repeat(2)?)?;
+                new_ids.insert(id);
+            }
+        }
+
+        let mut cost = StyleCost::default();
+        for style in styles.values(self.control) {
+            let style = style?;
+            let entry_cost = StyleCost::string(style.len());
+            used = used.add(entry_cost.repeat(copies)?)?;
+            if style.contains("color") {
+                let bytes = style.len().checked_add(if style.contains("fill") {
+                    "bgFill".len() - "fill".len()
+                } else {
+                    0
+                });
+                let text_cost = StyleCost::checked(Some(1), bytes)?;
+                used = used.add(text_cost.repeat(ids.len())?)?;
+            }
+            cost = cost.add(entry_cost)?;
+        }
+        self.used = used;
+        Ok(cost)
+    }
+
+    fn define_class(
+        &mut self,
+        db: &mut RequirementDb,
+        ids: &[ParsedRequirementId],
+        styles: &ParsedRequirementStyles<'_>,
+    ) -> Result<(), StyleReplayError> {
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let cost = self.admit_class_definition(db, ids, styles)?;
+        let values = styles
+            .values(self.control)
+            .collect::<OperationControlResult<Vec<_>>>()?;
+        for (index, id) in ids.iter().enumerate() {
+            list_checkpoint(self.control, index)?;
+            let id = &id.value;
+            let members = db.class_members.get(id.as_str());
+            let definition =
+                db.classes
+                    .entry(id.clone())
+                    .or_insert_with_key(|id| ClassDefinition {
+                        class: RequirementClass {
+                            id: id.clone(),
+                            styles: Vec::new(),
+                            text_styles: Vec::new(),
+                        },
+                        cost: StyleCost::default(),
+                    });
+            definition.cost = definition.cost.add(cost)?;
+            for (index, &style) in values.iter().enumerate() {
+                list_checkpoint(self.control, index)?;
+                definition.class.styles.push(style.to_owned());
+                if style.contains("color") {
+                    definition
+                        .class
+                        .text_styles
+                        .push(style.replacen("fill", "bgFill", 1));
+                }
+            }
+            if let Some(members) = members {
+                for (index, &target) in members.iter().enumerate() {
+                    list_checkpoint(self.control, index)?;
+                    let (_, css) = target_styles(&mut db.requirements, &mut db.elements, target);
+                    self.append(css, values.iter().copied())?;
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -446,6 +656,42 @@ fn parse_requirement_source(
     let mut direction_lookahead = RequirementDirectionLookahead::default();
     let mut saw_header = false;
     let mut first_error = None;
+    let mut styles = StyleReplay {
+        control,
+        used: StyleCost::default(),
+    };
+
+    macro_rules! replay {
+        ($result:expr, $raw:expr, $line_start:expr) => {
+            match $result {
+                Ok(()) => {}
+                Err(StyleReplayError::Cancelled(error)) => return Err(error),
+                Err(StyleReplayError::Limit(unit, maximum)) => {
+                    first_error.get_or_insert_with(|| RequirementSourceIssue::exact(
+                        format!("Requirement style expansion exceeds pre-admission limit of {maximum} {unit}"),
+                        requirement_statement_span($raw, $line_start),
+                    ));
+                    break;
+                }
+            }
+        };
+    }
+
+    macro_rules! parse_statement {
+        ($result:expr, $raw:expr, $line_start:expr) => {
+            match $result {
+                Ok(statement) => statement,
+                Err(StatementError::Cancelled(error)) => return Err(error),
+                Err(StatementError::Syntax(error)) => {
+                    first_error.get_or_insert(RequirementSourceIssue::exact(
+                        error,
+                        requirement_statement_span($raw, $line_start),
+                    ));
+                    continue;
+                }
+            }
+        };
+    }
 
     while let Some((raw, line_start)) = lines.next_line() {
         control.checkpoint()?;
@@ -568,16 +814,11 @@ fn parse_requirement_source(
             continue;
         }
 
-        let requirement_open = match parse_requirement_def_open(t, statement_start) {
-            Ok(open) => open,
-            Err(error) => {
-                first_error.get_or_insert(RequirementSourceIssue::exact(
-                    error,
-                    requirement_statement_span(raw, line_start),
-                ));
-                continue;
-            }
-        };
+        let requirement_open = parse_statement!(
+            parse_requirement_def_open(t, statement_start, control),
+            raw,
+            line_start
+        );
         if let Some(RequirementDefOpen {
             name,
             requirement_type: ty,
@@ -595,7 +836,7 @@ fn parse_requirement_source(
                     name.selection,
                 );
                 if let Some(classes) = &classes {
-                    emit_ids(observe, classes, RequirementFieldKind::Class, span);
+                    emit_ids(observe, classes, RequirementFieldKind::Class, span, control)?;
                 }
             }
             let body = parse_requirement_body(
@@ -609,22 +850,21 @@ fn parse_requirement_source(
                 first_error.get_or_insert(error);
             }
             db.add_requirement(&name.value, &ty, body.value);
-            if let Some(classes) = classes.as_ref().map(ParsedRequirementIdList::values) {
-                db.set_class(std::slice::from_ref(&name.value), &classes);
+            if let Some(classes) = classes {
+                replay!(
+                    styles.set_class(&mut db, std::slice::from_ref(&name), &classes.items),
+                    raw,
+                    line_start
+                );
             }
             continue;
         }
 
-        let element_open = match parse_element_def_open(t, statement_start) {
-            Ok(open) => open,
-            Err(error) => {
-                first_error.get_or_insert(RequirementSourceIssue::exact(
-                    error,
-                    requirement_statement_span(raw, line_start),
-                ));
-                continue;
-            }
-        };
+        let element_open = parse_statement!(
+            parse_element_def_open(t, statement_start, control),
+            raw,
+            line_start
+        );
         if let Some(ElementDefOpen { name, classes }) = element_open {
             #[cfg(feature = "editor-facts")]
             if let Some(observe) = observer.rich() {
@@ -637,7 +877,7 @@ fn parse_requirement_source(
                     name.selection,
                 );
                 if let Some(classes) = &classes {
-                    emit_ids(observe, classes, RequirementFieldKind::Class, span);
+                    emit_ids(observe, classes, RequirementFieldKind::Class, span, control)?;
                 }
             }
             let body = parse_element_body(
@@ -651,22 +891,21 @@ fn parse_requirement_source(
                 first_error.get_or_insert(error);
             }
             db.add_element(&name.value, body.value);
-            if let Some(classes) = classes.as_ref().map(ParsedRequirementIdList::values) {
-                db.set_class(std::slice::from_ref(&name.value), &classes);
+            if let Some(classes) = classes {
+                replay!(
+                    styles.set_class(&mut db, std::slice::from_ref(&name), &classes.items),
+                    raw,
+                    line_start
+                );
             }
             continue;
         }
 
-        let shorthand = match parse_shorthand_class_stmt(t, statement_start) {
-            Ok(statement) => statement,
-            Err(error) => {
-                first_error.get_or_insert(RequirementSourceIssue::exact(
-                    error,
-                    requirement_statement_span(raw, line_start),
-                ));
-                continue;
-            }
-        };
+        let shorthand = parse_statement!(
+            parse_shorthand_class_stmt(t, statement_start, control),
+            raw,
+            line_start
+        );
         if let Some(statement) = shorthand {
             #[cfg(feature = "editor-facts")]
             if let Some(observe) = observer.rich() {
@@ -683,25 +922,26 @@ fn parse_requirement_source(
                     &statement.classes,
                     RequirementFieldKind::Class,
                     span,
-                );
+                    control,
+                )?;
             }
-            db.set_class(
-                std::slice::from_ref(&statement.target.value),
-                &statement.classes.values(),
+            replay!(
+                styles.set_class(
+                    &mut db,
+                    std::slice::from_ref(&statement.target),
+                    &statement.classes.items,
+                ),
+                raw,
+                line_start
             );
             continue;
         }
 
-        let style = match parse_style_stmt(t, statement_start) {
-            Ok(statement) => statement,
-            Err(error) => {
-                first_error.get_or_insert(RequirementSourceIssue::exact(
-                    error,
-                    requirement_statement_span(raw, line_start),
-                ));
-                continue;
-            }
-        };
+        let style = parse_statement!(
+            parse_style_stmt(t, statement_start, control),
+            raw,
+            line_start
+        );
         if let Some(statement) = style {
             #[cfg(feature = "editor-facts")]
             if let Some(observe) = observer.rich() {
@@ -711,24 +951,34 @@ fn parse_requirement_source(
                     &statement.ids,
                     RequirementFieldKind::StyleTarget,
                     span,
-                );
-                emit_styles(observe, &statement.styles, RequirementFieldKind::Style);
+                    control,
+                )?;
+                emit_styles(
+                    observe,
+                    &statement.styles,
+                    RequirementFieldKind::Style,
+                    control,
+                )?;
             }
-            db.set_css_style(&statement.ids.values(), &statement.styles.values());
+            replay!(
+                styles.set_css_style(&mut db, &statement.ids.items, &statement.styles),
+                raw,
+                line_start
+            );
             continue;
         }
 
-        let class_def = match parse_classdef_stmt(t, statement_start) {
-            Ok(statement) => statement,
-            Err(error) => {
-                first_error.get_or_insert(RequirementSourceIssue::exact(
-                    error,
-                    requirement_statement_span(raw, line_start),
-                ));
-                continue;
-            }
-        };
+        let class_def = parse_statement!(
+            parse_classdef_stmt(t, statement_start, control),
+            raw,
+            line_start
+        );
         if let Some(statement) = class_def {
+            replay!(
+                styles.define_class(&mut db, &statement.ids.items, &statement.styles),
+                raw,
+                line_start
+            );
             #[cfg(feature = "editor-facts")]
             if let Some(observe) = observer.rich() {
                 let span = requirement_statement_span(raw, line_start);
@@ -737,23 +987,23 @@ fn parse_requirement_source(
                     &statement.ids,
                     RequirementFieldKind::ClassDefinition,
                     span,
-                );
-                emit_styles(observe, &statement.styles, RequirementFieldKind::ClassStyle);
+                    control,
+                )?;
+                emit_styles(
+                    observe,
+                    &statement.styles,
+                    RequirementFieldKind::ClassStyle,
+                    control,
+                )?;
             }
-            db.define_class(&statement.ids.values(), &statement.styles.values());
             continue;
         }
 
-        let class = match parse_class_stmt(t, statement_start) {
-            Ok(statement) => statement,
-            Err(error) => {
-                first_error.get_or_insert(RequirementSourceIssue::exact(
-                    error,
-                    requirement_statement_span(raw, line_start),
-                ));
-                continue;
-            }
-        };
+        let class = parse_statement!(
+            parse_class_stmt(t, statement_start, control),
+            raw,
+            line_start
+        );
         if let Some(statement) = class {
             #[cfg(feature = "editor-facts")]
             if let Some(observe) = observer.rich() {
@@ -763,15 +1013,21 @@ fn parse_requirement_source(
                     &statement.classes,
                     RequirementFieldKind::Class,
                     span,
-                );
+                    control,
+                )?;
                 emit_ids(
                     observe,
                     &statement.targets,
                     RequirementFieldKind::ClassTarget,
                     span,
-                );
+                    control,
+                )?;
             }
-            db.set_class(&statement.targets.values(), &statement.classes.values());
+            replay!(
+                styles.set_class(&mut db, &statement.targets.items, &statement.classes.items),
+                raw,
+                line_start
+            );
             continue;
         }
 
@@ -844,7 +1100,9 @@ fn parse_requirement_source(
     }
 
     control.checkpoint()?;
-    Ok(Ok(db.to_render_model(acc_title, acc_descr)))
+    let model = db.into_render_model(acc_title, acc_descr, control)?;
+    control.checkpoint()?;
+    Ok(Ok(model))
 }
 
 fn requirement_statement_span(line: &str, line_start: usize) -> SourceSpan {
@@ -972,21 +1230,27 @@ fn emit_ids(
     ids: &ParsedRequirementIdList,
     kind: RequirementFieldKind<'_>,
     span: SourceSpan,
-) {
-    for id in &ids.items {
+    control: &OperationControl,
+) -> OperationControlResult<()> {
+    for (index, id) in ids.items.iter().enumerate() {
+        list_checkpoint(control, index)?;
         emit_field(observe, kind, &id.value, span, id.selection);
     }
+    Ok(())
 }
 
 #[cfg(feature = "editor-facts")]
 fn emit_styles(
     observe: &mut Observer<'_>,
-    styles: &ParsedRequirementStyles,
+    styles: &ParsedRequirementStyles<'_>,
     kind: RequirementFieldKind<'_>,
-) {
-    for style in &styles.items {
-        emit_field(observe, kind, &style.value, style.span, style.span);
+    control: &OperationControl,
+) -> OperationControlResult<()> {
+    for style in styles.iter(control) {
+        let style = style?;
+        emit_field(observe, kind, style.value, style.span, style.span);
     }
+    Ok(())
 }
 
 #[cfg(feature = "editor-facts")]
@@ -1307,7 +1571,8 @@ fn parse_direction(t: &str, statement_start: usize) -> Option<ParsedRequirementD
 fn parse_requirement_def_open(
     t: &str,
     statement_start: usize,
-) -> SyntaxResult<Option<RequirementDefOpen>> {
+    control: &OperationControl,
+) -> StatementResult<Option<RequirementDefOpen>> {
     let t = t.trim();
     if !t.ends_with('{') {
         return Ok(None);
@@ -1329,9 +1594,9 @@ fn parse_requirement_def_open(
     .to_string();
 
     let rest_start = without_brace.len() - rest.len();
-    let name_and_classes = split_name_and_classes(rest, statement_start + rest_start)?;
+    let name_and_classes = split_name_and_classes(rest, statement_start + rest_start, control)?;
     if name_and_classes.name.value.is_empty() {
-        return Err("requirement name is empty".to_string());
+        return Err(StatementError::Syntax("requirement name is empty".into()));
     }
     Ok(Some(RequirementDefOpen {
         name: name_and_classes.name,
@@ -1346,7 +1611,11 @@ struct RequirementDefOpen {
     classes: Option<ParsedRequirementIdList>,
 }
 
-fn parse_element_def_open(t: &str, statement_start: usize) -> SyntaxResult<Option<ElementDefOpen>> {
+fn parse_element_def_open(
+    t: &str,
+    statement_start: usize,
+    control: &OperationControl,
+) -> StatementResult<Option<ElementDefOpen>> {
     let t = t.trim();
     if !t.ends_with('{') {
         return Ok(None);
@@ -1360,9 +1629,9 @@ fn parse_element_def_open(t: &str, statement_start: usize) -> SyntaxResult<Optio
     }
 
     let rest_start = without_brace.len() - rest.len();
-    let name_and_classes = split_name_and_classes(rest, statement_start + rest_start)?;
+    let name_and_classes = split_name_and_classes(rest, statement_start + rest_start, control)?;
     if name_and_classes.name.value.is_empty() {
-        return Err("element name is empty".to_string());
+        return Err(StatementError::Syntax("element name is empty".into()));
     }
     Ok(Some(ElementDefOpen {
         name: name_and_classes.name,
@@ -1386,7 +1655,11 @@ fn split_first_word(input: &str) -> Option<(&str, &str)> {
     Some((first, rest))
 }
 
-fn split_name_and_classes(input: &str, input_start: usize) -> SyntaxResult<DefinitionName> {
+fn split_name_and_classes(
+    input: &str,
+    input_start: usize,
+    control: &OperationControl,
+) -> StatementResult<DefinitionName> {
     let leading = leading_whitespace_len(input);
     let input = input.trim();
     if input.is_empty() {
@@ -1405,7 +1678,7 @@ fn split_name_and_classes(input: &str, input_start: usize) -> SyntaxResult<Defin
         let classes_raw = &input[pos + 3..];
         let name = parse_requirement_id_spanned(name_raw, input_start + leading)?;
         let classes_start = input_start + leading + pos + 3;
-        let class_tokens = parse_id_list_all_spanned(classes_raw, classes_start)?;
+        let class_tokens = parse_id_list_all_spanned(classes_raw, classes_start, control)?;
         return Ok(DefinitionName {
             name,
             class_tokens: Some(class_tokens),
@@ -1694,44 +1967,65 @@ fn parse_requirement_id_spanned(
 }
 
 #[derive(Debug)]
-struct ParsedRequirementStyle {
-    value: String,
+struct ParsedRequirementStyle<'a> {
+    value: &'a str,
     #[cfg(feature = "editor-facts")]
     span: SourceSpan,
 }
 
 #[derive(Debug)]
-struct ParsedRequirementStyles {
-    items: Vec<ParsedRequirementStyle>,
+struct ParsedRequirementStyles<'a> {
+    source: &'a str,
+    #[cfg(feature = "editor-facts")]
+    start: usize,
 }
 
-impl ParsedRequirementStyles {
-    fn values(&self) -> Vec<String> {
-        self.items.iter().map(|item| item.value.clone()).collect()
-    }
-}
-
-fn parse_requirement_styles(input: &str, _input_start: usize) -> ParsedRequirementStyles {
-    let mut items = Vec::new();
-    let mut _cursor = 0usize;
-    for part in input.split_inclusive(',') {
-        let raw = part.strip_suffix(',').unwrap_or(part);
-        #[cfg(feature = "editor-facts")]
-        let leading = leading_whitespace_len(raw);
-        let value = raw.trim();
-        if !value.is_empty() {
-            items.push(ParsedRequirementStyle {
-                value: value.to_string(),
-                #[cfg(feature = "editor-facts")]
-                span: SourceSpan::new(
-                    _input_start + _cursor + leading,
-                    _input_start + _cursor + leading + value.len(),
-                ),
-            });
+impl<'a> ParsedRequirementStyles<'a> {
+    fn new(source: &'a str, _start: usize) -> Self {
+        Self {
+            source,
+            #[cfg(feature = "editor-facts")]
+            start: _start,
         }
-        _cursor += part.len();
     }
-    ParsedRequirementStyles { items }
+
+    fn iter<'control>(
+        &self,
+        control: &'control OperationControl,
+    ) -> impl Iterator<Item = OperationControlResult<ParsedRequirementStyle<'a>>> + use<'a, 'control>
+    {
+        #[cfg(feature = "editor-facts")]
+        let mut cursor = self.start;
+        self.source
+            .split_inclusive(',')
+            .enumerate()
+            .filter_map(move |(index, part)| {
+                if let Err(error) = list_checkpoint(control, index) {
+                    return Some(Err(error));
+                }
+                let raw = part.strip_suffix(',').unwrap_or(part);
+                let value = raw.trim();
+                #[cfg(feature = "editor-facts")]
+                let start = {
+                    let start = cursor + leading_whitespace_len(raw);
+                    cursor += part.len();
+                    start
+                };
+                (!value.is_empty()).then_some(Ok(ParsedRequirementStyle {
+                    value,
+                    #[cfg(feature = "editor-facts")]
+                    span: SourceSpan::new(start, start + value.len()),
+                }))
+            })
+    }
+
+    fn values<'control>(
+        &self,
+        control: &'control OperationControl,
+    ) -> impl Iterator<Item = OperationControlResult<&'a str>> + use<'a, 'control> {
+        self.iter(control)
+            .map(|style| style.map(|style| style.value))
+    }
 }
 
 struct ParsedRequirementClassShorthand {
@@ -1739,9 +2033,9 @@ struct ParsedRequirementClassShorthand {
     classes: ParsedRequirementIdList,
 }
 
-struct ParsedRequirementStyleStatement {
+struct ParsedRequirementStyleStatement<'a> {
     ids: ParsedRequirementIdList,
-    styles: ParsedRequirementStyles,
+    styles: ParsedRequirementStyles<'a>,
 }
 
 struct ParsedRequirementClassStatement {
@@ -1760,7 +2054,8 @@ struct ParsedRequirementRelationship {
 fn parse_shorthand_class_stmt(
     t: &str,
     statement_start: usize,
-) -> SyntaxResult<Option<ParsedRequirementClassShorthand>> {
+    control: &OperationControl,
+) -> StatementResult<Option<ParsedRequirementClassShorthand>> {
     let t = t.trim();
     if t.is_empty() || t.ends_with('{') {
         return Ok(None);
@@ -1773,17 +2068,21 @@ fn parse_shorthand_class_stmt(
     let right_leading = leading_whitespace_len(right_raw);
     let right = right_raw.trim_start();
     if left.is_empty() || right.is_empty() {
-        return Err(format!("invalid class shorthand statement: {t}"));
+        return Err(StatementError::Syntax(format!(
+            "invalid class shorthand statement: {t}"
+        )));
     }
     let target = parse_requirement_id_spanned(left, statement_start)?;
-    let classes = parse_id_list_all_spanned(right, statement_start + pos + 3 + right_leading)?;
+    let classes =
+        parse_id_list_all_spanned(right, statement_start + pos + 3 + right_leading, control)?;
     Ok(Some(ParsedRequirementClassShorthand { target, classes }))
 }
 
-fn parse_style_stmt(
-    t: &str,
+fn parse_style_stmt<'a>(
+    t: &'a str,
     statement_start: usize,
-) -> SyntaxResult<Option<ParsedRequirementStyleStatement>> {
+    control: &OperationControl,
+) -> StatementResult<Option<ParsedRequirementStyleStatement<'a>>> {
     let t = t.trim_start();
     let Some((keyword, rest)) = split_first_word(t) else {
         return Ok(None);
@@ -1795,10 +2094,12 @@ fn parse_style_stmt(
     let rest_start = t.len() - rest.len() + rest_leading;
     let rest = rest.trim_start();
     let (id_tokens, styles_str, styles_start) =
-        split_list_and_rest_spanned(rest, statement_start + rest_start)?;
-    let styles = parse_requirement_styles(styles_str, styles_start);
-    if id_tokens.items.is_empty() || styles.items.is_empty() {
-        return Err(format!("invalid style statement: {t}"));
+        split_list_and_rest_spanned(rest, statement_start + rest_start, control)?;
+    let styles = ParsedRequirementStyles::new(styles_str, styles_start);
+    if id_tokens.items.is_empty() || styles.values(control).next().transpose()?.is_none() {
+        return Err(StatementError::Syntax(format!(
+            "invalid style statement: {t}"
+        )));
     }
     Ok(Some(ParsedRequirementStyleStatement {
         ids: id_tokens,
@@ -1806,10 +2107,11 @@ fn parse_style_stmt(
     }))
 }
 
-fn parse_classdef_stmt(
-    t: &str,
+fn parse_classdef_stmt<'a>(
+    t: &'a str,
     statement_start: usize,
-) -> SyntaxResult<Option<ParsedRequirementStyleStatement>> {
+    control: &OperationControl,
+) -> StatementResult<Option<ParsedRequirementStyleStatement<'a>>> {
     let t = t.trim_start();
     let Some((keyword, rest)) = split_first_word(t) else {
         return Ok(None);
@@ -1821,10 +2123,12 @@ fn parse_classdef_stmt(
     let rest_start = t.len() - rest.len() + rest_leading;
     let rest = rest.trim_start();
     let (id_tokens, styles_str, styles_start) =
-        split_list_and_rest_spanned(rest, statement_start + rest_start)?;
-    let styles = parse_requirement_styles(styles_str, styles_start);
-    if id_tokens.items.is_empty() || styles.items.is_empty() {
-        return Err(format!("invalid classDef statement: {t}"));
+        split_list_and_rest_spanned(rest, statement_start + rest_start, control)?;
+    let styles = ParsedRequirementStyles::new(styles_str, styles_start);
+    if id_tokens.items.is_empty() || styles.values(control).next().transpose()?.is_none() {
+        return Err(StatementError::Syntax(format!(
+            "invalid classDef statement: {t}"
+        )));
     }
     Ok(Some(ParsedRequirementStyleStatement {
         ids: id_tokens,
@@ -1835,7 +2139,8 @@ fn parse_classdef_stmt(
 fn parse_class_stmt(
     t: &str,
     statement_start: usize,
-) -> SyntaxResult<Option<ParsedRequirementClassStatement>> {
+    control: &OperationControl,
+) -> StatementResult<Option<ParsedRequirementClassStatement>> {
     let t = t.trim_start();
     let Some((keyword, rest)) = split_first_word(t) else {
         return Ok(None);
@@ -1847,10 +2152,12 @@ fn parse_class_stmt(
     let rest_start = t.len() - rest.len() + rest_leading;
     let rest = rest.trim_start();
     let (id_tokens, classes_str, classes_start) =
-        split_list_and_rest_spanned(rest, statement_start + rest_start)?;
-    let class_tokens = parse_id_list_all_spanned(classes_str, classes_start)?;
+        split_list_and_rest_spanned(rest, statement_start + rest_start, control)?;
+    let class_tokens = parse_id_list_all_spanned(classes_str, classes_start, control)?;
     if id_tokens.items.is_empty() || class_tokens.items.is_empty() {
-        return Err(format!("invalid class statement: {t}"));
+        return Err(StatementError::Syntax(format!(
+            "invalid class statement: {t}"
+        )));
     }
     Ok(Some(ParsedRequirementClassStatement {
         targets: id_tokens,
@@ -1954,15 +2261,17 @@ fn normalize_relationship(input: &str) -> SyntaxResult<String> {
     }
 }
 
-fn split_list_and_rest_spanned(
-    input: &str,
+fn split_list_and_rest_spanned<'a>(
+    input: &'a str,
     input_start: usize,
-) -> SyntaxResult<(ParsedRequirementIdList, &str, usize)> {
+    control: &OperationControl,
+) -> StatementResult<(ParsedRequirementIdList, &'a str, usize)> {
     let mut cur = input;
     let mut cursor = 0usize;
     let mut items = Vec::new();
 
     loop {
+        list_checkpoint(control, items.len())?;
         let leading = leading_whitespace_len(cur);
         cursor += leading;
         cur = cur.trim_start();
@@ -1995,7 +2304,7 @@ fn split_list_and_rest_spanned(
                 end = i + c.len_utf8();
             }
             if end == 0 {
-                return Err("expected identifier".to_string());
+                return Err(StatementError::Syntax("expected identifier".into()));
             }
             (
                 ParsedRequirementId {
@@ -2043,20 +2352,18 @@ struct ParsedRequirementIdList {
     items: Vec<ParsedRequirementId>,
 }
 
-impl ParsedRequirementIdList {
-    fn values(&self) -> Vec<String> {
-        self.items.iter().map(|item| item.value.clone()).collect()
-    }
-}
-
 fn parse_id_list_all_spanned(
     input: &str,
     input_start: usize,
-) -> SyntaxResult<ParsedRequirementIdList> {
+    control: &OperationControl,
+) -> StatementResult<ParsedRequirementIdList> {
     let mut out = Vec::new();
     let mut cur = input.trim_start();
     let mut cursor = input.len() - cur.len();
+    let mut processed = 0;
     while !cur.is_empty() {
+        list_checkpoint(control, processed)?;
+        processed += 1;
         let leading = cur.len() - cur.trim_start().len();
         cursor += leading;
         cur = cur.trim_start();
@@ -2113,3 +2420,210 @@ fn parse_id_list_all_spanned(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod style_tests {
+    use super::*;
+    use std::fmt::Write as _;
+
+    fn repeated(value: &str, copies: usize) -> String {
+        std::iter::repeat_n(value, copies)
+            .collect::<Vec<_>>()
+            .join(",")
+    }
+
+    #[test]
+    fn requirement_style_expansions_reject_with_the_offending_statement_span() {
+        let large_style = format!("fill:{}", "x".repeat(8192));
+        let mut many_nodes = String::from("requirementDiagram\n");
+        for index in 0..128 {
+            writeln!(many_nodes, "requirement R{index} {{\n id: 1\n}}").unwrap();
+        }
+        let one_node = "requirementDiagram\nrequirement R {\n id: 1\n}\n";
+        for (prefix, statement, limit) in [
+            (
+                one_node.to_string(),
+                format!("style {} {large_style}", repeated("R", 2100)),
+                "16777216 UTF-8 bytes",
+            ),
+            (
+                format!("{one_node}classDef {} {large_style}\n", repeated("c", 1000)),
+                format!("class R {}", repeated("c", 1000)),
+                "16777216 UTF-8 bytes",
+            ),
+            (
+                many_nodes,
+                format!("classDef {} {large_style}", repeated("default", 500)),
+                "16777216 UTF-8 bytes",
+            ),
+            (
+                one_node.to_string(),
+                format!("style {} {}", repeated("R", 500), repeated("x:y", 500)),
+                "200000 items",
+            ),
+        ] {
+            let source = format!("{prefix}{statement}\n");
+            let error = parse_requirement_source_controlled(&source, &OperationControl::new())
+                .unwrap()
+                .unwrap_err();
+            assert!(error.message.contains(limit), "{error:?}");
+            let RequirementIssueLocation::Exact(span) = error.location else {
+                panic!("expected exact statement span");
+            };
+            assert_eq!(&source[span.start..span.end], statement);
+        }
+    }
+
+    #[test]
+    fn requirement_style_replay_preserves_duplicates_and_late_definitions() {
+        let model = parse_requirement_source_controlled(
+            concat!(
+                "requirementDiagram\nrequirement R {\n id: 1\n}\nelement E {\n type: service\n}\n",
+                "class R,E c,c\n",
+                "classDef c,c fill:blue,color:red\n",
+                "style R,R stroke:black\n",
+                "class R c,c\n",
+                "classDef default fill:white\n",
+                "requirement Later {\n id: 2\n}\n",
+            ),
+            &OperationControl::new(),
+        )
+        .unwrap()
+        .unwrap();
+        let definition = &model.classes["c"];
+        assert_eq!(
+            definition.styles,
+            ["fill:blue", "color:red", "fill:blue", "color:red"]
+        );
+        let req = &model.requirements[0];
+        assert_eq!(req.classes, ["default", "c", "c", "c", "c"]);
+        assert_eq!(
+            req.css_styles,
+            [
+                definition.styles.as_slice(),
+                &["stroke:black".to_owned(), "stroke:black".to_owned()],
+                &definition.styles,
+                &definition.styles,
+                &["fill:white".to_owned()]
+            ]
+            .concat()
+        );
+        assert_eq!(
+            model.elements[0].css_styles,
+            [
+                "fill:blue",
+                "color:red",
+                "fill:blue",
+                "color:red",
+                "fill:white"
+            ]
+        );
+        assert!(model.requirements[1].css_styles.is_empty());
+    }
+
+    #[test]
+    fn requirement_style_replay_observes_cancellation_in_inner_loops() {
+        let style_source = repeated("fill:blue", 4096);
+        let styles = ParsedRequirementStyles::new(&style_source, 0);
+        let target = [parse_requirement_id_spanned("R", 0).unwrap()];
+        let class = [parse_requirement_id_spanned("default", 0).unwrap()];
+        for statement in ["style", "class", "classDef"] {
+            let mut db = RequirementDb::new();
+            db.add_requirement("R", "requirement", RequirementBuilder::new());
+            let control = OperationControl::new();
+            let mut replay = StyleReplay {
+                control: &control,
+                used: StyleCost::default(),
+            };
+            replay.define_class(&mut db, &class, &styles).unwrap();
+            control.cancel_after_checkpoints(5);
+            let result = match statement {
+                "style" => replay.set_css_style(&mut db, &target, &styles),
+                "class" => replay.set_class(&mut db, &target, &class),
+                _ => replay.define_class(&mut db, &target, &styles),
+            };
+            assert!(
+                matches!(result, Err(StyleReplayError::Cancelled(_))),
+                "{statement}"
+            );
+        }
+    }
+
+    #[test]
+    fn requirement_style_list_parsing_observes_cancellation() {
+        let ids = repeated("R", 512);
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(1);
+        assert!(matches!(
+            split_list_and_rest_spanned(&ids, 0, &control),
+            Err(StatementError::Cancelled(_))
+        ));
+
+        let empty_entries = ",".repeat(512);
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(1);
+        assert!(matches!(
+            parse_id_list_all_spanned(&empty_entries, 0, &control),
+            Err(StatementError::Cancelled(_))
+        ));
+
+        let source = repeated("fill:blue", 512);
+        let styles = ParsedRequirementStyles::new(&source, 0);
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(1);
+        assert!(
+            styles
+                .values(&control)
+                .try_for_each(|style| style.map(|_| ()))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn requirement_classdef_checks_remaining_budget_before_scanning_the_tail() {
+        let source = repeated("fill:blue", 512);
+        let styles = ParsedRequirementStyles::new(&source, 0);
+        let ids = [parse_requirement_id_spanned("c", 0).unwrap()];
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(2);
+        let mut replay = StyleReplay {
+            control: &control,
+            used: StyleCost::checked(Some(199_997), Some(0)).unwrap(),
+        };
+        let mut db = RequirementDb::new();
+        assert!(matches!(
+            replay.define_class(&mut db, &ids, &styles),
+            Err(StyleReplayError::Limit("items", 200_000))
+        ));
+        assert!(db.classes.is_empty());
+    }
+
+    #[cfg(feature = "editor-facts")]
+    #[test]
+    fn requirement_oversized_classdef_emits_no_editor_fields() {
+        let styles = repeated("fill:blue", 200_001);
+        let source = format!("requirementDiagram\nclassDef c {styles}\n");
+        let mut fields = 0;
+        let error = parse_requirement_source_observed_controlled(
+            &source,
+            true,
+            Some(&mut |event| {
+                if matches!(event, RequirementObservation::Field { .. }) {
+                    fields += 1;
+                }
+            }),
+            &OperationControl::new(),
+        )
+        .unwrap()
+        .unwrap_err();
+        assert!(error.message.contains("200000 items"), "{error:?}");
+        assert_eq!(fields, 0);
+
+        let unknown_style = format!("requirementDiagram\nstyle Missing {styles}\n");
+        assert!(
+            parse_requirement_source_controlled(&unknown_style, &OperationControl::new())
+                .unwrap()
+                .is_ok()
+        );
+    }
+}

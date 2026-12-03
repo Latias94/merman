@@ -223,6 +223,7 @@ impl<'a> LazyGridEdges<'a> {
                         )?
                     {
                         grid.blocked = true;
+                        grid.requires_detour = !placement.is_loop();
                     }
                     // The grid path can approach diagonally, so it has no orthogonal face.
                     let contact = first - outward * marker.routing.trim;
@@ -244,7 +245,7 @@ impl<'a> LazyGridEdges<'a> {
         Ok(grid)
     }
 
-    /// Re-seat both ends after a blocked grid shaft has exhausted the normal routing passes.
+    /// Re-seat both ends after a blocked grid fallback has exhausted the normal routing passes.
     pub(super) fn detour(
         &self,
         selector: &RequestSelector<'_>,
@@ -265,6 +266,12 @@ impl<'a> LazyGridEdges<'a> {
         for route in solved.iter().flatten() {
             reserved.reserve(&route.request, clearance.margin, work)?;
         }
+        work.charge_adapter(walls.len())?;
+        let mut detour_walls = work.try_vec_with_capacity(walls.len())?;
+        detour_walls.extend(walls.iter().copied().filter(
+            |wall| !matches!(wall.owner, ObstacleOwner::Marker(edge, _) if edge == occurrence),
+        ));
+        let walls = detour_walls.as_slice();
         let index = WallSearch::build(walls, work)?;
         let search = WallSearch::with_index(walls, &index);
         let mut obstacles = work.try_vec_with_capacity(walls.len())?;
@@ -316,6 +323,22 @@ impl<'a> LazyGridEdges<'a> {
             let route = solved[occurrence]
                 .as_ref()
                 .expect("detour accepted by routing");
+            let mut markers_clear = true;
+            for rect in route
+                .request
+                .ends
+                .iter()
+                .filter_map(super::Terminal::marker_bounds)
+            {
+                if Footprint::Marker(rect).blocked_by(self.fixed, placement, clearance, work)? {
+                    markers_clear = false;
+                    break;
+                }
+            }
+            if !markers_clear {
+                solved[occurrence] = None;
+                continue;
+            }
             let linear = matches!(style, RouteStyle::Rounded(_)).then_some(RouteStyle::Linear);
             for style in std::iter::once(style).chain(linear) {
                 segments.clear();
@@ -379,6 +402,199 @@ fn fallback_markers_use_the_first_nonzero_tangent_at_each_end() {
         marker_tangent(points.into_iter().rev()),
         Some((end, -direction))
     );
+}
+
+#[cfg(test)]
+#[test]
+fn block_marker_only_grid_collision_requires_detour() {
+    use crate::resources::{OperationWorkMeter, RenderResourcePolicy};
+    use merman_core::{MermaidEngine, ParseOptions};
+    use merman_model::presentation::RenderSemanticModel;
+    use merman_render_core::text::DeterministicTextMeasurer;
+    use std::sync::Arc;
+
+    let presentation = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(
+            "---\nconfig: {block: {padding: 48}}\n---\nblock\ncolumns 1\nA\nB\nA --> B\n",
+            ParseOptions::strict(),
+        )
+        .unwrap()
+        .unwrap()
+        .into_presentation();
+    let RenderSemanticModel::Block(model) = presentation.model() else {
+        panic!("expected a Block diagram");
+    };
+    let meter = Arc::new(OperationWorkMeter::new(RenderResourcePolicy::constrained()));
+    let (layout, _, typography) = crate::block::prepare_block_layout(
+        model,
+        &presentation.metadata().effective_config,
+        None,
+        &DeterministicTextMeasurer::default(),
+        &meter,
+    )
+    .unwrap();
+    let placement = EdgePlacement {
+        occurrence: 0,
+        index: 0,
+        bodies: [0, 1],
+        enclosing_slot: None,
+        shared_enclosure: None,
+        exterior_composites: [None; 2],
+        marker_theme: typography.edge_marker_theme(),
+        stroke_width: 1.0,
+    };
+    let mut work = OperationLayoutWorkControl::new(meter);
+    let clearance = RouteClearance::new(0.0, false);
+    let inspect = |walls, work: &mut OperationLayoutWorkControl| {
+        let fixed = WallSearch::build(walls, work).unwrap();
+        LazyGridEdges::new(
+            model,
+            &layout,
+            &[placement],
+            &[false],
+            &fixed,
+            &[None],
+            (None, clearance),
+            work,
+        )
+        .unwrap()
+        .get(0, work)
+        .unwrap()
+    };
+    let clear = inspect(&[], &mut work);
+    assert!(!clear.blocked);
+    let marker = clear.markers[1].unwrap().rect;
+    let contact = marker.center();
+    let obstacle = Rect::new(marker.x0, contact.y - 0.1, marker.x0 + 0.1, contact.y + 0.1);
+    let grid = inspect(
+        &[Wall {
+            rect: obstacle,
+            owner: ObstacleOwner::GroupTitle(2),
+        }],
+        &mut work,
+    );
+    assert!(grid.markers[1].is_some(), "the shaft must remain clear");
+    assert!(grid.blocked);
+    assert!(grid.requires_detour);
+}
+
+#[cfg(test)]
+#[test]
+fn block_detour_reuses_own_marker_ports_and_checks_both_marker_footprints() {
+    use crate::resources::{OperationWorkMeter, RenderResourcePolicy};
+    use merman_core::{MermaidEngine, ParseOptions};
+    use merman_model::presentation::RenderSemanticModel;
+    use merman_render_core::text::DeterministicTextMeasurer;
+    use std::sync::Arc;
+
+    let presentation = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(
+            "---\nconfig: {block: {padding: 48}}\n---\nblock\ncolumns 1\nA\nB\nA <--> B\n",
+            ParseOptions::strict(),
+        )
+        .unwrap()
+        .unwrap()
+        .into_presentation();
+    let RenderSemanticModel::Block(model) = presentation.model() else {
+        panic!("expected a Block diagram");
+    };
+    let meter = Arc::new(OperationWorkMeter::new(RenderResourcePolicy::constrained()));
+    let (layout, _, typography) = crate::block::prepare_block_layout(
+        model,
+        &presentation.metadata().effective_config,
+        None,
+        &DeterministicTextMeasurer::default(),
+        &meter,
+    )
+    .unwrap();
+    let bounds: Vec<_> = layout
+        .shape_geometries
+        .iter()
+        .map(super::shape_box)
+        .collect();
+    let group_title_wall = vec![None; bounds.len()];
+    let clearance = RouteClearance::new(0.0, false);
+    let selector = RequestSelector {
+        model,
+        layout: &layout,
+        bounds: &bounds,
+        frames: &bounds,
+        group_title_wall: &group_title_wall,
+        clearance,
+        policy: typography.layout_policy(),
+    };
+    let placement = EdgePlacement {
+        occurrence: 0,
+        index: 0,
+        bodies: [0, 1],
+        enclosing_slot: None,
+        shared_enclosure: None,
+        exterior_composites: [None; 2],
+        marker_theme: typography.edge_marker_theme(),
+        stroke_width: 1.0,
+    };
+    let reroute = |fixed_walls: &[Wall], search_walls: &[Wall]| {
+        let mut work = OperationLayoutWorkControl::new(Arc::clone(&meter));
+        let fixed = WallSearch::build(fixed_walls, &mut work).unwrap();
+        let grid = LazyGridEdges::new(
+            model,
+            &layout,
+            &[placement],
+            &[false],
+            &fixed,
+            &[None],
+            (None, clearance),
+            &mut work,
+        )
+        .unwrap();
+        let mut solved = [None];
+        let mut shaft = Vec::new();
+        grid.detour(
+            &selector,
+            placement,
+            search_walls,
+            &mut solved,
+            (
+                RouteStyle::Linear,
+                &mut Default::default(),
+                Some(&mut shaft),
+            ),
+            &mut work,
+        )
+        .unwrap()
+        .expect("detour fits");
+        let request = &solved[0].as_ref().unwrap().request;
+        (request.marker_walls().map(Option::unwrap), shaft)
+    };
+
+    let (markers, shaft) = reroute(&[], &[]);
+    let (reused, _) = reroute(&[], &markers);
+    for (original, reused) in markers.iter().zip(reused) {
+        assert_eq!(original.owner, reused.owner);
+        assert_eq!(original.rect, reused.rect);
+    }
+    for marker in markers {
+        let title =
+            Rect::from_center_size((marker.rect.center().x, marker.rect.y0 + 0.5), (0.5, 0.5));
+        assert!(Footprint::Marker(marker.rect).enters(title));
+        assert!(
+            shaft
+                .iter()
+                .all(|&leg| !Footprint::Curve(leg).enters(title.inflate(0.5, 0.5)))
+        );
+        let (detour, _) = reroute(
+            &[Wall {
+                rect: title,
+                owner: ObstacleOwner::GroupTitle(2),
+            }],
+            &markers,
+        );
+        assert!(
+            detour
+                .iter()
+                .all(|marker| !Footprint::Marker(marker.rect).enters(title))
+        );
+    }
 }
 
 enum Footprint {

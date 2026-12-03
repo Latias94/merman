@@ -50,6 +50,7 @@ pub(crate) mod edge_label_cutout;
 mod hierarchy;
 mod label;
 mod layout;
+mod navigation;
 mod paint;
 mod render;
 mod render_input;
@@ -93,7 +94,7 @@ pub mod test_support {
         feature = "layout-shoal"
     )
 ))]
-pub use compact::render_native_compact;
+pub use compact::{render_native_compact, with_native_compact_scene};
 #[cfg(feature = "layout-grid")]
 pub use layout::{FlowchartGridPaint, GridLineHops};
 pub use layout::{FlowchartLayoutDom, FlowchartSvgLayout, FlowchartSvgRoute, SwimlaneSvgLayout};

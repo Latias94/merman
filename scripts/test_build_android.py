@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
 from dataclasses import replace
 import tempfile
 import unittest
@@ -276,6 +278,121 @@ class AndroidToolchainTests(unittest.TestCase):
                 self.assertRaisesRegex(RuntimeError, recipe.profile_id),
             ):
                 build_android.validate_android_native_recipe(replace(recipe, package=package))
+
+    def test_cargo_target_directory_reads_cargo_metadata_with_env(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+            custom_target = root / "custom-cargo-target"
+            env = {"CARGO_TARGET_DIR": str(custom_target)}
+            payload = json.dumps({"target_directory": str(custom_target)})
+
+            with (
+                mock.patch.object(build_android, "REPO_ROOT", root),
+                mock.patch.object(
+                    build_android.subprocess,
+                    "check_output",
+                    return_value=payload,
+                ) as check_output,
+            ):
+                resolved = build_android.cargo_target_directory(env=env)
+
+            self.assertEqual(resolved, custom_target)
+            check_output.assert_called_once_with(
+                ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"],
+                cwd=root,
+                env=env,
+                text=True,
+                encoding="utf-8",
+            )
+
+    def test_cargo_target_directory_respects_cargo_target_dir_env(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            custom_target = (Path(temp_dir) / "android-target").resolve()
+            env = os.environ.copy()
+            env["CARGO_TARGET_DIR"] = str(custom_target)
+
+            resolved = build_android.cargo_target_directory(env=env)
+
+            self.assertEqual(resolved.resolve(), custom_target)
+            self.assertNotEqual(
+                resolved.resolve(),
+                (build_android.REPO_ROOT / "target").resolve(),
+            )
+
+    def test_cargo_target_directory_rejects_missing_or_non_object_metadata(self) -> None:
+        for payload in ("{}", "[]", "null"):
+            with (
+                self.subTest(payload=payload),
+                tempfile.TemporaryDirectory() as temp_dir,
+            ):
+                root = Path(temp_dir)
+                (root / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+                with (
+                    mock.patch.object(build_android, "REPO_ROOT", root),
+                    mock.patch.object(
+                        build_android.subprocess,
+                        "check_output",
+                        return_value=payload,
+                    ),
+                    self.assertRaisesRegex(RuntimeError, "target_directory"),
+                ):
+                    build_android.cargo_target_directory()
+
+    def test_build_target_packages_artifact_from_resolved_target_directory(self) -> None:
+        recipe = build_android.ANDROID_NATIVE_RECIPE
+        target = "aarch64-linux-android"
+        with tempfile.TemporaryDirectory() as temp_dir:
+            root = Path(temp_dir)
+            (root / "Cargo.toml").write_text("[workspace]\n", encoding="utf-8")
+            custom_target = root / "external-target"
+            artifact = (
+                custom_target
+                / target
+                / recipe.cargo_profile
+                / "libmerman_android_jni.so"
+            )
+            artifact.parent.mkdir(parents=True)
+            artifact.write_bytes(b"fake-elf")
+            destination = root / "jniLibs"
+            metadata_json = json.dumps({"target_directory": str(custom_target)})
+
+            with (
+                mock.patch.object(build_android, "REPO_ROOT", root),
+                mock.patch.object(build_android, "validate_android_native_recipe"),
+                mock.patch.object(
+                    build_android,
+                    "native_library_output_root",
+                    return_value=destination,
+                ),
+                mock.patch.object(
+                    build_android,
+                    "clang_for_target",
+                    return_value=root / "clang",
+                ),
+                mock.patch.object(
+                    build_android,
+                    "llvm_nm_for_ndk",
+                    return_value=root / "llvm-nm",
+                ),
+                mock.patch.object(build_android, "run"),
+                mock.patch.object(
+                    build_android.subprocess,
+                    "check_output",
+                    return_value=metadata_json,
+                ),
+                mock.patch.object(
+                    build_android,
+                    "read_defined_dynamic_symbols",
+                    return_value={"JNI_OnLoad"},
+                ),
+            ):
+                build_android.build_target(target, root / "ndk", recipe)
+
+            packaged = destination / "arm64-v8a" / "libmerman_android_jni.so"
+            self.assertTrue(packaged.is_file())
+            self.assertEqual(packaged.read_bytes(), b"fake-elf")
+            self.assertFalse((root / "target").exists())
 
 
 if __name__ == "__main__":

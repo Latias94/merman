@@ -358,6 +358,8 @@ The `theme` option selects a Merman preset or an editable [Theme v2 document](..
 
 The short form `"theme": "studio"` uses the preset's default appearance. You can also pass the document object directly, or pass `{"document": DOCUMENT, "appearance": "dark"}` to select a concrete appearance. `DOCUMENT` stands for a JSON object. An explicit appearance must exist in the document or preset. The host can choose an appearance based on its application settings.
 
+Preset IDs in `theme`, `theme.preset`, and a theme document's `extends` must be 1–128 UTF-8 bytes and contain no control characters. Unknown-ID diagnostics repeat an ID only if it meets those bounds and consists entirely of ASCII letters, digits, or hyphens.
+
 Native themes supply global visual defaults. With `precedence: "source"`, an explicitly selected Mermaid theme in frontmatter or a directive selects the classic rendering path. Local diagram styles can override native defaults on the elements they style. Graphical results report `metadata.theme_outcome` with `mode`, the optional `preset_id` and `appearance`, and `notices`.
 
 Each prepared-source output can select a theme without reparsing. Omit `theme` to inherit the
@@ -373,6 +375,8 @@ The top-level `background` replaces the graphical canvas base. It accepts solid 
 | --- | --- | --- |
 | `export-theme-preset` | UTF-8 preset ID, such as `studio` | Editable schema-2 document, including its declared appearances |
 | `resolve-theme` | JSON object with `document` and optional `appearance`, `auto_fix_contrast`, and `expand` | Resolved settings, notices, and contrast grade and rows, or a document diagnostic |
+
+`export-theme-preset` applies the same preset ID rules as theme selection. The ID must be 1–128 UTF-8 bytes without control characters. Unknown-ID diagnostics repeat only IDs made up of ASCII letters, digits, or hyphens within that limit.
 
 Read the `theme-catalog` metadata document for the current presets, classic Mermaid names, and native capability flags by family. SDKs may expose the metadata and operations as `themeCatalog`, `exportThemePreset`, and `resolveTheme`.
 

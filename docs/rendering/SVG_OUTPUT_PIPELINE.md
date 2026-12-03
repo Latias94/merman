@@ -159,6 +159,52 @@ labels. Unsupported families, constructs, or transforms return an explicit error
 not a native export or browser-embedding receipt, and is not enabled in the CLI or bindings.
 Ordinary requests still use `MermaidV12Parity`, including with Theme v2.
 
+## Native DrawList v1
+
+Enable `native-compact` and the desired diagram and layout features. The Rust facade exports an
+owned [`DrawList`](../../crates/merman-render-core/src/paint_scene/draw_list.rs) for `flowchart`
+and `sequence` using the same geometry, resolved paint, and painter order as NativeCompact SVG.
+The compact profile's construct and theme admission also applies to DrawList. Flowchart click
+navigation and tooltips can be carried as inert metadata on the corresponding drawing group.
+Hosts decide whether to display tooltips or follow links.
+
+```rust
+use merman::{OperationControl, Renderer};
+
+let renderer = Renderer::new();
+let source = "---\nconfig:\n  look: classic\n  theme: default\n---\nsequenceDiagram\nAlice->>Bob: Ready";
+let draw_list = renderer.render_draw_list(source)?;
+let json = renderer.render_draw_list_json(source)?;
+let mut bytes = Vec::new();
+renderer.write_draw_list_json(
+    source,
+    renderer.default_draw_list_request(),
+    OperationControl::new(),
+    &mut bytes,
+)?;
+```
+
+Use `render_draw_list_with` or `render_draw_list_json_with` with a `DrawListRequest` to select
+layout options, Theme v2, a canvas override, or render limits. The compact family renderer
+determines viewport bounds and padding. Pass the operation control to the `_with` methods or
+the writer. Scene coordinates and font sizes are in diagram units. Text runs carry positions
+and baseline offsets. When available, `reservedBounds`
+describes the space reserved by layout and can be shared across lines of one label. The host
+shapes text using its own fonts and can compare its measurements with that reservation.
+
+JSON uses `schemaVersion: 1`, canonical family names, and camel-case fields. `kind` identifies
+drawing items and `op` identifies path commands. Paint the optional canvas first, then walk
+`groups` and their `items` in array order. Marker references are zero-based indices into
+`markers`. When `edgeLayers.paths` is populated, consume one row per item in each edge group.
+Replay each row immediately after its base path using the indexed surface clip, stroke color,
+and marker overrides. A windowed path intersects the frame and subtracts the union of its
+cutouts. If `separateMarkers` is set, paint the endpoint markers without the shaft window.
+
+The JSON helpers enforce `RenderResourcePolicy::max_layout_json_bytes` and check cancellation
+at Emit before publishing any bytes. Once publication starts, only a caller writer failure can
+interrupt it. The owned Rust value is independent of the JSON byte limit. The schema version is
+independent of the crate version. Stage 2A exposes this contract through Rust and JSON.
+
 ## Artifact Evidence Lanes
 
 Output contracts and evidence contracts are related but not interchangeable:

@@ -70,6 +70,41 @@ impl ParseIssue {
     }
 }
 
+#[derive(Default)]
+struct ExpansionBudget {
+    items: usize,
+    bytes: usize,
+}
+
+impl ExpansionBudget {
+    const MAX_ITEMS: usize = 200_000;
+    const MAX_BYTES: usize = 16 * 1024 * 1024;
+
+    fn admit(
+        &mut self,
+        items: usize,
+        bytes: usize,
+        label: &str,
+        span: SourceSpan,
+    ) -> Result<(), ParseIssue> {
+        for (used, added, limit, unit) in [
+            (&mut self.items, items, Self::MAX_ITEMS, "items"),
+            (&mut self.bytes, bytes, Self::MAX_BYTES, "UTF-8 bytes"),
+        ] {
+            *used = used
+                .checked_add(added)
+                .filter(|&total| total <= limit)
+                .ok_or_else(|| {
+                    ParseIssue::new(
+                        format!("{label} exceeds pre-admission limit of {limit} {unit}"),
+                        span,
+                    )
+                })?;
+        }
+        Ok(())
+    }
+}
+
 /// Parses one preprocessed source after the caller's entry checkpoint.
 pub fn parse_usecase_source_controlled(
     code: &str,

@@ -1,11 +1,12 @@
-use merman_render_core::{Result, text::TextMetrics};
+use merman_render_core::{Error, Result, text::TextMetrics};
 
 use super::{
     FlowchartRectangleGeometry, ImageSquareGeometry, ImageSquareSizing,
-    PreparedFlowchartNodeGeometry, resolve_flowchart_shape,
+    PreparedFlowchartNodeGeometry, resolve_flowchart_shape, validation::asset_dimension_error,
 };
 use crate::{
     node_body::document_shapes::{SINE_WAVE_POINT_COUNT, SINE_WAVE_STEPS},
+    shape_geometry::details::{asset_icon_size, icon_circle_diameter, icon_rect_extent},
     shapes::{FlowchartShape, bang_geometry, cloud_geometry},
     svg_label::{FlowchartSvgLabelOwner, FlowchartSvgLabelSidecarBuilder},
 };
@@ -1429,6 +1430,18 @@ impl NodeLayoutDimensionsRequest<'_> {
         charge_work: impl FnMut(usize) -> Result<()>,
     ) -> Result<((f64, f64), Option<PreparedFlowchartNodeGeometry>)> {
         let shape = resolve_flowchart_shape(self.layout_shape.unwrap_or("squareRect"))?;
+        checked_node_size((self.metrics.width, self.metrics.height), shape, "label")?;
+        if let Some(message) = asset_dimension_error(
+            shape,
+            self.node_img,
+            self.node_icon,
+            self.node_asset_width,
+            self.node_asset_height,
+        ) {
+            return Err(Error::InvalidModel {
+                message: format!("Flowchart node has {message}"),
+            });
+        }
         let (geometry, size) = if shape == FlowchartShape::ImageSquare
             && let Some(href) = self.node_img.filter(|href| !href.trim().is_empty())
         {
@@ -1451,7 +1464,7 @@ impl NodeLayoutDimensionsRequest<'_> {
             )
         } else {
             let label = self.metrics;
-            let natural = node_layout_dimensions(self, shape);
+            let natural = node_layout_dimensions(self, shape)?;
             if rectangle_size == [None; 2]
                 || hand_drawn
                 || !matches!(
@@ -1467,17 +1480,34 @@ impl NodeLayoutDimensionsRequest<'_> {
                 rectangle.group.size(),
             )
         };
+        let size = checked_node_size((size.width, size.height), shape, "outer")?;
         if let Some((builder, owner)) = prepared {
             builder.record_node_geometry(owner, geometry)?;
         }
-        Ok(((size.width, size.height), Some(geometry)))
+        Ok((size, Some(geometry)))
+    }
+}
+
+fn checked_node_size(
+    (width, height): (f64, f64),
+    shape: FlowchartShape,
+    part: &str,
+) -> Result<(f64, f64)> {
+    if width.is_finite() && height.is_finite() && width >= 0.0 && height >= 0.0 {
+        Ok((width, height))
+    } else {
+        Err(Error::InvalidModel {
+            message: format!(
+                "Flowchart node with shape {shape:?} has invalid {part} dimensions ({width}, {height})"
+            ),
+        })
     }
 }
 
 fn node_layout_dimensions(
     req: NodeLayoutDimensionsRequest<'_>,
     resolved_shape: FlowchartShape,
-) -> (f64, f64) {
+) -> Result<(f64, f64)> {
     let NodeLayoutDimensionsRequest {
         layout_shape,
         layout_direction,
@@ -1501,30 +1531,24 @@ fn node_layout_dimensions(
             node_icon.is_some_and(|icon| !icon.is_empty()),
             false,
         );
-        return (geometry.width, geometry.height);
+        return checked_node_size((geometry.width, geometry.height), resolved_shape, "outer");
     }
 
-    if matches!(
-        resolved_shape,
-        FlowchartShape::Icon
-            | FlowchartShape::IconCircle
-            | FlowchartShape::IconRounded
-            | FlowchartShape::IconSquare
-    ) {
+    if resolved_shape.is_icon() {
         let label_padding = if has_label { 8.0 } else { 0.0 };
         let label_bbox_w = if has_label { metrics.width + 4.0 } else { 0.0 };
         let label_bbox_h = if has_label { metrics.height + 4.0 } else { 0.0 };
 
-        let asset_h = node_asset_height.unwrap_or(48.0);
-        let asset_w = node_asset_width.unwrap_or(48.0);
-        let icon_size = asset_h.max(asset_w);
+        let icon_size = asset_icon_size(node_asset_width, node_asset_height);
         let has_icon = node_icon.is_some_and(|icon| !icon.trim().is_empty());
         let icon_outer_size = match resolved_shape {
             FlowchartShape::IconCircle => {
                 let icon_bbox_size = if has_icon { icon_size } else { 0.0 };
-                icon_bbox_size * std::f64::consts::SQRT_2 + 40.0
+                icon_circle_diameter(icon_bbox_size)
             }
-            FlowchartShape::IconRounded | FlowchartShape::IconSquare => icon_size + padding,
+            FlowchartShape::IconRounded | FlowchartShape::IconSquare => {
+                icon_rect_extent(icon_size, padding)
+            }
             FlowchartShape::Icon => icon_size,
             _ => unreachable!("the icon branch excludes non-icon shapes"),
         };
@@ -1532,7 +1556,7 @@ fn node_layout_dimensions(
         let outer_w = icon_outer_size.max(label_bbox_w);
         let outer_h = icon_outer_size + label_padding + label_bbox_h;
 
-        return (outer_w, outer_h);
+        return checked_node_size((outer_w, outer_h), resolved_shape, "outer");
     }
 
     // Mermaid `forkJoin.ts` inflates the Dagre node dimensions by `state.padding / 2` after
@@ -1548,7 +1572,11 @@ fn node_layout_dimensions(
         } else {
             (70.0, 10.0)
         };
-        return (render_w + extra, render_h + extra);
+        return checked_node_size(
+            (render_w + extra, render_h + extra),
+            resolved_shape,
+            "outer",
+        );
     }
 
     let (render_w, render_h) = node_render_dimensions(Some(shape), metrics, padding, look_is_neo);
@@ -1561,9 +1589,80 @@ fn node_layout_dimensions(
     // StadiumGeometry already owns the source dimensions and sampled points. Keep its
     // theoretical width here; re-sampling would shrink the same source geometry twice.
 
-    (render_w, render_h)
+    checked_node_size((render_w, render_h), resolved_shape, "outer")
 }
 
 #[cfg(test)]
 #[path = "dimensions/tests.rs"]
 mod render_dimension_tests;
+
+#[cfg(test)]
+mod asset_dimension_tests {
+    use super::*;
+
+    fn request(shape: &str, padding: f64) -> NodeLayoutDimensionsRequest<'_> {
+        NodeLayoutDimensionsRequest {
+            layout_shape: Some(shape),
+            layout_direction: "TB",
+            metrics: TextMetrics {
+                width: 20.0,
+                height: 20.0,
+                line_count: 1,
+            },
+            has_label: true,
+            wrapping_width: 200.0,
+            node_constraint: None,
+            padding,
+            look_is_neo: false,
+            state_padding: 8.0,
+            node_icon: None,
+            node_img: None,
+            node_pos: None,
+            node_asset_width: None,
+            node_asset_height: None,
+        }
+    }
+
+    #[test]
+    fn ordinary_node_rejects_overflowing_padding_and_label_dimensions() {
+        let mut invalid_label = request("squareRect", 15.0);
+        invalid_label.metrics.height = f64::NAN;
+        for dimensions in [request("squareRect", 1e308), invalid_label] {
+            let result = dimensions.measure([None; 2], false, None, |_| Ok(()));
+            assert!(matches!(result, Err(Error::InvalidModel { .. })));
+        }
+    }
+
+    #[test]
+    fn rectangular_icons_share_render_extent_with_negative_padding() {
+        for shape in ["iconSquare", "iconRounded"] {
+            let mut dimensions = request(shape, -100.0);
+            dimensions.has_label = false;
+            let (size, _) = dimensions
+                .measure([None; 2], false, None, |_| Ok(()))
+                .unwrap();
+            assert_eq!(size, (48.0, 48.0));
+        }
+    }
+
+    #[test]
+    fn icon_measurement_rejects_invalid_outer_dimensions() {
+        for (shape, size, padding, label_height) in [
+            ("iconCircle", -100.0, 15.0, 20.0),
+            ("iconCircle", 1.5e308, 15.0, 20.0),
+            ("iconSquare", 1e308, 1e308, 20.0),
+            ("icon", 1e308, 15.0, 1e308),
+        ] {
+            let mut dimensions = request(shape, padding);
+            dimensions.metrics.height = label_height;
+            dimensions.node_icon = Some("fa:bell");
+            dimensions.node_asset_width = Some(size);
+            dimensions.node_asset_height = Some(size);
+            let result = dimensions.measure([None; 2], false, None, |_| Ok(()));
+            assert!(
+                matches!(result, Err(Error::InvalidModel { .. })),
+                "{shape} with size {size}"
+            );
+        }
+    }
+}

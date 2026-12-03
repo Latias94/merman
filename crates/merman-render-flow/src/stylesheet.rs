@@ -84,7 +84,8 @@ pub fn write_flowchart_stylesheet<'a, DefinitionId: fmt::Display>(
     let defer_palette = request.allow_deferred_palette && request.palette.can_defer(work_meter)?;
     let palette_offset = {
         let mut css_out = XmlTextOutput::new(out);
-        let flowchart_palette_offset = write_flowchart_css(&mut css_out, &request, defer_palette)?;
+        let flowchart_palette_offset =
+            write_flowchart_css(&mut css_out, &request, defer_palette, work_meter)?;
         let palette_offset = if request.diagram_type == "agentflow" {
             if let Some(native) = &request.theme.native {
                 palette::write_native_agentflow_node_borders(
@@ -171,17 +172,6 @@ impl DeferredFlowchartPalette<'_> {
     }
 }
 
-fn flowchart_classdef_css_declarations(declarations: &[String]) -> (String, String) {
-    let styles = FlowchartClassDefStyles::prepare(declarations);
-
-    // This is deliberately a safe headless projection, not a complete browser CSS engine:
-    // `FlowchartStyleDeclaration` rejects resource-bearing values that CSSOM would retain.
-    (
-        flowchart_classdef_cssom_string(&styles.shape),
-        flowchart_classdef_cssom_string(&styles.text),
-    )
-}
-
 pub fn flowchart_classdef_cssom_string(
     cssom: &IndexMap<String, std::sync::Arc<FlowchartStyleDeclaration>>,
 ) -> String {
@@ -248,6 +238,7 @@ fn write_flowchart_css(
     out: &mut impl SvgOutput,
     request: &FlowchartStylesheetRequest<'_, impl fmt::Display>,
     defer_palette: bool,
+    work_meter: &OperationWorkMeter,
 ) -> Result<Option<usize>> {
     let FlowchartStylesheetRequest {
         diagram_id,
@@ -515,10 +506,14 @@ fn write_flowchart_css(
     out.checkpoint()?;
 
     for (class, decls) in *class_defs {
+        work_meter.charge_emit_work(1)?;
         if decls.is_empty() {
             continue;
         }
-        let (style, text_style) = flowchart_classdef_css_declarations(decls);
+        let declarations = FlowchartClassDefStyles::prepare_with_charge(decls, |bytes| {
+            work_meter.charge_emit_work(bytes.div_ceil(64))
+        })?;
+        let style = flowchart_classdef_cssom_string(&declarations.shape);
         if style.is_empty() {
             continue;
         }
@@ -563,6 +558,7 @@ fn write_flowchart_css(
                 );
             }
         }
+        let text_style = flowchart_classdef_cssom_string(&declarations.text);
         if !text_style.is_empty() {
             let _ = write!(
                 &mut *out,

@@ -974,6 +974,7 @@ fn render_document(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use merman_model::families::wardley::{WardleyAxes, WardleyPipeline};
     use merman_model::{family::DiagramFamilyId, presentation::PresentationConfig};
     use merman_render_core::{
         Error,
@@ -997,6 +998,137 @@ mod tests {
                 line_count: 1,
             }
         }
+    }
+
+    #[test]
+    fn wardley_rejects_merged_native_viewports_outside_svg_limits() {
+        let native = ThemeCompiler::new()
+            .compile_json(br#"{"schema_version":2,"extends":"blueprint"}"#, None)
+            .unwrap();
+        let config = presentation_config(serde_json::json!({
+            "wardley-beta": {"width": 3e38, "nodeRadius": 8e37}
+        }));
+        for x in [100.0, 0.0] {
+            let model: WardleyDiagramModel = serde_json::from_value(serde_json::json!({
+                "nodes": [{"id": "A", "label": "A", "x": x, "y": 50.0}]
+            }))
+            .unwrap();
+            let result = prepare_wardley_diagram(
+                &model,
+                None,
+                &config,
+                Some(native.family(DiagramFamilyId::WARDLEY.as_str())),
+                &TestTextMeasurer,
+            );
+            assert!(
+                matches!(result, Err(Error::InvalidModel { message }) if message.contains("Wardley native viewport")),
+                "expected the merged viewport to exceed SVG bounds for x={x}"
+            );
+        }
+    }
+
+    #[test]
+    fn wardley_rejects_native_pipeline_box_outside_svg_limits() {
+        let native = ThemeCompiler::new()
+            .compile_json(br#"{"schema_version":2,"extends":"blueprint"}"#, None)
+            .unwrap();
+        let config = presentation_config(serde_json::json!({
+            "wardley-beta": {"width": 3e38, "height": 3e38, "nodeRadius": 3e37}
+        }));
+        let mut model: WardleyDiagramModel = serde_json::from_value(serde_json::json!({
+            "nodes": [{"id": "child", "label": "Child", "x": 50.0, "y": 0.0}]
+        }))
+        .unwrap();
+        let family = native.family(DiagramFamilyId::WARDLEY.as_str());
+        assert!(
+            prepare_wardley_diagram(&model, None, &config, Some(family), &TestTextMeasurer).is_ok()
+        );
+        model.pipelines.push(WardleyPipeline {
+            node_id: "parent".into(),
+            component_ids: vec!["child".into()],
+        });
+        let result =
+            prepare_wardley_diagram(&model, None, &config, Some(family), &TestTextMeasurer);
+        assert!(
+            matches!(result, Err(Error::InvalidModel { message }) if message.contains("Wardley native viewport"))
+        );
+    }
+
+    #[test]
+    fn wardley_preserves_large_explicit_label_coordinates_without_expanding_native_viewport() {
+        let native = ThemeCompiler::new()
+            .compile_json(br#"{"schema_version":2,"extends":"blueprint"}"#, None)
+            .unwrap();
+        let family = native.family(DiagramFamilyId::WARDLEY.as_str());
+        let config = presentation_config(serde_json::json!({}));
+        let mut model: WardleyDiagramModel = serde_json::from_value(serde_json::json!({
+            "nodes": [{"id": "A", "label": "A", "x": 50.0, "y": 50.0}]
+        }))
+        .unwrap();
+        let prepare = |model: &WardleyDiagramModel| {
+            prepare_wardley_diagram(model, None, &config, Some(family), &TestTextMeasurer).unwrap()
+        };
+        model.nodes[0].label_offset_y = Some(0.0);
+        model.nodes[0].label_offset_x = Some(f64::INFINITY);
+        let (infinite, _) = prepare(&model);
+        model.nodes[0].label_offset_x = Some(1e39);
+        let (layout, _) = prepare(&model);
+        assert_eq!(layout.nodes[0].label_layout.x, 1e39);
+        assert_eq!(layout.bounds, infinite.bounds);
+    }
+
+    #[test]
+    fn wardley_preserves_negative_label_font_attributes_with_safe_measurement() {
+        let model: WardleyDiagramModel = serde_json::from_value(serde_json::json!({
+            "nodes": [{"id": "A", "label": "A", "x": 50.0, "y": 50.0}]
+        }))
+        .unwrap();
+        for (size, expected) in [
+            (serde_json::json!(-1), "-1"),
+            (serde_json::json!("-1"), "-1"),
+            (serde_json::json!("-1px"), "-1px"),
+        ] {
+            let config =
+                presentation_config(serde_json::json!({"wardley-beta": {"labelFontSize": size}}));
+            let (layout, style) =
+                prepare_wardley_diagram(&model, None, &config, None, &TestTextMeasurer).unwrap();
+            assert_eq!(layout.nodes[0].label_layout.font_size, 10.0);
+            let font = style.font_size(WardleyTextRole::NodeLabel).unwrap();
+            assert_eq!(font.css, expected);
+            assert_eq!(font.used_px, None);
+        }
+    }
+
+    #[test]
+    fn wardley_classic_stage_keeps_the_authored_axis_font_size_offset() {
+        let config = presentation_config(serde_json::json!({
+            "wardley-beta": {"axisFontSize": 1}
+        }));
+        let model = WardleyDiagramModel {
+            axes: WardleyAxes {
+                stages: vec!["A".into()],
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let (layout, style) =
+            prepare_wardley_diagram(&model, None, &config, None, &TestTextMeasurer).unwrap();
+        assert_eq!(layout.stages[0].label.font_size, 0.0);
+        let mut svg = String::new();
+        let work = OperationWorkMeter::new(RenderResourcePolicy::trusted_native());
+        let paint = TextPaint {
+            style: &style,
+            viewport: None,
+            measurer: None,
+            work: &work,
+        };
+        write_stages(&mut svg, &layout, &paint).unwrap();
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        let label = document
+            .descendants()
+            .find(|node| node.has_tag_name("text"))
+            .unwrap();
+        assert_eq!(label.attribute("font-size"), Some("-1"));
     }
 
     #[test]

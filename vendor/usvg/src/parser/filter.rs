@@ -84,6 +84,9 @@ pub(crate) fn convert(
         };
 
     for func in svgtypes::FilterValueListParser::from(value) {
+        if !cache.charge_work(1) || cache.conversion_aborted() {
+            return Err(());
+        }
         let func = match func {
             Ok(v) => v,
             Err(e) => {
@@ -166,6 +169,20 @@ fn convert_url(
     object_bbox: Option<NonZeroRect>,
     cache: &mut converter::Cache,
 ) -> Result<Option<Arc<Filter>>, ()> {
+    if !cache.enter_resource(state.opt.max_depth) {
+        return Err(());
+    }
+    let result = convert_url_guarded(node, state, object_bbox, cache);
+    cache.leave_resource();
+    result
+}
+
+fn convert_url_guarded(
+    node: SvgNode,
+    state: &converter::State,
+    object_bbox: Option<NonZeroRect>,
+    cache: &mut converter::Cache,
+) -> Result<Option<Arc<Filter>>, ()> {
     let units = convert_units(node, AId::FilterUnits, Units::ObjectBoundingBox);
     let primitive_units = convert_units(node, AId::PrimitiveUnits, Units::UserSpaceOnUse);
 
@@ -176,8 +193,11 @@ fn convert_url(
     // and will become node-specific.
     let cacheable = units == Units::UserSpaceOnUse && primitive_units == Units::UserSpaceOnUse;
     if cacheable {
-        if let Some(filter) = cache.filters.get(node.element_id()) {
-            return Ok(Some(filter.clone()));
+        if let Some(filter) = cache.filters.get(node.element_id()).cloned() {
+            if !cache.charge_work(filter.primitives.len()) {
+                return Err(());
+            }
+            return Ok(Some(filter));
         }
     }
 
@@ -315,6 +335,9 @@ fn collect_children(
     };
 
     for child in filter.children() {
+        if !cache.charge_work(1) || cache.conversion_aborted() {
+            break;
+        }
         let tag_name = match child.tag_name() {
             Some(v) => v,
             None => continue,
@@ -793,10 +816,17 @@ fn convert_image_inner(
         .unwrap_or(state.opt.image_rendering);
 
     if let Some(node) = fe.try_attribute::<SvgNode>(AId::Href) {
+        if !cache.enter_resource(state.opt.max_depth) {
+            return None;
+        }
         let mut state = state.clone();
         state.fe_image_link = true;
         let mut root = Group::empty();
         super::converter::convert_element(node, &state, cache, &mut root);
+        cache.leave_resource();
+        if cache.conversion_aborted() {
+            return None;
+        }
         // An empty image still carries font coverage evidence when conversion drops its text.
         return if root.has_children() || root.text_font_omissions.any() {
             super::paint_server::update_paint_servers(
@@ -806,6 +836,9 @@ fn convert_image_inner(
                 None,
                 cache,
             );
+            if cache.conversion_aborted() {
+                return None;
+            }
             // Transfer node id from group's child to the group itself if needed.
             if let Some(Node::Group(g)) = root.children.first_mut() {
                 if let Some(child2) = g.children.first_mut() {

@@ -9,7 +9,11 @@ import { renderPreviewHtml } from "./preview-html.js";
 
 export class PreviewWebviewClient {
   private htmlInitialized = false;
+  private readyObserved = false;
   private ready = false;
+  private sessionGeneration = 0;
+  private activeDrain: Promise<void> | undefined;
+  private activeReplay: Promise<void> | undefined;
   private pendingMessages = new PendingPreviewMessages();
   private lastRenderedKeyId: string | undefined;
   private lastRenderedContent: string | undefined;
@@ -17,8 +21,12 @@ export class PreviewWebviewClient {
   constructor(private readonly extensionUri: vscode.Uri) {}
 
   reset(): void {
+    this.sessionGeneration += 1;
     this.htmlInitialized = false;
+    this.readyObserved = false;
     this.ready = false;
+    this.activeDrain = undefined;
+    this.activeReplay = undefined;
     this.pendingMessages.clear();
     this.lastRenderedKeyId = undefined;
     this.lastRenderedContent = undefined;
@@ -36,8 +44,12 @@ export class PreviewWebviewClient {
         scriptUri: webviewResourceUri(webview, this.extensionUri, "preview.js"),
       },
     });
+    this.sessionGeneration += 1;
     this.htmlInitialized = true;
+    this.readyObserved = false;
     this.ready = false;
+    this.activeDrain = undefined;
+    this.activeReplay = undefined;
     this.pendingMessages.clear();
   }
 
@@ -47,12 +59,14 @@ export class PreviewWebviewClient {
     }
     if (!this.ready) {
       this.pendingMessages.enqueue(message);
+      if (this.activeDrain) {
+        await this.activeDrain.catch(() => undefined);
+      } else if (this.readyObserved) {
+        await this.startDrain(panel);
+      }
       return;
     }
-    const accepted = await panel.webview.postMessage(message);
-    if (!accepted) {
-      throw new Error("Preview webview did not accept the message.");
-    }
+    await this.postDirect(panel, message, this.sessionGeneration);
   }
 
   markRendered(snapshot: PreviewSnapshot, content: string): void {
@@ -65,37 +79,57 @@ export class PreviewWebviewClient {
     this.lastRenderedContent = undefined;
   }
 
-  async acceptReady(
+  acceptReady(
     panel: vscode.WebviewPanel | undefined,
     currentSnapshot: PreviewSnapshot | undefined,
     replaySnapshotUi: (snapshot: PreviewSnapshot) => Promise<void>,
     rerenderSnapshot: (snapshot: PreviewSnapshot) => Promise<void>,
   ): Promise<void> {
-    this.ready = true;
     if (!panel) {
+      this.ready = true;
       this.pendingMessages.clear();
-      return;
+      return Promise.resolve();
     }
 
+    this.readyObserved = true;
+    if (this.activeDrain) {
+      return this.activeDrain;
+    }
+    if (this.activeReplay) {
+      return this.activeReplay;
+    }
     if (this.pendingMessages.hasMessages()) {
-      const pending = this.pendingMessages.drain();
-      for (const [index, pendingMessage] of pending.entries()) {
-        try {
-          await this.post(panel, pendingMessage);
-        } catch (error) {
-          this.ready = false;
-          this.pendingMessages.replace(pending.slice(index));
-          throw error;
-        }
-      }
-      return;
+      return this.startDrain(panel);
     }
 
+    this.ready = true;
     if (!currentSnapshot) {
+      return Promise.resolve();
+    }
+    const generation = this.sessionGeneration;
+    this.activeReplay = Promise.resolve().then(async () => {
+      if (this.sessionGeneration === generation) {
+        await this.replayCurrentSnapshot(panel, currentSnapshot, replaySnapshotUi, rerenderSnapshot);
+      }
+    }).finally(() => {
+      if (this.sessionGeneration === generation) {
+        this.activeReplay = undefined;
+      }
+    });
+    return this.activeReplay;
+  }
+
+  private async replayCurrentSnapshot(
+    panel: vscode.WebviewPanel,
+    currentSnapshot: PreviewSnapshot,
+    replaySnapshotUi: (snapshot: PreviewSnapshot) => Promise<void>,
+    rerenderSnapshot: (snapshot: PreviewSnapshot) => Promise<void>,
+  ): Promise<void> {
+    const generation = this.sessionGeneration;
+    await replaySnapshotUi(currentSnapshot);
+    if (this.sessionGeneration !== generation || !this.ready) {
       return;
     }
-
-    await replaySnapshotUi(currentSnapshot);
     if (this.lastRenderedContent && this.lastRenderedKeyId === previewSourceKeyId(currentSnapshot.sourceKey)) {
       await this.post(panel, {
         type: "renderSucceeded",
@@ -106,6 +140,65 @@ export class PreviewWebviewClient {
       return;
     }
     await rerenderSnapshot(currentSnapshot);
+  }
+
+  private startDrain(panel: vscode.WebviewPanel): Promise<void> {
+    const generation = this.sessionGeneration;
+    this.activeDrain = Promise.resolve().then(() => this.drainPendingMessages(panel, generation));
+    return this.activeDrain;
+  }
+
+  private async drainPendingMessages(
+    panel: vscode.WebviewPanel,
+    generation: number,
+  ): Promise<void> {
+    try {
+      while (this.sessionGeneration === generation && this.pendingMessages.hasMessages()) {
+        const pending = this.pendingMessages.drain();
+        for (const [index, pendingMessage] of pending.entries()) {
+          if (this.sessionGeneration !== generation) {
+            return;
+          }
+          try {
+            await this.postDirect(panel, pendingMessage, generation);
+          } catch (error) {
+            if (this.sessionGeneration !== generation) {
+              return;
+            }
+            const arrivedDuringDrain = this.pendingMessages.drain();
+            this.pendingMessages.replace([...pending.slice(index), ...arrivedDuringDrain]);
+            throw error;
+          }
+        }
+      }
+      if (this.sessionGeneration === generation) {
+        this.ready = true;
+      }
+    } finally {
+      if (this.sessionGeneration === generation) {
+        this.activeDrain = undefined;
+      }
+    }
+  }
+
+  private async postDirect(
+    panel: vscode.WebviewPanel,
+    message: PreviewToWebviewMessage,
+    generation: number,
+  ): Promise<void> {
+    if (this.sessionGeneration !== generation) {
+      return;
+    }
+    try {
+      const accepted = await panel.webview.postMessage(message);
+      if (this.sessionGeneration === generation && !accepted) {
+        throw new Error("Preview webview did not accept the message.");
+      }
+    } catch (error) {
+      if (this.sessionGeneration === generation) {
+        throw error;
+      }
+    }
   }
 }
 

@@ -1509,21 +1509,28 @@ fn prepare_compiled_ratex_mixed_html_label(
             if !valid_metrics(&metrics) {
                 return Ok(None);
             }
+            let prose_row_height = metrics.height / metrics.line_count.max(1) as f64;
             #[cfg(feature = "styled-html-labels")]
-            match (native_lines.as_mut(), native_prose) {
+            let prose_row_height = match (native_lines.as_mut(), native_prose) {
                 (Some(lines), Some(prose)) => {
                     let mut top = height_px;
+                    let mut tallest = 0.0_f64;
                     for row in prose {
                         let height = row.height();
+                        tallest = tallest.max(height);
                         lines.push((top, row));
                         top += height;
                     }
+                    tallest
                 }
-                _ => native_lines = None,
-            }
+                _ => {
+                    native_lines = None;
+                    prose_row_height
+                }
+            };
             width_px = width_px.max(metrics.width);
             height_px += metrics.height;
-            max_line_height_px = max_line_height_px.max(metrics.height);
+            max_line_height_px = max_line_height_px.max(prose_row_height);
             line_count = line_count.saturating_add(metrics.line_count.max(1));
             preflight_raw_math_output(
                 request,
@@ -2742,6 +2749,52 @@ mod tests {
                 admitted.prepared().unwrap().retained_bytes(),
                 artifact.retained_bytes()
             );
+        }
+    }
+
+    #[cfg(feature = "math")]
+    #[test]
+    fn compiled_math_reports_the_tallest_row_of_wrapped_html_prose() {
+        let backend = ConfiguredMathBackend::compiled_ratex();
+        let config = test_presentation_config(serde_json::json!({ "securityLevel": "strict" }));
+        let style = TextStyle::default();
+        let measurer = crate::text::DeterministicTextMeasurer::default();
+        let prepare = |source, max_width| {
+            backend
+                .prepare(
+                    PrepareMathLabelRequest::flowchart(
+                        source,
+                        &config,
+                        &style,
+                        "#334155",
+                        max_width,
+                        WrapMode::HtmlLike,
+                    )
+                    .with_text_measurer(&measurer),
+                    &meter(),
+                )
+                .unwrap()
+        };
+        for (short, long, projectable) in [
+            ("alpha<br>$$x$$", "alpha beta gamma<br>$$x$$", true),
+            (
+                "alpha<br><b>$$x$$</b>",
+                "alpha beta gamma<br><b>$$x$$</b>",
+                false,
+            ),
+        ] {
+            let single = prepare(short, None);
+            let single = single.prepared().unwrap();
+            let wrapped = prepare(long, Some(45.0));
+            let wrapped = wrapped.prepared().unwrap();
+            assert_eq!(
+                wrapped.native_projection().is_some(),
+                cfg!(feature = "styled-html-labels") && projectable
+            );
+            assert_eq!(single.metrics().line_count, 2);
+            assert_eq!(wrapped.metrics().line_count, 4);
+            assert!(wrapped.metrics().height > single.metrics().height);
+            assert_eq!(wrapped.max_line_height_px(), single.max_line_height_px());
         }
     }
 

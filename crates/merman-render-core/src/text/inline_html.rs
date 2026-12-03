@@ -1041,6 +1041,16 @@ pub fn markdown_word_line_plain_text_and_width_px(
     wrap_mode: WrapMode,
     entity_mode: SvgTextEntityMode,
 ) -> (String, f64) {
+    markdown_word_line_text_and_width(measurer, words, style, wrap_mode, entity_mode)
+}
+
+pub(super) fn markdown_word_line_text_and_width(
+    measurer: &dyn TextMeasurer,
+    words: &[(impl AsRef<str>, MermaidMarkdownWordType)],
+    style: &TextStyle,
+    wrap_mode: WrapMode,
+    entity_mode: SvgTextEntityMode,
+) -> (String, f64) {
     if measurer.cancellation_requested() {
         return (String::new(), 0.0);
     }
@@ -1051,6 +1061,7 @@ pub fn markdown_word_line_plain_text_and_width_px(
         if measurer.cancellation_requested() {
             return (String::new(), 0.0);
         }
+        let word = word.as_ref();
         let visible_word = match wrap_mode {
             WrapMode::HtmlLike => merman_model::text::decode_html_entities_to_unicode(word),
             WrapMode::SvgLike | WrapMode::SvgLikeSingleRun => entity_mode.visible_word(word),
@@ -1072,4 +1083,27 @@ pub fn markdown_word_line_plain_text_and_width_px(
 
     let width = measure_inline_runs_width_px(measurer, &runs, style, wrap_mode, true);
     (plain, width)
+}
+
+pub(super) fn measure_single_markdown_word_width(
+    measurer: &dyn TextMeasurer,
+    visible: &str,
+    kind: MermaidMarkdownWordType,
+    style: &TextStyle,
+    wrap_mode: WrapMode,
+) -> f64 {
+    if visible.is_empty() || measurer.cancellation_requested() {
+        return 0.0;
+    }
+    let run_style = if wrap_mode == WrapMode::HtmlLike {
+        std::borrow::Cow::Owned(inline_text_style(
+            style,
+            kind == MermaidMarkdownWordType::Strong,
+            kind == MermaidMarkdownWordType::Em,
+            false,
+        ))
+    } else {
+        svg_markdown_word_style(style, kind)
+    };
+    measure_inline_run_width_px(measurer, visible, &run_style, wrap_mode, true)
 }

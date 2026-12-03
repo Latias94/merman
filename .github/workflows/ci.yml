@@ -22,7 +22,11 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  group: >-
+    ci-${{ github.workflow }}-${{ github.event_name }}-${{
+      github.event_name == 'push' && github.sha ||
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.run_id ||
+      github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 jobs:
@@ -56,6 +60,9 @@ jobs:
       vscode: ${{ steps.plan.outputs.vscode }}
       web: ${{ steps.plan.outputs.web }}
       workflow: ${{ steps.plan.outputs.workflow }}
+      cli_archives: ${{ steps.plan.outputs.cli_archives }}
+      fuzz_runtime: ${{ steps.plan.outputs.fuzz_runtime }}
+      nix_package: ${{ steps.plan.outputs.nix_package }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -257,6 +264,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -273,18 +281,20 @@ jobs:
           tool: nextest@0.9.151
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci-cli-contracts
+          shared-key: ci-linux-core-dev
           cache-targets: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
           cache-on-failure: false
 
       - name: Install CLI build dependencies and asset validators
         timeout-minutes: 10
         run: |
           sudo apt-get update --error-on=any
-          sudo apt-get install --no-install-recommends --yes elvish fish libfontconfig1-dev mandoc pkg-config zsh
+          sudo apt-get install --no-install-recommends --yes elvish fish libfontconfig1-dev lld mandoc pkg-config zsh
 
       - name: Verify generated CLI distribution assets
         run: python3 scripts/generate_cli_assets.py --check
@@ -301,7 +311,7 @@ jobs:
   nix-cli-package:
     name: nix-cli-package
     needs: ci-plan
-    if: ${{ needs.ci-plan.outputs.cli == 'true' }}
+    if: ${{ needs.ci-plan.outputs.nix_package == 'true' }}
     runs-on: ubuntu-26.04
     timeout-minutes: 120
     steps:
@@ -315,9 +325,10 @@ jobs:
       - name: Cache Nix store
         uses: nix-community/cache-nix-action@v7.0.2
         with:
-          primary-key: nix-cli-${{ runner.os }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'default.nix', 'flake.nix') }}
+          primary-key: nix-cli-${{ runner.os }}-${{ hashFiles('flake.lock', 'Cargo.lock', 'Cargo.toml', 'default.nix', 'flake.nix', 'nix/**') }}
           restore-prefixes-first-match: nix-cli-${{ runner.os }}-
           gc-max-store-size: 2G
+          save: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Build reusable Nix derivation
         run: |
@@ -339,10 +350,11 @@ jobs:
   cli-distribution:
     name: cli-distribution
     needs: ci-plan
-    if: ${{ needs.ci-plan.outputs.cli == 'true' }}
+    if: ${{ needs.ci-plan.outputs.cli_archives == 'true' || needs.ci-plan.outputs.github_action == 'true' }}
     uses: ./.github/workflows/cli-distribution.yml
     with:
       run_setup_action: ${{ needs.ci-plan.outputs.github_action == 'true' }}
+      run_archives: ${{ needs.ci-plan.outputs.cli_archives == 'true' }}
       all_targets: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
 
   arch-package:
@@ -430,12 +442,18 @@ jobs:
           wait
           df -h
 
+      - name: Select lld for Linux host builds
+        if: runner.os == 'Linux'
+        run: echo 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld' >> "$GITHUB_ENV"
+
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci-build-test
+          shared-key: ${{ matrix.parity && 'ci-linux-core-dev' || 'ci-build-test-host' }}
           cache-targets: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
           cache-on-failure: false
 
       - name: Validate PowerShell CLI completion (Windows)
@@ -448,7 +466,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update --error-on=any
-          sudo apt-get install --no-install-recommends --yes libfontconfig1-dev pkg-config fonts-dejavu-core fonts-noto-cjk
+          sudo apt-get install --no-install-recommends --yes libfontconfig1-dev lld pkg-config fonts-dejavu-core fonts-noto-cjk
 
       - name: Verify pinned Mermaid reference before runtime install
         if: matrix.parity
@@ -598,6 +616,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -612,11 +631,13 @@ jobs:
           tool: nextest@0.9.151
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci-shoal-stress
+          shared-key: ci-linux-core-dev
           cache-targets: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
           cache-on-failure: false
 
       - name: Install Linux font dependencies and test fonts
@@ -624,7 +645,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update --error-on=any
-          sudo apt-get install --no-install-recommends --yes libfontconfig1-dev pkg-config fonts-dejavu-core fonts-noto-cjk
+          sudo apt-get install --no-install-recommends --yes libfontconfig1-dev lld pkg-config fonts-dejavu-core fonts-noto-cjk
 
       - name: Test renderer with no graph engine and with only Shoal
         run: |
@@ -686,6 +707,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
       STRICT_FEATURE_MATRIX: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && (inputs.all_owners || false)) }}
     steps:
       - uses: actions/checkout@v7.0.1
@@ -719,11 +741,13 @@ jobs:
           df -h
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci-feature-contracts-shard-${{ matrix.shard }}
+          shared-key: ci-linux-core-dev
           cache-targets: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
           cache-on-failure: false
 
       - name: Install Linux font dependencies and test fonts
@@ -731,7 +755,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update --error-on=any
-          sudo apt-get install --no-install-recommends --yes libfontconfig1-dev pkg-config fonts-dejavu-core fonts-noto-cjk
+          sudo apt-get install --no-install-recommends --yes libfontconfig1-dev lld pkg-config fonts-dejavu-core fonts-noto-cjk
 
       - name: Verify Cargo feature matrix and isolated layout consumers
         env:
@@ -884,6 +908,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -898,11 +923,13 @@ jobs:
           tool: nextest@0.9.151
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci-theme-contracts
+          shared-key: ci-linux-core-dev
           cache-targets: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
           cache-on-failure: false
 
       - name: Install Linux font dependencies and test fonts
@@ -910,7 +937,7 @@ jobs:
         shell: bash
         run: |
           sudo apt-get update --error-on=any
-          sudo apt-get install --no-install-recommends --yes libfontconfig1-dev pkg-config fonts-dejavu-core fonts-noto-cjk
+          sudo apt-get install --no-install-recommends --yes libfontconfig1-dev lld pkg-config fonts-dejavu-core fonts-noto-cjk
 
       - name: Verify native theme preset colors
         run: |
@@ -931,22 +958,26 @@ jobs:
     timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: "0"
-      CARGO_PROFILE_RELEASE_DEBUG: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
       - uses: dtolnay/rust-toolchain@1.100.0
-      - uses: Swatinem/rust-cache@v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci-svg-parity
+          shared-key: ci-linux-core-release
           cache-targets: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
           cache-on-failure: false
       - name: Install Linux font build dependencies
         run: |
           sudo apt-get update --error-on=any
-          sudo apt-get install --no-install-recommends --yes libfontconfig1-dev pkg-config
+          sudo apt-get install --no-install-recommends --yes libfontconfig1-dev lld pkg-config
       - uses: actions/setup-node@v7.1.0
         with:
           node-version: "26.13.0"
@@ -1202,11 +1233,14 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci-typst-package
+          shared-key: ci-typst-wasm
+          workspaces: . -> target/wasm-build
           cache-targets: true
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
           cache-on-failure: false
 
       - name: Install wasm-tools
@@ -1285,6 +1319,7 @@ jobs:
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
       TYPST_COMPAT_CLI_VERSION: "0.15.0"
     steps:
       - uses: actions/checkout@v7.0.1
@@ -1297,11 +1332,14 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci-typst-package-compat
-          cache-targets: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: ci-typst-wasm
+          workspaces: . -> target/wasm-build
+          cache-targets: true
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
           cache-on-failure: false
 
       - name: Install wasm-tools
@@ -1462,12 +1500,17 @@ jobs:
           targets: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'x86_64-linux-android' || 'aarch64-linux-android,x86_64-linux-android' }}
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: ci-android-instrumentation
-          cache-targets: false
+          env-vars: CARGO CC CFLAGS CXX CMAKE RUST ANDROID_NDK_VERSION
+          cache-targets: true
+          cache-workspace-crates: false
+          cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: false
+        env:
+          ANDROID_NDK_VERSION: ${{ steps.android-toolchain.outputs.ndk }}
 
       - name: Setup JDK
         uses: actions/setup-java@v6.3.0
@@ -1547,11 +1590,13 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci-python-uniffi-wheel
-          cache-targets: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: ci-linux-native-sdk
+          cache-targets: true
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
           cache-on-failure: false
 
       - name: Build and smoke Python UniFFI wheel
@@ -1575,11 +1620,13 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          shared-key: ci-c-ffi-example
-          cache-targets: false
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: ci-linux-native-sdk
+          cache-targets: true
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
           cache-on-failure: false
 
       - name: Build merman C ABI library
@@ -1651,10 +1698,12 @@ jobs:
           targets: ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && 'aarch64-apple-darwin,aarch64-apple-ios-sim' || 'aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin' }}
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: ci-apple-uniffi-smoke
-          cache-targets: false
+          cache-targets: true
+          cache-workspace-crates: false
+          cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: false
 
@@ -1728,6 +1777,7 @@ jobs:
     uses: ./.github/workflows/fuzz.yml
     with:
       ci_only: true
+      run_runtime: ${{ needs.ci-plan.outputs.fuzz_runtime == 'true' }}
       targets: ${{ needs.ci-plan.outputs.fuzz_targets }}
 
   grammar-owner:
@@ -1821,9 +1871,9 @@ jobs:
             {"workflow-analysis":{"owner":"workflow","required":true,"result":"${{ needs.workflow-analysis.result }}"},
             "hygiene":{"owner":"hygiene","required":true,"result":"${{ needs.hygiene.result }}"},
             "cli-contracts":{"owner":"cli","required":true,"result":"${{ needs.cli-contracts.result }}"},
-            "nix-cli-package":{"owner":"cli","required":true,"result":"${{ needs.nix-cli-package.result }}"},
+            "nix-cli-package":{"owner":"cli","required":${{ needs.ci-plan.outputs.nix_package == 'true' }},"result":"${{ needs.nix-cli-package.result }}"},
             "native-runtime-cli":{"owner":"cli","required":${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }},"result":"${{ needs.native-runtime-owner.result }}"},
-            "cli-distribution":{"owner":"cli","required":true,"result":"${{ needs.cli-distribution.result }}"},
+            "cli-distribution":{"owner":"cli","required":${{ needs.ci-plan.outputs.cli_archives == 'true' || needs.ci-plan.outputs.github_action == 'true' }},"result":"${{ needs.cli-distribution.result }}"},
             "arch-package":{"owner":"arch","required":true,"result":"${{ needs.arch-package.result }}"},
             "build-test":{"owner":"core","required":true,"result":"${{ needs.build-test.result }}"},
             "shoal-stress":{"owner":"core","required":${{ needs.ci-plan.outputs.shoal_stress == 'true' }},"result":"${{ needs.shoal-stress.result }}"},

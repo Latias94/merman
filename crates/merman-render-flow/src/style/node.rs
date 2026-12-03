@@ -4,7 +4,7 @@ use std::{fmt::Write as _, sync::Arc};
 
 use merman_render_core::{
     Result, mermaid_style,
-    resources::OperationWorkMeter,
+    resources::{OperationWorkMeter, PreparedTextRetainedReservation},
     theme_svg::edge_label_background::{adaptive_text_ink, literal_fill},
 };
 use merman_theme_contract::v2::Color;
@@ -95,6 +95,7 @@ pub struct PreparedNodeSelection {
 struct PreparedNativeNodeFill {
     inline_style: String,
     declaration_start: usize,
+    _reservation: PreparedTextRetainedReservation,
 }
 
 const HEX_COLOR_MAX_BYTES: usize = "#RRGGBBAA".len();
@@ -118,15 +119,19 @@ fn node_paint_color(color: Color) -> Result<String> {
 impl PreparedNativeNodeFill {
     const FILL_PREFIX: &str = "fill:";
 
-    fn new(source_style: &str, fill: Color) -> Result<Self> {
+    fn new(source_style: &str, fill: Color, work: &Arc<OperationWorkMeter>) -> Result<Self> {
         let separator = if source_style.is_empty() { "" } else { ";" };
         let fill_prefix = Self::FILL_PREFIX;
         let additional = separator.len() + fill_prefix.len() + HEX_COLOR_MAX_BYTES;
-        let mut inline_style = node_paint_buffer(source_style.len().saturating_add(additional))?;
+        let capacity = source_style.len().saturating_add(additional);
+        work.charge(capacity.div_ceil(64))?;
+        let reservation = work.reserve_prepared_text_retained_bytes(capacity)?;
+        let mut inline_style = node_paint_buffer(capacity)?;
         let _ = write!(inline_style, "{source_style}{separator}{fill_prefix}{fill}");
         Ok(Self {
             inline_style,
             declaration_start: source_style.len() + separator.len(),
+            _reservation: reservation,
         })
     }
 
@@ -512,7 +517,7 @@ impl PreparedNodeTerminal {
         (source_text_style, prepare_radii): (Option<Arc<FlowchartNodeSourceTypography>>, bool),
         ordinal: Option<usize>,
         inputs: &NodeSelectionInputs<'_>,
-        work: &OperationWorkMeter,
+        work: &Arc<OperationWorkMeter>,
     ) -> Result<(Option<Self>, Option<[f64; 2]>)> {
         let authored_shape = terminal_shape.and_then(FlowchartShape::resolve);
         let shape = authored_shape.filter(|_| inputs.native.is_some());
@@ -527,7 +532,12 @@ impl PreparedNodeTerminal {
         if source_text_style.is_none() && !prepare_radii {
             return Ok((None, None));
         }
-        let source = node_classes.compile(classes, inline_styles, include_default_class);
+        let source = node_classes.compile_with_charge(
+            classes,
+            inline_styles,
+            include_default_class,
+            |units| work.charge(units),
+        )?;
         let mut selection = PreparedNodeSelection::prepare(inputs, &source);
         if let Some(native) = inputs.native {
             selection.native_radius = native_rectangle_radius(
@@ -552,7 +562,7 @@ impl PreparedNodeTerminal {
             if let Some((fill, text)) = native.node_colors(shape, ordinal, classes) {
                 if source.fill.is_none() && !terminal_sources.fill && !source.resets_paint {
                     selection.native_fill =
-                        Some(PreparedNativeNodeFill::new(&source.node_style, fill)?);
+                        Some(PreparedNativeNodeFill::new(&source.node_style, fill, work)?);
                 }
                 if !source.has_source_label_foreground() && structural.foreground.is_none() {
                     selection.native_label_color = Some(node_paint_color(text)?);
@@ -787,10 +797,18 @@ mod shoal_rectangle_radius_tests {
 #[cfg(test)]
 mod native_paint_style_tests {
     use super::*;
+    use merman_render_core::{
+        Error,
+        resources::{RenderResourcePolicy, ResourceLimitId},
+    };
+
+    fn work() -> Arc<OperationWorkMeter> {
+        Arc::new(OperationWorkMeter::new(RenderResourcePolicy::default()))
+    }
 
     #[test]
     fn plain_native_fill_needs_no_style_separator() {
-        let paint = PreparedNativeNodeFill::new("", Color::rgb(1, 42, 175)).unwrap();
+        let paint = PreparedNativeNodeFill::new("", Color::rgb(1, 42, 175), &work()).unwrap();
         assert_eq!(paint.inline_style, "fill:#012AAF");
         assert_eq!(paint.declaration(), "fill:#012AAF");
         assert_eq!(paint.fill(), "#012AAF");
@@ -799,13 +817,33 @@ mod native_paint_style_tests {
     #[test]
     fn native_paint_views_skip_the_authored_utf8_style_prefix() {
         let source = "stroke-width:2px !important;--custom:é🙂 !important";
-        let paint = PreparedNativeNodeFill::new(source, Color::rgba(0, 16, 170, 64)).unwrap();
+        let paint =
+            PreparedNativeNodeFill::new(source, Color::rgba(0, 16, 170, 64), &work()).unwrap();
         assert_eq!(
             paint.inline_style,
             "stroke-width:2px !important;--custom:é🙂 !important;fill:#0010AA40"
         );
         assert_eq!(paint.declaration(), "fill:#0010AA40");
         assert_eq!(paint.fill(), "#0010AA40");
+    }
+
+    #[test]
+    fn native_fill_reserves_each_copy_of_shared_source_style() {
+        let source = format!("--custom:{} !important", "a".repeat(16_384));
+        let budget = source.len() + ";fill:#RRGGBBAA".len();
+        let policy = RenderResourcePolicy::default()
+            .with_limit(ResourceLimitId::MaxPreparedTextRetainedBytes, budget)
+            .unwrap();
+        let work = Arc::new(OperationWorkMeter::new(policy));
+        let fill = Color::rgba(0, 16, 170, 64);
+        let first = PreparedNativeNodeFill::new(&source, fill, &work).unwrap();
+        assert_eq!(work.prepared_text_retained_bytes(), budget);
+        assert!(matches!(
+            PreparedNativeNodeFill::new(&source, fill, &work),
+            Err(Error::ResourceLimitExceeded(error)) if error.limit == "max_prepared_text_retained_bytes"
+        ));
+        drop(first);
+        assert_eq!(work.prepared_text_retained_bytes(), 0);
     }
 
     #[test]

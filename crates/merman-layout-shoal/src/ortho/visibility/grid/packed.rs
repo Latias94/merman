@@ -234,7 +234,6 @@ impl PackedGrid {
                 x: grid.lines[v].fixed,
                 y: grid.lines[h].fixed,
             },
-            [h, v],
             adjacent,
         )
     }
@@ -616,7 +615,6 @@ mod tests {
                         assert_eq!(index, packed.node_index(key));
                         assert_eq!(actual.at.x.to_bits(), node.at.x.to_bits());
                         assert_eq!(actual.at.y.to_bits(), node.at.y.to_bits());
-                        assert_eq!(actual.runs, node.runs);
                         assert_eq!(
                             actual
                                 .neighbor_slots()

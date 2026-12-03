@@ -19,6 +19,47 @@ use crate::svg_scan::{
     CssXmlLocation, SvgTagScanner, XmlCssSource, decode_xml_style_text_with_checkpoints,
     find_with_checkpoints, next_svg_quoted_attr_with_checkpoints, start_tag_name,
 };
+
+pub(crate) struct IdSuffixIndex {
+    ids: Vec<String>,
+    reversed: Vec<(Vec<u8>, usize)>,
+}
+
+impl IdSuffixIndex {
+    pub(crate) fn new(mut ids: Vec<String>, execution: PostprocessWork<'_>) -> Result<Self> {
+        execution.checkpoint()?;
+        ids.sort_unstable();
+        ids.dedup();
+        let mut reversed = Vec::with_capacity(ids.len());
+        for (index, id) in ids.iter().enumerate() {
+            execution.checkpoint()?;
+            reversed.push((id.bytes().rev().collect(), index));
+        }
+        reversed.sort_unstable();
+        execution.checkpoint()?;
+        Ok(Self { ids, reversed })
+    }
+
+    fn matching_indices(&self, suffix: &str, execution: PostprocessWork<'_>) -> Result<Vec<usize>> {
+        execution.checkpoint()?;
+        if suffix.is_empty() {
+            return Ok(Vec::new());
+        }
+        let prefix: Vec<_> = suffix.bytes().rev().collect();
+        let compare_prefix = |key: &[u8]| key[..key.len().min(prefix.len())].cmp(&prefix);
+        let start = self
+            .reversed
+            .partition_point(|(key, _)| compare_prefix(key).is_lt());
+        let count = self.reversed[start..].partition_point(|(key, _)| compare_prefix(key).is_eq());
+        let mut matches = Vec::new();
+        for (_, index) in &self.reversed[start..start + count] {
+            execution.checkpoint()?;
+            matches.push(*index);
+        }
+        matches.sort_unstable();
+        Ok(matches)
+    }
+}
 use crate::{Error, Result};
 use cssparser::{Delimiter, ParseErrorKind, Parser, Token, serialize_string};
 use std::borrow::Cow;
@@ -134,8 +175,7 @@ pub fn lower_id_suffix_selectors<'a>(
     if styles.is_empty() {
         return Ok(svg);
     }
-    ids.sort_unstable();
-    ids.dedup();
+    let ids = IdSuffixIndex::new(ids, execution)?;
     let mut output = String::new();
     let mut cursor = 0;
     for (start, end) in styles {
@@ -246,7 +286,11 @@ fn consume_values(
     }
 }
 
-fn lower_stylesheet(css: &str, ids: &[String], execution: PostprocessWork<'_>) -> Result<String> {
+fn lower_stylesheet(
+    css: &str,
+    ids: &IdSuffixIndex,
+    execution: PostprocessWork<'_>,
+) -> Result<String> {
     let mut input = Parser::new(css);
     let mut rule_start = input.position();
     let mut output = String::new();
@@ -303,7 +347,7 @@ fn lower_stylesheet(css: &str, ids: &[String], execution: PostprocessWork<'_>) -
 
 pub(crate) fn lower_selector_list(
     css: &str,
-    ids: &[String],
+    ids: &IdSuffixIndex,
     execution: PostprocessWork<'_>,
 ) -> Result<String> {
     let mut input = Parser::new(css);
@@ -332,7 +376,7 @@ pub(crate) fn lower_selector_list(
 
 fn lower_selector(
     css: &str,
-    ids: &[String],
+    ids: &IdSuffixIndex,
     execution: PostprocessWork<'_>,
 ) -> Result<Vec<String>> {
     let mut input = Parser::new(css);
@@ -377,12 +421,9 @@ fn lower_selector(
     };
     let mut output = Vec::new();
     let mut projected = 0usize;
-    for id in ids {
+    for index in ids.matching_indices(&suffix, execution)? {
         execution.checkpoint()?;
-        // CSS suffix matching with an empty operand never matches.
-        if suffix.is_empty() || !id.ends_with(&suffix) {
-            continue;
-        }
+        let id = &ids.ids[index];
         let mut value_bytes = ByteCount::default();
         serialize_string(id, &mut value_bytes).map_err(|_| execution.svg_byte_count_overflow())?;
         let bytes = start
@@ -412,6 +453,50 @@ mod tests {
     use super::*;
     use crate::resources::{RenderResourcePolicy, ResourceLimitPhase};
     use merman_model::{CancelReason, OperationControl, OperationPhase};
+    use std::fmt::Write as _;
+
+    #[test]
+    fn expands_suffix_branches_in_lexical_id_order() {
+        let svg = concat!(
+            "<svg><style>.before,[id$='-尾'] &gt; path,[id$=''],[id$='missing'],.after{fill:red}</style>",
+            "<g id='字-尾'/><g id='z-尾'/><g id='a-尾'/><g id='za-尾'/>",
+            "<g id='a-尾'/><g id='&quot;&amp;&lt;-尾'/></svg>",
+        );
+        let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        let output = lower_id_suffix_selectors(Cow::Borrowed(svg), &meter).unwrap();
+        assert_eq!(
+            output,
+            concat!(
+                "<svg><style>.before,[id=\"\\\"&amp;&lt;-尾\"] &gt; path,[id=\"a-尾\"] &gt; path,",
+                "[id=\"z-尾\"] &gt; path,[id=\"za-尾\"] &gt; path,[id=\"字-尾\"] &gt; path,.after{fill:red}</style>",
+                "<g id='字-尾'/><g id='z-尾'/><g id='a-尾'/><g id='za-尾'/>",
+                "<g id='a-尾'/><g id='&quot;&amp;&lt;-尾'/></svg>",
+            ),
+        );
+    }
+
+    #[test]
+    fn missing_suffixes_do_not_visit_every_document_id() {
+        let mut svg = String::from("<svg><style>");
+        for index in 0..2_000 {
+            write!(svg, "[id$='-{index}-missing']{{fill:red}}").unwrap();
+        }
+        svg.push_str("</style>");
+        for index in 0..4_000 {
+            write!(svg, "<g id='{index}-present'/>").unwrap();
+        }
+        svg.push_str("</svg>");
+
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(250_000);
+        let meter = OperationWorkMeter::new_with_control(
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+            control,
+        );
+        let output = lower_id_suffix_selectors(Cow::Borrowed(&svg), &meter).unwrap();
+        assert!(output.starts_with("<svg><style></style><g id='0-present'/>"));
+        assert!(!output.contains("missing"));
+    }
 
     #[test]
     fn preflights_escaped_stylesheet_bytes_at_the_xml_boundary() {
@@ -484,11 +569,9 @@ mod tests {
             "very-long-diagram-prefix-aggregationEnd".to_string(),
             "another-long-diagram-prefix-aggregationEnd".to_string(),
         ];
-        let result = lower_stylesheet(
-            "[id$='-aggregationEnd']{fill:transparent}",
-            &ids,
-            PostprocessWork(&work_meter),
-        );
+        let execution = PostprocessWork(&work_meter);
+        let ids = IdSuffixIndex::new(ids, execution).unwrap();
+        let result = lower_stylesheet("[id$='-aggregationEnd']{fill:transparent}", &ids, execution);
         let error = result.unwrap_err();
         assert!(error.to_string().contains("max_svg_bytes"), "{error}");
     }
@@ -500,13 +583,10 @@ mod tests {
             RenderResourcePolicy::interactive(),
             control.clone(),
         );
+        let execution = PostprocessWork(&work_meter);
+        let ids = IdSuffixIndex::new(Vec::new(), execution).unwrap();
         control.cancel_after_checkpoints(3);
-        let error = lower_stylesheet(
-            "[id$='-end']{fill:rgb(1,2,3)}",
-            &[],
-            PostprocessWork(&work_meter),
-        )
-        .unwrap_err();
+        let error = lower_stylesheet("[id$='-end']{fill:rgb(1,2,3)}", &ids, execution).unwrap_err();
         let Error::Cancelled(cancelled) = error else {
             panic!("expected cancellation, got {error}");
         };

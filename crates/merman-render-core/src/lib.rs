@@ -33,6 +33,9 @@ pub mod html;
 #[cfg(feature = "icon-registry")]
 #[doc(hidden)]
 pub mod icon_registry;
+#[cfg(feature = "svg-output")]
+#[doc(hidden)]
+pub mod json_output;
 mod layout;
 #[cfg(feature = "resources")]
 #[doc(hidden)]

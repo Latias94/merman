@@ -229,3 +229,57 @@ fn validate_family_context(
     control.checkpoint()?;
     Ok(Ok(()))
 }
+
+#[cfg(all(test, feature = "diagram-railroad"))]
+mod railroad_tests {
+    use super::*;
+    use crate::{
+        SourceSpan,
+        families::railroad::{
+            MAX_RAILROAD_EXPR_DEPTH, RailroadAstNode, RailroadDiagramModel, RailroadRuleModel,
+        },
+        resources::{InputResourceLimitId, ResourceProfile},
+    };
+
+    #[test]
+    fn railroad_frozen_construction_rejects_and_drops_overdeep_model() {
+        let span = SourceSpan::new(0, 0);
+        let terminal = RailroadAstNode::Terminal {
+            value: "leaf".into(),
+            span,
+            selection: span,
+        };
+        let definition = (0..5_000).fold(terminal, |element, _| RailroadAstNode::Optional {
+            element: Box::new(element),
+            span,
+        });
+        let model = RenderSemanticModel::Railroad(RailroadDiagramModel {
+            acc_title: None,
+            acc_descr: None,
+            title: None,
+            rules: vec![RailroadRuleModel {
+                name: "rule".into(),
+                definition,
+            }],
+        });
+        let result = PresentationDiagram::try_from_frozen(
+            PresentationMetadata {
+                diagram_type: "railroad".into(),
+                config: MermaidConfig::empty_object(),
+                effective_config: PresentationConfig::empty_object(),
+                title: None,
+            },
+            model,
+            PresentationContext::None,
+            &InputResourcePolicy::for_profile(ResourceProfile::UnboundedForTrustedInput),
+            &OperationControl::new(),
+        )
+        .unwrap();
+        assert!(
+            matches!(result, Err(PresentationDataError::ResourceLimit(error))
+            if error.limit == InputResourceLimitId::MaxModelNestingDepth.as_str()
+                && error.max == MAX_RAILROAD_EXPR_DEPTH
+                && error.actual == MAX_RAILROAD_EXPR_DEPTH + 1)
+        );
+    }
+}

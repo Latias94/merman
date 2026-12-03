@@ -92,7 +92,8 @@ fn parse<'input>(
     });
 
     let style_texts = style_texts(xml);
-    let style_sheet = resolve_css(&style_texts, injected_stylesheet);
+    let injected_stripped = injected_stylesheet.map(preprocess_css_for_usvg);
+    let style_sheet = resolve_css(&style_texts, injected_stripped.as_deref());
 
     parse_xml_node_children(
         xml.root(),
@@ -364,8 +365,11 @@ pub(crate) fn parse_svg_element<'input>(
         }
     }
 
-    // Split a `style` attribute.
-    if let Some(style) = xml_node.attribute_node("style") {
+    // Split an unbound `style` attribute (ignore namespaced attributes like `xml:style` or `x:style`).
+    if let Some(style) = xml_node
+        .attributes()
+        .find(|a| a.name() == "style" && a.namespace().is_none())
+    {
         match style.value_storage() {
             roxmltree::StringStorage::Borrowed(value) => write_declarations(
                 value,
@@ -400,8 +404,17 @@ fn write_declarations<'a, 'input>(
     storage: fn(&'a str) -> roxmltree::StringStorage<'input>,
     insert: &mut impl FnMut(AId, roxmltree::StringStorage<'input>, bool),
 ) {
-    for declaration in simplecss::DeclarationTokenizer::from(text) {
-        write_declaration(&declaration, storage, insert);
+    match strip_css_comments(text) {
+        std::borrow::Cow::Borrowed(clean) => {
+            for_each_css_declaration(clean, |declaration| {
+                write_declaration(&declaration, storage, insert);
+            });
+        }
+        std::borrow::Cow::Owned(clean) => {
+            for_each_css_declaration(&clean, |declaration| {
+                write_declaration(&declaration, roxmltree::StringStorage::new_owned, insert);
+            });
+        }
     }
 }
 
@@ -697,21 +710,832 @@ fn parse_svg_use_element<'input>(
     )
 }
 
-/// The child text content of each CSS `style` element.
+/// The child text content of each CSS `style` element (SVG or unbound namespace only),
+/// preprocessed with a CSS3 string-, escape-, comment-, and delimiter-aware scanner.
 fn style_texts(xml: &roxmltree::Document) -> Vec<String> {
     xml.descendants()
-        .filter(|n| n.has_tag_name("style"))
+        .filter(|n| parse_tag_name(*n) == Some(EId::Style))
         .filter(|n| {
             n.attribute("type")
                 .is_none_or(|t| t.is_empty() || t.eq_ignore_ascii_case("text/css"))
         })
         .map(|n| {
-            n.children()
+            let raw: String = n
+                .children()
                 .filter(|c| c.is_text())
                 .filter_map(|c| c.text())
-                .collect()
+                .collect();
+            preprocess_css_for_usvg(&raw).into_owned()
         })
         .collect()
+}
+
+#[inline]
+fn is_css_whitespace(b: u8) -> bool {
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0c)
+}
+
+#[inline]
+fn is_css_newline(b: u8) -> bool {
+    matches!(b, b'\n' | b'\r' | 0x0c)
+}
+
+#[inline]
+fn is_css_ident_start_byte(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_' || b >= 0x80
+}
+
+#[inline]
+fn is_css_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-' || b >= 0x80
+}
+
+/// Decodes a valid CSS3 escape sequence starting at `bytes[i] == b'\\'` per CSS Syntax Level 3
+/// §4.3.7. Returns `None` if `\` is immediately followed by an unescaped newline (not a valid
+/// escape outside string literals).
+#[inline]
+fn decode_css_escape(css: &str, bytes: &[u8], i: usize) -> Option<(char, usize)> {
+    let len = bytes.len();
+    let next = i + 1;
+    if next >= len {
+        return Some(('\u{FFFD}', len));
+    }
+    if is_css_newline(bytes[next]) {
+        return None;
+    }
+    if bytes[next].is_ascii_hexdigit() {
+        let mut val = 0u32;
+        let mut j = next;
+        let max_end = (next + 6).min(len);
+        while j < max_end && bytes[j].is_ascii_hexdigit() {
+            let digit = match bytes[j] {
+                b'0'..=b'9' => u32::from(bytes[j] - b'0'),
+                b'a'..=b'f' => u32::from(bytes[j] - b'a' + 10),
+                b'A'..=b'F' => u32::from(bytes[j] - b'A' + 10),
+                _ => unreachable!(),
+            };
+            val = (val << 4) | digit;
+            j += 1;
+        }
+        if j < len {
+            if bytes[j] == b'\r' && j + 1 < len && bytes[j + 1] == b'\n' {
+                j += 2;
+            } else if is_css_whitespace(bytes[j]) {
+                j += 1;
+            }
+        }
+        let ch = if val == 0 || val > 0x10_FFFF || (0xD800..=0xDFFF).contains(&val) {
+            '\u{FFFD}'
+        } else {
+            char::from_u32(val).unwrap_or('\u{FFFD}')
+        };
+        return Some((ch, j));
+    }
+    let ch = css[next..].chars().next().unwrap_or('\u{FFFD}');
+    Some((ch, next + ch.len_utf8()))
+}
+
+/// Advances past a CSS backslash escape inside a string literal (supporting both line
+/// continuations and CSS3 hex escapes) starting at `bytes[i] == b'\\'`.
+#[inline]
+fn scan_css_escape_in_string(css: &str, bytes: &[u8], i: usize) -> usize {
+    let len = bytes.len();
+    let next = i + 1;
+    if next >= len {
+        return len;
+    }
+    if bytes[next] == b'\r' && next + 1 < len && bytes[next + 1] == b'\n' {
+        return next + 2;
+    }
+    if is_css_newline(bytes[next]) {
+        return next + 1;
+    }
+    decode_css_escape(css, bytes, i).map_or(next + 1, |(_, end)| end)
+}
+
+#[inline]
+fn starts_css_ident(bytes: &[u8], pos: usize) -> bool {
+    let len = bytes.len();
+    if pos >= len {
+        return false;
+    }
+    let b = bytes[pos];
+    if is_css_ident_start_byte(b) {
+        return true;
+    }
+    if b == b'\\' {
+        return pos + 1 >= len || !is_css_newline(bytes[pos + 1]);
+    }
+    if b == b'-' {
+        let next = pos + 1;
+        if next >= len {
+            return false;
+        }
+        let nb = bytes[next];
+        if nb == b'-' || is_css_ident_start_byte(nb) {
+            return true;
+        }
+        if nb == b'\\' {
+            return next + 1 >= len || !is_css_newline(bytes[next + 1]);
+        }
+    }
+    false
+}
+
+/// Consumes a CSS3 ident sequence starting at `start`, decoding up to 4 characters on the stack
+/// so exact 3-character `"url"` (including escapes like `\75rl` or `\75 rl`) can be detected
+/// with zero heap allocation.
+#[inline]
+fn scan_css_ident_chars(css: &str, bytes: &[u8], start: usize) -> (usize, [char; 4], u8) {
+    let len = bytes.len();
+    let mut i = start;
+    let mut chars = ['\0'; 4];
+    let mut count = 0u8;
+    while i < len {
+        let b = bytes[i];
+        if b == b'\\' {
+            let Some((ch, next)) = decode_css_escape(css, bytes, i) else {
+                break;
+            };
+            if (count as usize) < 4 {
+                chars[count as usize] = ch;
+            }
+            count = count.saturating_add(1).min(4);
+            i = next;
+        } else if is_css_ident_byte(b) {
+            let (ch, next) = if b < 0x80 {
+                (b as char, i + 1)
+            } else {
+                let c = css[i..].chars().next().unwrap_or('\u{FFFD}');
+                (c, i + c.len_utf8())
+            };
+            if (count as usize) < 4 {
+                chars[count as usize] = ch;
+            }
+            count = count.saturating_add(1).min(4);
+            i = next;
+        } else {
+            break;
+        }
+    }
+    (i, chars, count)
+}
+
+/// Consumes an atomic CSS3 unquoted `<url-token>` (or `<bad-url-token>` remnant per CSS Syntax
+/// Level 3 §4.3.6 and §4.3.14) starting immediately after `url(`. Returns `None` if the first
+/// non-whitespace byte is `"` or `'` (a quoted `url("...")` `<function-token>`).
+#[inline]
+fn scan_css_unquoted_url_body(css: &str, bytes: &[u8], after_lparen: usize) -> Option<usize> {
+    let len = bytes.len();
+    let mut i = after_lparen;
+    while i < len && is_css_whitespace(bytes[i]) {
+        i += 1;
+    }
+    if i < len && (bytes[i] == b'"' || bytes[i] == b'\'') {
+        return None;
+    }
+    while i < len {
+        let b = bytes[i];
+        if b == b')' {
+            return Some(i + 1);
+        }
+        if b == b'\\' {
+            if let Some((_, next)) = decode_css_escape(css, bytes, i) {
+                i = next;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    Some(len)
+}
+
+/// Consumes a CSS3 ident-like, hash (`#ident`), at-keyword (`@ident` when `allow_at_keyword`),
+/// or number/dimension token starting at `start`, treating any unquoted `url(...)` (including
+/// `URL(...)` and escaped forms like `\75rl(...)`) as an atomic `<url-token>`.
+#[inline]
+fn scan_css_ident_or_unquoted_url(
+    css: &str,
+    bytes: &[u8],
+    start: usize,
+    allow_at_keyword: bool,
+) -> Option<usize> {
+    let len = bytes.len();
+    let b = bytes[start];
+
+    if b == b'#' {
+        let next = start + 1;
+        if next < len
+            && (is_css_ident_byte(bytes[next])
+                || (bytes[next] == b'\\' && (next + 1 >= len || !is_css_newline(bytes[next + 1]))))
+        {
+            let (end, _, _) = scan_css_ident_chars(css, bytes, next);
+            return Some(end);
+        }
+        return None;
+    }
+
+    if b == b'@' && allow_at_keyword {
+        if starts_css_ident(bytes, start + 1) {
+            let (end, _, _) = scan_css_ident_chars(css, bytes, start + 1);
+            return Some(end);
+        }
+        return None;
+    }
+
+    if b.is_ascii_digit() || (b == b'.' && start + 1 < len && bytes[start + 1].is_ascii_digit()) {
+        let mut i = if b == b'.' { start + 1 } else { start };
+        while i < len && bytes[i].is_ascii_digit() {
+            i += 1;
+        }
+        if i + 1 < len && bytes[i] == b'.' && bytes[i + 1].is_ascii_digit() {
+            i += 2;
+            while i < len && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+        }
+        if i < len && matches!(bytes[i], b'e' | b'E') {
+            let exp_digit = if i + 1 < len && matches!(bytes[i + 1], b'+' | b'-') {
+                i + 2
+            } else {
+                i + 1
+            };
+            if exp_digit < len && bytes[exp_digit].is_ascii_digit() {
+                i = exp_digit + 1;
+                while i < len && bytes[i].is_ascii_digit() {
+                    i += 1;
+                }
+            }
+        }
+        if starts_css_ident(bytes, i) {
+            let (end, _, _) = scan_css_ident_chars(css, bytes, i);
+            return Some(end);
+        }
+        return Some(i);
+    }
+
+    if starts_css_ident(bytes, start) {
+        let (end, chars, count) = scan_css_ident_chars(css, bytes, start);
+        if count == 3
+            && chars[0].eq_ignore_ascii_case(&'u')
+            && chars[1].eq_ignore_ascii_case(&'r')
+            && chars[2].eq_ignore_ascii_case(&'l')
+            && bytes.get(end) == Some(&b'(')
+        {
+            if let Some(url_end) = scan_css_unquoted_url_body(css, bytes, end + 1) {
+                return Some(url_end);
+            }
+        }
+        return Some(end);
+    }
+
+    None
+}
+
+/// Advances past a CSS string literal starting at `bytes[start]` (`"` or `'`), handling
+/// consecutive backslash escapes accurately (e.g. `"\\"`) and terminating on unescaped newlines
+/// per CSS3.
+#[inline]
+fn scan_css_string(css: &str, bytes: &[u8], start: usize) -> usize {
+    let quote = bytes[start];
+    let len = bytes.len();
+    let mut i = start + 1;
+    while i < len {
+        let c = bytes[i];
+        if c == b'\\' {
+            i = scan_css_escape_in_string(css, bytes, i);
+            continue;
+        }
+        if c == quote {
+            return i + 1;
+        }
+        if is_css_newline(c) {
+            // Unescaped newline ends a CSS bad-string token without consuming the newline.
+            return i;
+        }
+        i += 1;
+    }
+    len
+}
+
+/// Advances past a CSS `/* ... */` comment starting at `bytes[start..start+2] == b"/*"`.
+#[inline]
+fn scan_css_comment(bytes: &[u8], start: usize) -> usize {
+    let len = bytes.len();
+    let mut i = start + 2;
+    while i < len {
+        if bytes[i] == b'*' && i + 1 < len && bytes[i + 1] == b'/' {
+            return i + 2;
+        }
+        i += 1;
+    }
+    len
+}
+
+/// Strips `/* ... */` comments outside strings, escapes, and atomic unquoted `<url-token>`s,
+/// replacing each comment with a single space so adjacent tokens cannot merge.
+fn strip_css_comments(css: &str) -> std::borrow::Cow<'_, str> {
+    if !css.contains("/*") {
+        return std::borrow::Cow::Borrowed(css);
+    }
+
+    let bytes = css.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0usize;
+    let mut chunk_start = 0usize;
+
+    while i < len {
+        let b = bytes[i];
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            out.push_str(&css[chunk_start..i]);
+            out.push(' ');
+            i = scan_css_comment(bytes, i);
+            chunk_start = i;
+            continue;
+        }
+        if b == b'"' || b == b'\'' {
+            i = scan_css_string(css, bytes, i);
+            continue;
+        }
+        if let Some(next) = scan_css_ident_or_unquoted_url(css, bytes, i, true) {
+            i = next;
+            continue;
+        }
+        i += 1;
+    }
+
+    if chunk_start < len {
+        out.push_str(&css[chunk_start..len]);
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// Strips top-level CSS `@`-rules and all `/* ... */` comments outside strings, escapes, and
+/// atomic unquoted `<url-token>`s using CSS Syntax Level 3 tokenization rules.
+fn preprocess_css_for_usvg(css: &str) -> std::borrow::Cow<'_, str> {
+    if !css.as_bytes().contains(&b'@') && !css.contains("/*") {
+        return std::borrow::Cow::Borrowed(css);
+    }
+
+    let bytes = css.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut i = 0usize;
+    let mut chunk_start = 0usize;
+    let mut delim_stack: Vec<u8> = Vec::new();
+    let mut in_at_rule = false;
+    let mut saw_at_block = false;
+    let mut at_stack: Vec<u8> = Vec::new();
+
+    while i < len {
+        let b = bytes[i];
+
+        if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            if !in_at_rule {
+                out.push_str(&css[chunk_start..i]);
+                out.push(' ');
+            }
+            i = scan_css_comment(bytes, i);
+            if !in_at_rule {
+                chunk_start = i;
+            }
+            continue;
+        }
+
+        if b == b'"' || b == b'\'' {
+            i = scan_css_string(css, bytes, i);
+            continue;
+        }
+
+        let allow_at_keyword = in_at_rule || !delim_stack.is_empty();
+        if let Some(next) = scan_css_ident_or_unquoted_url(css, bytes, i, allow_at_keyword) {
+            i = next;
+            continue;
+        }
+
+        if in_at_rule {
+            match b {
+                b';' if at_stack.is_empty() && !saw_at_block => {
+                    in_at_rule = false;
+                    out.push(' ');
+                    i += 1;
+                    chunk_start = i;
+                }
+                b'{' => {
+                    at_stack.push(b'}');
+                    saw_at_block = true;
+                    i += 1;
+                }
+                b'(' => {
+                    at_stack.push(b')');
+                    i += 1;
+                }
+                b'[' => {
+                    at_stack.push(b']');
+                    i += 1;
+                }
+                b'}' | b')' | b']' => {
+                    if at_stack.last() == Some(&b) {
+                        at_stack.pop();
+                        if saw_at_block && at_stack.is_empty() {
+                            in_at_rule = false;
+                            saw_at_block = false;
+                            out.push(' ');
+                            i += 1;
+                            chunk_start = i;
+                            continue;
+                        }
+                    }
+                    i += 1;
+                }
+                _ => {
+                    i += 1;
+                }
+            }
+            continue;
+        }
+
+        match b {
+            b'@' if delim_stack.is_empty() => {
+                out.push_str(&css[chunk_start..i]);
+                in_at_rule = true;
+                saw_at_block = false;
+                at_stack.clear();
+                i += 1;
+            }
+            b'{' => {
+                delim_stack.push(b'}');
+                i += 1;
+            }
+            b'(' => {
+                delim_stack.push(b')');
+                i += 1;
+            }
+            b'[' => {
+                delim_stack.push(b']');
+                i += 1;
+            }
+            b'}' | b')' | b']' => {
+                if delim_stack.last() == Some(&b) {
+                    delim_stack.pop();
+                }
+                i += 1;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+
+    if !in_at_rule && chunk_start < len {
+        out.push_str(&css[chunk_start..len]);
+    }
+
+    std::borrow::Cow::Owned(out)
+}
+
+/// Validates that a single selector segment contains no CSS escapes, no unclosed strings or
+/// brackets, and no top-level terminator characters (`/`, `,`, `{`, `}`, `;`) that would
+/// cause `simplecss::Selector::parse` to silently truncate trailing tokens.
+fn is_safe_simplecss_selector(sel: &str) -> bool {
+    let bytes = sel.as_bytes();
+    if bytes.is_empty() || bytes.contains(&b'\\') {
+        return false;
+    }
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut stack: Vec<u8> = Vec::new();
+
+    while i < len {
+        let b = bytes[i];
+        if b == b'"' || b == b'\'' {
+            let quote = b;
+            let end = scan_css_string(sel, bytes, i);
+            // Require a properly closed string inside attribute selectors.
+            if end <= i + 1 || bytes[end - 1] != quote {
+                return false;
+            }
+            i = end;
+            continue;
+        }
+        match b {
+            b'[' => stack.push(b']'),
+            b'(' => stack.push(b')'),
+            b']' | b')' => {
+                if stack.last() != Some(&b) {
+                    return false;
+                }
+                stack.pop();
+            }
+            b'/' | b',' | b'{' | b'}' | b';' if stack.is_empty() => {
+                return false;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    stack.is_empty()
+}
+
+/// Splits a CSS selector list on top-level `,` outside strings, escapes, atomic unquoted URLs,
+/// `(...)`, and `[...]`.
+fn for_each_selector_segment<'a>(prelude: &'a str, mut emit: impl FnMut(&'a str)) {
+    let bytes = prelude.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut seg_start = 0usize;
+    let mut stack: Vec<u8> = Vec::new();
+
+    while i < len {
+        let b = bytes[i];
+        if b == b'"' || b == b'\'' {
+            i = scan_css_string(prelude, bytes, i);
+            continue;
+        }
+        if let Some(next) = scan_css_ident_or_unquoted_url(prelude, bytes, i, true) {
+            i = next;
+            continue;
+        }
+        match b {
+            b'(' => stack.push(b')'),
+            b'[' => stack.push(b']'),
+            b'{' => stack.push(b'}'),
+            b')' | b']' | b'}' => {
+                if stack.last() == Some(&b) {
+                    stack.pop();
+                }
+            }
+            b',' if stack.is_empty() => {
+                emit(&prelude[seg_start..i]);
+                seg_start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    if seg_start <= len {
+        emit(&prelude[seg_start..len]);
+    }
+}
+
+/// Splits a comment-free CSS declaration list on top-level `;` outside strings, escapes, atomic
+/// unquoted URLs, and nested `(...)`/`[...]`/`{...}` blocks, then parses each
+/// `name: value [!important]` pair.
+fn for_each_css_declaration<'a>(text: &'a str, mut emit: impl FnMut(Declaration<'a>)) {
+    let bytes = text.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut seg_start = 0usize;
+    let mut stack: Vec<u8> = Vec::new();
+
+    while i < len {
+        let b = bytes[i];
+        if b == b'"' || b == b'\'' {
+            i = scan_css_string(text, bytes, i);
+            continue;
+        }
+        if let Some(next) = scan_css_ident_or_unquoted_url(text, bytes, i, true) {
+            i = next;
+            continue;
+        }
+        match b {
+            b'(' => stack.push(b')'),
+            b'[' => stack.push(b']'),
+            b'{' => stack.push(b'}'),
+            b')' | b']' | b'}' => {
+                if stack.last() == Some(&b) {
+                    stack.pop();
+                }
+            }
+            b';' if stack.is_empty() => {
+                if let Some(decl) = parse_single_css_declaration(&text[seg_start..i]) {
+                    emit(decl);
+                }
+                seg_start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    if seg_start < len {
+        if let Some(decl) = parse_single_css_declaration(&text[seg_start..len]) {
+            emit(decl);
+        }
+    }
+}
+
+fn parse_single_css_declaration<'a>(segment: &'a str) -> Option<Declaration<'a>> {
+    let trimmed = segment.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    // Property name must precede the first `:` and contain only plain ASCII identifier bytes
+    // (rejecting CSS escapes, quotes, or brackets in the property name).
+    let colon_pos = trimmed.find(':')?;
+    let name = trimmed[..colon_pos].trim();
+    if name.is_empty()
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return None;
+    }
+
+    let raw_value = trimmed[colon_pos + 1..].trim();
+    if raw_value.is_empty() {
+        return None;
+    }
+
+    // Locate the last top-level `!` outside strings, escapes, atomic unquoted URLs, and nested
+    // blocks to check for trailing `!important`.
+    let bytes = raw_value.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+    let mut stack: Vec<u8> = Vec::new();
+    let mut last_top_bang: Option<usize> = None;
+
+    while i < len {
+        let b = bytes[i];
+        if b == b'"' || b == b'\'' {
+            i = scan_css_string(raw_value, bytes, i);
+            continue;
+        }
+        if let Some(next) = scan_css_ident_or_unquoted_url(raw_value, bytes, i, true) {
+            i = next;
+            continue;
+        }
+        match b {
+            b'(' => stack.push(b')'),
+            b'[' => stack.push(b']'),
+            b'{' => stack.push(b'}'),
+            b')' | b']' | b'}' => {
+                if stack.last() == Some(&b) {
+                    stack.pop();
+                }
+            }
+            b'!' if stack.is_empty() => {
+                last_top_bang = Some(i);
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let (value, important) = if let Some(bang_pos) = last_top_bang {
+        let suffix = raw_value[bang_pos + 1..].trim();
+        if suffix == "important" {
+            (raw_value[..bang_pos].trim(), true)
+        } else {
+            return None;
+        }
+    } else {
+        (raw_value, false)
+    };
+
+    if value.is_empty() {
+        return None;
+    }
+
+    Some(Declaration {
+        name,
+        value,
+        important,
+    })
+}
+
+/// Parses a preprocessed (at-rule- and comment-free) CSS stylesheet into `simplecss::Rule`s
+/// using strict CSS3 string, escape, and nested-delimiter boundaries instead of `simplecss`'s
+/// byte-scanning error recovery.
+fn parse_css_stylesheet_into<'a>(css: &'a str, rules: &mut Vec<simplecss::Rule<'a>>) {
+    let bytes = css.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+
+    while i < len {
+        while i < len && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= len {
+            break;
+        }
+
+        // Scan selector prelude until a top-level `{` outside strings, escapes, atomic unquoted
+        // URLs, `(...)`, and `[...]`.
+        let prelude_start = i;
+        let mut prelude_stack: Vec<u8> = Vec::new();
+        let mut found_block = false;
+        while i < len {
+            let b = bytes[i];
+            if b == b'"' || b == b'\'' {
+                i = scan_css_string(css, bytes, i);
+                continue;
+            }
+            if let Some(next) = scan_css_ident_or_unquoted_url(css, bytes, i, true) {
+                i = next;
+                continue;
+            }
+            match b {
+                b'(' => {
+                    prelude_stack.push(b')');
+                    i += 1;
+                }
+                b'[' => {
+                    prelude_stack.push(b']');
+                    i += 1;
+                }
+                b')' | b']' => {
+                    if prelude_stack.last() == Some(&b) {
+                        prelude_stack.pop();
+                    }
+                    i += 1;
+                }
+                b'{' if prelude_stack.is_empty() => {
+                    found_block = true;
+                    break;
+                }
+                b';' | b'}' if prelude_stack.is_empty() => {
+                    // Discard malformed statement or stray closing brace before any block.
+                    i += 1;
+                    break;
+                }
+                _ => {
+                    i += 1;
+                }
+            }
+        }
+
+        if !found_block {
+            continue;
+        }
+
+        let prelude = &css[prelude_start..i];
+        let body_start = i + 1;
+        i = body_start;
+
+        // Scan declaration block until its matching top-level `}` outside strings, escapes,
+        // atomic unquoted URLs, and nested `(...)`/`[...]`/`{...}`.
+        let mut body_stack: Vec<u8> = vec![b'}'];
+        let mut body_end = len;
+        while i < len {
+            let b = bytes[i];
+            if b == b'"' || b == b'\'' {
+                i = scan_css_string(css, bytes, i);
+                continue;
+            }
+            if let Some(next) = scan_css_ident_or_unquoted_url(css, bytes, i, true) {
+                i = next;
+                continue;
+            }
+            match b {
+                b'{' => body_stack.push(b'}'),
+                b'(' => body_stack.push(b')'),
+                b'[' => body_stack.push(b']'),
+                b'}' | b')' | b']' => {
+                    if body_stack.last() == Some(&b) {
+                        body_stack.pop();
+                        if body_stack.is_empty() {
+                            body_end = i;
+                            i += 1;
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            }
+            i += 1;
+        }
+
+        // Only accept blocks that closed cleanly or hit EOF directly at top-level `{`
+        // (matching CSS3 EOF block closure while rejecting unclosed inner `(` / `[`).
+        if !body_stack.is_empty() && body_stack.as_slice() != [b'}'] {
+            continue;
+        }
+
+        let body = &css[body_start..body_end];
+        let mut declarations = Vec::new();
+        for_each_css_declaration(body, |decl| declarations.push(decl));
+        if declarations.is_empty() {
+            continue;
+        }
+
+        for_each_selector_segment(prelude, |segment| {
+            let trimmed = segment.trim();
+            if !is_safe_simplecss_selector(trimmed) {
+                return;
+            }
+            if let Some(selector) = simplecss::Selector::parse(trimmed) {
+                rules.push(simplecss::Rule {
+                    selector,
+                    declarations: declarations.clone(),
+                });
+            }
+        });
+    }
 }
 
 fn resolve_css<'a>(
@@ -723,12 +1547,17 @@ fn resolve_css<'a>(
     // Injected style sheets do not override internal ones (we mimic the logic of rsvg-convert),
     // so we need to parse it first.
     if let Some(style_sheet) = style_sheet {
-        sheet.parse_more(style_sheet);
+        parse_css_stylesheet_into(style_sheet, &mut sheet.rules);
     }
 
     for text in style_texts {
-        sheet.parse_more(text);
+        parse_css_stylesheet_into(text, &mut sheet.rules);
     }
+
+    // Preserve simplecss specificity sorting order (stable sort keeps source order on ties).
+    sheet
+        .rules
+        .sort_by_cached_key(|rule| rule.selector.specificity());
 
     sheet
 }
@@ -745,14 +1574,15 @@ impl simplecss::Element for XmlNode<'_, '_> {
     }
 
     fn has_local_name(&self, local_name: &str) -> bool {
-        self.0.tag_name().name() == local_name
+        matches!(self.0.tag_name().namespace(), None | Some(SVG_NS))
+            && self.0.tag_name().name() == local_name
     }
 
     fn attribute_matches(&self, local_name: &str, operator: simplecss::AttributeOperator) -> bool {
-        match self.0.attribute(local_name) {
-            Some(value) => operator.matches(value),
-            None => false,
-        }
+        self.0
+            .attributes()
+            .find(|a| a.name() == local_name && a.namespace().is_none())
+            .is_some_and(|a| operator.matches(a.value()))
     }
 
     fn pseudo_class_matches(&self, class: simplecss::PseudoClass) -> bool {

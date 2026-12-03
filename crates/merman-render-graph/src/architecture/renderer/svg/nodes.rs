@@ -8,7 +8,8 @@ use merman_render_core::xml::escape_attr_display;
 use merman_render_core::{Bounds, Result};
 
 use super::super::labels::{
-    architecture_svg_text_terminal_bounds, svg_service_title_bounds, wrap_svg_words_to_lines,
+    architecture_svg_text_terminal_bounds, svg_service_title_bounds,
+    wrap_svg_words_to_lines_controlled,
 };
 #[cfg(feature = "layout-shoal")]
 use super::ArchitectureCanonicalSvg;
@@ -199,7 +200,13 @@ pub(super) fn push_architecture_services_and_junctions<O: SvgOutput>(
                     };
                     let style = &settings.text_style;
                     let size = settings.icon_size_px;
-                    let lines = wrap_svg_words_to_lines(title, size * 1.5, text_measurer, style);
+                    let lines = wrap_svg_words_to_lines_controlled(
+                        title,
+                        size * 1.5,
+                        text_measurer,
+                        style,
+                        work_meter,
+                    )?;
                     write_architecture_centered_text(out, &lines, settings.half_icon, size);
                     if let Some(painted) = painted
                         && let Some(bounds) = svg_service_title_bounds(&lines, text_measurer, style)
@@ -687,11 +694,13 @@ pub(super) fn push_architecture_groups<'a, O: SvgOutput>(
             let title_plan = if let Some(title) = placed_title {
                 title
             } else if let Some(title) = grp.title.map(str::trim).filter(|title| !title.is_empty()) {
-                if matches!(viewport, ArchitectureViewport::Painted(_)) {
-                    resources.work_meter.charge_emit_work(title.len())?;
-                }
-                legacy_lines =
-                    wrap_svg_words_to_lines(title, w, text_measurer, &settings.text_style);
+                legacy_lines = wrap_svg_words_to_lines_controlled(
+                    title,
+                    w,
+                    text_measurer,
+                    &settings.text_style,
+                    resources.work_meter,
+                )?;
                 let title_x = shifted_x1 + settings.half_icon + 4.0;
                 let title_y = shifted_y1 + settings.half_icon + 2.0;
                 let terminal_bounds = architecture_svg_text_terminal_bounds(

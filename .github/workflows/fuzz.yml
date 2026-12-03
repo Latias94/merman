@@ -35,6 +35,10 @@ on:
         description: Run committed regressions for the central CI caller
         type: boolean
         default: false
+      run_runtime:
+        description: Run libFuzzer in addition to the locked compile check for a central CI call
+        type: boolean
+        default: true
       targets:
         description: Comma-separated fuzz target groups (all, ascii, parse, render, svg, ffi, tree-sitter) or target names
         type: string
@@ -44,9 +48,11 @@ permissions:
   contents: read
 
 concurrency:
-  # Same-run PR calls supersede older calls for the same PR. Scheduled and manual discovery
-  # runs get a unique group so routine source activity cannot discard their coverage budget.
-  group: fuzz-${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.event.pull_request.number || github.run_id }}
+  group: >-
+    fuzz-${{ github.workflow }}-${{ github.event_name }}-${{
+      github.event_name == 'push' && github.sha ||
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.run_id ||
+      github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 env:
@@ -59,6 +65,7 @@ env:
 jobs:
   resolve-fuzz-plan:
     name: Resolve fuzz plan
+    if: ${{ !inputs.ci_only || inputs.run_runtime }}
     runs-on: ubuntu-26.04
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
@@ -242,13 +249,17 @@ jobs:
       - name: Install coverage toolchain
         run: rustup toolchain install "$FUZZ_NIGHTLY" --profile minimal
 
-      - uses: Swatinem/rust-cache@v2.9.3
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.FUZZ_NIGHTLY }}
         with:
           shared-key: fuzz-coverage
-          cache-targets: false
+          cache-targets: true
+          cache-workspace-crates: false
+          cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: false
-          workspaces: fuzz -> fuzz/target
+          workspaces: fuzz -> target
 
       - name: Check all fuzz targets and shared test helpers
         run: >-
@@ -257,6 +268,7 @@ jobs:
 
   libfuzzer:
     needs: resolve-fuzz-plan
+    if: ${{ !inputs.ci_only || inputs.run_runtime }}
     name: libFuzzer (${{ matrix.label }})
     runs-on: ubuntu-26.04
     timeout-minutes: 45

@@ -17,6 +17,9 @@ from scripts.test_release_workflow_security import workflow_job
 
 
 ROOT = Path(__file__).resolve().parents[1]
+RUST_CACHE = "Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3"
+MAIN_CACHE_SAVE = "save-if: ${{ github.ref == 'refs/heads/main' }}"
+LLD_FLAGS = "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS"
 
 
 class TreeSitterWindowsWorkflowTests(unittest.TestCase):
@@ -151,7 +154,7 @@ class DependencyAuditWorkflowTests(unittest.TestCase):
         job = workflow_job(workflow, "cargo-dependency-policy")
         self.assertEqual(workflow.split("\njobs:\n", 1)[1].strip(), job.strip())
         self.assertIn("timeout-minutes: 15", job)
-        self.assertIn("Swatinem/rust-cache@v2.9.3", job)
+        self.assertIn(RUST_CACHE, job)
         self.assertIn("persist-credentials: false", job)
         self.assertNotIn("--github-output", job)
         self.assertNotIn("continue-on-error", job)
@@ -217,10 +220,6 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         self.assertIn("default: false", dispatch)
         planner = workflow_job(ci, "ci-plan")
         self.assertIn("ALL_OWNERS: ${{ inputs.all_owners || false }}", planner)
-        self.assertIn(
-            "cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}",
-            ci,
-        )
         push_case = planner.split("push)", 1)[1].split(";;", 1)[0]
         self.assertIn('extra+=(--push-diff --reason "main push diff-scoped lifecycle")', push_case)
         merge_case = planner.split("merge_group)", 1)[1].split(";;", 1)[0]
@@ -396,6 +395,7 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         caller = workflow_job(ci, "cli-distribution")
         self.assertIn("needs: ci-plan", caller)
         self.assertIn("run_setup_action: ${{ needs.ci-plan.outputs.github_action == 'true' }}", caller)
+        self.assertIn("run_archives: ${{ needs.ci-plan.outputs.cli_archives == 'true' }}", caller)
         self.assertNotIn("native-runtime-owner", caller)
         distribution = (ROOT / ".github/workflows/cli-distribution.yml").read_text(encoding="utf-8")
         setup = workflow_job(distribution, "setup-action")
@@ -409,6 +409,7 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         native = workflow_job(runtime, "cli-profiles")
         self.assertNotIn("unknown-linux-gnu", native)
         gnu = workflow_job(distribution, "gnu-archives")
+        self.assertIn("if: ${{ inputs.run_archives }}", gnu)
         self.assertIn('"os":"ubuntu-24.04","target":"x86_64-unknown-linux-gnu"', gnu)
         self.assertIn('"os":"ubuntu-24.04-arm","target":"aarch64-unknown-linux-gnu"', gnu)
         self.assertIn("inputs.all_targets", gnu)
@@ -419,6 +420,68 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         self.assertIn('MERMAN_TEST_FONT_INVENTORY_CLI_BIN="$cli" cargo nextest run --locked', gnu)
         self.assertLess(gnu.index("scripts/verify_cli_release_archive.py"),
                         gnu.index("MERMAN_TEST_FONT_INVENTORY_CLI_BIN"))
+
+    def test_packaging_selectors_match_gate_requirements_and_fuzz_compile_stays_required(self) -> None:
+        ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        gate = workflow_job(ci, "pr-gate")
+        plan = workflow_job(ci, "ci-plan")
+        packaging_selectors = {
+            "nix-cli-package": "needs.ci-plan.outputs.nix_package == 'true'",
+            "cli-distribution": "needs.ci-plan.outputs.cli_archives == 'true' || needs.ci-plan.outputs.github_action == 'true'",
+        }
+        for name, selector in packaging_selectors.items():
+            with self.subTest(job=name):
+                self.assertIn(f"if: ${{{{ {selector} }}}}", workflow_job(ci, name))
+                self.assertIn(f"      - {name}\n", gate)
+                self.assertIn(f'"{name}":{{"owner":"cli","required":${{{{ {selector} }}}}', gate)
+        for lane in ("nix_package", "cli_archives", "fuzz_runtime"):
+            self.assertIn(f"{lane}: ${{{{ steps.plan.outputs.{lane} }}}}", plan)
+
+        fuzz_caller = workflow_job(ci, "fuzz-owner")
+        self.assertIn("if: ${{ needs.ci-plan.outputs.fuzz == 'true' }}", fuzz_caller)
+        self.assertIn("run_runtime: ${{ needs.ci-plan.outputs.fuzz_runtime == 'true' }}", fuzz_caller)
+        self.assertIn('"fuzz-owner":{"owner":"fuzz","required":true', gate)
+        fuzz = (ROOT / ".github/workflows/fuzz.yml").read_text(encoding="utf-8")
+        for name in ("resolve-fuzz-plan", "libfuzzer"):
+            self.assertIn("if: ${{ !inputs.ci_only || inputs.run_runtime }}", workflow_job(fuzz, name))
+        coverage = workflow_job(fuzz, "fuzz-coverage")
+        self.assertNotIn("inputs.run_runtime", coverage)
+        self.assertNotIn("needs:", coverage)
+        self.assertIn("--locked --no-default-features --all-features --all-targets", coverage)
+
+        owners = {name: name in {"cli", "fuzz"} for name in OWNER_NAMES}
+        jobs = {
+            "cli-contracts": {"owner": "cli", "required": True, "result": "success"},
+            "nix-cli-package": {"owner": "cli", "required": False, "result": "skipped"},
+            "cli-distribution": {"owner": "cli", "required": False, "result": "skipped"},
+            "fuzz-owner": {"owner": "fuzz", "required": True, "result": "success"},
+        }
+        self.assertEqual(evaluate_gate(owners, jobs)["selected"], ["cli-contracts", "fuzz-owner"])
+        for name in packaging_selectors:
+            with self.subTest(required_job=name):
+                jobs[name]["required"] = True
+                with self.assertRaisesRegex(GateError, f"{name} ended with skipped"):
+                    evaluate_gate(owners, jobs)
+                jobs[name]["required"] = False
+        jobs["fuzz-owner"]["result"] = "failure"
+        with self.assertRaisesRegex(GateError, "fuzz-owner ended with failure"):
+            evaluate_gate(owners, jobs)
+
+    def test_diff_scoped_pushes_keep_independent_concurrency_groups(self) -> None:
+        ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+        self.assertIn("  push:\n    branches:\n      - main\n      - master\n", ci)
+        for name in ("ci", "fuzz", "npm-audit", "pages", "security-audit", "vscode-extension"):
+            with self.subTest(workflow=name):
+                workflow = (ROOT / ".github/workflows" / f"{name}.yml").read_text(encoding="utf-8")
+                concurrency = workflow.split("\nconcurrency:\n", 1)[1].split("\n\n", 1)[0]
+                self.assertEqual(concurrency, (
+                    "  group: >-\n"
+                    f"    {name}-" "${{ github.workflow }}-${{ github.event_name }}-${{\n"
+                    "      github.event_name == 'push' && github.sha ||\n"
+                    "      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.run_id ||\n"
+                    "      github.ref }}\n"
+                    "  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}"
+                ))
 
     def test_native_runtime_routes_preserve_each_selected_owner(self) -> None:
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
@@ -576,7 +639,7 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         self.assertIn('cargo run --locked -p xtask -- verify-feature-matrix --strict --shard "${FEATURE_MATRIX_SHARD}/3"', feature)
         self.assertIn("FEATURE_MATRIX_SHARD: ${{ matrix.shard }}", feature)
         self.assertIn("shard: [1, 2, 3]", feature)
-        self.assertIn("shared-key: ci-feature-contracts-shard-${{ matrix.shard }}", feature)
+        self.assertIn("shared-key: ci-linux-core-dev", feature)
         self.assertNotIn("docker image prune", build_test)
         self.assertNotIn("docker image prune", feature)
 
@@ -591,47 +654,105 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         self.assertIn("-v \"$HOME/.cargo/registry:/usr/local/cargo/registry\"", node)
         self.assertIn("-v \"$HOME/.cargo/git:/usr/local/cargo/git\"", node)
 
-    def test_wave3_bevy_cache_governance_nix_and_companion_consolidation(self) -> None:
+    def test_shared_rust_cache_pools_are_warmed_by_one_main_writer(self) -> None:
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         self.assertNotIn("mozilla-actions/sccache-action", ci)
         self.assertNotIn("SCCACHE_GHA_ENABLED", ci)
         self.assertNotIn("RUSTC_WRAPPER: sccache", ci)
-        for job_name, cache_targets in (
-            ("cli-contracts", "true"),
-            ("build-test", "true"),
-            ("shoal-stress", "true"),
-            ("feature-contracts", "true"),
-            ("theme-contracts", "true"),
-            ("svg-parity", "true"),
-            ("typst-package", "true"),
-            ("platform-bindings", "true"),
-            ("python-uniffi-wheel", "false"),
-            ("c-ffi-example", "false"),
-        ):
+        for job_name, pool in {
+            "cli-contracts": "ci-linux-core-dev",
+            "build-test": "${{ matrix.parity && 'ci-linux-core-dev' || 'ci-build-test-host' }}",
+            "shoal-stress": "ci-linux-core-dev",
+            "feature-contracts": "ci-linux-core-dev",
+            "theme-contracts": "ci-linux-core-dev",
+            "svg-parity": "ci-linux-core-release",
+            "python-uniffi-wheel": "ci-linux-native-sdk",
+            "c-ffi-example": "ci-linux-native-sdk",
+        }.items():
             with self.subTest(job=job_name):
                 job = workflow_job(ci, job_name)
-                self.assertIn("Swatinem/rust-cache@v2.9.3", job)
-                self.assertIn(f"shared-key: ci-{job_name}", job)
-                self.assertIn(f"cache-targets: {cache_targets}", job)
-                self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}", job)
-                self.assertIn("cache-on-failure: false", job)
-                self.assertIn('CARGO_INCREMENTAL: "0"', job)
+                self.assert_dependency_target_cache(job, pool, "save-if: false")
+                if job_name not in {"python-uniffi-wheel", "c-ffi-example"}:
+                    self.assertIn("link-arg=-fuse-ld=lld", job)
+                    self.assertIn(LLD_FLAGS, job)
+                    self.assertRegex(job, r"apt-get install [^\n]+\blld\b")
+                    self.assertNotIn("\n      RUSTFLAGS:", job)
+                else:
+                    self.assertNotIn(LLD_FLAGS, job)
+
+        build_test = workflow_job(ci, "build-test")
+        self.assertIn("- name: Select lld for Linux host builds\n        if: runner.os == 'Linux'", build_test)
+        self.assertLess(build_test.index(f"{LLD_FLAGS}="), build_test.index("- name: Rust cache"))
 
         nix = workflow_job(ci, "nix-cli-package")
         self.assertIn("nix-community/cache-nix-action@v7.0.2", nix)
         self.assertIn("gc-max-store-size: 2G", nix)
+        self.assertIn("save: ${{ github.ref == 'refs/heads/main' }}", nix)
 
         update_caches = (ROOT / ".github/workflows/update-caches.yml").read_text(encoding="utf-8")
         self.assertIn("contents: read", update_caches)
         self.assertIn("cancel-in-progress: false", update_caches)
-        self.assertIn("shared-key: ci-build-test", update_caches)
-        self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}", update_caches)
-        self.assertIn("cache-targets: true", update_caches)
+        self.assertIn("if: github.ref == 'refs/heads/main'", update_caches)
+        self.assert_dependency_target_cache(update_caches, "${{ matrix.pool }}", MAIN_CACHE_SAVE)
+        for os_name, pool, lld in (
+            ("ubuntu-26.04", "ci-linux-core-dev", "true"),
+            ("ubuntu-26.04", "ci-linux-core-release", "true"),
+            ("ubuntu-26.04", "ci-linux-native-sdk", "false"),
+            ("ubuntu-26.04", "ci-typst-wasm", "false"),
+            ("macos-26", "ci-build-test-host", "false"),
+            ("windows-2025", "ci-build-test-host", "false"),
+        ):
+            self.assertIn(f"os: {os_name}\n            pool: {pool}\n            lld: {lld}", update_caches)
+        self.assertIn("- name: Install Linux core linker and font build dependencies\n        if: matrix.lld", update_caches)
+        self.assertIn(f"{LLD_FLAGS}=-C link-arg=-fuse-ld=lld", update_caches)
+        self.assertLess(update_caches.index(f"{LLD_FLAGS}="), update_caches.index("- name: Rust cache"))
+        self.assertIn("libfontconfig1-dev lld pkg-config", update_caches)
         self.assertIn("persist-credentials: false", update_caches)
         self.assertNotIn("--all-features", update_caches)
-        self.assertIn("cargo test --no-run --locked", update_caches)
+        self.assertIn("cargo test --lib --no-run --locked", update_caches)
+        self.assertIn("cargo build --locked --release -p xtask --features render-parity", update_caches)
+        self.assertIn("artifact_profile_recipe.py c-abi-native --build --locked", update_caches)
+        self.assertIn("artifact_profile_recipe.py python-uniffi-native --build --locked", update_caches)
+        self.assertIn("--target-triple x86_64-unknown-linux-gnu", update_caches)
+        self.assertIn("artifact_profile_recipe.py typst-wasm --build --locked", update_caches)
+        self.assertIn("CARGO_TARGET_DIR: target/wasm-build", update_caches)
+        self.assertIn("--target-triple wasm32-unknown-unknown", update_caches)
+        self.assertIn("'ci-typst-wasm' && '. -> target/wasm-build'", update_caches)
         self.assertIn("cargo check --workspace --all-targets --locked", update_caches)
 
+    def assert_dependency_target_cache(self, job: str, pool: str, save: str) -> None:
+        for setting in (
+            RUST_CACHE, f"shared-key: {pool}", save, "cache-targets: true",
+            "cache-workspace-crates: false", "cache-bin: false", "cache-on-failure: false",
+        ):
+            self.assertIn(setting, job)
+
+    def test_specialized_dependency_caches_preserve_their_toolchain_boundaries(self) -> None:
+        for workflow, name, pool in (
+            ("ci.yml", "typst-package", "ci-typst-wasm"),
+            ("ci.yml", "typst-package-compat", "ci-typst-wasm"),
+            ("ci.yml", "android-instrumentation", "ci-android-instrumentation"),
+            ("ci.yml", "apple-uniffi-smoke", "ci-apple-uniffi-smoke"),
+            ("cli-distribution.yml", "gnu-archives", "cli-distribution-${{ matrix.target }}"),
+            ("fuzz.yml", "fuzz-coverage", "fuzz-coverage"),
+            ("security-audit.yml", "cargo-dependency-policy", "security-audit"),
+        ):
+            with self.subTest(job=name):
+                text = (ROOT / ".github/workflows" / workflow).read_text(encoding="utf-8")
+                job = workflow_job(text, name)
+                if pool == "ci-typst-wasm":
+                    self.assert_dependency_target_cache(job, pool, "save-if: false")
+                    self.assertIn("workspaces: . -> target/wasm-build", job)
+                else:
+                    self.assert_dependency_target_cache(job, pool, MAIN_CACHE_SAVE)
+                self.assertNotIn(LLD_FLAGS, job)
+                if name == "fuzz-coverage":
+                    self.assertIn("workspaces: fuzz -> target\n", job)
+                    self.assertIn("RUSTUP_TOOLCHAIN: ${{ env.FUZZ_NIGHTLY }}", job)
+                if name == "android-instrumentation":
+                    self.assertIn("env-vars: CARGO CC CFLAGS CXX CMAKE RUST ANDROID_NDK_VERSION", job)
+
+    def test_companion_workflows_keep_existing_cache_and_owner_boundaries(self) -> None:
         grammar = (ROOT / ".github/workflows/tree-sitter-mermaid.yml").read_text(encoding="utf-8")
         self.assertIn("  linux:\n", grammar)
         self.assertNotIn("  native:\n", grammar)
@@ -651,15 +772,6 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
         apple = workflow_job(ci, "apple-uniffi-smoke")
         android = workflow_job(ci, "android-instrumentation")
-
-        for name, job in (("apple-uniffi-smoke", apple), ("android-instrumentation", android)):
-            with self.subTest(job=name):
-                self.assertIn("Swatinem/rust-cache@v2.9.3", job)
-                self.assertIn(f"shared-key: ci-{name}", job)
-                self.assertIn("cache-targets: false", job)
-                self.assertIn("save-if: ${{ github.ref == 'refs/heads/main' }}", job)
-                self.assertIn("cache-on-failure: false", job)
-                self.assertNotIn("mozilla-actions/sccache-action", job)
 
         self.assertIn("aarch64-apple-darwin,aarch64-apple-ios-sim", apple)
         self.assertIn("aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin", apple)

@@ -1,7 +1,12 @@
 use merman_model::families::quadrant_chart::{
     QuadrantChartDiagramModel, QuadrantChartPointModel, QuadrantChartStyles,
 };
+use merman_render_core::Result;
 use merman_render_core::mermaid_style::resolve_explicit_css_absolute_font_size_px;
+
+use crate::geometry_limits::{
+    invalid_literal_length, nonnegative_svg_number, require_geometry, svg_number,
+};
 
 use super::model::{
     QuadrantChartAxisLabelData, QuadrantChartBorderLineData, QuadrantChartDiagramLayout,
@@ -44,7 +49,6 @@ fn scale_linear(domain: (f64, f64), range: (f64, f64), v: f64) -> f64 {
         return r0;
     }
     let t = (v - d0) / (d1 - d0);
-    // d3-interpolate's number interpolator preserves overflow/NaN arithmetic too.
     r0 * (1.0 - t) + r1 * t
 }
 
@@ -85,7 +89,8 @@ pub fn layout_quadrantchart_diagram_typed(
     cfg: &QuadrantChartLayoutSettings,
     theme: &QuadrantChartCssBinding,
     native_point_inks: Option<&[String]>,
-) -> QuadrantChartDiagramLayout {
+) -> Result<QuadrantChartDiagramLayout> {
+    cfg.validate()?;
     let title_text = model
         .title
         .as_deref()
@@ -162,6 +167,16 @@ pub fn layout_quadrantchart_diagram_typed(
         - x_axis_space_top
         - x_axis_space_bottom
         - title_space_top;
+    require_geometry(
+        [chart_width, chart_height]
+            .into_iter()
+            .all(nonnegative_svg_number)
+            && quadrant_width > 0.0
+            && quadrant_height > 0.0
+            && quadrant_width >= cfg.quadrant_external_border_stroke_width
+            && quadrant_height >= cfg.quadrant_external_border_stroke_width,
+        "Quadrant Chart plot bounds",
+    )?;
     let quadrant_half_width = quadrant_width / 2.0;
     let quadrant_half_height = quadrant_height / 2.0;
 
@@ -414,6 +429,23 @@ pub fn layout_quadrantchart_diagram_typed(
             &inks[point_index % inks.len()]
         });
         let binding = point_binding(p, class_styles, cfg.point_radius, point_ink);
+        require_geometry(
+            nonnegative_svg_number(binding.radius) || binding.radius == f64::INFINITY,
+            "Quadrant Chart point radius",
+        )?;
+        require_geometry(
+            !invalid_literal_length(binding.stroke_width),
+            "Quadrant Chart point stroke width",
+        )?;
+        let half_stroke = resolve_explicit_css_absolute_font_size_px(binding.stroke_width)
+            .or_else(|| binding.stroke_width.trim().parse::<f64>().ok())
+            .unwrap_or_default()
+            / 2.0;
+        let extent = if binding.radius.is_finite() {
+            binding.radius + half_stroke
+        } else {
+            half_stroke
+        };
 
         let x = scale_linear(
             (0.0, 1.0),
@@ -427,18 +459,7 @@ pub fn layout_quadrantchart_diagram_typed(
         );
         let (label_y, label_baseline) =
             if cfg.point_labels_follow_radius && y.is_finite() && binding.radius.is_finite() {
-                let stroke = resolve_explicit_css_absolute_font_size_px(binding.stroke_width)
-                    .or_else(|| {
-                        binding
-                            .stroke_width
-                            .parse::<f64>()
-                            .ok()
-                            .filter(|width| width.is_finite())
-                    })
-                    .unwrap_or_default();
-                let offset = binding.radius.max(0.0)
-                    + stroke.max(0.0) / 2.0
-                    + cfg.point_text_padding.max(0.0);
+                let offset = extent + cfg.point_text_padding.max(0.0);
                 let below = y + offset;
                 let above = y - offset;
                 if below + cfg.point_label_font_size > chart_height - x_axis_space_bottom
@@ -453,6 +474,17 @@ pub fn layout_quadrantchart_diagram_typed(
             } else {
                 (y + cfg.point_text_padding, "top")
             };
+        require_geometry(
+            (!p.x.is_finite()
+                || x.is_nan()
+                || [x - extent, x + extent].into_iter().all(svg_number))
+                && (!p.y.is_finite()
+                    || y.is_nan()
+                    || [y - extent, y + extent, label_y]
+                        .into_iter()
+                        .all(svg_number)),
+            "Quadrant Chart point position",
+        )?;
         points.push(QuadrantChartPointData {
             x,
             y,
@@ -477,6 +509,21 @@ pub fn layout_quadrantchart_diagram_typed(
             label.y += painted_height - chart_height;
         }
     }
+    require_geometry(
+        nonnegative_svg_number(painted_height)
+            && axis_labels
+                .iter()
+                .all(|label| svg_number(label.x) && svg_number(label.y))
+            && quadrants
+                .iter()
+                .all(|quadrant| svg_number(quadrant.text.x) && svg_number(quadrant.text.y))
+            && border_lines.iter().all(|line| {
+                [line.x1, line.y1, line.x2, line.y2]
+                    .into_iter()
+                    .all(svg_number)
+            }),
+        "Quadrant Chart label and border positions",
+    )?;
 
     let title = if show_title {
         Some(QuadrantChartTextData {
@@ -493,7 +540,7 @@ pub fn layout_quadrantchart_diagram_typed(
         None
     };
 
-    QuadrantChartDiagramLayout {
+    Ok(QuadrantChartDiagramLayout {
         width: chart_width,
         height: painted_height,
         title,
@@ -501,5 +548,91 @@ pub fn layout_quadrantchart_diagram_typed(
         border_lines,
         points,
         axis_labels,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use merman_model::families::quadrant_chart::{
+        QuadrantChartAxesModel, QuadrantChartQuadrantsModel,
+    };
+    use merman_render_core::Error;
+    use serde_json::json;
+
+    fn chart_point() -> QuadrantChartDiagramModel {
+        QuadrantChartDiagramModel {
+            title: None,
+            acc_title: None,
+            acc_descr: None,
+            quadrants: QuadrantChartQuadrantsModel {
+                quadrant1_text: String::new(),
+                quadrant2_text: String::new(),
+                quadrant3_text: String::new(),
+                quadrant4_text: String::new(),
+            },
+            axes: QuadrantChartAxesModel {
+                x_axis_left_text: String::new(),
+                x_axis_right_text: String::new(),
+                y_axis_top_text: String::new(),
+                y_axis_bottom_text: String::new(),
+            },
+            points: vec![QuadrantChartPointModel {
+                text: "Point".into(),
+                x: 0.5,
+                y: 0.5,
+                class_name: Some("pointClass".into()),
+                styles: QuadrantChartStyles::default(),
+            }],
+            classes: Default::default(),
+        }
+    }
+
+    #[test]
+    fn quadrantchart_preserves_interpolated_nan_and_resolves_radius_before_validation() {
+        let mut model = chart_point();
+        model.points[0].x = 1e308;
+        model.points[0].styles.radius = Some(5.0);
+        model.classes.insert(
+            "pointClass".into(),
+            QuadrantChartStyles {
+                radius: Some(6.0),
+                ..Default::default()
+            },
+        );
+        let config = json!({"quadrantChart": {"pointRadius": 1e39}});
+        let settings = QuadrantChartLayoutSettings::from_effective_config(&config);
+        let theme = QuadrantChartCssBinding::resolve(&config);
+        let layout = layout_quadrantchart_diagram_typed(&model, None, &settings, &theme, None)
+            .expect("point radius overrides the class and the unused config default");
+        assert!(layout.points[0].x.is_nan());
+        assert!(layout.points[0].text.x.is_nan());
+        assert_eq!(layout.points[0].radius, 5.0);
+
+        model.points[0].styles.radius = None;
+        let layout = layout_quadrantchart_diagram_typed(&model, None, &settings, &theme, None)
+            .expect("class radius overrides the unused config default");
+        assert_eq!(layout.points[0].radius, 6.0);
+
+        model.classes.clear();
+        let result = layout_quadrantchart_diagram_typed(&model, None, &settings, &theme, None);
+        assert!(
+            matches!(result, Err(Error::InvalidModel { message }) if message.contains("point radius"))
+        );
+    }
+
+    #[test]
+    fn quadrantchart_checks_stroke_in_the_point_extent() {
+        let mut model = chart_point();
+        model.points[0].styles.radius = Some(3e38);
+        let config = json!({});
+        let settings = QuadrantChartLayoutSettings::from_effective_config(&config);
+        let theme = QuadrantChartCssBinding::resolve(&config);
+        assert!(layout_quadrantchart_diagram_typed(&model, None, &settings, &theme, None).is_ok());
+        model.points[0].styles.stroke_width = Some("1e38px".into());
+        let result = layout_quadrantchart_diagram_typed(&model, None, &settings, &theme, None);
+        assert!(
+            matches!(result, Err(Error::InvalidModel { message }) if message.contains("point position"))
+        );
     }
 }

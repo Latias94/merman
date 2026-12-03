@@ -1464,9 +1464,7 @@ class MermanTextMeasureResult {
   }) {
     _requireNonNegativeFinite(width, 'width');
     _requireNonNegativeFinite(height, 'height');
-    if (lineCount <= 0) {
-      throw RangeError.value(lineCount, 'lineCount', 'must be greater than 0');
-    }
+    _requireNativeLineCount(lineCount);
     return MermanTextMeasureResult._(
       resultKind: MermanTextMeasurementResultKind.metrics,
       width: width,
@@ -1504,9 +1502,7 @@ class MermanTextMeasureResult {
   }) {
     _requireNonNegativeFinite(width, 'width');
     _requireNonNegativeFinite(height, 'height');
-    if (lineCount <= 0) {
-      throw RangeError.value(lineCount, 'lineCount', 'must be greater than 0');
-    }
+    _requireNativeLineCount(lineCount);
     if (rawWidth != null) {
       _requireNonNegativeFinite(rawWidth, 'rawWidth');
     }
@@ -2335,6 +2331,13 @@ Iterable<({String key, String prefix, String value})> _rawOptionsMembers(
   }
 }
 
+/// Splits one-shot `optionsJson` into constructor and request payloads without
+/// requiring a live native library.
+({String? engine, String? request}) oneShotOptionsJsonForTesting(
+  String? optionsJson,
+  MermanRuntimeCatalog catalog,
+) => _oneShotOptionsJson(optionsJson, catalog);
+
 ({String? engine, String? request}) _oneShotOptionsJson(
   String? optionsJson,
   MermanRuntimeCatalog catalog,
@@ -2356,65 +2359,62 @@ Iterable<({String key, String prefix, String value})> _rawOptionsMembers(
     if (jsonDecode(optionsJson) is! Map<String, Object?>) {
       return (engine: null, request: optionsJson);
     }
+
+    var hasPolicy = false;
+    ({String? engine, String request}) project(
+      String object, {
+      required bool atRoot,
+    }) {
+      final engine = <String>[];
+      final request = <String>[];
+      var removedPolicy = false;
+      for (final member in _rawOptionsMembers(object)) {
+        final encoded = '${member.prefix}${member.value}';
+        if (member.key == 'runtime_policy') {
+          if (!atRoot || hasPolicy) {
+            throw const FormatException(
+              'unsupported or duplicate runtime_policy in options_json',
+            );
+          }
+          hasPolicy = true;
+          removedPolicy = true;
+          engine.add(encoded);
+          continue;
+        }
+        if (member.key == 'resources') engine.add(encoded);
+        if (atRoot &&
+            (member.key == 'analysis' || member.key == 'merman') &&
+            member.value.trimLeft().startsWith('{')) {
+          final wrapped = project(member.value, atRoot: false);
+          if (wrapped.engine case final String engineOptions) {
+            engine.add('${member.prefix}$engineOptions');
+          }
+        }
+        request.add(encoded);
+      }
+      return (
+        engine: engine.isEmpty ? null : '{${engine.join(',')}}',
+        request: removedPolicy ? '{${request.join(',')}}' : object,
+      );
+    }
+
+    final options = project(optionsJson, atRoot: true);
+    if (!hasPolicy) return options;
+    final removedBytes =
+        originalBytes -
+        _boundedUtf8Length(
+          options.request,
+          byteCeiling: originalBytes,
+        ).byteLength;
+    return (
+      engine: options.engine,
+      request: removedBytes > 0
+          ? options.request + ' ' * removedBytes
+          : options.request,
+    );
   } on FormatException {
     return (engine: null, request: optionsJson);
   }
-
-  var hasPolicy = false;
-  ({String? engine, String request}) project(
-    String object, {
-    required bool atRoot,
-  }) {
-    final engine = <String>[];
-    final request = <String>[];
-    var removedPolicy = false;
-    for (final member in _rawOptionsMembers(object)) {
-      final encoded = '${member.prefix}${member.value}';
-      if (member.key == 'runtime_policy') {
-        if (hasPolicy) {
-          throw const FormatException(
-            'duplicate runtime_policy in options_json',
-          );
-        }
-        hasPolicy = true;
-        removedPolicy = true;
-        if (atRoot) engine.add(encoded);
-        continue;
-      }
-      if (member.key == 'resources') engine.add(encoded);
-      if (atRoot &&
-          (member.key == 'analysis' || member.key == 'merman') &&
-          member.value.trimLeft().startsWith('{')) {
-        final wrapped = project(member.value, atRoot: false);
-        if (wrapped.engine case final String engineOptions) {
-          engine.add('${member.prefix}$engineOptions');
-        }
-        removedPolicy |= wrapped.request != member.value;
-        request.add('${member.prefix}${wrapped.request}');
-      } else {
-        request.add(encoded);
-      }
-    }
-    return (
-      engine: engine.isEmpty ? null : '{${engine.join(',')}}',
-      request: removedPolicy ? '{${request.join(',')}}' : object,
-    );
-  }
-
-  final options = project(optionsJson, atRoot: true);
-  if (!hasPolicy) return options;
-  final removedBytes =
-      originalBytes -
-      _boundedUtf8Length(
-        options.request,
-        byteCeiling: originalBytes,
-      ).byteLength;
-  return (
-    engine: options.engine,
-    request: removedBytes > 0
-        ? options.request + ' ' * removedBytes
-        : options.request,
-  );
 }
 
 /// Discovery and one-shot facade for Flutter and standalone Dart hosts.
@@ -3031,10 +3031,13 @@ class _NativeApi {
   _operationControlRelease;
 
   factory _NativeApi.discover(_MermanGetNativeApiDart getNativeApi) {
-    final request = calloc<native.MermanNativeApiRequest>();
-    final api = calloc<native.MermanNativeApi>();
-    final allocations = _NativeAllocationScope();
+    ffi.Pointer<native.MermanNativeApiRequest>? request;
+    ffi.Pointer<native.MermanNativeApi>? api;
+    _NativeAllocationScope? allocations;
     try {
+      request = calloc<native.MermanNativeApiRequest>();
+      api = calloc<native.MermanNativeApi>();
+      allocations = _NativeAllocationScope();
       _writeSlice(
         request.ref.expected_minimum_prefix_layout_digest,
         utf8.encode(native.MERMAN_NATIVE_ABI_MINIMUM_PREFIX_LAYOUT_DIGEST),
@@ -3159,17 +3162,20 @@ class _NativeApi {
             >(),
       );
     } finally {
-      allocations.dispose();
-      calloc.free(request);
-      calloc.free(api);
+      allocations?.dispose();
+      if (request != null) calloc.free(request);
+      if (api != null) calloc.free(api);
     }
   }
 
   Uint8List collectMetadata(String metadataId) {
-    final id = calloc<native.MermanNativeSlice>();
-    final allocations = _NativeAllocationScope();
-    final result = _NativeResult.allocate(_resultFree);
+    ffi.Pointer<native.MermanNativeSlice>? id;
+    _NativeAllocationScope? allocations;
+    _NativeResult? result;
     try {
+      id = calloc<native.MermanNativeSlice>();
+      allocations = _NativeAllocationScope();
+      result = _NativeResult.allocate(_resultFree);
       _writeSlice(id.ref, utf8.encode(metadataId), allocations);
       final status = _metadataCollect(id.ref, result.pointer);
       result.requireWritten(status);
@@ -3184,9 +3190,9 @@ class _NativeApi {
       }
       return metadata;
     } finally {
-      result.dispose();
-      allocations.dispose();
-      calloc.free(id);
+      result?.dispose();
+      allocations?.dispose();
+      if (id != null) calloc.free(id);
     }
   }
 
@@ -3335,10 +3341,12 @@ class _NativeApi {
 
   MermanOperationControl createOperationControl({Duration? timeout}) {
     final timeoutMs = operationControlTimeoutMilliseconds(timeout);
-    final control = calloc<native.MermanNativeOperationControlToken>();
-    final result = _NativeResult.allocate(_resultFree);
+    ffi.Pointer<native.MermanNativeOperationControlToken>? control;
+    _NativeResult? result;
     var unownedControl = 0;
     try {
+      control = calloc<native.MermanNativeOperationControlToken>();
+      result = _NativeResult.allocate(_resultFree);
       final status = _operationControlNew(
         timeoutMs,
         timeout == null ? 0 : 1,
@@ -3366,8 +3374,8 @@ class _NativeApi {
       }
       rethrow;
     } finally {
-      result.dispose();
-      calloc.free(control);
+      result?.dispose();
+      if (control != null) calloc.free(control);
     }
   }
 
@@ -3393,15 +3401,17 @@ class _NativeApi {
     String? optionsJson,
     int operationControl = 0,
   }) {
-    final request = _newRequest(
-      operation,
-      source,
-      uri: uri,
-      optionsJson: optionsJson,
-      operationControl: operationControl,
-    );
-    final result = _NativeResult.allocate(_resultFree);
+    _NativeRequest? request;
+    _NativeResult? result;
     try {
+      request = _newRequest(
+        operation,
+        source,
+        uri: uri,
+        optionsJson: optionsJson,
+        operationControl: operationControl,
+      );
+      result = _NativeResult.allocate(_resultFree);
       final status = operationControl == 0
           ? _executeCollect(engine, request.pointer, result.pointer)
           : _executeCollectControlled(
@@ -3455,8 +3465,8 @@ class _NativeApi {
         metadata: operationMetadata,
       );
     } finally {
-      result.dispose();
-      request.dispose();
+      result?.dispose();
+      request?.dispose();
     }
   }
 
@@ -3467,22 +3477,29 @@ class _NativeApi {
     String? optionsJson,
     required int operationControl,
   }) {
-    final request = calloc<native.MermanNativeOperationRequest>();
     final allocations = _NativeAllocationScope();
-    request.ref.struct_size = ffi.sizeOf<native.MermanNativeOperationRequest>();
-    request.ref.operation = operation.nativeCode;
-    _writeSlice(request.ref.source, utf8.encode(source), allocations);
-    _writeSlice(
-      request.ref.uri,
-      uri == null ? const <int>[] : utf8.encode(uri),
-      allocations,
-    );
-    _writeSlice(
-      request.ref.options_json,
-      optionsJson == null ? const <int>[] : utf8.encode(optionsJson),
-      allocations,
-    );
-    return _NativeRequest(request, allocations);
+    final request = calloc<native.MermanNativeOperationRequest>();
+    try {
+      request.ref.struct_size = ffi
+          .sizeOf<native.MermanNativeOperationRequest>();
+      request.ref.operation = operation.nativeCode;
+      _writeSlice(request.ref.source, utf8.encode(source), allocations);
+      _writeSlice(
+        request.ref.uri,
+        uri == null ? const <int>[] : utf8.encode(uri),
+        allocations,
+      );
+      _writeSlice(
+        request.ref.options_json,
+        optionsJson == null ? const <int>[] : utf8.encode(optionsJson),
+        allocations,
+      );
+      return _NativeRequest(request, allocations);
+    } catch (_) {
+      allocations.dispose();
+      calloc.free(request);
+      rethrow;
+    }
   }
 }
 
@@ -3675,6 +3692,9 @@ class _TextMeasurementRegistration {
       final result = measurer(MermanTextMeasureRequest._(request.ref));
       if (result == null) {
         return native.MERMAN_NATIVE_STATUS_OK;
+      }
+      if (result.lineCount < 0 || result.lineCount > _maxNativeSizeValue()) {
+        return native.MERMAN_NATIVE_STATUS_CALLBACK_ERROR;
       }
       output.handled = 1;
       output.has_raw_width = result.rawWidth == null ? 0 : 1;
@@ -4848,13 +4868,22 @@ Never _throwIconRegistryResourceLimit(
   int? packIndex,
   String? registrationName,
 }) {
+  final limitId = MermanResourceLimitId.fromId(limit.id);
   throw MermanException(
     code: native.MERMAN_NATIVE_STATUS_RESOURCE_LIMIT_EXCEEDED,
     codeName: 'resource-limit-exceeded',
     message: message,
+    exactResourceDetails: MermanExactResourceErrorDetails(
+      cause: 'ceiling',
+      limitId: limitId,
+      phase: limit.phase,
+      actual: actual.toString(),
+      max: limit.value.toString(),
+      profile: 'constructor-fixed',
+    ),
     resourceDetails: MermanResourceErrorDetails(
       cause: 'ceiling',
-      limitId: MermanResourceLimitId.fromId(limit.id),
+      limitId: limitId,
       phase: limit.phase,
       actual: actual,
       max: limit.value,
@@ -5220,5 +5249,43 @@ void _requireNonNegativeFinite(double value, String name) {
   _requireFinite(value, name);
   if (value < 0) {
     throw RangeError.value(value, name, 'must be non-negative');
+  }
+}
+
+const int _maxSigned64Int = 0x7fffffffffffffff;
+
+/// Validates a text-measurement line count against the native `size_t` range.
+///
+/// This package-internal test seam lets 64-bit hosts exercise 32-bit `size_t`
+/// upper-bound validation without a 32-bit target runtime.
+void validateTextMeasurementLineCountForTesting(
+  int lineCount, [
+  int? sizeOfSize,
+]) => _requireNativeLineCount(lineCount, sizeOfSize);
+
+int _maxNativeSizeValue([int? sizeOfSize]) {
+  final bytes = sizeOfSize ?? ffi.sizeOf<ffi.Size>();
+  if (bytes <= 0) {
+    throw ArgumentError.value(bytes, 'sizeOfSize', 'must be positive');
+  }
+  if (bytes >= 8) {
+    return _maxSigned64Int;
+  }
+  return (1 << (bytes * 8)) - 1;
+}
+
+void _requireNativeLineCount(int lineCount, [int? sizeOfSize]) {
+  if (lineCount <= 0) {
+    throw RangeError.value(lineCount, 'lineCount', 'must be greater than 0');
+  }
+  final maxLineCount = _maxNativeSizeValue(sizeOfSize);
+  if (lineCount > maxLineCount) {
+    throw RangeError.range(
+      lineCount,
+      1,
+      maxLineCount,
+      'lineCount',
+      'exceeds native size_t capacity',
+    );
   }
 }
