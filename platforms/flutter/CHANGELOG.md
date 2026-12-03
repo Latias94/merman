@@ -9,7 +9,7 @@
 
 ### Added
 
-- Add `drawListJson()` on `Merman` and `MermanEngine` to export versioned `DrawList v1` JSON (with optional `draw_list.expand_markers`) for supported Flowchart, Sequence, Class, State, and ER diagrams. [SVG output pipeline](../../docs/rendering/SVG_OUTPUT_PIPELINE.md), [#484](https://github.com/Latias94/merman/pull/484), [#539](https://github.com/Latias94/merman/pull/539), [#540](https://github.com/Latias94/merman/pull/540)
+- Add `drawListJson()` on `Merman` and `MermanEngine` to export versioned `DrawList v1` JSON (with optional `draw_list.expand_markers`) for currently supported Flowchart, Sequence, Class, State, and ER diagrams (unsupported families and constructs fail closed with an explicit error; coverage will expand in future releases). [SVG output pipeline](../../docs/rendering/SVG_OUTPUT_PIPELINE.md#native-drawlist-v1), [#484](https://github.com/Latias94/merman/pull/484), [#539](https://github.com/Latias94/merman/pull/539), [#540](https://github.com/Latias94/merman/pull/540)
 - Add `renderAsciiResult()` on `Merman` and `MermanEngine` with Theme v2 / Mermaid palette alignment and color output for Architecture, C4, and ZenUML. [#457](https://github.com/Latias94/merman/pull/457)
 - Support `svg.native_math_fallback` (`"strict"`, `"source-text"`, or `"drop"`) with `native_math_fallback` operation metadata, and `svg.outlines` on custom native assets built with `outlined-svg`. [#533](https://github.com/Latias94/merman/pull/533), [#534](https://github.com/Latias94/merman/pull/534)
 

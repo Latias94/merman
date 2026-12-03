@@ -12,7 +12,7 @@ The format is based on Keep a Changelog, and this package follows the merman wor
 
 ### Added
 
-- Add `drawListJson(source:optionsJson:)` on `Merman` and `MermanEngine` to export versioned `DrawList v1` JSON (with optional `draw_list.expand_markers`) for supported Flowchart, Sequence, Class, State, and ER diagrams. [SVG output pipeline](../../docs/rendering/SVG_OUTPUT_PIPELINE.md), [#484](https://github.com/Latias94/merman/pull/484), [#539](https://github.com/Latias94/merman/pull/539), [#540](https://github.com/Latias94/merman/pull/540)
+- Add `drawListJson(source:optionsJson:)` on `Merman` and `MermanEngine` to export versioned `DrawList v1` JSON (with optional `draw_list.expand_markers`) for currently supported Flowchart, Sequence, Class, State, and ER diagrams (unsupported families and constructs fail closed with an explicit error; coverage will expand in future releases). [SVG output pipeline](../../docs/rendering/SVG_OUTPUT_PIPELINE.md#native-drawlist-v1), [#484](https://github.com/Latias94/merman/pull/484), [#539](https://github.com/Latias94/merman/pull/539), [#540](https://github.com/Latias94/merman/pull/540)
 - Add `renderSvgResult` with operation metadata, and make `MermanError` a `LocalizedError` with `code`, `codeName`, `kind`, and `message` accessors. [#475](https://github.com/Latias94/merman/pull/475)
 - Support `svg.native_math_fallback` (`"strict"`, `"source-text"`, or `"drop"`) with `native_math_fallback` operation metadata, and `svg.outlines` on custom XCFramework builds compiled with `outlined-svg`. [#533](https://github.com/Latias94/merman/pull/533), [#534](https://github.com/Latias94/merman/pull/534)
 
