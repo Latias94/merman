@@ -203,11 +203,15 @@ fn run_parse(args: ResolvedParse, context: &mut RunContext) -> Result<(), CliErr
         );
         metadata.insert(
             "config".to_owned(),
-            merman::model::ManagedJson::from(parsed.meta.config.as_value()).into_unmanaged_value(),
+            parsed.meta.config.to_managed_json().into_unmanaged_value(),
         );
         metadata.insert(
             "effective_config".to_owned(),
-            merman::model::ManagedJson::from(parsed.meta.effective_config.as_value())
+            parsed
+                .meta
+                .effective_config
+                .as_config()
+                .to_managed_json()
                 .into_unmanaged_value(),
         );
         metadata.insert(
