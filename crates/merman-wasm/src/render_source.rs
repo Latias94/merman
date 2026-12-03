@@ -1,5 +1,7 @@
 //! A render-capable WASM instance owns one immutable canonical parse snapshot.
 
+#[cfg(target_arch = "wasm32")]
+use crate::{HostTextMeasureCallback, validate_host_text_measure_callback};
 use crate::{
     binding_error_to_js, options_bytes, string_result, text_operation_result,
     wasm_artifact_contract, wasm_operation_control, wasm_options,
@@ -87,6 +89,7 @@ impl WasmPreparedSource {
         options_json: Option<String>,
         callback: js_sys::Function,
     ) -> Result<String, JsValue> {
+        let callback = validate_host_text_measure_callback(callback)?;
         self.with_operation(|| {
             self.with_measurer(callback, |services| {
                 string_result(self.output_options(options_json, |options, control| {
@@ -103,6 +106,7 @@ impl WasmPreparedSource {
         options_json: Option<String>,
         callback: js_sys::Function,
     ) -> Result<JsValue, JsValue> {
+        let callback = validate_host_text_measure_callback(callback)?;
         self.with_operation(|| {
             self.with_measurer(callback, |services| {
                 text_operation_result(
@@ -122,6 +126,7 @@ impl WasmPreparedSource {
         options_json: Option<String>,
         callback: js_sys::Function,
     ) -> Result<String, JsValue> {
+        let callback = validate_host_text_measure_callback(callback)?;
         self.with_operation(|| {
             self.with_measurer(callback, |services| {
                 string_result(self.output_options(options_json, |options, control| {
@@ -138,6 +143,7 @@ impl WasmPreparedSource {
         options_json: Option<String>,
         callback: js_sys::Function,
     ) -> Result<String, JsValue> {
+        let callback = validate_host_text_measure_callback(callback)?;
         self.with_operation(|| {
             self.with_measurer(callback, |services| {
                 string_result(self.output_options(options_json, |options, control| {
@@ -169,7 +175,7 @@ impl WasmPreparedSource {
     #[cfg(target_arch = "wasm32")]
     fn with_measurer<T>(
         &self,
-        callback: js_sys::Function,
+        callback: HostTextMeasureCallback,
         run: impl FnOnce(BindingEngineServices) -> T,
     ) -> T {
         crate::with_host_text_measure_callback(callback, || {
