@@ -7,6 +7,7 @@
 ))]
 use super::compute_bounds;
 use super::{MindmapDiagramLayout, MindmapEdgeModel, MindmapModel};
+use merman_model::presentation::PresentationConfig;
 #[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
 use merman_render_core::Error;
 use merman_render_core::Result;
@@ -17,7 +18,7 @@ use merman_render_core::Result;
 ))]
 use merman_render_core::layout_work::OperationLayoutWorkControl;
 use merman_render_core::{LayoutEdge, LayoutNode, LayoutPoint};
-#[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
+#[cfg(feature = "layout-dagre")]
 use serde_json::Value;
 
 pub(super) fn edge(model: &MindmapEdgeModel, points: Vec<LayoutPoint>) -> LayoutEdge {
@@ -43,7 +44,7 @@ pub(super) fn edge(model: &MindmapEdgeModel, points: Vec<LayoutPoint>) -> Layout
 pub(super) fn dagre(
     model: &MindmapModel,
     mut nodes: Vec<LayoutNode>,
-    config: &Value,
+    config: &PresentationConfig,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<MindmapDiagramLayout> {
     use dugong::graphlib::{Graph, GraphOptions};
@@ -150,7 +151,7 @@ pub(super) fn dagre(
 pub(super) fn elk(
     model: &MindmapModel,
     mut nodes: Vec<LayoutNode>,
-    config: &Value,
+    config: &PresentationConfig,
     algorithm: merman_layout_elk::Algorithm,
     operation_seed: merman_layout_elk::ElkOperationSeed,
     work: &mut OperationLayoutWorkControl,
@@ -348,7 +349,7 @@ fn shift_nodes_to_positive_bounds(nodes: &mut [LayoutNode]) {
 pub(super) fn swimlane(
     model: &MindmapModel,
     nodes: Vec<LayoutNode>,
-    config: &merman_model::presentation::PresentationConfig,
+    config: &PresentationConfig,
     work_meter: std::sync::Arc<merman_render_core::resources::OperationWorkMeter>,
     outline_size: Option<merman_render_core::swimlane::OutlineSizeResolver>,
 ) -> Result<MindmapDiagramLayout> {

@@ -1,14 +1,14 @@
 //! Predictive grammar shared by Flowchart and Swimlane.
 
-use super::ast::{EdgeSegment, NodeAction, StatementArena, StatementListBuilder};
+use super::ast::{EdgeSegment, NodeAttributes, StatementArena, StatementListBuilder};
 use super::{
-    FlowchartAst, FlowchartLexicalEvent, LabeledText, LexError, LinkToken, NodeLabelToken, Stmt,
-    SubgraphBlock, SubgraphHeader, Tok,
+    FlowchartAst, FlowchartLexicalEvent, LexError, NodeLabelToken, Stmt, SubgraphBlock,
+    SubgraphHeader, Tok,
 };
 use merman_core_preprocess::scan::TokenStream;
 use merman_model::{OperationCancelled, OperationControl, OperationControlResult, SourceSpan};
 
-type Token = (usize, Tok, usize);
+use super::tokens::Lexeme;
 
 macro_rules! terminals {
     ($($variant:ident $(($payload:tt))? => $name:literal),+ $(,)?) => {
@@ -25,7 +25,7 @@ macro_rules! terminals {
                 }
             }
 
-            const fn of(token: &Tok) -> Self {
+            const fn of<Text>(token: &Tok<Text>) -> Self {
                 match token {
                     $(Tok::$variant $(($payload))? => Self::$variant),+
                 }
@@ -159,15 +159,15 @@ impl From<OperationCancelled> for Failure {
 type ParseResult<T> = Result<T, Failure>;
 
 /// Parses one strict lexical stream with the resolved maxEdges limit.
-pub fn parse_flowchart(
-    events: impl Iterator<Item = FlowchartLexicalEvent>,
+pub fn parse_flowchart<Text: AsRef<str>>(
+    events: impl Iterator<Item = FlowchartLexicalEvent<Text>>,
     control: &OperationControl,
     max_edges: usize,
     source_len: usize,
-) -> OperationControlResult<Result<FlowchartAst, FlowchartSyntaxDiagnostic>> {
+) -> OperationControlResult<Result<FlowchartAst<Text>, FlowchartSyntaxDiagnostic>> {
     let outcome = Parser {
         input: TokenStream::new(events, control),
-        statements: StatementArena::default(),
+        statements: StatementArena::new(),
         control,
         remaining_edges: max_edges,
         source_len,
@@ -215,10 +215,10 @@ impl Body {
         }
     }
 
-    fn push(
+    fn push<Text>(
         &mut self,
-        statement: Stmt,
-        arena: &mut StatementArena,
+        statement: Stmt<Text>,
+        arena: &mut StatementArena<Text>,
         control: &OperationControl,
     ) -> OperationControlResult<()> {
         self.position = BodyPosition::AfterStatement;
@@ -231,15 +231,15 @@ struct SubgraphFrame {
     outer: Body,
 }
 
-struct Parser<'a, I: Iterator> {
+struct Parser<'a, I: Iterator, Text> {
     input: TokenStream<'a, I>,
-    statements: StatementArena,
+    statements: StatementArena<Text>,
     control: &'a OperationControl,
     remaining_edges: usize,
     source_len: usize,
 }
 
-impl<I: Iterator<Item = FlowchartLexicalEvent>> Parser<'_, I> {
+impl<Text: AsRef<str>, I: Iterator<Item = FlowchartLexicalEvent<Text>>> Parser<'_, I, Text> {
     fn peek(&mut self) -> ParseResult<Option<Terminal>> {
         match self.input.peek()? {
             Some(Ok((_, token, _))) => Ok(Some(Terminal::of(token))),
@@ -251,7 +251,7 @@ impl<I: Iterator<Item = FlowchartLexicalEvent>> Parser<'_, I> {
         }
     }
 
-    fn require(&mut self, expected: Expected) -> ParseResult<Token> {
+    fn require(&mut self, expected: Expected) -> ParseResult<Lexeme<Text>> {
         match self.input.bump()? {
             Some(Ok(token)) if expected.contains(Terminal::of(&token.1)) => Ok(token),
             event => Err(self.failed(event, expected)),
@@ -263,7 +263,7 @@ impl<I: Iterator<Item = FlowchartLexicalEvent>> Parser<'_, I> {
         Err(self.failed(event, expected))
     }
 
-    fn failed(&self, event: Option<FlowchartLexicalEvent>, expected: Expected) -> Failure {
+    fn failed(&self, event: Option<FlowchartLexicalEvent<Text>>, expected: Expected) -> Failure {
         Failure::Syntax(match event {
             Some(Ok((start, token, end))) => FlowchartSyntaxDiagnostic::UnexpectedToken {
                 token: Terminal::of(&token).variant_name(),
@@ -316,7 +316,7 @@ impl<I: Iterator<Item = FlowchartLexicalEvent>> Parser<'_, I> {
         Ok((keyword.to_string(), direction, SourceSpan::new(start, end)))
     }
 
-    fn document(mut self) -> ParseResult<FlowchartAst> {
+    fn document(mut self) -> ParseResult<FlowchartAst<Text>> {
         let (keyword, direction, header_span) = self.header()?;
         let mut frames = Vec::new();
         let mut body = Body::default();
@@ -392,40 +392,50 @@ impl<I: Iterator<Item = FlowchartLexicalEvent>> Parser<'_, I> {
         })
     }
 
-    fn node_statement(&mut self, id: String, span: SourceSpan, nested: bool) -> ParseResult<Stmt> {
-        let first = self.node(id, span, nested)?;
-        match self.peek()? {
-            Some(Amp | Arrow | EdgeId) => {
-                let first = self.node_group(first, nested)?;
-                self.chain(first, nested)
-            }
-            _ if first.label.is_none()
-                && first.classes.is_empty()
-                && first.shape_data.is_some() =>
-            {
-                Ok(Stmt::ShapeData {
-                    target: first.id,
-                    target_span: first.id_span,
-                    data: first.shape_data.expect("shape data checked above"),
-                })
-            }
-            _ => Ok(Stmt::Node(Box::new(first))),
+    fn node_statement(
+        &mut self,
+        id: Text,
+        span: SourceSpan,
+        nested: bool,
+    ) -> ParseResult<Stmt<Text>> {
+        let attributes = self.node_attributes(nested)?;
+        let is_chain = matches!(self.peek()?, Some(Amp | Arrow | EdgeId));
+        if !is_chain
+            && attributes.label.is_none()
+            && attributes.classes.is_empty()
+            && let Some(data) = attributes.shape_data
+        {
+            return Ok(Stmt::ShapeData {
+                target: id,
+                target_span: Some(span),
+                data,
+            });
+        }
+        let first = self.statements.push_occurrence(id, span, attributes);
+        if is_chain {
+            self.chain(first, nested)
+        } else {
+            Ok(Stmt::Node(first))
         }
     }
 
-    fn node_group(&mut self, first: NodeAction, nested: bool) -> ParseResult<Vec<NodeAction>> {
-        let mut nodes = vec![first];
+    fn node_group(&mut self, first: usize, nested: bool) -> ParseResult<()> {
         while self.peek()? == Some(Amp) {
             self.require(Expected::one(Amp))?;
             let (start, Tok::Id(id), end) = self.require(Expected::one(Id))? else {
                 unreachable!();
             };
-            nodes.push(self.node(id, SourceSpan::new(start, end), nested)?);
+            let attributes = self.node_attributes(nested)?;
+            self.statements
+                .push_occurrence(id, SourceSpan::new(start, end), attributes);
         }
-        Ok(nodes)
+        self.statements
+            .groups
+            .push(first..self.statements.occurrences.len());
+        Ok(())
     }
 
-    fn node(&mut self, id: String, span: SourceSpan, nested: bool) -> ParseResult<NodeAction> {
+    fn node_attributes(&mut self, nested: bool) -> ParseResult<NodeAttributes> {
         let mut next = self.peek()?;
         let label = if next == Some(NodeLabel) {
             let (_, Tok::NodeLabel(label), _) = self.require(Expected::one(NodeLabel))? else {
@@ -442,7 +452,7 @@ impl<I: Iterator<Item = FlowchartLexicalEvent>> Parser<'_, I> {
                 unreachable!();
             };
             next = self.peek()?;
-            vec![class]
+            vec![class.as_ref().to_owned()]
         } else {
             Vec::new()
         };
@@ -482,9 +492,7 @@ impl<I: Iterator<Item = FlowchartLexicalEvent>> Parser<'_, I> {
             .map_or((None, None), |NodeLabelToken { shape, text, .. }| {
                 (Some(shape), Some(text))
             });
-        Ok(NodeAction {
-            id,
-            id_span: Some(span),
+        Ok(NodeAttributes {
             label,
             shape,
             shape_data,
@@ -492,49 +500,30 @@ impl<I: Iterator<Item = FlowchartLexicalEvent>> Parser<'_, I> {
         })
     }
 
-    fn chain(&mut self, first: Vec<NodeAction>, nested: bool) -> ParseResult<Stmt> {
-        // A single authored segment can stay local until the whole chain reduces.
-        let mut later_segments = Vec::new();
-        let first_segment = if matches!(self.peek()?, Some(Arrow | EdgeId)) {
-            let segment = self.edge_segment(nested)?;
-            while matches!(self.peek()?, Some(Arrow | EdgeId)) {
-                later_segments.push(self.edge_segment(nested)?);
-            }
-            Some(segment)
-        } else {
-            None
-        };
+    fn chain(&mut self, first: usize, nested: bool) -> ParseResult<Stmt<Text>> {
+        let group_start = self.statements.groups.len();
+        let segment_start = self.statements.segments.len();
+        self.node_group(first, nested)?;
+        while matches!(self.peek()?, Some(Arrow | EdgeId)) {
+            self.edge_segment(nested)?;
+        }
 
         // Admit edges only once the entire chain can reduce. A malformed later segment
         // therefore wins over maxEdges on an earlier segment, as it did in the old grammar.
-        let segment_count = later_segments.len() + usize::from(first_segment.is_some());
-        let group_capacity = if segment_count == 1 { 2 } else { 1 };
-        let mut node_count = first.len();
-        let mut node_groups = Vec::with_capacity(group_capacity);
-        node_groups.push(first);
-        let mut edge_segments = Vec::with_capacity(segment_count);
-        for segment in first_segment.into_iter().chain(later_segments) {
-            let previous = node_groups
-                .last()
-                .expect("Flowchart chain starts with a node group");
-            let edge_count = self.admit_edges(previous, &segment.target)?;
-            edge_segments.push(EdgeSegment {
-                id: segment.id,
-                link: segment.link,
-                label: segment.label,
-                edge_count,
-            });
-            node_count += segment.target.len();
-            node_groups.push(segment.target);
+        let segment_end = self.statements.segments.len();
+        for (offset, index) in (segment_start..segment_end).enumerate() {
+            let edge_count = self.admit_edges(group_start + offset)?;
+            self.statements.segments[index].edge_count = edge_count;
         }
+        let node_count = self.statements.occurrences.len() - first;
         self.statements.record_chain_node_count(node_count);
         Ok(Stmt::Chain {
-            node_groups,
-            edge_segments,
+            node_groups: group_start..self.statements.groups.len(),
+            edge_segments: segment_start..segment_end,
         })
     }
 
-    fn edge_segment(&mut self, nested: bool) -> ParseResult<PendingEdgeSegment> {
+    fn edge_segment(&mut self, nested: bool) -> ParseResult<()> {
         let id = if self.peek()? == Some(EdgeId) {
             let (_, Tok::EdgeId(id), _) = self.require(Expected::one(EdgeId))? else {
                 unreachable!();
@@ -554,16 +543,23 @@ impl<I: Iterator<Item = FlowchartLexicalEvent>> Parser<'_, I> {
         let Tok::Id(target) = token else {
             unreachable!()
         };
-        let first = self.node(target, SourceSpan::new(start, end), nested)?;
-        Ok(PendingEdgeSegment {
+        let attributes = self.node_attributes(nested)?;
+        let first =
+            self.statements
+                .push_occurrence(target, SourceSpan::new(start, end), attributes);
+        self.node_group(first, nested)?;
+        self.statements.segments.push(EdgeSegment {
             id,
             link: arrow.link,
             label,
-            target: self.node_group(first, nested)?,
-        })
+            edge_count: 0,
+        });
+        Ok(())
     }
 
-    fn admit_edges(&mut self, from: &[NodeAction], to: &[NodeAction]) -> ParseResult<usize> {
+    fn admit_edges(&mut self, group: usize) -> ParseResult<usize> {
+        let from = &self.statements.occurrences[self.statements.groups[group].clone()];
+        let to = &self.statements.occurrences[self.statements.groups[group + 1].clone()];
         let span = from
             .first()
             .and_then(|node| node.id_span)
@@ -582,6 +578,7 @@ impl<I: Iterator<Item = FlowchartLexicalEvent>> Parser<'_, I> {
             )));
         }
         self.remaining_edges = remaining - requested;
+        self.statements.edge_count += requested;
 
         // The arena counts each admitted pair as a construction step before replay.
         for _ in 0..requested {
@@ -589,13 +586,6 @@ impl<I: Iterator<Item = FlowchartLexicalEvent>> Parser<'_, I> {
         }
         Ok(requested)
     }
-}
-
-struct PendingEdgeSegment {
-    id: Option<String>,
-    link: LinkToken,
-    label: Option<LabeledText>,
-    target: Vec<NodeAction>,
 }
 
 fn flowchart_edge_limit_error(message: impl Into<String>, span: Option<SourceSpan>) -> LexError {
@@ -668,7 +658,8 @@ mod tests {
             "linkStyle 0 stroke:red\r\n",
         );
         let control = OperationControl::new();
-        let ast = parse_flowchart(FlowchartLexer::new(source), &control, 4, source.len())
+        let mut lexer = FlowchartLexer::new(source);
+        let ast = parse_flowchart(lexer.borrowed_events(), &control, 4, source.len())
             .unwrap()
             .unwrap();
         let Some(StatementEvent::Enter(Stmt::Chain {
@@ -678,21 +669,28 @@ mod tests {
         else {
             panic!("expected a single-hop chain");
         };
-        assert_eq!(node_groups.iter().map(Vec::len).collect::<Vec<_>>(), [1, 1]);
-        assert_eq!(node_groups.capacity(), 2);
+        let node_groups = ast.node_groups(node_groups.clone()).collect::<Vec<_>>();
+        let edge_segments = ast.edge_segments(edge_segments.clone());
+        assert_eq!(
+            node_groups
+                .iter()
+                .map(|group| group.len())
+                .collect::<Vec<_>>(),
+            [1, 1]
+        );
         assert_eq!(edge_segments.len(), 1);
         assert_eq!(edge_segments[0].edge_count(), 1);
         let from = &node_groups[0][0];
         let from_span = from.id_span.unwrap();
         assert_eq!(&source[from_span.start..from_span.end], "A");
-        assert_eq!(from.classes, ["hot"]);
+        assert_eq!(ast.node_attributes(from).unwrap().classes, ["hot"]);
         let target_start = source.find("B[End]").unwrap();
         assert_eq!(
             node_groups[1][0].id_span,
             Some(SourceSpan::new(target_start, target_start + 1))
         );
         let edge = edge_segments[0]
-            .edges(&node_groups[0], &node_groups[1])
+            .edges(node_groups[0], node_groups[1])
             .next()
             .unwrap();
         assert_eq!((edge.from, edge.to, edge.id), ("A", "B", Some("route")));

@@ -890,11 +890,8 @@ fn node_type_for(start: &str, end: &str) -> i32 {
 
 #[cfg(feature = "presentation")]
 fn get_i64(cfg: &MermaidConfig, dotted_path: &str) -> Option<i64> {
-    let mut cur = cfg.as_value();
-    for segment in dotted_path.split('.') {
-        cur = cur.as_object()?.get(segment)?;
-    }
-    cur.as_i64().or_else(|| cur.as_f64().map(|f| f as i64))
+    let value = cfg.get_dotted_path(dotted_path)?;
+    value.as_i64().or_else(|| value.as_f64().map(|f| f as i64))
 }
 
 #[cfg(feature = "editor-facts")]

@@ -2,7 +2,7 @@
 
 use merman_model::{OperationControl, OperationControlResult};
 use merman_model::{family::DiagramFamilyId, presentation::PresentationConfig};
-use merman_render_core::config::config_f64_css_px;
+use merman_render_core::config::{ConfigLookup, config_f64_css_px};
 use merman_render_core::{
     Bounds, Error, LayoutCluster, LayoutEdge, LayoutNode, RenderCapability, Result, config, html,
     icon_registry::IconRegistry,
@@ -51,7 +51,7 @@ pub(crate) use theme::MindmapAppearance;
 
 pub(crate) fn mindmap_label_wrapping_width_px(
     node: &MindmapNodeModel,
-    effective_config: &Value,
+    effective_config: &(impl ConfigLookup + ?Sized),
 ) -> f64 {
     // mindmapRenderer.ts clears the requested width for these shapes. labelHelper
     // then falls back to the shared Flowchart wrapping width (default 120px).
@@ -67,7 +67,7 @@ pub(crate) fn mindmap_label_wrapping_width_px(
 
 pub(crate) fn mindmap_node_look<'a>(
     model_look: &'a str,
-    effective_config: &'a Value,
+    effective_config: &'a (impl ConfigLookup + ?Sized),
 ) -> config::DiagramLook<'a> {
     let model_look = model_look.trim();
     if model_look.is_empty() || model_look == "default" {
@@ -399,7 +399,7 @@ fn mindmap_text_style(effective_config: &Value) -> TextStyle {
 }
 
 fn mindmap_text_style_with_font_family(
-    effective_config: &Value,
+    effective_config: &(impl ConfigLookup + ?Sized),
     font_family_css: String,
 ) -> TextStyle {
     // HTML labels and SVG text inherit the same root CSS font size.
@@ -487,7 +487,7 @@ fn mindmap_label_bbox_px_with_math(
 ) -> Result<(f64, f64)> {
     use text::measurement::{TextMeasurementOperation as Measurement, measurement_reuse_key};
 
-    let html = config::config_effective_html_labels(config.as_value());
+    let html = config::config_effective_html_labels(config);
     let operations: &[_] = if html {
         &[
             Measurement::WrappedWithRawWidth,
@@ -916,7 +916,6 @@ fn prepare_mindmap_attempt(
             )?;
             work.charge_adapter(adapter_work)?;
 
-            let effective_config = config.as_value();
             let viewport_padding = match config::value_at(config, &["mindmap", "padding"]) {
                 None | Some(Value::Null) => 10.0,
                 Some(value) => config::json_f64(value)
@@ -932,7 +931,7 @@ fn prepare_mindmap_attempt(
             let mut nodes: Vec<LayoutNode> = Vec::with_capacity(model.nodes.len());
             let mut prepared_labels = work
                 .with_direct_meter(|meter| MindmapPreparedLabels::prepare(model, config, meter))?;
-            let html_labels = config::config_effective_html_labels(effective_config);
+            let html_labels = config::config_effective_html_labels(config);
             let math_renderer_for_html = math_renderer.filter(|_| html_labels);
             // Mermaid's Mindmap DB emits nodes in parser preorder, and Cytoscape consumes that order
             // directly. The typed model already preserves it; re-sorting numeric-looking ids here added
@@ -945,7 +944,7 @@ fn prepare_mindmap_attempt(
                     }
                     .into());
                 }
-                let wrap_width = mindmap_label_wrapping_width_px(n, effective_config);
+                let wrap_width = mindmap_label_wrapping_width_px(n, config);
                 let formula = if let Some(renderer) = math_renderer_for_html
                     && math::contains_delimited_math(&n.label)
                 {
@@ -1030,7 +1029,7 @@ fn prepare_mindmap_attempt(
                         n,
                         label_width,
                         label_height,
-                        mindmap_node_look(&n.look, effective_config),
+                        mindmap_node_look(&n.look, config),
                     );
                 if !valid_dimensions(width, height) {
                     return Err(Error::InvalidModel {
@@ -1098,7 +1097,7 @@ fn prepare_mindmap_attempt(
                 })?,
                 #[cfg(feature = "layout-dagre")]
                 MindmapLayoutBackend::Dagre => (
-                    registered::dagre(model, nodes, effective_config, work)?,
+                    registered::dagre(model, nodes, config, work)?,
                     MindmapEdgeRouting::Dagre,
                 ),
                 #[cfg(feature = "layout-elk")]
@@ -1106,14 +1105,7 @@ fn prepare_mindmap_attempt(
                     algorithm,
                     operation_seed,
                 } => (
-                    registered::elk(
-                        model,
-                        nodes,
-                        effective_config,
-                        *algorithm,
-                        *operation_seed,
-                        work,
-                    )?,
+                    registered::elk(model, nodes, config, *algorithm, *operation_seed, work)?,
                     MindmapEdgeRouting::Elk,
                 ),
                 #[cfg(feature = "layout-cytoscape")]

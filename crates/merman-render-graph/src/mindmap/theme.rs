@@ -61,12 +61,9 @@ pub(super) fn mindmap_color_scale_css(config: &PresentationConfig, slot: usize) 
 }
 
 pub(super) fn mindmap_theme_color_limit(config: &PresentationConfig) -> usize {
-    merman_render_core::config::config_f64(
-        config.as_value(),
-        &["themeVariables", "THEME_COLOR_LIMIT"],
-    )
-    .map(|value| value.round() as i64)
-    .filter(|value| *value > 0)
-    .unwrap_or(MINDMAP_THEME_COLOR_LIMIT_DEFAULT as i64)
-    .clamp(1, 64) as usize
+    merman_render_core::config::config_f64(config, &["themeVariables", "THEME_COLOR_LIMIT"])
+        .map(|value| value.round() as i64)
+        .filter(|value| *value > 0)
+        .unwrap_or(MINDMAP_THEME_COLOR_LIMIT_DEFAULT as i64)
+        .clamp(1, 64) as usize
 }

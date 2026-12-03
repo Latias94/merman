@@ -2,7 +2,8 @@ use super::{ClassAssignStmt, ClassDefStmt, ClickStmt, LinkStyleStmt, StyleStmt};
 use merman_model::SourceSpan;
 use merman_model::families::flowchart::{FlowEdgeMarker, FlowEdgeStroke, FlowEdgeVisibility};
 
-pub type FlowchartLexicalEvent = Result<(usize, Tok, usize), LexError>;
+pub(super) type Lexeme<Text> = (usize, Tok<Text>, usize);
+pub type FlowchartLexicalEvent<Text = String> = Result<Lexeme<Text>, LexError>;
 
 #[derive(Debug, Clone)]
 #[cfg_attr(
@@ -12,7 +13,7 @@ pub type FlowchartLexicalEvent = Result<(usize, Tok, usize), LexError>;
         reason = "Agentflow shares presentation lexing but does not consume Flowchart grammar and recovery payloads."
     )
 )]
-pub enum Tok {
+pub enum Tok<Text = String> {
     KwGraph,
     KwFlowchart,
     KwFlowchartElk,
@@ -28,8 +29,8 @@ pub enum Tok {
 
     Direction(String),
     DirectionStmt(DirectionStatementToken),
-    Id(String),
-    Arrow(ArrowToken),
+    Id(Text),
+    Arrow(ArrowToken<Text>),
     EdgeLabel(LabeledText),
     SubgraphHeader(SubgraphHeader),
 
@@ -39,8 +40,42 @@ pub enum Tok {
     ClickStmt(ClickStmt),
     LinkStyleStmt(LinkStyleStmt),
 
-    EdgeId(String),
+    EdgeId(Text),
     ShapeData(String),
+}
+
+impl<Text> Tok<Text> {
+    pub(super) fn map_text<Mapped>(self, map: impl FnOnce(Text) -> Mapped) -> Tok<Mapped> {
+        match self {
+            Self::KwGraph => Tok::KwGraph,
+            Self::KwFlowchart => Tok::KwFlowchart,
+            Self::KwFlowchartElk => Tok::KwFlowchartElk,
+            Self::KwSwimlane => Tok::KwSwimlane,
+            Self::KwSubgraph => Tok::KwSubgraph,
+            Self::KwEnd => Tok::KwEnd,
+            Self::Sep => Tok::Sep,
+            Self::AccessibilityValue(value) => Tok::AccessibilityValue(value),
+            Self::Amp => Tok::Amp,
+            Self::StyleSep => Tok::StyleSep,
+            Self::NodeLabel(label) => Tok::NodeLabel(label),
+            Self::Direction(direction) => Tok::Direction(direction),
+            Self::DirectionStmt(direction) => Tok::DirectionStmt(direction),
+            Self::Id(id) => Tok::Id(map(id)),
+            Self::Arrow(arrow) => Tok::Arrow(ArrowToken {
+                link: arrow.link.map_end(map),
+                recovery_error: arrow.recovery_error,
+            }),
+            Self::EdgeLabel(label) => Tok::EdgeLabel(label),
+            Self::SubgraphHeader(header) => Tok::SubgraphHeader(header),
+            Self::StyleStmt(style) => Tok::StyleStmt(style),
+            Self::ClassDefStmt(class) => Tok::ClassDefStmt(class),
+            Self::ClassAssignStmt(class) => Tok::ClassAssignStmt(class),
+            Self::ClickStmt(click) => Tok::ClickStmt(click),
+            Self::LinkStyleStmt(style) => Tok::LinkStyleStmt(style),
+            Self::EdgeId(id) => Tok::EdgeId(map(id)),
+            Self::ShapeData(data) => Tok::ShapeData(data),
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -51,8 +86,8 @@ pub enum Tok {
         reason = "Agentflow shares presentation lexing but does not consume Flowchart grammar and recovery payloads."
     )
 )]
-pub struct ArrowToken {
-    pub link: LinkToken,
+pub struct ArrowToken<Text = String> {
+    pub link: LinkToken<Text>,
     pub recovery_error: Option<LexError>,
 }
 
@@ -151,8 +186,8 @@ impl LexError {
         reason = "Agentflow shares presentation lexing but does not consume Flowchart grammar and recovery payloads."
     )
 )]
-pub struct LinkToken {
-    pub end: String,
+pub struct LinkToken<Text = String> {
+    pub end: Text,
     pub start_marker: FlowEdgeMarker,
     pub end_marker: FlowEdgeMarker,
     pub stroke_kind: FlowEdgeStroke,
@@ -160,11 +195,24 @@ pub struct LinkToken {
     pub length: usize,
 }
 
+impl<Text> LinkToken<Text> {
+    pub(super) fn map_end<Mapped>(self, map: impl FnOnce(Text) -> Mapped) -> LinkToken<Mapped> {
+        LinkToken {
+            end: map(self.end),
+            start_marker: self.start_marker,
+            end_marker: self.end_marker,
+            stroke_kind: self.stroke_kind,
+            visibility: self.visibility,
+            length: self.length,
+        }
+    }
+}
+
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-impl LinkToken {
+impl<Text: AsRef<str>> LinkToken<Text> {
     /// Reads the marker at the start of the final operator captured by the lexer.
     pub fn final_operator_start_marker(&self) -> FlowEdgeMarker {
-        super::link::operator_start_marker(&self.end)
+        super::link::operator_start_marker(self.end.as_ref())
     }
 }
 

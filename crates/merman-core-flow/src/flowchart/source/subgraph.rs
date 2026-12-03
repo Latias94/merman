@@ -47,7 +47,7 @@ impl SubgraphBuilder {
 
     pub(super) fn visit_statements(
         &mut self,
-        ast: &FlowchartAst,
+        ast: &FlowchartAst<impl AsRef<str>>,
         control: &OperationControl,
     ) -> OperationControlResult<()> {
         if let Some(statement_count) = ast.flat_statement_count() {
@@ -67,7 +67,7 @@ impl SubgraphBuilder {
                 StatementEvent::Enter(Stmt::Subgraph(_)) => stack.push(Vec::new()),
                 StatementEvent::Enter(stmt) => {
                     if let Some(items) = stack.last_mut() {
-                        push_statement_items(items, stmt, control)?;
+                        push_statement_items(items, ast, stmt, control)?;
                     }
                 }
                 StatementEvent::Exit(subgraph) => {
@@ -253,9 +253,10 @@ impl SubgraphBuilder {
     }
 }
 
-fn push_statement_items(
+fn push_statement_items<Text: AsRef<str>>(
     out: &mut Vec<StatementItem>,
-    stmt: &Stmt,
+    ast: &FlowchartAst<Text>,
+    stmt: &Stmt<Text>,
     control: &OperationControl,
 ) -> OperationControlResult<()> {
     match stmt {
@@ -269,26 +270,27 @@ fn push_statement_items(
             //
             // For node-only group statements (e.g. `A & B`), there are no edges and the list
             // preserves the input order.
+            let groups = ast.node_groups(node_groups.clone());
             if edge_segments.is_empty() {
-                for (index, n) in node_groups.iter().flatten().enumerate() {
+                for (index, node) in groups.flatten().enumerate() {
                     if index % 128 == 0 {
                         control.checkpoint()?;
                     }
-                    out.push(StatementItem::Id(n.id.clone()));
+                    out.push(StatementItem::Id(node.id.as_ref().to_owned()));
                 }
             } else {
-                for (index, n) in node_groups.iter().rev().flatten().enumerate() {
+                for (index, node) in groups.rev().flatten().enumerate() {
                     if index % 128 == 0 {
                         control.checkpoint()?;
                     }
-                    out.push(StatementItem::Id(n.id.clone()));
+                    out.push(StatementItem::Id(node.id.as_ref().to_owned()));
                 }
             }
         }
-        Stmt::Node(n) => out.push(StatementItem::Id(n.id.clone())),
+        Stmt::Node(index) => out.push(StatementItem::Id(ast.node(*index).id.as_ref().to_owned())),
         Stmt::AccessibilityValue(value) => out.push(StatementItem::Id(value.clone())),
         Stmt::Direction(d) => out.push(StatementItem::Dir(d.clone())),
-        Stmt::ShapeData { target, .. } => out.push(StatementItem::Id(target.clone())),
+        Stmt::ShapeData { target, .. } => out.push(StatementItem::Id(target.as_ref().to_owned())),
         Stmt::Subgraph(_)
         | Stmt::Style(_)
         | Stmt::ClassDef(_)

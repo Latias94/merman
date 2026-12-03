@@ -28,8 +28,8 @@ pub use ast::{
 };
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 pub use ast::{
-    EdgeAction, EdgeSegment, FlowchartAst, NodeAction, ShapeData, StatementEvent, Stmt,
-    SubgraphBlock,
+    EdgeAction, EdgeSegment, FlowchartAst, NodeAction, NodeAttributes, ShapeData, StatementEvent,
+    Stmt, SubgraphBlock,
 };
 #[cfg(feature = "editor-facts")]
 pub use ast::{FlowchartClickEditorEvidence, FlowchartDirectiveEditorEvidence};

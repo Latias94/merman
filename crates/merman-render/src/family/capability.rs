@@ -194,9 +194,8 @@ fn parsed_render_requires_math(parsed: &PresentationDiagram) -> bool {
             ),
         #[cfg(feature = "diagram-mindmap")]
         RenderSemanticModel::Mindmap(model) => {
-            crate::config::config_effective_html_labels(
-                parsed.metadata().effective_config.as_value(),
-            ) && mindmap_requires_math(model)
+            crate::config::config_effective_html_labels(&parsed.metadata().effective_config)
+                && mindmap_requires_math(model)
         }
         #[cfg(feature = "diagram-sequence")]
         RenderSemanticModel::Sequence(model) => sequence_requires_math(model),

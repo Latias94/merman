@@ -381,9 +381,6 @@ fn node_type_for(start: &str, end: &str) -> i32 {
 
 #[cfg(feature = "presentation")]
 pub(super) fn get_f64(cfg: &MermaidConfig, dotted_path: &str) -> Option<f64> {
-    let mut cur = cfg.as_value();
-    for segment in dotted_path.split('.') {
-        cur = cur.as_object()?.get(segment)?;
-    }
-    cur.as_f64()
+    cfg.get_dotted_path(dotted_path)
+        .and_then(serde_json::Value::as_f64)
 }

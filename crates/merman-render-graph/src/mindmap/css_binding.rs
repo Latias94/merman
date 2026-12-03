@@ -54,7 +54,6 @@ impl MindmapCssBinding {
     }
 
     pub(crate) fn new(config: &PresentationConfig) -> Self {
-        let raw = config.as_value();
         let token = |key: &str, fallback: &str| {
             config
                 .get_str(&format!("themeVariables.{key}"))
@@ -62,8 +61,8 @@ impl MindmapCssBinding {
                 .to_owned()
         };
         let theme = config.get_str("theme").unwrap_or_default();
-        let use_gradient = raw
-            .pointer("/themeVariables/useGradient")
+        let use_gradient = config
+            .get_path(&["themeVariables", "useGradient"])
             .and_then(merman_render_core::config::json_bool)
             .unwrap_or(false);
         let gradient = use_gradient
@@ -78,7 +77,7 @@ impl MindmapCssBinding {
         let root_label = token("gitBranchLabel0", "#ffffff");
         let main_background = token("mainBkg", &root_fill);
         let node_border = merman_render_core::config::selected_config_string(
-            raw,
+            config,
             &[
                 "themeVariables.nodeBorder",
                 "themeVariables.gitBranchLabel0",
@@ -115,19 +114,20 @@ impl MindmapCssBinding {
             })
             .collect();
         let font_family = merman_render_core::config::config_font_family_css(config);
-        let common = merman_render_core::svg_css::PreparedCommonCss::new(raw, Some(&font_family));
-        let label_style = super::mindmap_text_style_with_font_family(raw, font_family);
+        let common =
+            merman_render_core::svg_css::PreparedCommonCss::new(config, Some(&font_family));
+        let label_style = super::mindmap_text_style_with_font_family(config, font_family);
         Self {
             common,
             label_style,
             sections,
             neutral_label: token("cScaleLabel1", "black"),
             label_background: merman_render_core::config::config_string(
-                raw,
+                config,
                 &["themeVariables", "mindmap", "labelBackgroundColor"],
             ),
             label_text: merman_render_core::config::config_string(
-                raw,
+                config,
                 &["themeVariables", "mindmap", "labelTextColor"],
             ),
             theme: theme.into(),
@@ -139,12 +139,12 @@ impl MindmapCssBinding {
             node_border,
             main_background,
             stroke_width: merman_render_core::config::config_css_number_or_string(
-                raw,
+                config,
                 &["themeVariables", "strokeWidth"],
             )
             .unwrap_or_else(|| "2".into()),
             drop_shadow: merman_render_core::config::config_css_number_or_string(
-                raw,
+                config,
                 &["themeVariables", "dropShadow"],
             )
             .unwrap_or_else(|| "none".into()),
