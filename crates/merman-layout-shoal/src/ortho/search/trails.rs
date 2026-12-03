@@ -4,9 +4,10 @@ use std::cmp::Ordering;
 use std::ops::Bound::{Excluded, Included};
 
 use crate::model::RoutePoint;
+use crate::ortho::visibility::Node;
 use crate::ortho::{OrthoSegment, axis_id, sort, zero};
 use crate::work::{LayoutError, LayoutResult, Work, WorkError};
-use rows::Lines;
+use rows::{Lines, Link};
 
 const CROSS_COST: f64 = 80.0;
 const OVERLAP_COST: f64 = 4.0;
@@ -107,6 +108,7 @@ fn lookup_work(lines: &Lines) -> usize {
 
 #[derive(Default)]
 pub(super) struct TrailLookup {
+    positions: Vec<LinePosition>,
     prices: Vec<LegPrice>,
     generation: usize,
 }
@@ -114,16 +116,26 @@ pub(super) struct TrailLookup {
 #[derive(Clone, Copy, Default)]
 struct LegPrice {
     generation: usize,
-    cost: Option<f64>,
+    cost: f64,
+    overlaps: bool,
+}
+
+#[derive(Clone, Copy)]
+struct LinePosition {
+    before: Link,
+    after: Link,
+    nearby: [Link; 2],
 }
 
 impl TrailLookup {
     pub(super) fn prepare(
         &mut self,
         trails: &Trails,
+        runs: &[OrthoSegment],
         states: usize,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
+        self.positions.clear();
         if trails.is_empty() {
             return Ok(());
         }
@@ -139,6 +151,113 @@ impl TrailLookup {
                 .map_err(|_| LayoutError::AllocationLimit)?;
             self.prices.resize(states, LegPrice::default());
         }
+        self.positions
+            .try_reserve(runs.len())
+            .map_err(|_| LayoutError::AllocationLimit)?;
+        let horizontal = runs.partition_point(|r| axis_id(r.axis) == 0);
+        for (runs, lines) in [&runs[..horizontal], &runs[horizontal..]]
+            .into_iter()
+            .zip(&trails.lines)
+        {
+            if lines.is_empty() {
+                for _ in runs {
+                    work.visit(1)?;
+                    self.positions.push(LinePosition {
+                        before: None,
+                        after: None,
+                        nearby: [None, None],
+                    });
+                }
+                continue;
+            }
+            let log = lookup_work(lines);
+            if lines.len() <= runs.len().saturating_mul(log) {
+                work.visit(log)?;
+                let head = lines.first_link();
+                let (mut before, mut first, mut end) = (head, head, head);
+                for run in runs {
+                    work.visit(1)?;
+                    let fixed = run.fixed;
+                    let fixed_ord = Ordinate::new(fixed);
+                    while let Some(id) = before {
+                        let (row_fixed, _, next) = lines.entry(id);
+                        if !row_fixed.cmp(&fixed_ord).is_lt() {
+                            break;
+                        }
+                        work.visit(1)?;
+                        before = next;
+                    }
+                    let after = match before {
+                        Some(id) if lines.entry(id).0 == fixed_ord => lines.entry(id).2,
+                        other => other,
+                    };
+                    let nearby = if trails.spacing > 0.0 {
+                        while let Some(id) = first {
+                            let (row_fixed, _, next) = lines.entry(id);
+                            let l = row_fixed.0;
+                            if !(l < fixed - trails.spacing
+                                || (l < fixed && fixed - l >= trails.spacing))
+                            {
+                                break;
+                            }
+                            work.visit(1)?;
+                            first = next;
+                        }
+                        while let Some(id) = end {
+                            let (row_fixed, _, next) = lines.entry(id);
+                            let l = row_fixed.0;
+                            if !(l <= fixed + trails.spacing
+                                && (l <= fixed || l - fixed < trails.spacing))
+                            {
+                                break;
+                            }
+                            work.visit(1)?;
+                            end = next;
+                        }
+                        [first, end]
+                    } else {
+                        [before, after]
+                    };
+                    self.positions.push(LinePosition {
+                        before,
+                        after,
+                        nearby,
+                    });
+                }
+            } else {
+                for run in runs {
+                    work.visit(log)?;
+                    let fixed = run.fixed;
+                    let fixed_ord = Ordinate::new(fixed);
+                    let before = lines.lower_bound_by(|l| l >= fixed_ord);
+                    let after = match before {
+                        Some(id) if lines.entry(id).0 == fixed_ord => lines.entry(id).2,
+                        other => other,
+                    };
+                    let nearby = if trails.spacing > 0.0 {
+                        work.visit(2 * log)?;
+                        let first = lines.lower_bound_by(|l| {
+                            let l = l.0;
+                            !(l < fixed - trails.spacing
+                                || (l < fixed && fixed - l >= trails.spacing))
+                        });
+                        let end = lines.lower_bound_by(|l| {
+                            let l = l.0;
+                            !(l <= fixed + trails.spacing
+                                && (l <= fixed || l - fixed < trails.spacing))
+                        });
+                        [first, end]
+                    } else {
+                        [before, after]
+                    };
+                    self.positions.push(LinePosition {
+                        before,
+                        after,
+                        nearby,
+                    });
+                }
+            }
+        }
         Ok(())
     }
 
@@ -146,31 +265,66 @@ impl TrailLookup {
         &mut self,
         trails: &Trails,
         leg: OrthoSegment,
-        key: usize,
-        (include_start, separate): (Option<f64>, bool),
+        (key, [from, to]): (usize, [&Node; 2]),
+        (include_start, separate): (bool, bool),
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<f64>> {
         if trails.is_empty() {
             return Ok(Some(0.0));
         }
-        let price = &mut self.prices[key];
-        if price.generation != self.generation {
-            *price = LegPrice {
-                generation: self.generation,
-                cost: trails.price(leg, None, separate, work)?,
-            };
+        let axis = axis_id(leg.axis);
+        let [first, end] = self.positions[from.runs[axis]].nearby;
+        let forward = super::project(leg.axis, from.at).0 == leg.min;
+        let (a, b) = if forward { (from, to) } else { (to, from) };
+        let (low, high) = (
+            self.positions[a.runs[1 - axis]],
+            self.positions[b.runs[1 - axis]],
+        );
+        let parallel_empty = first == end;
+        let interior_empty = low.after == high.before;
+        let parallel_lines = &trails.lines[axis];
+        let crossing = &trails.lines[1 - axis];
+        let mut cost = 0.0;
+        if !parallel_empty || !interior_empty {
+            work.visit(1)?;
+            let price = &mut self.prices[key];
+            if price.generation != self.generation {
+                for line in parallel_lines.range_between(first, end) {
+                    cost = line.add_overlap(leg, cost, work)?;
+                    if separate && cost > 0.0 {
+                        break;
+                    }
+                }
+                let overlaps = cost > 0.0;
+                if !separate || !overlaps {
+                    cost = add_crossings(
+                        leg,
+                        cost,
+                        crossing.range_between(low.after, high.before),
+                        work,
+                    )?;
+                }
+                *price = LegPrice {
+                    generation: self.generation,
+                    cost,
+                    overlaps,
+                };
+            }
+            if separate && price.overlaps {
+                return Ok(None);
+            }
+            cost = price.cost;
         }
-        if let (Some(cost), Some(start)) = (price.cost, include_start) {
-            let crossing = &trails.lines[1 - axis_id(leg.axis)];
-            work.visit(lookup_work(crossing))?;
-            return Ok(Some(add_crossings(
+        if include_start {
+            let start = if forward { low } else { high };
+            cost = add_crossings(
                 leg,
                 cost,
-                crossing.get(Ordinate::new(start)),
+                crossing.range_between(start.before, start.after),
                 work,
-            )?));
+            )?;
         }
-        Ok(price.cost)
+        Ok(Some(cost))
     }
 }
 
@@ -279,7 +433,7 @@ impl Trails {
             return Ok(None);
         }
         let crossing = &self.lines[1 - axis_id(leg.axis)];
-        work.visit(2 * lookup_work(crossing))?;
+        work.visit(lookup_work(crossing))?;
         let bound = |value| {
             let key = Ordinate::new(value);
             if include_start == Some(value) {
@@ -334,7 +488,7 @@ impl Trails {
                 None => Ok(0.0),
             };
         }
-        work.visit(2 * lookup_work(lines))?;
+        work.visit(lookup_work(lines))?;
         let nearby = (
             Included(Ordinate::new(leg.fixed - self.spacing)),
             Included(Ordinate::new(leg.fixed + self.spacing)),

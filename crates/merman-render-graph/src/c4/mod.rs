@@ -1,11 +1,19 @@
 use geometry::{C4TextRowLayout, C4UnifiedTextRows};
+use merman_model::OperationPhase;
 use merman_model::families::c4::{C4DiagramModel, C4RelationOffset, C4Shape, parse_integer_prefix};
+use merman_render_core::Result;
+use merman_render_core::entities::decode_svg_text_content_entities;
 use merman_render_core::resources::OperationWorkMeter;
 use merman_render_core::text::{
-    TextMeasurer, TextMetrics, TextStyle, line_break::split_mermaid_common_br_lines,
-    measure_mermaid_text_dimensions_with_checkpoint, wrap_label_like_mermaid_lines_with_checkpoint,
+    TextMeasurer, TextMetrics, TextStyle,
+    line_break::split_mermaid_common_br_lines,
+    measure_mermaid_text_dimensions_with_checkpoint,
+    measurement::{TextMeasurementOperation, measurement_reuse_key},
+    wrap_label_like_mermaid_lines_with_checkpoint,
 };
 use serde_json::Value;
+use std::borrow::Cow;
+use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
 mod config;
@@ -149,6 +157,15 @@ pub fn c4_node_shape(shape: &C4Shape) -> C4NodeShape {
             value if value.ends_with("_db") => C4NodeShape::Cylinder,
             value if value.ends_with("_queue") => C4NodeShape::HorizontalCylinder,
             _ => C4NodeShape::Rounded,
+        })
+}
+
+fn c4_node_shape_input_bytes(shape: &C4Shape) -> usize {
+    [&shape.shape, &shape.sprite, &shape.tags]
+        .into_iter()
+        .filter_map(|value| value.as_ref().and_then(Value::as_str))
+        .fold(shape.type_c4_shape.as_str().len(), |bytes, value| {
+            bytes.saturating_add(value.len())
         })
 }
 
@@ -323,13 +340,16 @@ fn prepare_c4_legacy_text(
 /// section's actual wrapped bounding box; the configured wrap width is only a
 /// line-breaking constraint. Boundaries and relationships use the separate
 /// legacy preparation above and retain Mermaid's fixed-width path.
-fn measure_c4_unified_text(
+/// The caller prepays the ordinary text pass. Additional wrapping probes are metered here.
+fn measure_c4_unified_text_with_work(
     measurer: &dyn TextMeasurer,
     text: &str,
     style: &TextStyle,
     wrap: bool,
     text_limit_width: f64,
-) -> UnifiedTextMeasure {
+    work: &OperationWorkMeter,
+) -> Result<UnifiedTextMeasure> {
+    work.checkpoint(OperationPhase::Layout)?;
     let source_lines = c4_source_word_lines(text);
     // Mermaid's `createText` installs `font-weight="normal"` and
     // `font-style="normal"` on the temporary tspans used by its line-fitting
@@ -340,17 +360,21 @@ fn measure_c4_unified_text(
     let mut wrapping_style = style.clone();
     wrapping_style.font_weight = Some("normal".to_string());
     wrapping_style.font_style = Some("normal".to_string());
-    let rows = c4_wrap_source_word_lines(
+    let probe = C4WrapProbe {
         measurer,
-        &source_lines,
-        &wrapping_style,
-        wrap.then_some(text_limit_width),
-    );
+        style: &wrapping_style,
+        work,
+        max_width: text_limit_width,
+        builtin_width: measurement_reuse_key(measurer, TextMeasurementOperation::ComputedLength)
+            .is_some(),
+    };
+    let rows = c4_wrap_source_word_lines(source_lines, wrap, &probe)?;
     let mut left: f64 = 0.0;
     let mut right: f64 = 0.0;
     let mut top = f64::INFINITY;
     let mut bottom = f64::NEG_INFINITY;
     for (index, row) in rows.iter().enumerate() {
+        work.checkpoint(OperationPhase::Layout)?;
         let row_text = c4_visible_row(&row.words);
         if row_text.is_empty() {
             continue;
@@ -358,8 +382,10 @@ fn measure_c4_unified_text(
         let (row_left, row_right) = measurer.measure_svg_text_bbox_x(&row_text, style);
         left = left.max(row_left.max(0.0));
         right = right.max(row_right.max(0.0));
+        work.checkpoint(OperationPhase::Layout)?;
         let y = measurer.measure_svg_create_text_bbox_y_offset_px(&row_text, style)
             + index as f64 * style.font_size.max(0.0) * 1.1;
+        work.checkpoint(OperationPhase::Layout)?;
         let height = measurer
             .measure_svg_raw_text_bbox_height_px(&row_text, style)
             .max(0.0);
@@ -368,6 +394,7 @@ fn measure_c4_unified_text(
             bottom = bottom.max(y + height);
         }
     }
+    work.checkpoint(OperationPhase::Layout)?;
     // Rows are already final DOM text. Their decoded contents must not enter label parsing again.
     let has_visible_text = top.is_finite();
     let bbox_y = if has_visible_text { top } else { 0.0 };
@@ -384,14 +411,14 @@ fn measure_c4_unified_text(
             0
         },
     };
-    UnifiedTextMeasure {
+    Ok(UnifiedTextMeasure {
         metrics,
         render_plan: C4UnifiedTextRows {
             rows,
             bbox_x: -left,
             bbox_y,
         },
-    }
+    })
 }
 
 fn c4_source_word_lines(text: &str) -> Vec<Vec<String>> {
@@ -415,115 +442,222 @@ fn c4_visible_row(row: &[String]) -> String {
         if index > 0 {
             visible.push(' ');
         }
-        let decoded = merman_render_core::entities::decode_svg_text_content_entities(word);
+        let decoded = decode_svg_text_content_entities(word);
         visible.push_str(decoded.as_ref());
     }
     visible
 }
 
-fn c4_row_width(measurer: &dyn TextMeasurer, row: &[String], style: &TextStyle) -> f64 {
-    measurer.measure_svg_text_computed_length_px(&c4_visible_row(row), style)
+struct C4WrapProbe<'a> {
+    measurer: &'a dyn TextMeasurer,
+    style: &'a TextStyle,
+    work: &'a OperationWorkMeter,
+    max_width: f64,
+    builtin_width: bool,
 }
 
-fn c4_split_long_word(
-    measurer: &dyn TextMeasurer,
-    word: &str,
-    style: &TextStyle,
-    max_width: f64,
-) -> Vec<String> {
-    let boundaries = word
-        .grapheme_indices(true)
-        .map(|(offset, _)| offset)
-        .chain(std::iter::once(word.len()))
-        .collect::<Vec<_>>();
-    if boundaries.len() <= 1 {
-        return vec![word.to_string()];
+impl C4WrapProbe<'_> {
+    fn fits(&self, candidate: &str) -> Result<bool> {
+        self.work.charge(candidate.len().saturating_add(1))?;
+        self.measure_fits(candidate)
     }
 
+    fn measure_fits(&self, visible: &str) -> Result<bool> {
+        let width = self
+            .measurer
+            .measure_svg_text_computed_length_px(visible, self.style);
+        self.work.checkpoint(OperationPhase::Layout)?;
+        Ok(width <= self.max_width)
+    }
+}
+
+fn c4_fitting_prefix(
+    count: usize,
+    monotonic: bool,
+    mut fits: impl FnMut(usize) -> Result<bool>,
+) -> Result<usize> {
+    if !monotonic {
+        for end in 1..=count {
+            if !fits(end)? {
+                return Ok(end - 1);
+            }
+        }
+        return Ok(count);
+    }
+
+    let mut low = 0;
+    let mut high = 1;
+    while high <= count && fits(high)? {
+        low = high;
+        if low == count {
+            return Ok(low);
+        }
+        high = high.saturating_mul(2).min(count);
+    }
+    while high - low > 1 {
+        let middle = low + (high - low) / 2;
+        if fits(middle)? {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    Ok(low)
+}
+
+fn c4_split_long_word(word: String, probe: &C4WrapProbe<'_>) -> Result<Vec<String>> {
+    probe.work.charge(word.len().saturating_add(1))?;
+    let mut boundaries = Vec::new();
+    for (offset, _) in word.grapheme_indices(true) {
+        probe.work.checkpoint(OperationPhase::Layout)?;
+        boundaries.push(offset);
+    }
+    boundaries.push(word.len());
+    if boundaries.len() <= 1 {
+        return Ok(vec![word]);
+    }
+
+    let unchanged = matches!(decode_svg_text_content_entities(&word), Cow::Borrowed(_));
+    let monotonic = probe.builtin_width && unchanged;
     let mut chunks = Vec::new();
     let mut start = 0;
     while start + 1 < boundaries.len() {
-        let mut end = start + 1;
-        let mut best = end;
-        while end < boundaries.len() {
-            let candidate = &word[boundaries[start]..boundaries[end]];
-            let visible = merman_render_core::entities::decode_svg_text_content_entities(candidate);
-            if measurer.measure_svg_text_computed_length_px(&visible, style) <= max_width {
-                best = end;
-                end += 1;
+        let count = boundaries.len() - start - 1;
+        let fit = c4_fitting_prefix(count, monotonic, |length| {
+            let candidate = &word[boundaries[start]..boundaries[start + length]];
+            if unchanged {
+                probe.fits(candidate)
             } else {
-                break;
+                probe.work.charge(candidate.len().saturating_add(1))?;
+                let visible = decode_svg_text_content_entities(candidate);
+                probe.measure_fits(visible.as_ref())
             }
-        }
-        chunks.push(word[boundaries[start]..boundaries[best]].to_string());
-        start = best;
+        })?;
+        let end = start + fit.max(1);
+        chunks.push(word[boundaries[start]..boundaries[end]].to_string());
+        start = end;
     }
-    chunks
+    Ok(chunks)
+}
+
+fn c4_word_ranges_align_with_graphemes(visible: &str, ranges: &[Range<usize>]) -> bool {
+    let mut boundaries = visible
+        .grapheme_indices(true)
+        .map(|(offset, _)| offset)
+        .chain(std::iter::once(visible.len()))
+        .peekable();
+    ranges
+        .iter()
+        .flat_map(|range| [range.start, range.end])
+        .all(|offset| {
+            while boundaries.peek().is_some_and(|&boundary| boundary < offset) {
+                boundaries.next();
+            }
+            boundaries.peek() == Some(&offset)
+        })
 }
 
 fn c4_wrap_source_word_lines(
-    measurer: &dyn TextMeasurer,
-    source_lines: &[Vec<String>],
-    style: &TextStyle,
-    max_width: Option<f64>,
-) -> Vec<C4TextRowLayout> {
-    let Some(max_width) = max_width.filter(|width| width.is_finite() && *width > 0.0) else {
-        return source_lines
-            .iter()
-            .cloned()
+    source_lines: Vec<Vec<String>>,
+    wrap: bool,
+    probe: &C4WrapProbe<'_>,
+) -> Result<Vec<C4TextRowLayout>> {
+    if !wrap || !probe.max_width.is_finite() || probe.max_width <= 0.0 {
+        return Ok(source_lines
+            .into_iter()
             .map(|words| C4TextRowLayout { words })
-            .collect();
-    };
+            .collect());
+    }
 
     let mut wrapped = Vec::new();
-    for source_line in source_lines {
-        if source_line.is_empty() {
-            wrapped.push(C4TextRowLayout { words: Vec::new() });
-            continue;
+    let mut visible = String::new();
+    let mut ranges = Vec::new();
+    let mut scratch = String::new();
+    for mut words in source_lines {
+        probe.work.checkpoint(OperationPhase::Layout)?;
+        visible.clear();
+        ranges.clear();
+        for word in &words {
+            probe.work.checkpoint(OperationPhase::Layout)?;
+            if !ranges.is_empty() {
+                visible.push(' ');
+            }
+            let start = visible.len();
+            visible.push_str(&decode_svg_text_content_entities(word));
+            ranges.push(start..visible.len());
         }
-        if c4_row_width(measurer, source_line, style) <= max_width {
-            wrapped.push(C4TextRowLayout {
-                words: source_line.clone(),
-            });
+        if words.is_empty() || probe.measure_fits(&visible)? {
+            wrapped.push(C4TextRowLayout { words });
             continue;
         }
 
-        let mut current = Vec::new();
-        for word in source_line {
-            let mut candidate = current.clone();
-            candidate.push(word.clone());
-            if c4_row_width(measurer, &candidate, style) <= max_width {
-                current.push(word.clone());
-                continue;
-            }
-            if !current.is_empty() {
-                wrapped.push(C4TextRowLayout {
-                    words: std::mem::take(&mut current),
-                });
-            }
-            if c4_row_width(measurer, std::slice::from_ref(word), style) <= max_width {
-                current.push(word.clone());
+        let monotonic = if probe.builtin_width {
+            probe.work.charge(visible.len().saturating_add(1))?;
+            c4_word_ranges_align_with_graphemes(&visible, &ranges)
+        } else {
+            false
+        };
+        let mut start = 0;
+        let mut tail: Option<String> = None;
+        while start < words.len() {
+            let word_start = ranges[start].start;
+            scratch.clear();
+            let tail_len = if let Some(tail_word) = &tail {
+                probe.work.charge(tail_word.len().saturating_add(1))?;
+                scratch.push_str(&decode_svg_text_content_entities(tail_word));
+                scratch.push(' ');
+                scratch.len()
             } else {
-                let mut chunks = c4_split_long_word(measurer, word, style, max_width);
-                let tail = chunks.pop();
-                for chunk in chunks {
-                    wrapped.push(C4TextRowLayout { words: vec![chunk] });
+                0
+            };
+            let count = c4_fitting_prefix(words.len() - start, monotonic, |length| {
+                let end = ranges[start + length - 1].end;
+                let candidate = if tail_len == 0 {
+                    &visible[word_start..end]
+                } else {
+                    let needed = tail_len + end - word_start;
+                    if needed > scratch.len() {
+                        probe.work.charge(needed - scratch.len())?;
+                        scratch.push_str(&visible[word_start + (scratch.len() - tail_len)..end]);
+                    }
+                    &scratch[..needed]
+                };
+                let fits = probe.fits(candidate)?;
+                if !fits && !probe.builtin_width && start == 0 && length == 1 {
+                    return probe.fits(candidate);
                 }
-                if let Some(tail) = tail {
-                    current.push(tail);
-                }
+                Ok(fits)
+            })?;
+            if count == 0 && tail.is_none() {
+                let mut chunks = c4_split_long_word(std::mem::take(&mut words[start]), probe)?;
+                tail = chunks.pop();
+                wrapped.extend(
+                    chunks
+                        .into_iter()
+                        .map(|chunk| C4TextRowLayout { words: vec![chunk] }),
+                );
+                start += 1;
+            } else {
+                let end = start + count;
+                wrapped.push(C4TextRowLayout {
+                    words: tail
+                        .take()
+                        .into_iter()
+                        .chain(words[start..end].iter_mut().map(std::mem::take))
+                        .collect(),
+                });
+                start = end;
             }
         }
-        if !current.is_empty() {
-            wrapped.push(C4TextRowLayout { words: current });
+        if let Some(word) = tail {
+            wrapped.push(C4TextRowLayout { words: vec![word] });
         }
     }
 
     if wrapped.is_empty() {
-        vec![C4TextRowLayout { words: Vec::new() }]
-    } else {
-        wrapped
+        wrapped.push(C4TextRowLayout { words: Vec::new() });
     }
+    Ok(wrapped)
 }
 
 mod layout;
@@ -567,16 +701,33 @@ fn test_config(value: Value) -> merman_model::presentation::PresentationConfig {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
 
     use merman_model::{OperationControl, OperationPhase};
 
     use merman_render_core::resources::{
         OperationWorkMeter, RenderResourcePolicy, ResourceLimitId,
     };
-    use merman_render_core::text::{TextMeasurer, TextMetrics};
+    use merman_render_core::text::{
+        DeterministicTextMeasurer, TextMeasurer, TextMetrics,
+        measurement::{TextMeasurementPhase, TextMeasurementPolicy, TextMeasurementSession},
+    };
 
-    use super::{TextStyle, measure_c4_unified_text, prepare_c4_legacy_text};
+    use super::{
+        TextStyle, UnifiedTextMeasure, c4_visible_row, measure_c4_unified_text_with_work,
+        prepare_c4_legacy_text,
+    };
+
+    fn measure_c4_unified_text(
+        measurer: &dyn TextMeasurer,
+        text: &str,
+        style: &TextStyle,
+        wrap: bool,
+        width: f64,
+    ) -> UnifiedTextMeasure {
+        let work = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        measure_c4_unified_text_with_work(measurer, text, style, wrap, width, &work).unwrap()
+    }
 
     struct C4ProbeMeasurer;
 
@@ -905,5 +1056,244 @@ mod tests {
             .map(|row| super::c4_visible_row(row))
             .collect::<Vec<_>>();
         assert_eq!(visible, ["A br", "/ B"]);
+    }
+
+    #[test]
+    fn c4_builtin_wrap_preserves_expected_source_words_at_each_break() {
+        let work = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+        let session = TextMeasurementSession::new(TextMeasurementPolicy::deterministic());
+        let routed = session.routed(&work, TextMeasurementPhase::Layout, None);
+        let style = TextStyle {
+            font_size: 10.0,
+            ..Default::default()
+        };
+
+        for (text, width, expected) in [
+            ("aa aa aa", 22.0, &[&["aa", "aa"][..], &["aa"]][..]),
+            ("A&amp; B", 12.0, &[&["A&amp;"], &["B"]]),
+            ("&amp;WW", 18.0, &[&["&a"], &["mp;"], &["WW"]]),
+            ("ABCDEFGHIJ K", 40.0, &[&["ABCDEF"], &["GHIJ", "K"]]),
+            ("👩‍🔬🇨🇳 e\u{301}", 12.0, &[&["👩‍🔬"], &["🇨🇳"], &["e\u{301}"]]),
+            ("a \u{301}b", 6.0, &[&["a"], &["\u{301}b"]]),
+            (
+                "a<br><br>WWWW W\\nWWWW W",
+                18.0,
+                &[
+                    &["a"],
+                    &[],
+                    &["WW"],
+                    &["WW"],
+                    &["W"],
+                    &["WW"],
+                    &["WW"],
+                    &["W"],
+                ],
+            ),
+        ] {
+            let actual =
+                measure_c4_unified_text_with_work(&routed, text, &style, true, width, &work)
+                    .unwrap();
+            let words = actual
+                .render_plan
+                .rows
+                .iter()
+                .map(|row| row.words.as_slice())
+                .collect::<Vec<_>>();
+            assert_eq!(words, expected, "{text:?}, {width}");
+        }
+    }
+
+    #[test]
+    fn c4_wrap_large_zero_width_labels_preserves_rows_with_bounded_probe_work() {
+        let style = TextStyle {
+            font_size: 10.0,
+            ..Default::default()
+        };
+        let session = TextMeasurementSession::new(TextMeasurementPolicy::deterministic());
+        let word_prefix = "\u{200b}".repeat(50_000);
+        let words_prefix = "\u{200b} ".repeat(50_000);
+        let word_width = 10.0;
+        let words_width = DeterministicTextMeasurer::default()
+            .measure_svg_text_computed_length_px(words_prefix.trim_end(), &style)
+            + 1.0;
+        for (text, width, expected_first, expected_second) in [
+            (
+                format!("{word_prefix}WW"),
+                word_width,
+                format!("{word_prefix}W"),
+                "W",
+            ),
+            (
+                format!("{words_prefix}WW"),
+                words_width,
+                words_prefix.trim_end().to_owned(),
+                "WW",
+            ),
+        ] {
+            let maximum_work = text.len() * 48;
+            let work = OperationWorkMeter::new(
+                RenderResourcePolicy::unbounded_for_trusted_input()
+                    .with_limit(ResourceLimitId::MaxLayoutWorkUnits, maximum_work)
+                    .unwrap(),
+            );
+            let measurer = session.routed(&work, TextMeasurementPhase::Layout, None);
+            let measured =
+                measure_c4_unified_text_with_work(&measurer, &text, &style, true, width, &work)
+                    .unwrap();
+            let rows = measured
+                .render_plan
+                .rows
+                .iter()
+                .map(|row| c4_visible_row(&row.words))
+                .collect::<Vec<_>>();
+            assert_eq!(rows, [expected_first.as_str(), expected_second]);
+            assert!(work.used() < maximum_work);
+        }
+    }
+
+    struct C4HostWidthProbe<'a> {
+        cancel_on: Option<(&'a OperationControl, &'a str)>,
+        calls: Cell<usize>,
+    }
+
+    impl TextMeasurer for C4HostWidthProbe<'_> {
+        fn measure(&self, text: &str, style: &TextStyle) -> TextMetrics {
+            DeterministicTextMeasurer::default().measure(text, style)
+        }
+
+        fn measure_svg_text_computed_length_px(&self, text: &str, _: &TextStyle) -> f64 {
+            self.calls.set(self.calls.get() + 1);
+            if let Some((control, prefix)) = self.cancel_on
+                && text == prefix
+            {
+                control.cancel();
+            }
+            match text {
+                "AB" | "ABCDE" | "A B" | "A B C D" => 100.0,
+                _ => text
+                    .chars()
+                    .filter(|&character| character != '\u{200b}')
+                    .count() as f64,
+            }
+        }
+    }
+
+    #[test]
+    fn c4_opaque_wrap_stops_at_first_overflow_even_if_later_prefixes_fit() {
+        let measurer = C4HostWidthProbe {
+            cancel_on: None,
+            calls: Cell::new(0),
+        };
+        for (text, expected) in [("ABCDE", ["A", "BCDE"]), ("A B C D", ["A", "B C D"])] {
+            let measured =
+                measure_c4_unified_text(&measurer, text, &TextStyle::default(), true, 5.0);
+            let rows = measured
+                .render_plan
+                .rows
+                .iter()
+                .map(|row| c4_visible_row(&row.words))
+                .collect::<Vec<_>>();
+            assert_eq!(rows, expected);
+        }
+    }
+
+    #[test]
+    fn c4_large_zero_width_label_probes_observe_cancellation_and_limits() {
+        for (prefix, cancelled_prefix, calls_before_stop) in [
+            ("\u{200b}", "\u{200b}\u{200b}", 5),
+            ("\u{200b} ", "\u{200b} \u{200b}", 3),
+        ] {
+            let text = format!("{}WW", prefix.repeat(50_000));
+            let control = OperationControl::new();
+            let work = OperationWorkMeter::new_with_control(
+                RenderResourcePolicy::unbounded_for_trusted_input(),
+                control.clone(),
+            );
+            let measurer = C4HostWidthProbe {
+                cancel_on: Some((&control, cancelled_prefix)),
+                calls: Cell::new(0),
+            };
+            let error = measure_c4_unified_text_with_work(
+                &measurer,
+                &text,
+                &TextStyle::default(),
+                true,
+                1.5,
+                &work,
+            )
+            .unwrap_err();
+            assert!(
+                matches!(error, merman_render_core::Error::Cancelled(error) if error.phase == OperationPhase::Layout)
+            );
+            assert_eq!(measurer.calls.get(), calls_before_stop);
+
+            let work_limit = if prefix.ends_with(' ') {
+                text.len() * 2
+            } else {
+                3 * (text.len() + 1) + 10_000
+            };
+            let work = OperationWorkMeter::new(
+                RenderResourcePolicy::unbounded_for_trusted_input()
+                    .with_limit(ResourceLimitId::MaxLayoutWorkUnits, work_limit)
+                    .unwrap(),
+            );
+            let measurer = C4HostWidthProbe {
+                cancel_on: None,
+                calls: Cell::new(0),
+            };
+            let width = if prefix.ends_with(' ') { 49_999.5 } else { 1.5 };
+            let error = measure_c4_unified_text_with_work(
+                &measurer,
+                &text,
+                &TextStyle::default(),
+                true,
+                width,
+                &work,
+            )
+            .unwrap_err();
+            assert!(
+                matches!(error, merman_render_core::Error::ResourceLimitExceeded(error) if error.limit == "max_layout_work_units")
+            );
+            assert!(measurer.calls.get() > calls_before_stop && measurer.calls.get() < 500);
+        }
+    }
+
+    #[test]
+    fn c4_entity_prefix_work_is_charged_before_decoding_the_next_candidate() {
+        struct EntityProbe(RefCell<Vec<String>>);
+
+        impl TextMeasurer for EntityProbe {
+            fn measure(&self, _: &str, _: &TextStyle) -> TextMetrics {
+                unreachable!("only computed lengths are probed during splitting")
+            }
+
+            fn measure_svg_text_computed_length_px(&self, text: &str, _: &TextStyle) -> f64 {
+                self.0.borrow_mut().push(text.to_owned());
+                1.0
+            }
+        }
+
+        let word = "&amp;WW";
+        let admitted_work = word.len() + 1 + (2..=6).sum::<usize>();
+        let work = OperationWorkMeter::new(
+            RenderResourcePolicy::unbounded_for_trusted_input()
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, admitted_work)
+                .unwrap(),
+        );
+        let measurer = EntityProbe(RefCell::default());
+        let probe = super::C4WrapProbe {
+            measurer: &measurer,
+            style: &TextStyle::default(),
+            work: &work,
+            max_width: 100.0,
+            builtin_width: false,
+        };
+        let error = super::c4_split_long_word(word.to_owned(), &probe).unwrap_err();
+        assert!(
+            matches!(error, merman_render_core::Error::ResourceLimitExceeded(error)
+            if error.limit == "max_layout_work_units" && error.actual == admitted_work + 7)
+        );
+        assert_eq!(work.used(), admitted_work);
+        assert_eq!(measurer.0.into_inner(), ["&", "&a", "&am", "&amp", "&"]);
     }
 }

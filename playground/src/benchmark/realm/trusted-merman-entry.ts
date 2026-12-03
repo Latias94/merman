@@ -5,15 +5,23 @@ import {
   type RealmBootIdentity,
   type RealmEngineArtifactIdentity,
 } from "../../runtime/realm/channel-protocol.ts";
-import { startBenchmarkRealm } from "./bootstrap.ts";
+import {
+  resolveBenchmarkParentOrigin,
+  startBenchmarkRealm,
+} from "./bootstrap.ts";
 import { BENCHMARK_MERMAN_ARTIFACT_PROJECTION } from "./generated/benchmark-merman.generated.ts";
 import "./benchmark-realm.css";
 
 const boot = readBootIdentity();
+const { expectedOrigin } = resolveBenchmarkParentOrigin(
+  window.location.origin,
+  window.location.origin
+);
 void startBenchmarkRealm(
   boot,
   BENCHMARK_MERMAN_ARTIFACT_PROJECTION.manifest as RealmEngineArtifactIdentity,
-  "merman"
+  "merman",
+  { expectedParentOrigin: expectedOrigin }
 );
 
 function readBootIdentity(): RealmBootIdentity {

@@ -22,7 +22,7 @@ use merman_render_core::{
 use merman_theme_contract::v2::FamilyTheme;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{collections::BTreeMap, sync::Arc};
+use std::{cell::Cell, collections::BTreeMap, sync::Arc};
 
 mod css_binding;
 #[cfg(feature = "layout-grid")]
@@ -485,7 +485,34 @@ fn mindmap_label_bbox_px_with_math(
     prepared_xhtml: Option<&str>,
     create_text_layout: CreateTextLayoutPolicy,
 ) -> Result<(f64, f64)> {
-    if !config::config_effective_html_labels(config.as_value()) {
+    use text::measurement::{TextMeasurementOperation as Measurement, measurement_reuse_key};
+
+    let html = config::config_effective_html_labels(config.as_value());
+    let operations: &[_] = if html {
+        &[
+            Measurement::WrappedWithRawWidth,
+            Measurement::HtmlLineHeight,
+        ]
+    } else {
+        &[
+            Measurement::ComputedLength,
+            Measurement::TspanBBoxHeight,
+            Measurement::CreateTextBBoxYOffset,
+        ]
+    };
+    let checked = CheckedMindmapMeasurer {
+        inner: measurer,
+        invalid: Cell::new(false),
+    };
+    let measurer = if operations
+        .iter()
+        .all(|&operation| measurement_reuse_key(measurer, operation).is_some())
+    {
+        measurer
+    } else {
+        &checked
+    };
+    let metrics = if !html {
         let source = mindmap_svg_label_source(text);
         let lines = text::mermaid_markdown_to_wrapped_word_lines(
             measurer,
@@ -494,47 +521,155 @@ fn mindmap_label_bbox_px_with_math(
             Some(max_node_width_px.max(1.0)),
             WrapMode::SvgLike,
         );
-        let metrics = text::measure_svg_markdown_word_lines(
+        text::measure_svg_markdown_word_lines(
             measurer,
             &lines,
             style,
             text::inline_html::SvgTextEntityMode::CreateTextSource,
-        );
-        return Ok((metrics.width.max(0.0), metrics.height.max(0.0)));
-    }
-
-    if !math::contains_delimited_math(text) {
+        )
+    } else if !math::contains_delimited_math(text) {
         let xhtml = prepared_xhtml.ok_or_else(|| Error::InvalidModel {
             message: "Mindmap HTML label is missing its prepared fragment".to_string(),
         })?;
         // Preserve Mindmap's HTML min-content and wrapping rules while measuring the exact
         // recovered structure retained for emission, including sanitizer removals.
-        let metrics = text::inline_html::measure_html_with_document_root(
+        text::inline_html::measure_html_with_document_root(
             measurer,
             xhtml,
             style,
             Some(max_node_width_px.max(1.0)),
             // HTML rem uses the document root, independently of the diagram's inherited font.
             16.0,
-        );
-        return Ok((metrics.width.max(0.0), metrics.height.max(0.0)));
+        )
+    } else {
+        let math_renderer = math_renderer.ok_or_else(|| Error::MissingCapability {
+            capability: RenderCapability::Math,
+            diagram_type: "mindmap".to_string(),
+        })?;
+        create_text_layout.measure(FlowchartLabelMetricsRequest {
+            measurer,
+            raw_label: mindmap_label_text_for_layout(text),
+            label_type: "markdown",
+            style,
+            max_width_px: Some(max_node_width_px.max(1.0)),
+            wrap_mode: WrapMode::HtmlLike,
+            config,
+            math_renderer: Some(math_renderer),
+        })
+    };
+    checked.ensure_valid()?;
+    if !valid_dimensions(metrics.width, metrics.height) {
+        return Err(Error::InvalidModel {
+            message: "Mindmap label dimensions must be finite and nonnegative".into(),
+        });
+    }
+    Ok((metrics.width, metrics.height))
+}
+
+fn valid_dimensions(width: f64, height: f64) -> bool {
+    width.is_finite() && width >= 0.0 && height.is_finite() && height >= 0.0
+}
+
+struct CheckedMindmapMeasurer<'a> {
+    inner: &'a dyn TextMeasurer,
+    invalid: Cell<bool>,
+}
+
+impl CheckedMindmapMeasurer<'_> {
+    fn ensure_valid(&self) -> Result<()> {
+        if self.invalid.get() {
+            return Err(Error::InvalidModel {
+                message: "Mindmap text measurer returned invalid label metrics".into(),
+            });
+        }
+        Ok(())
     }
 
-    let math_renderer = math_renderer.ok_or_else(|| Error::MissingCapability {
-        capability: RenderCapability::Math,
-        diagram_type: "mindmap".to_string(),
-    })?;
-    let metrics = create_text_layout.measure(FlowchartLabelMetricsRequest {
-        measurer,
-        raw_label: mindmap_label_text_for_layout(text),
-        label_type: "markdown",
-        style,
-        max_width_px: Some(max_node_width_px.max(1.0)),
-        wrap_mode: WrapMode::HtmlLike,
-        config,
-        math_renderer: Some(math_renderer),
-    });
-    Ok((metrics.width.max(0.0), metrics.height.max(0.0)))
+    fn dimension(&self, value: f64) -> f64 {
+        if !value.is_finite() || value < 0.0 {
+            self.invalid.set(true);
+        }
+        value
+    }
+
+    fn metrics(&self, text: &str, mut metrics: text::TextMetrics) -> text::TextMetrics {
+        self.dimension(metrics.width);
+        self.dimension(metrics.height);
+        if metrics.line_count > text.len().saturating_add(1) {
+            self.invalid.set(true);
+            metrics.line_count = 1;
+        }
+        metrics
+    }
+}
+
+impl TextMeasurer for CheckedMindmapMeasurer<'_> {
+    fn cancellation_requested(&self) -> bool {
+        self.invalid.get() || self.inner.cancellation_requested()
+    }
+
+    fn measure(&self, text: &str, style: &TextStyle) -> text::TextMetrics {
+        self.metrics(text, self.inner.measure(text, style))
+    }
+
+    fn measure_wrapped(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        max_width: Option<f64>,
+        wrap_mode: WrapMode,
+    ) -> text::TextMetrics {
+        self.metrics(
+            text,
+            self.inner
+                .measure_wrapped(text, style, max_width, wrap_mode),
+        )
+    }
+
+    fn measure_wrapped_with_raw_width(
+        &self,
+        text: &str,
+        style: &TextStyle,
+        max_width: Option<f64>,
+        wrap_mode: WrapMode,
+    ) -> (text::TextMetrics, Option<f64>) {
+        let (metrics, raw_width) = self
+            .inner
+            .measure_wrapped_with_raw_width(text, style, max_width, wrap_mode);
+        (
+            self.metrics(text, metrics),
+            raw_width.map(|width| self.dimension(width)),
+        )
+    }
+
+    fn measure_html_line_width_px(&self, text: &str, style: &TextStyle) -> f64 {
+        self.dimension(self.inner.measure_html_line_width_px(text, style))
+    }
+
+    fn measure_html_line_height_px(&self, text: &str, style: &TextStyle) -> f64 {
+        self.dimension(self.inner.measure_html_line_height_px(text, style))
+    }
+
+    fn measure_svg_text_computed_length_px(&self, text: &str, style: &TextStyle) -> f64 {
+        self.dimension(self.inner.measure_svg_text_computed_length_px(text, style))
+    }
+
+    fn measure_svg_tspan_text_bbox_height_px(&self, text: &str, style: &TextStyle) -> f64 {
+        self.dimension(
+            self.inner
+                .measure_svg_tspan_text_bbox_height_px(text, style),
+        )
+    }
+
+    fn measure_svg_create_text_bbox_y_offset_px(&self, text: &str, style: &TextStyle) -> f64 {
+        let offset = self
+            .inner
+            .measure_svg_create_text_bbox_y_offset_px(text, style);
+        if !offset.is_finite() {
+            self.invalid.set(true);
+        }
+        offset
+    }
 }
 
 /// Total label padding after Mindmap's rect preprocessing and shared squareRect/drawRect sizing.
@@ -589,7 +724,12 @@ fn mindmap_node_dimensions_from_label_bbox(
         "cloud" => {
             let shape_w = bbox_w + 2.0 * half_padding;
             let shape_h = bbox_h + 2.0 * half_padding;
-            svg::mindmap_cloud_rendered_bbox_size_px(shape_w, shape_h).unwrap_or((shape_w, shape_h))
+            if valid_dimensions(shape_w, shape_h) {
+                svg::mindmap_cloud_rendered_bbox_size_px(shape_w, shape_h)
+                    .unwrap_or((shape_w, shape_h))
+            } else {
+                (shape_w, shape_h)
+            }
         }
         // `bang.ts`:
         // - w = bbox.width + 10*halfPadding; h = bbox.height + 8*halfPadding
@@ -777,6 +917,15 @@ fn prepare_mindmap_attempt(
             work.charge_adapter(adapter_work)?;
 
             let effective_config = config.as_value();
+            let viewport_padding = match config::value_at(config, &["mindmap", "padding"]) {
+                None | Some(Value::Null) => 10.0,
+                Some(value) => config::json_f64(value)
+                    .filter(|&padding| padding >= 0.0 && (2.0 * padding).is_finite())
+                    .ok_or_else(|| Error::InvalidModel {
+                        message: "Mindmap padding must be nonnegative and finite when doubled"
+                            .into(),
+                    })?,
+            };
             let text_measurer = context.text_measurer;
             let math_renderer = context.math_renderer;
 
@@ -790,10 +939,20 @@ fn prepare_mindmap_attempt(
             // O(N log N) work and changed the geometry of manually constructed source-order models.
             for (index, n) in model.nodes.iter().enumerate() {
                 work.checkpoint()?;
+                if !n.padding.is_finite() || n.padding < 0.0 {
+                    return Err(Error::InvalidModel {
+                        message: format!("Mindmap node {} has invalid padding", n.id),
+                    }
+                    .into());
+                }
                 let wrap_width = mindmap_label_wrapping_width_px(n, effective_config);
                 let formula = if let Some(renderer) = math_renderer_for_html
                     && math::contains_delimited_math(&n.label)
                 {
+                    let checked = CheckedMindmapMeasurer {
+                        inner: text_measurer,
+                        invalid: Cell::new(false),
+                    };
                     let occurrence = PreparedMathOccurrenceId::indexed(
                         DiagramFamilyId::MINDMAP,
                         "node-label",
@@ -811,10 +970,12 @@ fn prepare_mindmap_attempt(
                         Some(wrap_width),
                         WrapMode::HtmlLike,
                     )
-                    .with_text_measurer(text_measurer)
+                    .with_text_measurer(&checked)
                     .with_occurrence_id(&occurrence)
                     .with_owner_retained_bytes(owner_bytes);
-                    work.prepare_renderer_owned_math_label(renderer, request)?
+                    let prepared = work.prepare_renderer_owned_math_label(renderer, request);
+                    checked.ensure_valid()?;
+                    prepared?
                         .map(|label| {
                             let retained = work.reserve_prepared_text_retained_bytes(
                                 label.retained_bytes().saturating_add(owner_bytes),
@@ -831,7 +992,7 @@ fn prepare_mindmap_attempt(
                 let (mut label_width, mut label_height) = if let Some(formula) = formula {
                     let metrics = formula.label.metrics();
                     prepared_labels.math.insert(n.id.clone(), formula);
-                    (metrics.width.max(0.0), metrics.height.max(0.0))
+                    (metrics.width, metrics.height)
                 } else {
                     mindmap_label_bbox_px_with_math(
                         &n.label,
@@ -844,6 +1005,12 @@ fn prepare_mindmap_attempt(
                         context.create_text_layout,
                     )?
                 };
+                if !valid_dimensions(label_width, label_height) {
+                    return Err(Error::InvalidModel {
+                        message: format!("Mindmap node {} has invalid label dimensions", n.id),
+                    }
+                    .into());
+                }
                 if let Some((registry, icon)) = icon_registry.zip(n.icon.as_deref()) {
                     work.charge_adapter(icon.len())?;
                     if registry.resolve_icon(icon, None).is_some() {
@@ -865,6 +1032,12 @@ fn prepare_mindmap_attempt(
                         label_height,
                         mindmap_node_look(&n.look, effective_config),
                     );
+                if !valid_dimensions(width, height) {
+                    return Err(Error::InvalidModel {
+                        message: format!("Mindmap node {} has invalid shape dimensions", n.id),
+                    }
+                    .into());
+                }
 
                 nodes.push(LayoutNode {
                     id: n.id.clone(),
@@ -970,6 +1143,21 @@ fn prepare_mindmap_attempt(
                 })?,
                 MindmapLayoutBackend::Unavailable(error) => return Err(error().into()),
             };
+            if let Some(bounds) = &layout.bounds
+                && [
+                    bounds.min_x - viewport_padding,
+                    bounds.min_y - viewport_padding,
+                    bounds.max_x - bounds.min_x + 2.0 * viewport_padding,
+                    bounds.max_y - bounds.min_y + 2.0 * viewport_padding,
+                ]
+                .iter()
+                .any(|value| !value.is_finite())
+            {
+                return Err(Error::InvalidModel {
+                    message: "Mindmap geometry overflows the viewport".into(),
+                }
+                .into());
+            }
             Ok((layout, routing, prepared_labels))
         },
     )?;
@@ -987,4 +1175,259 @@ fn prepare_mindmap_attempt(
         math_evidence,
         routing,
     })
+}
+
+#[cfg(test)]
+mod geometry_tests {
+    use super::*;
+
+    fn prepare(source: &str, measurer: &dyn TextMeasurer) -> Result<MindmapPreparedArtifact> {
+        prepare_with_math(source, measurer, None)
+    }
+
+    fn prepare_with_math(
+        source: &str,
+        measurer: &dyn TextMeasurer,
+        math_renderer: Option<&(dyn MathRenderer + Send + Sync)>,
+    ) -> Result<MindmapPreparedArtifact> {
+        let parsed = merman_core::MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(source, merman_core::ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let merman_model::presentation::RenderSemanticModel::Mindmap(model) = parsed.model() else {
+            panic!("expected a Mindmap projection");
+        };
+        prepare_model_with_math(
+            model,
+            &parsed.metadata().effective_config,
+            measurer,
+            math_renderer,
+        )
+    }
+
+    fn prepare_model(
+        model: &MindmapModel,
+        config: &PresentationConfig,
+        measurer: &dyn TextMeasurer,
+    ) -> Result<MindmapPreparedArtifact> {
+        prepare_model_with_math(model, config, measurer, None)
+    }
+
+    fn prepare_model_with_math(
+        model: &MindmapModel,
+        config: &PresentationConfig,
+        measurer: &dyn TextMeasurer,
+        math_renderer: Option<&(dyn MathRenderer + Send + Sync)>,
+    ) -> Result<MindmapPreparedArtifact> {
+        let meter = Arc::new(OperationWorkMeter::new(RenderResourcePolicy::default()));
+        prepare_mindmap_diagram(
+            model,
+            config,
+            None,
+            MindmapLayoutContext {
+                backend: MindmapLayoutBackend::TidyTree,
+                text_measurer: measurer,
+                math_renderer,
+                create_text_layout: CreateTextLayoutPolicy::NominalImages,
+                work_meter: &meter,
+            },
+        )
+    }
+
+    #[test]
+    fn mindmap_rejects_invalid_explicit_padding() {
+        let measurer = text::DeterministicTextMeasurer::default();
+        for padding in ["-1000", "\"NaN\"", "\"Infinity\""] {
+            let source =
+                format!("---\nconfig:\n  mindmap:\n    padding: {padding}\n---\nmindmap\n  Root\n");
+            assert!(
+                matches!(prepare(&source, &measurer), Err(Error::InvalidModel { .. })),
+                "{source}"
+            );
+        }
+        assert!(
+            prepare(
+                "---\nconfig:\n  mindmap:\n    padding: null\n---\nmindmap\n  Root\n",
+                &measurer
+            )
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn mindmap_rejects_negative_padding_in_a_typed_node() {
+        let model = serde_json::from_value(serde_json::json!({"nodes": [{
+            "id": "0",
+            "domId": "node_0",
+            "label": "Root",
+            "shape": "defaultMindmapNode",
+            "cssClasses": "mindmap-node section-root",
+            "padding": -1.0
+        }]}))
+        .unwrap();
+        let config = tests::presentation_config(serde_json::json!({}));
+        let measurer = text::DeterministicTextMeasurer::default();
+        assert!(matches!(
+            prepare_model(&model, &config, &measurer),
+            Err(Error::InvalidModel { .. })
+        ));
+    }
+
+    #[test]
+    fn mindmap_rejects_padding_that_overflows_shape_or_viewport_geometry() {
+        let measurer = text::DeterministicTextMeasurer::default();
+        for (padding, root) in [
+            ("1e308", "root[Root]"),
+            ("5e307", "Root"),
+            ("4e307", "Root"),
+        ] {
+            let source = format!(
+                "---\nconfig:\n  htmlLabels: false\n  mindmap:\n    padding: {padding}\n---\nmindmap\n  {root}\n"
+            );
+            assert!(
+                matches!(prepare(&source, &measurer), Err(Error::InvalidModel { .. })),
+                "{source}"
+            );
+        }
+    }
+
+    #[test]
+    fn mindmap_rejects_invalid_custom_measurements_in_html_and_svg() {
+        struct InvalidMeasurer(f64);
+
+        impl TextMeasurer for InvalidMeasurer {
+            fn measure(&self, _text: &str, _style: &TextStyle) -> text::TextMetrics {
+                text::TextMetrics {
+                    width: self.0,
+                    height: 16.0,
+                    line_count: 1,
+                }
+            }
+
+            fn measure_svg_text_computed_length_px(&self, _text: &str, _style: &TextStyle) -> f64 {
+                self.0
+            }
+        }
+
+        for html in [true, false] {
+            let source = format!("---\nconfig:\n  htmlLabels: {html}\n---\nmindmap\n  Root\n");
+            for dimension in [f64::NAN, f64::INFINITY, -1.0] {
+                assert!(
+                    matches!(
+                        prepare(&source, &InvalidMeasurer(dimension)),
+                        Err(Error::InvalidModel { .. })
+                    ),
+                    "htmlLabels={html}, width={dimension}"
+                );
+            }
+        }
+    }
+
+    struct CustomLineCount(usize);
+
+    impl TextMeasurer for CustomLineCount {
+        fn measure(&self, _text: &str, _style: &TextStyle) -> text::TextMetrics {
+            text::TextMetrics {
+                width: 32.0,
+                height: 16.0,
+                line_count: self.0,
+            }
+        }
+    }
+
+    #[test]
+    fn mindmap_rejects_overflowing_custom_line_count_in_an_html_icon_label() {
+        let source =
+            "---\nconfig:\n  htmlLabels: true\n---\nmindmap\n  root[\"fa:fa-twitter<br/>Text\"]\n";
+        assert!(matches!(
+            prepare(source, &CustomLineCount(usize::MAX)),
+            Err(Error::InvalidModel { .. })
+        ));
+    }
+
+    #[test]
+    fn mindmap_checks_the_measurer_passed_to_mixed_math_preparation() {
+        use math::{ConfiguredMathBackend, MathPreparationOutcome};
+        use merman_render_core::resources::OperationWorkError;
+
+        #[derive(Debug)]
+        struct MixedMathRenderer;
+
+        impl MathRenderer for MixedMathRenderer {
+            fn prepare_renderer_owned_label(
+                &self,
+                request: PrepareMathLabelRequest<'_>,
+                meter: &Arc<OperationWorkMeter>,
+            ) -> std::result::Result<Option<Arc<PreparedMathLabel>>, OperationWorkError>
+            {
+                let prepared =
+                    ConfiguredMathBackend::external(Arc::new(Self)).prepare(request, meter)?;
+                match prepared {
+                    MathPreparationOutcome::Prepared(label) => {
+                        assert_eq!(label.metrics().line_count, 1);
+                        Ok(Some(label))
+                    }
+                    MathPreparationOutcome::Unavailable(reason) => {
+                        panic!("unexpected math result: {reason:?}")
+                    }
+                }
+            }
+
+            fn render_html_label(
+                &self,
+                _text: &str,
+                _config: &PresentationConfig,
+            ) -> Option<String> {
+                Some("<span>x</span>".into())
+            }
+        }
+
+        for label in [
+            "<i class='fa fa-twitter'></i> Text<br/>$$x$$",
+            "A<br/>B<br/>C<br/>$$x$$",
+        ] {
+            let source =
+                format!("---\nconfig:\n  htmlLabels: true\n---\nmindmap\n  root[\"{label}\"]\n");
+            assert!(
+                prepare_with_math(&source, &CustomLineCount(1), Some(&MixedMathRenderer)).is_ok()
+            );
+            for line_count in [usize::MAX, usize::MAX / 2] {
+                assert!(matches!(
+                    prepare_with_math(
+                        &source,
+                        &CustomLineCount(line_count),
+                        Some(&MixedMathRenderer)
+                    ),
+                    Err(Error::InvalidModel { .. })
+                ));
+            }
+        }
+    }
+
+    #[test]
+    fn mindmap_preserves_zero_computed_length_without_remeasuring() {
+        struct ZeroWidth;
+
+        impl TextMeasurer for ZeroWidth {
+            fn measure(&self, _text: &str, _style: &TextStyle) -> text::TextMetrics {
+                panic!("computed-length callback must not replay raw measurement");
+            }
+
+            fn measure_svg_text_computed_length_px(&self, text: &str, _style: &TextStyle) -> f64 {
+                assert_eq!(text, "\u{200b}");
+                0.0
+            }
+        }
+
+        let checked = CheckedMindmapMeasurer {
+            inner: &ZeroWidth,
+            invalid: Cell::new(false),
+        };
+        assert_eq!(
+            checked.measure_svg_text_computed_length_px("\u{200b}", &TextStyle::default()),
+            0.0
+        );
+        checked.ensure_valid().unwrap();
+    }
 }

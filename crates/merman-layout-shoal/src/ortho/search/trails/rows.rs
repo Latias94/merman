@@ -8,7 +8,7 @@ use super::{Line, Ordinate, OrthoSegment, push};
 use crate::work::LayoutResult;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct RowId(NonZeroUsize);
+pub(super) struct RowId(NonZeroUsize);
 
 impl RowId {
     fn at(index: usize) -> Self {
@@ -20,7 +20,7 @@ impl RowId {
     }
 }
 
-type Link = Option<RowId>;
+pub(super) type Link = Option<RowId>;
 
 const LEFT: usize = 0;
 const RIGHT: usize = 1;
@@ -110,26 +110,61 @@ impl Lines {
         None
     }
 
-    pub(super) fn range(
-        &self,
-        (lower, upper): (Bound<Ordinate>, Bound<Ordinate>),
-    ) -> impl Iterator<Item = (Ordinate, &Line)> {
+    pub(super) fn first_link(&self) -> Link {
+        let mut current = self.root;
+        while let Some(id) = current {
+            let Some(left) = self.row(id).children[LEFT] else {
+                return Some(id);
+            };
+            current = Some(left);
+        }
+        None
+    }
+
+    pub(super) fn lower_bound_by(&self, mut predicate: impl FnMut(Ordinate) -> bool) -> Link {
         let mut current = self.root;
         let mut first = None;
         while let Some(id) = current {
             let row = self.row(id);
-            let in_range = match lower {
-                Included(key) => row.fixed >= key,
-                Excluded(key) => row.fixed > key,
-                Unbounded => true,
-            };
-            if in_range {
+            if predicate(row.fixed) {
                 first = Some(id);
                 current = row.children[LEFT];
             } else {
                 current = row.children[RIGHT];
             }
         }
+        first
+    }
+
+    pub(super) fn entry(&self, id: RowId) -> (Ordinate, &Line, Link) {
+        let row = self.row(id);
+        (row.fixed, &row.line, row.next)
+    }
+
+    pub(super) fn range_between(
+        &self,
+        mut current: Link,
+        end: Link,
+    ) -> impl Iterator<Item = &Line> {
+        std::iter::from_fn(move || {
+            if current == end {
+                return None;
+            }
+            let row = self.row(current?);
+            current = row.next;
+            Some(&row.line)
+        })
+    }
+
+    pub(super) fn range(
+        &self,
+        (lower, upper): (Bound<Ordinate>, Bound<Ordinate>),
+    ) -> impl Iterator<Item = (Ordinate, &Line)> {
+        let mut first = self.lower_bound_by(|fixed| match lower {
+            Included(key) => fixed >= key,
+            Excluded(key) => fixed > key,
+            Unbounded => true,
+        });
         std::iter::from_fn(move || {
             let row = self.row(first?);
             let in_range = match upper {

@@ -21,6 +21,9 @@ impl SvgPathBounds {
     }
 
     pub fn include_point(&mut self, x: f64, y: f64) {
+        if !(x.is_finite() && y.is_finite()) {
+            return;
+        }
         self.min_x = self.min_x.min(x);
         self.min_y = self.min_y.min(y);
         self.max_x = self.max_x.max(x);
@@ -91,7 +94,7 @@ pub fn svg_path_bounds_include_cubic(b: &mut SvgPathBounds, c: CubicBezier) {
         }
 
         for &t in roots.iter().take(root_count) {
-            if t <= 0.0 || t >= 1.0 {
+            if !(0.0 < t && t < 1.0) {
                 continue;
             }
             let v = cubic_eval(p0, p1, p2, p3, t);
@@ -173,7 +176,7 @@ pub fn svg_path_bounds_from_d(d: &str) -> Option<SvgPathBounds> {
                 *i += 1;
             }
         }
-        d[start..*i].parse::<f64>().ok()
+        d[start..*i].parse::<f64>().ok().filter(|n| n.is_finite())
     }
 
     fn try_parse_number(d: &str, bytes: &[u8], i: &mut usize) -> Option<f64> {
@@ -426,6 +429,7 @@ pub fn svg_path_bounds_from_d(d: &str) -> Option<SvgPathBounds> {
                 last_cubic_ctrl = None;
                 last_quad_ctrl = None;
                 prev_cmd = ucmd;
+                cmd = 0;
             }
             b'L' => {
                 let (mut x, mut y) = parse_pair(d, bytes, &mut i)?;
@@ -722,7 +726,50 @@ pub fn svg_path_bounds_from_d(d: &str) -> Option<SvgPathBounds> {
             }
             _ => return None,
         }
+        if !(cx.is_finite() && cy.is_finite()) {
+            return None;
+        }
     }
 
     b
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn close_path_requires_an_explicit_following_command() {
+        for malformed in [
+            "Z0",
+            "M0 0 Z 1",
+            "Z\u{00ff}",
+            "z,.",
+            "M0 0 Z L",
+            "M0 0 L1 2 -",
+            "M0 0 C1 2 3 4 5 6 7",
+            "M0 0 A1 2 0 0 1 0 1 ?",
+        ] {
+            assert!(svg_path_bounds_from_d(malformed).is_none(), "{malformed:?}");
+        }
+
+        let bounds = svg_path_bounds_from_d("M0 0 L1 2 z m3 4 Z").unwrap();
+        assert_eq!(
+            (bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y),
+            (0.0, 0.0, 3.0, 4.0)
+        );
+    }
+
+    #[test]
+    fn path_bounds_reject_nonfinite_numbers_and_relative_overflow() {
+        for malformed in [
+            "M 1e309 0",
+            "M0 0 L1 2 1e309 0",
+            "M1e308 0 h1e308",
+            "M0 0 v -1e308 -1e308",
+            "M1e308 0 a1 1 0 0 1 1e308 0",
+        ] {
+            assert!(svg_path_bounds_from_d(malformed).is_none(), "{malformed:?}");
+        }
+    }
 }

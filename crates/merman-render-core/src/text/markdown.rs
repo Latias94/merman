@@ -293,50 +293,52 @@ fn markdown_to_lines(
         }
     }
 
-    fn mermaid_delim_has_closer(
-        chars: &[char],
-        mut i: usize,
-        delimiter: char,
-        run_len: usize,
-    ) -> bool {
-        let mut in_code_span = false;
-        while i < chars.len() {
-            if chars[i] == '<'
-                && let Some(end) = chars[i..].iter().position(|ch| *ch == '>')
-            {
-                i += end + 1;
-                continue;
-            }
-            if !in_code_span
-                && chars[i] == '\\'
-                && chars.get(i + 1).is_some_and(char::is_ascii_punctuation)
-            {
-                i += 2;
-                continue;
-            }
-            if chars[i] == '`' {
-                in_code_span = !in_code_span;
-                i += 1;
-                continue;
-            }
-            if !in_code_span && chars[i] == delimiter {
-                let candidate_len = if i + 1 < chars.len() && chars[i + 1] == delimiter {
-                    2
-                } else {
-                    1
-                };
-                let prev = i.checked_sub(1).map(|index| chars[index]);
-                let next = chars.get(i + candidate_len).copied();
-                let (_, can_close) = mermaid_delim_can_open_close(delimiter, prev, next);
-                if candidate_len == run_len && can_close {
-                    return true;
-                }
-                i += candidate_len;
-                continue;
-            }
-            i += 1;
+    fn mermaid_delim_run_len(chars: &[char], index: usize) -> usize {
+        if chars.get(index + 1) == Some(&chars[index]) {
+            2
+        } else {
+            1
         }
-        false
+    }
+
+    fn mermaid_delim_closer_bit(delimiter: char, run_len: usize) -> u8 {
+        1 << ((if delimiter == '*' { 0 } else { 2 }) + run_len - 1)
+    }
+
+    fn mermaid_delim_closer_suffixes(chars: &[char]) -> Vec<u8> {
+        let mut suffixes = vec![0; chars.len() + 1];
+        let mut next_tag_end = None;
+        for (index, &ch) in chars.iter().enumerate().rev() {
+            suffixes[index] = match ch {
+                '>' => {
+                    next_tag_end = Some(index + 1);
+                    suffixes[index + 1]
+                }
+                '<' => suffixes[next_tag_end.unwrap_or(index + 1)],
+                '\\' if chars.get(index + 1).is_some_and(char::is_ascii_punctuation) => {
+                    suffixes[index + 2]
+                }
+                '*' | '_' => {
+                    let run_len = mermaid_delim_run_len(chars, index);
+                    let after_run = index + run_len;
+                    let prev = index.checked_sub(1).map(|prev| chars[prev]);
+                    let next = chars.get(after_run).copied();
+                    let (_, can_close) = mermaid_delim_can_open_close(ch, prev, next);
+                    let delimiter_bits =
+                        mermaid_delim_closer_bit(ch, 1) | mermaid_delim_closer_bit(ch, 2);
+                    let closer = if can_close {
+                        mermaid_delim_closer_bit(ch, run_len)
+                    } else {
+                        0
+                    };
+                    (suffixes[index + 1] & !delimiter_bits)
+                        | (suffixes[after_run] & delimiter_bits)
+                        | closer
+                }
+                _ => suffixes[index + 1],
+            };
+        }
+        suffixes
     }
 
     // Mermaid wraps SVG-label Markdown strings in single backticks; strip to avoid inline-code
@@ -706,6 +708,12 @@ fn markdown_to_lines(
         pre.replace(' ', "&nbsp;")
     };
     let chars: Vec<char> = pre.chars().collect();
+    let closer_suffixes = if pre.contains(['*', '_']) {
+        mermaid_delim_closer_suffixes(&chars)
+    } else {
+        Vec::new()
+    };
+    let last_tag_end = chars.iter().rposition(|&ch| ch == '>').unwrap_or(0);
 
     let mut out: Vec<Vec<(String, MermaidMarkdownWordType)>> = vec![Vec::new()];
     let mut line_idx: usize = 0;
@@ -766,10 +774,8 @@ fn markdown_to_lines(
             continue;
         }
 
-        if ch == '<'
-            && let Some(end) = chars[i..].iter().position(|c| *c == '>')
-        {
-            let end = i + end;
+        if ch == '<' && i < last_tag_end {
+            let end = i + chars[i..].iter().position(|&ch| ch == '>').unwrap();
             let html: String = chars[i..=end].iter().collect();
             flush_word(&mut out, &mut line_idx, &mut word, word_ty);
             if html.eq_ignore_ascii_case("<br>")
@@ -793,11 +799,7 @@ fn markdown_to_lines(
 
         if ch == '*' || ch == '_' {
             let prev = i.checked_sub(1).map(|index| chars[index]);
-            let run_len = if i + 1 < chars.len() && chars[i + 1] == ch {
-                2
-            } else {
-                1
-            };
+            let run_len = mermaid_delim_run_len(&chars, i);
             let kind = if run_len == 2 {
                 DelimKind::Strong
             } else {
@@ -819,7 +821,8 @@ fn markdown_to_lines(
                 i += run_len;
                 continue;
             }
-            if can_open && mermaid_delim_has_closer(&chars, i + run_len, ch, run_len) {
+            if can_open && closer_suffixes[i + run_len] & mermaid_delim_closer_bit(ch, run_len) != 0
+            {
                 flush_word(&mut out, &mut line_idx, &mut word, word_ty);
                 stack.push(want_ty);
                 word_ty = *stack.last().unwrap_or(&MermaidMarkdownWordType::Normal);
@@ -895,6 +898,72 @@ pub fn mermaid_markdown_is_plain_text(markdown: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fast_markdown_keeps_long_unmatched_delimiters_and_tags_literal() {
+        use MermaidMarkdownWordType::Normal;
+
+        let tabs = "\t*<".repeat(10_000);
+        let angles = "<".repeat(20_000);
+        let stars = " *a".repeat(20_000);
+        for (source, expected) in [
+            (tabs.as_str(), vec![(tabs[1..].to_string(), Normal)]),
+            (angles.as_str(), vec![(angles.clone(), Normal)]),
+            (stars.as_str(), vec![("*a".into(), Normal); 20_000]),
+        ] {
+            assert_eq!(mermaid_markdown_to_lines(source, true), vec![expected]);
+        }
+    }
+
+    #[test]
+    fn fast_markdown_preserves_nested_styles_tags_and_escaped_delimiters() {
+        use MermaidMarkdownWordType::{Em, Normal, Strong};
+
+        for (source, expected) in [
+            (
+                "**bold _italic_ <b>tail</b>**",
+                vec![
+                    ("bold", Strong),
+                    ("italic", Em),
+                    ("<b>", Normal),
+                    ("tail", Strong),
+                    ("</b>", Normal),
+                ],
+            ),
+            (
+                "_in **bold** out_",
+                vec![("in", Em), ("bold", Strong), ("out", Em)],
+            ),
+            (
+                r"*one\* <b title='*'>two</b>*",
+                vec![
+                    ("one", Em),
+                    ("<b title='*'>", Normal),
+                    ("two", Em),
+                    ("</b>", Normal),
+                ],
+            ),
+            (
+                r"*one\* <b title='*'>two</b>",
+                vec![
+                    ("*one", Normal),
+                    ("<b title='*'>", Normal),
+                    ("two", Normal),
+                    ("</b>", Normal),
+                ],
+            ),
+        ] {
+            let expected: Vec<_> = expected
+                .into_iter()
+                .map(|(text, kind)| (text.to_string(), kind))
+                .collect();
+            assert_eq!(
+                mermaid_markdown_to_lines(source, true),
+                vec![expected],
+                "{source:?}"
+            );
+        }
+    }
 
     #[test]
     fn svg_markdown_omits_deletion_tokens_without_converting_entity_generics() {

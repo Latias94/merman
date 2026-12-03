@@ -519,6 +519,11 @@ pub(crate) fn finish_semantic_json(
     use merman::model::operation::OperationLedgerError;
 
     if let Err(terminal) = control.terminal_checkpoint_at(OperationPhase::Semantic) {
+        let result_profile = result
+            .as_ref()
+            .err()
+            .and_then(|error| error.resource_details())
+            .map(|details| details.profile);
         return Err(match terminal {
             OperationLedgerError::Cancelled(cancelled) => BindingError::cancelled(cancelled),
             OperationLedgerError::ResourceLimitExceeded(limit) => {
@@ -531,7 +536,9 @@ pub(crate) fn finish_semantic_json(
                     limit
                         .provenance
                         .profile
-                        .map_or("unknown", |profile| profile.id()),
+                        .map(|profile| profile.id())
+                        .or(result_profile)
+                        .unwrap_or("unknown"),
                     format!(
                         "resource limit exceeded during {}: {} actual={actual} max={}",
                         limit.resource_phase, limit.id, limit.limit
@@ -551,7 +558,11 @@ pub(crate) fn finish_semantic_json(
                 id,
                 actual,
                 maximum,
-                provenance.profile.map_or("unknown", |profile| profile.id()),
+                provenance
+                    .profile
+                    .map(|profile| profile.id())
+                    .or(result_profile)
+                    .unwrap_or("unknown"),
                 overflow.to_string(),
             ),
         });

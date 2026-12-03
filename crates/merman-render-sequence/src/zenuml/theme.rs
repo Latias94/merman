@@ -1,7 +1,46 @@
 use merman_render_core::config;
+use merman_render_core::mermaid_style::{
+    is_safe_css_interpolation_value, parse_css_font_family_value,
+};
+use merman_render_core::xml::is_xml_1_0_char;
 use merman_theme_contract::v2::{Color, FamilyTheme};
 
 use super::native_theme::ZenumlNativeStyle;
+
+fn is_safe_raw_css_value(value: &str) -> bool {
+    if value.contains("/*")
+        || value.contains("*/")
+        || value
+            .as_bytes()
+            .windows(7)
+            .any(|part| part.eq_ignore_ascii_case(b"</style"))
+    {
+        return false;
+    }
+
+    let mut quote = None;
+    let mut escaped = false;
+    for ch in value.chars() {
+        if !is_xml_1_0_char(ch) || (ch.is_control() && ch != '\t') {
+            return false;
+        }
+        if std::mem::take(&mut escaped) {
+            continue;
+        }
+        if ch == '\\' {
+            escaped = true;
+        } else if let Some(delimiter) = quote {
+            if ch == delimiter {
+                quote = None;
+            }
+        } else if matches!(ch, '\'' | '"') {
+            quote = Some(ch);
+        } else if matches!(ch, '{' | '}' | ';') {
+            return false;
+        }
+    }
+    quote.is_none() && !escaped
+}
 
 /// Prepared source compatibility values shared by ZenUML measurement and paint.
 #[derive(Debug, Default)]
@@ -31,6 +70,9 @@ impl ZenumlSourceStyle {
             config
                 .get(key)
                 .and_then(serde_json::Value::as_str)
+                .filter(|value| {
+                    is_safe_raw_css_value(value) && is_safe_css_interpolation_value(value)
+                })
                 .map(str::to_owned)
         };
         let colors = [
@@ -89,8 +131,13 @@ impl ZenumlSourceStyle {
             color.map(|value| (key, value))
         })
         .collect();
+        let mut typography = super::ZenumlTypography::from_config(config);
+        typography.font_family = typography.font_family.filter(|family| {
+            is_safe_raw_css_value(family)
+                && (family.trim().is_empty() || parse_css_font_family_value(family).is_some())
+        });
         Self {
-            typography: super::ZenumlTypography::from_config(config),
+            typography,
             colors,
             ..Self::default()
         }
@@ -120,6 +167,42 @@ impl ZenumlSourceStyle {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn malformed_source_css_values_fall_back_without_affecting_other_overrides() {
+        for value in [
+            "red; stroke-width:99",
+            "red} .participant-box{fill:red",
+            "red\nblue",
+            "red\u{c}",
+            "red\0",
+            "red;",
+            "red*/",
+            "red/*",
+            "</STYLE>",
+            "\"</sTyLe>\"",
+            "\"red\";blue",
+            "var(--border",
+        ] {
+            let source = super::ZenumlSourceStyle::new(&serde_json::json!({
+                "themeVariables": {"zenuml": {
+                    "borderColor": value,
+                    "fontFamily": value,
+                    "actorBorderColor": "rgb(0, 0, 0)"
+                }}
+            }));
+            assert_eq!(source.color("borderColor", "#666"), "#666", "{value:?}");
+            assert_eq!(source.color("noteBorderColor", "#aa3"), "#aa3", "{value:?}");
+            assert_eq!(
+                source.typography.css_family(),
+                "Helvetica,Verdana,serif",
+                "{value:?}"
+            );
+            assert_eq!(
+                source.configured_color("actorBorderColor"),
+                Some("rgb(0, 0, 0)")
+            );
+        }
+    }
 
     #[test]
     fn source_colors_inherit_within_zenuml_and_keep_explicit_terminal_overrides() {

@@ -5,12 +5,12 @@ use super::messages::{
 };
 use super::metrics::{
     SequenceMathHeightMode, measure_prepared_sequence_math_label, measure_svg_like_with_html_br,
+    wrap_prepaid_sequence_label,
 };
 use super::native_theme::SequenceOpenMarkerLayout;
 use super::notes::{SequenceNoteHorizontalContext, sequence_note_horizontal_model};
 use super::{
     SequenceLayoutCheckpoints, bracketize_sequence_block_label, sequence_block_label_wrap_width,
-    wrap_sequence_label_like_mermaid_lines,
 };
 use crate::activation::SequenceActivationState;
 use merman_model::families::sequence::{
@@ -253,7 +253,7 @@ fn block_label_step(
     }
 
     let measured_label = match frame_width {
-        Some(width) => wrap_sequence_label_like_mermaid_lines(
+        Some(width) => wrap_prepaid_sequence_label(
             &label,
             frame_ctx.measurer,
             frame_ctx.loop_text_style,

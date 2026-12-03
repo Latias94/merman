@@ -291,6 +291,8 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
     options: &StateSvgContext<'_>,
     #[cfg(feature = "layout-shoal")] title_cutouts: &[kurbo::Rect],
 ) -> Result<root_svg::RootedSvg> {
+    options.work_meter.checkpoint(OperationPhase::Emit)?;
+    let svg_style_plan = style_plan.for_svg();
     let elk_parity = options.route.elk_parity();
     #[cfg(feature = "layout-shoal")]
     let canonical_routes = options.route.canonical_routes();
@@ -301,18 +303,21 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
 
     let _g_build_ctx = timing.section(&mut timings.build_ctx);
 
-    let mut hidden_prefixes: Vec<String> = Vec::new();
-    for (id, st) in &model.states {
-        let Some(note) = st.note.as_ref() else {
-            continue;
-        };
+    let hidden_prefixes = if let Some(note) = model
+        .states
+        .get("")
+        .and_then(|state| state.note.as_ref())
+        .filter(|note| note.position.is_none())
+    {
+        options.work_meter.charge_emit_work(note.text.len())?;
         if note.text.trim().is_empty() {
-            continue;
+            Vec::new()
+        } else {
+            vec![String::new()]
         }
-        if note.position.is_none() {
-            hidden_prefixes.push(id.clone());
-        }
-    }
+    } else {
+        Vec::new()
+    };
 
     // Keep the top-level origin at (0,0). Mermaid applies its viewport padding without
     // translating the rendered graph to the origin.
@@ -479,16 +484,21 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
         native_elevation,
         measurer,
         label_sidecar,
-        style_plan,
+        style_plan: &svg_style_plan,
         rough_cache,
     };
 
-    fn compute_state_nested_roots(ctx: &StateRenderCtx<'_>) -> std::collections::BTreeSet<String> {
+    fn compute_state_nested_roots(
+        ctx: &StateRenderCtx<'_>,
+    ) -> Result<std::collections::BTreeSet<String>> {
         let mut out: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
 
         let mut composite_self_loops: std::collections::HashSet<&str> =
             std::collections::HashSet::new();
-        for e in ctx.edges {
+        for (index, e) in ctx.edges.iter().enumerate() {
+            if index.is_multiple_of(128) {
+                ctx.work_meter.checkpoint(OperationPhase::Emit)?;
+            }
             if state_is_hidden(ctx, e.start.as_str())
                 || state_is_hidden(ctx, e.end.as_str())
                 || state_is_hidden(ctx, e.id.as_str())
@@ -506,6 +516,7 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
                 composite_self_loops.insert(id);
             }
         }
+        ctx.work_meter.checkpoint(OperationPhase::Emit)?;
 
         let mut composite_externals: std::collections::HashSet<&str> =
             std::collections::HashSet::new();
@@ -574,7 +585,10 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
 
         // Mermaid usually renders composite states in a nested root even when they don't contain
         // internal transitions, but it avoids doing so when the composite has a self-loop edge.
-        for (child_id, parent_id) in &ctx.parent {
+        for (index, (child_id, parent_id)) in ctx.parent.iter().enumerate() {
+            if index.is_multiple_of(128) {
+                ctx.work_meter.checkpoint(OperationPhase::Emit)?;
+            }
             if state_is_hidden(ctx, child_id) || state_is_hidden(ctx, parent_id) {
                 continue;
             }
@@ -591,6 +605,7 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
                 out.insert((*parent_id).to_string());
             }
         }
+        ctx.work_meter.checkpoint(OperationPhase::Emit)?;
 
         // If a nested graph is needed for a descendant composite state, Mermaid also nests
         // its composite state ancestors.
@@ -616,7 +631,7 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
             }
         }
 
-        out
+        Ok(out)
     }
 
     #[cfg(feature = "layout-grid")]
@@ -635,10 +650,11 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
     if elk_parity {
         ctx.elk_line_hop_paths = prepare_state_line_hop_paths(&ctx, effective_config)?;
     } else if !ctx.uses_flat_routes() {
-        ctx.nested_roots = compute_state_nested_roots(&ctx);
+        ctx.nested_roots = compute_state_nested_roots(&ctx)?;
     }
     if ctx.uses_native_paint() {
         ctx.composite_paints = composite_paint::prepare_composite_paints(&ctx)?;
+        ctx.work_meter.checkpoint(OperationPhase::Emit)?;
     }
     #[cfg(feature = "layout-shoal")]
     if ctx.uses_canonical_routes() && ctx.include_edges {
@@ -1369,10 +1385,7 @@ fn render_state_note_cluster(
             .and_then(|state| state.note.as_ref())
             .is_some_and(|note| note.position.is_some())
     };
-    if !has_position
-        || ctx.hidden_prefixes.iter().any(|prefix| prefix == owner)
-        || (!ctx.uses_flat_routes() && state_insertion_context(ctx, owner) != root)
-    {
+    if !has_position || (!ctx.uses_flat_routes() && state_insertion_context(ctx, owner) != root) {
         return Ok(());
     }
     let x = (cluster.x - cluster.width / 2.0) - origin_x;
