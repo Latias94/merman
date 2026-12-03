@@ -1,4 +1,5 @@
 use super::LanguageSession;
+use crate::line_index::byte_offset_for_lsp_column;
 use crate::session::analysis::acquisition::{AcquiredSnapshot, ProjectionDecision};
 use crate::session::analysis::executor::{
     AnalysisExecutionLease, AnalysisExecutor, DiagnosticReprojectionLease,
@@ -1105,41 +1106,14 @@ fn lsp_range_to_byte_range(text: &str, range: Range) -> Option<std::ops::Range<u
     Some(start..end)
 }
 
-fn byte_offset_for_lsp_column(line_suffix: &str, column: u32) -> Option<usize> {
-    let target = column as usize;
-    let mut utf16 = 0;
-    for (byte, ch) in line_suffix.char_indices() {
-        if utf16 == target || matches!(ch, '\r' | '\n') {
-            return Some(byte);
-        }
-        utf16 += ch.len_utf16();
-        if utf16 > target {
-            return None;
-        }
-    }
-    Some(line_suffix.len())
-}
-
 fn char_offset_for_lsp_position(text: &Rope, position: Position) -> Option<usize> {
     let line_index = position.line as usize;
     let line = text.get_line(line_index)?;
     let line_start = text.try_line_to_char(line_index).ok()?;
-    let content_len = line_content_char_len(line);
-    let target_utf16 = position.character as usize;
-    let mut utf16 = 0usize;
-
-    for (relative_char, ch) in line.chars().take(content_len).enumerate() {
-        if utf16 == target_utf16 {
-            return Some(line_start + relative_char);
-        }
-        let next_utf16 = utf16 + ch.len_utf16();
-        if target_utf16 < next_utf16 {
-            return None;
-        }
-        utf16 = next_utf16;
-    }
-
-    Some(line_start + content_len)
+    let content = line.slice(..line_content_char_len(line));
+    let column = (position.character as usize).min(content.len_utf16_cu());
+    let relative_char = content.utf16_cu_to_char(column);
+    (content.char_to_utf16_cu(relative_char) == column).then_some(line_start + relative_char)
 }
 
 fn line_content_char_len(line: RopeSlice<'_>) -> usize {

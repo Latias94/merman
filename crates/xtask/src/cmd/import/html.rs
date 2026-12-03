@@ -1,5 +1,25 @@
 use super::*;
 
+fn dedent(s: &str) -> String {
+    let s = s.replace("\r\n", "\n").replace('\r', "\n");
+    let min_indent = s
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| line.len() - line.trim_start_matches([' ', '\t']).len())
+        .min()
+        .unwrap_or(0);
+    let mut out = String::with_capacity(s.len());
+    for (index, line) in s.lines().enumerate() {
+        if index > 0 {
+            out.push('\n');
+        }
+        if !line.trim().is_empty() {
+            out.push_str(&line[min_indent..]);
+        }
+    }
+    out
+}
+
 fn html_fixture_stem_suffix(diagram_dir: &str, body: &str) -> &'static str {
     if diagram_dir == "flowchart" && body.contains("$$") {
         "_katex"
@@ -127,34 +147,6 @@ pub(crate) fn import_upstream_html(args: Vec<String>) -> Result<(), XtaskError> 
         let s = s.replace("&nbsp;", " ");
 
         s.replace("&#160;", " ").replace("&#xA0;", " ")
-    }
-
-    fn dedent(s: &str) -> String {
-        let s = s.replace("\r\n", "\n").replace('\r', "\n");
-        let lines: Vec<&str> = s.lines().collect();
-        let min_indent = lines
-            .iter()
-            .filter(|l| !l.trim().is_empty())
-            .map(|l| {
-                l.as_bytes()
-                    .iter()
-                    .take_while(|b| **b == b' ' || **b == b'\t')
-                    .count()
-            })
-            .min()
-            .unwrap_or(0);
-        let mut out = String::with_capacity(s.len());
-        for (idx, line) in lines.iter().enumerate() {
-            if idx > 0 {
-                out.push('\n');
-            }
-            if line.len() >= min_indent {
-                out.push_str(&line[min_indent..]);
-            } else {
-                out.push_str(line);
-            }
-        }
-        out
     }
 
     fn normalize_yaml_frontmatter_indentation(s: &str) -> String {
@@ -864,7 +856,15 @@ fn should_defer_fixture(diagram_dir: &str, fixture_text: &str) -> Option<&'stati
 
 #[cfg(test)]
 mod tests {
-    use super::html_fixture_stem_suffix;
+    use super::{dedent, html_fixture_stem_suffix};
+
+    #[test]
+    fn dedent_clears_unicode_whitespace_only_lines() {
+        for blank in ["\u{3000}", "\u{00a0}"] {
+            let source = format!("  flowchart TD\r\n{blank}\r\n    A[\u{732b}] --> B\r\n");
+            assert_eq!(dedent(&source), "flowchart TD\n\n  A[\u{732b}] --> B");
+        }
+    }
 
     #[test]
     fn mermaid_12_import_admits_default_explicit_elk_and_neo() {

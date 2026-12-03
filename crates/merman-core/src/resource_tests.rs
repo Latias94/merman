@@ -16,6 +16,111 @@ use merman_model::resources::*;
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(all(feature = "presentation", feature = "diagram-flowchart"))]
+    use crate::presentation::SourcePresentationConfig;
+
+    #[cfg(all(feature = "presentation", feature = "diagram-flowchart"))]
+    fn deep_site_config(path: &str) -> crate::MermaidConfig {
+        let mut value = serde_json::Value::Null;
+        for _ in 0..5_000 {
+            value = serde_json::Value::Array(vec![value]);
+        }
+        let mut config = crate::MermaidConfig::empty_object();
+        config.set_value(path, value);
+        crate::validate_untrusted_site_config(config.as_value()).unwrap();
+        config
+    }
+
+    #[cfg(all(feature = "presentation", feature = "diagram-flowchart"))]
+    fn assert_deep_site_value(mut value: &serde_json::Value) {
+        for _ in 0..5_000 {
+            let items = value.as_array().expect("nested site config array");
+            assert_eq!(items.len(), 1);
+            value = &items[0];
+        }
+        assert!(value.is_null());
+    }
+
+    #[cfg(all(feature = "presentation", feature = "diagram-flowchart"))]
+    fn render_site_config(site: &crate::MermaidConfig) -> SourcePresentationConfig {
+        SourcePresentationConfig::from_value(crate::json_value::clone_value_nonrecursive(
+            site.as_value(),
+        ))
+    }
+
+    #[test]
+    #[cfg(all(feature = "presentation", feature = "diagram-flowchart"))]
+    fn deep_theme_override_survives_both_parse_paths() {
+        let site = deep_site_config("themeVariables.k");
+        let source = "flowchart TD\nA-->B";
+        let engine = crate::MermaidEngine::new().with_site_config(render_site_config(&site));
+        for input in [source, "%%{init: {theme: 'base'}}%%\nflowchart TD\nA-->B"] {
+            let parsed = engine
+                .parse_diagram_for_render_model_sync(input, crate::ParseOptions::strict())
+                .unwrap()
+                .unwrap();
+            assert_deep_site_value(
+                &parsed.metadata().effective_config.as_value()["themeVariables"]["k"],
+            );
+        }
+        let parsed = crate::SemanticParser::new()
+            .with_site_config(site)
+            .parse_diagram_sync(source)
+            .unwrap();
+        assert_deep_site_value(&parsed.metadata.semantic_config.as_value()["themeVariables"]["k"]);
+    }
+
+    #[test]
+    #[cfg(all(feature = "presentation", feature = "diagram-flowchart"))]
+    fn deep_non_color_override_reports_a_theme_error_only_on_render_path() {
+        let source = "flowchart TD\nA-->B";
+        for theme in ["default", "base", "neo"] {
+            let mut site = deep_site_config("themeVariables.primaryColor");
+            site.set_value("theme", serde_json::Value::String(theme.to_owned()));
+            let error = crate::MermaidEngine::new()
+                .with_site_config(render_site_config(&site))
+                .parse_diagram_for_render_model_sync(source, crate::ParseOptions::strict())
+                .unwrap_err();
+            assert!(
+                matches!(error, crate::Error::ThemeColor(_)),
+                "{theme}: {error}"
+            );
+            let parsed = crate::SemanticParser::new()
+                .with_site_config(site)
+                .parse_diagram_sync(source)
+                .unwrap();
+            assert_deep_site_value(
+                &parsed.metadata.semantic_config.as_value()["themeVariables"]["primaryColor"],
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(all(feature = "presentation", feature = "diagram-flowchart"))]
+    fn deep_layout_survives_root_and_scoped_appearance_selection() {
+        for path in ["layout", "flowchart.layout"] {
+            let site = deep_site_config(path);
+            let source = "flowchart TD\nA-->B";
+            let rendered = crate::MermaidEngine::new()
+                .with_site_config(render_site_config(&site))
+                .parse_diagram_for_render_model_sync(source, crate::ParseOptions::strict())
+                .unwrap()
+                .unwrap();
+            let semantic = crate::SemanticParser::new()
+                .with_site_config(site)
+                .parse_diagram_sync(source)
+                .unwrap();
+            for config in [
+                rendered.metadata().effective_config.as_value(),
+                semantic.metadata.semantic_config.as_value(),
+            ] {
+                assert_deep_site_value(&config["layout"]);
+                if path == "flowchart.layout" {
+                    assert_deep_site_value(&config["flowchart"]["layout"]);
+                }
+            }
+        }
+    }
 
     #[test]
     fn iterative_json_complexity_matches_existing_serialized_shape() {

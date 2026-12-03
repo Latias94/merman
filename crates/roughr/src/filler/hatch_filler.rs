@@ -7,7 +7,8 @@ use num_traits::{Float, FromPrimitive};
 
 use super::scan_line_hachure::ScanlineHachureFiller;
 use super::traits::PatternFiller;
-use crate::core::Options;
+use crate::core::{OpSet, OpSetType, Options};
+use crate::work::{UnlimitedWork, WorkControl, WorkError};
 
 pub struct HatchFiller<F> {
     _phantom: PhantomData<F>,
@@ -20,17 +21,35 @@ where
     P: BorrowMut<Vec<Vec<Point2D<F>>>>,
 {
     fn fill_polygons(&self, mut polygon_list: P, o: &mut Options) -> crate::core::OpSet<F> {
-        let mut set1 = self
-            .hachure_filler
-            .fill_polygons(polygon_list.borrow_mut(), o);
-        o.set_hachure_angle(o.hachure_angle.map(|a| a + 90.0));
-        let set2 = self.hachure_filler.fill_polygons(polygon_list, o);
-        set1.ops.extend(set2.ops);
-        set1
+        self.fill_polygons_with_control(polygon_list.borrow_mut(), o, &mut UnlimitedWork)
+            .unwrap_or_else(|_| OpSet {
+                op_set_type: OpSetType::FillSketch,
+                ops: Vec::new(),
+                size: None,
+                path: None,
+            })
     }
 }
 
 impl<F: Float + Trig + FromPrimitive> HatchFiller<F> {
+    pub(crate) fn fill_polygons_with_control(
+        &self,
+        polygons: &mut [Vec<Point2D<F>>],
+        options: &mut Options,
+        control: &mut impl WorkControl,
+    ) -> Result<OpSet<F>, WorkError> {
+        let mut first = self
+            .hachure_filler
+            .fill_polygons_with_control(polygons, options, control)?;
+        options.set_hachure_angle(options.hachure_angle.map(|angle| angle + 90.0));
+        let mut second = self
+            .hachure_filler
+            .fill_polygons_with_control(polygons, options, control)?;
+        control.charge(second.ops.len())?;
+        first.ops.append(&mut second.ops);
+        Ok(first)
+    }
+
     pub fn new() -> Self {
         HatchFiller {
             _phantom: PhantomData,

@@ -1,8 +1,13 @@
-use super::{ParseIssue, UsecaseJsonInfinity, UsecaseJsonStringEncoding, json_string};
-use merman_model::SourceSpan;
+use super::{
+    ExpansionBudget, ParseIssue, UsecaseJsonInfinity, UsecaseJsonStringEncoding, json_string,
+};
+use merman_model::{OperationCancelled, OperationControl, OperationControlResult, SourceSpan};
 use serde::de::IgnoredAny;
 use serde_json::{Map, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
+use std::io::{self, Read};
+use std::ops::Bound;
 
 #[derive(Debug)]
 pub(super) struct ParsedJson {
@@ -15,44 +20,89 @@ pub(super) struct ParsedJson {
 /// Validate syntax with serde_json and construct literal objects alongside their
 /// source order. JavaScript numbers that JSON.stringify emits as null retain
 /// their infinity metadata.
-pub(super) fn parse(source: &str, offset: usize) -> Result<ParsedJson, ParseIssue> {
-    serde_json::from_str::<IgnoredAny>(source)
-        .map_err(|error| json_error(source, offset, error))?;
-    let encoded = source.contains("\\u")
-        && json_string::contains_unpaired(source)
-            .map_err(|error| json_error(source, offset, error))?;
+pub(super) fn parse(
+    source: &str,
+    offset: usize,
+    control: &OperationControl,
+    budget: &mut ExpansionBudget,
+) -> OperationControlResult<Result<ParsedJson, ParseIssue>> {
+    control.checkpoint()?;
+    let validation = if source.len() < ValidationReader::CHECKPOINT_BYTES {
+        serde_json::from_str::<IgnoredAny>(source)
+    } else {
+        serde_json::from_reader::<_, IgnoredAny>(ValidationReader {
+            bytes: source.as_bytes(),
+            offset: 0,
+            control,
+        })
+    };
+    control.checkpoint()?;
+    if let Err(error) = validation {
+        return Ok(Err(json_error(source, offset, error)));
+    }
+    let encoded = json_string::contains_unpaired(source, control)?;
     let mut collector = Collector {
         source,
         offset: 0,
+        base: offset,
         depth: 0,
         property_order: BTreeMap::new(),
         non_finite_numbers: BTreeMap::new(),
         encoded,
+        control,
+        budget,
     };
-    let value = collector.collect_value("").map_err(|local| {
-        ParseIssue::new(
-            "Invalid JSON token or nesting depth",
-            SourceSpan {
-                start: offset + local,
-                end: offset + local,
-            },
-        )
-    })?;
+    let value = match collector.collect_value(&mut String::new()) {
+        Ok(value) => value,
+        Err(CollectError::Cancelled(error)) => return Err(error),
+        Err(CollectError::Issue(issue)) => return Ok(Err(issue)),
+        Err(CollectError::Invalid(local)) => {
+            return Ok(Err(ParseIssue::new(
+                "Invalid JSON token or nesting depth",
+                SourceSpan::new(offset + local, offset + local),
+            )));
+        }
+    };
     if !value.is_object() {
-        return Err(ParseIssue::new(
+        return Ok(Err(ParseIssue::new(
             "JSON value must have an object root",
             SourceSpan {
                 start: offset,
                 end: offset,
             },
-        ));
+        )));
     }
-    Ok(ParsedJson {
+    Ok(Ok(ParsedJson {
         value,
         string_encoding: encoded.then_some(UsecaseJsonStringEncoding::JsonUtf16),
         property_order: collector.property_order,
         non_finite_numbers: collector.non_finite_numbers,
-    })
+    }))
+}
+
+struct ValidationReader<'a> {
+    bytes: &'a [u8],
+    offset: usize,
+    control: &'a OperationControl,
+}
+
+impl ValidationReader<'_> {
+    const CHECKPOINT_BYTES: usize = 4096;
+}
+
+impl Read for ValidationReader<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let within_chunk = self.offset % Self::CHECKPOINT_BYTES;
+        if within_chunk == 0 {
+            self.control
+                .checkpoint()
+                .map_err(|_| io::Error::other("Operation cancelled"))?;
+        }
+        let count = buffer.len().min(Self::CHECKPOINT_BYTES - within_chunk);
+        let read = self.bytes.read(&mut buffer[..count])?;
+        self.offset += read;
+        Ok(read)
+    }
 }
 
 fn json_error(source: &str, offset: usize, error: serde_json::Error) -> ParseIssue {
@@ -83,39 +133,82 @@ fn json_error(source: &str, offset: usize, error: serde_json::Error) -> ParseIss
 struct Collector<'a> {
     source: &'a str,
     offset: usize,
+    base: usize,
     depth: usize,
     non_finite_numbers: BTreeMap<String, UsecaseJsonInfinity>,
     encoded: bool,
     property_order: BTreeMap<String, Vec<String>>,
+    control: &'a OperationControl,
+    budget: &'a mut ExpansionBudget,
+}
+
+#[derive(Clone, Copy)]
+struct ValueMetadata {
+    object_order: bool,
+    nested_order: bool,
+    infinity: bool,
+    nested_infinity: bool,
+}
+
+enum CollectError {
+    Cancelled(OperationCancelled),
+    Issue(ParseIssue),
+    Invalid(usize),
+}
+
+impl From<OperationCancelled> for CollectError {
+    fn from(error: OperationCancelled) -> Self {
+        Self::Cancelled(error)
+    }
 }
 
 impl Collector<'_> {
-    fn skip_whitespace(&mut self) {
+    fn skip_whitespace(&mut self) -> OperationControlResult<()> {
+        let mut checked = self.offset;
         while self
             .source
             .as_bytes()
             .get(self.offset)
             .is_some_and(u8::is_ascii_whitespace)
         {
+            if self.offset - checked == 4096 {
+                self.control.checkpoint()?;
+                checked = self.offset;
+            }
             self.offset += 1;
         }
+        Ok(())
     }
 
-    fn consume(&mut self, byte: u8) -> Result<(), usize> {
+    fn consume(&mut self, byte: u8) -> Result<(), CollectError> {
         if self.source.as_bytes().get(self.offset) != Some(&byte) {
-            return Err(self.offset);
+            return Err(CollectError::Invalid(self.offset));
         }
         self.offset += 1;
         Ok(())
     }
 
-    fn collect_value(&mut self, pointer: &str) -> Result<Value, usize> {
-        self.skip_whitespace();
+    fn admit(&mut self, items: usize, bytes: usize) -> Result<(), CollectError> {
+        let start = self.base + self.offset;
+        self.budget
+            .admit(
+                items,
+                bytes,
+                "Usecase JSON expansion",
+                SourceSpan::new(start, start),
+            )
+            .map_err(CollectError::Issue)
+    }
+
+    fn collect_value(&mut self, pointer: &mut String) -> Result<Value, CollectError> {
+        self.control.checkpoint()?;
+        self.skip_whitespace()?;
+        self.admit(1, 0)?;
         match self.source.as_bytes().get(self.offset) {
             Some(byte @ (b'{' | b'[')) => {
                 // serde_json admits 127 nested containers before its recursion limit.
                 if self.depth >= 127 {
-                    return Err(self.offset);
+                    return Err(CollectError::Invalid(self.offset));
                 }
                 let object = *byte == b'{';
                 self.depth += 1;
@@ -134,6 +227,9 @@ impl Collector<'_> {
                 while self.source.as_bytes().get(self.offset).is_some_and(|byte| {
                     !byte.is_ascii_whitespace() && !matches!(byte, b',' | b']' | b'}')
                 }) {
+                    if (self.offset - start).is_multiple_of(4096) {
+                        self.control.checkpoint()?;
+                    }
                     self.offset += 1;
                 }
                 let literal = &self.source[start..self.offset];
@@ -142,14 +238,17 @@ impl Collector<'_> {
                     "true" => Ok(Value::Bool(true)),
                     "false" => Ok(Value::Bool(false)),
                     _ => {
-                        let number = literal.parse::<f64>().map_err(|_| start)?;
+                        let number = literal
+                            .parse::<f64>()
+                            .map_err(|_| CollectError::Invalid(start))?;
                         if number.is_infinite() {
                             let infinity = if number.is_sign_negative() {
                                 UsecaseJsonInfinity::Negative
                             } else {
                                 UsecaseJsonInfinity::Positive
                             };
-                            self.non_finite_numbers.insert(pointer.to_owned(), infinity);
+                            self.admit(1, pointer.len())?;
+                            self.non_finite_numbers.insert(pointer.clone(), infinity);
                             Ok(Value::Null)
                         } else {
                             Ok(merman_model::json::number_value(number))
@@ -157,51 +256,89 @@ impl Collector<'_> {
                     }
                 }
             }
-            None => Err(self.offset),
+            None => Err(CollectError::Invalid(self.offset)),
         }
     }
 
-    fn collect_object(&mut self, pointer: &str) -> Result<Value, usize> {
+    fn collect_object(&mut self, pointer: &mut String) -> Result<Value, CollectError> {
         self.consume(b'{')?;
         let mut order = Vec::new();
-        let mut values = Map::new();
-        self.skip_whitespace();
+        let mut properties = HashMap::<_, (_, ValueMetadata)>::new();
+        self.skip_whitespace()?;
         if self.source.as_bytes().get(self.offset) != Some(&b'}') {
             loop {
                 let property = self.read_string()?;
-                let property_pointer = format!(
-                    "{pointer}/{}",
-                    property.replace('~', "~0").replace('/', "~1")
-                );
-                if values.contains_key(&property) {
-                    self.delete_subtree(&property_pointer);
+                let parent_len = pointer.len();
+                pointer.push('/');
+                let mut next_checkpoint = 0;
+                for (index, character) in property.char_indices() {
+                    if index >= next_checkpoint {
+                        self.control.checkpoint()?;
+                        next_checkpoint = index + 4096;
+                    }
+                    match character {
+                        '~' => pointer.push_str("~0"),
+                        '/' => pointer.push_str("~1"),
+                        _ => pointer.push(character),
+                    }
+                }
+                if let Some((_, metadata)) = properties.get(&property) {
+                    self.delete_metadata(pointer, *metadata)?;
                 } else {
+                    self.admit(1, property.len())?;
                     order.push(property.clone());
                 }
-                self.skip_whitespace();
+                self.skip_whitespace()?;
                 self.consume(b':')?;
-                values.insert(property, self.collect_value(&property_pointer)?);
-                self.skip_whitespace();
+                let order_count = self.property_order.len();
+                let infinity_count = self.non_finite_numbers.len();
+                let value = self.collect_value(pointer)?;
+                let object_order = value.is_object();
+                let infinity = value.is_null() && self.non_finite_numbers.len() > infinity_count;
+                let metadata = ValueMetadata {
+                    object_order,
+                    nested_order: self.property_order.len() - order_count
+                        > usize::from(object_order),
+                    infinity,
+                    nested_infinity: self.non_finite_numbers.len() - infinity_count
+                        > usize::from(infinity),
+                };
+                properties.insert(property, (value, metadata));
+                pointer.truncate(parent_len);
+                self.skip_whitespace()?;
                 if self.source.as_bytes().get(self.offset) == Some(&b'}') {
                     break;
                 }
                 self.consume(b',')?;
-                self.skip_whitespace();
+                self.skip_whitespace()?;
             }
         }
         self.consume(b'}')?;
-        self.property_order.insert(pointer.to_owned(), order);
+        self.admit(1, pointer.len())?;
+        let mut values = Map::new();
+        for (index, property) in order.iter().enumerate() {
+            if index.is_multiple_of(128) {
+                self.control.checkpoint()?;
+            }
+            if let Some((key, (value, _))) = properties.remove_entry(property) {
+                values.insert(key, value);
+            }
+        }
+        self.property_order.insert(pointer.clone(), order);
         Ok(Value::Object(values))
     }
 
-    fn collect_array(&mut self, pointer: &str) -> Result<Value, usize> {
+    fn collect_array(&mut self, pointer: &mut String) -> Result<Value, CollectError> {
         self.consume(b'[')?;
-        self.skip_whitespace();
+        self.skip_whitespace()?;
         let mut values = Vec::new();
         if self.source.as_bytes().get(self.offset) != Some(&b']') {
             loop {
-                values.push(self.collect_value(&format!("{pointer}/{}", values.len()))?);
-                self.skip_whitespace();
+                let parent_len = pointer.len();
+                let _ = write!(pointer, "/{}", values.len());
+                values.push(self.collect_value(pointer)?);
+                pointer.truncate(parent_len);
+                self.skip_whitespace()?;
                 if self.source.as_bytes().get(self.offset) == Some(&b']') {
                     break;
                 }
@@ -212,50 +349,189 @@ impl Collector<'_> {
         Ok(Value::Array(values))
     }
 
-    fn read_string(&mut self) -> Result<String, usize> {
+    fn read_string(&mut self) -> Result<String, CollectError> {
         let start = self.offset;
-        self.consume(b'"')?;
-        self.offset = json_string::token_end(self.source, start);
+        let token = json_string::scan(self.source, start, self.control)?;
+        let bytes = if self.encoded {
+            token.canonical_len().unwrap_or(usize::MAX)
+        } else {
+            token.utf8_len.ok_or(CollectError::Invalid(start))?
+        };
+        self.admit(0, bytes)?;
+        self.control.checkpoint()?;
+        self.offset = token.end;
         let literal = &self.source[start..self.offset];
         if self.encoded {
             json_string::canonical(literal)
         } else {
             serde_json::from_str(literal)
         }
-        .map_err(|_| start)
+        .map_err(|_| CollectError::Invalid(start))
     }
 
-    fn delete_subtree(&mut self, pointer: &str) {
-        self.property_order.remove(pointer);
-        self.non_finite_numbers.remove(pointer);
-        let prefix = format!("{pointer}/");
-        // Only descendants are visited, so repeated scalar keys do not rescan
-        // unrelated objects. The separator keeps similarly named siblings intact.
-        let descendants: Vec<_> = self
-            .property_order
-            .range(prefix.clone()..)
-            .take_while(|(key, _)| key.starts_with(&prefix))
-            .map(|(key, _)| key.clone())
-            .collect();
-        for descendant in descendants {
-            self.property_order.remove(&descendant);
+    fn delete_metadata(
+        &mut self,
+        pointer: &mut String,
+        metadata: ValueMetadata,
+    ) -> OperationControlResult<()> {
+        if metadata.object_order {
+            self.property_order.remove(pointer.as_str());
         }
-        let descendants: Vec<_> = self
-            .non_finite_numbers
-            .range(prefix.clone()..)
-            .take_while(|(key, _)| key.starts_with(&prefix))
-            .map(|(key, _)| key.clone())
-            .collect();
-        for descendant in descendants {
-            self.non_finite_numbers.remove(&descendant);
+        if metadata.infinity {
+            self.non_finite_numbers.remove(pointer.as_str());
+        }
+        if !metadata.nested_order && !metadata.nested_infinity {
+            return Ok(());
+        }
+        pointer.push('/');
+        if metadata.nested_order {
+            delete_descendants(&mut self.property_order, pointer, self.control)?;
+        }
+        if metadata.nested_infinity {
+            delete_descendants(&mut self.non_finite_numbers, pointer, self.control)?;
+        }
+        pointer.pop();
+        Ok(())
+    }
+}
+
+fn delete_descendants<T>(
+    entries: &mut BTreeMap<String, T>,
+    prefix: &str,
+    control: &OperationControl,
+) -> OperationControlResult<()> {
+    let start = Bound::Included(prefix);
+    if entries
+        .range::<str, _>((start, Bound::Unbounded))
+        .next()
+        .is_some_and(|(key, _)| key.starts_with(prefix))
+    {
+        let end = format!("{}0", &prefix[..prefix.len() - 1]);
+        for _ in entries.extract_if(prefix.to_owned()..end, |_, _| true) {
+            control.checkpoint()?;
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn parse(source: &str, offset: usize) -> Result<ParsedJson, ParseIssue> {
+        super::parse(
+            source,
+            offset,
+            &OperationControl::new(),
+            &mut ExpansionBudget::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn deep_sibling_metadata_hits_the_pointer_budget() {
+        let opening = format!("{{\"{}\":", "~".repeat(500)).repeat(120);
+        let closing = "}".repeat(120);
+        for item in ["{}", "1e309"] {
+            let source = format!(
+                "{opening}[{}{item}]{closing}",
+                format!("{item},").repeat(40_000)
+            );
+            let error = parse(&source, 0).unwrap_err();
+            assert!(error.message.contains("16777216 UTF-8 bytes"), "{error:?}");
+            assert!(error.span.start < source.len() / 2, "{error:?}");
+        }
+    }
+
+    #[test]
+    fn flat_json_values_hit_the_item_budget() {
+        let source = format!("{{\"items\":[{}0]}}", "0,".repeat(200_000));
+        let error = parse(&source, 0).unwrap_err();
+        assert!(error.message.contains("200000 items"), "{error:?}");
+    }
+
+    #[test]
+    fn string_budget_is_checked_before_decoding() {
+        for (literal, encoded, bytes) in [
+            (r#""aé😀\n\u0041\u00e9\u20ac\ud83d\ude00""#, false, 18),
+            (r#""aé😀\n\u0041\u00e9\u20ac\ud83d\ude00""#, true, 62),
+            (r#""\ud800\ud801\udc00\udc01""#, true, 26),
+        ] {
+            for remaining in [bytes - 1, bytes] {
+                let control = OperationControl::new();
+                let mut budget = ExpansionBudget {
+                    bytes: ExpansionBudget::MAX_BYTES - remaining,
+                    ..ExpansionBudget::default()
+                };
+                let mut collector = Collector {
+                    source: literal,
+                    offset: 0,
+                    base: 0,
+                    depth: 0,
+                    property_order: BTreeMap::new(),
+                    non_finite_numbers: BTreeMap::new(),
+                    encoded,
+                    control: &control,
+                    budget: &mut budget,
+                };
+                if remaining < bytes {
+                    control.cancel_after_checkpoints(1);
+                    assert!(matches!(
+                        collector.read_string(),
+                        Err(CollectError::Issue(_))
+                    ));
+                    assert_eq!(collector.offset, 0);
+                    assert_eq!(
+                        collector.budget.bytes,
+                        ExpansionBudget::MAX_BYTES - remaining
+                    );
+                } else {
+                    let Ok(decoded) = collector.read_string() else {
+                        panic!("string must fit the exact byte budget: {literal}");
+                    };
+                    assert_eq!(decoded.len(), bytes);
+                    assert_eq!(collector.budget.bytes, ExpansionBudget::MAX_BYTES);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn controlled_validation_preserves_large_json_error_offsets() {
+        for tail in ["\"x\":01}", "\"x\":true,}", "\"x\":\"bad\\q\"}", "\"x\":"] {
+            let source = format!("{{\n\"prefix\":\"{}\",\n{tail}", "é".repeat(4096));
+            let expected = json_error(
+                &source,
+                31,
+                serde_json::from_str::<IgnoredAny>(&source).unwrap_err(),
+            );
+            let actual = parse(&source, 31).unwrap_err();
+            assert_eq!(actual.span, expected.span, "{tail}");
+            assert_eq!(actual.message, expected.message, "{tail}");
+        }
+    }
+
+    #[test]
+    fn controlled_json_observes_cancellation_in_value_collection_and_utf16_scan() {
+        let siblings = format!("{{\"items\":[{}{}}}", "1e309,".repeat(4096), "null]");
+        let escaped = format!(r#"{{"items":"{}"}}"#, r"\ud83d\ude00".repeat(4096));
+        for (source, checkpoints, collecting) in [
+            (&siblings, 40, true),
+            (&escaped, 5, false),
+            (&escaped, 18, false),
+        ] {
+            let control = OperationControl::new();
+            control.cancel_after_checkpoints(checkpoints);
+            let mut budget = ExpansionBudget::default();
+            assert!(super::parse(source, 0, &control, &mut budget).is_err());
+            if collecting {
+                assert!(budget.items > 0);
+            } else {
+                assert_eq!(budget.items, 0);
+            }
+        }
+    }
 
     #[test]
     fn internal_serde_keys_remain_literal_at_every_depth() {
@@ -424,6 +700,27 @@ mod tests {
             ])
         );
         assert!(!parsed.property_order.contains_key("/b/old"));
+    }
+
+    #[test]
+    fn repeated_plain_null_replacements_preserve_sibling_metadata() {
+        let parent = "p".repeat(4096);
+        let duplicates = r#""null":null,"empty":[0,null],"#.repeat(4096);
+        let source = format!(
+            r#"{{"{parent}":{{"keep":1e309,"null":-1e309,"empty":[{{"old":1e309}}],{duplicates}"tail":0}}}}"#
+        );
+        let parsed = parse(&source, 0).unwrap();
+        assert_eq!(parsed.value[&parent]["null"], Value::Null);
+        assert_eq!(parsed.value[&parent]["empty"], json!([0, null]));
+        assert_eq!(
+            parsed.property_order[&format!("/{parent}")],
+            ["keep", "null", "empty", "tail"]
+        );
+        assert_eq!(parsed.property_order.len(), 2);
+        assert_eq!(
+            parsed.non_finite_numbers,
+            BTreeMap::from([(format!("/{parent}/keep"), UsecaseJsonInfinity::Positive),])
+        );
     }
 
     #[test]

@@ -1196,6 +1196,64 @@ fn studio_shoal_c4(source: &str) -> (C4DiagramLayout, String) {
 
 #[cfg(feature = "layout-shoal")]
 #[test]
+fn c4_shoal_fit_width_s42_rounds_the_detour_around_the_boundary_title() {
+    use kurbo::{BezPath, ParamCurve, PathSeg};
+
+    let source = include_str!(concat!(
+        "../../../fixtures/_verification/shoal-stress/mmd/",
+        "S42_fitwidth_480_c4_mesh.mmd"
+    ));
+    let parsed = MermaidEngine::new()
+        .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    let theme = ThemeCompiler::new()
+        .compile_preset(
+            merman_theme_contract::v2::BuiltinPreset::Studio,
+            Some(merman_theme_contract::v2::Appearance::Light),
+        )
+        .unwrap();
+    let session = RenderEnvironment::deterministic()
+        .begin_session_with_native_theme(NativeTheme::new(theme))
+        .unwrap();
+    let options = LayoutOptions::headless_svg_defaults()
+        .with_adaptation(merman_render::LayoutAdaptation::FitWidth)
+        .with_container_size(480.0, 600.0);
+    let rendered = family::prepare(parsed.presentation(), &options, session)
+        .unwrap()
+        .render_svg(&SvgRenderOptions::default(), &SvgDebugOptions::default())
+        .unwrap();
+    let document = roxmltree::Document::parse(rendered.svg()).unwrap();
+    let shaft = document
+        .descendants()
+        .find(|node| {
+            node.attribute("data-et") == Some("edge")
+                && node.attribute("data-id") == Some("c4-rel-7")
+        })
+        .unwrap();
+    let path = BezPath::from_svg(shaft.attribute("d").unwrap()).unwrap();
+    assert!(
+        path.segments()
+            .any(|segment| matches!(segment, PathSeg::Cubic(_)))
+    );
+    let lines = path
+        .segments()
+        .filter(|segment| segment.start() != segment.end());
+    for (before, after) in lines.clone().zip(lines.skip(1)) {
+        if let (PathSeg::Line(before), PathSeg::Line(after)) = (before, after) {
+            let incoming = before.end() - before.start();
+            let outgoing = after.end() - after.start();
+            assert!(
+                incoming.dot(outgoing).abs() > 0.09 * incoming.hypot() * outgoing.hypot(),
+                "c4-rel-7 has a sharp right angle at {:?}",
+                before.end()
+            );
+        }
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
 fn c4_shoal_fit_width_s58_includes_theme_canvas_padding() {
     let source = include_str!(concat!(
         "../../../fixtures/_verification/shoal-stress/mmd/",

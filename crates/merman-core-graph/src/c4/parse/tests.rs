@@ -1,6 +1,137 @@
 use super::*;
 use merman_model::{CancelReason, OperationPhase};
 
+#[test]
+fn replay_uses_first_matching_slot_after_key_rewrites() {
+    let (model, errors) = recovered_model_and_errors(
+        r#"C4Context
+Person(first, "First")
+Person(shared, "Second")
+Boundary(shared, "Boundary") {
+    System(nested, "Nested")
+}
+UpdateElementStyle(first, $alias="shared")
+Person(shared, "First overwritten", $alias="moved")
+UpdateElementStyle(shared, "second fill", $alias="global")
+UpdateElementStyle(shared, "boundary fill", $alias="rewritten")
+Boundary(other, "Other", $alias="rewritten") {
+    System(nestedOther, "Nested other")
+}
+Boundary(rewritten, "First boundary overwritten", $alias="final") {
+    System(nestedFinal, "Nested final")
+}
+UpdateElementStyle(rewritten, "other fill")
+UpdateElementStyle(global, "shape before root")
+Rel(a, b, "First relation")
+Rel(c, d, "Second relation")
+UpdateRelStyle(a, b, $from="c", $to="d")
+Rel(c, d, "First relation overwritten", $to="moved")
+UpdateRelStyle(c, d, "second text", $from="new")
+Rel(c, d, "New relation")
+UpdateRelStyle(new, d, "new key text")
+"#,
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+    let shapes: Vec<_> = model
+        .shapes
+        .iter()
+        .map(|shape| {
+            (
+                shape.alias.as_str(),
+                shape.label.as_str(),
+                shape.bg_color.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        shapes,
+        [
+            ("moved", "First overwritten", None),
+            ("global", "Second", Some("shape before root")),
+            ("nested", "Nested", None),
+            ("nestedOther", "Nested other", None),
+            ("nestedFinal", "Nested final", None),
+        ]
+    );
+    let boundaries: Vec<_> = model
+        .boundaries
+        .iter()
+        .map(|boundary| {
+            (
+                boundary.alias.as_str(),
+                boundary.label.as_str(),
+                boundary.bg_color.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        boundaries,
+        [
+            ("global", "global", None),
+            ("final", "First boundary overwritten", Some("boundary fill")),
+            ("rewritten", "Other", Some("other fill")),
+        ]
+    );
+    let rels: Vec<_> = model
+        .rels
+        .iter()
+        .map(|rel| {
+            (
+                rel.from_alias.as_str(),
+                rel.to_alias.as_str(),
+                rel.label.as_str(),
+                rel.text_color.as_deref(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rels,
+        [
+            ("c", "moved", "First relation overwritten", None),
+            ("new", "d", "Second relation", Some("new key text")),
+            ("c", "d", "New relation", None),
+        ]
+    );
+}
+
+#[test]
+fn replay_scales_with_distinct_people_boundaries_and_relations() {
+    use std::{
+        fmt::Write,
+        time::{Duration, Instant},
+    };
+
+    let elapsed = |count| {
+        let mut source = String::from("C4Context\nPerson(target, Target)\n");
+        for index in 0..count {
+            writeln!(
+                source,
+                "Boundary(b{index}, B) {{\nPerson(p{index}, P)\n}}\nRel(p{index}, target, R)"
+            )
+            .unwrap();
+        }
+        (0..3)
+            .map(|_| {
+                let start = Instant::now();
+                let (model, errors) = recovered_model_and_errors(&source);
+                let duration = start.elapsed();
+                assert!(errors.is_empty(), "{errors:?}");
+                assert_eq!(model.shapes.len(), count + 1);
+                assert_eq!(model.boundaries.len(), count + 1);
+                assert_eq!(model.rels.len(), count);
+                duration
+            })
+            .min()
+            .unwrap()
+    };
+    let small = elapsed(2_048);
+    let large = elapsed(16_384);
+    assert!(
+        large < small * 24 + Duration::from_millis(50),
+        "{small:?} -> {large:?}"
+    );
+}
+
 fn recovered_model_and_errors(code: &str) -> (C4DiagramModel, Vec<String>) {
     let outcome = construct_c4_source_controlled(
         code,
