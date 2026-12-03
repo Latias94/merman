@@ -938,6 +938,109 @@ fn render_resolves_the_host_operation_timeout() {
 
 #[cfg(feature = "svg")]
 #[test]
+fn render_resolves_opt_in_native_math_fallback() {
+    use merman::svg::NativeMathFallbackPolicy;
+
+    for (extra, expected) in [
+        (&[][..], NativeMathFallbackPolicy::Strict),
+        (
+            &["--native-math-fallback", "drop"][..],
+            NativeMathFallbackPolicy::Drop,
+        ),
+        (
+            &["--native-math-fallback", "strict"][..],
+            NativeMathFallbackPolicy::Strict,
+        ),
+        (
+            &["--native-math-fallback", "source-text"][..],
+            NativeMathFallbackPolicy::FallbackToSourceText,
+        ),
+    ] {
+        let cli = Cli::try_parse_from(
+            ["merman-cli", "render", "-"]
+                .into_iter()
+                .chain(extra.iter().copied()),
+        )
+        .unwrap();
+        let ResolvedInvocation::Render(render) = resolve(cli, &facts(false)).unwrap() else {
+            panic!("expected render invocation");
+        };
+        assert_eq!(render.common.render.native_math_fallback, expected);
+    }
+    assert!(
+        Cli::try_parse_from([
+            "merman-cli",
+            "render",
+            "-",
+            "--native-math-fallback",
+            "unknown"
+        ])
+        .is_err()
+    );
+    let mmdc = Cli::try_parse_from([
+        "merman-cli",
+        "mmdc",
+        "-i",
+        "-",
+        "-o",
+        "-",
+        "--native-math-fallback",
+        "drop",
+    ])
+    .unwrap();
+    let ResolvedInvocation::Mmdc(mmdc) = resolve(mmdc, &facts(false)).unwrap() else {
+        panic!("expected mmdc invocation");
+    };
+    assert_eq!(
+        mmdc.common.render.native_math_fallback,
+        NativeMathFallbackPolicy::Drop
+    );
+    #[cfg(feature = "markdown")]
+    {
+        let batch = Cli::try_parse_from([
+            "merman-cli",
+            "batch",
+            "input.md",
+            "--native-math-fallback",
+            "drop",
+        ])
+        .unwrap();
+        let ResolvedInvocation::Batch(batch) = resolve(batch, &facts(false)).unwrap() else {
+            panic!("expected batch invocation");
+        };
+        assert_eq!(
+            batch.common.render.native_math_fallback,
+            NativeMathFallbackPolicy::Drop
+        );
+    }
+    #[cfg(feature = "ascii")]
+    for (format, policy) in [
+        ("ascii", "source-text"),
+        ("unicode", "strict"),
+        ("ascii", "drop"),
+    ] {
+        let cli = Cli::try_parse_from([
+            "merman-cli",
+            "render",
+            "-",
+            "--format",
+            format,
+            "--native-math-fallback",
+            policy,
+        ])
+        .unwrap();
+        let error = resolve(cli, &facts(false)).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("SVG renderer options are not valid with text output"),
+            "{format}/{policy}: {error}"
+        );
+    }
+}
+
+#[cfg(feature = "svg")]
+#[test]
 fn layout_resolves_the_same_host_operation_timeout() {
     let cli = Cli::try_parse_from(["merman-cli", "layout", "-", "--operation-timeout-ms", "39"])
         .expect("parse layout operation timeout");

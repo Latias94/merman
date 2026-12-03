@@ -4,7 +4,10 @@ use std::{borrow::Cow, fmt::Write as _};
 
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
-    math::{MathRenderer, render_math_html_label},
+    math::{
+        MathRenderer, PREPARED_MATH_FALLBACK_ATTRIBUTE, PREPARED_MATH_FALLBACK_SOURCE_TEXT_VALUE,
+        PREPARED_MATH_OCCURRENCE_ATTRIBUTE, PreparedMathOccurrenceId, render_math_html_label,
+    },
     mermaid_style::{
         is_static_css_font_family_list, parse_style_declaration, visit_style_declaration_boundaries,
     },
@@ -108,8 +111,16 @@ pub fn flowchart_label_html_with_prepared_label<'a>(
             Cow::Borrowed(prepared.browser_xhtml())
         }
         FlowchartPreparedLabelResolution::PreparedHtml(prepared) => Cow::Borrowed(prepared.xhtml()),
+        FlowchartPreparedLabelResolution::PreparedHtmlWithDeclinedMath {
+            html,
+            occurrence_id,
+        } => Cow::Owned(annotate_declined_math_html(html.xhtml(), occurrence_id)),
         FlowchartPreparedLabelResolution::Unavailable(_reason) => {
             Cow::Owned(flowchart_label_html_impl(label, label_type, config, None))
+        }
+        FlowchartPreparedLabelResolution::DeclinedMath { occurrence_id, .. } => {
+            let html = flowchart_label_html_impl(label, label_type, config, None);
+            Cow::Owned(annotate_declined_math_html(&html, occurrence_id))
         }
         FlowchartPreparedLabelResolution::NotPrepared => Cow::Owned(flowchart_label_html_impl(
             label,
@@ -118,6 +129,26 @@ pub fn flowchart_label_html_with_prepared_label<'a>(
             math_renderer,
         )),
     }
+}
+
+fn annotate_declined_math_html(html: &str, occurrence_id: &PreparedMathOccurrenceId) -> String {
+    let attrs = format!(
+        r#" {PREPARED_MATH_FALLBACK_ATTRIBUTE}="{PREPARED_MATH_FALLBACK_SOURCE_TEXT_VALUE}" {PREPARED_MATH_OCCURRENCE_ATTRIBUTE}="{}""#,
+        occurrence_id.as_str()
+    );
+    if let Some(rest) = html
+        .strip_prefix("<p")
+        .filter(|rest| rest.starts_with('>') || rest.starts_with(' '))
+        && html.ends_with("</p>")
+        && html[..html.len() - 4].find("</p>").is_none()
+    {
+        let mut out = String::with_capacity(html.len() + attrs.len());
+        out.push_str("<p");
+        out.push_str(&attrs);
+        out.push_str(rest);
+        return out;
+    }
+    format!("<span{attrs}>{html}</span>")
 }
 
 fn flowchart_label_html_impl(

@@ -122,6 +122,22 @@ def generate(module_dir, managed_shim):
         shim = ast.parse(shim_path.read_bytes())
         shim_exports, public = exports(shim)
         reexports = {}
+        shim_imports = []
+        local_stubs = {}
+        for node in shim.body:
+            if isinstance(node, ast.ImportFrom) and node.module == "typing":
+                shim_imports.append(ast.unparse(node))
+            elif (
+                isinstance(node, ast.Assign)
+                and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name)
+                and node.targets[0].id in public
+            ):
+                local_stubs[node.targets[0].id] = ast.unparse(node)
+            elif isinstance(node, ast.ClassDef) and node.name in public:
+                local_stubs[node.name] = ast.unparse(node)
+            elif isinstance(node, ast.FunctionDef) and node.name in public:
+                local_stubs[node.name] = ast.unparse(signature(node))
         for node in ast.walk(shim):
             if isinstance(node, ast.ImportFrom):
                 source = "." * node.level + (node.module or "")
@@ -132,7 +148,14 @@ def generate(module_dir, managed_shim):
                 node.name = "__enter__" if node.name == "_engine_enter" else "__exit__"
                 declarations["MermanEngine"].body.append(signature(node))
         imports += ["from types import TracebackType as _TracebackType", "from typing import Optional as _Optional"]
-        write_stub(shim_path, "\n".join([*(reexports[name] for name in public), "", ast.unparse(shim_exports)]))
+        shim_lines = [*shim_imports]
+        for name in public:
+            if name in reexports:
+                shim_lines.append(reexports[name])
+            else:
+                shim_lines.extend(["", local_stubs[name]])
+        shim_lines.extend(["", ast.unparse(shim_exports)])
+        write_stub(shim_path, "\n".join(shim_lines))
 
     errors = [node for node in binding.body if isinstance(node, ast.ClassDef) and node.name == "MermanError"]
     write_stub(path, "\n\n".join([

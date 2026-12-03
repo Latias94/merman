@@ -1562,7 +1562,7 @@ fn require_portable_svg_accepts_valid_postprocessing() {
 
 #[cfg(all(feature = "svg", feature = "math", feature = "diagram-flowchart"))]
 #[test]
-fn require_portable_svg_rejects_postprocessing_that_invalidates_prepared_math() {
+fn require_portable_svg_retains_prepared_math_after_a_root_background_pass() {
     let request = merman::SvgRequest {
         environment: merman::SvgEnvironment::deterministic().with_theme_portability_requirement(
             merman::svg::ThemePortabilityRequirement::RequirePortable,
@@ -1573,18 +1573,196 @@ fn require_portable_svg_rejects_postprocessing_that_invalidates_prepared_math() 
         ),
         ..merman::SvgRequest::default()
     };
-    let error = Renderer::new()
+    let output = Renderer::new()
         .render(RenderRequest::svg(
             "flowchart TD\nA[$$x^2$$]",
             OperationControl::new(),
             request,
         ))
-        .expect_err("opaque postprocessing cannot preserve prepared math");
+        .expect("a background pass preserves native math portability");
+    let RenderOutput::Svg(Some(output)) = output else {
+        panic!("expected standalone SVG");
+    };
+    assert!(output.admission().status().is_portable());
+    assert!(output.svg().contains("#111827"));
+    assert!(output.svg().contains("merman-prepared-math-native"));
+}
+
+#[cfg(all(feature = "svg", feature = "math", feature = "diagram-sequence"))]
+#[test]
+fn native_math_fallback_reports_residual_and_retains_native_formulas() {
+    use merman::svg::{NativeMathFallbackPolicy, SvgPipeline, ThemePortabilityRequirement};
+
+    let source = "sequenceDiagram\nparticipant A\nparticipant B\nA->>B: valid $$x$$<br>literal $$\nB->>A: $$y^2$$\n";
+    let render = |requirement, policy| {
+        let request = merman::SvgRequest {
+            environment: merman::SvgEnvironment::deterministic()
+                .with_theme_portability_requirement(requirement),
+            pipeline: Some(SvgPipeline::resvg_safe().with_native_math_fallback(policy)),
+            ..Default::default()
+        };
+        Renderer::new().render(RenderRequest::svg(source, OperationControl::new(), request))
+    };
+
+    let RenderOutput::Svg(Some(output)) = render(
+        ThemePortabilityRequirement::BestEffort,
+        NativeMathFallbackPolicy::FallbackToSourceText,
+    )
+    .unwrap() else {
+        panic!("expected standalone SVG");
+    };
+    let xml = roxmltree::Document::parse(output.svg()).unwrap();
+    let source_text: String = xml
+        .descendants()
+        .filter(|node| node.has_tag_name("text"))
+        .filter(|node| node.attribute("class") == Some("merman-foreignobject-fallback-text"))
+        .flat_map(|node| node.descendants().filter(roxmltree::Node::is_text))
+        .filter_map(|node| node.text())
+        .collect();
+    assert!(source_text.contains("valid $$x$$"), "{source_text}");
+    assert_eq!(
+        output
+            .svg()
+            .matches(r#"class="merman-prepared-math-native""#)
+            .count(),
+        1
+    );
+    assert!(!output.svg().contains("<foreignObject"));
+    assert!(
+        output
+            .admission()
+            .reasons()
+            .contains(&merman::TargetAdmissionReason::NativeMathFallbackResidual)
+    );
+    assert_eq!(output.native_math_fallback_count(), 1);
+    let RenderOutput::Svg(Some(dropped)) = render(
+        ThemePortabilityRequirement::BestEffort,
+        NativeMathFallbackPolicy::Drop,
+    )
+    .unwrap() else {
+        panic!("expected standalone SVG with dropped math");
+    };
+    assert_eq!(dropped.native_math_fallback_count(), 1);
+    assert!(dropped.svg().contains("valid") && dropped.svg().contains("literal $$"));
+    assert!(!dropped.svg().contains("$$x$$") && !dropped.svg().contains("<foreignObject"));
+    assert_eq!(
+        dropped
+            .svg()
+            .matches(r#"class="merman-prepared-math-native""#)
+            .count(),
+        1
+    );
+    assert!(
+        dropped
+            .admission()
+            .reasons()
+            .contains(&merman::TargetAdmissionReason::NativeMathFallbackResidual)
+    );
+    let error = render(
+        ThemePortabilityRequirement::RequirePortable,
+        NativeMathFallbackPolicy::Drop,
+    )
+    .unwrap_err();
+    assert!(matches!(error, RenderError::TargetAdmission(error)
+        if error.receipt().reasons().contains(&merman::TargetAdmissionReason::NativeMathFallbackResidual)));
+}
+
+#[cfg(all(feature = "svg", feature = "math", feature = "diagram-sequence"))]
+#[test]
+fn standalone_validation_failed_svg_still_reports_native_math_fallback_residual() {
+    use merman::svg::{
+        NativeMathFallbackPolicy, SvgPipeline, SvgPostprocessContext, SvgPostprocessor,
+        ThemePortabilityRequirement,
+    };
+    use std::borrow::Cow;
+
+    // The actor's native text branch lets static publication skip XHTML label extraction.
+    // The deep non-math group then reaches observational native validation, which must
+    // report both the validation failure and the math fallback residual.
+    struct DeepNonMathGroup;
+    impl SvgPostprocessor for DeepNonMathGroup {
+        fn name(&self) -> &'static str {
+            "deep-non-math-group"
+        }
+        fn process<'a>(
+            &self,
+            svg: Cow<'a, str>,
+            _ctx: &SvgPostprocessContext<'_>,
+        ) -> merman_render::Result<Cow<'a, str>> {
+            let depth = 1_025;
+            let root_close = svg.rfind("</svg>").expect("root SVG closing tag");
+            let mut nested = String::with_capacity(svg.len() + depth * 7);
+            nested.push_str(&svg[..root_close]);
+            for _ in 0..depth {
+                nested.push_str("<g>");
+            }
+            for _ in 0..depth {
+                nested.push_str("</g>");
+            }
+            nested.push_str(&svg[root_close..]);
+            Ok(Cow::Owned(nested))
+        }
+    }
+
+    let source = concat!(
+        "sequenceDiagram\n",
+        "actor A as Line 1<br>valid $$x$$<br>literal $$\n",
+        "participant B\n",
+        "A->>B: hi\n",
+    );
+    let render = |requirement| {
+        let request = merman::SvgRequest {
+            environment: merman::SvgEnvironment::deterministic()
+                .with_resource_policy(
+                    merman::svg::RenderResourcePolicy::unbounded_for_trusted_input(),
+                )
+                .with_theme_portability_requirement(requirement),
+            pipeline: Some(
+                SvgPipeline::parity()
+                    .with_native_math_fallback(NativeMathFallbackPolicy::FallbackToSourceText)
+                    .with_static_inline_contract("fb")
+                    .with_postprocessor(DeepNonMathGroup),
+            ),
+            ..Default::default()
+        };
+        Renderer::new().render(RenderRequest::svg(source, OperationControl::new(), request))
+    };
+
+    let RenderOutput::Svg(Some(output)) = render(ThemePortabilityRequirement::BestEffort).unwrap()
+    else {
+        panic!("expected standalone SVG");
+    };
+    assert_eq!(output.native_math_fallback_count(), 2);
+    assert!(
+        output
+            .admission()
+            .reasons()
+            .contains(&merman::TargetAdmissionReason::SvgTerminalValidationFailed),
+        "{:?}",
+        output.admission().reasons()
+    );
+    assert!(
+        output
+            .admission()
+            .reasons()
+            .contains(&merman::TargetAdmissionReason::NativeMathFallbackResidual),
+        "{:?}",
+        output.admission().reasons()
+    );
+
+    let error = render(ThemePortabilityRequirement::RequirePortable).unwrap_err();
     assert!(
         matches!(
             &error,
-            RenderError::Svg(merman::svg::RenderError::SvgPostprocess { pass, .. })
-                if pass == "prepared-math-terminal-receipt"
+            RenderError::TargetAdmission(error)
+                if error
+                    .receipt()
+                    .reasons()
+                    .contains(&merman::TargetAdmissionReason::NativeMathFallbackResidual)
+                && error
+                    .receipt()
+                    .reasons()
+                    .contains(&merman::TargetAdmissionReason::SvgTerminalValidationFailed)
         ),
         "{error}"
     );

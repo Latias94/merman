@@ -214,6 +214,15 @@ pub(crate) struct MmdcArgs {
     )]
     pub(crate) svg_pipeline: Option<SvgPipelineKind>,
 
+    /// Use strict (default) to reject unavailable math, source-text to show its source, or drop to omit it.
+    #[arg(
+        long,
+        value_enum,
+        hide_short_help = true,
+        help_heading = "Merman renderer controls"
+    )]
+    pub(crate) native_math_fallback: Option<super::NativeMathFallbackKind>,
+
     /// Background color for the selected rendered output. `mmdc` defaults to white.
     #[arg(
         short = 'b',

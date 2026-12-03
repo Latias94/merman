@@ -53,11 +53,11 @@ pub(crate) use parity::{render_native_compact_family_artifact, with_native_compa
 pub(crate) use pipeline::SvgPostprocessExecution;
 pub use pipeline::{
     CssOverridePolicy, CssOverridePostprocessor, ForeignObjectFallbackPostprocessor,
-    ResvgCompatibleSvg, RootBackgroundPostprocessor, SanitizeCssPostprocessor,
-    SanitizeSvgAttributesPostprocessor, ScopedCssPostprocessor, StandaloneSvgArtifact,
-    StandaloneSvgTerminalStatus, StripForeignObjectPostprocessor, SvgFinalizationReport,
-    SvgGeneration, SvgOutputPolicy, SvgPipeline, SvgPipelinePreset, SvgPostprocessContext,
-    SvgPostprocessMetadata, SvgPostprocessor, SvgReferencePlan, SvgResourceClosure,
-    finalize_resvg_svg, rebase_svg_ids, validate_static_inline_svg,
+    NativeMathFallbackPolicy, ResvgCompatibleSvg, RootBackgroundPostprocessor,
+    SanitizeCssPostprocessor, SanitizeSvgAttributesPostprocessor, ScopedCssPostprocessor,
+    StandaloneSvgArtifact, StandaloneSvgTerminalStatus, StripForeignObjectPostprocessor,
+    SvgFinalizationReport, SvgGeneration, SvgOutputPolicy, SvgPipeline, SvgPipelinePreset,
+    SvgPostprocessContext, SvgPostprocessMetadata, SvgPostprocessor, SvgReferencePlan,
+    SvgResourceClosure, finalize_resvg_svg, rebase_svg_ids, validate_static_inline_svg,
     validate_static_inline_svg_admission,
 };

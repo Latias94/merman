@@ -470,6 +470,7 @@ pub(crate) struct ResolvedRuntimeOptions {
 #[cfg(feature = "svg")]
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ResolvedRenderOptions {
+    pub(crate) native_math_fallback: merman::svg::NativeMathFallbackPolicy,
     #[cfg(feature = "layout-shoal")]
     pub(crate) preview_frame_in: Option<PathBuf>,
     #[cfg(feature = "layout-shoal")]

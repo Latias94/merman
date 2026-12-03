@@ -447,11 +447,17 @@ pub(super) fn normalize_mmdc(
         operation_timeout: args.operation.timeout_ms.map(Duration::from_millis),
         parse: resolve_parse_options(parse, Some(theme.as_str().to_owned()), runtime_policy),
         theme: NativeThemeCliArgs::default(),
-        render: resolve_render_options(
-            render,
-            #[cfg(feature = "native-fonts")]
-            font_context,
-        ),
+        render: ResolvedRenderOptions {
+            native_math_fallback: args
+                .native_math_fallback
+                .map(Into::into)
+                .unwrap_or_default(),
+            ..resolve_render_options(
+                render,
+                #[cfg(feature = "native-fonts")]
+                font_context,
+            )
+        },
         resources,
         mmdc_background: Some(
             args.background_color
@@ -975,6 +981,8 @@ fn resolve_native_common(
         #[cfg(feature = "svg")]
         css_file,
         #[cfg(feature = "svg")]
+        native_math_fallback,
+        #[cfg(feature = "svg")]
         quiet,
         #[cfg(feature = "icons")]
         icons,
@@ -1007,11 +1015,14 @@ fn resolve_native_common(
         parse,
         theme,
         #[cfg(feature = "svg")]
-        render: resolve_render_options(
-            render,
-            #[cfg(feature = "native-fonts")]
-            font_context,
-        ),
+        render: ResolvedRenderOptions {
+            native_math_fallback: native_math_fallback.map(Into::into).unwrap_or_default(),
+            ..resolve_render_options(
+                render,
+                #[cfg(feature = "native-fonts")]
+                font_context,
+            )
+        },
         resources,
         #[cfg(feature = "svg")]
         mmdc_background: None,
@@ -1055,6 +1066,7 @@ pub(super) fn resolve_render_options(
     #[cfg(feature = "native-fonts")] font_context: ResolvedFontContext,
 ) -> ResolvedRenderOptions {
     ResolvedRenderOptions {
+        native_math_fallback: merman::svg::NativeMathFallbackPolicy::Strict,
         #[cfg(feature = "layout-shoal")]
         preview_frame_in: None,
         #[cfg(feature = "layout-shoal")]
@@ -1440,6 +1452,7 @@ fn validate_graphical_output_options(
         }
         #[cfg(feature = "svg")]
         if options.render.math_renderer.is_some()
+            || options.native_math_fallback.is_some()
             || options.render.container_width.is_some()
             || options.render.container_height.is_some()
             || options.render.svg_id.is_some()

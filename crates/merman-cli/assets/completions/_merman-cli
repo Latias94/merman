@@ -216,6 +216,7 @@ _arguments "${_arguments_options[@]}" : \
 static\:"Generates SVG for fixed markup, emitting only the container palette slots it uses"
 readable\:"Advanced text fallback for consumers that ignore HTML labels; browsers may show duplicates"
 resvg-safe\:"Converts HTML labels and cleans SVG for resvg/usvg consumers"))' \
+'--native-math-fallback=[Use strict (default) to reject unavailable math, source-text to show its source, or drop to omit it]:NATIVE_MATH_FALLBACK:(strict source-text drop)' \
 '-C+[CSS file injected into SVG output before export]:CSS_FILE:_files' \
 '--css-file=[CSS file injected into SVG output before export]:CSS_FILE:_files' \
 '-s+[Raster output scale factor. Defaults to 1]:SCALE:_default' \
@@ -330,6 +331,7 @@ _arguments "${_arguments_options[@]}" : \
 static\:"Generates SVG for fixed markup, emitting only the container palette slots it uses"
 readable\:"Advanced text fallback for consumers that ignore HTML labels; browsers may show duplicates"
 resvg-safe\:"Converts HTML labels and cleans SVG for resvg/usvg consumers"))' \
+'--native-math-fallback=[Use strict (default) to reject unavailable math, source-text to show its source, or drop to omit it]:NATIVE_MATH_FALLBACK:(strict source-text drop)' \
 '-C+[CSS file injected into SVG output before export]:CSS_FILE:_files' \
 '--css-file=[CSS file injected into SVG output before export]:CSS_FILE:_files' \
 '-s+[Raster output scale factor. Defaults to 1]:SCALE:_default' \
@@ -538,6 +540,7 @@ _arguments "${_arguments_options[@]}" : \
 static\:"Generates SVG for fixed markup, emitting only the container palette slots it uses"
 readable\:"Advanced text fallback for consumers that ignore HTML labels; browsers may show duplicates"
 resvg-safe\:"Converts HTML labels and cleans SVG for resvg/usvg consumers"))' \
+'--native-math-fallback=[Use strict (default) to reject unavailable math, source-text to show its source, or drop to omit it]:NATIVE_MATH_FALLBACK:(strict source-text drop)' \
 '-b+[Background color for the selected rendered output. \`mmdc\` defaults to white]:BACKGROUND_COLOR:_default' \
 '--backgroundColor=[Background color for the selected rendered output. \`mmdc\` defaults to white]:BACKGROUND_COLOR:_default' \
 '-C+[CSS file injected into SVG output before export]:CSS_FILE:_files' \

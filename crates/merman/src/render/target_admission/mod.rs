@@ -113,6 +113,8 @@ pub enum TargetAdmissionReason {
     PdfImplicitViewportClippingResidual,
     /// Converted HTML label paint can differ under source CSS. This is not a safety receipt.
     FallbackCssResidual,
+    /// Unavailable native math was rendered as readable text.
+    NativeMathFallbackResidual,
 }
 
 #[cfg(feature = "svg")]
@@ -129,6 +131,7 @@ impl TargetAdmissionReason {
         Self::NativeDirectionalFilterTransformResidual,
         Self::PdfImplicitViewportClippingResidual,
         Self::FallbackCssResidual,
+        Self::NativeMathFallbackResidual,
     ];
 
     pub const fn id(self) -> &'static str {
@@ -146,6 +149,7 @@ impl TargetAdmissionReason {
             }
             Self::PdfImplicitViewportClippingResidual => "pdf_implicit_viewport_clipping_residual",
             Self::FallbackCssResidual => "fallback_css_residual",
+            Self::NativeMathFallbackResidual => "native_math_fallback_residual",
         }
     }
 }
@@ -391,6 +395,10 @@ fn portability_report_from_summary(
         rejected = true;
         reasons.push(TargetAdmissionReason::PreparedMathTerminalProofIncomplete);
     }
+    if native_svg.is_some_and(|svg| svg.finalization_report().native_math_fallback_residual()) {
+        rejected = true;
+        reasons.push(TargetAdmissionReason::NativeMathFallbackResidual);
+    }
     DocumentPortabilityReport {
         family_id,
         resource_closure_complete: terminal_status
@@ -441,7 +449,12 @@ pub(super) fn standalone_svg_admission(
     evidence: &RenderEvidence,
 ) -> TargetAdmissionReceipt {
     let document = portability_report(evidence, svg.as_resvg_compatible(), svg.terminal_status());
-    svg_admission(svg.terminal_status(), svg.finalization_report(), document)
+    svg_admission(
+        svg.terminal_status(),
+        svg.finalization_report(),
+        svg.native_math_fallback_residual(),
+        document,
+    )
 }
 
 #[cfg(feature = "svg")]
@@ -456,7 +469,12 @@ pub(super) fn standalone_svg_admission_from_summary(
         svg.as_resvg_compatible(),
         svg.terminal_status(),
     );
-    svg_admission(svg.terminal_status(), svg.finalization_report(), document)
+    svg_admission(
+        svg.terminal_status(),
+        svg.finalization_report(),
+        svg.native_math_fallback_residual(),
+        document,
+    )
 }
 
 #[cfg(feature = "svg")]
@@ -467,6 +485,7 @@ pub(super) fn document_svg_admission(
     svg_admission(
         merman_render::svg::StandaloneSvgTerminalStatus::Compatible,
         Some(svg.finalization_report()),
+        svg.finalization_report().native_math_fallback_residual(),
         document.clone(),
     )
 }
@@ -475,6 +494,7 @@ pub(super) fn document_svg_admission(
 fn svg_admission(
     terminal_status: merman_render::svg::StandaloneSvgTerminalStatus,
     report: Option<&merman_render::svg::SvgFinalizationReport>,
+    native_math_fallback_residual: bool,
     document: DocumentPortabilityReport,
 ) -> TargetAdmissionReceipt {
     let mut host_dependent = document.is_host_dependent();
@@ -483,6 +503,13 @@ fn svg_admission(
     if report.is_some_and(|report| report.fallback_css_residual()) {
         rejected = true;
         reasons.push(TargetAdmissionReason::FallbackCssResidual);
+    }
+    if (native_math_fallback_residual
+        || report.is_some_and(|report| report.native_math_fallback_residual()))
+        && !reasons.contains(&TargetAdmissionReason::NativeMathFallbackResidual)
+    {
+        rejected = true;
+        reasons.push(TargetAdmissionReason::NativeMathFallbackResidual);
     }
     let unverified = terminal_status == merman_render::svg::StandaloneSvgTerminalStatus::Unverified;
     if !unverified
@@ -662,6 +689,7 @@ mod tests {
                 TargetAdmissionReason::NativeDirectionalFilterTransformResidual,
                 TargetAdmissionReason::PdfImplicitViewportClippingResidual,
                 TargetAdmissionReason::FallbackCssResidual,
+                TargetAdmissionReason::NativeMathFallbackResidual,
             ]
         );
     }

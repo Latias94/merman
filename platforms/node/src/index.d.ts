@@ -56,6 +56,7 @@ export interface MermanBindingOptions {
     pipeline?: "parity" | "static" | "readable" | "resvg-safe";
     root_background_color?: string;
     drop_native_duplicate_fallbacks?: boolean;
+    native_math_fallback?: "strict" | "source-text" | "drop";
     viewbox_padding?: number;
     viewBoxPadding?: number;
   };
@@ -409,12 +410,18 @@ export interface MermanOperationResult {
   metadata_json: string;
 }
 
+export interface NativeMathFallbackObservation {
+  readonly policy: "source-text" | "drop";
+  readonly fallback_count: number;
+}
+
 export interface MermanOperationMetadata {
   readonly version: 1;
   readonly operation_id: string;
   readonly media_type: string;
   readonly runtime_policy: "deterministic";
   readonly byte_length: number;
+  readonly native_math_fallback?: NativeMathFallbackObservation;
   readonly theme_outcome?: ThemeOutcome;
   readonly [key: string]: unknown;
 }

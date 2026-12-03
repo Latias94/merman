@@ -7,9 +7,15 @@
 //! remain renderer-internal until their resource and evidence contracts are complete.
 
 mod evidence;
+#[cfg(feature = "prepared-math-svg")]
+mod fallback;
 #[cfg(feature = "math")]
 mod glyph_svg;
+#[cfg(feature = "svg-validation")]
+mod legacy_fallback;
 mod prepared;
+#[cfg(feature = "prepared-math-svg")]
+mod preservation;
 #[cfg(feature = "prepared-math-svg")]
 mod projection;
 #[cfg(all(feature = "svg-validation", not(feature = "prepared-math-svg")))]
@@ -21,6 +27,8 @@ mod terminal;
 const NATIVE_ATTRIBUTE: &str = "data-merman-prepared-math-native";
 #[cfg(feature = "svg-validation")]
 const LEGACY_NATIVE_ATTRIBUTE: &str = "data-merman-math-native";
+pub const PREPARED_MATH_FALLBACK_ATTRIBUTE: &str = "data-merman-prepared-math-fallback";
+pub const PREPARED_MATH_FALLBACK_SOURCE_TEXT_VALUE: &str = "source-text";
 
 #[cfg(feature = "svg-validation")]
 fn projection_error(message: impl Into<String>) -> crate::Error {
@@ -31,15 +39,147 @@ pub use evidence::{
     PREPARED_MATH_NATIVE_CLASS, PreparedMathEvidenceLease, PreparedMathExpectation,
     PreparedMathOccurrenceId, PreparedMathProjectionFingerprint,
 };
+#[cfg(feature = "prepared-math-svg")]
+#[doc(hidden)]
+pub use fallback::fallback_unavailable_math;
 pub use prepared::{
     BROWSER_ONLY_MATH_NATIVE_UNAVAILABLE_ATTRIBUTE, ConfiguredMathBackend, MathPreparationOutcome,
     MathPreparationUnavailable, PREPARED_MATH_OCCURRENCE_ATTRIBUTE,
     PREPARED_MATH_TERMINAL_SWITCH_ATTRIBUTE, PrepareMathLabelRequest, PreparedMathLabel,
     PreparedMathNativeProjection,
 };
+#[cfg(feature = "prepared-math-svg")]
+#[doc(hidden)]
+pub use preservation::PreparedMathCarrierSnapshot;
+#[cfg(all(feature = "svg-validation", not(feature = "prepared-math-svg")))]
+#[doc(hidden)]
+pub use projection::fallback_unavailable_math;
 #[cfg(feature = "svg-validation")]
 pub use projection::project_prepared_math_with_checkpoints;
 pub use terminal::PreparedMathTerminalReceipt;
+
+#[cfg(all(test, feature = "svg-validation"))]
+fn check_legacy_math_fallback_renderable_text() {
+    use crate::resources::{OperationWorkMeter, RenderResourcePolicy};
+
+    let work = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+    let marked_branch = concat!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg"><switch>"#,
+        r#"<foreignObject data-merman-math-native="unavailable" width="40" height="20">"#,
+        r#"<svg><path d="M0 0h10"/></svg></foreignObject>"#,
+        "<text><tspan>x^2</tspan></text></switch></svg>",
+    );
+    let (output, residual) = fallback_unavailable_math(
+        Cow::Borrowed(marked_branch),
+        None,
+        &work,
+        NativeMathFallbackPolicy::FallbackToSourceText,
+    )
+    .unwrap();
+    assert_eq!(residual, 1);
+    assert!(!output.contains(LEGACY_NATIVE_ATTRIBUTE));
+    assert!(output.contains("<text><tspan>x^2</tspan></text>"));
+
+    for markup in [
+        r#"<desc data-merman-math-native="unavailable">non-rendered</desc>"#,
+        r#"<defs><text data-merman-math-native="unavailable">non-rendered</text></defs>"#,
+        r#"<g data-merman-math-native="unavailable">stray</g>"#,
+        r#"<switch><foreignObject><metadata data-merman-math-native="unavailable"/></foreignObject><text>x^2</text></switch>"#,
+    ] {
+        let svg = format!(r#"<svg xmlns="http://www.w3.org/2000/svg">{markup}</svg>"#);
+        let error = fallback_unavailable_math(
+            Cow::Borrowed(&svg),
+            None,
+            &work,
+            NativeMathFallbackPolicy::FallbackToSourceText,
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("no readable source-text fallback"),
+            "{markup}: {error}"
+        );
+    }
+}
+
+#[cfg(all(test, feature = "svg-validation"))]
+#[test]
+fn drop_legacy_math_counts_formulas_and_preserves_prose_in_both_builds() {
+    use crate::resources::{OperationWorkMeter, RenderResourcePolicy};
+
+    let work = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+    let svg = concat!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg"><text>Outside</text>"#,
+        r#"<switch><foreignObject data-merman-math-native="unavailable"><path/></foreignObject>"#,
+        r#"<text>Formula branch</text></switch>"#,
+        r#"<switch><foreignObject><div xmlns="http://www.w3.org/1999/xhtml">Area: "#,
+        r#"<span data-merman-math-native="unavailable"><svg><path/></svg></span>"#,
+        r#"</div></foreignObject><text>Duplicate formula branch</text></switch>"#,
+        r#"</svg>"#,
+    );
+    let (output, count) = fallback_unavailable_math(
+        Cow::Borrowed(svg),
+        None,
+        &work,
+        NativeMathFallbackPolicy::Drop,
+    )
+    .unwrap();
+    assert_eq!(count, 2);
+    assert!(
+        output.contains("Outside") && output.contains("Area: "),
+        "{output}"
+    );
+    assert!(
+        !output.contains("Formula branch") && !output.contains("formula branch"),
+        "{output}"
+    );
+    assert!(
+        !output.contains(LEGACY_NATIVE_ATTRIBUTE) && !output.contains("<path"),
+        "{output}"
+    );
+
+    for malformed in [
+        r#"<svg><g data-merman-math-native="unavailable"/></svg><svg/>"#,
+        r#"<svg><g id="math"/><g xml:id="math" data-merman-math-native="unavailable"/></svg>"#,
+        r#"<svg data-merman-math-native="unavailable"/>"#,
+    ] {
+        assert!(
+            fallback_unavailable_math(
+                Cow::Borrowed(malformed),
+                None,
+                &work,
+                NativeMathFallbackPolicy::Drop,
+            )
+            .is_err(),
+            "{malformed}"
+        );
+    }
+}
+
+/// Controls how native SVG output handles math without a renderer-owned native projection.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum NativeMathFallbackPolicy {
+    /// Reject math that cannot be projected natively.
+    #[default]
+    Strict,
+    /// Render the original label text when native math is unavailable.
+    FallbackToSourceText,
+    /// Remove unavailable formulas while retaining surrounding prose.
+    Drop,
+}
+
+impl NativeMathFallbackPolicy {
+    /// Stable option spelling used by CLI and language bindings.
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Strict => "strict",
+            Self::FallbackToSourceText => "source-text",
+            Self::Drop => "drop",
+        }
+    }
+}
 
 #[cfg(feature = "math")]
 use crate::resources::{RenderResourcePolicy, ResourceLimitId};

@@ -1004,7 +1004,8 @@ void decodesTypedOperationMetadata() {
   final svg = binding.decodeMermanOperationMetadata(
     '{"version":1,"operation_id":"svg","media_type":"image/svg+xml",'
     '"runtime_policy":"deterministic","byte_length":7,"theme_outcome":'
-    '{"mode":"merman_native","appearance":"dark","notices":["future-notice"]}}',
+    '{"mode":"merman_native","appearance":"dark","notices":["future-notice"]},'
+    '"native_math_fallback":{"policy":"drop","fallback_count":2}}',
   );
   final theme = svg.themeOutcome!;
   _expect(
@@ -1014,6 +1015,12 @@ void decodesTypedOperationMetadata() {
     'SVG metadata must expose the native theme outcome',
   );
   _expectThrows<UnsupportedError>(() => (theme['notices'] as List).clear());
+
+  _expect(
+    svg.nativeMathFallback?.policy == 'drop' &&
+        svg.nativeMathFallback?.fallbackCount == 2,
+    'SVG metadata must expose the math fallback policy and count',
+  );
 
   final raster = binding.decodeMermanOperationMetadata(
     jsonEncode({
@@ -1042,6 +1049,7 @@ void decodesTypedOperationMetadata() {
         rasterPlan.widthPx == 100 &&
         rasterPlan.limited &&
         raster.themeOutcome == null &&
+        raster.nativeMathFallback == null &&
         raster.jsonObject['future_metadata'] is Map,
     'generated metadata decoder must project raster plans and preserve raw JSON',
   );

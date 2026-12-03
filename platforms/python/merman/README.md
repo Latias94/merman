@@ -77,6 +77,9 @@ with merman.MermanEngine(
 ````
 
 Use `render_svg()` for SVG text, or `render_svg_result()` for SVG bytes and operation metadata.
+For native output, set `svg.native_math_fallback` in options JSON to `"source-text"` or `"drop"` to
+opt in to math fallback. `get_native_math_fallback(result.metadata)` returns the policy and
+`fallback_count` when fallback occurred.
 
 A custom UniFFI build with `outlined-svg` accepts `options_json='{"svg":{"outlines":true}}'`
 on these SVG methods. It uses installed system fonts to turn labels into outlines for SVG image

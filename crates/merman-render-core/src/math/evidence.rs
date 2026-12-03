@@ -60,6 +60,7 @@ impl PreparedMathProjectionFingerprint {
 pub struct PreparedMathExpectation {
     occurrence_id: PreparedMathOccurrenceId,
     projection_fingerprint: Option<PreparedMathProjectionFingerprint>,
+    fallback_source: Option<Arc<str>>,
     expected_emissions: usize,
 }
 
@@ -72,6 +73,7 @@ impl PreparedMathExpectation {
         Self {
             occurrence_id,
             projection_fingerprint: Some(projection_fingerprint),
+            fallback_source: None,
             expected_emissions,
         }
     }
@@ -80,8 +82,20 @@ impl PreparedMathExpectation {
         Self {
             occurrence_id,
             projection_fingerprint: None,
+            fallback_source: None,
             expected_emissions,
         }
+    }
+
+    pub fn with_fallback_source(mut self, source: Arc<str>) -> Self {
+        if self.projection_fingerprint.is_none() {
+            self.fallback_source = Some(source);
+        }
+        self
+    }
+
+    pub fn fallback_source(&self) -> Option<&str> {
+        self.fallback_source.as_deref()
     }
 
     pub fn occurrence_id(&self) -> &PreparedMathOccurrenceId {
@@ -97,7 +111,9 @@ impl PreparedMathExpectation {
     }
 
     fn retained_bytes(&self) -> usize {
-        std::mem::size_of::<Self>().saturating_add(self.occurrence_id.as_str().len())
+        std::mem::size_of::<Self>()
+            .saturating_add(self.occurrence_id.as_str().len())
+            .saturating_add(self.fallback_source().map_or(0, str::len))
     }
 }
 
@@ -106,6 +122,7 @@ impl PreparedMathExpectation {
 pub struct PreparedMathEvidenceLease {
     entries: Arc<[PreparedMathExpectation]>,
     native_projections: Arc<[Option<Arc<super::PreparedMathNativeProjection>>]>,
+    entry_reservations: Arc<[Option<Arc<PreparedTextRetainedReservation>>]>,
     duplicate_occurrence_id: Option<PreparedMathOccurrenceId>,
     _retained_reservations: Arc<[PreparedTextRetainedReservation]>,
 }
@@ -126,29 +143,23 @@ impl PreparedMathEvidenceLease {
         work: &Arc<OperationWorkMeter>,
     ) -> crate::Result<Self> {
         let mut entries = Vec::new();
-        let mut retained_bytes = 0usize;
         for (label, emissions) in labels {
             work.charge(1)?;
             let Some(expectation) = label.expectation(emissions) else {
                 continue;
             };
             let projection = label.native_projection();
-            retained_bytes = retained_bytes
-                .checked_add(Self::retained_entry_bytes(
-                    &expectation,
-                    projection.map(Arc::as_ref),
-                ))
-                .ok_or_else(|| work.arithmetic_overflow())?;
+            let entry_bytes = Self::retained_entry_bytes(&expectation, projection.map(Arc::as_ref));
+            let reservation = work.reserve_prepared_text_retained_bytes(entry_bytes)?;
             entries
                 .try_reserve(1)
                 .map_err(|_| work.arithmetic_overflow())?;
-            entries.push((expectation, projection.cloned()));
+            entries.push((expectation, projection.cloned(), Some(reservation)));
         }
         if entries.is_empty() {
             return Ok(Self::default());
         }
-        let reservation = work.reserve_prepared_text_retained_bytes(retained_bytes)?;
-        Ok(Self::with_native_projections(entries, vec![reservation]))
+        Ok(Self::with_entry_reservations(entries))
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -169,22 +180,103 @@ impl PreparedMathEvidenceLease {
         )>,
         retained_reservations: Vec<PreparedTextRetainedReservation>,
     ) -> Self {
+        if entries.is_empty() {
+            return Self::default();
+        }
         entries.sort_unstable_by(|left, right| left.0.occurrence_id().cmp(right.0.occurrence_id()));
         let duplicate_occurrence_id = entries
             .windows(2)
             .find(|entries| entries[0].0.occurrence_id() == entries[1].0.occurrence_id())
             .map(|entries| entries[0].0.occurrence_id().clone());
+        let entry_reservations: Vec<Option<Arc<PreparedTextRetainedReservation>>> =
+            vec![None; entries.len()];
         let (entries, native_projections): (Vec<_>, Vec<_>) = entries.into_iter().unzip();
         Self {
             entries: entries.into(),
             native_projections: native_projections.into(),
+            entry_reservations: entry_reservations.into(),
             duplicate_occurrence_id,
             _retained_reservations: retained_reservations.into(),
         }
     }
 
+    /// Constructs a lease binding each occurrence expectation to its own retained-byte reservation
+    /// so filtering out unavailable entries releases dropped reservations immediately.
+    #[doc(hidden)]
+    pub fn with_entry_reservations(
+        mut entries: Vec<(
+            PreparedMathExpectation,
+            Option<Arc<super::PreparedMathNativeProjection>>,
+            Option<PreparedTextRetainedReservation>,
+        )>,
+    ) -> Self {
+        if entries.is_empty() {
+            return Self::default();
+        }
+        entries.sort_unstable_by(|left, right| left.0.occurrence_id().cmp(right.0.occurrence_id()));
+        let duplicate_occurrence_id = entries
+            .windows(2)
+            .find(|entries| entries[0].0.occurrence_id() == entries[1].0.occurrence_id())
+            .map(|entries| entries[0].0.occurrence_id().clone());
+        let mut expectations = Vec::with_capacity(entries.len());
+        let mut native_projections = Vec::with_capacity(entries.len());
+        let mut entry_reservations = Vec::with_capacity(entries.len());
+        for (expectation, projection, reservation) in entries {
+            expectations.push(expectation);
+            native_projections.push(projection);
+            entry_reservations.push(reservation.map(Arc::new));
+        }
+        Self {
+            entries: expectations.into(),
+            native_projections: native_projections.into(),
+            entry_reservations: entry_reservations.into(),
+            duplicate_occurrence_id,
+            _retained_reservations: Arc::from([]),
+        }
+    }
+
     pub fn entries(&self) -> &[PreparedMathExpectation] {
         &self.entries
+    }
+
+    #[doc(hidden)]
+    pub fn without_unavailable(&self) -> Self {
+        if self
+            .entries
+            .iter()
+            .all(|entry| entry.projection_fingerprint().is_some())
+        {
+            return self.clone();
+        }
+        let mut entries = Vec::new();
+        let mut native_projections = Vec::new();
+        let mut entry_reservations = Vec::new();
+        for ((entry, native), reservation) in self
+            .entries
+            .iter()
+            .zip(self.native_projections.iter())
+            .zip(self.entry_reservations.iter())
+        {
+            if entry.projection_fingerprint().is_some() {
+                entries.push(entry.clone());
+                native_projections.push(native.clone());
+                entry_reservations.push(reservation.clone());
+            }
+        }
+        if entries.is_empty() {
+            return Self::default();
+        }
+        let duplicate_occurrence_id = entries
+            .windows(2)
+            .find(|pair| pair[0].occurrence_id() == pair[1].occurrence_id())
+            .map(|pair| pair[0].occurrence_id().clone());
+        Self {
+            entries: entries.into(),
+            native_projections: native_projections.into(),
+            entry_reservations: entry_reservations.into(),
+            duplicate_occurrence_id,
+            _retained_reservations: Arc::clone(&self._retained_reservations),
+        }
     }
 
     pub fn native_projection(&self, index: usize) -> Option<&super::PreparedMathNativeProjection> {
@@ -267,5 +359,61 @@ mod tests {
             PreparedMathProjectionFingerprint::from_projection("<g><path/></g>"),
             PreparedMathProjectionFingerprint::from_projection("<g><rect/></g>")
         );
+    }
+
+    #[test]
+    fn without_unavailable_returns_empty_default_and_releases_dropped_reservations() {
+        use crate::resources::RenderResourcePolicy;
+
+        let meter = Arc::new(OperationWorkMeter::new(
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+        ));
+        let unavailable_id =
+            PreparedMathOccurrenceId::indexed(DiagramFamilyId::FLOWCHART, "node-label", 0);
+        let available_id =
+            PreparedMathOccurrenceId::indexed(DiagramFamilyId::FLOWCHART, "node-label", 1);
+
+        // When all entries fall back, filtering drops all reservations cleanly.
+        let r0 = meter.reserve_prepared_text_retained_bytes(128).unwrap();
+        let all_unavailable = PreparedMathEvidenceLease::with_entry_reservations(vec![(
+            PreparedMathExpectation::unavailable(unavailable_id.clone(), 1)
+                .with_fallback_source(Arc::from("$$x$$")),
+            None,
+            Some(r0),
+        )]);
+        assert_eq!(meter.prepared_text_retained_bytes(), 128);
+        let filtered_empty = all_unavailable.without_unavailable();
+        assert!(filtered_empty.is_empty());
+        drop(all_unavailable);
+        assert_eq!(meter.prepared_text_retained_bytes(), 0);
+        drop(filtered_empty);
+
+        // In mixed leases, only surviving entry reservations stay retained.
+        let r_drop = meter.reserve_prepared_text_retained_bytes(200).unwrap();
+        let r_keep = meter.reserve_prepared_text_retained_bytes(300).unwrap();
+        let mixed = PreparedMathEvidenceLease::with_entry_reservations(vec![
+            (
+                PreparedMathExpectation::unavailable(unavailable_id, 1)
+                    .with_fallback_source(Arc::from("$$x$$")),
+                None,
+                Some(r_drop),
+            ),
+            (
+                PreparedMathExpectation::available(
+                    available_id,
+                    PreparedMathProjectionFingerprint::from_projection("<g/>"),
+                    1,
+                ),
+                None,
+                Some(r_keep),
+            ),
+        ]);
+        assert_eq!(meter.prepared_text_retained_bytes(), 500);
+        let filtered_mixed = mixed.without_unavailable();
+        assert_eq!(filtered_mixed.entries().len(), 1);
+        drop(mixed);
+        assert_eq!(meter.prepared_text_retained_bytes(), 300);
+        drop(filtered_mixed);
+        assert_eq!(meter.prepared_text_retained_bytes(), 0);
     }
 }

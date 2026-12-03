@@ -259,6 +259,7 @@ pub struct SvgPostprocessContext<'a> {
     pass_name: &'a str,
     metadata: &'a SvgPostprocessMetadata,
     session: &'a RenderSession,
+    verify_prepared_math: bool,
 }
 
 impl std::fmt::Debug for SvgPostprocessContext<'_> {
@@ -286,7 +287,23 @@ impl<'a> SvgPostprocessContext<'a> {
             pass_name,
             metadata,
             session,
+            verify_prepared_math: false,
         }
+    }
+
+    pub(super) fn with_prepared_math_preservation(mut self, verify: bool) -> Self {
+        self.verify_prepared_math = verify;
+        self
+    }
+
+    pub(super) fn check_css_override(&self, policy: super::CssOverridePolicy) -> crate::Result<()> {
+        if self.verify_prepared_math && policy == super::CssOverridePolicy::StripExistingImportant {
+            return Err(crate::Error::svg_postprocess(
+                "prepared-math-terminal-receipt",
+                "prepared math requires preserving existing CSS priorities",
+            ));
+        }
+        Ok(())
     }
 
     pub fn preset(&self) -> SvgPipelinePreset {

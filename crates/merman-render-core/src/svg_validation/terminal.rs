@@ -319,13 +319,16 @@ fn check_svg_resource_budget_with_controls(
 /// Reuses the ordinary XML reference collector for occurrence validation. This does not
 /// certify native compatibility or replace the finalizer's resource-policy checks.
 #[cfg(feature = "prepared-math-svg")]
-pub(crate) fn plan_svg_occurrences_for_receipt(svg: &str) -> Result<SvgReferencePlan> {
+pub(crate) fn plan_svg_occurrences_for_receipt_with_checkpoints(
+    svg: &str,
+    checkpoint: &mut impl FnMut() -> Result<()>,
+) -> Result<SvgReferencePlan> {
+    checkpoint()?;
     let mut facts = SvgReferenceFacts::default();
     let mut stack = Vec::new();
-    let mut checkpoint = || Ok(());
     let structure = visit_svg_references(
         svg,
-        &mut checkpoint,
+        checkpoint,
         &mut |_, _| Ok(()),
         &mut |element, depth| {
             stack.truncate(depth);
@@ -334,8 +337,7 @@ pub(crate) fn plan_svg_occurrences_for_receipt(svg: &str) -> Result<SvgReference
             Ok(())
         },
     )?;
-    match analyze_svg_reference_facts_with_checkpoints::<true, _>(facts, structure, &mut checkpoint)
-    {
+    match analyze_svg_reference_facts_with_checkpoints::<true, _>(facts, structure, checkpoint) {
         Ok(analysis) => Ok(analysis.into_detailed_plan()),
         Err(ReferencePlanningError::Invalid(error)) => Err(validation_error(error)),
         Err(ReferencePlanningError::Checkpoint(error)) => Err(error),
