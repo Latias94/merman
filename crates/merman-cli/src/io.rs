@@ -86,7 +86,7 @@ impl AcquiredFixSource {
             ));
         }
 
-        let mut file = File::open(path).map_err(|source| snapshot_io_error(path, source))?;
+        let mut file = open_input_file(path).map_err(|source| snapshot_io_error(path, source))?;
         let metadata = file
             .metadata()
             .map_err(|source| CliError::file(FileOperation::VerifySourceSnapshot, path, source))?;
@@ -157,8 +157,10 @@ impl AcquiredFixSource {
                 "complete source contents changed after acquisition",
             ));
         }
-        let current_identity =
-            same_file::Handle::from_path(path).map_err(|source| snapshot_io_error(path, source))?;
+        let current_file =
+            open_input_file(path).map_err(|source| snapshot_io_error(path, source))?;
+        let current_identity = same_file::Handle::from_file(current_file)
+            .map_err(|source| snapshot_io_error(path, source))?;
         if current_identity != opened_identity {
             return Err(concurrent_change(
                 path,
@@ -333,7 +335,7 @@ pub(crate) fn read_named_bytes_file_controlled(
 
 fn open_regular_file(path: &Path, label: &str) -> Result<(File, String, u64), InputReadError> {
     let resource = format!("{label} {}", crate::error::safe_path(path));
-    let file = File::open(path).map_err(|source| {
+    let file = open_input_file(path).map_err(|source| {
         if source.kind() == std::io::ErrorKind::NotFound {
             InputReadError::NotFound {
                 resource: resource.clone(),
@@ -353,6 +355,75 @@ fn open_regular_file(path: &Path, label: &str) -> Result<(File, String, u64), In
         return Err(InputReadError::NotRegularFile { resource });
     }
     Ok((file, resource, metadata.len()))
+}
+
+fn open_input_file(path: &Path) -> std::io::Result<File> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        // O_NONBLOCK is ignored by regular files and prevents open from waiting on a FIFO.
+        File::options()
+            .read(true)
+            .custom_flags(unix_nonblock_flag())
+            .open(path)
+    }
+    #[cfg(not(unix))]
+    File::open(path)
+}
+
+#[cfg(unix)]
+const fn unix_nonblock_flag() -> i32 {
+    // OpenOptionsExt takes the platform ABI value. This crate has no runtime libc dependency.
+    if cfg!(target_os = "linux")
+        && cfg!(any(
+            target_arch = "mips",
+            target_arch = "mips32r6",
+            target_arch = "mips64",
+            target_arch = "mips64r6"
+        ))
+    {
+        0x80
+    } else if cfg!(all(
+        target_os = "linux",
+        any(target_arch = "sparc", target_arch = "sparc64")
+    )) {
+        0x4000
+    } else if cfg!(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "emscripten",
+        target_os = "l4re",
+        target_os = "nuttx",
+        target_os = "qurt"
+    )) {
+        0x800
+    } else if cfg!(any(
+        target_os = "illumos",
+        target_os = "solaris",
+        target_os = "haiku",
+        target_os = "nto"
+    )) {
+        0x80
+    } else if cfg!(any(
+        target_os = "vxworks",
+        target_os = "cygwin",
+        target_os = "horizon",
+        target_os = "vita",
+        target_os = "espidf",
+        target_os = "rtems"
+    )) {
+        0x4000
+    } else if cfg!(target_os = "redox") {
+        0x40000
+    } else if cfg!(target_os = "fuchsia") {
+        0x10
+    } else if cfg!(target_os = "hurd") {
+        8
+    } else {
+        // Darwin, the BSDs, and AIX.
+        4
+    }
 }
 
 fn open_named_regular_file(path: &Path, label: &str) -> Result<(File, String, u64), CliError> {
@@ -420,12 +491,12 @@ fn write_stdout_controlled(
         // cancellation requested after it must not turn a complete or partial write into
         // a cancellation failure.
         crate::operation::checkpoint(control, merman::OperationPhase::Emit)?;
-        writer.write_all(bytes).map_err(stdout_error)
+        write_and_flush(writer, bytes)
     })
 }
 
 pub(crate) fn write_stdout(bytes: &[u8], stdout: &SharedWriter) -> Result<(), CliError> {
-    write_stdout_bytes(stdout, bytes)
+    stdout.with_writer(|writer| write_and_flush(writer, bytes))
 }
 
 pub(crate) fn write_stdout_line(line: &str, stdout: &SharedWriter) -> Result<(), CliError> {
@@ -444,8 +515,11 @@ pub(crate) fn write_stdout_line(line: &str, stdout: &SharedWriter) -> Result<(),
         .map_err(stdout_error)
 }
 
-fn write_stdout_bytes(stdout: &SharedWriter, bytes: &[u8]) -> Result<(), CliError> {
-    stdout.write_all(bytes).map_err(stdout_error)
+fn write_and_flush(writer: &mut dyn std::io::Write, bytes: &[u8]) -> Result<(), CliError> {
+    writer
+        .write_all(bytes)
+        .and_then(|()| writer.flush())
+        .map_err(stdout_error)
 }
 
 fn stdout_error(error: std::io::Error) -> CliError {
@@ -454,6 +528,30 @@ fn stdout_error(error: std::io::Error) -> CliError {
     } else {
         CliError::stream("stdout", error)
     }
+}
+
+#[cfg(all(unix, test))]
+#[test]
+fn regular_input_open_rejects_fifo_without_waiting_for_a_writer() {
+    assert_eq!(unix_nonblock_flag(), libc::O_NONBLOCK);
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("input.mmd");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&path)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        sender.send(open_regular_file(&path, "input")).unwrap();
+    });
+    let result = receiver
+        .recv_timeout(std::time::Duration::from_secs(3))
+        .expect("opening a FIFO must not wait for its writer");
+    worker.join().unwrap();
+    assert!(matches!(result, Err(InputReadError::NotRegularFile { .. })));
 }
 
 #[cfg(feature = "fixes")]
@@ -550,6 +648,52 @@ mod controlled_stdout_tests {
     use super::*;
     use std::io;
     use std::sync::{Arc, Mutex};
+
+    struct FailAfterBuffering(io::ErrorKind);
+
+    impl io::Write for FailAfterBuffering {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(self.0.into())
+        }
+    }
+
+    #[test]
+    fn stdout_flush_errors_are_reported_for_short_buffered_writes() {
+        for controlled in [false, true] {
+            for kind in [io::ErrorKind::StorageFull, io::ErrorKind::BrokenPipe] {
+                let stdout = SharedWriter::new(FailAfterBuffering(kind));
+                let result = if controlled {
+                    write_stdout_controlled(b"short", &stdout, &merman::OperationControl::new())
+                } else {
+                    write_stdout(b"short", &stdout)
+                };
+                match result.unwrap_err() {
+                    CliError::Stream {
+                        stream: "stdout",
+                        source,
+                    } if kind == io::ErrorKind::StorageFull => assert_eq!(source.kind(), kind),
+                    CliError::BrokenStdoutPipe if kind == io::ErrorKind::BrokenPipe => {}
+                    error => panic!("unexpected stdout flush failure: {error}"),
+                }
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn short_stdout_write_to_full_device_reports_enospc() {
+        let file = File::options().write(true).open("/dev/full").unwrap();
+        let stdout = SharedWriter::new(io::BufWriter::new(file));
+        let error = write_stdout(b"short", &stdout).unwrap_err();
+        assert!(
+            matches!(error, CliError::Stream { stream: "stdout", source }
+            if source.raw_os_error() == Some(libc::ENOSPC))
+        );
+    }
 
     struct CancelAfterWrite {
         bytes: Arc<Mutex<Vec<u8>>>,

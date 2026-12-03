@@ -8,6 +8,33 @@ use support::{run_before_stdin_close_in_dir, run_with_stdin};
 #[cfg(all(feature = "diagram-er", feature = "layout-dagre"))]
 const ISSUE_521_ER: &str = include_str!("../../merman-render/tests/fixtures/issue_521_er.mmd");
 
+#[cfg(all(feature = "diagram-flowchart", feature = "layout-dagre"))]
+#[test]
+fn mmdc_respects_an_explicit_static_svg_pipeline() {
+    let source =
+        "---\nconfig:\n  theme: redux-color\n  look: classic\n---\nflowchart LR\nA --> B\n";
+    let render = |options: &[&str]| {
+        let mut args = vec!["mmdc", "-i", "-", "-e", "svg", "-o", "-"];
+        args.extend_from_slice(options);
+        let output = run_with_stdin(&args, source);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let full = render(&[]);
+    let optimized = render(&["--svg-pipeline", "static"]);
+    let palette_selector = r#"[data-color-id="color-1"]"#;
+    assert!(full.contains(palette_selector));
+    assert!(!optimized.contains(palette_selector));
+    assert_eq!(
+        optimized.split_once("</style>").unwrap().1,
+        full.split_once("</style>").unwrap().1
+    );
+}
+
 #[cfg(all(feature = "diagram-er", feature = "layout-dagre", feature = "png"))]
 fn top_left_rgba_from_outlined_svg(svg: &str) -> [u8; 4] {
     let output = run_with_stdin(

@@ -4,7 +4,7 @@ use crate::io::{is_native_markdown_path, lexical_absolute};
 use crate::markdown::{
     self, MarkdownImage, MarkdownLinkRelocation, NumberedOutputNamespace, ScannedMarkdown,
 };
-use crate::output::transaction_targets::observe_target;
+use crate::output::transaction_targets::{StaleObservation, observe_stale_target, observe_target};
 use crate::output::{AcquiredTransaction, PublicationGuards};
 use crate::render::{MarkdownRenderContext, render_markdown_charts};
 use crate::resources::{
@@ -67,7 +67,6 @@ struct RequestedLayout {
     namespace: NumberedOutputNamespace,
     artifact_directory: PathBuf,
     artifacts: Vec<PathBuf>,
-    urls: Vec<String>,
     writes_document: bool,
 }
 
@@ -79,6 +78,7 @@ struct ApprovedLayout {
     manifest: ApprovedTarget,
     document: Option<ApprovedTarget>,
     artifacts: Vec<ApprovedTarget>,
+    urls: Vec<String>,
 }
 
 struct ApprovedTarget {
@@ -98,12 +98,18 @@ struct GenerationMetadataSlots {
 }
 
 enum ValidatedPreviousGeneration {
-    Native { stale: Vec<RelativeTarget> },
+    Native { stale: Vec<StaleArtifact> },
     Strict,
 }
 
+struct StaleArtifact {
+    target: RelativeTarget,
+    sha256: Option<[u8; 32]>,
+    expected_bytes: Option<u64>,
+}
+
 impl ValidatedPreviousGeneration {
-    fn stale_artifacts(&self) -> &[RelativeTarget] {
+    fn stale_artifacts(&self) -> &[StaleArtifact] {
         match self {
             Self::Native { stale } => stale,
             Self::Strict => &[],
@@ -133,7 +139,7 @@ pub(crate) fn execute(prepared: PreparedBatch, context: &mut RunContext) -> Resu
     let document = scan_document(dialect, &source, link_relocation.as_ref(), &resources)?;
     let charts = &document.charts;
     crate::operation::checkpoint(&control, merman::OperationPhase::Semantic)?;
-    let mut requested = RequestedLayout::resolve(
+    let requested = RequestedLayout::resolve(
         dialect,
         &common.cwd,
         &transaction_root,
@@ -191,13 +197,7 @@ pub(crate) fn execute(prepared: PreparedBatch, context: &mut RunContext) -> Resu
     let stale_targets = previous
         .as_ref()
         .map_or(&[][..], ValidatedPreviousGeneration::stale_artifacts);
-    let mut stale = approved.approve_stale_targets(&acquired, &publications, stale_targets)?;
-    for target in approved
-        .artifacts
-        .iter_mut()
-        .chain(&mut approved.document)
-        .chain(&mut stale)
-    {
+    for target in approved.artifacts.iter_mut().chain(&mut approved.document) {
         let path = target.target.to_path(&approved.root)?;
         target.generation = observe_target(
             &path,
@@ -209,6 +209,15 @@ pub(crate) fn execute(prepared: PreparedBatch, context: &mut RunContext) -> Resu
         )?
         .generation;
     }
+    let stale = approved.approve_stale_targets(
+        &acquired,
+        &publications,
+        stale_targets,
+        &mut backup_bytes,
+        &control,
+        quiet,
+        &context.stderr,
+    )?;
     let plan = transaction_plan(&approved, &stale)?;
     plan.validate_pinned_backup_bytes(resources.value(CliResourceLimitId::MaxStagedBytes))?;
 
@@ -224,26 +233,8 @@ pub(crate) fn execute(prepared: PreparedBatch, context: &mut RunContext) -> Resu
     let mut staging = context
         .publication
         .begin_transaction(acquired, plan, &control)?;
-    let setup = (|| {
-        let manifest = GenerationManifest::new(
-            staging.transaction_id().to_owned(),
-            approved.owner.clone(),
-            approved
-                .document
-                .as_ref()
-                .map(|document| document.target.clone()),
-            approved
-                .artifacts
-                .iter()
-                .map(|artifact| artifact.target.clone())
-                .collect(),
-        )?;
-        let manifest_bytes = manifest.encode()?;
-        let slots = issue_stage_slots(&mut staging, &approved)?;
-        Ok::<_, CliError>((manifest_bytes, slots))
-    })();
-    let (manifest_bytes, slots) = match setup {
-        Ok(setup) => setup,
+    let slots = match issue_stage_slots(&mut staging, &approved) {
+        Ok(slots) => slots,
         Err(error) => return abort_staging(context, staging, error),
     };
     let StageSlots {
@@ -253,7 +244,7 @@ pub(crate) fn execute(prepared: PreparedBatch, context: &mut RunContext) -> Resu
     } = slots;
     let staged_bytes = Mutex::new(resources.checked_bytes(ByteLedgerKind::StagedOutput));
 
-    let urls = std::mem::take(&mut requested.urls);
+    let urls = std::mem::take(&mut approved.urls);
     if let Err(error) = crate::operation::checkpoint(&control, merman::OperationPhase::Layout) {
         drop(artifact_slots);
         drop(manifest_slot);
@@ -289,18 +280,22 @@ pub(crate) fn execute(prepared: PreparedBatch, context: &mut RunContext) -> Resu
         drop(document_slot);
         return abort_staging(context, staging, error);
     }
-    if let Err(error) = stage_generation_metadata(
-        &source,
-        &document,
-        &images,
-        GenerationMetadataSlots {
-            manifest: manifest_slot,
-            document: document_slot,
-        },
-        &manifest_bytes,
-        &staged_bytes,
-        &control,
-    ) {
+    let metadata_result = (|| {
+        let manifest_bytes = staged_generation_manifest(&staging, &approved)?;
+        stage_generation_metadata(
+            &source,
+            &document,
+            &images,
+            GenerationMetadataSlots {
+                manifest: manifest_slot,
+                document: document_slot,
+            },
+            &manifest_bytes,
+            &staged_bytes,
+            &control,
+        )
+    })();
+    if let Err(error) = metadata_result {
         return abort_staging(context, staging, error);
     }
 
@@ -350,20 +345,6 @@ impl RequestedLayout {
 
         ensure_direct_child(&root, &output, "Markdown output")?;
         ensure_direct_child(&root, &manifest, "generation manifest")?;
-        if matches!(dialect, BatchDialect::Mmdc11_16_0) {
-            ensure_directory_within_root(
-                &root,
-                &artifact_directory,
-                "strict mmdc artefacts directory",
-            )?;
-            for artifact in &artifacts {
-                ensure_descendant(&root, artifact, "strict mmdc artefact")?;
-            }
-        }
-        let urls = artifacts
-            .iter()
-            .map(|artifact| markdown::relative_markdown_url(&output, artifact, cwd))
-            .collect::<Result<Vec<_>, _>>()?;
         Ok(Self {
             dialect,
             root,
@@ -372,7 +353,6 @@ impl RequestedLayout {
             namespace,
             artifact_directory,
             artifacts,
-            urls,
             writes_document,
         })
     }
@@ -397,19 +377,41 @@ impl RequestedLayout {
             .approved_transaction_target(&self.manifest)?
             .into_parts();
         let artifact_directory = publications.approved_directory_path(&self.artifact_directory)?;
-        let artifacts = self
-            .artifacts
-            .iter()
-            .map(|artifact| {
-                let (path, generation) = publications
-                    .approved_transaction_target(artifact)?
-                    .into_parts();
-                Ok::<_, CliError>(ApprovedTarget {
-                    target: RelativeTarget::from_absolute(canonical_root, path)?,
-                    generation,
-                })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+        ensure_direct_child(canonical_root, &output_path, "Markdown output")?;
+        ensure_direct_child(canonical_root, &manifest_path, "generation manifest")?;
+        if !self.dialect.is_native() {
+            ensure_directory_within_root(
+                canonical_root,
+                &artifact_directory,
+                "strict mmdc artefacts directory",
+            )?;
+        }
+        let keep_requested_url = self
+            .output
+            .parent()
+            .and_then(|parent| std::fs::canonicalize(parent).ok())
+            .zip(output_path.parent())
+            .is_some_and(|(requested_parent, approved_parent)| requested_parent == approved_parent)
+            && std::fs::canonicalize(&self.artifact_directory)
+                .ok()
+                .is_some_and(|resolved| resolved == artifact_directory);
+        let mut artifacts = Vec::with_capacity(self.artifacts.len());
+        let mut urls = Vec::with_capacity(self.artifacts.len());
+        for artifact in &self.artifacts {
+            let (path, generation) = publications
+                .approved_transaction_target(artifact)?
+                .into_parts();
+            let url = if keep_requested_url {
+                markdown::relative_markdown_url(&self.output, artifact)
+            } else {
+                markdown::relative_markdown_url(&output_path, &path)
+            };
+            urls.push(url);
+            artifacts.push(ApprovedTarget {
+                target: RelativeTarget::from_absolute(canonical_root, path)?,
+                generation,
+            });
+        }
         let owner_target = RelativeTarget::from_absolute(canonical_root, &output_path)?;
         let namespace = ArtifactNamespace::from_absolute(
             canonical_root,
@@ -442,19 +444,28 @@ impl RequestedLayout {
             manifest,
             document,
             artifacts,
+            urls,
         })
     }
 }
 
 impl ApprovedLayout {
+    #[allow(clippy::too_many_arguments)]
     fn approve_stale_targets(
         &self,
         acquired: &AcquiredTransaction,
         publications: &PublicationGuards,
-        stale: &[RelativeTarget],
+        stale: &[StaleArtifact],
+        backup_bytes: &mut CheckedBytes,
+        control: &merman::OperationControl,
+        quiet: bool,
+        stderr: &SharedWriter,
     ) -> Result<Vec<ApprovedTarget>, CliError> {
+        let diagnostics = crate::diagnostics::DiagnosticSink::new(quiet, stderr);
         let mut approved_stale = Vec::with_capacity(stale.len());
-        for target in stale {
+        for artifact in stale {
+            crate::operation::checkpoint(control, merman::OperationPhase::Emit)?;
+            let target = &artifact.target;
             let requested = target.to_path(&self.root)?;
             let (approved, generation) = acquired
                 .approve_stale_artifact(publications, target)?
@@ -466,10 +477,34 @@ impl ApprovedLayout {
                     crate::error::safe_path(requested)
                 )));
             }
-            approved_stale.push(ApprovedTarget {
-                target: approved,
+            if matches!(generation, TargetGeneration::Missing) {
+                continue;
+            }
+            let Some(expected_sha256) = artifact.sha256 else {
+                diagnostics.info(format!(
+                    "Retained stale artifact {}: prior generation manifest has no SHA-256 digest",
+                    crate::error::safe_path(&requested)
+                ));
+                continue;
+            };
+            match observe_stale_target(
+                &requested,
                 generation,
-            });
+                expected_sha256,
+                artifact.expected_bytes,
+                backup_bytes,
+                control,
+            )? {
+                StaleObservation::Missing => {}
+                StaleObservation::Retained(reason) => diagnostics.info(format!(
+                    "Retained stale artifact {}: {reason}",
+                    crate::error::safe_path(&requested)
+                )),
+                StaleObservation::Approved(generation) => approved_stale.push(ApprovedTarget {
+                    target: approved,
+                    generation,
+                }),
+            }
         }
         Ok(approved_stale)
     }
@@ -528,17 +563,6 @@ fn ensure_direct_child(root: &Path, target: &Path, role: &str) -> Result<(), Cli
     }
     Err(CliError::InvalidOutput(format!(
         "{role} {} must be a direct child of transaction root {}",
-        crate::error::safe_path(target),
-        crate::error::safe_path(root)
-    )))
-}
-
-fn ensure_descendant(root: &Path, target: &Path, role: &str) -> Result<(), CliError> {
-    if target != root && target.strip_prefix(root).is_ok() {
-        return Ok(());
-    }
-    Err(CliError::InvalidOutput(format!(
-        "{role} {} falls outside the single transaction root {}; choose an artefacts directory beneath the rewritten Markdown target's parent",
         crate::error::safe_path(target),
         crate::error::safe_path(root)
     )))
@@ -665,7 +689,7 @@ fn validate_previous_generation(
 fn native_stale_artifacts(
     previous: &GenerationManifest,
     current: &[ApprovedTarget],
-) -> Vec<RelativeTarget> {
+) -> Vec<StaleArtifact> {
     let current = current
         .iter()
         .map(|artifact| &artifact.target)
@@ -674,7 +698,11 @@ fn native_stale_artifacts(
         .artifacts()
         .iter()
         .filter(|artifact| !current.contains(artifact))
-        .cloned()
+        .map(|target| StaleArtifact {
+            target: target.clone(),
+            sha256: previous.artifact_sha256(target),
+            expected_bytes: previous.artifact_bytes(target),
+        })
         .collect()
 }
 
@@ -718,6 +746,47 @@ fn issue_stage_slots(
         manifest,
         document,
     })
+}
+
+fn staged_generation_manifest(
+    staging: &StagingTransaction,
+    approved: &ApprovedLayout,
+) -> Result<Vec<u8>, CliError> {
+    let document = approved
+        .document
+        .as_ref()
+        .map(|document| document.target.clone());
+    if approved.owner.dialect() == GenerationDialect::Mmdc11_16_0 {
+        let targets = approved
+            .artifacts
+            .iter()
+            .map(|artifact| artifact.target.clone())
+            .collect();
+        return Ok(GenerationManifest::new(
+            staging.transaction_id(),
+            approved.owner.clone(),
+            document,
+            targets,
+        )?
+        .encode()?);
+    }
+    let artifacts = approved
+        .artifacts
+        .iter()
+        .map(|artifact| {
+            Ok((
+                artifact.target.clone(),
+                staging.staged_content(&artifact.target)?,
+            ))
+        })
+        .collect::<Result<Vec<_>, merman_fs_tx::engine::TransactionError>>()?;
+    let manifest = GenerationManifest::new_with_artifact_digests(
+        staging.transaction_id(),
+        approved.owner.clone(),
+        document,
+        artifacts,
+    )?;
+    Ok(manifest.encode()?)
 }
 
 fn stage_generation_metadata(

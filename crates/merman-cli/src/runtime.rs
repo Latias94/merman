@@ -1,3 +1,5 @@
+#[cfg(all(windows, any(feature = "svg", feature = "ascii")))]
+use std::io::IsTerminal as _;
 use std::io::{self, Read, Write};
 #[cfg(any(feature = "svg", feature = "ascii"))]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,15 +11,14 @@ const STDIN_READ_BUFFER_BYTES: usize = 64 * 1024;
 const STDIN_CONTROL_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 #[derive(Clone)]
-pub(crate) struct SharedWriter {
-    inner: Arc<Mutex<Box<dyn Write + Send>>>,
+pub(crate) enum SharedWriter {
+    Stdout,
+    Custom(Arc<Mutex<Box<dyn Write + Send>>>),
 }
 
 impl SharedWriter {
     pub(crate) fn new(writer: impl Write + Send + 'static) -> Self {
-        Self {
-            inner: Arc::new(Mutex::new(Box::new(writer))),
-        }
+        Self::Custom(Arc::new(Mutex::new(Box::new(writer))))
     }
 
     pub(crate) fn write_all(&self, bytes: &[u8]) -> io::Result<()> {
@@ -25,11 +26,15 @@ impl SharedWriter {
     }
 
     pub(crate) fn with_writer<T>(&self, operation: impl FnOnce(&mut dyn Write) -> T) -> T {
-        let mut writer = self
-            .inner
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        operation(writer.as_mut())
+        match self {
+            Self::Stdout => operation(&mut io::stdout().lock()),
+            Self::Custom(writer) => {
+                let mut writer = writer
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                operation(writer.as_mut())
+            }
+        }
     }
 }
 
@@ -132,11 +137,12 @@ impl OperationService {
     fn begin_for(
         &mut self,
         invocation: &crate::invocation::ResolvedInvocation,
+        stdin_is_terminal: bool,
     ) -> Result<bool, crate::error::CliError> {
         let operation = crate::operation::HostOperation::begin_for(invocation)?;
-        let wants_interruptible_stdin = operation
-            .as_ref()
-            .is_some_and(|op| op.has_deadline() || cfg!(unix));
+        let wants_interruptible_stdin = operation.as_ref().is_some_and(|op| {
+            op.has_deadline() || cfg!(unix) || (cfg!(windows) && !stdin_is_terminal)
+        });
         self.host_operation = operation;
         Ok(wants_interruptible_stdin)
     }
@@ -145,6 +151,7 @@ impl OperationService {
     fn begin_for(
         &mut self,
         _invocation: &crate::invocation::ResolvedInvocation,
+        _stdin_is_terminal: bool,
     ) -> Result<bool, crate::error::CliError> {
         Ok(false)
     }
@@ -236,7 +243,7 @@ impl RunContext {
         let (stdin_interruptible, stdin_flag) = StdinInterruptHandle::new_system();
         Self {
             stdin: Box::new(InterruptibleStdin::new(stdin_flag)),
-            stdout: SharedWriter::new(io::stdout()),
+            stdout: SharedWriter::Stdout,
             stderr: SharedWriter::new(io::stderr()),
             network: NetworkService::system(),
             publication: PublicationService::system(),
@@ -249,7 +256,11 @@ impl RunContext {
         &mut self,
         invocation: &crate::invocation::ResolvedInvocation,
     ) -> Result<(), crate::error::CliError> {
-        let interruptible = self.operation.begin_for(invocation)?;
+        #[cfg(all(windows, any(feature = "svg", feature = "ascii")))]
+        let stdin_is_terminal = io::stdin().is_terminal();
+        #[cfg(not(all(windows, any(feature = "svg", feature = "ascii"))))]
+        let stdin_is_terminal = false;
+        let interruptible = self.operation.begin_for(invocation, stdin_is_terminal)?;
         self.stdin_interruptible.set(interruptible);
         Ok(())
     }
@@ -735,5 +746,60 @@ mod tests {
         }
         assert_eq!(collected, b"pumped stdin");
         assert!(!collected.contains(&0));
+    }
+
+    #[cfg(all(windows, feature = "svg"))]
+    impl StdinSource for io::PipeReader {
+        type Reader<'a> = &'a mut Self;
+
+        fn lock_reader(&mut self) -> Self::Reader<'_> {
+            self
+        }
+    }
+
+    #[cfg(all(windows, feature = "svg"))]
+    #[test]
+    fn redirected_stdin_checks_cancellation_without_a_deadline_or_eof() {
+        use clap::Parser as _;
+
+        let invocation = crate::invocation::resolve(
+            crate::cli::Cli::try_parse_from(["merman-cli", "render", "-", "--format=svg"]).unwrap(),
+            &crate::invocation::InvocationFacts {
+                cwd: Some(std::path::PathBuf::from(".")),
+                stdin_is_terminal: false,
+                stdout_is_terminal: false,
+                color: Default::default(),
+            },
+        )
+        .unwrap();
+        let mut operation = OperationService::new();
+        let interruptible = operation.begin_for(&invocation, false).unwrap();
+        assert!(
+            interruptible,
+            "cooperative Ctrl-C requires polling a redirected pipe"
+        );
+        assert!(!operation.host_operation.as_ref().unwrap().has_deadline());
+
+        let (reader, keep_open) = io::pipe().unwrap();
+        let mut stdin =
+            InterruptibleStdin::with_source(reader, Arc::new(AtomicBool::new(interruptible)));
+        assert_eq!(
+            stdin.read(&mut [0]).unwrap_err().kind(),
+            io::ErrorKind::Interrupted
+        );
+        operation.control().cancel();
+        let error = crate::io::read_input_controlled(
+            Some(std::path::Path::new("-")),
+            true,
+            crate::input::InputLimit::new("max_source_bytes", Some(1024)),
+            &mut stdin,
+            &SharedWriter::new(io::sink()),
+            operation.control(),
+        )
+        .unwrap_err();
+        assert!(matches!(error.as_cancelled(), Some(cancelled)
+            if cancelled.reason == merman::CancelReason::Requested));
+        assert_eq!(error.exit_code(), std::process::ExitCode::from(130));
+        drop(keep_open);
     }
 }

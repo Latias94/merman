@@ -174,6 +174,25 @@ fn render_help_exposes_raw_svg_input_only_with_a_compiled_encoder() {
     }
 }
 
+#[cfg(feature = "native-fonts")]
+#[test]
+fn render_help_exposes_font_system_on_only_with_system_fonts() {
+    let output = Command::new(assert_cmd::cargo_bin!("merman-cli"))
+        .args(["render", "--help"])
+        .output()
+        .expect("run render help");
+    assert!(output.status.success(), "{:?}", output.stderr);
+    let help = String::from_utf8(output.stdout).expect("UTF-8 help");
+    assert!(help.contains("--font-system"));
+    assert_eq!(
+        help.contains("Enable the build's default system font provider"),
+        cfg!(feature = "system-fonts"),
+        "{help}"
+    );
+    #[cfg(not(feature = "system-fonts"))]
+    assert!(help.contains("[possible values: off]"), "{help}");
+}
+
 #[test]
 fn working_set_is_rejected_before_the_svg_backend_runs() {
     let output = run_with_stdin(

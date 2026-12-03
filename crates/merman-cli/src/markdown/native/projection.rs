@@ -2,10 +2,25 @@ use super::{next_line_end, trim_line_ending};
 use std::borrow::Cow;
 use std::ops::Range;
 
-pub(super) fn project(source: &str) -> Cow<'_, str> {
+pub(super) fn project(source: &str) -> ProjectedMarkdown<'_> {
     let mut projection = Projection::new(source);
     projection.run();
     projection.finish()
+}
+
+pub(super) struct ProjectedMarkdown<'source> {
+    pub(super) text: Cow<'source, str>,
+    post_fence_prefixes: Vec<(usize, &'source str)>,
+}
+
+impl<'source> ProjectedMarkdown<'source> {
+    pub(super) fn separator_prefix(&self, following_line: usize) -> Option<&'source str> {
+        let index = self
+            .post_fence_prefixes
+            .binary_search_by_key(&following_line, |&(start, _)| start)
+            .ok()?;
+        Some(self.post_fence_prefixes[index].1)
+    }
 }
 
 /// A forward block-prefix scan for the byte substitutions that CommonMark needs.
@@ -16,6 +31,8 @@ struct Projection<'source> {
     containers: Containers,
     block: Block,
     empty_item: bool,
+    closed_fence: bool,
+    post_fence_prefixes: Vec<(usize, &'source str)>,
     #[cfg(test)]
     lines_scanned: usize,
 }
@@ -28,6 +45,8 @@ impl<'source> Projection<'source> {
             containers: Containers::default(),
             block: Block::Boundary,
             empty_item: false,
+            closed_fence: false,
+            post_fence_prefixes: Vec::new(),
             #[cfg(test)]
             lines_scanned: 0,
         }
@@ -46,12 +65,16 @@ impl<'source> Projection<'source> {
         }
     }
 
-    fn finish(self) -> Cow<'source, str> {
-        match self.bytes {
+    fn finish(self) -> ProjectedMarkdown<'source> {
+        let text = match self.bytes {
             Some(bytes) => {
                 Cow::Owned(String::from_utf8(bytes).expect("projection preserves UTF-8"))
             }
             None => Cow::Borrowed(self.source),
+        };
+        ProjectedMarkdown {
+            text,
+            post_fence_prefixes: self.post_fence_prefixes,
         }
     }
 
@@ -61,7 +84,7 @@ impl<'source> Projection<'source> {
             .get_or_insert_with(|| self.source.as_bytes().to_vec())[span]
     }
 
-    fn scan_line(&mut self, start: usize, line: &str) {
+    fn scan_line(&mut self, start: usize, line: &'source str) {
         #[cfg(test)]
         {
             self.lines_scanned += 1;
@@ -69,6 +92,12 @@ impl<'source> Projection<'source> {
         let mut prefix = Prefix::new(line);
         let mut depth = self.containers.follow(&mut prefix);
         let mut same_scope = depth == self.containers.levels.len();
+        let follows_fence = std::mem::take(&mut self.closed_fence)
+            || (!same_scope && matches!(self.block, Block::Fence(_)));
+        if follows_fence && needs_paragraph_separator(prefix) {
+            self.post_fence_prefixes
+                .push((start, &line[..prefix.offset]));
+        }
         let empty_item = std::mem::take(&mut self.empty_item) && same_scope;
         if same_scope {
             match self.block {
@@ -186,7 +215,7 @@ impl<'source> Projection<'source> {
             let content = prefix.rest();
             let width = marker_width(content, fence.marker);
             let tail = &content[width..];
-            if width >= fence.width && tail.chars().all(char::is_whitespace) {
+            if width >= fence.width && tail.bytes().all(|byte| matches!(byte, b' ' | b'\t')) {
                 let marker_start = start + prefix.offset;
                 let marker_end = marker_start + width;
                 if fence.marker == b':' {
@@ -196,6 +225,7 @@ impl<'source> Projection<'source> {
                     self.edit(marker_end..marker_end + tail.len()).fill(b' ');
                 }
                 self.block = Block::Boundary;
+                self.closed_fence = true;
                 return;
             }
         }
@@ -492,6 +522,12 @@ fn blank(content: &str) -> bool {
     content.trim_start_matches(horizontal_space).is_empty()
 }
 
+fn needs_paragraph_separator(mut prefix: Prefix<'_>) -> bool {
+    let indent = prefix.spaces(4);
+    let content = prefix.rest();
+    !content.trim_matches([' ', '\t']).is_empty() && (indent == 4 || setext_underline(content))
+}
+
 fn thematic_break(prefix: Prefix<'_>, checked_to: &mut usize) -> bool {
     let content = prefix.rest();
     let Some(&marker @ (b'-' | b'*' | b'_')) = content.as_bytes().first() else {
@@ -520,7 +556,9 @@ fn atx_heading(content: &str) -> bool {
 
 fn setext_underline(content: &str) -> bool {
     content.starts_with(['-', '='])
-        && blank(&content[marker_width(content, content.as_bytes()[0])..])
+        && content[marker_width(content, content.as_bytes()[0])..]
+            .trim_matches([' ', '\t'])
+            .is_empty()
 }
 
 fn table_header(content: &str) -> Option<usize> {
@@ -784,7 +822,7 @@ mod tests {
             let mut projection = Projection::new(&source);
             projection.run();
             assert_eq!(projection.lines_scanned, MIXED.lines().count() * blocks);
-            assert_eq!(projection.finish().len(), source.len());
+            assert_eq!(projection.finish().text.len(), source.len());
 
             let document = super::super::scan(&source, None, None).expect("scan");
             assert_eq!(document.charts.len(), blocks);
@@ -812,7 +850,7 @@ mod tests {
             let source = format!(
                 "{open}\n:::mermaid\nflowchart TD\nIGNORED-->NO\n:::\n{close}\n\n:::mermaid\nflowchart LR\nA-->B\n:::\n\n```mermaid\nflowchart TD\nC-->D\n```\n"
             );
-            let projected = project(&source);
+            let projected = project(&source).text;
             assert_eq!(projected.len(), source.len());
 
             let document = super::super::scan(&source, None, None).expect("scan");
@@ -837,7 +875,7 @@ mod tests {
             "<STYLE>inline</TEXTAREA>",
         ] {
             let source = format!("{line}\n:::mermaid\nflowchart LR\nA-->B\n:::\n");
-            assert_eq!(project(&source).len(), source.len());
+            assert_eq!(project(&source).text.len(), source.len());
             let document = super::super::scan(&source, None, None).expect("scan");
             assert_eq!(
                 document.charts.len(),
@@ -848,12 +886,12 @@ mod tests {
         }
 
         let quoted = "> <TEXTAREA>\n> :::mermaid\n> ignored\n> :::\n> </PRE>\n>\n> :::mermaid\n> flowchart LR\n> Q-->R\n> :::\n";
-        assert_eq!(project(quoted).len(), quoted.len());
+        assert_eq!(project(quoted).text.len(), quoted.len());
         let document = super::super::scan(quoted, None, None).expect("scan");
         assert_eq!(document.charts.len(), 1);
         assert_eq!(document.charts[0].definition(), "flowchart LR\nQ-->R\n");
 
         let lowercase = "<pre>\nbody\n</pre>\n\n```mermaid\nflowchart LR\nA-->B\n```\n";
-        assert!(matches!(project(lowercase), Cow::Borrowed(_)));
+        assert!(matches!(project(lowercase).text, Cow::Borrowed(_)));
     }
 }

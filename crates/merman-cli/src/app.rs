@@ -19,6 +19,8 @@ pub const CLI_MANPAGE_DATE: &str = "2026-08-15";
     test,
     feature = "analysis",
     feature = "ascii",
+    feature = "diagram-kanban",
+    feature = "fixes",
     feature = "icons",
     feature = "jpeg",
     feature = "layout-cytoscape",
@@ -32,6 +34,7 @@ pub const CLI_MANPAGE_DATE: &str = "2026-08-15";
     feature = "outlined-svg",
     feature = "parallel-markdown",
     feature = "pdf",
+    feature = "platform-system-font-query",
     feature = "png",
     feature = "rustdoc",
     feature = "shell-completions",
@@ -235,7 +238,7 @@ fn run_preflight(
             error,
             &context.stderr,
             error_output,
-            #[cfg(all(feature = "markdown", any(feature = "svg", feature = "ascii")))]
+            #[cfg(feature = "markdown")]
             Some(context.operation_control()),
         ),
     };
@@ -409,7 +412,7 @@ fn parse_cli(args: &[OsString], _stdin_is_terminal: bool) -> Result<Cli, clap::E
                     .try_get_matches_from_mut(parse_args)
                     .expect_err("root help invocation must still terminate with clap help error"));
             }
-            if let Some(message) = superseded_resource_message(&error, parse_args) {
+            if let Some(message) = superseded_resource_message(&error, parse_args, &command) {
                 return Err(
                     clap::Error::raw(ErrorKind::UnknownArgument, message).with_cmd(&command)
                 );
@@ -478,22 +481,19 @@ fn is_mmdc_option(command: &clap::Command, argument: &str) -> bool {
     })
 }
 
-fn superseded_resource_message(error: &clap::Error, args: &[OsString]) -> Option<String> {
+fn superseded_resource_message(
+    error: &clap::Error,
+    args: &[OsString],
+    command: &clap::Command,
+) -> Option<String> {
     if error.kind() != ErrorKind::UnknownArgument {
         return None;
     }
     let Some(ContextValue::String(argument)) = error.get(ContextKind::InvalidArg) else {
         return None;
     };
-    let replacement = match argument.as_str() {
-        "--max-source-bytes" => "`--resource-limit max_source_bytes=BYTES`",
-        "--encoding-parallel-budget-mib" | "--encoding-memory-budget-mib" => {
-            "`--resource-limit max_scheduling_weight_bytes=BYTES` and `--jobs` to control raster/PDF concurrency"
-        }
-        _ => return None,
-    };
-
-    args.iter()
+    let supplied = args
+        .iter()
         .skip(1)
         .take_while(|token| token.as_os_str() != OsStr::new("--"))
         .any(|token| {
@@ -501,8 +501,41 @@ fn superseded_resource_message(error: &clap::Error, args: &[OsString]) -> Option
                 .as_encoded_bytes()
                 .strip_prefix(argument.as_bytes())
                 .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(b"="))
-        })
-        .then(|| format!("`{argument}` was removed; use {replacement}"))
+        });
+    if !supplied {
+        return None;
+    }
+    let replacement = match argument.as_str() {
+        "--max-source-bytes" => "`--resource-limit max_source_bytes=BYTES`",
+        "--encoding-parallel-budget-mib" | "--encoding-memory-budget-mib" => {
+            let subcommand = args
+                .get(1)
+                .and_then(|name| name.to_str())
+                .and_then(|name| command.find_subcommand(name));
+            let Some(subcommand) = subcommand else {
+                return Some(format!(
+                    "`{argument}` was removed. Encoding budgets apply only to raster/PDF rendering commands."
+                ));
+            };
+            let name = subcommand.get_name();
+            if !matches!(name, "render" | "batch" | "mmdc") {
+                return Some(format!(
+                    "`{argument}` was removed. Encoding budgets apply only to raster/PDF rendering commands, not `{name}`."
+                ));
+            }
+            if subcommand
+                .get_arguments()
+                .any(|argument| argument.get_long() == Some("jobs"))
+            {
+                "`--resource-limit max_scheduling_weight_bytes=BYTES` for raster/PDF work and `--jobs` for Markdown chart concurrency"
+            } else {
+                "`--resource-limit max_scheduling_weight_bytes=BYTES` for raster/PDF rendering"
+            }
+        }
+        _ => return None,
+    };
+
+    Some(format!("`{argument}` was removed. Use {replacement}."))
 }
 
 // Flags from the historical root-level renderer that are NOT already intercepted by
@@ -721,7 +754,7 @@ fn report_error(error: CliError, stderr: &SharedWriter, error_output: ErrorOutpu
         error,
         stderr,
         error_output,
-        #[cfg(all(feature = "markdown", any(feature = "svg", feature = "ascii")))]
+        #[cfg(feature = "markdown")]
         None,
     )
 }
@@ -730,9 +763,7 @@ fn report_error_with_control(
     error: CliError,
     stderr: &SharedWriter,
     _error_output: ErrorOutputMode,
-    #[cfg(all(feature = "markdown", any(feature = "svg", feature = "ascii")))] control: Option<
-        &merman::OperationControl,
-    >,
+    #[cfg(feature = "markdown")] control: Option<&merman::OperationControl>,
 ) -> ExitCode {
     if error.is_broken_stdout_pipe() {
         return ExitCode::SUCCESS;
@@ -754,14 +785,7 @@ fn report_error_with_control(
     #[cfg(feature = "markdown")]
     match &error {
         CliError::ChartFailures(errors) => {
-            return stream_error_bundle(
-                errors,
-                None,
-                exit_code,
-                stderr,
-                #[cfg(any(feature = "svg", feature = "ascii"))]
-                control,
-            );
+            return stream_error_bundle(errors, None, exit_code, stderr, control);
         }
         #[cfg(feature = "rustdoc")]
         CliError::RustdocStaleBundle(errors) => {
@@ -770,7 +794,6 @@ fn report_error_with_control(
                 Some("help: run 'merman-cli rustdoc build'"),
                 exit_code,
                 stderr,
-                #[cfg(any(feature = "svg", feature = "ascii"))]
                 control,
             );
         }
@@ -789,27 +812,46 @@ fn stream_error_bundle(
     trailer: Option<&str>,
     exit_code: ExitCode,
     stderr: &SharedWriter,
-    #[cfg(any(feature = "svg", feature = "ascii"))] control: Option<&merman::OperationControl>,
+    control: Option<&merman::OperationControl>,
 ) -> ExitCode {
-    for item in errors {
-        #[cfg(any(feature = "svg", feature = "ascii"))]
-        if let Some(control) = control
-            && let Err(cancelled) =
-                crate::operation::checkpoint(control, merman::OperationPhase::Emit)
-        {
-            let _ = stderr.with_writer(|stderr| writeln!(stderr, "{cancelled}"));
-            return cancelled.exit_code();
+    let result = stderr.with_writer(|stderr| {
+        let mut reported_primary = false;
+        for (index, item) in errors.iter().enumerate() {
+            if let Some(control) = control
+                && let Err(cancelled) = control.checkpoint_at(merman::OperationPhase::Emit)
+            {
+                let remaining = &errors[index..];
+                let mut omitted = remaining.len();
+                // A later failure may be the first one that explains the selected exit code.
+                if !reported_primary
+                    && let Some(primary) = remaining
+                        .iter()
+                        .find(|error| error.exit_code() == exit_code)
+                {
+                    writeln!(stderr, "{primary}")?;
+                    omitted -= 1;
+                }
+                if omitted > 0 {
+                    writeln!(
+                        stderr,
+                        "{omitted} additional failure(s) omitted ({})",
+                        cancelled.reason
+                    )?;
+                }
+                break;
+            }
+            writeln!(stderr, "{item}")?;
+            reported_primary |= item.exit_code() == exit_code;
         }
-        if let Err(source) = stderr.with_writer(|stderr| writeln!(stderr, "{item}")) {
-            return CliError::stream("stderr", source).exit_code();
+        if let Some(trailer) = trailer {
+            writeln!(stderr, "{trailer}")?;
         }
+        Ok(())
+    });
+    match result {
+        Ok(()) => exit_code,
+        Err(source) => CliError::stream("stderr", source).exit_code(),
     }
-    if let Some(trailer) = trailer
-        && let Err(source) = stderr.with_writer(|stderr| writeln!(stderr, "{trailer}"))
-    {
-        return CliError::stream("stderr", source).exit_code();
-    }
-    exit_code
 }
 
 fn exit_code_from_i32(exit_code: i32) -> ExitCode {
@@ -1216,37 +1258,75 @@ mod tests {
 
     #[test]
     fn superseded_resource_flags_report_their_replacements_on_stderr() {
-        for (flag, replacement) in [
-            ("--max-source-bytes", "max_source_bytes"),
-            (
-                "--encoding-parallel-budget-mib",
-                "max_scheduling_weight_bytes",
-            ),
-            (
-                "--encoding-memory-budget-mib",
-                "max_scheduling_weight_bytes",
-            ),
+        let flag = "--max-source-bytes";
+        let attached = format!("{flag}=4");
+        for args in [
+            &["parse", flag, "4"][..],
+            &["parse", attached.as_str()],
+            #[cfg(feature = "svg")]
+            &["-i", "-", attached.as_str()],
         ] {
-            let attached = format!("{flag}=4");
-            for args in [
-                &["parse", flag, "4"][..],
-                &["parse", attached.as_str()],
-                #[cfg(feature = "svg")]
-                &["-i", "-", attached.as_str()],
+            let (stdout, stdout_bytes) = capture();
+            let (stderr, stderr_bytes) = capture();
+            let app = CliApp {
+                process: snapshot(args, Ok(PathBuf::from(".")), true),
+                context: execution(io::empty(), stdout, stderr),
+            };
+            assert_eq!(app.execute(), ExitCode::from(2), "{args:?}");
+            assert!(bytes(&stdout_bytes).is_empty(), "{args:?}");
+            let stderr = bytes(&stderr_bytes);
+            assert!(
+                stderr.contains(&format!("`{flag}` was removed"))
+                    && stderr.contains("--resource-limit max_source_bytes=BYTES"),
+                "{args:?}: {stderr}"
+            );
+        }
+    }
+
+    #[test]
+    fn encoding_budget_migration_suggests_jobs_only_where_supported() {
+        for (command, accepts_encoding, accepts_jobs) in [
+            ("parse", false, false),
+            ("capabilities", false, false),
+            #[cfg(feature = "analysis")]
+            ("lint", false, false),
+            #[cfg(feature = "fixes")]
+            ("fix", false, false),
+            #[cfg(feature = "rustdoc")]
+            ("rustdoc", false, false),
+            #[cfg(feature = "shell-completions")]
+            ("completion", false, false),
+            #[cfg(any(feature = "svg", feature = "ascii"))]
+            ("theme", false, false),
+            #[cfg(any(feature = "svg", feature = "ascii"))]
+            ("render", true, false),
+            #[cfg(feature = "markdown")]
+            ("batch", true, cfg!(feature = "parallel-markdown")),
+            #[cfg(feature = "svg")]
+            ("mmdc", true, cfg!(feature = "parallel-markdown")),
+        ] {
+            for flag in [
+                "--encoding-parallel-budget-mib",
+                "--encoding-memory-budget-mib",
             ] {
-                let (stdout, stdout_bytes) = capture();
-                let (stderr, stderr_bytes) = capture();
-                let app = CliApp {
-                    process: snapshot(args, Ok(PathBuf::from(".")), true),
-                    context: execution(io::empty(), stdout, stderr),
-                };
-                assert_eq!(app.execute(), ExitCode::from(2), "{args:?}");
-                assert!(bytes(&stdout_bytes).is_empty(), "{args:?}");
-                let stderr = bytes(&stderr_bytes);
+                let args = ["merman-cli", command, flag, "4"].map(OsString::from);
+                let stderr = parse_cli(&args, false).unwrap_err().to_string();
                 assert!(
-                    stderr.contains(&format!("`{flag}` was removed"))
-                        && stderr.contains(&format!("--resource-limit {replacement}=BYTES")),
-                    "{args:?}: {stderr}"
+                    stderr.contains(&format!("`{flag}` was removed")),
+                    "{stderr}"
+                );
+                assert_eq!(
+                    stderr.contains("max_scheduling_weight_bytes=BYTES"),
+                    accepts_encoding,
+                    "{stderr}"
+                );
+                if !accepts_encoding {
+                    assert!(stderr.contains(&format!("not `{command}`")), "{stderr}");
+                }
+                assert_eq!(
+                    stderr.contains("`--jobs`"),
+                    accepts_jobs,
+                    "{command}: {stderr}"
                 );
             }
         }
@@ -1261,6 +1341,77 @@ mod tests {
             RawCommand::Parse(args)
                 if args.input.as_deref() == Some(std::path::Path::new("--max-source-bytes"))
         ));
+    }
+
+    #[cfg(feature = "markdown")]
+    #[test]
+    fn expired_deadline_reports_the_failure_that_determined_the_exit_code() {
+        let (stderr, stderr_bytes) = capture();
+        let error = CliError::ChartFailures(vec![
+            CliError::NoDiagram,
+            CliError::Io(io::Error::other("chart write failed")),
+            CliError::InvalidInput("incompatible chart settings".to_owned()),
+        ]);
+        let control = merman::OperationControl::new().with_deadline(std::time::Duration::ZERO);
+
+        let status =
+            report_error_with_control(error, &stderr, ErrorOutputMode::Human, Some(&control));
+
+        assert_eq!(status, ExitCode::from(3));
+        assert_eq!(
+            bytes(&stderr_bytes),
+            "I/O error: chart write failed\n2 additional failure(s) omitted (deadline_exceeded)\n"
+        );
+    }
+
+    #[cfg(feature = "markdown")]
+    #[test]
+    fn deadline_during_reporting_keeps_the_primary_diagnostic_and_counts_remaining_failures() {
+        struct ExpireOnWrite {
+            writer: CaptureWriter,
+            control: Option<merman::OperationControl>,
+        }
+
+        impl Write for ExpireOnWrite {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if let Some(control) = self.control.take() {
+                    assert!(control.set_deadline(std::time::Duration::ZERO));
+                }
+                self.writer.write(bytes)
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                self.writer.flush()
+            }
+        }
+
+        for (first_error, expected) in [
+            (
+                CliError::NoDiagram,
+                "No Mermaid diagram detected\nI/O error: chart write failed\n1 additional failure(s) omitted (deadline_exceeded)\n",
+            ),
+            (
+                CliError::Io(io::Error::other("first chart write failed")),
+                "I/O error: first chart write failed\n2 additional failure(s) omitted (deadline_exceeded)\n",
+            ),
+        ] {
+            let buffer = Arc::new(Mutex::new(Vec::new()));
+            let control = merman::OperationControl::new();
+            let stderr = SharedWriter::new(ExpireOnWrite {
+                writer: CaptureWriter(Arc::clone(&buffer)),
+                control: Some(control.clone()),
+            });
+            let error = CliError::ChartFailures(vec![
+                first_error,
+                CliError::InvalidInput("incompatible chart settings".to_owned()),
+                CliError::Io(io::Error::other("chart write failed")),
+            ]);
+            let status =
+                report_error_with_control(error, &stderr, ErrorOutputMode::Human, Some(&control));
+
+            assert_eq!(status, ExitCode::from(3));
+            assert_eq!(bytes(&buffer), expected);
+        }
     }
 
     #[cfg(feature = "svg")]

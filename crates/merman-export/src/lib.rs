@@ -27,6 +27,20 @@ to share Merman's SVG parser types."
     )
 ))]
 mod font_selection;
+#[cfg(any(
+    feature = "native-fonts",
+    all(
+        feature = "system-fonts",
+        not(target_family = "wasm"),
+        any(
+            feature = "png",
+            feature = "jpeg",
+            feature = "pdf",
+            feature = "outlined-svg"
+        )
+    )
+))]
+mod font_source;
 #[cfg(all(
     feature = "experimental-system-font-query",
     not(target_family = "wasm")
@@ -90,7 +104,7 @@ pub mod resource_metadata;
     feature = "pdf",
     feature = "outlined-svg"
 ))]
-use font_environment::{ExportFontEnvironment, ExportFontPlanSeed};
+use font_environment::ExportFontPlanSeed;
 #[cfg(any(
     feature = "png",
     feature = "jpeg",
@@ -106,6 +120,13 @@ pub use font_environment::{ExportFontMode, ExportFontPlan};
     feature = "outlined-svg"
 ))]
 mod conversion;
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
+pub use conversion::{EmbeddedDataPlan, plan_embedded_data_controlled};
 #[cfg(any(
     feature = "png",
     feature = "jpeg",
@@ -651,27 +672,71 @@ impl<'a> SvgExportFonts<'a> {
         export_checkpoint(control)?;
         let plan = match self {
             Self::Retained(svg) if needs_fonts => {
-                ExportFontEnvironment::from_svg(svg)?.install(options)
+                return ConfiguredExportFonts::from_retained(svg, options, control);
             }
             #[cfg(feature = "native-fonts")]
             Self::Context(context) => {
-                return ConfiguredExportFonts::from_context(context.clone(), options, control);
+                return ConfiguredExportFonts::from_context(
+                    context.clone(),
+                    options,
+                    control,
+                    ExportFontMode::NativeContext,
+                );
             }
             #[cfg(feature = "native-fonts")]
             Self::Deferred(load) => match load(needs_fonts, control)? {
                 Some(context) => {
-                    return ConfiguredExportFonts::from_context(context, options, control);
+                    return ConfiguredExportFonts::from_context(
+                        context,
+                        options,
+                        control,
+                        ExportFontMode::NativeContext,
+                    );
                 }
                 None if needs_fonts => return Err(ExportError::FontSourceUnavailable),
-                None => ExportFontEnvironment::fontless_plan(options),
+                None => ExportFontPlanSeed::fontless(options),
             },
-            Self::Retained(_) => ExportFontEnvironment::fontless_plan(options),
+            Self::Retained(_) => ExportFontPlanSeed::fontless(options),
         };
         Ok(ConfiguredExportFonts {
             plan,
             #[cfg(feature = "native-fonts")]
             context: None,
         })
+    }
+}
+
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
+impl ConfiguredExportFonts {
+    fn from_retained(
+        svg: &ResvgCompatibleSvg,
+        options: &mut usvg::Options<'_>,
+        control: &OperationControl,
+    ) -> Result<Self> {
+        #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+        {
+            font_environment::require_system_fonts(svg.font_catalog(), svg.font_source_policy())?;
+            #[cfg(feature = "native-fonts")]
+            {
+                let context = font_environment::retained_system_context(control)?;
+                Self::from_context(context, options, control, ExportFontMode::SystemOnly)
+            }
+            #[cfg(not(feature = "native-fonts"))]
+            {
+                let plan = font_environment::retained_system_environment(control)?.install(options);
+                Ok(Self { plan })
+            }
+        }
+        #[cfg(not(all(feature = "system-fonts", not(target_family = "wasm"))))]
+        {
+            let _ = (svg, options, control);
+            Err(ExportError::FontSourceUnavailable)
+        }
     }
 }
 
@@ -689,11 +754,12 @@ impl ConfiguredExportFonts {
         context: NativeFontContext,
         options: &mut usvg::Options<'_>,
         control: &OperationControl,
+        mode: ExportFontMode,
     ) -> Result<Self> {
         context.check()?;
         let observer = context.apply_to_usvg_options_for_export(options, control);
         Ok(Self {
-            plan: ExportFontPlanSeed::from_native_context(&context, observer),
+            plan: ExportFontPlanSeed::from_context(&context, observer, mode),
             context: Some(context),
         })
     }

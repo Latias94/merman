@@ -248,21 +248,13 @@ fn execute_graphical_with_pipeline(
                     stderr,
                 );
                 #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
-                {
-                    #[cfg(feature = "outlined-svg")]
-                    let is_outlined =
-                        matches!(prepared.output, PreparedGraphicalOutput::OutlinedSvg { .. });
-                    #[cfg(not(feature = "outlined-svg"))]
-                    let is_outlined = false;
-                    if !is_outlined {
-                        permit.reserve_phase(
-                            prepared
-                                .admission
-                                .post_svg_weight(document.svg().len(), false)?,
-                            control,
-                        )?;
-                    }
-                }
+                reserve_encoded_preparation(
+                    prepared,
+                    document.sealed_svg(),
+                    false,
+                    &mut permit,
+                    control,
+                )?;
             }
             match (&prepared.output, output) {
                 (PreparedGraphicalOutput::Svg, merman::RenderOutput::Svg(Some(svg))) => {
@@ -512,12 +504,7 @@ fn execute_graphical_with_pipeline(
             let svg = pipeline
                 .process_resvg_compatible(source, &session)
                 .map_err(merman::RenderError::from)?;
-            permit.reserve_phase(
-                prepared
-                    .admission
-                    .post_svg_weight(svg.as_str().len(), true)?,
-                control,
-            )?;
+            reserve_encoded_preparation(prepared, &svg, true, &mut permit, control)?;
             execute_raw_svg(
                 prepared,
                 raw.fonts.as_ref(),
@@ -534,6 +521,28 @@ fn execute_graphical_with_pipeline(
         output,
         _permit: permit,
     })
+}
+
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+fn reserve_encoded_preparation(
+    prepared: &PreparedGraphicalRender,
+    svg: &merman::svg::ResvgCompatibleSvg,
+    raw_svg: bool,
+    permit: &mut super::admission::BackendPermit,
+    control: &merman::OperationControl,
+) -> Result<(), CliError> {
+    let Some(image_limit) = prepared.output.encoded_image_limit() else {
+        return Ok(());
+    };
+    let svg_bytes = svg.as_str().len();
+    let admission = &prepared.admission;
+    permit.reserve_phase(admission.post_svg_weight(svg_bytes, raw_svg)?, control)?;
+    let data = merman::svg::export::plan_embedded_data_controlled(svg, image_limit, control)
+        .map_err(merman::RenderError::from)?;
+    permit.reserve_phase(
+        admission.encoded_preparation_weight(svg_bytes, raw_svg, data)?,
+        control,
+    )
 }
 
 #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]

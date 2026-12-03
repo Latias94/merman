@@ -287,6 +287,23 @@ class CliProcessMatrixTests(unittest.TestCase):
         self.assertIsNone(raised.exception.returncode)
         self.assertIn("timed out", str(raised.exception))
         self.assertIn(str(matrix.CASE_TIMEOUT_SECONDS), str(raised.exception))
+        self.assertIn(matrix.ProcessCleanup.UNCONFIRMED.value, str(raised.exception))
+
+    def test_timeout_reports_the_confirmed_cleanup_scope(self) -> None:
+        profile = matrix.PROFILE_CASES[0]
+        for cleanup in matrix.ProcessCleanup:
+            with self.subTest(cleanup=cleanup):
+                timeout = subprocess.TimeoutExpired("cargo", 1)
+                process = mock.Mock(pid=91)
+                process.wait.side_effect = timeout
+                with (
+                    mock.patch.object(matrix.subprocess, "Popen", return_value=process),
+                    mock.patch.object(matrix, "_terminate_process_tree", return_value=cleanup),
+                    self.assertRaises(matrix.ProcessMatrixError) as raised,
+                ):
+                    matrix.run_process_matrix(environment={}, profiles=(profile,))
+                self.assertIs(raised.exception.__cause__, timeout)
+                self.assertTrue(str(raised.exception).endswith(cleanup.value))
 
     @unittest.skipUnless(os.name == "posix", "process-group assertion is POSIX-specific")
     def test_timeout_runner_creates_and_terminates_an_isolated_process_group(self) -> None:
@@ -312,7 +329,7 @@ class CliProcessMatrixTests(unittest.TestCase):
             mock.patch.object(matrix, "TERMINATION_GRACE_SECONDS", 0.0),
             mock.patch.object(matrix.os, "killpg") as kill_group,
         ):
-            matrix._terminate_process_tree(process)
+            self.assertIs(matrix._terminate_process_tree(process), matrix.ProcessCleanup.TREE)
 
         self.assertEqual(
             kill_group.call_args_list,
@@ -327,7 +344,8 @@ class CliProcessMatrixTests(unittest.TestCase):
         process = mock.Mock(pid=91)
         process.poll.return_value = 0
         with mock.patch.object(matrix.subprocess, "run") as run:
-            matrix._terminate_windows_process_tree(process)
+            run.return_value.returncode = 0
+            self.assertIs(matrix._terminate_windows_process_tree(process), matrix.ProcessCleanup.TREE)
 
         run.assert_called_once_with(
             ["taskkill", "/PID", "91", "/T", "/F"],
@@ -336,6 +354,50 @@ class CliProcessMatrixTests(unittest.TestCase):
             stderr=subprocess.DEVNULL,
             timeout=matrix.TERMINATION_GRACE_SECONDS,
         )
+        process.kill.assert_not_called()
+        process.wait.assert_called_once_with(timeout=matrix.TERMINATION_GRACE_SECONDS)
+
+    def test_windows_cleanup_falls_back_after_taskkill_failure(self) -> None:
+        for result, side_effect in (
+            (subprocess.CompletedProcess([], 1), None),
+            (None, OSError("taskkill unavailable")),
+            (None, subprocess.TimeoutExpired("taskkill", 1)),
+        ):
+            for alive in (True, False):
+                with self.subTest(result=result, side_effect=side_effect, alive=alive):
+                    process = mock.Mock(pid=91)
+                    process.poll.return_value = None if alive else 0
+                    with mock.patch.object(matrix.subprocess, "run", return_value=result, side_effect=side_effect):
+                        self.assertIs(matrix._terminate_windows_process_tree(process), matrix.ProcessCleanup.ROOT)
+                    self.assertEqual(process.kill.call_count, int(alive))
+                    process.wait.assert_called_once_with(timeout=matrix.TERMINATION_GRACE_SECONDS)
+
+    def test_windows_cleanup_bounds_wait_after_successful_taskkill(self) -> None:
+        process = mock.Mock(pid=91)
+        process.poll.return_value = None
+        process.wait.side_effect = [subprocess.TimeoutExpired("cargo", 1), 0]
+        with mock.patch.object(matrix.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)):
+            self.assertIs(matrix._terminate_windows_process_tree(process), matrix.ProcessCleanup.ROOT)
+        process.kill.assert_called_once_with()
+        self.assertEqual(process.wait.call_args_list, [mock.call(timeout=matrix.TERMINATION_GRACE_SECONDS)] * 2)
+
+    def test_windows_cleanup_failure_preserves_the_original_case_timeout(self) -> None:
+        for cleanup_error in (OSError("wait failed"), subprocess.TimeoutExpired("cleanup", 1)):
+            with self.subTest(cleanup_error=cleanup_error):
+                timeout = subprocess.TimeoutExpired("cargo", 1)
+                process = mock.Mock(pid=91)
+                process.wait.side_effect = [timeout, cleanup_error]
+                process.poll.return_value = None
+                process.kill.side_effect = OSError("kill failed")
+                with (
+                    mock.patch.object(matrix, "_terminate_process_tree", matrix._terminate_windows_process_tree),
+                    mock.patch.object(matrix.subprocess, "Popen", return_value=process),
+                    mock.patch.object(matrix.subprocess, "run", side_effect=OSError("taskkill missing")),
+                    self.assertRaises(subprocess.TimeoutExpired) as raised,
+                ):
+                    matrix.run_case_subprocess(["cargo"], cwd=Path.cwd(), env={}, timeout=1)
+                self.assertIs(raised.exception, timeout)
+                self.assertIs(timeout.process_cleanup, matrix.ProcessCleanup.UNCONFIRMED)
 
     def test_main_preserves_a_valid_failing_exit_code_and_prints_the_case(
         self,

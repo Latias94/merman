@@ -629,6 +629,7 @@ pub(super) fn svg_usvg_options(metadata: &RootSvgMetadata) -> usvg::Options<'sta
 
 pub(super) fn svg_usvg_limits(
     embedded_image_limit: crate::EmbeddedImageLimit,
+    control: &OperationControl,
 ) -> usvg::ParseLimits {
     let per_image = embedded_image_limit
         .max_bytes_per_image
@@ -646,6 +647,10 @@ pub(super) fn svg_usvg_limits(
     limits.max_embedded_image_bytes = per_image;
     limits.max_total_embedded_image_bytes = total;
     limits.max_svgz_bytes = max_svgz_bytes;
+    let control = control.clone();
+    limits.should_continue = Some(std::sync::Arc::new(move || {
+        export_checkpoint(&control).is_ok()
+    }));
     limits
 }
 

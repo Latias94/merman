@@ -21,7 +21,14 @@ use merman_core::{
 };
 #[cfg(feature = "compat-json")]
 use merman_model::presentation::PresentationMetadata;
-use merman_model::{MermaidConfig, SemanticMetadata, warnings::DiagramWarningFact};
+use merman_model::resources::{
+    InputResourceLimitExceeded, InputResourceLimitId, InputResourcePolicy,
+    model_complexity_from_semantic_model,
+};
+use merman_model::{
+    MermaidConfig, OperationControl, OperationControlResult, OperationLedgerError, OperationPhase,
+    SemanticMetadata, warnings::DiagramWarningFact,
+};
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::panic::{self, AssertUnwindSafe};
@@ -83,7 +90,7 @@ pub struct AnalysisSnapshotPolicy {
     pub site_config: Option<MermaidConfig>,
     /// Deterministic or host-backed runtime values used during parsing.
     pub runtime_policy: merman_model::runtime::RuntimePolicy,
-    /// Deterministic admission budgets enforced before parser-owned work begins.
+    /// Deterministic admission budgets for the host document and its diagram models.
     pub resources: AnalysisResourceLimits,
 }
 
@@ -92,6 +99,7 @@ pub struct AnalysisSnapshotPolicy {
 pub struct AnalysisResourceLimits {
     max_source_bytes: Option<usize>,
     max_document_diagrams: Option<usize>,
+    input_policy: Option<InputResourcePolicy>,
 }
 
 impl AnalysisResourceLimits {
@@ -237,8 +245,18 @@ impl AnalysisOptions {
         )
     }
 
+    /// Overrides the whole source document's byte ceiling. `None` clears it.
     pub fn with_max_source_bytes(mut self, max_source_bytes: Option<usize>) -> Self {
         self.snapshot.resources.max_source_bytes = max_source_bytes;
+        self
+    }
+
+    /// Sets the whole source document's byte ceiling and each diagram's model ceilings.
+    /// Call [`Self::with_max_source_bytes`] afterward to override the document byte ceiling.
+    pub fn with_resource_policy(mut self, policy: InputResourcePolicy) -> Self {
+        self.snapshot.resources.max_source_bytes =
+            policy.value(InputResourceLimitId::MaxSourceBytes);
+        self.snapshot.resources.input_policy = Some(policy);
         self
     }
 
@@ -343,8 +361,8 @@ impl AnalysisBackend {
         &self,
         source: &str,
         mode: CaptureMode,
-        control: &merman_model::OperationControl,
-    ) -> merman_model::OperationControlResult<DiagramAnalysisEvidence> {
+        control: &OperationControl,
+    ) -> OperationControlResult<DiagramAnalysisEvidence> {
         match self {
             Self::Semantic(parser) => match mode {
                 CaptureMode::DiagnosticsOnly => {
@@ -354,11 +372,13 @@ impl AnalysisBackend {
                     parser.capture_diagram_snapshot_controlled_sync(source, control)
                 }
             }
-            .map(DiagramAnalysisEvidence::from_semantic_capture),
+            .and_then(|capture| DiagramAnalysisEvidence::from_semantic_capture(capture, control)),
             #[cfg(feature = "compat-json")]
             Self::Custom(engine) => engine
                 .capture_diagram_snapshot_controlled_sync(source, control)
-                .map(DiagramAnalysisEvidence::from_mermaid_capture),
+                .and_then(|capture| {
+                    DiagramAnalysisEvidence::from_mermaid_capture(capture, control)
+                }),
         }
     }
 
@@ -662,9 +682,16 @@ impl Analyzer {
                 source_config: SourceConfigEvidence::default(),
             });
         }
+        let control = cancellation.operation_control();
+        let configured_control;
+        let control = if let Some(policy) = self.options.resource_limits().input_policy {
+            configured_control = control.clone().with_input_resource_policy(policy);
+            &configured_control
+        } else {
+            control
+        };
         let parse_result = panic::catch_unwind(AssertUnwindSafe(|| {
-            self.backend
-                .capture(source, mode, cancellation.operation_control())
+            self.backend.capture(source, mode, control)
         }));
         let evidence = match parse_result {
             Err(panic_payload) => DiagramAnalysisEvidence::Panic {
@@ -1068,8 +1095,11 @@ enum DiagramAnalysisEvidence {
 }
 
 impl DiagramAnalysisEvidence {
-    fn from_semantic_capture(capture: SemanticSnapshotCapture) -> Self {
-        match capture {
+    fn from_semantic_capture(
+        capture: SemanticSnapshotCapture,
+        control: &OperationControl,
+    ) -> OperationControlResult<Self> {
+        Ok(match capture {
             SemanticSnapshotCapture::Snapshot(snapshot) => {
                 let (metadata, outcome, editor_facts, source_config) =
                     snapshot.into_parts_with_source_config();
@@ -1077,6 +1107,13 @@ impl DiagramAnalysisEvidence {
                 let mut editor_facts = available_editor_facts(editor_facts);
                 match outcome {
                     SemanticParseOutcome::Parsed(model) => {
+                        if let Some(policy) = control.input_resource_policy()
+                            && let Err(error) = policy.check_model_complexity(
+                                model_complexity_from_semantic_model(&model),
+                            )
+                        {
+                            return Self::model_limit_error(error, source_config, control);
+                        }
                         let mut warning_facts = model.into_warning_facts();
                         if let Some(facts) = &mut editor_facts {
                             warning_facts.append(&mut facts.warning_facts);
@@ -1116,24 +1153,43 @@ impl DiagramAnalysisEvidence {
                 metadata: None,
                 source_config,
             },
-        }
+        })
     }
 
     #[cfg(feature = "compat-json")]
-    fn from_mermaid_capture(capture: DiagramSnapshotCapture) -> Self {
-        match capture {
+    fn from_mermaid_capture(
+        capture: DiagramSnapshotCapture,
+        control: &OperationControl,
+    ) -> OperationControlResult<Self> {
+        use merman_model::resources::ModelComplexity;
+
+        Ok(match capture {
             DiagramSnapshotCapture::Snapshot(Some(snapshot)) => {
                 let (metadata, outcome, editor_facts, source_config) =
                     snapshot.into_parts_with_source_config();
                 let metadata = metadata.into();
                 let editor_facts = available_editor_facts(editor_facts);
                 match outcome {
-                    DiagramParseOutcome::Parsed { warning_facts, .. } => Self::Parsed {
-                        metadata,
+                    DiagramParseOutcome::Parsed {
+                        model,
                         warning_facts,
-                        editor_facts,
-                        source_config,
-                    },
+                    } => {
+                        if let Some(policy) = control.input_resource_policy() {
+                            let complexity = ModelComplexity::try_from_json_with_checkpoint(
+                                model.as_value(),
+                                |_| control.checkpoint_at(OperationPhase::Semantic),
+                            )?;
+                            if let Err(error) = policy.check_model_complexity(complexity) {
+                                return Self::model_limit_error(error, source_config, control);
+                            }
+                        }
+                        Self::Parsed {
+                            metadata,
+                            warning_facts,
+                            editor_facts,
+                            source_config,
+                        }
+                    }
                     DiagramParseOutcome::Failed(error) => Self::ParseFailed {
                         metadata,
                         error,
@@ -1165,6 +1221,20 @@ impl DiagramAnalysisEvidence {
                 metadata: None,
                 source_config,
             },
+        })
+    }
+
+    fn model_limit_error(
+        error: InputResourceLimitExceeded,
+        source_config: SourceConfigEvidence,
+        control: &OperationControl,
+    ) -> OperationControlResult<Self> {
+        match control.terminate_input_resource_limit(OperationPhase::Semantic, error) {
+            OperationLedgerError::Cancelled(cancelled) => Err(cancelled),
+            terminal => Ok(Self::OperationError {
+                error: CoreError::OperationResourceTerminal(terminal),
+                source_config,
+            }),
         }
     }
 

@@ -4,7 +4,6 @@ use merman::{OperationControl, OperationPhase};
 use merman_fs_tx::engine::{TargetGeneration, TransactionError};
 use merman_fs_tx::same_file;
 use sha2::{Digest as _, Sha256};
-use std::fs::File;
 use std::io::{self, Read};
 use std::path::Path;
 
@@ -15,6 +14,40 @@ pub(crate) struct TargetObservation {
     pub(crate) captured_bytes: Option<Vec<u8>>,
 }
 
+pub(crate) enum StaleObservation {
+    Missing,
+    Retained(String),
+    Approved(TargetGeneration),
+}
+
+pub(crate) fn observe_stale_target(
+    path: &Path,
+    generation: TargetGeneration,
+    expected_sha256: [u8; 32],
+    expected_bytes: Option<u64>,
+    backup_bytes: &mut CheckedBytes,
+    control: &OperationControl,
+) -> Result<StaleObservation, CliError> {
+    let Some(length) = inspect_target_length(path, &generation, control)? else {
+        return Ok(StaleObservation::Missing);
+    };
+    if let Some(expected) = expected_bytes
+        && length != expected
+    {
+        return Ok(StaleObservation::Retained(format!(
+            "byte length {length} does not match the {expected} bytes in the prior generation manifest"
+        )));
+    }
+    let observation = observe_existing_target(path, generation, length, None, control, |_| {})?;
+    if observation.generation.pinned_sha256() != Some(expected_sha256) {
+        return Ok(StaleObservation::Retained(
+            "SHA-256 does not match the prior generation manifest".to_string(),
+        ));
+    }
+    backup_bytes.try_add(length)?;
+    Ok(StaleObservation::Approved(observation.generation))
+}
+
 pub(crate) fn observe_target(
     path: &Path,
     generation: TargetGeneration,
@@ -23,6 +56,28 @@ pub(crate) fn observe_target(
     control: &OperationControl,
     visit_chunk: impl FnMut(&[u8]),
 ) -> Result<TargetObservation, CliError> {
+    let Some(length) = inspect_target_length(path, &generation, control)? else {
+        return Ok(TargetObservation {
+            generation,
+            captured_bytes: None,
+        });
+    };
+    backup_bytes.try_add(length)?;
+    observe_existing_target(
+        path,
+        generation,
+        length,
+        capture_limit,
+        control,
+        visit_chunk,
+    )
+}
+
+fn inspect_target_length(
+    path: &Path,
+    generation: &TargetGeneration,
+    control: &OperationControl,
+) -> Result<Option<u64>, CliError> {
     checkpoint(control)?;
     let metadata = std::fs::symlink_metadata(path);
     checkpoint(control)?;
@@ -30,10 +85,7 @@ pub(crate) fn observe_target(
         Ok(metadata) => metadata,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
             if generation.matches_identity(None) {
-                return Ok(TargetObservation {
-                    generation,
-                    captured_bytes: None,
-                });
+                return Ok(None);
             }
             return Err(changed(path, "managed target disappeared after preflight"));
         }
@@ -45,8 +97,17 @@ pub(crate) fn observe_target(
             "managed target is a symlink or non-regular file",
         ));
     }
-    let length = metadata.len();
-    backup_bytes.try_add(length)?;
+    Ok(Some(metadata.len()))
+}
+
+fn observe_existing_target(
+    path: &Path,
+    generation: TargetGeneration,
+    length: u64,
+    capture_limit: Option<usize>,
+    control: &OperationControl,
+    visit_chunk: impl FnMut(&[u8]),
+) -> Result<TargetObservation, CliError> {
     let captured_bytes = capture_limit
         .map(|limit| {
             let capacity = usize::try_from(length)
@@ -62,21 +123,22 @@ pub(crate) fn observe_target(
         .transpose()?;
     checkpoint(control)?;
 
-    let file = File::open(path).map_err(|source| io_error(path, "open managed target", source))?;
+    let file = merman_fs_tx::identity::open_file_nonblocking(path)
+        .map_err(|source| io_error(path, "open managed target", source))?;
     let opened_metadata = file
         .metadata()
         .map_err(|source| io_error(path, "inspect opened managed target", source))?;
-    let identity = file
-        .try_clone()
-        .and_then(same_file::Handle::from_file)
-        .map_err(|source| io_error(path, "inspect opened managed target identity", source))?;
-    checkpoint(control)?;
     if !opened_metadata.is_file() || opened_metadata.len() != length {
         return Err(changed(
             path,
             "managed target type or length changed at open",
         ));
     }
+    let identity = file
+        .try_clone()
+        .and_then(same_file::Handle::from_file)
+        .map_err(|source| io_error(path, "inspect opened managed target identity", source))?;
+    checkpoint(control)?;
     if !generation.matches_identity(Some(&identity)) {
         return Err(changed(
             path,
@@ -94,7 +156,7 @@ pub(crate) fn observe_target(
             "managed target type or length changed while reading",
         ));
     }
-    let final_identity = same_file::Handle::from_path(path)
+    let final_identity = super::checked_file_identity(path, false)
         .map_err(|source| io_error(path, "reinspect managed target identity", source))?;
     checkpoint(control)?;
     if !generation.matches_identity(Some(&final_identity)) {
@@ -195,6 +257,75 @@ fn io_error(path: &Path, operation: &'static str, source: io::Error) -> CliError
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stale_file_only_debits_backup_bytes_after_matching_the_manifest() {
+        use crate::resources::{ByteLedgerKind, ResolvedResourcePolicy};
+        use merman::model::resources::ResourceProfile;
+
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("stale.svg");
+        let payload = b"user edits";
+        std::fs::write(&path, payload).unwrap();
+        let identity =
+            std::sync::Arc::new(super::super::checked_file_identity(&path, false).unwrap());
+        let generation = TargetGeneration::from_preflight_identity(Some(identity));
+        let mut resources = ResolvedResourcePolicy::for_profile(ResourceProfile::Constrained);
+        let length = payload.len() as u64;
+        resources
+            .apply_override("max_staged_bytes", length - 1)
+            .unwrap();
+        let mut ledger = resources.checked_bytes(ByteLedgerKind::StagedOutput);
+        let control = OperationControl::new();
+        let expected = Sha256::digest(payload).into();
+        for (sha256, bytes, diagnostic) in [
+            (expected, Some(length - 1), "byte length"),
+            ([0; 32], Some(length), "SHA-256"),
+            ([0; 32], None, "SHA-256"),
+        ] {
+            let observation = observe_stale_target(
+                &path,
+                generation.clone(),
+                sha256,
+                bytes,
+                &mut ledger,
+                &control,
+            )
+            .unwrap();
+            assert!(
+                matches!(observation, StaleObservation::Retained(reason) if reason.contains(diagnostic))
+            );
+            assert_eq!(ledger.used(), 0);
+        }
+        let result = observe_stale_target(
+            &path,
+            generation.clone(),
+            expected,
+            Some(length),
+            &mut ledger,
+            &control,
+        );
+        assert!(matches!(result, Err(error) if error.to_string().contains("max_staged_bytes")));
+        assert_eq!(ledger.used(), 0);
+
+        resources
+            .apply_override("max_staged_bytes", length)
+            .unwrap();
+        let mut ledger = resources.checked_bytes(ByteLedgerKind::StagedOutput);
+        let result = observe_stale_target(
+            &path,
+            generation,
+            expected,
+            Some(length),
+            &mut ledger,
+            &control,
+        )
+        .unwrap();
+        assert!(
+            matches!(result, StaleObservation::Approved(approved) if approved.pinned_sha256() == Some(expected))
+        );
+        assert_eq!(ledger.used(), length);
+    }
 
     #[test]
     fn target_observation_checks_cancellation_during_data_and_eof_probe() {

@@ -101,6 +101,15 @@ fn markdown_backup_budget_rejects_aggregate_existing_outputs_for_both_dialects()
         let mut args = command.to_vec();
         args.extend(["--resource-limit", "max_staged_bytes=65536", "--quiet"]);
         assert_success(&run_in(temp.path(), &args));
+        let wire = manifest(&root.join(manifest_name));
+        if command[0] == "mmdc" {
+            assert_eq!(wire["version"], 2);
+            assert!(wire.get("artifact_sha256").is_none() && wire.get("artifact_bytes").is_none());
+        } else {
+            assert_eq!(wire["version"], 3);
+            assert_eq!(wire["artifact_sha256"].as_array().unwrap().len(), 2);
+            assert_eq!(wire["artifact_bytes"].as_array().unwrap().len(), 2);
+        }
 
         let targets = [
             ("input.md", vec![b'd'; 40 * 1024]),
@@ -131,7 +140,7 @@ fn native_batch_backup_budget_includes_deleted_stale_artifacts() {
     let input = temp.path().join("input.md");
     fs::write(&input, TWO_CHARTS).unwrap();
     let root = temp.path().join("out");
-    let args = [
+    let mut args = [
         "batch",
         "input.md",
         "--output-dir",
@@ -143,10 +152,20 @@ fn native_batch_backup_budget_includes_deleted_stale_artifacts() {
     assert_success(&run_in(temp.path(), &args));
 
     let stale = root.join("input-2.svg");
-    let old = vec![b's'; 80 * 1024];
-    fs::write(&stale, &old).unwrap();
+    let old = fs::read(&stale).unwrap();
     let manifest = root.join(".merman-manifest.json");
     let previous = fs::read(&manifest).unwrap();
+    let backup_bytes = [
+        "input.md",
+        "input-1.svg",
+        "input-2.svg",
+        ".merman-manifest.json",
+    ]
+    .iter()
+    .map(|name| fs::metadata(root.join(name)).unwrap().len())
+    .sum::<u64>();
+    let reduced_limit = format!("max_staged_bytes={}", backup_bytes - 1);
+    args[5] = &reduced_limit;
     fs::write(&input, "# No charts\n").unwrap();
     let failure = run_in(temp.path(), &args);
     assert_eq!(exit_code(&failure), 1, "{}", stderr(&failure));

@@ -154,3 +154,71 @@ fn rejection_accessors_preserve_the_typed_limit_and_payload() {
     let payload = rejection.into_payload();
     assert!(!payload.diagnostics.is_empty());
 }
+
+#[test]
+fn input_resource_policy_sets_the_source_limit_and_allows_the_legacy_override() {
+    use merman_model::resources::{InputResourceLimitId, InputResourcePolicy, ResourceProfile};
+
+    let policy = InputResourcePolicy::for_profile(ResourceProfile::Constrained)
+        .with_limit(InputResourceLimitId::MaxSourceBytes, 2)
+        .unwrap();
+    let options = AnalysisOptions::default()
+        .with_max_document_diagrams(Some(3))
+        .with_resource_policy(policy);
+    assert_eq!(options.max_source_bytes(), Some(2));
+    assert_eq!(options.max_document_diagrams(), Some(3));
+
+    for (source_ceiling, expected) in [(Some(2), Some(2)), (Some(0), Some(0)), (None, None)] {
+        let analyzer =
+            Analyzer::with_options(options.clone().with_max_source_bytes(source_ceiling));
+        let capture = analyzer.analyze_generation("abc");
+        assert_eq!(
+            capture
+                .rejection()
+                .map(|error| error.resource_limit().maximum()),
+            expected,
+        );
+    }
+}
+
+#[cfg(feature = "diagram-flowchart")]
+#[test]
+fn model_resource_policy_is_enforced_in_each_markdown_fence() {
+    use merman_analysis::{DiagnosticCategory, DiagramParseDisposition};
+    use merman_model::resources::{InputResourceLimitId, InputResourcePolicy, ResourceProfile};
+
+    let policy = InputResourcePolicy::for_profile(ResourceProfile::Constrained)
+        .with_limit(InputResourceLimitId::MaxModelItems, 1)
+        .unwrap();
+    let analyzer = Analyzer::with_options(AnalysisOptions::default().with_resource_policy(policy));
+    let descriptor = merman_analysis::source_descriptor_for_markdown_path(Some("example.md"));
+    let source: Arc<str> = Arc::from(concat!(
+        "```mermaid\nflowchart TD\nA --> B\n```\n\n",
+        "```mermaid\nflowchart TD\nA\n```\n",
+    ));
+    let cancellation = AnalysisCancellationToken::new();
+    let facts = analyzer
+        .analyze_source_facts_cancellable(source.clone(), descriptor.clone(), &cancellation)
+        .unwrap();
+    let diagnostics = analyzer
+        .analyze_source_cancellable(source, descriptor, &cancellation)
+        .unwrap();
+
+    assert_eq!(diagnostics.diagnostics, facts.diagnostics);
+    let [diagnostic] = facts.diagnostics.as_slice() else {
+        panic!(
+            "expected one model-limit diagnostic: {:?}",
+            facts.diagnostics
+        );
+    };
+    assert_eq!(diagnostic.category, DiagnosticCategory::Resource);
+    assert!(diagnostic.message.contains("max_model_items"));
+    let [oversized, accepted] = facts.diagrams.as_slice() else {
+        panic!("expected two diagram results");
+    };
+    assert_eq!(
+        oversized.parse_disposition,
+        DiagramParseDisposition::Unavailable
+    );
+    assert_eq!(accepted.parse_disposition, DiagramParseDisposition::Parsed);
+}

@@ -1,5 +1,5 @@
 use crate::cli::NativeThemeCliArgs;
-use crate::error::CliError;
+use crate::error::{CliError, InputRole};
 use crate::input::{InputLimit, InputReadError};
 use crate::invocation::ResolvedInput;
 use merman::theme::{BuiltinPreset, ThemeCompiler, ThemeError, ThemePrecedence, ThemeSelection};
@@ -118,6 +118,27 @@ fn invalid_document(error: ThemeError) -> CliError {
     CliError::InvalidInput(format!("invalid theme document {}", format_error(&error)))
 }
 
+fn write_invalid_document_json(
+    stdout: &SharedWriter,
+    message: String,
+    path: Option<&str>,
+    line: Option<usize>,
+    column: Option<usize>,
+) -> Result<i32, CliError> {
+    crate::diagnostics::write_json_stdout(
+        &serde_json::json!({
+            "ok": false,
+            "line": line,
+            "column": column,
+            "path": path,
+            "message": message,
+        }),
+        true,
+        stdout,
+    )?;
+    Ok(2)
+}
+
 fn read_document(
     path: Option<&Path>,
     stdin: &mut dyn Read,
@@ -221,12 +242,28 @@ pub(crate) fn export(
 pub(crate) fn check(args: ResolvedThemeCheck, context: &mut RunContext) -> Result<i32, CliError> {
     let control = context.operation_control().clone();
     let compiler = ThemeCompiler::new();
-    let document = read_document(
+    let document = match read_document(
         args.input.file(),
         context.stdin.as_mut(),
         &compiler,
         &control,
-    )?;
+    ) {
+        Ok(document) => document,
+        Err(CliError::Input {
+            role: InputRole::Auxiliary,
+            error,
+        }) if args.json && matches!(error.as_ref(), InputReadError::LimitExceeded { .. }) => {
+            crate::operation::checkpoint(&control, OperationPhase::Emit)?;
+            return write_invalid_document_json(
+                &context.stdout,
+                error.to_string(),
+                Some("."),
+                None,
+                None,
+            );
+        }
+        Err(error) => return Err(error),
+    };
     let resolved = compiler.parse_json(&document).and_then(|document| {
         let appearances = match args.appearance {
             Some(appearance) => vec![appearance],
@@ -246,18 +283,13 @@ pub(crate) fn check(args: ResolvedThemeCheck, context: &mut RunContext) -> Resul
     let (primary, resolved) = match resolved {
         Ok(resolved) => resolved,
         Err(error) if args.json => {
-            crate::diagnostics::write_json_stdout(
-                &serde_json::json!({
-                    "ok": false,
-                    "line": error.line(),
-                    "column": error.column(),
-                    "path": error.path(),
-                    "message": error.to_string()
-                }),
-                true,
+            return write_invalid_document_json(
                 &context.stdout,
-            )?;
-            return Ok(2);
+                error.to_string(),
+                error.path(),
+                error.line(),
+                error.column(),
+            );
         }
         Err(error) => return Err(invalid_document(error)),
     };

@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from enum import Enum
 import os
 from pathlib import Path
 import signal
@@ -231,39 +232,44 @@ class ProcessMatrixError(RuntimeError):
         self.returncode = returncode
 
 
-def _terminate_process_tree(process: subprocess.Popen[object]) -> None:
+class ProcessCleanup(Enum):
+    TREE = "terminated its process tree"
+    ROOT = "terminated its root process only"
+    UNCONFIRMED = "could not confirm process cleanup"
+
+
+def _terminate_process_tree(process: subprocess.Popen[object]) -> ProcessCleanup:
     """Stop a timed-out case and every descendant it owns where possible."""
 
-    if os.name == "posix":
-        process_group_id = process.pid
+    if os.name != "posix":
+        return _terminate_windows_process_tree(process)
+
+    try:
         try:
             os.killpg(process.pid, signal.SIGTERM)
         except ProcessLookupError:
-            process.wait()
-            return
-
+            pass
         try:
             process.wait(timeout=TERMINATION_GRACE_SECONDS)
         except subprocess.TimeoutExpired:
             pass
         try:
-            os.killpg(process_group_id, signal.SIGKILL)
+            os.killpg(process.pid, signal.SIGKILL)
         except ProcessLookupError:
             pass
-        if process.poll() is None:
-            process.kill()
-            process.wait()
-        return
+        if process.poll() is not None:
+            return ProcessCleanup.TREE
+        process.wait(timeout=TERMINATION_GRACE_SECONDS)
+        return ProcessCleanup.TREE
+    except (OSError, subprocess.TimeoutExpired):
+        return _terminate_root_process(process)
 
 
-    _terminate_windows_process_tree(process)
-
-
-def _terminate_windows_process_tree(process: subprocess.Popen[object]) -> None:
+def _terminate_windows_process_tree(process: subprocess.Popen[object]) -> ProcessCleanup:
     """Use the Windows tree-aware process terminator, with a local fallback."""
 
     try:
-        subprocess.run(
+        result = subprocess.run(
             ["taskkill", "/PID", str(process.pid), "/T", "/F"],
             check=False,
             stdout=subprocess.DEVNULL,
@@ -271,11 +277,32 @@ def _terminate_windows_process_tree(process: subprocess.Popen[object]) -> None:
             timeout=TERMINATION_GRACE_SECONDS,
         )
     except (OSError, subprocess.TimeoutExpired):
+        tree_terminated = False
+    else:
+        tree_terminated = result.returncode == 0
+
+    if tree_terminated:
+        try:
+            process.wait(timeout=TERMINATION_GRACE_SECONDS)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        else:
+            return ProcessCleanup.TREE
+
+    return _terminate_root_process(process)
+
+
+def _terminate_root_process(process: subprocess.Popen[object]) -> ProcessCleanup:
+    try:
         if process.poll() is None:
             process.kill()
-    finally:
-        if process.poll() is None:
-            process.wait()
+    except OSError:
+        pass
+    try:
+        process.wait(timeout=TERMINATION_GRACE_SECONDS)
+    except (OSError, subprocess.TimeoutExpired):
+        return ProcessCleanup.UNCONFIRMED
+    return ProcessCleanup.ROOT
 
 
 def run_case_subprocess(
@@ -303,8 +330,8 @@ def run_case_subprocess(
     )
     try:
         returncode = process.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        _terminate_process_tree(process)
+    except subprocess.TimeoutExpired as error:
+        error.process_cleanup = _terminate_process_tree(process)
         raise
     return subprocess.CompletedProcess(command, returncode)
 
@@ -361,9 +388,10 @@ def run_process_matrix(
                 timeout=CASE_TIMEOUT_SECONDS,
             )
         except subprocess.TimeoutExpired as error:
+            cleanup = getattr(error, "process_cleanup", ProcessCleanup.UNCONFIRMED)
             raise ProcessMatrixError(
                 profile,
-                f"nextest timed out after {CASE_TIMEOUT_SECONDS} seconds; terminated its process group",
+                f"nextest timed out after {CASE_TIMEOUT_SECONDS} seconds; {cleanup.value}",
             ) from error
         except OSError as error:
             raise ProcessMatrixError(profile, f"could not start Cargo: {error}") from error

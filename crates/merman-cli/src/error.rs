@@ -197,7 +197,6 @@ pub(crate) enum CliError {
     Io(#[from] std::io::Error),
     #[error("{0}")]
     Diagnostic(Box<merman::TerminalDiagnostic>),
-    #[cfg(any(feature = "svg", feature = "ascii"))]
     #[error("{0}")]
     Render(Box<merman::RenderError>),
     #[cfg(feature = "svg")]
@@ -368,6 +367,9 @@ pub(crate) enum CliError {
     #[cfg(feature = "fixes")]
     #[error("invalid diagnostic fix plan: {0}")]
     InvalidFixPlan(String),
+    #[cfg(feature = "fixes")]
+    #[error("{0}")]
+    AnalysisResourceLimit(String),
     #[cfg(feature = "markdown")]
     #[error("Markdown chart {index} at line {line}, column {column}: {source}")]
     MarkdownChart {
@@ -600,7 +602,6 @@ fn graphical_retry_option(limit: &merman::render::ResourceLimitExceeded) -> Opti
     None
 }
 
-#[cfg(any(feature = "svg", feature = "ascii"))]
 impl From<merman::RenderError> for CliError {
     fn from(error: merman::RenderError) -> Self {
         match error {
@@ -711,9 +712,14 @@ impl CliError {
                     merman::normalize_terminal_diagnostic(&message)
                 ))
             }
-            (NativeFontErrorKind::EmptyFontSet, error) => Self::NativeFontOperational(format!(
-                "{error}\nhelp: provide a usable font with --font-file or --font-dir, or enable system fonts with --font-system on."
-            )),
+            (NativeFontErrorKind::EmptyFontSet, error) => {
+                let hint = if cfg!(feature = "system-fonts") {
+                    "provide a usable font with --font-file or --font-dir, or enable system fonts with --font-system on"
+                } else {
+                    "provide a usable font with --font-file or --font-dir"
+                };
+                Self::NativeFontOperational(format!("{error}\nhelp: {hint}."))
+            }
             (NativeFontErrorKind::PlatformUnavailable, error) => {
                 let hint = if matches!(error, NativeFontError::PlatformDiscoveryUnavailable { .. })
                 {
@@ -1105,7 +1111,7 @@ impl CliError {
             #[cfg(feature = "fixes")]
             Self::ConcurrentModification { .. } => ErrorCategory::Operational,
             #[cfg(feature = "fixes")]
-            Self::InvalidFixPlan(_) => ErrorCategory::Content,
+            Self::InvalidFixPlan(_) | Self::AnalysisResourceLimit(_) => ErrorCategory::Content,
             #[cfg(feature = "markdown")]
             Self::MarkdownChart { source, .. } => source.category(),
             Self::Input { error, .. } if error.is_operational() => ErrorCategory::Operational,
@@ -1133,14 +1139,10 @@ impl CliError {
             #[cfg(any(test, feature = "svg", feature = "ascii"))]
             Self::Resource(_) => ErrorCategory::Content,
             #[cfg(any(feature = "svg", feature = "ascii"))]
-            Self::Render(render) => match render.as_ref() {
-                merman::RenderError::Cancelled(cancelled)
-                    if cancelled.reason == merman::CancelReason::Requested =>
-                {
-                    ErrorCategory::Interrupted
-                }
-                _ => ErrorCategory::Content,
-            },
+            Self::Render(render) if matches!(render.as_ref(), merman::RenderError::Cancelled(cancelled) if cancelled.reason == merman::CancelReason::Requested) => {
+                ErrorCategory::Interrupted
+            }
+            Self::Render(_) => ErrorCategory::Content,
             #[cfg(feature = "svg")]
             Self::GraphicalResourceLimit { .. } | Self::NativeMathFallbackRequired(_) => {
                 ErrorCategory::Content

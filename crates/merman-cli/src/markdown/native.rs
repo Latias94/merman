@@ -26,7 +26,7 @@ pub(super) fn scan<'source>(
     };
     let body = &source[bom..];
     let projection = projection::project(body);
-    let mut events = Parser::new_ext(&projection, MARKDOWN_OPTIONS).into_offset_iter();
+    let mut events = Parser::new_ext(&projection.text, MARKDOWN_OPTIONS).into_offset_iter();
     let mut links = relocation.map(|relocation| links::Collector::new(body, relocation));
     let mut document = ScannedMarkdown::default();
     let mut active = None;
@@ -72,7 +72,8 @@ pub(super) fn scan<'source>(
             Event::End(TagEnd::CodeBlock) => {
                 if let Some((span, location, fence_body)) = active.take() {
                     let local_span = replacement_span(body, span);
-                    let separator = replacement_separator(body, local_span.end, &containers);
+                    let separator =
+                        replacement_separator(body, local_span.end, &containers, &projection);
                     document.charts.push(MarkdownChart {
                         source_span: local_span.start + bom..local_span.end + bom,
                         definition: fence_body.finish(body),
@@ -131,6 +132,7 @@ fn replacement_separator<'source>(
     source: &'source str,
     end: usize,
     containers: &[(TagEnd, usize)],
+    projection: &projection::ProjectedMarkdown<'source>,
 ) -> MarkdownSeparator<'source> {
     let tail = &source[end..];
     let line_ending = if tail.starts_with("\r\n") {
@@ -145,14 +147,22 @@ fn replacement_separator<'source>(
     let following = end + line_ending.len();
     let continued_count = containers.partition_point(|(_, end)| *end > following);
     let (continued, exited) = containers.split_at(continued_count);
-    let Some((exited, _)) = exited.first() else {
-        return MarkdownSeparator::default();
-    };
-    if *exited == TagEnd::Item
+    if exited
+        .first()
+        .is_some_and(|(kind, _)| *kind == TagEnd::Item)
         && continued
             .last()
             .is_some_and(|(kind, _)| matches!(kind, TagEnd::List(_)))
     {
+        return MarkdownSeparator::default();
+    }
+    if let Some(prefix) = projection.separator_prefix(following) {
+        return MarkdownSeparator {
+            line_ending,
+            prefix,
+        };
+    }
+    if exited.is_empty() {
         return MarkdownSeparator::default();
     }
     let quote_count = continued
@@ -321,6 +331,92 @@ mod tests {
                 }
             }
             assert_eq!(outside, Some(outside_depth), "{source:?}");
+        }
+    }
+
+    #[test]
+    fn image_rewrite_separates_setext_candidates_and_indented_code() {
+        for (opening, body_prefix, closing, following, blank_prefix) in [
+            ("```mermaid", "", "```", "---", ""),
+            ("~~~mermaid", "", "~~~", "  ===\t", ""),
+            (":::mermaid", "", ":::", "    code", ""),
+            ("```mermaid", "", "```", "\tcode", ""),
+            ("> ```mermaid", "> ", "> ```", "> ---", "> "),
+            ("> ~~~mermaid", "> ", "> ~~~", ">     code", "> "),
+            ("- ```mermaid", "  ", "  ```", "  ===", "  "),
+            ("- :::mermaid", "  ", "  :::", "      code", "  "),
+            ("> 1. ```mermaid", ">    ", ">    ```", ">    ---", ">    "),
+        ] {
+            let marker = opening.find(['`', '~', ':']).unwrap();
+            for ending in ["\n", "\r\n"] {
+                let source = format!(
+                    "{opening}{ending}{body_prefix}flowchart LR{ending}{closing}{ending}{following}{ending}"
+                );
+                let document = scan(&source, None, None).unwrap();
+                assert_eq!(document.charts.len(), 1, "{source:?}");
+                let rewritten = rewrite_chart(&document, &source);
+                assert_eq!(
+                    rewritten,
+                    format!(
+                        "{}![diagram](./chart.svg){ending}{blank_prefix}{ending}{following}{ending}",
+                        &opening[..marker]
+                    ),
+                    "{source:?}"
+                );
+                assert!(
+                    !Parser::new_ext(&rewritten, MARKDOWN_OPTIONS)
+                        .any(|event| matches!(event, Event::Start(Tag::Heading { .. })))
+                );
+                if following.ends_with("code") {
+                    assert!(
+                        Parser::new_ext(&rewritten, MARKDOWN_OPTIONS).any(|event| matches!(
+                            event,
+                            Event::Start(Tag::CodeBlock(CodeBlockKind::Indented))
+                        ))
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn list_continuation_indentation_is_not_indented_code() {
+        let source = "123. ```mermaid\n     flowchart LR\n     ```\n     After\n";
+        let document = scan(source, None, None).unwrap();
+        assert_eq!(document.charts.len(), 1);
+        assert_eq!(
+            rewrite_chart(&document, source),
+            "123. ![diagram](./chart.svg)\n     After\n"
+        );
+    }
+
+    #[test]
+    fn image_rewrite_leaves_an_existing_block_separator_intact() {
+        let source = "```mermaid\r\nflowchart LR\r\n```\r\n\r\n---\r\n";
+        let document = scan(source, None, None).unwrap();
+        assert_eq!(document.charts.len(), 1);
+        assert_eq!(
+            rewrite_chart(&document, source),
+            "![diagram](./chart.svg)\r\n\r\n---\r\n"
+        );
+    }
+
+    #[test]
+    fn unicode_whitespace_does_not_close_a_protected_fence() {
+        for whitespace in ['\u{a0}', '\u{2003}', '\u{202f}'] {
+            let source = format!(
+                "```text\n```{whitespace}\n:::mermaid\nignored\n:::\n```\n:::mermaid\nflowchart LR\n:::\n"
+            );
+            let projected = projection::project(&source);
+            assert_eq!(projected.text.len(), source.len());
+            assert!(
+                projected
+                    .text
+                    .starts_with(&format!("```text\n```{whitespace}\n:::mermaid\n"))
+            );
+            let document = scan(&source, None, None).unwrap();
+            assert_eq!(document.charts.len(), 1, "{source:?}");
+            assert_eq!(document.charts[0].definition(), "flowchart LR\n");
         }
     }
 

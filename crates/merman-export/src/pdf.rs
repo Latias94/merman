@@ -430,7 +430,7 @@ fn prepare_pdf_on_backend_stack(
     } = parse_svg_tree(
         source,
         svg_usvg_options(&metadata),
-        &svg_usvg_limits(options.embedded_image_limit),
+        &svg_usvg_limits(options.embedded_image_limit, control),
         fonts,
         options.conversion_limits,
         control,

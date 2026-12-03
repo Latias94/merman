@@ -236,6 +236,7 @@ pub(crate) enum FontMeasurementKind {
 pub(crate) enum FontSystemKind {
     Off,
     /// Enable the build's default system font provider.
+    #[cfg(feature = "system-fonts")]
     On,
     /// Use Merman's bounded system font discovery.
     #[cfg(feature = "platform-system-font-query")]
@@ -257,6 +258,7 @@ impl FontSystemKind {
     pub(crate) fn name(self) -> &'static str {
         match self {
             Self::Off => "off",
+            #[cfg(feature = "system-fonts")]
             Self::On => "on",
             #[cfg(feature = "platform-system-font-query")]
             Self::Bounded => "bounded",
@@ -305,6 +307,12 @@ struct FontArgumentDefinitions {
     #[arg(long = "font-measurement", value_enum, help_heading = "Native fonts")]
     font_measurement: Option<FontMeasurementKind>,
     /// Control system font discovery; native encoded output enables it by default. Explicit font sources stay closed unless on is selected.
+    #[cfg_attr(
+        not(feature = "system-fonts"),
+        arg(
+            help = "System font discovery is unavailable in this build. Use --font-file or --font-dir for native text measurement."
+        )
+    )]
     #[cfg_attr(
         feature = "platform-system-font-query",
         arg(help = concat!(

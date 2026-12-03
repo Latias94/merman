@@ -76,13 +76,6 @@ pub(crate) fn build(
 
     let mut backup_bytes = resources.checked_bytes(ByteLedgerKind::StagedOutput);
     let preflight = publications.verify_transaction_preflight()?;
-    let approved_fragments = approve_fragments(
-        &expected,
-        &preflight,
-        acquired.root(),
-        &mut backup_bytes,
-        control,
-    )?;
     let approved_receipt = approve_receipt(
         &expected,
         resources,
@@ -94,6 +87,14 @@ pub(crate) fn build(
     if let Some(previous) = approved_receipt.previous.as_ref() {
         previous.ensure_owner(config, expected.receipt_path())?;
     }
+    let approved_fragments = approve_fragments(
+        &expected,
+        approved_receipt.previous.as_ref(),
+        &preflight,
+        acquired.root(),
+        &mut backup_bytes,
+        control,
+    )?;
     let approved_stale = approve_stale(
         &expected,
         approved_receipt.previous.as_ref(),
@@ -177,11 +178,17 @@ pub(crate) fn build(
 
 fn approve_fragments(
     expected: &ExpectedRustdocBundle,
+    previous: Option<&PreviousRustdocReceipt>,
     preflight: &VerifiedTransactionPreflight<'_>,
     root: &Path,
     backup_bytes: &mut crate::resources::CheckedBytes,
     control: &merman::OperationControl,
 ) -> Result<Vec<ApprovedFragment>, CliError> {
+    let previously_managed = previous
+        .into_iter()
+        .flat_map(PreviousRustdocReceipt::fragment_outputs)
+        .map(|(name, _)| name)
+        .collect::<BTreeSet<_>>();
     let mut approved = Vec::new();
     for (index, fragment) in expected.generated().fragments().iter().enumerate() {
         let target = preflight.approved_target(fragment.output())?;
@@ -200,6 +207,19 @@ fn approve_fragments(
             None,
             control,
         )?;
+        let name = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .expect("validated fragment ids produce portable UTF-8 filenames");
+        if observation.sha256.is_some()
+            && !observation.matches_expected
+            && !previously_managed.contains(name)
+        {
+            return Err(publication_error(
+                &path,
+                "refusing to overwrite unmanaged Rustdoc fragment; the path is absent from the verified prior receipt",
+            ));
+        }
         approved.push(ApprovedFragment {
             index,
             target: RelativeTarget::from_absolute(root, &path)?,
@@ -377,11 +397,13 @@ mod tests {
         None,
         ReplaceBeforeApproval,
         RewriteBeforeCommit,
+        CancelBeforeCommit,
     }
 
     struct InputChangingPublication {
         input: PathBuf,
         change: InputChange,
+        control: merman::OperationControl,
     }
 
     impl PublicationBackend for InputChangingPublication {
@@ -415,6 +437,9 @@ mod tests {
             if matches!(self.change, InputChange::RewriteBeforeCommit) {
                 fs::write(&self.input, "# Edited in place\n").unwrap();
             }
+            if matches!(self.change, InputChange::CancelBeforeCommit) {
+                self.control.cancel();
+            }
             SystemPublicationBackend.commit_transaction_verified(ready, verify)
         }
     }
@@ -427,6 +452,7 @@ mod tests {
             InputChange::None,
             InputChange::ReplaceBeforeApproval,
             InputChange::RewriteBeforeCommit,
+            InputChange::CancelBeforeCommit,
         ] {
             use std::fmt::Write as _;
 
@@ -514,6 +540,7 @@ mod tests {
             let mut context = context.with_publication(Box::new(InputChangingPublication {
                 input: root.path().join(format!("fragment-{}.md", FRAGMENTS - 1)),
                 change,
+                control: control.clone(),
             }));
             let (args, mut publications) = preflight(&context);
             let resources = args.resources;
@@ -544,6 +571,20 @@ mod tests {
                         "{error}"
                     );
                 }
+                InputChange::CancelBeforeCommit => {
+                    let error = result.unwrap_err();
+                    assert_eq!(
+                        error.as_cancelled(),
+                        Some(&merman::OperationCancelled {
+                            phase: merman::OperationPhase::Admission,
+                            reason: merman::CancelReason::Requested,
+                        })
+                    );
+                    assert_eq!(
+                        error.exit_code(),
+                        std::process::ExitCode::from(crate::operation::SIGINT_EXIT_CODE)
+                    );
+                }
             }
 
             let committed = matches!(change, InputChange::None);
@@ -562,6 +603,7 @@ mod tests {
                 stale_paths.iter().filter(|path| path.is_file()).count(),
                 if committed { 0 } else { STALE }
             );
+            assert!(!config.output_root().join(".merman.transaction").exists());
         }
     }
 

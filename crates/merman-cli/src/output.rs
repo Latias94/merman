@@ -142,6 +142,7 @@ impl ApprovedTransactionTarget {
 #[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
 #[derive(Debug, Clone)]
 struct GuardedInput {
+    directory: bool,
     role: &'static str,
     requested: PathBuf,
     absolute: PathBuf,
@@ -176,6 +177,7 @@ impl PublicationGuards {
     fn protect(&mut self, inputs: &[ProtectedInput]) {
         self.protected
             .extend(inputs.iter().map(|input| GuardedInput {
+                directory: input.directory,
                 role: input.role,
                 requested: input.requested.clone(),
                 absolute: input.absolute.clone(),
@@ -212,9 +214,10 @@ impl PublicationGuards {
             #[cfg(all(test, feature = "rustdoc"))]
             self.protected_input_checks
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let identity = same_file::Handle::from_path(&input.absolute).map_err(|source| {
-                CliError::file(FileOperation::VerifyPublication, &input.requested, source)
-            })?;
+            let identity =
+                checked_file_identity(&input.absolute, input.directory).map_err(|source| {
+                    CliError::file(FileOperation::VerifyPublication, &input.requested, source)
+                })?;
             if identity != *input.identity {
                 return Err(CliError::file(
                     FileOperation::VerifyPublication,
@@ -709,7 +712,16 @@ fn preflight_rustdoc(
     let mut config =
         crate::rustdoc::config::load(args.requested_config()?, &args.resources, control)?;
     let mut inputs = Vec::with_capacity(config.fragments().len() + 1);
-    verify_rustdoc_identity(config.root(), config.root_identity(), "configuration root")?;
+    let root_identity = DirectoryIdentity::open(config.root()).map_err(|source| {
+        CliError::file(FileOperation::VerifyPublication, config.root(), source)
+    })?;
+    if !root_identity.same_file(config.root_identity()) {
+        return Err(CliError::file(
+            FileOperation::VerifyPublication,
+            config.root(),
+            std::io::Error::other("Rustdoc configuration root changed identity after acquisition"),
+        ));
+    }
     inputs.push(ProtectedInput::protect_acquired(
         "Rustdoc configuration",
         config.path(),
@@ -814,7 +826,7 @@ fn verify_rustdoc_identity(
     expected: &Arc<same_file::Handle>,
     role: &str,
 ) -> Result<(), CliError> {
-    let current = same_file::Handle::from_path(path)
+    let current = checked_file_identity(path, false)
         .map_err(|source| CliError::file(FileOperation::VerifyPublication, path, source))?;
     if current != **expected {
         return Err(CliError::file(
@@ -1119,10 +1131,11 @@ impl ProtectedInput {
         }
         let canonical = std::fs::canonicalize(&absolute)
             .map_err(|source| CliError::file(FileOperation::Canonicalize, requested, source))?;
-        let identity =
-            Arc::new(same_file::Handle::from_path(&canonical).map_err(|source| {
+        let identity = Arc::new(
+            checked_file_identity(&canonical, directory).map_err(|source| {
                 CliError::file(FileOperation::InspectIdentity, requested, source)
-            })?);
+            })?,
+        );
         Ok(Self {
             directory,
             role,
@@ -1709,7 +1722,7 @@ fn inspect_file_target(
             let canonical = std::fs::canonicalize(absolute)
                 .map_err(|source| CliError::file(FileOperation::Canonicalize, requested, source))?;
             let identity =
-                Arc::new(same_file::Handle::from_path(&canonical).map_err(|source| {
+                Arc::new(checked_file_identity(&canonical, false).map_err(|source| {
                     CliError::file(FileOperation::InspectIdentity, requested, source)
                 })?);
             Ok(FileTarget {
@@ -1830,11 +1843,17 @@ fn preflight_numbered_namespace(
                         }
                         continue;
                     }
-                    if candidate_metadata.file_type().is_symlink() {
+                    if !candidate_metadata.is_file() {
                         preflight_file_target(&candidate, cwd, inputs, MissingParent::Reject)?;
                         continue;
                     }
-                    match same_file::is_same_file(&candidate_absolute, entry.path()) {
+                    // A regular output cannot alias an unrelated directory or special file.
+                    if !entry_type.is_file() {
+                        continue;
+                    }
+                    match checked_file_identity(&candidate_absolute, false).and_then(|candidate| {
+                        checked_file_identity(&entry.path(), false).map(|entry| candidate == entry)
+                    }) {
                         Ok(true) => {
                             return Err(CliError::InvalidOutput(format!(
                                 "reserved Markdown output {} aliases existing filesystem entry {}; refusing to overwrite it",
@@ -2113,8 +2132,11 @@ pub(crate) trait PublicationBackend {
         verify: &mut dyn FnMut() -> Result<(), CliError>,
     ) -> Result<(), CliError> {
         ready
-            .commit_with_precommit_validation(&mut || verify().map_err(|error| error.to_string()))
-            .map_err(Into::into)
+            .commit_with_verification(verify)
+            .map_err(|error| match error {
+                merman_fs_tx::engine::CommitError::Transaction(error) => CliError::from(error),
+                merman_fs_tx::engine::CommitError::Verification(error) => error,
+            })
     }
 
     #[cfg(feature = "markdown")]
@@ -2410,7 +2432,7 @@ fn verify_publication_target(
             std::io::Error::other("output target became a non-regular file after local preflight"),
         )),
         Ok(_) => {
-            let current = same_file::Handle::from_path(&approved.path).map_err(|source| {
+            let current = checked_file_identity(&approved.path, false).map_err(|source| {
                 CliError::file(FileOperation::VerifyPublication, &approved.path, source)
             })?;
             for input in protected {
@@ -2461,9 +2483,56 @@ fn publication_target_changed(path: &Path) -> CliError {
     )
 }
 
+#[cfg(any(feature = "fixes", feature = "svg", feature = "ascii"))]
+fn checked_file_identity(path: &Path, directory: bool) -> std::io::Result<same_file::Handle> {
+    #[cfg(unix)]
+    {
+        let file = merman_fs_tx::identity::open_file_nonblocking(path)?;
+        let metadata = file.metadata()?;
+        let expected_type = if directory {
+            metadata.is_dir()
+        } else {
+            metadata.is_file()
+        };
+        if !expected_type {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                if directory {
+                    "expected a directory"
+                } else {
+                    "expected a regular file"
+                },
+            ));
+        }
+        same_file::Handle::from_file(file)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = directory;
+        same_file::Handle::from_path(path)
+    }
+}
+
 #[cfg(all(test, any(feature = "fixes", feature = "svg", feature = "ascii")))]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn regular_file_identity_rejects_fifo_without_waiting_for_a_writer() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("input");
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(&path)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let error = checked_file_identity(&path, false).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("regular file"));
+    }
 
     #[test]
     fn lexical_normalization_collapses_dot_components() {
@@ -2548,6 +2617,36 @@ mod tests {
         )
         .unwrap();
 
+        assert_eq!(guard.existing.len(), 1);
+        assert!(guard.existing.contains_key(OsStr::new("out-1.svg")));
+    }
+
+    #[cfg(all(feature = "markdown", unix))]
+    #[test]
+    fn numbered_namespace_preflight_ignores_unrelated_fifo() {
+        let directory = tempfile::tempdir().unwrap();
+        let target = directory.path().join("out.svg");
+        std::fs::write(directory.path().join("out-1.svg"), b"old output").unwrap();
+        assert!(
+            std::process::Command::new("mkfifo")
+                .arg(directory.path().join("other-1.svg"))
+                .status()
+                .unwrap()
+                .success()
+        );
+        let namespace = crate::markdown::NumberedOutputNamespace::new(
+            &target,
+            crate::cli::RenderFormat::Svg,
+            None,
+        );
+        let guard = preflight_numbered_namespace(
+            &namespace,
+            directory.path(),
+            &[],
+            MissingParent::Reject,
+            &merman::OperationControl::new(),
+        )
+        .unwrap();
         assert_eq!(guard.existing.len(), 1);
         assert!(guard.existing.contains_key(OsStr::new("out-1.svg")));
     }

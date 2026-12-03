@@ -602,6 +602,81 @@ fn build_check_repair_and_stale_cleanup_preserve_owned_boundaries() {
 }
 
 #[test]
+fn build_refuses_unmanaged_fragments_and_adopts_exact_generated_bytes() {
+    for prior_receipt in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let managed = root.path().join("docs/generated/merman-rustdoc");
+        let receipt = managed.join("receipt.json");
+        let existing = managed.join("overview.md");
+        let source = "# Generated overview\n";
+        fs::write(root.path().join("overview.md"), source).unwrap();
+        let mut config = String::from("schema = 1\n");
+        if prior_receipt {
+            fs::write(root.path().join("guide.md"), "# Original guide\n").unwrap();
+            config.push_str("[[fragments]]\nid = \"guide\"\nsource = \"guide.md\"\n");
+            write_config(root.path(), &config);
+            let build = run(root.path(), &["rustdoc", "build", "--quiet"]);
+            assert!(build.status.success(), "{:?}", build.stderr);
+            // A failed ownership check must leave every registered fragment untouched.
+            fs::write(root.path().join("guide.md"), "# Updated guide\n").unwrap();
+        } else {
+            fs::create_dir_all(&managed).unwrap();
+        }
+        config.push_str("[[fragments]]\nid = \"overview\"\nsource = \"overview.md\"\n");
+        write_config(root.path(), &config);
+        fs::write(&existing, "# Hand-written overview\n").unwrap();
+        let previous_receipt = fs::read(&receipt).ok();
+        let before = fs::metadata(&existing).unwrap().modified().unwrap();
+        let build = run(root.path(), &["rustdoc", "build", "--quiet"]);
+        assert_eq!(exit_code(&build), 3, "{:?}", build.stderr);
+        let stderr = String::from_utf8_lossy(&build.stderr);
+        assert!(
+            stderr.contains("refusing to overwrite unmanaged Rustdoc fragment"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("overview.md"), "{stderr}");
+        assert_eq!(
+            fs::read_to_string(&existing).unwrap(),
+            "# Hand-written overview\n"
+        );
+        assert_eq!(fs::metadata(&existing).unwrap().modified().unwrap(), before);
+        assert_eq!(fs::read(&receipt).ok(), previous_receipt);
+        if prior_receipt {
+            assert_eq!(
+                fs::read_to_string(managed.join("guide.md")).unwrap(),
+                "# Original guide\n"
+            );
+        }
+        assert!(!managed.join(".merman.transaction").exists());
+
+        fs::write(&existing, source).unwrap();
+        let identity = merman_fs_tx::same_file::Handle::from_path(&existing).unwrap();
+        let build = run(root.path(), &["rustdoc", "build", "--quiet"]);
+        assert!(build.status.success(), "{:?}", build.stderr);
+        assert_eq!(
+            merman_fs_tx::same_file::Handle::from_path(&existing).unwrap(),
+            identity
+        );
+        assert!(receipt.is_file());
+        assert!(
+            run(root.path(), &["rustdoc", "check", "--quiet"])
+                .status
+                .success()
+        );
+        if prior_receipt {
+            assert_eq!(
+                fs::read_to_string(managed.join("guide.md")).unwrap(),
+                "# Updated guide\n"
+            );
+        }
+        fs::write(&existing, "# Damaged registered fragment\n").unwrap();
+        let repaired = run(root.path(), &["rustdoc", "build", "--quiet"]);
+        assert!(repaired.status.success(), "{:?}", repaired.stderr);
+        assert_eq!(fs::read_to_string(&existing).unwrap(), source);
+    }
+}
+
+#[test]
 fn build_refuses_malformed_prior_receipt_without_replacing_known_outputs() {
     let root = tempfile::tempdir().expect("tempdir");
     write_source(root.path(), "diagram.mmd");
