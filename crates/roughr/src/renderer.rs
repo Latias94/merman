@@ -51,8 +51,8 @@ pub fn line_with_control<F: Float + Trig + FromPrimitive>(
     options: &mut Options,
     control: &mut impl WorkControl,
 ) -> Result<OpSet<F>, WorkError> {
-    validate_options(options)?;
-    let ops = double_line_with_control(point2(x1, y1), point2(x2, y2), options, false, control)?;
+    let mut ops = Vec::new();
+    append_line_with_control_into(&mut ops, x1, y1, x2, y2, options, control)?;
     Ok(OpSet {
         op_set_type: OpSetType::Path,
         ops,
@@ -61,13 +61,34 @@ pub fn line_with_control<F: Float + Trig + FromPrimitive>(
     })
 }
 
-pub(crate) fn double_line_with_control<F: Float + Trig + FromPrimitive>(
+fn append_line_with_control_into<F: Float + Trig + FromPrimitive>(
+    ops: &mut Vec<Op<F>>,
+    x1: F,
+    y1: F,
+    x2: F,
+    y2: F,
+    options: &mut Options,
+    control: &mut impl WorkControl,
+) -> Result<(), WorkError> {
+    validate_options(options)?;
+    append_double_line_with_control_into(
+        ops,
+        point2(x1, y1),
+        point2(x2, y2),
+        options,
+        false,
+        control,
+    )
+}
+
+pub(crate) fn append_double_line_with_control_into<F: Float + Trig + FromPrimitive>(
+    ops: &mut Vec<Op<F>>,
     start: Point2D<F>,
     end: Point2D<F>,
     options: &mut Options,
     filling: bool,
     control: &mut impl WorkControl,
-) -> Result<Vec<Op<F>>, WorkError> {
+) -> Result<(), WorkError> {
     finite(&[
         start.x,
         start.y,
@@ -76,11 +97,12 @@ pub(crate) fn double_line_with_control<F: Float + Trig + FromPrimitive>(
         (start - end).square_length(),
     ])?;
     control.charge(4)?;
-    let ops = _double_line(start.x, start.y, end.x, end.y, options, filling);
-    for operation in &ops {
+    let output_start = ops.len();
+    append_double_line_into(ops, start.x, start.y, end.x, end.y, options, filling);
+    for operation in &ops[output_start..] {
         finite(&operation.data)?;
     }
-    Ok(ops)
+    Ok(())
 }
 
 pub fn rectangle_with_control<F: Float + Trig + FromPrimitive>(
@@ -118,16 +140,27 @@ pub fn linear_path_with_control<F: Float + Trig + FromPrimitive>(
         path: None,
     };
     for pair in points.windows(2) {
-        result.ops.append(
-            &mut line_with_control(pair[0].x, pair[0].y, pair[1].x, pair[1].y, options, control)?
-                .ops,
-        );
+        append_line_with_control_into(
+            &mut result.ops,
+            pair[0].x,
+            pair[0].y,
+            pair[1].x,
+            pair[1].y,
+            options,
+            control,
+        )?;
     }
     if close && points.len() > 2 {
         let last = points[points.len() - 1];
-        result.ops.append(
-            &mut line_with_control(last.x, last.y, points[0].x, points[0].y, options, control)?.ops,
-        );
+        append_line_with_control_into(
+            &mut result.ops,
+            last.x,
+            last.y,
+            points[0].x,
+            points[0].y,
+            options,
+            control,
+        )?;
     }
     Ok(result)
 }
@@ -366,25 +399,27 @@ pub fn linear_path<F: Float + Trig + FromPrimitive>(
         let mut ops: Vec<Op<F>> = Vec::new();
         let mut i = 0;
         while i < (len - 1) {
-            ops.append(&mut _double_line(
+            append_double_line_into(
+                &mut ops,
                 points[i].x,
                 points[i].y,
                 points[i + 1].x,
                 points[i + 1].y,
                 o,
                 false,
-            ));
+            );
             i += 1;
         }
         if close {
-            ops.append(&mut _double_line(
+            append_double_line_into(
+                &mut ops,
                 points[len - 1].x,
                 points[len - 1].y,
                 points[0].x,
                 points[0].y,
                 o,
                 false,
-            ));
+            );
         }
         OpSet {
             op_set_type: OpSetType::Path,
@@ -859,15 +894,15 @@ fn _offset_opt<F: Float + Trig + FromPrimitive>(
     _offset(-x, x, ops, roughness_gain)
 }
 
-fn _line<F: Float + Trig + FromPrimitive>(
-    x1: F,
-    y1: F,
-    x2: F,
-    y2: F,
+fn append_line_into<F: Float + Trig + FromPrimitive>(
+    ops: &mut Vec<Op<F>>,
+    start: Point2D<F>,
+    end: Point2D<F>,
     o: &mut Options,
     mover: bool,
     overlay: bool,
-) -> Vec<Op<F>> {
+) {
+    let (x1, y1, x2, y2) = (start.x, start.y, end.x, end.y);
     let length_sq = (x1 - x2).powi(2) + (y1 - y2).powi(2);
     let length = length_sq.sqrt();
     let roughness_gain = if length < _c(200.0_f32) {
@@ -892,7 +927,6 @@ fn _line<F: Float + Trig + FromPrimitive>(
             / _c(200.0);
     mid_disp_x = _offset_opt(mid_disp_x, o, Some(roughness_gain));
     mid_disp_y = _offset_opt(mid_disp_y, o, Some(roughness_gain));
-    let mut ops: Vec<Op<F>> = Vec::new();
 
     let preserve_vertices = o.preserve_vertices.unwrap_or(false);
     if mover {
@@ -995,7 +1029,28 @@ fn _line<F: Float + Trig + FromPrimitive>(
             ],
         });
     }
-    ops
+}
+
+pub(crate) fn append_double_line_into<F: Float + Trig + FromPrimitive>(
+    ops: &mut Vec<Op<F>>,
+    x1: F,
+    y1: F,
+    x2: F,
+    y2: F,
+    o: &mut Options,
+    filling: bool,
+) {
+    let single_stroke = if filling {
+        o.disable_multi_stroke_fill.unwrap_or(false)
+    } else {
+        o.disable_multi_stroke.unwrap_or(false)
+    };
+    let start = point2(x1, y1);
+    let end = point2(x2, y2);
+    append_line_into(ops, start, end, o, true, false);
+    if !single_stroke {
+        append_line_into(ops, start, end, o, true, true);
+    }
 }
 
 pub(crate) fn _double_line<F: Float + Trig + FromPrimitive>(
@@ -1011,14 +1066,9 @@ pub(crate) fn _double_line<F: Float + Trig + FromPrimitive>(
     } else {
         o.disable_multi_stroke.unwrap_or(false)
     };
-    let mut o1 = _line(x1, y1, x2, y2, o, true, false);
-    if single_stroke {
-        o1
-    } else {
-        let mut o2 = _line(x1, y1, x2, y2, o, true, true);
-        o1.append(&mut o2);
-        o1
-    }
+    let mut ops = Vec::with_capacity(if single_stroke { 2 } else { 4 });
+    append_double_line_into(&mut ops, x1, y1, x2, y2, o, filling);
+    ops
 }
 
 pub(crate) fn _curve<F: Float + Trig + FromPrimitive>(
@@ -1096,14 +1146,15 @@ fn curve_with_control<F: Float + Trig + FromPrimitive>(
         });
     } else if len == 2 {
         control.charge(4)?;
-        ops.append(&mut _double_line(
+        append_double_line_into(
+            &mut ops,
             points[0].x,
             points[0].y,
             points[1].x,
             points[1].y,
             o,
             false,
-        ));
+        );
     }
     Ok(ops)
 }
@@ -1389,6 +1440,21 @@ fn _bezier_to<F: Float + Trig + FromPrimitive>(
     spec: BezierToSpec<F>,
     o: &mut Options,
 ) -> Vec<Op<F>> {
+    let iterations = if o.disable_multi_stroke.unwrap_or(false) {
+        1
+    } else {
+        2
+    };
+    let mut ops = Vec::with_capacity(iterations * 2);
+    append_bezier_to_into(&mut ops, spec, o);
+    ops
+}
+
+fn append_bezier_to_into<F: Float + Trig + FromPrimitive>(
+    ops: &mut Vec<Op<F>>,
+    spec: BezierToSpec<F>,
+    o: &mut Options,
+) {
     let BezierToSpec {
         x1,
         y1,
@@ -1398,7 +1464,6 @@ fn _bezier_to<F: Float + Trig + FromPrimitive>(
         y,
         current,
     } = spec;
-    let mut ops: Vec<Op<F>> = Vec::new();
     let ros = [
         _c(o.max_randomness_offset.unwrap_or(2.0)),
         _c(o.max_randomness_offset.unwrap_or(2.0) + 0.3),
@@ -1457,7 +1522,6 @@ fn _bezier_to<F: Float + Trig + FromPrimitive>(
         });
         i += 1;
     }
-    ops
 }
 
 pub fn pattern_fill_polygons<F, P>(polygon_list: P, o: &mut Options) -> OpSet<F>
@@ -1667,26 +1731,25 @@ fn opset_from_path_with_control<F: Float + FromPrimitive + Trig>(
             }
             PathSegment::LineTo { abs: true, x, y } => {
                 if checked_geometry {
-                    ops.extend(
-                        line_with_control(
-                            current.x,
-                            current.y,
-                            _cc::<F>(x),
-                            _cc::<F>(y),
-                            o,
-                            control,
-                        )?
-                        .ops,
-                    );
+                    append_line_with_control_into(
+                        &mut ops,
+                        current.x,
+                        current.y,
+                        _cc::<F>(x),
+                        _cc::<F>(y),
+                        o,
+                        control,
+                    )?;
                 } else {
-                    ops.extend(_double_line(
+                    append_double_line_into(
+                        &mut ops,
                         current.x,
                         current.y,
                         _cc::<F>(x),
                         _cc::<F>(y),
                         o,
                         false,
-                    ));
+                    );
                 }
                 current = Point2D::new(_cc::<F>(x), _cc::<F>(y));
             }
@@ -1699,7 +1762,8 @@ fn opset_from_path_with_control<F: Float + FromPrimitive + Trig>(
                 x,
                 y,
             } => {
-                ops.extend(_bezier_to(
+                append_bezier_to_into(
+                    &mut ops,
                     BezierToSpec {
                         x1: _cc::<F>(x1),
                         y1: _cc::<F>(y1),
@@ -1710,18 +1774,18 @@ fn opset_from_path_with_control<F: Float + FromPrimitive + Trig>(
                         current,
                     },
                     o,
-                ));
+                );
                 current = Point2D::new(_cc::<F>(x), _cc::<F>(y));
             }
             PathSegment::ClosePath { abs: true } => {
                 if checked_geometry {
-                    ops.extend(
-                        line_with_control(current.x, current.y, first.x, first.y, o, control)?.ops,
-                    );
+                    append_line_with_control_into(
+                        &mut ops, current.x, current.y, first.x, first.y, o, control,
+                    )?;
                 } else {
-                    ops.extend(_double_line(
-                        current.x, current.y, first.x, first.y, o, false,
-                    ));
+                    append_double_line_into(
+                        &mut ops, current.x, current.y, first.x, first.y, o, false,
+                    );
                 }
                 current = Point2D::new(first.x, first.y);
             }

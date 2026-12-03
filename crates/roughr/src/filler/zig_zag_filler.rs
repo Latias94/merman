@@ -8,7 +8,7 @@ use num_traits::{Float, FloatConst, FromPrimitive};
 use super::scan_line_hachure::polygon_hachure_lines_with_gap;
 use super::traits::PatternFiller;
 use crate::core::{_c, OpSet, OpSetType, Options};
-use crate::renderer::double_line_with_control;
+use crate::renderer::append_double_line_with_control_into;
 use crate::work::{finite, UnlimitedWork, WorkControl, WorkError};
 
 pub struct ZigZagFiller<F> {
@@ -66,13 +66,14 @@ impl<F: Float + Trig + FromPrimitive> ZigZagFiller<F> {
                     point2(start.x - dgx, start.y + dgy),
                     point2(start.x + dgx, start.y - dgy),
                 ] {
-                    ops.extend(double_line_with_control(
+                    append_double_line_with_control_into(
+                        &mut ops,
                         vertex,
                         line.end_point,
                         o,
                         true,
                         control,
-                    )?);
+                    )?;
                 }
             }
         }

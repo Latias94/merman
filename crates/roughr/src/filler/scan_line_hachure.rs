@@ -281,7 +281,9 @@ impl<F: Float + Trig + FromPrimitive> ScanlineHachureFiller<F> {
             control.charge(4)?;
             finite(&[(line.start_point.x - line.end_point.x).powi(2)
                 + (line.start_point.y - line.end_point.y).powi(2)])?;
-            let mut line_ops = crate::renderer::_double_line(
+            let output_start = ops.len();
+            crate::renderer::append_double_line_into(
+                &mut ops,
                 line.start_point.x,
                 line.start_point.y,
                 line.end_point.x,
@@ -289,10 +291,9 @@ impl<F: Float + Trig + FromPrimitive> ScanlineHachureFiller<F> {
                 options,
                 true,
             );
-            for operation in &line_ops {
+            for operation in &ops[output_start..] {
                 finite(&operation.data)?;
             }
-            ops.append(&mut line_ops);
         }
         Ok(OpSet {
             op_set_type: crate::core::OpSetType::FillSketch,
