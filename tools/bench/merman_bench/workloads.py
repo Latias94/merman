@@ -4,6 +4,7 @@ import argparse
 import hashlib
 from itertools import product
 import json
+from math import isfinite
 import os
 from pathlib import Path
 import platform
@@ -15,6 +16,7 @@ from xml.etree import ElementTree as ET
 
 from .corpus import load_corpus, select_corpus_fixtures
 from .drawing import drawing_case, observe_drawings
+from .paths import first_existing_path, paths_collide
 from .reference import LAYOUTS
 from .svg import EXPECTED_OUTCOMES, valid_expected_labels, validate_rejection, validate_svg
 from .topology import SCC_SHAPES, flowchart_layout_inventory, flowchart_svg_inventory, topology_source
@@ -25,7 +27,7 @@ HERE = Path(__file__).resolve().parents[1]
 FAMILY_MANIFEST = ROOT / "playground/examples/manifest.json"
 WORKLOADS = HERE / "workloads.json"
 LAYOUT_EVIDENCE_DAGRE = ("flowchart", "agentflow", "class", "state", "requirement", "usecase")
-LAYOUT_EVIDENCE_ENGINES = (*LAYOUT_EVIDENCE_DAGRE, "architecture", "block", "c4", "er", "swimlane")
+SHOAL_FAMILIES = (*LAYOUT_EVIDENCE_DAGRE, "architecture", "block", "c4", "er", "swimlane")
 OPERATIONS = (
     "svg-data",
     "svg",
@@ -34,7 +36,20 @@ OPERATIONS = (
     "prepare-retained",
     "static-svg",
     "resvg-svg",
+    "native-compact",
+    "draw-list",
+    "outlined-svg",
 )
+SVG_OPERATIONS = {"svg-data", "svg", "static-svg", "resvg-svg", "native-compact", "outlined-svg"}
+FRAME_OPERATIONS = {"svg", "native-compact"}
+OPERATION_FEATURES = {
+    "native-compact": ("native-compact",),
+    "draw-list": ("native-compact",),
+    # Outlining uses installed fonts so the full multilingual fixture can be resolved.
+    "outlined-svg": ("outlined-svg", "native-fonts", "system-fonts"),
+}
+LAYOUT_SVG_OPERATIONS = ("svg", "svg-data")
+LAYOUT_OPERATION_SELECTIONS = ("both", "svg", "layout-json")
 
 
 def digest(data):
@@ -210,7 +225,7 @@ def document_scenario(manifest):
     )
 
 
-def family_scenarios(reviews):
+def family_scenarios(reviews, *, families=None):
     """Project the playground's reviewed baselines and attach their public SVG label facts."""
     manifest = parse_workload_json(FAMILY_MANIFEST.read_bytes(), FAMILY_MANIFEST)
     examples = manifest["examples"]
@@ -236,6 +251,11 @@ def family_scenarios(reviews):
         )
     if reasons.keys() != {key for key, values in labels.items() if values == []}:
         raise ValueError("empty_label_reasons must match the family examples with empty expected_labels")
+    if families is not None:
+        missing = set(families) - {row["diagramType"] for row in rows}
+        if missing:
+            raise ValueError(f"missing family-baseline for {sorted(missing)}")
+        rows = [row for row in rows if row["diagramType"] in families]
 
     cases = []
     for row in sorted(rows, key=lambda row: row["order"]):
@@ -323,8 +343,10 @@ def materialize(args):
             )
         )
 
-    if args.suite in ("full", "families") or any(name.startswith("family-") for name in args.scenario):
-        cases.extend(family_scenarios(catalog["family_labels"]))
+    family_suites = ("families", "shoal-families")
+    if args.suite in ("full", *family_suites) or any(name.startswith("family-") for name in args.scenario):
+        families = SHOAL_FAMILIES if args.suite == "shoal-families" else None
+        cases.extend(family_scenarios(catalog["family_labels"], families=families))
 
     for suite in corpus.suites:
         name = f"corpus-{suite}"
@@ -357,13 +379,13 @@ def materialize(args):
     topologies = []
     stage_scenarios = []
     topology_suite = args.suite
-    if args.suite == "families" or (args.scenario and args.suite == "quick"):
+    if args.suite in family_suites or (args.scenario and args.suite == "quick"):
         topology_suite = "full"
     for series in catalog["topologies"][topology_suite]:
         for shape, nodes, order in product(series["shapes"], series["nodes"], series.get("orders", ["canonical"])):
             canonical = f"{shape}-{nodes}"
             name = canonical if order == "canonical" else f"{canonical}-{order}"
-            if (args.scenario or args.suite == "families") and name not in args.scenario:
+            if (args.scenario or args.suite in family_suites) and name not in args.scenario:
                 continue
             source, edges = topology_source(shape, nodes, order)
             topologies.append(
@@ -392,13 +414,14 @@ def materialize(args):
             **({"stage_scenarios": stage_scenarios} if stage_scenarios else {})}
 
 
-def build_runner(metric, *, shoal=False):
+def build_runner(metric, *, shoal=False, operation="svg-data"):
     name = "memory" if metric in ("memory", "stage-memory", "heap-profile") else "workloads"
     features = ["benchmark-stages"] if metric in ("stages", "stage-memory") else []
     if metric == "heap-profile":
         features.append("dhat-heap")
     if shoal:
         features.append("layout-shoal")
+    features.extend(OPERATION_FEATURES.get(operation, ()))
     # Path dependencies have the same crate names and versions in two revision worktrees.
     # Keep a reusable build slot per checkout even when the caller normally shares targets.
     parent = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
@@ -429,7 +452,7 @@ def build_runner(metric, *, shoal=False):
     return Path(paths[0])
 
 
-def child(runner, job):
+def child(runner, job, *, timeout=None):
     command = [runner, "--workload-stdin"]
     if job.get("metric") == "stages":
         command.append("--stages")
@@ -442,12 +465,9 @@ def child(runner, job):
     if profile and not request.get("verify_only"):
         command.extend(("--heap-profile", profile))
     result = subprocess.run(
-        command, input=json.dumps(request).encode(), stdout=subprocess.PIPE, check=True
+        command, input=json.dumps(request).encode(), stdout=subprocess.PIPE, check=True, timeout=timeout
     )
     return json.loads(result.stdout)
-
-
-SVG_OPERATIONS = {"svg-data", "svg", "static-svg", "resvg-svg"}
 
 
 def rust_signatures(outputs, requests, operation):
@@ -463,7 +483,9 @@ def rust_signatures(outputs, requests, operation):
             verdict = validate_rejection(None, message) if outcome == "reject" else {"status": "render-error"}
             signatures.append({**verdict, "message": message})
         elif svg and isinstance(output, str):
-            verdict = validate_svg(output, request.get("expected_labels", []), outcome)
+            # The outliner verifies its font coverage before returning shapes in place of text.
+            labels = [] if operation == "outlined-svg" else request.get("expected_labels", [])
+            verdict = validate_svg(output, labels, outcome)
             data = output.encode("utf-8")
             signature = dict(bytes=len(data), sha256=digest(data), observed_size=len(data))
             if verdict["status"] != "ok":
@@ -472,8 +494,9 @@ def rust_signatures(outputs, requests, operation):
                 signature["output_class"] = verdict["output_class"]
             signatures.append(signature)
         else:
+            min_size = 0 if operation == "draw-list" else 1
             if (not isinstance(output, dict) or type(output.get("bytes")) is not int or output["bytes"] <= 0
-                    or type(output.get("observed_size")) is not int or output["observed_size"] <= 0
+                    or type(output.get("observed_size")) is not int or output["observed_size"] < min_size
                     or not re.fullmatch(r"[0-9a-f]{64}", str(output.get("sha256")))):
                 raise ValueError("invalid Rust verification identity")
             if svg:  # Frozen runners only return identities from their embedded reader.
@@ -482,13 +505,21 @@ def rust_signatures(outputs, requests, operation):
                 if output["observed_size"] != output["bytes"]:
                     raise ValueError("invalid verification identity from the frozen Rust runner")
                 frozen = True
+            if operation == "draw-list":
+                if output.get("observed_size_unit") != "items" or not isinstance(output.get("family"), str):
+                    raise ValueError("invalid DrawList verification identity")
+                if not output["observed_size"] and outcome == "draw":
+                    output = {**output, "status": "empty-draw-list"}
             signatures.append({"status": "unexpected-success"} if outcome == "reject" else output)
     return signatures, svg and not frozen
 
 
-def measure_rust_samples(observe, job, signatures, count, exact):
+def measure_rust_samples(observe, job, signatures, count, exact, result):
     sizes = [s["observed_size"] for s in signatures]
     samples, measured_hashes = [], []
+    result["samples"] = samples
+    if exact:
+        result["measured_svg_sha256"] = measured_hashes
     for sample_index in range(count):
         sample = observe({**job, "return_measured_svg": True} if exact else job)
         error = None
@@ -504,11 +535,10 @@ def measure_rust_samples(observe, job, signatures, count, exact):
         elif sample["sizes"] != sizes:
             error = f"unstable output size: measured {sample['sizes']}, verified {sizes}"
         if error:
-            return dict(status="measurement-mismatch", error=error, completed=0, samples=[], failed_sample_index=sample_index,
-                        **({"measured_svg_sha256": measured_hashes} if exact else {}))
+            result.update(status="measurement-mismatch", error=error, completed=0, samples=[], failed_sample_index=sample_index)
+            return
         samples.append(sample["metrics"])
-    return dict(samples=samples, measured_output_check="returned-svg" if exact else "size-only",
-                **({"measured_svg_sha256": measured_hashes} if exact else {}))
+    result["measured_output_check"] = "returned-svg" if exact else "size-only"
 
 
 def check_layout_evidence(response, job, signatures, requested, *, inventory, stages=False):
@@ -551,7 +581,7 @@ def check_layout_evidence(response, job, signatures, requested, *, inventory, st
                                  message=f"requested {requested}, expected {expected_backend}, observed {actual} ({family})")
         else:
             actual = None
-            if len(required) == 1 and family in LAYOUT_EVIDENCE_ENGINES:
+            if len(required) == 1 and family in SHOAL_FAMILIES:
                 actual = required[0]
             elif not required and family in LAYOUT_EVIDENCE_DAGRE:
                 actual = "dagre"
@@ -564,7 +594,11 @@ def check_layout_evidence(response, job, signatures, requested, *, inventory, st
                                  message=f"requested {requested}, observed {observed} ({family})")
         if "status" in signature:
             continue
-        if job["operation"] == "layout-json":
+        if job["operation"] == "draw-list":
+            if output.get("family") != family:
+                raise ValueError(f"returned DrawList family differs from layout evidence for {diagram_id}")
+            continue
+        elif job["operation"] == "layout-json":
             product = output.get("layout_json")
             if not isinstance(product, dict):
                 raise ValueError("layout verification requires layout JSON from the runner")
@@ -670,6 +704,7 @@ def run_rust(args, *, raw=None, runner=None, memory_runner=None, layout_comparis
     if heap_profile and (args.metric != "memory" or args.samples != 1):
         raise ValueError("--heap-profile requires --metric memory and --samples 1")
     trace_path = getattr(args, "chrome_trace", None)
+    timeout = getattr(args, "timeout_seconds", None)
     with_memory = getattr(args, "with_memory", False)
     frozen_memory = getattr(args, "memory_runner", None)
     if with_memory and not stages:
@@ -680,16 +715,35 @@ def run_rust(args, *, raw=None, runner=None, memory_runner=None, layout_comparis
         raise ValueError("stage attribution requires an SVG operation")
     verify_layout = shoal or stages
     resource_profile = getattr(args, "resource_profile", None)
+    fit_width = getattr(args, "fit_width", None)
+    native_theme = getattr(args, "native_theme", None)
+    compile_mode = getattr(args, "theme_compile_mode", None)
+    frame_mode = getattr(args, "shoal_frame_mode", None)
+    if fit_width is not None and (not isfinite(fit_width) or fit_width <= 0):
+        raise ValueError("--fit-width must be positive and finite")
+    if compile_mode == "cold-compile" and not native_theme:
+        raise ValueError("--theme-compile-mode cold-compile requires --native-theme")
+    if (fit_width is not None or native_theme is not None) and args.operation in ("prepare-drop", "prepare-retained"):
+        raise ValueError("--fit-width and --native-theme require a layout or drawing operation")
+    replay_frames = frame_mode not in (None, "none")
+    if replay_frames and args.operation not in FRAME_OPERATIONS:
+        raise ValueError("--shoal-frame-mode with capture requires --operation svg or native-compact")
+    render_options = {key: value for key, value in dict(
+        fit_width=fit_width,
+        native_theme=native_theme,
+        theme_compile_mode=compile_mode or ("precompiled" if native_theme is not None else None),
+        shoal_frame_mode=frame_mode,
+    ).items() if value is not None}
     if exact and (args.metric != "clock" or args.operation not in SVG_OPERATIONS):
         raise ValueError("--verify-measured-svg requires an SVG operation and --metric clock")
     if args.check_drawings and (work or args.operation not in SVG_OPERATIONS):
         raise ValueError("--check-drawings requires an SVG operation")
-    if work and (args.site_layout or args.site_css_bytes or resource_profile or args.operation != "svg-data"):
+    if work and (args.site_layout or args.site_css_bytes or resource_profile or render_options or args.operation != "svg-data"):
         raise ValueError(
             "work probes default ELK without resource, site or operation overrides; use clock or memory for explicit layouts"
         )
-    if verify_layout and args.operation not in SVG_OPERATIONS | {"layout-json"}:
-        raise ValueError("layout verification requires an SVG or layout-json operation")
+    if verify_layout and args.operation not in SVG_OPERATIONS | {"layout-json", "draw-list"}:
+        raise ValueError("layout verification requires an SVG, layout-json or draw-list operation")
     site = {}
     if args.site_css_bytes:
         rule = ".r{opacity:0.8;}"
@@ -708,15 +762,19 @@ def run_rust(args, *, raw=None, runner=None, memory_runner=None, layout_comparis
     if (exact or layout_comparison) and any(len(row["requests"]) != 1 for row in selected):
         raise ValueError("--verify-measured-svg requires one request in each selected scenario")
     if heap_profile:
-        if len(selected) != 1 or heap_profile.exists():
+        if len(selected) != 1 or first_existing_path([heap_profile]):
             raise ValueError("choose one scenario and a new heap profile path")
         heap_profile = heap_profile.resolve()
         heap_profile.parent.mkdir(parents=True, exist_ok=True)
     if runner is None:
         metric = "heap-profile" if heap_profile else args.metric
-        runner = args.runner.resolve() if args.runner else build_runner(metric, shoal=shoal)
+        runner = args.runner.resolve() if args.runner else build_runner(
+            metric, shoal=shoal or replay_frames, operation=args.operation,
+        )
     if with_memory and memory_runner is None:
-        memory_runner = frozen_memory.resolve() if frozen_memory else build_runner("stage-memory", shoal=shoal)
+        memory_runner = frozen_memory.resolve() if frozen_memory else build_runner(
+            "stage-memory", shoal=shoal or replay_frames, operation=args.operation,
+        )
     if with_memory and memory_runner.resolve() == runner.resolve():
         raise ValueError("stage timing and allocation collection require separate executables")
     options = {
@@ -726,6 +784,7 @@ def run_rust(args, *, raw=None, runner=None, memory_runner=None, layout_comparis
         "site_css_bytes": args.site_css_bytes,
         "site_layout": args.site_layout,
         "samples": 1 if work else args.samples,
+        **render_options,
         **({"resource_profile": resource_profile} if resource_profile else {}),
         **({"clock_boundary": "returned-svg"} if exact else {}),
         **({"stage_trace": True} if trace_path is not None else {}),
@@ -733,6 +792,7 @@ def run_rust(args, *, raw=None, runner=None, memory_runner=None, layout_comparis
         **({"heap_profile": True} if heap_profile else {}),
     }
     rows = {}
+    failure = None
     pending_drawings = []
     fingerprints = set()
     validation_modes = set()
@@ -740,9 +800,12 @@ def run_rust(args, *, raw=None, runner=None, memory_runner=None, layout_comparis
 
     def observe(job):
         executable = memory_runner if job.get("metric") == "stage-memory" else runner
-        row = child(executable, job)
+        row = child(executable, job, timeout=timeout) if timeout is not None else child(executable, job)
         if resource_profile and row.get("resource_profile") != resource_profile:
             raise ValueError(f"workload runner did not confirm resource profile {resource_profile!r}")
+        for key, value in render_options.items():
+            if row.get(key) != value:
+                raise ValueError(f"workload runner did not confirm {key}={value!r}")
         fingerprints.add(row.pop("harness_sha256"))
         if len(fingerprints) != 1:
             raise ValueError("workload runner harness changed or differs between observation executables")
@@ -758,6 +821,9 @@ def run_rust(args, *, raw=None, runner=None, memory_runner=None, layout_comparis
                                              inventory=layout_comparison, stages=stages)
             if job["operation"] == "layout-json":
                 signatures = [{k: v for k, v in signature.items() if k != "layout_json"} for signature in signatures]
+        adaptation = response.get("layout_adaptation") if fit_width is not None else None
+        if fit_width is not None and (not isinstance(adaptation, list) or len(adaptation) != len(outputs)):
+            raise ValueError("fit width verification requires per-request layout adaptation evidence")
         validation_modes.add(shared)
         if len(validation_modes) > 1:
             raise ValueError("Rust verification protocol changed during observation")
@@ -773,7 +839,7 @@ def run_rust(args, *, raw=None, runner=None, memory_runner=None, layout_comparis
                     check["status"] = "not-checked"
                 elif isinstance(output, str) and "status" not in signature:
                     pending_drawings.append((check, dict(svg=output, facts=facts)))
-        return signatures, evidence
+        return signatures, evidence, adaptation
 
     for case in selected:
         print(case["id"], file=sys.stderr, flush=True)
@@ -799,41 +865,57 @@ def run_rust(args, *, raw=None, runner=None, memory_runner=None, layout_comparis
             "requests": requests,
             "warmups": args.warmups,
             "site": site or None,
+            **render_options,
             **({"stage_trace": True} if trace_path is not None else {}),
             **({"heap_profile": str(heap_profile)} if heap_profile else {}),
             **({"resource_profile": resource_profile} if resource_profile else {}),
         }
         row = rows[case["id"]] = {"expected_outcomes": outcomes}
-        signatures, evidence = verify(job, row)
-        if verify_layout:
-            row["layout_evidence"] = evidence
-        if stages:
-            row["stage_layout"] = summarize_stage_layout(evidence, args.site_layout)
-        statuses = [s.get("status", "ok") for s in signatures]
-        row.update(completed=statuses.count("ok"), outputs=signatures)
-        if any(status != "ok" for status in statuses):
-            row.update(status="expected-rejection" if all(s in ("ok", "expected-rejection") for s in statuses) else "failed",
-                       samples=[], expected_rejections=statuses.count("expected-rejection"))
-        else:
-            row.update(measure_rust_samples(observe, job, signatures, args.samples, exact))
+        phase = "before-measurement"
+        try:
+            signatures, evidence, adaptation = verify(job, row)
+            if verify_layout:
+                row["layout_evidence"] = evidence
+            if fit_width is not None:
+                row["layout_adaptation"] = adaptation
             if stages:
-                for sample in row["samples"]:
-                    validate_stage_timing(sample)
-        if verify(job) != (signatures, evidence):
-            row.update(status="measurement-mismatch", error="verification changed after sampling", completed=0, samples=[])
+                row["stage_layout"] = summarize_stage_layout(evidence, args.site_layout)
+            statuses = [s.get("status", "ok") for s in signatures]
+            row.update(completed=statuses.count("ok"), outputs=signatures)
+            if any(status != "ok" for status in statuses):
+                row.update(status="expected-rejection" if all(s in ("ok", "expected-rejection") for s in statuses) else "failed",
+                           samples=[], expected_rejections=statuses.count("expected-rejection"))
+            else:
+                phase = "measurement"
+                measure_rust_samples(observe, job, signatures, args.samples, exact, row)
+                if stages:
+                    for sample in row["samples"]:
+                        validate_stage_timing(sample)
+            phase = "after-measurement"
+            if verify(job) != (signatures, evidence, adaptation):
+                row.update(status="measurement-mismatch", error="verification changed after sampling", completed=0, samples=[])
+        except (OSError, subprocess.SubprocessError) as error:
+            if not layout_comparison:
+                raise
+            failure = dict(scenario=case["id"], phase=phase,
+                           status="timeout" if isinstance(error, subprocess.TimeoutExpired) else "failed", error=str(error))
+            row.update(status=failure["status"], error=failure["error"], completed=0)
+            row.setdefault("samples", [])
+            break
         if with_memory:
             row["memory_samples"] = []
             if not row.get("status"):
                 memory_job = dict(job, metric="stage-memory")
                 memory_job.pop("stage_trace", None)
-                if verify(memory_job) != (signatures, evidence):
+                if verify(memory_job) != (signatures, evidence, adaptation):
                     raise ValueError(f"{case['id']}: stage memory runner returned different verified output")
-                measured = measure_rust_samples(observe, memory_job, signatures, args.samples, False)
+                measured = {}
+                measure_rust_samples(observe, memory_job, signatures, args.samples, False, measured)
                 if measured.get("error"):
                     raise ValueError(f"{case['id']}: {measured['error']} during stage memory collection")
                 for sample in measured["samples"]:
                     validate_stage_memory(sample)
-                if verify(memory_job) != (signatures, evidence):
+                if verify(memory_job) != (signatures, evidence, adaptation):
                     raise ValueError(f"{case['id']}: stage memory verification changed after sampling")
                 row["memory_samples"] = measured["samples"]
         if row.get("error"):
@@ -847,9 +929,10 @@ def run_rust(args, *, raw=None, runner=None, memory_runner=None, layout_comparis
         "options": options,
         "plan_sha256": digest(raw),
         "host": [platform.system(), platform.machine(), platform.node()],
-        "runner_sha256": digest(runner.read_bytes()),
+        "runner_sha256": digest(runner.read_bytes()) if not failure or runner.is_file() else None,
         **({"memory_runner_sha256": digest(memory_runner.read_bytes())} if with_memory else {}),
-        "harness_sha256": fingerprints.pop(),
+        "harness_sha256": next(iter(fingerprints), None),
+        **({"failure": failure} if failure else {}),
         **({"drawing_observer": observer} if observer else {}),
         **({"svg_validator_sha256": validator_sha256} if validation_modes == {True} else {}),
         "revision": args.revision
@@ -876,40 +959,50 @@ def verified_native_drawings(row):
     return identities
 
 
-def run_rust_layouts(args):
-    """Collect both public operations from one executable and one snapshot of the plan."""
-    raw = args.plan.read_bytes()
-    runner = args.runner.resolve() if args.runner else build_runner("clock", shoal=True)
-    runner_sha = digest(runner.read_bytes())
-    runs = {}
-    for backend in LAYOUTS:
-        runs[backend] = {}
-        for operation in ("layout-json", "svg"):
-            options = argparse.Namespace(**vars(args), site_layout=backend, operation=operation,
-                                         verify_measured_svg=operation == "svg")
-            report = run_rust(options, raw=raw, runner=runner, layout_comparison=True)
-            if report["runner_sha256"] != runner_sha:
-                raise ValueError("workload executable changed during layout comparison")
-            runs[backend][operation] = report
+def _record_layout_round(runs, backend, operation, report, round_number, planned_samples):
+    combined = runs[backend].setdefault(operation, dict(report, rows={}, options=dict(report["options"], samples=planned_samples)))
+    if "failure" in report:
+        combined["failure"] = report["failure"]
+    for name, observed in report["rows"].items():
+        raw = {key: observed[key] for key in ("samples", "measured_svg_sha256", "status", "error") if key in observed}
+        row = combined["rows"].get(name)
+        if row is None:
+            row = combined["rows"][name] = dict(observed, samples=[], round_samples=[])
+            row.pop("measured_svg_sha256", None)
+        if "measured_svg_sha256" in observed:
+            row.setdefault("measured_svg_sha256", []).extend(observed["measured_svg_sha256"])
+        row["round_samples"].append(dict(round=round_number, **raw))
+        row["samples"].extend(observed["samples"])
+        if observed.get("status"):
+            row.update(status=observed["status"], completed=0)
+            if "error" in observed:
+                row["error"] = observed["error"]
+        elif any(row.get(key) != observed.get(key) for key in ("outputs", "layout_evidence")):
+            row.update(status="measurement-mismatch", error="verification changed across rounds", completed=0)
+
+
+def _summarize_layout_runs(runs, operations, scenarios, sample_count):
     cases = {}
-    for name in runs["dagre"]["svg"]["rows"]:
+    for name, reviewed in scenarios.items():
         inventories, medians = [], {}
         completed = 0
-        reviewed = runs["dagre"]["svg"]["rows"][name]["expected_outcomes"] == ["draw"]
         for backend, reports in runs.items():
-            layout, svg = (reports[op]["rows"][name] for op in ("layout-json", "svg"))
-            completed += layout["completed"] + svg["completed"]
-            if not reviewed or any(row.get("status") for row in (layout, svg)):
+            rows = {op: reports.get(op, {}).get("rows", {}).get(name, {}) for op in operations}
+            completed += sum(row.get("completed", 0) for row in rows.values()
+                             if len(row.get("samples", ())) == sample_count)
+            if not reviewed or any(row.get("status") or len(row.get("samples", ())) != sample_count for row in rows.values()):
                 continue
-            graph, painting = (row["layout_evidence"][0]["inventory"] for row in (layout, svg))
-            if (graph["nodes"] != [node for node, _ in painting["nodes"]]
-                    or graph.get("groups", []) != [group for group, _ in painting.get("groups", [])]
-                    or [edge[0] for edge in graph["edges"]] != [edge[0] for edge in painting["edges"]]):
-                continue
-            inventories.append((graph, painting))
+            inventory = {op: row["layout_evidence"][0]["inventory"] for op, row in rows.items()}
+            if len(operations) == 2:
+                graph, painting = (inventory[op] for op in operations)
+                if (graph["nodes"] != [node for node, _ in painting["nodes"]]
+                        or graph.get("groups", []) != [group for group, _ in painting.get("groups", [])]
+                        or [edge[0] for edge in graph["edges"]] != [edge[0] for edge in painting["edges"]]):
+                    continue
+            inventories.append(inventory)
             medians[backend] = {op: median(s["elapsed_ns"] for s in row["samples"])
-                                for op, row in (("layout-json", layout), ("svg", svg))}
-        case = cases[name] = dict(planned=2 * len(LAYOUTS), completed=completed)
+                                for op, row in rows.items()}
+        case = cases[name] = dict(planned=len(operations) * len(LAYOUTS), completed=completed)
         if not reviewed:
             case["status"] = "source-outcome-not-draw"
         elif completed != case["planned"]:
@@ -918,8 +1011,61 @@ def run_rust_layouts(args):
             case["status"] = "inventory-mismatch"
         else:
             case.update(status="matching-inventories", median_ns=medians)
+    return cases
+
+
+def selected_layout_operations(selection, svg_operation):
+    if selection not in LAYOUT_OPERATION_SELECTIONS or svg_operation not in LAYOUT_SVG_OPERATIONS:
+        raise ValueError("invalid native layout operation selection")
+    return tuple(operation for name, operation in (("layout-json", "layout-json"), ("svg", svg_operation))
+                 if selection in ("both", name))
+
+
+def run_rust_layouts(args):
+    """Collect selected public operations from one executable and one frozen plan."""
+    raw = args.plan.read_bytes()
+    plan = json.loads(raw)
+    by_id = {case["id"]: case for case in plan["scenarios"]}
+    scenarios = {name: [r.get("expected_outcome", "draw") for r in by_id[name]["requests"]] == ["draw"]
+                 for name in (args.scenario or by_id)}
+    runner = args.runner.resolve() if args.runner else build_runner("clock", shoal=True)
+    runner_sha = digest(runner.read_bytes())
+    svg_operation = args.svg_operation
+    operations = selected_layout_operations(args.operations, svg_operation)
+    if args.rotate_order:
+        round_order = [LAYOUTS[offset:] + LAYOUTS[:offset] for offset in (i % len(LAYOUTS) for i in range(args.samples))]
+    else:
+        round_order = [LAYOUTS]
+    runs = {backend: {} for backend in LAYOUTS}
+    failure = None
+    for number, order in enumerate(round_order, 1):
+        for backend, operation in product(order, operations):
+            options = argparse.Namespace(**vars(args), site_layout=backend, operation=operation,
+                                         verify_measured_svg=operation in SVG_OPERATIONS)
+            if args.rotate_order:
+                options.samples = 1
+            report = run_rust(options, raw=raw, runner=runner, layout_comparison=True)
+            if not report.get("failure") and report["runner_sha256"] != runner_sha:
+                raise ValueError("workload executable changed during layout comparison")
+            if args.rotate_order:
+                _record_layout_round(runs, backend, operation, report, number, args.samples)
+            else:
+                runs[backend][operation] = report
+            if report.get("failure"):
+                failure = dict(backend=backend, operation=operation, **report["failure"])
+                if args.rotate_order:
+                    failure["round"] = number
+                break
+        if failure:
+            break
+    cases = _summarize_layout_runs(runs, operations, scenarios, args.samples)
+    complete = not failure and all(row["status"] == "matching-inventories" for row in cases.values())
     return dict(schema_version=1, surface="rust-layouts", classification="diagnostic", plan_sha256=digest(raw),
-                runner_sha256=runner_sha, rows=cases, runs=runs)
+                runner_sha256=runner_sha, status="complete" if complete else "incomplete", rows=cases, runs=runs,
+                svg_operation=svg_operation, operations=args.operations, warm_batches_per_process=1,
+                timeout_seconds=args.timeout_seconds,
+                **({"round_order": round_order} if args.rotate_order else {}),
+                **({"failure": failure} if failure else {}))
 
 
 def compare_topology(old, new):
@@ -985,7 +1131,7 @@ def compare(base, head, *, drawing_products=None):
             if old["outputs"] != new["outputs"]:
                 differences[name]["status"] = "outcome-changed"
             continue
-        if old["outputs"] != new["outputs"]:
+        if old["outputs"] != new["outputs"] or old.get("layout_adaptation") != new.get("layout_adaptation"):
             differences[name] = {"status": "output-changed"}
             continue
         if "expected_outcomes" not in old or "expected_outcomes" not in new:
@@ -1063,7 +1209,7 @@ def main(argv=None):
     drawings.add_argument("--chrome", type=Path, help="Chromium executable (default: Puppeteer configuration)")
     drawings.add_argument("--require-pass", action="store_true", help="return a failure for missing or failing drawing evidence")
     plan = sub.add_parser("plan", help="freeze portable source bytes and occurrence IDs")
-    plan.add_argument("--suite", choices=["quick", "full", "families", "topology-orders"], default="quick")
+    plan.add_argument("--suite", choices=["quick", "full", "families", "shoal-families", "topology-orders"], default="quick")
     plan.add_argument(
         "--document", type=Path, action="append", default=[], help="ordered local .mmd file manifest"
     )
@@ -1073,6 +1219,13 @@ def main(argv=None):
     run = sub.add_parser("rust", help="run each sample in a fresh child process")
     layouts = sub.add_parser("rust-layouts", help="compare Dagre, ELK and Shoal on single-request Flowcharts")
     layouts.set_defaults(metric="clock", check_drawings=False, chrome=None, site_css_bytes=0)
+    layouts.add_argument("--svg-operation", choices=LAYOUT_SVG_OPERATIONS, default="svg",
+                         help="public API for the SVG measurement (default: svg)")
+    layouts.add_argument("--operations", choices=LAYOUT_OPERATION_SELECTIONS, default="both",
+                         help="measure both operations or select one (default: both)")
+    layouts.add_argument("--rotate-order", action="store_true", help="rotate the backend order in each fresh-process round")
+    layouts.add_argument("--timeout-seconds", type=float, default=300, help="timeout for each verification or measurement process")
+    layouts.add_argument("--samples", type=int, default=3, help="fresh-process samples per backend, or rounds with --rotate-order")
     gallery = sub.add_parser("layout-gallery", help="write an offline HTML comparison of Flowchart and Agentflow SVGs")
     gallery.add_argument("sources", nargs="*", type=Path, help="additional Mermaid files to draw without native timing")
     gallery.add_argument("--plan", type=Path, help="frozen single-request Flowchart or Agentflow plan")
@@ -1085,17 +1238,23 @@ def main(argv=None):
     for command in (run, layouts):
         command.add_argument("--plan", required=True, type=Path)
         command.add_argument("--warmups", type=int, default=1, help="untimed workload passes before each observation")
-        command.add_argument("--samples", type=int, default=3, help="fresh processes per workload (work runs once)")
         command.add_argument("--runner", type=Path, help="use a frozen executable built with the matching metric")
         command.add_argument("--revision", help="revision label for a frozen runner")
         command.add_argument("--resource-profile", choices=["interactive", "constrained"],
                              help="resource profile for public operations (default: interactive)")
+    run.add_argument("--samples", type=int, default=3, help="fresh processes per workload (work runs once)")
     run.add_argument("--metric", choices=["clock", "memory", "work", "stages"], default="memory")
     run.add_argument("--chrome-trace", type=Path, help="write a Chrome/Perfetto trace for the stages metric")
     run.add_argument("--heap-profile", type=Path, help="write a DHAT heap profile for one workload sample")
     run.add_argument("--with-memory", action="store_true", help="collect stage allocations in a separate executable")
     run.add_argument("--memory-runner", type=Path, help="use a frozen stage memory executable with --with-memory")
     run.add_argument("--operation", choices=OPERATIONS, default="svg-data")
+    run.add_argument("--fit-width", type=float, help="request width adaptation where supported, in CSS pixels")
+    run.add_argument("--native-theme", help="Theme v2 preset or studio-sketch")
+    run.add_argument("--theme-compile-mode", choices=["precompiled", "cold-compile"],
+                     help="compile the selected theme once per process or within each batch (default: precompiled)")
+    run.add_argument("--shoal-frame-mode", choices=["none", "in-memory", "json-roundtrip"],
+                     help="capture and replay Shoal frames between SVG requests (default: none)")
     run.add_argument("--site-css-bytes", type=int, default=0)
     run.add_argument("--site-layout", choices=LAYOUTS, help="site default for rendering (Shoal requires layout evidence)")
     run.add_argument("--verify-measured-svg", action="store_true",
@@ -1131,13 +1290,15 @@ def main(argv=None):
         parser.error("a scenario may only be selected once")
     if args.action in ("rust", "rust-layouts") and (args.samples <= 0 or args.warmups < 0 or args.site_css_bytes < 0):
         parser.error("samples must be positive; warmups and site CSS size must be nonnegative")
-    if args.action in ("rust", "rust-layouts") and args.out.resolve() in {p.resolve() for p in (args.plan, args.runner) if p}:
-        parser.error("choose a report output distinct from the frozen plan and runner")
-    if args.action == "rust" and args.memory_runner and args.out.resolve() == args.memory_runner.resolve():
-        parser.error("choose a report output distinct from the frozen memory runner")
-    if args.action == "rust" and args.heap_profile and args.heap_profile.resolve() == args.out.resolve():
-        parser.error("choose separate output paths for the memory report and heap profile")
+    if args.action == "rust-layouts" and (not isfinite(args.timeout_seconds) or args.timeout_seconds <= 0):
+        parser.error("timeout-seconds must be positive and finite")
     try:
+        if args.action in ("rust", "rust-layouts") and paths_collide(args.out, args.plan, args.runner):
+            parser.error("choose a report output distinct from the frozen plan and runner")
+        if args.action == "rust" and args.memory_runner and paths_collide(args.out, args.memory_runner):
+            parser.error("choose a report output distinct from the frozen memory runner")
+        if args.action == "rust" and args.heap_profile and paths_collide(args.out, args.heap_profile):
+            parser.error("choose separate output paths for the memory report and heap profile")
         if args.action == "layout-gallery":
             from .gallery import write_gallery
 
@@ -1156,7 +1317,7 @@ def main(argv=None):
         if args.action == "drawings":
             from .drawing import audit_drawings
 
-            if args.out.resolve() in {path.resolve() for path in [args.plan, *args.report]}:
+            if paths_collide(args.out, args.plan, *args.report):
                 raise ValueError("choose a drawing report output distinct from its inputs")
             result = audit_drawings(args.plan, [(path, load(path)) for path in args.report], chrome=args.chrome)
         elif args.action == "plan":
@@ -1165,7 +1326,7 @@ def main(argv=None):
             if args.chrome_trace:
                 if args.metric != "stages":
                     raise ValueError("--chrome-trace requires --metric stages")
-                if args.chrome_trace.resolve() in {p.resolve() for p in (args.plan, args.out, args.runner, args.memory_runner) if p}:
+                if paths_collide(args.chrome_trace, args.plan, args.out, args.runner, args.memory_runner, args.heap_profile):
                     raise ValueError("choose a trace output distinct from the plan, report and frozen runners")
             result = run_rust(args)
             if args.chrome_trace:
@@ -1177,13 +1338,11 @@ def main(argv=None):
 
             comparisons = (load(path) for path in args.comparison)
             result = summarize_coverage(args.plan.read_bytes(), comparisons)
-            if args.out and args.out.exists() and any(
-                args.out.samefile(path) for path in (args.plan, *args.comparison)
-            ):
+            if args.out and paths_collide(args.out, args.plan, *args.comparison):
                 raise ValueError("choose a coverage report output distinct from its inputs")
         else:
             inputs = [args.base, args.head]
-            if any(path and args.out.resolve() == path.resolve() for path in (*inputs, args.drawing_plan)):
+            if paths_collide(args.out, *inputs, args.drawing_plan):
                 raise ValueError("choose a comparison output distinct from its inputs")
             base, head = (load(path) for path in inputs)
             if args.drawing_plan:
@@ -1205,7 +1364,9 @@ def main(argv=None):
                 s["status"] in {"failed", "unavailable"} for p in result["products"] for s in p["scenarios"].values()
             ))
         if args.action == "rust-layouts":
-            return int(any(row["status"] != "matching-inventories" for row in result["rows"].values()))
+            if failure := result.get("failure"):
+                print(f"{failure['backend']}/{failure['operation']}/{failure['scenario']}: {failure['error']}", file=sys.stderr)
+            return int(result["status"] != "complete")
         if args.action == "rust":
             rows = result["rows"].values()
             if any(row.get("status") == "measurement-mismatch" or any(

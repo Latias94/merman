@@ -183,6 +183,18 @@ class ReaderReportsTest(unittest.TestCase):
         self.assertIn("| editor-fixed-id | Mermaid v13 | 0/8 | — | — | — | — |", page)
         self.assertIn("including warm batches and output validation", page)
 
+    def test_node_startup_describes_the_recorded_peak_rss_boundary(self):
+        rounds = example_receipt()["measurements"]["node_rounds"]
+        legacy = page_for(node_rounds=rounds)
+        rounds["peak_rss_boundary"] = "after-validation"
+        self.assertEqual(page_for(node_rounds=rounds), legacy)
+
+        rounds["peak_rss_boundary"] = "after-final-render-before-validation"
+        page = page_for(node_rounds=rounds)
+        self.assertIn("after the final warm batch and before output validation and drawing capture", page)
+        self.assertIn("including retained SVG strings", page)
+        self.assertNotIn("including warm batches and output validation", page)
+
     def test_browser_prints_only_recorded_intervals_and_owner_ratios(self):
         browser = example_receipt()["measurements"]["browser"]
         for row in browser["rows"]:

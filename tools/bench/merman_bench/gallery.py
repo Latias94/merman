@@ -11,7 +11,8 @@ import sys
 from tempfile import TemporaryDirectory
 from xml.etree import ElementTree as ET
 
-from .workloads import HERE, LAYOUTS, build_runner, check_layout_evidence, child, digest, load, rust_signatures
+from .paths import paths_collide
+from .workloads import HERE, LAYOUTS, build_runner, check_layout_evidence, child, digest, load, rust_signatures, selected_layout_operations
 from .reference import node_worker_failures
 
 
@@ -30,8 +31,8 @@ def svg_card(svg, backend):
     return dict(svg=svg, width=width, height=height, nodes=nodes, edges=edges)
 
 
-def render_card(runner, request, backend, recorded, resource_profile=None, *, lock_layout=False):
-    job = dict(task="measure", metric="clock", operation="svg", requests=[request], site={"layout": backend},
+def render_card(runner, request, backend, recorded, resource_profile=None, *, lock_layout=False, operation="svg"):
+    job = dict(task="measure", metric="clock", operation=operation, requests=[request], site={"layout": backend},
                warmups=0, verify_only=True, verify_layout=True)
     if lock_layout:
         job["lock_site_layout"] = True
@@ -43,7 +44,7 @@ def render_card(runner, request, backend, recorded, resource_profile=None, *, lo
     if resource_profile and response.get("resource_profile") != resource_profile:
         raise ValueError(f"workload runner did not confirm resource profile {resource_profile!r}")
     outputs = response["outputs"]
-    signatures, _ = rust_signatures(outputs, job["requests"], "svg")
+    signatures, _ = rust_signatures(outputs, job["requests"], operation)
     receipts = check_layout_evidence(response, job, signatures, backend, inventory=recorded is not None)
     if recorded is not None and (signatures != recorded["outputs"] or receipts != recorded["layout_evidence"]):
         raise ValueError(f"{request['diagram_id']}/{backend}: rendered SVG or backend differs from the comparison")
@@ -116,8 +117,7 @@ def render_pele_cards(cases):
 
 
 def write_gallery(args):
-    inputs = [path for path in [*args.sources, args.plan, args.comparison, args.runner] if path]
-    if args.out.resolve() in {path.resolve() for path in inputs}:
+    if paths_collide(args.out, *args.sources, args.plan, args.comparison, args.runner):
         raise ValueError("choose an HTML output distinct from the sources, plan, comparison and runner")
     if not (args.sources or args.plan) or (args.comparison and not args.plan):
         raise ValueError("supply Mermaid files or a frozen --plan; --comparison requires its --plan")
@@ -149,6 +149,13 @@ def write_gallery(args):
         raise ValueError("no drawings to display")
 
     gallery = {"cases": []}
+    svg_operation = "svg" if report is None else report.get("svg_operation", "svg")
+    svg_runs = {}
+    if report is not None:
+        operations = selected_layout_operations(report.get("operations", "both"), svg_operation)
+        svg_runs = {backend: runs[svg_operation] for backend, runs in report["runs"].items() if svg_operation in runs}
+        if svg_operation not in operations or not svg_runs:
+            raise ValueError("gallery comparison requires an SVG observation")
     pele_cards = []
     if args.pele:
         gallery["pele"], pele_cards = render_pele_cards(cases)
@@ -157,7 +164,7 @@ def write_gallery(args):
     if report is not None:
         if digest(runner.read_bytes()) != report["runner_sha256"]:
             raise ValueError("use the clock executable that produced this comparison")
-        run = report["runs"]["dagre"]["svg"]
+        run = next(iter(svg_runs.values()))
         gallery["measurement"] = dict(warmups=run["options"]["warmups"], samples=run["options"]["samples"],
                                       host=" ".join(run["host"][:2]), revision=run["revision"],
                                       resourceProfile=run["options"].get("resource_profile", "interactive"))
@@ -169,12 +176,15 @@ def write_gallery(args):
         elif args.override_frontmatter_layout:
             case["nativeLayoutLocked"] = True
         for backend in LAYOUTS:
-            run = report["runs"][backend]["svg"] if measured else None
-            recorded = run["rows"][name] if run else None
+            run = svg_runs.get(backend) if measured else None
+            recorded = run["rows"].get(name, {}) if run else {}
+            if measured and "outputs" not in recorded:
+                case["cards"][backend] = {"error": recorded.get("error", "SVG was not collected")}
+                continue
             profile = run["options"].get("resource_profile") if run else None
             case["cards"][backend] = render_card(
-                runner, request, backend, recorded, profile,
-                lock_layout=case.get("nativeLayoutLocked", False),
+                runner, request, backend, recorded if measured else None, profile,
+                lock_layout=case.get("nativeLayoutLocked", False), operation=svg_operation if measured else "svg",
             )
         if pele_cards:
             case["cards"]["pele"] = pele_cards[index]

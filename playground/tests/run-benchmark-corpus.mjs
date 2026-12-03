@@ -1,4 +1,5 @@
-import { access, mkdir, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { access, mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { chromium } from "playwright";
@@ -12,6 +13,11 @@ import {
   runBenchmarkPageOperation,
   runBenchmarkStartupOperation,
 } from "../scripts/benchmark-page-guards.mjs";
+import {
+  manifestChunk,
+  parseViteManifest,
+  requireUniqueManifestSource,
+} from "../scripts/vite-manifest-graph.mjs";
 import { BENCHMARK_REPORT_SCHEMA_VERSION } from "../src/benchmark/report-schema.ts";
 import {
   assembleBenchmarkCorpusAggregate,
@@ -26,6 +32,7 @@ const targetBenchRoot = path.join(workspaceRoot, "target", "bench");
 const options = parseArguments(process.argv.slice(2));
 const output = resolveOutput(options.output);
 await rejectExistingOutput(output);
+const mermanWasm = await readBuiltMermanWasm();
 let page = null;
 let browser = null;
 let server = null;
@@ -208,7 +215,11 @@ try {
     versions: discovery.ready.versions,
   });
   await mkdir(path.dirname(output), { recursive: true });
-  await writeFile(output, `${JSON.stringify(envelope, null, 2)}\n`, {
+  const receipt = {
+    ...envelope,
+    execution: { ...envelope.execution, mermanWasm },
+  };
+  await writeFile(output, `${JSON.stringify(receipt, null, 2)}\n`, {
     encoding: "utf8",
     flag: "wx",
   });
@@ -232,6 +243,35 @@ try {
   process.exitCode = 130;
 } finally {
   await server?.close();
+}
+
+async function readBuiltMermanWasm() {
+  const dist = path.join(playgroundRoot, "dist");
+  const packageRoot = path.join(workspaceRoot, "platforms/web/packages/full");
+  const source = path.relative(
+    playgroundRoot,
+    path.resolve(packageRoot, webPackage.exports["./wasm"]),
+  ).split(path.sep).join("/");
+  try {
+    const manifest = parseViteManifest(
+      JSON.parse(await readFile(path.join(dist, ".vite", "manifest.json"), "utf8")),
+    );
+    const key = requireUniqueManifestSource(
+      manifest, source, (chunk) => chunk.file.endsWith(".wasm"),
+    );
+    const file = manifestChunk(manifest, key).file;
+    const bytes = await readFile(path.join(dist, file));
+    if (bytes.length < 8 || bytes.readUInt32BE(0) !== 0x0061736d) {
+      throw new Error(`${file} is not a WebAssembly binary.`);
+    }
+    return { file, sha256: createHash("sha256").update(bytes).digest("hex") };
+  } catch (error) {
+    throw new Error(
+      `Cannot verify the built Playground Merman WASM in ${dist}. ` +
+      `Rebuild the Playground before measuring. ${error.message}`,
+      { cause: error },
+    );
+  }
 }
 
 async function withBenchmarkPage(baseUrl, deadlineMs, operation) {

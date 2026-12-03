@@ -26,6 +26,7 @@ from .ab import (
     parse_preflight_receipts,
 )
 from .corpus import Corpus, lane_selector_group, load_corpus
+from .ci import load_registry, pipeline_recipe
 from .pipeline_fixtures import PIPELINE, sync_pipeline_fixtures
 
 
@@ -112,11 +113,11 @@ def validate_pipeline_bench_list(
     corpus: Corpus,
     output: str,
     *,
-    enabled_features: Sequence[str] = (
-        "all-diagrams", "svg", "compat-json", "editor-facts", "layout-dagre"
-    ),
+    enabled_features: Sequence[str] | None = None,
     fixed_benches: frozenset[str] = frozenset(),
 ) -> dict[str, object]:
+    if enabled_features is None:
+        enabled_features = str(load_registry().by_id["regression"]["features"]).split(",")
     current, historical = _pipeline_lane_groups(
         corpus,
         enabled_features=frozenset(enabled_features),
@@ -269,6 +270,7 @@ def verify_compiled_pipeline(
     corpus_path: Path,
     target_dir: Path,
     features: tuple[str, ...],
+    default_features: bool = False,
     toolchain: str | None,
     timeout_seconds: int,
     package: str = "merman",
@@ -281,7 +283,7 @@ def verify_compiled_pipeline(
         package=package,
         bench=bench,
         features=features,
-        default_features=False,
+        default_features=default_features,
         toolchain=toolchain,
         target_dir=target_dir,
         locked=True,
@@ -330,8 +332,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--target-dir", default="target")
     parser.add_argument(
         "--features",
-        default="all-diagrams,svg,compat-json,editor-facts,layout-cytoscape,layout-dagre,layout-elk,math",
+        help="Cargo features (default: the registered pipeline recipe).",
     )
+    parser.add_argument("--default-features", action=argparse.BooleanOptionalAction,
+                        help="Override the recipe's Cargo defaults (disabled with explicit --features).")
     parser.add_argument("--package", default="merman")
     parser.add_argument("--bench", default="pipeline")
     parser.add_argument("--toolchain")
@@ -351,9 +355,16 @@ def main(argv: Sequence[str] | None = None) -> int:
         target_dir = Path(args.target_dir)
         if not target_dir.is_absolute():
             target_dir = root / target_dir
-        features = tuple(
-            feature.strip() for feature in args.features.split(",") if feature.strip()
-        )
+        default_features = args.default_features
+        feature_spec = args.features
+        if feature_spec is None:
+            recipe = pipeline_recipe(root, package=args.package, bench=args.bench, corpus_view=args.corpus_view)
+            if recipe is None:
+                raise PipelineBenchListError("provide --features for a benchmark outside the registered pipeline recipe")
+            feature_spec = str(recipe["features"])
+            if default_features is None:
+                default_features = bool(recipe["default_features"])
+        features = tuple(feature.strip() for feature in feature_spec.split(",") if feature.strip())
         if not features:
             raise PipelineBenchListError("at least one Cargo feature is required")
         if not args.package or not args.bench:
@@ -364,6 +375,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             corpus_view=args.corpus_view,
             target_dir=target_dir,
             features=features,
+            default_features=bool(default_features),
             toolchain=args.toolchain,
             timeout_seconds=args.timeout_seconds,
             package=args.package,

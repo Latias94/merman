@@ -39,10 +39,10 @@ uploaded under a separate artifact name and cannot become the next baseline.
 
 Performance automation is isolated in the `Performance` workflow:
 
-- `perf-contracts` checks Python syntax and benchmark-helper contracts on manual and scheduled
-  runs. Every path-matched pull request retains the compiled `pipeline` ASCII list contract, even
-  without a performance label; the broader compiled pipeline and native-memory smoke checks remain
-  gated by `perf`.
+- Manual and scheduled `perf-contracts` runs check Python syntax and benchmark-helper contracts.
+  On path-matched pull requests, either `perf` or `perf-frontmatter` enables the compiled ASCII
+  list check. The `perf` label also enables the compiled native pipeline list and native-memory
+  smoke checks.
 - `perf-regression` runs schema-v2 `bench.py ab` evidence for PR or manual base/head checkouts.
   A PR with the `perf` label receives a short diagnostic AB/BA schedule. Timing movement is advisory,
   but any recipe, fixture, executable, runner, or report-contract failure still fails the lane.
@@ -138,6 +138,40 @@ python tools/bench/bench.py rust --plan target/bench/plan.json --scenario small-
 ```console
 python tools/bench/bench.py compare target/bench/base.json target/bench/head.json --out target/bench/diff.json
 ```
+
+### Shoal, Theme v2 and native outputs
+
+`shoal-families` freezes one reviewed Playground example for each of the 11 Shoal-capable
+families. Select `--site-layout shoal` to verify the backend alongside the expected SVG labels.
+`--fit-width 480` requests FitWidth and wide-rank folding in a 480 × 600 CSS-pixel container.
+The receipt records `layout_adaptation` for each request, with the requested and actual widths
+and overflow status when the output reports an adaptation.
+
+```console
+python tools/bench/bench.py plan --suite shoal-families --out target/bench/shoal.json
+python tools/bench/bench.py rust --plan target/bench/shoal.json --metric clock --operation svg --site-layout shoal --fit-width 480 --require-complete --out target/bench/shoal-fit.json
+python tools/bench/bench.py plan --scenario shoal-edit-replay --scenario outlined-svg-cjk --out target/bench/native-outputs.json
+python tools/bench/bench.py rust --plan target/bench/native-outputs.json --scenario shoal-edit-replay --metric clock --operation svg --site-layout shoal --shoal-frame-mode json-roundtrip --require-complete --out target/bench/shoal-replay.json
+```
+
+For `shoal-edit-replay`, use `--shoal-frame-mode none`, `in-memory` or `json-roundtrip` with
+`--operation svg` or `native-compact` where the backend returns frames. Each batch starts with
+no prior frame. JSON round-trip mode includes encoding and decoding between edits.
+
+`--native-theme` accepts Theme v2 preset IDs such as `studio` and `cyberpunk`, `studio-dark`
+for Studio's dark appearance, `editorial` for Swiss, and `studio-sketch` for Studio with sketch
+edges. `--theme-compile-mode precompiled` compiles once before warmups. `cold-compile`
+includes one fresh document compilation per batch. Active options are recorded in `options`.
+
+`--operation native-compact` selects compact SVG. `draw-list` measures construction of the
+owned drawing and checks its item count. Both run on `shoal-edit-replay` with `--site-layout
+shoal`, using that scenario's classic look and SVG labels. Verification serializes the draw list separately
+to record its byte size and SHA-256. `outlined-svg` measures SVG with glyph outlines. Its
+`outlined-svg-cjk` scenario uses the multilingual approval diagram and requires installed
+fonts that cover its Latin and CJK text. Verification checks font coverage and SVG structure.
+The automatic runner enables the required native output features.
+
+### Full suite and topology cases
 
 The full plan includes a five-diagram project guide, Zed issue examples, configured multilingual
 labels, default and explicit Dagre layouts, mixed families, two equal-length 100-message Sequence
@@ -358,7 +392,7 @@ when publishing results.
 
 ### Compare native Flowchart layouts
 
-Freeze one-request Flowcharts with a reviewed `draw` outcome. `rust-layouts` builds one
+Freeze one-request Flowcharts with a reviewed `draw` outcome. `bench.py layouts` builds one
 release clock executable with `layout-shoal` and uses it for Dagre, ELK and Shoal on the same host.
 Each backend receives the frozen source and diagram ID, the same resource profile and the same
 warmup and sample counts. Only the site `layout` setting varies. The default profile is
@@ -370,20 +404,36 @@ python3 tools/bench/bench.py plan --scenario small-svg --scenario flowchart-nest
 python3 tools/bench/bench.py layouts --plan target/bench/layouts/comparison-plan.json --warmups 1 --samples 3 --out target/bench/layouts/comparison.json
 ```
 
-Each scenario has six scheduled operations. Every backend writes public layout JSON and returns
-a public SVG in separate processes. Layout verification checks the public capability plan and
-the full geometry digest before and after sampling. Timed layout batches check the byte count.
-SVG verification reads the completed render's required capabilities, checks the returned root ID,
-and checks each timed SVG against that backend's own digest. A source override that selects
-another backend records `layout-backend-mismatch` and skips timing for that batch.
+The default schedules both public layout JSON and `render_svg` for every backend. Use
+`--operations layout-json` or `--operations svg` to select one operation. Layout verification
+checks the public capability plan and the full geometry digest before and after sampling. Timed
+layout batches check the byte count. SVG verification reads the completed render's required
+capabilities and root ID, then checks each timed SVG against that backend's own digest. A source
+override that selects another backend records `layout-backend-mismatch` and skips timing for that
+batch.
+
+Use `--svg-operation svg-data` to time `render_svg_data` at the boundary used in the November 30
+comparison. `--rotate-order` takes one fresh-process sample per backend, operation, and scenario
+in each round. The backend order cycles through Dagre/ELK/Shoal, ELK/Shoal/Dagre, and
+Shoal/Dagre/ELK. Choose a multiple of three rounds to give each backend equal time in each
+position. Each measured process runs the requested untimed warmups followed by one timed batch.
+Both schedules are diagnostic. [November 30 comparison](2026-11-30-v0110-to-main.md)
+
+```console
+python3 tools/bench/bench.py layouts --plan target/bench/layouts/comparison-plan.json --operations svg --svg-operation svg-data --resource-profile interactive --rotate-order --warmups 2 --samples 12 --out target/bench/layouts/svg-data.json
+```
 
 Read `rows.<scenario>` for completion and median nanoseconds per operation. `matching-inventories`
 requires the same node and group IDs, directed endpoints, painted edge occurrences, marker ends,
 and node, group and edge label text across backends. Coordinates, paths and byte counts may differ.
 Inspect the SVGs in the gallery to assess visual quality.
-`runs.<backend>.<operation>` holds the individual receipts, output digests, samples and failures.
-The command exits with a failure if any scenario misses the comparison criteria. Treat these
-fixed-order medians as diagnostics.
+`runs.<backend>.<operation>` holds the output digests and raw samples. In rotating mode,
+`round_order` records the planned backend order and each run's scenario rows retain their
+observations in `round_samples`. A subprocess timeout or failed exit stops the comparison,
+marks the receipt `incomplete` with the samples collected so far and the failing phase, then returns
+a nonzero exit status. `--timeout-seconds` sets the deadline for each verification and measurement
+process and defaults to 300 seconds. A complete comparison also requires every scenario to meet
+its inventory checks.
 
 To isolate native layout computation, sample all three kernels against one frozen set of
 measurements per topology. The shell environment variables below select the full topology
@@ -597,8 +647,9 @@ npm --prefix playground run verify:opaque-realm
 npm --prefix playground run build:prepared
 ```
 
-Compare the SHA-256 of `playground/dist/assets/merman_wasm_bg-*.wasm` with the WASM entry in the
-package's `artifacts/provenance.json`. Record the tag, npm integrity and served WASM digest with the
+The built corpus receipt records the Merman package version in `versions.merman` and the
+manifest-selected WASM file and SHA-256 in `execution.mermanWasm`. Compare that digest with the
+WASM entry in the package's `artifacts/provenance.json`. Record the tag and npm integrity with the
 raw corpus. For a source-build measurement, record the checkout and identify it as a local build.
 
 ```console
@@ -651,11 +702,11 @@ Never assume that base and head share a feature vocabulary or benchmark configur
 side's checkout, label, package, bench, features, default-feature policy, toolchain, target, target
 directory, and corpus.
 
-The `pipeline` benchmark's native groups use `all-diagrams,svg,compat-json,editor-facts,layout-dagre`.
-The Performance workflow reads each revision's recipe from `performance_workflow`
-in that checkout's `tools/bench/corpus.json`. Historical base checkouts use their own
-`tools/bench/performance_lanes.json` and standalone corpus paths. The bindings Criterion list and
-native memory driver select the `bindings` view with `--corpus-view bindings`.
+The `regression` entry under `performance_workflow` in `tools/bench/corpus.json` supplies the
+current native `pipeline` recipe for `criterion-list`, `ab`, and CI. Each side of an A/B runs
+with the recipe from its own checkout. Historical bases can use `tools/bench/performance_lanes.json`
+and standalone corpus paths. The bindings Criterion list and native memory driver select
+the `bindings` view with `--corpus-view bindings`.
 
 For a native memory lane, keep its registered metric bounds and semantic response expectations in
 the corpus `memory_bounds` entry. When a probe moves, update its repository-relative input paths.
@@ -693,15 +744,15 @@ python3 tools/bench/bench.py ab \
   --json-out target/performance/alpha3_to_head.json
 ```
 
-Default features are enabled independently for both sides. Use `--no-base-default-features` or
-`--no-head-default-features` only when the selected suite does not require a disabled family;
-missing capability for a mandatory fixture is a contract failure. Corpus schema-v2 lane metadata
+The two sides select Cargo default features independently. Use `--base-features` or
+`--head-features` to override either list. With an explicit list, Cargo defaults are enabled
+unless you pass `--no-base-default-features` or `--no-head-default-features`. The declared
+capabilities must cover every mandatory fixture. Corpus schema-v2 lane metadata
 validates the public operation, lifecycle, selector history, and normalization divisor. An explicit
 `--base-logical-operations` or `--head-logical-operations` value must match that metadata. Legacy
 schema-v1 confirmation keeps both divisors at one and requires exact benchmark identity. Use the
-same recipe shape for an adjacent candidate comparison. For two current revisions, explicitly set
-both feature lists to `all-diagrams,svg,compat-json,editor-facts,layout-dagre`. Older bases retain
-their feature vocabulary.
+same recipe shape for an adjacent candidate comparison. An older base without a registered recipe
+defaults to `svg` and accepts an explicit feature list in that revision's vocabulary.
 
 ## 3. Establish the evidence contract
 

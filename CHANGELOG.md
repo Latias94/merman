@@ -69,31 +69,32 @@ This cycle adds Merman's public cross-renderer benchmark suite ([Renderer benchm
 
 #### 1. `0.11.0` (Dagre / ELK) vs. current `main` (Dagre / ELK / Shoal)
 
-Same-host Windows 11 x64 (`Intel i9-13900KF`, Rust `1.100.0`, 12 alternating fresh-process rounds, 2 warmups, `interactive` profile) comparing released `v0.11.0` (`2ce0fa458`) against `origin/main` (`9aead368d`) on identical Flowchart inputs ([full report](docs/performance/2026-11-30-v0110-to-main.md)):
+Same-host Windows 11 x64 (`Intel i9-13900KF`, Rust `1.100.0`, 12 alternating fresh-process rounds, 2 warmups, `interactive` profile) comparing released `v0.11.0` (`2ce0fa458`) against `origin/main` (`fac0aff001`) on identical Flowchart inputs ([full report](docs/performance/2026-12-03-v0110-to-main.md)):
 
 | Flowchart workload | `0.11.0` Dagre | Current Dagre | `0.11.0` ELK | Current ELK | Current Shoal |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Two nodes (`small-svg`) | `0.18 ms` | `0.18 ms` | `0.23 ms` | `0.20 ms` | **`0.15 ms`** |
-| 12 nodes, 6 nested groups | `2.14 ms` | `1.74 ms` | `1.45 ms` | `1.34 ms` | **`0.78 ms`** |
-| 75 nodes with cycles (`scc-75`) | `8.20 ms` | `6.30 ms` | `16.12 ms` | `12.69 ms` | **`2.05 ms`** |
-| 100 nodes with cycles (`scc-100`) | `10.92 ms` | `8.29 ms` | Budget limit | `15.00 ms` | **`2.69 ms`** |
-| 500-node chain (`chain-500`) | `17.75 ms` | `12.39 ms` | `12.92 ms` | `8.99 ms` | **`5.86 ms`** |
-| 500 nodes, fan-out (`fan-out-500`) | `18.25 ms` | `12.43 ms` | Budget limit | `17.32 ms` | **`6.82 ms`** |
+| Two nodes (`small-svg`) | `0.18 ms` | **`0.16 ms`** | `0.20 ms` | `0.22 ms` | `0.17 ms` |
+| 12 nodes, 6 nested groups | `2.03 ms` | `1.64 ms` | `1.38 ms` | `1.32 ms` | **`0.88 ms`** |
+| 75 nodes with cycles (`scc-75`) | `8.04 ms` | `6.54 ms` | `16.06 ms` | `12.68 ms` | **`2.25 ms`** |
+| 100 nodes with cycles (`scc-100`) | `10.42 ms` | `8.21 ms` | Budget limit | `14.21 ms` | **`2.94 ms`** |
+| 500-node chain (`chain-500`) | `17.02 ms` | `11.83 ms` | `11.85 ms` | `8.62 ms` | **`5.76 ms`** |
+| 500 nodes, fan-out (`fan-out-500`) | `17.08 ms` | **`12.24 ms`** | Budget limit | `16.24 ms` | `22.25 ms` |
 
-Every completed Dagre and ELK workload produced **byte-identical SVG** between `0.11.0` and `main`; ELK on `scc-100` and `fan-out-500` previously hit the `14,100,000` interactive layout work-unit limit in `0.11.0` and now completes within the unchanged limit. Default renders on Sequence (`0.094 -> 0.077 ms`) and Class (`0.226 -> 0.206 ms`, byte-identical) also improved on the same host. In separate Apple M4 Pro memory and stress checks ([2026-11-24 benchmark](docs/performance/2026-11-24-shoal.md#coverage-and-heap-use)), Shoal allocated `774 KiB` cumulative heap on the nested Flowchart versus `1,460 KiB` for ELK and `2,828 KiB` for Dagre, and completed **15/36** `constrained` statement-order stress variants versus **4/36** for Dagre and **0/36** for ELK.
+Five of six Dagre Flowcharts and all four previously completing ELK Flowcharts produced **byte-identical SVG** between `0.11.0` and `main` (`flowchart-nested-layout` Dagre kept the same `65,317 B` length with updated SVG content); ELK on `scc-100` and `fan-out-500` previously hit the `14,100,000` interactive layout work-unit limit in `0.11.0` and now completes within the unchanged limit. On the paired Apple M4 Pro check of `fac0aff001` ([2026-12-03 Shoal report](docs/performance/2026-12-03-shoal.md#stress-coverage-and-heap-use)), Shoal allocated `629.4 KiB` cumulative heap (`167.6 KiB` peak growth, `2,884` allocations) on the nested Flowchart versus `1,283.9 KiB` for ELK and `1,961.7 KiB` for Dagre, completed **22/32** `constrained` stress topologies (vs. **15/32** Dagre and **4/32** ELK) and **31/36** `constrained` statement-order stress variants (vs. **1/36** Dagre and **0/36** ELK), and covered all 11 Shoal families alongside `FitWidth 480`, `NativeCompact` (~95% smaller SVG on the edit-replay fixture), `DrawList`, `OutlinedSvg`, and Theme v2 (`studio` precompiled `0.424 ms` and `47,561 B` vs. classic `0.416 ms` and `66,466 B`).
 
 #### 2. Comparing with Mermaid v13 and Pele
 
-The Apple M4 Pro Flowchart SVG medians below come from the same benchmark report. Merman ran in native Rust, and the reference workers ran Pele `1.13.0` and Mermaid `13.0.0-alpha.3` in Node. [2026-11-24 report](docs/performance/2026-11-24-shoal.md#coverage-and-heap-use)
+The Apple M4 Pro Flowchart SVG medians below come from the paired `fac0aff001` benchmark report. Merman ran in native Rust (12 rotating fresh-process rounds, 2 warmups), and the reference workers ran Pele `1.13.0` and Mermaid `13.0.0-alpha.3` in Node `v26.11.0` (12 warm calls per worker). [2026-12-03 report](docs/performance/2026-12-03-shoal.md#node-reference-renders-pele1130-and-mermaid1300-alpha3)
 
 | Flowchart | Merman Shoal (native Rust) | Pele `1.13.0` (Node) | Mermaid `v13` (Node) |
 | --- | ---: | ---: | ---: |
-| Two nodes | `0.086 ms` | `0.167 ms` | `0.245 ms` |
-| 12 nodes in 6 nested groups | `0.426 ms` | `1.004 ms` | `1.171 ms` |
-| 75 nodes with cycles | `1.303 ms` | `2.169 ms` | `2.620 ms` |
-| 100 nodes with cycles | `1.736 ms` | `2.739 ms` | `2.860 ms` |
-| 500-node chain | `3.773 ms` | `3.531 ms` | `4.126 ms` |
-| 500 nodes, fan-out | `5.832 ms` | `3.894 ms` | `5.918 ms` |
+| Two nodes (`small-svg`) | `0.090 ms` | `0.142 ms` | `0.207 ms` |
+| 12 nodes in 6 nested groups | `0.409 ms` | `0.939 ms` | `0.957 ms` |
+| 75 nodes with cycles | `1.151 ms` | `2.150 ms` | `2.459 ms` |
+| 100 nodes with cycles | `1.533 ms` | `2.348 ms` | `3.028 ms` |
+| 500-node chain | `3.011 ms` | `2.952 ms` | `4.402 ms` |
+| 500 nodes, fan-in | `3.882 ms` | `3.651 ms` | `5.960 ms` |
+| 500 nodes, fan-out | `12.306 ms` | `3.592 ms` | `6.630 ms` |
 
 - **Node cold start (`init -> first SVG`) & memory** (Windows x64, released `0.11.0`, [full report](docs/performance/reports/2026-11-23-windows-x64.md#node-startup-and-peak-memory)): Merman N-API reached first SVG in `40.79 ms` vs. Mermaid v13's `280.75 ms` and Pele's `44.10 ms`, with lower worker peak RSS on cyclic `scc-75` (`68.53 MiB` vs. Pele `87.22 MiB` and Mermaid v13 `94.73 MiB`).
 - *Scope note:* The table above compares native Rust execution against Node workers on the same host; in warm Node-to-Node short-batch runs on `0.11.0`, Pele and Mermaid v13 remain faster on several scenarios — documented transparently in the [Windows x64 report](docs/performance/reports/2026-11-23-windows-x64.md).

@@ -6,14 +6,13 @@ from __future__ import annotations
 import io
 import json
 import os
-import socket
 import subprocess
 import sys
 import tempfile
 import tomllib
 import time
 import unittest
-from contextlib import ExitStack, chdir, redirect_stderr
+from contextlib import chdir, redirect_stderr
 from hashlib import sha256
 from pathlib import Path
 from unittest import mock
@@ -37,21 +36,31 @@ class LayoutCalibrationProcessContractsTest(unittest.TestCase):
             self.skipTest("supported hosts only")
         startup_seconds = 10
         timeout_seconds = 1.0
-        with socket.socket() as listener, ExitStack() as cleanup:
-            listener.bind(("127.0.0.1", 0))
-            listener.listen(1)
-            listener.settimeout(startup_seconds)
+        with tempfile.TemporaryDirectory() as directory:
+            ready = Path(directory) / "ready"
+            lock = Path(directory) / "descendant.lock"
+            lock.write_bytes(b"\0")
+            acquire = (
+                "    import msvcrt\n"
+                "    msvcrt.locking(file.fileno(), msvcrt.LK_LOCK, 1)\n"
+                if sys.platform == "win32" else
+                "    import fcntl\n"
+                "    fcntl.flock(file.fileno(), fcntl.LOCK_EX)\n"
+            )
+            lock_file = f"with open({str(lock)!r}, 'r+b') as file:\n" + acquire
             close_output = (
                 "sink = os.open(os.devnull, os.O_WRONLY)\n"
                 "os.dup2(sink, 1); os.dup2(sink, 2); os.close(sink)\n"
                 if close_pipes else ""
             )
             grandchild = (
-                "import os, signal, socket\n"
+                "import os, signal, time\n"
+                "from pathlib import Path\n"
                 "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
                 + close_output
-                + f"with socket.create_connection({listener.getsockname()!r}) as ready:\n"
-                "    ready.recv(1)\n"
+                + lock_file
+                + f"    Path({str(ready)!r}).touch()\n"
+                "    time.sleep(60)\n"
             )
             parent = (
                 "import subprocess, sys, time; "
@@ -59,10 +68,7 @@ class LayoutCalibrationProcessContractsTest(unittest.TestCase):
                 + ("" if leader_exits else "time.sleep(60)")
             )
             communicate = subprocess.Popen.communicate
-            descendant = None
-
             def communicate_when_ready(process, input=None, timeout=None):
-                nonlocal descendant
                 if timeout != timeout_seconds:
                     return communicate(process, input=input, timeout=timeout)
                 try:
@@ -70,7 +76,10 @@ class LayoutCalibrationProcessContractsTest(unittest.TestCase):
                     if input is not None:
                         process.stdin.write(input)
                         process.stdin.flush()
-                    descendant = cleanup.enter_context(listener.accept()[0])
+                    deadline = time.monotonic() + startup_seconds
+                    while not ready.is_file() and time.monotonic() < deadline:
+                        time.sleep(0.01)
+                    self.assertTrue(ready.is_file(), "grandchild did not acquire the lock")
                     if leader_exits:
                         self.assertEqual(process.wait(timeout=startup_seconds), 0)
                 except (OSError, AssertionError, subprocess.TimeoutExpired) as error:
@@ -91,14 +100,10 @@ class LayoutCalibrationProcessContractsTest(unittest.TestCase):
             self.assertTrue(result["timed_out"], result)
             if leader_exits:
                 self.assertEqual(result["returncode"], 0, result)
-            self.assertIsNotNone(descendant, "grandchild never connected")
-            # Only the descendant holds the peer socket and it is blocked on recv.
-            descendant.settimeout(startup_seconds)
+            # The operating system releases the descendant's lock when it exits.
             try:
-                self.assertEqual(descendant.recv(1), b"", "grandchild sent unexpected data")
-            except ConnectionResetError:
-                pass  # Process termination can also reset the connection.
-            except TimeoutError as error:
+                subprocess.run([sys.executable, "-c", lock_file], check=True, timeout=startup_seconds)
+            except (subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
                 raise AssertionError("grandchild survived the timeout") from error
 
     def test_timeout_terminates_the_managed_process_group(self) -> None:

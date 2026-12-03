@@ -9,15 +9,61 @@ import json
 import math
 from pathlib import Path
 from subprocess import CompletedProcess
+import sys
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
-from merman_bench import ab
+from merman_bench import ab, criterion
 from merman_bench import stats as stats
 
 
 class CompareSelfCliContractsTest(unittest.TestCase):
+    def test_ab_discovery_rejects_duplicate_criterion_benchmark_ids(self) -> None:
+        checkout = Path(__file__).resolve().parents[2]
+        manifest = checkout / "crates/merman/Cargo.toml"
+        recipe = ab.RunnerRecipe(
+            label="base", checkout=checkout, package="merman", bench="memory",
+            features=(), default_features=False, toolchain=None, target_dir=checkout / "target",
+            locked=True, corpus=Path("tools/bench/corpus.json"),
+        )
+        line = "end_to_end/flowchart_small: benchmark\n"
+        with (
+            patch.object(ab, "_git_provenance", return_value={}),
+            patch.object(ab, "_describe_cargo_bench_target", return_value=(manifest, {}, manifest.parent / "benches/memory.rs")),
+            patch.object(ab, "_toolchain_version", return_value="test Rust"),
+            patch.object(ab, "_cargo_version", return_value="test Cargo"),
+            patch.object(ab, "parse_bench_executable", return_value=Path(sys.executable).resolve()),
+            patch.object(ab, "_run_process", side_effect=[CompletedProcess([], 0, "", ""), CompletedProcess([], 0, line, line)]),
+            redirect_stdout(io.StringIO()),
+        ):
+            runner, provenance, errors = ab._prepare_runner(recipe, allow_dirty=False, timeout_seconds=1)
+        self.assertIsNone(runner)
+        self.assertEqual(errors, [provenance["preparation_error"]])
+        self.assertIn("duplicate benchmark entries: ['end_to_end/flowchart_small']", errors[0])
+
+    def test_current_pipeline_defaults_match_discovery_and_explicit_base_features_survive(self) -> None:
+        checkout = Path(__file__).resolve().parents[2]
+        verify = {"bench_count": 1, "receipt_count": 1, "groups": ("render",)}
+        with patch.object(criterion, "verify_compiled_pipeline", return_value=verify) as discover, redirect_stdout(io.StringIO()):
+            self.assertEqual(criterion.main([]), 0)
+            discovery = discover.call_args.kwargs
+            self.assertEqual(criterion.main(["--features", "all-diagrams,ascii", "--corpus-view", "ascii"]), 0)
+            self.assertFalse(discover.call_args.kwargs["default_features"])
+
+        def prepare(args, report):
+            self.assertEqual(ab._build_recipe(args, "base").features, ("svg", "compat-json"))
+            self.assertFalse(ab._build_recipe(args, "base").default_features)
+            head = ab._build_recipe(args, "head")
+            self.assertEqual((head.features, head.default_features), (discovery["features"], discovery["default_features"]))
+
+        with TemporaryDirectory() as temp, patch.object(ab, "_execute_comparison", side_effect=prepare) as compare, redirect_stdout(io.StringIO()):
+            output = Path(temp)
+            ab.main(["--base-dir", str(checkout), "--head-dir", str(checkout), "--base-features", "svg,compat-json",
+                     "--no-base-default-features", "--out", str(output / "compare.md"), "--json-out", str(output / "compare.json")])
+            compare.assert_called_once()
+            receipt = json.loads((output / "compare.json").read_bytes())
+            self.assertFalse(receipt["contract_errors"])
     def test_shared_target_reset_leaves_a_fresh_root_for_cargo_to_create(self) -> None:
         checkout = Path(__file__).resolve().parents[2]
         manifest = checkout / "crates/merman/Cargo.toml"

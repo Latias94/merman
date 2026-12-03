@@ -15,6 +15,7 @@ const sha256 = (value) => createHash("sha256").update(value).digest("hex");
 const errorMessage = (error) => String(error?.message ?? error);
 const validator = fileURLToPath(new URL("../merman_bench/svg.py", import.meta.url));
 const DEFAULT_WARMUP = { max_calls: 20, max_ms: 150 };
+const PEAK_RSS_BOUNDARY = "after-final-render-before-validation";
 const VALIDATION_BATCH_BYTES = 32 * 1024 * 1024;
 const SITE_LAYOUTS = ["dagre", "elk", "shoal"];
 const posixProcessGroups = process.platform !== "win32";
@@ -404,6 +405,7 @@ export async function measureScenario(requests, render, {
     warmup: observedWarmup,
     warm_samples: warm.map((batch) => summarizeBatch(requests, batch)),
     peak_rss_kib: peakRss,
+    peak_rss_boundary: PEAK_RSS_BOUNDARY,
   };
 }
 
@@ -773,6 +775,7 @@ async function main() {
     render_api: products[engine].render_api,
     node_project: consumerProject(),
     process_lifecycle: "fresh-per-scenario", init_scope: "package-import-and-engine-creation",
+    peak_rss_boundary: PEAK_RSS_BOUNDARY,
     host: {
       hostname: hostname(), platform: platform(), release: release(), arch: arch(),
       cpu: cpus()[0]?.model, node: process.version,

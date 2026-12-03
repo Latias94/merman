@@ -65,11 +65,33 @@ def _lane_ids(value: object, *, field: str, known: set[str]) -> tuple[str, ...]:
     return lane_ids
 
 
+def pipeline_recipe(checkout: Path, *, package: str, bench: str, corpus_view: str | None) -> dict[str, object] | None:
+    if package != "merman" or corpus_view not in (None, "ascii"):
+        return None
+    corpus = checkout / CORPUS
+    legacy = checkout / "tools/bench/performance_lanes.json"
+    path = legacy if legacy.is_file() else corpus
+    if not path.is_file():
+        return None
+    payload = _read_registry(path)
+    if path == corpus and isinstance(payload, dict) and "performance_workflow" not in payload:
+        return None
+    lane = _parse_registry(payload).by_id.get("ascii" if corpus_view == "ascii" else "regression")
+    return lane if lane and (lane["package"], lane["bench"]) == (package, bench) else None
+
+
 def load_registry(path: Path = DEFAULT_REGISTRY) -> LaneRegistry:
+    return _parse_registry(_read_registry(path))
+
+
+def _read_registry(path: Path) -> object:
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError) as error:
         raise WorkflowContractError(f"cannot load {path}: {error}") from error
+
+
+def _parse_registry(payload: object) -> LaneRegistry:
     if not isinstance(payload, dict):
         raise WorkflowContractError("performance lane registry must be an object")
     embedded = "performance_workflow" in payload

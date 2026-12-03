@@ -10,6 +10,9 @@ from string import Template
 from tempfile import TemporaryDirectory
 from urllib.parse import quote, urlsplit
 
+from .node import PEAK_RSS_BEFORE_VALIDATION
+from .paths import first_existing_path, paths_collide
+
 
 TEMPLATE = Path(__file__).with_suffix(".md.in")
 FORMAT = "merman-public-renderer-report-v1"
@@ -245,12 +248,17 @@ def rounds_section(raw, survey):
 def startup_section(rounds):
     if not rounds or not rounds.get("startup"):
         return "This receipt has no Node startup or peak RSS measurements."
+    if rounds.get("peak_rss_boundary") == PEAK_RSS_BEFORE_VALIDATION:
+        rss = ("Peak resident set size (RSS) is sampled after the final warm batch and before output validation and "
+               "drawing capture. It covers the worker's lifetime to that point, including retained SVG strings.")
+    else:
+        rss = ("Peak resident set size (RSS) covers the worker's lifetime through the measurement, including warm "
+               "batches and output validation.")
     intro = ("Times and peak memory are medians across independent workers for each scenario and product. Initialization covers "
              "package import and engine setup inside an already started Node process. First SVG times a successful "
              "first render call, even when a later request in the batch is rejected as expected. Init through first SVG "
              "measures elapsed time from import start through that call's return, including intervening setup. Both "
-             "SVG timers end before output validation. Peak resident set size (RSS) covers the "
-             "worker's lifetime through the measurement, including warm batches and output validation. Lower milliseconds "
+             f"SVG timers end before output validation. {rss} Lower milliseconds "
              "mean less waiting and lower MiB means a smaller process peak. A dash means the measurement is unavailable.")
     rows = [[r["scenario"], node_title(rounds, r.get("variant", r["engine"])), f"{r['workers']}/{r['planned_workers']}", number(r["initialize_ms"]),
              number(r["first_svg_ms"]), number(r["init_through_first_svg_ms"]), number(r["peak_rss_mib"])]
@@ -402,13 +410,16 @@ def native_attribution(stages, layouts):
         sections.append(f"## Native phase attribution\n\n{summary}\n\n" +
                         table(("Scenario", "Layout", "Phase", "Median ms", "Allocations", "Allocated bytes", "Peak growth bytes"), rows))
     if layouts:
+        svg_operation = layouts.get("svg_operation", "svg")
         rows = []
         for case in layouts["rows"]:
             for layout, times in case["median_ns"].items():
-                rows.append((case["scenario"], layout, number(times["layout-json"] / 1e6), number(times["svg"] / 1e6)))
+                values = [number(times[op] / 1e6) if op in times else "—" for op in ("layout-json", svg_operation)]
+                rows.append((case["scenario"], layout, *values))
             if not case["median_ns"]:
                 rows.append((case["scenario"], case["status"], "—", "—"))
-        sections.append("## Native layout comparison\n\n" + table(("Scenario", "Layout", "Layout JSON ms", "SVG ms"), rows))
+        svg_column = "SVG data ms" if svg_operation == "svg-data" else "SVG ms"
+        sections.append("## Native layout comparison\n\n" + table(("Scenario", "Layout", "Layout JSON ms", svg_column), rows))
     return "\n\n".join(sections) + "\n\n" if sections else ""
 
 
@@ -511,6 +522,8 @@ def generate_report(args):
             if output.read_bytes().replace(b"\r\n", b"\n") != markdown:
                 raise ValueError(f"generated Markdown differs from {output}")
         else:
+            if paths_collide(output, receipt):
+                raise ValueError("choose a Markdown output distinct from the portable receipt")
             with TemporaryDirectory(dir=output.parent) as temp:
                 draft = Path(temp) / "report.md"
                 draft.write_bytes(markdown)
@@ -528,7 +541,7 @@ def generate_report(args):
     receipt = output.with_suffix(".json")
     markdown = render(data, receipt.name)
     serialized = (json.dumps(data, indent=2, ensure_ascii=False, allow_nan=False) + "\n").encode()
-    if output.exists() or receipt.exists():
+    if first_existing_path((output, receipt)):
         raise FileExistsError("choose a new report name or regenerate the existing receipt with --from")
     output.parent.mkdir(parents=True, exist_ok=True)
     with receipt.open("xb") as destination:

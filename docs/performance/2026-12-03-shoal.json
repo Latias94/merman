@@ -1,0 +1,3541 @@
+{
+  "date": "2026-12-03",
+  "revision": "fac0aff001f9161333fe15be3b8d499f97162115",
+  "host": {
+    "cpu": "Apple M4 Pro",
+    "os": "macOS 27.2.1 (26B131)",
+    "arch": "arm64",
+    "rustc": "rustc 1.100.0 (0ef1bc386 2026-11-09)",
+    "node": "v26.11.0"
+  },
+  "cargo_lock_sha256": "2d300cf31f3d7825fca23d4f0b6347283594f46a7d165d697035ca5c93585929",
+  "plans": {
+    "flowcharts_sha256": "01bd5018ebaf80a123e87a5e55ba12b8cabea670db91bda2b0fe4407d2c90fad",
+    "shoal_families_sha256": "17b795bec49706d3186df8648acf539842e2454099012c46ba771c28560d2f0d",
+    "surfaces_sha256": "d81280ba90c853057386549cdb4df6ccb8d3f35417ea86d788e7a6b225ae0204",
+    "topologies_32_sha256": "6670d87b05b03fc700a6fbc1a73f706dd81f381b3916aff566078515dee81040",
+    "statement_orders_36_sha256": "1797c31b9f818f6c9e8bb7d8694fc21ca5f92130dded60e9ada55d1f36c28d03"
+  },
+  "native": {
+    "profile": "interactive",
+    "warmups": 2,
+    "clock_samples_per_case": 12,
+    "rotate_order": true,
+    "flowchart_round_order": [
+      [
+        "dagre",
+        "elk",
+        "shoal"
+      ],
+      [
+        "elk",
+        "shoal",
+        "dagre"
+      ],
+      [
+        "shoal",
+        "dagre",
+        "elk"
+      ],
+      [
+        "dagre",
+        "elk",
+        "shoal"
+      ],
+      [
+        "elk",
+        "shoal",
+        "dagre"
+      ],
+      [
+        "shoal",
+        "dagre",
+        "elk"
+      ],
+      [
+        "dagre",
+        "elk",
+        "shoal"
+      ],
+      [
+        "elk",
+        "shoal",
+        "dagre"
+      ],
+      [
+        "shoal",
+        "dagre",
+        "elk"
+      ],
+      [
+        "dagre",
+        "elk",
+        "shoal"
+      ],
+      [
+        "elk",
+        "shoal",
+        "dagre"
+      ],
+      [
+        "shoal",
+        "dagre",
+        "elk"
+      ]
+    ],
+    "workloads_runner_sha256": "ff2c5a7bbdc207b24193851e046e5f4258176f7e76bae675cb06dbb56c45919e",
+    "memory_runner_sha256": "9ab60c21ae8c0f73d02a33df99ed2e6d99996ce0fcb78b1058ef672671f735c2",
+    "heap_samples_per_case": 5
+  },
+  "flowcharts": {
+    "small-svg": {
+      "dagre": {
+        "layout-json": {
+          "samples": 12,
+          "median_ms": 0.056,
+          "p25_ms": 0.053,
+          "p75_ms": 0.061,
+          "min_ms": 0.052,
+          "max_ms": 0.13,
+          "raw_ms": [
+            0.13,
+            0.053,
+            0.053,
+            0.058,
+            0.062,
+            0.059,
+            0.061,
+            0.052,
+            0.055,
+            0.054,
+            0.064,
+            0.053
+          ],
+          "bytes": 1279,
+          "sha256": "eaf16587395908dc7fb6e3d5bcddbfe7e6789e2c482809766d3152f2288388a9",
+          "backend": "dagre"
+        },
+        "svg": {
+          "samples": 12,
+          "median_ms": 0.101,
+          "p25_ms": 0.097,
+          "p75_ms": 0.114,
+          "min_ms": 0.089,
+          "max_ms": 0.12,
+          "raw_ms": [
+            0.097,
+            0.115,
+            0.101,
+            0.12,
+            0.095,
+            0.099,
+            0.102,
+            0.113,
+            0.111,
+            0.114,
+            0.098,
+            0.089
+          ],
+          "bytes": 32530,
+          "sha256": "c838ffe3e9382bd78bbcbe3f52c21a0610be7a2e6c1e67d8b342fe6d753bb7c5",
+          "layout_work_units": 423,
+          "backend": "dagre"
+        }
+      },
+      "elk": {
+        "layout-json": {
+          "samples": 12,
+          "median_ms": 0.073,
+          "p25_ms": 0.066,
+          "p75_ms": 0.082,
+          "min_ms": 0.063,
+          "max_ms": 0.102,
+          "raw_ms": [
+            0.069,
+            0.076,
+            0.066,
+            0.063,
+            0.071,
+            0.081,
+            0.086,
+            0.064,
+            0.064,
+            0.102,
+            0.087,
+            0.076
+          ],
+          "bytes": 1260,
+          "sha256": "ffdc85965bc9fddcb781d90166a498a43961d02d4044a3d0e7fc899b74845aca",
+          "backend": "elk"
+        },
+        "svg": {
+          "samples": 12,
+          "median_ms": 0.101,
+          "p25_ms": 0.099,
+          "p75_ms": 0.102,
+          "min_ms": 0.095,
+          "max_ms": 0.123,
+          "raw_ms": [
+            0.102,
+            0.099,
+            0.1,
+            0.114,
+            0.102,
+            0.123,
+            0.101,
+            0.1,
+            0.101,
+            0.097,
+            0.1,
+            0.095
+          ],
+          "bytes": 32082,
+          "sha256": "13bd84fcc5d8257934d6dfc56f8573109838b9554a87d5ba6b03293365133104",
+          "layout_work_units": 642,
+          "backend": "elk"
+        }
+      },
+      "shoal": {
+        "layout-json": {
+          "samples": 12,
+          "median_ms": 0.053,
+          "p25_ms": 0.052,
+          "p75_ms": 0.057,
+          "min_ms": 0.049,
+          "max_ms": 0.1,
+          "raw_ms": [
+            0.053,
+            0.049,
+            0.07,
+            0.052,
+            0.054,
+            0.1,
+            0.052,
+            0.051,
+            0.058,
+            0.053,
+            0.056,
+            0.052
+          ],
+          "bytes": 1258,
+          "sha256": "d1e79903093e9018bc8e6b0b84f4e54df4e84b0868b0c45fb5b8b4f62f41be18",
+          "backend": "shoal"
+        },
+        "svg": {
+          "samples": 12,
+          "median_ms": 0.09,
+          "p25_ms": 0.087,
+          "p75_ms": 0.094,
+          "min_ms": 0.086,
+          "max_ms": 0.113,
+          "raw_ms": [
+            0.087,
+            0.087,
+            0.087,
+            0.089,
+            0.097,
+            0.09,
+            0.093,
+            0.09,
+            0.086,
+            0.09,
+            0.102,
+            0.113
+          ],
+          "bytes": 32381,
+          "sha256": "ae31dcc2802d6e02d08484283f8c56e858494b00248803921acec375104f6a2d",
+          "layout_work_units": 463,
+          "backend": "shoal"
+        }
+      }
+    },
+    "flowchart-nested-layout": {
+      "dagre": {
+        "layout-json": {
+          "samples": 12,
+          "median_ms": 0.807,
+          "p25_ms": 0.796,
+          "p75_ms": 0.823,
+          "min_ms": 0.751,
+          "max_ms": 1.007,
+          "raw_ms": [
+            1.007,
+            0.751,
+            0.808,
+            0.803,
+            0.853,
+            0.813,
+            0.89,
+            0.797,
+            0.813,
+            0.789,
+            0.806,
+            0.795
+          ],
+          "bytes": 13209,
+          "sha256": "af7a293bfc22f514e1fc94b3a52664a1562c0999619951380d0e1671461ed6ae",
+          "backend": "dagre"
+        },
+        "svg": {
+          "samples": 12,
+          "median_ms": 0.897,
+          "p25_ms": 0.868,
+          "p75_ms": 0.96,
+          "min_ms": 0.841,
+          "max_ms": 1.198,
+          "raw_ms": [
+            0.841,
+            0.87,
+            0.85,
+            0.868,
+            0.867,
+            0.898,
+            0.896,
+            0.907,
+            1.198,
+            1.017,
+            0.95,
+            0.988
+          ],
+          "bytes": 65317,
+          "sha256": "20f46578bbe2ef69b74ed1fbd5984acdcfc4199b61bbf247f355a800869a4e0d",
+          "layout_work_units": 63634,
+          "backend": "dagre"
+        }
+      },
+      "elk": {
+        "layout-json": {
+          "samples": 12,
+          "median_ms": 0.578,
+          "p25_ms": 0.567,
+          "p75_ms": 0.625,
+          "min_ms": 0.548,
+          "max_ms": 0.663,
+          "raw_ms": [
+            0.573,
+            0.572,
+            0.659,
+            0.624,
+            0.584,
+            0.562,
+            0.663,
+            0.557,
+            0.628,
+            0.548,
+            0.569,
+            0.601
+          ],
+          "bytes": 14773,
+          "sha256": "1d492b79b73074bc0ea7ff6eb83cda84623728d4614783143f780e3dda65bb3e",
+          "backend": "elk"
+        },
+        "svg": {
+          "samples": 12,
+          "median_ms": 0.651,
+          "p25_ms": 0.626,
+          "p75_ms": 0.71,
+          "min_ms": 0.607,
+          "max_ms": 0.779,
+          "raw_ms": [
+            0.616,
+            0.634,
+            0.754,
+            0.7,
+            0.607,
+            0.738,
+            0.628,
+            0.67,
+            0.622,
+            0.779,
+            0.66,
+            0.642
+          ],
+          "bytes": 62631,
+          "sha256": "9468f22734599e714a552d07a8a20c7ab1bd6bf7e5998fd648044a8eedfffc06",
+          "layout_work_units": 133806,
+          "backend": "elk"
+        }
+      },
+      "shoal": {
+        "layout-json": {
+          "samples": 12,
+          "median_ms": 0.331,
+          "p25_ms": 0.303,
+          "p75_ms": 0.349,
+          "min_ms": 0.296,
+          "max_ms": 0.399,
+          "raw_ms": [
+            0.398,
+            0.399,
+            0.296,
+            0.301,
+            0.304,
+            0.302,
+            0.333,
+            0.338,
+            0.33,
+            0.345,
+            0.319,
+            0.36
+          ],
+          "bytes": 14725,
+          "sha256": "5e5bf129111c475f68cc55231bb65ab3ea1070c208a541f81b666e0ebcec1498",
+          "backend": "shoal"
+        },
+        "svg": {
+          "samples": 12,
+          "median_ms": 0.409,
+          "p25_ms": 0.389,
+          "p75_ms": 0.425,
+          "min_ms": 0.375,
+          "max_ms": 0.546,
+          "raw_ms": [
+            0.388,
+            0.546,
+            0.375,
+            0.384,
+            0.416,
+            0.42,
+            0.441,
+            0.401,
+            0.39,
+            0.396,
+            0.455,
+            0.42
+          ],
+          "bytes": 66466,
+          "sha256": "fd1d7b196b5de22cc408554515e63421bb9288d025888bae39fff4c66744ccd0",
+          "layout_work_units": 29149,
+          "backend": "shoal"
+        }
+      }
+    },
+    "chain-500": {
+      "dagre": {
+        "layout-json": {
+          "samples": 12,
+          "median_ms": 6.073,
+          "p25_ms": 5.929,
+          "p75_ms": 6.143,
+          "min_ms": 5.893,
+          "max_ms": 6.408,
+          "raw_ms": [
+            5.909,
+            5.961,
+            6.119,
+            6.408,
+            6.111,
+            6.214,
+            6.059,
+            5.903,
+            5.893,
+            6.291,
+            6.087,
+            5.935
+          ],
+          "bytes": 358147,
+          "sha256": "2441d114e8674125ee8d11e92c0c7e5a2eed5a939908758a035d3a32d3a1b08b",
+          "backend": "dagre"
+        },
+        "svg": {
+          "samples": 12,
+          "median_ms": 6.102,
+          "p25_ms": 5.876,
+          "p75_ms": 6.241,
+          "min_ms": 5.639,
+          "max_ms": 6.465,
+          "raw_ms": [
+            5.639,
+            6.295,
+            6.465,
+            5.834,
+            6.223,
+            6.215,
+            5.89,
+            6.345,
+            6.103,
+            5.764,
+            6.101,
+            6.073
+          ],
+          "bytes": 800520,
+          "sha256": "de4012c36df2ee1885839922b2f4eb491c0abb7dab678bd13d485512b93f34a7",
+          "layout_work_units": 248048,
+          "backend": "dagre"
+        }
+      },
+      "elk": {
+        "layout-json": {
+          "samples": 12,
+          "median_ms": 4.501,
+          "p25_ms": 4.462,
+          "p75_ms": 4.58,
+          "min_ms": 4.31,
+          "max_ms": 4.788,
+          "raw_ms": [
+            4.461,
+            4.374,
+            4.31,
+            4.463,
+            4.561,
+            4.549,
+            4.507,
+            4.496,
+            4.635,
+            4.638,
+            4.788,
+            4.462
+          ],
+          "bytes": 346732,
+          "sha256": "5ba922e1ff2f6bcac15423370a67c2262388f70f843a4fbfc501e7293128a16d",
+          "backend": "elk"
+        },
+        "svg": {
+          "samples": 12,
+          "median_ms": 4.288,
+          "p25_ms": 4.244,
+          "p75_ms": 4.42,
+          "min_ms": 4.071,
+          "max_ms": 4.676,
+          "raw_ms": [
+            4.129,
+            4.212,
+            4.255,
+            4.287,
+            4.399,
+            4.288,
+            4.676,
+            4.482,
+            4.288,
+            4.071,
+            4.584,
+            4.38
+          ],
+          "bytes": 572387,
+          "sha256": "30bcda9ca99999ae7fbefe78c9d1138965d0cfed37f6b8e44ee4bba880263b27",
+          "layout_work_units": 1463660,
+          "backend": "elk"
+        }
+      },
+      "shoal": {
+        "layout-json": {
+          "samples": 12,
+          "median_ms": 3.13,
+          "p25_ms": 3.062,
+          "p75_ms": 3.366,
+          "min_ms": 3.007,
+          "max_ms": 3.626,
+          "raw_ms": [
+            3.208,
+            3.456,
+            3.121,
+            3.007,
+            3.139,
+            3.551,
+            3.626,
+            3.055,
+            3.094,
+            3.038,
+            3.064,
+            3.337
+          ],
+          "bytes": 346773,
+          "sha256": "5663c154a5de353518622d924058ebd4fa053acf1be3cb280fef2efe197f4d5d",
+          "backend": "shoal"
+        },
+        "svg": {
+          "samples": 12,
+          "median_ms": 3.011,
+          "p25_ms": 2.958,
+          "p75_ms": 3.057,
+          "min_ms": 2.882,
+          "max_ms": 3.134,
+          "raw_ms": [
+            2.986,
+            2.962,
+            3.068,
+            3.053,
+            3.036,
+            3.041,
+            2.882,
+            2.962,
+            2.904,
+            2.948,
+            3.128,
+            3.134
+          ],
+          "bytes": 726392,
+          "sha256": "81b6f9deb7a3e9475b1f70627034af9b3e42feca60d3bc60d02f68e193f4b7d6",
+          "layout_work_units": 170348,
+          "backend": "shoal"
+        }
+      }
+    },
+    "scc-75": {
+      "dagre": {
+        "layout-json": {
+          "samples": 12,
+          "median_ms": 3.182,
+          "p25_ms": 3.113,
+          "p75_ms": 3.331,
+          "min_ms": 3.031,
+          "max_ms": 3.591,
+          "raw_ms": [
+            3.031,
+            3.162,
+            3.125,
+            3.591,
+            3.434,
+            3.275,
+            3.077,
+            3.481,
+            3.297,
+            3.18,
+            3.184,
+            3.077
+          ],
+          "bytes": 95270,
+          "sha256": "41c6fa323db8f9a50bcc924d942497a9f9916a8411c2116b1a64c058ffba5033",
+          "backend": "dagre"
+        },
+        "svg": {
+          "samples": 12,
+          "median_ms": 3.538,
+          "p25_ms": 3.319,
+          "p75_ms": 3.669,
+          "min_ms": 3.252,
+          "max_ms": 4.171,
+          "raw_ms": [
+            3.605,
+            3.531,
+            3.726,
+            4.171,
+            3.299,
+            3.501,
+            3.545,
+            3.969,
+            3.65,
+            3.252,
+            3.326,
+            3.294
+          ],
+          "bytes": 268638,
+          "sha256": "168030239837c737692e9c99974276355db41148d14abef938154357fc40a394",
+          "layout_work_units": 227838,
+          "backend": "dagre"
+        }
+      },
+      "elk": {
+        "layout-json": {
+          "samples": 12,
+          "median_ms": 7.586,
+          "p25_ms": 7.371,
+          "p75_ms": 7.744,
+          "min_ms": 7.019,
+          "max_ms": 7.969,
+          "raw_ms": [
+            7.713,
+            7.309,
+            7.154,
+            7.569,
+            7.969,
+            7.689,
+            7.873,
+            7.602,
+            7.567,
+            7.391,
+            7.019,
+            7.839
+          ],
+          "bytes": 87316,
+          "sha256": "7702b396ec18b0c820c34cbd44819aad89de64b14bda9bc0570e78a4bba5bc08",
+          "backend": "elk"
+        },
+        "svg": {
+          "samples": 12,
+          "median_ms": 8.289,
+          "p25_ms": 8.236,
+          "p75_ms": 8.472,
+          "min_ms": 8.145,
+          "max_ms": 8.641,
+          "raw_ms": [
+            8.199,
+            8.285,
+            8.181,
+            8.638,
+            8.479,
+            8.145,
+            8.249,
+            8.469,
+            8.333,
+            8.641,
+            8.294,
+            8.259
+          ],
+          "bytes": 177248,
+          "sha256": "1960469cf015fd9e1b602936a27f1859b36e105a787498dda2e27b5139980f54",
+          "layout_work_units": 1849033,
+          "backend": "elk"
+        }
+      },
+      "shoal": {
+        "layout-json": {
+          "samples": 12,
+          "median_ms": 0.845,
+          "p25_ms": 0.839,
+          "p75_ms": 0.853,
+          "min_ms": 0.823,
+          "max_ms": 0.925,
+          "raw_ms": [
+            0.845,
+            0.861,
+            0.85,
+            0.845,
+            0.823,
+            0.84,
+            0.925,
+            0.872,
+            0.837,
+            0.832,
+            0.842,
+            0.846
+          ],
+          "bytes": 92791,
+          "sha256": "564fd3beb6271f6dbafc3ab4285b04ef0cc6511d690011ec9ab0ac1d06f0bdfb",
+          "backend": "shoal"
+        },
+        "svg": {
+          "samples": 12,
+          "median_ms": 1.151,
+          "p25_ms": 1.118,
+          "p75_ms": 1.204,
+          "min_ms": 1.081,
+          "max_ms": 1.315,
+          "raw_ms": [
+            1.259,
+            1.095,
+            1.095,
+            1.129,
+            1.081,
+            1.247,
+            1.315,
+            1.173,
+            1.126,
+            1.161,
+            1.141,
+            1.19
+          ],
+          "bytes": 242343,
+          "sha256": "ea22f6dafaec35e4ea9dd49a0bbc82f4f92842c483581e186aee841a8f92d10a",
+          "layout_work_units": 84057,
+          "backend": "shoal"
+        }
+      }
+    },
+    "scc-100": {
+      "dagre": {
+        "layout-json": {
+          "samples": 12,
+          "median_ms": 4.185,
+          "p25_ms": 4.082,
+          "p75_ms": 4.272,
+          "min_ms": 3.978,
+          "max_ms": 4.499,
+          "raw_ms": [
+            3.978,
+            4.342,
+            4.296,
+            4.264,
+            4.187,
+            4.209,
+            4.183,
+            4.089,
+            4.499,
+            4.183,
+            4.012,
+            4.061
+          ],
+          "bytes": 128034,
+          "sha256": "609d61cbb2edd37741f347b872378ec6c370b5401d37de0b6bed227df1ff15a6",
+          "backend": "dagre"
+        },
+        "svg": {
+          "samples": 12,
+          "median_ms": 4.498,
+          "p25_ms": 4.377,
+          "p75_ms": 4.696,
+          "min_ms": 4.253,
+          "max_ms": 4.843,
+          "raw_ms": [
+            4.694,
+            4.843,
+            4.264,
+            4.303,
+            4.402,
+            4.418,
+            4.701,
+            4.835,
+            4.563,
+            4.253,
+            4.574,
+            4.432
+          ],
+          "bytes": 352645,
+          "sha256": "e9e2bfe9b94b91e5fae4d9e677f272c69374c8bf41560fa32932ed4a13e95a4f",
+          "layout_work_units": 308970,
+          "backend": "dagre"
+        }
+      },
+      "elk": {
+        "layout-json": {
+          "samples": 12,
+          "median_ms": 8.459,
+          "p25_ms": 8.363,
+          "p75_ms": 8.668,
+          "min_ms": 7.947,
+          "max_ms": 9.011,
+          "raw_ms": [
+            8.072,
+            8.375,
+            8.487,
+            8.327,
+            8.837,
+            8.489,
+            8.407,
+            8.631,
+            8.431,
+            9.011,
+            7.947,
+            8.78
+          ],
+          "bytes": 118202,
+          "sha256": "88c1bd879250b295ee431af21fb8288251ef12d79a2ea731c29ef2bc188de329",
+          "backend": "elk"
+        },
+        "svg": {
+          "samples": 12,
+          "median_ms": 9.624,
+          "p25_ms": 9.581,
+          "p75_ms": 9.847,
+          "min_ms": 9.37,
+          "max_ms": 10.246,
+          "raw_ms": [
+            9.606,
+            9.979,
+            9.581,
+            10.246,
+            9.6,
+            9.483,
+            9.37,
+            10.243,
+            9.803,
+            9.581,
+            9.641,
+            9.766
+          ],
+          "bytes": 232651,
+          "sha256": "6c084c123122fc2ca3e7c51cb4bb892fb72ca006706f8701fd3a48368e85663d",
+          "layout_work_units": 2278603,
+          "backend": "elk"
+        }
+      },
+      "shoal": {
+        "layout-json": {
+          "samples": 12,
+          "median_ms": 1.125,
+          "p25_ms": 1.107,
+          "p75_ms": 1.145,
+          "min_ms": 1.076,
+          "max_ms": 1.384,
+          "raw_ms": [
+            1.108,
+            1.145,
+            1.09,
+            1.076,
+            1.384,
+            1.383,
+            1.142,
+            1.108,
+            1.122,
+            1.103,
+            1.144,
+            1.127
+          ],
+          "bytes": 125833,
+          "sha256": "e28f8751565d723996c243be41fb7fd7343d37a57241df2f45b31692dfd1b0f6",
+          "backend": "shoal"
+        },
+        "svg": {
+          "samples": 12,
+          "median_ms": 1.533,
+          "p25_ms": 1.502,
+          "p75_ms": 1.597,
+          "min_ms": 1.486,
+          "max_ms": 1.666,
+          "raw_ms": [
+            1.615,
+            1.486,
+            1.521,
+            1.644,
+            1.666,
+            1.546,
+            1.491,
+            1.489,
+            1.506,
+            1.592,
+            1.519,
+            1.549
+          ],
+          "bytes": 320224,
+          "sha256": "382b4ead721490a8b88aa31636ce14687f71f325d96fa9f5fbaa2c4cf62334f7",
+          "layout_work_units": 113660,
+          "backend": "shoal"
+        }
+      }
+    },
+    "scc-100-edges-reverse": {
+      "dagre": {
+        "layout-json": {
+          "samples": 12,
+          "median_ms": 2.824,
+          "p25_ms": 2.779,
+          "p75_ms": 2.891,
+          "min_ms": 2.721,
+          "max_ms": 3.127,
+          "raw_ms": [
+            2.832,
+            2.85,
+            3.014,
+            3.082,
+            3.127,
+            2.784,
+            2.732,
+            2.836,
+            2.788,
+            2.816,
+            2.721,
+            2.765
+          ],
+          "bytes": 109426,
+          "sha256": "fd35d02b138ac8acc0d88cf7bb62fe10b2be5091822d8c4788d929582125fde1",
+          "backend": "dagre"
+        },
+        "svg": {
+          "samples": 12,
+          "median_ms": 3.172,
+          "p25_ms": 3.091,
+          "p75_ms": 3.249,
+          "min_ms": 2.92,
+          "max_ms": 3.379,
+          "raw_ms": [
+            3.148,
+            3.335,
+            3.379,
+            3.267,
+            3.196,
+            3.243,
+            3.004,
+            3.12,
+            3.222,
+            2.92,
+            3.07,
+            3.099
+          ],
+          "bytes": 307533,
+          "sha256": "0ebda965c3b4d8dea56df58375c6b9703ed1264b3bc564958089558b7b070965",
+          "layout_work_units": 374113,
+          "backend": "dagre"
+        }
+      },
+      "elk": {
+        "layout-json": {
+          "samples": 12,
+          "median_ms": 4.024,
+          "p25_ms": 3.996,
+          "p75_ms": 4.13,
+          "min_ms": 3.882,
+          "max_ms": 4.634,
+          "raw_ms": [
+            4.035,
+            3.882,
+            4.128,
+            3.999,
+            4.634,
+            4.012,
+            3.95,
+            4.185,
+            4.014,
+            4.1,
+            4.135,
+            3.985
+          ],
+          "bytes": 105723,
+          "sha256": "f85eae3d1072adec8260545030f94344f9395ea9c5d8e6c5a7a9ede1b8b04364",
+          "backend": "elk"
+        },
+        "svg": {
+          "samples": 12,
+          "median_ms": 4.802,
+          "p25_ms": 4.715,
+          "p75_ms": 4.891,
+          "min_ms": 4.634,
+          "max_ms": 8.77,
+          "raw_ms": [
+            4.694,
+            4.895,
+            4.865,
+            4.731,
+            4.722,
+            4.634,
+            8.77,
+            5.108,
+            4.889,
+            4.69,
+            4.761,
+            4.844
+          ],
+          "bytes": 218125,
+          "sha256": "d19ca366be7f01cebec37e7650413a9643ab04e687e401c47ea3f621bf83e4e7",
+          "layout_work_units": 857527,
+          "backend": "elk"
+        }
+      },
+      "shoal": {
+        "layout-json": {
+          "samples": 12,
+          "median_ms": 1.192,
+          "p25_ms": 1.164,
+          "p75_ms": 1.22,
+          "min_ms": 1.11,
+          "max_ms": 1.379,
+          "raw_ms": [
+            1.11,
+            1.238,
+            1.211,
+            1.165,
+            1.379,
+            1.193,
+            1.177,
+            1.214,
+            1.19,
+            1.115,
+            1.161,
+            1.288
+          ],
+          "bytes": 125833,
+          "sha256": "c56829b6ee727b63111feefbaa0fa58c7b3d233763419d5e3ccef7ecb341c43e",
+          "backend": "shoal"
+        },
+        "svg": {
+          "samples": 12,
+          "median_ms": 1.557,
+          "p25_ms": 1.535,
+          "p75_ms": 1.682,
+          "min_ms": 1.454,
+          "max_ms": 1.834,
+          "raw_ms": [
+            1.772,
+            1.454,
+            1.501,
+            1.537,
+            1.811,
+            1.557,
+            1.557,
+            1.543,
+            1.53,
+            1.652,
+            1.584,
+            1.834
+          ],
+          "bytes": 331074,
+          "sha256": "547bf8d3d5ab6b93a9755cd128ec9d3bf561baac3e5ca8fbf179ea587d6d4db5",
+          "layout_work_units": 114623,
+          "backend": "shoal"
+        }
+      }
+    },
+    "fan-in-500": {
+      "dagre": {
+        "layout-json": {
+          "samples": 12,
+          "median_ms": 6.32,
+          "p25_ms": 6.252,
+          "p75_ms": 6.454,
+          "min_ms": 6.069,
+          "max_ms": 6.939,
+          "raw_ms": [
+            6.208,
+            6.354,
+            6.59,
+            6.939,
+            6.409,
+            6.328,
+            6.069,
+            6.657,
+            6.311,
+            6.267,
+            6.276,
+            6.098
+          ],
+          "bytes": 363656,
+          "sha256": "0b7aa9464ecf92b596649cabb6e1957f547ddde58c270686c2be573727a0f97f",
+          "backend": "dagre"
+        },
+        "svg": {
+          "samples": 12,
+          "median_ms": 6.449,
+          "p25_ms": 6.368,
+          "p75_ms": 6.542,
+          "min_ms": 6.302,
+          "max_ms": 6.785,
+          "raw_ms": [
+            6.63,
+            6.785,
+            6.302,
+            6.571,
+            6.512,
+            6.375,
+            6.533,
+            6.407,
+            6.441,
+            6.349,
+            6.327,
+            6.456
+          ],
+          "bytes": 831449,
+          "sha256": "fdadb7f020f4c12c8a6f00b34a25985896cc41dd7aead372414ecd0d484ae8f0",
+          "layout_work_units": 317000,
+          "backend": "dagre"
+        }
+      },
+      "elk": {
+        "layout-json": {
+          "samples": 12,
+          "median_ms": 13.682,
+          "p25_ms": 13.345,
+          "p75_ms": 13.844,
+          "min_ms": 13.111,
+          "max_ms": 14.71,
+          "raw_ms": [
+            13.379,
+            14.033,
+            13.241,
+            13.776,
+            13.435,
+            13.111,
+            13.688,
+            13.14,
+            13.675,
+            14.057,
+            14.71,
+            13.781
+          ],
+          "bytes": 380938,
+          "sha256": "2087c38989c70767cbef63b820db60567a0e5067d58c0bf8c43a7694145fc7b0",
+          "backend": "elk"
+        },
+        "svg": {
+          "samples": 12,
+          "median_ms": 14.744,
+          "p25_ms": 14.569,
+          "p75_ms": 15.024,
+          "min_ms": 14.495,
+          "max_ms": 16.075,
+          "raw_ms": [
+            14.573,
+            15.154,
+            15.02,
+            14.721,
+            14.495,
+            14.551,
+            14.866,
+            15.039,
+            16.075,
+            14.584,
+            14.768,
+            14.559
+          ],
+          "bytes": 671681,
+          "sha256": "ed8cbc6e08ddd217980b77616b80f9b5905687e5a6e5d0f9c95f0d51bf526823",
+          "layout_work_units": 2687582,
+          "backend": "elk"
+        }
+      },
+      "shoal": {
+        "layout-json": {
+          "samples": 12,
+          "median_ms": 3.211,
+          "p25_ms": 3.136,
+          "p75_ms": 3.282,
+          "min_ms": 2.984,
+          "max_ms": 3.474,
+          "raw_ms": [
+            3.009,
+            2.984,
+            3.196,
+            3.097,
+            3.225,
+            3.149,
+            3.385,
+            3.254,
+            3.364,
+            3.233,
+            3.155,
+            3.474
+          ],
+          "bytes": 382154,
+          "sha256": "8c0feda14aee16729c3a479e2de17e19dbc16dd8cd31e937338ba4a0ab6a083e",
+          "backend": "shoal"
+        },
+        "svg": {
+          "samples": 12,
+          "median_ms": 3.882,
+          "p25_ms": 3.794,
+          "p75_ms": 3.93,
+          "min_ms": 3.682,
+          "max_ms": 4.317,
+          "raw_ms": [
+            3.877,
+            3.803,
+            3.732,
+            3.948,
+            4.317,
+            3.768,
+            3.892,
+            3.943,
+            3.682,
+            3.926,
+            3.847,
+            3.887
+          ],
+          "bytes": 811739,
+          "sha256": "ce678b372cb10335787f9cb276470c34fc17f29ee04d1ae0bfa060b9a275155f",
+          "layout_work_units": 242853,
+          "backend": "shoal"
+        }
+      }
+    },
+    "fan-out-500": {
+      "dagre": {
+        "layout-json": {
+          "samples": 12,
+          "median_ms": 6.273,
+          "p25_ms": 6.155,
+          "p75_ms": 6.363,
+          "min_ms": 6.029,
+          "max_ms": 6.651,
+          "raw_ms": [
+            6.368,
+            6.376,
+            6.362,
+            6.163,
+            6.246,
+            6.234,
+            6.123,
+            6.35,
+            6.651,
+            6.3,
+            6.13,
+            6.029
+          ],
+          "bytes": 365016,
+          "sha256": "c43d2575accb67bc347951fc5d97507e38131a0b49d1617b30f3ee435e018146",
+          "backend": "dagre"
+        },
+        "svg": {
+          "samples": 12,
+          "median_ms": 6.298,
+          "p25_ms": 6.211,
+          "p75_ms": 6.391,
+          "min_ms": 6.15,
+          "max_ms": 7.006,
+          "raw_ms": [
+            6.429,
+            6.277,
+            6.15,
+            6.308,
+            6.307,
+            6.206,
+            7.006,
+            6.378,
+            6.52,
+            6.179,
+            6.288,
+            6.213
+          ],
+          "bytes": 827056,
+          "sha256": "b52a496d760f4a5c8b90725eac52d06b2a8d8d350d9276a6d7b3eac9e3bd8198",
+          "layout_work_units": 312497,
+          "backend": "dagre"
+        }
+      },
+      "elk": {
+        "layout-json": {
+          "samples": 12,
+          "median_ms": 7.64,
+          "p25_ms": 7.484,
+          "p75_ms": 7.779,
+          "min_ms": 7.356,
+          "max_ms": 8.207,
+          "raw_ms": [
+            7.472,
+            7.356,
+            7.618,
+            7.488,
+            8.072,
+            8.207,
+            7.634,
+            7.439,
+            7.713,
+            7.833,
+            7.762,
+            7.645
+          ],
+          "bytes": 375648,
+          "sha256": "ce233827b03652b96fa4147d6200039a73f02e0aab752f982a5ccfcb8f966eca",
+          "backend": "elk"
+        },
+        "svg": {
+          "samples": 12,
+          "median_ms": 8.844,
+          "p25_ms": 8.798,
+          "p75_ms": 8.938,
+          "min_ms": 8.391,
+          "max_ms": 9.168,
+          "raw_ms": [
+            8.935,
+            8.921,
+            9.065,
+            8.834,
+            8.699,
+            8.792,
+            8.8,
+            9.168,
+            8.853,
+            8.391,
+            8.946,
+            8.801
+          ],
+          "bytes": 665042,
+          "sha256": "b19284d242cd7992f91b9641ac234330e895d2d97b0706e9c78c77ec5557c935",
+          "layout_work_units": 1826667,
+          "backend": "elk"
+        }
+      },
+      "shoal": {
+        "layout-json": {
+          "samples": 12,
+          "median_ms": 3.203,
+          "p25_ms": 3.148,
+          "p75_ms": 3.299,
+          "min_ms": 3.107,
+          "max_ms": 3.505,
+          "raw_ms": [
+            3.401,
+            3.121,
+            3.147,
+            3.176,
+            3.149,
+            3.269,
+            3.388,
+            3.185,
+            3.239,
+            3.107,
+            3.222,
+            3.505
+          ],
+          "bytes": 396098,
+          "sha256": "565e26c2df4922ca685f6c61422dee761aa8cb3667416e8d070cdd1138217826",
+          "backend": "shoal"
+        },
+        "svg": {
+          "samples": 12,
+          "median_ms": 12.306,
+          "p25_ms": 12.129,
+          "p75_ms": 12.621,
+          "min_ms": 11.779,
+          "max_ms": 14.05,
+          "raw_ms": [
+            11.974,
+            12.282,
+            11.998,
+            12.814,
+            12.514,
+            12.556,
+            12.308,
+            14.05,
+            11.779,
+            12.874,
+            12.304,
+            12.172
+          ],
+          "bytes": 820494,
+          "sha256": "2c356448720c04737f58a83075cb7547ad21f01b12bc01a4643985404078e7bb",
+          "layout_work_units": 659924,
+          "backend": "shoal"
+        }
+      }
+    }
+  },
+  "shoal_work_order_invariance": {
+    "scc_100_work_units": 113660,
+    "scc_100_edges_reverse_work_units": 114623,
+    "ratio": 1.0085
+  },
+  "shoal_families": {
+    "family-agentflow": {
+      "default_svg": {
+        "samples": 12,
+        "median_ms": 0.131,
+        "p25_ms": 0.128,
+        "p75_ms": 0.142,
+        "min_ms": 0.124,
+        "max_ms": 0.177,
+        "raw_ms": [
+          0.138,
+          0.132,
+          0.177,
+          0.128,
+          0.129,
+          0.129,
+          0.166,
+          0.124,
+          0.127,
+          0.126,
+          0.148,
+          0.141
+        ],
+        "bytes": 17257,
+        "sha256": "efd38393e1141641a5ff161e7fd806e1a0c12d77fd37753315d58ff01b3418b8"
+      },
+      "shoal_svg": {
+        "samples": 12,
+        "median_ms": 0.134,
+        "p25_ms": 0.13,
+        "p75_ms": 0.139,
+        "min_ms": 0.124,
+        "max_ms": 0.192,
+        "raw_ms": [
+          0.139,
+          0.124,
+          0.125,
+          0.192,
+          0.134,
+          0.139,
+          0.134,
+          0.132,
+          0.138,
+          0.131,
+          0.128,
+          0.143
+        ],
+        "bytes": 17604,
+        "sha256": "0587c0a841ca62af266f38bff0ad7b42eb31678d40b7367dc7b99b94cfe808bc",
+        "layout_work_units": 871,
+        "backend": "shoal"
+      },
+      "shoal_fit_width_480_svg": {
+        "samples": 12,
+        "median_ms": 0.132,
+        "p25_ms": 0.13,
+        "p75_ms": 0.145,
+        "min_ms": 0.127,
+        "max_ms": 0.284,
+        "raw_ms": [
+          0.151,
+          0.131,
+          0.127,
+          0.13,
+          0.132,
+          0.129,
+          0.284,
+          0.135,
+          0.13,
+          0.127,
+          0.146,
+          0.144
+        ],
+        "bytes": 17604,
+        "sha256": "0587c0a841ca62af266f38bff0ad7b42eb31678d40b7367dc7b99b94cfe808bc",
+        "layout_work_units": 893,
+        "backend": "shoal",
+        "layout_adaptation": {
+          "actual_width": 218.0,
+          "mode": "fit-width",
+          "overflowed": false,
+          "requested_width": 480.0
+        }
+      }
+    },
+    "family-usecase": {
+      "default_svg": {
+        "samples": 12,
+        "median_ms": 0.106,
+        "p25_ms": 0.104,
+        "p75_ms": 0.11,
+        "min_ms": 0.098,
+        "max_ms": 0.138,
+        "raw_ms": [
+          0.125,
+          0.098,
+          0.106,
+          0.113,
+          0.101,
+          0.106,
+          0.104,
+          0.138,
+          0.109,
+          0.107,
+          0.102,
+          0.106
+        ],
+        "bytes": 18843,
+        "sha256": "15b88e062fe81b25a43dfa661cfd8a6a6e02f2f97dc524a9a2ff1ec6401a9100"
+      },
+      "shoal_svg": {
+        "samples": 12,
+        "median_ms": 0.096,
+        "p25_ms": 0.094,
+        "p75_ms": 0.101,
+        "min_ms": 0.088,
+        "max_ms": 0.116,
+        "raw_ms": [
+          0.095,
+          0.109,
+          0.088,
+          0.095,
+          0.098,
+          0.111,
+          0.096,
+          0.097,
+          0.116,
+          0.096,
+          0.089,
+          0.091
+        ],
+        "bytes": 15116,
+        "sha256": "44bb476d5791f9fad6622ae70ddc13aab07956403b3fc758ced95132ac770760",
+        "layout_work_units": 1280,
+        "backend": "shoal"
+      },
+      "shoal_fit_width_480_svg": {
+        "samples": 12,
+        "median_ms": 0.097,
+        "p25_ms": 0.093,
+        "p75_ms": 0.104,
+        "min_ms": 0.091,
+        "max_ms": 0.141,
+        "raw_ms": [
+          0.1,
+          0.141,
+          0.091,
+          0.093,
+          0.093,
+          0.107,
+          0.094,
+          0.095,
+          0.104,
+          0.107,
+          0.099,
+          0.091
+        ],
+        "bytes": 15116,
+        "sha256": "e75865c8487c9a41c2f86ad0f4ac5bb12c98580db2b4ae3cb8868209b0b69748",
+        "layout_work_units": 1316,
+        "backend": "shoal",
+        "layout_adaptation": {
+          "actual_width": 364.44,
+          "mode": "fit-width",
+          "overflowed": false,
+          "requested_width": 480.0
+        }
+      }
+    },
+    "family-architecture": {
+      "default_svg": {
+        "samples": 12,
+        "median_ms": 0.112,
+        "p25_ms": 0.107,
+        "p75_ms": 0.116,
+        "min_ms": 0.104,
+        "max_ms": 0.126,
+        "raw_ms": [
+          0.124,
+          0.104,
+          0.106,
+          0.126,
+          0.108,
+          0.116,
+          0.116,
+          0.106,
+          0.11,
+          0.114,
+          0.11,
+          0.115
+        ],
+        "bytes": 13176,
+        "sha256": "bab0808bc854d40732af1d675909ba78caf3a43053e7d6f9e41c58e7cdbcbfcf"
+      },
+      "shoal_svg": {
+        "samples": 12,
+        "median_ms": 0.075,
+        "p25_ms": 0.072,
+        "p75_ms": 0.083,
+        "min_ms": 0.07,
+        "max_ms": 0.099,
+        "raw_ms": [
+          0.076,
+          0.085,
+          0.081,
+          0.072,
+          0.084,
+          0.073,
+          0.071,
+          0.083,
+          0.075,
+          0.072,
+          0.099,
+          0.07
+        ],
+        "bytes": 13480,
+        "sha256": "8104908c090ead67ff22873cd38f06b16824641d713ceaa41cc6ac78b458c24e",
+        "layout_work_units": 1309,
+        "backend": "shoal"
+      },
+      "shoal_fit_width_480_svg": {
+        "samples": 12,
+        "median_ms": 0.076,
+        "p25_ms": 0.075,
+        "p75_ms": 0.077,
+        "min_ms": 0.071,
+        "max_ms": 0.092,
+        "raw_ms": [
+          0.076,
+          0.075,
+          0.092,
+          0.075,
+          0.073,
+          0.074,
+          0.071,
+          0.076,
+          0.078,
+          0.086,
+          0.075,
+          0.077
+        ],
+        "bytes": 13480,
+        "sha256": "8104908c090ead67ff22873cd38f06b16824641d713ceaa41cc6ac78b458c24e",
+        "layout_work_units": 1332,
+        "backend": "shoal",
+        "layout_adaptation": {
+          "actual_width": 406.0,
+          "mode": "fit-width",
+          "overflowed": false,
+          "requested_width": 480.0
+        }
+      }
+    },
+    "family-block": {
+      "default_svg": {
+        "samples": 12,
+        "median_ms": 0.1,
+        "p25_ms": 0.099,
+        "p75_ms": 0.103,
+        "min_ms": 0.095,
+        "max_ms": 0.105,
+        "raw_ms": [
+          0.102,
+          0.105,
+          0.099,
+          0.098,
+          0.1,
+          0.097,
+          0.104,
+          0.095,
+          0.103,
+          0.1,
+          0.099,
+          0.105
+        ],
+        "bytes": 11600,
+        "sha256": "4abe764edd9e457b5c50b422364329614d591cf13aaccffcb7e9f1f1dd4fb36c"
+      },
+      "shoal_svg": {
+        "samples": 12,
+        "median_ms": 0.114,
+        "p25_ms": 0.109,
+        "p75_ms": 0.122,
+        "min_ms": 0.106,
+        "max_ms": 0.232,
+        "raw_ms": [
+          0.108,
+          0.121,
+          0.106,
+          0.108,
+          0.14,
+          0.124,
+          0.111,
+          0.114,
+          0.12,
+          0.109,
+          0.232,
+          0.113
+        ],
+        "bytes": 9038,
+        "sha256": "d199be0dad9b37b798b4d8bf6a70a6e64f442bdb4d641f0ba2b06df29648c0b1",
+        "layout_work_units": 3784,
+        "backend": "shoal"
+      },
+      "shoal_fit_width_480_svg": {
+        "samples": 12,
+        "median_ms": 0.111,
+        "p25_ms": 0.107,
+        "p75_ms": 0.118,
+        "min_ms": 0.103,
+        "max_ms": 0.147,
+        "raw_ms": [
+          0.107,
+          0.147,
+          0.112,
+          0.103,
+          0.106,
+          0.124,
+          0.109,
+          0.111,
+          0.134,
+          0.116,
+          0.105,
+          0.11
+        ],
+        "bytes": 9038,
+        "sha256": "d199be0dad9b37b798b4d8bf6a70a6e64f442bdb4d641f0ba2b06df29648c0b1",
+        "layout_work_units": 3784,
+        "backend": "shoal",
+        "layout_adaptation": null
+      }
+    },
+    "family-c4": {
+      "default_svg": {
+        "samples": 12,
+        "median_ms": 0.099,
+        "p25_ms": 0.098,
+        "p75_ms": 0.105,
+        "min_ms": 0.096,
+        "max_ms": 0.141,
+        "raw_ms": [
+          0.099,
+          0.099,
+          0.098,
+          0.099,
+          0.115,
+          0.102,
+          0.096,
+          0.112,
+          0.096,
+          0.097,
+          0.141,
+          0.098
+        ],
+        "bytes": 23968,
+        "sha256": "17dd4d9f170955af7e0d042372729b768e9c3282372ce91d1cd30f4cb9f979ac"
+      },
+      "shoal_svg": {
+        "samples": 12,
+        "median_ms": 0.134,
+        "p25_ms": 0.127,
+        "p75_ms": 0.142,
+        "min_ms": 0.11,
+        "max_ms": 0.616,
+        "raw_ms": [
+          0.113,
+          0.139,
+          0.117,
+          0.11,
+          0.616,
+          0.156,
+          0.143,
+          0.131,
+          0.131,
+          0.132,
+          0.136,
+          0.141
+        ],
+        "bytes": 24477,
+        "sha256": "f8a4af3996ca10ccd084e8440e9ff920ab45aa42db2625d9a90b47525c6ded55",
+        "layout_work_units": 518,
+        "backend": "shoal"
+      },
+      "shoal_fit_width_480_svg": {
+        "samples": 12,
+        "median_ms": 0.117,
+        "p25_ms": 0.114,
+        "p75_ms": 0.123,
+        "min_ms": 0.109,
+        "max_ms": 0.142,
+        "raw_ms": [
+          0.119,
+          0.12,
+          0.116,
+          0.109,
+          0.119,
+          0.142,
+          0.114,
+          0.109,
+          0.137,
+          0.116,
+          0.131,
+          0.112
+        ],
+        "bytes": 24477,
+        "sha256": "f8a4af3996ca10ccd084e8440e9ff920ab45aa42db2625d9a90b47525c6ded55",
+        "layout_work_units": 601,
+        "backend": "shoal",
+        "layout_adaptation": {
+          "actual_width": 318.0,
+          "mode": "fit-width",
+          "overflowed": false,
+          "requested_width": 480.0
+        }
+      }
+    },
+    "family-class": {
+      "default_svg": {
+        "samples": 12,
+        "median_ms": 0.129,
+        "p25_ms": 0.117,
+        "p75_ms": 0.142,
+        "min_ms": 0.116,
+        "max_ms": 0.297,
+        "raw_ms": [
+          0.12,
+          0.117,
+          0.124,
+          0.116,
+          0.135,
+          0.116,
+          0.154,
+          0.297,
+          0.135,
+          0.142,
+          0.141,
+          0.117
+        ],
+        "bytes": 21933,
+        "sha256": "3648ba90ca81790e8472b30f788bde257a5e254eef3d08eb08b9ce1a3b756292"
+      },
+      "shoal_svg": {
+        "samples": 12,
+        "median_ms": 0.112,
+        "p25_ms": 0.105,
+        "p75_ms": 0.122,
+        "min_ms": 0.099,
+        "max_ms": 0.15,
+        "raw_ms": [
+          0.106,
+          0.105,
+          0.105,
+          0.135,
+          0.125,
+          0.116,
+          0.108,
+          0.121,
+          0.099,
+          0.15,
+          0.103,
+          0.119
+        ],
+        "bytes": 17051,
+        "sha256": "e7d2a227d4efe7cbc9eef22af84c00888f60fcdba889579ffd757d32c5526a99",
+        "layout_work_units": 419,
+        "backend": "shoal"
+      },
+      "shoal_fit_width_480_svg": {
+        "samples": 12,
+        "median_ms": 0.11,
+        "p25_ms": 0.106,
+        "p75_ms": 0.127,
+        "min_ms": 0.102,
+        "max_ms": 0.154,
+        "raw_ms": [
+          0.113,
+          0.129,
+          0.106,
+          0.102,
+          0.111,
+          0.126,
+          0.104,
+          0.105,
+          0.154,
+          0.134,
+          0.109,
+          0.108
+        ],
+        "bytes": 17062,
+        "sha256": "ea0894277020a6d12142b2ea6d5d766fcb3cf2ad92ea996e4120bded5124112c",
+        "layout_work_units": 451,
+        "backend": "shoal",
+        "layout_adaptation": {
+          "actual_width": 150.9382,
+          "mode": "fit-width",
+          "overflowed": false,
+          "requested_width": 480.0
+        }
+      }
+    },
+    "family-er": {
+      "default_svg": {
+        "samples": 12,
+        "median_ms": 0.099,
+        "p25_ms": 0.099,
+        "p75_ms": 0.107,
+        "min_ms": 0.096,
+        "max_ms": 0.205,
+        "raw_ms": [
+          0.124,
+          0.101,
+          0.096,
+          0.13,
+          0.099,
+          0.097,
+          0.205,
+          0.099,
+          0.1,
+          0.1,
+          0.099,
+          0.099
+        ],
+        "bytes": 12552,
+        "sha256": "e21de8e4cbd55508de4cfb4f2c2f4ddb03881c5dfb04efabe7fa5541afcf7835"
+      },
+      "shoal_svg": {
+        "samples": 12,
+        "median_ms": 0.087,
+        "p25_ms": 0.085,
+        "p75_ms": 0.097,
+        "min_ms": 0.078,
+        "max_ms": 0.105,
+        "raw_ms": [
+          0.087,
+          0.096,
+          0.088,
+          0.105,
+          0.085,
+          0.098,
+          0.078,
+          0.102,
+          0.086,
+          0.085,
+          0.081,
+          0.086
+        ],
+        "bytes": 13280,
+        "sha256": "470004aa44187b0515e50d18b5932071adfac474d299a3db1e04175894e20ccd",
+        "layout_work_units": 1369,
+        "backend": "shoal"
+      },
+      "shoal_fit_width_480_svg": {
+        "samples": 12,
+        "median_ms": 0.087,
+        "p25_ms": 0.084,
+        "p75_ms": 0.091,
+        "min_ms": 0.082,
+        "max_ms": 0.122,
+        "raw_ms": [
+          0.082,
+          0.085,
+          0.083,
+          0.087,
+          0.087,
+          0.088,
+          0.122,
+          0.084,
+          0.087,
+          0.1,
+          0.101,
+          0.082
+        ],
+        "bytes": 13327,
+        "sha256": "d181c11908575eb41c01d555239e1a12c231d6b569649ac00cc9049aba532549",
+        "layout_work_units": 1464,
+        "backend": "shoal",
+        "layout_adaptation": {
+          "actual_width": 137.8,
+          "mode": "fit-width",
+          "overflowed": false,
+          "requested_width": 480.0
+        }
+      }
+    },
+    "family-flowchart": {
+      "default_svg": {
+        "samples": 12,
+        "median_ms": 0.146,
+        "p25_ms": 0.143,
+        "p75_ms": 0.152,
+        "min_ms": 0.142,
+        "max_ms": 0.195,
+        "raw_ms": [
+          0.143,
+          0.159,
+          0.145,
+          0.15,
+          0.142,
+          0.195,
+          0.155,
+          0.142,
+          0.143,
+          0.149,
+          0.145,
+          0.146
+        ],
+        "bytes": 37705,
+        "sha256": "ddf802003c53b656652795be302bf20f756fb37845ea97859d652f013397cbfa"
+      },
+      "shoal_svg": {
+        "samples": 12,
+        "median_ms": 0.138,
+        "p25_ms": 0.133,
+        "p75_ms": 0.149,
+        "min_ms": 0.128,
+        "max_ms": 0.229,
+        "raw_ms": [
+          0.174,
+          0.138,
+          0.147,
+          0.138,
+          0.139,
+          0.133,
+          0.128,
+          0.229,
+          0.155,
+          0.142,
+          0.133,
+          0.13
+        ],
+        "bytes": 37875,
+        "sha256": "7e94e153608efeab570a537e621c50bef65b7d9cfa623a9aa3a50f40228928ef",
+        "layout_work_units": 1470,
+        "backend": "shoal"
+      },
+      "shoal_fit_width_480_svg": {
+        "samples": 12,
+        "median_ms": 0.136,
+        "p25_ms": 0.131,
+        "p75_ms": 0.149,
+        "min_ms": 0.124,
+        "max_ms": 0.203,
+        "raw_ms": [
+          0.124,
+          0.127,
+          0.132,
+          0.148,
+          0.132,
+          0.134,
+          0.138,
+          0.203,
+          0.158,
+          0.143,
+          0.13,
+          0.153
+        ],
+        "bytes": 37875,
+        "sha256": "7e94e153608efeab570a537e621c50bef65b7d9cfa623a9aa3a50f40228928ef",
+        "layout_work_units": 1495,
+        "backend": "shoal",
+        "layout_adaptation": {
+          "actual_width": 364.0,
+          "mode": "fit-width",
+          "overflowed": false,
+          "requested_width": 480.0
+        }
+      }
+    },
+    "family-requirement": {
+      "default_svg": {
+        "samples": 12,
+        "median_ms": 0.083,
+        "p25_ms": 0.082,
+        "p75_ms": 0.086,
+        "min_ms": 0.081,
+        "max_ms": 0.122,
+        "raw_ms": [
+          0.088,
+          0.081,
+          0.087,
+          0.081,
+          0.083,
+          0.085,
+          0.122,
+          0.083,
+          0.085,
+          0.083,
+          0.082,
+          0.082
+        ],
+        "bytes": 11930,
+        "sha256": "ba43b754b1681d296f33f4e81fee0908d2ce625703b350cedf1524f45348de5e"
+      },
+      "shoal_svg": {
+        "samples": 12,
+        "median_ms": 0.078,
+        "p25_ms": 0.076,
+        "p75_ms": 0.087,
+        "min_ms": 0.073,
+        "max_ms": 0.089,
+        "raw_ms": [
+          0.089,
+          0.076,
+          0.087,
+          0.087,
+          0.075,
+          0.073,
+          0.077,
+          0.076,
+          0.079,
+          0.088,
+          0.08,
+          0.075
+        ],
+        "bytes": 12034,
+        "sha256": "52d1930adf764fe6756422857e62d66908e36915432a145248451b34a3728695",
+        "layout_work_units": 378,
+        "backend": "shoal"
+      },
+      "shoal_fit_width_480_svg": {
+        "samples": 12,
+        "median_ms": 0.078,
+        "p25_ms": 0.077,
+        "p75_ms": 0.087,
+        "min_ms": 0.075,
+        "max_ms": 0.09,
+        "raw_ms": [
+          0.078,
+          0.078,
+          0.075,
+          0.075,
+          0.088,
+          0.077,
+          0.076,
+          0.087,
+          0.09,
+          0.089,
+          0.083,
+          0.079
+        ],
+        "bytes": 12108,
+        "sha256": "0e98834a84eddfc77cfc13ca43aee526ad300f0453be301575a061fd615ef975",
+        "layout_work_units": 384,
+        "backend": "shoal",
+        "layout_adaptation": {
+          "actual_width": 160.875,
+          "mode": "fit-width",
+          "overflowed": false,
+          "requested_width": 480.0
+        }
+      }
+    },
+    "family-state": {
+      "default_svg": {
+        "samples": 12,
+        "median_ms": 0.219,
+        "p25_ms": 0.214,
+        "p75_ms": 0.264,
+        "min_ms": 0.211,
+        "max_ms": 0.348,
+        "raw_ms": [
+          0.211,
+          0.261,
+          0.221,
+          0.213,
+          0.217,
+          0.214,
+          0.348,
+          0.236,
+          0.216,
+          0.214,
+          0.306,
+          0.276
+        ],
+        "bytes": 38451,
+        "sha256": "a3344afc63a7c16559340f0b178ed03180ffe26060c57a86c17cc889db49caf1"
+      },
+      "shoal_svg": {
+        "samples": 12,
+        "median_ms": 0.149,
+        "p25_ms": 0.14,
+        "p75_ms": 0.157,
+        "min_ms": 0.134,
+        "max_ms": 0.192,
+        "raw_ms": [
+          0.135,
+          0.148,
+          0.153,
+          0.156,
+          0.192,
+          0.14,
+          0.14,
+          0.134,
+          0.163,
+          0.151,
+          0.146,
+          0.16
+        ],
+        "bytes": 27893,
+        "sha256": "a4c51fe0decb5e289264d388d05055734882e5cdd121bd48636a28b0a6a29e5b",
+        "layout_work_units": 3056,
+        "backend": "shoal"
+      },
+      "shoal_fit_width_480_svg": {
+        "samples": 12,
+        "median_ms": 0.141,
+        "p25_ms": 0.14,
+        "p75_ms": 0.151,
+        "min_ms": 0.139,
+        "max_ms": 0.214,
+        "raw_ms": [
+          0.145,
+          0.142,
+          0.139,
+          0.168,
+          0.139,
+          0.18,
+          0.141,
+          0.214,
+          0.14,
+          0.142,
+          0.14,
+          0.141
+        ],
+        "bytes": 27893,
+        "sha256": "a4c51fe0decb5e289264d388d05055734882e5cdd121bd48636a28b0a6a29e5b",
+        "layout_work_units": 3142,
+        "backend": "shoal",
+        "layout_adaptation": {
+          "actual_width": 154.0,
+          "mode": "fit-width",
+          "overflowed": false,
+          "requested_width": 480.0
+        }
+      }
+    },
+    "family-swimlane": {
+      "default_svg": {
+        "samples": 12,
+        "median_ms": 0.283,
+        "p25_ms": 0.272,
+        "p75_ms": 0.297,
+        "min_ms": 0.265,
+        "max_ms": 0.447,
+        "raw_ms": [
+          0.27,
+          0.276,
+          0.289,
+          0.435,
+          0.284,
+          0.27,
+          0.265,
+          0.272,
+          0.282,
+          0.447,
+          0.29,
+          0.317
+        ],
+        "bytes": 35211,
+        "sha256": "2960d1462d744f39be017d52c1f53a2fd5c659f7765ba738d7e12ca2d9b3ca05"
+      },
+      "shoal_svg": {
+        "samples": 12,
+        "median_ms": 0.377,
+        "p25_ms": 0.281,
+        "p75_ms": 0.518,
+        "min_ms": 0.244,
+        "max_ms": 0.65,
+        "raw_ms": [
+          0.268,
+          0.309,
+          0.36,
+          0.393,
+          0.53,
+          0.264,
+          0.394,
+          0.514,
+          0.65,
+          0.568,
+          0.286,
+          0.244
+        ],
+        "bytes": 36312,
+        "sha256": "f7358e94aa432662520622ccb421ea390bdfb157d5f42de48b3f3ef97a13adf6",
+        "layout_work_units": 8100,
+        "backend": "shoal"
+      },
+      "shoal_fit_width_480_svg": {
+        "samples": 12,
+        "median_ms": 0.258,
+        "p25_ms": 0.254,
+        "p75_ms": 0.271,
+        "min_ms": 0.249,
+        "max_ms": 0.322,
+        "raw_ms": [
+          0.271,
+          0.254,
+          0.271,
+          0.265,
+          0.252,
+          0.257,
+          0.322,
+          0.274,
+          0.258,
+          0.257,
+          0.255,
+          0.249
+        ],
+        "bytes": 36822,
+        "sha256": "cd774014d23ca066ba101a724fc8e7d4c317ea454e1b275878faffc97f9aa731",
+        "layout_work_units": 10860,
+        "backend": "shoal",
+        "layout_adaptation": {
+          "actual_width": 560.8000000000001,
+          "mode": "fit-width",
+          "overflowed": true,
+          "requested_width": 480.0
+        }
+      }
+    }
+  },
+  "coverage": {
+    "topologies_32": {
+      "interactive": {
+        "dagre": {
+          "completed": 31,
+          "total": 32,
+          "non_completing": [
+            "fork-join-500"
+          ]
+        },
+        "elk": {
+          "completed": 31,
+          "total": 32,
+          "non_completing": [
+            "fork-join-500"
+          ]
+        },
+        "shoal": {
+          "completed": 31,
+          "total": 32,
+          "non_completing": [
+            "fork-join-500"
+          ]
+        }
+      },
+      "constrained": {
+        "dagre": {
+          "completed": 15,
+          "total": 32,
+          "non_completing": [
+            "chain-500",
+            "fan-in-250",
+            "fan-in-500",
+            "fan-out-250",
+            "fan-out-500",
+            "ternary-250",
+            "ternary-500",
+            "fork-join-250",
+            "fork-join-500",
+            "scc-50",
+            "scc-75",
+            "scc-100",
+            "scc-dag-100",
+            "scc-75-declarations-2",
+            "scc-dag-75-declarations-2",
+            "scc-100-edges-reverse",
+            "scc-dag-100-edges-reverse"
+          ]
+        },
+        "elk": {
+          "completed": 4,
+          "total": 32,
+          "non_completing": [
+            "chain-100",
+            "chain-250",
+            "chain-500",
+            "fan-in-100",
+            "fan-in-250",
+            "fan-in-500",
+            "fan-out-100",
+            "fan-out-250",
+            "fan-out-500",
+            "ternary-100",
+            "ternary-250",
+            "ternary-500",
+            "fork-join-50",
+            "fork-join-100",
+            "fork-join-250",
+            "fork-join-500",
+            "scc-25",
+            "scc-50",
+            "scc-75",
+            "scc-100",
+            "scc-dag-25",
+            "scc-dag-50",
+            "scc-dag-75",
+            "scc-dag-100",
+            "scc-75-declarations-2",
+            "scc-dag-75-declarations-2",
+            "scc-100-edges-reverse",
+            "scc-dag-100-edges-reverse"
+          ]
+        },
+        "shoal": {
+          "completed": 22,
+          "total": 32,
+          "non_completing": [
+            "chain-500",
+            "fan-in-250",
+            "fan-in-500",
+            "fan-out-250",
+            "fan-out-500",
+            "ternary-250",
+            "ternary-500",
+            "fork-join-250",
+            "fork-join-500",
+            "scc-75-declarations-2"
+          ]
+        }
+      }
+    },
+    "statement_orders_36": {
+      "interactive": {
+        "dagre": {
+          "completed": 36,
+          "total": 36,
+          "non_completing": []
+        },
+        "elk": {
+          "completed": 36,
+          "total": 36,
+          "non_completing": []
+        },
+        "shoal": {
+          "completed": 36,
+          "total": 36,
+          "non_completing": []
+        }
+      },
+      "constrained": {
+        "dagre": {
+          "completed": 1,
+          "total": 36,
+          "non_completing": [
+            "scc-75",
+            "scc-75-declarations-reverse",
+            "scc-75-declarations-1",
+            "scc-75-declarations-2",
+            "scc-75-declarations-3",
+            "scc-75-edges-reverse",
+            "scc-75-edges-1",
+            "scc-75-edges-2",
+            "scc-75-edges-3",
+            "scc-100",
+            "scc-100-declarations-reverse",
+            "scc-100-declarations-1",
+            "scc-100-declarations-2",
+            "scc-100-declarations-3",
+            "scc-100-edges-reverse",
+            "scc-100-edges-1",
+            "scc-100-edges-2",
+            "scc-100-edges-3",
+            "scc-dag-75-declarations-reverse",
+            "scc-dag-75-declarations-1",
+            "scc-dag-75-declarations-2",
+            "scc-dag-75-declarations-3",
+            "scc-dag-75-edges-reverse",
+            "scc-dag-75-edges-1",
+            "scc-dag-75-edges-2",
+            "scc-dag-75-edges-3",
+            "scc-dag-100",
+            "scc-dag-100-declarations-reverse",
+            "scc-dag-100-declarations-1",
+            "scc-dag-100-declarations-2",
+            "scc-dag-100-declarations-3",
+            "scc-dag-100-edges-reverse",
+            "scc-dag-100-edges-1",
+            "scc-dag-100-edges-2",
+            "scc-dag-100-edges-3"
+          ]
+        },
+        "elk": {
+          "completed": 0,
+          "total": 36,
+          "non_completing": [
+            "scc-75",
+            "scc-75-declarations-reverse",
+            "scc-75-declarations-1",
+            "scc-75-declarations-2",
+            "scc-75-declarations-3",
+            "scc-75-edges-reverse",
+            "scc-75-edges-1",
+            "scc-75-edges-2",
+            "scc-75-edges-3",
+            "scc-100",
+            "scc-100-declarations-reverse",
+            "scc-100-declarations-1",
+            "scc-100-declarations-2",
+            "scc-100-declarations-3",
+            "scc-100-edges-reverse",
+            "scc-100-edges-1",
+            "scc-100-edges-2",
+            "scc-100-edges-3",
+            "scc-dag-75",
+            "scc-dag-75-declarations-reverse",
+            "scc-dag-75-declarations-1",
+            "scc-dag-75-declarations-2",
+            "scc-dag-75-declarations-3",
+            "scc-dag-75-edges-reverse",
+            "scc-dag-75-edges-1",
+            "scc-dag-75-edges-2",
+            "scc-dag-75-edges-3",
+            "scc-dag-100",
+            "scc-dag-100-declarations-reverse",
+            "scc-dag-100-declarations-1",
+            "scc-dag-100-declarations-2",
+            "scc-dag-100-declarations-3",
+            "scc-dag-100-edges-reverse",
+            "scc-dag-100-edges-1",
+            "scc-dag-100-edges-2",
+            "scc-dag-100-edges-3"
+          ]
+        },
+        "shoal": {
+          "completed": 31,
+          "total": 36,
+          "non_completing": [
+            "scc-75-declarations-2",
+            "scc-75-declarations-3",
+            "scc-100-declarations-1",
+            "scc-100-declarations-2",
+            "scc-100-declarations-3"
+          ]
+        }
+      }
+    }
+  },
+  "heap_nested_flowchart": {
+    "dagre": {
+      "samples": 5,
+      "cumulative_allocated_bytes_median": 2008800,
+      "cumulative_allocated_kib_median": 1961.7,
+      "peak_growth_bytes_median": 441981,
+      "peak_growth_kib_median": 431.6,
+      "peak_live_bytes_median": 1183647,
+      "allocations_median": 16692,
+      "live_delta_bytes_all_zero": true,
+      "raw_allocated_bytes": [
+        2008800,
+        2008800,
+        2008800,
+        2008800,
+        2008800
+      ],
+      "raw_peak_growth_bytes": [
+        441981,
+        441981,
+        441981,
+        441981,
+        441981
+      ]
+    },
+    "elk": {
+      "samples": 5,
+      "cumulative_allocated_bytes_median": 1314755,
+      "cumulative_allocated_kib_median": 1283.9,
+      "peak_growth_bytes_median": 251324,
+      "peak_growth_kib_median": 245.4,
+      "peak_live_bytes_median": 915060,
+      "allocations_median": 11155,
+      "live_delta_bytes_all_zero": true,
+      "raw_allocated_bytes": [
+        1314755,
+        1314755,
+        1314755,
+        1314755,
+        1314755
+      ],
+      "raw_peak_growth_bytes": [
+        251324,
+        251324,
+        251324,
+        251324,
+        251324
+      ]
+    },
+    "shoal": {
+      "samples": 5,
+      "cumulative_allocated_bytes_median": 644531,
+      "cumulative_allocated_kib_median": 629.4,
+      "peak_growth_bytes_median": 171619,
+      "peak_growth_kib_median": 167.6,
+      "peak_live_bytes_median": 913405,
+      "allocations_median": 2884,
+      "live_delta_bytes_all_zero": true,
+      "raw_allocated_bytes": [
+        644531,
+        644531,
+        644531,
+        644531,
+        644531
+      ],
+      "raw_peak_growth_bytes": [
+        171619,
+        171619,
+        171619,
+        171619,
+        171619
+      ]
+    }
+  },
+  "v011_surfaces": {
+    "shoal_edit_replay": {
+      "none": {
+        "samples": 12,
+        "median_ms": 0.222,
+        "p25_ms": 0.221,
+        "p75_ms": 0.226,
+        "min_ms": 0.217,
+        "max_ms": 0.289,
+        "raw_ms": [
+          0.226,
+          0.228,
+          0.22,
+          0.222,
+          0.289,
+          0.222,
+          0.225,
+          0.223,
+          0.276,
+          0.221,
+          0.217,
+          0.217
+        ],
+        "outputs": [
+          {
+            "bytes": 32655,
+            "observed_size": 32655,
+            "sha256": "1bbea23744d73fce15bdea7032a95298e116c79a8215e57e300d178d0741e8ca"
+          },
+          {
+            "bytes": 33865,
+            "observed_size": 33865,
+            "sha256": "1c718ef4b8374d903fcb81a0e6a9c0f2a8ec805ea093b4f06c952077bacc4612"
+          }
+        ]
+      },
+      "in-memory": {
+        "samples": 12,
+        "median_ms": 0.247,
+        "p25_ms": 0.238,
+        "p75_ms": 0.27,
+        "min_ms": 0.229,
+        "max_ms": 0.289,
+        "raw_ms": [
+          0.229,
+          0.246,
+          0.231,
+          0.278,
+          0.268,
+          0.231,
+          0.249,
+          0.241,
+          0.24,
+          0.25,
+          0.289,
+          0.274
+        ],
+        "outputs": [
+          {
+            "bytes": 32655,
+            "observed_size": 32655,
+            "sha256": "1bbea23744d73fce15bdea7032a95298e116c79a8215e57e300d178d0741e8ca"
+          },
+          {
+            "bytes": 33865,
+            "observed_size": 33865,
+            "sha256": "1c718ef4b8374d903fcb81a0e6a9c0f2a8ec805ea093b4f06c952077bacc4612"
+          }
+        ]
+      },
+      "json-roundtrip": {
+        "samples": 12,
+        "median_ms": 0.241,
+        "p25_ms": 0.236,
+        "p75_ms": 0.259,
+        "min_ms": 0.231,
+        "max_ms": 0.46,
+        "raw_ms": [
+          0.249,
+          0.291,
+          0.254,
+          0.238,
+          0.234,
+          0.236,
+          0.231,
+          0.273,
+          0.46,
+          0.235,
+          0.236,
+          0.244
+        ],
+        "outputs": [
+          {
+            "bytes": 32655,
+            "observed_size": 32655,
+            "sha256": "1bbea23744d73fce15bdea7032a95298e116c79a8215e57e300d178d0741e8ca"
+          },
+          {
+            "bytes": 33865,
+            "observed_size": 33865,
+            "sha256": "1c718ef4b8374d903fcb81a0e6a9c0f2a8ec805ea093b4f06c952077bacc4612"
+          }
+        ]
+      }
+    },
+    "native_outputs_on_replay": {
+      "svg": {
+        "samples": 12,
+        "median_ms": 0.247,
+        "p25_ms": 0.242,
+        "p75_ms": 0.261,
+        "min_ms": 0.231,
+        "max_ms": 0.411,
+        "raw_ms": [
+          0.243,
+          0.245,
+          0.241,
+          0.261,
+          0.338,
+          0.254,
+          0.249,
+          0.243,
+          0.261,
+          0.411,
+          0.236,
+          0.231
+        ],
+        "outputs": [
+          {
+            "bytes": 32655,
+            "observed_size": 32655,
+            "sha256": "1bbea23744d73fce15bdea7032a95298e116c79a8215e57e300d178d0741e8ca"
+          },
+          {
+            "bytes": 33865,
+            "observed_size": 33865,
+            "sha256": "1c718ef4b8374d903fcb81a0e6a9c0f2a8ec805ea093b4f06c952077bacc4612"
+          }
+        ]
+      },
+      "native-compact": {
+        "samples": 12,
+        "median_ms": 0.218,
+        "p25_ms": 0.204,
+        "p75_ms": 0.227,
+        "min_ms": 0.196,
+        "max_ms": 0.479,
+        "raw_ms": [
+          0.204,
+          0.214,
+          0.234,
+          0.479,
+          0.205,
+          0.229,
+          0.196,
+          0.203,
+          0.203,
+          0.222,
+          0.226,
+          0.223
+        ],
+        "outputs": [
+          {
+            "bytes": 1367,
+            "observed_size": 1367,
+            "sha256": "ad7a2fb11fd8259b81e45e2cd41769677db266c7163f86060370f5382a17027c"
+          },
+          {
+            "bytes": 1859,
+            "observed_size": 1859,
+            "sha256": "5c4819dcf0b522faea6ee111778bda8d280e2fdf1127e6d0481d461ff9088458"
+          }
+        ]
+      },
+      "draw-list": {
+        "samples": 12,
+        "median_ms": 0.173,
+        "p25_ms": 0.169,
+        "p75_ms": 0.182,
+        "min_ms": 0.164,
+        "max_ms": 0.208,
+        "raw_ms": [
+          0.186,
+          0.164,
+          0.167,
+          0.169,
+          0.208,
+          0.174,
+          0.177,
+          0.168,
+          0.2,
+          0.181,
+          0.17,
+          0.172
+        ],
+        "outputs": [
+          {
+            "bytes": 2404,
+            "observed_size": 5,
+            "observed_size_unit": "items",
+            "sha256": "f173545eb555b70665459a0345f898ded25ee523f56e7bad0a4af8f6b9b04463"
+          },
+          {
+            "bytes": 3310,
+            "observed_size": 8,
+            "observed_size_unit": "items",
+            "sha256": "55b40283f534e3c5e7ad1c157b3fd4b0673459aaee606dc4e4ed2c282fae8e41"
+          }
+        ]
+      }
+    },
+    "outlined_svg": {
+      "small-svg": {
+        "shoal_svg": {
+          "samples": 12,
+          "median_ms": 0.092,
+          "p25_ms": 0.09,
+          "p75_ms": 0.095,
+          "min_ms": 0.088,
+          "max_ms": 0.108,
+          "raw_ms": [
+            0.094,
+            0.101,
+            0.089,
+            0.092,
+            0.108,
+            0.092,
+            0.089,
+            0.091,
+            0.091,
+            0.088,
+            0.09,
+            0.098
+          ],
+          "bytes": 32381,
+          "sha256": "ae31dcc2802d6e02d08484283f8c56e858494b00248803921acec375104f6a2d",
+          "layout_work_units": 463,
+          "backend": "shoal"
+        },
+        "shoal_outlined_svg": {
+          "samples": 12,
+          "median_ms": 1.93,
+          "p25_ms": 1.846,
+          "p75_ms": 2.059,
+          "min_ms": 1.6,
+          "max_ms": 2.335,
+          "raw_ms": [
+            2.012,
+            2.199,
+            1.737,
+            2.335,
+            2.317,
+            1.924,
+            1.915,
+            1.882,
+            1.686,
+            1.938,
+            1.6,
+            1.936
+          ],
+          "bytes": 5967,
+          "sha256": "230c45270016b653acbc8116073c5c6b4c4618fada6a3744d7ee7e1d9b67e492",
+          "layout_work_units": 463,
+          "backend": "shoal"
+        }
+      },
+      "flowchart-nested-layout": {
+        "shoal_svg": {
+          "samples": 12,
+          "median_ms": 0.381,
+          "p25_ms": 0.374,
+          "p75_ms": 0.388,
+          "min_ms": 0.372,
+          "max_ms": 0.423,
+          "raw_ms": [
+            0.382,
+            0.379,
+            0.423,
+            0.385,
+            0.38,
+            0.373,
+            0.413,
+            0.397,
+            0.372,
+            0.373,
+            0.384,
+            0.374
+          ],
+          "bytes": 66466,
+          "sha256": "fd1d7b196b5de22cc408554515e63421bb9288d025888bae39fff4c66744ccd0",
+          "layout_work_units": 29149,
+          "backend": "shoal"
+        },
+        "shoal_outlined_svg": {
+          "samples": 12,
+          "median_ms": 8.085,
+          "p25_ms": 7.892,
+          "p75_ms": 8.323,
+          "min_ms": 7.46,
+          "max_ms": 9.064,
+          "raw_ms": [
+            7.876,
+            9.064,
+            8.319,
+            8.335,
+            8.24,
+            7.998,
+            8.172,
+            7.992,
+            7.514,
+            8.693,
+            7.898,
+            7.46
+          ],
+          "bytes": 76828,
+          "sha256": "87d8388aa4e087eddde8da5c077f7e9631a2a046337d7752b0fbfa62f4b6de06",
+          "layout_work_units": 29149,
+          "backend": "shoal"
+        }
+      },
+      "outlined-svg-cjk": {
+        "shoal_svg": {
+          "samples": 12,
+          "median_ms": 0.379,
+          "p25_ms": 0.378,
+          "p75_ms": 0.389,
+          "min_ms": 0.374,
+          "max_ms": 1.433,
+          "raw_ms": [
+            0.38,
+            0.379,
+            0.376,
+            0.376,
+            0.374,
+            0.378,
+            0.379,
+            0.379,
+            0.403,
+            0.403,
+            0.384,
+            1.433
+          ],
+          "bytes": 43001,
+          "sha256": "d59759a0fbdfee39f029a22c748576f62f2bb1d2781d2c0fb676ecb3f3e19723",
+          "layout_work_units": 11994,
+          "backend": "shoal"
+        },
+        "shoal_outlined_svg": {
+          "samples": 12,
+          "median_ms": 88.916,
+          "p25_ms": 84.128,
+          "p75_ms": 93.445,
+          "min_ms": 71.702,
+          "max_ms": 95.754,
+          "raw_ms": [
+            93.027,
+            84.144,
+            94.701,
+            92.093,
+            85.739,
+            94.702,
+            95.754,
+            83.51,
+            84.081,
+            92.649,
+            71.702,
+            84.828
+          ],
+          "bytes": 98136,
+          "sha256": "dd833863b075386a932184ab795a2d701057cdf75bdf6008e566740c292c5a47",
+          "layout_work_units": 11994,
+          "backend": "shoal"
+        }
+      }
+    },
+    "theme_v2_nested_flowchart": {
+      "default": {
+        "samples": 12,
+        "median_ms": 0.416,
+        "p25_ms": 0.402,
+        "p75_ms": 0.448,
+        "min_ms": 0.381,
+        "max_ms": 0.485,
+        "raw_ms": [
+          0.409,
+          0.451,
+          0.406,
+          0.419,
+          0.388,
+          0.447,
+          0.381,
+          0.382,
+          0.485,
+          0.46,
+          0.416,
+          0.417
+        ],
+        "bytes": 66466,
+        "sha256": "fd1d7b196b5de22cc408554515e63421bb9288d025888bae39fff4c66744ccd0",
+        "layout_work_units": 29149,
+        "backend": "shoal"
+      },
+      "studio_precompiled": {
+        "samples": 12,
+        "median_ms": 0.424,
+        "p25_ms": 0.413,
+        "p75_ms": 0.476,
+        "min_ms": 0.395,
+        "max_ms": 0.607,
+        "raw_ms": [
+          0.399,
+          0.418,
+          0.425,
+          0.503,
+          0.4,
+          0.607,
+          0.475,
+          0.395,
+          0.479,
+          0.42,
+          0.424,
+          0.465
+        ],
+        "bytes": 47561,
+        "sha256": "59c9992c25dba5bfd34145411b338ff6f01029d16ff67be79450f607510b7bfa",
+        "layout_work_units": 29510,
+        "backend": "shoal"
+      },
+      "studio_cold_compile": {
+        "samples": 12,
+        "median_ms": 0.455,
+        "p25_ms": 0.445,
+        "p75_ms": 0.476,
+        "min_ms": 0.427,
+        "max_ms": 0.541,
+        "raw_ms": [
+          0.434,
+          0.464,
+          0.445,
+          0.445,
+          0.427,
+          0.462,
+          0.473,
+          0.541,
+          0.447,
+          0.482,
+          0.483,
+          0.448
+        ],
+        "bytes": 47561,
+        "sha256": "59c9992c25dba5bfd34145411b338ff6f01029d16ff67be79450f607510b7bfa",
+        "layout_work_units": 29510,
+        "backend": "shoal"
+      },
+      "studio_dark": {
+        "samples": 12,
+        "median_ms": 0.439,
+        "p25_ms": 0.415,
+        "p75_ms": 0.455,
+        "min_ms": 0.39,
+        "max_ms": 0.495,
+        "raw_ms": [
+          0.447,
+          0.495,
+          0.467,
+          0.434,
+          0.445,
+          0.409,
+          0.417,
+          0.421,
+          0.452,
+          0.465,
+          0.391,
+          0.39
+        ],
+        "bytes": 47592,
+        "sha256": "e15e7a1ceca85840a4049cfc80ab40e6614903fa220b599e4ac141fee5c2240e",
+        "layout_work_units": 29510,
+        "backend": "shoal"
+      },
+      "editorial": {
+        "samples": 12,
+        "median_ms": 0.434,
+        "p25_ms": 0.423,
+        "p75_ms": 0.449,
+        "min_ms": 0.409,
+        "max_ms": 0.52,
+        "raw_ms": [
+          0.427,
+          0.449,
+          0.447,
+          0.52,
+          0.409,
+          0.421,
+          0.423,
+          0.452,
+          0.437,
+          0.413,
+          0.43,
+          0.451
+        ],
+        "bytes": 52522,
+        "sha256": "e732aa4e47d436e373644047656269d00d80d211da23658213cd4e758de256f8",
+        "layout_work_units": 30125,
+        "backend": "shoal"
+      },
+      "studio_sketch": {
+        "samples": 12,
+        "median_ms": 0.56,
+        "p25_ms": 0.545,
+        "p75_ms": 0.587,
+        "min_ms": 0.53,
+        "max_ms": 0.636,
+        "raw_ms": [
+          0.53,
+          0.568,
+          0.537,
+          0.566,
+          0.53,
+          0.55,
+          0.547,
+          0.555,
+          0.58,
+          0.623,
+          0.606,
+          0.636
+        ],
+        "bytes": 61103,
+        "sha256": "152681a9e4a8162e0f2f7a8ff8fae876aaf0c05f7cb451122b0b90375d273b56",
+        "layout_work_units": 35473,
+        "backend": "shoal"
+      }
+    }
+  },
+  "node_reference": {
+    "pele": {
+      "package": "pele",
+      "version": "1.13.0",
+      "entry_sha256": "37bea5005aa6d2dde929032ced5d2958cf642667cbc1fe675f9dfacf4ba15a51",
+      "peak_rss_boundary": "after-final-render-before-validation",
+      "warmup": {
+        "max_calls": 1,
+        "max_ms": 150
+      },
+      "cases": {
+        "small-svg": {
+          "samples": 12,
+          "median_ms": 0.142,
+          "p25_ms": 0.117,
+          "p75_ms": 0.19,
+          "min_ms": 0.101,
+          "max_ms": 0.23,
+          "raw_ms": [
+            0.193,
+            0.189,
+            0.23,
+            0.191,
+            0.167,
+            0.126,
+            0.138,
+            0.147,
+            0.111,
+            0.101,
+            0.119,
+            0.106
+          ],
+          "peak_rss_kib": 58048,
+          "full_batch_comparable": true
+        },
+        "flowchart-nested-layout": {
+          "samples": 12,
+          "median_ms": 0.939,
+          "p25_ms": 0.831,
+          "p75_ms": 1.284,
+          "min_ms": 0.657,
+          "max_ms": 1.514,
+          "raw_ms": [
+            1.426,
+            1.386,
+            1.25,
+            0.963,
+            1.514,
+            1.166,
+            0.838,
+            0.915,
+            0.852,
+            0.657,
+            0.687,
+            0.81
+          ],
+          "peak_rss_kib": 85136,
+          "full_batch_comparable": true
+        },
+        "chain-500": {
+          "samples": 12,
+          "median_ms": 2.952,
+          "p25_ms": 2.772,
+          "p75_ms": 3.843,
+          "min_ms": 2.422,
+          "max_ms": 5.985,
+          "raw_ms": [
+            5.985,
+            5.02,
+            3.548,
+            2.877,
+            4.728,
+            2.917,
+            3.22,
+            2.799,
+            2.987,
+            2.541,
+            2.691,
+            2.422
+          ],
+          "peak_rss_kib": 129536,
+          "full_batch_comparable": true
+        },
+        "scc-75": {
+          "samples": 12,
+          "median_ms": 2.15,
+          "p25_ms": 1.798,
+          "p75_ms": 2.572,
+          "min_ms": 1.526,
+          "max_ms": 4.276,
+          "raw_ms": [
+            4.276,
+            3.309,
+            3.645,
+            2.285,
+            2.031,
+            2.326,
+            2.269,
+            1.907,
+            1.799,
+            1.794,
+            1.526,
+            1.616
+          ],
+          "peak_rss_kib": 110896,
+          "full_batch_comparable": true
+        },
+        "scc-100": {
+          "samples": 12,
+          "median_ms": 2.348,
+          "p25_ms": 1.517,
+          "p75_ms": 3.222,
+          "min_ms": 1.42,
+          "max_ms": 4.833,
+          "raw_ms": [
+            4.833,
+            4.026,
+            3.304,
+            2.864,
+            3.194,
+            2.746,
+            1.881,
+            1.95,
+            1.524,
+            1.497,
+            1.444,
+            1.42
+          ],
+          "peak_rss_kib": 101904,
+          "full_batch_comparable": true
+        },
+        "scc-100-edges-reverse": {
+          "samples": 12,
+          "median_ms": 2.544,
+          "p25_ms": 1.795,
+          "p75_ms": 2.916,
+          "min_ms": 1.449,
+          "max_ms": 3.615,
+          "raw_ms": [
+            3.615,
+            3.43,
+            3.082,
+            2.854,
+            2.86,
+            2.653,
+            2.434,
+            2.323,
+            1.853,
+            1.619,
+            1.449,
+            1.609
+          ],
+          "peak_rss_kib": 94672,
+          "full_batch_comparable": true
+        },
+        "fan-in-500": {
+          "samples": 12,
+          "median_ms": 3.651,
+          "p25_ms": 3.309,
+          "p75_ms": 3.997,
+          "min_ms": 2.568,
+          "max_ms": 7.349,
+          "raw_ms": [
+            7.349,
+            3.913,
+            3.684,
+            4.815,
+            3.059,
+            3.618,
+            3.408,
+            4.015,
+            3.392,
+            3.992,
+            2.878,
+            2.568
+          ],
+          "peak_rss_kib": 127088,
+          "full_batch_comparable": true
+        },
+        "fan-out-500": {
+          "samples": 12,
+          "median_ms": 3.592,
+          "p25_ms": 3.257,
+          "p75_ms": 4.052,
+          "min_ms": 2.641,
+          "max_ms": 7.413,
+          "raw_ms": [
+            7.413,
+            4.409,
+            3.735,
+            4.369,
+            3.45,
+            3.322,
+            3.41,
+            3.742,
+            3.062,
+            3.946,
+            3.052,
+            2.641
+          ],
+          "peak_rss_kib": 138432,
+          "full_batch_comparable": true
+        }
+      }
+    },
+    "mermaid-v13": {
+      "package": "mermaid",
+      "version": "13.0.0-alpha.3",
+      "entry_sha256": "ab3b805d55578215570451f9ad363517088088f3375360789c923631d83e08b5",
+      "peak_rss_boundary": "after-final-render-before-validation",
+      "warmup": {
+        "max_calls": 1,
+        "max_ms": 150
+      },
+      "cases": {
+        "small-svg": {
+          "samples": 12,
+          "median_ms": 0.207,
+          "p25_ms": 0.155,
+          "p75_ms": 0.257,
+          "min_ms": 0.13,
+          "max_ms": 0.293,
+          "raw_ms": [
+            0.277,
+            0.256,
+            0.293,
+            0.261,
+            0.193,
+            0.186,
+            0.222,
+            0.24,
+            0.162,
+            0.133,
+            0.132,
+            0.13
+          ],
+          "peak_rss_kib": 66144,
+          "full_batch_comparable": true
+        },
+        "flowchart-nested-layout": {
+          "samples": 12,
+          "median_ms": 0.957,
+          "p25_ms": 0.892,
+          "p75_ms": 1.331,
+          "min_ms": 0.732,
+          "max_ms": 1.623,
+          "raw_ms": [
+            1.395,
+            1.623,
+            1.471,
+            1.309,
+            0.94,
+            0.891,
+            0.945,
+            0.969,
+            0.892,
+            1.145,
+            0.777,
+            0.732
+          ],
+          "peak_rss_kib": 84000,
+          "full_batch_comparable": true
+        },
+        "chain-500": {
+          "samples": 12,
+          "median_ms": 4.402,
+          "p25_ms": 4.054,
+          "p75_ms": 4.968,
+          "min_ms": 3.834,
+          "max_ms": 7.493,
+          "raw_ms": [
+            7.493,
+            5.613,
+            4.89,
+            5.2,
+            4.413,
+            4.853,
+            4.039,
+            4.392,
+            4.152,
+            4.059,
+            3.834,
+            3.869
+          ],
+          "peak_rss_kib": 145232,
+          "full_batch_comparable": true
+        },
+        "scc-75": {
+          "samples": 12,
+          "median_ms": 2.459,
+          "p25_ms": 1.813,
+          "p75_ms": 3.029,
+          "min_ms": 1.415,
+          "max_ms": 4.068,
+          "raw_ms": [
+            4.068,
+            3.96,
+            2.681,
+            2.478,
+            2.439,
+            2.433,
+            3.013,
+            3.08,
+            1.464,
+            1.896,
+            1.415,
+            1.561
+          ],
+          "peak_rss_kib": 102544,
+          "full_batch_comparable": true
+        },
+        "scc-100": {
+          "samples": 12,
+          "median_ms": 3.028,
+          "p25_ms": 2.477,
+          "p75_ms": 3.466,
+          "min_ms": 2.175,
+          "max_ms": 5.886,
+          "raw_ms": [
+            5.886,
+            3.663,
+            3.328,
+            3.4,
+            3.197,
+            3.82,
+            2.859,
+            2.175,
+            2.501,
+            2.596,
+            2.199,
+            2.406
+          ],
+          "peak_rss_kib": 117488,
+          "full_batch_comparable": true
+        },
+        "scc-100-edges-reverse": {
+          "samples": 12,
+          "median_ms": 3.046,
+          "p25_ms": 2.428,
+          "p75_ms": 3.529,
+          "min_ms": 1.857,
+          "max_ms": 4.764,
+          "raw_ms": [
+            4.764,
+            3.324,
+            4.141,
+            3.048,
+            3.266,
+            2.475,
+            3.044,
+            4.407,
+            2.956,
+            2.289,
+            1.857,
+            2.194
+          ],
+          "peak_rss_kib": 104672,
+          "full_batch_comparable": true
+        },
+        "fan-in-500": {
+          "samples": 12,
+          "median_ms": 5.96,
+          "p25_ms": 5.545,
+          "p75_ms": 6.387,
+          "min_ms": 4.547,
+          "max_ms": 10.987,
+          "raw_ms": [
+            10.987,
+            7.142,
+            6.362,
+            6.01,
+            6.46,
+            5.349,
+            5.6,
+            5.955,
+            5.965,
+            4.547,
+            5.882,
+            5.381
+          ],
+          "peak_rss_kib": 146368,
+          "full_batch_comparable": true
+        },
+        "fan-out-500": {
+          "samples": 12,
+          "median_ms": 6.63,
+          "p25_ms": 5.954,
+          "p75_ms": 7.218,
+          "min_ms": 5.137,
+          "max_ms": 10.439,
+          "raw_ms": [
+            10.439,
+            7.858,
+            7.179,
+            6.681,
+            7.336,
+            5.976,
+            6.236,
+            6.58,
+            6.952,
+            5.347,
+            5.888,
+            5.137
+          ],
+          "peak_rss_kib": 159920,
+          "full_batch_comparable": true
+        }
+      }
+    }
+  }
+}

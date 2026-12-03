@@ -6,6 +6,7 @@ use crate::{
         artifact_profiles::load_wasm_size_artifact_profiles, paths,
         wasm_build_lock::WorkspaceWasmBuildLock,
     },
+    util::sha256_hex,
 };
 use flate2::{Compression, write::GzEncoder};
 use serde::Deserialize;
@@ -74,6 +75,7 @@ struct WasmMeasurement {
     gzip_bytes: u64,
     brotli_bytes: u64,
     artifact_path: PathBuf,
+    artifact_sha256: String,
     compressed_source: CompressionSource,
 }
 
@@ -234,7 +236,7 @@ pub(crate) fn wasm_size_matrix(args: Vec<String>) -> Result<(), XtaskError> {
         })?;
 
     println!(
-        "wasm-size-matrix columns=surface,artifact_profile,package,manifest,cargo_profile,target,default_features,features,capabilities,runtime_ids,outputs,raw_bytes,stripped_bytes,gzip_bytes,brotli_bytes,compressed_source,artifact"
+        "wasm-size-matrix columns=surface,artifact_profile,package,manifest,cargo_profile,target,default_features,features,capabilities,runtime_ids,outputs,raw_bytes,stripped_bytes,gzip_bytes,brotli_bytes,compressed_source,artifact,artifact_sha256"
     );
 
     for artifact in artifacts {
@@ -247,7 +249,7 @@ pub(crate) fn wasm_size_matrix(args: Vec<String>) -> Result<(), XtaskError> {
             options.no_strip,
             package_path.map(PathBuf::as_path),
         )?;
-        println_measurement(artifact, &measurement);
+        println!("{}", measurement_row(artifact, &measurement));
     }
 
     Ok(())
@@ -272,16 +274,18 @@ pub(crate) fn check_typst_artifact_budget(
     let budgets = load_budget_file(budget_file, &artifacts)?;
     let (raw_bytes, stripped_bytes) = verified.verified_sizes()?;
     let artifact_path = verified.wasm_path().to_path_buf();
+    let bytes = read_wasm(&artifact_path)?;
     let measurement = WasmMeasurement {
         raw_bytes,
         stripped_bytes: Some(stripped_bytes),
-        gzip_bytes: gzip_size(&artifact_path)?,
-        brotli_bytes: brotli_size(&artifact_path)?,
+        gzip_bytes: gzip_size(&bytes, &artifact_path)?,
+        brotli_bytes: brotli_size(&bytes, &artifact_path)?,
+        artifact_sha256: sha256_hex(&bytes),
         artifact_path,
         compressed_source: CompressionSource::Stripped,
     };
     verified.verified_sizes()?;
-    println_measurement(artifact, &measurement);
+    println!("{}", measurement_row(artifact, &measurement));
     println!(
         "wasm-size-matrix artifact_profile={} artifact_manifest={}",
         artifact.id,
@@ -298,13 +302,13 @@ pub(crate) fn check_typst_artifact_budget(
     Ok(())
 }
 
-fn println_measurement(artifact: &WasmArtifact, measurement: &WasmMeasurement) {
+fn measurement_row(artifact: &WasmArtifact, measurement: &WasmMeasurement) -> String {
     let display_artifact = measurement
         .artifact_path
         .canonicalize()
         .unwrap_or_else(|_| measurement.artifact_path.clone());
-    println!(
-        "wasm-size-matrix surface={} artifact_profile={} package={} manifest={} cargo_profile={} target={} default_features={} features={} capabilities={} runtime_ids={} outputs={} raw_bytes={} stripped_bytes={} gzip_bytes={} brotli_bytes={} compressed_source={} artifact={}",
+    format!(
+        "wasm-size-matrix surface={} artifact_profile={} package={} manifest={} cargo_profile={} target={} default_features={} features={} capabilities={} runtime_ids={} outputs={} raw_bytes={} stripped_bytes={} gzip_bytes={} brotli_bytes={} compressed_source={} artifact={} artifact_sha256={}",
         artifact.surface.label(),
         artifact.id,
         artifact.package,
@@ -324,8 +328,9 @@ fn println_measurement(artifact: &WasmArtifact, measurement: &WasmMeasurement) {
         measurement.gzip_bytes,
         measurement.brotli_bytes,
         measurement.compressed_source.label(),
-        display_artifact.display()
-    );
+        display_artifact.display(),
+        measurement.artifact_sha256,
+    )
 }
 
 fn parse_options(args: Vec<String>, artifacts: &[WasmArtifact]) -> Result<Options, XtaskError> {
@@ -414,18 +419,27 @@ fn measure_artifact(
         build_artifact(artifact)?;
         artifact_path(artifact)
     };
-    let raw_bytes = file_size(&artifact_path)?;
+    let raw = read_wasm(&artifact_path)?;
+    let raw_bytes = raw.len() as u64;
+    let artifact_sha256 = sha256_hex(&raw);
 
-    let (compressed_path, stripped_bytes, compressed_source) = if no_strip {
-        (artifact_path.clone(), None, CompressionSource::Raw)
+    let (compressed_path, bytes, stripped_bytes, compressed_source) = if no_strip {
+        (artifact_path.clone(), raw, None, CompressionSource::Raw)
     } else {
+        drop(raw);
         let stripped_path = strip_copy(artifact, &artifact_path, strip_dir)?;
-        let bytes = file_size(&stripped_path)?;
-        (stripped_path, Some(bytes), CompressionSource::Stripped)
+        let stripped = read_wasm(&stripped_path)?;
+        let size = stripped.len() as u64;
+        (
+            stripped_path,
+            stripped,
+            Some(size),
+            CompressionSource::Stripped,
+        )
     };
 
-    let gzip_bytes = gzip_size(&compressed_path)?;
-    let brotli_bytes = brotli_size(&compressed_path)?;
+    let gzip_bytes = gzip_size(&bytes, &compressed_path)?;
+    let brotli_bytes = brotli_size(&bytes, &compressed_path)?;
 
     Ok(WasmMeasurement {
         raw_bytes,
@@ -433,6 +447,7 @@ fn measure_artifact(
         gzip_bytes,
         brotli_bytes,
         artifact_path,
+        artifact_sha256,
         compressed_source,
     })
 }
@@ -806,23 +821,17 @@ fn strip_copy(
     Ok(stripped_path)
 }
 
-fn file_size(path: &Path) -> Result<u64, XtaskError> {
-    fs::metadata(path)
-        .map_err(|source| XtaskError::ReadFile {
-            path: path.display().to_string(),
-            source,
-        })
-        .map(|metadata| metadata.len())
-}
-
-fn gzip_size(path: &Path) -> Result<u64, XtaskError> {
-    let bytes = fs::read(path).map_err(|source| XtaskError::ReadFile {
+fn read_wasm(path: &Path) -> Result<Vec<u8>, XtaskError> {
+    fs::read(path).map_err(|source| XtaskError::ReadFile {
         path: path.display().to_string(),
         source,
-    })?;
+    })
+}
+
+fn gzip_size(bytes: &[u8], path: &Path) -> Result<u64, XtaskError> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
     encoder
-        .write_all(&bytes)
+        .write_all(bytes)
         .map_err(|source| XtaskError::CompressFile {
             path: path.display().to_string(),
             source,
@@ -836,13 +845,9 @@ fn gzip_size(path: &Path) -> Result<u64, XtaskError> {
     Ok(compressed.len() as u64)
 }
 
-fn brotli_size(path: &Path) -> Result<u64, XtaskError> {
-    let bytes = fs::read(path).map_err(|source| XtaskError::ReadFile {
-        path: path.display().to_string(),
-        source,
-    })?;
+fn brotli_size(bytes: &[u8], path: &Path) -> Result<u64, XtaskError> {
     let mut compressed = Vec::new();
-    let mut reader = brotli::CompressorReader::new(&bytes[..], 4096, 11, 22);
+    let mut reader = brotli::CompressorReader::new(bytes, 4096, 11, 22);
     reader
         .read_to_end(&mut compressed)
         .map_err(|source| XtaskError::CompressFile {
@@ -964,6 +969,28 @@ mod tests {
             "--no-strip".to_string(),
         ])
         .unwrap();
+    }
+
+    #[test]
+    fn measurement_receipt_includes_the_measured_artifact_digest() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("fixture artifact.wasm");
+        fs::write(&path, b"\0asm\x01\0\0\0").unwrap();
+        let artifact = artifacts()
+            .iter()
+            .find(|row| row.id == "web-render")
+            .unwrap();
+        let measurement = measure_artifact(artifact, temporary.path(), true, Some(&path)).unwrap();
+        let expected = "93a44bbb96c751218e4c00d479e4c14358122a389acca16205b1e4d0dc5f9476";
+        assert_eq!(measurement.raw_bytes, 8);
+        assert_eq!(measurement.artifact_sha256, expected);
+        let row = measurement_row(artifact, &measurement);
+        let (columns, digest) = row.rsplit_once(" artifact_sha256=").unwrap();
+        assert!(columns.ends_with(&format!(
+            "artifact={}",
+            path.canonicalize().unwrap().display()
+        )));
+        assert_eq!(digest, expected);
     }
 
     #[test]
@@ -1480,6 +1507,7 @@ mod tests {
             gzip_bytes: 5,
             brotli_bytes: 4,
             artifact_path: PathBuf::from("target/test.wasm"),
+            artifact_sha256: "a".repeat(64),
             compressed_source: CompressionSource::Stripped,
         }
     }

@@ -55,6 +55,7 @@ test("peak RSS is sampled after the final render and before validation or drawin
   });
 
   assert.equal(report.peak_rss_kib, 123);
+  assert.equal(report.peak_rss_boundary, "after-final-render-before-validation");
   assert.deepEqual(events, ["render", "render", "render", "rss", "validate", "drawing"]);
 });
 

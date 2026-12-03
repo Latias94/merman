@@ -88,7 +88,10 @@ def sync_pipeline_fixtures(root: Path, source: Path, *, write: bool = False) -> 
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--write", action="store_true", help="refresh the registry and package copies")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--write", action="store_true", help="refresh the registry and package copies")
+    mode.add_argument("--check", dest="write", action="store_false", help="verify the registry and package copies (default)")
+    parser.set_defaults(write=False)
     try:
         if not sync_pipeline_fixtures(ROOT, ROOT / PIPELINE, write=parser.parse_args(argv).write):
             raise ValueError("missing generated pipeline fixture registry")
