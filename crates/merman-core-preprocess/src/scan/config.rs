@@ -16,7 +16,7 @@ pub(crate) fn config_nesting_exceeds_limit_controlled(
     control: &OperationControl,
 ) -> OperationControlResult<bool> {
     let mut checkpoints = ControlledScanCheckpoints::new(control)?;
-    if max_flow_collection_depth_controlled::<false>(text, &mut checkpoints)?
+    if max_flow_collection_depth_controlled::<true>(text, &mut checkpoints)?
         > MAX_DIAGRAM_NESTING_DEPTH
     {
         checkpoints.finish()?;
@@ -200,6 +200,50 @@ mod tests {
                     .expect("an active parse control must not cancel");
 
             assert_eq!(controlled, expected, "yaml: {yaml:?}");
+        }
+    }
+
+    #[test]
+    fn directive_nesting_guard_rejects_deep_collections_after_json5_comments() {
+        let control = OperationControl::new();
+        let nested = format!("{}0{}", "[".repeat(20_000), "]".repeat(20_000));
+        for comment in [
+            "/* \" */",
+            "// \"\n",
+            "// \"\r",
+            "// \"\r\n",
+            "// \"\u{2028}",
+            "// \"\u{2029}",
+        ] {
+            let argument = format!("[{comment}{nested}]");
+            assert!(config_nesting_exceeds_limit_controlled(&argument, &control).unwrap());
+            let decoded = crate::directives::decode_directive_controlled(
+                &format!("init: {argument}"),
+                &control,
+            )
+            .unwrap();
+            assert!(decoded.error.unwrap().contains("config nesting exceeds"));
+            assert!(decoded.directive.unwrap().args.is_none());
+        }
+    }
+
+    #[test]
+    fn json5_depth_scan_distinguishes_comments_and_escaped_strings() {
+        let control = OperationControl::new();
+        for (text, expected) in [
+            (r#"["\"/*[[", '\'//[[', []]"#, 2),
+            (r#"["\\", [[]]]"#, 3),
+            ("[/* ]]] **/[[]]]", 3),
+            ("[/* [[[", 1),
+            ("[/*/ [[[", 1),
+            ("[// [[[", 1),
+        ] {
+            let mut checkpoints = ControlledScanCheckpoints::new(&control).unwrap();
+            assert_eq!(
+                max_flow_collection_depth_controlled::<true>(text, &mut checkpoints).unwrap(),
+                expected,
+                "{text:?}"
+            );
         }
     }
 

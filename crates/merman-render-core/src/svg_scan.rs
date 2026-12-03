@@ -501,10 +501,20 @@ pub fn next_svg_quoted_attr(tag: &str, from: usize) -> Option<SvgQuotedAttr> {
         if ch.is_whitespace() {
             let full_start = cursor;
             let name_start = skip_svg_attr_whitespace(tag, cursor);
-            if let Some(attr_match) = svg_quoted_attr_at(tag, full_start, name_start) {
-                return Some(attr_match);
-            }
             cursor = name_start;
+            if tag
+                .as_bytes()
+                .get(name_start)
+                .copied()
+                .is_some_and(is_svg_attr_name_start_byte)
+            {
+                let name_end = consume_svg_attr_name(tag, name_start);
+                if let Some(attr_match) = svg_quoted_attr_at(tag, full_start, name_start, name_end)
+                {
+                    return Some(attr_match);
+                }
+                cursor = name_end;
+            }
         } else {
             cursor += ch.len_utf8();
         }
@@ -541,12 +551,22 @@ fn next_svg_quoted_attr_with_checkpoints_dyn(
             let full_start = cursor;
             let name_start =
                 skip_svg_attr_whitespace_with_checkpoints_dyn(tag, cursor, checkpoint)?;
-            if let Some(attr_match) =
-                svg_quoted_attr_at_with_checkpoints_dyn(tag, full_start, name_start, checkpoint)?
-            {
-                return Ok(Some(attr_match));
-            }
             cursor = name_start;
+            if tag
+                .as_bytes()
+                .get(name_start)
+                .copied()
+                .is_some_and(is_svg_attr_name_start_byte)
+            {
+                let name_end =
+                    consume_svg_attr_name_with_checkpoints_dyn(tag, name_start, checkpoint)?;
+                if let Some(attr_match) = svg_quoted_attr_at_with_checkpoints_dyn(
+                    tag, full_start, name_start, name_end, checkpoint,
+                )? {
+                    return Ok(Some(attr_match));
+                }
+                cursor = name_end;
+            }
         } else {
             cursor += ch.len_utf8();
         }
@@ -584,13 +604,12 @@ pub fn end_tag_name(tag: &str) -> Option<&str> {
     .then_some(name)
 }
 
-fn svg_quoted_attr_at(tag: &str, full_start: usize, name_start: usize) -> Option<SvgQuotedAttr> {
-    let first = *tag.as_bytes().get(name_start)?;
-    if !is_svg_attr_name_start_byte(first) {
-        return None;
-    }
-
-    let name_end = consume_svg_attr_name(tag, name_start);
+fn svg_quoted_attr_at(
+    tag: &str,
+    full_start: usize,
+    name_start: usize,
+    name_end: usize,
+) -> Option<SvgQuotedAttr> {
     let mut cursor = skip_svg_attr_whitespace(tag, name_end);
     if !tag.get(cursor..)?.starts_with('=') {
         return None;
@@ -619,16 +638,9 @@ fn svg_quoted_attr_at_with_checkpoints_dyn(
     tag: &str,
     full_start: usize,
     name_start: usize,
+    name_end: usize,
     checkpoint: &mut dyn FnMut() -> Result<(), ()>,
 ) -> Result<Option<SvgQuotedAttr>, ()> {
-    let Some(first) = tag.as_bytes().get(name_start).copied() else {
-        return Ok(None);
-    };
-    if !is_svg_attr_name_start_byte(first) {
-        return Ok(None);
-    }
-
-    let name_end = consume_svg_attr_name_with_checkpoints_dyn(tag, name_start, checkpoint)?;
     let mut cursor = skip_svg_attr_whitespace_with_checkpoints_dyn(tag, name_end, checkpoint)?;
     if !tag.get(cursor..).is_some_and(|tail| tail.starts_with('=')) {
         return Ok(None);
@@ -692,31 +704,33 @@ fn skip_svg_attr_whitespace_with_checkpoints_dyn(
     Ok(cursor)
 }
 
-fn consume_svg_attr_name(tag: &str, mut cursor: usize) -> usize {
-    while let Some(b) = tag.as_bytes().get(cursor) {
-        if !is_svg_attr_name_continue_byte(*b) {
-            break;
-        }
-        cursor += 1;
-    }
-    cursor
+fn consume_svg_attr_name(tag: &str, start: usize) -> usize {
+    tag[start..]
+        .char_indices()
+        .find(|&(_, ch)| !is_svg_attr_name_continue(ch))
+        .map_or(tag.len(), |(relative, _)| start + relative)
 }
 
 fn consume_svg_attr_name_with_checkpoints_dyn(
     tag: &str,
-    mut cursor: usize,
+    start: usize,
     checkpoint: &mut dyn FnMut() -> Result<(), ()>,
 ) -> Result<usize, ()> {
-    let mut iteration = 0usize;
-    while let Some(byte) = tag.as_bytes().get(cursor) {
+    for (iteration, (relative, ch)) in tag[start..].char_indices().enumerate() {
         checkpoint_loop(iteration, checkpoint)?;
-        iteration = iteration.saturating_add(1);
-        if !is_svg_attr_name_continue_byte(*byte) {
-            break;
+        if !is_svg_attr_name_continue(ch) {
+            return Ok(start + relative);
         }
-        cursor += 1;
     }
-    Ok(cursor)
+    Ok(tag.len())
+}
+
+fn is_svg_attr_name_continue(ch: char) -> bool {
+    if ch.is_ascii() {
+        is_svg_attr_name_continue_byte(ch as u8)
+    } else {
+        !ch.is_whitespace()
+    }
 }
 
 fn is_svg_attr_name_start_byte(b: u8) -> bool {
@@ -984,11 +998,15 @@ fn visit_css_xml_fragments_dyn(
     use quick_xml::events::Event;
 
     let mut reader = quick_xml::Reader::from_str(source);
+    let bom = if source.starts_with('\u{feff}') { 3 } else { 0 };
+    if bom != 0 {
+        visit(0..bom, &source[..bom]);
+    }
     loop {
         checkpoint()?;
-        let start = reader.buffer_position() as usize;
+        let start = bom + reader.buffer_position() as usize;
         let event = reader.read_event();
-        let end = reader.buffer_position() as usize;
+        let end = bom + reader.buffer_position() as usize;
         checkpoint()?;
         let fragment = match event {
             Ok(Event::Text(_)) => start..end,
@@ -1162,6 +1180,81 @@ mod tests {
 
     #[test]
     #[cfg(feature = "svg-parse")]
+    fn css_xml_preserves_leading_bom_and_projects_exact_source_spans() {
+        use CssXmlLocation::{Attribute, Stylesheet};
+
+        let mut checkpoint = || Ok::<(), std::convert::Infallible>(());
+        for (location, source, expected, split, whole) in [
+            (
+                Stylesheet,
+                "\u{feff}abc",
+                "\u{feff}abc",
+                vec![0..3, 3..6],
+                std::iter::once(0..6).collect(),
+            ),
+            (
+                Stylesheet,
+                "\u{feff}a&amp;",
+                "\u{feff}a&",
+                vec![0..3, 3..4, 4..9],
+                vec![0..3, 3..4, 4..9],
+            ),
+            (
+                Stylesheet,
+                "\u{feff}abc&amp;",
+                "\u{feff}abc&",
+                vec![0..3, 3..6, 6..11],
+                vec![0..3, 3..6, 6..11],
+            ),
+            (
+                Stylesheet,
+                "\u{feff}<![CDATA[x]]>",
+                "\u{feff}x",
+                vec![0..3, 12..13],
+                vec![0..3, 12..13],
+            ),
+            (
+                Attribute,
+                "\u{feff}a\n",
+                "\u{feff}a ",
+                vec![0..3, 3..4, 4..5],
+                vec![0..3, 3..4, 4..5],
+            ),
+        ] {
+            let css = XmlCssSource::new(source, location, &mut checkpoint)
+                .unwrap()
+                .unwrap();
+            assert_eq!(css.logical(), expected);
+            let mut spans = Vec::new();
+            let whole_edit = 0..expected.len();
+            css.visit_source_spans(
+                std::slice::from_ref(&whole_edit),
+                &mut checkpoint,
+                |index, span| {
+                    assert_eq!(index, 0);
+                    spans.push(span);
+                },
+            )
+            .unwrap();
+            assert_eq!(spans, whole);
+
+            spans.clear();
+            let mut edits = vec![0..3, 3..expected.len()];
+            if split.len() == 3 {
+                edits[1].end -= 1;
+                edits.push(expected.len() - 1..expected.len());
+            }
+            css.visit_source_spans(&edits, &mut checkpoint, |index, span| {
+                assert_eq!(index, spans.len());
+                spans.push(span);
+            })
+            .unwrap();
+            assert_eq!(spans, split);
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "svg-parse")]
     fn logical_stylesheet_xml_text_observes_cancellation_between_reference_events() {
         let serialized = "&amp;".repeat(256);
         let mut checkpoints = 0;
@@ -1203,6 +1296,20 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(&unicode[attribute.name_start..attribute.name_end], "属性");
+    }
+
+    #[test]
+    fn quoted_attr_scanners_skip_failed_names_separated_by_unicode_whitespace() {
+        let prefix = "a\u{00a0}".repeat(25_000);
+        let mut checkpoint = || Ok::<(), std::convert::Infallible>(());
+        for (suffix, expected) in [("", None), ("id='kept'", Some("kept"))] {
+            let tag = format!("<g {prefix}{suffix}>");
+            assert_eq!(extract_exact_quoted_attr(&tag, "id"), expected);
+            assert_eq!(
+                extract_quoted_attr_with_checkpoints(&tag, "id", &mut checkpoint).unwrap(),
+                expected
+            );
+        }
     }
 
     #[test]
