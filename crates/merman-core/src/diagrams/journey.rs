@@ -296,6 +296,12 @@ fn journey_source_error(diagram_type: &str, issue: JourneySourceIssue) -> Error 
             exact("unexpected journey task data after section", span)
         }
         JourneySourceIssue::MissingTaskName(span) => exact("expected journey task name", span),
+        JourneySourceIssue::UnexpectedSemicolon(span) => {
+            exact("unexpected ';' in journey statement", span)
+        }
+        JourneySourceIssue::ModelMaterializationLimit(span) => {
+            exact("journey model materialization exceeded input limits", span)
+        }
         JourneySourceIssue::MissingTaskData(offset) => {
             insertion("expected journey task data after ':'", offset)
         }

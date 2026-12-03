@@ -10,9 +10,12 @@ use merman_model::families::block::{
     BlockDiagramRenderModel, BlockFieldPresence, BlockNodeFieldPresence, BlockProjectionFacts,
     BlockVisuals,
 };
+use merman_model::operation::ModelMaterializationBudget;
 use merman_model::runtime::OperationContext;
 use merman_model::warnings::{BLOCK_WIDTH_WARNING_RULE_ID, DiagramWarningFact};
-use merman_model::{MermaidConfig, OperationControl, OperationControlResult, SourceSpan};
+use merman_model::{
+    MermaidConfig, OperationControl, OperationControlResult, OperationLedgerError, SourceSpan,
+};
 use std::collections::HashMap;
 #[cfg(feature = "editor-facts")]
 use std::collections::HashSet;
@@ -157,8 +160,16 @@ impl BlockDb {
         self.insert_block(placeholder);
     }
 
-    fn set_css_class(&mut self, item_ids: &str, css_class_name: &str) {
-        for raw_id in item_ids.split(',') {
+    fn set_css_class(
+        &mut self,
+        item_ids: &str,
+        css_class_name: &str,
+        control: &OperationControl,
+    ) -> OperationControlResult<()> {
+        for (index, raw_id) in item_ids.split(',').enumerate() {
+            if index.is_multiple_of(128) {
+                control.checkpoint()?;
+            }
             let id = raw_id.trim();
             if id.is_empty() {
                 continue;
@@ -173,6 +184,7 @@ impl BlockDb {
             });
             self.blocks[index].classes.push(css_class_name.to_string());
         }
+        Ok(())
     }
 
     fn set_hierarchy(
@@ -181,10 +193,11 @@ impl BlockDb {
         config: &MermaidConfig,
         _presentation_requested: bool,
         control: &OperationControl,
-    ) -> OperationControlResult<()> {
+    ) -> OperationControlResult<ParseResult<()>> {
         let mut records = document.records.into_iter().map(Some).collect::<Vec<_>>();
         let mut stack = vec![PopulateFrame::new(Some(0), document.blocks, &records)];
         let mut visited_count = 0usize;
+        let mut budget = ModelMaterializationBudget::new(control);
         while !stack.is_empty() {
             if visited_count.is_multiple_of(128) {
                 control.checkpoint()?;
@@ -230,7 +243,29 @@ impl BlockDb {
                     continue;
                 }
                 "applyClass" => {
-                    self.set_css_class(&block.id, block.style_class.as_deref().unwrap_or_default());
+                    let class = block.style_class.as_deref().unwrap_or_default();
+                    if budget.is_enabled() {
+                        let mut occurrences = 0usize;
+                        for (index, id) in block.id.split(',').enumerate() {
+                            if index.is_multiple_of(128) {
+                                control.checkpoint()?;
+                            }
+                            occurrences += usize::from(!id.trim().is_empty());
+                        }
+                        if let Err(error) = budget.charge(
+                            control,
+                            Some(occurrences),
+                            occurrences.checked_mul(class.len()),
+                        ) {
+                            return match error {
+                                OperationLedgerError::Cancelled(cancelled) => Err(cancelled),
+                                resource => {
+                                    Ok(Err(BlockSourceIssue::fallback(resource.to_string())))
+                                }
+                            };
+                        }
+                    }
+                    self.set_css_class(&block.id, class, control)?;
                     continue;
                 }
                 "applyStyles" => {
@@ -266,6 +301,19 @@ impl BlockDb {
             let is_space = block.block_type == "space";
             // Authored space widths have already passed finite, bounded expansion admission.
             let space_width = block.width.unwrap_or(1.0) as usize;
+            if is_space
+                && budget.is_enabled()
+                && let Err(error) = budget.charge(
+                    control,
+                    Some(space_width),
+                    space_id_bytes(block.id.len(), space_width),
+                )
+            {
+                return match error {
+                    OperationLedgerError::Cancelled(cancelled) => Err(cancelled),
+                    resource => Ok(Err(BlockSourceIssue::fallback(resource.to_string()))),
+                };
+            }
             let block_index = if let Some(index) = existed {
                 let existing = &mut self.blocks[index];
                 // Mermaid only updates type and an explicit label on repeated declarations.
@@ -313,8 +361,23 @@ impl BlockDb {
                 stack.push(PopulateFrame::new(parent, children, &records));
             }
         }
-        Ok(())
+        Ok(Ok(()))
     }
+}
+
+fn space_id_bytes(prefix_len: usize, count: usize) -> Option<usize> {
+    let mut bytes = prefix_len.checked_add(1)?.checked_mul(count)?;
+    let mut start = 0;
+    let mut end = 10usize;
+    let mut digits = 1usize;
+    while start < count {
+        let next = end.min(count);
+        bytes = bytes.checked_add((next - start).checked_mul(digits)?)?;
+        start = next;
+        end = end.saturating_mul(10);
+        digits += 1;
+    }
+    Some(bytes)
 }
 
 struct PopulateFrame {
@@ -662,7 +725,9 @@ fn parse_block_source<'a>(
     control.checkpoint()?;
     let mut db = BlockDb::default();
     db.clear();
-    db.set_hierarchy(document, config, presentation_requested, control)?;
+    if let Err(issue) = db.set_hierarchy(document, config, presentation_requested, control)? {
+        return Ok(Err(issue));
+    }
     control.checkpoint()?;
     Ok(Ok(ParsedBlock(db)))
 }
@@ -709,94 +774,28 @@ fn edge_str_to_start_data(type_str: &str) -> String {
     .to_string()
 }
 
-fn is_valid_link_token(raw: &str) -> bool {
-    let s = raw.trim();
-    if s.is_empty() {
-        return false;
+fn block_link_prefix_len(input: &str) -> Option<usize> {
+    let bytes = input.as_bytes();
+    let run = |start, byte| bytes[start..].iter().take_while(|&&ch| ch == byte).count();
+    if bytes.first() == Some(&b'~') {
+        let length = run(0, b'~');
+        return (length >= 3).then_some(length);
     }
-
-    if s.chars().all(|c| c == '~') {
-        return s.len() >= 3;
+    let start = usize::from(matches!(bytes.first(), Some(b'x' | b'o' | b'<')));
+    let has_tip = |end| matches!(bytes.get(end), Some(b'x' | b'o' | b'>'));
+    if let Some(&marker @ (b'-' | b'=')) = bytes.get(start) {
+        let length = run(start, marker);
+        if length >= 2 && has_tip(start + length) {
+            return Some(start + length + 1);
+        }
+        if length >= 3 {
+            return Some(start + length);
+        }
     }
-
-    let (prefix, rest) = match s.chars().next() {
-        Some('x') | Some('o') | Some('<') => (&s[..1], &s[1..]),
-        _ => ("", s),
-    };
-    let _ = prefix;
-
-    is_valid_solid_link(rest) || is_valid_thick_link(rest) || is_valid_dotted_link(rest)
-}
-
-fn is_valid_solid_link(rest: &str) -> bool {
-    if rest.is_empty() || !rest.starts_with('-') {
-        return false;
-    }
-
-    if rest.chars().all(|c| c == '-') {
-        return rest.len() >= 3;
-    }
-
-    let (body, tail) = rest.split_at(rest.len() - 1);
-    let last = tail.chars().next().unwrap_or('\0');
-    if !matches!(last, '-' | 'x' | 'o' | '>') {
-        return false;
-    }
-
-    let dash_count = body.chars().filter(|c| *c == '-').count();
-    dash_count >= 2 && body.chars().all(|c| c == '-')
-}
-
-fn is_valid_thick_link(rest: &str) -> bool {
-    if rest.is_empty() || !rest.starts_with('=') {
-        return false;
-    }
-
-    if rest.chars().all(|c| c == '=') {
-        return rest.len() >= 3;
-    }
-
-    let (body, tail) = rest.split_at(rest.len() - 1);
-    let last = tail.chars().next().unwrap_or('\0');
-    if !matches!(last, '=' | 'x' | 'o' | '>') {
-        return false;
-    }
-
-    let eq_count = body.chars().filter(|c| *c == '=').count();
-    eq_count >= 2 && body.chars().all(|c| c == '=')
-}
-
-fn is_valid_dotted_link(rest: &str) -> bool {
-    if rest.is_empty() {
-        return false;
-    }
-
-    let mut chars = rest.chars().peekable();
-    if matches!(chars.peek(), Some('-')) {
-        chars.next();
-    }
-
-    let mut dot_count = 0usize;
-    while matches!(chars.peek(), Some('.')) {
-        dot_count += 1;
-        chars.next();
-    }
-    if dot_count == 0 {
-        return false;
-    }
-
-    if chars.next() != Some('-') {
-        return false;
-    }
-
-    let tail: String = chars.collect();
-    if tail.is_empty() {
-        return true;
-    }
-    if tail.len() == 1 {
-        return matches!(tail.chars().next(), Some('x' | 'o' | '>'));
-    }
-    false
+    let start_dots = start + usize::from(bytes.get(start) == Some(&b'-'));
+    let dots = run(start_dots, b'.');
+    let tail = start_dots + dots;
+    (dots > 0 && bytes.get(tail) == Some(&b'-')).then(|| tail + 1 + usize::from(has_tip(tail + 1)))
 }
 
 #[derive(Debug, Clone)]
@@ -1629,7 +1628,21 @@ impl<'input, 'control> Parser<'input, 'control> {
             kind,
         )?;
         self.skip_ws_and_comments();
-        let link = match self.parse_link() {
+        let sized = self.consume_exact(":");
+        if sized {
+            let (width, _width_fact) = self.parse_int_token()?;
+            #[cfg(feature = "editor-facts")]
+            if self.observe.is_some() {
+                self.emit(BlockObservation::Payload {
+                    text: &_width_fact,
+                    detail: "block width",
+                    kind: BlockFieldKind::Property,
+                    syntax: BlockFieldSyntax::Payload,
+                });
+            }
+            left.block.width_in_columns = Some(width);
+        }
+        let link = match self.parse_link(sized) {
             Ok(link) => link,
             Err(error) => {
                 #[cfg(feature = "editor-facts")]
@@ -1712,27 +1725,12 @@ impl<'input, 'control> Parser<'input, 'control> {
                     BlockNodeOccurrence::RelationEndpoint,
                 );
             }
-            left.block.width_in_columns.get_or_insert(1.0);
+            left.block.width_in_columns = (!sized).then_some(1.0);
             right.block.width_in_columns.get_or_insert(1.0);
             return Ok(vec![left.block, edge, right.block]);
         }
 
-        self.skip_ws_and_comments();
-        if self.consume_exact(":") {
-            let (w, _width_fact) = self.parse_int_token()?;
-            #[cfg(feature = "editor-facts")]
-            if self.observe.is_some() {
-                self.emit(BlockObservation::Payload {
-                    text: &_width_fact,
-                    detail: "block width",
-                    kind: BlockFieldKind::Property,
-                    syntax: BlockFieldSyntax::Payload,
-                });
-            }
-            left.block.width_in_columns = Some(w);
-        } else {
-            left.block.width_in_columns.get_or_insert(1.0);
-        }
+        left.block.width_in_columns.get_or_insert(1.0);
 
         #[cfg(feature = "editor-facts")]
         if !left.definition_emitted {
@@ -1747,9 +1745,15 @@ impl<'input, 'control> Parser<'input, 'control> {
         Ok(vec![left.block])
     }
 
-    fn parse_link(&mut self) -> ParseResult<Option<(Option<BlockSpannedText>, String)>> {
+    fn parse_link(
+        &mut self,
+        require_same_line: bool,
+    ) -> ParseResult<Option<(Option<BlockSpannedText>, String)>> {
+        let before_whitespace = self.pos;
         self.skip_ws_and_comments();
-        if self.is_eof() {
+        if self.is_eof()
+            || (require_same_line && self.input[before_whitespace..self.pos].contains(['\r', '\n']))
+        {
             return Ok(None);
         }
 
@@ -1809,29 +1813,8 @@ impl<'input, 'control> Parser<'input, 'control> {
     fn try_read_link_full_marker(&mut self) -> Option<BlockSpannedText> {
         self.skip_ws_and_comments();
         let start = self.pos;
-
-        while let Some(c) = self.peek_char() {
-            if c.is_whitespace() {
-                break;
-            }
-            // Mermaid block edge markers can be directly adjacent to node ids
-            // (e.g. `a-->b`). Stop once we hit a non-marker character so we don't consume the
-            // right-hand node into the marker token.
-            if !matches!(c, '-' | '=' | '.' | 'x' | 'o' | '<' | '>' | '~') {
-                break;
-            }
-            self.bump();
-        }
-
-        if self.pos == start {
-            return None;
-        }
-
+        self.pos += block_link_prefix_len(&self.input[start..])?;
         let token = &self.input[start..self.pos];
-        if !is_valid_link_token(token) {
-            self.pos = start;
-            return None;
-        }
         Some(BlockSpannedText {
             text: token.to_string(),
             span: SourceSpan::new(start, self.pos),
@@ -2193,3 +2176,164 @@ mod presentation_data_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod audit_regressions {
+    use super::*;
+    use merman_model::resources::{InputResourceLimitId, InputResourcePolicy, ResourceProfile};
+    use merman_model::runtime::RuntimePolicy;
+
+    fn block_model(source: &str) -> BlockDiagramModel {
+        let control = OperationControl::new();
+        let context = RuntimePolicy::deterministic().begin_operation().unwrap();
+        parse_block_source_controlled(source, &MermaidConfig::default(), false, &context, &control)
+            .unwrap()
+            .unwrap()
+            .into_semantic_model(&control)
+            .unwrap()
+    }
+
+    #[test]
+    fn block_class_memberships_are_admitted_before_applying_the_statement() {
+        let mut db = BlockDb::default();
+        db.clear();
+        let assignment = |targets: &str, class: &str| Block {
+            id: targets.to_owned(),
+            block_type: "applyClass".into(),
+            style_class: Some(class.to_owned()),
+            ..Block::default()
+        };
+        let policy = InputResourcePolicy::for_profile(ResourceProfile::Constrained)
+            .with_limit(InputResourceLimitId::MaxModelTextBytes, 7)
+            .unwrap();
+        let control = OperationControl::new().with_input_resource_policy(policy);
+        let outcome = db
+            .set_hierarchy(
+                BlockDocument {
+                    records: vec![assignment("A,A", "热"), assignment("A, B", "x")],
+                    blocks: vec![0, 1],
+                    failure: None,
+                },
+                &MermaidConfig::default(),
+                false,
+                &control,
+            )
+            .unwrap();
+        assert!(outcome.is_err());
+        assert_eq!(db.blocks[db.block_ids["A"]].classes, ["热", "热"]);
+        assert!(!db.block_ids.contains_key("B"));
+        assert!(
+            matches!(control.terminal_checkpoint_at(merman_model::OperationPhase::Semantic),
+                Err(OperationLedgerError::ResourceLimitExceeded(error))
+                    if error.id == "max_model_text_bytes" && error.requested == 8 && error.limit == 7
+            )
+        );
+        let model = block_model("block\nA B\nclass A,A hot\nclass A, B warm\n");
+        let root = model.root().unwrap();
+        assert_eq!(
+            model.blocks_flat[root.children[0]].classes,
+            ["hot", "hot", "warm"]
+        );
+        assert!(model.blocks_flat[root.children[1]].classes.is_empty());
+        assert_eq!(model.blocks_flat.last().unwrap().classes, ["warm"]);
+    }
+
+    #[test]
+    fn block_link_tips_leave_adjacent_target_ids_intact() {
+        let model =
+            block_model("block\nA-->output\nB-->x\nC==>xml\nD-.->online\nE --x fox\nF --o ox\n");
+        let targets: Vec<_> = model.edges.iter().map(|edge| edge.end.as_str()).collect();
+        assert_eq!(targets, ["output", "x", "xml", "online", "fox", "ox"]);
+    }
+
+    #[test]
+    fn block_space_charges_count_and_generated_ids_before_expansion() {
+        let source = "block\nspace:3";
+        let model = block_model(source);
+        let children = &model.root().unwrap().children;
+        assert_eq!(children.len(), 3);
+        let text_bytes = children
+            .iter()
+            .map(|&index| model.blocks_flat[index].id.len())
+            .sum();
+        let context = RuntimePolicy::deterministic().begin_operation().unwrap();
+        for (id, exact) in [
+            (InputResourceLimitId::MaxModelItems, children.len()),
+            (InputResourceLimitId::MaxModelTextBytes, text_bytes),
+        ] {
+            let policy = InputResourcePolicy::for_profile(ResourceProfile::Constrained)
+                .with_limit(id, exact - 1)
+                .unwrap();
+            let control = OperationControl::new().with_input_resource_policy(policy);
+            assert!(
+                parse_block_source_controlled(
+                    source,
+                    &MermaidConfig::default(),
+                    false,
+                    &context,
+                    &control
+                )
+                .unwrap()
+                .is_err()
+            );
+            assert!(
+                matches!(control.terminal_checkpoint_at(merman_model::OperationPhase::Semantic), Err(OperationLedgerError::ResourceLimitExceeded(error)) if error.id == id.as_str() && error.requested == exact as u64)
+            );
+        }
+    }
+
+    #[test]
+    fn block_class_application_checks_cancellation_during_cloning() {
+        let mut db = BlockDb::default();
+        db.clear();
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(1);
+        let ids = format!("{}A", "A,".repeat(200));
+        assert!(db.set_css_class(&ids, "hot", &control).is_err());
+        assert_eq!(db.blocks[db.block_ids["A"]].classes.len(), 128);
+    }
+
+    #[test]
+    fn block_circle_link_preserves_both_tips() {
+        let model = block_model("block\nA o--o B");
+        let edge = &model.edges[0];
+        assert_eq!((edge.start.as_str(), edge.end.as_str()), ("A", "B"));
+        assert_eq!(edge.arrow_type_start.as_deref(), Some("arrow_circle"));
+        assert_eq!(edge.arrow_type_end.as_deref(), Some("arrow_circle"));
+    }
+
+    #[test]
+    fn block_sized_left_node_can_start_a_link() {
+        let model = block_model("block\nA:2 --> B\nC:3\n");
+        assert_eq!(
+            (model.edges[0].start.as_str(), model.edges[0].end.as_str()),
+            ("A", "B")
+        );
+        let width = |id| {
+            model
+                .blocks_flat
+                .iter()
+                .find(|node| node.id == id)
+                .unwrap()
+                .width_in_columns
+        };
+        assert_eq!(width("A"), None);
+        assert_eq!(width("C"), Some(3.0));
+    }
+
+    #[test]
+    fn block_sized_node_does_not_take_the_next_lines_arrow() {
+        for line_break in ["\n", "\r\n", " %% comment\n"] {
+            let model = block_model(&format!("block\nA:2{line_break}x-->B"));
+            let block = model
+                .blocks_flat
+                .iter()
+                .find(|block| block.id == "A")
+                .unwrap();
+            assert_eq!(block.width_in_columns, Some(2.0));
+            assert_eq!(model.edges.len(), 1);
+            let edge = &model.edges[0];
+            assert_eq!((edge.start.as_str(), edge.end.as_str()), ("x", "B"));
+        }
+    }
+}
