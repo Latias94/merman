@@ -2,41 +2,68 @@
 
 use crate::layout_config::FlowchartConfigView;
 use merman_model::presentation::PresentationConfig;
-use merman_model::{OperationControl, OperationControlResult, OperationPhase};
+use merman_model::{OperationControl, OperationPhase};
 use merman_render_core::{
     html::{HtmlOutputError, HtmlSanitizeSink},
     mermaid_style::native_typography::UNSUPPORTED_NATIVE_TEXT_STYLES,
-    resources::{OperationWorkError, OperationWorkMeter, RenderResourcePolicy},
+    resources::{OperationWorkError, OperationWorkMeter, RenderResourcePolicy, ResourceLimitPhase},
     text::create_text_html::{flowchart_label_html_source, flowchart_label_sanitize_config},
 };
 
 #[cfg(feature = "diagram-flowchart")]
 mod flowchart_css;
 #[cfg(feature = "diagram-flowchart")]
-pub use flowchart_css::unsupported_source_style;
+pub use flowchart_css::{unsupported_source_style, unsupported_source_style_with_meter};
+
+fn bounded_admission(
+    control: &OperationControl,
+    inspect: impl FnOnce(&OperationWorkMeter) -> Result<Option<String>, OperationWorkError>,
+) -> Result<Option<String>, OperationWorkError> {
+    let meter =
+        OperationWorkMeter::new_with_control(RenderResourcePolicy::default(), control.clone());
+    inspect(&meter)
+}
+
+pub(super) fn charge_admission(
+    meter: &OperationWorkMeter,
+    units: usize,
+) -> Result<(), OperationWorkError> {
+    meter.charge_work(units, OperationPhase::Semantic)
+}
 
 fn flowchart_label_xhtml_for_typography_admission(
     label: &str,
     label_type: &str,
     config: &PresentationConfig,
-    control: &OperationControl,
-) -> Result<String, merman_model::OperationCancelled> {
-    control.checkpoint()?;
+    work_meter: &OperationWorkMeter,
+) -> Result<String, OperationWorkError> {
+    charge_admission(work_meter, 1 + label.len().div_ceil(64))?;
     let html = flowchart_label_html_source(label, label_type, config);
     // Sanitizer-removed attributes and encoded angle brackets cannot affect rendered typography.
-    let work_meter = OperationWorkMeter::new_with_control(
-        RenderResourcePolicy::unbounded_for_trusted_input(),
-        control.clone(),
-    );
     let parse_work = std::cell::Cell::new(0);
-    let sink = HtmlSanitizeSink::new(usize::MAX, &work_meter, &parse_work, OperationPhase::Layout);
+    work_meter.checkpoint(OperationPhase::Semantic)?;
+    let max = work_meter
+        .svg_byte_budget()
+        .capacity_hint_limit()
+        .unwrap_or(0);
+    let sink = HtmlSanitizeSink::new(max, work_meter, &parse_work, OperationPhase::Semantic);
     let sanitize_config = flowchart_label_sanitize_config(config);
     match merman_markup::sanitize::sanitize_xhtml_with_sink(&html, sanitize_config.as_ref(), &sink)
     {
         Ok(html) => Ok(html),
         Err(merman_markup::sanitize::SanitizeFailure::Output(HtmlOutputError::Operation(
-            OperationWorkError::Cancelled(error),
+            error,
         ))) => Err(error),
+        Err(merman_markup::sanitize::SanitizeFailure::Output(HtmlOutputError::Limit {
+            attempted,
+        })) => {
+            work_meter.preflight_svg_byte_count(
+                attempted,
+                ResourceLimitPhase::SvgOutput,
+                OperationPhase::Semantic,
+            )?;
+            Ok(String::new())
+        }
         Err(_) => Ok(String::new()),
     }
 }
@@ -50,16 +77,35 @@ pub fn unsupported_html_label_style(
     config: &PresentationConfig,
     unsupported_properties: &[&str],
     control: &OperationControl,
-) -> OperationControlResult<Option<String>> {
+) -> Result<Option<String>, OperationWorkError> {
+    bounded_admission(control, |meter| {
+        unsupported_html_label_style_with_meter(
+            label,
+            label_type,
+            config,
+            unsupported_properties,
+            meter,
+        )
+    })
+}
+
+fn unsupported_html_label_style_with_meter(
+    label: &str,
+    label_type: &str,
+    config: &PresentationConfig,
+    unsupported_properties: &[&str],
+    meter: &OperationWorkMeter,
+) -> Result<Option<String>, OperationWorkError> {
     use cssparser::{Delimiter, Parser};
     use quick_xml::{Reader, events::Event};
 
-    let html = flowchart_label_xhtml_for_typography_admission(label, label_type, config, control)?;
+    let html = flowchart_label_xhtml_for_typography_admission(label, label_type, config, meter)?;
+    charge_admission(meter, html.len().div_ceil(64))?;
     let mut tags = Reader::from_str(&html);
     tags.config_mut().check_end_names = false;
     tags.config_mut().allow_unmatched_ends = true;
     loop {
-        control.checkpoint()?;
+        charge_admission(meter, 1)?;
         let opening = match tags.read_event() {
             Ok(Event::Start(opening) | Event::Empty(opening)) => opening,
             Ok(Event::Eof) | Err(_) => break,
@@ -77,7 +123,7 @@ pub fn unsupported_html_label_style(
         let element = opening.name().as_ref().to_ascii_lowercase();
         let mut declarations = Parser::new(&style);
         while !declarations.is_exhausted() {
-            control.checkpoint()?;
+            charge_admission(meter, 1)?;
             let declaration = declarations.parse_until_after(Delimiter::Semicolon, |declaration| {
                 let property = declaration.expect_ident_cloned()?.to_ascii_lowercase();
                 declaration.expect_colon()?;
@@ -106,7 +152,7 @@ pub fn unsupported_html_label_style(
                     inherits && !overrides_element,
                 ))
             });
-            control.checkpoint()?;
+            meter.checkpoint(OperationPhase::Semantic)?;
             if let Ok((property, true, false)) = declaration
                 && (matches!(
                     property.as_str(),
@@ -136,7 +182,45 @@ fn unsupported_html_style_checks_cancellation_during_fragment_recovery() {
         &control,
     )
     .expect_err("typography admission must cancel while recovering HTML");
-    assert_eq!(control.checkpoint(), Err(error));
+    assert!(
+        matches!(error, OperationWorkError::Cancelled(error) if error.phase == OperationPhase::Semantic && control.checkpoint() == Err(error))
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn html_typography_admission_uses_cumulative_work_and_svg_byte_limits() {
+    use merman_render_core::resources::ResourceLimitId;
+
+    let label = "<span>label</span>".repeat(64);
+    let config = PresentationConfig::default();
+    let policy = RenderResourcePolicy::interactive();
+    for (limit, maximum) in [
+        (ResourceLimitId::MaxLayoutWorkUnits, 1),
+        (ResourceLimitId::MaxSvgBytes, 128),
+    ] {
+        let meter = OperationWorkMeter::new(policy.with_limit(limit, maximum).unwrap());
+        let error = unsupported_html_label_style_with_meter(&label, "text", &config, &[], &meter)
+            .unwrap_err();
+        let OperationWorkError::ResourceLimitExceeded(error) = error else {
+            panic!("{error}")
+        };
+        assert_eq!(error.limit, limit.as_str());
+        assert_eq!(error.max, maximum);
+    }
+
+    let baseline = OperationWorkMeter::new(policy);
+    unsupported_html_label_style_with_meter(&label, "text", &config, &[], &baseline).unwrap();
+    let tight = OperationWorkMeter::new(
+        policy
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, baseline.used())
+            .unwrap(),
+    );
+    unsupported_html_label_style_with_meter(&label, "text", &config, &[], &tight).unwrap();
+    assert!(matches!(
+        unsupported_html_label_style_with_meter(&label, "text", &config, &[], &tight),
+        Err(OperationWorkError::ResourceLimitExceeded(_)),
+    ));
 }
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
@@ -146,21 +230,35 @@ pub fn unsupported_flowchart_html_style(
     config: &PresentationConfig,
     swimlane: bool,
     control: &OperationControl,
-) -> OperationControlResult<Option<String>> {
+) -> Result<Option<String>, OperationWorkError> {
+    bounded_admission(control, |meter| {
+        unsupported_flowchart_html_style_with_meter(model, context, config, swimlane, meter)
+    })
+}
+
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+pub fn unsupported_flowchart_html_style_with_meter(
+    model: &merman_model::families::flowchart::FlowchartModel,
+    context: &merman_model::families::flowchart::FlowchartRenderContext,
+    config: &PresentationConfig,
+    swimlane: bool,
+    meter: &OperationWorkMeter,
+) -> Result<Option<String>, OperationWorkError> {
+    meter.checkpoint(OperationPhase::Semantic)?;
     let view = FlowchartConfigView::new(config);
     let edge_html = view.effective_html_labels();
     let inspect = |label: &str, label_type: Option<&str>| {
-        unsupported_html_label_style(
+        unsupported_html_label_style_with_meter(
             label,
             label_type.unwrap_or("text"),
             config,
             UNSUPPORTED_NATIVE_TEXT_STYLES,
-            control,
+            meter,
         )
     };
     if view.node_html_labels() {
         for node in &model.nodes {
-            control.checkpoint()?;
+            charge_admission(meter, 1)?;
             if let Some(property) = inspect(
                 context.node_label_for_render(node).unwrap_or(&node.id),
                 node.label_type.as_deref(),
@@ -169,11 +267,20 @@ pub fn unsupported_flowchart_html_style(
             }
         }
     }
-    if edge_html {
+    if if swimlane {
+        view.node_html_labels()
+    } else {
+        edge_html
+    } {
         for (semantic_index, edge) in model.edges.iter().enumerate() {
-            control.checkpoint()?;
+            charge_admission(meter, 1)?;
+            let kind = if swimlane {
+                Some("text")
+            } else {
+                edge.label_type.as_deref()
+            };
             if let Some(label) = context.edge_label_for_render(semantic_index, edge)
-                && let Some(property) = inspect(label, edge.label_type.as_deref())?
+                && let Some(property) = inspect(label, kind)?
             {
                 return Ok(Some(property));
             }
@@ -183,19 +290,19 @@ pub fn unsupported_flowchart_html_style(
     let mut forest = merman_model::ContainmentForest::new();
     if swimlane {
         for subgraph in model.subgraphs.iter().rev() {
-            control.checkpoint()?;
+            charge_admission(meter, 1)?;
             if context.collapsed_replacement(&subgraph.id).is_some() {
                 continue;
             }
             for child in &subgraph.nodes {
                 forest.try_set_parent(child.as_str(), subgraph.id.as_str(), || {
-                    control.checkpoint()
+                    charge_admission(meter, 1)
                 })?;
             }
         }
     }
     for (ordinal, subgraph) in model.subgraphs.iter().enumerate() {
-        control.checkpoint()?;
+        charge_admission(meter, 1)?;
         if context.collapsed_replacement(&subgraph.id).is_some() {
             continue;
         }
@@ -224,38 +331,138 @@ pub fn unsupported_agentflow_html_style(
     model: &merman_model::families::agentflow::AgentflowDiagramRenderModel,
     config: &PresentationConfig,
     control: &OperationControl,
-) -> OperationControlResult<Option<String>> {
+) -> Result<Option<String>, OperationWorkError> {
+    bounded_admission(control, |meter| {
+        unsupported_agentflow_html_style_with_meter(model, config, meter)
+    })
+}
+
+#[cfg(feature = "diagram-agentflow")]
+pub fn unsupported_agentflow_html_style_with_meter(
+    model: &merman_model::families::agentflow::AgentflowDiagramRenderModel,
+    config: &PresentationConfig,
+    meter: &OperationWorkMeter,
+) -> Result<Option<String>, OperationWorkError> {
+    meter.checkpoint(OperationPhase::Semantic)?;
     let view = FlowchartConfigView::new(config);
-    let labels = model.render_label_sources();
+    let node_html = view.node_html_labels();
+    let edge_html = view.effective_html_labels();
     let inspect = |label, kind: Option<&str>| {
-        unsupported_html_label_style(
+        unsupported_html_label_style_with_meter(
             label,
             kind.unwrap_or("text"),
             config,
             UNSUPPORTED_NATIVE_TEXT_STYLES,
-            control,
+            meter,
         )
     };
-    if view.node_html_labels() {
-        for (label, kind) in labels.node_labels() {
-            control.checkpoint()?;
-            if let Some(property) = inspect(label, kind)? {
-                return Ok(Some(property));
-            }
-        }
-    }
-    if view.effective_html_labels() {
-        for label in labels
-            .edge_labels()
-            .chain(labels.subgraph_labels().map(Some))
-        {
-            control.checkpoint()?;
-            if let Some((label, kind)) = label
-                && let Some(property) = inspect(label, kind)?
+    if node_html {
+        let labels = model
+            .vertices
+            .iter()
+            .map(|node| (&node.id, node.label.as_deref()))
+            .chain(
+                model
+                    .connectors
+                    .iter()
+                    .map(|node| (&node.id, node.title.as_deref())),
+            );
+        for (id, label) in labels {
+            charge_admission(meter, 1)?;
+            if let Some(property) =
+                inspect(label.unwrap_or(id), model.authored.node_label_type(id))?
             {
                 return Ok(Some(property));
             }
         }
     }
+    if edge_html {
+        let replacements = agentflow_collapsed_replacements(model, meter)?;
+        for (index, edge) in model.edges.iter().enumerate() {
+            charge_admission(meter, 1)?;
+            let Some(label) = edge.label.as_deref() else {
+                continue;
+            };
+            let from = replacements
+                .get(edge.start.as_str())
+                .copied()
+                .unwrap_or(&edge.start);
+            let to = replacements
+                .get(edge.end.as_str())
+                .copied()
+                .unwrap_or(&edge.end);
+            if edge.start != edge.end && from == to {
+                continue;
+            }
+            let generated;
+            let id = if let Some(id) = edge.id.as_deref() {
+                id
+            } else {
+                generated = format!("edge-{index}");
+                &generated
+            };
+            if let Some(property) = inspect(label, model.authored.edge_label_type(id))? {
+                return Ok(Some(property));
+            }
+        }
+        for graph in &model.sub_graphs {
+            charge_admission(meter, 1)?;
+            let kind = model
+                .authored
+                .subgraph_label_types
+                .get(&graph.id)
+                .map(String::as_str);
+            if let Some(property) = inspect(graph.title.as_deref().unwrap_or_default(), kind)? {
+                return Ok(Some(property));
+            }
+        }
+    }
     Ok(None)
+}
+
+#[cfg(feature = "diagram-agentflow")]
+fn agentflow_collapsed_replacements<'a>(
+    model: &'a merman_model::families::agentflow::AgentflowDiagramRenderModel,
+    meter: &OperationWorkMeter,
+) -> Result<std::collections::HashMap<&'a str, &'a str>, OperationWorkError> {
+    use std::collections::{HashMap, HashSet};
+
+    let mut graphs = HashMap::new();
+    for graph in &model.sub_graphs {
+        charge_admission(meter, 1)?;
+        graphs.insert(graph.id.as_str(), graph);
+    }
+    let mut replacements = HashMap::new();
+    for graph in &model.sub_graphs {
+        charge_admission(meter, 1)?;
+        let id = graph.id.as_str();
+        if graph
+            .metadata
+            .get("view")
+            .and_then(serde_json::Value::as_str)
+            != Some("collapsed")
+            || replacements.contains_key(id)
+        {
+            continue;
+        }
+        charge_admission(meter, graph.nodes.len())?;
+        let mut pending = graph
+            .nodes
+            .iter()
+            .rev()
+            .map(String::as_str)
+            .collect::<Vec<_>>();
+        let mut visited = HashSet::from([id]);
+        while let Some(child) = pending.pop() {
+            charge_admission(meter, 1)?;
+            if visited.insert(child) {
+                replacements.insert(child, id);
+                if let Some(graph) = graphs.get(child) {
+                    charge_admission(meter, graph.nodes.len())?;
+                    pending.extend(graph.nodes.iter().rev().map(String::as_str));
+                }
+            }
+        }
+    }
+    Ok(replacements)
 }

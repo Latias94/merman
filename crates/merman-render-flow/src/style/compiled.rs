@@ -8,18 +8,29 @@ use super::{
 };
 use crate::source_style::{FlowchartSourceFacetStatus, FlowchartStyleDeclaration};
 use cssparser::{BasicParseErrorKind, Parser, Token};
-use indexmap::IndexMap;
+use indexmap::{Equivalent, IndexMap};
 use merman_render_core::{
     mermaid_style, resources, text,
     theme_svg::{cssom_color_value, edge_label_background::literal_opacity},
     xml::escaped_attr_len,
 };
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::{FxBuildHasher, FxHashMap, FxHashSet};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
 #[derive(Debug, Clone)]
-pub struct FlowchartCompiledStyles {
+pub struct FlowchartCompiledStyles(Arc<FlowchartCompiledStyleData>);
+
+impl std::ops::Deref for FlowchartCompiledStyles {
+    type Target = FlowchartCompiledStyleData;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct FlowchartCompiledStyleData {
     edge_class_declarations: Vec<Arc<FlowchartStyleDeclaration>>,
     edge_animation_active: Option<bool>,
     #[cfg(feature = "canonical-edge-paint")]
@@ -73,11 +84,20 @@ impl PreparedClassStyles {
         declarations: &[String],
         work_meter: Option<&resources::OperationWorkMeter>,
     ) -> std::result::Result<Self, resources::OperationWorkError> {
+        Self::parse_with_charge(declarations, &mut |units| {
+            charge_style_work(work_meter, units)
+        })
+    }
+
+    fn parse_with_charge<E>(
+        declarations: &[String],
+        charge: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Self, E> {
         let mut prepared = Self::default();
         for raw_group in declarations {
-            charge_style_scan(work_meter, raw_group.len())?;
+            charge(style_scan_units(raw_group.len()))?;
             for raw in flowchart_split_mermaid_style_decls(raw_group) {
-                charge_style_work(work_meter, 1)?;
+                charge(1)?;
                 prepared.declaration_count += 1;
                 if let Some(declaration) = FlowchartStyleDeclaration::parse(raw) {
                     prepared.declarations.push(Arc::new(declaration));
@@ -145,6 +165,22 @@ impl FlowchartPreparedClassStyles {
 pub struct FlowchartNodeClassStyles<'a> {
     source: &'a IndexMap<String, Vec<String>>,
     prepared: FlowchartPreparedClassStyles,
+    compiled: IndexMap<NodeStyleKey<'a>, FlowchartCompiledStyles, FxBuildHasher>,
+    cached_bytes: usize,
+}
+
+const MAX_NODE_STYLE_CACHE_ENTRIES: usize = 256;
+const MAX_NODE_STYLE_CACHE_BYTES: usize = 4 * 1024 * 1024;
+
+type NodeStyleKey<'a> = (Vec<&'a str>, Vec<String>);
+
+#[derive(Hash)]
+struct NodeStyleLookup<'a>(&'a [&'a str], &'a [String]);
+
+impl Equivalent<NodeStyleKey<'_>> for NodeStyleLookup<'_> {
+    fn equivalent(&self, key: &NodeStyleKey<'_>) -> bool {
+        self.0 == key.0 && self.1 == key.1
+    }
 }
 
 impl<'a> FlowchartNodeClassStyles<'a> {
@@ -152,6 +188,8 @@ impl<'a> FlowchartNodeClassStyles<'a> {
         Self {
             source,
             prepared: FlowchartPreparedClassStyles::default(),
+            compiled: IndexMap::default(),
+            cached_bytes: 0,
         }
     }
 
@@ -161,27 +199,74 @@ impl<'a> FlowchartNodeClassStyles<'a> {
         inline_styles: &[String],
         include_default_class: bool,
     ) -> FlowchartCompiledStyles {
-        if include_default_class {
-            let classes = flowchart_effective_node_class_names(self.source, classes);
-            self.compile_for_names(classes, inline_styles)
-        } else {
-            self.compile_for_names(classes.iter().map(String::as_str), inline_styles)
-        }
+        self.compile_with_charge(classes, inline_styles, include_default_class, |_| {
+            Ok::<_, std::convert::Infallible>(())
+        })
+        .unwrap_or_else(|never| match never {})
     }
 
-    fn compile_for_names<'b>(
+    pub(crate) fn compile_with_charge<E>(
+        &mut self,
+        classes: &[String],
+        inline_styles: &[String],
+        include_default_class: bool,
+        mut charge: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<FlowchartCompiledStyles, E> {
+        charge(1)?;
+        for value in classes.iter().chain(inline_styles) {
+            charge(style_scan_units(value.len()))?;
+        }
+        let known = |name| {
+            self.source
+                .get_key_value(name)
+                .map(|(name, _)| name.as_str())
+        };
+        let classes: Vec<_> = if include_default_class {
+            flowchart_effective_node_class_names(self.source, classes)
+                .filter_map(known)
+                .collect()
+        } else {
+            classes
+                .iter()
+                .map(String::as_str)
+                .filter_map(known)
+                .collect()
+        };
+        let key = NodeStyleLookup(&classes, inline_styles);
+        if let Some(compiled) = self.compiled.get(&key) {
+            return Ok(compiled.clone());
+        }
+        let compiled =
+            self.compile_for_names(classes.iter().copied(), inline_styles, &mut charge)?;
+        let cache_bytes = compiled
+            .cache_weight()
+            .saturating_add(classes.len().saturating_mul(size_of::<&str>()));
+        let cache_bytes = inline_styles.iter().fold(cache_bytes, |bytes, style| {
+            bytes
+                .saturating_add(size_of::<String>())
+                .saturating_add(style.len())
+        });
+        let total = self.cached_bytes.saturating_add(cache_bytes);
+        if self.compiled.len() < MAX_NODE_STYLE_CACHE_ENTRIES && total <= MAX_NODE_STYLE_CACHE_BYTES
+        {
+            self.compiled
+                .insert((classes, inline_styles.to_vec()), compiled.clone());
+            self.cached_bytes = total;
+        }
+        Ok(compiled)
+    }
+
+    fn compile_for_names<'b, E>(
         &mut self,
         classes: impl Iterator<Item = &'b str> + Clone,
         inline_styles: &[String],
-    ) -> FlowchartCompiledStyles {
-        // The node paint compiler has no meter of its own. The separate bulk preparation for
-        // edges and clusters still charges class selection and parsing in definition order.
+        charge: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<FlowchartCompiledStyles, E> {
         for name in classes.clone() {
             if !self.prepared.classes.contains_key(name)
                 && let Some((name, declarations)) = self.source.get_key_value(name)
             {
-                let prepared = PreparedClassStyles::parse(declarations, None)
-                    .expect("unmetered class style preparation cannot fail");
+                let prepared = PreparedClassStyles::parse_with_charge(declarations, charge)?;
                 self.prepared.classes.insert(name.clone(), prepared);
             }
         }
@@ -190,18 +275,14 @@ impl<'a> FlowchartNodeClassStyles<'a> {
             classes,
             inline_styles,
             &[],
-            None,
+            true,
+            charge,
         )
-        .expect("unmetered node style compilation cannot fail")
     }
 }
 
-fn charge_style_scan(
-    work_meter: Option<&resources::OperationWorkMeter>,
-    bytes: usize,
-) -> std::result::Result<(), resources::OperationWorkError> {
-    let chunks = bytes.saturating_add(63) / 64;
-    charge_style_work(work_meter, chunks.saturating_add(1))
+fn style_scan_units(bytes: usize) -> usize {
+    1 + bytes.div_ceil(64)
 }
 
 fn charge_style_work(
@@ -215,6 +296,38 @@ fn charge_style_work(
 }
 
 impl FlowchartCompiledStyles {
+    fn cache_weight(&self) -> usize {
+        let bytes = [
+            self.node_style.capacity(),
+            self.label_style.capacity(),
+            self.fill.as_ref().map_or(0, String::capacity),
+            self.stroke.as_ref().map_or(0, String::capacity),
+            self.stroke_width.as_ref().map_or(0, String::capacity),
+            self.stroke_dasharray.as_ref().map_or(0, String::capacity),
+            self.edge_class_declarations
+                .capacity()
+                .saturating_mul(size_of::<Arc<FlowchartStyleDeclaration>>()),
+            self.label_div_decls
+                .capacity()
+                .saturating_mul(size_of::<(String, String)>()),
+            self.label_sources
+                .capacity()
+                .saturating_mul(size_of::<LabelDeclaration>()),
+        ]
+        .into_iter()
+        .fold(
+            size_of::<FlowchartCompiledStyleData>(),
+            usize::saturating_add,
+        );
+        self.label_div_decls
+            .iter()
+            .fold(bytes, |bytes, (key, value)| {
+                bytes
+                    .saturating_add(key.capacity())
+                    .saturating_add(value.capacity())
+            })
+    }
+
     #[cfg(feature = "canonical-edge-paint")]
     pub fn has_simple_edge_paint(&self) -> bool {
         self.simple_edge_paint
@@ -243,7 +356,7 @@ impl FlowchartCompiledStyles {
         &self.edge_class_declarations
     }
 
-    pub(crate) const fn edge_animation_active(&self) -> Option<bool> {
+    pub(crate) fn edge_animation_active(&self) -> Option<bool> {
         self.edge_animation_active
     }
 
@@ -308,24 +421,26 @@ impl FlowchartCompiledStyles {
 
     /// Drop node-only data after projecting the path's serialized size.
     pub(crate) fn into_edge_artifact(mut self, hand_drawn: bool) -> Self {
-        self.node_style = String::new();
-        self.fill = None;
-        self.stroke = None;
-        self.stroke_width = None;
-        self.stroke_dasharray = None;
-        self.radius_sources = Default::default();
+        let data = Arc::make_mut(&mut self.0);
+        data.node_style = String::new();
+        data.fill = None;
+        data.stroke = None;
+        data.stroke_width = None;
+        data.stroke_dasharray = None;
+        data.radius_sources = Default::default();
         if hand_drawn {
-            self.edge_class_declarations = Vec::new();
-            self.edge_important_stroke_width = self.inline_important_stroke_width.take();
+            data.edge_class_declarations = Vec::new();
+            data.edge_important_stroke_width = data.inline_important_stroke_width.take();
         }
         self
     }
 
     pub(crate) fn into_label_rect_artifact(mut self) -> Self {
-        self.edge_class_declarations = Vec::new();
-        self.stroke_source = None;
-        self.inline_stroke_source = None;
-        self.edge_important_stroke_width = None;
+        let data = Arc::make_mut(&mut self.0);
+        data.edge_class_declarations = Vec::new();
+        data.stroke_source = None;
+        data.inline_stroke_source = None;
+        data.edge_important_stroke_width = None;
         self.into_edge_artifact(false)
     }
 
@@ -689,17 +804,19 @@ pub fn flowchart_compile_prepared_styles(
         classes.iter().map(String::as_str),
         inline_styles_a,
         inline_styles_b,
-        work_meter,
+        work_meter.is_some(),
+        &mut |units| charge_style_work(work_meter, units),
     )
 }
 
-fn flowchart_compile_prepared_styles_for_class_names<'a>(
+fn flowchart_compile_prepared_styles_for_class_names<'a, E>(
     class_styles: &FlowchartPreparedClassStyles,
     classes: impl Iterator<Item = &'a str>,
     inline_styles_a: &[String],
     inline_styles_b: &[String],
-    work_meter: Option<&resources::OperationWorkMeter>,
-) -> std::result::Result<FlowchartCompiledStyles, resources::OperationWorkError> {
+    charge_serialization: bool,
+    charge: &mut impl FnMut(usize) -> Result<(), E>,
+) -> Result<FlowchartCompiledStyles, E> {
     // Preserve Mermaid's insertion order from compileStyles() and styles2String(). Merman
     // also honors authored !important priority before emitting the winners as important CSS.
     type SemanticMap = IndexMap<String, LabelDeclaration, rustc_hash::FxBuildHasher>;
@@ -718,15 +835,15 @@ fn flowchart_compile_prepared_styles_for_class_names<'a>(
     }
 
     impl AnimationNameCascade {
-        fn observe(
+        fn observe<E>(
             &mut self,
             prepared: &FlowchartStyleDeclaration,
-            work_meter: Option<&resources::OperationWorkMeter>,
-        ) -> std::result::Result<(), resources::OperationWorkError> {
+            charge: &mut impl FnMut(usize) -> Result<(), E>,
+        ) -> Result<(), E> {
             if !matches!(prepared.property(), "animation" | "animation-name") {
                 return Ok(());
             }
-            charge_style_scan(work_meter, prepared.value().len())?;
+            charge(style_scan_units(prepared.value().len()))?;
             let Some(active) = flowchart_edge_animation_declaration_active(prepared) else {
                 return Ok(());
             };
@@ -765,7 +882,7 @@ fn flowchart_compile_prepared_styles_for_class_names<'a>(
         {
             parsed_edge_paint &= declarations.declarations.len() == declarations.declaration_count;
         }
-        charge_style_work(work_meter, declarations.declaration_count)?;
+        charge(declarations.declaration_count)?;
         for prepared in &declarations.declarations {
             if !flowchart_is_source_spelled_label_style_key(prepared.property_css()) {
                 edge_class_declarations.push(Arc::clone(prepared));
@@ -773,7 +890,7 @@ fn flowchart_compile_prepared_styles_for_class_names<'a>(
                     class_important_width = Some(Arc::clone(prepared));
                 }
             }
-            animation_name.observe(prepared, work_meter)?;
+            animation_name.observe(prepared, charge)?;
             flowchart_insert_style_by_spelling(
                 &mut emission,
                 prepared.property_css().to_owned(),
@@ -785,9 +902,9 @@ fn flowchart_compile_prepared_styles_for_class_names<'a>(
     }
 
     for raw_group in inline_styles_a.iter().chain(inline_styles_b) {
-        charge_style_scan(work_meter, raw_group.len())?;
+        charge(style_scan_units(raw_group.len()))?;
         for raw in flowchart_split_mermaid_style_decls(raw_group) {
-            charge_style_work(work_meter, 1)?;
+            charge(1)?;
             let Some(declaration) = FlowchartStyleDeclaration::parse(raw) else {
                 has_source_label_foreground |= is_source_color(raw);
                 #[cfg(feature = "canonical-edge-paint")]
@@ -800,7 +917,7 @@ fn flowchart_compile_prepared_styles_for_class_names<'a>(
             if prepared.property() == "stroke-width" && prepared.important() {
                 inline_important_width = Some(Arc::clone(&prepared));
             }
-            animation_name.observe(&prepared, work_meter)?;
+            animation_name.observe(&prepared, charge)?;
             flowchart_insert_style_by_spelling(
                 &mut emission,
                 prepared.property_css().to_owned(),
@@ -824,7 +941,19 @@ fn flowchart_compile_prepared_styles_for_class_names<'a>(
     for declaration in emission.into_values() {
         let property_css = declaration.property_css();
         let v = declaration.value();
-        if flowchart_is_source_spelled_label_style_key(property_css) {
+        let label = flowchart_is_source_spelled_label_style_key(property_css);
+        if charge_serialization {
+            let declaration_bytes = property_css.len().saturating_add(v.len());
+            let serialized = declaration_bytes.saturating_add(": !important;".len());
+            let bytes = if label {
+                serialized.saturating_add(declaration_bytes)
+            } else {
+                serialized
+            };
+            charge(1)?;
+            charge(bytes.div_ceil(64))?;
+        }
+        if label {
             if !label_style.is_empty() {
                 label_style.push(';');
             }
@@ -888,33 +1017,35 @@ fn flowchart_compile_prepared_styles_for_class_names<'a>(
         .filter(|decl| flowchart_is_source_spelled_label_style_key(decl.prepared.property_css()))
         .collect::<Vec<_>>();
 
-    Ok(FlowchartCompiledStyles {
-        edge_class_declarations,
-        edge_animation_active: animation_name.active(),
-        #[cfg(feature = "canonical-edge-paint")]
-        simple_edge_paint,
-        node_style,
-        rectangle_size: rectangle_size.size,
-        label_style,
-        label_div_decls,
-        fill,
-        fill_opacity: known_fill_opacity
-            .unwrap_or_else(|| fill_opacity.unwrap_or(1.0) * opacity.unwrap_or(1.0)),
-        known_fill_opacity,
-        resets_paint,
-        stroke,
-        stroke_source,
-        inline_stroke_source,
-        stroke_width,
-        inline_stroke_width,
-        stroke_dasharray,
-        radius_sources,
-        has_source_filter,
-        has_source_label_foreground,
-        edge_important_stroke_width: inline_important_width.clone().or(class_important_width),
-        inline_important_stroke_width: inline_important_width,
-        label_sources,
-    })
+    Ok(FlowchartCompiledStyles(Arc::new(
+        FlowchartCompiledStyleData {
+            edge_class_declarations,
+            edge_animation_active: animation_name.active(),
+            #[cfg(feature = "canonical-edge-paint")]
+            simple_edge_paint,
+            node_style,
+            rectangle_size: rectangle_size.size,
+            label_style,
+            label_div_decls,
+            fill,
+            fill_opacity: known_fill_opacity
+                .unwrap_or_else(|| fill_opacity.unwrap_or(1.0) * opacity.unwrap_or(1.0)),
+            known_fill_opacity,
+            resets_paint,
+            stroke,
+            stroke_source,
+            inline_stroke_source,
+            stroke_width,
+            inline_stroke_width,
+            stroke_dasharray,
+            radius_sources,
+            has_source_filter,
+            has_source_label_foreground,
+            edge_important_stroke_width: inline_important_width.clone().or(class_important_width),
+            inline_important_stroke_width: inline_important_width,
+            label_sources,
+        },
+    )))
 }
 
 fn is_source_color(raw: &str) -> bool {
@@ -963,6 +1094,59 @@ pub fn flowchart_label_div_style_prefix(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn metered_edge_compilation_charges_both_serialized_label_styles() {
+        let value = "a".repeat(8_192);
+        let classes = ["edge".to_owned()];
+        let definitions =
+            IndexMap::from([(classes[0].clone(), vec![format!("font-family:{value}")])]);
+        let prepared = FlowchartPreparedClassStyles::prepare(&definitions, ["edge"], None).unwrap();
+        let bytes = "font-family".len() + value.len();
+        let single_copy = 1 + style_scan_units(bytes + ": !important;".len());
+        let both_copies = 1 + style_scan_units(2 * bytes + ": !important;".len());
+        let meter = |limit| {
+            resources::OperationWorkMeter::new(
+                resources::RenderResourcePolicy::default()
+                    .with_limit(resources::ResourceLimitId::MaxLayoutWorkUnits, limit)
+                    .unwrap(),
+            )
+        };
+        assert!(matches!(
+            flowchart_compile_prepared_styles(&prepared, &classes, &[], &[], Some(&meter(single_copy))),
+            Err(resources::OperationWorkError::ResourceLimitExceeded(error)) if error.limit == "max_layout_work_units"
+        ));
+        let work = meter(both_copies);
+        let styles =
+            flowchart_compile_prepared_styles(&prepared, &classes, &[], &[], Some(&work)).unwrap();
+        assert_eq!(work.used(), both_copies);
+        assert_eq!(styles.label_div_decls[0].1, value);
+    }
+
+    #[test]
+    fn node_style_cache_shares_unknown_classes_and_caps_distinct_styles() {
+        let declarations = (0..1200)
+            .map(|index| format!("--paint-{index}:value"))
+            .collect();
+        let definitions = IndexMap::from([("default".to_owned(), declarations)]);
+        let mut styles = FlowchartNodeClassStyles::new(&definitions);
+        let baseline = styles.compile(&[], &[], true);
+        for index in 0..5000 {
+            let compiled = styles.compile(&[format!("unknown-{index}")], &[], true);
+            assert!(Arc::ptr_eq(&baseline.0, &compiled.0));
+        }
+        assert_eq!(styles.compiled.len(), 1);
+        for index in 0..(MAX_NODE_STYLE_CACHE_ENTRIES + 1) {
+            let compiled = styles.compile(&[], &[format!("--inline:{index}")], true);
+            assert!(
+                compiled
+                    .node_style
+                    .contains(&format!("--inline:{index} !important"))
+            );
+        }
+        assert!((2..MAX_NODE_STYLE_CACHE_ENTRIES).contains(&styles.compiled.len()));
+        assert!(styles.cached_bytes <= MAX_NODE_STYLE_CACHE_BYTES);
+    }
 
     #[test]
     fn animation_keyword_and_function_tables_are_ascii_case_insensitive() {
@@ -1028,6 +1212,7 @@ mod tests {
         let assigned = cache.compile(&[], &[], true);
         assert_eq!(assigned.fill.as_deref(), Some("#222222"));
         assert_eq!(assigned.stroke.as_deref(), Some("#111111"));
+        assert!(Arc::ptr_eq(&assigned.0, &cache.compile(&[], &[], true).0));
 
         let repeated = cache.compile(
             &["hot", "missing", "cold", "hot"].map(str::to_owned),
