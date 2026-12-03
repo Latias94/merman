@@ -209,7 +209,7 @@ unbounded-for-trusted-input\:"Explicitly disable policy budgets while retaining 
 _arguments "${_arguments_options[@]}" : \
 '-o+[Output file. Use \`-\` for stdout]:OUTPUT:_files' \
 '--output=[Output file. Use \`-\` for stdout]:OUTPUT:_files' \
-'--input-kind=[Interpret the input as Mermaid source or an existing SVG document]:INPUT_KIND:(mermaid svg)' \
+'--input-kind=[Interpret the input as Mermaid source or an existing SVG document for PNG, JPEG, or PDF output]:INPUT_KIND:(mermaid svg)' \
 '-f+[Output format. Defaults to the first compiled output format]:FORMAT:(svg ascii unicode png jpg pdf)' \
 '--format=[Output format. Defaults to the first compiled output format]:FORMAT:(svg ascii unicode png jpg pdf)' \
 '--svg-pipeline=[SVG consumer\: parity (default), static for fixed markup, or resvg-safe for resvg/usvg]:SVG_PIPELINE:((parity\:"Default for browsers and Webviews; preserves Mermaid HTML labels and styles"

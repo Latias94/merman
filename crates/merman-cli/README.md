@@ -2,18 +2,23 @@
 
 [![Crates.io](https://img.shields.io/crates/v/merman-cli.svg)](https://crates.io/crates/merman-cli) [![Documentation](https://docs.rs/merman-cli/badge.svg)](https://docs.rs/merman-cli) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
 
-Render, inspect, and lint Mermaid without Node.js, Puppeteer, Chromium, or another JavaScript runtime. The source-default binary includes SVG, PNG, JPEG, vector PDF, ASCII/Unicode, analysis, Markdown batch rendering, Cytoscape layout, local icons, completions, and native runtime adapters. Official release archives additionally select `math` and `network-icons` explicitly. Source defaults omit `math` and `network-icons`; pass `--features math` and/or `--features network-icons` to include them. The source default includes the Rustdoc fragment command and ELK, with its EPL-2.0 notices and source provenance; explicit lean builds can omit it.
+Render, inspect, and lint Mermaid without Node.js, Puppeteer, Chromium, or another JavaScript runtime. The source-default binary includes SVG, outlined SVG, PNG, JPEG, vector PDF, ASCII/Unicode, analysis, Markdown batch rendering, Cytoscape layout, local icons, completions, and native runtime adapters. Official release archives additionally select `math` and `network-icons` explicitly. Source defaults omit `math` and `network-icons`; pass `--features math` and/or `--features network-icons` to include them. The source default includes the Rustdoc fragment command and ELK, with its EPL-2.0 notices and source provenance; explicit lean builds can omit it.
 
-This guide covers `merman-cli 0.11.0`. Check your installed binary with `merman-cli --version` and `merman-cli capabilities --json`. The [changelog](../../CHANGELOG.md) covers upgrade actions and the [host guide](../../docs/release/PREBUILT_PRODUCTS.md) lists available versions and installation channels.
+The commands in this guide target the current source checkout. Use `merman-cli --version` and `merman-cli capabilities --json` to check your installed binary. The [changelog](../../CHANGELOG.md) covers upgrades and the [host guide](../../docs/release/PREBUILT_PRODUCTS.md) lists available versions and installation channels.
 
-The command line has four explicit workflows:
+## Choose an output
 
-| Workflow | Command | Use it when |
-| --- | --- | --- |
-| One diagram | `merman-cli render` | You want concise defaults and strict option validation |
-| Markdown batch | `merman-cli batch` | You want a recoverable, tool-owned multi-file generation |
-| Static Rustdoc fragments | `merman-cli rustdoc` (included by default) | You want Mermaid in crate or item docs without adding a renderer to the crate's Cargo graph |
-| Pinned compatibility | `merman-cli mmdc` | You are migrating an `mmdc@11.16.0` command or need its naming and scanner rules |
+| Use case | Command |
+| --- | --- |
+| Browser SVG with Mermaid HTML labels | `merman-cli render diagram.mmd` |
+| SVG for viewers without the original fonts | `merman-cli render diagram.mmd --svg-outlines` |
+| SVG for resvg/usvg or fixed markup | `merman-cli render diagram.mmd --svg-pipeline resvg-safe`. Use `--svg-pipeline static` for fixed browser markup. |
+| PNG, JPEG, or vector PDF | `merman-cli render diagram.mmd --format png`. Use `--format jpg` or `--format pdf` for the other formats. |
+| Mermaid fences in Markdown | `merman-cli batch README.md` or `merman-cli mmdc -i README.md -o rendered.md` for mmdc compatibility |
+| Terminal ASCII, Unicode, or ANSI color | `merman-cli render diagram.mmd --format ascii -o -`. Use `--format unicode --ascii-color ansi16` for colored Unicode. |
+
+Raw SVG input requires a compiled PNG, JPEG, or PDF encoder and one of those output formats.
+In encoder-enabled builds, `render` infers SVG from `.svg` filenames. Use `--input-kind svg` for SVG on stdin or `--input-kind mermaid` to override the filename.
 
 ## Install
 
@@ -122,15 +127,8 @@ Mermaid PNG/JPEG/PDF output uses native measurement by default when the CLI incl
 `system-fonts`, sharing a font context between layout and painting. For reproducible
 font selection, [provide fixed local fonts](#explicit-fonts).
 
-
 | Task | Command |
 | --- | --- |
-| Mermaid to SVG | `merman-cli render diagram.mmd` |
-| Mermaid to PNG | `merman-cli render diagram.mmd --format png` |
-| Mermaid to JPEG | `merman-cli render diagram.mmd --format jpg` |
-| Mermaid to vector PDF | `merman-cli render diagram.mmd --format pdf` |
-| Terminal output | `merman-cli render diagram.mmd --format unicode --output -` |
-| Markdown fences to a managed generation | `merman-cli batch README.md` |
 | Build committed Rustdoc fragments | `merman-cli rustdoc build` |
 | Verify committed Rustdoc fragments | `merman-cli rustdoc check --quiet` |
 | Human-readable diagnostics | `merman-cli lint diagram.mmd` |

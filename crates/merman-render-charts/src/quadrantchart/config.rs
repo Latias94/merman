@@ -66,7 +66,6 @@ impl QuadrantChartLayoutSettings {
             ("yAxisLabelFontSize", self.y_axis_label_font_size),
             ("quadrantLabelFontSize", self.quadrant_label_font_size),
             ("quadrantTextTopPadding", self.quadrant_text_top_padding),
-            ("pointTextPadding", self.point_text_padding),
             ("pointLabelFontSize", self.point_label_font_size),
             (
                 "quadrantInternalBorderStrokeWidth",
@@ -81,7 +80,10 @@ impl QuadrantChartLayoutSettings {
                 require_geometry(false, &format!("Quadrant Chart {field}"))?;
             }
         }
-        Ok(())
+        require_geometry(
+            self.point_text_padding.is_finite(),
+            "Quadrant Chart pointTextPadding",
+        )
     }
 
     pub fn from_effective_config(effective_config: &(impl ConfigLookup + ?Sized)) -> Self {

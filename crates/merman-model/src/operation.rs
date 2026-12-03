@@ -743,7 +743,8 @@ impl OperationResourceProvenance {
 /// Target-neutral description of a checked operation resource rejection.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error(
-    "operation resource limit `{id}` exceeded during {phase}: {consumed} + {requested} > {limit}"
+    "operation resource limit `{id}` exceeded during {phase}: {consumed} + {requested} > {limit}{hint}",
+    hint = resource_limit_recovery_hint(self.id)
 )]
 pub struct OperationResourceLimitExceeded {
     pub id: &'static str,
@@ -753,6 +754,16 @@ pub struct OperationResourceLimitExceeded {
     pub consumed: u64,
     pub requested: u64,
     pub provenance: OperationResourceProvenance,
+}
+
+/// Returns the optional recovery suffix for an exceeded operation resource limit.
+pub fn resource_limit_recovery_hint(id: &str) -> &'static str {
+    match id {
+        "max_gantt_date_adjustment_steps" => {
+            ". Shorten task durations or split the schedule into smaller Gantt diagrams."
+        }
+        _ => "",
+    }
 }
 
 impl OperationResourceLimitExceeded {

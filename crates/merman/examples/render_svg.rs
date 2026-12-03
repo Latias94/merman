@@ -1,18 +1,11 @@
-use merman::{OperationControl, RenderOutput, RenderRequest, Renderer, SvgRequest};
+use merman::Renderer;
 
 const SOURCE: &str = r#"flowchart LR
     Source[Mermaid source] --> Merman --> Svg[SVG string]
 "#;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let output = Renderer::new().render(RenderRequest::svg(
-        SOURCE,
-        OperationControl::new(),
-        SvgRequest::default(),
-    ))?;
-    let RenderOutput::Svg(Some(svg)) = output else {
-        return Err("no Mermaid diagram detected".into());
-    };
+    let svg = Renderer::new().render_svg(SOURCE)?;
     print!("{}", svg.svg());
     Ok(())
 }

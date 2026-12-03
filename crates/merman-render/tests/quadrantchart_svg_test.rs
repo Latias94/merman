@@ -81,6 +81,21 @@ fn quadrantchart_expands_a_canvas_smaller_than_its_axis_and_title_reservations()
 }
 
 #[test]
+fn quadrantchart_viewbox_includes_point_labels_above_the_chart() {
+    for (padding, viewbox) in [
+        (-20, "0 -15 500 515"),
+        (-2, "0 0 500 500"),
+        (5, "0 0 500 500"),
+    ] {
+        let svg = render_quadrantchart_svg_from_text(&format!(
+            "---\nconfig:\n  quadrantChart:\n    pointTextPadding: {padding}\n---\nquadrantChart\nP: [0.5, 1]\n"
+        ));
+        let document = roxmltree::Document::parse(&svg).unwrap();
+        assert_eq!(document.root_element().attribute("viewBox"), Some(viewbox));
+    }
+}
+
+#[test]
 fn quadrantchart_wildcard_coordinates_use_number_coercion_and_d3_scaling() {
     let svg = render_quadrantchart_svg_from_text("quadrantChart\nP: [0x1,001]\n");
     let document = roxmltree::Document::parse(&svg).unwrap();

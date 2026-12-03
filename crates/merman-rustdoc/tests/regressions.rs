@@ -19,11 +19,11 @@ fn conditional_documentation_retains_source_order() {
 #[merman_rustdoc::merman(scope = "tree")]
 pub mod ordered {
     /// First
-    #[cfg_attr(all(), doc = "Second")]
+    #[cfg_attr(all(not(feature = "a"), not(feature = "b")), doc = "Second")]
     /// Third
     #[cfg_attr(any(), doc = "Absent")]
     /// Fourth
-    #[cfg_attr(all(), cfg_attr(all(), doc = "Fifth"))]
+    #[cfg_attr(all(doc, not(any(feature = "a", feature = "b"))), cfg_attr(any(doc, test), doc = "Fifth"))]
     /// Sixth
     pub struct Example;
 }
@@ -43,6 +43,34 @@ pub mod ordered {
         "conditional doc order changed"
     );
     assert!(!html.contains("Absent"));
+}
+
+#[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
+#[test]
+fn non_doc_cfg_attrs_inside_a_mermaid_fence_preserve_the_diagram() {
+    let temp = TempDir::new().unwrap();
+    let output = rustdoc(
+        temp.path(),
+        r#"
+#[merman_rustdoc::merman(scope = "tree")]
+pub mod diagrams {
+    /// ```mermaid
+    #[cfg_attr(feature = "legacy", deprecated)]
+    /// flowchart LR
+    #[cfg_attr(all(doc, not(feature = "legacy")), cfg_attr(any(test, doctest), deprecated, doc(hidden)), allow(dead_code))]
+    /// A --> B
+    /// ```
+    pub fn conditional() {}
+}
+"#,
+    );
+    assert_success(&output);
+    let html = fs::read_to_string(
+        temp.path()
+            .join("doc/merman_regressions/diagrams/fn.conditional.html"),
+    )
+    .unwrap();
+    assert!(html.contains("<svg"));
 }
 
 #[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]

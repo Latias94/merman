@@ -11,12 +11,6 @@
 //! [`Renderer::render`]; SVG, ASCII, and binary output remain target-local adapters behind the
 //! same operation boundary.
 //!
-//! The one-argument typed methods on [`Renderer`] use bounded defaults and return the requested
-//! output directly, or [`RenderError::NoDiagram`] when no diagram is detected.
-//! Use [`Renderer::builder`] to configure a reusable renderer, the matching
-//! `*_with` methods to supply a target request and cancellation or deadline, and
-//! [`Renderer::render`] for the full expert request and optional-output contract.
-//!
 //! # Choosing an API
 //!
 //! | Goal | Feature | Start with |
@@ -32,6 +26,18 @@
 //! | Render PNG from Rust | `png` | `Renderer::render_png` |
 //! | Render JPEG from Rust | `jpeg` | `Renderer::render_jpeg` |
 //! | Render a vector PDF from Rust | `pdf` | `Renderer::render_pdf` |
+//! | Paint a Flowchart or Sequence diagram in a custom canvas | `native-compact` | `Renderer::render_draw_list` or `Renderer::render_draw_list_json` |
+//!
+//! 1. **One-shot defaults.** Start with `Renderer::new().render_svg(source)`, or use
+//!    `render_outlined_svg`, `render_png`, `render_jpeg`, `render_pdf`, or `render_ascii`.
+//!    These methods use bounded defaults and return [`RenderError::NoDiagram`] when detection
+//!    finds no diagram.
+//! 2. **Shared defaults.** Reuse a renderer built with
+//!    `Renderer::builder().with_native_theme(theme).with_svg_pipeline(pipeline).build()?`.
+//! 3. **Per-request overrides.** Copy `renderer.default_svg_request()` and call fluent setters
+//!    such as `with_pipeline` or `with_options`, then pass it and an [`OperationControl`] to
+//!    `render_svg_with`. Use [`Renderer::render`] with [`RenderRequest::new`] for explicit target
+//!    selection, input limits, and optional output.
 //!
 //! If you already know the diagram type, use the `*_with_type_sync` methods on
 //! [`SemanticParser`] to skip detection. If you need lower-level layout or SVG pipeline
@@ -78,12 +84,8 @@
 //! ```no_run
 //! # #[cfg(all(feature = "svg", feature = "diagram-flowchart", feature = "layout-dagre"))]
 //! # fn main() -> Result<(), Box<dyn std::error::Error>> {
-//! use merman::{LayoutBackend, Renderer};
-//!
-//! let renderer = Renderer::builder()
-//!     .with_default_layout(LayoutBackend::Dagre)
-//!     .build()?;
-//! let svg = renderer.render_svg("flowchart TD\nA[Start] --> B[Done]")?;
+//! use merman::Renderer;
+//! let svg = Renderer::new().render_svg("flowchart TD\nA[Start] --> B[Done]")?;
 //! println!("{}", svg.svg());
 //! # Ok(())
 //! # }

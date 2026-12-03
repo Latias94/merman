@@ -161,13 +161,18 @@ impl ThemeCompiler {
         )
     }
 
+    /// Validates document fields, preset inheritance, and the default appearance.
+    pub fn validate_document(&self, document: &ThemeDocumentV2) -> Result<(), ThemeError> {
+        self.default_appearance(document)?;
+        Ok(())
+    }
+
     /// Returns concrete appearances declared by the document or inherited from its preset.
     pub fn available_appearances(
         &self,
         document: &ThemeDocumentV2,
     ) -> Result<Vec<Appearance>, ThemeError> {
-        validate::document(&document.fields)?;
-        let inherited = document.extends().map(load_base).transpose()?;
+        let inherited = validated_base(document)?;
         Ok(concrete_appearances(
             inherited.into_iter().chain([&document.fields]),
         ))
@@ -178,8 +183,7 @@ impl ThemeCompiler {
         &self,
         document: &ThemeDocumentV2,
     ) -> Result<Option<Appearance>, ThemeError> {
-        validate::document(&document.fields)?;
-        let inherited = document.extends().map(load_base).transpose()?;
+        let inherited = validated_base(document)?;
         let available = concrete_appearances(inherited.into_iter().chain([&document.fields]));
         default_appearance(inherited, &document.fields, &available)
     }
@@ -207,9 +211,8 @@ impl ThemeCompiler {
         strict: bool,
         auto_fix: bool,
     ) -> Result<Arc<ResolvedThemeV2>, ThemeError> {
+        let inherited = validated_base(document)?;
         let document = &document.fields;
-        validate::document(document)?;
-        let inherited = document.extends.as_deref().map(load_base).transpose()?;
         let documents = inherited.into_iter().chain([document]);
         let appearance = select_appearance(inherited, document, requested)?;
         let mut form = Form::default();
@@ -523,6 +526,13 @@ pub(super) fn load_base(id: &str) -> Result<&'static ThemeDocumentFields, ThemeE
         "extends",
         format!("built-in preset `{id}` requires the `presets` feature"),
     ))
+}
+
+fn validated_base(
+    document: &ThemeDocumentV2,
+) -> Result<Option<&'static ThemeDocumentFields>, ThemeError> {
+    validate::document(&document.fields)?;
+    document.extends().map(load_base).transpose()
 }
 
 fn select_appearance(
@@ -1152,6 +1162,24 @@ fn resolve_elevation(elevation: &ElevationSpec, mode: Appearance) -> Elevation {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn document_validation_rejects_an_unavailable_default_appearance() {
+        let compiler = ThemeCompiler::new();
+        let document = compiler
+            .parse_json(
+                br##"{
+            "schema_version": 2,
+            "default_appearance": "dark",
+            "appearances": {
+                "light": { "seed": { "canvas": "#FFFFFF", "ink": "#1E293B", "accent": "#2563EB" } }
+            }
+        }"##,
+            )
+            .unwrap();
+        let error = compiler.validate_document(&document).unwrap_err();
+        assert_eq!(error.path(), Some("default_appearance"));
+    }
 
     #[test]
     fn light_mode_transparent_canvas_derives_light_surfaces_and_preserves_transparent_canvas() {

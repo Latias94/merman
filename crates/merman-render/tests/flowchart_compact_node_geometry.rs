@@ -565,7 +565,10 @@ fn compact_rejects_non_crisp_looks_and_rich_labels_without_fallback() {
         ("handDrawn", false, "A[Cloud]\nA@{shape: cloud}"),
         ("neo", false, "A[Cloud]\nA@{shape: cloud}"),
         ("classic", true, "A[Cloud]\nA@{shape: cloud}"),
-        ("classic", false, "A@{shape: cloud, label: Markdown}"),
+        ("classic", false, "A@{shape: cloud, label: '**Markdown**'}"),
+        ("classic", false, "A@{shape: doc, label: 'R&amp;D'}"),
+        ("classic", false, "A@{shape: doc, label: '<b>R&D</b>'}"),
+        #[cfg(feature = "math")]
         ("classic", false, "A[\"$$x^2$$\"]"),
         (
             "classic",

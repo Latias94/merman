@@ -464,10 +464,9 @@ function addJsonWireBytes(budget, bytes) {
   budget.used += bytes;
 }
 
-export function assertOperationSignal(signal) {
-  if (signal === undefined) return;
+export function normalizeOperationSignal(signal) {
+  if (signal === null || signal === undefined) return undefined;
   if (
-    signal === null ||
     typeof signal !== "object" ||
     !("aborted" in signal) ||
     typeof signal.addEventListener !== "function" ||
@@ -475,6 +474,7 @@ export function assertOperationSignal(signal) {
   ) {
     throw new TypeError("operation signal must be an AbortSignal.");
   }
+  return signal;
 }
 
 export function assertUtf8Field(value, label, maxUtf8Bytes) {

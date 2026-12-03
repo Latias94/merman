@@ -849,6 +849,199 @@ fn unthemed_svg_reports_mermaid_parity() {
     assert!(!output.evidence().output_mutated());
 }
 
+#[cfg(all(feature = "svg", feature = "diagram-flowchart"))]
+#[test]
+fn svg_request_setters_override_graphical_defaults() {
+    use merman::svg::{LayoutOptions, SvgPipeline, SvgRenderOptions};
+    use merman::theme::Color;
+    use merman::{LayoutBackend, SvgEnvironment};
+
+    let source = "flowchart TD\nA[Start] --> B[Done]";
+    let renderer = Renderer::builder()
+        .with_default_layout(LayoutBackend::Dagre)
+        .with_svg_pipeline(SvgPipeline::resvg_safe())
+        .with_background(Color::rgb(0x12, 0x34, 0x56))
+        .build()
+        .unwrap();
+    let default = renderer.render_svg(source).unwrap();
+    assert!(default.svg().contains("#123456"));
+    assert!(!default.svg().contains("<foreignObject"));
+
+    let request = renderer
+        .default_svg_request()
+        .with_background(Color::rgb(0x23, 0x45, 0x67));
+    let layout = LayoutOptions::default().with_container_size(640.0, 480.0);
+    let request = request
+        .with_environment(SvgEnvironment::deterministic())
+        .with_layout(layout)
+        .with_options(SvgRenderOptions {
+            diagram_id: Some("preview".into()),
+            ..Default::default()
+        })
+        .with_pipeline(SvgPipeline::parity());
+    assert_eq!(request.layout.container_width, 640.0);
+    let custom = renderer
+        .render_svg_with(source, request, OperationControl::new())
+        .unwrap();
+    let xml = roxmltree::Document::parse(custom.svg()).unwrap();
+    assert_eq!(xml.root_element().attribute("id"), Some("preview"));
+    assert!(custom.svg().contains("<foreignObject"));
+    assert!(!custom.svg().contains("#123456"));
+    assert!(!custom.svg().contains("#234567"));
+
+    let renderer = Renderer::builder()
+        .with_default_layout(LayoutBackend::Dagre)
+        .with_svg_pipeline(SvgPipeline::resvg_safe())
+        .build()
+        .unwrap();
+    assert!(
+        !renderer
+            .render_svg(source)
+            .unwrap()
+            .svg()
+            .contains("<foreignObject")
+    );
+}
+
+#[cfg(all(
+    feature = "native-fonts",
+    feature = "diagram-flowchart",
+    any(feature = "png", feature = "jpeg", feature = "pdf")
+))]
+fn export_test_fonts() -> merman::svg::export::NativeFontContext {
+    merman::svg::export::NativeFontContext::from_font_bytes(
+        [include_bytes!("../../merman-export/assets/fonts/Cousine-Regular.ttf").to_vec()],
+        Default::default(),
+        &OperationControl::new(),
+    )
+    .unwrap()
+}
+
+#[cfg(all(
+    feature = "png",
+    feature = "native-fonts",
+    feature = "diagram-flowchart"
+))]
+#[test]
+fn png_request_setters_override_the_canvas_and_scale() {
+    use merman::svg::export::RasterOptions;
+    use merman::theme::Color;
+    use merman::{LayoutBackend, PngRequest, RasterOutput};
+
+    fn first_pixel(output: &RasterOutput) -> [u8; 4] {
+        let mut reader = png::Decoder::new(std::io::Cursor::new(output.bytes()))
+            .read_info()
+            .unwrap();
+        let mut pixels = vec![0; reader.output_buffer_size().unwrap()];
+        let frame = reader.next_frame(&mut pixels).unwrap();
+        assert_eq!(frame.color_type, png::ColorType::Rgba);
+        pixels[..4].try_into().unwrap()
+    }
+
+    let source = "flowchart TD\nA[Start] --> B[Done]";
+    let renderer = Renderer::builder()
+        .with_default_layout(LayoutBackend::Dagre)
+        .with_native_font_context(export_test_fonts())
+        .unwrap()
+        .with_background(Color::rgb(0x12, 0x34, 0x56))
+        .build()
+        .unwrap();
+    assert_eq!(
+        first_pixel(&renderer.render_png(source).unwrap()),
+        [0x12, 0x34, 0x56, 255]
+    );
+
+    let request = PngRequest::default()
+        .with_svg(
+            renderer
+                .default_svg_request()
+                .with_background(Color::rgb(0x23, 0x45, 0x67)),
+        )
+        .with_options(RasterOptions::default().with_scale(2.0));
+    let custom = renderer
+        .render_png_with(source, request, OperationControl::new())
+        .unwrap();
+    assert_eq!(first_pixel(&custom), [0x23, 0x45, 0x67, 255]);
+    assert_eq!(custom.plan().requested_scale, 2.0);
+}
+
+#[cfg(all(
+    feature = "jpeg",
+    feature = "native-fonts",
+    feature = "diagram-flowchart"
+))]
+#[test]
+fn jpeg_request_setters_select_svg_theme_and_raster_scale() {
+    use merman::svg::export::RasterOptions;
+    use merman::{JpegRequest, LayoutBackend, SvgRequest};
+
+    let renderer = Renderer::builder()
+        .with_default_layout(LayoutBackend::Dagre)
+        .build()
+        .unwrap();
+    let request = JpegRequest::default()
+        .with_svg(SvgRequest::default().with_native_theme(studio_dark()))
+        .with_options(
+            RasterOptions::default()
+                .with_font_context(export_test_fonts())
+                .with_scale(2.0),
+        );
+    let output = renderer
+        .render_jpeg_with(
+            "flowchart TD\nA[Start] --> B[Done]",
+            request,
+            OperationControl::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        output.theme_outcome().preset_id,
+        Some(BuiltinPreset::Studio)
+    );
+    assert_eq!(output.plan().requested_scale, 2.0);
+}
+
+#[cfg(all(
+    feature = "pdf",
+    feature = "native-fonts",
+    feature = "diagram-flowchart"
+))]
+#[test]
+fn pdf_request_setters_select_svg_theme_and_page_dimensions() {
+    use merman::svg::export::{PdfOptions, PdfPagePolicy};
+    use merman::{LayoutBackend, PdfRequest, SvgRequest};
+
+    let renderer = Renderer::builder()
+        .with_default_layout(LayoutBackend::Dagre)
+        .build()
+        .unwrap();
+    let request = PdfRequest::default()
+        .with_svg(SvgRequest::default().with_native_theme(studio_dark()))
+        .with_options(
+            PdfOptions::default()
+                .with_font_context(export_test_fonts())
+                .with_page_policy(PdfPagePolicy::Fixed {
+                    width_pt: 360.0,
+                    height_pt: 240.0,
+                }),
+        );
+    let output = renderer
+        .render_pdf_with(
+            "flowchart TD\nA[Start] --> B[Done]",
+            request,
+            OperationControl::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        output.theme_outcome().preset_id,
+        Some(BuiltinPreset::Studio)
+    );
+    let page = output.export_report().page();
+    assert_eq!(
+        (page.page_width_pt(), page.page_height_pt()),
+        (360.0, 240.0)
+    );
+}
+
 #[cfg(all(feature = "svg", feature = "diagram-info"))]
 #[test]
 fn unsupported_native_treatments_are_quiet_in_best_effort_and_rejected_in_portable_mode() {

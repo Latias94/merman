@@ -97,6 +97,9 @@ const FOREIGN_OBJECT_LABEL_ELEMENTS = new Set([
   "sup",
   "code",
   "pre",
+  "ul",
+  "ol",
+  "li",
 ]);
 
 const FOREIGN_OBJECT_INTERACTIVE_ATTRIBUTES = new Set([
@@ -115,6 +118,7 @@ const MAX_TOTAL_EMBEDDED_IMAGE_PIXELS = 32 * 1024 * 1024;
 const MAX_SAFE_SVG_SOURCE_CODE_UNITS = 64 * 1024 * 1024;
 const MAX_SAFE_SVG_SOURCE_UTF8_BYTES = 64 * 1024 * 1024;
 const MAX_SAFE_SVG_ATTRIBUTE_CODE_UNITS = 25 * 1024 * 1024;
+const MAX_CSS_SELECTOR_REGISTRATIONS = 16_384;
 const PNG_ANIMATION_CHUNKS = new Set(["acTL", "fcTL", "fdAT"]);
 const PNG_STATIC_CHUNKS = new Set([
   "IHDR",
@@ -218,6 +222,11 @@ const VIEWPORT_OFFSET_CSS_PROPERTIES = new Set([
   "bottom",
   "left",
 ]);
+const CSS_RULE_GROUPS = new Set(["container", "layer", "media", "scope", "starting-style", "supports"]);
+const CSS_ABSOLUTE = 1;
+const CSS_OFFSET = 2;
+const CSS_POSITION_INHERITANCE = 4;
+const CSS_ABSOLUTE_WITH_OFFSET = CSS_ABSOLUTE | CSS_OFFSET;
 const MAX_COMMENT_BRIDGED_KEYWORD_LENGTH = 24;
 
 interface SvgTag {
@@ -432,8 +441,12 @@ class SvgSafetyScanner {
   private embeddedImageBytes = 0;
   private embeddedImagePixels = 0;
   private hasFragmentReferences = false;
-  private sawAbsolutePositionCss = false;
-  private sawViewportOffsetCss = false;
+  private viewportCss = 0;
+  private cssSelectorRegistrations = 0;
+  private sawXmlId = false;
+  private readonly absoluteSelectors = new CssPositionSelectors();
+  private readonly offsetSelectors = new CssPositionSelectors();
+  private readonly inlinePositions: { tag: SvgTag; css: number }[] = [];
   private readonly elementStack: string[] = [];
   private readonly stepElements: StepElement[] = [];
   private readonly stepStack: StepElement[] = [];
@@ -508,11 +521,15 @@ class SvgSafetyScanner {
         this.rootClosedAt = tag.end;
       }
       this.assertSafeElementName(elementName, inForeignObject);
-      this.assertSafeAttributes(
+      const inlinePosition = this.assertSafeAttributes(
         elementName,
         tag.attributes,
         inForeignObject || elementName === "foreignobject",
       );
+      if (inlinePosition !== 0) {
+        this.viewportCss |= inlinePosition;
+        this.inlinePositions.push({ tag, css: inlinePosition });
+      }
       if (this.inspectSteps) {
         const parent = this.stepStack[this.stepStack.length - 1];
         const fact: StepElement = {
@@ -592,6 +609,7 @@ class SvgSafetyScanner {
     if (this.foreignObjectDepth !== 0) {
       throw this.error("malformed SVG output.");
     }
+    this.assertSafeViewportCss();
     assertStepAnimations(this.stepElements, this.svgIds, (message) => this.error(message));
     return Object.freeze({ hasFragmentReferences: this.hasFragmentReferences });
   }
@@ -735,12 +753,14 @@ class SvgSafetyScanner {
     elementName: string,
     attributes: SvgAttribute[],
     inForeignObject: boolean,
-  ): void {
+  ): number {
+    let inlinePosition = 0;
     for (const attribute of attributes) {
       if (attribute.value.length > MAX_SAFE_SVG_ATTRIBUTE_CODE_UNITS) {
         throw this.error("SVG attribute exceeds the raw value limit.");
       }
       const name = attribute.name.toLowerCase();
+      this.sawXmlId ||= name === "xml:id";
       const nameWithoutNamespace = localName(name);
       const value = decodeXmlEntities(attribute.value);
       if (nameWithoutNamespace.startsWith("on")) {
@@ -762,7 +782,7 @@ class SvgSafetyScanner {
         this.assertSafeUrlReferences(value, nameWithoutNamespace);
       }
       if (nameWithoutNamespace === "style") {
-        this.assertSafeCss(value, "style-attribute");
+        inlinePosition |= this.assertSafeCss(value, "style-attribute");
       }
       if (
         inForeignObject &&
@@ -771,6 +791,7 @@ class SvgSafetyScanner {
         throw this.error("SVG with interactive foreignObject attributes.");
       }
     }
+    return inlinePosition;
   }
 
   private assertSafeAnchorInteractionAttribute(name: string, value: string): void {
@@ -978,7 +999,7 @@ class SvgSafetyScanner {
   private assertSafeCss(
     css: string,
     sourceKind: "style-element" | "style-attribute",
-  ): void {
+  ): number {
     if (sourceKind === "style-element") {
       const decoded = decodeXmlEntities(css);
       this.assertSafeCssStream(decoded, "style-element", true);
@@ -988,16 +1009,16 @@ class SvgSafetyScanner {
         // synthesized string or comment under XML while executing under HTML.
         this.assertSafeCssStream(css, "style-element", false);
       }
-      return;
+      return 0;
     }
-    this.assertSafeCssStream(css, "style-attribute", true);
+    return this.assertSafeCssStream(css, "style-attribute", true);
   }
 
   private assertSafeCssStream(
     rawSource: string,
     mode: "style-element" | "style-attribute",
     checkCharacterReferences: boolean,
-  ): void {
+  ): number {
     const onMalformed = (): never => {
       throw this.error("malformed SVG CSS.");
     };
@@ -1016,7 +1037,7 @@ class SvgSafetyScanner {
     }
 
     this.inspectCssTokenHazards(source, tokenized.tokens, onMalformed);
-    this.inspectCssBlocksAndDeclarations(tokenized.tokens, mode, onMalformed);
+    return this.inspectCssBlocksAndDeclarations(tokenized.tokens, mode, onMalformed);
   }
 
   private assertNoCssCharacterReferences(
@@ -1212,14 +1233,36 @@ class SvgSafetyScanner {
     tokens: readonly CssToken[],
     mode: "style-element" | "style-attribute",
     onMalformed: () => never,
-  ): void {
+  ): number {
     const rootFrame: CssBlockFrame = {
       kind: "root",
       canContainDeclarations: mode === "style-attribute",
-      ownerDeclFrame: null,
+      ownerStatementFrame: null,
+      selector: [],
+      canResolveSelectors: true,
       stmtTokens: [],
+      position: 0,
     };
     const stack: CssBlockFrame[] = [rootFrame];
+    const positioningRules = new Map<readonly CssToken[], number>();
+    let inlinePosition = 0;
+    const finishStatement = (frame: CssBlockFrame): void => {
+      if (frame.canContainDeclarations && frame.stmtTokens.length > 0) {
+        frame.position |= this.inspectCssDeclaration(frame.stmtTokens);
+        if ((frame.position & CSS_ABSOLUTE_WITH_OFFSET) === CSS_ABSOLUTE_WITH_OFFSET) {
+          throw this.error("SVG with viewport-escaping CSS.");
+        }
+      }
+      frame.stmtTokens.length = 0;
+    };
+    const finishFrame = (frame: CssBlockFrame): void => {
+      finishStatement(frame);
+      if (mode === "style-attribute") inlinePosition |= frame.position;
+      else if (frame.position !== 0) {
+        const previous = positioningRules.get(frame.selector) ?? 0;
+        positioningRules.set(frame.selector, previous | frame.position);
+      }
+    };
 
     for (let index = 0; index < tokens.length; index += 1) {
       const token = tokens[index];
@@ -1230,16 +1273,24 @@ class SvgSafetyScanner {
       }
 
       if (token.type === "lbrace") {
-        // Any tokens accumulated before `{` in a declaration-capable frame are a
-        // rule prelude (e.g. nested selector or `@media` header), not a declaration.
-        if (frame.canContainDeclarations) {
-          frame.stmtTokens.length = 0;
-        }
+        const prelude = frame.stmtTokens;
+        frame.stmtTokens = [];
+        const first = prelude[skipCssTrivia(prelude, 0)];
+        const groupsRules = first?.type === "at-keyword" && CSS_RULE_GROUPS.has(toAsciiLowerCase(first.value));
+        // Keyframes and descriptor blocks can affect elements independently of their prelude.
+        const canResolveSelectors = frame.canResolveSelectors &&
+          (frame.kind === "root" || frame.kind === "brace") &&
+          (first?.type !== "at-keyword" || groupsRules);
         stack.push({
           kind: "brace",
           canContainDeclarations: true,
-          ownerDeclFrame: null,
+          ownerStatementFrame: null,
+          selector: canResolveSelectors && !groupsRules
+            ? prelude
+            : canResolveSelectors ? frame.selector : rootFrame.selector,
+          canResolveSelectors,
           stmtTokens: [],
+          position: 0,
         });
         continue;
       }
@@ -1248,117 +1299,110 @@ class SvgSafetyScanner {
         if (frame.kind !== "brace") {
           onMalformed();
         }
-        if (frame.stmtTokens.length > 0) {
-          this.inspectCssDeclaration(frame.stmtTokens);
-        }
+        finishFrame(frame);
         stack.pop();
         continue;
       }
 
-      if (token.type === "function" || token.type === "lparen") {
-        const declOwner = frame.canContainDeclarations ? frame : frame.ownerDeclFrame;
-        if (declOwner) {
-          declOwner.stmtTokens.push(token);
-        }
+      const statementOwner = frame.kind === "root" || frame.kind === "brace" ? frame : frame.ownerStatementFrame;
+      if (token.type === "function" || token.type === "lparen" || token.type === "lbracket") {
+        statementOwner?.stmtTokens.push(token);
         stack.push({
-          kind: "paren",
+          kind: token.type === "lbracket" ? "bracket" : "paren",
           canContainDeclarations: false,
-          ownerDeclFrame: declOwner,
+          ownerStatementFrame: statementOwner,
+          selector: [],
+          canResolveSelectors: false,
           stmtTokens: [],
+          position: 0,
         });
         continue;
       }
 
-      if (token.type === "rparen") {
-        if (frame.kind !== "paren") {
+      if (token.type === "rparen" || token.type === "rbracket") {
+        if (frame.kind !== (token.type === "rparen" ? "paren" : "bracket")) {
           onMalformed();
         }
-        if (frame.ownerDeclFrame) {
-          frame.ownerDeclFrame.stmtTokens.push(token);
-        }
+        statementOwner?.stmtTokens.push(token);
         stack.pop();
         continue;
       }
 
-      if (token.type === "lbracket") {
-        const declOwner = frame.canContainDeclarations ? frame : frame.ownerDeclFrame;
-        if (declOwner) {
-          declOwner.stmtTokens.push(token);
-        }
-        stack.push({
-          kind: "bracket",
-          canContainDeclarations: false,
-          ownerDeclFrame: declOwner,
-          stmtTokens: [],
-        });
-        continue;
-      }
-
-      if (token.type === "rbracket") {
-        if (frame.kind !== "bracket") {
-          onMalformed();
-        }
-        if (frame.ownerDeclFrame) {
-          frame.ownerDeclFrame.stmtTokens.push(token);
-        }
-        stack.pop();
-        continue;
-      }
-
-      if (token.type === "semicolon") {
-        if (frame.canContainDeclarations) {
-          if (frame.stmtTokens.length > 0) {
-            this.inspectCssDeclaration(frame.stmtTokens);
-            frame.stmtTokens.length = 0;
-          }
-        } else if (frame.ownerDeclFrame) {
-          frame.ownerDeclFrame.stmtTokens.push(token);
-        }
-        continue;
-      }
-
-      const declOwner = frame.canContainDeclarations ? frame : frame.ownerDeclFrame;
-      if (declOwner) {
-        declOwner.stmtTokens.push(token);
-      }
+      if (token.type === "semicolon" && statementOwner === frame) finishStatement(frame);
+      else statementOwner?.stmtTokens.push(token);
     }
 
     // Inspect any pending declarations on open frames before failing closed on
     // unclosed delimiters so viewport-escaping declarations still report specifically.
     for (let index = stack.length - 1; index >= 0; index -= 1) {
       const frame = stack[index];
-      if (frame && frame.canContainDeclarations && frame.stmtTokens.length > 0) {
-        this.inspectCssDeclaration(frame.stmtTokens);
-      }
+      if (frame?.canContainDeclarations) finishFrame(frame);
+    }
+    for (const [selector, position] of positioningRules) {
+      this.recordViewportCssRule(position, selector);
     }
 
     if (stack.length !== 1) {
       onMalformed();
     }
+    return inlinePosition;
   }
 
-  private inspectCssDeclaration(tokens: readonly CssToken[]): void {
+  private recordViewportCssRule(css: number, selector: readonly CssToken[]): void {
+    this.viewportCss |= css;
+    if ((css & CSS_ABSOLUTE_WITH_OFFSET) === CSS_ABSOLUTE_WITH_OFFSET) {
+      throw this.error("SVG with viewport-escaping CSS.");
+    }
+    const positioned = (css & CSS_ABSOLUTE) !== 0;
+    if (!positioned && (css & CSS_OFFSET) === 0) return;
+    const own = positioned ? this.absoluteSelectors : this.offsetSelectors;
+    const other = positioned ? this.offsetSelectors : this.absoluteSelectors;
+    for (const subject of cssSelectorSubjects(selector)) {
+      this.cssSelectorRegistrations += 1;
+      if (this.cssSelectorRegistrations > MAX_CSS_SELECTOR_REGISTRATIONS) {
+        throw this.error("SVG exceeds the CSS selector registration limit.");
+      }
+      if (other.overlaps(subject)) throw this.error("SVG with viewport-escaping CSS.");
+      own.add(subject);
+    }
+  }
+
+  private assertSafeViewportCss(): void {
+    if ((this.viewportCss & CSS_ABSOLUTE_WITH_OFFSET) !== CSS_ABSOLUTE_WITH_OFFSET) return;
+    if (this.sawXmlId || (this.viewportCss & CSS_POSITION_INHERITANCE) !== 0) {
+      throw this.error("SVG with viewport-escaping CSS.");
+    }
+    for (const { tag, css } of this.inlinePositions) {
+      if ((css & CSS_ABSOLUTE_WITH_OFFSET) === CSS_ABSOLUTE_WITH_OFFSET ||
+          ((css & CSS_ABSOLUTE) !== 0 && this.offsetSelectors.matches(tag)) ||
+          ((css & CSS_OFFSET) !== 0 && this.absoluteSelectors.matches(tag))) {
+        throw this.error("SVG with viewport-escaping CSS.");
+      }
+    }
+  }
+
+  private inspectCssDeclaration(tokens: readonly CssToken[]): number {
     const startIndex = skipCssTrivia(tokens, 0);
     const first = tokens[startIndex];
     if (!first || first.type !== "ident") {
-      return;
+      return 0;
     }
 
     const propBridge = readCommentBridgedIdent(tokens, startIndex);
     const propName = propBridge.name;
     // Custom properties (`--*`) must not be confused with standard layout properties.
     if (propName.startsWith("--")) {
-      return;
+      return 0;
     }
 
     const colonIndex = skipCssTrivia(tokens, propBridge.endIndex + 1);
     if (tokens[colonIndex]?.type !== "colon") {
-      return;
+      return 0;
     }
 
     const valueStart = skipCssTrivia(tokens, colonIndex + 1);
     if (valueStart >= tokens.length) {
-      return;
+      return 0;
     }
 
     if (propName === "position") {
@@ -1375,9 +1419,7 @@ class SvgSafetyScanner {
       if (valueBridge.isCall || singleValue !== valueBridge.name) {
         throw this.error("SVG with viewport-escaping CSS.");
       }
-      if (singleValue === "absolute") {
-        this.sawAbsolutePositionCss = true;
-      } else if (!ALLOWED_STATIC_POSITION_KEYWORDS.has(singleValue)) {
+      if (singleValue !== "absolute" && !ALLOWED_STATIC_POSITION_KEYWORDS.has(singleValue)) {
         throw this.error("SVG with viewport-escaping CSS.");
       }
       let tail = skipCssTrivia(tokens, valueBridge.endIndex + 1);
@@ -1404,13 +1446,12 @@ class SvgSafetyScanner {
           throw this.error("SVG with viewport-escaping CSS.");
         }
       }
-    } else if (VIEWPORT_OFFSET_CSS_PROPERTIES.has(propName)) {
-      this.sawViewportOffsetCss = true;
+      if (singleValue === "absolute") return CSS_ABSOLUTE;
+      if (singleValue === "inherit") return CSS_POSITION_INHERITANCE;
     }
-
-    if (this.sawAbsolutePositionCss && this.sawViewportOffsetCss) {
-      throw this.error("SVG with viewport-escaping CSS.");
-    }
+    if (VIEWPORT_OFFSET_CSS_PROPERTIES.has(propName)) return CSS_OFFSET;
+    // `all` can make position inherit across different elements.
+    return propName === "all" ? CSS_POSITION_INHERITANCE : 0;
   }
 
   private assertSafeUrlReferences(value: string, attributeName: string): void {
@@ -2343,8 +2384,135 @@ interface TokenizedCss {
 interface CssBlockFrame {
   readonly kind: "root" | "brace" | "paren" | "bracket";
   readonly canContainDeclarations: boolean;
-  readonly ownerDeclFrame: CssBlockFrame | null;
-  readonly stmtTokens: CssToken[];
+  readonly ownerStatementFrame: CssBlockFrame | null;
+  readonly selector: readonly CssToken[];
+  readonly canResolveSelectors: boolean;
+  stmtTokens: CssToken[];
+  position: number;
+}
+
+interface CssSelectorSubject {
+  readonly tag: string;
+  readonly id: string;
+  readonly className: string;
+}
+
+const ANY_CSS_SUBJECT: CssSelectorSubject = { tag: "", id: "", className: "" };
+
+// Extract necessary conditions from the rightmost compound of each selector branch.
+function* cssSelectorSubjects(tokens: readonly CssToken[]): Iterable<CssSelectorSubject> {
+  let subject = ANY_CSS_SUBJECT;
+  let hasAtom = false;
+  let whitespace = false;
+  let unknown = false;
+  let ignoredDepth = 0;
+  for (let index = 0; index < tokens.length; index += 1) {
+    const token = tokens[index];
+    if (!token || token.type === "comment") continue;
+    const opens = token.type === "function" || token.type === "lparen" || token.type === "lbracket";
+    if (ignoredDepth > 0) {
+      if (opens) ignoredDepth += 1;
+      if (token.type === "rparen" || token.type === "rbracket") ignoredDepth -= 1;
+      continue;
+    }
+    if (token.type === "whitespace") {
+      whitespace = true;
+      continue;
+    }
+    if (token.type === "comma" || (token.type === "other" && [">", "+", "~"].includes(token.value))) {
+      if (token.type === "comma") {
+        yield hasAtom && !unknown ? subject : ANY_CSS_SUBJECT;
+        unknown = false;
+      }
+      subject = ANY_CSS_SUBJECT;
+      hasAtom = false;
+      whitespace = false;
+      continue;
+    }
+    if (whitespace) {
+      subject = ANY_CSS_SUBJECT;
+      hasAtom = false;
+      whitespace = false;
+    }
+    if (token.type === "ident" && !hasAtom) {
+      subject = { ...subject, tag: toAsciiLowerCase(token.value) };
+    } else if (token.type === "hash") {
+      subject = { ...subject, id: toAsciiLowerCase(token.value) };
+    } else if (token.type === "other" && token.value === ".") {
+      const name = tokens[index + 1];
+      if (name?.type === "ident") {
+        subject = { ...subject, className: toAsciiLowerCase(name.value) };
+        index += 1;
+      } else {
+        unknown = true;
+      }
+    } else if (token.type === "colon") {
+      const name = tokens[index + 1];
+      if (name?.type === "ident" || name?.type === "function") {
+        ignoredDepth = name.type === "function" ? 1 : 0;
+        index += 1;
+      } else {
+        unknown = true;
+      }
+    } else if (token.type === "lbracket") {
+      ignoredDepth = 1;
+    } else if (token.type !== "other" || token.value !== "*" || hasAtom) {
+      unknown = true;
+      if (opens) ignoredDepth = 1;
+    }
+    hasAtom = true;
+  }
+  yield hasAtom && !unknown && ignoredDepth === 0 ? subject : ANY_CSS_SUBJECT;
+}
+
+class CssPositionSelectors {
+  private readonly byId = new Map<string, Map<string, Set<string>>>();
+  private readonly tags = new Set<string>();
+
+  add({ tag, id, className }: CssSelectorSubject): void {
+    let tags = this.byId.get(id);
+    if (!tags) this.byId.set(id, tags = new Map());
+    let classes = tags.get(tag);
+    if (!classes) tags.set(tag, classes = new Set());
+    classes.add(className);
+    this.tags.add(tag);
+  }
+
+  overlaps({ tag, id }: CssSelectorSubject): boolean {
+    // Different classes can coexist on one element, including outside an inline SVG.
+    const sharesTag = (tags: ReadonlyMap<string, unknown> | ReadonlySet<string> | undefined) =>
+      !!tags && (tag === "" ? tags.size > 0 : tags.has("") || tags.has(tag));
+    return id === ""
+      ? sharesTag(this.tags)
+      : sharesTag(this.byId.get("")) || sharesTag(this.byId.get(id));
+  }
+
+  matches(element: SvgTag): boolean {
+    if (this.tags.size === 0) return false;
+    let id = "";
+    const classes: string[] = [];
+    for (const attribute of element.attributes) {
+      const name = toAsciiLowerCase(attribute.name);
+      if (name !== "id" && name !== "class") continue;
+      if (attribute.value.includes("&") || attribute.value.includes("\0")) return true;
+      const value = toAsciiLowerCase(attribute.value);
+      if (name === "id") {
+        if (id !== "" || /[\t\n\r]/.test(value)) return true;
+        id = value;
+      } else {
+        for (const className of value.split(/[ \t\n\f\r]+/)) classes.push(className);
+      }
+    }
+    const tag = toAsciiLowerCase(element.name);
+    const names = tag.includes(":") ? ["", localName(tag), tag] : ["", tag];
+    for (const tags of [this.byId.get(""), this.byId.get(id)]) {
+      for (const name of names) {
+        const allowed = tags?.get(name);
+        if (allowed && (allowed.has("") || classes.some((value) => allowed.has(value)))) return true;
+      }
+    }
+    return false;
+  }
 }
 
 interface CommentBridgedIdent {

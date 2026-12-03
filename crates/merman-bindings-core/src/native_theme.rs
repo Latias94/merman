@@ -63,7 +63,7 @@ pub(crate) fn binding_theme(
         return select_preset(preset, None, ThemePrecedence::Host).map(Some);
     }
     if value.get("schema_version").is_some() {
-        return compile_document(raw, None).map(Some);
+        return select_document(raw, None, ThemePrecedence::Host).map(Some);
     }
     if !value.is_object() {
         return Err(BindingError::invalid_options_json(
@@ -76,7 +76,9 @@ pub(crate) fn binding_theme(
     })?;
     let theme = match (selection.preset.as_deref(), selection.document) {
         (Some(preset), None) => select_preset(preset, selection.appearance, selection.precedence)?,
-        (None, Some(document)) => compile_document(document, selection.appearance)?,
+        (None, Some(document)) => {
+            select_document(document, selection.appearance, selection.precedence)?
+        }
         _ => {
             return Err(BindingError::invalid_options_json(
                 "theme selection requires exactly one of `preset` or `document`",
@@ -141,9 +143,10 @@ fn select_preset(
         .map_err(|error| compile_error("theme", error))
 }
 
-fn compile_document(
+fn select_document(
     document: &RawValue,
     appearance: Option<Appearance>,
+    precedence: ThemePrecedence,
 ) -> Result<ThemeSelection, BindingError> {
     let compiler = ThemeCompiler::new();
     let parsed = parse_document(&compiler, document.get().as_bytes()).map_err(|diagnostic| {
@@ -153,10 +156,13 @@ fn compile_document(
             diagnostic.message,
         )
     })?;
-    compiler
-        .compile(&parsed, appearance)
-        .map(ThemeSelection::compiled)
-        .map_err(|error| compile_error("theme.document", error))
+    match precedence {
+        ThemePrecedence::Host => compiler
+            .compile(&parsed, appearance)
+            .map(ThemeSelection::compiled),
+        ThemePrecedence::Source => ThemeSelection::document(parsed, appearance),
+    }
+    .map_err(|error| compile_error("theme.document", error))
 }
 
 fn validate_preset_id(id: &[u8]) -> Result<&str, Cow<'static, str>> {

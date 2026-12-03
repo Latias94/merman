@@ -3,7 +3,7 @@ import {
   MermanLifecycleError,
   MermanQueueSaturatedError,
   abortError,
-  assertOperationSignal,
+  normalizeOperationSignal,
 } from "./errors.mjs";
 
 export class BoundedExecutor {
@@ -39,7 +39,7 @@ export class BoundedExecutor {
   submit(run, { signal } = {}) {
     if (this.#state !== "open") return Promise.reject(new MermanDisposedError());
     try {
-      assertOperationSignal(signal);
+      signal = normalizeOperationSignal(signal);
     } catch (error) {
       return Promise.reject(error);
     }

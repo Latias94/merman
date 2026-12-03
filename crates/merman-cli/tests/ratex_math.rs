@@ -46,6 +46,50 @@ fn cli_renders_ratex_math_svg_to_stdout() {
     );
 }
 
+#[test]
+fn strict_native_math_rejection_suggests_working_fallbacks() {
+    let source = concat!(
+        "flowchart TD\n",
+        r#"A["Area: $$\definitelyUnknownCommand$$"] --> B[Done]"#,
+        "\n",
+    );
+    let args = [
+        "render",
+        "--math-renderer",
+        "ratex",
+        "--svg-pipeline",
+        "resvg-safe",
+        "-",
+    ];
+    let strict = run_with_stdin(&args, source);
+    assert_eq!(strict.status.code(), Some(1));
+    assert!(strict.stdout.is_empty());
+    let stderr = String::from_utf8(strict.stderr).unwrap();
+    assert!(
+        stderr.contains("--native-math-fallback source-text"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("--native-math-fallback drop"), "{stderr}");
+
+    for (fallback, keeps_formula) in [("source-text", true), ("drop", false)] {
+        let mut args = args.to_vec();
+        args.extend(["--native-math-fallback", fallback]);
+        let output = run_with_stdin(&args, source);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let svg = String::from_utf8(output.stdout).unwrap();
+        assert!(svg.contains("Area:") && svg.contains("Done"), "{svg}");
+        assert_eq!(
+            svg.contains("definitelyUnknownCommand"),
+            keeps_formula,
+            "{svg}"
+        );
+    }
+}
+
 #[cfg(feature = "png")]
 mod rendering {
     use super::run_with_stdin;

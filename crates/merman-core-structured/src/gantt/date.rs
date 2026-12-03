@@ -13,7 +13,7 @@ pub(super) fn js_date_from_unix_millis(milliseconds: i64) -> Option<OffsetDateTi
 #[derive(Debug, Clone)]
 enum DayjsFormatItem {
     Literal(String),
-    Token(DayjsToken),
+    Token(DayjsToken, usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,6 +46,37 @@ enum DayjsToken {
     UnixSec,
     WeekdayLong,
     WeekdayShort,
+}
+
+impl DayjsToken {
+    fn is_variable_width_number(self) -> bool {
+        matches!(
+            self,
+            Self::Month1
+                | Self::Day1
+                | Self::Hour24_1
+                | Self::Hour12_1
+                | Self::Minute1
+                | Self::Second1
+        )
+    }
+
+    fn fixed_numeric_width(self) -> Option<usize> {
+        match self {
+            Self::Year4 => Some(4),
+            Self::Millis3 => Some(3),
+            Self::Year2
+            | Self::Month2
+            | Self::Day2
+            | Self::Hour24_2
+            | Self::Hour12_2
+            | Self::Minute2
+            | Self::Second2
+            | Self::Millis2 => Some(2),
+            Self::Millis1 => Some(1),
+            _ => None,
+        }
+    }
 }
 
 pub(super) struct DayjsFormat {
@@ -86,7 +117,7 @@ impl DayjsFormat {
             .iter()
             .map(|item| match item {
                 DayjsFormatItem::Literal(value) => value.len(),
-                DayjsFormatItem::Token(token) => match token {
+                DayjsFormatItem::Token(token, _) => match token {
                     DayjsToken::Year4 => 4,
                     DayjsToken::OffsetColon => 6,
                     DayjsToken::OffsetNoColon => 5,
@@ -198,7 +229,7 @@ fn tokenize_dayjs_format(
             }
         }
         if let Some((pat, tok)) = matched {
-            out.push(DayjsFormatItem::Token(tok));
+            out.push(DayjsFormatItem::Token(tok, 0));
             i += pat.len();
         } else {
             let Some(ch) = rest.chars().next() else {
@@ -209,6 +240,40 @@ fn tokenize_dayjs_format(
         }
     }
 
+    // Keep the established greedy behavior in runs containing only variable-width tokens.
+    // A fixed-width suffix needs enough digits for itself and adjacent numeric tokens.
+    let mut suffix_min_digits = 0;
+    let mut suffix_has_fixed = false;
+    for (index, item) in out.iter_mut().rev().enumerate() {
+        if index > 0 && index.is_multiple_of(GANTT_DATE_WORK_CHECK_INTERVAL) {
+            control.checkpoint()?;
+        }
+        match item {
+            DayjsFormatItem::Token(token, reserve) if token.is_variable_width_number() => {
+                if suffix_has_fixed {
+                    *reserve = suffix_min_digits;
+                }
+                suffix_min_digits += 1;
+            }
+            DayjsFormatItem::Token(token, _) if let Some(width) = token.fixed_numeric_width() => {
+                suffix_min_digits += width;
+                suffix_has_fixed = true;
+            }
+            DayjsFormatItem::Literal(literal) => {
+                let digits = leading_digits(literal, control)?;
+                if digits < literal.len() {
+                    suffix_min_digits = 0;
+                    suffix_has_fixed = false;
+                }
+                suffix_min_digits += digits;
+                suffix_has_fixed |= digits != 0;
+            }
+            _ => {
+                suffix_min_digits = 0;
+                suffix_has_fixed = false;
+            }
+        }
+    }
     Ok(out)
 }
 
@@ -253,8 +318,8 @@ pub(super) fn parse_dayjs_like_strict(
         Some((v, tail))
     }
 
-    fn parse_int_greedy(input: &str) -> Option<(u32, &str)> {
-        let digits = if input.as_bytes().get(1).is_some_and(u8::is_ascii_digit) {
+    fn parse_int_greedy(input: &str, max_digits: usize) -> Option<(u32, &str)> {
+        let digits = if max_digits == 2 && input.as_bytes().get(1).is_some_and(u8::is_ascii_digit) {
             2
         } else {
             1
@@ -340,7 +405,7 @@ pub(super) fn parse_dayjs_like_strict(
     }
 
     fn parse_day_ordinal(s: &str) -> Option<(u32, &str)> {
-        let (day, tail) = parse_int_greedy(s)?;
+        let (day, tail) = parse_int_greedy(s, 2)?;
         ["st", "nd", "rd", "th"]
             .into_iter()
             .find_map(|suffix| Some((day, strip_ascii_case_prefix(tail, suffix)?)))
@@ -356,15 +421,14 @@ pub(super) fn parse_dayjs_like_strict(
         token: DayjsToken,
         input: &'a str,
         parts: &mut DayjsParsedParts,
+        max_variable_digits: usize,
     ) -> Option<&'a str> {
-        let parse_number: fn(&str) -> Option<(u32, &str)> = match token {
-            DayjsToken::Month1
-            | DayjsToken::Day1
-            | DayjsToken::Hour24_1
-            | DayjsToken::Hour12_1
-            | DayjsToken::Minute1
-            | DayjsToken::Second1 => parse_int_greedy,
-            _ => |input| parse_int_exact(input, 2),
+        let parse_number = |input| {
+            if token.is_variable_width_number() {
+                parse_int_greedy(input, max_variable_digits)
+            } else {
+                parse_int_exact(input, 2)
+            }
         };
         let rest = match token {
             DayjsToken::Year4 => {
@@ -448,13 +512,15 @@ pub(super) fn parse_dayjs_like_strict(
         return Ok(None);
     }
     let mut parts = DayjsParsedParts::default();
+    // Store the unconsumed suffix length after each digit run so adjacent tokens share one scan.
+    let mut digit_run_tail_len = usize::MAX;
     for (index, item) in date_format.items.iter().enumerate() {
         if index > 0 && index.is_multiple_of(GANTT_DATE_WORK_CHECK_INTERVAL) {
             control.checkpoint()?;
         }
         let tail = match item {
             DayjsFormatItem::Literal(literal) => strip_literal_prefix(input, literal, control)?,
-            DayjsFormatItem::Token(token @ (DayjsToken::UnixMs | DayjsToken::UnixSec)) => {
+            DayjsFormatItem::Token(token @ (DayjsToken::UnixMs | DayjsToken::UnixSec), _) => {
                 let Some((timestamp, tail)) = parse_signed_i64_prefix(input, control)? else {
                     return Ok(None);
                 };
@@ -469,7 +535,21 @@ pub(super) fn parse_dayjs_like_strict(
                 parts.unix_ms = Some(milliseconds);
                 Some(tail)
             }
-            DayjsFormatItem::Token(token) => parse_token(*token, input, &mut parts),
+            DayjsFormatItem::Token(token, reserve) => {
+                let max_variable_digits = if *reserve == 0 {
+                    2
+                } else {
+                    if input.len() < digit_run_tail_len {
+                        digit_run_tail_len = input.len() - leading_digits(input, control)?;
+                    }
+                    match (input.len() - digit_run_tail_len).saturating_sub(*reserve) {
+                        0 => return Ok(None),
+                        1 => 1,
+                        _ => 2,
+                    }
+                };
+                parse_token(*token, input, &mut parts, max_variable_digits)
+            }
         };
         let Some(tail) = tail else { return Ok(None) };
         input = tail;
@@ -479,6 +559,28 @@ pub(super) fn parse_dayjs_like_strict(
     } else {
         None
     })
+}
+
+fn leading_digits(input: &str, control: &OperationControl) -> OperationControlResult<usize> {
+    let mut digits = 0;
+    for (index, chunk) in input
+        .as_bytes()
+        .chunks(STRICT_DATE_BYTE_CHECK_INTERVAL)
+        .enumerate()
+    {
+        if index > 0 {
+            control.checkpoint()?;
+        }
+        let count = chunk
+            .iter()
+            .take_while(|byte| byte.is_ascii_digit())
+            .count();
+        digits += count;
+        if count < chunk.len() {
+            break;
+        }
+    }
+    Ok(digits)
 }
 
 fn strip_literal_prefix<'a>(
@@ -1231,7 +1333,7 @@ pub(super) fn format_dayjs_like(
                 }
                 continue;
             }
-            DayjsFormatItem::Token(tok) => tok,
+            DayjsFormatItem::Token(tok, _) => tok,
         };
         work.charge_step()?;
         match tok {
@@ -1405,6 +1507,68 @@ mod tests {
                 .unwrap()
                 .is_some()
         );
+    }
+
+    #[test]
+    fn gantt_compact_dates_reserve_digits_for_fixed_width_tokens() {
+        let control = OperationControl::new();
+        let runtime = runtime();
+        for (pattern, input, expected) in [
+            ("YYYY-MM-DD[T]Hmm", "2026-05-05T930", (9, 30, 0, 0)),
+            ("YYYY-MM-DD[T]Hmm", "2026-05-05T1930", (19, 30, 0, 0)),
+            ("YYYY-MDD[T]hmmA", "2026-505T930PM", (21, 30, 0, 0)),
+            ("YYYY-MM-DHH[m]mss", "2026-05-509m307", (9, 3, 7, 0)),
+            ("YYYY-MM-DD[T]HmsSS", "2026-05-05T93402", (9, 3, 4, 20)),
+            ("YYYY-MM-DD[T]ssmSSS", "2026-05-05T073123", (0, 3, 7, 123)),
+        ] {
+            let format = DayjsFormat::compile(pattern, &control).unwrap();
+            let date = parse_dayjs_like_strict(&format, input, &runtime, &control)
+                .unwrap()
+                .unwrap_or_else(|| panic!("{input} did not match {pattern}"));
+            let time = date.local_datetime();
+            assert_eq!(time.date(), CivilDate::new(2026, 5, 5).unwrap());
+            assert_eq!(
+                (
+                    time.hour(),
+                    time.minute(),
+                    time.second(),
+                    time.millisecond()
+                ),
+                expected
+            );
+        }
+        let format = DayjsFormat::compile("YYYY-MM-DD[T]Hmm", &control).unwrap();
+        for input in ["2026-05-05T93", "2026-05-05T960", "2026-05-05T2430"] {
+            assert!(
+                parse_dayjs_like_strict(&format, input, &runtime, &control)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn gantt_compact_dates_round_trip_adjacent_numeric_literals() {
+        let control = OperationControl::new();
+        let runtime = runtime();
+        let date = parse_js_date_fallback("2026-05-05T09:30:00", &runtime).unwrap();
+        for (pattern, expected) in [
+            ("YYYY-MM-DD[T]Hmm[0]", "2026-05-05T9300"),
+            ("YYYY-MM-DD[T]H[0]mm", "2026-05-05T9030"),
+            ("YYYY-MM-DD[T]Hmm[0end]", "2026-05-05T9300end"),
+        ] {
+            let format = DayjsFormat::compile(pattern, &control).unwrap();
+            let mut work = GanttDateWork {
+                control: &control,
+                steps: 0,
+            };
+            let input = format_dayjs_like(date, &format, date, &mut work).unwrap();
+            assert_eq!(input, expected);
+            assert_eq!(
+                parse_dayjs_like_strict(&format, &input, &runtime, &control).unwrap(),
+                Some(date)
+            );
+        }
     }
 
     #[test]

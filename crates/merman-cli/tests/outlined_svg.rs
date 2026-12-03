@@ -431,6 +431,7 @@ fn cli_batch_and_mmdc_validate_outlines_before_reading_input() {
     }
 }
 
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
 #[test]
 fn cli_outlined_svg_rejects_raw_svg_before_reading_input() {
     let output = run_before_stdin_close_in_dir(

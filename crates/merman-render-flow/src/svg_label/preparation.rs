@@ -859,7 +859,7 @@ fn supports_svg_source_preparation(
         && markdown_matches_non_markdown_svg_source(request.raw_label)
 }
 
-fn markdown_matches_non_markdown_svg_source(raw_label: &str) -> bool {
+pub(crate) fn markdown_matches_non_markdown_svg_source(raw_label: &str) -> bool {
     if !mermaid_markdown_is_plain_text(raw_label) {
         return false;
     }

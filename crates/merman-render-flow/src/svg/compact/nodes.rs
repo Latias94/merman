@@ -28,7 +28,7 @@ use crate::{
         details::CONSOLE_FONT_SIZE, rectangle_commands,
     },
     shapes::FlowchartShape,
-    svg_label::FlowchartSvgLabelRenderPlan,
+    svg_label::{FlowchartSvgLabelRenderPlan, markdown_matches_non_markdown_svg_source},
 };
 
 use super::{
@@ -127,7 +127,7 @@ impl<'a> PreparedNodes<'a> {
     ) -> Result<()> {
         let meter = ctx.work_meter;
         meter.checkpoint(OperationPhase::Emit)?;
-        let (shape, shape_name, label) = admit_node(ctx, id, has_interaction)?;
+        let (shape, shape_name, label, label_type) = admit_node(ctx, id, has_interaction)?;
         let geometry = *self
             .by_id
             .get(id)
@@ -164,7 +164,7 @@ impl<'a> PreparedNodes<'a> {
                 terminal.source_text_style.as_ref(),
                 Some(bpmn::wrapping_width(Some(shape_name), ctx.wrapping_width)),
                 true,
-                flowchart_node_svg_width_mode(label, "text", ctx.node_wrap_mode, shape_name),
+                flowchart_node_svg_width_mode(label, label_type, ctx.node_wrap_mode, shape_name),
             )
         });
         let wrapped = label_plan
@@ -176,7 +176,7 @@ impl<'a> PreparedNodes<'a> {
                 || !wrapped
                     .iter()
                     .flatten()
-                    .map(String::as_str)
+                    .flat_map(|word| word.split(' '))
                     .eq(label.split(' ')))
         {
             return Err(unsupported(meter, "flowchart-literal-label"));
@@ -584,7 +584,7 @@ fn admit_node<'a>(
     ctx: &FlowchartRenderCtx<'a>,
     id: &str,
     has_interaction: bool,
-) -> Result<(FlowchartShape, &'a str, &'a str)> {
+) -> Result<(FlowchartShape, &'a str, &'a str, &'a str)> {
     let meter = ctx.work_meter;
     let rejected = || unsupported(meter, "flowchart-node-shape-style-or-interaction");
     let (shape_name, label, kind, classes, styles): (_, _, _, &[_], &[_]) =
@@ -620,10 +620,11 @@ fn admit_node<'a>(
     let shape = FlowchartShape::resolve(shape_name)
         .filter(|&shape| coverage(shape) == ShapeCoverage::CompactDrawable)
         .ok_or_else(rejected)?;
+    let label_type = kind.unwrap_or("text");
     if classes
         .iter()
         .any(|class| !has_interaction || class != "clickable")
-        || kind.is_some_and(|kind| kind != "text")
+        || !matches!(label_type, "text" | "markdown")
     {
         return Err(rejected());
     }
@@ -642,13 +643,17 @@ fn admit_node<'a>(
         }
     }
     admit_token(label, meter)?;
-    if label.chars().any(|ch| {
-        (ch.is_whitespace() && ch != ' ') || ch.is_control() || matches!(ch, '&' | '<' | '>')
-    }) || contains_delimited_math(label)
+    if label
+        .chars()
+        .any(|ch| (ch.is_whitespace() && ch != ' ') || ch.is_control() || matches!(ch, '<' | '>'))
+        || merman_model::text::decoded_html_entity_matches(label).next().is_some()
+        || contains_delimited_math(label)
+        // Shape-data labels default to Markdown. Admit them if the SVG text projection is literal.
+        || (label_type == "markdown" && !markdown_matches_non_markdown_svg_source(label))
     {
         return Err(unsupported(meter, "flowchart-literal-label"));
     }
-    Ok((shape, shape_name, label))
+    Ok((shape, shape_name, label, label_type))
 }
 
 #[cfg(feature = "layout-shoal")]

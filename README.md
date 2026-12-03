@@ -25,43 +25,27 @@ Rendered by Merman with Mermaid's default theme on a white canvas.
 
 ## Quick start
 
-The examples below use `0.11.0`. For release selection and prebuilt downloads, start
-with the [host installation guide][host guide].
+The Rust example uses the current source checkout. Find releases and prebuilt downloads in the
+[host installation guide][host guide].
 
 ### Rust
 
-With Rust 1.95 or later, add Merman to your `Cargo.toml`:
+With Rust 1.95 or later, add a dependency on your Merman checkout in `Cargo.toml`.
 
 ```toml
 [dependencies]
-merman = "0.11.0"
+merman = { path = "../merman/crates/merman" }
 ```
 
-Save this as `src/main.rs`:
+Use this in a function that returns `Result`.
 
 ```rust
-use merman::{OperationControl, RenderOutput, RenderRequest, Renderer, SvgRequest};
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let output = Renderer::new().render(RenderRequest::svg(
-        "flowchart LR\n  Source[Mermaid source] --> Merman --> Svg[SVG string]",
-        OperationControl::new(),
-        SvgRequest::default(),
-    ))?;
-    let RenderOutput::Svg(Some(svg)) = output else {
-        return Err("no Mermaid diagram detected".into());
-    };
-    print!("{}", svg.svg());
-    Ok(())
-}
+use merman::Renderer;
+let svg = Renderer::new().render_svg("flowchart LR\nSource --> Merman --> SVG")?;
+print!("{}", svg.svg());
 ```
 
-```sh
-cargo run --quiet > diagram.svg
-```
-
-See the [Rust embedding guide] and [runnable examples][Rust examples] for configuration,
-repeated rendering, and host integration.
+Choose formats and pipelines in the [Rust embedding guide] and [CLI guide].
 
 ### CLI
 
@@ -144,7 +128,6 @@ project or its maintainers.
 [host guide]: https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md
 [Rust API]: https://docs.rs/merman
 [Rust embedding guide]: https://github.com/Latias94/merman/blob/main/docs/rendering/RUST_EMBEDDING.md
-[Rust examples]: https://github.com/Latias94/merman/blob/main/crates/merman/examples/README.md
 [CLI guide]: https://github.com/Latias94/merman/blob/main/crates/merman-cli/README.md
 [capability guide]: https://github.com/Latias94/merman/blob/main/docs/FEATURES.md
 [package surface guide]: https://github.com/Latias94/merman/blob/main/docs/release/PACKAGE_SURFACES.md

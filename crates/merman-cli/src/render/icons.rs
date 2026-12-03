@@ -204,6 +204,16 @@ fn resolve_icon_pack_sources(
 
     for raw_icon_pack in &icon_sources.packages {
         let icon_pack = raw_icon_pack.trim();
+        let package = icon_pack.trim_end_matches('/');
+        let icon_pack = if package != icon_pack
+            && valid_npm_package_name(package)
+            && !looks_like_path(package)
+            && !path_exists(&resolve_cli_path(package, cwd))?
+        {
+            package
+        } else {
+            icon_pack
+        };
         if let Some(path) = local_icon_pack_path(icon_pack, cwd)? {
             let registration_name = if looks_like_path(icon_pack) {
                 None
@@ -285,9 +295,10 @@ fn normalize_npm_icon_pack(icon_pack: &str, flag: &str) -> Result<(String, Strin
     let trimmed = icon_pack.trim();
     let normalized = trimmed.trim_end_matches('/');
     if !valid_npm_package_name(normalized) {
-        if url_scheme(trimmed).is_some() {
+        if let Some(scheme) = url_scheme(trimmed) {
+            let hint = local_colon_path_hint(trimmed, scheme);
             return Err(CliError::InvalidInput(format!(
-                "invalid {flag} value; expected an npm package name or local JSON path"
+                "invalid {flag} value; expected an npm package name or local JSON path{hint}"
             )));
         }
         return Err(CliError::InvalidInput(format!(
@@ -339,9 +350,10 @@ fn icon_pack_source_from_cli(
     if let Some(scheme) = url_scheme(source) {
         if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
             if !source[scheme.len()..].starts_with("://") {
-                return Err(CliError::InvalidInput(
-                    "invalid remote icon pack URL".to_string(),
-                ));
+                return Err(CliError::InvalidInput(format!(
+                    "invalid remote icon pack URL{}",
+                    local_colon_path_hint(source, scheme)
+                )));
             }
             #[cfg(feature = "network-icons")]
             {
@@ -361,13 +373,22 @@ fn icon_pack_source_from_cli(
             })?;
             return Ok(IconPackSource::LocalPath(path));
         }
+        let hint = local_colon_path_hint(source, scheme);
         return Err(CliError::InvalidInput(format!(
-            "icon pack URL scheme {:?} is not supported; expected file, http, or https",
+            "icon pack URL scheme {:?} is not supported; expected file, http, or https{hint}",
             scheme.to_ascii_lowercase()
         )));
     }
 
     Ok(IconPackSource::LocalPath(resolve_cli_path(source, cwd)))
+}
+
+fn local_colon_path_hint(value: &str, scheme: &str) -> &'static str {
+    if value[scheme.len()..].starts_with("://") {
+        ""
+    } else {
+        "\nhelp: Prefix a local path containing ':' with './', for example `./brand:icons.json` or `brand#./brand:icons.json`."
+    }
 }
 
 #[cfg(not(feature = "network-icons"))]
@@ -787,8 +808,8 @@ mod tests {
         let sources = ResolvedIconSources {
             flags: IconFlagNames::default(),
             packages: vec![
-                "  @iconify-json/logos  ".to_string(),
-                "  logos  ".to_string(),
+                "  @iconify-json/logos/  ".to_string(),
+                "  logos/  ".to_string(),
             ],
             named_sources: Vec::new(),
             allow_network: true,
@@ -818,7 +839,97 @@ mod tests {
     }
 
     #[test]
-    fn icon_pack_package_name_with_surrounding_spaces_resolves_local_node_modules() {
+    fn trailing_slashes_preserve_explicit_local_icon_paths() {
+        let tmp = tempfile::tempdir().unwrap();
+        let local = tmp.path().join("icons");
+        std::fs::create_dir(&local).unwrap();
+        let absolute = format!("{}/", local.display());
+        let sources = ResolvedIconSources {
+            packages: vec![
+                "icons/".to_string(),
+                "./icons/".to_string(),
+                absolute.clone(),
+            ],
+            ..ResolvedIconSources::default()
+        };
+        let resolved = resolve_icon_pack_sources(&sources, sources.flags, tmp.path()).unwrap();
+        assert_eq!(resolved.len(), 3);
+        for (pack, spelling) in resolved.iter().zip(["icons/", "./icons/", &absolute]) {
+            assert!(pack.registration_name.is_none());
+            assert!(matches!(&pack.source, IconPackSource::LocalPath(path)
+                if path == &resolve_cli_path(spelling, tmp.path())));
+        }
+    }
+
+    #[test]
+    fn local_icon_path_with_colon_suggests_explicit_relative_path() {
+        let cwd = Path::new("workspace");
+        let mut sources = ResolvedIconSources {
+            named_sources: vec!["brand#brand:icons.json".to_owned()],
+            ..ResolvedIconSources::default()
+        };
+        let error = resolve_icon_pack_sources(&sources, sources.flags, cwd)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("brand#./brand:icons.json"));
+        sources.named_sources[0] = "brand#./brand:icons.json".to_owned();
+        let resolved = resolve_icon_pack_sources(&sources, sources.flags, cwd).unwrap();
+        assert!(
+            matches!(&resolved[0].source, IconPackSource::LocalPath(path)
+            if path == &cwd.join("./brand:icons.json"))
+        );
+    }
+
+    #[test]
+    fn colon_path_hint_distinguishes_packages_drives_and_real_urls() {
+        let flags = IconFlagNames::default();
+        let cwd = Path::new("workspace");
+        let sources = ResolvedIconSources {
+            packages: vec!["brand:icons.json".to_owned()],
+            ..ResolvedIconSources::default()
+        };
+        let error = resolve_icon_pack_sources(&sources, flags, cwd)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("`./brand:icons.json`"));
+
+        let sources = ResolvedIconSources {
+            named_sources: vec!["brand#http:icons.json".to_owned()],
+            ..ResolvedIconSources::default()
+        };
+        let error = resolve_icon_pack_sources(&sources, flags, cwd)
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("with './'"));
+
+        let drive_path = r"C:\icons\icons.json";
+        assert!(
+            matches!(icon_pack_source_from_cli(drive_path, cwd, flags), Ok(IconPackSource::LocalPath(path))
+            if path == resolve_cli_path(drive_path, cwd))
+        );
+        let url = "https://example.com/icons.json";
+        assert!(
+            !normalize_npm_icon_pack(url, flags.package)
+                .unwrap_err()
+                .to_string()
+                .contains("with './'")
+        );
+        #[cfg(feature = "network-icons")]
+        assert!(
+            matches!(icon_pack_source_from_cli(url, cwd, flags), Ok(IconPackSource::RemoteUrl { url: parsed, .. }) if parsed == url)
+        );
+        #[cfg(not(feature = "network-icons"))]
+        assert!(
+            !icon_pack_source_from_cli(url, cwd, flags)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("with './'")
+        );
+    }
+
+    #[test]
+    fn icon_pack_package_name_with_trailing_slash_resolves_local_node_modules() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let pack_dir = tmp
             .path()
@@ -828,10 +939,14 @@ mod tests {
         std::fs::create_dir_all(&pack_dir).expect("mkdir");
         let icons_json = pack_dir.join("icons.json");
         std::fs::write(&icons_json, r#"{"prefix":"logos","icons":{}}"#).expect("write");
+        let unscoped = tmp.path().join("node_modules/logos");
+        std::fs::create_dir(&unscoped).unwrap();
+        let unscoped_icons_json = unscoped.join("icons.json");
+        std::fs::copy(&icons_json, &unscoped_icons_json).unwrap();
 
         let sources = ResolvedIconSources {
             flags: IconFlagNames::default(),
-            packages: vec!["  @iconify-json/logos  ".to_string()],
+            packages: vec!["  @iconify-json/logos/  ".to_string(), "logos/".to_string()],
             named_sources: Vec::new(),
             #[cfg(feature = "network-icons")]
             allow_network: false,
@@ -840,12 +955,10 @@ mod tests {
         };
         let resolved =
             resolve_icon_pack_sources(&sources, sources.flags, tmp.path()).expect("resolve");
-        assert_eq!(resolved.len(), 1);
-        assert_eq!(resolved[0].registration_name.as_deref(), Some("logos"));
-        match &resolved[0].source {
-            IconPackSource::LocalPath(path) => assert_eq!(path, &icons_json),
-            #[cfg(feature = "network-icons")]
-            IconPackSource::RemoteUrl { url, .. } => panic!("expected local path, got {url:?}"),
+        assert_eq!(resolved.len(), 2);
+        for (pack, expected) in resolved.iter().zip([icons_json, unscoped_icons_json]) {
+            assert_eq!(pack.registration_name.as_deref(), Some("logos"));
+            assert!(matches!(&pack.source, IconPackSource::LocalPath(path) if path == &expected));
         }
     }
 }

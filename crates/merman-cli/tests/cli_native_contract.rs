@@ -83,26 +83,34 @@ fn render_short_help_prioritizes_the_common_workflow() {
     let short = String::from_utf8(short.stdout).expect("stdout should be utf8");
     let long = String::from_utf8(long.stdout).expect("stdout should be utf8");
 
-    for common in [
+    let mut common = vec![
         "--output",
+        "--input-kind",
         "--format",
+        "--svg-pipeline",
+        "--native-math-fallback",
         "--theme",
         "--appearance",
-        "--theme-precedence",
         "--background",
         "--quiet",
         "--scale",
-        "--config-file",
         "--width",
         "--height",
-        "--font-family",
-    ] {
+    ];
+    #[cfg(feature = "outlined-svg")]
+    common.push("--svg-outlines");
+    for option in common {
         assert!(
-            short.contains(common),
-            "short help should retain common option {common}:\n{short}"
+            short.contains(option),
+            "short help should retain common option {option}:\n{short}"
         );
     }
-    for advanced in [
+    let mut advanced = vec![
+        "--theme-precedence",
+        "--config-file",
+        "--font-family",
+        "--fit-width",
+        "--math-renderer",
         "--resource-limit",
         "--raster-max-width",
         "--pdf-filter-scale",
@@ -111,14 +119,17 @@ fn render_short_help_prioritizes_the_common_workflow() {
         "--allow-private-network",
         "--font-max-bytes",
         "--font-max-measurements",
-    ] {
+    ];
+    #[cfg(feature = "native-fonts")]
+    advanced.extend(["--font-measurement", "--font-system"]);
+    for option in advanced {
         assert!(
-            !short.contains(advanced),
-            "short help should hide advanced option {advanced}:\n{short}"
+            !short.contains(option),
+            "short help should hide advanced option {option}:\n{short}"
         );
         assert!(
-            long.contains(advanced),
-            "long help should retain advanced option {advanced}:\n{long}"
+            long.contains(option),
+            "long help should retain advanced option {option}:\n{long}"
         );
     }
     assert!(

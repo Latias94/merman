@@ -563,6 +563,22 @@ mod tests {
     }
 
     #[test]
+    fn gantt_date_adjustment_hint_survives_facade_conversion() {
+        let error = OperationLedgerError::ResourceLimitExceeded(OperationResourceLimitExceeded {
+            id: "max_gantt_date_adjustment_steps",
+            phase: OperationPhase::Parse,
+            resource_phase: "layout_model",
+            limit: 1_000_000,
+            consumed: 1_000_000,
+            requested: 1,
+            provenance: test_provenance(OperationResourceDomain::Input),
+        });
+        let hint = "Shorten task durations or split the schedule into smaller Gantt diagrams.";
+        assert!(error.to_string().contains(hint));
+        assert!(operation_terminal_error(error).to_string().contains(hint));
+    }
+
+    #[test]
     fn facade_terminal_mapper_replays_original_target_resource_metadata() {
         let ceiling_control = OperationControl::new();
         ceiling_control.terminate_resource_limit(OperationResourceLimitExceeded {

@@ -7,12 +7,7 @@ use crate::cli::EmbeddedImageCliArgs;
 use crate::cli::PdfCliArgs;
 #[cfg(any(feature = "png", feature = "jpeg"))]
 use crate::cli::RasterCliArgs;
-#[cfg(any(
-    feature = "png",
-    feature = "jpeg",
-    feature = "pdf",
-    feature = "outlined-svg"
-))]
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
 use crate::cli::RenderInputKind;
 #[cfg(feature = "svg")]
 use crate::cli::{MmdcArgs, MmdcOutputFormat, RenderCliArgs};
@@ -86,14 +81,12 @@ pub(super) fn normalize_render(
     let format = infer_native_format(args.output.as_deref(), args.options.format)?;
     #[cfg(feature = "outlined-svg")]
     let outlined_svg = args.options.graphical.outlines.svg_outlines;
-    #[cfg(any(
-        feature = "png",
-        feature = "jpeg",
-        feature = "pdf",
-        feature = "outlined-svg"
-    ))]
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
     let input_kind = resolve_input_kind(args.input_kind, &input);
-    #[cfg(feature = "outlined-svg")]
+    #[cfg(all(
+        feature = "outlined-svg",
+        any(feature = "png", feature = "jpeg", feature = "pdf")
+    ))]
     if outlined_svg && input_kind == RenderInputKind::Svg {
         return Err(CliError::InvalidInput(
             "--svg-outlines requires Mermaid input so text layout and glyph outlining share the same font context".to_owned(),
@@ -106,15 +99,6 @@ pub(super) fn normalize_render(
         args.options.graphical.svg_pipeline,
         &mut args.options.graphical.render.fonts,
     )?;
-    #[cfg(all(
-        feature = "outlined-svg",
-        not(any(feature = "png", feature = "jpeg", feature = "pdf"))
-    ))]
-    if args.input_kind == Some(RenderInputKind::Svg) {
-        return Err(CliError::InvalidInput(
-            "SVG input requires a compiled PNG, JPEG, or PDF output format".to_owned(),
-        ));
-    }
     #[cfg(all(
         feature = "svg",
         feature = "ascii",
@@ -499,12 +483,7 @@ pub(super) fn normalize_mmdc(
     })
 }
 
-#[cfg(any(
-    feature = "png",
-    feature = "jpeg",
-    feature = "pdf",
-    feature = "outlined-svg"
-))]
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
 fn resolve_input_kind(
     requested: Option<RenderInputKind>,
     input: &ResolvedInput,
@@ -515,12 +494,10 @@ fn resolve_input_kind(
             .and_then(Path::extension)
             .is_some_and(|extension| extension.eq_ignore_ascii_case("svg"))
         {
-            #[cfg(feature = "svg")]
-            {
-                return RenderInputKind::Svg;
-            }
+            RenderInputKind::Svg
+        } else {
+            RenderInputKind::Mermaid
         }
-        RenderInputKind::Mermaid
     })
 }
 

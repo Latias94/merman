@@ -157,18 +157,20 @@ fn cli_selects_the_resvg_safe_svg_pipeline() {
 }
 
 #[test]
-fn svg_only_help_does_not_offer_raw_svg_conversion() {
-    #[cfg(not(any(feature = "png", feature = "jpeg", feature = "pdf")))]
-    {
-        let exe = assert_cmd::cargo_bin!("merman-cli");
+fn render_help_exposes_raw_svg_input_only_with_a_compiled_encoder() {
+    let exe = assert_cmd::cargo_bin!("merman-cli");
+    let has_encoder = cfg!(any(feature = "png", feature = "jpeg", feature = "pdf"));
+    for help_flag in ["-h", "--help"] {
         let output = Command::new(exe)
-            .args(["render", "--help"])
+            .args(["render", help_flag])
             .output()
-            .expect("run CLI help");
-
+            .unwrap();
         assert!(output.status.success(), "stderr: {:?}", output.stderr);
-        let help = String::from_utf8(output.stdout).expect("help should be UTF-8");
-        assert!(!help.contains("--input-kind"), "{help}");
+        let help = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(help.contains("--input-kind"), has_encoder, "{help}");
+        if has_encoder {
+            assert!(help.contains("[possible values: mermaid, svg]"), "{help}");
+        }
     }
 }
 

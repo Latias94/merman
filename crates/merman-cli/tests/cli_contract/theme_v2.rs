@@ -282,17 +282,15 @@ fn check_reports_syntax_location_and_strict_contrast() {
 
 #[test]
 fn check_accepts_all_standalone_appearances_without_a_default() {
-    let output = run_with_stdin(
-        &["theme", "check", "-", "--json"],
-        r##"{
+    let document = r##"{
             "schema_version":2,
             "seed":{"accent":"#666"},
             "appearances":{
                 "light":{"seed":{"canvas":"transparent","ink":"#111"}},
                 "dark":{"seed":{"canvas":"#FFF","ink":"#111"}}
             }
-        }"##,
-    );
+        }"##;
+    let output = run_with_stdin(&["theme", "check", "-", "--json"], document);
     success(&output);
     let result = json(&output);
     let [light, dark] = result["appearances"].as_array().unwrap().as_slice() else {
@@ -304,6 +302,17 @@ fn check_accepts_all_standalone_appearances_without_a_default() {
     assert!(dark["notices"].as_array().unwrap().iter().any(|notice| {
         notice["kind"] == "appearance_polarity_mismatch" && notice["appearance"] == "dark"
     }));
+    let human = run_with_stdin(&["theme", "check", "-"], document);
+    success(&human);
+    let text = String::from_utf8(human.stdout).unwrap();
+    assert!(text.contains("Theme appearance: light") && text.contains("Theme appearance: dark"));
+    for notice in [text.as_str(), std::str::from_utf8(&output.stderr).unwrap()] {
+        assert!(notice.contains("omits default_appearance"));
+        assert!(notice.contains("--appearance <name>"));
+    }
+    let explicit = run_with_stdin(&["theme", "check", "-", "--appearance", "dark"], document);
+    success(&explicit);
+    assert!(!String::from_utf8_lossy(&explicit.stdout).contains("omits default_appearance"));
 }
 
 #[test]
@@ -522,6 +531,48 @@ fn native_theme_selection_and_background_follow_precedence() {
     );
     assert_eq!(canvas_fill(&background.stdout).as_deref(), Some("#112233"));
     assert!(canvas_fill(&transparent.stdout).is_none());
+}
+
+#[cfg(feature = "diagram-flowchart")]
+#[test]
+fn source_precedence_defers_appearance_selection_for_exported_themes() {
+    let directory = tempfile::tempdir().unwrap();
+    success(&run(
+        directory.path(),
+        &["theme", "export", "lacquer", "-o", "lacquer.json"],
+    ));
+    let source = format!("---\nconfig:\n  theme: forest\n---\n{SOURCE}");
+    let render = |theme, source| {
+        run_with_stdin_in_dir(
+            &[
+                "render",
+                "-",
+                "--theme",
+                theme,
+                "--appearance",
+                "light",
+                "--theme-precedence",
+                "source",
+            ],
+            source,
+            Some(directory.path()),
+        )
+    };
+    let preset = render("lacquer", &source);
+    let exported = render("lacquer.json", &source);
+    success(&preset);
+    success(&exported);
+    assert_eq!(preset.stdout, exported.stdout);
+    let selected = render("lacquer.json", SOURCE);
+    assert!(!selected.status.success());
+    assert!(String::from_utf8_lossy(&selected.stderr).contains("does not have a light appearance"));
+
+    for invalid in ["{", r#"{"schema_version":3,"extends":"lacquer"}"#] {
+        fs::write(directory.path().join("invalid.json"), invalid).unwrap();
+        let rejected = render("invalid.json", &source);
+        assert_eq!(exit_code(rejected.status), 2);
+        assert!(String::from_utf8_lossy(&rejected.stderr).contains("invalid theme document"));
+    }
 }
 
 #[cfg(feature = "diagram-flowchart")]

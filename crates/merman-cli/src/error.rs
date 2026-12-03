@@ -202,6 +202,11 @@ pub(crate) enum CliError {
     Render(Box<merman::RenderError>),
     #[cfg(feature = "svg")]
     #[error(
+        "{0}\nhelp: retry with --native-math-fallback source-text to show the formula source or --native-math-fallback drop to omit the formula."
+    )]
+    NativeMathFallbackRequired(Box<merman::RenderError>),
+    #[cfg(feature = "svg")]
+    #[error(
         "{source}\nhelp: set {option} or simplify the input. The reported usage is the first rejected total."
     )]
     GraphicalResourceLimit {
@@ -372,6 +377,28 @@ pub(crate) enum CliError {
         #[source]
         source: Box<CliError>,
     },
+}
+
+#[cfg(feature = "svg")]
+fn native_math_unavailable(error: &merman::RenderError) -> bool {
+    let merman::RenderError::Svg(merman::svg::RenderError::SvgPostprocess { pass, message }) =
+        error
+    else {
+        return false;
+    };
+    match pass.as_str() {
+        "prepared-math-projection" => {
+            matches!(
+                message.as_str(),
+                "browser-only math has no renderer-owned native projection"
+                    | "prepared-math occurrence is marked native-unavailable"
+            ) || message.starts_with("native projection is unavailable for ")
+        }
+        "prepared-math-terminal-receipt" => {
+            message == "prepared-math occurrence is marked native-unavailable"
+        }
+        _ => false,
+    }
 }
 
 #[cfg(feature = "markdown")]
@@ -746,6 +773,16 @@ impl CliError {
         }
     }
 
+    #[cfg(feature = "svg")]
+    pub(crate) fn with_native_math_fallback_help(self) -> Self {
+        match self {
+            Self::Render(error) if native_math_unavailable(&error) => {
+                Self::NativeMathFallbackRequired(error)
+            }
+            other => other,
+        }
+    }
+
     #[cfg(feature = "ascii")]
     pub(crate) fn ascii_resource(
         details: merman::render::ResourceLimitExceeded,
@@ -1105,7 +1142,9 @@ impl CliError {
                 _ => ErrorCategory::Content,
             },
             #[cfg(feature = "svg")]
-            Self::GraphicalResourceLimit { .. } => ErrorCategory::Content,
+            Self::GraphicalResourceLimit { .. } | Self::NativeMathFallbackRequired(_) => {
+                ErrorCategory::Content
+            }
             #[cfg(feature = "native-fonts")]
             Self::NativeFontByteLimit {
                 activity: FontBudgetActivity::Load(_),
@@ -1167,6 +1206,26 @@ pub(crate) fn safe_path(path: impl AsRef<Path>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "svg")]
+    #[test]
+    fn native_math_fallback_hint_requires_command_opt_in() {
+        let render_error = || {
+            merman::RenderError::Svg(merman::svg::RenderError::SvgPostprocess {
+                pass: "prepared-math-projection".into(),
+                message: "prepared-math occurrence is marked native-unavailable".into(),
+            })
+        };
+        let rustdoc = CliError::from(render_error()).with_graphical_limit_help();
+        assert!(!rustdoc.to_string().contains("--native-math-fallback"));
+        let render = CliError::from(render_error())
+            .with_graphical_limit_help()
+            .with_native_math_fallback_help();
+        let message = render.to_string();
+        assert!(message.contains("--native-math-fallback source-text"));
+        assert!(message.contains("--native-math-fallback drop"));
+        assert_eq!(render.exit_code(), rustdoc.exit_code());
+    }
 
     #[test]
     fn cli_error_fits_clippy_result_size_budget() {

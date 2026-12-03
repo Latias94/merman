@@ -182,6 +182,27 @@ function animatedWebp(): Buffer {
 }
 
 describe("preview SVG safety", () => {
+  it("checks viewport offsets on the same element or under overlapping selectors", () => {
+    for (const svg of [
+      '<svg><foreignObject><div style="position:absolute"></div><div style="position:relative;top:2px"></div></foreignObject></svg>',
+      '<svg><style>#a{position:absolute}#b{position:relative;top:2px}</style><g id="a"/><g id="b"/></svg>',
+      '<svg><style>.tooltip{position:absolute}</style><g class="label" style="position:relative;top:2px"/></svg>',
+      '<svg><style>span:hover{position:absolute}div.note{position:relative;top:2px}</style></svg>',
+      '<svg><style>#a:is(.one, .two), span[data-note="x,y"]{position:absolute}div#b{top:2px}</style></svg>',
+    ]) {
+      assert.doesNotThrow(() => assertSelfContainedPreviewSvg(svg));
+    }
+    for (const svg of [
+      '<svg><g style="position:absolute;top:2px"/></svg>',
+      '<svg><style>.tooltip{position:absolute}</style><g class="tooltip" style="top:2px"/></svg>',
+      '<svg><style>g{position:absolute}@media all{#label{top:2px}}</style><g id="label"/></svg>',
+      '<svg><style>#a:is(.one, .two), span[data-note="x,y"]{position:absolute}span{top:2px}</style></svg>',
+      '<svg><style>span:hover, :hover{position:absolute}div.note{top:2px}</style></svg>',
+    ]) {
+      assert.throws(() => assertSelfContainedPreviewSvg(svg), /viewport-escaping CSS/);
+    }
+  });
+
   it("accepts local inert SVG output", () => {
     assert.doesNotThrow(() =>
       assertSelfContainedPreviewSvg(
@@ -196,6 +217,17 @@ describe("preview SVG safety", () => {
         '<svg viewBox="0 0 100 50"><foreignObject width="10" height="24" overflow="visible"><div xmlns="http://www.w3.org/1999/xhtml" style="display: table-cell; white-space: nowrap; line-height: 1.5;"><span class="nodeLabel"><p>A</p></span></div></foreignObject></svg>',
       ),
     );
+  });
+
+  it("accepts HTML lists as preview labels and checks their attributes", () => {
+    const label = (content: string) => `<svg><foreignObject>${content}</foreignObject></svg>`;
+    assert.doesNotThrow(() => assertSelfContainedPreviewSvg(label('<ul class="label"><li>One<ol start="2"><li>Two</li></ol></li></ul>')));
+    for (const tag of ["ul", "ol", "li"]) {
+      assert.throws(
+        () => assertSelfContainedPreviewSvg(label(`<${tag} tabindex="0">One</${tag}>`)),
+        /interactive foreignObject attributes/,
+      );
+    }
   });
 
   it("accepts local fragment and raster data URL references", () => {

@@ -23,7 +23,7 @@ use crate::ascii::{
 };
 #[cfg(feature = "svg")]
 use crate::svg::{
-    RenderResourceLimitId, RenderResourcePolicy, ResourceLimitId, SvgOutputProfile,
+    RenderResourceLimitId, RenderResourcePolicy, ResourceLimitId, SvgOutputProfile, SvgPipeline,
     TextMeasurementPolicy,
 };
 #[cfg(any(feature = "svg", feature = "ascii"))]
@@ -114,6 +114,10 @@ pub struct RendererBuilder {
     #[cfg(feature = "svg")]
     svg_environment: Option<SvgEnvironment>,
     #[cfg(feature = "svg")]
+    svg_pipeline: Option<SvgPipeline>,
+    #[cfg(feature = "svg")]
+    background: Option<crate::theme::Color>,
+    #[cfg(feature = "svg")]
     svg_output_profile: SvgOutputProfile,
     #[cfg(feature = "svg")]
     render_resources: Option<RenderResourcePolicy>,
@@ -134,6 +138,8 @@ pub(super) struct ErgonomicDefaults {
     #[cfg(feature = "svg")]
     svg_environment: Option<Box<AssertUnwindSafe<SvgEnvironment>>>,
     #[cfg(feature = "svg")]
+    svg_pipeline: Option<AssertUnwindSafe<SvgPipeline>>,
+    #[cfg(feature = "svg")]
     svg_output_profile: SvgOutputProfile,
     #[cfg(feature = "ascii")]
     ascii: Option<Box<AsciiRequest>>,
@@ -146,6 +152,7 @@ impl ErgonomicDefaults {
         #[cfg(feature = "svg")]
         let configured = configured
             || self.svg_environment.is_some()
+            || self.svg_pipeline.is_some()
             || self.svg_output_profile != SvgOutputProfile::MermaidV12Parity;
         #[cfg(feature = "ascii")]
         let configured = configured || self.ascii.is_some();
@@ -199,6 +206,34 @@ impl RendererBuilder {
     #[cfg(feature = "svg")]
     pub fn with_svg_environment(mut self, environment: SvgEnvironment) -> Self {
         self.svg_environment = Some(environment);
+        self
+    }
+
+    /// Sets the default pipeline for SVG and SVG-backed exports.
+    /// Native exports still apply resvg-safe finalization.
+    #[cfg(feature = "svg")]
+    pub fn with_svg_pipeline(mut self, pipeline: SvgPipeline) -> Self {
+        self.svg_pipeline = Some(pipeline);
+        self
+    }
+
+    /// Installs reusable fonts for measurement and painting in the current SVG environment.
+    /// Set a custom environment first when using both methods. An explicit builder text
+    /// measurement policy takes precedence over the environment's measurement policy.
+    #[cfg(feature = "native-fonts")]
+    pub fn with_native_font_context(
+        mut self,
+        context: merman_export::NativeFontContext,
+    ) -> Result<Self, RenderError> {
+        let environment = self.svg_environment.take().unwrap_or_default();
+        self.svg_environment = Some(environment.with_native_font_context(context)?);
+        Ok(self)
+    }
+
+    /// Sets the shared graphical canvas color. A supplied target request controls its own canvas.
+    #[cfg(feature = "svg")]
+    pub fn with_background(mut self, color: crate::theme::Color) -> Self {
+        self.background = Some(color);
         self
     }
 
@@ -264,6 +299,7 @@ impl RendererBuilder {
             || self.render_resources.is_some()
             || self.text_measurement.is_some()
             || self.theme.is_some()
+            || self.background.is_some()
             || self.input_resources.is_some()
         {
             let mut environment = self.svg_environment.unwrap_or_default();
@@ -292,6 +328,9 @@ impl RendererBuilder {
             }
             if let Some(theme) = &self.theme {
                 environment.native_theme = Some(theme.clone());
+            }
+            if let Some(color) = self.background {
+                environment.background = Some(color);
             }
             Some(Box::new(AssertUnwindSafe(environment)))
         } else {
@@ -334,6 +373,8 @@ impl RendererBuilder {
                 input_resources: self.input_resources,
                 #[cfg(feature = "svg")]
                 svg_environment,
+                #[cfg(feature = "svg")]
+                svg_pipeline: self.svg_pipeline.map(AssertUnwindSafe),
                 #[cfg(feature = "svg")]
                 svg_output_profile: self.svg_output_profile,
                 #[cfg(feature = "ascii")]
@@ -417,11 +458,15 @@ impl Renderer {
 
     #[cfg(feature = "svg")]
     fn default_graphical_request(&self) -> SvgRequest {
-        self.ergonomic_defaults
-            .as_deref()
+        let defaults = self.ergonomic_defaults.as_deref();
+        let mut request = defaults
             .and_then(|defaults| defaults.svg_environment.as_deref())
             .map(|environment| SvgRequest::for_environment(environment.0.clone()))
-            .unwrap_or_default()
+            .unwrap_or_default();
+        request.pipeline = defaults
+            .and_then(|defaults| defaults.svg_pipeline.as_ref())
+            .map(|pipeline| pipeline.0.clone());
+        request
     }
 
     /// Copies the graphical environment configured on the renderer builder.
@@ -430,8 +475,8 @@ impl Renderer {
         self.default_graphical_request().into()
     }
 
-    /// Copies the SVG target used by [`Self::render_svg`], including the configured theme,
-    /// environment, and output profile. Override individual fields before calling
+    /// Copies the SVG target used by [`Self::render_svg`], including the configured environment,
+    /// pipeline, and output profile. Override individual settings before calling
     /// [`Self::render_svg_with`]. For raster or PDF requests, use [`SvgOutputProfile::MermaidV12Parity`].
     #[cfg(feature = "svg")]
     pub fn default_svg_request(&self) -> SvgRequest {
@@ -467,7 +512,7 @@ impl Renderer {
         )
     }
 
-    /// Copies the graphical environment configured on the builder into an outlined SVG request.
+    /// Copies the graphical environment and pipeline into an outlined SVG request.
     #[cfg(feature = "outlined-svg")]
     pub fn default_outlined_svg_request(&self) -> OutlinedSvgRequest {
         OutlinedSvgRequest::default().with_svg(self.default_graphical_request())
