@@ -69,6 +69,6 @@ pub use roxmltree;
 pub use fontdb;
 
 #[cfg(feature = "writer")]
-pub use writer::WriteOptions;
+pub use writer::{WriteError, WriteOptions};
 #[cfg(feature = "writer")]
 pub use xmlwriter::Indent;

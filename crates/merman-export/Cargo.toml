@@ -6,7 +6,7 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Bounded PNG, JPEG, and PDF export for terminally validated Merman SVG."
+description = "Bounded PNG, JPEG, PDF, and outlined SVG export for terminally validated Merman SVG."
 documentation = "https://docs.rs/merman-export"
 readme = "README.md"
 keywords = ["mermaid", "svg", "png", "jpeg", "pdf"]
@@ -87,6 +87,19 @@ pdf = [
     "dep:ttf-parser",
     "dep:unicase",
     "dep:usvg",
+]
+outlined-svg = [
+    "resource-metadata",
+    "dep:cssparser",
+    "dep:data-url",
+    "dep:merman-render",
+    "dep:quick-xml",
+    "dep:svgtypes",
+    "dep:thiserror",
+    "dep:ttf-parser",
+    "dep:unicase",
+    "dep:usvg",
+    "usvg/writer",
 ]
 
 [dependencies]

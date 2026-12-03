@@ -172,6 +172,8 @@ pub use render::{
     RendererBuilder, RendererBuilderError, ResourceLimitCause, ResourceLimitExceeded,
     SemanticArtifact,
 };
+#[cfg(feature = "outlined-svg")]
+pub use render::{OutlinedSvgOutput, OutlinedSvgRequest, PreparedOutlinedSvgExport};
 #[cfg(feature = "pdf")]
 pub use render::{PdfOutput, PdfRequest, PreparedPdfExport};
 #[cfg(feature = "png")]

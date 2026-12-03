@@ -2296,6 +2296,7 @@ dependencies = [
  "merman-markup",
  "merman-model",
  "merman-render",
+ "merman-resvg",
  "merman-theme-contract",
  "merman-usvg",
  "png",

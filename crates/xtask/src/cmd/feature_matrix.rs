@@ -113,6 +113,7 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
             "complete-svg",
             "complete-svg-elk",
             "native-compact",
+            "outlined-svg",
             "system-fonts",
             "experimental-system-font-query",
             "presentation",
@@ -136,6 +137,7 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
     (
         "merman-cli",
         &[
+            "outlined-svg",
             "system-fonts",
             "platform-system-font-query",
             "experimental-system-font-query",
@@ -162,6 +164,7 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
         &[
             "bundled-fonts",
             "experimental-system-font-query",
+            "outlined-svg",
             "resource-metadata",
             "system-fonts",
         ],
@@ -281,6 +284,11 @@ const FEATURE_FORWARDING_CONTRACTS: &[FeatureForwardingContract] = &[
         features: &["fixes"],
     },
     FeatureForwardingContract {
+        package: "merman",
+        dependency: "merman-export",
+        features: &["outlined-svg"],
+    },
+    FeatureForwardingContract {
         package: "merman-cli",
         dependency: "merman-analysis",
         features: &["fixes"],
@@ -354,6 +362,7 @@ const FEATURE_FORWARDING_CONTRACTS: &[FeatureForwardingContract] = &[
             "layout-shoal",
             "math",
             "native-fonts",
+            "outlined-svg",
             "pdf",
             "png",
             "svg",
@@ -1463,6 +1472,21 @@ impl FeatureGraph {
             ("merman", Vec::new(), "facade-base"),
             ("merman", vec!["svg".to_string()], "facade-svg"),
             (
+                "merman",
+                vec!["outlined-svg".to_string()],
+                "facade-outlined-svg",
+            ),
+            (
+                "merman-export",
+                vec!["outlined-svg".to_string()],
+                "outlined-svg-minimal",
+            ),
+            (
+                "merman-export",
+                vec!["outlined-svg".to_string(), "system-fonts".to_string()],
+                "outlined-svg-system-fonts",
+            ),
+            (
                 "merman-render",
                 vec![
                     "diagram-class".to_string(),
@@ -2457,6 +2481,7 @@ path = '../local crate'
         "math",
         "native-fonts",
         "network-icons",
+        "outlined-svg",
         "parallel-markdown",
         "pdf",
         "platform-system-font-default",
@@ -3747,5 +3772,33 @@ path = '../local crate'
                 .count();
             assert_eq!(owners, 1, "position {position} must belong to one shard");
         }
+    }
+
+    #[test]
+    fn outlined_svg_minimal_matrix_and_forwarding_are_enforced() {
+        let graph = workspace_feature_graph();
+        let cases = graph.build_cases(false, &[]).unwrap();
+        for (pkg, expected_features) in [
+            ("merman-export", vec!["outlined-svg"]),
+            ("merman-export", vec!["outlined-svg", "system-fonts"]),
+            ("merman", vec!["outlined-svg"]),
+        ] {
+            assert!(
+                cases.iter().any(|case| case.package == pkg
+                    && !case.default_features
+                    && case.features == expected_features),
+                "missing minimal outlined-svg build case for {pkg} with {expected_features:?}"
+            );
+        }
+        assert!(FEATURE_FORWARDING_CONTRACTS.iter().any(|contract| {
+            contract.package == "merman-cli"
+                && contract.dependency == "merman"
+                && contract.features.contains(&"outlined-svg")
+        }));
+        assert!(FEATURE_FORWARDING_CONTRACTS.iter().any(|contract| {
+            contract.package == "merman"
+                && contract.dependency == "merman-export"
+                && contract.features.contains(&"outlined-svg")
+        }));
     }
 }

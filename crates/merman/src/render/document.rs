@@ -2,17 +2,29 @@ use std::sync::Arc;
 
 use crate::theme::ThemeOutcome;
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 use merman_model::OperationControl;
 
 use super::RenderError;
 use super::evidence::RenderEvidence;
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 use super::map_export_error;
 #[cfg(feature = "pdf")]
 use super::target_admission::native_pdf_admission;
 #[cfg(any(feature = "png", feature = "jpeg"))]
 use super::target_admission::native_raster_admission;
+#[cfg(feature = "outlined-svg")]
+use super::target_admission::outlined_svg_admission;
 use super::target_admission::{
     DocumentPortabilityReport, TargetAdmissionReceipt, document_portability_report,
     document_svg_admission, enforce_portability_requirement, standalone_svg_admission,
@@ -31,7 +43,7 @@ pub struct SvgOutput {
 
 /// Completed graphical document retained as the single source for every terminal target.
 ///
-/// The document owns its sealed native SVG and frozen family/session outcomes. PNG, JPEG, and PDF
+/// The document owns its sealed native SVG and frozen family/session outcomes. Export
 /// projections reuse this exact object without repeating parsing, layout, SVG emission, or terminal
 /// finalization. Each terminal target evaluates its own portability; completing a document does not
 /// construct a standalone-SVG target result.
@@ -40,20 +52,39 @@ pub struct SvgOutput {
 #[derive(Debug, PartialEq)]
 pub struct RenderedDocument {
     layout_adaptation: Option<merman_render::LayoutAdaptationObservation>,
+    #[cfg(all(feature = "outlined-svg", feature = "layout-shoal"))]
+    shoal_layout_frame: Option<Arc<merman_render::ShoalLayoutFrame>>,
     svg: merman_render::svg::ResvgCompatibleSvg,
-    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    ))]
     theme_matte: Option<crate::theme::Color>,
+    #[cfg(feature = "outlined-svg")]
+    max_svg_bytes: Option<u64>,
     theme_outcome: Arc<ThemeOutcome>,
     evidence: Arc<RenderEvidence>,
     portability: DocumentPortabilityReport,
     #[cfg(all(
         feature = "native-fonts",
-        any(feature = "png", feature = "jpeg", feature = "pdf")
+        any(
+            feature = "png",
+            feature = "jpeg",
+            feature = "pdf",
+            feature = "outlined-svg"
+        )
     ))]
     native_fonts: Option<merman_export::NativeFontContext>,
     #[cfg(all(
         feature = "native-fonts",
-        any(feature = "png", feature = "jpeg", feature = "pdf")
+        any(
+            feature = "png",
+            feature = "jpeg",
+            feature = "pdf",
+            feature = "outlined-svg"
+        )
     ))]
     selected_native_fonts: Option<merman_export::NativeFontContext>,
 }
@@ -166,26 +197,86 @@ impl PreparedPdfExport<'_> {
     }
 }
 
+#[cfg(feature = "outlined-svg")]
+pub struct PreparedOutlinedSvgExport<'a> {
+    document: &'a RenderedDocument,
+    export: merman_export::PreparedOutlinedSvg,
+}
+
+#[cfg(feature = "outlined-svg")]
+impl PreparedOutlinedSvgExport<'_> {
+    /// Rejects SVG bytes over the given length during serialization, never exceeding the
+    /// document's `MaxSvgBytes` limit when configured.
+    pub fn with_encoded_output_limit(mut self, max_bytes: Option<u64>) -> Self {
+        let effective = match (self.document.max_svg_bytes, max_bytes) {
+            (Some(doc_limit), Some(explicit)) => Some(doc_limit.min(explicit)),
+            (Some(doc_limit), None) => Some(doc_limit),
+            (None, Some(explicit)) => Some(explicit),
+            (None, None) => None,
+        };
+        self.export = self.export.with_encoded_output_limit(effective);
+        self
+    }
+
+    pub const fn export_report(&self) -> merman_export::OutlinedSvgExportReport {
+        self.export.report()
+    }
+
+    pub fn encode(self) -> Result<OutlinedSvgOutput, RenderError> {
+        let (svg, export_report) = self.export.encode_with_report().map_err(map_export_error)?;
+        let document = self.document;
+        #[cfg(feature = "native-fonts")]
+        let explicit_fonts = document
+            .native_fonts
+            .as_ref()
+            .is_some_and(|fonts| !fonts.uses_system_fonts());
+        #[cfg(not(feature = "native-fonts"))]
+        let explicit_fonts = false;
+        let admission =
+            outlined_svg_admission(export_report, &document.portability, explicit_fonts);
+        enforce_portability_requirement(&document.evidence, &admission)?;
+        Ok(OutlinedSvgOutput {
+            layout_adaptation: document.layout_adaptation,
+            svg,
+            evidence: Arc::clone(&document.evidence),
+            theme_outcome: Arc::clone(&document.theme_outcome),
+            export_report,
+            admission,
+        })
+    }
+}
+
 impl RenderedDocument {
     /// Actual width and overflow from explicitly adapted family placement.
     pub const fn layout_adaptation(&self) -> Option<merman_render::LayoutAdaptationObservation> {
         self.layout_adaptation
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn new(
         completion: merman_render::family::FamilyRenderCompletion<
             merman_render::svg::ResvgCompatibleSvg,
         >,
         required_capabilities: Vec<merman_render::RenderCapability>,
         theme_outcome: ThemeOutcome,
-        #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))] theme_matte: Option<
-            crate::theme::Color,
-        >,
+        #[cfg(any(
+            feature = "png",
+            feature = "jpeg",
+            feature = "pdf",
+            feature = "outlined-svg"
+        ))]
+        theme_matte: Option<crate::theme::Color>,
+        #[cfg(feature = "outlined-svg")] max_svg_bytes: Option<u64>,
         #[cfg(feature = "native-fonts")] native_fonts: Option<merman_export::NativeFontContext>,
         #[cfg(feature = "native-fonts")] measurement_fallback_reason: Option<String>,
         #[cfg(all(
             feature = "native-fonts",
-            any(feature = "png", feature = "jpeg", feature = "pdf")
+            any(
+                feature = "png",
+                feature = "jpeg",
+                feature = "pdf",
+                feature = "outlined-svg"
+            )
         ))]
         selected_native_fonts: Option<merman_export::NativeFontContext>,
     ) -> Self {
@@ -199,21 +290,40 @@ impl RenderedDocument {
         let portability = document_portability_report(&svg, &evidence);
         Self {
             layout_adaptation,
+            #[cfg(all(feature = "outlined-svg", feature = "layout-shoal"))]
+            shoal_layout_frame: None,
             svg,
-            #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+            #[cfg(any(
+                feature = "png",
+                feature = "jpeg",
+                feature = "pdf",
+                feature = "outlined-svg"
+            ))]
             theme_matte: theme_matte
                 .filter(|_| theme_outcome.mode == crate::theme::ThemeMode::MermaidParity),
+            #[cfg(feature = "outlined-svg")]
+            max_svg_bytes,
             theme_outcome: Arc::new(theme_outcome),
             evidence,
             portability,
             #[cfg(all(
                 feature = "native-fonts",
-                any(feature = "png", feature = "jpeg", feature = "pdf")
+                any(
+                    feature = "png",
+                    feature = "jpeg",
+                    feature = "pdf",
+                    feature = "outlined-svg"
+                )
             ))]
             native_fonts,
             #[cfg(all(
                 feature = "native-fonts",
-                any(feature = "png", feature = "jpeg", feature = "pdf")
+                any(
+                    feature = "png",
+                    feature = "jpeg",
+                    feature = "pdf",
+                    feature = "outlined-svg"
+                )
             ))]
             selected_native_fonts,
         }
@@ -370,9 +480,62 @@ impl RenderedDocument {
         self.prepare_pdf_export(options, control)?.encode()
     }
 
+    #[cfg(feature = "outlined-svg")]
+    pub fn prepare_outlined_svg_export(
+        &self,
+        options: &merman_export::OutlinedSvgOptions,
+        control: OperationControl,
+    ) -> Result<PreparedOutlinedSvgExport<'_>, RenderError> {
+        let mut options = options.clone();
+        #[cfg(feature = "native-fonts")]
+        {
+            options.font_context =
+                self.export_font_context(options.font_context.as_ref(), &control)?;
+        }
+        if options.matte.is_none() {
+            options.matte = self.theme_matte.map(|color| color.to_string());
+        }
+        let export =
+            merman_export::prepare_outlined_svg_controlled(self.sealed_svg(), &options, control)
+                .map_err(map_export_error)?
+                .with_encoded_output_limit(self.max_svg_bytes);
+        Ok(PreparedOutlinedSvgExport {
+            document: self,
+            export,
+        })
+    }
+
+    #[cfg(feature = "outlined-svg")]
+    pub fn export_outlined_svg(
+        &self,
+        options: &merman_export::OutlinedSvgOptions,
+        control: OperationControl,
+    ) -> Result<OutlinedSvgOutput, RenderError> {
+        self.prepare_outlined_svg_export(options, control)?.encode()
+    }
+
+    #[cfg(all(feature = "outlined-svg", feature = "layout-shoal"))]
+    pub fn shoal_layout_frame(&self) -> Option<&merman_render::ShoalLayoutFrame> {
+        self.shoal_layout_frame.as_deref()
+    }
+
+    #[cfg(all(feature = "outlined-svg", feature = "layout-shoal"))]
+    pub(super) fn with_shoal_layout_frame(
+        mut self,
+        frame: Option<Arc<merman_render::ShoalLayoutFrame>>,
+    ) -> Self {
+        self.shoal_layout_frame = frame;
+        self
+    }
+
     #[cfg(all(
         feature = "native-fonts",
-        any(feature = "png", feature = "jpeg", feature = "pdf")
+        any(
+            feature = "png",
+            feature = "jpeg",
+            feature = "pdf",
+            feature = "outlined-svg"
+        )
     ))]
     fn export_font_context(
         &self,
@@ -398,7 +561,15 @@ impl RenderedDocument {
         }
         self.native_fonts
             .as_ref()
-            .map(|fonts| fonts.for_export(control))
+            .map(|fonts| {
+                if fonts.shares_operation(control) {
+                    control.terminal_checkpoint_at(merman_model::OperationPhase::Export)?;
+                    fonts.check()?;
+                    Ok(fonts.clone())
+                } else {
+                    fonts.for_export(control)
+                }
+            })
             .transpose()
             .map_err(RenderError::from)
     }
@@ -448,18 +619,6 @@ impl SvgOutput {
     /// Reports the visual defaults used to render this SVG.
     pub const fn theme_outcome(&self) -> &ThemeOutcome {
         &self.theme_outcome
-    }
-
-    #[cfg(feature = "native-fonts")]
-    pub(super) fn with_native_font_diagnostics(
-        mut self,
-        context: Option<&merman_export::NativeFontContext>,
-        measurement_fallback_reason: Option<String>,
-    ) -> Self {
-        self.evidence = self
-            .evidence
-            .with_native_font_diagnostics(context, measurement_fallback_reason);
-        self
     }
 
     /// Actual width and overflow from explicitly adapted family placement.
@@ -596,6 +755,50 @@ impl PdfOutput {
     }
 }
 
+/// Outlined SVG and the evidence for the operation that produced it.
+#[cfg(feature = "outlined-svg")]
+#[derive(Debug, Clone)]
+pub struct OutlinedSvgOutput {
+    layout_adaptation: Option<merman_render::LayoutAdaptationObservation>,
+    svg: String,
+    evidence: Arc<RenderEvidence>,
+    theme_outcome: Arc<ThemeOutcome>,
+    export_report: merman_export::OutlinedSvgExportReport,
+    admission: TargetAdmissionReceipt,
+}
+
+#[cfg(feature = "outlined-svg")]
+impl OutlinedSvgOutput {
+    pub const fn layout_adaptation(&self) -> Option<merman_render::LayoutAdaptationObservation> {
+        self.layout_adaptation
+    }
+
+    pub fn svg(&self) -> &str {
+        &self.svg
+    }
+
+    pub fn into_svg(self) -> String {
+        self.svg
+    }
+
+    pub fn evidence(&self) -> &RenderEvidence {
+        &self.evidence
+    }
+
+    pub fn theme_outcome(&self) -> &ThemeOutcome {
+        &self.theme_outcome
+    }
+
+    pub const fn export_report(&self) -> merman_export::OutlinedSvgExportReport {
+        self.export_report
+    }
+
+    pub const fn admission(&self) -> &TargetAdmissionReceipt {
+        &self.admission
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(super) fn finish_standalone_svg_target(
     svg: merman_render::svg::StandaloneSvgArtifact,
     family: merman_render::family::FamilyRenderReport,
@@ -604,9 +807,13 @@ pub(super) fn finish_standalone_svg_target(
     layout_adaptation: Option<merman_render::LayoutAdaptationObservation>,
     shoal_layout_frame: Option<Arc<merman_render::ShoalLayoutFrame>>,
     theme_outcome: ThemeOutcome,
+    #[cfg(feature = "native-fonts")] native_fonts: Option<&merman_export::NativeFontContext>,
+    #[cfg(feature = "native-fonts")] measurement_fallback_reason: Option<String>,
 ) -> Result<SvgOutput, RenderError> {
     crate::operation_runner::checkpoint(control, merman_model::OperationPhase::Postprocess)?;
     let evidence = RenderEvidence::from_family(family, required_capabilities);
+    #[cfg(feature = "native-fonts")]
+    let evidence = evidence.with_native_font_diagnostics(native_fonts, measurement_fallback_reason);
     let admission = standalone_svg_admission(&svg, &evidence);
     crate::operation_runner::checkpoint(control, merman_model::OperationPhase::Postprocess)?;
     enforce_portability_requirement(&evidence, &admission)?;

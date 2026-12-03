@@ -38,8 +38,53 @@ pub(super) fn normalize_render(
         return Err(CliError::InvalidInput(message.to_owned()));
     }
     let format = infer_native_format(args.output.as_deref(), args.options.format)?;
+    #[cfg(feature = "outlined-svg")]
+    if args.svg_outlines {
+        if format != RenderFormat::Svg {
+            return Err(CliError::InvalidInput(
+                "--svg-outlines requires --format svg".to_owned(),
+            ));
+        }
+        if !matches!(
+            args.options.graphical.svg_pipeline,
+            None | Some(crate::cli::SvgPipelineKind::ResvgSafe)
+        ) {
+            return Err(CliError::InvalidInput(
+                "--svg-outlines requires --svg-pipeline resvg-safe when a pipeline is specified"
+                    .to_owned(),
+            ));
+        }
+        #[cfg(feature = "native-fonts")]
+        {
+            if args.options.graphical.render.fonts.measurement
+                == Some(crate::cli::FontMeasurementKind::Deterministic)
+            {
+                return Err(CliError::InvalidInput(
+                    "--svg-outlines requires shared native text measurement and cannot be combined with --font-measurement deterministic"
+                        .to_owned(),
+                ));
+            }
+            if args.options.graphical.render.fonts.system == Some(crate::cli::FontSystemKind::Off)
+                && args.options.graphical.render.fonts.sources.is_empty()
+            {
+                return Err(CliError::InvalidInput(
+                    "--svg-outlines with --font-system off requires explicit fonts; provide --font-file or --font-dir"
+                        .to_owned(),
+                ));
+            }
+        }
+    }
     #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
     let input_kind = resolve_input_kind(args.input_kind, &input);
+    #[cfg(all(
+        feature = "outlined-svg",
+        any(feature = "png", feature = "jpeg", feature = "pdf")
+    ))]
+    if args.svg_outlines && input_kind == RenderInputKind::Svg {
+        return Err(CliError::InvalidInput(
+            "--svg-outlines requires Mermaid input".to_owned(),
+        ));
+    }
     #[cfg(all(
         feature = "svg",
         feature = "ascii",
@@ -91,19 +136,46 @@ pub(super) fn normalize_render(
     let destination = resolve_single_destination(args.output, &input, format);
     #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
     validate_binary_stdout(format, &destination, facts)?;
+    #[cfg(feature = "outlined-svg")]
+    let output = if args.svg_outlines {
+        ResolvedOutput::OutlinedSvg { destination }
+    } else {
+        resolved_native_output(format, destination, &args.options, facts)?
+    };
+    #[cfg(not(feature = "outlined-svg"))]
     let output = resolved_native_output(format, destination, &args.options, facts)?;
+    let graphical = args.options.graphical;
+    #[cfg(feature = "outlined-svg")]
+    let graphical = {
+        let mut graphical = graphical;
+        if args.svg_outlines {
+            graphical
+                .render
+                .fonts
+                .measurement
+                .get_or_insert(crate::cli::FontMeasurementKind::Native);
+        }
+        graphical
+    };
     #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
     let raw_svg = input_kind == RenderInputKind::Svg;
     #[cfg(feature = "native-fonts")]
-    let font_context = resolve_render_font_context(
-        &args.options.graphical.render.fonts,
-        format,
-        args.options.graphical.css_file.as_deref(),
-        #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
-        raw_svg,
-    )?;
+    let font_context = {
+        #[cfg(feature = "outlined-svg")]
+        let outlined_svg = args.svg_outlines;
+        #[cfg(not(feature = "outlined-svg"))]
+        let outlined_svg = false;
+        resolve_render_font_context(
+            &graphical.render.fonts,
+            format,
+            outlined_svg,
+            graphical.css_file.as_deref(),
+            #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+            raw_svg,
+        )?
+    };
     let common = resolve_native_common(
-        args.options.graphical,
+        graphical,
         args.operation,
         runtime_policy,
         resources,
@@ -961,6 +1033,7 @@ pub(super) fn resolve_render_options(
 fn resolve_render_font_context(
     args: &crate::cli::FontCliArgs,
     format: RenderFormat,
+    outlined_svg: bool,
     css_file: Option<&Path>,
     #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))] raw_svg: bool,
 ) -> Result<ResolvedFontContext, CliError> {
@@ -985,13 +1058,24 @@ fn resolve_render_font_context(
         );
         return Ok(ResolvedFontContext::RawSvg { use_system });
     }
-    resolve_mermaid_font_context(args, format, css_file, false)
+    resolve_mermaid_font_context_inner(args, format, outlined_svg, css_file, false)
 }
 
 #[cfg(feature = "native-fonts")]
 pub(crate) fn resolve_mermaid_font_context(
     args: &crate::cli::FontCliArgs,
     format: RenderFormat,
+    css_file: Option<&Path>,
+    mmdc_compat: bool,
+) -> Result<ResolvedFontContext, CliError> {
+    resolve_mermaid_font_context_inner(args, format, false, css_file, mmdc_compat)
+}
+
+#[cfg(feature = "native-fonts")]
+fn resolve_mermaid_font_context_inner(
+    args: &crate::cli::FontCliArgs,
+    format: RenderFormat,
+    outlined_svg: bool,
     css_file: Option<&Path>,
     mmdc_compat: bool,
 ) -> Result<ResolvedFontContext, CliError> {
@@ -1008,7 +1092,7 @@ pub(crate) fn resolve_mermaid_font_context(
         };
     }
 
-    let svg_output = format == RenderFormat::Svg;
+    let svg_output = format == RenderFormat::Svg && !outlined_svg;
     let explicit = !args.sources.is_empty();
     let automatic = !svg_output && !explicit && args.measurement.is_none();
     let requested_system = args.system.filter(|kind| *kind != FontSystemKind::Off);

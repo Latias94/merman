@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 mod clippath;
-mod converter;
+pub(crate) mod converter;
 mod filter;
 mod image;
 mod marker;
@@ -21,7 +21,10 @@ mod text;
 #[cfg(feature = "text")]
 pub use image::ImageHrefPolicy;
 pub use image::{ImageHrefDataResolverFn, ImageHrefResolver, ImageHrefStringResolverFn};
-pub use options::{DEFAULT_MAX_DEPTH, Options};
+pub use options::{
+    DEFAULT_MAX_DEPTH, DEFAULT_MAX_EMBEDDED_IMAGE_BYTES, DEFAULT_MAX_SVGZ_BYTES,
+    DEFAULT_MAX_TOTAL_EMBEDDED_IMAGE_BYTES, Options,
+};
 #[cfg(feature = "writer")]
 pub(crate) use svgtree::{AId, EId};
 
@@ -84,6 +87,15 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+impl Error {
+    pub(crate) fn is_limit_exceeded(&self) -> bool {
+        matches!(
+            self,
+            Self::ElementsLimitReached | Self::ParsingFailed(roxmltree::Error::NodesLimitReached)
+        )
+    }
+}
+
 pub(crate) trait OptionLog {
     fn log_none<F: FnOnce()>(self, f: F) -> Self;
 }
@@ -103,37 +115,42 @@ impl crate::Tree {
     ///
     /// Can contain an SVG string or a gzip compressed data.
     pub fn from_data(data: &[u8], opt: &Options) -> Result<Self, Error> {
-        Self::parse_data_with(data, |text| Self::from_str(text, opt))
-    }
-
-    fn parse_data_with(
-        data: &[u8],
-        parse: impl FnOnce(&str) -> Result<Self, Error>,
-    ) -> Result<Self, Error> {
-        if data.starts_with(&[0x1f, 0x8b]) {
-            #[cfg(feature = "svgz")]
-            {
-                let data = decompress_svgz(data)?;
-                let text = std::str::from_utf8(&data).map_err(|_| Error::NotAnUtf8Str)?;
-                parse(text)
-            }
-
-            #[cfg(not(feature = "svgz"))]
-            Err(Error::SvgzFeatureNotEnabled)
-        } else {
-            let text = std::str::from_utf8(data).map_err(|_| Error::NotAnUtf8Str)?;
-            parse(text)
-        }
+        let decoded = decode_svg_data(data, opt.max_svgz_bytes)?;
+        let text = std::str::from_utf8(&decoded).map_err(|_| Error::NotAnUtf8Str)?;
+        Self::from_str(text, opt)
     }
 
     /// Similar to the `from_data` method, except that it ignores all `image` elements linking to
     /// external files, as required by the SVG specification when SVG files are loaded
     /// for `<image href="..." />` tags.
     pub fn from_data_nested(data: &[u8], opt: &Options) -> Result<Self, Error> {
+        if opt.max_depth == 0 {
+            return Err(Error::ElementsLimitReached);
+        }
         Self::from_data(data, &Self::nested_options(opt))
     }
 
-    fn nested_options<'a>(opt: &'a Options) -> Options<'a> {
+    pub(crate) fn from_str_with_budget(
+        text: &str,
+        opt: &Options,
+        embedded_image_bytes: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        #[cfg(feature = "text")] builtin_data_only_images: bool,
+    ) -> Result<Self, Error> {
+        let doc = parse_document(text, opt)?;
+        let mut cache = converter::Cache::new(
+            &doc,
+            #[cfg(feature = "text")]
+            opt.fontdb.clone(),
+        );
+        cache.embedded_image_bytes = embedded_image_bytes;
+        #[cfg(feature = "text")]
+        {
+            cache.builtin_data_only_images = builtin_data_only_images;
+        }
+        converter::convert_doc_with_cache(&mut cache, opt)
+    }
+
+    pub(crate) fn nested_options<'a>(opt: &'a Options) -> Options<'a> {
         Options {
             resources_dir: None,
             dpi: opt.dpi,
@@ -180,7 +197,10 @@ impl crate::Tree {
                     .as_ref()
                     .map(|select| Box::new(select) as crate::FontInstanceFallbackFn<'_>),
             },
-            max_depth: opt.max_depth,
+            max_depth: opt.max_depth.saturating_sub(1),
+            max_svgz_bytes: opt.max_svgz_bytes,
+            max_embedded_image_bytes: opt.max_embedded_image_bytes,
+            max_total_embedded_image_bytes: opt.max_total_embedded_image_bytes,
             ..Options::default()
         }
     }
@@ -212,7 +232,13 @@ impl crate::Tree {
             configure.take()?(&mut options).then_some(options)
         };
         let session = converter::TextFontSession::new(&initialize);
-        let tree = Self::from_str_with_session(text, opt, &session, images)?;
+        let tree = Self::from_str_with_session(
+            text,
+            opt,
+            &session,
+            images,
+            std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        )?;
         Ok((!session.declined()).then_some(tree))
     }
 
@@ -222,10 +248,12 @@ impl crate::Tree {
         opt: &Options,
         session: &converter::TextFontSession,
         images: ImageHrefPolicy,
+        embedded_image_bytes: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     ) -> Result<Self, Error> {
         let doc = parse_document(text, opt)?;
         let mut cache = converter::Cache::new(&doc, opt.fontdb.clone());
         cache.text_font_session = Some((session, images));
+        cache.embedded_image_bytes = embedded_image_bytes;
         converter::convert_doc_with_cache(&mut cache, opt)
     }
 
@@ -278,16 +306,46 @@ fn parse_document<'input>(
     )?)
 }
 
-/// Decompresses an SVGZ file.
+fn decode_svg_data(
+    data: &[u8],
+    max_svgz_bytes: usize,
+) -> Result<std::borrow::Cow<'_, [u8]>, Error> {
+    if !data.starts_with(&[0x1f, 0x8b]) {
+        return Ok(std::borrow::Cow::Borrowed(data));
+    }
+    #[cfg(feature = "svgz")]
+    {
+        decompress_svgz_limited(data, max_svgz_bytes).map(std::borrow::Cow::Owned)
+    }
+    #[cfg(not(feature = "svgz"))]
+    {
+        let _ = max_svgz_bytes;
+        Err(Error::SvgzFeatureNotEnabled)
+    }
+}
+
+/// Decompresses an SVGZ file up to [`DEFAULT_MAX_SVGZ_BYTES`].
 #[cfg(feature = "svgz")]
 pub fn decompress_svgz(data: &[u8]) -> Result<Vec<u8>, Error> {
+    decompress_svgz_limited(data, DEFAULT_MAX_SVGZ_BYTES)
+}
+
+/// Decompresses an SVGZ file while enforcing an upper bound on uncompressed bytes.
+#[cfg(feature = "svgz")]
+pub fn decompress_svgz_limited(data: &[u8], max_bytes: usize) -> Result<Vec<u8>, Error> {
     use std::io::Read;
 
-    let mut decoder = flate2::read::GzDecoder::new(data);
-    let mut decoded = Vec::with_capacity(data.len() * 2);
-    decoder
+    let decoder = flate2::read::GzDecoder::new(data);
+    let limit = (max_bytes as u64).saturating_add(1);
+    let mut limited = decoder.take(limit);
+    let initial_cap = data.len().saturating_mul(2).min(max_bytes).min(64 * 1024);
+    let mut decoded = Vec::with_capacity(initial_cap);
+    limited
         .read_to_end(&mut decoded)
         .map_err(|_| Error::MalformedGZip)?;
+    if decoded.len() > max_bytes {
+        return Err(Error::ElementsLimitReached);
+    }
     Ok(decoded)
 }
 

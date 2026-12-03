@@ -8,6 +8,7 @@ use merman_render_core::{
         GridLineHops, GridPaint,
         routing::paint::{GridPaintedEdge, grid_line_hop_overrides},
     },
+    html::html_label_overflow_attr,
     resources::OperationWorkMeter,
     svg_edge_parity::{
         curve::{CurveGeometry, curve_geometry},
@@ -207,9 +208,10 @@ pub(super) fn write_labels(
                 };
                 let _ = write!(
                     out,
-                    r#"<foreignObject width="{}" height="{}"><div xmlns="http://www.w3.org/1999/xhtml" style="display: {display}; white-space: {whitespace}; line-height: 1.5; max-width: {}px; text-align: center;"#,
+                    r#"<foreignObject width="{}" height="{}"{}><div xmlns="http://www.w3.org/1999/xhtml" style="display: {display}; white-space: {whitespace}; line-height: 1.5; max-width: {}px; text-align: center;"#,
                     fmt(label.width),
                     fmt(label.height),
+                    html_label_overflow_attr(true, label.width, label.height),
                     fmt(*wrapping_width),
                 );
                 if wraps {

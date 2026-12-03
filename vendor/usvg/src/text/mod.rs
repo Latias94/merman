@@ -352,9 +352,13 @@ impl std::fmt::Debug for FontResolver<'_> {
 ///    is not based on the outlines of a glyph, but instead the glyph metrics as well
 ///    as decoration spans).
 /// 2. We convert all of the positioned glyphs into outlines.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn convert(
     text: &mut Text,
     options: &crate::Options,
+    resource_options: &crate::Options,
+    embedded_image_bytes: &Arc<std::sync::atomic::AtomicUsize>,
+    limit_exceeded: &mut bool,
     fonts: &mut cache::FontCache,
     probe_end_anchor: bool,
     omissions: &mut crate::TextFontOmissions,
@@ -369,6 +373,9 @@ pub(crate) fn convert(
         text.rendering_mode,
         text.abs_transform,
         &text.layouted,
+        resource_options,
+        embedded_image_bytes,
+        limit_exceeded,
         fonts,
     )?;
     text.flattened = Box::new(group);
@@ -383,6 +390,9 @@ pub(crate) fn convert(
             text.rendering_mode,
             text.abs_transform,
             &end.spans,
+            resource_options,
+            embedded_image_bytes,
+            limit_exceeded,
             fonts,
         )?;
         stroke_bbox.transform(text.abs_transform)?;

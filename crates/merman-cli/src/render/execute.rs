@@ -277,6 +277,51 @@ fn execute_graphical_with_pipeline(
                 (PreparedGraphicalOutput::Svg, merman::RenderOutput::Svg(None)) => {
                     Err(CliError::NoDiagram)
                 }
+                #[cfg(feature = "outlined-svg")]
+                (
+                    PreparedGraphicalOutput::OutlinedSvg { options },
+                    merman::RenderOutput::Document(Some(document)),
+                ) => {
+                    permit.reserve_phase(prepared.admission.outlined_svg_weight(), control)?;
+                    let export = document
+                        .prepare_outlined_svg_export(options, control.clone())?
+                        .with_encoded_output_limit(prepared.admission.encoded_output_limit());
+                    let report = export.export_report();
+                    report_fallback_css_residual(
+                        prepared.quiet,
+                        report.fallback_css_residual,
+                        stderr,
+                    );
+                    report_export_font_resolution(prepared.quiet, report.fonts, stderr);
+                    let output = export.encode()?;
+                    crate::theme::report_outcome(
+                        output.theme_outcome(),
+                        prepared.quiet,
+                        chart,
+                        stderr,
+                    );
+                    #[cfg(feature = "layout-shoal")]
+                    let preview_frame =
+                        match (&prepared.preview_frame_out, document.shoal_layout_frame()) {
+                            (Some(path), Some(frame)) => super::preview_frame::encode(frame)?
+                                .map(|bytes| (path.clone(), bytes)),
+                            _ => None,
+                        };
+                    Ok(MaterializedArtifact {
+                        payload: ArtifactPayload::Svg(output.into_svg()),
+                        #[cfg(feature = "layout-shoal")]
+                        preview_frame,
+                        #[cfg(feature = "markdown")]
+                        title: None,
+                        #[cfg(feature = "markdown")]
+                        desc: None,
+                    })
+                }
+                #[cfg(feature = "outlined-svg")]
+                (
+                    PreparedGraphicalOutput::OutlinedSvg { .. },
+                    merman::RenderOutput::Document(None),
+                ) => Err(CliError::NoDiagram),
                 #[cfg(feature = "png")]
                 (
                     PreparedGraphicalOutput::Png { options },
@@ -532,6 +577,10 @@ fn execute_raw_svg(
         PreparedGraphicalOutput::Svg => Err(CliError::InvalidOutput(
             "SVG output entered the encoded backend".to_string(),
         )),
+        #[cfg(feature = "outlined-svg")]
+        PreparedGraphicalOutput::OutlinedSvg { .. } => Err(CliError::InvalidOutput(
+            "--svg-outlines requires Mermaid input".to_owned(),
+        )),
         #[cfg(feature = "png")]
         PreparedGraphicalOutput::Png { options } => {
             let prepared_raster = prepare_raw_svg_raster(&svg, options, fonts, control)?
@@ -692,7 +741,12 @@ fn report_fallback_css_residual(quiet: bool, residual: bool, stderr: &SharedWrit
     }
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 fn report_export_font_resolution(
     quiet: bool,
     fonts: merman::svg::export::ExportFontPlan,

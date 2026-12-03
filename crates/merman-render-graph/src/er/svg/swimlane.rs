@@ -156,7 +156,7 @@ pub(super) fn render_cluster(
             r#"<foreignObject width="{}" height="{}"{}><div xmlns="http://www.w3.org/1999/xhtml" style="display: table-cell; white-space: nowrap; line-height: 1.5; max-width: {}px; text-align: center;"><span class="nodeLabel" {}>{}</span></div></foreignObject>"#,
             fmt(width),
             fmt(height),
-            html_label_overflow_attr(context.allow_html_label_overflow, width, height),
+            html_label_overflow_attr(true, width, height),
             fmt(geometry.width),
             text_attr,
             prepared.fragment(),
@@ -366,7 +366,7 @@ pub(super) fn write_relationship_label_rect(
         label,
         label_id,
         (context.translate_x, context.translate_y),
-        context.allow_html_label_overflow,
+        true,
     )
 }
 

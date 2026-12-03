@@ -51,6 +51,9 @@ pub enum ExportError {
     PdfConvert(String),
     #[error("invalid PDF page paint color")]
     InvalidPdfPagePaint,
+    #[cfg(feature = "outlined-svg")]
+    #[error("invalid outlined SVG matte background color")]
+    InvalidOutlinedSvgMatte,
     #[error("retained font catalog and host font-source policy have no usable source")]
     FontSourceUnavailable,
     #[error("embedded image resource limit exceeded: {limit_name} is {actual}, maximum is {max}")]
@@ -416,11 +419,10 @@ pub type Result<T> = std::result::Result<T, ExportError>;
 
 pub const MAX_ENCODED_OUTPUT_BYTES_RESOURCE_LIMIT_ID: &str = "max_encoded_output_bytes";
 
-pub(super) fn check_encoded_output_bytes(bytes: &[u8], max: Option<u64>) -> Result<()> {
+pub(super) fn check_encoded_output_len(actual: u64, max: Option<u64>) -> Result<()> {
     let Some(max) = max else {
         return Ok(());
     };
-    let actual = bytes.len() as u64;
     if actual > max {
         return Err(ExportError::ResourceLimitTerminal {
             limit_id: MAX_ENCODED_OUTPUT_BYTES_RESOURCE_LIMIT_ID,
@@ -430,6 +432,11 @@ pub(super) fn check_encoded_output_bytes(bytes: &[u8], max: Option<u64>) -> Resu
         });
     }
     Ok(())
+}
+
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+pub(super) fn check_encoded_output_bytes(bytes: &[u8], max: Option<u64>) -> Result<()> {
+    check_encoded_output_len(bytes.len() as u64, max)
 }
 
 pub(super) fn export_checkpoint(control: &OperationControl) -> Result<()> {

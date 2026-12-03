@@ -24,7 +24,12 @@ use merman_model::{
 use merman_ascii::{
     AsciiError, AsciiOutput, AsciiRenderOptions, AsciiResourcePolicy, AsciiViewportPolicy,
 };
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 use merman_export::ExportError;
 #[cfg(feature = "svg")]
 mod document;
@@ -44,6 +49,8 @@ pub use document::PreparedPngExport;
 pub use document::RasterOutput;
 #[cfg(feature = "svg")]
 use document::finish_standalone_svg_target;
+#[cfg(feature = "outlined-svg")]
+pub use document::{OutlinedSvgOutput, PreparedOutlinedSvgExport};
 #[cfg(feature = "pdf")]
 pub use document::{PdfOutput, PreparedPdfExport};
 #[cfg(feature = "svg")]
@@ -193,7 +200,12 @@ pub enum RenderError {
     #[cfg(feature = "ascii")]
     #[error(transparent)]
     Ascii(AsciiError),
-    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    ))]
     #[error(transparent)]
     Export(ExportError),
     #[error("render target is not available in this feature configuration: {0}")]
@@ -391,7 +403,12 @@ impl ResourceLimitExceeded {
         }
     }
 
-    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    ))]
     fn from_export(
         details: merman_export::ExportResourceLimitDetails,
         provenance: OperationResourceProvenance,
@@ -457,7 +474,12 @@ fn map_ascii_error(error: AsciiError) -> RenderError {
     RenderError::from(error)
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 impl From<ExportError> for RenderError {
     fn from(error: ExportError) -> Self {
         match error.into_operation_terminal() {
@@ -475,7 +497,12 @@ impl From<ExportError> for RenderError {
     }
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 fn map_export_error(error: ExportError) -> RenderError {
     RenderError::from(error)
 }
@@ -516,6 +543,8 @@ pub enum RenderTarget {
     Jpeg(JpegRequest),
     #[cfg(feature = "pdf")]
     Pdf(PdfRequest),
+    #[cfg(feature = "outlined-svg")]
+    OutlinedSvg(OutlinedSvgRequest),
 }
 
 impl RenderTarget {
@@ -534,6 +563,8 @@ impl RenderTarget {
             Self::Jpeg(request) => Some(&mut request.svg),
             #[cfg(feature = "pdf")]
             Self::Pdf(request) => Some(&mut request.svg),
+            #[cfg(feature = "outlined-svg")]
+            Self::OutlinedSvg(request) => Some(&mut request.svg),
             _ => None,
         }
     }
@@ -564,6 +595,14 @@ impl RenderTarget {
                     &mut request.options.font_context,
                 )?;
                 Ok(Self::Pdf(request))
+            }
+            #[cfg(feature = "outlined-svg")]
+            Self::OutlinedSvg(mut request) => {
+                normalize_binary_font_context(
+                    &mut request.svg.environment,
+                    &mut request.options.font_context,
+                )?;
+                Ok(Self::OutlinedSvg(request))
             }
             other => Ok(other),
         }
@@ -625,6 +664,11 @@ impl RenderTarget {
                 activate(&mut request.svg.environment, control);
                 Self::Pdf(request)
             }
+            #[cfg(feature = "outlined-svg")]
+            Self::OutlinedSvg(mut request) => {
+                activate(&mut request.svg.environment, control);
+                Self::OutlinedSvg(request)
+            }
             other => other,
         }
     }
@@ -644,6 +688,8 @@ impl RenderTarget {
             Self::Jpeg(request) => &mut request.svg,
             #[cfg(feature = "pdf")]
             Self::Pdf(request) => &mut request.svg,
+            #[cfg(feature = "outlined-svg")]
+            Self::OutlinedSvg(request) => &mut request.svg,
             _ => return None,
         };
         request.environment.native_fonts.as_ref()?;
@@ -678,13 +724,20 @@ impl RenderTarget {
             Self::Jpeg(request) => Some(input_policy(&request.svg)),
             #[cfg(feature = "pdf")]
             Self::Pdf(request) => Some(input_policy(&request.svg)),
+            #[cfg(feature = "outlined-svg")]
+            Self::OutlinedSvg(request) => Some(input_policy(&request.svg)),
         }
     }
 }
 
 #[cfg(all(
     feature = "native-fonts",
-    any(feature = "png", feature = "jpeg", feature = "pdf")
+    any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    )
 ))]
 fn normalize_binary_font_context(
     environment: &mut SvgEnvironment,
@@ -905,6 +958,13 @@ pub struct PdfRequest {
     pub options: merman_export::PdfOptions,
 }
 
+#[cfg(feature = "outlined-svg")]
+#[derive(Debug, Clone, Default)]
+pub struct OutlinedSvgRequest {
+    pub svg: SvgRequest,
+    pub options: merman_export::OutlinedSvgOptions,
+}
+
 /// One source-to-target request. The control is cloneable so a host can retain a handle and cancel
 /// the synchronous worker from another task or thread.
 #[derive(Debug, Clone)]
@@ -1004,6 +1064,15 @@ impl<'a> RenderRequest<'a> {
         Self::new(source, RenderTarget::Pdf(request), control)
     }
 
+    #[cfg(feature = "outlined-svg")]
+    pub fn outlined_svg(
+        source: &'a str,
+        control: OperationControl,
+        request: OutlinedSvgRequest,
+    ) -> Self {
+        Self::new(source, RenderTarget::OutlinedSvg(request), control)
+    }
+
     pub fn with_parse_options(mut self, parse_options: ParseOptions) -> Self {
         self.parse_options = Some(parse_options);
         self
@@ -1061,6 +1130,8 @@ pub enum RenderOutput {
     Jpeg(Option<RasterOutput>),
     #[cfg(feature = "pdf")]
     Pdf(Option<PdfOutput>),
+    #[cfg(feature = "outlined-svg")]
+    OutlinedSvg(Option<OutlinedSvgOutput>),
 }
 
 /// Long-lived renderer defaults and host-independent engine configuration.
@@ -1772,6 +1843,8 @@ impl PresentationArtifact {
             RenderTarget::Jpeg(request) => &request.svg,
             #[cfg(feature = "pdf")]
             RenderTarget::Pdf(request) => &request.svg,
+            #[cfg(feature = "outlined-svg")]
+            RenderTarget::OutlinedSvg(request) => &request.svg,
             _ => return Ok(()),
         };
         if request.output_profile == SvgOutputProfile::NativeCompact {
@@ -1848,6 +1921,10 @@ impl PresentationArtifact {
             }
             #[cfg(feature = "pdf")]
             RenderTarget::Pdf(request) => render_pdf_target(self, request).map(RenderOutput::Pdf),
+            #[cfg(feature = "outlined-svg")]
+            RenderTarget::OutlinedSvg(request) => {
+                render_outlined_svg_target(self, request).map(RenderOutput::OutlinedSvg)
+            }
         }
     }
 }
@@ -1876,6 +1953,8 @@ impl RenderOutput {
             RenderTarget::Jpeg(_) => Self::Jpeg(None),
             #[cfg(feature = "pdf")]
             RenderTarget::Pdf(_) => Self::Pdf(None),
+            #[cfg(feature = "outlined-svg")]
+            RenderTarget::OutlinedSvg(_) => Self::OutlinedSvg(None),
         }
     }
 }
@@ -1903,15 +1982,14 @@ fn render_svg_target(
         layout_adaptation,
         shoal_layout_frame,
         theme_outcome,
+        #[cfg(feature = "native-fonts")]
+        request.environment.native_fonts.as_ref(),
+        #[cfg(feature = "native-fonts")]
+        request.environment.native_font_fallback_reason.clone(),
     );
     #[cfg(feature = "native-fonts")]
     request.environment.check_native_fonts()?;
     let output = output?;
-    #[cfg(feature = "native-fonts")]
-    let output = output.with_native_font_diagnostics(
-        request.environment.native_fonts.as_ref(),
-        request.environment.native_font_fallback_reason,
-    );
     Ok(Some(output))
 }
 
@@ -1925,8 +2003,19 @@ fn render_svg_data_target(
     let (rendered, operation, _) =
         prepare_rendered_family_svg(semantic, &request, crate::svg::SvgGeneration::Full, false)?;
     let finalized = rendered.finalize_standalone(request.pipeline.as_ref())?;
+    #[cfg(feature = "native-fonts")]
+    let explicit_fixed_native_fonts = request.environment.native_font_fallback_reason.is_none()
+        && request
+            .environment
+            .native_fonts
+            .as_ref()
+            .is_some_and(|context| !context.uses_system_fonts());
+    #[cfg(not(feature = "native-fonts"))]
+    let explicit_fixed_native_fonts = false;
+    let has_host_measurements = finalized.has_host_measurements() && !explicit_fixed_native_fonts;
     let result = finish_standalone_svg_data(
         finalized,
+        has_host_measurements,
         request.environment.theme_portability_requirement(),
         &operation.control,
     );
@@ -1938,6 +2027,7 @@ fn render_svg_data_target(
 #[cfg(feature = "svg")]
 fn finish_standalone_svg_data(
     finalized: merman_render::family::RenderedStandaloneSvg,
+    has_host_measurements: bool,
     requirement: ThemePortabilityRequirement,
     control: &OperationControl,
 ) -> Result<String, RenderError> {
@@ -1946,7 +2036,7 @@ fn finish_standalone_svg_data(
         Some(target_admission::standalone_svg_admission_from_summary(
             finalized.artifact(),
             finalized.family_id(),
-            finalized.has_host_measurements(),
+            has_host_measurements,
         ))
     } else {
         None
@@ -2066,10 +2156,17 @@ fn prepare_document_target(
 ) -> Result<(RenderedDocument, OperationExecution), RenderError> {
     #[cfg(feature = "native-fonts")]
     request.environment.check_native_fonts()?;
-    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    ))]
     let theme_matte = mermaid_theme_matte(semantic.metadata(), &request.environment);
     let (rendered, operation, theme_outcome) =
         prepare_rendered_family_svg(semantic, &request, default_generation, true)?;
+    #[cfg(all(feature = "outlined-svg", feature = "layout-shoal"))]
+    let shoal_layout_frame = rendered.shoal_layout_frame();
     let required_capabilities = rendered.required_capabilities().to_vec();
     let pipeline = request
         .pipeline
@@ -2082,26 +2179,51 @@ fn prepare_document_target(
     request.environment.check_native_fonts()?;
     let completion = sealed?.into_completion();
     crate::operation_runner::checkpoint(&operation.control, OperationPhase::Postprocess)?;
+    #[cfg(feature = "outlined-svg")]
+    let max_svg_bytes = request
+        .environment
+        .resource_policy()
+        .value(merman_render::resources::ResourceLimitId::MaxSvgBytes)
+        .map(|limit| limit as u64);
     let document = RenderedDocument::new(
         completion,
         required_capabilities,
         theme_outcome,
-        #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+        #[cfg(any(
+            feature = "png",
+            feature = "jpeg",
+            feature = "pdf",
+            feature = "outlined-svg"
+        ))]
         theme_matte,
+        #[cfg(feature = "outlined-svg")]
+        max_svg_bytes,
         #[cfg(feature = "native-fonts")]
         request.environment.native_fonts,
         #[cfg(feature = "native-fonts")]
         request.environment.native_font_fallback_reason,
         #[cfg(all(
             feature = "native-fonts",
-            any(feature = "png", feature = "jpeg", feature = "pdf")
+            any(
+                feature = "png",
+                feature = "jpeg",
+                feature = "pdf",
+                feature = "outlined-svg"
+            )
         ))]
         request.environment.selected_native_fonts,
     );
+    #[cfg(all(feature = "outlined-svg", feature = "layout-shoal"))]
+    let document = document.with_shoal_layout_frame(shoal_layout_frame);
     Ok((document, operation))
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 fn mermaid_theme_matte(
     metadata: &merman_model::presentation::PresentationMetadata,
     environment: &SvgEnvironment,
@@ -2344,11 +2466,32 @@ fn render_pdf_target(
         .map(Some)
 }
 
+#[cfg(feature = "outlined-svg")]
+fn render_outlined_svg_target(
+    semantic: PresentationArtifact,
+    mut request: OutlinedSvgRequest,
+) -> Result<Option<OutlinedSvgOutput>, RenderError> {
+    request
+        .svg
+        .environment
+        .set_export_backdrop(request.options.matte.as_deref(), None);
+    let (document, operation) =
+        prepare_document_target(semantic, request.svg, crate::svg::SvgGeneration::Static)?;
+    document
+        .export_outlined_svg(&request.options, operation.control)
+        .map(Some)
+}
+
 #[cfg(all(test, feature = "svg"))]
 mod tests {
     use super::RenderError;
 
-    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    ))]
     #[test]
     fn mermaid_matte_uses_trimmed_visible_backgrounds() {
         use merman_model::presentation::{PresentationConfig, PresentationMetadata};
@@ -2508,7 +2651,12 @@ mod tests {
 
     #[cfg(all(
         feature = "native-fonts",
-        any(feature = "png", feature = "jpeg", feature = "pdf")
+        any(
+            feature = "png",
+            feature = "jpeg",
+            feature = "pdf",
+            feature = "outlined-svg"
+        )
     ))]
     #[test]
     fn export_native_font_operation_errors_map_to_canonical_render_terminals() {

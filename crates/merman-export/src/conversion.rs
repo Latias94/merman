@@ -226,6 +226,7 @@ fn check_svg_conversion_limit(
     })
 }
 
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
 pub(super) fn directional_filter_transforms_supported(
     root: &usvg::Group,
     control: &OperationControl,

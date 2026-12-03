@@ -223,7 +223,7 @@ impl BackendAdmission {
         Ok(admission)
     }
 
-    #[cfg(feature = "ascii")]
+    #[cfg(any(feature = "ascii", feature = "outlined-svg"))]
     fn exclusive_unmeasured(resources: &ResolvedResourcePolicy) -> Result<Self, CliError> {
         let ledger = resources.checked_scheduling_weight();
         let weight = ledger.max().ok_or_else(|| {
@@ -306,9 +306,28 @@ impl BackendAdmission {
         self.budget.maximum().is_some()
     }
 
-    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    ))]
     pub(super) fn encoded_output_limit(&self) -> Option<u64> {
         self.budget.maximum()
+    }
+
+    #[cfg(feature = "outlined-svg")]
+    pub(super) fn for_outlined_svg(resources: &ResolvedResourcePolicy) -> Result<Self, CliError> {
+        if resources.batch().scheduling_weight_bytes.is_some() {
+            Self::exclusive_unmeasured(resources)
+        } else {
+            Self::unbounded(resources)
+        }
+    }
+
+    #[cfg(feature = "outlined-svg")]
+    pub(super) fn outlined_svg_weight(&self) -> u64 {
+        self.weight
     }
 
     pub(super) fn initial_parse_weight(&self, source_bytes: usize) -> Result<u64, CliError> {

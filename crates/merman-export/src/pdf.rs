@@ -429,7 +429,7 @@ fn prepare_pdf_on_backend_stack(
         font_context,
     } = parse_svg_tree(
         source,
-        svg_usvg_options(metadata),
+        svg_usvg_options(&metadata, options.embedded_image_limit),
         fonts,
         options.conversion_limits,
         control,

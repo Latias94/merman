@@ -207,7 +207,6 @@ struct ErSubgraphRenderContext<'a> {
     data_look: &'a str,
     uses_canonical_routes: bool,
     layered_titles: bool,
-    allow_html_label_overflow: bool,
     use_html_labels: bool,
     measurer: &'a dyn text::TextMeasurer,
     label_style: &'a text::TextStyle,
@@ -323,11 +322,12 @@ fn render_er_subgraph_cluster(
             let constrained = title_width >= width;
             let _ = write!(
                 out,
-                r#"<g class="cluster-label" transform="translate({}, {})"><foreignObject width="{}" height="{}"><div xmlns="http://www.w3.org/1999/xhtml" style="display: {}; white-space: {}; line-height: 1.5; max-width: {}px; text-align: center;"#,
+                r#"<g class="cluster-label" transform="translate({}, {})"><foreignObject width="{}" height="{}"{}><div xmlns="http://www.w3.org/1999/xhtml" style="display: {}; white-space: {}; line-height: 1.5; max-width: {}px; text-align: center;"#,
                 fmt(title_x - title_width / 2.0),
                 fmt(top + cluster.title_margin_top),
                 fmt(title_width),
                 fmt(title_height),
+                html_label_overflow_attr(true, title_width, title_height),
                 if constrained { "table" } else { "table-cell" },
                 if constrained {
                     "break-spaces"
@@ -355,11 +355,7 @@ fn render_er_subgraph_cluster(
                 fmt(-title_height / 2.0),
                 fmt(title_width),
                 fmt(title_height),
-                html_label_overflow_attr(
-                    context.allow_html_label_overflow,
-                    title_width,
-                    title_height
-                ),
+                html_label_overflow_attr(true, title_width, title_height),
                 text_style_attr,
                 prepared.fragment(),
             );
@@ -780,7 +776,6 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
     #[cfg(not(feature = "layout-layered"))]
     let is_layered_layout = false;
     let label_rect_nodes = is_swimlane_layout || is_grid_layout;
-    let allow_html_label_overflow = uses_canonical_routes || is_swimlane_layout;
     let rounded_layout = is_elk_layout || is_swimlane_layout;
     let route_kind = if uses_canonical_routes {
         ErSvgRouteKind::Canonical
@@ -1047,7 +1042,6 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
         data_look,
         uses_canonical_routes,
         layered_titles: is_layered_layout,
-        allow_html_label_overflow,
         use_html_labels: edge_html_labels,
         measurer,
         label_style: &label_style,
@@ -1739,7 +1733,7 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
                         r#"<foreignObject width="{}" height="{}"{}>"#,
                         fmt(w),
                         fmt(h),
-                        html_label_overflow_attr(allow_html_label_overflow, w, h),
+                        html_label_overflow_attr(true, w, h),
                     );
                     let constrained = prepared_relationship
                         .is_some_and(ErPreparedRelationshipLabel::html_is_constrained);
@@ -2065,7 +2059,7 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
                     title_style_attr,
                     fmt(lw),
                     fmt(lh),
-                    html_label_overflow_attr(allow_html_label_overflow, lw, lh),
+                    html_label_overflow_attr(true, lw, lh),
                 );
                 measure.label.emit_html_div(
                     &mut out,
@@ -2439,7 +2433,7 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
                 title_style_attr,
                 fmt(name_w),
                 fmt(line_h),
-                html_label_overflow_attr(allow_html_label_overflow, name_w, line_h),
+                html_label_overflow_attr(true, name_w, line_h),
             );
             measure
                 .label
@@ -2506,7 +2500,7 @@ pub fn render_er_diagram_svg_model_with_title_cutouts(
                         r#"<foreignObject width="{}" height="{}"{}>"#,
                         fmt(width),
                         fmt(height),
-                        html_label_overflow_attr(allow_html_label_overflow, width, height),
+                        html_label_overflow_attr(true, width, height),
                     );
                     label.emit_html_div(
                         &mut out,

@@ -5,6 +5,7 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NativeFontDiagnostics {
     identity: String,
+    uses_system_fonts: bool,
     selected_faces: Vec<String>,
     measurement_fallback_reason: Option<String>,
 }
@@ -14,6 +15,11 @@ impl NativeFontDiagnostics {
     /// Context policy and initially admitted bytes, not a cross-process font fingerprint.
     pub fn identity(&self) -> &str {
         &self.identity
+    }
+
+    /// Whether the active native font context was authorized to discover host system fonts.
+    pub const fn uses_system_fonts(&self) -> bool {
+        self.uses_system_fonts
     }
 
     /// Faces used by successful native shaping probes, reported as `PostScriptName#N`.
@@ -72,6 +78,7 @@ impl RenderEvidence {
     ) -> Self {
         self.native_font_diagnostics = context.map(|context| NativeFontDiagnostics {
             identity: context.identity().to_owned(),
+            uses_system_fonts: context.uses_system_fonts(),
             selected_faces: context.selected_faces(),
             measurement_fallback_reason,
         });

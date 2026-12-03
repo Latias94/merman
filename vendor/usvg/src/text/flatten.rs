@@ -41,11 +41,15 @@ fn push_outline_paths(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn flatten(
     id: String,
     mode: TextRendering,
     abs_transform: Transform,
     spans: &[layout::Span],
+    resource_options: &crate::Options,
+    embedded_image_bytes: &Arc<std::sync::atomic::AtomicUsize>,
+    limit_exceeded: &mut bool,
     fonts: &mut FontCache,
 ) -> Option<(Group, NonZeroRect)> {
     let mut new_children = vec![];
@@ -76,8 +80,11 @@ pub(crate) fn flatten(
         let variations = &span.variations;
 
         for glyph in &span.positioned_glyphs {
+            if *limit_exceeded {
+                return None;
+            }
             // A (best-effort conversion of a) COLR glyph.
-            if let Some(tree) = fonts.colr(glyph.font, glyph.id, variations) {
+            if let Some(tree) = fonts.colr(glyph.font, glyph.id, variations, resource_options) {
                 push_outline_paths(
                     span,
                     &mut span_builder,
@@ -96,7 +103,13 @@ pub(crate) fn flatten(
                 new_children.push(Node::Group(Box::new(group)));
             }
             // An SVG glyph. Will return the usvg node containing the glyph descriptions.
-            else if let Some(node) = fonts.svg(glyph.font, glyph.id) {
+            else if let Some(node) = fonts.svg(
+                glyph.font,
+                glyph.id,
+                resource_options,
+                embedded_image_bytes,
+                limit_exceeded,
+            ) {
                 push_outline_paths(
                     span,
                     &mut span_builder,
@@ -112,6 +125,8 @@ pub(crate) fn flatten(
                 group.children.push(node);
 
                 new_children.push(Node::Group(Box::new(group)));
+            } else if *limit_exceeded {
+                return None;
             }
             // A bitmap glyph.
             else if let Some(img) = fonts.raster(glyph.font, glyph.id) {

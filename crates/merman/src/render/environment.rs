@@ -10,7 +10,12 @@ use super::RenderError;
 
 #[cfg(all(
     feature = "native-fonts",
-    any(feature = "png", feature = "jpeg", feature = "pdf")
+    any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    )
 ))]
 pub(super) enum NativeFontMeasurementState {
     Default,
@@ -19,7 +24,12 @@ pub(super) enum NativeFontMeasurementState {
 
 #[cfg(all(
     feature = "native-fonts",
-    any(feature = "png", feature = "jpeg", feature = "pdf")
+    any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    )
 ))]
 pub(super) fn resolve_native_font_context(
     measuring: Option<&merman_export::NativeFontContext>,
@@ -61,7 +71,12 @@ pub struct SvgEnvironment {
     backend: BackendRenderEnvironment,
     pub(super) native_theme: Option<crate::theme::ThemeSelection>,
     pub(super) background: Option<crate::theme::Color>,
-    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    ))]
     export_backdrop: Option<crate::theme::Color>,
     #[cfg(feature = "native-fonts")]
     pub(super) native_render_config: Option<merman_render::theme::NativeRenderConfig>,
@@ -78,7 +93,12 @@ pub struct SvgEnvironment {
     pub(super) native_font_fallback_reason: Option<String>,
     #[cfg(all(
         feature = "native-fonts",
-        any(feature = "png", feature = "jpeg", feature = "pdf")
+        any(
+            feature = "png",
+            feature = "jpeg",
+            feature = "pdf",
+            feature = "outlined-svg"
+        )
     ))]
     pub(super) text_measurement_is_default: bool,
 }
@@ -89,7 +109,12 @@ impl SvgEnvironment {
         Self {
             native_theme: None,
             background: None,
-            #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+            #[cfg(any(
+                feature = "png",
+                feature = "jpeg",
+                feature = "pdf",
+                feature = "outlined-svg"
+            ))]
             export_backdrop: None,
             #[cfg(feature = "native-fonts")]
             native_render_config: None,
@@ -103,7 +128,12 @@ impl SvgEnvironment {
             native_font_fallback_reason: None,
             #[cfg(all(
                 feature = "native-fonts",
-                any(feature = "png", feature = "jpeg", feature = "pdf")
+                any(
+                    feature = "png",
+                    feature = "jpeg",
+                    feature = "pdf",
+                    feature = "outlined-svg"
+                )
             ))]
             text_measurement_is_default: true,
             backend: BackendRenderEnvironment::deterministic(),
@@ -113,7 +143,12 @@ impl SvgEnvironment {
 
     /// Supplies the destination paint for labels rendered before a separate export step.
     #[doc(hidden)]
-    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    ))]
     pub fn set_export_backdrop(
         &mut self,
         paint: Option<&str>,
@@ -137,7 +172,12 @@ impl SvgEnvironment {
             self.selected_native_fonts = None;
             self.allow_native_font_fallback = false;
             self.native_font_fallback_reason = None;
-            #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+            #[cfg(any(
+                feature = "png",
+                feature = "jpeg",
+                feature = "pdf",
+                feature = "outlined-svg"
+            ))]
             {
                 self.text_measurement_is_default = false;
             }
@@ -346,7 +386,12 @@ impl SvgEnvironment {
                 Some(native) => {
                     #[cfg(feature = "native-fonts")]
                     let native = native.with_render_config(self.native_render_config.clone());
-                    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+                    #[cfg(any(
+                        feature = "png",
+                        feature = "jpeg",
+                        feature = "pdf",
+                        feature = "outlined-svg"
+                    ))]
                     let native = match self.export_backdrop {
                         Some(backdrop) => native.with_export_backdrop(backdrop),
                         None => native,

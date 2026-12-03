@@ -11,6 +11,15 @@ use crate::{ImageHrefResolver, ImageRendering, ShapeRendering, Size, TextRenderi
 /// The default nesting limit when parsing.
 pub const DEFAULT_MAX_DEPTH: u32 = 1024;
 
+/// Default maximum uncompressed size in bytes accepted for SVGZ and OpenType SVG glyph payloads.
+pub const DEFAULT_MAX_SVGZ_BYTES: usize = 16 * 1024 * 1024;
+
+/// Default maximum decoded size in bytes accepted for a single embedded data-URL image.
+pub const DEFAULT_MAX_EMBEDDED_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Default maximum aggregate decoded bytes accepted across embedded images and OpenType SVG glyphs.
+pub const DEFAULT_MAX_TOTAL_EMBEDDED_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+
 /// Processing options.
 #[derive(Debug)]
 pub struct Options<'a> {
@@ -109,6 +118,24 @@ pub struct Options<'a> {
     /// The maximum nesting allowed while parsing. If this limit is exceeded,
     /// the parser will return an error.
     pub max_depth: u32,
+
+    /// Maximum uncompressed bytes accepted when decoding SVGZ or OpenType `SVG ` glyph payloads.
+    ///
+    /// Default: `DEFAULT_MAX_SVGZ_BYTES` (16 MiB)
+    pub max_svgz_bytes: usize,
+
+    /// Maximum decoded bytes accepted for one embedded data-URL image or OpenType `SVG ` glyph.
+    ///
+    /// Default: `Some(DEFAULT_MAX_EMBEDDED_IMAGE_BYTES)` (16 MiB)
+    pub max_embedded_image_bytes: Option<usize>,
+
+    /// Maximum aggregate decoded bytes accepted across embedded data-URL images and OpenType `SVG ` glyphs.
+    ///
+    /// The built-in image resolver shares this budget across nested documents. For embedded
+    /// SVGZ images, the budget includes the expansion even if the decoded SVG is invalid.
+    ///
+    /// Default: `Some(DEFAULT_MAX_TOTAL_EMBEDDED_IMAGE_BYTES)` (32 MiB)
+    pub max_total_embedded_image_bytes: Option<usize>,
 }
 
 #[cfg(feature = "text")]
@@ -159,6 +186,9 @@ impl Default for Options<'_> {
             fontdb: Arc::new(fontdb::Database::new()),
             style_sheet: None,
             max_depth: DEFAULT_MAX_DEPTH,
+            max_svgz_bytes: DEFAULT_MAX_SVGZ_BYTES,
+            max_embedded_image_bytes: Some(DEFAULT_MAX_EMBEDDED_IMAGE_BYTES),
+            max_total_embedded_image_bytes: Some(DEFAULT_MAX_TOTAL_EMBEDDED_IMAGE_BYTES),
         }
     }
 }

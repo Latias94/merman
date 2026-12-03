@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[cfg(feature = "text")]
 use fontdb::Database;
@@ -74,6 +75,9 @@ pub struct Cache<'a> {
     image_index: usize,
 
     pub(crate) limit_exceeded: bool,
+    pub(crate) embedded_image_bytes: Arc<AtomicUsize>,
+    #[cfg(feature = "text")]
+    pub(super) builtin_data_only_images: bool,
     conversion_work: usize,
     conversion_depth: u32,
     resource_depth: u32,
@@ -143,10 +147,21 @@ impl<'a> Cache<'a> {
             image_index: 0,
 
             limit_exceeded: false,
+            embedded_image_bytes: Arc::new(AtomicUsize::new(0)),
+            #[cfg(feature = "text")]
+            builtin_data_only_images: false,
             conversion_work: 0,
             conversion_depth: 0,
             resource_depth: 0,
         }
+    }
+
+    pub(crate) fn charge_embedded_image_bytes(&mut self, additional: usize, opt: &Options) -> bool {
+        if !charge_embedded_image_budget(&self.embedded_image_bytes, additional, opt) {
+            self.limit_exceeded = true;
+            return false;
+        }
+        true
     }
 
     const MAX_CONVERSION_WORK: usize = 1_000_000;
@@ -428,6 +443,29 @@ impl SvgColorExt for svgtypes::Color {
             Color::new_rgb(self.red, self.green, self.blue),
             Opacity::new_u8(self.alpha),
         )
+    }
+}
+
+pub(crate) fn charge_embedded_image_budget(
+    counter: &AtomicUsize,
+    additional: usize,
+    opt: &Options,
+) -> bool {
+    let Some(max_total) = opt.max_total_embedded_image_bytes else {
+        return true;
+    };
+    let mut current = counter.load(Ordering::Relaxed);
+    loop {
+        let Some(next) = current.checked_add(additional) else {
+            return false;
+        };
+        if next > max_total {
+            return false;
+        }
+        match counter.compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed) {
+            Ok(_) => return true,
+            Err(observed) => current = observed,
+        }
     }
 }
 

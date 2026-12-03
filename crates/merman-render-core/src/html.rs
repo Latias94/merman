@@ -10,8 +10,14 @@ use crate::resources::{OperationWorkError, OperationWorkMeter, ResourceLimitPhas
 /// Let measured HTML labels paint glyph overhangs in browsers and static exports.
 pub const HTML_LABEL_FOREIGN_OBJECT_OVERFLOW_ATTR: &str = r#" style="overflow: visible;""#;
 
-pub fn html_label_overflow_attr(uses_shoal: bool, width: f64, height: f64) -> &'static str {
-    if uses_shoal && width > 0.0 && height > 0.0 {
+/// Returns whether a label viewport still has positive area after canonical SVG number formatting.
+pub fn html_label_has_positive_area(width: f64, height: f64) -> bool {
+    crate::number_format::canonicalize_number(width) > 0.0
+        && crate::number_format::canonicalize_number(height) > 0.0
+}
+
+pub fn html_label_overflow_attr(allow_overflow: bool, width: f64, height: f64) -> &'static str {
+    if allow_overflow && html_label_has_positive_area(width, height) {
         HTML_LABEL_FOREIGN_OBJECT_OVERFLOW_ATTR
     } else {
         ""
@@ -513,5 +519,18 @@ mod tests {
         };
         assert_eq!(error.limit, "max_svg_bytes");
         assert_eq!(meter.projected_svg_bytes(), 0);
+    }
+
+    #[test]
+    fn html_label_overflow_matches_canonical_formatted_area() {
+        assert_eq!(
+            html_label_overflow_attr(true, 12.0, 24.0),
+            HTML_LABEL_FOREIGN_OBJECT_OVERFLOW_ATTR
+        );
+        assert_eq!(html_label_overflow_attr(false, 12.0, 24.0), "");
+        assert_eq!(html_label_overflow_attr(true, 0.0, 24.0), "");
+        assert_eq!(html_label_overflow_attr(true, 0.0000005, 24.0), "");
+        assert_eq!(html_label_overflow_attr(true, 12.0, 0.0000005), "");
+        assert_eq!(html_label_overflow_attr(true, f64::NAN, 24.0), "");
     }
 }

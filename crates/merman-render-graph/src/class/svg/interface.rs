@@ -110,7 +110,7 @@ pub(super) fn render_class_interface_node<O: SvgOutput>(
             r#"<foreignObject width="{}" height="{}"{}><div xmlns="http://www.w3.org/1999/xhtml" style="{}"><span class="nodeLabel">"#,
             fmt(fo_w),
             fmt(fo_h),
-            html_label_overflow_attr(ctx.uses_canonical_routes, fo_w, fo_h),
+            html_label_overflow_attr(true, fo_w, fo_h),
             class_html_div_style(fo_w, ctx.wrapping_width as i64),
         );
         if let Some(math) = ctx.prepared_math {

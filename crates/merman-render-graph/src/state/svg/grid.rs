@@ -301,7 +301,7 @@ pub(super) fn write_labels(out: &mut impl SvgOutput, ctx: &StateRenderCtx<'_>) -
         let scoped_id = format!("{}-{id}", ctx.diagram_id);
         prepared
             .terminal
-            .write(out, label, &scoped_id, (0.0, 0.0), false)?;
+            .write(out, label, &scoped_id, (0.0, 0.0), true)?;
         if compatibility.native_edge_label_paint.is_some() {
             out.push_str("</g>");
             out.checkpoint()?;

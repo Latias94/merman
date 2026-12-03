@@ -229,7 +229,7 @@ pub(super) fn render_class_note_node<O: SvgOutput>(
             fmt(label_y),
             fmt(label_w),
             fmt(label_h),
-            html_label_overflow_attr(ctx.uses_canonical_routes, label_w, label_h),
+            html_label_overflow_attr(true, label_w, label_h),
             escape_attr_display(&note_div_style),
         );
         super::label::open_class_note_label(out, note_label_style);

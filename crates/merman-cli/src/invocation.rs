@@ -315,6 +315,8 @@ pub(crate) enum ResolvedOutput {
         destination: ResolvedDestination,
         pipeline: Option<crate::cli::SvgPipelineKind>,
     },
+    #[cfg(feature = "outlined-svg")]
+    OutlinedSvg { destination: ResolvedDestination },
     #[cfg(feature = "ascii")]
     Text(Box<ResolvedTextOutput>),
     #[cfg(feature = "png")]
@@ -344,6 +346,8 @@ impl ResolvedOutput {
         match self {
             #[cfg(feature = "svg")]
             Self::Svg { destination, .. } => destination,
+            #[cfg(feature = "outlined-svg")]
+            Self::OutlinedSvg { destination } => destination,
             #[cfg(feature = "ascii")]
             Self::Text(text) => &text.destination,
             #[cfg(feature = "png")]
@@ -360,6 +364,8 @@ impl ResolvedOutput {
         match self {
             #[cfg(feature = "svg")]
             Self::Svg { .. } => RenderFormat::Svg,
+            #[cfg(feature = "outlined-svg")]
+            Self::OutlinedSvg { .. } => RenderFormat::Svg,
             #[cfg(feature = "ascii")]
             Self::Text(_) => {
                 unreachable!("batch normalization rejects ASCII and Unicode output")

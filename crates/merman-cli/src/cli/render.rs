@@ -20,6 +20,11 @@ pub(crate) struct RenderArgs {
     )]
     pub(crate) output: Option<PathBuf>,
 
+    /// Convert text to vector outlines for font-independent SVG display.
+    #[cfg(feature = "outlined-svg")]
+    #[arg(long, help_heading = "SVG output")]
+    pub(crate) svg_outlines: bool,
+
     /// Fit Shoal or Kanban placement toward --width in CSS pixels when supported (experimental).
     #[cfg(all(
         feature = "svg",

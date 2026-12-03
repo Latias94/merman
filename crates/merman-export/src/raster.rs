@@ -508,12 +508,12 @@ fn prepare_raster_on_backend_stack(
         font_context,
     } = parse_svg_tree(
         svg.as_str(),
-        svg_usvg_options(root_metadata),
+        svg_usvg_options(&root_metadata, options.embedded_image_limit),
         fonts,
         options.conversion_limits,
         control,
     )?;
-    let (geometry, translate_min_to_origin) = raster_geometry_for_svg(root_metadata, &tree);
+    let (geometry, translate_min_to_origin) = raster_geometry_for_svg(&root_metadata, &tree);
     let fallback_css_residual = svg.finalization_report().fallback_css_residual();
     let directional_filter_transform_residual =
         !directional_filter_transforms_supported(tree.root(), control)?;
