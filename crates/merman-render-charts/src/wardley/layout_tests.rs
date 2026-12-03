@@ -28,6 +28,70 @@ fn layout_wardley_diagram_typed(
 }
 
 #[test]
+fn wardley_rejects_invalid_canvas_and_sizes() {
+    let model = WardleyDiagramModel::default();
+    for (field, value) in [
+        ("width", -1.0),
+        ("width", 1e308),
+        ("padding", -1.0),
+        ("padding", 1e308),
+        ("padding", 400.0),
+        ("nodeRadius", 1e308),
+        ("axisFontSize", -2.0),
+    ] {
+        let config = json!({"wardley-beta": { (field): value }});
+        let result =
+            layout_wardley_diagram_typed(&model, None, &config, &PrimitiveProbe::default());
+        assert!(
+            matches!(result, Err(Error::InvalidModel { .. })),
+            "{field}={value}"
+        );
+    }
+    let config = json!({"wardley-beta": {"width": "Infinity", "axisFontSize": "NaN"}});
+    let layout = layout_wardley_diagram_typed(&model, None, &config, &PrimitiveProbe::default())
+        .expect("non-finite strings use the numeric defaults");
+    assert_eq!(layout.width, 900.0);
+    assert_eq!(layout.axes.x_label.font_size, 12.0);
+}
+
+#[test]
+fn wardley_rejects_overflowing_trend_vectors() {
+    let model = WardleyDiagramModel {
+        nodes: vec![node("origin", 50.0, 50.0)],
+        trends: vec![WardleyTrend {
+            node_id: "origin".into(),
+            target_x: 1.8e307,
+            target_y: 2.8e307,
+        }],
+        ..Default::default()
+    };
+    let result = layout_wardley_diagram_typed(&model, None, &json!({}), &PrimitiveProbe::default());
+    assert!(
+        matches!(result, Err(Error::InvalidModel { message }) if message.contains("trend distance"))
+    );
+}
+
+#[test]
+fn wardley_accepts_signed_label_offsets_and_checks_the_resulting_position() {
+    let model = WardleyDiagramModel {
+        nodes: vec![node("Node", 100.0, 50.0)],
+        ..Default::default()
+    };
+    let measurer = PrimitiveProbe::default();
+    let config = json!({"wardley-beta": {"nodeLabelOffset": -8.0}});
+    let layout = layout_wardley_diagram_typed(&model, None, &config, &measurer).unwrap();
+    let node = &layout.nodes[0];
+    assert_eq!(node.label_layout.x, node.position.x - 8.0);
+    assert_eq!(node.label_layout.y, node.position.y + 8.0);
+
+    let config = json!({"wardley-beta": {"width": 3e38, "nodeLabelOffset": 5e37}});
+    let result = layout_wardley_diagram_typed(&model, None, &config, &measurer);
+    assert!(
+        matches!(result, Err(Error::InvalidModel { message }) if message.contains("automatic node label position"))
+    );
+}
+
+#[test]
 fn annotation_number_admission_rejects_nan_before_numeric_sorting() {
     let model = WardleyDiagramModel {
         annotations: vec![WardleyAnnotation {
@@ -135,8 +199,8 @@ fn config_size_and_title_precedence_are_resolved_before_svg() {
     model.nodes.push(node("configured", 50.0, 50.0));
     let config = json!({
         "wardley-beta": {
-            "width": 1000,
-            "height": 700,
+            "width": 1e39,
+            "height": 1e39,
             "padding": 40,
             "nodeRadius": 10,
             "nodeLabelOffset": 12,
@@ -233,6 +297,24 @@ fn stages_use_complete_custom_boundaries_or_equal_distribution() {
     assert_close(equal_layout.stages[0].end_x, 316.0);
     assert_close(equal_layout.stages[1].end_x, 584.0);
     assert_close(equal_layout.stages[2].end_x, 852.0);
+}
+
+#[test]
+fn stages_follow_authored_boundaries_in_order() {
+    let model = WardleyDiagramModel {
+        axes: WardleyAxes {
+            stages: vec!["A".into(), "B".into(), "C".into()],
+            stage_boundaries: vec![0.8, 0.4, 1.0],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let layout = layout_wardley_diagram_typed(&model, None, &json!({}), &PrimitiveProbe::default())
+        .expect("authored boundaries need not increase");
+    let stage = &layout.stages[1];
+    assert_close(stage.start_x, 691.2);
+    assert_close(stage.end_x, 369.6);
+    assert_close(stage.label.x, 530.4);
 }
 
 #[test]
@@ -391,7 +473,7 @@ fn nonfinite_link_endpoints_are_rejected_instead_of_serializing_nan() {
     let error = layout_wardley_diagram_typed(&model, None, &json!({}), &PrimitiveProbe::default())
         .expect_err("non-finite link endpoints must fail");
     assert!(matches!(error, Error::InvalidModel { message }
-        if message == "wardley link `a` -> `b` has non-finite projected endpoints"));
+        if message.contains("Wardley projected point")));
 }
 
 #[test]

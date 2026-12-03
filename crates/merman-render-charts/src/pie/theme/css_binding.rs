@@ -8,6 +8,8 @@ use merman_render_core::mermaid_style::{
 };
 use merman_render_core::text::TextStyle;
 
+use crate::geometry_limits::invalid_literal_length;
+
 #[derive(Debug, Clone, Copy)]
 pub enum PieTextRole {
     Title,
@@ -112,13 +114,21 @@ impl PieMermaidCss {
             config_css_number_or_string(effective_config, &["themeVariables", key])
                 .unwrap_or_else(|| fallback.to_owned())
         };
+        let stroke_width = |key| {
+            let css = value(key, "2px");
+            if invalid_literal_length(&css) {
+                "2px".to_owned()
+            } else {
+                css
+            }
+        };
         Self {
             inherited_font_size_px,
             slice_stroke: value("pieStrokeColor", "black"),
-            slice_stroke_width: value("pieStrokeWidth", "2px"),
+            slice_stroke_width: stroke_width("pieStrokeWidth"),
             slice_opacity: value("pieOpacity", "0.7"),
             outer_stroke: value("pieOuterStrokeColor", "black"),
-            outer_stroke_width: value("pieOuterStrokeWidth", "2px"),
+            outer_stroke_width: stroke_width("pieOuterStrokeWidth"),
             outer_stroke_width_number: super::super::config::pie_outer_stroke_width(
                 effective_config,
             ),

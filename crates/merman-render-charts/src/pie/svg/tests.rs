@@ -1,7 +1,10 @@
 use merman_model::family::DiagramFamilyId;
 use merman_render_core::{
-    Bounds, resources::RenderResourcePolicy, root_svg, svg_css::SvgDiagramIdProjection,
-    text::DeterministicTextMeasurer,
+    Bounds,
+    resources::RenderResourcePolicy,
+    root_svg,
+    svg_css::SvgDiagramIdProjection,
+    text::{DeterministicTextMeasurer, TextMeasurer, TextMetrics, TextStyle},
 };
 
 use super::root::{EMPTY_PIE_HEIGHT, EMPTY_PIE_WIDTH, empty_pie_root_viewport_fallback};
@@ -43,6 +46,119 @@ fn pie_slice_fill_preserves_a_quoted_paint_reference() {
     let doc = roxmltree::Document::parse(&svg).unwrap();
     let slice = doc.descendants().find(|node| node.has_tag_name("path"));
     assert_eq!(slice.and_then(|node| node.attribute("fill")), Some(fill));
+}
+
+#[test]
+fn pie_guards_invalid_strokes_and_label_positions() {
+    let model = PieDiagramModel {
+        sections: vec![merman_model::families::pie::PieSection {
+            label: "Section".to_owned(),
+            value: 1.0,
+        }],
+        ..Default::default()
+    };
+    let measurer = DeterministicTextMeasurer::default();
+    for stroke in [
+        serde_json::json!(-500),
+        serde_json::json!("-500px"),
+        serde_json::json!("-0.5px"),
+        serde_json::json!("-0.5px;"),
+        serde_json::json!("1e37in"),
+        serde_json::json!("Infinity"),
+        serde_json::json!(1e308),
+    ] {
+        let config = serde_json::json!({"themeVariables": {
+            "pieOuterStrokeWidth": stroke,
+            "pieStrokeWidth": stroke,
+        }, "pie": {"textPosition": "NaN"}});
+        let plan = PieThemePlan::baseline(&model, &config);
+        let css = plan.mermaid_style().css_binding();
+        let layout =
+            layout_pie_diagram_typed_with_paint_plan(&model, None, &config, &plan, &measurer)
+                .unwrap();
+        assert_eq!(css.slice_stroke_width, "2px");
+        assert_eq!(css.outer_stroke_width, "2px");
+        assert_eq!(layout.outer_radius, 186.0);
+        assert_eq!(layout.slices[0].text_y, 185.0 * 0.75);
+    }
+    for text_position in [1e308, -1e308] {
+        let config = serde_json::json!({"pie": {"textPosition": text_position}});
+        let plan = PieThemePlan::baseline(&model, &config);
+        let result =
+            layout_pie_diagram_typed_with_paint_plan(&model, None, &config, &plan, &measurer);
+        assert!(
+            matches!(result, Err(merman_render_core::Error::InvalidModel { message }) if message.contains("textPosition"))
+        );
+    }
+}
+
+#[test]
+fn pie_rejects_unrepresentable_measured_title_and_legend_widths() {
+    struct FixedWidthText(f64);
+
+    impl TextMeasurer for FixedWidthText {
+        fn measure(&self, _: &str, _: &TextStyle) -> TextMetrics {
+            TextMetrics {
+                width: self.0,
+                height: 10.0,
+                line_count: 1,
+            }
+        }
+    }
+
+    let config = serde_json::json!({});
+    for (model, field) in [
+        (
+            PieDiagramModel {
+                title: Some("Title".into()),
+                ..Default::default()
+            },
+            "Pie title",
+        ),
+        (
+            PieDiagramModel {
+                sections: vec![merman_model::families::pie::PieSection {
+                    label: "Legend".into(),
+                    value: 1.0,
+                }],
+                ..Default::default()
+            },
+            "Pie legend",
+        ),
+    ] {
+        let plan = PieThemePlan::baseline(&model, &config);
+        let result = layout_pie_diagram_typed_with_paint_plan(
+            &model,
+            None,
+            &config,
+            &plan,
+            &FixedWidthText(1e39),
+        );
+        assert!(
+            matches!(result, Err(merman_render_core::Error::InvalidModel { message }) if message.contains(field)),
+            "expected invalid geometry for {field}"
+        );
+    }
+
+    let model = PieDiagramModel {
+        title: Some("Title".into()),
+        sections: vec![merman_model::families::pie::PieSection {
+            label: "Legend".into(),
+            value: 1.0,
+        }],
+        ..Default::default()
+    };
+    let plan = PieThemePlan::baseline(&model, &config);
+    let result = layout_pie_diagram_typed_with_paint_plan(
+        &model,
+        None,
+        &config,
+        &plan,
+        &FixedWidthText(3e38),
+    );
+    assert!(
+        matches!(result, Err(merman_render_core::Error::InvalidModel { message }) if message.contains("Pie viewBox"))
+    );
 }
 
 #[test]

@@ -7,6 +7,8 @@ use merman_render_core::config::{config_bool, config_f64_or};
 use merman_render_core::{Error, Result};
 use serde_json::Value;
 
+use crate::geometry_limits::{nonnegative_svg_number, require_geometry, svg_number};
+
 use super::model::{
     WardleyAnnotationLayout, WardleyAnnotationPointLayout, WardleyAnnotationsBoxLayout,
     WardleyArrowDirection, WardleyArrowLayout, WardleyAxesLayout, WardleyCircleLayout,
@@ -132,6 +134,18 @@ impl WardleySettings {
             use_max_width: config_bool(wardley, &["useMaxWidth"]).unwrap_or(DEFAULT_USE_MAX_WIDTH),
         }
     }
+
+    fn validate(&self) -> Result<()> {
+        for (field, value) in [
+            ("Wardley padding", self.padding),
+            ("Wardley nodeRadius", self.node_radius),
+            ("Wardley axisFontSize", self.axis_font_size),
+        ] {
+            require_geometry(nonnegative_svg_number(value), field)?;
+        }
+        require_geometry(svg_number(self.label_font_size), "Wardley labelFontSize")?;
+        Ok(())
+    }
 }
 
 fn text_layout(
@@ -227,7 +241,7 @@ fn build_stages(
     settings: WardleySettings,
     height: f64,
     chart_width: f64,
-) -> Vec<WardleyStageLayout> {
+) -> Result<Vec<WardleyStageLayout>> {
     let stages: Vec<String> = if model.axes.stages.is_empty() {
         DEFAULT_STAGES
             .iter()
@@ -255,7 +269,11 @@ fn build_stages(
             };
             let start_x = settings.padding + start * chart_width;
             let end_x = settings.padding + end * chart_width;
-            WardleyStageLayout {
+            require_geometry(
+                svg_number(start_x) && svg_number(end_x),
+                "Wardley stage boundaries",
+            )?;
+            Ok(WardleyStageLayout {
                 name: name.clone(),
                 start_x,
                 end_x,
@@ -263,7 +281,7 @@ fn build_stages(
                     name,
                     (start_x + end_x) / 2.0,
                     height - settings.padding / 1.5,
-                    settings.axis_font_size - 2.0,
+                    (settings.axis_font_size - 2.0).max(0.0),
                     WardleyFontWeight::Normal,
                     WardleyTextAnchor::Middle,
                     None,
@@ -274,7 +292,7 @@ fn build_stages(
                     x2: start_x,
                     y2: height - settings.padding,
                 }),
-            }
+            })
         })
         .collect()
 }
@@ -469,7 +487,7 @@ pub(super) fn build_annotations_box(
     font_size: f64,
     mut measure_annotation: impl FnMut(&str, f64, WardleyAnnotationMeasurement) -> f64,
     position_box: impl FnOnce(f64, f64) -> WardleyPointLayout,
-) -> WardleyAnnotationsBoxLayout {
+) -> Result<WardleyAnnotationsBoxLayout> {
     let padding = 10.0;
     let line_height = font_size + 5.0;
     let mut sorted_annotations: Vec<_> = annotations
@@ -491,7 +509,7 @@ pub(super) fn build_annotations_box(
     });
 
     if sorted_annotations.is_empty() {
-        return WardleyAnnotationsBoxLayout {
+        return Ok(WardleyAnnotationsBoxLayout {
             rect: None,
             lines: Vec::new(),
             padding,
@@ -499,7 +517,7 @@ pub(super) fn build_annotations_box(
             font_size,
             max_text_width: 0.0,
             max_text_height: 0.0,
-        };
+        });
     }
 
     let line_texts: Vec<String> = sorted_annotations
@@ -515,22 +533,38 @@ pub(super) fn build_annotations_box(
     let mut max_text_width: f64 = 0.0;
     let mut max_text_height: f64 = 0.0;
     for text in &line_texts {
-        max_text_width = max_text_width.max(measure_annotation(
+        let width = measure_annotation(
             text,
             font_size,
             WardleyAnnotationMeasurement::ComputedLength,
-        ));
-        max_text_height = max_text_height.max(measure_annotation(
-            text,
-            font_size,
-            WardleyAnnotationMeasurement::RawBboxHeight,
-        ));
+        );
+        let height =
+            measure_annotation(text, font_size, WardleyAnnotationMeasurement::RawBboxHeight);
+        require_geometry(
+            nonnegative_svg_number(width) && nonnegative_svg_number(height),
+            "Wardley annotation text measurement",
+        )?;
+        max_text_width = max_text_width.max(width);
+        max_text_height = max_text_height.max(height);
     }
 
     // The extra 105px buffer follows the pinned Mermaid renderer.
     let box_width = max_text_width + padding * 2.0 + 105.0;
     let box_height = line_texts.len() as f64 * line_height + padding * 2.0 + max_text_height / 2.0;
     let WardleyPointLayout { x: box_x, y: box_y } = position_box(box_width, box_height);
+    require_geometry(
+        [
+            box_width,
+            box_height,
+            box_x,
+            box_y,
+            box_x + box_width,
+            box_y + box_height,
+        ]
+        .into_iter()
+        .all(svg_number),
+        "Wardley annotations box",
+    )?;
     let lines = line_texts
         .into_iter()
         .enumerate()
@@ -546,7 +580,7 @@ pub(super) fn build_annotations_box(
             )
         })
         .collect();
-    WardleyAnnotationsBoxLayout {
+    Ok(WardleyAnnotationsBoxLayout {
         rect: Some(WardleyRectLayout {
             x: box_x,
             y: box_y,
@@ -560,7 +594,7 @@ pub(super) fn build_annotations_box(
         font_size,
         max_text_width,
         max_text_height,
-    }
+    })
 }
 
 /// Projects a typed map and measures annotation lines in sorted order.
@@ -583,6 +617,23 @@ pub fn layout_wardley_diagram_typed(
         });
     }
     let mut settings = WardleySettings::from_config(effective_config);
+    settings.validate()?;
+    if settings.label_font_size < 0.0 {
+        settings.label_font_size = DEFAULT_LABEL_FONT_SIZE;
+    }
+    require_geometry(
+        [
+            overrides.font_sizes.title_px,
+            overrides.font_sizes.axis_px,
+            overrides.font_sizes.stage_px,
+            overrides.font_sizes.label_px,
+            overrides.font_sizes.fixed_px,
+        ]
+        .into_iter()
+        .flatten()
+        .all(nonnegative_svg_number),
+        "Wardley font sizes",
+    )?;
     settings.show_grid = overrides.show_grid.unwrap_or(settings.show_grid);
     if overrides.use_font_sizes_for_layout {
         settings.axis_font_size = overrides
@@ -598,9 +649,30 @@ pub fn layout_wardley_diagram_typed(
     let height = model.size.map_or(settings.height, |size| size.height);
     let chart_width = width - settings.padding * 2.0;
     let chart_height = height - settings.padding * 2.0;
+    require_geometry(
+        width > 0.0
+            && height > 0.0
+            && [width, height, chart_width, chart_height]
+                .into_iter()
+                .all(nonnegative_svg_number),
+        "Wardley canvas and padding",
+    )?;
     let square_size = settings.node_radius * 1.6;
-    let project_point =
+    require_geometry(
+        nonnegative_svg_number(settings.node_radius * 4.0)
+            && nonnegative_svg_number(settings.axis_font_size * 1.05),
+        "Wardley scaled sizes",
+    )?;
+    let project_raw =
         |x: f64, y: f64| project(x, y, height, settings.padding, chart_width, chart_height);
+    let project_point = |x, y| {
+        let point = project_raw(x, y);
+        require_geometry(
+            svg_number(point.x) && svg_number(point.y),
+            "Wardley projected point",
+        )?;
+        Ok(point)
+    };
 
     let title_text = model
         .title
@@ -625,7 +697,7 @@ pub fn layout_wardley_diagram_typed(
     });
 
     let axes = build_axes(model, settings, width, height, chart_width, chart_height);
-    let stages = build_stages(model, settings, height, chart_width);
+    let stages = build_stages(model, settings, height, chart_width)?;
     let grid = build_grid(settings, width, height, chart_width, chart_height);
 
     // JavaScript uses a Map here: duplicate ids keep their first insertion order but their last
@@ -633,7 +705,14 @@ pub fn layout_wardley_diagram_typed(
     let mut positions: HashMap<&str, WardleyPointLayout> = HashMap::new();
     let mut nodes_by_id = HashMap::new();
     for node in &model.nodes {
-        positions.insert(node.id.as_str(), project_point(node.x, node.y));
+        positions.insert(node.id.as_str(), project_point(node.x, node.y)?);
+        require_geometry(
+            [node.label_offset_x, node.label_offset_y]
+                .into_iter()
+                .flatten()
+                .all(|offset| !offset.is_nan()),
+            "Wardley node label offsets",
+        )?;
         nodes_by_id.entry(node.id.as_str()).or_insert(node);
     }
 
@@ -826,38 +905,42 @@ pub fn layout_wardley_diagram_typed(
         });
     }
 
-    let trends = model
-        .trends
-        .iter()
-        .filter_map(|trend| {
-            let origin = positions.get(trend.node_id.as_str()).copied()?;
-            let target = project_point(trend.target_x, trend.target_y);
-            let dx = target.x - origin.x;
-            let dy = target.y - origin.y;
-            let distance = dx.hypot(dy);
-            let shorten_by = settings.node_radius + 2.0;
-            let end = if distance > shorten_by {
-                WardleyPointLayout {
-                    x: target.x - dx / distance * shorten_by,
-                    y: target.y - dy / distance * shorten_by,
-                }
-            } else {
-                target
-            };
-            Some(WardleyTrendLayout {
-                node_id: trend.node_id.clone(),
-                origin,
-                target,
-                line: WardleyLineLayout::between(origin, end),
-            })
-        })
-        .collect();
+    let mut trends = Vec::new();
+    for trend in &model.trends {
+        let Some(&origin) = positions.get(trend.node_id.as_str()) else {
+            continue;
+        };
+        let target = project_raw(trend.target_x, trend.target_y);
+        let dx = target.x - origin.x;
+        let dy = target.y - origin.y;
+        let distance = dx.hypot(dy);
+        require_geometry(distance.is_finite(), "Wardley trend distance")?;
+        require_geometry(
+            svg_number(target.x) && svg_number(target.y),
+            "Wardley trend target",
+        )?;
+        let shorten_by = settings.node_radius + 2.0;
+        let end = if distance > shorten_by {
+            WardleyPointLayout {
+                x: target.x - dx / distance * shorten_by,
+                y: target.y - dy / distance * shorten_by,
+            }
+        } else {
+            target
+        };
+        trends.push(WardleyTrendLayout {
+            node_id: trend.node_id.clone(),
+            origin,
+            target,
+            line: WardleyLineLayout::between(origin, end),
+        });
+    }
 
     let nodes = model
         .nodes
         .iter()
-        .filter_map(|node| {
-            let position = positions.get(node.id.as_str()).copied()?;
+        .filter_map(|node| Some((node, *positions.get(node.id.as_str())?)))
+        .map(|(node, position)| {
             let is_anchor = node.class_name.as_deref() == Some("anchor");
             let shape = if node.is_pipeline_parent {
                 WardleyNodeShapeLayout::PipelineSquare {
@@ -909,6 +992,11 @@ pub fn layout_wardley_diagram_typed(
                     Some(WardleyDominantBaseline::Auto),
                 )
             };
+            require_geometry(
+                (node.label_offset_x.is_some() || svg_number(label_x))
+                    && (node.label_offset_y.is_some() || svg_number(label_y)),
+                "Wardley automatic node label position",
+            )?;
             let inertia = (node.inertia == Some(true)).then(|| {
                 let mut offset = if node.is_pipeline_parent {
                     square_size / 2.0 + 15.0
@@ -930,7 +1018,7 @@ pub fn layout_wardley_diagram_typed(
                     y2: position.y + line_height / 2.0,
                 }
             });
-            Some(WardleyNodeLayout {
+            Ok(WardleyNodeLayout {
                 id: node.id.clone(),
                 label: node.label.clone(),
                 class_name: node.class_name.clone(),
@@ -956,7 +1044,7 @@ pub fn layout_wardley_diagram_typed(
                 ),
             })
         })
-        .collect();
+        .collect::<Result<_>>()?;
 
     let annotations = model
         .annotations
@@ -966,7 +1054,7 @@ pub fn layout_wardley_diagram_typed(
                 .coordinates
                 .iter()
                 .map(|coordinate| project_point(coordinate.x, coordinate.y))
-                .collect();
+                .collect::<Result<_>>()?;
             let segments = projected
                 .windows(2)
                 .map(|pair| WardleyLineLayout::between(pair[0], pair[1]))
@@ -987,19 +1075,19 @@ pub fn layout_wardley_diagram_typed(
                     ),
                 })
                 .collect();
-            WardleyAnnotationLayout {
+            Ok(WardleyAnnotationLayout {
                 number: annotation.number,
                 points,
                 segments,
-            }
+            })
         })
-        .collect();
+        .collect::<Result<_>>()?;
 
     let annotations_box = model
         .annotations_box
         .filter(|_| !model.annotations.is_empty())
         .map(|position| {
-            let projected = project_point(position.x, position.y);
+            let projected = project_point(position.x, position.y)?;
             build_annotations_box(
                 &model.annotations,
                 overrides.font_sizes.fixed_px.unwrap_or(11.0),
@@ -1015,14 +1103,15 @@ pub fn layout_wardley_diagram_typed(
                         .max(settings.padding),
                 },
             )
-        });
+        })
+        .transpose()?;
 
     let notes = model
         .notes
         .iter()
         .map(|note| {
-            let position = project_point(note.x, note.y);
-            WardleyNoteLayout {
+            let position = project_point(note.x, note.y)?;
+            Ok(WardleyNoteLayout {
                 text: text_layout(
                     &note.text,
                     position.x,
@@ -1032,31 +1121,31 @@ pub fn layout_wardley_diagram_typed(
                     WardleyTextAnchor::Start,
                     None,
                 ),
-            }
+            })
         })
-        .collect();
+        .collect::<Result<_>>()?;
     let accelerators = model
         .accelerators
         .iter()
         .map(|accelerator| {
-            build_arrow(
+            Ok(build_arrow(
                 &accelerator.name,
-                project_point(accelerator.x, accelerator.y),
+                project_point(accelerator.x, accelerator.y)?,
                 WardleyArrowDirection::Right,
-            )
+            ))
         })
-        .collect();
+        .collect::<Result<_>>()?;
     let deaccelerators = model
         .deaccelerators
         .iter()
         .map(|deaccelerator| {
-            build_arrow(
+            Ok(build_arrow(
                 &deaccelerator.name,
-                project_point(deaccelerator.x, deaccelerator.y),
+                project_point(deaccelerator.x, deaccelerator.y)?,
                 WardleyArrowDirection::Left,
-            )
+            ))
         })
-        .collect();
+        .collect::<Result<_>>()?;
 
     let mut layout = WardleyDiagramLayout {
         width,
