@@ -377,14 +377,17 @@ impl LGraph {
         graph
     }
 
-    pub(crate) fn resolve_random_seed_for_configuration(&mut self) -> Result<i64, RandomSeedError> {
-        let invocation = self.random_seed_context.configuration_invocations;
-        let seed = self.random_seed_context.authority.resolve_scope(
+    pub(crate) fn configuration_seed(&self) -> Result<i64, RandomSeedError> {
+        self.random_seed_context.authority.resolve_scope(
             self.options.random_seed,
             self.random_seed_context.seed_scope(),
             RandomSeedPhase::GraphConfigurator,
-            invocation,
-        )?;
+            self.random_seed_context.configuration_invocations,
+        )
+    }
+
+    pub(crate) fn resolve_random_seed_for_configuration(&mut self) -> Result<i64, RandomSeedError> {
+        let seed = self.configuration_seed()?;
         self.random_seed_context.configuration_invocations = self
             .random_seed_context
             .configuration_invocations

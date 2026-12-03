@@ -159,11 +159,6 @@ impl LGraph {
         }
     }
 
-    /// Copies a detached validation snapshot whose scoped references still target the source domains.
-    pub(crate) fn copy_preserving_reference_domains(&self) -> OwnedLGraph {
-        OwnedLGraph::new(self.copy_tree(GraphReferenceDomain::clone))
-    }
-
     fn copy_without_nodes(&self, domain: GraphReferenceDomain) -> Self {
         let random_seed_context = super::GraphRandomSeedContext {
             authority: self.random_seed_context.authority,
@@ -328,10 +323,6 @@ mod tests {
                 graph.layerless_nodes.push(dummy);
 
                 let source_refs = Arc::strong_count(&root.reference_domain().0);
-                let copy = root.copy_preserving_reference_domains();
-                assert_chain(&root, &copy, &root, 0);
-                drop(copy);
-
                 let owner = &root.layerless_nodes[0];
                 let mut node_copy = owner.copy_preserving_reference_domains();
                 let nested_copy = OwnedLGraph::new(*node_copy.nested_graph.take().unwrap());
@@ -350,7 +341,6 @@ mod tests {
                 );
                 drop(nested_copy);
 
-                // The full runner drops its validation snapshot on this early return.
                 assert!(matches!(
                     execute_ported_processors(&mut root),
                     Err(PipelineError::RandomSeed(RandomSeedError::Unresolved { graph_path }))

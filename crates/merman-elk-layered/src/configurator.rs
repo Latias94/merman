@@ -4,7 +4,7 @@
 //! - https://github.com/eclipse-elk/elk/blob/62d5909f96fad541bc101ad52dabaece6b7eab7e/plugins/org.eclipse.elk.alg.layered/src/org/eclipse/elk/alg/layered/GraphConfigurator.java
 //! - https://github.com/eclipse-elk/elk/blob/62d5909f96fad541bc101ad52dabaece6b7eab7e/plugins/org.eclipse.elk.alg.layered/src/org/eclipse/elk/alg/layered/options/Spacings.java
 
-use crate::graph::LGraph;
+use crate::graph::{GraphProperties, LGraph};
 use crate::options::{EdgeRouting, ElkDirection, LayeredOptions};
 use crate::random::{JavaRandom, RandomSeedError};
 
@@ -30,17 +30,7 @@ impl Default for LayeredSpacings {
 /// minimum edge-edge spacing, and set the default straight-edge preference based on edge routing.
 pub fn configure_graph_properties(graph: &mut LGraph) -> Result<(), RandomSeedError> {
     graph.try_for_each_graph_mut(|graph| {
-        graph.graph_properties.apply_to_options(&mut graph.options);
-        if graph.options.direction == ElkDirection::Undefined {
-            graph.options.direction = ElkDirection::Right;
-        }
-        if graph.options.spacing.edge_edge < MIN_EDGE_SPACING {
-            graph.options.spacing.edge_edge = MIN_EDGE_SPACING;
-        }
-        if graph.options.node_placement_favor_straight_edges.is_none() {
-            graph.options.node_placement_favor_straight_edges =
-                Some(graph.options.edge_routing == EdgeRouting::Orthogonal);
-        }
+        configure_options(&graph.graph_properties, &mut graph.options);
         graph.random = JavaRandom::new(graph.resolve_random_seed_for_configuration()?);
         Ok(())
     })
@@ -48,7 +38,12 @@ pub fn configure_graph_properties(graph: &mut LGraph) -> Result<(), RandomSeedEr
 
 pub fn configured_options(graph: &LGraph) -> LayeredOptions {
     let mut options = graph.options.clone();
-    graph.graph_properties.apply_to_options(&mut options);
+    configure_options(&graph.graph_properties, &mut options);
+    options
+}
+
+fn configure_options(properties: &GraphProperties, options: &mut LayeredOptions) {
+    properties.apply_to_options(options);
     if options.direction == ElkDirection::Undefined {
         options.direction = ElkDirection::Right;
     }
@@ -59,7 +54,24 @@ pub fn configured_options(graph: &LGraph) -> LayeredOptions {
         options.node_placement_favor_straight_edges =
             Some(options.edge_routing == EdgeRouting::Orthogonal);
     }
-    options
+}
+
+/// Checks the same root-first seed order as configuration, without consuming an invocation.
+pub(crate) fn validate_configuration_seeds(root: &LGraph) -> Result<(), RandomSeedError> {
+    let mut pending = Vec::new();
+    let mut current = Some(root);
+    while let Some(graph) = current {
+        graph.configuration_seed()?;
+        pending.extend(
+            graph
+                .layerless_nodes
+                .iter()
+                .rev()
+                .filter_map(|node| node.nested_graph.as_deref()),
+        );
+        current = pending.pop();
+    }
+    Ok(())
 }
 
 #[cfg(test)]

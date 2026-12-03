@@ -1833,6 +1833,49 @@ fn full_runner_charges_validation_before_rejecting_an_unported_processor() {
 }
 
 #[test]
+fn full_runner_validates_nested_seeds_before_processors_and_minima() {
+    let mut graph = LGraph::new(
+        "root",
+        LayeredOptions {
+            direction: ElkDirection::Undefined,
+            layering_strategy: LayeringStrategy::BreadthFirstModelOrder,
+            node_size_minimum: Some(LSize {
+                width: f64::INFINITY,
+                height: 1.0,
+            }),
+            ..Default::default()
+        },
+    );
+    let unseeded = LayeredOptions {
+        random_seed: 0,
+        ..Default::default()
+    };
+    let mut first = LNode::new("first", 1.0, 1.0, None);
+    let mut first_graph = LGraph::new("first", LayeredOptions::default());
+    let mut nested = LNode::new("nested", 1.0, 1.0, None);
+    nested.nested_graph = Some(Box::new(LGraph::new("nested", unseeded.clone())));
+    first_graph.layerless_nodes.push(nested);
+    first.nested_graph = Some(Box::new(first_graph));
+    let mut second = LNode::new("second", 1.0, 1.0, None);
+    second.nested_graph = Some(Box::new(LGraph::new("second", unseeded)));
+    graph.layerless_nodes.extend([first, second]);
+
+    let before = graph.clone();
+    let required = hierarchy_work_units(&graph).unwrap();
+    let mut exact = BudgetWorkControl::new(required);
+    assert_eq!(
+        execute_ported_processors_with_work_control(&mut graph, &mut exact),
+        Err(PipelineError::RandomSeed(
+            crate::RandomSeedError::Unresolved {
+                graph_path: "nested".into(),
+            }
+        )),
+    );
+    assert_eq!(exact.charged, required);
+    assert_eq!(graph, before);
+}
+
+#[test]
 fn compound_full_runner_rejects_child_unported_processor_before_mutation() {
     let mut graph = deep_compound_chain(2);
     graph.layerless_nodes[0]

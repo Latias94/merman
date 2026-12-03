@@ -135,6 +135,103 @@ fn measured_scoped_import_work(input: &ElkInputGraph, segments: &[ElkInputEdgeSe
 }
 
 #[test]
+fn owned_root_import_moves_ids_and_matches_borrowed_import_at_the_work_boundary() {
+    for handling in [
+        HierarchyHandling::IncludeChildren,
+        HierarchyHandling::SeparateChildren,
+    ] {
+        let mut input = graph(
+            vec![node("A"), node("B")],
+            vec![
+                edge("second", "A", "B"),
+                edge("first", "A", "B"),
+                edge("loop", "B", "B"),
+            ],
+        );
+        input.options.hierarchy_handling = handling;
+        input.options.merge_edges = true;
+        input.options.random_seed = 0;
+        input.edges[1].model_order = Some(7);
+        input.edges[1]
+            .labels
+            .push(ElkInputLabel::center("label", 20.0, 10.0));
+
+        let scope = GraphSeedScope::from_components(&["outer", "root"]);
+        let seed = OperationSeed::from_operation_seed(std::num::NonZeroU64::new(42).unwrap());
+        let mut work = RecordingWorkControl::unlimited();
+        let mut borrowed =
+            import_graph_with_operation_seed_at_seed_scope_and_segments_with_work_control(
+                &input,
+                seed,
+                &scope,
+                &[],
+                &mut work,
+            )
+            .unwrap();
+        let required = work.charged;
+        let mut below = RecordingWorkControl {
+            remaining: required - 1,
+            ..RecordingWorkControl::unlimited()
+        };
+        assert_eq!(
+            import_owned_graph_at_seed_scope_and_segments_with_work_control(
+                input.clone(),
+                Some(seed),
+                &scope,
+                &[],
+                &mut below,
+            ),
+            Err(ImportError::Work(WorkError::Interrupted)),
+        );
+
+        let node_id = input.nodes[0].id.as_ptr();
+        let edge_ids = (
+            &input.edges[1].id,
+            &input.edges[1].source,
+            &input.edges[1].target,
+        );
+        let edge_ids = (
+            edge_ids.0.as_ptr(),
+            edge_ids.1.as_ptr(),
+            edge_ids.2.as_ptr(),
+        );
+        let mut exact = RecordingWorkControl {
+            remaining: required,
+            ..RecordingWorkControl::unlimited()
+        };
+        let mut owned = import_owned_graph_at_seed_scope_and_segments_with_work_control(
+            input,
+            Some(seed),
+            &scope,
+            &[],
+            &mut exact,
+        )
+        .unwrap();
+        assert_eq!(exact.charged, required);
+        assert_eq!(exact.check_calls, work.check_calls);
+        assert_eq!(owned, borrowed);
+        assert_eq!(owned.layerless_nodes[0].id.as_ptr(), node_id);
+        let edge = &owned.edges[1];
+        assert_eq!(
+            (
+                edge.id.as_ptr(),
+                edge.source_node_id.as_ptr(),
+                edge.target_node_id.as_ptr()
+            ),
+            edge_ids
+        );
+        assert!(
+            !owned
+                .reference_domain()
+                .same_arena(borrowed.reference_domain())
+        );
+        crate::configure_graph_properties(&mut owned).unwrap();
+        crate::configure_graph_properties(&mut borrowed).unwrap();
+        assert_eq!(owned, borrowed);
+    }
+}
+
+#[test]
 fn parent_cycle_reports_the_revisited_cycle_member_after_a_stem() {
     let mut stem = node("stem");
     stem.parent = Some("A".to_string());
@@ -161,7 +258,7 @@ fn measured_hierarchical_import(input: &ElkInputGraph) -> (LGraph, usize, Import
     let mut port_probe = ImportPortProbe::default();
     let mut hierarchy_probe = ImportHierarchyProbe::default();
     let graph = import_graph_with_random_seed_authority_and_probe(
-        input,
+        Cow::Borrowed(input),
         RandomSeedAuthority::require_explicit(),
         GraphSeedScope::root("root"),
         &[],
@@ -585,7 +682,7 @@ fn merged_cross_edge_ports_use_constant_operation_local_probes() {
     let mut hierarchy_probe = ImportHierarchyProbe::default();
 
     import_graph_with_random_seed_authority_and_probe(
-        &input,
+        Cow::Borrowed(&input),
         RandomSeedAuthority::require_explicit(),
         GraphSeedScope::root("root"),
         &[],
@@ -618,7 +715,7 @@ fn dedicated_cross_edge_ports_do_not_populate_the_reuse_index() {
     let mut hierarchy_probe = ImportHierarchyProbe::default();
 
     let imported = import_graph_with_random_seed_authority_and_probe(
-        &input,
+        Cow::Borrowed(&input),
         RandomSeedAuthority::require_explicit(),
         GraphSeedScope::root("root"),
         &[],
@@ -651,7 +748,7 @@ fn inside_self_loop_dummies_use_constant_operation_local_probes() {
     let mut hierarchy_probe = ImportHierarchyProbe::default();
 
     import_graph_with_random_seed_authority_and_probe(
-        &input,
+        Cow::Borrowed(&input),
         RandomSeedAuthority::require_explicit(),
         GraphSeedScope::root("root"),
         &[],

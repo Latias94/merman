@@ -211,8 +211,7 @@ impl BarycenterPortDistributor {
         }
 
         for port_side in [side, PortSide::South, PortSide::North] {
-            let ports = ports_on_side(graph, node, port_side);
-            self.distribute_ports_on_side(graph, node, &ports, order);
+            self.distribute_ports_on_side(graph, node, port_side, order);
         }
         self.sort_ports(graph, node, work_control, reorder_work)
     }
@@ -221,24 +220,21 @@ impl BarycenterPortDistributor {
         &mut self,
         graph: &LGraph,
         node: usize,
-        ports: &[PortRef],
+        side: PortSide,
         order: &[Vec<usize>],
     ) {
         let mut in_layer_ports = Vec::new();
         self.min_barycenter = 0.0;
         self.max_barycenter = 0.0;
         let absurdly_large = 2.0 * layer_node_count(graph, node, order) as f64 + 1.0;
+        let north_south_port = matches!(side, PortSide::North | PortSide::South);
 
-        'port_loop: for port in ports.iter().copied() {
-            let Some(port_data) = graph
-                .layerless_nodes
-                .get(port.node)
-                .and_then(|node| node.ports.get(port.port))
-            else {
+        'port_loop: for (port, port_data) in graph.layerless_nodes[node].ports.iter().enumerate() {
+            if port_data.side != side {
                 continue;
-            };
+            }
+            let port = PortRef { node, port };
 
-            let north_south_port = matches!(port_data.side, PortSide::North | PortSide::South);
             let mut sum = 0.0;
             if north_south_port {
                 let Some(dummy_node) = port_data
@@ -418,9 +414,10 @@ impl BarycenterPortDistributor {
     ) -> f64 {
         match port_type {
             PortType::Input => {
-                let input_count = actual_ports_of_type(graph, node, PortType::Input).len();
-                let north_input_count = actual_ports_of_type(graph, node, PortType::Input)
-                    .into_iter()
+                let input_ports = actual_ports_of_type(graph, node, PortType::Input);
+                let input_count = input_ports.clone().count();
+                let north_input_count = input_ports
+                    .clone()
                     .filter(|port| {
                         graph.layerless_nodes[port.node].ports[port.port]
                             .side
@@ -431,7 +428,7 @@ impl BarycenterPortDistributor {
                 let increment = 1.0 / (input_count + 1) as f64;
                 let mut north_position = rank_sum + north_input_count as f64 * increment;
                 let mut rest_position = rank_sum + 1.0 - increment;
-                for port in actual_ports_of_type(graph, node, PortType::Input) {
+                for port in input_ports {
                     if graph.layerless_nodes[port.node].ports[port.port]
                         .side
                         .is_north()
@@ -450,10 +447,11 @@ impl BarycenterPortDistributor {
                 1.0
             }
             PortType::Output => {
-                let output_count = actual_ports_of_type(graph, node, PortType::Output).len();
+                let output_ports = actual_ports_of_type(graph, node, PortType::Output);
+                let output_count = output_ports.clone().count();
                 let increment = 1.0 / (output_count + 1) as f64;
                 let mut position = rank_sum + increment;
-                for port in actual_ports_of_type(graph, node, PortType::Output) {
+                for port in output_ports {
                     if let Some(id) = crossing_minimization_port_id(graph, port) {
                         self.port_ranks.insert(id, position);
                     }
@@ -474,9 +472,9 @@ impl BarycenterPortDistributor {
         match port_type {
             PortType::Input => {
                 let input_ports = actual_ports_of_type(graph, node, PortType::Input);
-                let input_count = input_ports.len();
+                let input_count = input_ports.clone().count();
                 let north_input_count = input_ports
-                    .iter()
+                    .clone()
                     .filter(|port| {
                         graph.layerless_nodes[port.node].ports[port.port]
                             .side
@@ -518,28 +516,22 @@ impl BarycenterPortDistributor {
     }
 }
 
-fn actual_ports_of_type(graph: &LGraph, node: usize, port_type: PortType) -> Vec<PortRef> {
+fn actual_ports_of_type(
+    graph: &LGraph,
+    node: usize,
+    port_type: PortType,
+) -> impl Iterator<Item = PortRef> + Clone + '_ {
     graph.layerless_nodes[node]
         .ports
         .iter()
         .enumerate()
-        .filter_map(|(port, port_data)| {
+        .filter_map(move |(port, port_data)| {
             let matches = match port_type {
                 PortType::Input => !port_data.incoming_edges.is_empty(),
                 PortType::Output => !port_data.outgoing_edges.is_empty(),
             };
             matches.then_some(PortRef { node, port })
         })
-        .collect()
-}
-
-fn ports_on_side(graph: &LGraph, node: usize, side: PortSide) -> Vec<PortRef> {
-    graph.layerless_nodes[node]
-        .ports
-        .iter()
-        .enumerate()
-        .filter_map(|(port, port_data)| (port_data.side == side).then_some(PortRef { node, port }))
-        .collect()
 }
 
 fn crossing_minimization_port_id(graph: &LGraph, port: PortRef) -> Option<usize> {
@@ -562,10 +554,8 @@ fn port_degree(graph: &LGraph, port: PortRef) -> usize {
     port.incoming_edges.len() + port.outgoing_edges.len()
 }
 
-fn connected_ports(graph: &LGraph, port: PortRef) -> Vec<PortRef> {
-    connected_edges(graph, port)
-        .filter_map(|edge| other_end_of_edge(graph, edge, port))
-        .collect()
+fn connected_ports(graph: &LGraph, port: PortRef) -> impl Iterator<Item = PortRef> + '_ {
+    connected_edges(graph, port).filter_map(move |edge| other_end_of_edge(graph, edge, port))
 }
 
 fn same_layer(graph: &LGraph, left: usize, right: usize) -> bool {

@@ -6,9 +6,10 @@ use super::{
     Algorithm, ContainerMode, CycleBreakingStrategy, Direction, Edge, EdgeRouting, Error, Graph,
     HierarchyHandling, HierarchyIndex, Label, LayerConstraint, LayeringStrategy,
     MERMAID_PORTS_SURROUNDING_MARGIN, ModelOrderStrategy, Node, NodeKind, NodePlacementAlignment,
-    NodePlacementStrategy, NoopWorkControl, PortAlignment, Result, ScopeEdgeMetadata, ScopeLayout,
-    ScopedEndpoint, SegmentedEdgeMetadata, SelfLoopDistributionStrategy, SelfLoopOrderingStrategy,
-    WorkControl, WorkError, flat, source_port,
+    NodePlacementStrategy, NoopWorkControl, PortAlignment, Result, ScopeEdgeMetadata,
+    ScopeEdgeMetadataById, ScopeLayout, ScopedEndpoint, SegmentedEdgeMetadata,
+    SelfLoopDistributionStrategy, SelfLoopOrderingStrategy, WorkControl, WorkError, flat,
+    source_port,
 };
 use source_port::{
     ElkDirection, ElkInputEdge, ElkInputGraph, ElkInputLabel, ElkInputNode,
@@ -170,13 +171,13 @@ fn apply_root_inside_top_center_label_padding(
     Ok(())
 }
 
-impl HierarchyIndex<'_> {
+impl<'a> HierarchyIndex<'a> {
     pub(super) fn materialize_flat_scope(
         &self,
         scope_index: usize,
-        arena: &[Option<ScopeLayout>],
+        arena: &[Option<ScopeLayout<'_>>],
         work: &mut dyn WorkControl,
-    ) -> Result<(Graph, HashMap<String, ScopeEdgeMetadata>)> {
+    ) -> Result<(Graph, ScopeEdgeMetadataById<'a>)> {
         let scope = &self.scopes[scope_index];
         // Only Layered-owned boundary segments reach this branch. Upstream Layered rejects
         // endpoints inside a scope handled by another provider; do not invent external ports.
@@ -237,7 +238,7 @@ impl HierarchyIndex<'_> {
             .iter()
             .map(|edge| {
                 (
-                    self.graph.edges[edge.original].id.clone(),
+                    self.graph.edges[edge.original].id.as_str(),
                     ScopeEdgeMetadata {
                         original: edge.original,
                         segment: None,
@@ -277,7 +278,7 @@ impl HierarchyIndex<'_> {
     pub(super) fn flat_node_contexts(
         &self,
         scope: usize,
-        arena: &[Option<ScopeLayout>],
+        arena: &[Option<ScopeLayout<'_>>],
     ) -> Vec<flat::NodeContext> {
         self.scopes[scope]
             .nodes
@@ -297,12 +298,12 @@ impl HierarchyIndex<'_> {
     pub(super) fn materialize_scope(
         &self,
         scope_index: usize,
-        arena: &[Option<ScopeLayout>],
+        arena: &[Option<ScopeLayout<'_>>],
         work_control: &mut dyn WorkControl,
     ) -> Result<(
         ElkInputGraph,
         Vec<source_port::ElkInputEdgeSegment>,
-        HashMap<String, ScopeEdgeMetadata>,
+        ScopeEdgeMetadataById<'a>,
     )> {
         let scope = &self.scopes[scope_index];
         let labels = scope.edges.iter().try_fold(0usize, |count, scoped| {
@@ -430,7 +431,7 @@ impl HierarchyIndex<'_> {
 
         let mut edges = Vec::new();
         let mut segments = Vec::new();
-        let mut edge_metadata = HashMap::new();
+        let mut edge_metadata = HashMap::with_capacity(scope.edges.len());
         let uses_edge_model_order = layout_uses_edge_model_order(self.graph);
         for (scope_edge_order, scoped) in scope.edges.iter().enumerate() {
             let source = &self.graph.edges[scoped.original];
@@ -470,7 +471,7 @@ impl HierarchyIndex<'_> {
                 count: scoped.segment_count,
             });
             edge_metadata.insert(
-                source.id.clone(),
+                source.id.as_str(),
                 ScopeEdgeMetadata {
                     original: scoped.original,
                     segment: segment_metadata,

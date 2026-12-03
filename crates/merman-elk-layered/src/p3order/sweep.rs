@@ -1620,7 +1620,7 @@ impl BarycenterHeuristic {
             }
         }
 
-        for associate in graph.layerless_nodes[node].barycenter_associates.clone() {
+        for &associate in &graph.layerless_nodes[node].barycenter_associates {
             if graph.layerless_nodes[associate].layer_index
                 == graph.layerless_nodes[node].layer_index
             {
@@ -2255,27 +2255,24 @@ fn is_north_south_node(graph: &LGraph, node: usize) -> bool {
     graph.layerless_nodes[node].kind == LNodeKind::NorthSouthPort
 }
 
-fn connected_ports_for_sweep(graph: &LGraph, port: PortRef, forward: bool) -> Vec<PortRef> {
+fn connected_ports_for_sweep(
+    graph: &LGraph,
+    port: PortRef,
+    forward: bool,
+) -> impl Iterator<Item = PortRef> + '_ {
+    let port = &graph.layerless_nodes[port.node].ports[port.port];
     let edge_indices = if forward {
-        graph.layerless_nodes[port.node].ports[port.port]
-            .incoming_edges
-            .as_slice()
+        &port.incoming_edges
     } else {
-        graph.layerless_nodes[port.node].ports[port.port]
-            .outgoing_edges
-            .as_slice()
+        &port.outgoing_edges
     };
 
-    edge_indices
-        .iter()
-        .filter_map(|edge| {
-            if forward {
-                graph.edges.get(*edge).map(|edge| edge.source)
-            } else {
-                graph.edges.get(*edge).map(|edge| edge.target)
-            }
-        })
-        .collect()
+    edge_indices.iter().filter_map(move |index| {
+        graph
+            .edges
+            .get(*index)
+            .map(|edge| if forward { edge.source } else { edge.target })
+    })
 }
 
 fn graph_at_path<'a>(mut graph: &'a LGraph, path: &GraphPath) -> &'a LGraph {

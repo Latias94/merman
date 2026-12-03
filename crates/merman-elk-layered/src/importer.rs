@@ -8,6 +8,7 @@
 mod hierarchy_index;
 mod scoped_segments;
 
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use hierarchy_index::HierarchyQueryIndex;
@@ -188,7 +189,7 @@ pub fn import_graph_at_seed_scope_and_segments_with_work_control(
     work_control: &mut dyn WorkControl,
 ) -> ImportResult<LGraph> {
     import_graph_with_random_seed_authority(
-        input,
+        Cow::Borrowed(input),
         RandomSeedAuthority::require_explicit(),
         graph_scope.clone(),
         segments,
@@ -268,7 +269,7 @@ pub fn import_graph_with_operation_seed_at_seed_scope_and_segments_with_work_con
     work_control: &mut dyn WorkControl,
 ) -> ImportResult<LGraph> {
     import_graph_with_random_seed_authority(
-        input,
+        Cow::Borrowed(input),
         RandomSeedAuthority::operation(operation_seed),
         graph_scope.clone(),
         segments,
@@ -276,8 +277,29 @@ pub fn import_graph_with_operation_seed_at_seed_scope_and_segments_with_work_con
     )
 }
 
+/// Imports a temporary adapter graph, moving IDs when all nodes belong to the root arena.
+#[doc(hidden)]
+pub fn import_owned_graph_at_seed_scope_and_segments_with_work_control(
+    input: ElkInputGraph,
+    operation_seed: Option<OperationSeed>,
+    graph_scope: &GraphSeedScope,
+    segments: &[ElkInputEdgeSegment],
+    work_control: &mut dyn WorkControl,
+) -> ImportResult<LGraph> {
+    import_graph_with_random_seed_authority(
+        Cow::Owned(input),
+        operation_seed.map_or_else(
+            RandomSeedAuthority::require_explicit,
+            RandomSeedAuthority::operation,
+        ),
+        graph_scope.clone(),
+        segments,
+        work_control,
+    )
+}
+
 fn import_graph_with_random_seed_authority(
-    input: &ElkInputGraph,
+    input: Cow<'_, ElkInputGraph>,
     random_seed_authority: RandomSeedAuthority,
     root_scope: GraphSeedScope,
     segments: &[ElkInputEdgeSegment],
@@ -297,7 +319,7 @@ fn import_graph_with_random_seed_authority(
 }
 
 fn import_graph_with_random_seed_authority_and_probe(
-    input: &ElkInputGraph,
+    input: Cow<'_, ElkInputGraph>,
     random_seed_authority: RandomSeedAuthority,
     root_scope: GraphSeedScope,
     segments: &[ElkInputEdgeSegment],
@@ -308,47 +330,75 @@ fn import_graph_with_random_seed_authority_and_probe(
     // Mermaid/ELK resolves the complete containment model before it emits layered graph objects.
     // The Rust port additionally allocates hash/HLD indices for that planning step, so charge its
     // conservative bound before either validation traversal or allocation becomes observable.
-    let planning = ImportPlanningWorkPlan::new(input, segments)?;
+    let planning = ImportPlanningWorkPlan::new(&input, segments)?;
     let planning_work = planning.total()?;
     work_control.check(planning_work)?;
     work_control.charge(planning_work)?;
-    let index = InputIndex::new(input)?;
+    let index = InputIndex::new(&input)?;
     let scoped_work = plan_scoped_edge_segments(&index, segments)?;
-    let materialization = ImportMaterializationWorkPlan::new(input, segments, &index, scoped_work)?;
+    let materialization =
+        ImportMaterializationWorkPlan::new(&input, segments, &index, scoped_work)?;
     let materialization_work = materialization.total()?;
     work_control.check(materialization_work)?;
     work_control.charge(materialization_work)?;
     let prepared_segments =
         materialize_scoped_edge_segments(&index, segments, input.options.merge_edges, scoped_work);
-    let mut root = LGraph::new_with_random_seed_authority_at_scope(
-        input.id.clone(),
-        input.options.clone(),
-        random_seed_authority,
-        root_scope.clone(),
-    );
-    root.options.direction = resolve_direction(root.options.direction);
-    root.options.hierarchy_handling =
-        resolve_root_hierarchy_handling(root.options.hierarchy_handling);
-    apply_graph_padding_from_options(&mut root);
     let mut port_index = ImportPortIndex::new(port_probe);
 
-    if root.options.hierarchy_handling == HierarchyHandling::IncludeChildren {
-        root = import_hierarchical_graph(
-            &index,
-            root,
-            random_seed_authority,
-            &root_scope,
-            &mut port_index,
-            hierarchy_probe,
-        )?;
+    let mut root = if matches!(input, Cow::Owned(_))
+        && index.root_children.len() == input.nodes.len()
+        && index.graph_reference_domains == 1
+    {
+        let endpoints = input
+            .edges
+            .iter()
+            .map(|edge| index.edge_endpoint_positions(edge))
+            .collect::<Vec<_>>();
+        let options = index.root_options;
+        let ElkInputGraph {
+            id, nodes, edges, ..
+        } = input.into_owned();
+        let mut root = new_import_root(id, options, random_seed_authority, root_scope);
+        import_owned_root_items(nodes, edges, endpoints, &mut root, &mut port_index)?;
+        root
     } else {
-        import_flat_graph(input, &index, &mut root, None, &mut port_index)?;
-    }
+        let mut root = new_import_root(
+            input.id.clone(),
+            index.root_options.clone(),
+            random_seed_authority,
+            root_scope.clone(),
+        );
+        if root.options.hierarchy_handling == HierarchyHandling::IncludeChildren {
+            import_hierarchical_graph(
+                &index,
+                root,
+                random_seed_authority,
+                &root_scope,
+                &mut port_index,
+                hierarchy_probe,
+            )?
+        } else {
+            import_flat_graph(&input, &index, &mut root, None, &mut port_index)?;
+            root
+        }
+    };
 
     introduce_source_ported_scoped_edge_segments(&mut root, prepared_segments.segments);
 
     root.sync_graph_properties_to_options();
     Ok(root)
+}
+
+fn new_import_root(
+    id: String,
+    options: LayeredOptions,
+    seed_authority: RandomSeedAuthority,
+    seed_scope: GraphSeedScope,
+) -> LGraph {
+    let mut root =
+        LGraph::new_with_random_seed_authority_at_scope(id, options, seed_authority, seed_scope);
+    apply_graph_padding_from_options(&mut root);
+    root
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -593,7 +643,11 @@ fn import_flat_graph(
 ) -> ImportResult<()> {
     let needs_model_order = needs_model_order_based_on_parent(&graph.options);
     for (model_order, node) in index.children(parent).iter().copied().enumerate() {
-        transform_node(node, graph, needs_model_order.then_some(model_order));
+        transform_node(
+            Cow::Borrowed(node),
+            graph,
+            needs_model_order.then_some(model_order),
+        );
     }
     graph.max_model_order_nodes = if needs_model_order {
         graph.layerless_nodes.len()
@@ -606,8 +660,8 @@ fn import_flat_graph(
         let target_parent = index.node_parent(edge.target.as_str());
         if source_parent == parent && target_parent == parent {
             transform_edge(
-                edge,
-                index,
+                Cow::Borrowed(edge),
+                index.edge_endpoint_positions(edge),
                 graph,
                 parent,
                 needs_model_order.then(|| edge.model_order.unwrap_or(model_order)),
@@ -616,6 +670,41 @@ fn import_flat_graph(
         }
     }
 
+    Ok(())
+}
+
+fn import_owned_root_items(
+    nodes: Vec<ElkInputNode>,
+    edges: Vec<ElkInputEdge>,
+    endpoints: Vec<(usize, usize)>,
+    graph: &mut LGraph,
+    port_index: &mut ImportPortIndex<'_>,
+) -> ImportResult<()> {
+    let needs_model_order = needs_model_order_based_on_parent(&graph.options);
+    graph.layerless_nodes.reserve_exact(nodes.len());
+    for (ordinal, node) in nodes.into_iter().enumerate() {
+        transform_node(
+            Cow::Owned(node),
+            graph,
+            needs_model_order.then_some(ordinal),
+        );
+    }
+    if needs_model_order {
+        graph.max_model_order_nodes = graph.layerless_nodes.len();
+    }
+
+    graph.edges.reserve_exact(edges.len());
+    for (ordinal, (edge, endpoints)) in edges.into_iter().zip(endpoints).enumerate() {
+        let model_order = needs_model_order.then(|| edge.model_order.unwrap_or(ordinal));
+        transform_edge(
+            Cow::Owned(edge),
+            endpoints,
+            graph,
+            None,
+            model_order,
+            port_index,
+        )?;
+    }
     Ok(())
 }
 
@@ -810,7 +899,7 @@ fn import_hierarchical_graph(
         });
         let nested = {
             let parent_graph = arena.graph_mut(parent_slot);
-            let node_index = transform_node(node, parent_graph, node_model_order);
+            let node_index = transform_node(Cow::Borrowed(node), parent_graph, node_model_order);
             if node_needs_nested_graph(index, &parent_graph.options, node) {
                 let materializes_children =
                     node_materializes_children(index, &parent_graph.options, node);
@@ -894,8 +983,8 @@ fn import_hierarchical_graph(
             } else if source_parent == target_parent {
                 let graph = arena.graph_mut(owner_slot);
                 transform_edge(
-                    edge,
-                    index,
+                    Cow::Borrowed(edge),
+                    index.edge_endpoint_positions(edge),
                     graph,
                     source_parent,
                     edge_model_order,
@@ -1207,8 +1296,16 @@ fn inside_node_label_cell(placement: NodeLabelPlacement) -> Option<(usize, usize
     }
 }
 
-fn transform_node(node: &ElkInputNode, graph: &mut LGraph, model_order: Option<usize>) -> usize {
-    let mut lnode = LNode::new(node.id.clone(), node.width, node.height, model_order);
+fn transform_node(
+    mut node: Cow<'_, ElkInputNode>,
+    graph: &mut LGraph,
+    model_order: Option<usize>,
+) -> usize {
+    let id = match &mut node {
+        Cow::Owned(node) => std::mem::take(&mut node.id),
+        Cow::Borrowed(node) => node.id.clone(),
+    };
+    let mut lnode = LNode::new(id, node.width, node.height, model_order);
     lnode.port_constraints = node.port_constraints.unwrap_or(PortConstraints::Free);
     lnode.port_alignment = node.port_alignment;
     if let Some(layer_constraint) = node.layer_constraint {
@@ -1226,8 +1323,8 @@ fn transform_node(node: &ElkInputNode, graph: &mut LGraph, model_order: Option<u
 }
 
 fn transform_edge(
-    edge: &ElkInputEdge,
-    index: &InputIndex<'_>,
+    mut edge: Cow<'_, ElkInputEdge>,
+    (source_position, target_position): (usize, usize),
     graph: &mut LGraph,
     graph_parent: Option<&str>,
     model_order: Option<usize>,
@@ -1236,7 +1333,7 @@ fn transform_edge(
     let source = ensure_port_at_node(
         graph,
         graph_parent,
-        index.child_position(edge.source.as_str()),
+        source_position,
         edge.source.as_str(),
         PortType::Output,
         port_index,
@@ -1248,7 +1345,7 @@ fn transform_edge(
     let target = ensure_port_at_node(
         graph,
         graph_parent,
-        index.child_position(edge.target.as_str()),
+        target_position,
         edge.target.as_str(),
         PortType::Input,
         port_index,
@@ -1273,13 +1370,21 @@ fn transform_edge(
         labels.push(label);
     }
 
+    let (id, source_node_id, target_node_id) = match &mut edge {
+        Cow::Owned(edge) => (
+            std::mem::take(&mut edge.id),
+            std::mem::take(&mut edge.source),
+            std::mem::take(&mut edge.target),
+        ),
+        Cow::Borrowed(edge) => (edge.id.clone(), edge.source.clone(), edge.target.clone()),
+    };
     let edge_index = graph
         .add_edge(LayeredEdge {
-            id: edge.id.clone(),
+            id,
             source,
             target,
-            source_node_id: edge.source.clone(),
-            target_node_id: edge.target.clone(),
+            source_node_id,
+            target_node_id,
             labels,
             minlen: edge.minlen.max(1),
             reversed: false,
@@ -1741,6 +1846,13 @@ impl<'a> InputIndex<'a> {
             .child_positions
             .get(node)
             .expect("validated input nodes have a stable sibling position")
+    }
+
+    fn edge_endpoint_positions(&self, edge: &ElkInputEdge) -> (usize, usize) {
+        (
+            self.child_position(&edge.source),
+            self.child_position(&edge.target),
+        )
     }
 
     fn options_for_parent(&self, parent: Option<&str>) -> &LayeredOptions {

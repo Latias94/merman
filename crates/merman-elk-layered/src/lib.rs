@@ -43,6 +43,8 @@ pub use graph::{
     PortRef, PortSide, PortType, SelfHyperLoop, SelfHyperLoopLabels, SelfLoopEdge, SelfLoopHolder,
     SelfLoopLabelAlignment, SelfLoopLabelRef, SelfLoopPort, SelfLoopType,
 };
+#[doc(hidden)]
+pub use importer::import_owned_graph_at_seed_scope_and_segments_with_work_control;
 pub use importer::{
     ElkInputEdge, ElkInputEdgeSegment, ElkInputEdgeSegmentEndpoint, ElkInputGraph, ElkInputLabel,
     ElkInputNode, ImportError, ImportResult, import_graph,
