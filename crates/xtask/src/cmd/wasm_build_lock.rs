@@ -1,7 +1,7 @@
 use crate::{XtaskError, cmd::paths};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -16,6 +16,12 @@ static TOKEN_COUNTER: AtomicU64 = AtomicU64::new(0);
 struct LockOwner {
     pid: u32,
     token: String,
+}
+
+impl LockOwner {
+    fn is_valid(&self) -> bool {
+        (1..=i32::MAX as u32).contains(&self.pid) && !self.token.is_empty()
+    }
 }
 
 #[derive(Debug)]
@@ -47,31 +53,36 @@ impl WorkspaceWasmBuildLock {
 
         let deadline = Instant::now() + timeout;
         loop {
-            match fs::create_dir(&directory) {
-                Ok(()) => return Self::claim(directory),
-                Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if remove_stale_lock(&directory)? {
-                        continue;
+            let recovered = if let Some(_recovery_file) = try_recovery_lock(&directory)? {
+                match fs::create_dir(&directory) {
+                    Ok(()) => return Self::claim(directory),
+                    Err(source) if source.kind() == io::ErrorKind::AlreadyExists => {
+                        remove_stale_lock(&directory)?
+                    }
+                    Err(source) => {
+                        return Err(XtaskError::WriteFile {
+                            path: directory.display().to_string(),
+                            source,
+                        });
                     }
                 }
-                Err(source) => {
-                    return Err(XtaskError::WriteFile {
-                        path: directory.display().to_string(),
-                        source,
-                    });
-                }
-            }
+            } else {
+                false
+            };
 
-            if Instant::now() >= deadline {
-                return Err(XtaskError::WasmBuildLockFailed(format!(
-                    "timed out waiting for the workspace WASM build lock: {}",
-                    directory.display()
-                )));
+            if !recovered {
+                std::thread::sleep(
+                    poll_interval.min(deadline.saturating_duration_since(Instant::now())),
+                );
             }
-            std::thread::sleep(
-                poll_interval.min(deadline.saturating_duration_since(Instant::now())),
-            );
+            if Instant::now() >= deadline {
+                break;
+            }
         }
+        Err(XtaskError::WasmBuildLockFailed(format!(
+            "timed out waiting for the workspace WASM build lock: {}",
+            directory.display()
+        )))
     }
 
     fn claim(directory: PathBuf) -> Result<Self, XtaskError> {
@@ -80,32 +91,52 @@ impl WorkspaceWasmBuildLock {
             token: lock_token(),
         };
         let owner_path = directory.join("owner.json");
+        let temp_owner_path = directory.join(format!("owner.json.{}.tmp", owner.token));
         let result = (|| {
+            let payload = serde_json::to_vec_pretty(&owner).map_err(XtaskError::Json)?;
             let mut file = OpenOptions::new()
                 .write(true)
                 .create_new(true)
-                .open(&owner_path)
+                .open(&temp_owner_path)
                 .map_err(|source| XtaskError::WriteFile {
-                    path: owner_path.display().to_string(),
+                    path: temp_owner_path.display().to_string(),
                     source,
                 })?;
-            let payload = serde_json::to_vec_pretty(&owner).map_err(XtaskError::Json)?;
             file.write_all(&payload)
                 .and_then(|()| file.write_all(b"\n"))
                 .map_err(|source| XtaskError::WriteFile {
-                    path: owner_path.display().to_string(),
+                    path: temp_owner_path.display().to_string(),
                     source,
                 })?;
-            Ok(Self {
-                directory: directory.clone(),
-                token: owner.token,
-            })
+            drop(file);
+            // Publish atomically without clobbering an existing owner.json if another contender
+            // reclaimed the directory before publication finished.
+            fs::hard_link(&temp_owner_path, &owner_path).map_err(|source| {
+                XtaskError::WriteFile {
+                    path: owner_path.display().to_string(),
+                    source,
+                }
+            })?;
+            let _ = fs::remove_file(&temp_owner_path);
+            Ok(())
         })();
 
-        if result.is_err() {
-            let _ = retire_lock_directory(&directory);
+        if let Err(error) = result {
+            let _ = fs::remove_file(&temp_owner_path);
+            let already_owned = matches!(
+                &error,
+                XtaskError::WriteFile { source, .. }
+                    if source.kind() == io::ErrorKind::AlreadyExists
+            );
+            if !already_owned {
+                let _ = retire_lock_directory(&directory);
+            }
+            return Err(error);
         }
-        result
+        Ok(Self {
+            directory,
+            token: owner.token,
+        })
     }
 }
 
@@ -121,13 +152,46 @@ impl Drop for WorkspaceWasmBuildLock {
     }
 }
 
+fn try_recovery_lock(directory: &Path) -> Result<Option<File>, XtaskError> {
+    let mut recovery_path = directory.as_os_str().to_os_string();
+    recovery_path.push(".recover");
+    let recovery_path = PathBuf::from(recovery_path);
+    let write_error = |source| XtaskError::WriteFile {
+        path: recovery_path.display().to_string(),
+        source,
+    };
+    let recovery_file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(&recovery_path)
+        .map_err(write_error)?;
+
+    match fs2::FileExt::try_lock_exclusive(&recovery_file) {
+        Ok(()) => Ok(Some(recovery_file)),
+        Err(source)
+            if source.kind() == io::ErrorKind::WouldBlock
+                || source.raw_os_error() == fs2::lock_contended_error().raw_os_error() =>
+        {
+            Ok(None)
+        }
+        Err(source) => Err(write_error(source)),
+    }
+}
+
 fn remove_stale_lock(directory: &Path) -> Result<bool, XtaskError> {
     let owner_path = directory.join("owner.json");
     match fs::read(&owner_path) {
         Ok(bytes) => match serde_json::from_slice::<LockOwner>(&bytes) {
-            Ok(owner) if process_is_alive(owner.pid) => Ok(false),
-            Ok(_) => retire_lock_directory(directory),
-            Err(_) => recover_incomplete_lock(directory),
+            Ok(owner) if owner.is_valid() => {
+                if process_is_alive(owner.pid) {
+                    Ok(false)
+                } else {
+                    retire_lock_directory(directory)
+                }
+            }
+            _ => recover_incomplete_lock(directory),
         },
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
             recover_incomplete_lock(directory)
@@ -140,11 +204,26 @@ fn remove_stale_lock(directory: &Path) -> Result<bool, XtaskError> {
 }
 
 fn recover_incomplete_lock(directory: &Path) -> Result<bool, XtaskError> {
-    match lock_age(directory)? {
-        Some(age) if age < INCOMPLETE_OWNER_GRACE => Ok(false),
-        Some(_) => retire_lock_directory(directory),
-        None => Ok(true),
+    let Some(dir_age) = lock_age(directory)? else {
+        return Ok(true);
+    };
+    let owner_path = directory.join("owner.json");
+    let effective_age = match lock_age(&owner_path)? {
+        Some(owner_age) => dir_age.min(owner_age),
+        None => dir_age,
+    };
+    if effective_age < INCOMPLETE_OWNER_GRACE {
+        return Ok(false);
     }
+    // Re-check owner.json after confirming age in case a non-.recover contender finished writing it.
+    if let Ok(bytes) = fs::read(&owner_path)
+        && let Ok(owner) = serde_json::from_slice::<LockOwner>(&bytes)
+        && owner.is_valid()
+        && process_is_alive(owner.pid)
+    {
+        return Ok(false);
+    }
+    retire_lock_directory(directory)
 }
 
 fn retire_lock_directory(directory: &Path) -> Result<bool, XtaskError> {
@@ -214,23 +293,33 @@ fn lock_token() -> String {
 
 #[cfg(unix)]
 fn process_is_alive(pid: u32) -> bool {
-    let result = unsafe { libc::kill(pid as libc::pid_t, 0) };
+    let Some(pid) = libc::pid_t::try_from(pid).ok().filter(|&pid| pid > 0) else {
+        return false;
+    };
+    let result = unsafe { libc::kill(pid, 0) };
     result == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
 }
 
 #[cfg(windows)]
 fn process_is_alive(pid: u32) -> bool {
     use windows_sys::Win32::Foundation::{
-        CloseHandle, ERROR_ACCESS_DENIED, GetLastError, INVALID_HANDLE_VALUE,
+        CloseHandle, ERROR_ACCESS_DENIED, GetLastError, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
     };
-    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject,
+    };
 
-    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if !(1..=i32::MAX as u32).contains(&pid) {
+        return false;
+    }
+
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
     if handle.is_null() || handle == INVALID_HANDLE_VALUE {
         return unsafe { GetLastError() } == ERROR_ACCESS_DENIED;
     }
+    let wait_result = unsafe { WaitForSingleObject(handle, 0) };
     unsafe { CloseHandle(handle) };
-    true
+    wait_result != WAIT_OBJECT_0
 }
 
 #[cfg(not(any(unix, windows)))]
@@ -241,11 +330,212 @@ fn process_is_alive(_pid: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::mpsc;
+    use std::sync::{Barrier, mpsc};
 
     #[test]
     fn workspace_lock_name_matches_the_web_build_protocol() {
         assert_eq!(LOCK_DIRECTORY_NAME, ".merman-wasm-build.lock");
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn invalid_pids_are_never_alive() {
+        for pid in [0, u32::MAX, i32::MAX as u32 + 1] {
+            assert!(!process_is_alive(pid), "invalid PID {pid}");
+        }
+    }
+
+    #[test]
+    fn recovery_lock_contention_respects_acquisition_timeout() {
+        let temp = tempfile::tempdir().expect("temporary directory");
+        let directory = temp.path().join(LOCK_DIRECTORY_NAME);
+        fs::create_dir(&directory).expect("incomplete lock directory");
+        let recovery = OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(temp.path().join(format!("{LOCK_DIRECTORY_NAME}.recover")))
+            .expect("recovery lockfile");
+        fs2::FileExt::lock_exclusive(&recovery).expect("hold recovery lock");
+
+        let (send, receive) = mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let result = WorkspaceWasmBuildLock::acquire_at(
+                    directory,
+                    Duration::from_millis(120),
+                    Duration::from_millis(5),
+                );
+                send.send(result).expect("notify acquisition result");
+            });
+
+            let result = receive.recv_timeout(Duration::from_secs(2));
+            drop(recovery);
+            assert!(matches!(
+                result,
+                Ok(Err(XtaskError::WasmBuildLockFailed(message)))
+                    if message.contains("timed out waiting for the workspace WASM build lock")
+            ));
+        });
+    }
+
+    #[test]
+    fn late_live_owner_is_preserved_even_with_an_expired_directory_age() {
+        let temp = tempfile::tempdir().expect("temporary directory");
+        let directory = temp.path().join(LOCK_DIRECTORY_NAME);
+        let owner_path = directory.join("owner.json");
+        fs::create_dir(&directory).expect("lock directory");
+        fs::write(&owner_path, b"{").expect("incomplete owner");
+        std::thread::sleep(INCOMPLETE_OWNER_GRACE);
+
+        let owner = serde_json::json!({ "pid": std::process::id(), "token": "live" }).to_string();
+        fs::write(&owner_path, &owner).expect("finish publishing owner in place");
+        assert!(lock_age(&directory).unwrap().unwrap() >= INCOMPLETE_OWNER_GRACE);
+        let _recovery = try_recovery_lock(&directory)
+            .expect("open recovery lock")
+            .expect("hold recovery lock");
+        assert!(!remove_stale_lock(&directory).expect("check current owner"));
+        assert_eq!(fs::read_to_string(&owner_path).expect("live owner"), owner);
+    }
+
+    #[test]
+    fn invalid_owner_metadata_is_recovered_after_the_grace_period() {
+        let temp = tempfile::tempdir().expect("temporary directory");
+        let mut directories = Vec::new();
+        for (index, (pid, token)) in [
+            (0, "owner"),
+            (u32::MAX, "owner"),
+            (i32::MAX as u32 + 1, "owner"),
+            (std::process::id(), ""),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let directory = temp.path().join(format!("{LOCK_DIRECTORY_NAME}-{index}"));
+            fs::create_dir(&directory).expect("lock directory");
+            fs::write(
+                directory.join("owner.json"),
+                serde_json::json!({ "pid": pid, "token": token }).to_string(),
+            )
+            .expect("invalid owner");
+            let _recovery = try_recovery_lock(&directory)
+                .expect("open recovery lock")
+                .expect("hold recovery lock");
+            assert!(!remove_stale_lock(&directory).expect("respect incomplete owner grace period"));
+            directories.push(directory);
+        }
+
+        std::thread::sleep(INCOMPLETE_OWNER_GRACE);
+        for directory in directories {
+            let lock = WorkspaceWasmBuildLock::acquire_at(
+                directory.clone(),
+                Duration::from_secs(1),
+                Duration::from_millis(5),
+            )
+            .expect("recovered lock");
+            drop(lock);
+            assert!(!directory.exists());
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn exited_process_with_an_open_handle_is_not_alive() {
+        for exit_code in [0, 259] {
+            let mut child = std::process::Command::new("cmd")
+                .args(["/D", "/C", "exit", &exit_code.to_string()])
+                .spawn()
+                .expect("spawn child");
+            let pid = child.id();
+            assert_eq!(
+                child.wait().expect("wait for child").code(),
+                Some(exit_code)
+            );
+            assert!(!process_is_alive(pid), "child exited with {exit_code}");
+            drop(child);
+        }
+    }
+
+    #[test]
+    fn concurrent_contenders_serialize_recovery_of_expired_invalid_owner() {
+        let temp = tempfile::tempdir().expect("temporary directory");
+        let directory = temp.path().join(LOCK_DIRECTORY_NAME);
+        let owner_path = directory.join("owner.json");
+        fs::create_dir(&directory).expect("lock directory");
+        fs::write(&owner_path, br#"{"pid":0,"token":"invalid"}"#).expect("invalid owner");
+        std::thread::sleep(INCOMPLETE_OWNER_GRACE);
+
+        let recovery = OpenOptions::new()
+            .create_new(true)
+            .read(true)
+            .write(true)
+            .open(temp.path().join(format!("{LOCK_DIRECTORY_NAME}.recover")))
+            .expect("recovery lockfile");
+        fs2::FileExt::lock_exclusive(&recovery).expect("hold recovery lock");
+
+        let start = Barrier::new(3);
+        let (send, receive) = mpsc::channel();
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                let start = &start;
+                let send = &send;
+                let directory = &directory;
+                scope.spawn(move || {
+                    start.wait();
+                    let result = WorkspaceWasmBuildLock::acquire_at(
+                        directory.clone(),
+                        Duration::from_secs(5),
+                        Duration::from_millis(5),
+                    );
+                    send.send(result).expect("notify acquisition result");
+                });
+            }
+
+            start.wait();
+            assert!(matches!(
+                receive.recv_timeout(Duration::from_millis(100)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ));
+            assert!(
+                retire_lock_directory(&directory)
+                    .expect("retire expired lock under recovery mutex")
+            );
+            fs::create_dir(&directory).expect("replacement lock directory");
+            let replacement = WorkspaceWasmBuildLock::claim(directory.clone())
+                .expect("claim replacement lock under recovery mutex");
+            drop(recovery);
+
+            assert!(matches!(
+                receive.recv_timeout(Duration::from_millis(100)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ));
+            let owner: LockOwner =
+                serde_json::from_slice(&fs::read(&owner_path).expect("read replacement owner"))
+                    .expect("decode replacement owner");
+            assert_eq!(owner.token, replacement.token);
+            drop(replacement);
+
+            let first = receive
+                .recv_timeout(Duration::from_secs(5))
+                .expect("first acquisition result")
+                .expect("first contender acquired the lock");
+            assert!(matches!(
+                receive.recv_timeout(Duration::from_millis(100)),
+                Err(mpsc::RecvTimeoutError::Timeout)
+            ));
+            let owner: LockOwner =
+                serde_json::from_slice(&fs::read(&owner_path).expect("read live owner"))
+                    .expect("decode live owner");
+            assert_eq!(owner.token, first.token);
+
+            drop(first);
+            let second = receive
+                .recv_timeout(Duration::from_secs(5))
+                .expect("second acquisition result")
+                .expect("second contender acquired the lock after release");
+            assert_ne!(second.token, owner.token);
+        });
+        assert!(!directory.exists());
     }
 
     #[test]
@@ -298,5 +588,34 @@ mod tests {
         drop(lock);
 
         assert!(!directory.exists());
+    }
+
+    #[test]
+    fn claim_does_not_clobber_or_retire_an_existing_owner() {
+        let temp = tempfile::tempdir().expect("temporary directory");
+        let directory = temp.path().join(LOCK_DIRECTORY_NAME);
+        fs::create_dir(&directory).expect("lock directory");
+        let owner_path = directory.join("owner.json");
+        let existing = format!(
+            r#"{{"pid":{},"token":"existing-holder"}}"#,
+            std::process::id()
+        );
+        fs::write(&owner_path, &existing).expect("existing owner");
+
+        let error = WorkspaceWasmBuildLock::claim(directory.clone())
+            .expect_err("claim must fail when owner.json already exists");
+        assert!(matches!(
+            error,
+            XtaskError::WriteFile { ref source, .. }
+                if source.kind() == io::ErrorKind::AlreadyExists
+        ));
+        assert!(
+            directory.is_dir(),
+            "existing lock directory must remain intact"
+        );
+        assert_eq!(
+            fs::read_to_string(&owner_path).expect("existing owner preserved"),
+            existing
+        );
     }
 }

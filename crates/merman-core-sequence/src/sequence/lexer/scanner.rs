@@ -7,11 +7,12 @@ use super::{
     LexError, Tok,
     actor::{
         ActorBoundary, central_suffix_precedes_signal, config_followed_by_alias,
-        is_ecmascript_whitespace, scan_actor, signal_type_at, trim_ecmascript,
+        is_ecmascript_whitespace, scan_actor, scan_declaration_actor, signal_type_at,
+        trim_ecmascript,
     },
 };
 use merman_core_preprocess::scan::ScanStep;
-use merman_model::SourceSpan;
+use merman_model::{OperationControl, SourceSpan};
 use std::collections::VecDeque;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -23,6 +24,7 @@ enum Mode {
 
 pub(super) struct SequenceScanner<'input> {
     input: &'input str,
+    control: OperationControl,
     pos: usize,
     pending: VecDeque<(usize, Tok, usize)>,
     mode: Mode,
@@ -35,9 +37,10 @@ pub(super) struct SequenceScanner<'input> {
 }
 
 impl<'input> SequenceScanner<'input> {
-    pub(super) fn new(input: &'input str) -> Self {
+    pub(super) fn new(input: &'input str, control: OperationControl) -> Self {
         Self {
             input,
+            control,
             pos: 0,
             pending: VecDeque::new(),
             mode: Mode::Default,
@@ -623,15 +626,11 @@ impl<'input> SequenceScanner<'input> {
         Some((start, Tok::Text(trim_ecmascript(&s).to_string()), self.pos))
     }
 
-    fn lex_actor_with_boundary(&mut self, boundary: ActorBoundary) -> Option<(usize, Tok, usize)> {
+    fn lex_actor_with_id_rules(&mut self, uses_id_rules: bool) -> Option<(usize, Tok, usize)> {
         let start = self.pos;
-        let scan = scan_actor(self.input, start, boundary)?;
+        let scan = scan_actor(self.input, start, uses_id_rules)?;
         let actor = scan.text.to_string();
         self.pos = scan.scan_end;
-        if boundary == ActorBoundary::Declaration {
-            self.declaration_alias_pending = true;
-            self.declaration_config_allowed = scan.config_allowed;
-        }
         Some((start, Tok::Actor(actor), scan.token_end))
     }
 
@@ -654,12 +653,15 @@ impl<'input> SequenceScanner<'input> {
     }
 
     fn lex_actor(&mut self) -> Option<(usize, Tok, usize)> {
-        self.lex_actor_with_boundary(ActorBoundary::Text)
+        self.lex_actor_with_id_rules(false)
     }
 
     fn lex_forced_actor_id(&mut self) -> Option<(usize, Tok, usize)> {
-        let boundary = self.actor_boundary?;
-        self.lex_actor_with_boundary(boundary)
+        match self.actor_boundary? {
+            ActorBoundary::Declaration => None,
+            ActorBoundary::StatementEnd => self.lex_actor_with_id_rules(true),
+            ActorBoundary::Text => self.lex_actor(),
+        }
     }
 
     fn lex_actor_before_signal(&mut self) -> Option<(usize, Tok, usize)> {
@@ -667,7 +669,7 @@ impl<'input> SequenceScanner<'input> {
             return None;
         }
         let saved = self.pos;
-        let tok = self.lex_actor_with_boundary(ActorBoundary::Text)?;
+        let tok = self.lex_actor()?;
         let after_actor = self.pos;
 
         if central_suffix_precedes_signal(self.input, after_actor) {
@@ -850,7 +852,21 @@ impl<'input> SequenceScanner<'input> {
             return self.emit(tok);
         }
 
-        if self.forced_actor_uses_id_rules()
+        if self.actor_boundary == Some(ActorBoundary::Declaration) {
+            let start = self.pos;
+            match scan_declaration_actor(self.input, start, &self.control) {
+                Ok(Some(scan)) => {
+                    self.pos = scan.scan_end;
+                    self.declaration_alias_pending = true;
+                    self.declaration_config_allowed = scan.config_allowed;
+                    return self.emit((start, Tok::Actor(scan.text.to_string()), scan.token_end));
+                }
+                Ok(None) => {}
+                Err(_) => return ScanStep::End,
+            }
+        }
+
+        if self.actor_boundary == Some(ActorBoundary::StatementEnd)
             && let Some(tok) = self.lex_forced_actor_id()
         {
             return self.emit(tok);
@@ -952,6 +968,20 @@ mod tests {
     use super::super::Lexer;
     use merman_core_preprocess::scan::collect_lexical_events;
     use merman_model::{CancelReason, OperationControl};
+
+    #[test]
+    fn declaration_scanning_observes_cancellation_before_emitting_the_actor() {
+        for id_and_gap in ["X".repeat(16_384), format!("X{}", " ".repeat(16_384))] {
+            let source = format!("participant {id_and_gap} as Alias\n");
+            let control = OperationControl::new();
+            control.cancel_after_checkpoints(1);
+            let mut lexer = Lexer::with_control(&source, &control);
+            let error = collect_lexical_events(&mut lexer, &control)
+                .expect_err("cancellation must interrupt the declaration before emitting its id");
+            assert_eq!(error.reason, CancelReason::Requested);
+            assert_eq!(lexer.scanner.pos, "participant ".len());
+        }
+    }
 
     #[test]
     fn autonumber_lookahead_scanning_observes_cancellation() {

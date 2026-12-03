@@ -4,13 +4,13 @@
 //! This update preserves Merman's fixed palette bounds and snapshot-based defaults.
 
 use super::super::{
-    ColorTransform, THEME_SCALE_INVERSE_KEYS, THEME_SCALE_KEYS, THEME_SCALE_LABEL_KEYS,
-    THEME_SCALE_PEER_KEYS, ThemeProgram, XYCHART_TEXT_COLOR_KEYS, apply_quadrant_theme_defaults,
-    generated_theme_runtime, get_truthy_string, merge_theme_variable_defaults, mk_border,
-    required_color, set_derived_string_unless_explicit, set_if_missing,
-    validate_explicit_git_transforms,
+    ColorTransform, ManagedThemeMap, THEME_SCALE_INVERSE_KEYS, THEME_SCALE_KEYS,
+    THEME_SCALE_LABEL_KEYS, THEME_SCALE_PEER_KEYS, ThemeProgram, XYCHART_TEXT_COLOR_KEYS,
+    apply_quadrant_theme_defaults, clone_theme_map, clone_theme_value, generated_theme_runtime,
+    get_truthy_string, insert_theme_value, merge_theme_variable_defaults, mk_border,
+    set_derived_string_unless_explicit, set_if_missing, validate_explicit_git_transforms,
 };
-use super::{ColorAdjustment, ColorError, Map, ThemeState, Value, copy, theme_color};
+use super::{ColorAdjustment, Map, ThemeResult, ThemeState, Value, copy, theme_color};
 
 // Each copy reads the calculated value left by the preceding assignments.
 const DEPENDENCIES: &[(&str, &str)] = &[
@@ -38,10 +38,10 @@ pub(super) fn update(
     stage: &mut ThemeState,
     theme: &ThemeProgram,
     explicit: &Map<String, Value>,
-) -> Result<(), ColorError> {
-    calculate(&mut stage.variables, explicit)?;
+) -> ThemeResult<()> {
+    calculate(stage, explicit)?;
     merge_theme_variable_defaults(&mut stage.variables, theme.calculation_snapshot(explicit));
-    update_rows(explicit, &mut stage.variables)?;
+    update_rows(explicit, stage)?;
     for &(source, target) in DEPENDENCIES {
         stage.assign(target, |stage| copy(stage, source))?;
     }
@@ -65,7 +65,7 @@ pub(super) fn restore_baseline_palette(
     ] {
         for &key in keys {
             if let Some(value) = baseline.get(key) {
-                target.insert(key.to_string(), value.clone());
+                insert_theme_value(target, key.to_string(), clone_theme_value(value));
             }
         }
     }
@@ -104,11 +104,8 @@ const THEME_PIE_KEYS: [&str; 12] = [
     "pie12",
 ];
 
-fn update_rows(
-    explicit: &Map<String, Value>,
-    tv: &mut Map<String, Value>,
-) -> Result<(), ColorError> {
-    let primary = required_color(tv, "primaryColor")?;
+fn update_rows(explicit: &Map<String, Value>, tv: &mut ThemeState) -> ThemeResult<()> {
+    let primary = tv.required_color("primaryColor")?;
     set_derived_string_unless_explicit(
         tv,
         explicit,
@@ -124,45 +121,50 @@ fn update_rows(
     Ok(())
 }
 
-fn ensure_xychart_theme(tv: &mut Map<String, Value>) {
+fn ensure_xychart_theme(tv: &mut ThemeState) -> ThemeResult<()> {
     let runtime = generated_theme_runtime();
     let constructor = runtime.resolved_snapshot(&runtime.prepared_constructors.default.xy_chart);
     // An absent object keeps constructor snapshots. An authored object replaces that snapshot
     // before updateColors derives missing fields; explicit replay restores its authored leaves.
-    let mut xy = match tv.get("xyChart") {
-        Some(Value::Object(m)) => m.clone(),
+    let mut xy = ManagedThemeMap(match tv.get("xyChart") {
+        Some(value @ Value::Object(_)) => match tv.clone_value(value)? {
+            Value::Object(map) => map,
+            _ => unreachable!("cloning preserves the JSON kind"),
+        },
         Some(_) => Map::new(),
-        None => constructor.clone(),
-    };
+        None => clone_theme_map(constructor),
+    });
 
     set_if_missing(
         &mut xy,
         "backgroundColor",
         tv.get("background")
-            .cloned()
+            .map(|value| tv.clone_value(value))
+            .transpose()?
             .unwrap_or_else(|| Value::String("white".into())),
     );
-    let primary_text = tv
-        .get("primaryTextColor")
-        .cloned()
-        .unwrap_or_else(|| Value::String("#131300".into()));
+    let fallback = Value::String("#131300".into());
+    let primary_text = tv.get("primaryTextColor").unwrap_or(&fallback);
     for key in XYCHART_TEXT_COLOR_KEYS {
-        set_if_missing(&mut xy, key, primary_text.clone());
+        if super::value_is_missing(&xy, key) {
+            insert_theme_value(&mut xy, key.to_string(), tv.clone_value(primary_text)?);
+        }
     }
     set_if_missing(
         &mut xy,
         "plotColorPalette",
-        constructor["plotColorPalette"].clone(),
+        clone_theme_value(&constructor["plotColorPalette"]),
     );
 
-    tv.insert("xyChart".to_string(), Value::Object(xy));
+    insert_theme_value(tv, "xyChart".to_string(), Value::Object(xy.into_map()));
+    Ok(())
 }
 
 fn mermaid_default_font_family() -> Value {
     Value::String("\"trebuchet ms\", verdana, arial, sans-serif".to_string())
 }
 
-fn calculate(tv: &mut Map<String, Value>, explicit: &Map<String, Value>) -> Result<(), ColorError> {
+fn calculate(tv: &mut ThemeState, explicit: &Map<String, Value>) -> ThemeResult<()> {
     // Default initializes missing roots after the overlay, before using the calculated snapshot.
     let default_primary = "#ECECFF";
     let default_secondary = "#ffffde";
@@ -614,7 +616,7 @@ fn calculate(tv: &mut Map<String, Value>, explicit: &Map<String, Value>) -> Resu
         Value::String("drop-shadow(1px 2px 2px rgba(185, 185, 185, 1))".to_string()),
     );
 
-    ensure_xychart_theme(tv);
+    ensure_xychart_theme(tv)?;
 
     apply_quadrant_theme_defaults(tv, default_primary, "#131300", &default_primary_border)?;
     validate_explicit_git_transforms(tv, explicit, ColorTransform::Darken(25.0))?;

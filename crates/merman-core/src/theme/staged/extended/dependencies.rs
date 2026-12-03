@@ -1,8 +1,8 @@
 //! Ordered assignments shared by the Neo and Redux theme programs.
 
 use super::{
-    ColorAdjustment, ColorError, Map, Program, ThemeState, Value, is_js_truthy, mk_border,
-    required_color, theme_color,
+    ColorAdjustment, Map, Program, ThemeResult, ThemeState, Value, insert_theme_value,
+    is_js_truthy, mk_border, theme_color,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -269,7 +269,7 @@ pub(super) fn apply(
     program: Program,
     explicit: &Map<String, Value>,
     stage: &mut ThemeState,
-) -> Result<(), ColorError> {
+) -> ThemeResult<()> {
     for dependency in DEPENDENCIES
         .iter()
         .filter(|row| row.scope.includes(program))
@@ -288,23 +288,19 @@ pub(super) fn apply(
         let Some(source) = stage.variables.get(dependency.source) else {
             continue;
         };
-        let value = dependency.value(&stage.variables, source)?;
-        stage.variables.insert(dependency.target.to_owned(), value);
+        let value = dependency.value(stage, source)?;
+        insert_theme_value(&mut stage.variables, dependency.target.to_owned(), value);
     }
     Ok(())
 }
 
 impl Dependency {
-    fn value(
-        &self,
-        calculated: &Map<String, Value>,
-        source_value: &Value,
-    ) -> Result<Value, ColorError> {
+    fn value(&self, calculated: &ThemeState, source_value: &Value) -> ThemeResult<Value> {
         let source = self.source;
         Ok(match self.transform {
-            Transform::Copy => source_value.clone(),
+            Transform::Copy => calculated.clone_value(source_value)?,
             Transform::Invert => {
-                let source = required_color(calculated, source)?;
+                let source = calculated.required_color(source)?;
                 Value::String(theme_color::invert(&source)?)
             }
             Transform::AdjustHsl {
@@ -312,29 +308,29 @@ impl Dependency {
                 saturation,
                 lightness,
             } => {
-                let source = required_color(calculated, source)?;
+                let source = calculated.required_color(source)?;
                 Value::String(theme_color::adjust(
                     &source,
                     ColorAdjustment::hsl(hue, saturation, lightness),
                 )?)
             }
             Transform::Darken(amount) => {
-                let source = required_color(calculated, source)?;
+                let source = calculated.required_color(source)?;
                 Value::String(theme_color::darken(&source, amount)?)
             }
             Transform::Lighten(amount) => {
-                let source = required_color(calculated, source)?;
+                let source = calculated.required_color(source)?;
                 Value::String(theme_color::lighten(&source, amount)?)
             }
             Transform::MkBorder => {
-                let source = required_color(calculated, source)?;
+                let source = calculated.required_color(source)?;
                 Value::String(mk_border(
                     &source,
                     calculated.get("darkMode").is_some_and(is_js_truthy),
                 )?)
             }
             Transform::DarkenWhenDarkMode(amount) => {
-                let source = required_color(calculated, source)?;
+                let source = calculated.required_color(source)?;
                 if calculated.get("darkMode").is_some_and(is_js_truthy) {
                     Value::String(theme_color::darken(&source, amount)?)
                 } else {

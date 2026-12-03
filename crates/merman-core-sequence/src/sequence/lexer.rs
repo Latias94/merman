@@ -1,5 +1,5 @@
 use merman_core_preprocess::scan::{ScanStep, TokenScanner};
-use merman_model::SourceSpan;
+use merman_model::{OperationControl, SourceSpan};
 
 mod actor;
 mod scanner;
@@ -86,9 +86,14 @@ pub(super) struct Lexer<'input> {
 }
 
 impl<'input> Lexer<'input> {
+    #[cfg(test)]
     pub(super) fn new(input: &'input str) -> Self {
+        Self::with_control(input, &OperationControl::new())
+    }
+
+    pub(super) fn with_control(input: &'input str, control: &OperationControl) -> Self {
         Self {
-            scanner: SequenceScanner::new(input),
+            scanner: SequenceScanner::new(input, control.clone()),
         }
     }
 }
@@ -114,6 +119,86 @@ impl Iterator for Lexer<'_> {
 mod tests {
     use super::{HALF_ARROW_TYPES, Lexer, Tok};
     use merman_model::SourceSpan;
+
+    #[test]
+    fn declaration_alias_uses_only_the_first_whitespace_run() {
+        for (declaration, id, alias) in [
+            (
+                "participant Alice as Alice Smith",
+                "Alice",
+                Some("Alice Smith"),
+            ),
+            (
+                "AcToR 雪\u{feff}\u{2003}AS\u{a0}表示名",
+                "雪",
+                Some("表示名"),
+            ),
+            ("participant A aS Display", "A", Some("Display")),
+            ("actor A As Display", "A", Some("Display")),
+            ("actor Multi word name   ", "Multi word name", None),
+            ("participant A B as Display  ", "A B as Display", None),
+            ("actor A aside  ", "A aside", None),
+            ("actor A\u{85}as 名", "A\u{85}as 名", None),
+        ] {
+            for newline in ["\n", "\r\n"] {
+                let source = format!("{declaration}{newline}actor Next");
+                let tokens: Vec<_> = Lexer::new(&source).collect::<Result<_, _>>().unwrap();
+                let start = declaration.find(' ').unwrap() + 1;
+                assert!(
+                    matches!(&tokens[1], (from, Tok::Actor(text), to)
+                    if *from == start && text == id && *to == start + id.len()),
+                    "{source:?}"
+                );
+                let newline_index = if let Some(alias) = alias {
+                    assert!(matches!(tokens[2].1, Tok::As), "{source:?}");
+                    assert!(
+                        matches!(&tokens[3].1, Tok::RestOfLine(text) if text == alias),
+                        "{source:?}"
+                    );
+                    4
+                } else {
+                    2
+                };
+                let lf = declaration.len() + newline.len() - 1;
+                assert!(
+                    matches!(tokens[newline_index], (from, Tok::Newline, to)
+                    if from == lf && to == lf + 1),
+                    "{source:?}"
+                );
+                assert!(matches!(&tokens[newline_index + 2].1, Tok::Actor(text) if text == "Next"));
+            }
+        }
+    }
+
+    #[test]
+    fn declaration_scan_scales_with_name_and_trailing_spaces() {
+        use std::time::{Duration, Instant};
+
+        let elapsed = |size| {
+            let id = "X".repeat(size);
+            let source = format!("participant {id}{}\n", " ".repeat(size));
+            (0..3)
+                .map(|_| {
+                    let mut lexer = Lexer::new(&source);
+                    assert!(matches!(lexer.next().unwrap().unwrap().1, Tok::Participant));
+                    let start = Instant::now();
+                    let (from, token, to) = lexer.next().unwrap().unwrap();
+                    let duration = start.elapsed();
+                    assert!(matches!(token, Tok::Actor(text) if text == id));
+                    assert_eq!((from, to), (12, 12 + size));
+                    assert!(matches!(lexer.next().unwrap().unwrap().1, Tok::Newline));
+                    duration
+                })
+                .min()
+                .unwrap()
+        };
+        let small = elapsed(2_048);
+        let large = elapsed(16_384);
+        assert!(
+            large < small * 24 + Duration::from_millis(10),
+            "{small:?} -> {large:?}"
+        );
+    }
 
     #[test]
     fn empty_percent_comments_preserve_statement_boundaries() {
