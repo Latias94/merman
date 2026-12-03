@@ -95,6 +95,11 @@ pub trait SvgOutput: fmt::Write {
     /// Estimates upcoming bytes for optional backing storage at the next actual growth.
     fn hint_additional_capacity(&mut self, _additional: usize) {}
 
+    #[doc(hidden)]
+    fn write_css_scope(&mut self, id: crate::svg_css::SvgId<'_>) -> fmt::Result {
+        fmt::Write::write_fmt(self, format_args!("{id}"))
+    }
+
     /// Writes one compile-time checked literal at the original text append boundary.
     #[doc(hidden)]
     fn write_static_xml_text(&mut self, value: StaticXmlText) -> fmt::Result {
@@ -336,6 +341,21 @@ impl<S: SvgOutput> SvgOutput for XmlTextOutput<'_, S> {
 
     fn hint_additional_capacity(&mut self, additional: usize) {
         self.out.hint_additional_capacity(additional);
+    }
+
+    fn write_css_scope(&mut self, id: crate::svg_css::SvgId<'_>) -> fmt::Result {
+        let Some(value) = id.admit_occurrence() else {
+            return Ok(());
+        };
+        if value.len() > XML_TEXT_CHUNK_BYTES {
+            return fmt::Write::write_str(self, value);
+        }
+        self.out
+            .observe_scanned_work(value.len())
+            .map_err(|_| fmt::Error)?;
+        self.trailing_brackets = 0;
+        self.out.write_scanned_text(value)?;
+        self.out.checkpoint().map_err(|_| fmt::Error)
     }
 
     fn write_static_xml_text(&mut self, value: StaticXmlText) -> fmt::Result {

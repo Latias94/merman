@@ -10,10 +10,7 @@ use merman_render_core::{
 
 use super::intersect::intersect_node_outline;
 use super::*;
-use crate::{
-    layered::FlowLayeredRouting,
-    projection::{FlowchartEdgeKey, FlowchartEdgeTransportPlan},
-};
+use crate::{layered::FlowLayeredRouting, projection::FlowchartEdgeTransportPlan};
 
 fn draw_curve(
     ctx: &FlowchartRenderCtx<'_>,
@@ -141,23 +138,18 @@ pub(super) fn paint(
     };
     ctx.work_meter.checkpoint(OperationPhase::Emit)?;
     Ok(Some(FlowchartEdgePathGeom {
-        pb: svg_path_bounds_from_d(&d),
+        details: EdgePathDetails {
+            pb: svg_path_bounds_from_d(&d),
+            neo_length,
+            axes: Some(axes),
+            label_anchor: layout.label.as_ref().map(|label| LayoutPoint {
+                x: label.x + tx,
+                y: label.y + ty,
+            }),
+            ..Default::default()
+        },
         d,
-        neo_length,
         data_points,
-        axes: Some(axes),
-        pre_hop_dash_mask_length: None,
-        line_hop_applied: false,
-        after_paint_d: None,
-        original_label_path_points: Vec::new(),
-        label_path_points: Vec::new(),
-        label_anchor: layout.label.as_ref().map(|label| LayoutPoint {
-            x: label.x + tx,
-            y: label.y + ty,
-        }),
-        label_path_was_explicitly_updated: false,
-        emitted_d_for_label: None,
-        bounds_skipped_for_viewbox: false,
     }))
 }
 
@@ -171,7 +163,7 @@ fn visible_arrows(edge: &FlowEdge) -> (Option<&'static str>, Option<&'static str
 
 pub(in crate::svg) fn apply_layered_line_hops(
     ctx: &FlowchartRenderCtx<'_>,
-    cache: &mut FxHashMap<FlowchartEdgeKey, FlowchartEdgePathCacheEntry>,
+    cache: &mut FlowchartEdgePathCache,
     render_edges: &[crate::svg::render_input::FlowchartRenderEdge<'_>],
     routing: FlowLayeredRouting,
 ) -> Result<()> {
@@ -198,7 +190,7 @@ pub(in crate::svg) fn apply_layered_line_hops(
                 edge.key,
                 LineHopEdge {
                     id: ids.id(edge.key)?,
-                    points: &entry.geom.data_points,
+                    points: entry.geom.data_points,
                     curve: Some(draw_curve(ctx, &edge.edge, routing).as_str()),
                     arrow_type_start,
                     arrow_type_end,
@@ -208,9 +200,9 @@ pub(in crate::svg) fn apply_layered_line_hops(
         .unzip();
     for (index, path) in layered_route::line_hops(&edges, style, work)? {
         work.charge_emit_work(path.len())?;
-        if let Some(entry) = cache.get_mut(&owners[index]) {
-            entry.geom.pb = svg_path_bounds_from_d(&path);
-            entry.geom.after_paint_d = Some(path);
+        if let Some(details) = cache.details_mut(owners[index]) {
+            details.pb = svg_path_bounds_from_d(&path);
+            details.after_paint_d = Some(path);
         }
     }
     Ok(())

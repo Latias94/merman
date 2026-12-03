@@ -58,7 +58,9 @@ pub(in crate::svg) fn prepare_edge_route(
         dedup_consecutive_points(base_points);
     }
     let points_after_intersect = &mut scratch.tmp_points_b;
-    points_after_intersect.clone_from(base_points);
+    if !is_elk_layout || is_swimlane_layout {
+        points_after_intersect.clone_from(base_points);
+    }
 
     if is_swimlane_layout {
         let layout_from = le.from.as_str();
@@ -107,6 +109,7 @@ pub(in crate::svg) fn prepare_edge_route(
             origin_x,
             origin_y,
             base_points,
+            &mut scratch.tmp_points_c,
             points_after_intersect,
         );
     } else if base_points.len() >= 3 {
@@ -373,24 +376,19 @@ pub(in crate::svg) fn finish_edge_route(
 
     Some(FlowchartEdgePathGeom {
         d: geometry.d,
-        pb: geometry.bounds,
-        neo_length: geometry.centerline_length,
         data_points: points_for_data_points.clone(),
-        pre_hop_dash_mask_length: None,
-        line_hop_applied: false,
-        #[cfg(feature = "layout-layered")]
-        axes: None,
-        #[cfg(any(feature = "layout-grid", feature = "layout-layered"))]
-        after_paint_d: None,
-        original_label_path_points,
-        label_path_points,
-        label_anchor: label.map(|label| merman_render_core::LayoutPoint {
-            x: label.x,
-            y: label.y,
-        }),
-        label_path_was_explicitly_updated: is_cluster_edge,
-        emitted_d_for_label: None,
-        bounds_skipped_for_viewbox: false,
+        details: EdgePathDetails {
+            pb: geometry.bounds,
+            neo_length: geometry.centerline_length,
+            original_label_path_points,
+            label_path_points,
+            label_anchor: label.map(|label| merman_render_core::LayoutPoint {
+                x: label.x,
+                y: label.y,
+            }),
+            label_path_was_explicitly_updated: is_cluster_edge,
+            ..Default::default()
+        },
     })
 }
 

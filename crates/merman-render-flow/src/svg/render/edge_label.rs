@@ -14,13 +14,10 @@ use super::super::*;
 
 fn position_flowchart_edge_label(
     dagre_anchor: merman_render_core::LayoutPoint,
-    geom: &FlowchartEdgePathGeom,
+    geom: EdgePathView<'_>,
     always_recompute: bool,
 ) -> merman_render_core::LayoutPoint {
-    let rendered_d = geom
-        .emitted_d_for_label
-        .as_deref()
-        .unwrap_or(geom.d.as_str());
+    let rendered_d = geom.emitted_d_for_label.as_deref().unwrap_or(geom.d);
     merman_render_core::svg_edge_parity::edge_label_geometry::position_edge_label(
         geom.label_anchor.clone().unwrap_or(dagre_anchor),
         Some(geom.original_label_path_points.as_slice()),
@@ -41,7 +38,7 @@ pub(in crate::svg) fn resolve_flowchart_edge_label_position(
     label: &merman_render_core::LayoutLabel,
     origin_x: f64,
     origin_y: f64,
-    edge_cache: &FxHashMap<crate::projection::FlowchartEdgeKey, FlowchartEdgePathCacheEntry>,
+    edge_cache: &FlowchartEdgePathCache,
     always_recompute: bool,
 ) -> merman_render_core::LayoutPoint {
     let layout_anchor = merman_render_core::LayoutPoint {
@@ -58,7 +55,7 @@ pub(in crate::svg) fn resolve_flowchart_edge_label_position(
         .filter(|entry| {
             (entry.origin_x - origin_x).abs() <= 1e-9 && (entry.origin_y - origin_y).abs() <= 1e-9
         })
-        .map(|entry| &entry.geom)
+        .map(|entry| entry.geom)
     {
         return position_flowchart_edge_label(layout_anchor, geom, always_recompute);
     }
@@ -452,21 +449,12 @@ mod tests {
     fn geom(d: &str, points: Vec<merman_render_core::LayoutPoint>) -> FlowchartEdgePathGeom {
         FlowchartEdgePathGeom {
             d: d.to_string(),
-            pb: None,
-            neo_length: None,
             data_points: points.clone(),
-            pre_hop_dash_mask_length: None,
-            line_hop_applied: false,
-            #[cfg(feature = "layout-layered")]
-            axes: None,
-            #[cfg(any(feature = "layout-grid", feature = "layout-layered"))]
-            after_paint_d: None,
-            original_label_path_points: points.clone(),
-            label_path_points: points,
-            label_anchor: None,
-            label_path_was_explicitly_updated: false,
-            emitted_d_for_label: None,
-            bounds_skipped_for_viewbox: false,
+            details: EdgePathDetails {
+                original_label_path_points: points.clone(),
+                label_path_points: points,
+                ..Default::default()
+            },
         }
     }
 
@@ -478,11 +466,11 @@ mod tests {
             vec![point(0.0, 0.0), point(10.0, 0.0), point(20.0, 0.0)],
         );
 
-        let unchanged = position_flowchart_edge_label(anchor.clone(), &geometry, false);
+        let unchanged = position_flowchart_edge_label(anchor.clone(), geometry.as_ref(), false);
         assert_eq!((unchanged.x, unchanged.y), (4.0, 5.0));
 
         geometry.label_path_was_explicitly_updated = true;
-        let updated = position_flowchart_edge_label(anchor, &geometry, false);
+        let updated = position_flowchart_edge_label(anchor, geometry.as_ref(), false);
         assert_eq!((updated.x, updated.y), (4.0, 5.0));
     }
 
@@ -491,7 +479,7 @@ mod tests {
         let mut geometry = geom("M0,0L100,0", vec![point(0.0, 0.0), point(100.0, 0.0)]);
         geometry.original_label_path_points = vec![point(-20.0, 0.0), point(100.0, 0.0)];
         geometry.label_path_was_explicitly_updated = true;
-        let label = position_flowchart_edge_label(point(12.0, 8.0), &geometry, false);
+        let label = position_flowchart_edge_label(point(12.0, 8.0), geometry.as_ref(), false);
         assert_eq!((label.x, label.y), (22.0, 8.0));
     }
 
@@ -502,7 +490,7 @@ mod tests {
             vec![point(0.0, 0.0), point(100.0, 0.0), point(100.0, 100.0)],
         );
         geometry.label_anchor = Some(point(60.0, 0.0));
-        let label = position_flowchart_edge_label(point(60.0, 10.0), &geometry, false);
+        let label = position_flowchart_edge_label(point(60.0, 10.0), geometry.as_ref(), false);
         assert_eq!((label.x, label.y), (60.0, 0.0));
         assert_ne!((label.x, label.y), (100.0, 0.0));
     }
@@ -516,7 +504,7 @@ mod tests {
         geometry.original_label_path_points =
             vec![point(-20.0, 0.0), point(0.0, 0.0), point(20.0, 0.0)];
         geometry.label_path_was_explicitly_updated = true;
-        let positioned = position_flowchart_edge_label(point(4.0, 5.0), &geometry, false);
+        let positioned = position_flowchart_edge_label(point(4.0, 5.0), geometry.as_ref(), false);
         assert_eq!((positioned.x, positioned.y), (14.0, 5.0));
     }
 
@@ -541,7 +529,8 @@ mod tests {
         ];
         // upstream_7_car_sales_constr: clipping removes the duplicate terminal
         // pins, but insertEdge returns no updatedPath for this rounded route.
-        let positioned = position_flowchart_edge_label(point(539.0, 212.5), &geometry, false);
+        let positioned =
+            position_flowchart_edge_label(point(539.0, 212.5), geometry.as_ref(), false);
         assert_eq!((positioned.x, positioned.y), (539.0, 212.5));
     }
 
@@ -553,11 +542,11 @@ mod tests {
             vec![point(0.0, 0.0), point(10.0, 20.0), point(30.0, 20.0)],
         );
 
-        let logical_curve = position_flowchart_edge_label(anchor.clone(), &geometry, false);
+        let logical_curve = position_flowchart_edge_label(anchor.clone(), geometry.as_ref(), false);
         assert_eq!((logical_curve.x, logical_curve.y), (4.0, 5.0));
 
         geometry.emitted_d_for_label = Some("M1.1,2.2C3.3,4.4,5.5,6.6,7.7,8.8".to_string());
-        let rough_curve = position_flowchart_edge_label(anchor, &geometry, false);
+        let rough_curve = position_flowchart_edge_label(anchor, geometry.as_ref(), false);
         assert_eq!((rough_curve.x, rough_curve.y), (4.0, 5.0));
     }
 
@@ -565,22 +554,22 @@ mod tests {
     fn shared_geometry_handles_empty_single_degenerate_and_polyline_paths() {
         let anchor = point(4.0, 5.0);
         let empty = geom("", Vec::new());
-        let positioned = position_flowchart_edge_label(anchor.clone(), &empty, true);
+        let positioned = position_flowchart_edge_label(anchor.clone(), empty.as_ref(), true);
         assert_eq!((positioned.x, positioned.y), (4.0, 5.0));
 
         let single = geom("M2,3", vec![point(2.0, 3.0)]);
-        let positioned = position_flowchart_edge_label(anchor.clone(), &single, true);
+        let positioned = position_flowchart_edge_label(anchor.clone(), single.as_ref(), true);
         assert_eq!((positioned.x, positioned.y), (4.0, 5.0));
 
         let degenerate = geom("M2,3L2,3", vec![point(2.0, 3.0), point(2.0, 3.0)]);
-        let positioned = position_flowchart_edge_label(anchor.clone(), &degenerate, true);
+        let positioned = position_flowchart_edge_label(anchor.clone(), degenerate.as_ref(), true);
         assert_eq!((positioned.x, positioned.y), (4.0, 5.0));
 
         let polyline = geom(
             "M0,0L6,0L6,8",
             vec![point(0.0, 0.0), point(6.0, 0.0), point(6.0, 8.0)],
         );
-        let positioned = position_flowchart_edge_label(anchor, &polyline, true);
+        let positioned = position_flowchart_edge_label(anchor, polyline.as_ref(), true);
         assert_eq!((positioned.x, positioned.y), (4.0, 5.0));
     }
 }

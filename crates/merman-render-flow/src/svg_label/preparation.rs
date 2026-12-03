@@ -51,6 +51,7 @@ use crate::{
 #[derive(Debug, Default)]
 pub struct FlowchartSvgLabelSidecarBuilder {
     pending: RefCell<PendingFlowchartSvgLabels>,
+    shared_node_style: std::cell::OnceCell<Arc<TextStyle>>,
     base_typography: Option<FlowchartBaseTypographyPlan>,
     native_density: Option<merman_theme_contract::v2::Density>,
     math_backend: Option<ConfiguredMathBackend>,
@@ -314,9 +315,10 @@ impl FlowchartSvgLabelSidecarBuilder {
         if !self.record_render_id(owner, render_id) {
             return false;
         }
-        let typography = match FlowchartNodeSourceTypography::prepare(
+        let typography = match FlowchartNodeSourceTypography::prepare_with_shared(
             Cow::Borrowed(style),
             self.work_meter.as_ref(),
+            self.shared_node_style.get(),
         ) {
             Ok(typography) => typography,
             Err(error) => {
@@ -324,6 +326,8 @@ impl FlowchartSvgLabelSidecarBuilder {
                 return false;
             }
         };
+        self.shared_node_style
+            .get_or_init(|| Arc::clone(&typography.style));
         self.pending
             .borrow_mut()
             .node_source_typography

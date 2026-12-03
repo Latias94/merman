@@ -22,13 +22,16 @@ use rustc_hash::FxHashMap;
 
 use super::{
     FlowchartElkProjection, build_flowchart_elk_graph_with_render_labels_and_work_control,
-    project_layout,
+    projection::project_layout_with_occurrences,
 };
 use crate::{
     class_style::FlowchartClassDefinitions,
     edge_svg::arrow_types_for_edge,
     layout_config::FlowchartConfigView,
-    projection::{FlowchartEdgeTransportPlan, FlowchartRenderModelRef},
+    projection::{
+        FlowchartEdgeKey, FlowchartEdgeTransportPlan, FlowchartRenderModelRef,
+        ProjectedFlowchartEdge,
+    },
     style::FlowchartEdgeStylePlan,
     svg_label::FlowchartSvgLabelSidecarBuilder,
 };
@@ -88,8 +91,11 @@ pub fn layout(
             Some(work_control),
         )?;
         let render_model = FlowchartRenderModelRef::new(model, render_label_sources);
+        let mut occurrences = work_control.try_vec_with_capacity(graph.edges.len())?;
+        occurrences.extend(render_model.projected_edges());
         let orientation = prepare_provider_graph(
             render_model,
+            &occurrences,
             effective_config,
             &mut graph,
             &mut Some(&mut *work_control),
@@ -108,7 +114,14 @@ pub fn layout(
         let mut layout = solved.map_err(|error| work_control.map_elk_error(error))?;
         orientation.restore(&mut layout, &mut Some(&mut *work_control))?;
         let settings = FlowchartConfigView::new(effective_config).layout_settings();
-        project_layout(render_model, settings, &graph, layout, Some(work_control))
+        project_layout_with_occurrences(
+            render_model,
+            settings,
+            &graph,
+            &occurrences,
+            layout,
+            Some(work_control),
+        )
     })
 }
 
@@ -119,9 +132,11 @@ pub fn layout_diagnostic(
     effective_config: &PresentationConfig,
     mut graph: elk::Graph,
 ) -> Result<FlowchartElkProjection> {
-    let layout = solve_diagnostic(model, effective_config, &mut graph)?;
+    let occurrences: Vec<_> = model.projected_edges().collect();
+    let layout =
+        solve_diagnostic_with_occurrences(model, &occurrences, effective_config, &mut graph)?;
     let settings = FlowchartConfigView::new(effective_config).layout_settings();
-    project_layout(model, settings, &graph, layout, None)
+    project_layout_with_occurrences(model, settings, &graph, &occurrences, layout, None)
 }
 
 /// Solves measured input through the Flow provider adapter before SVG projection.
@@ -131,8 +146,20 @@ pub fn solve_diagnostic(
     effective_config: &PresentationConfig,
     graph: &mut elk::Graph,
 ) -> Result<elk::LayoutResult> {
+    let occurrences: Vec<_> = model.projected_edges().collect();
+    solve_diagnostic_with_occurrences(model, &occurrences, effective_config, graph)
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn solve_diagnostic_with_occurrences(
+    model: FlowchartRenderModelRef<'_>,
+    occurrences: &[(FlowchartEdgeKey, ProjectedFlowchartEdge<'_>)],
+    effective_config: &PresentationConfig,
+    graph: &mut elk::Graph,
+) -> Result<elk::LayoutResult> {
     let mut no_work = None;
-    let orientation = prepare_provider_graph(model, effective_config, graph, &mut no_work)?;
+    let orientation =
+        prepare_provider_graph(model, occurrences, effective_config, graph, &mut no_work)?;
     let mut layout = elk::layout(orientation.graph()).map_err(|error| Error::InvalidModel {
         message: format!("ELK layout failed: {error}"),
     })?;
@@ -142,13 +169,13 @@ pub fn solve_diagnostic(
 
 fn prepare_provider_graph<'a>(
     model: FlowchartRenderModelRef<'_>,
+    projected_edges: &[(FlowchartEdgeKey, ProjectedFlowchartEdge<'_>)],
     config: &PresentationConfig,
     graph: &'a mut elk::Graph,
     work: &mut Option<&mut OperationLayoutWorkControl>,
 ) -> Result<FeedbackOrientation<'a>> {
     // Graph diagnostics expose Mermaid's raw edge ids. Bind transport ids after preparation,
     // reusing its already charged work and the same occurrence order for terminal metadata.
-    let projected_edges = model.projected_edges().collect::<Vec<_>>();
     if graph.edges.len() != projected_edges.len() {
         return Err(Error::InvalidModel {
             message: format!(

@@ -9,7 +9,7 @@ use merman_render_core::resources::OperationWorkMeter;
 use std::ops::ControlFlow::{Break, Continue};
 
 use crate::svg::edge_fill::{EdgeInk, segment_enters_surface, spatial_bounds};
-use crate::svg::{FlowchartEdgePathCacheEntry, FlowchartRenderCtx};
+use crate::svg::{FlowchartEdgePathCache, FlowchartRenderCtx};
 use merman_render_core::{Error, Result};
 use rustc_hash::FxHashMap;
 
@@ -173,7 +173,7 @@ fn clear_seat(
 
 pub(in crate::svg) fn reseat(
     ctx: &FlowchartRenderCtx<'_>,
-    cache: &FxHashMap<FlowchartEdgeKey, FlowchartEdgePathCacheEntry>,
+    cache: &FlowchartEdgePathCache,
     positions: &mut FxHashMap<FlowchartEdgeKey, LayoutPoint>,
 ) -> Result<()> {
     let Some(swimlane) = ctx.swimlane_layout else {
@@ -209,7 +209,7 @@ pub(in crate::svg) fn reseat(
             continue;
         };
         let geom = &entry.geom;
-        let d = geom.emitted_d_for_label.as_deref().unwrap_or(&geom.d);
+        let d = geom.emitted_d_for_label.as_deref().unwrap_or(geom.d);
         work.charge(d.len().div_ceil(16))?;
         let shaft = BezPath::from_svg(d).map_err(|error| Error::InvalidModel {
             message: format!("could not read painted Swimlane edge path: {error}"),
@@ -248,7 +248,7 @@ pub(in crate::svg) fn reseat(
             // RoughJS replaces straight runs with cubic subpaths. Seat labels on the logical
             // centerline, while testing clearance against the painted paths above.
             work.charge(geom.d.len().div_ceil(16))?;
-            let logical = BezPath::from_svg(&geom.d).map_err(|error| Error::InvalidModel {
+            let logical = BezPath::from_svg(geom.d).map_err(|error| Error::InvalidModel {
                 message: format!("could not read logical Swimlane edge path: {error}"),
             })?;
             for segment in logical.segments() {

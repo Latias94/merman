@@ -1,7 +1,6 @@
 //! Add line hops to the painted route without rebuilding its bends or terminals.
 
 use super::*;
-use crate::projection::FlowchartEdgeKey;
 use crate::svg::render_input::FlowchartRenderEdge;
 use kurbo::{Point, Vec2};
 use merman_model::OperationPhase;
@@ -11,16 +10,9 @@ use merman_render_core::svg_edge_parity::line_hops::{
 };
 use merman_render_core::{LayoutPoint, resources::OperationWorkMeter, svg_bounds::SvgPathBounds};
 use std::{collections::TryReserveError, fmt, fmt::Write as _};
-use svgtypes::{PathParser, PathSegment};
-
-struct Command {
-    offset: usize,
-    end: Point,
-    line: bool,
-}
 
 struct Shaft {
-    commands: Vec<Command>,
+    commands: Vec<ShaftCommand>,
     points: Vec<LayoutPoint>,
 }
 
@@ -31,49 +23,29 @@ struct HoppedPath {
 
 impl Shaft {
     fn new(
-        entry: &FlowchartEdgePathCacheEntry,
+        entry: &FlowchartEdgePathCacheEntry<'_>,
         work: &OperationWorkMeter,
         phase: OperationPhase,
     ) -> Result<Option<Self>> {
-        let d = entry.geom.d.as_str();
+        let d = entry.geom.d;
         work.charge_work(d.len().div_ceil(64), phase)?;
-        // The canonical writer spells out each absolute command. Keep its source offsets so
-        // a jump can replace a line without reserializing any curves, arcs, or marker ends.
-        let mut offsets =
-            d.match_indices(|ch: char| ch.is_ascii_alphabetic() && !matches!(ch, 'e' | 'E'));
-        let mut commands: Vec<Command> = Vec::new();
-        for segment in PathParser::from(d) {
+        let mut commands: Vec<ShaftCommand> = Vec::new();
+        commands
+            .try_reserve(entry.geom.commands.len())
+            .map_err(line_hop_allocation_error)?;
+        for &command in entry.geom.commands {
             work.charge_work(1, phase)?;
-            let (Ok(segment), Some((offset, _))) = (segment, offsets.next()) else {
-                return Ok(None);
-            };
-            let end = match segment {
-                PathSegment::MoveTo { abs: true, x, y }
-                | PathSegment::LineTo { abs: true, x, y }
-                | PathSegment::CurveTo {
-                    abs: true, x, y, ..
-                }
-                | PathSegment::EllipticalArc {
-                    abs: true, x, y, ..
-                }
-                | PathSegment::Quadratic {
-                    abs: true, x, y, ..
-                } => Point::new(x, y),
-                _ => return Ok(None),
-            };
-            let line = matches!(segment, PathSegment::LineTo { .. });
-            if line
+            if command.line
                 && let [.., a, b] = commands.as_mut_slice()
                 && b.line
-                && same_axis_direction(b.end - a.end, end - b.end)
+                && same_axis_direction(b.end - a.end, command.end - b.end)
             {
-                b.end = end;
+                b.end = command.end;
             } else {
-                commands.try_reserve(1).map_err(line_hop_allocation_error)?;
-                commands.push(Command { offset, end, line });
+                commands.push(command);
             }
         }
-        if offsets.next().is_some() || commands.len() < 2 {
+        if commands.len() < 2 {
             return Ok(None);
         }
         let offset = Vec2::new(entry.origin_x, entry.abs_top_transform);
@@ -313,7 +285,7 @@ fn reserve_path_bytes(
 }
 
 pub(in crate::svg) fn apply_canonical_line_hops(
-    cache: &mut FxHashMap<FlowchartEdgeKey, FlowchartEdgePathCacheEntry>,
+    cache: &mut FlowchartEdgePathCache,
     render_edges: &[FlowchartRenderEdge<'_>],
     ctx: &FlowchartRenderCtx<'_>,
     preserve_dash_mask_length: impl Fn(&FlowchartRenderEdge<'_>) -> bool,
@@ -336,7 +308,7 @@ pub(in crate::svg) fn apply_canonical_line_hops(
             continue;
         }
         if let Some(entry) = cache.get(&edge.key)
-            && let Some(shaft) = Shaft::new(entry, work, phase)?
+            && let Some(shaft) = Shaft::new(&entry, work, phase)?
         {
             let index = shafts.len();
             let mut id = String::new();
@@ -389,9 +361,9 @@ pub(in crate::svg) fn apply_canonical_line_hops(
         if crossings.is_empty() || !curve_supports_line_hops(edge.edge.interpolate.as_deref()) {
             continue;
         }
-        if let Some(entry) = cache.get_mut(&edge.key)
+        if let Some(entry) = cache.get(&edge.key)
             && let Some(path) = shaft.hopped_path(
-                &entry.geom.d,
+                entry.geom.d,
                 crossings,
                 config,
                 accumulated_svg_bytes,
@@ -402,16 +374,20 @@ pub(in crate::svg) fn apply_canonical_line_hops(
             accumulated_svg_bytes = accumulated_svg_bytes
                 .checked_add(path.data.len())
                 .ok_or_else(|| work.arithmetic_overflow())?;
-            if preserve_dash_mask_length(edge) {
+            let length = if preserve_dash_mask_length(edge) {
                 if entry.geom.neo_length.is_none() {
                     work.charge_work(shaft.commands.len(), phase)?;
                 }
-                entry.geom.pre_hop_dash_mask_length = entry.geom.centerline_length();
-            }
-            entry.geom.d = path.data;
-            entry.geom.neo_length = None;
-            entry.geom.pb = path.bounds;
-            entry.geom.line_hop_applied = true;
+                entry.geom.centerline_length()
+            } else {
+                None
+            };
+            cache.replace_path(edge.key, &path.data)?;
+            let details = cache.details_mut(edge.key).expect("present occurrence");
+            details.pre_hop_dash_mask_length = length;
+            details.neo_length = None;
+            details.pb = path.bounds;
+            details.line_hop_applied = true;
         }
     }
     Ok(())
@@ -425,17 +401,17 @@ fn canonical_line_hops_charge_path_growth_and_new_bounds() {
     let original = "M0,0L80,0Q90,0 90,10";
     let shaft = Shaft {
         commands: vec![
-            Command {
+            ShaftCommand {
                 offset: 0,
                 end: Point::ORIGIN,
                 line: false,
             },
-            Command {
+            ShaftCommand {
                 offset: 4,
                 end: Point::new(80.0, 0.0),
                 line: true,
             },
-            Command {
+            ShaftCommand {
                 offset: 9,
                 end: Point::new(90.0, 10.0),
                 line: false,

@@ -82,6 +82,15 @@ pub fn write_flowchart_stylesheet<'a, DefinitionId: fmt::Display>(
     out.checkpoint()?;
     // The palette scan observes the operation between items, independently of sink append errors.
     let defer_palette = request.allow_deferred_palette && request.palette.can_defer(work_meter)?;
+    if let Some(bytes) = request
+        .diagram_id
+        .semantic_str()
+        .len()
+        .checked_mul(50)
+        .and_then(|scopes| scopes.checked_add(4096))
+    {
+        out.hint_additional_capacity(bytes);
+    }
     let palette_offset = {
         let mut css_out = XmlTextOutput::new(out);
         let flowchart_palette_offset =
@@ -309,28 +318,28 @@ fn write_flowchart_css(
     let _ = write_static_css!(
         out,
         "#",
-        id => " .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#",
-        id => " .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}",
+        [*diagram_id] => " .edge-animation-slow{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 50s linear infinite;stroke-linecap:round;}#",
+        [*diagram_id] => " .edge-animation-fast{stroke-dasharray:9,5!important;stroke-dashoffset:900;animation:dash 20s linear infinite;stroke-linecap:round;}",
     );
     let _ = write_static_css!(
         out,
         "#",
-        id => " .error-icon{fill:",
+        [*diagram_id] => " .error-icon{fill:",
         error_bkg => ";}#",
-        id => " .error-text{fill:",
+        [*diagram_id] => " .error-text{fill:",
         error_text => ";stroke:",
         error_text => ";}",
     );
     let _ = write_static_css!(
         out,
         "#",
-        id => " .edge-thickness-normal{stroke-width:",
+        [*diagram_id] => " .edge-thickness-normal{stroke-width:",
         connector_width => "px;}#",
-        id => " .edge-thickness-thick{stroke-width:3.5px;}#",
-        id => " .edge-pattern-solid{stroke-dasharray:0;}#",
-        id => " .edge-thickness-invisible{stroke-width:0;fill:none;}#",
-        id => " .edge-pattern-dashed{stroke-dasharray:3;}#",
-        id => " .edge-pattern-dotted{stroke-dasharray:2;}",
+        [*diagram_id] => " .edge-thickness-thick{stroke-width:3.5px;}#",
+        [*diagram_id] => " .edge-pattern-solid{stroke-dasharray:0;}#",
+        [*diagram_id] => " .edge-thickness-invisible{stroke-width:0;fill:none;}#",
+        [*diagram_id] => " .edge-pattern-dashed{stroke-dasharray:3;}#",
+        [*diagram_id] => " .edge-pattern-dotted{stroke-dasharray:2;}",
     );
     let _ = write_static_css!(
         out,
@@ -381,24 +390,24 @@ fn write_flowchart_css(
     let _ = write_static_css!(
         out,
         "#",
-        id => " .node rect,#",
-        id => " .node circle,#",
-        id => " .node ellipse,#",
-        id => " .node polygon,#",
-        id => " .node path{fill:",
+        [*diagram_id] => " .node rect,#",
+        [*diagram_id] => " .node circle,#",
+        [*diagram_id] => " .node ellipse,#",
+        [*diagram_id] => " .node polygon,#",
+        [*diagram_id] => " .node path{fill:",
         main_bkg => ";stroke:",
         node_border => ";stroke-width:",
         stroke_width => "px;}#",
-        id => " .rough-node .label text,#",
-        id => " .node .label text,#",
-        id => " .image-shape .label,#",
-        id => " .icon-shape .label{text-anchor:middle;}#",
-        id => " .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#",
-        id => " .rough-node .label,#",
-        id => " .node .label,#",
-        id => " .image-shape .label,#",
-        id => " .icon-shape .label{text-align:center;}#",
-        id => " .node.clickable{cursor:pointer;}",
+        [*diagram_id] => " .rough-node .label text,#",
+        [*diagram_id] => " .node .label text,#",
+        [*diagram_id] => " .image-shape .label,#",
+        [*diagram_id] => " .icon-shape .label{text-anchor:middle;}#",
+        [*diagram_id] => " .node .katex path{fill:#000;stroke:#000;stroke-width:1px;}#",
+        [*diagram_id] => " .rough-node .label,#",
+        [*diagram_id] => " .node .label,#",
+        [*diagram_id] => " .image-shape .label,#",
+        [*diagram_id] => " .icon-shape .label{text-align:center;}#",
+        [*diagram_id] => " .node.clickable{cursor:pointer;}",
     );
     let _ = write_static_css!(
         out,

@@ -1,6 +1,5 @@
 //! Flowchart final viewBox/content-bounds preparation.
 
-use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 
 use super::cluster_geometry::painted_cluster_frame;
@@ -45,8 +44,7 @@ pub(in crate::svg) struct FlowchartViewboxBounds {
     pub bbox_min_y: f64,
     pub bbox_max_x: f64,
     pub bbox_max_y: f64,
-    pub edge_path_cache:
-        FxHashMap<crate::projection::FlowchartEdgeKey, FlowchartEdgePathCacheEntry>,
+    pub edge_path_cache: FlowchartEdgePathCache,
 }
 
 pub(in crate::svg) fn prepare_flowchart_rendered_bounds<'data>(

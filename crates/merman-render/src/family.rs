@@ -1204,7 +1204,7 @@ enum FlowchartLayoutProjection<'a> {
         nodes: &'a [LayoutNode],
         #[serde(rename = "shapeGeometries", skip_serializing_if = "<[_]>::is_empty")]
         shape_geometries: &'a [merman_render_flow::shape_geometry::FlowchartShapeGeometry],
-        edges: Vec<LayoutEdge>,
+        edges: crate::flowchart::shoal::BorrowedLayoutEdges<'a>,
         clusters: &'a [LayoutCluster],
         bounds: &'a Option<Bounds>,
     },
@@ -1228,7 +1228,7 @@ fn project_flowchart_layout<'a>(
         return Ok(FlowchartLayoutProjection::Projected {
             nodes: &layout.nodes,
             shape_geometries: &layout.shape_geometries,
-            edges: crate::flowchart::shoal::materialize_edges(
+            edges: crate::flowchart::shoal::BorrowedLayoutEdges::new(
                 model,
                 &layout.edge_owners,
                 geometry,

@@ -63,10 +63,7 @@ pub(super) fn apply_swimlane_edge_curves<'a>(
 }
 
 pub(super) fn apply_line_hops_to_edge_geometries<'a>(
-    edge_path_cache: &mut FxHashMap<
-        crate::projection::FlowchartEdgeKey,
-        FlowchartEdgePathCacheEntry,
-    >,
+    edge_path_cache: &mut FlowchartEdgePathCache,
     render_edges: &'a [super::render_input::FlowchartRenderEdge<'_>],
     effective_config: &merman_model::presentation::PresentationConfig,
     work_meter: &merman_render_core::resources::OperationWorkMeter,
@@ -116,7 +113,7 @@ pub(super) fn apply_line_hops_to_edge_geometries<'a>(
                 edge,
                 LineHopEdge {
                     id,
-                    points: &cache_entry.geom.data_points,
+                    points: cache_entry.geom.data_points,
                     curve: curve_for_edge(semantic),
                     arrow_type_start,
                     arrow_type_end,
@@ -129,16 +126,20 @@ pub(super) fn apply_line_hops_to_edge_geometries<'a>(
 
     for (index, path) in paths {
         let edge = owners[index];
-        let Some(cache_entry) = edge_path_cache.get_mut(&edge.key) else {
+        let Some(cache_entry) = edge_path_cache.get(&edge.key) else {
             continue;
         };
-        if preserve_dash_mask_length(edge) {
-            cache_entry.geom.pre_hop_dash_mask_length = cache_entry.geom.centerline_length();
-        }
-        cache_entry.geom.d = path;
-        cache_entry.geom.neo_length = None;
-        cache_entry.geom.pb = svg_path_bounds_from_d(&cache_entry.geom.d);
-        cache_entry.geom.line_hop_applied = true;
+        let length = preserve_dash_mask_length(edge)
+            .then(|| cache_entry.geom.centerline_length())
+            .flatten();
+        edge_path_cache.replace_path(edge.key, &path)?;
+        let details = edge_path_cache
+            .details_mut(edge.key)
+            .expect("present occurrence");
+        details.pre_hop_dash_mask_length = length;
+        details.neo_length = None;
+        details.pb = svg_path_bounds_from_d(&path);
+        details.line_hop_applied = true;
     }
     Ok(())
 }
@@ -226,33 +227,41 @@ mod tests {
     }
 
     fn cache_entry(
+        cache: &mut FlowchartEdgePathCache,
+        key: crate::projection::FlowchartEdgeKey,
         d: &str,
         points: Vec<merman_render_core::LayoutPoint>,
-    ) -> FlowchartEdgePathCacheEntry {
-        let label_path_points = points.clone();
-        FlowchartEdgePathCacheEntry {
-            origin_x: 0.0,
-            origin_y: 0.0,
-            abs_top_transform: 0.0,
-            geom: FlowchartEdgePathGeom {
-                pb: svg_path_bounds_from_d(d),
-                d: d.to_string(),
-                neo_length: None,
+    ) {
+        let geometry = cache
+            .arena
+            .append(FlowchartEdgePathGeom {
+                d: d.to_owned(),
+                details: EdgePathDetails {
+                    pb: svg_path_bounds_from_d(d),
+                    original_label_path_points: points.clone(),
+                    label_path_points: points.clone(),
+                    ..Default::default()
+                },
                 data_points: points,
-                pre_hop_dash_mask_length: None,
-                line_hop_applied: false,
-                #[cfg(feature = "layout-layered")]
-                axes: None,
-                #[cfg(any(feature = "layout-grid", feature = "layout-layered"))]
-                after_paint_d: None,
-                original_label_path_points: label_path_points.clone(),
-                label_path_points,
-                label_anchor: None,
-                label_path_was_explicitly_updated: false,
-                emitted_d_for_label: None,
-                bounds_skipped_for_viewbox: false,
+            })
+            .unwrap();
+        cache.insert(
+            key,
+            FlowchartRootOffsets {
+                origin_x: 0.0,
+                origin_y: 0.0,
+                abs_top_transform: 0.0,
             },
-        }
+            geometry,
+        );
+    }
+
+    fn two_edge_cache() -> FlowchartEdgePathCache {
+        use crate::projection::{FlowchartEdgeKey, FlowchartEdgeOwners};
+        let keys = [FlowchartEdgeKey::new(0), FlowchartEdgeKey::new(1)];
+        let owners = FlowchartEdgeOwners::new(keys.to_vec());
+        let slots = FlowchartEdgeSlots::bind(&owners, true, keys.into_iter()).unwrap();
+        FlowchartEdgePathCache::new(&slots, keys.len()).unwrap()
     }
 
     #[test]
@@ -275,14 +284,18 @@ mod tests {
         ];
         let vertical_points = vec![point(0.0, -10.0), point(0.0, 10.0)];
         let horizontal_points = vec![point(-10.0, 0.0), point(10.0, 0.0)];
-        let mut cache = FxHashMap::default();
-        cache.insert(
+        let mut cache = two_edge_cache();
+        cache_entry(
+            &mut cache,
             render_edges[0].key,
-            cache_entry("M0,-10L0,10", vertical_points.clone()),
+            "M0,-10L0,10",
+            vertical_points.clone(),
         );
-        cache.insert(
+        cache_entry(
+            &mut cache,
             render_edges[1].key,
-            cache_entry("M-10,0L10,0", horizontal_points.clone()),
+            "M-10,0L10,0",
+            horizontal_points.clone(),
         );
         let work_meter = merman_render_core::resources::OperationWorkMeter::new(
             merman_render_core::resources::RenderResourcePolicy::unbounded_for_trusted_input(),
@@ -300,21 +313,21 @@ mod tests {
         .expect("apply line hops");
         assert_eq!(work_meter.used(), 17);
 
-        let vertical = &cache[&render_edges[0].key].geom;
+        let vertical = cache.get(&render_edges[0].key).unwrap().geom;
         assert!(!vertical.line_hop_applied);
         assert_eq!(vertical.d, "M0,-10L0,10");
-        assert_points_eq(&vertical.data_points, &vertical_points);
+        assert_points_eq(vertical.data_points, &vertical_points);
         assert_points_eq(&vertical.label_path_points, &vertical_points);
 
-        let horizontal = &cache[&render_edges[1].key].geom;
+        let horizontal = cache.get(&render_edges[1].key).unwrap().geom;
         assert!(horizontal.line_hop_applied);
         assert!(horizontal.d.contains("A6,6 0 0 1"), "{}", horizontal.d);
-        assert_points_eq(&horizontal.data_points, &horizontal_points);
+        assert_points_eq(horizontal.data_points, &horizontal_points);
         assert_points_eq(&horizontal.label_path_points, &horizontal_points);
         assert_eq!(horizontal.pre_hop_dash_mask_length, None);
 
         assert!(
-            svg_path_length_from_d(&horizontal.d).unwrap() > 20.0,
+            svg_path_length_from_d(horizontal.d).unwrap() > 20.0,
             "a semicircle hop must lengthen the rendered path"
         );
         let bounds = horizontal.pb.expect("post-processed path bounds");
@@ -337,14 +350,18 @@ mod tests {
                     .collect::<Vec<_>>();
                 let vertical_points = vec![point(0.0005, -1.0), point(0.0005, 1.0)];
                 let horizontal_points = vec![point(0.0, 0.0), point(10.0, 0.0)];
-                let mut cache = FxHashMap::default();
-                cache.insert(
+                let mut cache = two_edge_cache();
+                cache_entry(
+                    &mut cache,
                     render_edges[0].key,
-                    cache_entry("M0.0005,-1L0.0005,1", vertical_points.clone()),
+                    "M0.0005,-1L0.0005,1",
+                    vertical_points.clone(),
                 );
-                cache.insert(
+                cache_entry(
+                    &mut cache,
                     render_edges[1].key,
-                    cache_entry("M0,0L10,0", horizontal_points.clone()),
+                    "M0,0L10,0",
+                    horizontal_points.clone(),
                 );
                 let work_meter = merman_render_core::resources::OperationWorkMeter::new(
                     merman_render_core::resources::RenderResourcePolicy::unbounded_for_trusted_input(),
@@ -368,8 +385,8 @@ mod tests {
                     |edge| edge.key == render_edges[1].key,
                 )
                 .unwrap();
-                let vertical = &cache[&render_edges[0].key].geom;
-                let horizontal = &cache[&render_edges[1].key].geom;
+                let vertical = cache.get(&render_edges[0].key).unwrap().geom;
+                let horizontal = cache.get(&render_edges[1].key).unwrap().geom;
                 assert!(!vertical.line_hop_applied);
                 assert!(
                     horizontal.line_hop_applied,
@@ -378,8 +395,8 @@ mod tests {
                 assert_eq!(horizontal.d, "M0,0 L10,0");
                 assert!(!horizontal.d.contains('A'));
                 assert_eq!(horizontal.pre_hop_dash_mask_length, Some(10.0));
-                assert_eq!(svg_path_length_from_d(&horizontal.d), Some(10.0));
-                assert_points_eq(&horizontal.data_points, &horizontal_points);
+                assert_eq!(svg_path_length_from_d(horizontal.d), Some(10.0));
+                assert_points_eq(horizontal.data_points, &horizontal_points);
                 assert_points_eq(&horizontal.label_path_points, &horizontal_points);
 
                 // This original dotted Neo mask has a 4px marker clearance, but the
@@ -388,7 +405,7 @@ mod tests {
                 let rewritten =
                     merman_render_core::svg_edge_parity::line_hops::rewrite_style_after_line_hop(
                         original_style,
-                        &horizontal.d,
+                        horizontal.d,
                         &work_meter,
                     )
                     .unwrap();
@@ -412,14 +429,18 @@ mod tests {
                 edge: std::borrow::Cow::Owned(semantic_edge("horizontal")),
             },
         ];
-        let mut cache = FxHashMap::default();
-        cache.insert(
+        let mut cache = two_edge_cache();
+        cache_entry(
+            &mut cache,
             render_edges[0].key,
-            cache_entry("M0,-10L0,10", vec![point(0.0, -10.0), point(0.0, 10.0)]),
+            "M0,-10L0,10",
+            vec![point(0.0, -10.0), point(0.0, 10.0)],
         );
-        cache.insert(
+        cache_entry(
+            &mut cache,
             render_edges[1].key,
-            cache_entry("M-10,0L10,0", vec![point(-10.0, 0.0), point(10.0, 0.0)]),
+            "M-10,0L10,0",
+            vec![point(-10.0, 0.0), point(10.0, 0.0)],
         );
         let config = presentation_config(serde_json::json!({
             "swimlane": { "lineHops": false }
@@ -439,8 +460,9 @@ mod tests {
         )
         .expect("disabled line hops");
 
-        assert_eq!(cache[&render_edges[1].key].geom.d, "M-10,0L10,0");
-        assert!(!cache[&render_edges[1].key].geom.line_hop_applied);
+        let horizontal = cache.get(&render_edges[1].key).unwrap().geom;
+        assert_eq!(horizontal.d, "M-10,0L10,0");
+        assert!(!horizontal.line_hop_applied);
         assert_eq!(work_meter.used(), 0);
     }
 }

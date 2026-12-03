@@ -6,7 +6,7 @@ use crate::graph::{AxisRoutes, RouteTopology};
 use merman_render_core::{
     graph_layout::contour,
     route_paint,
-    route_paint::{RoutePaintMode, RoutePaintWork},
+    route_paint::{RouteCommand, RouteCommandError, RoutePaintMode, RoutePaintWork},
     route_types::{Endpoint, RoutePoint, Side},
     theme_svg::edge_label_background::backplate_footprint,
 };
@@ -437,6 +437,42 @@ pub(super) fn paint(
     axis: &AxisRoutes,
     scratch: &mut FlowchartEdgeDataPointsScratch,
 ) -> Result<Option<FlowchartEdgePathGeom>> {
+    let mut arena = EdgePathArena::default();
+    Ok(
+        paint_into(request, axis, scratch, &mut arena)?.map(|geometry| FlowchartEdgePathGeom {
+            d: arena.d,
+            data_points: arena.points,
+            details: geometry.details,
+        }),
+    )
+}
+
+pub(in crate::svg) fn paint_into(
+    request: FlowchartEdgePathGeomRequest<'_>,
+    axis: &AxisRoutes,
+    scratch: &mut FlowchartEdgeDataPointsScratch,
+    arena: &mut EdgePathArena,
+) -> Result<Option<ArenaEdgePath>> {
+    let d_start = arena.d.len();
+    let point_start = arena.points.len();
+    #[cfg(feature = "layout-shoal")]
+    let command_start = arena.commands.len();
+    let result = paint_into_inner(request, axis, scratch, arena);
+    if result.is_err() {
+        arena.d.truncate(d_start);
+        arena.points.truncate(point_start);
+        #[cfg(feature = "layout-shoal")]
+        arena.commands.truncate(command_start);
+    }
+    result
+}
+
+fn paint_into_inner(
+    request: FlowchartEdgePathGeomRequest<'_>,
+    axis: &AxisRoutes,
+    scratch: &mut FlowchartEdgeDataPointsScratch,
+    arena: &mut EdgePathArena,
+) -> Result<Option<ArenaEdgePath>> {
     let paint = RoutePaintWork::new(
         request.ctx.work_meter,
         super::super::paint::edge_paint_phase(request.ctx),
@@ -466,18 +502,59 @@ pub(super) fn paint(
         scratch.canonical_paint.measure_length();
     }
     let points = route.points;
-    let painted = route
-        .paint_svg(&mut scratch.canonical_paint, RoutePaintMode::Solved, paint)
-        .map_err(|error| paint.map_error(error, Some(&edge.id)))?;
-    let mut data_points = Vec::new();
+    scratch.canonical_commands.clear();
+    let bounds = route
+        .paint_commands(
+            &mut scratch.canonical_paint,
+            RoutePaintMode::Solved,
+            &mut scratch.canonical_commands,
+            |command, commands| {
+                paint.try_reserve(commands, 1)?;
+                commands.push(command);
+                Ok(())
+            },
+            paint,
+        )
+        .map_err(|error| match error {
+            RouteCommandError::Geometry(error) => paint.map_error(error, Some(&edge.id)),
+            RouteCommandError::Sink(error) => error,
+        })?;
+    let d_start = arena.d.len();
+    #[cfg(feature = "layout-shoal")]
+    let command_start = arena.commands.len();
+    #[cfg(feature = "layout-shoal")]
+    let retain_shaft = ctx.swimlane_direction.is_some();
+    #[cfg(feature = "layout-shoal")]
+    if retain_shaft {
+        paint.try_reserve(&mut arena.commands, scratch.canonical_commands.len())?;
+    }
+    for &command in &scratch.canonical_commands {
+        #[cfg(feature = "layout-shoal")]
+        if retain_shaft {
+            let (end, line) = match command {
+                RouteCommand::MoveTo(end)
+                | RouteCommand::CubicTo { end, .. }
+                | RouteCommand::QuarterArcTo { end, .. } => (end, false),
+                RouteCommand::LineTo(end) => (end, true),
+            };
+            arena.commands.push(ShaftCommand {
+                offset: arena.d.len() - d_start,
+                end,
+                line,
+            });
+        }
+        append_command(&mut arena.d, command, paint)?;
+    }
+    let point_start = arena.points.len();
     paint.charge(points.len())?;
-    paint.try_reserve(&mut data_points, points.len())?;
-    data_points.extend(
+    paint.try_reserve(&mut arena.points, points.len())?;
+    arena.points.extend(
         points
             .iter()
             .map(|p| merman_render_core::LayoutPoint { x: p.x, y: p.y }),
     );
     if trace_enabled {
+        let data_points = &arena.points[point_start..];
         let mut base_points = Vec::new();
         paint.charge(solved.points().len())?;
         paint.try_reserve(&mut base_points, solved.points().len())?;
@@ -497,41 +574,97 @@ pub(super) fn paint(
             origin_x,
             origin_y,
             base_points: &base_points,
-            points_after_intersect_for_trace: Some(&data_points),
-            points_for_render: &data_points,
-            points_for_data_points: &data_points,
+            points_after_intersect_for_trace: Some(data_points),
+            points_for_render: data_points,
+            points_for_data_points: data_points,
         });
     }
-    Ok(Some(FlowchartEdgePathGeom {
-        d: painted.d,
-        neo_length: scratch
-            .canonical_paint
-            .measured_length()
-            .map(|length| f64::from(length as f32))
-            .filter(|length| length.is_finite()),
-        pb: Some(path_bounds::SvgPathBounds {
-            min_x: painted.bounds.min_x,
-            min_y: painted.bounds.min_y,
-            max_x: painted.bounds.max_x,
-            max_y: painted.bounds.max_y,
-        }),
-        data_points,
-        pre_hop_dash_mask_length: None,
-        line_hop_applied: false,
-        #[cfg(feature = "layout-layered")]
-        axes: None,
-        #[cfg(any(feature = "layout-grid", feature = "layout-layered"))]
-        after_paint_d: None,
-        original_label_path_points: Vec::new(),
-        label_path_points: Vec::new(),
-        label_anchor: solved.label().map(|p| merman_render_core::LayoutPoint {
-            x: p.x + ctx.tx - origin_x,
-            y: p.y + ctx.ty - origin_y,
-        }),
-        label_path_was_explicitly_updated: false,
-        emitted_d_for_label: None,
-        bounds_skipped_for_viewbox: false,
+    Ok(Some(ArenaEdgePath {
+        d: d_start..arena.d.len(),
+        points: point_start..arena.points.len(),
+        #[cfg(feature = "layout-shoal")]
+        commands: command_start..arena.commands.len(),
+        details: EdgePathDetails {
+            neo_length: scratch
+                .canonical_paint
+                .measured_length()
+                .map(|length| f64::from(length as f32))
+                .filter(|length| length.is_finite()),
+            pb: Some(path_bounds::SvgPathBounds {
+                min_x: bounds.min_x,
+                min_y: bounds.min_y,
+                max_x: bounds.max_x,
+                max_y: bounds.max_y,
+            }),
+            label_anchor: solved.label().map(|p| merman_render_core::LayoutPoint {
+                x: p.x + ctx.tx - origin_x,
+                y: p.y + ctx.ty - origin_y,
+            }),
+            ..Default::default()
+        },
     }))
+}
+
+fn append_command(
+    out: &mut String,
+    command: RouteCommand,
+    paint: RoutePaintWork<'_>,
+) -> Result<()> {
+    use std::fmt::{self, Write as _};
+
+    struct ShaftWriter<'a, 'work> {
+        out: &'a mut String,
+        paint: RoutePaintWork<'work>,
+        error: Option<Error>,
+    }
+
+    impl fmt::Write for ShaftWriter<'_, '_> {
+        fn write_str(&mut self, value: &str) -> fmt::Result {
+            if self.out.capacity() - self.out.len() < value.len()
+                && let Err(error) = self.paint.charge(value.len().div_ceil(32)).and_then(|()| {
+                    self.out
+                        .try_reserve(value.len())
+                        .map_err(|_| Error::LayoutAllocationFailed { backend: "shoal" })
+                })
+            {
+                self.error = Some(error);
+                return Err(fmt::Error);
+            }
+            self.out.push_str(value);
+            Ok(())
+        }
+    }
+
+    let mut out = ShaftWriter {
+        out,
+        paint,
+        error: None,
+    };
+    match command {
+        RouteCommand::MoveTo(point) => write!(out, "M{},{}", point.x, point.y),
+        RouteCommand::LineTo(point) => write!(out, "L{},{}", point.x, point.y),
+        RouteCommand::CubicTo {
+            control1,
+            control2,
+            end,
+        } => write!(
+            out,
+            "C{},{} {},{} {},{}",
+            control1.x, control1.y, control2.x, control2.y, end.x, end.y
+        ),
+        RouteCommand::QuarterArcTo {
+            radius,
+            clockwise,
+            end,
+        } => write!(
+            out,
+            "A{radius},{radius} 0 0,{} {},{}",
+            u8::from(clockwise),
+            end.x,
+            end.y
+        ),
+    }
+    .map_err(|_| out.error.expect("shaft writer records its error"))
 }
 
 #[cfg(all(

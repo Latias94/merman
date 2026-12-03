@@ -847,16 +847,18 @@ fn layout_flowchart_with_model(
         cluster_node_labels.insert(sg.id.clone(), NodeLabel::default());
     }
 
-    let mut leaf_node_labels: std::collections::HashMap<String, NodeLabel> =
-        std::collections::HashMap::new();
-    let mut leaf_label_metrics_by_id: HashMap<String, (f64, f64)> = HashMap::new();
     let collapsed_leaf_count = collapsed_subgraph_ids.len();
     let leaf_label_capacity = work_control.checked_add(
         model.nodes.len(),
         work_control.checked_add(empty_subgraph_ids.len(), collapsed_leaf_count)?,
     )?;
     work_control.charge_adapter(leaf_label_capacity)?;
-    leaf_label_metrics_by_id.reserve(leaf_label_capacity);
+    let mut leaf_slots: HashMap<_, _> = work_control.try_hash_map(leaf_label_capacity)?;
+    let mut leaf_metrics = work_control.try_vec_with_capacity(leaf_label_capacity)?;
+    let mut record_leaf = |id, dimensions, label| {
+        leaf_slots.insert(id, leaf_metrics.len());
+        leaf_metrics.push((dimensions, label));
+    };
     work_control.charge_adapter(model.nodes.len())?;
     for (node_index, n) in model.nodes.iter().enumerate() {
         // Mermaid treats the subgraph id as the "group node" id (a cluster can be referenced in
@@ -941,7 +943,7 @@ fn layout_flowchart_with_model(
             ),
             None,
         );
-        leaf_label_metrics_by_id.insert(n.id.clone(), (metrics.width, metrics.height));
+        let label = (metrics.width, metrics.height);
         let ((width, height), _) = NodeLayoutDimensionsRequest {
             layout_shape: n.layout_shape.as_deref(),
             layout_direction: &diagram_direction,
@@ -965,14 +967,7 @@ fn layout_flowchart_with_model(
             |units| work_control.charge_adapter(units),
         )?;
         validate_measured_node_dimensions(&n.id, width, height)?;
-        leaf_node_labels.insert(
-            n.id.clone(),
-            NodeLabel {
-                width,
-                height,
-                ..Default::default()
-            },
-        );
+        record_leaf(n.id.as_str(), (width, height), label);
     }
     work_control.charge_adapter(canonical_subgraphs_in_order.len())?;
     for &(subgraph_index, sg) in &canonical_subgraphs_in_order {
@@ -1039,7 +1034,7 @@ fn layout_flowchart_with_model(
                 |units| work_control.charge_adapter(units),
             )?;
         }
-        leaf_label_metrics_by_id.insert(sg.id.clone(), (metrics.width, metrics.height));
+        let label = (metrics.width, metrics.height);
         let ((width, height), _) = NodeLayoutDimensionsRequest {
             layout_shape: Some("squareRect"),
             layout_direction: &diagram_direction,
@@ -1058,14 +1053,7 @@ fn layout_flowchart_with_model(
         }
         .measure([None; 2], false, None, |_| Ok(()))?;
         validate_measured_node_dimensions(&sg.id, width, height)?;
-        leaf_node_labels.insert(
-            sg.id.clone(),
-            NodeLabel {
-                width,
-                height,
-                ..Default::default()
-            },
-        );
+        record_leaf(sg.id.as_str(), (width, height), label);
     }
 
     // A collapsed subgraph is laid out as a regular leaf node. Its title uses the same label
@@ -1136,17 +1124,13 @@ fn layout_flowchart_with_model(
                 |units| work_control.charge_adapter(units),
             )?;
         }
-        leaf_label_metrics_by_id.insert(sg.id.clone(), (metrics.width, metrics.height));
         let width = (metrics.width + 16.0).max(80.0);
         let height = metrics.height + 44.0;
         validate_measured_node_dimensions(&sg.id, width, height)?;
-        leaf_node_labels.insert(
-            sg.id.clone(),
-            NodeLabel {
-                width,
-                height,
-                ..Default::default()
-            },
+        record_leaf(
+            sg.id.as_str(),
+            (width, height),
+            (metrics.width, metrics.height),
         );
     }
 
@@ -1174,9 +1158,17 @@ fn layout_flowchart_with_model(
             inserted.insert(id.to_string());
             return Ok(());
         }
-        if let Some(lbl) = leaf_node_labels.get(id).cloned() {
+        if let Some(&slot) = leaf_slots.get(id) {
+            let ((width, height), _) = leaf_metrics[slot];
             charge_node_insertion_ordering(g, id, work_control)?;
-            g.set_node(id.to_string(), lbl);
+            g.set_node(
+                id.to_string(),
+                NodeLabel {
+                    width,
+                    height,
+                    ..Default::default()
+                },
+            );
             inserted.insert(id.to_string());
         }
         Ok(())
@@ -1603,13 +1595,13 @@ fn layout_flowchart_with_model(
         };
         let mut frame = None;
         let mut used_css_size = false;
-        for id in g.node_ids() {
-            let Some(n) = g.node(&id) else { continue };
+        for id in g.nodes() {
+            let Some(n) = g.node(id) else { continue };
             let (Some(x), Some(y)) = (n.x, n.y) else {
                 continue;
             };
-            if g.child_count(&id) == 0 {
-                if let Some(geometry) = ctx.styled_clusters.get(id.as_str()) {
+            if g.child_count(id) == 0 {
+                if let Some(geometry) = ctx.styled_clusters.get(id) {
                     let (dx, dy) = geometry.child_offset(x, y);
                     let mut child = geometry.group;
                     child.translate(dx, dy);
@@ -1624,13 +1616,13 @@ fn layout_flowchart_with_model(
             let mut width = n.width;
             let mut height = n.height;
             let mut title = None;
-            if ctx.subgraph_id_set.contains(id.as_str()) {
+            if ctx.subgraph_id_set.contains(id) {
                 // The cluster frame grows for the title and margins after the inner Dagre layout.
                 if ctx.title_total_margin > 0.0 {
                     height = (height + ctx.title_total_margin).max(1.0);
                 }
                 title =
-                    cluster_title_metrics_for_layout(&id, ctx.title_metrics_ctx, ctx.work_control)?;
+                    cluster_title_metrics_for_layout(id, ctx.title_metrics_ctx, ctx.work_control)?;
                 if let Some((title_w, title_h)) = title {
                     width = width.max(title_w + ctx.cluster_padding);
                     height = height.max(title_h + ctx.title_total_margin);
@@ -1640,7 +1632,7 @@ fn layout_flowchart_with_model(
             if id == cluster_id {
                 frame = Some(rect);
             }
-            let Some(&[css_width, css_height]) = ctx.subgraph_css_sizes.get(id.as_str()) else {
+            let Some(&[css_width, css_height]) = ctx.subgraph_css_sizes.get(id) else {
                 include(rect);
                 continue;
             };
@@ -1665,8 +1657,8 @@ fn layout_flowchart_with_model(
             .work_control
             .checked_add(g.edge_slot_count(), g.edge_count())?;
         ctx.work_control.charge_adapter(edge_work)?;
-        for key in g.edge_keys() {
-            let Some(edge) = g.edge_by_key(&key) else {
+        for key in g.edges() {
+            let Some(edge) = g.edge_by_key(key) else {
                 continue;
             };
             if let (Some(x), Some(y)) = (edge.x, edge.y)
@@ -2013,29 +2005,27 @@ fn layout_flowchart_with_model(
         layout_graph_with_recursive_clusters(&mut g, &mut recursive_layout_ctx)?;
     }
 
-    let mut leaf_rects: std::collections::HashMap<String, Rect> = std::collections::HashMap::new();
-    let mut base_pos: std::collections::HashMap<String, (f64, f64)> =
-        std::collections::HashMap::new();
+    let mut placed_leaves = HashMap::new();
     let mut edge_overrides = HashMap::new();
     let leaf_node_id_work = work_control.checked_add(
         model.nodes.len(),
         work_control.checked_add(self_loop_label_node_ids.len(), empty_subgraph_ids.len())?,
     )?;
     work_control.charge_adapter(leaf_node_id_work)?;
-    let mut leaf_node_ids: std::collections::HashSet<String> = model
+    let mut leaf_node_ids: std::collections::HashSet<&str> = model
         .nodes
         .iter()
         .filter(|n| !subgraph_ids.contains(n.id.as_str()))
-        .map(|n| n.id.clone())
+        .map(|n| n.id.as_str())
         .collect();
     for id in &self_loop_label_node_ids {
-        leaf_node_ids.insert(id.clone());
+        leaf_node_ids.insert(id.as_str());
     }
     for id in &empty_subgraph_ids {
-        leaf_node_ids.insert(id.clone());
+        leaf_node_ids.insert(id.as_str());
     }
     for id in &collapsed_subgraph_ids {
-        leaf_node_ids.insert((*id).to_string());
+        leaf_node_ids.insert(*id);
     }
 
     let mut cluster_rects_from_graph: std::collections::HashMap<String, Rect> =
@@ -2050,8 +2040,7 @@ fn layout_flowchart_with_model(
             edge_occurrences: &edge_occurrences,
         };
         let mut place_graph_outputs = PlaceGraphOutputs {
-            base_pos: &mut base_pos,
-            leaf_rects: &mut leaf_rects,
+            leaves: &mut placed_leaves,
             cluster_rects_from_graph: &mut cluster_rects_from_graph,
             extracted_clusters: &mut extracted_clusters,
             edge_overrides: &mut edge_overrides,
@@ -2094,8 +2083,8 @@ fn layout_flowchart_with_model(
         let edge_snapshot_work =
             work_control.checked_add(graph.edge_slot_count(), graph.edge_count())?;
         work_control.charge_adapter(edge_snapshot_work)?;
-        for ek in graph.edge_keys() {
-            let Some(label) = graph.edge_by_key(&ek) else {
+        for ek in graph.edges() {
+            let Some(label) = graph.edge_by_key(ek) else {
                 continue;
             };
             let Some(occurrence) = dagre_edge_occurrence(occurrences, label) else {
@@ -2157,6 +2146,7 @@ fn layout_flowchart_with_model(
         }
     }
 
+    let label_metrics = |id: &str| leaf_slots.get(id).map(|&slot| leaf_metrics[slot].1);
     let mut out_nodes: Vec<LayoutNode> = Vec::new();
     work_control.charge_adapter(model.nodes.len())?;
     for n in &model.nodes {
@@ -2165,18 +2155,14 @@ fn layout_flowchart_with_model(
         {
             continue;
         }
-        let (x, y) = base_pos
-            .get(&n.id)
-            .copied()
+        let placed = placed_leaves
+            .get(n.id.as_str())
             .ok_or_else(|| Error::InvalidModel {
                 message: format!("missing positioned node {}", n.id),
             })?;
-        let (width, height) = leaf_rects
-            .get(&n.id)
-            .map(|r| (r.width(), r.height()))
-            .ok_or_else(|| Error::InvalidModel {
-                message: format!("missing sized node {}", n.id),
-            })?;
+        let (x, y) = placed.center;
+        let (width, height) = (placed.rect.width(), placed.rect.height());
+        let label = label_metrics(&n.id);
         out_nodes.push(LayoutNode {
             id: n.id.clone(),
             x,
@@ -2184,24 +2170,20 @@ fn layout_flowchart_with_model(
             width,
             height,
             is_cluster: false,
-            label_width: leaf_label_metrics_by_id.get(&n.id).map(|v| v.0),
-            label_height: leaf_label_metrics_by_id.get(&n.id).map(|v| v.1),
+            label_width: label.map(|metrics| metrics.0),
+            label_height: label.map(|metrics| metrics.1),
         });
     }
     work_control.charge_adapter(empty_subgraph_ids.len())?;
     for id in &empty_subgraph_ids {
-        let (x, y) = base_pos
-            .get(id)
-            .copied()
+        let placed = placed_leaves
+            .get(id.as_str())
             .ok_or_else(|| Error::InvalidModel {
                 message: format!("missing positioned node {id}"),
             })?;
-        let (width, height) = leaf_rects
-            .get(id)
-            .map(|r| (r.width(), r.height()))
-            .ok_or_else(|| Error::InvalidModel {
-                message: format!("missing sized node {id}"),
-            })?;
+        let (x, y) = placed.center;
+        let (width, height) = (placed.rect.width(), placed.rect.height());
+        let label = label_metrics(id);
         out_nodes.push(LayoutNode {
             id: id.clone(),
             x,
@@ -2209,24 +2191,18 @@ fn layout_flowchart_with_model(
             width,
             height,
             is_cluster: false,
-            label_width: leaf_label_metrics_by_id.get(id).map(|v| v.0),
-            label_height: leaf_label_metrics_by_id.get(id).map(|v| v.1),
+            label_width: label.map(|metrics| metrics.0),
+            label_height: label.map(|metrics| metrics.1),
         });
     }
     work_control.charge_adapter(collapsed_subgraph_ids.len())?;
     for id in &collapsed_subgraph_ids {
-        let (x, y) = base_pos
-            .get(*id)
-            .copied()
-            .ok_or_else(|| Error::InvalidModel {
-                message: format!("missing positioned collapsed subgraph {id}"),
-            })?;
-        let (width, height) = leaf_rects
-            .get(*id)
-            .map(|r| (r.width(), r.height()))
-            .ok_or_else(|| Error::InvalidModel {
-                message: format!("missing sized collapsed subgraph {id}"),
-            })?;
+        let placed = placed_leaves.get(*id).ok_or_else(|| Error::InvalidModel {
+            message: format!("missing positioned collapsed subgraph {id}"),
+        })?;
+        let (x, y) = placed.center;
+        let (width, height) = (placed.rect.width(), placed.rect.height());
+        let label = label_metrics(id);
         out_nodes.push(LayoutNode {
             id: (*id).to_string(),
             x,
@@ -2234,24 +2210,19 @@ fn layout_flowchart_with_model(
             width,
             height,
             is_cluster: false,
-            label_width: leaf_label_metrics_by_id.get(*id).map(|v| v.0),
-            label_height: leaf_label_metrics_by_id.get(*id).map(|v| v.1),
+            label_width: label.map(|metrics| metrics.0),
+            label_height: label.map(|metrics| metrics.1),
         });
     }
     work_control.charge_adapter(self_loop_label_node_ids.len())?;
     for id in &self_loop_label_node_ids {
-        let (x, y) = base_pos
-            .get(id)
-            .copied()
+        let placed = placed_leaves
+            .get(id.as_str())
             .ok_or_else(|| Error::InvalidModel {
                 message: format!("missing positioned node {id}"),
             })?;
-        let (width, height) = leaf_rects
-            .get(id)
-            .map(|r| (r.width(), r.height()))
-            .ok_or_else(|| Error::InvalidModel {
-                message: format!("missing sized node {id}"),
-            })?;
+        let (x, y) = placed.center;
+        let (width, height) = (placed.rect.width(), placed.rect.height());
         out_nodes.push(LayoutNode {
             id: id.clone(),
             x,
@@ -2299,7 +2270,7 @@ fn layout_flowchart_with_model(
         subgraph_index_by_id: &'a HashMap<&'a str, usize>,
         subgraph_members_by_id: &'a HashMap<&'a str, Vec<&'a str>>,
         subgraph_styles: &'a HashMap<usize, FlowchartLayoutCascade<'a>>,
-        leaf_rects: &'a std::collections::HashMap<String, Rect>,
+        placed_leaves: &'a HashMap<std::borrow::Cow<'a, str>, placement::PlacedLeaf>,
         extra_children: &'a std::collections::HashMap<String, Vec<String>>,
         measurer: &'a dyn TextMeasurer,
         text_style: &'a TextStyle,
@@ -2396,8 +2367,8 @@ fn layout_flowchart_with_model(
                 .map(Vec::as_slice)
                 .unwrap_or_default();
             for member in members {
-                let member_rect = if let Some(r) = ctx.leaf_rects.get(*member).copied() {
-                    Some(r)
+                let member_rect = if let Some(placed) = ctx.placed_leaves.get(*member) {
+                    Some(placed.rect)
                 } else if ctx.subgraphs_by_id.contains_key(*member) {
                     Some(state.cluster_rects.get(*member).copied().ok_or_else(|| {
                         Error::InvalidModel {
@@ -2419,11 +2390,11 @@ fn layout_flowchart_with_model(
 
             if let Some(extra) = ctx.extra_children.get(&frame.id) {
                 for child in extra {
-                    if let Some(r) = ctx.leaf_rects.get(child).copied() {
+                    if let Some(placed) = ctx.placed_leaves.get(child.as_str()) {
                         if let Some(ref mut cur) = content {
-                            cur.union(r);
+                            cur.union(placed.rect);
                         } else {
-                            content = Some(r);
+                            content = Some(placed.rect);
                         }
                     }
                 }
@@ -2620,7 +2591,7 @@ fn layout_flowchart_with_model(
         subgraph_index_by_id: &subgraph_index_by_id,
         subgraph_members_by_id: &subgraph_members_by_id,
         subgraph_styles: &subgraph_styles,
-        leaf_rects: &leaf_rects,
+        placed_leaves: &placed_leaves,
         extra_children: &extra_children,
         measurer,
         text_style: &text_style,

@@ -248,17 +248,18 @@ fn apply_intersection(points: &mut Vec<P>, shape: Shape<'_>, start: bool) {
     }
 }
 
-fn cutter(points: &[P], start: Shape<'_>, end: Shape<'_>) -> Vec<P> {
-    let mut out = points.to_vec();
+fn cutter(points: &[P], start: Shape<'_>, end: Shape<'_>, out: &mut Vec<P>) {
+    out.clear();
+    out.extend_from_slice(points);
     let (Some(start_center), Some(end_center)) = (points.first(), points.last()) else {
-        return out;
+        return;
     };
     if let Some(index) = out.iter().position(|p| start.outside(p)) {
         let intersection = out
             .get(index + 1)
             .and_then(|next| start.departure(&out[index], next))
             .unwrap_or_else(|| start.compute_intersection(&out[index], start_center));
-        replace_endpoint(&mut out, true, intersection);
+        replace_endpoint(out, true, intersection);
     }
     let outside = out
         .iter()
@@ -269,19 +270,31 @@ fn cutter(points: &[P], start: Shape<'_>, end: Shape<'_>) -> Vec<P> {
             .checked_sub(1)
             .and_then(|next| end.departure(&out[index], &out[next]))
             .unwrap_or_else(|| end.compute_intersection(&out[index], end_center));
-        replace_endpoint(&mut out, false, intersection);
+        replace_endpoint(out, false, intersection);
     }
     if out.len() > 1 && distance(&out[out.len() - 1], &out[out.len() - 2]) < 2.0 {
         out.pop();
     }
-    out
 }
 
 pub fn sanitize(points: &[P], start: Shape<'_>, end: Shape<'_>) -> Vec<P> {
-    if points.is_empty() {
-        return Vec::new();
-    }
     let mut previous = points.to_vec();
+    let mut clipped = Vec::new();
+    sanitize_into(&mut previous, start, end, &mut clipped);
+    clipped
+}
+
+/// Consumes the contents of the caller's input scratch, retaining both buffers for reuse.
+pub fn sanitize_into(
+    previous: &mut Vec<P>,
+    start: Shape<'_>,
+    end: Shape<'_>,
+    clipped: &mut Vec<P>,
+) {
+    clipped.clear();
+    if previous.is_empty() {
+        return;
+    }
     let center_approx = |point: &P, shape: Shape<'_>| {
         (point.x - shape.node.x).abs() < 1e-6 && (point.y - shape.node.y).abs() < 1e-6
     };
@@ -306,45 +319,42 @@ pub fn sanitize(points: &[P], start: Shape<'_>, end: Shape<'_>) -> Vec<P> {
         previous.pop();
     }
     if start.node.is_cluster && !skip_start {
-        skip_start = group_clip(&mut previous, start, true);
+        skip_start = group_clip(previous, start, true);
     }
     if end.node.is_cluster && !skip_end {
-        skip_end = group_clip(&mut previous, end, false);
+        skip_end = group_clip(previous, end, false);
     }
-    let mut clipped = if skip_start || skip_end {
+    if skip_start || skip_end {
         if !skip_start {
-            apply_intersection(&mut previous, start, true);
+            apply_intersection(previous, start, true);
         }
         if !skip_end {
-            apply_intersection(&mut previous, end, false);
+            apply_intersection(previous, end, false);
         }
-        previous.clone()
+        clipped.extend_from_slice(previous);
     } else {
-        cutter(&previous, start, end)
-    };
+        cutter(previous, start, end, clipped);
+    }
     if clipped.len() < 2 || clipped.iter().any(|p| !p.x.is_finite() || !p.y.is_finite()) {
-        let cleaned: Vec<_> = previous
-            .iter()
-            .filter(|p| p.x.is_finite() && p.y.is_finite())
-            .cloned()
-            .collect();
-        clipped = if cleaned.len() >= 2 {
-            cleaned
-        } else {
+        clipped.clear();
+        clipped.extend(
             previous
-        };
+                .iter()
+                .filter(|p| p.x.is_finite() && p.y.is_finite())
+                .cloned(),
+        );
+        if clipped.len() < 2 {
+            clipped.clear();
+            clipped.extend_from_slice(previous);
+        }
     }
     // Source compares with the original predecessor, not the previously retained point.
-    clipped
-        .iter()
-        .enumerate()
-        .filter(|(index, point)| {
-            *index == 0
-                || (point.x - clipped[index - 1].x).abs() > 1e-6
-                || (point.y - clipped[index - 1].y).abs() > 1e-6
+    let mut predecessor: Option<P> = None;
+    clipped.retain(|point| {
+        predecessor.replace(point.clone()).is_none_or(|before| {
+            (point.x - before.x).abs() > 1e-6 || (point.y - before.y).abs() > 1e-6
         })
-        .map(|(_, p)| p.clone())
-        .collect()
+    });
 }
 
 pub fn marker_segment(points: &mut Vec<P>, shape: Shape<'_>, marker: Option<&str>, start: bool) {

@@ -17,8 +17,7 @@ use merman_render_core::{
 use super::intersect::intersect_node_outline;
 use super::*;
 use crate::{
-    edge_geometry::LegacyEdgeCurve,
-    projection::{FlowchartEdgeKey, FlowchartEdgeTransportPlan},
+    edge_geometry::LegacyEdgeCurve, projection::FlowchartEdgeTransportPlan,
     svg::render_input::FlowchartRenderEdge,
 };
 
@@ -112,21 +111,12 @@ pub(super) fn paint(
     ctx.work_meter.checkpoint(OperationPhase::Emit)?;
     Ok(Some(FlowchartEdgePathGeom {
         d: geometry.d,
-        pb: geometry.bounds,
-        neo_length: geometry.centerline_length,
-        original_label_path_points: Vec::new(),
-        label_path_points: Vec::new(),
         data_points,
-        pre_hop_dash_mask_length: None,
-        line_hop_applied: false,
-        #[cfg(feature = "layout-layered")]
-        axes: None,
-        after_paint_d: None,
-        // The shared label resolver starts from the materialized label anchor, as in common.
-        label_anchor: None,
-        label_path_was_explicitly_updated: false,
-        emitted_d_for_label: None,
-        bounds_skipped_for_viewbox: false,
+        details: EdgePathDetails {
+            pb: geometry.bounds,
+            neo_length: geometry.centerline_length,
+            ..Default::default()
+        },
     }))
 }
 
@@ -155,7 +145,7 @@ fn layout_points(points: &[Point]) -> Vec<LayoutPoint> {
 }
 
 pub(in crate::svg) fn apply_grid_line_hops(
-    cache: &mut FxHashMap<FlowchartEdgeKey, FlowchartEdgePathCacheEntry>,
+    cache: &mut FlowchartEdgePathCache,
     render_edges: &[FlowchartRenderEdge<'_>],
     settings: FlowchartGridPaint,
     work: &OperationWorkMeter,
@@ -181,12 +171,12 @@ pub(in crate::svg) fn apply_grid_line_hops(
                 GridPaintedEdge {
                     geometry: LineHopEdge {
                         id,
-                        points: &entry.geom.data_points,
+                        points: entry.geom.data_points,
                         curve: Some(settings.curve),
                         arrow_type_start,
                         arrow_type_end,
                     },
-                    original_path: &entry.geom.d,
+                    original_path: entry.geom.d,
                     corner_radius: Some(settings.corner_radius),
                 },
             ))
@@ -194,9 +184,9 @@ pub(in crate::svg) fn apply_grid_line_hops(
         .unzip();
     for (index, path) in grid_line_hop_overrides(settings.line_hops, &painted, work)? {
         work.charge_emit_work(path.len())?;
-        if let Some(entry) = cache.get_mut(&owners[index]) {
-            entry.geom.pb = svg_path_bounds_from_d(&path);
-            entry.geom.after_paint_d = Some(path);
+        if let Some(details) = cache.details_mut(owners[index]) {
+            details.pb = svg_path_bounds_from_d(&path);
+            details.after_paint_d = Some(path);
         }
     }
     Ok(())
