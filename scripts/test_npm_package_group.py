@@ -524,6 +524,70 @@ class NpmRecoveryTests(unittest.TestCase):
                 npm.NpmCli().version_integrity("@test/root", "1.0.0")
         self.assertIn("--fetch-retries=0", run.call_args.args[0])
 
+    def test_manifest_rejects_cross_platform_tarball_traversal_and_control_chars(self) -> None:
+        invalid_names = (
+            None,
+            123,
+            "",
+            ".",
+            "..",
+            ".tgz",
+            ".hidden.tgz",
+            "--prefix=x.tgz",
+            "-x.tgz",
+            "..\\..\\outside.tgz",
+            "C:\\outside.tgz",
+            "C:outside.tgz",
+            "\\\\server\\share\\a.tgz",
+            "sub/a.tgz",
+            "/outside.tgz",
+            "a.tgz\x00",
+            "a\nb.tgz",
+            "a\x7f.tgz",
+            "dependency.tar.gz",
+            "CON.tgz",
+            "con.tgz",
+            "nul.foo.tgz",
+            "COM1.tgz",
+            "lpt9.tgz",
+            "a<b.tgz",
+            "a>b.tgz",
+            "a|b.tgz",
+            'a"b.tgz',
+            "a?b.tgz",
+            "a*b.tgz",
+        )
+        for bad_name in invalid_names:
+            with self.subTest(tarball=bad_name):
+                manifest = copy.deepcopy(self.manifest)
+                manifest["packages"][0]["tarball"] = bad_name
+                with self.assertRaisesRegex(npm.PackageGroupError, "simple .tgz filename"):
+                    npm.validate_registry_manifest(manifest)
+
+    def test_reconcile_and_cli_reject_symlinked_and_option_like_tarballs(self) -> None:
+        artifacts = self.root / "artifacts"
+        artifacts.mkdir()
+        outside = self.root / "outside.tgz"
+        outside.write_bytes(b"outside")
+        symlink = artifacts / "dependency.tgz"
+        symlink.symlink_to(outside)
+
+        with self.assertRaisesRegex(npm.PackageGroupError, "symlink"):
+            npm.reconcile_group(self.manifest, artifacts, self.client)
+        self.assertEqual(self.client.calls, [])
+
+        with self.assertRaisesRegex(npm.PackageGroupError, "symlink"):
+            npm.NpmCli().publish(symlink, "latest")
+
+        for option_like in (Path("--prefix=x.tgz"), Path("-x.tgz")):
+            with self.subTest(tarball=option_like):
+                with self.assertRaisesRegex(npm.PackageGroupError, "must not start with '-'"):
+                    npm.NpmCli().publish(option_like, "latest")
+
+        with mock.patch.object(Path, "resolve", side_effect=OSError("unresolvable dir")):
+            with self.assertRaisesRegex(npm.PackageGroupError, "cannot resolve"):
+                npm.resolve_tarball_path(artifacts, "root.tgz")
+
 
 if __name__ == "__main__":
     unittest.main()

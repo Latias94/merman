@@ -11,8 +11,8 @@ import os
 from pathlib import Path
 import re
 import sys
-from urllib.parse import urlsplit
-from urllib.request import urlopen
+from urllib.parse import urljoin, urlsplit
+from urllib.request import HTTPRedirectHandler, build_opener
 import zlib
 
 if __package__:
@@ -47,15 +47,74 @@ def _asset_name(version: str, target: str) -> str:
     return f"merman-flutter-native-{version}-{target.replace('/', '-')}.gz"
 
 
-def _download_url(url: str, *, redirect: bool = False) -> bool:
-    parsed = urlsplit(url)
+def _download_url(
+    url: str,
+    *,
+    redirect: bool = False,
+    allow_loopback_http: bool = True,
+) -> bool:
+    if (
+        not isinstance(url, str)
+        or not url
+        or any(ord(character) < 32 or ord(character) == 127 or character.isspace() for character in url)
+    ):
+        return False
+    try:
+        parsed = urlsplit(url)
+        _ = parsed.port
+    except ValueError:
+        return False
     return (
-        bool(parsed.hostname) and not parsed.username and not parsed.password
-        and (redirect or not parsed.query) and not parsed.fragment
+        bool(parsed.hostname)
+        and parsed.username is None
+        and parsed.password is None
+        and "@" not in parsed.netloc
+        and (redirect or not parsed.query)
+        and not parsed.fragment
         and (parsed.scheme == "https" or (
-            parsed.scheme == "http" and parsed.hostname in {"127.0.0.1", "localhost", "::1"}
+            allow_loopback_http
+            and parsed.scheme == "http"
+            and parsed.hostname in {"127.0.0.1", "localhost", "::1"}
         ))
     )
+
+
+class _PublicAssetRedirectHandler(HTTPRedirectHandler):
+    @staticmethod
+    def _validate_redirect(req, fp, target: str) -> str:
+        try:
+            allow_loopback = urlsplit(req.full_url).scheme != "https"
+            resolved = urljoin(req.full_url, target)
+        except ValueError as error:
+            if fp is not None:
+                fp.close()
+            raise NativeAssetsError("native asset redirected to an unsupported URL") from error
+        if not _download_url(resolved, redirect=True, allow_loopback_http=allow_loopback):
+            if fp is not None:
+                fp.close()
+            raise NativeAssetsError("native asset redirected to an unsupported URL")
+        return resolved
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        resolved = self._validate_redirect(req, fp, newurl)
+        return super().redirect_request(req, fp, code, msg, headers, resolved)
+
+    def http_error_302(self, req, fp, code, msg, headers):
+        if "location" in headers:
+            location = headers["location"]
+        elif "uri" in headers:
+            location = headers["uri"]
+        else:
+            location = None
+        if location is not None:
+            self._validate_redirect(req, fp, location)
+        return super().http_error_302(req, fp, code, msg, headers)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def _open_public_url(url: str, *, timeout: int = 60):
+    return build_opener(_PublicAssetRedirectHandler()).open(url, timeout=timeout)
 
 
 def validate_manifest(
@@ -165,9 +224,14 @@ def verify_assets(manifest: dict, assets_root: Path) -> None:
 def verify_public(manifest: dict) -> None:
     validate_manifest(manifest)
     for entry in manifest["targets"].values():
+        allow_loopback = urlsplit(entry["url"]).scheme != "https"
         try:
-            with urlopen(entry["url"], timeout=60) as response:
-                if not _download_url(response.url, redirect=True):
+            with _open_public_url(entry["url"], timeout=60) as response:
+                final_url = response.geturl() if hasattr(response, "geturl") else getattr(response, "url", None)
+                if (
+                    not isinstance(final_url, str)
+                    or not _download_url(final_url, redirect=True, allow_loopback_http=allow_loopback)
+                ):
                     raise NativeAssetsError("native asset redirected to an unsupported URL")
                 _verify_stream(response, entry)
         except OSError as error:
