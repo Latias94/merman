@@ -3,6 +3,7 @@ use crate::svg_security::{MermaidSvgUriRepresentation, admit_mermaid_svg_uri_att
 use crate::xml::is_xml_1_0_char;
 use cssparser::{Delimiter, Parser};
 use std::borrow::Cow;
+use std::collections::HashMap;
 use std::convert::Infallible;
 
 use super::css::{
@@ -10,8 +11,8 @@ use super::css::{
     prepare_native_font_size_value, sanitize_css_value_with_checkpoints,
 };
 use crate::svg_scan::{
-    SvgTagScanner, checkpoint_loop, escape_xml_attr, find_with_checkpoints, next_svg_quoted_attr,
-    next_svg_quoted_attr_with_checkpoints, start_tag_name,
+    SvgTagScanner, checkpoint_loop, end_tag_name, escape_xml_attr,
+    extract_quoted_attr_with_checkpoints, next_svg_quoted_attr_with_checkpoints, start_tag_name,
 };
 
 #[cfg(test)]
@@ -37,6 +38,7 @@ pub fn sanitize_element_attributes_cow_with_checkpoints<'a, E>(
     let source = svg.as_ref();
     let mut out = None::<String>;
     let mut scanner = SvgTagScanner::new(source);
+    let mut close_index = None::<CloseTagIndex>;
     let mut copied_until = 0;
     let mut tag_index = 0usize;
 
@@ -44,28 +46,21 @@ pub fn sanitize_element_attributes_cow_with_checkpoints<'a, E>(
         checkpoint_loop(tag_index, checkpoint)?;
         tag_index = tag_index.saturating_add(1);
         let raw_tag = tag.raw();
-        if let Some(active_name) = active_svg_element_name(raw_tag) {
+        if let Some(strip_name) = stripped_element_name(raw_tag, checkpoint)? {
             let output = out.get_or_insert_with(|| String::with_capacity(source.len()));
             output.push_str(&source[copied_until..tag.start()]);
             copied_until = if tag.is_self_closing() {
                 scanner.cursor()
             } else {
-                find_close_tag_end(source, scanner.cursor(), active_name, checkpoint)?
-                    .unwrap_or(scanner.cursor())
-            };
-            scanner.skip_to(copied_until);
-            continue;
-        }
-
-        if is_bad_rect_tag(raw_tag) {
-            let output = out.get_or_insert_with(|| String::with_capacity(source.len()));
-            output.push_str(&source[copied_until..tag.start()]);
-            copied_until = if tag.is_self_closing() {
-                scanner.cursor()
-            } else {
-                find_with_checkpoints(&source[scanner.cursor()..], "</rect>", checkpoint)?
-                    .map(|rel_close| scanner.cursor() + rel_close + "</rect>".len())
-                    .unwrap_or(scanner.cursor())
+                resolve_close_tag_end(
+                    source,
+                    tag.start(),
+                    scanner.cursor(),
+                    strip_name,
+                    &mut close_index,
+                    checkpoint,
+                )?
+                .unwrap_or(scanner.cursor())
             };
             scanner.skip_to(copied_until);
             continue;
@@ -458,46 +453,58 @@ fn normalize_px_attribute(name: &str, value: &str) -> Option<String> {
     }
 }
 
-fn is_start_or_empty_tag(tag: &str, expected: &str) -> bool {
-    let tag = tag.trim_start();
-    if !tag.starts_with('<') || tag.starts_with("</") || tag.starts_with("<!--") {
-        return false;
+fn stripped_element_name<'a, E>(
+    tag: &'a str,
+    checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
+) -> std::result::Result<Option<&'a str>, E> {
+    let Some(name) = start_tag_name(tag) else {
+        return Ok(None);
+    };
+    if matches_active_svg_element(name) {
+        return Ok(Some(name));
     }
-
-    let name = tag[1..]
-        .chars()
-        .take_while(|ch| !ch.is_whitespace() && *ch != '/' && *ch != '>')
-        .collect::<String>();
-    name.eq_ignore_ascii_case(expected)
-}
-
-fn active_svg_element_name(tag: &str) -> Option<&str> {
-    let name = start_tag_name(tag)?;
-    matches_active_svg_element(name).then_some(name)
+    if name.eq_ignore_ascii_case("rect") && is_bad_rect_dimensions(tag, checkpoint)? {
+        return Ok(Some(name));
+    }
+    Ok(None)
 }
 
 pub fn matches_active_svg_element(name: &str) -> bool {
-    matches!(
-        local_name(name).to_ascii_lowercase().as_str(),
-        "animate"
-            | "animatecolor"
-            | "animatemotion"
-            | "animatetransform"
-            | "applet"
-            | "audio"
-            | "canvas"
-            | "discard"
-            | "embed"
-            | "foreignobject"
-            | "form"
-            | "iframe"
-            | "link"
-            | "mpath"
-            | "object"
-            | "script"
-            | "set"
-            | "video"
-    )
+    let local = local_name(name);
+    [
+        "animate",
+        "animatecolor",
+        "animatemotion",
+        "animatetransform",
+        "applet",
+        "audio",
+        "canvas",
+        "discard",
+        "embed",
+        "foreignobject",
+        "form",
+        "iframe",
+        "link",
+        "mpath",
+        "object",
+        "script",
+        "set",
+        "video",
+    ]
+    .iter()
+    .any(|candidate| local.eq_ignore_ascii_case(candidate))
+}
+
+fn is_tracked_strip_tag_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("rect") || matches_active_svg_element(name)
+}
+
+fn ascii_lowercase_cow(name: &str) -> Cow<'_, str> {
+    if name.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        Cow::Owned(name.to_ascii_lowercase())
+    } else {
+        Cow::Borrowed(name)
+    }
 }
 
 fn local_name(name: &str) -> &str {
@@ -510,49 +517,126 @@ fn is_namespace_declaration(name: &str) -> bool {
     name == "xmlns" || name.starts_with("xmlns:")
 }
 
+enum CloseTagScan {
+    Found(usize),
+    Missing { saw_tracked_close: bool },
+}
+
+struct CloseTagIndex {
+    matched_close_end: HashMap<usize, usize>,
+}
+
+impl CloseTagIndex {
+    fn empty() -> Self {
+        Self {
+            matched_close_end: HashMap::new(),
+        }
+    }
+
+    fn build<E>(
+        svg: &str,
+        from: usize,
+        checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
+    ) -> std::result::Result<Self, E> {
+        let mut open_stacks: HashMap<Cow<'_, str>, Vec<usize>> = HashMap::new();
+        let mut matched_close_end = HashMap::new();
+        let mut scanner = SvgTagScanner::new(svg);
+        scanner.skip_to(from);
+        let mut tag_index = 0usize;
+
+        while let Some(tag) = scanner.next_with_checkpoints(checkpoint)? {
+            checkpoint_loop(tag_index, checkpoint)?;
+            tag_index = tag_index.saturating_add(1);
+            let raw = tag.raw();
+            if let Some(close_name) = end_tag_name(raw) {
+                if is_tracked_strip_tag_name(close_name) {
+                    let key = ascii_lowercase_cow(close_name);
+                    if let Some(open_end) = open_stacks.get_mut(&key).and_then(Vec::pop) {
+                        matched_close_end.insert(open_end, scanner.cursor());
+                    }
+                }
+            } else if !tag.is_self_closing()
+                && let Some(open_name) = start_tag_name(raw)
+                && is_tracked_strip_tag_name(open_name)
+            {
+                let key = ascii_lowercase_cow(open_name);
+                open_stacks.entry(key).or_default().push(scanner.cursor());
+            }
+        }
+        checkpoint()?;
+        Ok(Self { matched_close_end })
+    }
+
+    fn close_end_after(&self, open_tag_end: usize) -> Option<usize> {
+        self.matched_close_end.get(&open_tag_end).copied()
+    }
+}
+
+fn resolve_close_tag_end<E>(
+    source: &str,
+    open_tag_start: usize,
+    open_tag_end: usize,
+    name: &str,
+    close_index: &mut Option<CloseTagIndex>,
+    checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
+) -> std::result::Result<Option<usize>, E> {
+    if let Some(index) = close_index.as_ref() {
+        return Ok(index.close_end_after(open_tag_end));
+    }
+
+    match find_close_tag_end(source, open_tag_end, name, checkpoint)? {
+        CloseTagScan::Found(end) => Ok(Some(end)),
+        CloseTagScan::Missing {
+            saw_tracked_close: false,
+        } => {
+            *close_index = Some(CloseTagIndex::empty());
+            Ok(None)
+        }
+        CloseTagScan::Missing {
+            saw_tracked_close: true,
+        } => {
+            let index = CloseTagIndex::build(source, open_tag_start, checkpoint)?;
+            let matched = index.close_end_after(open_tag_end);
+            debug_assert!(matched.is_none());
+            *close_index = Some(index);
+            Ok(matched)
+        }
+    }
+}
+
 fn find_close_tag_end<E>(
     svg: &str,
     from: usize,
     name: &str,
     checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
-) -> std::result::Result<Option<usize>, E> {
+) -> std::result::Result<CloseTagScan, E> {
     let mut scanner = SvgTagScanner::new(svg);
     scanner.skip_to(from);
+    let mut depth = 1usize;
+    let mut saw_tracked_close = false;
+    let mut tag_index = 0usize;
     while let Some(tag) = scanner.next_with_checkpoints(checkpoint)? {
-        if close_tag_matches(tag.raw(), name) {
-            return Ok(Some(scanner.cursor()));
+        checkpoint_loop(tag_index, checkpoint)?;
+        tag_index = tag_index.saturating_add(1);
+        let raw = tag.raw();
+        if let Some(close_name) = end_tag_name(raw) {
+            if close_name.eq_ignore_ascii_case(name) {
+                depth -= 1;
+                if depth == 0 {
+                    return Ok(CloseTagScan::Found(scanner.cursor()));
+                }
+            }
+            if is_tracked_strip_tag_name(close_name) {
+                saw_tracked_close = true;
+            }
+        } else if !tag.is_self_closing()
+            && start_tag_name(raw).is_some_and(|open_name| open_name.eq_ignore_ascii_case(name))
+        {
+            depth = depth.saturating_add(1);
         }
     }
     checkpoint()?;
-    Ok(None)
-}
-
-fn close_tag_matches(tag: &str, expected: &str) -> bool {
-    let tag = tag.trim_start();
-    if !tag.starts_with("</") {
-        return false;
-    }
-    let name_start = 2;
-    let name_end = name_start
-        + tag[name_start..]
-            .find(|ch: char| ch.is_whitespace() || ch == '>')
-            .unwrap_or(tag.len() - name_start);
-    if name_start >= name_end {
-        return false;
-    }
-    let after_name = tag[name_end..].trim();
-    after_name == ">" && tag[name_start..name_end].eq_ignore_ascii_case(expected)
-}
-
-fn attr_value(tag: &str, name: &str) -> Option<String> {
-    let mut cursor = 0usize;
-    while let Some(attr) = next_svg_quoted_attr(tag, cursor) {
-        if tag[attr.name_start..attr.name_end].eq_ignore_ascii_case(name) {
-            return Some(tag[attr.value_start..attr.value_end].to_string());
-        }
-        cursor = attr.full_end;
-    }
-    None
+    Ok(CloseTagScan::Missing { saw_tracked_close })
 }
 
 fn is_missing_or_invalid_rect_dimension(value: Option<&str>) -> bool {
@@ -568,15 +652,16 @@ fn is_missing_or_invalid_rect_dimension(value: Option<&str>) -> bool {
     false
 }
 
-fn is_bad_rect_tag(tag: &str) -> bool {
-    if !is_start_or_empty_tag(tag, "rect") {
-        return false;
+fn is_bad_rect_dimensions<E>(
+    tag: &str,
+    checkpoint: &mut impl FnMut() -> std::result::Result<(), E>,
+) -> std::result::Result<bool, E> {
+    let width = extract_quoted_attr_with_checkpoints(tag, "width", checkpoint)?;
+    if is_missing_or_invalid_rect_dimension(width) {
+        return Ok(true);
     }
-
-    let width = attr_value(tag, "width");
-    let height = attr_value(tag, "height");
-    is_missing_or_invalid_rect_dimension(width.as_deref())
-        || is_missing_or_invalid_rect_dimension(height.as_deref())
+    let height = extract_quoted_attr_with_checkpoints(tag, "height", checkpoint)?;
+    Ok(is_missing_or_invalid_rect_dimension(height))
 }
 
 fn sanitize_style_attribute<E>(
@@ -822,9 +907,21 @@ fn is_finite_css_percentage(value: &str) -> bool {
 mod tests {
     use super::{
         parse_css_declarations, parsed_attribute_violates_resvg_contract,
-        sanitize_element_attributes,
+        sanitize_element_attributes, sanitize_element_attributes_cow_with_checkpoints,
     };
+    use std::borrow::Cow;
     use std::convert::Infallible;
+
+    fn sanitize_counting_checkpoints(svg: &str) -> (String, usize) {
+        let mut checkpoints = 0usize;
+        let out = sanitize_element_attributes_cow_with_checkpoints(Cow::Borrowed(svg), &mut || {
+            checkpoints += 1;
+            Ok::<(), Infallible>(())
+        })
+        .unwrap()
+        .into_owned();
+        (out, checkpoints)
+    }
 
     #[test]
     fn resvg_checks_css_references_after_exactly_one_xml_decode() {
@@ -1383,5 +1480,191 @@ mod tests {
         assert!(out.contains("content:&quot;45deg&quot;"), "{out}");
         assert!(out.contains("background:url(#a45deg)"), "{out}");
         assert!(out.contains("--label:foo45deg"), "{out}");
+    }
+
+    #[test]
+    fn sanitize_element_attributes_handles_unclosed_rect_flood_in_linear_time() {
+        let small = format!("<svg>{}</svg>", "<rect>".repeat(2_000));
+        let large = format!("<svg>{}</svg>", "<rect>".repeat(20_000));
+        let (small_out, small_checkpoints) = sanitize_counting_checkpoints(&small);
+        let (large_out, large_checkpoints) = sanitize_counting_checkpoints(&large);
+
+        assert_eq!(small_out, "<svg></svg>");
+        assert_eq!(large_out, "<svg></svg>");
+        roxmltree::Document::parse(&large_out).expect("output must be valid XML");
+        assert!(
+            large_checkpoints <= small_checkpoints.saturating_mul(15),
+            "expected linear checkpoint growth for unclosed <rect> flood: small={small_checkpoints}, large={large_checkpoints}"
+        );
+
+        let partial_small = format!("<svg>{}</rect></svg>", "<rect>".repeat(2_000));
+        let partial_large = format!("<svg>{}</rect></svg>", "<rect>".repeat(20_000));
+        let (partial_small_out, partial_small_checkpoints) =
+            sanitize_counting_checkpoints(&partial_small);
+        let (partial_large_out, partial_large_checkpoints) =
+            sanitize_counting_checkpoints(&partial_large);
+
+        assert_eq!(partial_small_out, "<svg></svg>");
+        assert_eq!(partial_large_out, "<svg></svg>");
+        roxmltree::Document::parse(&partial_large_out).expect("output must be valid XML");
+        assert!(
+            partial_large_checkpoints <= partial_small_checkpoints.saturating_mul(15),
+            "expected linear checkpoint growth for partially closed <rect> flood: small={partial_small_checkpoints}, large={partial_large_checkpoints}"
+        );
+    }
+
+    #[test]
+    fn sanitize_element_attributes_handles_unclosed_active_element_flood_in_linear_time() {
+        let small = format!("<svg>{}</svg>", "<script>".repeat(2_000));
+        let large = format!("<svg>{}</svg>", "<script>".repeat(20_000));
+        let (small_out, small_checkpoints) = sanitize_counting_checkpoints(&small);
+        let (large_out, large_checkpoints) = sanitize_counting_checkpoints(&large);
+
+        assert_eq!(small_out, "<svg></svg>");
+        assert_eq!(large_out, "<svg></svg>");
+        roxmltree::Document::parse(&large_out).expect("output must be valid XML");
+        assert!(
+            large_checkpoints <= small_checkpoints.saturating_mul(15),
+            "expected linear checkpoint growth for unclosed <script> flood: small={small_checkpoints}, large={large_checkpoints}"
+        );
+
+        let half_small = format!(
+            "<svg>{}{}</svg>",
+            "<script>".repeat(1_000),
+            "</script>".repeat(500)
+        );
+        let half_large = format!(
+            "<svg>{}{}</svg>",
+            "<script>".repeat(10_000),
+            "</script>".repeat(5_000)
+        );
+        let (half_small_out, half_small_checkpoints) = sanitize_counting_checkpoints(&half_small);
+        let (half_large_out, half_large_checkpoints) = sanitize_counting_checkpoints(&half_large);
+
+        assert_eq!(half_small_out, "<svg></svg>");
+        assert_eq!(half_large_out, "<svg></svg>");
+        roxmltree::Document::parse(&half_large_out).expect("output must be valid XML");
+        assert!(
+            half_large_checkpoints <= half_small_checkpoints.saturating_mul(15),
+            "expected linear checkpoint growth for partially closed <script> flood: small={half_small_checkpoints}, large={half_large_checkpoints}"
+        );
+
+        let prefixed_small = format!(
+            "<svg>{}</svg>",
+            (0..500)
+                .map(|index| format!("<p{index}:script>"))
+                .collect::<String>()
+        );
+        let prefixed_large = format!(
+            "<svg>{}</svg>",
+            (0..5_000)
+                .map(|index| format!("<p{index}:script>"))
+                .collect::<String>()
+        );
+        let (prefixed_small_out, prefixed_small_checkpoints) =
+            sanitize_counting_checkpoints(&prefixed_small);
+        let (prefixed_large_out, prefixed_large_checkpoints) =
+            sanitize_counting_checkpoints(&prefixed_large);
+
+        assert_eq!(prefixed_small_out, "<svg></svg>");
+        assert_eq!(prefixed_large_out, "<svg></svg>");
+        roxmltree::Document::parse(&prefixed_large_out).expect("output must be valid XML");
+        assert!(
+            prefixed_large_checkpoints <= prefixed_small_checkpoints.saturating_mul(15),
+            "expected linear checkpoint growth for distinct prefixed active elements: small={prefixed_small_checkpoints}, large={prefixed_large_checkpoints}"
+        );
+    }
+
+    #[test]
+    fn sanitize_element_attributes_ignores_close_tags_in_attrs_comments_cdata_and_pis() {
+        for (input, expected) in [
+            (
+                r#"<svg><rect><g data-x="</rect>"/></rect></svg>"#,
+                "<svg></svg>",
+            ),
+            (
+                r#"<svg><rect><g data-x='a > </rect> b'/></rect><path d="M0 0"/></svg>"#,
+                r#"<svg><path d="M0 0"/></svg>"#,
+            ),
+            (
+                r#"<svg><rect><!-- </rect> <rect> --><title>bad</title></rect><path d="M0 0"/></svg>"#,
+                r#"<svg><path d="M0 0"/></svg>"#,
+            ),
+            (
+                r#"<svg><rect><![CDATA[</rect><rect>]]></rect><path d="M0 0"/></svg>"#,
+                r#"<svg><path d="M0 0"/></svg>"#,
+            ),
+            (
+                r#"<svg><rect><?pi </rect> ?></rect><path d="M0 0"/></svg>"#,
+                r#"<svg><path d="M0 0"/></svg>"#,
+            ),
+            (
+                r#"<svg><script><![CDATA[if (a < b) { const s = "</script><script>"; }]]><!-- </script> --><g data-x="</script>"/></script><path d="M0 0"/></svg>"#,
+                r#"<svg><path d="M0 0"/></svg>"#,
+            ),
+        ] {
+            let out = sanitize_element_attributes(input);
+            assert_eq!(out, expected, "input: {input}");
+            roxmltree::Document::parse(&out)
+                .unwrap_or_else(|err| panic!("invalid XML for {input:?}: {out:?} ({err})"));
+        }
+    }
+
+    #[test]
+    fn sanitize_element_attributes_tracks_nesting_depth_for_stripped_elements() {
+        for (input, expected) in [
+            ("<svg><rect><rect></rect></rect></svg>", "<svg></svg>"),
+            (
+                r#"<svg><rect><rect width="10" height="10"></rect></rect><path d="M0 0"/></svg>"#,
+                r#"<svg><path d="M0 0"/></svg>"#,
+            ),
+            (
+                r#"<svg><rect><rect width="10" height="10"/></rect><path d="M0 0"/></svg>"#,
+                r#"<svg><path d="M0 0"/></svg>"#,
+            ),
+            (
+                r#"<svg><rect><rect width="10" height="10"></rect></svg>"#,
+                r#"<svg><rect width="10" height="10"></rect></svg>"#,
+            ),
+            (
+                r#"<svg><rect id="bad1"><rect width="10" height="10" id="good"></rect><rect id="bad2"></svg>"#,
+                r#"<svg><rect width="10" height="10" id="good"></rect></svg>"#,
+            ),
+            (
+                "<svg><script><script></script></script></svg>",
+                "<svg></svg>",
+            ),
+            (
+                r#"<svg><script><script/></script><path d="M0 0"/></svg>"#,
+                r#"<svg><path d="M0 0"/></svg>"#,
+            ),
+            (
+                r#"<svg><RECT width="0"><rect></RECT ></rect ><path d="M0 0"/></svg>"#,
+                r#"<svg><path d="M0 0"/></svg>"#,
+            ),
+            (
+                r#"<svg><svg:script><script></script><svg:script></svg:script></svg:script><path d="M0 0"/></svg>"#,
+                r#"<svg><path d="M0 0"/></svg>"#,
+            ),
+        ] {
+            let out = sanitize_element_attributes(input);
+            assert_eq!(out, expected, "input: {input}");
+            roxmltree::Document::parse(&out)
+                .unwrap_or_else(|err| panic!("invalid XML for {input:?}: {out:?} ({err})"));
+        }
+    }
+
+    #[test]
+    fn sanitize_element_attributes_observes_checkpoints_during_close_tag_indexing() {
+        let partial_flood = format!("<svg>{}</rect></svg>", "<rect>".repeat(512));
+        let mut seen = 0usize;
+        let result = sanitize_element_attributes_cow_with_checkpoints(
+            Cow::Borrowed(&partial_flood),
+            &mut || {
+                seen += 1;
+                if seen == 20 { Err("cancelled") } else { Ok(()) }
+            },
+        );
+        assert_eq!(result, Err("cancelled"));
     }
 }
