@@ -334,7 +334,9 @@ impl<'a> EdgeClearance<'a> {
             *query = expanded;
             union_query = union_query.union(expanded);
         }
-        let mut visit = |rect: Rect, owner: Option<ObstacleOwner>| -> Result<_, RoutePaintError> {
+        let mut visit = |rect: Rect,
+                         owner: Option<ObstacleOwner>|
+         -> Result<std::ops::ControlFlow<(), bool>, RoutePaintError> {
             self.work.charge(1)?;
             if !overlaps(rect, union_query) || !queries.iter().any(|&q| overlaps(rect, q)) {
                 return Ok(Continue(false));
@@ -391,7 +393,9 @@ impl<'a> EdgeClearance<'a> {
         };
         let max_outset = self.node_outset;
         let query = (bounds + self.paint_to_layout).inflate(max_outset, max_outset);
-        let mut visit = |rect: Rect, owner: Option<ObstacleOwner>| -> Result<_, RoutePaintError> {
+        let mut visit = |rect: Rect,
+                         owner: Option<ObstacleOwner>|
+         -> Result<std::ops::ControlFlow<(), bool>, RoutePaintError> {
             if let Some(charge) = detour_visit.as_deref_mut() {
                 charge()?;
             }
