@@ -49,54 +49,50 @@ pub fn directive_blocks_controlled(
 ) -> OperationControlResult<Vec<DirectiveBlock>> {
     let mut checkpoints = ControlledScanCheckpoints::new(control)?;
     let mut blocks = Vec::new();
-    let mut pos = 0;
-    while let Some(start) = find_ascii_pattern_controlled(input, pos, b"%%{", &mut checkpoints)? {
+    let eof = input.len();
+    let mut next_open =
+        find_ascii_pattern_controlled(input, 0, b"%%{", &mut checkpoints)?.unwrap_or(eof);
+    let mut close = 0;
+    let mut line_end = 0;
+    while next_open < eof {
+        let start = next_open;
         let content_start = start + 3;
-        let close = find_ascii_pattern_controlled(input, content_start, b"}%%", &mut checkpoints)?;
-        let next_open = if directive_recovery == DirectiveRecoveryMode::RecoverLine {
-            find_ascii_pattern_controlled(input, content_start, b"%%{", &mut checkpoints)?
-        } else {
-            None
-        };
-
-        let content_end = match directive_recovery {
-            DirectiveRecoveryMode::Strict => close,
-            DirectiveRecoveryMode::RecoverLine => {
-                close.filter(|close| next_open.is_none_or(|open| *close < open))
-            }
-        };
-        if let Some(content_end) = content_end {
-            let end = content_end + 3;
-            let raw = &input[content_start..content_end];
-            let (trimmed_start, trimmed_end) =
-                trim_whitespace_bounds_controlled(raw, &mut checkpoints)?;
-            blocks.push(DirectiveBlock {
-                raw: content_start + trimmed_start..content_start + trimmed_end,
-                complete: true,
-                range: start..end,
-            });
-            pos = end;
-            continue;
+        if close < content_start {
+            close = find_ascii_pattern_controlled(input, content_start, b"}%%", &mut checkpoints)?
+                .unwrap_or(eof);
+        }
+        let recover_line = directive_recovery == DirectiveRecoveryMode::RecoverLine;
+        if recover_line {
+            next_open =
+                find_ascii_pattern_controlled(input, content_start, b"%%{", &mut checkpoints)?
+                    .unwrap_or(eof);
         }
 
-        let end = match directive_recovery {
-            // Mermaid's optional closing marker makes an unterminated directive consume to EOF.
-            DirectiveRecoveryMode::Strict => input.len(),
-            DirectiveRecoveryMode::RecoverLine => {
-                let line_end = find_line_break_controlled(input, content_start, &mut checkpoints)?
-                    .unwrap_or(input.len());
-                next_open.map_or(line_end, |open| line_end.min(open))
+        let complete = close < eof && (!recover_line || close < next_open);
+        let (content_end, end) = if complete {
+            (close, close + 3)
+        } else if recover_line {
+            if line_end < content_start {
+                line_end = find_line_break_controlled(input, content_start, &mut checkpoints)?
+                    .unwrap_or(eof);
             }
+            let end = line_end.min(next_open);
+            (end, end)
+        } else {
+            (eof, eof)
         };
-        let raw = &input[content_start..end];
+        let raw = &input[content_start..content_end];
         let (trimmed_start, trimmed_end) =
             trim_whitespace_bounds_controlled(raw, &mut checkpoints)?;
         blocks.push(DirectiveBlock {
             raw: content_start + trimmed_start..content_start + trimmed_end,
-            complete: false,
+            complete,
             range: start..end,
         });
-        pos = end;
+        if next_open < end {
+            next_open =
+                find_ascii_pattern_controlled(input, end, b"%%{", &mut checkpoints)?.unwrap_or(eof);
+        }
     }
 
     checkpoints.finish()?;
@@ -308,6 +304,35 @@ mod tests {
         assert_eq!(blocks[0].raw, 3..3);
         assert_eq!(blocks[0].range.end, blocks[1].range.start);
         assert!(blocks[1].complete);
+    }
+
+    #[test]
+    fn line_recovery_reuses_late_and_missing_closers_without_losing_multiline_blocks() {
+        let broken = "%%{ broken: é\r\n";
+        let complete = "%%{\r\n  init: { 'theme': 'base' }\n}%%";
+        let count = 2_048;
+        let input = format!(
+            "{}{complete}\n{}",
+            broken.repeat(count),
+            broken.repeat(count)
+        );
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(4 * input.len() / CONTROLLED_SCAN_CHECKPOINT_BYTES + 3);
+        let blocks =
+            directive_blocks_controlled(&input, DirectiveRecoveryMode::RecoverLine, &control)
+                .unwrap();
+
+        assert_eq!(blocks.len(), count * 2 + 1);
+        let valid = &blocks[count];
+        assert!(valid.complete);
+        assert_eq!(valid.range.start, count * broken.len());
+        assert_eq!(&input[valid.range.clone()], complete);
+        assert_eq!(&input[valid.raw.clone()], "init: { 'theme': 'base' }");
+        for (index, block) in blocks.iter().filter(|block| !block.complete).enumerate() {
+            let start = index * broken.len() + if index < count { 0 } else { complete.len() + 1 };
+            assert_eq!(block.range, start..start + broken.len() - 2);
+            assert_eq!(&input[block.raw.clone()], "broken: é");
+        }
     }
 
     #[test]

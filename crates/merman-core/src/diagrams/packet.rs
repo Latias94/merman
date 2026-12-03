@@ -336,7 +336,19 @@ fn construct_packet_semantic_source_controlled(
     let model = match expand_fields(fields, config_bits_per_row(config), control)? {
         Ok(model) => model,
         Err(diagnostic) => {
-            let error = packet_expansion_error(diagnostic, diagram_type);
+            let error = match diagnostic {
+                PacketExpansionDiagnostic::InvalidRowWidth(error) => {
+                    Error::diagram_parse_fallback(diagram_type, error.to_string())
+                }
+                PacketExpansionDiagnostic::Field { span, error } => packet_field_error(span, error),
+                PacketExpansionDiagnostic::ResourceLimit(error) => {
+                    return Ok(Err(family::CombinedSemanticFailure::new(
+                        Error::OperationResourceTerminal(error),
+                        #[cfg(feature = "editor-facts")]
+                        editor_facts,
+                    )));
+                }
+            };
             #[cfg(feature = "editor-facts")]
             if let Some(facts) = editor_facts.take() {
                 editor_facts = Some(ensure_editor_recovery_from_error(
@@ -409,13 +421,7 @@ fn decode_packet_escape(ch: char) -> Option<char> {
     (!is_ecmascript_line_terminator(ch)).then(|| convert_langium_escape_character(ch))
 }
 
-fn packet_expansion_error(diagnostic: PacketExpansionDiagnostic, diagram_type: &str) -> Error {
-    let (span, error) = match diagnostic {
-        PacketExpansionDiagnostic::InvalidRowWidth(error) => {
-            return Error::diagram_parse_fallback(diagram_type, error.to_string());
-        }
-        PacketExpansionDiagnostic::Field { span, error } => (span, error),
-    };
+fn packet_field_error(span: crate::SourceSpan, error: PacketFieldError) -> Error {
     let (message, code) = match error {
         PacketFieldError::ReversedRange { start, end } => (
             format!(

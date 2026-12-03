@@ -205,7 +205,13 @@ impl SemanticParser {
     ) -> OperationControlResult<SemanticSnapshotCapture> {
         use crate::preprocess::{PreprocessCaptureResult, SourceConfigEvidence};
 
-        control.checkpoint()?;
+        if let Err(error) = Error::check_operation_terminal(control, crate::OperationPhase::Parse)?
+        {
+            return Ok(SemanticSnapshotCapture::Failed {
+                error,
+                source_config: SourceConfigEvidence::default(),
+            });
+        }
         let context = match self.begin_operation() {
             Ok(context) => context,
             Err(error) => {
@@ -300,7 +306,14 @@ impl SemanticParser {
                     }),
                 }
             }));
-            control.checkpoint()?;
+            if let Err(error) =
+                Error::check_operation_terminal(control, crate::OperationPhase::Parse)?
+            {
+                return Ok(SemanticSnapshotCapture::Failed {
+                    error,
+                    source_config,
+                });
+            }
             let (outcome, editor_facts) = match parsed {
                 Err(payload) => (
                     SemanticParseOutcome::Panicked(
@@ -312,6 +325,12 @@ impl SemanticParser {
                 ),
                 Ok(construction) => {
                     let construction = construction?;
+                    if let Err(error @ Error::OperationResourceTerminal(_)) = construction.model {
+                        return Ok(SemanticSnapshotCapture::Failed {
+                            error,
+                            source_config,
+                        });
+                    }
                     let editor_facts = match construction.editor_facts {
                         Some(facts) => crate::ParsedEditorFacts::Available(
                             source.finish_editor_semantic_facts_with_demand(
@@ -432,7 +451,11 @@ impl SemanticParser {
         };
 
         let missing_is_none = allow_missing_diagram || options.suppress_errors;
-        control.checkpoint_at(crate::OperationPhase::Admission)?;
+        if let Err(error) =
+            Error::check_operation_terminal(control, crate::OperationPhase::Admission)?
+        {
+            return Ok(Err(error));
+        }
         let control = control.for_phase(crate::OperationPhase::Parse);
         control.checkpoint()?;
         let timing = SemanticTiming::new(context, input);
@@ -493,7 +516,11 @@ impl SemanticParser {
         diagram_type: Option<&str>,
         control: &OperationControl,
     ) -> OperationControlResult<Result<ParsedSemanticDiagram>> {
-        control.checkpoint()?;
+        let control = &control.for_phase(crate::OperationPhase::Parse);
+        if let Err(error) = Error::check_operation_terminal(control, crate::OperationPhase::Parse)?
+        {
+            return Ok(Err(error));
+        }
         let context = match self.begin_operation() {
             Ok(context) => context,
             Err(error) => return Ok(Err(error.into())),
@@ -564,7 +591,11 @@ impl SemanticParser {
                 diagram_type: diagram_type.to_string(),
             }),
         };
-        control.checkpoint_at(crate::OperationPhase::Semantic)?;
+        if let Err(error) =
+            Error::check_operation_terminal(control, crate::OperationPhase::Semantic)?
+        {
+            return Ok(Err(error));
+        }
         let parsed = validate_grid_for_parser(
             parsed,
             &metadata.semantic_config,
@@ -576,7 +607,8 @@ impl SemanticParser {
             Ok(model) => model,
             Err(error) => {
                 let error = source.remap_parse_error_controlled(error, control)?;
-                if !options.suppress_errors {
+                if !options.suppress_errors || matches!(error, Error::OperationResourceTerminal(_))
+                {
                     return Ok(Err(error));
                 }
                 metadata.diagram_type = "error".to_string();

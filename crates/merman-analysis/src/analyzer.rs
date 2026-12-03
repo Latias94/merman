@@ -873,6 +873,19 @@ impl Analyzer {
                 .with_parse_location(core_diagnostic.parse_location),
         );
         let diagram_type = meta.diagram_type.as_str();
+        if matches!(error, CoreError::OperationResourceTerminal(_)) {
+            return Self::finish_capture(
+                candidates,
+                match mode {
+                    CaptureMode::DiagnosticsOnly => None,
+                    CaptureMode::RichFacts => Some(AnalysisSyntaxFacts::unavailable(Some(
+                        diagram_type.to_owned(),
+                    ))),
+                },
+                DiagramParseDisposition::Unavailable,
+                cancellation,
+            );
+        }
         append_diagnostic_candidates_cancellable(
             &mut candidates,
             Self::editor_recovery_candidates_from_facts_cancellable(

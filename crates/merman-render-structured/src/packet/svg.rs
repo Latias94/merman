@@ -383,6 +383,60 @@ mod tests {
     }
 
     #[test]
+    fn packet_wrap_preserves_svg_geometry_and_decoded_labels() {
+        use crate::packet::layout_packet_diagram_typed;
+        use merman_model::family::DiagramFamilyId;
+        use merman_render_core::resources::RenderResourcePolicy;
+        use sha2::{Digest, Sha256};
+
+        let model = serde_json::from_value(json!({
+            "packet": [
+                [{ "start": 0, "end": 31, "bits": 31, "label": "é & wrap" }],
+                [{ "start": 32, "end": 63, "bits": 31, "label": "é & wrap" }],
+                [{ "start": 64, "end": 64, "bits": 0, "label": "é & wrap" }]
+            ]
+        }))
+        .unwrap();
+        let config = presentation_config(json!({ "packet": { "bitWidth": 64 } }));
+        let layout = layout_packet_diagram_typed(&model, None, &config).unwrap();
+        let style = PacketStyle::resolve(None, &config);
+        let id = SvgId::new("wrap").unwrap();
+        let viewport = RootViewportContext::new(DiagramFamilyId::PACKET, id);
+        let svg = render_packet_svg(
+            &layout,
+            &model,
+            &style,
+            None,
+            id,
+            &viewport,
+            &OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input()),
+        )
+        .unwrap();
+        let digest: String = Sha256::digest(svg.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(
+            digest,
+            "9c9704c49b077e63818d45f4e01b927867e2621145e91b4ab7fe24b53c37ff0e"
+        );
+        let svg = roxmltree::Document::parse(svg.as_str()).unwrap();
+        let labels: Vec<_> = svg
+            .descendants()
+            .filter(|node| node.attribute("class") == Some("packetLabel"))
+            .map(|node| (node.attribute("x"), node.attribute("y"), node.text()))
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                (Some("1022.5"), Some("31"), Some("é & wrap")),
+                (Some("1022.5"), Some("78"), Some("é & wrap")),
+                (Some("30.5"), Some("125"), Some("é & wrap")),
+            ]
+        );
+    }
+
+    #[test]
     fn packet_css_honors_mermaid_packet_theme_variables() {
         let config = presentation_config(json!({
             "themeVariables": { "packet": {

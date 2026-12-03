@@ -242,7 +242,12 @@ impl<'a> ParsePipeline<'a> {
         timing: ParseTiming,
         control: &OperationControl,
     ) -> OperationControlResult<DiagramSnapshotCapture> {
-        control.checkpoint()?;
+        if let Err(error) = Error::check_operation_terminal(control, OperationPhase::Parse)? {
+            return Ok(DiagramSnapshotCapture::Failed {
+                error,
+                source_config: SourceConfigEvidence::default(),
+            });
+        }
         let operation_context = match self.engine.begin_operation() {
             Ok(context) => context,
             Err(error) => {
@@ -360,6 +365,12 @@ impl<'a> ParsePipeline<'a> {
                 }
             },
         ));
+        if let Err(error) = Error::check_operation_terminal(control, OperationPhase::Parse)? {
+            return Ok(DiagramSnapshotCapture::Failed {
+                error,
+                source_config,
+            });
+        }
         let (model_result, combined_facts, mut warning_facts) = match parse_result {
             Ok(parsed) => parsed?,
             Err(payload) => {
@@ -379,6 +390,12 @@ impl<'a> ParsePipeline<'a> {
         let owner = resolved.map(ResolvedSemanticParser::owner);
         let mut model = match model_result {
             Ok(model) => model,
+            Err(error @ Error::OperationResourceTerminal(_)) => {
+                return Ok(DiagramSnapshotCapture::Failed {
+                    error,
+                    source_config,
+                });
+            }
             Err(err) => {
                 let err = source_map
                     .source
@@ -620,7 +637,9 @@ impl<'a> ParsePipeline<'a> {
         ) -> OperationControlResult<Result<P>>,
         model_kind: impl FnOnce(&T) -> Option<&'static str>,
     ) -> OperationControlResult<Result<Option<O>>> {
-        operation.checkpoint_at(OperationPhase::Admission)?;
+        if let Err(error) = Error::check_operation_terminal(operation, OperationPhase::Admission)? {
+            return Ok(Err(error));
+        }
         let control = operation.for_phase(OperationPhase::Parse);
         control.checkpoint_at(OperationPhase::Parse)?;
         runtime::with_operation_context(operation_context, || {
@@ -663,7 +682,9 @@ impl<'a> ParsePipeline<'a> {
                 parse(self, source_map.parser_input(), &meta, &control)
             };
             let parse = parse_start.map(merman_model::runtime::OperationTimer::elapsed);
-            control.checkpoint()?;
+            if let Err(error) = Error::check_operation_terminal(&control, OperationPhase::Parse)? {
+                return Ok(Err(error));
+            }
             operation.checkpoint_at(OperationPhase::Semantic)?;
 
             let mut sanitize_duration = None;
@@ -685,7 +706,9 @@ impl<'a> ParsePipeline<'a> {
             let model = match model_result {
                 Ok(model) => model,
                 Err(err) => {
-                    if !self.options.suppress_errors {
+                    if !self.options.suppress_errors
+                        || matches!(err, Error::OperationResourceTerminal(_))
+                    {
                         return Ok(Err(source_map
                             .source
                             .remap_parse_error_controlled(err, &control)?));

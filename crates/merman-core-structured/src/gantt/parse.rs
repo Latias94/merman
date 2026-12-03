@@ -675,6 +675,7 @@ pub struct GanttSyntax {
 pub struct GanttSource {
     db: GanttDb,
     runtime: OperationContext,
+    date_format: DayjsFormat,
 }
 
 /// Scans the source without collecting editor facts.
@@ -809,14 +810,13 @@ impl GanttSyntax {
         mut self,
         runtime: OperationContext,
         control: &OperationControl,
-    ) -> OperationControlResult<Result<GanttSource>> {
-        Ok(self
-            .db
-            .finalize_tasks_controlled(&runtime, control)?
-            .map(|()| GanttSource {
-                db: self.db,
-                runtime,
-            }))
+    ) -> std::result::Result<GanttSource, GanttTaskError> {
+        let date_format = self.db.finalize_tasks_controlled(&runtime, control)?;
+        Ok(GanttSource {
+            db: self.db,
+            runtime,
+            date_format,
+        })
     }
 }
 
@@ -825,7 +825,13 @@ impl GanttSource {
         self,
         control: &OperationControl,
     ) -> OperationControlResult<Result<GanttDiagramModel>> {
-        gantt_db_to_model_controlled(self.db, raw_task_to_semantic_task, &self.runtime, control)
+        gantt_db_to_model_controlled(
+            self.db,
+            std::convert::identity,
+            &self.date_format,
+            &self.runtime,
+            control,
+        )
     }
 
     #[cfg(feature = "presentation")]
@@ -833,27 +839,37 @@ impl GanttSource {
         self,
         control: &OperationControl,
     ) -> OperationControlResult<Result<GanttDiagramRenderModel>> {
-        gantt_db_to_render_model_controlled(self.db, &self.runtime, control)
+        gantt_db_to_render_model_controlled(self.db, &self.date_format, &self.runtime, control)
     }
 }
 
 #[cfg(feature = "presentation")]
 pub(super) fn gantt_db_to_render_model_controlled(
     mut db: GanttDb,
+    date_format: &DayjsFormat,
     runtime: &OperationContext,
     control: &OperationControl,
 ) -> OperationControlResult<Result<GanttDiagramRenderModel>> {
     let display_mode = std::mem::take(&mut db.display_mode);
-    Ok(
-        gantt_db_to_model_controlled(db, raw_task_to_render_task, runtime, control)?.map(|model| {
-            GanttDiagramRenderModel::from_output_data(model, display_mode, GanttOutputData::Model)
-        }),
-    )
+    let model = gantt_db_to_model_controlled(
+        db,
+        |semantic| GanttRenderTask {
+            render_end_ms: semantic.render_end_ms,
+            semantic,
+        },
+        date_format,
+        runtime,
+        control,
+    )?;
+    Ok(model.map(|model| {
+        GanttDiagramRenderModel::from_output_data(model, display_mode, GanttOutputData::Model)
+    }))
 }
 
 fn gantt_db_to_model_controlled<Task>(
     mut db: GanttDb,
-    convert_task: fn(RawTask, &str, &OperationContext) -> Result<Task>,
+    project_task: impl Fn(GanttTask) -> Task,
+    date_format: &DayjsFormat,
     runtime: &OperationContext,
     control: &OperationControl,
 ) -> OperationControlResult<Result<GanttDiagramModel<Task>>> {
@@ -864,8 +880,8 @@ fn gantt_db_to_model_controlled<Task>(
         if index % 128 == 0 {
             control.checkpoint()?;
         }
-        match convert_task(task, &db.date_format, runtime) {
-            Ok(task) => tasks.push(task),
+        match raw_task_to_semantic_task(task, date_format, runtime, control)? {
+            Ok(task) => tasks.push(project_task(task)),
             Err(error) => return Ok(Err(error)),
         }
     }
@@ -896,26 +912,20 @@ fn non_empty_opt(value: String) -> Option<String> {
     if value.is_empty() { None } else { Some(value) }
 }
 
-#[cfg(feature = "presentation")]
-fn raw_task_to_render_task(
-    t: RawTask,
-    date_format: &str,
-    runtime: &OperationContext,
-) -> Result<GanttRenderTask> {
-    let semantic = raw_task_to_semantic_task(t, date_format, runtime)?;
-    Ok(GanttRenderTask {
-        render_end_ms: semantic.render_end_ms,
-        semantic,
-    })
-}
-
 fn raw_task_to_semantic_task(
     t: RawTask,
-    date_format: &str,
+    date_format: &DayjsFormat,
     runtime: &OperationContext,
-) -> Result<GanttTask> {
-    let start_ms = task_time_ms(&t, "startTime", t.start_time)?;
-    let end_ms = task_time_ms(&t, "endTime", t.end_time)?;
+    control: &OperationControl,
+) -> OperationControlResult<Result<GanttTask>> {
+    let start_ms = match task_time_ms(&t, "startTime", t.start_time) {
+        Ok(value) => value,
+        Err(error) => return Ok(Err(error)),
+    };
+    let end_ms = match task_time_ms(&t, "endTime", t.end_time) {
+        Ok(value) => value,
+        Err(error) => return Ok(Err(error)),
+    };
     let (raw_start, start_constraint) = match t.raw.start_time {
         StartTimeRaw::PrevTaskEnd => (
             GanttTaskStart::PrevTaskEnd {
@@ -935,9 +945,9 @@ fn raw_task_to_semantic_task(
             (GanttTaskStart::GetStartDate { start_data }, constraint)
         }
     };
-    let end_constraint = gantt_end_constraint(&t.raw.end_data, date_format, runtime);
+    let end_constraint = gantt_end_constraint(&t.raw.end_data, date_format, runtime, control)?;
 
-    Ok(GanttTask {
+    Ok(Ok(GanttTask {
         id: t.id,
         task: t.task,
         section: t.section,
@@ -965,7 +975,7 @@ fn raw_task_to_semantic_task(
         start_ms,
         end_ms,
         render_end_ms: t.render_end_time.map(|date| date.timestamp_millis()),
-    })
+    }))
 }
 
 fn relative_dependency_ids(value: &str, keyword: &str) -> Option<Vec<String>> {
@@ -979,24 +989,25 @@ fn relative_dependency_ids(value: &str, keyword: &str) -> Option<Vec<String>> {
 
 fn gantt_end_constraint(
     value: &str,
-    date_format: &str,
+    date_format: &DayjsFormat,
     runtime: &OperationContext,
-) -> GanttTaskEndConstraint {
+    control: &OperationControl,
+) -> OperationControlResult<GanttTaskEndConstraint> {
     let trimmed = value.trim_matches(is_ecmascript_whitespace);
     if trimmed.is_empty() {
-        return GanttTaskEndConstraint::Unspecified;
+        return Ok(GanttTaskEndConstraint::Unspecified);
     }
     if let Some(dependency_ids) = relative_dependency_ids(trimmed, "until") {
-        return GanttTaskEndConstraint::Until { dependency_ids };
+        return Ok(GanttTaskEndConstraint::Until { dependency_ids });
     }
-    if parse_dayjs_like_strict(date_format.trim(), trimmed, runtime).is_some() {
-        return GanttTaskEndConstraint::Fixed {
+    if parse_dayjs_like_strict(date_format, trimmed, runtime, control)?.is_some() {
+        return Ok(GanttTaskEndConstraint::Fixed {
             value: value.to_string(),
-        };
+        });
     }
-    GanttTaskEndConstraint::Duration {
+    Ok(GanttTaskEndConstraint::Duration {
         value: value.to_string(),
-    }
+    })
 }
 
 fn task_time_ms(task: &RawTask, field: &str, value: Option<OffsetDateTime>) -> Result<i64> {
@@ -1139,7 +1150,7 @@ fn parse_gantt_statement(
                 facts,
             );
         }
-        db.set_includes(v.text);
+        db.set_includes(v.text, control)?;
         return Ok(Ok(()));
     }
     if let Some(v) = parse_gantt_keyword_arg_spanned(
@@ -1163,7 +1174,7 @@ fn parse_gantt_statement(
                 facts,
             );
         }
-        db.set_excludes(v.text);
+        db.set_excludes(v.text, control)?;
         return Ok(Ok(()));
     }
     if let Some(v) = parse_gantt_keyword_arg_spanned(
@@ -1488,7 +1499,7 @@ fn parse_gantt_statement(
         collect_gantt_task_field_symbols(&editor_fields, statement_span, facts);
     }
     let field_text = fields.iter().map(|field| field.text).collect::<Vec<_>>();
-    let task_info = db.parse_task_info(&field_text);
+    let task_info = db.parse_task_info(&field_text, control)?;
     db.add_task(task_txt, &format!(":{task_data}"), task_info);
     Ok(Ok(()))
 }

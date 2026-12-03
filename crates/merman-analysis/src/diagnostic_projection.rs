@@ -3,8 +3,9 @@ use crate::repair::{FixProjection, RepairEvidence};
 use crate::rules::INTERNAL_RULE_REGISTRY_GAP_RULE;
 use crate::rules::{
     DIAGRAM_PARSE_RULE, DIAGRAM_PARSE_RULE_ID, INTERNAL_FAILURE_RULE, INVALID_DIRECTIVE_JSON_RULE,
-    INVALID_FRONT_MATTER_YAML_RULE, MALFORMED_FRONT_MATTER_RULE, NO_DIAGRAM_RULE, PANIC_RULE,
-    PARSER_CONTRACT_VIOLATION_RULE, RuleDescriptor, UNSUPPORTED_DIAGRAM_RULE, rule_descriptor,
+    INVALID_FRONT_MATTER_YAML_RULE, MALFORMED_FRONT_MATTER_RULE, NO_DIAGRAM_RULE,
+    OPERATION_LIMIT_RULE, PANIC_RULE, PARSER_CONTRACT_VIOLATION_RULE, RuleDescriptor,
+    UNSUPPORTED_DIAGRAM_RULE, rule_descriptor,
 };
 #[cfg(feature = "compat-json")]
 use crate::rules::{INVALID_THEME_COLOR_RULE, THEME_EVALUATION_LIMIT_RULE};
@@ -338,6 +339,15 @@ pub(crate) fn core_error_candidate(
                     "custom parser returned cancellation to a non-cancellable analysis facade: {error}"
                 ),
                 source_map,
+            ),
+            diagram_type: None,
+            parse_location: None,
+        },
+        CoreError::OperationResourceTerminal(error) => CoreErrorCandidate {
+            candidate: rule_candidate_without_default_span(
+                OPERATION_LIMIT_RULE,
+                AnalysisStatus::ResourceLimitExceeded,
+                error.to_string(),
             ),
             diagram_type: None,
             parse_location: None,

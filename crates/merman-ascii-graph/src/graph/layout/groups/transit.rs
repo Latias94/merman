@@ -115,13 +115,15 @@ pub(super) fn group_routing_policies(
                 .div_ceil(2);
             policies[parent].group_padding_x = policies[parent].group_padding_x.max(padding);
         }
-        resources.charge_layout_work(resources.checked_work_mul(layouts.len(), 2)?)?;
-        let Some(from) = layouts.iter().find(|node| node.id == edge.from) else {
+        resources.charge_layout_work(1)?;
+        let Some(GraphEndpointIndex::Node(from_index)) = topology.endpoint_index(&edge.from) else {
             continue;
         };
-        let Some(to) = layouts.iter().find(|node| node.id == edge.to) else {
+        resources.charge_layout_work(1)?;
+        let Some(GraphEndpointIndex::Node(to_index)) = topology.endpoint_index(&edge.to) else {
             continue;
         };
+        let (from, to) = (&layouts[from_index], &layouts[to_index]);
         let vertical = from.center_x() == to.center_x() && from.center_y() != to.center_y();
         let horizontal = from.center_y() == to.center_y() && from.center_x() != to.center_x();
         let label = edge
@@ -289,6 +291,99 @@ mod tests {
         TerminalWidthProfile,
     };
     use merman_model::OperationControl;
+
+    #[test]
+    fn group_endpoint_transit_work_depends_on_edges_and_not_node_count() {
+        let edge_count = 256;
+        for node_count in [2, 1_024] {
+            let mut graph = AsciiGraph::new(GraphDirection::LeftRight);
+            let mut layouts = Vec::new();
+            for index in 0..node_count {
+                let id = format!("node{index}");
+                graph.add_node(&id, &id);
+                layouts.push(NodeLayout {
+                    id,
+                    label: GraphLabel::new_with_profile("node", TerminalWidthProfile::Unicode),
+                    shape: GraphNodeShape::Rect,
+                    style: GraphNodeStyle::default(),
+                    grid: GridCoord { x: index, y: 0 },
+                    x: 10 * index,
+                    y: 0,
+                    width: 3,
+                    height: 3,
+                });
+            }
+            for (id, member) in [("left", "node0"), ("right", "node1")] {
+                graph.add_group_with_style(id, id, None, vec![member.into()], Default::default());
+            }
+            for _ in 0..edge_count {
+                for (from, to) in [("left", "right"), ("node0", "right"), ("left", "node1")] {
+                    graph.add_edge_with_attrs(from, to, GraphEdgeAttrs::default());
+                }
+            }
+            let mut topology_resources = ResourceContext::new(AsciiResourcePolicy::unbounded());
+            let topology = GraphGroupTopology::try_new(&graph, &mut topology_resources).unwrap();
+            let expected_work = graph.groups.len() + 7 * edge_count;
+            let resource_policy = AsciiResourcePolicy::unbounded()
+                .with_limit(AsciiResourceLimitId::MaxLayoutWorkUnits, expected_work)
+                .unwrap();
+            let resources = ResourceContext::new(resource_policy);
+            let policy = AsciiRenderOptions::ascii()
+                .flowchart_layout()
+                .graph_policy();
+            let policies = group_routing_policies(
+                &graph,
+                &layouts,
+                &topology,
+                &policy,
+                &resources,
+                AsciiExecution::for_test(&resource_policy),
+            )
+            .unwrap();
+            assert_eq!(policies, [policy, policy]);
+            assert_eq!(resources.layout_work_used(), expected_work);
+        }
+    }
+
+    #[cfg(feature = "diagram-flowchart")]
+    #[test]
+    fn flowchart_group_endpoint_preserves_ascii_frame_and_route() {
+        use merman_core::{ParseOptions, presentation::MermaidEngine};
+        use merman_model::presentation::RenderSemanticModel;
+
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(
+                "graph LR\nsubgraph group[Box]\nA\nend\ngroup --> B\n",
+                ParseOptions::strict(),
+            )
+            .unwrap()
+            .unwrap();
+        let RenderSemanticModel::Flowchart(model) = parsed.model() else {
+            panic!("expected Flowchart model");
+        };
+        let options = AsciiRenderOptions::ascii();
+        let actual = crate::render_flowchart_model(
+            model,
+            &options,
+            options.flowchart_layout(),
+            &AsciiExecution::for_test(&AsciiResourcePolicy::unbounded()),
+        )
+        .unwrap();
+        assert_eq!(
+            actual,
+            concat!(
+                "+-------+        \n",
+                "|  Box  |        \n",
+                "|       |        \n",
+                "|       |        \n",
+                "| +---+ |-+ +---+\n",
+                "| | A | | +>| B |\n",
+                "| +---+ |   +---+\n",
+                "|       |        \n",
+                "+-------+        \n",
+            )
+        );
+    }
 
     #[test]
     fn contained_loop_envelopes_pad_only_the_nearest_first_parent_container() {

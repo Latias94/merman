@@ -175,6 +175,7 @@ standalone and embedded Mermaid inputs:
 | --- | --- | --- | --- |
 | `Error::ThemeColor` | `merman.config.invalid_theme_color` | `config` | `ParseError` |
 | `Error::ThemeEvaluationLimit` | `merman.resource.theme_evaluation_exceeded` | `resource` | `ResourceLimitExceeded` |
+| `Error::OperationResourceTerminal` | `merman.resource.operation_limit_exceeded` | `resource` | `ResourceLimitExceeded` |
 | `Error::Internal` | `merman.internal.failure` | `internal` | `InternalError` |
 
 These failures carry no invented source span, diagram type, or parse location: evaluation may
@@ -185,6 +186,11 @@ resource error. Neither is reclassified as Mermaid syntax rejection or repaired 
 color. Facade and binding adapters preserve the corresponding parse, resource, or internal terminal
 status through typed classification. Caller-requested cancellation retains the separate outer
 outcome described above.
+
+When a parser records an operation resource terminal, analysis marks the parse disposition
+`Unavailable` and includes the resource limit ID in the diagnostic message. The `semantic-json`
+binding exposes the limit ID, phase, observed value, maximum, cause, and active resource profile
+through the existing resource error details.
 
 The implementation owners are the [document capture](../../crates/merman-analysis/src/document.rs),
 [document-limit rejection](../../crates/merman-analysis/src/document_limits.rs),

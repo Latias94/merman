@@ -1,6 +1,29 @@
 use super::*;
 
 #[test]
+fn quadrant_points_keep_reverse_source_paint_order_for_large_overlapping_series() {
+    use std::fmt::Write as _;
+
+    let point_count = 20_000;
+    let mut source = String::from("quadrantChart\n");
+    for index in 0..point_count {
+        writeln!(source, "Point {index}: [0.5, 0.5]").unwrap();
+    }
+    let model = parse_quadrant_source_controlled(
+        &source,
+        &MermaidConfig::empty_object(),
+        &OperationControl::new(),
+    )
+    .unwrap()
+    .unwrap_or_else(|_| panic!("overlapping series should parse"));
+    assert_eq!(model.points.len(), point_count);
+    for (point, index) in model.points.iter().zip((0..point_count).rev()) {
+        assert_eq!(point.text, format!("Point {index}"));
+        assert_eq!((point.x, point.y), (0.5, 0.5));
+    }
+}
+
+#[test]
 fn parse_styles_matches_quadrantdb_spec() {
     let styles = vec![
         "radius: 10".to_string(),

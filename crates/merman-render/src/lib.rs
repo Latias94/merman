@@ -132,7 +132,7 @@ pub mod model;
 #[cfg(feature = "diagram-packet")]
 pub mod packet {
     pub(crate) use merman_render_structured::packet::{
-        PacketStyle, layout_packet_diagram_typed, render_packet_svg,
+        PacketStyle, layout_packet_diagram_typed_controlled, render_packet_svg,
     };
 }
 #[cfg(feature = "diagram-pie")]

@@ -1,10 +1,11 @@
 use super::*;
 use serde_json::json;
 
-const PROTECTED_RESOURCE_RULE_IDS: [&str; 3] = [
+const PROTECTED_RESOURCE_RULE_IDS: [&str; 4] = [
     RESOURCE_LIMIT_RULE_ID,
     DOCUMENT_DIAGRAM_LIMIT_RULE_ID,
     THEME_EVALUATION_LIMIT_RULE_ID,
+    OPERATION_LIMIT_RULE_ID,
 ];
 
 fn warning_fact(rule_id: &str, message: &str) -> DiagramWarningFact {
@@ -981,7 +982,7 @@ fn rule_config_can_override_block_warning_severity() {
 fn rule_descriptors_expose_stable_rule_metadata() {
     let descriptors = rule_descriptors();
 
-    assert_eq!(descriptors.len(), 28);
+    assert_eq!(descriptors.len(), 29);
     assert_eq!(descriptors[0].id, PREFER_INIT_DIRECTIVE_RULE_ID);
     assert!(descriptors[0].description.contains("canonical `init`"));
     assert_eq!(descriptors[0].default_severity, DiagnosticSeverity::Hint);

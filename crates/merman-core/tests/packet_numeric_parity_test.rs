@@ -27,6 +27,25 @@ fn diagnostic(source: &str) -> ParseDiagnostic {
 }
 
 #[test]
+fn packet_preserves_wrapped_label_json() {
+    let model = packet(&source("4", "0: 'prefix'\n1-8: 'é & wrap'\n9: 'tail'"));
+    let json = serde_json::to_value(model).unwrap();
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "title": null, "accTitle": null, "accDescr": null,
+            "packet": [
+                [{"start": 0, "end": 0, "bits": 1, "label": "prefix"},
+                 {"start": 1, "end": 3, "bits": 2, "label": "é & wrap"}],
+                [{"start": 4, "end": 7, "bits": 3, "label": "é & wrap"}],
+                [{"start": 8, "end": 8, "bits": 0, "label": "é & wrap"},
+                 {"start": 9, "end": 9, "bits": 1, "label": "tail"}]
+            ]
+        })
+    );
+}
+
+#[test]
 fn packet_rounds_integer_tokens_before_range_arithmetic() {
     let text = source("9007199254740994", "0-9007199254740993: \"x\"");
     let model = packet(&text);

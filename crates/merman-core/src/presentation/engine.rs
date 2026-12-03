@@ -401,6 +401,9 @@ impl MermaidEngine {
             return Ok(None);
         };
         let (_, outcome, editor_facts) = snapshot.into_parts();
+        if let DiagramParseOutcome::Failed(error @ Error::OperationResourceTerminal(_)) = outcome {
+            return Err(error);
+        }
         match editor_facts {
             ParsedEditorFacts::Available(facts) => Ok(Some(facts)),
             ParsedEditorFacts::Unavailable => match outcome {
