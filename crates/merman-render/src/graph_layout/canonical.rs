@@ -3,7 +3,9 @@ use super::contour::ShapePortProfile;
 use super::ir::{
     Axis, BorderStitch, Endpoint, KnotKind, MeasuredGraph, Rect, RoutePoint, Side, SolvedGraph,
 };
-use super::route_paint::{self, ObstacleOwner, PaintedRoute, RoutePaintWork, RouteStyle};
+use super::route_paint::{
+    self, ObstacleOwner, PaintedRoute, RoutePaintMode, RoutePaintWork, RouteStyle,
+};
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::{LayoutLabel, LayoutPoint};
 use crate::resources::OperationWorkMeter;
@@ -572,7 +574,7 @@ impl CanonicalRoutes {
             stitches,
             clearance,
         }
-        .paint_solved_svg_metered(&mut scratch.route, paint)
+        .paint_svg(&mut scratch.route, RoutePaintMode::Solved, paint)
         .map_err(|error| paint.map_error(error, Some(edge_id)))?;
         Ok(CanonicalPaintedEdge {
             path,

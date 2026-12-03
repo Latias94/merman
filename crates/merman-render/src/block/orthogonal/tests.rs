@@ -1444,7 +1444,11 @@ fn rounded_corner_avoids_a_caption_that_keeps_its_grid_seat() {
                 0.5,
             )),
         }
-        .paint_svg(&mut route_paint::RoutePaintScratch::default())
+        .paint_svg(
+            &mut route_paint::RoutePaintScratch::default(),
+            route_paint::RoutePaintMode::Strict,
+            route_paint::RoutePaintWork::unmetered(),
+        )
         .unwrap();
         BezPath::from_svg(&path.d).unwrap()
     };

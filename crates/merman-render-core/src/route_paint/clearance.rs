@@ -1,6 +1,10 @@
-use super::{PaintCharge, RoutePaintError};
+use super::operation::DetourBudget;
+use super::pen::{circular_arc, svg_cubic, svg_point};
+use super::step::aligned;
+use super::{RoutePaintError, RoutePaintWork};
+use crate::number_format::{SVG_INTEGER_SNAP_EPS, canonicalize_number};
 use crate::route_types::{Endpoint, RoutePoint, Side};
-use kurbo::{CubicBez, Line, ParamCurve, PathSeg, Point, Rect, Vec2};
+use kurbo::{CubicBez, Line, ParamCurve, PathSeg, Point, Rect, SvgArc, Vec2};
 #[cfg(feature = "layout-shoal")]
 use merman_layout_shoal::geom::{Bounds, Bvh, BvhEntry};
 #[cfg(feature = "layout-shoal")]
@@ -9,55 +13,6 @@ use std::collections::VecDeque;
 use std::hash::{Hash, Hasher};
 use std::ops::ControlFlow::{Break, Continue};
 use std::sync::Arc;
-
-const DETOUR_WORK_LIMIT: usize = 4096;
-
-pub(super) struct DetourBudget<'a> {
-    remaining: usize,
-    allow_shortcuts: bool,
-    pub(super) work: PaintCharge<'a>,
-}
-
-impl Default for DetourBudget<'_> {
-    fn default() -> Self {
-        Self::new(false, PaintCharge::default())
-    }
-}
-
-impl<'a> DetourBudget<'a> {
-    pub(super) fn new(allow_shortcuts: bool, work: PaintCharge<'a>) -> Self {
-        Self {
-            remaining: DETOUR_WORK_LIMIT,
-            allow_shortcuts,
-            work,
-        }
-    }
-
-    pub(super) fn can_try_shortcut(&self) -> bool {
-        // Leave most of the shared work for recovering a blocked solved leg.
-        self.allow_shortcuts && self.remaining > DETOUR_WORK_LIMIT * 7 / 8
-    }
-
-    fn visit_shortcut(&mut self) -> Result<(), RoutePaintError> {
-        if !self.can_try_shortcut() {
-            return Err(RoutePaintError::DetourBudgetExceeded);
-        }
-        self.visit_local()
-    }
-
-    fn visit(&mut self) -> Result<(), RoutePaintError> {
-        self.visit_local()?;
-        self.work.charge(1)
-    }
-
-    fn visit_local(&mut self) -> Result<(), RoutePaintError> {
-        self.remaining = self
-            .remaining
-            .checked_sub(1)
-            .ok_or(RoutePaintError::DetourBudgetExceeded)?;
-        Ok(())
-    }
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ObstacleOwner {
@@ -179,8 +134,9 @@ impl Clearance {
             paint_to_layout,
             stroke_outset,
             node_outset: stroke_outset,
+            title_outset: stroke_outset,
             recovery: Recovery::None,
-            work: PaintCharge::default(),
+            work: RoutePaintWork::unmetered(),
         }
     }
 }
@@ -202,8 +158,9 @@ pub struct EdgeClearance<'a> {
     paint_to_layout: Vec2,
     stroke_outset: f64,
     node_outset: f64,
+    title_outset: f64,
     recovery: Recovery,
-    work: PaintCharge<'a>,
+    work: RoutePaintWork<'a>,
 }
 
 #[derive(Clone, Copy)]
@@ -220,7 +177,7 @@ impl<'a> EdgeClearance<'a> {
         self
     }
 
-    pub(super) fn with_visit_charge(mut self, work: PaintCharge<'a>) -> Self {
+    pub(super) fn with_work(mut self, work: RoutePaintWork<'a>) -> Self {
         self.work = work;
         self
     }
@@ -241,12 +198,39 @@ impl<'a> EdgeClearance<'a> {
         self.label_bounds.is_none() && !self.has_terminal_labels
     }
 
-    pub(super) fn with_terminal_recovery(mut self, sides: (Side, Side)) -> Self {
-        self.terminal_contacts = self
-            .terminal_contacts
-            .map(|[a, b]| [a.on_side(sides.0), b.on_side(sides.1)]);
+    pub(super) fn with_terminal_recovery(mut self, sides: (Side, Side)) -> Option<Self> {
+        let [a, b] = self.terminal_contacts?;
+        self.terminal_contacts = Some([a.on_side(sides.0), b.on_side(sides.1)]);
         self.recovery = Recovery::TerminalSiblings;
-        self
+        Some(self)
+    }
+
+    pub(super) fn with_relaxed_outsets(self) -> impl Iterator<Item = Self> {
+        let stroke_only = (self.node_outset > self.stroke_outset).then_some(Self {
+            node_outset: self.stroke_outset,
+            ..self
+        });
+        // Keep soft obstacle ink and its stroke allowance through both outset retries.
+        let no_hard_outset = (self.stroke_outset > 0.0).then_some(Self {
+            node_outset: 0.0,
+            title_outset: 0.0,
+            ..self
+        });
+        std::iter::once(self)
+            .chain(stroke_only)
+            .chain(no_hard_outset)
+    }
+
+    fn query_outset(self) -> f64 {
+        self.node_outset.max(self.stroke_outset)
+    }
+
+    fn obstacle_outset(self, owner: ObstacleOwner) -> f64 {
+        match owner {
+            ObstacleOwner::Node(_) => self.node_outset,
+            ObstacleOwner::GroupTitle(_) => self.title_outset,
+            _ => self.stroke_outset,
+        }
     }
 
     pub(super) fn hard_obstacles_only(mut self) -> Self {
@@ -324,7 +308,7 @@ impl<'a> EdgeClearance<'a> {
             return Ok(());
         };
         debug_assert!(boxes.len() <= MAX_BOXES);
-        let max_outset = self.node_outset;
+        let max_outset = self.query_outset();
         let mut union_query = (first + self.paint_to_layout).inflate(max_outset, max_outset);
         let mut queries = [Rect::ZERO; MAX_BOXES];
         let queries = &mut queries[..boxes.len()];
@@ -337,24 +321,20 @@ impl<'a> EdgeClearance<'a> {
         let mut visit = |rect: Rect,
                          owner: Option<ObstacleOwner>|
          -> Result<std::ops::ControlFlow<(), bool>, RoutePaintError> {
-            self.work.charge(1)?;
+            self.work.debit(1)?;
             if !overlaps(rect, union_query) || !queries.iter().any(|&q| overlaps(rect, q)) {
                 return Ok(Continue(false));
             }
             let Some(owner) = owner else {
                 return Ok(Continue(true));
             };
-            let outset = if matches!(owner, ObstacleOwner::Node(_)) {
-                self.node_outset
-            } else {
-                self.stroke_outset
-            };
+            let outset = self.obstacle_outset(owner);
             if self.is_own_obstacle(owner, rect, outset) {
                 return Ok(Continue(false));
             }
             let inflated = (rect - self.paint_to_layout).inflate(outset, outset);
             if boxes.iter().any(|&bounds| overlaps(inflated, bounds)) {
-                PaintCharge::try_reserve(out, 1)?;
+                RoutePaintWork::try_reserve_route(out, 1)?;
                 out.push(inflated);
             }
             Ok(Continue(true))
@@ -391,29 +371,30 @@ impl<'a> EdgeClearance<'a> {
         let Some(obstacles) = self.obstacles else {
             return Ok(false);
         };
-        let max_outset = self.node_outset;
+        let max_outset = self.query_outset();
         let query = (bounds + self.paint_to_layout).inflate(max_outset, max_outset);
         let mut visit = |rect: Rect,
                          owner: Option<ObstacleOwner>|
          -> Result<std::ops::ControlFlow<(), bool>, RoutePaintError> {
-            if let Some(charge) = detour_visit.as_deref_mut() {
-                charge()?;
+            if let Some(visit) = detour_visit.as_deref_mut() {
+                visit()?;
+            } else {
+                self.work.debit(1)?;
             }
-            self.work.charge(1)?;
             if !overlaps(rect, query) {
                 return Ok(Continue(false));
             }
-            let outset = if matches!(owner, Some(ObstacleOwner::Node(_))) {
-                self.node_outset
-            } else {
-                self.stroke_outset
-            };
-            let own = owner.is_some_and(|owner| self.is_own_obstacle(owner, rect, outset));
-            if own || !near_curve(rect) {
+            if !near_curve(rect) {
                 return Ok(Continue(false));
             }
-            if owner.is_some() && enters((rect - self.paint_to_layout).inflate(outset, outset)) {
-                return Ok(Break(()));
+            if let Some(owner) = owner {
+                let outset = self.obstacle_outset(owner);
+                if self.is_own_obstacle(owner, rect, outset) {
+                    return Ok(Continue(false));
+                }
+                if enters((rect - self.paint_to_layout).inflate(outset, outset)) {
+                    return Ok(Break(()));
+                }
             }
             Ok(Continue(true))
         };
@@ -442,6 +423,10 @@ impl<'a> EdgeClearance<'a> {
     }
 
     pub(super) fn blocks_cubic(self, curve: CubicBez) -> Result<bool, RoutePaintError> {
+        if !curve.is_finite() {
+            return Err(RoutePaintError::InvalidGeometry);
+        }
+        let curve = svg_cubic(curve);
         self.query_cubic(curve, None, |rect| cubic_enters(curve, rect))
     }
 
@@ -471,14 +456,17 @@ impl<'a> EdgeClearance<'a> {
         curve: CubicBez,
         budget: &mut DetourBudget<'_>,
     ) -> Result<bool, RoutePaintError> {
+        if !curve.is_finite() {
+            return Err(RoutePaintError::InvalidGeometry);
+        }
+        let straight = aligned(curve.p0, curve.p3);
+        let curve = svg_cubic(curve);
         let (from, to) = (curve.p0, curve.p3);
-        let budget_work = budget.work;
         let mut charge_visit = || budget.visit_shortcut();
         let mut attempt = || {
-            budget_work.charge(1)?;
             charge_visit()?;
             Ok(!self.query_line(from, to, Some(&mut charge_visit))?
-                && (super::aligned(from, to)
+                && (straight
                     || !self.query_cubic(curve, Some(&mut charge_visit), |rect| {
                         cubic_enters(curve, rect)
                     })?))
@@ -503,7 +491,7 @@ impl<'a> EdgeClearance<'a> {
             .max(self.paint_to_layout.y.abs())
             .max(self.node_outset.abs())
             .max(1.0);
-        let padding = self.node_outset + 64.0 * f64::EPSILON * magnitude;
+        let padding = self.query_outset() + 64.0 * f64::EPSILON * magnitude;
         let padded = |hull: Rect| (hull + self.paint_to_layout).inflate(padding, padding);
         let monotone = |a, b, c, d| (a <= b && b <= c && c <= d) || (a >= b && b >= c && c >= d);
         if self.stroke_outset >= 0.0
@@ -552,13 +540,23 @@ impl<'a> EdgeClearance<'a> {
                 }
                 continue;
             }
+            let mut snapped = [Point::ORIGIN; LEGS + 1];
+            let snapped = &mut snapped[..path.len()];
+            for (snapped, &point) in snapped.iter_mut().zip(path) {
+                if !point.is_finite() {
+                    return Err(RoutePaintError::InvalidGeometry);
+                }
+                *snapped = svg_point(point);
+            }
+            let path = snapped;
             let mut legs = [Rect::ZERO; LEGS];
             let legs = &mut legs[..rest.len()];
+            let outset = self.query_outset();
             let mut bounds = Rect::from_points(path[0], path[0]);
             for (leg, pair) in legs.iter_mut().zip(path.windows(2)) {
                 let extent = Rect::from_points(pair[0], pair[1]);
                 bounds = bounds.union(extent);
-                *leg = (extent + self.paint_to_layout).inflate(self.node_outset, self.node_outset);
+                *leg = (extent + self.paint_to_layout).inflate(outset, outset);
             }
             if self.query(
                 bounds,
@@ -581,6 +579,10 @@ impl<'a> EdgeClearance<'a> {
         to: Point,
         detour_visit: DetourVisit<'_>,
     ) -> Result<bool, RoutePaintError> {
+        if !from.is_finite() || !to.is_finite() {
+            return Err(RoutePaintError::InvalidGeometry);
+        }
+        let [from, to] = [from, to].map(svg_point);
         self.query(
             Rect::from_points(from, to),
             detour_visit,
@@ -596,7 +598,7 @@ impl<'a> EdgeClearance<'a> {
         budget: &mut DetourBudget<'_>,
     ) -> Result<bool, RoutePaintError> {
         budget.visit()?;
-        self.query_line(from, to, Some(&mut || budget.visit_local()))
+        self.query_line(from, to, Some(&mut || budget.visit()))
     }
 
     fn clear_elbow(
@@ -605,7 +607,7 @@ impl<'a> EdgeClearance<'a> {
         to: Point,
         budget: &mut DetourBudget<'_>,
     ) -> Result<Option<Point>, RoutePaintError> {
-        if super::aligned(from, to) {
+        if aligned(from, to) {
             return Ok(None);
         }
         for elbow in [Point::new(from.x, to.y), Point::new(to.x, from.y)] {
@@ -628,37 +630,37 @@ impl<'a> EdgeClearance<'a> {
         let work = budget.work;
         if let Some(elbow) = self.clear_elbow(from, to, budget)? {
             let mut path = Vec::new();
-            work.reserve(&mut path, 2)?;
+            work.reserve_route(&mut path, 2)?;
             path.extend([elbow, to]);
             return Ok(path);
         }
-        let mut bounds = Rect::from_points(from, to);
+        let [a, b] = [from, to].map(svg_point);
+        let mut bounds = Rect::from_points(a, b);
         let mut points = Vec::new();
         loop {
             points.clear();
-            work.reserve(&mut points, 1)?;
+            work.reserve_route(&mut points, 1)?;
             points.push(from);
-            let mut expanded = bounds;
+            let mut hull: Option<Rect> = None;
+            let mut may_overlap = false;
             let mut allocation = Ok(());
             let occupied = self.query(
                 bounds,
-                Some(&mut || budget.visit_local()),
+                Some(&mut || budget.visit()),
                 |_| true,
                 |rect| {
-                    if line_enters(from, from, rect) || line_enters(to, to, rect) {
+                    if line_enters(a, a, rect) || line_enters(b, b, rect) {
                         return true;
                     }
-                    expanded = expanded.union(rect);
-                    allocation = work.reserve(&mut points, 4);
+                    hull = Some(hull.map_or(rect, |hull| {
+                        may_overlap |= overlaps(hull, rect);
+                        hull.union(rect)
+                    }));
+                    allocation = work.reserve_route(&mut points, 4);
                     if allocation.is_err() {
                         return true;
                     }
-                    points.extend([
-                        Point::new(rect.x0, rect.y0),
-                        Point::new(rect.x0, rect.y1),
-                        Point::new(rect.x1, rect.y0),
-                        Point::new(rect.x1, rect.y1),
-                    ]);
+                    points.extend(escape_corners(rect));
                     false
                 },
             )?;
@@ -666,9 +668,21 @@ impl<'a> EdgeClearance<'a> {
             if occupied {
                 return Err(RoutePaintError::NoClearDetour);
             }
+            if let Some(hull) = hull.filter(|_| may_overlap) {
+                // Corners of an inflated rectangle may be buried in other rectangles.
+                // Try the whole envelope before exploring the individual boxes. Visibility
+                // still checks every leg against the original obstacles.
+                let [nw, sw, ne, se] = escape_corners(hull);
+                if let Some(path) =
+                    self.visible_path(&[from, nw, sw, ne, se], to, orthogonal, budget)?
+                {
+                    return Ok(path);
+                }
+            }
             if let Some(path) = self.visible_path(&points, to, orthogonal, budget)? {
                 return Ok(path);
             }
+            let expanded = hull.map_or(bounds, |hull| bounds.union(hull));
             if expanded == bounds {
                 return Err(RoutePaintError::NoClearDetour);
             }
@@ -686,35 +700,35 @@ impl<'a> EdgeClearance<'a> {
         // Rectilinear visibility can use either elbow between obstacle corners. Store
         // the chosen elbow with the parent so the final path uses the checked legs.
         let connect = |from, to, budget: &mut _| {
-            if orthogonal && !super::aligned(from, to) {
+            if orthogonal && !aligned(from, to) {
                 self.clear_elbow(from, to, budget)
             } else {
                 Ok((!self.blocks_detour_leg(from, to, budget)?).then_some(to))
             }
         };
         let work = budget.work;
-        work.charge(points.len())?;
+        work.debit(points.len())?;
         let mut pending = VecDeque::new();
         pending
             .try_reserve(points.len())
             .map_err(|_| RoutePaintError::ShaftAllocationFailed)?;
         pending.push_back(0);
         let mut parents = Vec::new();
-        PaintCharge::try_reserve(&mut parents, points.len())?;
+        RoutePaintWork::try_reserve_route(&mut parents, points.len())?;
         parents.resize(points.len(), None);
         while let Some(index) = pending.pop_front() {
             let from = points[index];
             if let Some(elbow) = connect(from, to, budget)? {
                 let mut path = Vec::new();
-                work.reserve(&mut path, 2)?;
+                work.reserve_route(&mut path, 2)?;
                 path.push(to);
                 if elbow != to {
                     path.push(elbow);
                 }
                 let mut current = index;
                 while let Some((parent, elbow)) = parents[current] {
-                    work.charge(1)?;
-                    work.reserve(&mut path, 2)?;
+                    work.debit(1)?;
+                    work.reserve_route(&mut path, 2)?;
                     let point = points[current];
                     path.push(point);
                     if elbow != point {
@@ -745,8 +759,12 @@ impl<'a> EdgeClearance<'a> {
         charge: bool,
     ) -> Result<bool, RoutePaintError> {
         if charge {
-            self.work.charge(candidates.len())?;
+            self.work.debit(candidates.len())?;
         }
+        if !curve.is_finite() {
+            return Err(RoutePaintError::InvalidGeometry);
+        }
+        let curve = svg_cubic(curve);
         let bounds = control_bounds(curve);
         Ok(candidates
             .iter()
@@ -756,17 +774,19 @@ impl<'a> EdgeClearance<'a> {
     pub(super) fn candidates_block_quarter(
         self,
         candidates: &[Rect],
-        start: Point,
-        corner: Point,
-        end: Point,
+        svg: SvgArc,
         charge: bool,
     ) -> Result<bool, RoutePaintError> {
         if charge {
-            self.work.charge(candidates.len())?;
+            self.work.debit(candidates.len())?;
         }
+        if candidates.is_empty() {
+            return Ok(false);
+        }
+        let arc = circular_arc(&svg)?;
         Ok(candidates
             .iter()
-            .any(|&rect| quarter_enters(start, corner, end, rect)))
+            .any(|&rect| quarter_enters(svg, arc, rect)))
     }
 
     pub(super) fn candidates_block_line(
@@ -775,7 +795,11 @@ impl<'a> EdgeClearance<'a> {
         from: Point,
         to: Point,
     ) -> Result<bool, RoutePaintError> {
-        self.work.charge(candidates.len())?;
+        self.work.debit(candidates.len())?;
+        if !from.is_finite() || !to.is_finite() {
+            return Err(RoutePaintError::InvalidGeometry);
+        }
+        let [from, to] = [from, to].map(svg_point);
         let bounds = Rect::from_points(from, to);
         Ok(candidates
             .iter()
@@ -783,14 +807,45 @@ impl<'a> EdgeClearance<'a> {
     }
 }
 
-pub(super) fn quarter_enters(start: Point, corner: Point, end: Point, obstacle: Rect) -> bool {
-    let arc = Rect::from_points(start, end);
-    let clipped = obstacle.intersect(arc);
+fn escape_corners(rect: Rect) -> [Point; 4] {
+    // An obstacle boundary just below or above an integer must not snap into its interior.
+    let outward = |value, direction| {
+        let snapped = canonicalize_number(value);
+        if (snapped - value) * direction < 0.0 {
+            if direction < 0.0 {
+                (snapped - SVG_INTEGER_SNAP_EPS).next_down()
+            } else {
+                (snapped + SVG_INTEGER_SNAP_EPS).next_up()
+            }
+        } else {
+            snapped
+        }
+    };
+    let left = outward(rect.x0, -1.0);
+    let right = outward(rect.x1, 1.0);
+    let top = outward(rect.y0, -1.0);
+    let bottom = outward(rect.y1, 1.0);
+    [
+        Point::new(left, top),
+        Point::new(left, bottom),
+        Point::new(right, top),
+        Point::new(right, bottom),
+    ]
+}
+
+fn quarter_enters(svg: SvgArc, geometry: Option<(kurbo::Arc, Rect)>, obstacle: Rect) -> bool {
+    let Some((arc, bounds)) = geometry else {
+        return line_enters(svg.from, svg.to, obstacle);
+    };
+    if line_enters(svg.from, svg.from, obstacle) || line_enters(svg.to, svg.to, obstacle) {
+        return true;
+    }
+    let clipped = obstacle.intersect(bounds);
     if clipped.width() <= 0.0 || clipped.height() <= 0.0 {
         return false;
     }
-    let center = start + (end - corner);
-    let radius = (start - corner).hypot();
+    let center = arc.center;
+    let radius = arc.radii.x;
     let near = Point::new(
         center.x.clamp(clipped.x0, clipped.x1),
         center.y.clamp(clipped.y0, clipped.y1),
@@ -870,26 +925,17 @@ pub(super) fn cubic_enters(curve: CubicBez, rect: Rect) -> bool {
 mod tests {
     use super::*;
 
-    #[cfg(feature = "layout-shoal")]
+    use crate::route_paint::operation::UNMETERED_DETOUR_LIMIT;
+
+    #[cfg(all(feature = "layout-shoal", feature = "resources"))]
     #[test]
-    fn controlled_fillet_charges_bvh_nodes_and_items() {
+    fn strict_fillet_charges_bvh_nodes_and_items() {
+        use crate::resources::{OperationWorkMeter, RenderResourcePolicy, ResourceLimitId};
         use crate::route_paint::{
-            CurveTerminals, RoutePaintRequest, RoutePaintScratch, RouteStyle,
+            CurveTerminals, RoutePaintMode, RoutePaintRequest, RoutePaintScratch, RouteStyle,
         };
         use crate::route_types::{Axis, Marker};
-        use merman_layout_shoal::WorkError;
-
-        struct Limit(usize);
-        impl WorkControl for Limit {
-            fn check(&mut self) -> Result<(), WorkError> {
-                Ok(())
-            }
-
-            fn charge(&mut self, units: usize) -> Result<(), WorkError> {
-                self.0 = self.0.checked_sub(units).ok_or(WorkError::Interrupted)?;
-                Ok(())
-            }
-        }
+        use merman_model::OperationPhase;
 
         let tree = Clearance::new(vec![(
             Rect::new(39.0, 8.0, 40.0, 9.0),
@@ -911,16 +957,101 @@ mod tests {
             clearance: Some(guard),
         };
         let mut scratch = RoutePaintScratch::default();
-        assert!(matches!(
-            request.paint_svg_controlled(&mut scratch, &mut Limit(1)),
-            Err(RoutePaintError::Work(WorkError::Interrupted))
-        ));
-        let mut exact = Limit(2);
+        let policy = RenderResourcePolicy::unbounded_for_trusted_input();
+        let baseline = OperationWorkMeter::new(policy);
+        let plain = RoutePaintRequest {
+            clearance: None,
+            ..request
+        }
+        .paint_svg(
+            &mut scratch,
+            RoutePaintMode::Strict,
+            RoutePaintWork::new(&baseline, OperationPhase::Layout),
+        )
+        .unwrap();
+        let full = OperationWorkMeter::new(policy);
         let painted = request
-            .paint_svg_controlled(&mut scratch, &mut exact)
+            .paint_svg(
+                &mut scratch,
+                RoutePaintMode::Strict,
+                RoutePaintWork::new(&full, OperationPhase::Layout),
+            )
             .unwrap();
-        assert_eq!(exact.0, 0);
+        assert_eq!(painted.d, plain.d);
+        assert!(full.used() > baseline.used());
+        let limited = OperationWorkMeter::new(
+            policy
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, baseline.used())
+                .unwrap(),
+        );
+        let work = RoutePaintWork::new(&limited, OperationPhase::Layout);
+        assert!(matches!(
+            request.paint_svg(&mut scratch, RoutePaintMode::Strict, work),
+            Err(RoutePaintError::Work(
+                merman_layout_shoal::WorkError::Interrupted
+            ))
+        ));
         assert!(painted.d.contains("A10,10"), "{}", painted.d);
+    }
+
+    #[test]
+    fn degenerate_quarter_and_stub_check_the_strict_node_interior() {
+        use crate::route_paint::pen::svg_quarter;
+
+        let node = Rect::new(4.0, 6.0, 14.0, 16.0);
+        let tree = Clearance::new(vec![(node, ObstacleOwner::Node(2))]).unwrap();
+        let guard = tree.for_edge(0, (Endpoint::Node(0), Endpoint::Node(1)), Vec2::ZERO, 0.0);
+        for (from, to, expected) in [
+            (Point::new(8.0, 10.0), Point::new(8.0, 10.0), true),
+            (Point::new(4.0, 10.0), Point::new(4.0, 10.0), false),
+            (Point::new(0.0, 10.0), Point::new(16.0, 10.0), true),
+        ] {
+            let mut candidates = Vec::new();
+            guard
+                .collect_candidates(Rect::from_points(from, to), &mut candidates)
+                .unwrap();
+            assert_eq!(
+                guard.candidates_block_quarter(&candidates, svg_quarter(from, to, 0.0, true), true),
+                Ok(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn detour_escapes_overlapping_inflated_boxes_with_buried_corners() {
+        let inner = Rect::new(35.0, -2.0, 65.0, 2.0);
+        let left = Rect::new(25.0, -9.0, 44.0, 9.0);
+        let right = Rect::new(56.0, -9.0, 75.0, 9.0);
+        let tree = Clearance::new(
+            std::iter::repeat_n(inner, 500)
+                .chain([left, right])
+                .map(|rect| (rect, ObstacleOwner::Node(2)))
+                .collect(),
+        )
+        .unwrap();
+        let guard = tree.for_edge(0, (Endpoint::Node(0), Endpoint::Node(1)), Vec2::ZERO, 1.0);
+        let from = Point::ORIGIN;
+        let to = Point::new(100.0, 0.0);
+        let path = guard
+            .detour(
+                from,
+                to,
+                true,
+                &mut DetourBudget::new(RoutePaintWork::unmetered(), false),
+            )
+            .unwrap();
+        assert_eq!(path.last(), Some(&to));
+        let mut start = from;
+        for end in path {
+            assert!(aligned(start, end));
+            for obstacle in [inner, left, right] {
+                assert!(
+                    !line_enters(start, end, obstacle.inflate(1.0, 1.0)),
+                    "{start:?} → {end:?}"
+                );
+            }
+            start = end;
+        }
     }
 
     #[test]
@@ -931,21 +1062,20 @@ mod tests {
             Rect::new(16., 54., 24., 66.),
         ];
         let tree = Clearance::new(
-            std::iter::repeat_n(middle, DETOUR_WORK_LIMIT)
+            std::iter::repeat_n(middle, UNMETERED_DETOUR_LIMIT)
                 .chain(walls)
                 .map(|rect| (rect, ObstacleOwner::EdgeLabel(1)))
                 .collect(),
         )
         .unwrap();
         let guard = tree.for_edge(0, (Endpoint::Node(0), Endpoint::Node(1)), Vec2::ZERO, 1.);
-        let mut budget = DetourBudget::default();
+        let mut budget = DetourBudget::new(RoutePaintWork::unmetered(), false);
         let from = Point::new(20., 0.);
         let to = Point::new(120., 60.);
         assert_eq!(
             guard.detour(from, to, false, &mut budget),
             Err(RoutePaintError::DetourBudgetExceeded),
         );
-        assert_eq!(budget.remaining, 0);
         assert_eq!(
             guard.detour(from, to, false, &mut budget),
             Err(RoutePaintError::DetourBudgetExceeded),
@@ -1032,14 +1162,17 @@ mod tests {
         {
             let bounds = control_bounds(curve);
             let hulls = route.cubic_hulls(curve, bounds);
-            let mut budget = DetourBudget {
-                remaining: 64,
-                ..DetourBudget::default()
+            let mut remaining = 64_usize;
+            let mut visit = || {
+                remaining = remaining
+                    .checked_sub(1)
+                    .ok_or(RoutePaintError::DetourBudgetExceeded)?;
+                Ok(())
             };
             assert_eq!(
                 route.query(
                     bounds,
-                    Some(&mut || budget.visit()),
+                    Some(&mut visit),
                     |rect| hulls.iter().any(|&hull| overlaps(hull, rect)),
                     |_| false,
                 ),

@@ -87,11 +87,7 @@ pub(super) fn shaft_windows(
     Ok(windows)
 }
 
-fn svg_point(point: [f64; 2]) -> Point {
-    let [x, y] = point.map(canonicalize_number);
-    Point::new(x, y)
-}
-
+/// Convert the already snapped scene commands for caption cutouts and edge fills.
 pub(super) fn shaft_elements(
     commands: &[ScenePathCommand],
     elements: &mut Vec<PathEl>,
@@ -107,24 +103,23 @@ pub(super) fn shaft_elements(
         .map_err(allocation_error)?;
     let mut current = Point::ORIGIN;
     let mut subpath_start = Point::ORIGIN;
+    let point = |[x, y]: [f64; 2]| Point::new(x, y);
     for (index, command) in commands.iter().enumerate() {
         if index.is_multiple_of(64) {
             work.checkpoint(OperationPhase::Emit)?;
         }
         let element = match *command {
             ScenePathCommand::MoveTo(at) => {
-                subpath_start = svg_point(at);
+                subpath_start = point(at);
                 PathEl::MoveTo(subpath_start)
             }
-            ScenePathCommand::LineTo(end) => PathEl::LineTo(svg_point(end)),
-            ScenePathCommand::QuadTo { control, end } => {
-                PathEl::QuadTo(svg_point(control), svg_point(end))
-            }
+            ScenePathCommand::LineTo(end) => PathEl::LineTo(point(end)),
+            ScenePathCommand::QuadTo { control, end } => PathEl::QuadTo(point(control), point(end)),
             ScenePathCommand::CubicTo {
                 control1,
                 control2,
                 end,
-            } => PathEl::CurveTo(svg_point(control1), svg_point(control2), svg_point(end)),
+            } => PathEl::CurveTo(point(control1), point(control2), point(end)),
             ScenePathCommand::ArcTo {
                 radii,
                 x_axis_rotation_deg,
@@ -132,12 +127,12 @@ pub(super) fn shaft_elements(
                 clockwise,
                 end,
             } => {
-                let [rx, ry] = radii.map(canonicalize_number);
+                let [rx, ry] = radii;
                 let arc = SvgArc {
                     from: current,
-                    to: svg_point(end),
+                    to: point(end),
                     radii: Vec2::new(rx, ry),
-                    x_rotation: canonicalize_number(x_axis_rotation_deg).to_radians(),
+                    x_rotation: x_axis_rotation_deg.to_radians(),
                     large_arc,
                     sweep: clockwise,
                 };
@@ -218,22 +213,21 @@ fn crossing_shaft_uses_foreign_caption_windows_and_preserves_its_arrow() {
     let edges: Vec<_> = [Some(own), Some(other), None]
         .into_iter()
         .enumerate()
-        .map(|(index, caption)| EdgeSpan {
-            commands: 2 * index..2 * index + 2,
-            #[cfg(feature = "layout-shoal")]
-            tips: [None; 2],
-            stroke_width: 2.0,
-            dotted: false,
-            marker_width: Default::default(),
-            marker_ink: [
-                None,
-                Some(Rect::from_center_size(
-                    svg_point(ends[index].1),
-                    (12.0, 12.0),
-                )),
-            ],
-            shaft: Rect::from_points(svg_point(ends[index].0), svg_point(ends[index].1)),
-            caption,
+        .map(|(index, caption)| {
+            let ([x0, y0], [x1, y1]) = ends[index];
+            let start = Point::new(x0, y0);
+            let end = Point::new(x1, y1);
+            EdgeSpan {
+                commands: 2 * index..2 * index + 2,
+                #[cfg(feature = "layout-shoal")]
+                tips: [None; 2],
+                stroke_width: 2.0,
+                dotted: false,
+                marker_width: Default::default(),
+                marker_ink: [None, Some(Rect::from_center_size(end, (12.0, 12.0)))],
+                shaft: Rect::from_points(start, end),
+                caption,
+            }
         })
         .collect();
     let work =

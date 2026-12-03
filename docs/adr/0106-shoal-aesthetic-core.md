@@ -56,11 +56,16 @@ Eliminate solver-painter guesswork across crate boundaries:
   smaller than the radius, the box and contour contacts coincide, and the edge has no stitches.
   Clean node-only bands can be certified within their component. Final label boxes and other
   edges' marker footprints constrain that radius, as does the space between packed components.
-- **Solved-Route Recovery**. If a paint-time obstacle traps a solved route, the painter tries a
-  guarded polyline that can skip trapped interior knots while preserving border stitches and
-  terminal runways. It first relaxes overlapping markers at the same node face, then tests node
-  bodies and group titles alone. The solved polyline is the last fallback. All attempts share the
-  same detour budget, and invalid geometry, allocation, and output errors remain terminal.
+- **Solved-Route Recovery**. The painter tries the requested style and clearance first. If a
+  detour fails, it tries a guarded straight or orthogonal polyline that can skip trapped interior
+  knots while preserving border stitches and terminal runways. For each obstacle set it tries the
+  full outset, lowers the node outset to the stroke outset, then checks hard obstacles at zero
+  outset. It keeps marker and label clearance for the first set, then allows overlapping sibling
+  markers on the same face, then checks node bodies and group titles alone. Each new obstacle set
+  starts again at full outset. If zero-outset hard obstacles still block the route, painting
+  returns `NoClearDetour`. Every retry debits the same operation's work meter. Standalone paints
+  without an operation meter share a bounded detour budget across retries. Invalid geometry,
+  allocation, work and sink errors end recovery immediately.
 
 ### 3. Single Evolving Native Default and Print-Grade Polish
 
