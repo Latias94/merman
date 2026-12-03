@@ -1,4 +1,4 @@
-use super::cross_count::cross_count_ix_controlled;
+use super::cross_count::{CrossCountScratch, cross_count_ix_controlled};
 use super::init_order::try_init_order_ix;
 use super::workspace::OrderWorkspace;
 use super::{EMPTY_LAYER_SLOT, OrderEdgeWeight, OrderNodeLabel, Relationship};
@@ -159,6 +159,7 @@ where
     drop(layering);
 
     let mut workspace = OrderWorkspace::new(g, &nodes_by_rank, max_rank)?;
+    let mut cross_count_scratch = CrossCountScratch::default();
     let mut best_cc: f64 = f64::INFINITY;
     let mut best_layering: Option<IndexedLayerMatrix> = None;
 
@@ -190,7 +191,12 @@ where
 
         let layering_now = build_layer_matrix_ix_controlled(g, max_rank, work_control)?;
         have_scored_layering = true;
-        let cross_count = cross_count_ix_controlled(g, layering_now.layers(), work_control)?;
+        let cross_count = cross_count_ix_controlled(
+            g,
+            layering_now.layers(),
+            &mut cross_count_scratch,
+            work_control,
+        )?;
         if cross_count.value < best_cc {
             last_best = 0;
             best_cc = cross_count.value;
