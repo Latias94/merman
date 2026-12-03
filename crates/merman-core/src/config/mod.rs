@@ -5,9 +5,9 @@ use crate::json_value::drop_value_nonrecursive;
 use crate::{OperationControl, OperationControlResult};
 use merman_model::config::MermaidConfig;
 pub(crate) use merman_model::config::replace_value_nonrecursive;
-#[cfg(feature = "presentation")]
 use merman_model::config::values_equal_controlled as config_values_equal;
 use serde_json::{Map, Value};
+use std::collections::HashSet;
 
 #[cfg(feature = "presentation")]
 mod appearance;
@@ -132,10 +132,20 @@ fn remove_secure_keys_recursive(
         GridPlacements,
         Other,
     }
-    let secure_keys = secure
-        .and_then(Value::as_array)
-        .map(|items| items.iter().filter_map(Value::as_str).collect::<Vec<_>>())
-        .unwrap_or_default();
+    let mut blocked: HashSet<&str> = RESERVED_SOURCE_KEYS.iter().copied().collect();
+    let mut blocked_in_order = RESERVED_SOURCE_KEYS.to_vec();
+    if let Some(items) = secure.and_then(Value::as_array) {
+        for (index, key) in items.iter().enumerate() {
+            if index.is_multiple_of(64) {
+                control.checkpoint()?;
+            }
+            if let Some(key) = key.as_str()
+                && blocked.insert(key)
+            {
+                blocked_in_order.push(key);
+            }
+        }
+    }
 
     let mut stack = vec![(overrides, ConfigPosition::Root)];
     let mut visited = 0usize;
@@ -146,18 +156,39 @@ fn remove_secure_keys_recursive(
         visited += 1;
         match current {
             Value::Object(map) => {
-                for (index, &key) in RESERVED_SOURCE_KEYS.iter().chain(&secure_keys).enumerate() {
-                    if index != 0 && index.is_multiple_of(64) {
-                        control.checkpoint()?;
-                    }
-                    if matches!(position, ConfigPosition::GridPlacements)
-                        && key == "dompurifyConfig"
-                    {
-                        // Grid validates this dictionary separately, where keys are node IDs.
-                        continue;
-                    }
-                    if let Some(old) = map.remove(key) {
-                        drop_value_nonrecursive(old);
+                // Grid validates this dictionary separately, where keys are node IDs.
+                let is_grid_node_id = |key: &str| {
+                    matches!(position, ConfigPosition::GridPlacements) && key == "dompurifyConfig"
+                };
+                if map.len() < blocked.len() {
+                    let mut cancelled = Ok(());
+                    let mut index = 0usize;
+                    map.retain(|key, value| {
+                        if index != 0 && index.is_multiple_of(64) && cancelled.is_ok() {
+                            cancelled = control.checkpoint();
+                        }
+                        index += 1;
+                        if cancelled.is_ok()
+                            && !is_grid_node_id(key)
+                            && blocked.contains(key.as_str())
+                        {
+                            drop_value_nonrecursive(std::mem::take(value));
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    cancelled?;
+                } else {
+                    for (index, &key) in blocked_in_order.iter().enumerate() {
+                        if index != 0 && index.is_multiple_of(64) {
+                            control.checkpoint()?;
+                        }
+                        if !is_grid_node_id(key)
+                            && let Some(old) = map.remove(key)
+                        {
+                            drop_value_nonrecursive(old);
+                        }
                     }
                 }
                 for (key, child) in map.iter_mut().rev() {
@@ -232,6 +263,37 @@ pub(crate) fn legacy_font_family_for_mirroring(value: &Value) -> Option<&str> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn secure_key_filter_handles_wide_authority_and_deep_removed_values() {
+        let mut secure = (0..1_024)
+            .map(|index| json!(format!("blocked{index}")))
+            .collect::<Vec<_>>();
+        secure.extend([json!("blocked0"), Value::Null, json!("dompurifyConfig")]);
+        let secure = Value::Array(secure);
+        let mut value = Value::Null;
+        for _ in 0..5_000 {
+            value = Value::Array(vec![value]);
+        }
+        let mut overrides = crate::json_value::ManagedJson::from(json!({
+            "items": [{ "keep": true, "blocked0": null, "constructor": false }],
+            "grid": { "placements": { "dompurifyConfig": { "blocked1023": true, "row": 1 } } },
+        }));
+        overrides.as_value_mut()["items"][0]["blocked0"] = value;
+        remove_secure_keys_recursive(
+            Some(&secure),
+            overrides.as_value_mut(),
+            &OperationControl::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            overrides.as_value(),
+            &json!({
+                "items": [{ "keep": true }],
+                "grid": { "placements": { "dompurifyConfig": { "row": 1 } } },
+            })
+        );
+    }
 
     #[test]
     fn mirror_legacy_font_family_populates_missing_theme_variable() {

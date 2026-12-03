@@ -5,6 +5,7 @@ use merman_core::EditorSemanticKind;
 use merman_editor_core::{
     DocumentKind, Position, Range, RenameError, document_symbols, folding_ranges, goto_definition,
     hover, prepare_rename, references, rename, search_document_symbols, selection_range,
+    selection_ranges,
 };
 use support::SnapshotHarness;
 
@@ -2071,6 +2072,63 @@ fn selection_range_ignores_markdown_prose() {
     assert!(selection_range(&snapshot, Position::new(0, 1)).is_none());
     assert!(selection_range(&snapshot, Position::new(3, 0)).is_some());
     assert!(selection_range(&snapshot, Position::new(5, 0)).is_none());
+}
+
+#[test]
+fn selection_ranges_keep_request_order_across_fences() {
+    let snapshot = SnapshotHarness::new().analyze(
+        "file:///tmp/multicursor.md",
+        1,
+        "before\n```mermaid\nflowchart TD\nA[one]\n```\n```mermaid\nflowchart TD\nB[two]\n```\nafter\n",
+        DocumentKind::Markdown,
+    ).unwrap();
+    let positions = [
+        Position::new(7, 0),
+        Position::new(0, 1),
+        Position::new(3, 2),
+        Position::new(1, 0),
+        Position::new(7, 0),
+        Position::new(3, 0),
+        Position::new(99, 0),
+    ];
+    let expected = positions.map(|position| selection_range(&snapshot, position));
+    assert!(expected[0].is_some());
+    assert!(expected[1].is_none());
+    assert!(expected[2].is_some());
+    assert_eq!(selection_ranges(&snapshot, &positions), expected);
+}
+
+#[test]
+fn selection_ranges_cover_thousands_of_declarations() {
+    use std::fmt::Write as _;
+
+    let count = 5_000;
+    let mut source = String::from("flowchart TD\n");
+    for index in 0..count {
+        writeln!(source, "node{index}[label]").unwrap();
+    }
+    let snapshot = SnapshotHarness::new()
+        .analyze(
+            "file:///tmp/multicursor.mmd",
+            1,
+            source,
+            DocumentKind::Diagram,
+        )
+        .unwrap();
+    let positions = (0..count)
+        .rev()
+        .map(|index| Position::new(index + 1, 1))
+        .collect::<Vec<_>>();
+    let selections = selection_ranges(&snapshot, &positions);
+    assert_eq!(selections.len(), positions.len());
+    for (position, selection) in positions.into_iter().zip(selections) {
+        let line = position.line;
+        let name_len = format!("node{}", line - 1).len();
+        assert_eq!(
+            selection.unwrap().range,
+            Range::new(Position::new(line, 0), Position::new(line, name_len))
+        );
+    }
 }
 
 #[test]

@@ -1,6 +1,6 @@
 use dugong::graphlib::{Graph, GraphOptions};
 use dugong::util;
-use dugong::{EdgeLabel, GraphLabel, NodeLabel, Point};
+use dugong::{EdgeLabel, GraphLabel, LayoutError, NodeLabel, Point, WorkError};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -405,6 +405,64 @@ fn util_intersect_rect_is_defined_if_the_point_is_at_the_center_of_the_rectangle
     };
     let p = util::intersect_rect(rect, Point { x: 0.0, y: 0.0 });
     assert_eq!(p, Point { x: 0.5, y: 0.0 });
+}
+
+#[test]
+fn util_build_layer_matrix_keeps_a_node_at_the_minimum_rank() {
+    let mut graph: Graph<NodeLabel, (), ()> = Graph::new(GraphOptions::default());
+    graph.set_node(
+        "lowest",
+        NodeLabel {
+            rank: Some(i32::MIN),
+            ..Default::default()
+        },
+    );
+
+    assert_eq!(util::build_layer_matrix(&graph), [vec!["lowest"]]);
+}
+
+#[test]
+fn util_build_layer_matrix_orders_adjacent_minimum_ranks() {
+    let mut graph: Graph<NodeLabel, (), ()> = Graph::new(GraphOptions::default());
+    for (id, rank, order) in [
+        ("next", i32::MIN + 1, 0),
+        ("second", i32::MIN, 1),
+        ("first", i32::MIN, 0),
+    ] {
+        graph.set_node(
+            id,
+            NodeLabel {
+                rank: Some(rank),
+                order: Some(order),
+                ..Default::default()
+            },
+        );
+    }
+
+    assert_eq!(
+        util::build_layer_matrix(&graph),
+        [vec!["first", "second"], vec!["next"]]
+    );
+}
+
+#[test]
+fn util_build_layer_matrix_rejects_an_extreme_rank_span() {
+    let mut graph: Graph<NodeLabel, (), ()> = Graph::new(GraphOptions::default());
+    for (id, rank) in [("lowest", i32::MIN), ("highest", i32::MAX)] {
+        graph.set_node(
+            id,
+            NodeLabel {
+                rank: Some(rank),
+                ..Default::default()
+            },
+        );
+    }
+
+    assert_eq!(
+        util::try_build_layer_matrix(&graph),
+        Err(LayoutError::Work(WorkError::AllocationLimit))
+    );
+    assert!(util::build_layer_matrix(&graph).is_empty());
 }
 
 #[test]
