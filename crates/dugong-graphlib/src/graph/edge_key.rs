@@ -4,19 +4,6 @@
 
 use std::hash::{Hash, Hasher};
 
-#[derive(Clone, Copy, Hash)]
-pub(in crate::graph) struct EdgeKeyView<'a> {
-    pub(in crate::graph) v: &'a str,
-    pub(in crate::graph) w: &'a str,
-    pub(in crate::graph) name: Option<&'a str>,
-}
-
-impl<'a> hashbrown::Equivalent<EdgeKey> for EdgeKeyView<'a> {
-    fn equivalent(&self, key: &EdgeKey) -> bool {
-        key.v == self.v && key.w == self.w && key.name.as_deref() == self.name
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct EdgeKey {
     pub v: String,

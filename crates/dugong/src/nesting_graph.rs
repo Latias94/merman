@@ -3,7 +3,7 @@
 //! This mirrors Dagre's `nesting-graph.js`: it creates a synthetic root, adds border nodes for
 //! clusters, and injects nesting edges so the ranker sees a connected graph.
 
-use crate::graphlib::{EdgeKey, Graph};
+use crate::graphlib::{EdgeIx, Graph};
 use crate::work::{checked_add, checked_mul, checked_unparented_leaf_parent_batch_work};
 use crate::{DummyKind, EdgeLabel, GraphLabel, NodeLabel};
 use crate::{NoopWorkControl, WorkControl, WorkError};
@@ -344,24 +344,12 @@ fn checked_nesting_work_plan(
 fn checked_scaled_minlen_and_weight_plan(
     g: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
     node_sep: usize,
-) -> Result<(Vec<(EdgeKey, usize)>, f64), WorkError> {
+) -> Result<(Vec<(EdgeIx, usize)>, f64), WorkError> {
     let mut scaled_minlen = Vec::with_capacity(g.edge_count());
     let mut weight = 1.0;
-    let mut arithmetic_error = None;
-    g.for_each_edge(|key, edge| {
-        if arithmetic_error.is_some() {
-            return;
-        }
-        match checked_mul(edge.minlen, node_sep.max(1)) {
-            Ok(minlen) => {
-                scaled_minlen.push((key.clone(), minlen));
-                weight += edge.weight;
-            }
-            Err(error) => arithmetic_error = Some(error),
-        }
-    });
-    if let Some(error) = arithmetic_error {
-        return Err(error);
+    for (ix, _, _, edge) in g.edge_slots() {
+        scaled_minlen.push((ix, checked_mul(edge.minlen, node_sep.max(1))?));
+        weight += edge.weight;
     }
     Ok((scaled_minlen, weight))
 }
@@ -406,8 +394,8 @@ pub(crate) fn run_controlled(
     if let Some(gl) = g.graph_mut().nesting_root.replace(root.clone()) {
         let _ = gl;
     }
-    for (key, minlen) in scaled_minlen {
-        if let Some(edge) = g.edge_mut_by_key(&key) {
+    for (ix, minlen) in scaled_minlen {
+        if let Some(edge) = g.edge_label_mut_by_ix(ix) {
             edge.minlen = minlen;
         }
     }
@@ -511,14 +499,12 @@ pub fn cleanup(g: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>) {
         g.graph_mut().nesting_root = None;
     }
 
-    let mut to_remove: Vec<EdgeKey> = Vec::new();
-    g.for_each_edge(|k, e| {
-        if e.nesting_edge {
-            to_remove.push(k.clone());
-        }
-    });
-    for k in to_remove {
-        let _ = g.remove_edge_key(&k);
+    let to_remove: Vec<_> = g
+        .edge_slots()
+        .filter_map(|(ix, _, _, edge)| edge.nesting_edge.then_some(ix))
+        .collect();
+    for ix in to_remove {
+        g.take_edge_by_ix(ix);
     }
 }
 

@@ -256,7 +256,7 @@ where
         };
         if g.is_directed() {
             charge_nonzero(work_control, g.out_edge_count_ix(v_ix))?;
-            g.for_each_out_edge_ix(v_ix, None, |_u_ix, target_ix, _ek, lbl| {
+            g.for_each_outgoing_slot(v_ix, |target_ix, lbl| {
                 push_entry(target_ix, lbl);
             });
         } else {

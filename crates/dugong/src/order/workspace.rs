@@ -462,12 +462,12 @@ where
 
         match (g.is_directed(), relationship) {
             (true, Relationship::InEdges) => {
-                g.for_each_in_edge_ix(node_ix, None, |from_ix, _to_ix, _key, label| {
+                g.for_each_incoming_slot(node_ix, |from_ix, label| {
                     add(from_ix, label.weight());
                 });
             }
             (true, Relationship::OutEdges) => {
-                g.for_each_out_edge_ix(node_ix, None, |_from_ix, to_ix, _key, label| {
+                g.for_each_outgoing_slot(node_ix, |to_ix, label| {
                     add(to_ix, label.weight());
                 });
             }

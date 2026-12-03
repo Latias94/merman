@@ -42,16 +42,23 @@ where
     simplified
 }
 
+type EdgePairIndex = BTreeMap<(usize, usize), usize>;
+type SimplifiedEdge = (usize, usize, f64, usize);
+
 #[derive(Default)]
 pub(crate) struct SimplifiedEdges {
     // Pinned Dagre creates each simplified edge at the first occurrence of its endpoint pair and
     // only updates the label for later parallel edges. Preserve that insertion order explicitly;
     // sorting endpoint pairs changes network-simplex tie-breaking because `g.edges()` is ordered.
-    by_pair: BTreeMap<(usize, usize), usize>,
-    in_order: Vec<(usize, usize, f64, usize)>,
+    by_pair: EdgePairIndex,
+    in_order: Vec<SimplifiedEdge>,
 }
 
 impl SimplifiedEdges {
+    pub(crate) fn into_parts(self) -> (EdgePairIndex, Vec<SimplifiedEdge>) {
+        (self.by_pair, self.in_order)
+    }
+
     pub(crate) fn push(&mut self, tail: usize, head: usize, weight: f64, minlen: usize) {
         if let Some(&position) = self.by_pair.get(&(tail, head)) {
             let entry = &mut self.in_order[position];

@@ -1,18 +1,13 @@
 //! Leaf and edge-endpoint projection from the directed private layout graph.
 
+use super::super::input::{Direction, RankArc, RankInput};
 use super::{RankError, simplify_work_units_for, solve_simplified_controlled};
-use crate::graphlib::{Graph, GraphOptions, is_javascript_array_index};
+use crate::graphlib::{EdgeIx, Graph, NodeIx};
 use crate::util::SimplifiedEdges;
+use crate::work::{checked_add, try_vec_with_capacity};
 use crate::{EdgeLabel, GraphLabel, NodeLabel, WorkControl, WorkError};
 
 type RankGraph = Graph<NodeLabel, EdgeLabel, GraphLabel>;
-
-struct RankArc {
-    tail: usize,
-    head: usize,
-    weight: f64,
-    minlen: usize,
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Role {
@@ -28,26 +23,20 @@ pub(crate) struct LeafRankProjection {
 }
 
 impl LeafRankProjection {
-    fn collect(graph: &RankGraph) -> (Self, Vec<RankArc>) {
-        let mut roles = vec![Role::Outside; graph.node_slot_count()];
-        let mut slots = Vec::with_capacity(graph.node_count());
-        let mut arcs = Vec::with_capacity(graph.edge_count());
+    fn collect(graph: &RankGraph) -> Result<Self, WorkError> {
+        let mut roles = try_vec_with_capacity(graph.node_slot_count())?;
+        roles.resize(graph.node_slot_count(), Role::Outside);
+        let mut slots = try_vec_with_capacity(graph.node_count())?;
 
-        graph.for_each_node_ix(|source, id, _| {
-            if graph.child_count(id) == 0 {
+        for source in graph.node_indices_in_object_key_order() {
+            if graph.child_count_by_ix(source) == 0 {
                 roles[source] = Role::Leaf;
-                if !is_javascript_array_index(id) {
+                if graph.javascript_array_index_by_node_ix(source).is_none() {
                     slots.push((source, Role::Leaf));
                 }
             }
-        });
-        graph.for_each_edge_ix(|tail, head, _, label| {
-            arcs.push(RankArc {
-                tail,
-                head,
-                weight: label.weight,
-                minlen: label.minlen,
-            });
+        }
+        for (_, tail, head, _) in graph.edge_slots() {
             for source in [tail, head] {
                 if roles[source] == Role::Outside {
                     roles[source] = Role::Implicit;
@@ -56,54 +45,66 @@ impl LeafRankProjection {
                     }
                 }
             }
-        });
+        }
 
         let ordinary_nodes = slots.len();
-        for id in graph.nodes().take(graph.array_index_node_count()) {
-            if let Some(source) = graph.node_ix(id)
-                && roles[source] != Role::Outside
-            {
+        for source in graph
+            .node_indices_in_object_key_order()
+            .take(graph.array_index_node_count())
+        {
+            if roles[source] != Role::Outside {
                 slots.push((source, roles[source]));
             }
         }
         let numeric_nodes = slots.len() - ordinary_nodes;
         slots.rotate_right(numeric_nodes);
-        (
-            Self {
-                slots,
-                numeric_nodes,
-            },
-            arcs,
-        )
+        Ok(Self {
+            slots,
+            numeric_nodes,
+        })
     }
 
-    fn simplify(&self, graph: &RankGraph, arcs: &[RankArc]) -> Box<RankGraph> {
-        let mut simplified = Box::new(Graph::new(GraphOptions::default()));
-        simplified.set_graph(graph.graph().clone());
-        for &(source, role) in &self.slots {
-            if let Some(id) = graph.node_id_by_ix(source) {
-                let label = if role == Role::Leaf {
-                    graph.node_label_by_ix(source).cloned().unwrap_or_default()
-                } else {
-                    NodeLabel::default()
-                };
-                simplified.set_node(id, label);
-            }
+    fn simplify<'a>(&'a self, graph: &'a RankGraph) -> Result<ProjectedRanks<'a>, WorkError> {
+        let mut slots = try_vec_with_capacity(graph.node_slot_count())?;
+        slots.resize(graph.node_slot_count(), usize::MAX);
+        let mut ranks = try_vec_with_capacity(self.slots.len())?;
+        for (projected, &(source, role)) in self.slots.iter().enumerate() {
+            slots[source] = projected;
+            ranks.push(if role == Role::Leaf {
+                graph.node_label_by_ix(source).and_then(|node| node.rank)
+            } else {
+                None
+            });
         }
         let mut edges = SimplifiedEdges::default();
-        for arc in arcs {
-            edges.push(arc.tail, arc.head, arc.weight, arc.minlen);
+        for (_, tail, head, label) in graph.edge_slots() {
+            edges.push(slots[tail], slots[head], label.weight, label.minlen);
         }
-        edges.insert(graph, &mut simplified);
-        simplified
+        let (pairs, arcs) = edges.into_parts();
+        let mut numeric_entries = 0;
+        for &(tail, head, _, _) in &arcs {
+            numeric_entries = checked_add(
+                numeric_entries,
+                usize::from(tail < self.numeric_nodes) + usize::from(head < self.numeric_nodes),
+            )?;
+        }
+        Ok(ProjectedRanks {
+            source: graph,
+            slots: &self.slots,
+            numeric_nodes: self.numeric_nodes,
+            numeric_entries,
+            ranks,
+            arcs,
+            pairs,
+            incoming: Csr::default(),
+            outgoing: Csr::default(),
+        })
     }
 
-    fn stage(&mut self, simplified: &RankGraph) {
+    fn stage(&mut self, ranks: Vec<Option<i32>>) {
         for (projected, (_, role)) in self.slots.iter_mut().enumerate() {
             if *role == Role::Leaf
-                && let Some(rank) = simplified
-                    .node_label_by_ix(projected)
-                    .and_then(|node| node.rank)
+                && let Some(rank) = ranks[projected]
             {
                 *role = Role::RankedLeaf(rank);
             }
@@ -121,35 +122,197 @@ impl LeafRankProjection {
     }
 }
 
+#[derive(Default)]
+struct Csr {
+    offsets: Vec<usize>,
+    entries: Vec<EdgeIx>,
+}
+
+impl Csr {
+    fn build(
+        nodes: usize,
+        edges: &[(NodeIx, NodeIx, f64, usize)],
+        endpoint: impl Fn(NodeIx, NodeIx) -> NodeIx,
+    ) -> Result<Self, WorkError> {
+        let offset_count = checked_add(nodes, 1)?;
+        let mut offsets = try_vec_with_capacity(offset_count)?;
+        offsets.resize(offset_count, 0);
+        for &(tail, head, _, _) in edges {
+            offsets[endpoint(tail, head) + 1] += 1;
+        }
+        for ix in 1..offset_count {
+            offsets[ix] += offsets[ix - 1];
+        }
+        let mut entries = try_vec_with_capacity(edges.len())?;
+        entries.resize(edges.len(), 0);
+        for (ix, &(tail, head, _, _)) in edges.iter().enumerate() {
+            let slot = endpoint(tail, head);
+            entries[offsets[slot]] = ix;
+            offsets[slot] += 1;
+        }
+        offsets.rotate_right(1);
+        offsets[0] = 0;
+        Ok(Self { offsets, entries })
+    }
+
+    fn at(&self, node: NodeIx) -> &[EdgeIx] {
+        self.offsets
+            .get(node..node.saturating_add(2))
+            .map_or(&[], |bounds| &self.entries[bounds[0]..bounds[1]])
+    }
+}
+
+struct ProjectedRanks<'a> {
+    source: &'a RankGraph,
+    slots: &'a [(NodeIx, Role)],
+    numeric_nodes: usize,
+    numeric_entries: usize,
+    ranks: Vec<Option<i32>>,
+    arcs: Vec<(NodeIx, NodeIx, f64, usize)>,
+    pairs: std::collections::BTreeMap<(NodeIx, NodeIx), EdgeIx>,
+    incoming: Csr,
+    outgoing: Csr,
+}
+
+impl ProjectedRanks<'_> {
+    fn incident(&self, node: NodeIx, direction: Direction) -> &[EdgeIx] {
+        match direction {
+            Direction::Incoming => self.incoming.at(node),
+            Direction::Outgoing => self.outgoing.at(node),
+            Direction::Undirected => &[],
+        }
+    }
+}
+
+impl RankInput for ProjectedRanks<'_> {
+    fn is_directed(&self) -> bool {
+        true
+    }
+    fn node_count(&self) -> usize {
+        self.slots.len()
+    }
+    fn node_slot_count(&self) -> usize {
+        self.slots.len()
+    }
+    fn node_order_slot_count(&self) -> usize {
+        self.slots.len()
+    }
+    fn edge_count(&self) -> usize {
+        self.arcs.len()
+    }
+    fn edge_slot_count(&self) -> usize {
+        self.arcs.len()
+    }
+    fn array_index_node_count(&self) -> usize {
+        self.numeric_nodes
+    }
+    fn pinned_array_index_adjacency_entry_count(&self) -> usize {
+        self.numeric_entries
+    }
+    fn is_adjacency_cache_current(&self) -> bool {
+        !self.incoming.offsets.is_empty()
+    }
+    fn prepare_adjacency(&mut self) -> Result<(), WorkError> {
+        self.incoming = Csr::build(self.slots.len(), &self.arcs, |_, head| head)?;
+        self.outgoing = Csr::build(self.slots.len(), &self.arcs, |tail, _| tail)?;
+        Ok(())
+    }
+    fn node_id_by_ix(&self, ix: NodeIx) -> Option<&str> {
+        self.source.node_id_by_ix(self.slots.get(ix)?.0)
+    }
+    fn javascript_array_index_by_node_ix(&self, ix: NodeIx) -> Option<u32> {
+        if ix < self.numeric_nodes {
+            self.source
+                .javascript_array_index_by_node_ix(self.slots[ix].0)
+        } else {
+            None
+        }
+    }
+    fn node_slots(&self) -> impl Iterator<Item = NodeIx> + '_ {
+        0..self.slots.len()
+    }
+    fn source_node_ixs(&self) -> impl Iterator<Item = NodeIx> + '_ {
+        self.node_slots()
+            .filter(|&ix| self.incoming.at(ix).is_empty())
+    }
+    fn rank_at(&self, ix: NodeIx) -> Option<i32> {
+        self.ranks.get(ix).copied().flatten()
+    }
+    fn set_rank_at(&mut self, ix: NodeIx, rank: i32) {
+        self.ranks[ix] = Some(rank);
+    }
+    fn arcs(&self) -> impl Iterator<Item = (EdgeIx, RankArc)> + '_ {
+        self.arcs
+            .iter()
+            .enumerate()
+            .map(|(ix, &(tail, head, weight, minlen))| {
+                (
+                    ix,
+                    RankArc {
+                        tail,
+                        head,
+                        weight,
+                        minlen,
+                    },
+                )
+            })
+    }
+    fn arc(&self, ix: EdgeIx) -> Option<RankArc> {
+        let &(tail, head, weight, minlen) = self.arcs.get(ix)?;
+        Some(RankArc {
+            tail,
+            head,
+            weight,
+            minlen,
+        })
+    }
+    fn arc_between(&self, tail: NodeIx, head: NodeIx) -> Option<RankArc> {
+        self.arc(*self.pairs.get(&(tail, head))?)
+    }
+    fn incident_count(&self, node: NodeIx, direction: Direction) -> usize {
+        self.incident(node, direction).len()
+    }
+    fn incident_slot(&self, node: NodeIx, direction: Direction, cursor: usize) -> Option<EdgeIx> {
+        self.incident(node, direction).get(cursor).copied()
+    }
+    fn incident_arcs(
+        &self,
+        node: NodeIx,
+        direction: Direction,
+    ) -> impl Iterator<Item = (EdgeIx, RankArc)> + '_ {
+        self.incident(node, direction)
+            .iter()
+            .filter_map(|&ix| Some((ix, self.arc(ix)?)))
+    }
+}
+
 pub(crate) fn rank_leaf_projection_controlled(
     graph: &RankGraph,
     work_control: &mut dyn WorkControl,
 ) -> Result<LeafRankProjection, RankError> {
     debug_assert!(graph.is_directed());
-    let (mut projection, arcs) = LeafRankProjection::collect(graph);
+    let mut projection = LeafRankProjection::collect(graph)?;
     work_control.charge(simplify_work_units_for(
         projection.slots.len(),
         projection.numeric_nodes,
         graph.directed_array_index_adjacency_entry_count(),
-        arcs.len(),
-        arcs.len(),
+        graph.edge_count(),
+        graph.edge_count(),
     )?)?;
-    if arcs.iter().any(|arc| arc.minlen > i32::MAX as usize) {
-        return Err(WorkError::ArithmeticOverflow.into());
-    }
-    let mut simplified = projection.simplify(graph, &arcs);
-    drop(arcs);
-    solve_simplified_controlled(&mut simplified, work_control, |simplified, work_control| {
+    graph.validate_arcs()?;
+    let mut simplified = projection.simplify(graph)?;
+    solve_simplified_controlled(&mut simplified, work_control, |_, work_control| {
         work_control.charge(projection.slots.len())?;
-        projection.stage(simplified);
         Ok(())
     })?;
+    projection.stage(simplified.ranks);
     Ok(projection)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graphlib::GraphOptions;
 
     struct Limit {
         remaining: usize,
@@ -235,8 +398,9 @@ mod tests {
 
         let legacy_view = crate::util::as_non_compound_graph(&graph);
         let expected = crate::util::simplify(&legacy_view);
-        let (projection, arcs) = LeafRankProjection::collect(&graph);
-        let actual = projection.simplify(&graph, &arcs);
+        let projection = LeafRankProjection::collect(&graph).unwrap();
+        let mut actual = projection.simplify(&graph).unwrap();
+        actual.prepare_adjacency().unwrap();
         assert_eq!(projection.slots.len(), legacy_view.node_count());
         assert_eq!(
             projection.numeric_nodes,
@@ -247,8 +411,12 @@ mod tests {
             legacy_view.directed_array_index_adjacency_entry_count(),
             graph.directed_array_index_adjacency_entry_count()
         );
+        let ids: Vec<_> = actual
+            .node_slots()
+            .map(|ix| actual.node_id_by_ix(ix).unwrap())
+            .collect();
         assert_eq!(
-            actual.node_ids(),
+            ids,
             [
                 "2",
                 "10",
@@ -264,28 +432,48 @@ mod tests {
                 "late"
             ]
         );
-        assert_eq!(actual.node_ids(), expected.node_ids());
-        for id in actual.nodes() {
-            assert_eq!(actual.node_ix(id), expected.node_ix(id));
-            assert_eq!(
-                actual.node(id).unwrap().rank,
-                expected.node(id).unwrap().rank
-            );
-            assert_eq!(actual.successors(id), expected.successors(id));
-            assert_eq!(actual.predecessors(id), expected.predecessors(id));
+        assert_eq!(ids, expected.node_ids());
+        for (ix, &id) in ids.iter().enumerate() {
+            assert_eq!(Some(ix), expected.node_ix(id));
+            assert_eq!(actual.rank_at(ix), expected.node(id).unwrap().rank);
+            for (direction, want) in [
+                (Direction::Incoming, expected.in_edges(id, None)),
+                (Direction::Outgoing, expected.out_edges(id, None)),
+            ] {
+                let ends: Vec<_> = actual
+                    .incident_arcs(ix, direction)
+                    .map(|(_, arc)| (ids[arc.tail], ids[arc.head]))
+                    .collect();
+                assert_eq!(
+                    ends,
+                    want.iter()
+                        .map(|key| (key.v.as_str(), key.w.as_str()))
+                        .collect::<Vec<_>>()
+                );
+            }
         }
-        assert_eq!(actual.edge_keys(), expected.edge_keys());
-        for (slot, key) in actual.edges().enumerate() {
-            assert_eq!(expected.edge_key_by_ix(slot), Some(key));
-            let actual = actual.edge_by_key(key).unwrap();
+        assert_eq!(actual.edge_count(), expected.edge_count());
+        for (slot, actual) in actual.arcs() {
+            let key = expected.edge_key_by_ix(slot).unwrap();
+            assert_eq!(
+                (ids[actual.tail], ids[actual.head]),
+                (key.v.as_str(), key.w.as_str())
+            );
             let expected = expected.edge_by_key(key).unwrap();
             assert_eq!(actual.minlen, expected.minlen);
             assert_eq!(actual.weight.to_bits(), expected.weight.to_bits());
         }
-        assert_eq!(actual.node("2").unwrap().rank, None);
-        assert_eq!(actual.node("early").unwrap().rank, None);
-        assert_eq!(actual.edge("early", "2", None).unwrap().minlen, 7);
-        assert_eq!(actual.edge("root", "b", None).unwrap().minlen, 1);
+        let slot = |id| ids.iter().position(|&key| key == id).unwrap();
+        assert_eq!(actual.rank_at(slot("2")), None);
+        assert_eq!(actual.rank_at(slot("early")), None);
+        assert_eq!(
+            actual.arc_between(slot("early"), slot("2")).unwrap().minlen,
+            7
+        );
+        assert_eq!(
+            actual.arc_between(slot("root"), slot("b")).unwrap().minlen,
+            1
+        );
     }
 
     #[test]

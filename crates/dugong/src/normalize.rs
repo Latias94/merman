@@ -4,9 +4,129 @@
 //! `"edge"` / `"edge-label"` nodes so ranking/ordering/positioning can treat long edges as a
 //! chain of rank-adjacent edges.
 
-use crate::graphlib::{EdgeKey, Graph};
+use crate::WorkError;
+use crate::graphlib::{EdgeIx, EdgeKey, EdgeName, Graph, NodeIx};
+use crate::work::{checked_add, try_vec_with_capacity};
 use crate::{DummyEdge, DummyKind, EdgeLabel, GraphLabel, NodeLabel, OriginalEdge, Point};
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::{fmt::Write, ops::Range};
+
+type LayoutGraph = Graph<NodeLabel, EdgeLabel, GraphLabel>;
+
+pub(crate) struct DummyChain {
+    pub(crate) nodes: Range<NodeIx>,
+    pub(crate) tail: NodeIx,
+    pub(crate) head: NodeIx,
+    name: Option<EdgeName>,
+    label: EdgeLabel,
+}
+
+pub(crate) fn run_indexed(
+    g: &mut LayoutGraph,
+    edges: Vec<EdgeIx>,
+) -> Result<Vec<DummyChain>, WorkError> {
+    let mut chains = try_vec_with_capacity(edges.len())?;
+    let mut suffix = 0usize;
+    let mut id = String::new();
+    for edge_ix in edges {
+        let Some((tail, head)) = g.edge_endpoints_by_ix(edge_ix) else {
+            continue;
+        };
+        let first_rank = g
+            .node_label_by_ix(tail)
+            .and_then(|node| node.rank)
+            .unwrap_or(0)
+            + 1;
+        let head_rank = g
+            .node_label_by_ix(head)
+            .and_then(|node| node.rank)
+            .unwrap_or(0);
+        let name = g.edge_name_by_ix(edge_ix).cloned();
+        let Some(mut label) = g.take_edge_by_ix(edge_ix) else {
+            continue;
+        };
+        let start = g.node_slot_count();
+        let mut previous = tail;
+        for rank in first_rank..head_rank {
+            loop {
+                id.clear();
+                id.push_str("_d");
+                if suffix != 0 {
+                    write!(&mut id, "{suffix}").expect("formatting a String cannot fail");
+                }
+                suffix = checked_add(suffix, 1)?;
+                if !g.has_node(&id) {
+                    break;
+                }
+            }
+            let is_label = label.label_rank == Some(rank);
+            let dummy = g.set_node_ref_ix(
+                &id,
+                NodeLabel {
+                    width: if is_label { label.width } else { 0.0 },
+                    height: if is_label { label.height } else { 0.0 },
+                    rank: Some(rank),
+                    dummy: Some(if is_label {
+                        DummyKind::EdgeLabel
+                    } else {
+                        DummyKind::Edge
+                    }),
+                    labelpos: is_label.then_some(label.labelpos),
+                    ..NodeLabel::default()
+                },
+            );
+            g.set_edge_by_ix(previous, dummy, name.clone(), segment_label(label.weight));
+            previous = dummy;
+        }
+        g.set_edge_by_ix(previous, head, name.clone(), segment_label(label.weight));
+        let end = g.node_slot_count();
+        if start != end {
+            label.points.clear();
+            chains.push(DummyChain {
+                nodes: start..end,
+                tail,
+                head,
+                name,
+                label,
+            });
+        }
+    }
+    Ok(chains)
+}
+
+fn segment_label(weight: f64) -> EdgeLabel {
+    EdgeLabel {
+        weight,
+        ..EdgeLabel::default()
+    }
+}
+
+pub(crate) fn undo_indexed(
+    g: &mut LayoutGraph,
+    mut chains: Vec<DummyChain>,
+) -> Result<(), WorkError> {
+    for chain in &mut chains {
+        chain.label.points = try_vec_with_capacity(checked_add(chain.nodes.len(), 2)?)?;
+        for ix in chain.nodes.clone() {
+            if let Some(node) = g.node_label_by_ix(ix)
+                && let (Some(x), Some(y)) = (node.x, node.y)
+            {
+                chain.label.points.push(Point { x, y });
+                if node.dummy == Some(DummyKind::EdgeLabel) {
+                    chain.label.x = Some(x);
+                    chain.label.y = Some(y);
+                    chain.label.width = node.width;
+                    chain.label.height = node.height;
+                }
+            }
+        }
+    }
+    g.remove_nodes_by_ix(chains.iter().flat_map(|chain| chain.nodes.clone()));
+    for chain in chains {
+        g.set_edge_by_ix(chain.tail, chain.head, chain.name, chain.label);
+    }
+    Ok(())
+}
 
 #[derive(Default)]
 struct DummyNodeIdGen {

@@ -14,4 +14,5 @@ mod options;
 
 pub use core::{Graph, GraphError, is_javascript_array_index};
 pub use edge_key::EdgeKey;
+pub use entries::{EdgeIx, EdgeName, NodeIx};
 pub use options::GraphOptions;

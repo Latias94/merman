@@ -1,7 +1,8 @@
 //! Network simplex ranker (Dagre-compatible).
 
+use super::input::{Direction, RankArc, RankInput};
 use super::{RankError, feasible_tree, tree, util};
-use crate::graphlib::{EdgeKey, Graph, alg};
+use crate::graphlib::{EdgeIx, EdgeKey, Graph, alg};
 use crate::work::{checked_add, checked_mul, checked_n_log_n, checked_ordered_key_updates};
 use crate::{EdgeLabel, GraphLabel, NodeLabel};
 use crate::{NoopWorkControl, WorkControl, WorkError};
@@ -37,7 +38,7 @@ struct DenseTreeEdge {
 }
 
 fn capture_dense_tree_edge(
-    graph: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
+    graph: &impl RankInput,
     t_ix_by_g_ix: &[Option<usize>],
     v_g_ix: usize,
     w_g_ix: usize,
@@ -47,17 +48,21 @@ fn capture_dense_tree_edge(
     }
     let mut v_t_ix = t_ix_by_g_ix.get(v_g_ix).copied().flatten()?;
     let mut w_t_ix = t_ix_by_g_ix.get(w_g_ix).copied().flatten()?;
-    let mut v = graph.node_id_by_ix(v_g_ix)?;
-    let mut w = graph.node_id_by_ix(w_g_ix)?;
+    let mut v_ix = v_g_ix;
+    let mut w_ix = w_g_ix;
     // The old undirected Graph canonicalized endpoints by ID, independently of discovery order.
-    if v > w {
-        std::mem::swap(&mut v, &mut w);
+    if graph.node_id_by_ix(v_ix)? > graph.node_id_by_ix(w_ix)? {
+        std::mem::swap(&mut v_ix, &mut w_ix);
         std::mem::swap(&mut v_t_ix, &mut w_t_ix);
     }
     let (tail_t_ix, head_t_ix, label) = graph
-        .edge(v, w, None)
+        .arc_between(v_ix, w_ix)
         .map(|label| (v_t_ix, w_t_ix, label))
-        .or_else(|| graph.edge(w, v, None).map(|label| (w_t_ix, v_t_ix, label)))?;
+        .or_else(|| {
+            graph
+                .arc_between(w_ix, v_ix)
+                .map(|label| (w_t_ix, v_t_ix, label))
+        })?;
     Some(DenseTreeEdge {
         v_t_ix,
         w_t_ix,
@@ -321,7 +326,7 @@ impl TreeState {
     }
 
     fn from_slots(
-        g: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
+        g: &impl RankInput,
         t_len: usize,
         live_nodes: usize,
         live_edges: usize,
@@ -415,10 +420,19 @@ impl TreeState {
         ))
     }
 
+    #[cfg(test)]
     fn rebuild(
         &mut self,
         g: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
         root: Option<&str>,
+    ) -> Result<(), RankError> {
+        self.rebuild_indexed(g, root.and_then(|id| g.node_ix(id)))
+    }
+
+    fn rebuild_indexed(
+        &mut self,
+        g: &impl RankInput,
+        root: Option<usize>,
     ) -> Result<(), RankError> {
         let t_len = self.g_ix_by_t_ix.len();
         self.roots.clear();
@@ -440,7 +454,6 @@ impl TreeState {
         let mut next_lim: i32 = 1;
 
         let preferred_root_ix: Option<usize> = root
-            .and_then(|id| g.node_ix(id))
             .and_then(|g_ix| self.t_ix_by_g_ix.get(g_ix).copied().flatten())
             .or_else(|| self.node_ixs.first().copied());
 
@@ -591,10 +604,7 @@ impl TreeState {
         Ok(())
     }
 
-    fn rebuild_cut_values(
-        &mut self,
-        g: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
-    ) -> Result<(), RankError> {
+    fn rebuild_cut_values(&mut self, g: &impl RankInput) -> Result<(), RankError> {
         let t_len = self.parent_t_ix.len();
         self.children.resize_with(t_len, Vec::new);
         self.children.truncate(t_len);
@@ -683,11 +693,7 @@ impl TreeState {
         Ok(())
     }
 
-    fn calc_cut_value_by_tix(
-        &self,
-        g: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
-        child_tix: usize,
-    ) -> f64 {
+    fn calc_cut_value_by_tix(&self, g: &impl RankInput, child_tix: usize) -> f64 {
         let Some(parent_tix) = self.parent_t_ix.get(child_tix).copied().flatten() else {
             return 0.0;
         };
@@ -719,51 +725,67 @@ impl TreeState {
             // Pinned Graphlib nodeEdges(child) concatenates incoming edges before outgoing edges.
             // Preserve that accumulation order because f64 addition is not associative and the
             // sign of a cut value decides whether the edge leaves the tree.
-            g.for_each_in_edge_ix(child_gix, None, |tail_ix, _head_ix, _ek, lbl| {
+            for (_, arc) in g.incident_arcs(child_gix, Direction::Incoming) {
+                let tail_ix = arc.tail;
                 if tail_ix == parent_gix {
-                    return;
+                    continue;
                 }
 
-                cut_value += in_sign * lbl.weight;
+                cut_value += in_sign * arc.weight;
 
                 let (Some(parent), Some(other_cut_value)) = (
                     parent_g_ix_by_g_ix.get(tail_ix),
                     cut_to_parent_by_g_ix.get(tail_ix),
                 ) else {
-                    return;
+                    continue;
                 };
                 if *parent == Some(child_gix) {
                     cut_value += -in_sign * *other_cut_value;
                 }
-            });
+            }
 
-            g.for_each_out_edge_ix(child_gix, None, |_tail_ix, head_ix, _ek, lbl| {
+            for (_, arc) in g.incident_arcs(child_gix, Direction::Outgoing) {
+                let head_ix = arc.head;
                 if head_ix == parent_gix {
-                    return;
+                    continue;
                 }
 
-                cut_value += out_sign * lbl.weight;
+                cut_value += out_sign * arc.weight;
 
                 let (Some(parent), Some(other_cut_value)) = (
                     parent_g_ix_by_g_ix.get(head_ix),
                     cut_to_parent_by_g_ix.get(head_ix),
                 ) else {
-                    return;
+                    continue;
                 };
                 if *parent == Some(child_gix) {
                     cut_value += -out_sign * *other_cut_value;
                 }
-            });
+            }
         }
 
         cut_value
     }
 
+    #[cfg(test)]
     fn exchange_edge(
         &mut self,
         leaving: OrderedTreeEdge,
         entering: &EdgeKey,
         g: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
+    ) -> Result<(), RankError> {
+        let ix = g
+            .edge_ix(&entering.v, &entering.w, entering.name.as_deref())
+            .ok_or(RankError::InvalidNetworkSimplexTree)?;
+        let arc = g.arc(ix).ok_or(RankError::InvalidNetworkSimplexTree)?;
+        self.exchange_arc(leaving, arc, g)
+    }
+
+    fn exchange_arc(
+        &mut self,
+        leaving: OrderedTreeEdge,
+        entering: RankArc,
+        g: &impl RankInput,
     ) -> Result<(), RankError> {
         let Some(leaving_edge) = self.tree_edges_in_order.get(leaving.position).copied() else {
             return Err(RankError::InvalidNetworkSimplexTree);
@@ -775,26 +797,17 @@ impl TreeState {
             return Err(RankError::InvalidNetworkSimplexTree);
         }
 
-        let Some(tail_tix) = g
-            .node_ix(&entering.v)
-            .and_then(|g_ix| self.t_ix_by_g_ix.get(g_ix).copied().flatten())
-        else {
+        let Some(tail_tix) = self.t_ix_by_g_ix.get(entering.tail).copied().flatten() else {
             return Err(RankError::InvalidNetworkSimplexTree);
         };
-        let Some(head_tix) = g
-            .node_ix(&entering.w)
-            .and_then(|g_ix| self.t_ix_by_g_ix.get(g_ix).copied().flatten())
-        else {
-            return Err(RankError::InvalidNetworkSimplexTree);
-        };
-        let Some(entering_label) = g.edge_by_key(entering) else {
+        let Some(head_tix) = self.t_ix_by_g_ix.get(entering.head).copied().flatten() else {
             return Err(RankError::InvalidNetworkSimplexTree);
         };
         if tail_tix == head_tix {
             return Err(RankError::InvalidNetworkSimplexTree);
         }
 
-        let entering_ends = if entering.v <= entering.w {
+        let entering_ends = if g.node_id_by_ix(entering.tail) <= g.node_id_by_ix(entering.head) {
             (tail_tix, head_tix)
         } else {
             (head_tix, tail_tix)
@@ -837,8 +850,8 @@ impl TreeState {
             w_t_ix: entering_ends.1,
             tail_t_ix: tail_tix,
             head_t_ix: head_tix,
-            minlen: entering_label.minlen,
-            weight: entering_label.weight,
+            minlen: entering.minlen,
+            weight: entering.weight,
         });
         self.array_index_adjacency_entry_count = next_numeric_entries;
         Ok(())
@@ -864,35 +877,36 @@ pub(crate) fn network_simplex_controlled(
     // places otherwise remain live together across the whole network-simplex coordinator, which
     // can exhaust small worker stacks even though every topology traversal is iterative.
     let mut simplified = build_simplified_graph_boxed(g, work_control)?;
-    solve_simplified_controlled(&mut simplified, work_control, |simplified, work_control| {
-        work_control.charge(g.node_count())?;
-        for v in g.node_ids() {
-            if let Some(rank) = simplified.node(&v).and_then(|n| n.rank)
-                && let Some(lbl) = g.node_mut(&v)
-            {
-                lbl.rank = Some(rank);
+    solve_simplified_controlled(
+        simplified.as_mut(),
+        work_control,
+        |simplified, work_control| {
+            work_control.charge(g.node_count())?;
+            for v in g.node_ids() {
+                if let Some(rank) = simplified.node(&v).and_then(|n| n.rank)
+                    && let Some(lbl) = g.node_mut(&v)
+                {
+                    lbl.rank = Some(rank);
+                }
             }
-        }
-        Ok(())
-    })
+            Ok(())
+        },
+    )
 }
 
-fn solve_simplified_controlled(
-    simplified: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>,
+fn solve_simplified_controlled<T: RankInput>(
+    simplified: &mut T,
     work_control: &mut dyn WorkControl,
-    finish: impl FnOnce(
-        &Graph<NodeLabel, EdgeLabel, GraphLabel>,
-        &mut dyn WorkControl,
-    ) -> Result<(), RankError>,
+    finish: impl FnOnce(&T, &mut dyn WorkControl) -> Result<(), RankError>,
 ) -> Result<(), RankError> {
     util::longest_path_controlled(simplified, work_control)?;
     let mut t_state = build_initial_tree_state_controlled(simplified, work_control)?;
 
     work_control.charge(simplified.node_slot_count())?;
     let mut rank_by_ix = vec![0_i128; simplified.node_slot_count()];
-    simplified.for_each_node_ix(|g_ix, _id, lbl| {
-        rank_by_ix[g_ix] = i128::from(lbl.rank.unwrap_or(0));
-    });
+    for g_ix in simplified.node_slots() {
+        rank_by_ix[g_ix] = i128::from(simplified.rank_at(g_ix).unwrap_or(0));
+    }
 
     while let Some(leaving) = t_state.find_leave_edge_in_insertion_order() {
         pivot_controlled(
@@ -964,7 +978,7 @@ fn build_simplified_graph_boxed(
 }
 
 fn build_initial_tree_state_controlled(
-    g: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>,
+    g: &mut impl RankInput,
     work_control: &mut dyn WorkControl,
 ) -> Result<Box<TreeState>, RankError> {
     let seed = feasible_tree::feasible_tree_seed_controlled(g, work_control)?;
@@ -1027,14 +1041,19 @@ fn build_tree_state_controlled(
 ) -> Result<TreeState, RankError> {
     work_control.charge(tree_state_new_work_units(g, tree)?)?;
     let mut state = TreeState::new(tree, g)?;
-    rebuild_initial_state_controlled(&mut state, g, root, work_control)?;
+    rebuild_initial_state_controlled(
+        &mut state,
+        g,
+        root.and_then(|id| g.node_ix(id)),
+        work_control,
+    )?;
     Ok(state)
 }
 
 fn rebuild_initial_state_controlled(
     state: &mut TreeState,
-    g: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
-    root: Option<&str>,
+    g: &impl RankInput,
+    root: Option<usize>,
     work_control: &mut dyn WorkControl,
 ) -> Result<(), RankError> {
     work_control.charge(dense_tree_state_rebuild_work_units(
@@ -1043,11 +1062,11 @@ fn rebuild_initial_state_controlled(
         state.edge_count(),
         state.array_index_adjacency_entry_count,
     )?)?;
-    state.rebuild(g, root)
+    state.rebuild_indexed(g, root)
 }
 
 fn dense_tree_state_rebuild_work_units(
-    g: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
+    g: &impl RankInput,
     tree_nodes: usize,
     tree_edges: usize,
     numeric_adjacency_entries: usize,
@@ -1069,10 +1088,7 @@ fn dense_tree_state_rebuild_work_units(
     )
 }
 
-fn simplex_iteration_work_units(
-    g: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
-    tree: &TreeState,
-) -> Result<usize, WorkError> {
+fn simplex_iteration_work_units(g: &impl RankInput, tree: &TreeState) -> Result<usize, WorkError> {
     let entering_and_rank_work = checked_add(checked_mul(g.node_count(), 2)?, g.edge_count())?;
     // Validate that the entering edge is not already live, then shift the dense suffix during the
     // stable removal. The cached leaving position avoids a third full tree-edge scan.
@@ -1101,7 +1117,7 @@ fn simplex_iteration_work_units(
 
 fn pivot_controlled(
     tree: &mut TreeState,
-    g: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>,
+    g: &mut impl RankInput,
     rank_by_ix: &mut [i128],
     leaving: OrderedTreeEdge,
     work_control: &mut dyn WorkControl,
@@ -1109,18 +1125,34 @@ fn pivot_controlled(
     // Charge the complete pivot before candidate discovery mutates scratch state or the stable
     // exchange changes tree order. A rejected tranche therefore leaves topology and ranks intact.
     work_control.charge(simplex_iteration_work_units(g, tree)?)?;
-    let entering = enter_edge_fast(tree, g, rank_by_ix, leaving)?;
-    tree.exchange_edge(leaving, &entering, g)?;
-    tree.rebuild(g, None)?;
+    let entering = enter_edge_slot(tree, g, rank_by_ix, leaving)?;
+    let arc = g
+        .arc(entering)
+        .ok_or(RankError::InvalidNetworkSimplexTree)?;
+    tree.exchange_arc(leaving, arc, g)?;
+    tree.rebuild_indexed(g, None)?;
     update_ranks_fast(tree, g, rank_by_ix)
 }
 
+#[cfg(test)]
 fn enter_edge_fast(
     t_state: &mut TreeState,
     g: &Graph<NodeLabel, EdgeLabel, GraphLabel>,
     rank_by_ix: &[i128],
     leaving: OrderedTreeEdge,
 ) -> Result<EdgeKey, RankError> {
+    let ix = enter_edge_slot(t_state, g, rank_by_ix, leaving)?;
+    g.edge_key_by_ix(ix)
+        .cloned()
+        .ok_or(RankError::InvalidNetworkSimplexTree)
+}
+
+fn enter_edge_slot(
+    t_state: &mut TreeState,
+    g: &impl RankInput,
+    rank_by_ix: &[i128],
+    leaving: OrderedTreeEdge,
+) -> Result<EdgeIx, RankError> {
     let Some(leaving_edge) = t_state.tree_edges_in_order.get(leaving.position).copied() else {
         return Err(RankError::InvalidNetworkSimplexTree);
     };
@@ -1199,108 +1231,52 @@ fn enter_edge_fast(
 
     let mut best: Option<(i128, usize)> = None;
 
+    let mut consider = |edge_ix, arc: RankArc| {
+        let v_rank = rank_by_ix.get(arc.tail).copied().unwrap_or(0);
+        let w_rank = rank_by_ix.get(arc.head).copied().unwrap_or(0);
+        let candidate = (w_rank - v_rank - arc.minlen as i128, edge_ix);
+        if best.is_none_or(|current| candidate < current) {
+            best = Some(candidate);
+        }
+    };
     if g.is_directed() {
-        if !flip {
-            for &head_gix in &t_state.tail_g_ixs {
-                g.for_each_in_edge_entry_ix(
-                    head_gix,
-                    None,
-                    |edge_ix, tail_ix, head_ix, _key, lbl| {
-                        debug_assert_eq!(head_ix, head_gix);
-                        // Skip re-adding the leaving edge.
-                        if (tail_ix == leave_u_gix && head_ix == leave_v_gix)
-                            || (tail_ix == leave_v_gix && head_ix == leave_u_gix)
-                        {
-                            return;
-                        }
-                        if is_in_tail(&*t_state, tail_ix) {
-                            return;
-                        }
-                        if !t_state
-                            .in_tree_by_g_ix
-                            .get(tail_ix)
-                            .copied()
-                            .unwrap_or(false)
-                        {
-                            return;
-                        }
-
-                        let v_rank = rank_by_ix.get(tail_ix).copied().unwrap_or(0);
-                        let w_rank = rank_by_ix.get(head_ix).copied().unwrap_or(0);
-                        let minlen = lbl.minlen as i128;
-                        let slack = w_rank - v_rank - minlen;
-                        match &best {
-                            Some(best_key) if (slack, edge_ix) >= *best_key => {}
-                            _ => best = Some((slack, edge_ix)),
-                        }
-                    },
-                );
-            }
+        let direction = if flip {
+            Direction::Outgoing
         } else {
-            for &tail_gix in &t_state.tail_g_ixs {
-                g.for_each_out_edge_entry_ix(
-                    tail_gix,
-                    None,
-                    |edge_ix, tail_ix, head_ix, _key, lbl| {
-                        debug_assert_eq!(tail_ix, tail_gix);
-                        // Skip re-adding the leaving edge.
-                        if (tail_ix == leave_u_gix && head_ix == leave_v_gix)
-                            || (tail_ix == leave_v_gix && head_ix == leave_u_gix)
-                        {
-                            return;
-                        }
-                        if is_in_tail(&*t_state, head_ix) {
-                            return;
-                        }
-                        if !t_state
-                            .in_tree_by_g_ix
-                            .get(head_ix)
-                            .copied()
-                            .unwrap_or(false)
-                        {
-                            return;
-                        }
-
-                        let v_rank = rank_by_ix.get(tail_ix).copied().unwrap_or(0);
-                        let w_rank = rank_by_ix.get(head_ix).copied().unwrap_or(0);
-                        let minlen = lbl.minlen as i128;
-                        let slack = w_rank - v_rank - minlen;
-                        match &best {
-                            Some(best_key) if (slack, edge_ix) >= *best_key => {}
-                            _ => best = Some((slack, edge_ix)),
-                        }
-                    },
-                );
+            Direction::Incoming
+        };
+        for &node in &t_state.tail_g_ixs {
+            for (edge_ix, arc) in g.incident_arcs(node, direction) {
+                let ends = (arc.tail, arc.head);
+                if ends == (leave_u_gix, leave_v_gix) || ends == (leave_v_gix, leave_u_gix) {
+                    continue;
+                }
+                let opposite = if flip { arc.head } else { arc.tail };
+                if !is_in_tail(t_state, opposite)
+                    && t_state
+                        .in_tree_by_g_ix
+                        .get(opposite)
+                        .copied()
+                        .unwrap_or(false)
+                {
+                    consider(edge_ix, arc);
+                }
             }
         }
     } else {
-        g.for_each_edge_entry_ix(|edge_ix, g_v_ix, g_w_ix, _key, lbl| {
-            let v_desc = is_in_tail(&*t_state, g_v_ix);
-            let w_desc = is_in_tail(&*t_state, g_w_ix);
-            if flip == v_desc && flip != w_desc {
-                let v_rank = rank_by_ix.get(g_v_ix).copied().unwrap_or(0);
-                let w_rank = rank_by_ix.get(g_w_ix).copied().unwrap_or(0);
-                let minlen = lbl.minlen as i128;
-                let slack = w_rank - v_rank - minlen;
-                match &best {
-                    Some(best_key) if (slack, edge_ix) >= *best_key => {}
-                    _ => best = Some((slack, edge_ix)),
-                }
+        for (edge_ix, arc) in g.arcs() {
+            if flip == is_in_tail(t_state, arc.tail) && flip != is_in_tail(t_state, arc.head) {
+                consider(edge_ix, arc);
             }
-        });
+        }
     }
-
-    let Some((_, edge_ix)) = best else {
-        return Err(RankError::InvalidNetworkSimplexTree);
-    };
-    g.edge_key_by_ix(edge_ix)
-        .cloned()
+    best.map(|(_, ix)| ix)
         .ok_or(RankError::InvalidNetworkSimplexTree)
 }
 
 fn update_ranks_fast(
     t_state: &mut TreeState,
-    g: &mut Graph<NodeLabel, EdgeLabel, GraphLabel>,
+    g: &mut impl RankInput,
     rank_by_ix: &mut [i128],
 ) -> Result<(), RankError> {
     for &root_tix in &t_state.roots {
@@ -1350,9 +1326,7 @@ fn update_ranks_fast(
                 };
                 let rank_i32 = i32::try_from(rank).map_err(|_| WorkError::ArithmeticOverflow)?;
 
-                if let Some(node) = g.node_label_mut_by_ix(child_gix) {
-                    node.rank = Some(rank_i32);
-                }
+                g.set_rank_at(child_gix, rank_i32);
 
                 let Some(rank_slot) = rank_by_ix.get_mut(child_gix) else {
                     return Err(RankError::InvalidNetworkSimplexTree);

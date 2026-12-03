@@ -1,11 +1,11 @@
 //! Core graph container implementation.
 
 use rustc_hash::FxBuildHasher;
-use std::{cell::RefCell, collections::BTreeMap, error::Error, fmt};
+use std::{cell::RefCell, collections::BTreeMap, error::Error, fmt, sync::Arc};
 
 use super::adj_cache::{DirectedEdgeAdjCache, DirectedNodeAdjacency, UndirectedAdjCache};
-use super::edge_key::{EdgeKey, EdgeKeyView};
-use super::entries::{EdgeEntry, NodeEntry};
+use super::edge_key::EdgeKey;
+use super::entries::{EdgeEntry, EdgeIx, EdgeName, NodeEntry, NodeIx, edge_hash};
 use super::options::GraphOptions;
 
 type HashMap<K, V> = hashbrown::HashMap<K, V, FxBuildHasher>;
@@ -228,13 +228,13 @@ where
 
     nodes: Vec<Option<NodeEntry<N>>>,
     node_len: usize,
-    node_index: HashMap<String, usize>,
+    node_index: HashMap<Arc<str>, NodeIx>,
     node_order: ObjectKeyOrder,
     node_ordinary_positions: Vec<usize>,
 
     edges: Vec<Option<EdgeEntry<E>>>,
     edge_len: usize,
-    edge_index: HashMap<EdgeKey, usize>,
+    edge_index: hashbrown::HashTable<EdgeIx>,
 
     // Compound graph parent/children relationships.
     //
@@ -268,7 +268,7 @@ where
     E: Default + 'static,
     G: Default,
 {
-    fn insert_node_entry(&mut self, id: String, label: N) -> usize {
+    fn insert_node_entry(&mut self, id: Arc<str>, label: N) -> NodeIx {
         self.invalidate_adj();
         let idx = self.nodes.len();
         let array_index = javascript_array_index(&id);
@@ -411,7 +411,7 @@ where
         let mut node_remap: Vec<Option<usize>> = vec![None; old_nodes.len()];
 
         let mut new_nodes: Vec<Option<NodeEntry<N>>> = Vec::with_capacity(self.node_len);
-        let mut new_node_index: HashMap<String, usize> = HashMap::default();
+        let mut new_node_index = HashMap::with_capacity_and_hasher(self.node_len, FxBuildHasher);
         let mut new_node_order = ObjectKeyOrder::default();
         new_node_order.reserve_ordinary(self.node_len);
         let mut new_node_ordinary_positions = Vec::with_capacity(self.node_len);
@@ -464,7 +464,7 @@ where
 
         let old_edges = std::mem::take(&mut self.edges);
         let mut new_edges: Vec<Option<EdgeEntry<E>>> = Vec::with_capacity(self.edge_len);
-        let mut new_edge_index: HashMap<EdgeKey, usize> = HashMap::default();
+        let mut new_edge_index = hashbrown::HashTable::with_capacity(self.edge_len);
         let mut new_edge_len: usize = 0;
 
         for slot in old_edges.into_iter() {
@@ -481,8 +481,9 @@ where
             edge.w_ix = w_ix;
 
             let new_ix = new_edges.len();
-            new_edge_index.insert(edge.key.clone(), new_ix);
+            let hash = edge.hash();
             new_edges.push(Some(edge));
+            new_edge_index.insert_unique(hash, new_ix, |&ix| Self::hash_edge_slot(&new_edges, ix));
             new_edge_len += 1;
         }
 
@@ -626,27 +627,47 @@ where
         })
     }
 
-    fn edge_key_view<'a>(&self, v: &'a str, w: &'a str, name: Option<&'a str>) -> EdgeKeyView<'a> {
-        let (v, w) = if self.options.directed || v <= w {
-            (v, w)
+    fn hash_edge_slot(edges: &[Option<EdgeEntry<E>>], ix: EdgeIx) -> u64 {
+        edges[ix].as_ref().expect("live edge index entry").hash()
+    }
+
+    fn find_canonical_edge(
+        &self,
+        v_ix: NodeIx,
+        w_ix: NodeIx,
+        name: Option<&str>,
+    ) -> Option<EdgeIx> {
+        self.edge_index
+            .find(edge_hash(v_ix, w_ix, name), |&ix| {
+                self.edges[ix].as_ref().is_some_and(|edge| {
+                    edge.v_ix == v_ix && edge.w_ix == w_ix && edge.name.as_deref() == name
+                })
+            })
+            .copied()
+    }
+
+    #[doc(hidden)]
+    pub fn edge_ix_by_nodes(
+        &self,
+        v_ix: NodeIx,
+        w_ix: NodeIx,
+        name: Option<&str>,
+    ) -> Option<EdgeIx> {
+        if !self.options.directed && self.node_id_by_ix(v_ix)? > self.node_id_by_ix(w_ix)? {
+            self.find_canonical_edge(w_ix, v_ix, name)
         } else {
-            (w, v)
-        };
-        EdgeKeyView { v, w, name }
-    }
-
-    fn edge_key_view_from_key<'a>(&self, key: &'a EdgeKey) -> EdgeKeyView<'a> {
-        let mut v = key.v.as_str();
-        let mut w = key.w.as_str();
-        if !self.options.directed && v > w {
-            (v, w) = (w, v);
+            self.find_canonical_edge(v_ix, w_ix, name)
         }
-        let name = key.name.as_deref();
-        EdgeKeyView { v, w, name }
     }
 
-    fn edge_index_of_view(&self, view: EdgeKeyView<'_>) -> Option<usize> {
-        self.edge_index.get(&view).copied()
+    #[doc(hidden)]
+    pub fn edge_ix(&self, v: &str, w: &str, name: Option<&str>) -> Option<EdgeIx> {
+        let (v_ix, w_ix) = (self.node_ix(v)?, self.node_ix(w)?);
+        if self.options.directed || v <= w {
+            self.find_canonical_edge(v_ix, w_ix, name)
+        } else {
+            self.find_canonical_edge(w_ix, v_ix, name)
+        }
     }
 
     fn canonicalize_endpoints(&self, v: String, w: String) -> (String, String) {
@@ -685,7 +706,7 @@ where
             node_ordinary_positions: Vec::new(),
             edges: Vec::new(),
             edge_len: 0,
-            edge_index: HashMap::default(),
+            edge_index: hashbrown::HashTable::new(),
             parent_ix: Vec::new(),
             children_ix: Vec::new(),
             root_children: ObjectKeyOrder::default(),
@@ -709,7 +730,8 @@ where
         g.node_index.reserve(node_capacity);
         g.node_order.reserve_ordinary(node_capacity);
         g.node_ordinary_positions.reserve(node_capacity);
-        g.edge_index.reserve(edge_capacity);
+        g.edge_index
+            .reserve(edge_capacity, |&ix| Self::hash_edge_slot(&g.edges, ix));
         g.parent_ix.reserve(node_capacity);
         g.children_ix.reserve(node_capacity);
         if options.compound {
@@ -794,7 +816,12 @@ where
         self.nodes
             .get(ix)
             .and_then(|n| n.as_ref())
-            .map(|n| n.id.as_str())
+            .map(|n| n.id.as_ref())
+    }
+
+    #[doc(hidden)]
+    pub fn node_id_handle(&self, ix: NodeIx) -> Option<&Arc<str>> {
+        Some(&self.nodes.get(ix)?.as_ref()?.id)
     }
 
     pub fn node_label_by_ix(&self, ix: usize) -> Option<&N> {
@@ -840,14 +867,34 @@ where
 
     pub fn set_node(&mut self, id: impl Into<String>, label: N) -> &mut Self {
         let id = id.into();
-        if let Some(&idx) = self.node_index.get(&id) {
-            if let Some(node) = self.nodes.get_mut(idx).and_then(|n| n.as_mut()) {
-                node.label = label;
-            }
-            return self;
-        }
-        let _ = self.insert_node_entry(id, label);
+        self.set_node_ref_ix(&id, label);
         self
+    }
+
+    #[doc(hidden)]
+    pub fn set_node_ref_ix(&mut self, id: &str, label: N) -> NodeIx {
+        if let Some(idx) = self.node_ix(id) {
+            self.nodes[idx]
+                .as_mut()
+                .expect("live node index entry")
+                .label = label;
+            idx
+        } else {
+            self.insert_node_entry(Arc::from(id), label)
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn set_node_handle(&mut self, id: Arc<str>, label: N) -> NodeIx {
+        if let Some(idx) = self.node_ix(&id) {
+            self.nodes[idx]
+                .as_mut()
+                .expect("live node index entry")
+                .label = label;
+            idx
+        } else {
+            self.insert_node_entry(id, label)
+        }
     }
 
     pub fn set_nodes(&mut self, ids: &[&str]) -> &mut Self {
@@ -869,19 +916,19 @@ where
 
     pub fn ensure_node(&mut self, id: impl Into<String>) -> &mut Self {
         let id = id.into();
-        if self.node_index.contains_key(&id) {
-            return self;
-        }
-        let label = (self.default_node_label)(&id);
-        self.set_node(id, label)
+        self.ensure_node_ref(&id)
     }
 
     pub fn ensure_node_ref(&mut self, id: &str) -> &mut Self {
-        if self.node_index.contains_key(id) {
-            return self;
-        }
-        let label = (self.default_node_label)(id);
-        self.set_node(id.to_string(), label)
+        self.ensure_node_ix(id);
+        self
+    }
+
+    fn ensure_node_ix(&mut self, id: &str) -> NodeIx {
+        self.node_ix(id).unwrap_or_else(|| {
+            let label = (self.default_node_label)(id);
+            self.insert_node_entry(Arc::from(id), label)
+        })
     }
 
     pub fn node(&self, id: &str) -> Option<&N> {
@@ -956,7 +1003,8 @@ where
         self.endpoint_key_adj.numeric_ordered_entry_count()
     }
 
-    fn node_indices_in_object_key_order(&self) -> impl Iterator<Item = usize> + '_ {
+    #[doc(hidden)]
+    pub fn node_indices_in_object_key_order(&self) -> impl Iterator<Item = NodeIx> + '_ {
         self.node_order.iter()
     }
 
@@ -1014,14 +1062,48 @@ where
     }
 
     pub fn edge_key_by_ix(&self, edge_ix: usize) -> Option<&EdgeKey> {
-        self.edges
-            .get(edge_ix)
-            .and_then(|e| e.as_ref())
-            .map(|e| &e.key)
+        Some(self.edges.get(edge_ix)?.as_ref()?.key(&self.nodes))
     }
 
     pub fn edges(&self) -> impl Iterator<Item = &EdgeKey> {
-        self.edges.iter().filter_map(|e| e.as_ref().map(|e| &e.key))
+        self.edges
+            .iter()
+            .flatten()
+            .map(|edge| edge.key(&self.nodes))
+    }
+
+    #[doc(hidden)]
+    pub fn edge_slots(&self) -> impl Iterator<Item = (EdgeIx, NodeIx, NodeIx, &E)> {
+        self.edges.iter().enumerate().filter_map(|(ix, edge)| {
+            let edge = edge.as_ref()?;
+            Some((ix, edge.v_ix, edge.w_ix, &edge.label))
+        })
+    }
+
+    #[doc(hidden)]
+    pub fn edge_endpoints_by_ix(&self, ix: EdgeIx) -> Option<(NodeIx, NodeIx)> {
+        let edge = self.edges.get(ix)?.as_ref()?;
+        Some((edge.v_ix, edge.w_ix))
+    }
+
+    #[doc(hidden)]
+    pub fn edge_name_by_ix(&self, ix: EdgeIx) -> Option<&EdgeName> {
+        self.edges.get(ix)?.as_ref()?.name.as_ref()
+    }
+
+    #[doc(hidden)]
+    pub fn edge_label_by_ix(&self, ix: EdgeIx) -> Option<&E> {
+        Some(&self.edges.get(ix)?.as_ref()?.label)
+    }
+
+    #[doc(hidden)]
+    pub fn edge_label_mut_by_ix(&mut self, ix: EdgeIx) -> Option<&mut E> {
+        Some(&mut self.edges.get_mut(ix)?.as_mut()?.label)
+    }
+
+    #[doc(hidden)]
+    pub fn edge_labels_mut(&mut self) -> impl Iterator<Item = &mut E> {
+        self.edges.iter_mut().flatten().map(|edge| &mut edge.label)
     }
 
     pub fn for_each_edge<F>(&self, mut f: F)
@@ -1032,7 +1114,7 @@ where
             let Some(e) = e.as_ref() else {
                 continue;
             };
-            f(&e.key, &e.label);
+            f(e.key(&self.nodes), &e.label);
         }
     }
 
@@ -1044,7 +1126,7 @@ where
             let Some(e) = e.as_ref() else {
                 continue;
             };
-            f(e.v_ix, e.w_ix, &e.key, &e.label);
+            f(e.v_ix, e.w_ix, e.key(&self.nodes), &e.label);
         }
     }
 
@@ -1056,7 +1138,7 @@ where
             let Some(e) = e.as_ref() else {
                 continue;
             };
-            f(edge_ix, e.v_ix, e.w_ix, &e.key, &e.label);
+            f(edge_ix, e.v_ix, e.w_ix, e.key(&self.nodes), &e.label);
         }
     }
 
@@ -1068,7 +1150,29 @@ where
             let Some(e) = e.as_mut() else {
                 continue;
             };
-            f(&e.key, &mut e.label);
+            let EdgeEntry {
+                key,
+                name,
+                v_ix,
+                w_ix,
+                label,
+            } = e;
+            let key = key.get_or_init(|| {
+                Box::new(EdgeKey {
+                    v: self.nodes[*v_ix]
+                        .as_ref()
+                        .expect("live edge endpoint")
+                        .id
+                        .to_string(),
+                    w: self.nodes[*w_ix]
+                        .as_ref()
+                        .expect("live edge endpoint")
+                        .id
+                        .to_string(),
+                    name: name.as_deref().map(str::to_owned),
+                })
+            });
+            f(key, label);
         }
     }
 
@@ -1113,7 +1217,8 @@ where
     pub fn edge_keys(&self) -> Vec<EdgeKey> {
         self.edges
             .iter()
-            .filter_map(|e| e.as_ref().map(|e| e.key.clone()))
+            .flatten()
+            .map(|edge| edge.owned_key(&self.nodes))
             .collect()
     }
 
@@ -1138,11 +1243,13 @@ where
             edges.push(match edge {
                 Some(EdgeEntry {
                     key,
+                    name,
                     v_ix,
                     w_ix,
                     label,
                 }) => Some(EdgeEntry {
                     key,
+                    name,
                     v_ix,
                     w_ix,
                     label: map(label)?,
@@ -1191,18 +1298,19 @@ where
                 .as_ref()
                 .expect("the node order contains only live nodes");
             if filter(&node.id) {
-                copy.set_node(node.id.clone(), node.label.clone());
+                copy.set_node_handle(node.id.clone(), node.label.clone());
             }
         }
 
         for edge in self.edges.iter().filter_map(|e| e.as_ref()) {
-            if copy.has_node(&edge.key.v) && copy.has_node(&edge.key.w) {
-                copy.set_edge_named(
-                    edge.key.v.clone(),
-                    edge.key.w.clone(),
-                    edge.key.name.clone(),
-                    Some(edge.label.clone()),
-                );
+            if let Some(v_ix) = self
+                .node_id_by_ix(edge.v_ix)
+                .and_then(|id| copy.node_ix(id))
+                && let Some(w_ix) = self
+                    .node_id_by_ix(edge.w_ix)
+                    .and_then(|id| copy.node_ix(id))
+            {
+                copy.set_edge_by_ix(v_ix, w_ix, edge.name.clone(), edge.label.clone());
             }
         }
 
@@ -1262,45 +1370,76 @@ where
     }
 
     fn set_edge_canonical(&mut self, key: EdgeKey, label: Option<E>) -> &mut Self {
-        let v = key.v.clone();
-        let w = key.w.clone();
-        self.ensure_node(v.clone());
-        self.ensure_node(w.clone());
-
-        if let Some(&idx) = self.edge_index.get(&key) {
+        let v_ix = self.ensure_node_ix(&key.v);
+        let w_ix = self.ensure_node_ix(&key.w);
+        if let Some(idx) = self.find_canonical_edge(v_ix, w_ix, key.name.as_deref()) {
             if let Some(label) = label
-                && let Some(edge) = self.edges.get_mut(idx).and_then(|e| e.as_mut())
+                && let Some(edge_label) = self.edge_label_mut_by_ix(idx)
             {
-                edge.label = label;
+                *edge_label = label;
             }
             return self;
         }
-
-        let Some(&v_ix) = self.node_index.get(&key.v) else {
-            return self;
-        };
-        let Some(&w_ix) = self.node_index.get(&key.w) else {
-            return self;
-        };
-        let v_array_index = javascript_array_index(&key.v);
-        let w_array_index = javascript_array_index(&key.w);
-
         let edge_label = label.unwrap_or_else(|| {
             (self.default_edge_label)(key.v.as_str(), key.w.as_str(), key.name.as_deref())
         });
+        self.insert_edge_entry(EdgeEntry {
+            name: key.name.as_deref().map(Arc::from),
+            key: Box::new(key).into(),
+            v_ix,
+            w_ix,
+            label: edge_label,
+        });
+        self
+    }
+
+    /// Inserts or updates an edge between live slots without making an owned public `EdgeKey`.
+    /// Missing endpoints or a named edge in a non-multigraph make this a no-op.
+    #[doc(hidden)]
+    pub fn set_edge_by_ix(
+        &mut self,
+        mut v_ix: NodeIx,
+        mut w_ix: NodeIx,
+        name: Option<EdgeName>,
+        label: E,
+    ) -> Option<EdgeIx> {
+        let (v, w) = (self.node_id_by_ix(v_ix)?, self.node_id_by_ix(w_ix)?);
+        if name.is_some() && !self.options.multigraph {
+            return None;
+        }
+        if !self.options.directed && v > w {
+            std::mem::swap(&mut v_ix, &mut w_ix);
+        }
+        if let Some(idx) = self.find_canonical_edge(v_ix, w_ix, name.as_deref()) {
+            *self
+                .edge_label_mut_by_ix(idx)
+                .expect("live edge index entry") = label;
+            return Some(idx);
+        }
+
+        Some(self.insert_edge_entry(EdgeEntry {
+            key: Default::default(),
+            name,
+            v_ix,
+            w_ix,
+            label,
+        }))
+    }
+
+    fn insert_edge_entry(&mut self, edge: EdgeEntry<E>) -> EdgeIx {
+        let (v_ix, w_ix) = (edge.v_ix, edge.w_ix);
+        let v_array_index = self.javascript_array_index_by_node_ix(v_ix);
+        let w_array_index = self.javascript_array_index_by_node_ix(w_ix);
         self.invalidate_adj();
         self.endpoint_key_adj
             .add_edge(v_ix, w_ix, v_array_index, w_array_index);
         let idx = self.edges.len();
-        self.edges.push(Some(EdgeEntry {
-            key: key.clone(),
-            v_ix,
-            w_ix,
-            label: edge_label,
-        }));
+        let hash = edge.hash();
+        self.edges.push(Some(edge));
         self.edge_len += 1;
-        self.edge_index.insert(key, idx);
-        self
+        self.edge_index
+            .insert_unique(hash, idx, |&ix| Self::hash_edge_slot(&self.edges, ix));
+        idx
     }
 
     pub fn set_path(&mut self, nodes: &[&str]) -> &mut Self {
@@ -1331,76 +1470,53 @@ where
     }
 
     pub fn has_edge(&self, v: &str, w: &str, name: Option<&str>) -> bool {
-        let view = self.edge_key_view(v, w, name);
-        self.edge_index_of_view(view).is_some()
+        self.edge_ix(v, w, name).is_some()
     }
 
     pub fn edge(&self, v: &str, w: &str, name: Option<&str>) -> Option<&E> {
-        let view = self.edge_key_view(v, w, name);
-        let idx = self.edge_index_of_view(view)?;
-        self.edges
-            .get(idx)
-            .and_then(|e| e.as_ref())
-            .map(|e| &e.label)
+        self.edge_label_by_ix(self.edge_ix(v, w, name)?)
     }
 
     pub fn edge_mut(&mut self, v: &str, w: &str, name: Option<&str>) -> Option<&mut E> {
-        let view = self.edge_key_view(v, w, name);
-        let idx = self.edge_index_of_view(view)?;
-        self.edges
-            .get_mut(idx)
-            .and_then(|e| e.as_mut())
-            .map(|e| &mut e.label)
+        self.edge_label_mut_by_ix(self.edge_ix(v, w, name)?)
     }
 
     pub fn edge_by_key(&self, key: &EdgeKey) -> Option<&E> {
-        let view = self.edge_key_view_from_key(key);
-        let idx = self.edge_index_of_view(view)?;
-        self.edges
-            .get(idx)
-            .and_then(|e| e.as_ref())
-            .map(|e| &e.label)
+        self.edge(&key.v, &key.w, key.name.as_deref())
     }
 
     pub fn edge_mut_by_key(&mut self, key: &EdgeKey) -> Option<&mut E> {
-        let view = self.edge_key_view_from_key(key);
-        let idx = self.edge_index_of_view(view)?;
-        self.edges
-            .get_mut(idx)
-            .and_then(|e| e.as_mut())
-            .map(|e| &mut e.label)
+        self.edge_mut(&key.v, &key.w, key.name.as_deref())
     }
 
-    fn remove_edge_at_index(&mut self, idx: usize) {
-        let Some(edge) = self.edges.get(idx).and_then(|e| e.as_ref()) else {
-            return;
-        };
-        let key = edge.key.clone();
-        let (v_ix, w_ix) = (edge.v_ix, edge.w_ix);
+    fn detach_edge_slot(&mut self, idx: EdgeIx) -> Option<EdgeEntry<E>> {
+        let edge = self.edges.get_mut(idx)?.take()?;
+        if let Ok(entry) = self.edge_index.find_entry(edge.hash(), |&ix| ix == idx) {
+            entry.remove();
+        }
+        self.edge_len -= 1;
+        Some(edge)
+    }
+
+    /// Removes an edge and returns its label. Trailing slots may be reused by a later insertion.
+    #[doc(hidden)]
+    pub fn take_edge_by_ix(&mut self, idx: EdgeIx) -> Option<E> {
+        let edge = self.detach_edge_slot(idx)?;
         self.invalidate_adj();
-        self.endpoint_key_adj.remove_edge(v_ix, w_ix);
-        let _ = self.edge_index.remove_entry(&key);
-        self.edges[idx] = None;
-        self.edge_len = self.edge_len.saturating_sub(1);
+        self.endpoint_key_adj.remove_edge(edge.v_ix, edge.w_ix);
         self.trim_trailing_edge_tombstones();
+        Some(edge.label)
     }
 
     pub fn remove_edge_key(&mut self, key: &EdgeKey) -> bool {
-        let view = self.edge_key_view_from_key(key);
-        let Some(idx) = self.edge_index_of_view(view) else {
-            return false;
-        };
-        self.remove_edge_at_index(idx);
-        true
+        self.remove_edge(&key.v, &key.w, key.name.as_deref())
     }
 
     pub fn remove_edge(&mut self, v: &str, w: &str, name: Option<&str>) -> bool {
-        let view = self.edge_key_view(v, w, name);
-        let Some(idx) = self.edge_index_of_view(view) else {
+        let Some(idx) = self.edge_ix(v, w, name) else {
             return false;
         };
-        self.remove_edge_at_index(idx);
-        true
+        self.take_edge_by_ix(idx).is_some()
     }
 
     pub fn remove_node(&mut self, id: &str) -> bool {
@@ -1451,15 +1567,9 @@ where
 
         // Remove incident edges.
         for edge_idx in incident_edges {
-            let Some(edge) = self.edges.get(edge_idx).and_then(|slot| slot.as_ref()) else {
-                continue;
-            };
-            let key = edge.key.clone();
-            let (v_ix, w_ix) = (edge.v_ix, edge.w_ix);
-            self.endpoint_key_adj.remove_edge(v_ix, w_ix);
-            let _ = self.edge_index.remove_entry(&key);
-            self.edges[edge_idx] = None;
-            self.edge_len = self.edge_len.saturating_sub(1);
+            if let Some(edge) = self.detach_edge_slot(edge_idx) {
+                self.endpoint_key_adj.remove_edge(edge.v_ix, edge.w_ix);
+            }
         }
 
         self.trim_trailing_edge_tombstones();
@@ -1485,28 +1595,39 @@ where
     where
         I: IntoIterator<Item = &'a str>,
     {
+        self.remove_nodes_resolving(ids, Self::node_ix)
+    }
+
+    #[doc(hidden)]
+    pub fn remove_nodes_by_ix(&mut self, slots: impl IntoIterator<Item = NodeIx>) -> usize {
+        self.remove_nodes_resolving(slots, |graph, ix| graph.node_label_by_ix(ix).map(|_| ix))
+    }
+
+    fn remove_nodes_resolving<T>(
+        &mut self,
+        nodes: impl IntoIterator<Item = T>,
+        resolve: impl Fn(&Self, T) -> Option<NodeIx>,
+    ) -> usize {
         if self.node_len == 0 {
             return 0;
         }
 
-        let mut removed_indices: HashSet<usize> = HashSet::default();
+        let mut removed_by_ix = Vec::new();
         let mut removed_order = Vec::new();
-        for id in ids {
-            let Some(&idx) = self.node_index.get(id) else {
+        for node in nodes {
+            let Some(idx) = resolve(self, node) else {
                 continue;
             };
-            if removed_indices.insert(idx) {
+            if removed_by_ix.is_empty() {
+                removed_by_ix.resize(self.nodes.len(), false);
+            }
+            if !std::mem::replace(&mut removed_by_ix[idx], true) {
                 removed_order.push(idx);
             }
         }
-        let removed_count = removed_indices.len();
+        let removed_count = removed_order.len();
         if removed_count == 0 {
             return 0;
-        }
-
-        let mut removed_by_ix = vec![false; self.nodes.len()];
-        for idx in removed_indices {
-            removed_by_ix[idx] = true;
         }
 
         if self.options.compound {
@@ -1549,11 +1670,7 @@ where
             if !should_remove {
                 continue;
             }
-            let Some(edge) = self.edges[edge_ix].take() else {
-                continue;
-            };
-            let _ = self.edge_index.remove_entry(&edge.key);
-            self.edge_len = self.edge_len.saturating_sub(1);
+            self.detach_edge_slot(edge_ix);
         }
 
         self.trim_trailing_edge_tombstones();
@@ -1588,12 +1705,16 @@ where
     }
 
     pub fn first_successor<'a>(&'a self, v: &str) -> Option<&'a str> {
+        self.node_id_by_ix(self.first_successor_by_ix(self.node_ix(v)?)?)
+    }
+
+    #[doc(hidden)]
+    pub fn first_successor_by_ix(&self, v_ix: NodeIx) -> Option<NodeIx> {
         if !self.options.directed {
-            return self.adjacent_nodes(v).into_iter().next();
+            let id = self.node_id_by_ix(v_ix)?;
+            return self.node_ix(self.adjacent_nodes(id).into_iter().next()?);
         }
-        let &v_idx = self.node_index.get(v)?;
-        let node_ix = self.endpoint_key_adj.first_successor(v_idx)?;
-        self.node_id_by_ix(node_ix)
+        self.endpoint_key_adj.first_successor(v_ix)
     }
 
     pub fn first_predecessor<'a>(&'a self, v: &str) -> Option<&'a str> {
@@ -1738,8 +1859,8 @@ where
                 let Some(e) = self.edges.get(edge_idx).and_then(|e| e.as_ref()) else {
                     continue;
                 };
-                if w.is_none_or(|w| e.key.w == w) {
-                    out.push(e.key.clone());
+                if w.is_none_or(|w| self.node_id_by_ix(e.w_ix) == Some(w)) {
+                    out.push(e.owned_key(&self.nodes));
                 }
             }
             return out;
@@ -1757,10 +1878,10 @@ where
             if let Some(w) = w {
                 let other_ix = if e.v_ix == v_ix { e.w_ix } else { e.v_ix };
                 if self.node_id_by_ix(other_ix).is_some_and(|id| id == w) {
-                    out.push(e.key.clone());
+                    out.push(e.owned_key(&self.nodes));
                 }
             } else {
-                out.push(e.key.clone());
+                out.push(e.owned_key(&self.nodes));
             }
         }
         out
@@ -1778,8 +1899,8 @@ where
                 let Some(e) = self.edges.get(edge_idx).and_then(|e| e.as_ref()) else {
                     continue;
                 };
-                if w.is_none_or(|w| e.key.v == w) {
-                    out.push(e.key.clone());
+                if w.is_none_or(|w| self.node_id_by_ix(e.v_ix) == Some(w)) {
+                    out.push(e.owned_key(&self.nodes));
                 }
             }
             return out;
@@ -1800,8 +1921,8 @@ where
                 let Some(e) = self.edges.get(edge_idx).and_then(|e| e.as_ref()) else {
                     continue;
                 };
-                if w.is_none_or(|w| e.key.w == w) {
-                    f(&e.key, &e.label);
+                if w.is_none_or(|w| self.node_id_by_ix(e.w_ix) == Some(w)) {
+                    f(e.key(&self.nodes), &e.label);
                 }
             }
             return;
@@ -1818,10 +1939,10 @@ where
             if let Some(w) = w {
                 let other_ix = if e.v_ix == v_ix { e.w_ix } else { e.v_ix };
                 if self.node_id_by_ix(other_ix).is_some_and(|id| id == w) {
-                    f(&e.key, &e.label);
+                    f(e.key(&self.nodes), &e.label);
                 }
             } else {
-                f(&e.key, &e.label);
+                f(e.key(&self.nodes), &e.label);
             }
         }
     }
@@ -1839,8 +1960,8 @@ where
                 let Some(e) = self.edges.get(edge_idx).and_then(|e| e.as_ref()) else {
                     continue;
                 };
-                if w.is_none_or(|w| e.key.v == w) {
-                    f(&e.key, &e.label);
+                if w.is_none_or(|w| self.node_id_by_ix(e.v_ix) == Some(w)) {
+                    f(e.key(&self.nodes), &e.label);
                 }
             }
             return;
@@ -1873,7 +1994,7 @@ where
             };
             debug_assert_eq!(e.v_ix, v_ix);
             if w_ix.is_none_or(|w_ix| e.w_ix == w_ix) {
-                f(e.v_ix, e.w_ix, &e.key, &e.label);
+                f(e.v_ix, e.w_ix, e.key(&self.nodes), &e.label);
             }
         }
     }
@@ -1899,15 +2020,20 @@ where
         v_ix: usize,
         position: usize,
     ) -> Option<(usize, usize, &EdgeKey, &E)> {
+        let edge_ix = self.out_edge_slot_at(v_ix, position)?;
+        let edge = self.edges.get(edge_ix)?.as_ref()?;
+        Some((edge.v_ix, edge.w_ix, edge.key(&self.nodes), &edge.label))
+    }
+
+    #[doc(hidden)]
+    pub fn out_edge_slot_at(&self, v_ix: NodeIx, position: usize) -> Option<EdgeIx> {
         if !self.options.directed {
             return None;
         }
-        let edge_ix = {
-            let cache = self.ensure_directed_edge_adj();
-            *cache.out_edges(v_ix).get(position)?
-        };
-        let edge = self.edges.get(edge_ix)?.as_ref()?;
-        Some((edge.v_ix, edge.w_ix, &edge.key, &edge.label))
+        self.ensure_directed_edge_adj()
+            .out_edges(v_ix)
+            .get(position)
+            .copied()
     }
 
     /// Visits every undirected edge incident to an indexed node without allocating edge keys.
@@ -1931,7 +2057,7 @@ where
             } else {
                 edge.v_ix
             };
-            f(v_ix, other_ix, &edge.key, &edge.label);
+            f(v_ix, other_ix, edge.key(&self.nodes), &edge.label);
         }
     }
 
@@ -1953,15 +2079,20 @@ where
         v_ix: usize,
         position: usize,
     ) -> Option<(usize, usize, &EdgeKey, &E)> {
+        let edge_ix = self.undirected_edge_slot_at(v_ix, position)?;
+        let edge = self.edges.get(edge_ix)?.as_ref()?;
+        Some((edge.v_ix, edge.w_ix, edge.key(&self.nodes), &edge.label))
+    }
+
+    #[doc(hidden)]
+    pub fn undirected_edge_slot_at(&self, v_ix: NodeIx, position: usize) -> Option<EdgeIx> {
         if self.options.directed {
             return None;
         }
-        let edge_ix = {
-            let cache = self.ensure_undirected_adj();
-            *cache.edges(v_ix).get(position)?
-        };
-        let edge = self.edges.get(edge_ix)?.as_ref()?;
-        Some((edge.v_ix, edge.w_ix, &edge.key, &edge.label))
+        self.ensure_undirected_adj()
+            .edges(v_ix)
+            .get(position)
+            .copied()
     }
 
     pub fn for_each_out_edge_entry_ix<F>(&self, v_ix: usize, w_ix: Option<usize>, mut f: F)
@@ -1978,7 +2109,7 @@ where
             };
             debug_assert_eq!(e.v_ix, v_ix);
             if w_ix.is_none_or(|w_ix| e.w_ix == w_ix) {
-                f(edge_ix, e.v_ix, e.w_ix, &e.key, &e.label);
+                f(edge_ix, e.v_ix, e.w_ix, e.key(&self.nodes), &e.label);
             }
         }
     }
@@ -2084,7 +2215,7 @@ where
             };
             debug_assert_eq!(e.w_ix, v_ix);
             if w_ix.is_none_or(|w_ix| e.v_ix == w_ix) {
-                f(e.v_ix, e.w_ix, &e.key, &e.label);
+                f(e.v_ix, e.w_ix, e.key(&self.nodes), &e.label);
             }
         }
     }
@@ -2104,15 +2235,42 @@ where
         v_ix: usize,
         position: usize,
     ) -> Option<(usize, usize, &EdgeKey, &E)> {
+        let edge_ix = self.in_edge_slot_at(v_ix, position)?;
+        let edge = self.edges.get(edge_ix)?.as_ref()?;
+        Some((edge.v_ix, edge.w_ix, edge.key(&self.nodes), &edge.label))
+    }
+
+    #[doc(hidden)]
+    pub fn in_edge_slot_at(&self, v_ix: NodeIx, position: usize) -> Option<EdgeIx> {
         if !self.options.directed {
             return None;
         }
-        let edge_ix = {
-            let cache = self.ensure_directed_edge_adj();
-            *cache.in_edges(v_ix).get(position)?
-        };
-        let edge = self.edges.get(edge_ix)?.as_ref()?;
-        Some((edge.v_ix, edge.w_ix, &edge.key, &edge.label))
+        self.ensure_directed_edge_adj()
+            .in_edges(v_ix)
+            .get(position)
+            .copied()
+    }
+
+    #[doc(hidden)]
+    pub fn for_each_outgoing_slot(&self, node: NodeIx, mut visit: impl FnMut(NodeIx, &E)) {
+        if self.options.directed {
+            for &ix in self.ensure_directed_edge_adj().out_edges(node) {
+                if let Some(edge) = self.edges[ix].as_ref() {
+                    visit(edge.w_ix, &edge.label);
+                }
+            }
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn for_each_incoming_slot(&self, node: NodeIx, mut visit: impl FnMut(NodeIx, &E)) {
+        if self.options.directed {
+            for &ix in self.ensure_directed_edge_adj().in_edges(node) {
+                if let Some(edge) = self.edges[ix].as_ref() {
+                    visit(edge.v_ix, &edge.label);
+                }
+            }
+        }
     }
 
     pub fn for_each_in_edge_entry_ix<F>(&self, v_ix: usize, w_ix: Option<usize>, mut f: F)
@@ -2129,7 +2287,7 @@ where
             };
             debug_assert_eq!(e.w_ix, v_ix);
             if w_ix.is_none_or(|w_ix| e.v_ix == w_ix) {
-                f(edge_ix, e.v_ix, e.w_ix, &e.key, &e.label);
+                f(edge_ix, e.v_ix, e.w_ix, e.key(&self.nodes), &e.label);
             }
         }
     }
@@ -2140,30 +2298,15 @@ where
         }
         let child = child.into();
         let parent = parent.into();
-        self.ensure_node(child.clone());
-        self.ensure_node(parent.clone());
-        let Some(&child_ix) = self.node_index.get(&child) else {
-            return self;
-        };
-        let Some(&parent_ix) = self.node_index.get(&parent) else {
-            return self;
-        };
-        self.set_parent_ix(child_ix, parent_ix);
-        self
+        self.set_parent_ref(&child, &parent)
     }
 
     pub fn set_parent_ref(&mut self, child: &str, parent: &str) -> &mut Self {
         if !self.options.compound {
             return self;
         }
-        self.ensure_node_ref(child);
-        self.ensure_node_ref(parent);
-        let Some(&child_ix) = self.node_index.get(child) else {
-            return self;
-        };
-        let Some(&parent_ix) = self.node_index.get(parent) else {
-            return self;
-        };
+        let child_ix = self.ensure_node_ix(child);
+        let parent_ix = self.ensure_node_ix(parent);
         self.set_parent_ix(child_ix, parent_ix);
         self
     }
@@ -2190,7 +2333,10 @@ where
         {
             return Ok(self);
         }
-        if self.would_create_parent_cycle(child_ix, parent_ix) {
+        if child_ix == parent_ix
+            || (self.child_count_by_ix(child_ix) != 0
+                && self.would_create_parent_cycle(child_ix, parent_ix))
+        {
             return Err(GraphError::ParentCycle {
                 child_ix,
                 parent_ix,
@@ -2454,12 +2600,37 @@ where
     }
 
     pub fn parent(&self, child: &str) -> Option<&str> {
+        self.node_id_by_ix(self.parent_by_ix(self.node_ix(child)?)?)
+    }
+
+    #[doc(hidden)]
+    pub fn parent_by_ix(&self, child_ix: NodeIx) -> Option<NodeIx> {
         if !self.options.compound {
             return None;
         }
-        let &child_ix = self.node_index.get(child)?;
-        let parent_ix = self.parent_ix.get(child_ix).copied().flatten()?;
-        self.node_id_by_ix(parent_ix)
+        self.parent_ix.get(child_ix).copied().flatten()
+    }
+
+    #[doc(hidden)]
+    pub fn child_slots(&self, parent_ix: Option<NodeIx>) -> impl Iterator<Item = NodeIx> + '_ {
+        let children = if self.options.compound {
+            match parent_ix {
+                Some(ix) => self.children_ix.get(ix),
+                None => Some(&self.root_children),
+            }
+        } else if parent_ix.is_none() {
+            Some(&self.node_order)
+        } else {
+            None
+        };
+        children.into_iter().flat_map(ObjectKeyOrder::iter)
+    }
+
+    #[doc(hidden)]
+    pub fn child_count_by_ix(&self, parent_ix: NodeIx) -> usize {
+        self.children_ix
+            .get(parent_ix)
+            .map_or(0, ObjectKeyOrder::len)
     }
 
     pub fn children_iter<'a>(&'a self, parent: &str) -> impl Iterator<Item = &'a str> + 'a {
@@ -2596,29 +2767,27 @@ where
     }
 
     pub fn node_edges(&self, v: &str) -> Vec<EdgeKey> {
+        let Some(node_ix) = self.node_ix(v) else {
+            return Vec::new();
+        };
         let mut out: Vec<EdgeKey> = Vec::new();
-        let mut seen: HashSet<EdgeKey> = HashSet::default();
-        for e in &self.edges {
-            let Some(e) = e.as_ref() else {
-                continue;
-            };
-            if (e.key.v == v || e.key.w == v) && seen.insert(e.key.clone()) {
-                out.push(e.key.clone());
+        for edge in self.edges.iter().flatten() {
+            if edge.v_ix == node_ix || edge.w_ix == node_ix {
+                out.push(edge.owned_key(&self.nodes));
             }
         }
         out
     }
 
     pub fn node_edges_between(&self, v: &str, w: &str) -> Vec<EdgeKey> {
+        let Some((v_ix, w_ix)) = self.node_ix(v).zip(self.node_ix(w)) else {
+            return Vec::new();
+        };
         let mut out: Vec<EdgeKey> = Vec::new();
-        let mut seen: HashSet<EdgeKey> = HashSet::default();
-        for e in &self.edges {
-            let Some(e) = e.as_ref() else {
-                continue;
-            };
-            let touches_both = (e.key.v == v && e.key.w == w) || (e.key.v == w && e.key.w == v);
-            if touches_both && seen.insert(e.key.clone()) {
-                out.push(e.key.clone());
+        for edge in self.edges.iter().flatten() {
+            let ends = (edge.v_ix, edge.w_ix);
+            if ends == (v_ix, w_ix) || ends == (w_ix, v_ix) {
+                out.push(edge.owned_key(&self.nodes));
             }
         }
         out

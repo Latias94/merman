@@ -716,15 +716,15 @@ impl<'a> BkWorkspace<'a> {
             // parallel edges therefore contribute one BK neighbor even though the slot-backed
             // scan still visits and charges every edge slot.
             let mut seen_adjacencies: HashSet<(usize, usize)> = HashSet::default();
-            g.for_each_edge_ix(|from_graph_ix, to_graph_ix, _, _| {
+            for (_, from_graph_ix, to_graph_ix, _) in g.edge_slots() {
                 let to_local = graph_to_local
                     .get(to_graph_ix)
                     .filter(|&ix| ix < node_count);
                 let Some(to_local) = to_local else {
-                    return;
+                    continue;
                 };
                 if !seen_adjacencies.insert((from_graph_ix, to_graph_ix)) {
-                    return;
+                    continue;
                 }
                 let from_local = graph_to_local
                     .get(from_graph_ix)
@@ -771,11 +771,11 @@ impl<'a> BkWorkspace<'a> {
                     predecessors[to_local].push(from_local);
                     successors[from_local].push(to_local);
                 }
-            });
+            }
         } else {
             let mut seen_neighbors: Vec<HashSet<usize>> =
                 (0..node_count).map(|_| HashSet::default()).collect();
-            g.for_each_edge_ix(|from_graph_ix, to_graph_ix, _, _| {
+            for (_, from_graph_ix, to_graph_ix, _) in g.edge_slots() {
                 for (node_graph_ix, neighbor_graph_ix) in
                     [(from_graph_ix, to_graph_ix), (to_graph_ix, from_graph_ix)]
                 {
@@ -838,7 +838,7 @@ impl<'a> BkWorkspace<'a> {
                         successors[node_local].push(neighbor_local);
                     }
                 }
-            });
+            }
         }
 
         let (predecessor_entries, successor_entries, predecessor_sort_work, successor_sort_work) =
