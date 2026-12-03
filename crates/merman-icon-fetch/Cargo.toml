@@ -25,3 +25,4 @@ url.workspace = true
 
 [dev-dependencies]
 merman-model = { workspace = true, features = ["operation-deadlines"] }
+tokio = { workspace = true, features = ["rt-multi-thread"] }

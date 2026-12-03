@@ -2,7 +2,9 @@
 
 use super::geometry::{self, Rect};
 use crate::error::{Error, Result, WorkFailure};
-use crate::graph::{Anchor, BoundsExtras, LayoutRect, Point};
+use crate::graph::{
+    Anchor, BoundsExtras, LayoutRect, Point, validate_edge_geometry, validate_node_geometry,
+};
 
 mod compound_topology;
 mod constraint_projection;
@@ -54,6 +56,8 @@ pub struct IndexedGraph {
 impl IndexedGraph {
     fn validate(&self) -> Result<()> {
         for (idx, n) in self.nodes.iter().enumerate() {
+            validate_node_geometry(n.x, n.y, n.width, n.height)?;
+            n.bounds_extras.validate()?;
             if n.parent.is_some_and(|p| p >= self.compounds.len()) {
                 return Err(crate::error::Error::MissingEndpoint {
                     edge_id: format!("node-parent:#{idx}"),
@@ -102,6 +106,7 @@ impl IndexedGraph {
         }
 
         for (idx, e) in self.edges.iter().enumerate() {
+            validate_edge_geometry(e.ideal_length, e.elasticity, e.label_width, e.label_height)?;
             if e.source >= self.nodes.len() || e.target >= self.nodes.len() {
                 return Err(crate::error::Error::MissingEndpoint {
                     edge_id: format!("#{idx}"),
@@ -225,6 +230,7 @@ pub struct IndexedLayoutResult {
     pub compound_bounds: Vec<LayoutRect>,
 }
 
+/// Lays out an indexed graph. Non-finite node or edge geometry is rejected before simulation.
 pub fn layout_indexed(
     graph: &IndexedGraph,
     opts: &IndexedFcoseOptions,

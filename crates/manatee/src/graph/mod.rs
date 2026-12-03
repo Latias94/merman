@@ -24,6 +24,8 @@ impl Graph {
         }
 
         for n in &self.nodes {
+            validate_node_geometry(n.x, n.y, n.width, n.height)?;
+            n.bounds_extras.validate()?;
             if let Some(p) = n.parent.as_deref()
                 && !compound_exists.contains(p)
             {
@@ -42,6 +44,7 @@ impl Graph {
             }
         }
         for e in &self.edges {
+            validate_edge_geometry(e.ideal_length, e.elasticity, e.label_width, e.label_height)?;
             if !node_exists.contains(e.source.as_str()) || !node_exists.contains(e.target.as_str())
             {
                 return Err(Error::MissingEndpoint {
@@ -51,6 +54,39 @@ impl Graph {
         }
         Ok(())
     }
+}
+
+pub(crate) fn validate_node_geometry(x: f64, y: f64, width: f64, height: f64) -> Result<()> {
+    if !(x.is_finite() && y.is_finite()) {
+        return Err(Error::NonFiniteInput {
+            field: "node position",
+        });
+    }
+    if !(width.is_finite() && height.is_finite()) {
+        return Err(Error::NonFiniteInput {
+            field: "node dimensions",
+        });
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_edge_geometry(
+    ideal_length: f64,
+    elasticity: f64,
+    label_width: Option<f64>,
+    label_height: Option<f64>,
+) -> Result<()> {
+    if ![ideal_length, elasticity]
+        .into_iter()
+        .chain(label_width)
+        .chain(label_height)
+        .all(f64::is_finite)
+    {
+        return Err(Error::NonFiniteInput {
+            field: "edge geometry",
+        });
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
@@ -79,6 +115,20 @@ pub struct BoundsExtras {
     pub right: f64,
     pub top: f64,
     pub bottom: f64,
+}
+
+impl BoundsExtras {
+    pub(crate) fn validate(self) -> Result<()> {
+        if ![self.left, self.right, self.top, self.bottom]
+            .into_iter()
+            .all(f64::is_finite)
+        {
+            return Err(Error::NonFiniteInput {
+                field: "node bounds extras",
+            });
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone)]

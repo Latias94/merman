@@ -108,6 +108,7 @@ class FakePreviewHost {
   activeColorThemeKind = 1;
   themeDiscovery: ThemeDiscovery = { choices: [SOURCE_THEME] };
   themeDiscoveryCalls = 0;
+  themeDiscoveryDelay: Promise<void> | undefined;
   previewLayoutFrame: Buffer | undefined;
   saveDialogDelay: Promise<void> | undefined;
   importDelay: Promise<void> | undefined;
@@ -290,8 +291,8 @@ class FakePreviewHost {
           assert.ok(document, `Unexpected document ${resource.toString()}`);
           const deferred = host.deferredDocumentOpens.get(resource.toString());
           if (deferred) {
-            await deferred.promise;
             host.deferredDocumentOpens.delete(resource.toString());
+            await deferred.promise;
           }
           return document;
         },
@@ -399,10 +400,10 @@ class FakePreviewHost {
     }
   }
 
-  deferOpenTextDocument(documentUri: vscode.Uri): () => void {
-    let release: () => void = () => {};
-    const promise = new Promise<void>((resolve) => {
-      release = resolve;
+  deferOpenTextDocument(documentUri: vscode.Uri, failure?: Error): () => void {
+    let release = () => {};
+    const promise = new Promise<void>((resolve, reject) => {
+      release = () => failure ? reject(failure) : resolve();
     });
     this.deferredDocumentOpens.set(documentUri.toString(), { promise, release });
     return release;
@@ -2414,6 +2415,193 @@ describe("preview manager", () => {
     assert.match(host.outputErrors.at(-1) ?? "", /Preview webview message failed: .*active/);
     assert.match(host.errors.at(-1) ?? "", /Merman preview action failed: .*active/);
   });
+
+  it("recovers cleanly when the preview tab closes while open() is awaiting theme discovery", async () => {
+    const host = new FakePreviewHost();
+    const { registerPreview } = loadPreviewModule(host);
+    registerPreview({
+      extensionUri: uri("file:///extension"),
+      subscriptions: host.subscriptions,
+    } as unknown as vscode.ExtensionContext);
+
+    let releaseDiscovery: () => void = () => {};
+    host.themeDiscoveryDelay = new Promise<void>((resolve) => {
+      releaseDiscovery = resolve;
+    });
+
+    try {
+      const opening = host.commands.get("merman.openPreview")?.(host.targetDocument.uri);
+      await waitUntil(() => host.panels.length === 1);
+      const firstPanel = host.panels[0]!;
+      firstPanel.dispose();
+      assert.equal(firstPanel.disposed, true);
+
+      host.themeDiscoveryDelay = undefined;
+      releaseDiscovery();
+      await opening;
+
+      await host.commands.get("merman.openPreview")?.(host.secondDocument.uri);
+      assert.equal(host.panels.length, 2);
+      const secondPanel = host.panels[1]!;
+      assert.equal(secondPanel.disposed, false);
+      await secondPanel.receive({ type: "ready" });
+      await flushPreviewWork();
+      assert.equal(lastRenderedSnapshot(secondPanel).documentUri, host.secondDocument.uri.toString());
+      assert.deepEqual(host.errors, []);
+    } finally {
+      releaseDiscovery();
+      for (const subscription of host.subscriptions) subscription.dispose();
+    }
+  });
+
+  it("does not clobber a newly opened follow preview when a disposed open() finishes later", async () => {
+    const host = new FakePreviewHost();
+    const firstPanel = await openPreviewPanel(host, host.targetDocument.uri);
+    const releaseOpenDocument = host.deferOpenTextDocument(host.secondDocument.uri);
+
+    try {
+      const disposedOpen = host.commands.get("merman.openPreview")?.(host.secondDocument.uri);
+      await flushPreviewWork();
+      firstPanel.dispose();
+      assert.equal(firstPanel.disposed, true);
+
+      await host.commands.get("merman.openPreview")?.(host.thirdDocument.uri);
+      assert.equal(host.panels.length, 2);
+      const replacementPanel = host.panels[1]!;
+      await replacementPanel.receive({ type: "ready" });
+      await flushPreviewWork();
+
+      releaseOpenDocument();
+      await disposedOpen;
+
+      assert.equal(replacementPanel.disposed, false);
+      assert.equal(lastRenderedSnapshot(replacementPanel).documentUri, host.thirdDocument.uri.toString());
+
+      await host.commands.get("merman.openPreview")?.(host.targetDocument.uri);
+      await flushPreviewWork();
+      assert.equal(host.panels.length, 2);
+      assert.equal(replacementPanel.disposed, false);
+      assert.equal(lastRenderedSnapshot(replacementPanel).documentUri, host.targetDocument.uri.toString());
+    } finally {
+      releaseOpenDocument();
+      for (const subscription of host.subscriptions) subscription.dispose();
+    }
+  });
+
+  it("preserves a locked source and the new follow panel when an older open finishes", async () => {
+    const host = new FakePreviewHost();
+    const document = textDocument(
+      "file:///workspace/diagrams.md",
+      "diagrams.md",
+      "```mermaid\nflowchart LR\n```\n\n```mermaid\nsequenceDiagram\n```",
+      "markdown",
+    );
+    host.setActiveDocument(host.secondDocument);
+    host.setActiveDocument(document);
+    const firstPanel = await openPreviewPanel(host, document.uri);
+    const releaseOpenDocument = host.deferOpenTextDocument(host.secondDocument.uri);
+
+    try {
+      await firstPanel.receive({ type: "selectSource", sourceId: "fence-2" });
+      await flushPreviewWork();
+      assert.equal(lastRenderedSnapshot(firstPanel).sourceId, "fence-2");
+      const inFlightOpen = host.commands.get("merman.openPreview")?.(host.secondDocument.uri);
+      await flushPreviewWork();
+
+      await firstPanel.receive({ type: "setLocked", locked: true });
+      firstPanel.setActive(false);
+
+      await host.commands.get("merman.openPreview")?.(host.thirdDocument.uri);
+      assert.equal(host.panels.length, 2);
+      const followPanel = host.panels[1]!;
+      await followPanel.receive({ type: "ready" });
+      await flushPreviewWork();
+
+      releaseOpenDocument();
+      await inFlightOpen;
+      await firstPanel.receive({ type: "refresh" });
+      await flushPreviewWork();
+
+      const locked = lastRenderedSnapshot(firstPanel);
+      assert.equal(firstPanel.disposed, false);
+      assert.equal(locked.documentUri, document.uri.toString());
+      assert.equal(locked.sourceId, "fence-2");
+      assert.equal(locked.locked, true);
+      assert.equal(followPanel.disposed, false);
+      assert.equal(lastRenderedSnapshot(followPanel).documentUri, host.thirdDocument.uri.toString());
+      await host.commands.get("merman.openPreview")?.(host.targetDocument.uri);
+      await flushPreviewWork();
+      assert.equal(host.panels.length, 2);
+      assert.equal(lastRenderedSnapshot(followPanel).documentUri, host.targetDocument.uri.toString());
+      assert.equal(lastRenderedSnapshot(followPanel).locked, false);
+
+      firstPanel.postedMessages.splice(0);
+      await firstPanel.receive({ type: "setLocked", locked: false });
+      await flushPreviewWork();
+      const update = firstPanel.postedMessages.find(
+        (message) => (message as { type: string }).type === "settingsUpdated",
+      ) as { snapshot: PreviewSnapshotMessagePayload } | undefined;
+      assert.ok(update);
+      assert.equal(update.snapshot.locked, false);
+      assert.equal(update.snapshot.documentUri, document.uri.toString());
+      assert.deepEqual(host.errors, []);
+    } finally {
+      releaseOpenDocument();
+      for (const subscription of host.subscriptions) subscription.dispose();
+    }
+  });
+
+  for (const supersededBy of ["panel close", "new open"] as const) {
+    it(`ignores an openTextDocument rejection after ${supersededBy}`, async () => {
+      const host = new FakePreviewHost();
+      const panel = await openPreviewPanel(host);
+      const rejectOpen = host.deferOpenTextDocument(host.secondDocument.uri, new Error("document unavailable"));
+      const opening = host.commands.get("merman.openPreview")?.(host.secondDocument.uri);
+      try {
+        if (supersededBy === "panel close") {
+          panel.dispose();
+        }
+        await host.commands.get("merman.openPreview")?.(host.thirdDocument.uri);
+        rejectOpen();
+        await opening;
+        const activePanel = host.panels.at(-1)!;
+        await activePanel.receive({ type: "ready" });
+        await flushPreviewWork();
+        assert.equal(lastRenderedSnapshot(activePanel).documentUri, host.thirdDocument.uri.toString());
+        assert.deepEqual(host.errors, []);
+      } finally {
+        rejectOpen();
+        for (const subscription of host.subscriptions) subscription.dispose();
+      }
+    });
+  }
+
+  it("recovers from a transient ready drain failure on a webview refresh", async () => {
+    const host = new FakePreviewHost();
+    const { registerPreview } = loadPreviewModule(host);
+    registerPreview({ extensionUri: uri("file:///extension"), subscriptions: host.subscriptions } as unknown as vscode.ExtensionContext);
+    try {
+      await host.commands.get("merman.openPreview")?.(host.targetDocument.uri);
+      await flushPreviewWork();
+      const panel = host.panels[0]!;
+      const postMessage = panel.webview.postMessage;
+      let attempts = 0;
+      panel.webview.postMessage = async (message) => ++attempts === 2 ? false : postMessage(message);
+
+      await panel.receive({ type: "ready" });
+      await waitUntil(() => host.errors.length > 0);
+      assert.deepEqual(host.errors, ["Merman preview action failed: Preview webview did not accept the message."]);
+      assert.equal(attempts, 2);
+      const renderCount = host.renderCalls.length;
+      await panel.receive({ type: "refresh" });
+      await flushPreviewWork();
+      assert.equal(host.renderCalls.length, renderCount + 1);
+      assert.equal(lastRenderedSnapshot(panel).documentUri, host.targetDocument.uri.toString());
+      assert.equal(host.errors.length, 1);
+    } finally {
+      for (const subscription of host.subscriptions) subscription.dispose();
+    }
+  });
 });
 
 function loadPreviewModule(
@@ -2433,7 +2621,11 @@ function loadPreviewModule(
     }
     if (request === "./theme-runtime.js") {
       return {
-        discoverThemes: async () => { host.themeDiscoveryCalls += 1; return host.themeDiscovery; },
+        discoverThemes: async () => {
+          host.themeDiscoveryCalls += 1;
+          await host.themeDiscoveryDelay;
+          return host.themeDiscovery;
+        },
         checkThemeFile: async (_context: unknown, resource: { toString(): string }) => {
           host.themeFiles.push(resource.toString());
           const candidate = host.themeRecipes.get(resource.toString()) ?? host.imported;

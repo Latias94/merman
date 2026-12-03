@@ -1,7 +1,7 @@
 //! Deferred symbol resolution; implicit endpoints are created only after declarations.
 use super::parse::{Draft, Entity, Property};
 use super::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 type PResult<T> = std::result::Result<T, ParseIssue>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,11 +49,95 @@ fn conflict(id: &str, issue: &str, span: SourceSpan, previous: SourceSpan) -> Pa
         span,
     )
 }
-fn unique(values: &mut Vec<String>, additions: &[String]) {
-    for value in additions {
-        if !values.contains(value) {
-            values.push(value.clone());
+#[derive(Default)]
+struct ClassReplay<'a> {
+    seen: HashMap<&'a str, HashSet<String>>,
+    budget: ExpansionBudget,
+    index_budget: ExpansionBudget,
+    lookup_budget: ExpansionBudget,
+}
+
+impl<'a> ClassReplay<'a> {
+    fn admit_inline(&mut self, entity: &Entity, control: &OperationControl) -> PResult<()> {
+        for (index, class) in entity.classes.iter().enumerate() {
+            if index.is_multiple_of(128) {
+                checkpoint(control, entity.span)?;
+            }
+            self.budget
+                .admit(1, class.len(), "Usecase style expansion", entity.span)?;
         }
+        Ok(())
+    }
+
+    fn assignment_names(
+        &mut self,
+        classes: &'a [String],
+        span: SourceSpan,
+        control: &OperationControl,
+    ) -> PResult<Vec<&'a String>> {
+        let mut seen = HashSet::new();
+        let mut names = Vec::new();
+        for (index, class) in classes.iter().enumerate() {
+            if index.is_multiple_of(128) {
+                checkpoint(control, span)?;
+            }
+            if !seen.contains(class) {
+                self.admit_lookups(1, span)?;
+                seen.insert(class);
+                names.push(class);
+            }
+        }
+        Ok(names)
+    }
+
+    fn admit_lookups(&mut self, count: usize, span: SourceSpan) -> PResult<()> {
+        self.lookup_budget
+            .admit(count, 0, "Usecase class assignment lookups", span)
+    }
+
+    fn unique(
+        &mut self,
+        id: &'a str,
+        values: &mut Vec<String>,
+        additions: impl IntoIterator<Item = &'a String>,
+        span: SourceSpan,
+        control: &OperationControl,
+    ) -> PResult<()> {
+        let seen = match self.seen.entry(id) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let mut seen = HashSet::new();
+                for (index, value) in values.iter().enumerate() {
+                    if index.is_multiple_of(128) {
+                        checkpoint(control, span)?;
+                    }
+                    if !seen.contains(value) {
+                        self.index_budget.admit(
+                            1,
+                            value.len(),
+                            "Usecase class membership index",
+                            span,
+                        )?;
+                        seen.insert(value.clone());
+                    }
+                }
+                entry.insert(seen)
+            }
+        };
+        for (index, value) in additions.into_iter().enumerate() {
+            if index.is_multiple_of(128) {
+                checkpoint(control, span)?;
+            }
+            if !seen.contains(value) {
+                self.budget
+                    .admit(1, value.len(), "Usecase style expansion", span)?;
+                self.index_budget
+                    .admit(1, value.len(), "Usecase class membership index", span)?;
+                seen.insert(value.clone());
+                values.push(value.clone());
+            }
+        }
+        Ok(())
     }
 }
 fn kind(entity: &Entity) -> Kind {
@@ -172,7 +256,12 @@ fn metadata(state: &mut State, properties: &[Property], replace: bool) -> PResul
     }
     Ok(())
 }
-fn collect(state: &mut State, entity: &Entity) -> PResult<()> {
+fn collect<'a>(
+    state: &mut State,
+    entity: &'a Entity,
+    classes: &mut ClassReplay<'a>,
+    control: &OperationControl,
+) -> PResult<()> {
     if state.entity.label.text != entity.label.text || state.entity.label.kind != entity.label.kind
     {
         return Err(conflict(
@@ -220,7 +309,15 @@ fn collect(state: &mut State, entity: &Entity) -> PResult<()> {
     if state.entity.stereotype.is_none() {
         state.entity.stereotype.clone_from(&entity.stereotype);
     }
-    unique(&mut state.entity.classes, &entity.classes);
+    if !entity.classes.is_empty() {
+        classes.unique(
+            &entity.id,
+            &mut state.entity.classes,
+            &entity.classes,
+            entity.span,
+            control,
+        )?;
+    }
     metadata(state, &entity.metadata, false)
 }
 
@@ -233,6 +330,7 @@ fn build(
     let mut elements = HashMap::<String, State>::new();
     let mut boundaries = Vec::<UsecaseBoundary>::new();
     let mut boundary_index = HashMap::<String, usize>::new();
+    let mut class_replay = ClassReplay::default();
     let mut first = HashMap::<String, usize>::new();
     let mut record_first = |id: &str, offset: usize| {
         first
@@ -296,10 +394,13 @@ fn build(
                     true,
                 )?;
                 if let Some(state) = elements.get_mut(&entity.id) {
-                    collect(state, entity)?;
+                    collect(state, entity, &mut class_replay, control)?;
                 } else {
+                    class_replay.admit_inline(entity, control)?;
                     let mut state = State {
-                        entity: entity.clone(),
+                        entity: entity
+                            .clone_controlled(control)
+                            .map_err(|_| ParseIssue::new("Operation cancelled", entity.span))?,
                         actor_type: None,
                         icon: None,
                         business: None,
@@ -330,8 +431,17 @@ fn build(
                             symbols[&entity.id].span,
                         ));
                     }
-                    unique(&mut boundary.classes, &entity.classes);
+                    if !entity.classes.is_empty() {
+                        class_replay.unique(
+                            &entity.id,
+                            &mut boundary.classes,
+                            &entity.classes,
+                            entity.span,
+                            control,
+                        )?;
+                    }
                 } else {
+                    class_replay.admit_inline(entity, control)?;
                     boundary_index.insert(entity.id.clone(), boundaries.len());
                     boundaries.push(UsecaseBoundary {
                         id: entity.id.clone(),
@@ -339,7 +449,9 @@ fn build(
                         label_type: entity.label.kind,
                         members: Vec::new(),
                         package: false,
-                        classes: entity.classes.clone(),
+                        classes: entity
+                            .clone_classes(control)
+                            .map_err(|_| ParseIssue::new("Operation cancelled", entity.span))?,
                         styles: Vec::new(),
                     });
                 }
@@ -392,7 +504,9 @@ fn build(
                         generated: endpoint.generated,
                     },
                 );
-                let mut entity = endpoint.clone();
+                let mut entity = endpoint
+                    .clone_controlled(control)
+                    .map_err(|_| ParseIssue::new("Operation cancelled", endpoint.span))?;
                 entity.shape = Some(UsecaseNodeKind::UseCaseEllipse);
                 elements.insert(
                     endpoint.id.clone(),
@@ -612,7 +726,9 @@ fn build(
         });
     }
     // Membership follows declarations, not hash order or first relationship references.
+    let mut members = HashSet::new();
     for entity in &draft.entities {
+        checkpoint(control, entity.span)?;
         if let Some(parent) = &entity.parent {
             let Some(index) = boundary_index.get(parent).copied() else {
                 return Err(ParseIssue::new(
@@ -620,10 +736,9 @@ fn build(
                     entity.span,
                 ));
             };
-            unique(
-                &mut boundaries[index].members,
-                std::slice::from_ref(&entity.id),
-            );
+            if members.insert((index, &entity.id)) {
+                boundaries[index].members.push(entity.id.clone());
+            }
         }
     }
     boundaries.sort_by_key(|boundary| first.get(&boundary.id).copied().unwrap_or(0));
@@ -654,15 +769,37 @@ fn build(
             label_type: note.label.kind,
         });
     }
-    let mut class_defs = Vec::<UsecaseClassDef>::new();
-    let mut classes = HashMap::<String, usize>::new();
+    let mut definitions = Vec::new();
+    let mut classes = HashMap::<&str, usize>::new();
     for definition in &draft.class_defs {
-        if let Some(index) = classes.get(&definition.id).copied() {
-            class_defs[index].styles.clone_from(&definition.styles);
-        } else {
-            classes.insert(definition.id.clone(), class_defs.len());
-            class_defs.push(definition.clone());
+        for (id, span) in &definition.names {
+            checkpoint(control, *span)?;
+            if let Some(index) = classes.get(id.as_str()).copied() {
+                definitions[index] = (id, *span, &definition.styles);
+            } else {
+                class_replay
+                    .budget
+                    .admit(1, id.len(), "Usecase style expansion", *span)?;
+                classes.insert(id, definitions.len());
+                definitions.push((id, *span, &definition.styles));
+            }
         }
+    }
+    let mut class_defs = Vec::with_capacity(definitions.len());
+    for (id, span, styles) in definitions {
+        checkpoint(control, span)?;
+        let mut retained = Vec::new();
+        append_styles(
+            &mut class_replay.budget,
+            &mut retained,
+            styles,
+            span,
+            control,
+        )?;
+        class_defs.push(UsecaseClassDef {
+            id: id.clone(),
+            styles: retained,
+        });
     }
     let mut model = UsecaseDiagramModel {
         direction: draft.direction.clone().unwrap_or_else(|| "LR".to_string()),
@@ -679,19 +816,58 @@ fn build(
     // Separate symbol and target maps keep anonymous edges out of class/style resolution.
     let targets = target_index(&model);
     for assignment in &draft.classes {
+        let mut targets_seen = HashSet::new();
+        let mut names: Option<Vec<_>> = None;
         for (id, span) in &assignment.targets {
             checkpoint(control, *span)?;
-            let (classes, _) = stylable(&mut model, &targets, id, *span)?;
-            unique(classes, &assignment.classes);
+            if targets_seen.insert(id) {
+                let (classes, _) = stylable(&mut model, &targets, id, *span)?;
+                let names = match &mut names {
+                    Some(names) => {
+                        class_replay.admit_lookups(names.len(), *span)?;
+                        names
+                    }
+                    None => names.insert(class_replay.assignment_names(
+                        &assignment.classes,
+                        *span,
+                        control,
+                    )?),
+                };
+                class_replay.unique(id, classes, names.iter().copied(), *span, control)?;
+            }
         }
     }
     for assignment in &draft.styles {
         checkpoint(control, assignment.span)?;
         let (_, styles) = stylable(&mut model, &targets, &assignment.target, assignment.span)?;
-        styles.extend(assignment.styles.iter().cloned());
+        append_styles(
+            &mut class_replay.budget,
+            styles,
+            &assignment.styles,
+            assignment.span,
+            control,
+        )?;
     }
     Ok(model)
 }
+
+fn append_styles(
+    budget: &mut ExpansionBudget,
+    target: &mut Vec<String>,
+    styles: &[String],
+    span: SourceSpan,
+    control: &OperationControl,
+) -> PResult<()> {
+    for (index, style) in styles.iter().enumerate() {
+        if index.is_multiple_of(128) {
+            checkpoint(control, span)?;
+        }
+        budget.admit(1, style.len(), "Usecase style expansion", span)?;
+        target.push(style.clone());
+    }
+    Ok(())
+}
+
 fn target_index(model: &UsecaseDiagramModel) -> HashMap<String, (Kind, usize)> {
     let mut targets: HashMap<_, _> = model
         .nodes
@@ -753,4 +929,189 @@ fn stylable<'a>(
             (&mut edge.classes, &mut edge.styles)
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fmt::Write as _;
+
+    fn parse(source: &str) -> PResult<UsecaseDiagramModel> {
+        parse_usecase_source_controlled(source, None, &OperationControl::new()).unwrap()
+    }
+
+    #[test]
+    fn repeated_class_definitions_keep_first_position_and_last_styles() {
+        let styles = format!("fill:{}", "x".repeat(50_000));
+        let source = format!(
+            "usecase-beta\nclassDef b,a,{}b {styles}\nclassDef a color:red\n",
+            "a,".repeat(25_000)
+        );
+        let model = parse(&source).unwrap();
+        assert_eq!(model.class_defs.len(), 2);
+        assert_eq!(model.class_defs[0].id, "b");
+        assert_eq!(model.class_defs[0].styles, [styles]);
+        assert_eq!(model.class_defs[1].id, "a");
+        assert_eq!(model.class_defs[1].styles, ["color:red"]);
+    }
+
+    #[test]
+    fn class_definitions_and_cartesian_assignments_hit_pre_admission_budget() {
+        let ids = (0..600)
+            .map(|index| format!("N{index}"))
+            .collect::<Vec<_>>();
+        let targets = ids.join(",");
+        let source = format!(
+            "usecase-beta\nclassDef {targets} fill:{}\n",
+            "x".repeat(50_000)
+        );
+        let issue = parse(&source).unwrap_err();
+        assert!(issue.message.contains("16777216 UTF-8 bytes"), "{issue:?}");
+
+        let mut source = String::from("usecase-beta\n");
+        for id in &ids {
+            writeln!(source, "{id}(\"Use case\")").unwrap();
+        }
+        writeln!(source, "class {targets} {targets}").unwrap();
+        let issue = parse(&source).unwrap_err();
+        assert!(issue.message.contains("200000 items"), "{issue:?}");
+    }
+
+    #[test]
+    fn repeated_class_assignments_spend_lookup_budget_without_growing_output() {
+        let mut source = String::from("usecase-beta\n");
+        let targets: Vec<_> = (0..400).map(|index| format!("N{index}")).collect();
+        let names: Vec<_> = (0..100).map(|index| format!("c{index}")).collect();
+        for id in &targets {
+            writeln!(source, "{id}(\"Use case\")").unwrap();
+        }
+        let assignment = format!("class N0,{} c0,{}\n", targets.join(","), names.join(","));
+        source.push_str(&assignment.repeat(5));
+        let model = parse(&source).unwrap();
+        assert!(model.nodes.iter().all(|node| node.classes == names));
+
+        let next_statement = source.len();
+        source.push_str(&assignment);
+        let issue = parse(&source).unwrap_err();
+        assert!(
+            issue.message.contains("class assignment lookups"),
+            "{issue:?}"
+        );
+        assert!(issue.message.contains("200000 items"), "{issue:?}");
+        assert!(issue.span.start >= next_statement);
+    }
+
+    #[test]
+    fn boundary_parent_copies_hit_the_diagram_byte_budget() {
+        let parent = "S".repeat(64 * 1024);
+        let mut source = format!("usecase-beta\nsystemBoundary {parent}\n");
+        for index in 0..257 {
+            writeln!(source, "N{index}(\"Use case\")").unwrap();
+        }
+        source.push_str("end\n");
+        let issue = parse(&source).unwrap_err();
+        assert!(issue.message.contains("boundary expansion"), "{issue:?}");
+        assert!(issue.message.contains("16777216 UTF-8 bytes"), "{issue:?}");
+        assert_eq!(&source[issue.span.start..issue.span.end], "N256");
+    }
+
+    #[test]
+    fn inline_class_budget_counts_duplicate_suffixes() {
+        let model = parse("usecase-beta\nA(\"Use case\"):::x,x\nclass A x,y,y\n").unwrap();
+        assert_eq!(model.nodes[0].classes, ["x", "x", "y"]);
+
+        let source = format!(
+            "usecase-beta\nA(\"Use case\"):::{}x\n",
+            "x,".repeat(200_000)
+        );
+        let issue = parse(&source).unwrap_err();
+        assert!(
+            issue.message.contains("inline class expansion"),
+            "{issue:?}"
+        );
+        assert!(issue.message.contains("200000 items"), "{issue:?}");
+    }
+
+    #[test]
+    fn first_inline_classes_share_the_retained_style_budget() {
+        let mut source = format!(
+            "usecase-beta\nA(\"Use case\"):::{}x\n",
+            "x,".repeat(ExpansionBudget::MAX_ITEMS - 1)
+        );
+        let model = parse(&source).unwrap();
+        assert_eq!(model.nodes[0].classes.len(), ExpansionBudget::MAX_ITEMS);
+
+        let statement_start = source.len();
+        source.push_str("style A fill:red\n");
+        let issue = parse(&source).unwrap_err();
+        assert!(
+            issue.message.contains("Usecase style expansion"),
+            "{issue:?}"
+        );
+        assert!(issue.message.contains("200000 items"), "{issue:?}");
+        assert_eq!(issue.span.start, statement_start + "style ".len());
+    }
+
+    #[test]
+    fn distinct_class_names_are_admitted_before_finishing_deduplication() {
+        let classes: Vec<_> = (0..512).map(|index| format!("c{index}")).collect();
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(1);
+        let mut replay = ClassReplay::default();
+        let span = SourceSpan::new(0, 0);
+        replay
+            .admit_lookups(ExpansionBudget::MAX_ITEMS - 1, span)
+            .unwrap();
+        let issue = replay
+            .assignment_names(&classes, span, &control)
+            .unwrap_err();
+        assert!(
+            issue.message.contains("class assignment lookups"),
+            "{issue:?}"
+        );
+        assert_eq!(replay.lookup_budget.items, ExpansionBudget::MAX_ITEMS);
+    }
+
+    #[test]
+    fn large_boundary_and_class_assignment_keep_first_seen_order() {
+        let ids = (0..20_000)
+            .map(|index| format!("N{index}"))
+            .collect::<Vec<_>>();
+        let mut source = String::from("usecase-beta\nsystemBoundary S\n");
+        for id in &ids {
+            writeln!(source, "{id}(\"Use case\")").unwrap();
+        }
+        source.push_str("N0(\"Use case\")\nend\n");
+        writeln!(
+            source,
+            "class N0,N0 first,{},first\nclass N0 N0,last,N0",
+            ids.join(",")
+        )
+        .unwrap();
+        let model = parse(&source).unwrap();
+        assert_eq!(model.boundaries[0].members, ids);
+        let classes = &model.nodes[0].classes;
+        assert_eq!(classes.first().unwrap(), "first");
+        assert_eq!(classes[1..classes.len() - 1], ids);
+        assert_eq!(classes.last().unwrap(), "last");
+    }
+
+    #[test]
+    fn class_replay_observes_cancellation_inside_deduplication() {
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(3);
+        let additions = (0..4096)
+            .map(|index| format!("Class{index}"))
+            .collect::<Vec<_>>();
+        let mut classes = Vec::new();
+        let result = ClassReplay::default().unique(
+            "target",
+            &mut classes,
+            &additions,
+            SourceSpan::new(0, 0),
+            &control,
+        );
+        assert!(result.is_err());
+        assert_eq!(classes.len(), 384);
+    }
 }

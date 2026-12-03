@@ -8,8 +8,9 @@ use merman_model::families::c4::{
     C4Shape, C4Text, parse_integer_prefix,
 };
 use serde_json::{Map, Value, json};
-use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::borrow::{Borrow, Cow};
+use std::collections::{BTreeSet, HashMap, HashSet, hash_map::Entry};
+use std::hash::Hash;
 
 #[derive(Debug, Default)]
 pub(super) struct C4Db {
@@ -20,15 +21,80 @@ pub(super) struct C4Db {
 
     root: C4Boundary,
     boundaries: Vec<Scoped<C4Boundary>>,
+    boundary_aliases: FirstIndex<String>,
     shapes: Vec<Scoped<C4Shape>>,
+    shape_aliases: FirstIndex<String>,
 
     rels: Vec<C4RelationRecord>,
+    relation_endpoints: FirstIndex<(String, String)>,
 
     c4_shape_in_row: f64,
     c4_boundary_in_row: f64,
     pub(super) row_preferences: C4RowPreferences,
 }
 
+#[derive(Debug, Default)]
+struct FirstIndex<Key>(HashMap<Key, MatchingSlots>);
+
+#[derive(Debug)]
+struct MatchingSlots {
+    first: usize,
+    later: BTreeSet<usize>,
+}
+
+impl<Key: Eq + Hash> FirstIndex<Key> {
+    fn first<Query: Eq + Hash + ?Sized>(&self, key: &Query) -> Option<usize>
+    where
+        Key: Borrow<Query>,
+    {
+        self.0.get(key).map(|slots| slots.first)
+    }
+
+    fn insert(&mut self, key: Key, index: usize) {
+        match self.0.entry(key) {
+            Entry::Vacant(entry) => {
+                entry.insert(MatchingSlots {
+                    first: index,
+                    later: BTreeSet::new(),
+                });
+            }
+            Entry::Occupied(mut entry) => {
+                let slots = entry.get_mut();
+                if index < slots.first {
+                    slots
+                        .later
+                        .insert(std::mem::replace(&mut slots.first, index));
+                } else if index > slots.first {
+                    slots.later.insert(index);
+                }
+            }
+        }
+    }
+
+    fn remove<Query: Eq + Hash + ?Sized>(&mut self, key: &Query, index: usize)
+    where
+        Key: Borrow<Query>,
+    {
+        if let Some(slots) = self.0.get_mut(key) {
+            if index != slots.first {
+                slots.later.remove(&index);
+            } else if let Some(next) = slots.later.pop_first() {
+                slots.first = next;
+            } else {
+                self.0.remove(key);
+            }
+        }
+    }
+}
+
+impl FirstIndex<String> {
+    fn update_alias(&mut self, index: usize, previous: &str, current: &str) {
+        if current != previous {
+            self.remove(previous, index);
+            self.insert(current.to_owned(), index);
+        }
+    }
+}
 #[derive(Debug, Default)]
 struct Scoped<T> {
     value: T,
@@ -128,36 +194,15 @@ impl C4Db {
         }
     }
 
-    fn ensure_shape(&mut self, alias: &str) -> &mut Scoped<C4Shape> {
-        if let Some(index) = self
-            .shapes
-            .iter()
-            .position(|shape| shape.value.alias == alias)
-        {
-            return &mut self.shapes[index];
-        }
-        self.shapes.push(Scoped {
-            value: C4Shape {
-                alias: alias.to_string(),
-                ..Default::default()
-            },
-            ..Default::default()
-        });
-        self.shapes.last_mut().expect("shape was just inserted")
-    }
-
-    fn ensure_boundary(&mut self, alias: &str) -> usize {
-        if let Some(index) = self
-            .boundaries
-            .iter()
-            .position(|boundary| boundary.value.alias == alias)
-        {
+    fn ensure_shape(&mut self, alias: &str) -> usize {
+        if let Some(index) = self.shape_aliases.first(alias) {
             return index;
         }
-        let index = self.boundaries.len();
-        self.boundaries.push(Scoped {
-            value: C4Boundary {
-                alias: alias.to_string(),
+        let index = self.shapes.len();
+        self.shape_aliases.insert(alias.to_owned(), index);
+        self.shapes.push(Scoped {
+            value: C4Shape {
+                alias: alias.to_owned(),
                 ..Default::default()
             },
             ..Default::default()
@@ -165,19 +210,37 @@ impl C4Db {
         index
     }
 
-    fn ensure_relation(&mut self, from: &str, to: &str) -> (&mut C4RelationRecord, bool) {
-        if let Some(index) = self
-            .rels
-            .iter()
-            .position(|rel| rel.matches_endpoints(from, to))
-        {
-            return (&mut self.rels[index], true);
+    fn ensure_boundary(&mut self, alias: &str) -> usize {
+        if let Some(index) = self.boundary_aliases.first(alias) {
+            return index;
         }
-        self.rels.push(C4RelationRecord::default());
-        (
-            self.rels.last_mut().expect("relation was just inserted"),
-            false,
-        )
+        let index = self.boundaries.len();
+        self.boundary_aliases.insert(alias.to_owned(), index);
+        self.boundaries.push(Scoped {
+            value: C4Boundary {
+                alias: alias.to_owned(),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        index
+    }
+
+    fn index_relation(&mut self, index: usize, previous: (String, String), existed: bool) {
+        let current = self.rels[index].endpoints();
+        if current == Some((previous.0.as_str(), previous.1.as_str())) {
+            if !existed {
+                self.relation_endpoints.insert(previous, index);
+            }
+            return;
+        }
+        if existed {
+            self.relation_endpoints.remove(&previous, index);
+        }
+        if let Some((from, to)) = current {
+            self.relation_endpoints
+                .insert((from.to_owned(), to.to_owned()), index);
+        }
     }
 
     pub(super) fn set_c4_type(&mut self, raw: &str, config: &MermaidConfig) {
@@ -207,7 +270,8 @@ impl C4Db {
         let label = c4_arg_value_or_empty(args.get(1));
 
         let wrap_enabled = self.wrap_enabled;
-        let obj = self.ensure_shape(&alias);
+        let index = self.ensure_shape(&alias);
+        let obj = &mut self.shapes[index];
         obj.assign("label", wrap_text(label));
         assign_text_argument(obj, "descr", args.get(2), "");
         assign_optional_argument(obj, "sprite", args.get(3));
@@ -216,6 +280,8 @@ impl C4Db {
         obj.assign("typeC4Shape", wrap_text(json!(type_c4_shape)));
         obj.parent = BoundaryParent::from_scope(parent_boundary);
         obj.assign("wrap", json!(wrap_enabled));
+        self.shape_aliases
+            .update_alias(index, &alias, &obj.value.alias);
         Ok(())
     }
 
@@ -229,7 +295,8 @@ impl C4Db {
         let label = c4_arg_value_or_empty(args.get(1));
 
         let wrap_enabled = self.wrap_enabled;
-        let obj = self.ensure_shape(&alias);
+        let index = self.ensure_shape(&alias);
+        let obj = &mut self.shapes[index];
         obj.assign("label", wrap_text(label));
         assign_text_argument(obj, "techn", args.get(2), "");
         assign_text_argument(obj, "descr", args.get(3), "");
@@ -239,6 +306,8 @@ impl C4Db {
         obj.assign("wrap", json!(wrap_enabled));
         obj.assign("typeC4Shape", wrap_text(json!(type_c4_shape)));
         obj.parent = BoundaryParent::from_scope(parent_boundary);
+        self.shape_aliases
+            .update_alias(index, &alias, &obj.value.alias);
         Ok(())
     }
 
@@ -271,6 +340,8 @@ impl C4Db {
         obj.parent = BoundaryParent::from_scope(parent_boundary);
         obj.assign("wrap", json!(wrap_enabled));
 
+        self.boundary_aliases
+            .update_alias(index, &alias, &obj.value.alias);
         Ok(index.to_string())
     }
 
@@ -292,6 +363,8 @@ impl C4Db {
         obj.parent = BoundaryParent::from_scope(parent_boundary);
         obj.assign("wrap", json!(wrap_enabled));
 
+        self.boundary_aliases
+            .update_alias(index, &alias, &obj.value.alias);
         Ok(index.to_string())
     }
 
@@ -318,6 +391,8 @@ impl C4Db {
         obj.parent = BoundaryParent::from_scope(parent_boundary);
         obj.assign("wrap", json!(wrap_enabled));
 
+        self.boundary_aliases
+            .update_alias(index, &alias, &obj.value.alias);
         Ok(index.to_string())
     }
 
@@ -329,12 +404,18 @@ impl C4Db {
             return Ok(false);
         };
 
-        let wrap_enabled = self.wrap_enabled;
-        let (rel, overwritten) = self.ensure_relation(&from, &to);
+        let key = (from, to);
+        let existing = self.relation_endpoints.first(&key);
+        let index = existing.unwrap_or_else(|| {
+            let index = self.rels.len();
+            self.rels.push(C4RelationRecord::default());
+            index
+        });
+        let rel = &mut self.rels[index];
 
         rel.assign("type", json!(rel_type));
-        rel.assign("from", json!(from));
-        rel.assign("to", json!(to));
+        rel.assign("from", json!(key.0));
+        rel.assign("to", json!(key.1));
         rel.assign("label", wrap_text(label));
 
         assign_text_argument(rel, "techn", args.get(3), "");
@@ -343,8 +424,9 @@ impl C4Db {
         assign_optional_argument(rel, "sprite", args.get(5));
         assign_optional_argument(rel, "tags", args.get(6));
         assign_optional_argument(rel, "link", args.get(7));
-        rel.assign("wrap", json!(wrap_enabled));
-        Ok(overwritten)
+        rel.assign("wrap", json!(self.wrap_enabled));
+        self.index_relation(index, key, existing.is_some());
+        Ok(existing.is_some())
     }
 
     pub(super) fn update_el_style(&mut self, args: &[C4Arg]) -> C4Result<()> {
@@ -353,11 +435,7 @@ impl C4Db {
             .filter_map(|(key, value)| (key == "parentBoundary").then_some(value))
             .last()
             .map(|name| {
-                if let Some(index) = self
-                    .boundaries
-                    .iter()
-                    .position(|boundary| boundary.value.alias == name)
-                {
+                if let Some(index) = self.boundary_aliases.first(name) {
                     BoundaryParent::Record(index)
                 } else if self.root.alias == name {
                     BoundaryParent::Root
@@ -365,28 +443,24 @@ impl C4Db {
                     BoundaryParent::Named(name.to_owned())
                 }
             });
-        let parent_slot = if let Some(target) = self
-            .shapes
-            .iter_mut()
-            .find(|element| element.value.alias == element_name)
-        {
+        if let Some(index) = self.shape_aliases.first(&element_name) {
+            let target = &mut self.shapes[index];
             apply_element_style_arguments(target, args);
-            Some(&mut target.parent)
-        } else if let Some(target) = self
-            .boundaries
-            .iter_mut()
-            .find(|element| element.value.alias == element_name)
-        {
-            apply_element_style_arguments(target, args);
-            Some(&mut target.parent)
-        } else {
-            if self.root.alias == element_name {
-                apply_element_style_arguments(&mut self.root, args);
+            if let Some(parent) = parent {
+                target.parent = parent;
             }
-            None
-        };
-        if let (Some(slot), Some(parent)) = (parent_slot, parent) {
-            *slot = parent;
+            self.shape_aliases
+                .update_alias(index, &element_name, &target.value.alias);
+        } else if let Some(index) = self.boundary_aliases.first(&element_name) {
+            let target = &mut self.boundaries[index];
+            apply_element_style_arguments(target, args);
+            if let Some(parent) = parent {
+                target.parent = parent;
+            }
+            self.boundary_aliases
+                .update_alias(index, &element_name, &target.value.alias);
+        } else if self.root.alias == element_name {
+            apply_element_style_arguments(&mut self.root, args);
         }
         Ok(())
     }
@@ -395,18 +469,17 @@ impl C4Db {
         let from = positional_arg_to_string(args.first())?;
         let to = positional_arg_to_string(args.get(1))?;
 
-        let Some(target) = self
-            .rels
-            .iter_mut()
-            .find(|rel| rel.matches_endpoints(&from, &to))
-        else {
+        let key = (from, to);
+        let Some(index) = self.relation_endpoints.first(&key) else {
             return Ok(());
         };
+        let target = &mut self.rels[index];
 
         apply_relation_style_argument(target, "textColor", args.get(2));
         apply_relation_style_argument(target, "lineColor", args.get(3));
         apply_relation_style_argument(target, "offsetX", args.get(4));
         apply_relation_style_argument(target, "offsetY", args.get(5));
+        self.index_relation(index, key, true);
         Ok(())
     }
 
@@ -676,12 +749,11 @@ struct C4RelationRecord {
 }
 
 impl C4RelationRecord {
-    fn matches_endpoints(&self, from: &str, to: &str) -> bool {
+    fn endpoints(&self) -> Option<(&str, &str)> {
         // Upstream uses strict equality: a numeric endpoint cannot match an authored alias.
-        !self.invalid_string_fields.contains_key("from")
-            && !self.invalid_string_fields.contains_key("to")
-            && self.model.from_alias == from
-            && self.model.to_alias == to
+        (!self.invalid_string_fields.contains_key("from")
+            && !self.invalid_string_fields.contains_key("to"))
+        .then_some((&self.model.from_alias, &self.model.to_alias))
     }
 
     fn into_model(self) -> C4Result<C4Relation> {

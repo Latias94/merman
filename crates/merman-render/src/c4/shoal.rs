@@ -470,7 +470,7 @@ fn layout_c4_shoal_with_work(
     });
     let paint_style = match route_style {
         // Bound the bend within the card grid's right-angle channels.
-        RouteStyle::Curved => RouteStyle::Rounded(5.0),
+        RouteStyle::Curved => RouteStyle::Rounded(card_grid::CURVED_CORNER_RADIUS),
         style => style,
     };
     let measure_ink_later = merman_render_core::text::measurement::measurement_reuse_key(

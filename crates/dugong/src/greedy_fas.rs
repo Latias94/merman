@@ -13,6 +13,19 @@ enum BucketKind {
     Score(i128),
 }
 
+#[derive(Default)]
+struct RemainingDegree {
+    in_degree: usize,
+    out_degree: usize,
+    in_weight: i128,
+    out_weight: i128,
+}
+
+struct AggregatedEdge<'a> {
+    weight: i128,
+    keys: Vec<&'a EdgeKey>,
+}
+
 #[derive(Debug, Default)]
 struct SparseBuckets {
     sink: VecDeque<(String, u128)>,
@@ -23,15 +36,13 @@ struct SparseBuckets {
 }
 
 impl SparseBuckets {
-    fn assign(&mut self, v: &str, in_w: &HashMap<String, i128>, out_w: &HashMap<String, i128>) {
-        let in_v = in_w.get(v).copied().unwrap_or(0);
-        let out_v = out_w.get(v).copied().unwrap_or(0);
-        let kind = if out_v == 0 {
+    fn assign(&mut self, v: &str, degree: &RemainingDegree) {
+        let kind = if degree.out_degree == 0 {
             BucketKind::Sink
-        } else if in_v == 0 {
+        } else if degree.in_degree == 0 {
             BucketKind::Source
         } else {
-            BucketKind::Score(out_v.saturating_sub(in_v))
+            BucketKind::Score(degree.out_weight.saturating_sub(degree.in_weight))
         };
         let generation = self.next_generation;
         self.next_generation = self.next_generation.saturating_add(1);
@@ -119,53 +130,57 @@ where
     // For parity, keep node initialization in `g.node_ids()` order and keep the aggregated
     // adjacency order based on the *first occurrence* of each `(v, w)` in `g.edges()`.
     let node_ids = g.node_ids();
-    let mut in_w: HashMap<String, i128> = HashMap::default();
-    let mut out_w: HashMap<String, i128> = HashMap::default();
-    for v in &node_ids {
-        in_w.insert(v.clone(), 0);
-        out_w.insert(v.clone(), 0);
-    }
+    let mut degrees: HashMap<String, RemainingDegree> = node_ids
+        .iter()
+        .map(|id| (id.clone(), RemainingDegree::default()))
+        .collect();
 
-    let mut edge_w: HashMap<(String, String), i128> = HashMap::default();
-    let mut edge_order: Vec<(String, String)> = Vec::new();
+    let mut edges: HashMap<(&str, &str), AggregatedEdge<'_>> = HashMap::default();
+    let mut edge_order = Vec::new();
 
     for e in g.edges() {
         let w = i128::from(g.edge_by_key(e).map(&weight_fn).unwrap_or(1));
-        let key = (e.v.clone(), e.w.clone());
-        match edge_w.entry(key.clone()) {
+        let key = (e.v.as_str(), e.w.as_str());
+        match edges.entry(key) {
             Entry::Vacant(v) => {
-                v.insert(w);
+                v.insert(AggregatedEdge {
+                    weight: w,
+                    keys: vec![e],
+                });
                 edge_order.push(key);
+                degrees.get_mut(&e.v).unwrap().out_degree += 1;
+                degrees.get_mut(&e.w).unwrap().in_degree += 1;
             }
             Entry::Occupied(mut o) => {
-                let combined = o.get().saturating_add(w);
-                *o.get_mut() = combined;
+                let edge = o.get_mut();
+                edge.weight = edge.weight.saturating_add(w);
+                edge.keys.push(e);
             }
         }
-        let o = out_w.entry(e.v.clone()).or_insert(0);
-        *o = (*o).saturating_add(w);
-        let i = in_w.entry(e.w.clone()).or_insert(0);
-        *i = (*i).saturating_add(w);
+        let source = degrees.get_mut(&e.v).unwrap();
+        source.out_weight = source.out_weight.saturating_add(w);
+        let target = degrees.get_mut(&e.w).unwrap();
+        target.in_weight = target.in_weight.saturating_add(w);
     }
 
     let mut buckets = SparseBuckets::default();
     for v in &node_ids {
-        buckets.assign(v, &in_w, &out_w);
+        buckets.assign(v, &degrees[v]);
     }
 
     // Build adjacency for the aggregated graph (for efficient updates).
     let mut in_edges: HashMap<String, Vec<(String, i128)>> = HashMap::default();
     let mut out_edges: HashMap<String, Vec<(String, i128)>> = HashMap::default();
-    for (v, w) in &edge_order {
-        let wgt = edge_w.get(&(v.clone(), w.clone())).copied().unwrap_or(0);
+    for (v, w) in edge_order {
+        let wgt = edges[&(v, w)].weight;
         out_edges
-            .entry(v.clone())
+            .entry(v.to_string())
             .or_default()
-            .push((w.clone(), wgt));
+            .push((w.to_string(), wgt));
         in_edges
-            .entry(w.clone())
+            .entry(w.to_string())
             .or_default()
-            .push((v.clone(), wgt));
+            .push((v.to_string(), wgt));
     }
 
     let mut alive: HashSet<String> = node_ids.iter().cloned().collect();
@@ -174,8 +189,7 @@ where
     struct Work<'a> {
         alive: &'a mut HashSet<String>,
         buckets: &'a mut SparseBuckets,
-        in_w: &'a mut HashMap<String, i128>,
-        out_w: &'a mut HashMap<String, i128>,
+        degrees: &'a mut HashMap<String, RemainingDegree>,
         in_edges: &'a HashMap<String, Vec<(String, i128)>>,
         out_edges: &'a HashMap<String, Vec<(String, i128)>>,
     }
@@ -213,10 +227,10 @@ where
                     if !self.alive.contains(u) {
                         continue;
                     }
-                    if let Some(o) = self.out_w.get_mut(u) {
-                        *o = (*o).saturating_sub(*wgt);
-                    }
-                    self.buckets.assign(u, &*self.in_w, &*self.out_w);
+                    let degree = self.degrees.get_mut(u).unwrap();
+                    degree.out_degree -= 1;
+                    degree.out_weight = degree.out_weight.saturating_sub(*wgt);
+                    self.buckets.assign(u, degree);
                 }
             }
 
@@ -225,15 +239,14 @@ where
                     if !self.alive.contains(w) {
                         continue;
                     }
-                    if let Some(i) = self.in_w.get_mut(w) {
-                        *i = (*i).saturating_sub(*wgt);
-                    }
-                    self.buckets.assign(w, &*self.in_w, &*self.out_w);
+                    let degree = self.degrees.get_mut(w).unwrap();
+                    degree.in_degree -= 1;
+                    degree.in_weight = degree.in_weight.saturating_sub(*wgt);
+                    self.buckets.assign(w, degree);
                 }
             }
 
-            self.in_w.remove(v);
-            self.out_w.remove(v);
+            self.degrees.remove(v);
             self.buckets.remove(v);
         }
     }
@@ -241,8 +254,7 @@ where
     let mut work = Work {
         alive: &mut alive,
         buckets: &mut buckets,
-        in_w: &mut in_w,
-        out_w: &mut out_w,
+        degrees: &mut degrees,
         in_edges: &in_edges,
         out_edges: &out_edges,
     };
@@ -287,7 +299,12 @@ where
     // Expand multi-edges back to concrete edge keys from the original graph.
     let mut out: Vec<EdgeKey> = Vec::new();
     for (v, w) in results {
-        out.extend(g.out_edges(&v, Some(&w)));
+        out.extend(
+            edges[&(v.as_str(), w.as_str())]
+                .keys
+                .iter()
+                .map(|&key| key.clone()),
+        );
     }
     out
 }
