@@ -173,6 +173,12 @@ impl FixCandidate {
     pub fn origins(&self) -> &[FixOrigin] {
         &self.origins
     }
+
+    fn eligible_origins(&self, rule_ids: &BTreeSet<String>) -> impl Iterator<Item = &FixOrigin> {
+        self.origins
+            .iter()
+            .filter(|origin| rule_is_eligible(rule_ids, &origin.rule_id))
+    }
 }
 
 /// Caller-supplied filter selecting which rules or exact fix IDs to plan.
@@ -204,6 +210,7 @@ impl FixSelection {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct DiagnosticChoice {
+    diagnostic_index: usize,
     rule_id: String,
     candidates: Vec<DiagnosticCandidate>,
 }
@@ -258,6 +265,7 @@ impl FixCatalog {
 
             if !diagnostic_candidates.is_empty() {
                 choices.push(DiagnosticChoice {
+                    diagnostic_index,
                     rule_id: diagnostic.id.clone(),
                     candidates: diagnostic_candidates
                         .into_iter()
@@ -296,19 +304,17 @@ impl FixCatalog {
 
     fn plan_defaults(&self, rule_ids: &BTreeSet<String>) -> FixPlan {
         let mut selected = Vec::<FixId>::new();
-        let mut selected_set = BTreeSet::<FixId>::new();
+        let mut satisfied = BTreeSet::new();
         let mut skipped_conflicts = Vec::new();
+        let mut edit_index =
+            AcceptedEditIndex::new(self.candidates().flat_map(FixCandidate::edits));
 
         for diagnostic in self
             .diagnostics
             .iter()
-            .filter(|diagnostic| rule_ids.is_empty() || rule_ids.contains(&diagnostic.rule_id))
+            .filter(|diagnostic| rule_is_eligible(rule_ids, &diagnostic.rule_id))
         {
-            if diagnostic
-                .candidates
-                .iter()
-                .any(|candidate| selected_set.contains(&candidate.id))
-            {
+            if satisfied.contains(&diagnostic.diagnostic_index) {
                 continue;
             }
 
@@ -320,23 +326,31 @@ impl FixCatalog {
                     .then_with(|| left.id.cmp(&right.id))
             });
 
-            for candidate in ranked {
-                let conflict = selected.iter().find(|selected_id| {
-                    candidates_conflict(
-                        &self.candidates[&candidate.id],
-                        &self.candidates[*selected_id],
-                    )
-                });
-                if let Some(conflicting_fix_id) = conflict {
+            for choice in ranked {
+                let candidate = &self.candidates[&choice.id];
+                if let Some(first_owner) = edit_index.first_conflict(&candidate.edits) {
                     skipped_conflicts.push(SkippedFixConflict {
                         rule_id: diagnostic.rule_id.clone(),
                         fix_id: candidate.id.clone(),
-                        conflicting_fix_id: conflicting_fix_id.clone(),
+                        conflicting_fix_id: selected[first_owner].clone(),
                     });
                     continue;
                 }
+                if candidate
+                    .eligible_origins(rule_ids)
+                    .any(|origin| satisfied.contains(&origin.diagnostic_index))
+                {
+                    continue;
+                }
 
-                selected_set.insert(candidate.id.clone());
+                satisfied.extend(
+                    candidate
+                        .eligible_origins(rule_ids)
+                        .map(|origin| origin.diagnostic_index),
+                );
+                for edit in &candidate.edits {
+                    edit_index.insert(edit, selected.len());
+                }
                 selected.push(candidate.id.clone());
                 break;
             }
@@ -351,11 +365,10 @@ impl FixCatalog {
             let Some(candidate) = self.candidates.get(id) else {
                 return Err(FixPlanError::UnknownFix { id: id.clone() });
             };
-            if !selection.rule_ids.is_empty()
-                && !candidate
-                    .origins
-                    .iter()
-                    .any(|origin| selection.rule_ids.contains(&origin.rule_id))
+            if candidate
+                .eligible_origins(&selection.rule_ids)
+                .next()
+                .is_none()
             {
                 return Err(FixPlanError::IneligibleFix {
                     id: id.clone(),
@@ -578,25 +591,23 @@ fn canonicalize_edits(
         }
     }
 
-    for (index, left) in edits.iter().enumerate() {
-        for right in edits.iter().skip(index + 1) {
-            if edits_conflict(left, right) {
-                return Err(FixPlanError::OverlappingCandidateEdits {
-                    rule_id: rule_id.to_owned(),
-                    title: title.to_owned(),
-                    first_start: left.start,
-                    first_end: left.end,
-                    second_start: right.start,
-                    second_end: right.end,
-                });
-            }
-        }
+    if let Some((left, right)) = first_sorted_edit_conflict(&edits) {
+        return Err(FixPlanError::OverlappingCandidateEdits {
+            rule_id: rule_id.to_owned(),
+            title: title.to_owned(),
+            first_start: left.start,
+            first_end: left.end,
+            second_start: right.start,
+            second_end: right.end,
+        });
     }
 
     Ok(edits)
 }
 
 fn validate_canonical_edits(source: &str, edits: &[CanonicalEdit]) -> Result<(), &'static str> {
+    let mut previous = None;
+    let mut overlap = false;
     for edit in edits {
         if edit.start > edit.end || edit.end > source.len() {
             return Err("an edit range is outside the source");
@@ -604,15 +615,20 @@ fn validate_canonical_edits(source: &str, edits: &[CanonicalEdit]) -> Result<(),
         if !source.is_char_boundary(edit.start) || !source.is_char_boundary(edit.end) {
             return Err("an edit range is not on UTF-8 character boundaries");
         }
+        overlap = overlap || previous.is_some_and(|previous| edits_conflict(previous, edit));
+        previous = Some(edit);
     }
-    for (index, left) in edits.iter().enumerate() {
-        for right in edits.iter().skip(index + 1) {
-            if edits_conflict(left, right) {
-                return Err("planned edits overlap");
-            }
-        }
+    if overlap {
+        return Err("planned edits overlap");
     }
     Ok(())
+}
+
+fn first_sorted_edit_conflict(edits: &[CanonicalEdit]) -> Option<(&CanonicalEdit, &CanonicalEdit)> {
+    edits.windows(2).find_map(|pair| {
+        let (left, right) = (&pair[0], &pair[1]);
+        edits_conflict(left, right).then_some((left, right))
+    })
 }
 
 fn merge_origin(
@@ -648,16 +664,92 @@ fn shared_eligible_diagnostic(
     right: &FixCandidate,
     rule_ids: &BTreeSet<String>,
 ) -> Option<(usize, String)> {
-    left.origins.iter().find_map(|left_origin| {
-        if !rule_ids.is_empty() && !rule_ids.contains(&left_origin.rule_id) {
-            return None;
-        }
+    left.eligible_origins(rule_ids).find_map(|left_origin| {
         right
             .origins
-            .iter()
-            .find(|right_origin| right_origin.diagnostic_index == left_origin.diagnostic_index)
+            .binary_search_by_key(&left_origin.diagnostic_index, |origin| {
+                origin.diagnostic_index
+            })
+            .ok()
             .map(|_| (left_origin.diagnostic_index, left_origin.rule_id.clone()))
     })
+}
+
+fn rule_is_eligible(rule_ids: &BTreeSet<String>, rule_id: &str) -> bool {
+    rule_ids.is_empty() || rule_ids.contains(rule_id)
+}
+
+struct AcceptedEditIndex<'a> {
+    replacements: BTreeMap<usize, (&'a CanonicalEdit, usize)>,
+    starts: Vec<usize>,
+    min_owner_tree: Vec<usize>,
+}
+
+impl<'a> AcceptedEditIndex<'a> {
+    fn new(edits: impl Iterator<Item = &'a CanonicalEdit>) -> Self {
+        let mut starts = edits.map(|edit| edit.start).collect::<Vec<_>>();
+        starts.sort_unstable();
+        starts.dedup();
+        let min_owner_tree = vec![usize::MAX; 2 * starts.len()];
+        Self {
+            replacements: BTreeMap::new(),
+            starts,
+            min_owner_tree,
+        }
+    }
+
+    fn insert(&mut self, edit: &'a CanonicalEdit, owner: usize) {
+        if edit.start < edit.end {
+            self.replacements.entry(edit.start).or_insert((edit, owner));
+        }
+        let mut node = self.starts.len() + self.starts.partition_point(|start| *start < edit.start);
+        while self.min_owner_tree[node] > owner {
+            self.min_owner_tree[node] = owner;
+            if node == 1 {
+                break;
+            }
+            node /= 2;
+        }
+    }
+
+    fn first_conflict(&self, edits: &[CanonicalEdit]) -> Option<usize> {
+        edits
+            .iter()
+            .filter_map(|edit| {
+                let covering = self
+                    .replacements
+                    .range(..=edit.start)
+                    .next_back()
+                    .filter(|(_, (existing, _))| {
+                        *existing != edit && edits_conflict(existing, edit)
+                    })
+                    .map(|(_, (_, owner))| *owner);
+                let interior = (edit.start < edit.end)
+                    .then(|| self.first_owner_interior(edit.start, edit.end))
+                    .flatten();
+                covering.into_iter().chain(interior).min()
+            })
+            .min()
+    }
+
+    fn first_owner_interior(&self, start: usize, end: usize) -> Option<usize> {
+        let mut left = self.starts.len() + self.starts.partition_point(|offset| *offset <= start);
+        let mut right = self.starts.len() + self.starts.partition_point(|offset| *offset < end);
+        let mut first_owner = usize::MAX;
+        while left < right {
+            if left % 2 == 1 {
+                first_owner = first_owner.min(self.min_owner_tree[left]);
+                left += 1;
+            }
+            if right % 2 == 1 {
+                right -= 1;
+                first_owner = first_owner.min(self.min_owner_tree[right]);
+            }
+            left /= 2;
+            right /= 2;
+        }
+        (first_owner != usize::MAX).then_some(first_owner)
+    }
 }
 
 fn candidates_conflict(left: &FixCandidate, right: &FixCandidate) -> bool {
@@ -916,6 +1008,228 @@ mod tests {
 
         assert_eq!(plan.selected_fix_ids().len(), 1);
         assert_eq!(plan.apply("a").expect("apply"), "preferred");
+    }
+
+    #[test]
+    fn default_selection_rejects_shared_diagnostic_alternatives() {
+        let preferred = DiagnosticFix::new("first", vec![edit(0, 1, "A")]).preferred();
+        let shared = DiagnosticFix::new("shared", vec![edit(1, 2, "B")]);
+        let first = diagnostic("rule-a", [preferred, shared.clone()]);
+        let shared = shared.preferred();
+        let second = diagnostic("rule-b", [shared.clone()]);
+        let catalog = FixCatalog::build("abc", &[first.clone(), second]).unwrap();
+        let default = catalog.plan(&FixSelection::default()).unwrap();
+        assert_eq!(default.apply("abc").unwrap(), "Abc");
+        assert_eq!(
+            catalog
+                .plan(&FixSelection::exact(
+                    default.selected_fix_ids().iter().cloned()
+                ))
+                .unwrap(),
+            default
+        );
+        assert!(matches!(
+            catalog.plan(&FixSelection::exact([
+                candidate_id(&catalog, "A"),
+                candidate_id(&catalog, "B")
+            ])),
+            Err(FixPlanError::SelectedAlternatives {
+                diagnostic_index: 0,
+                ..
+            })
+        ));
+
+        let second = diagnostic(
+            "rule-b",
+            [
+                shared,
+                DiagnosticFix::new("fallback", vec![edit(2, 3, "C")]),
+            ],
+        );
+        let catalog = FixCatalog::build("abc", &[first, second]).unwrap();
+        assert_eq!(
+            catalog
+                .plan(&FixSelection::default())
+                .unwrap()
+                .apply("abc")
+                .unwrap(),
+            "AbC"
+        );
+        assert_eq!(
+            catalog
+                .plan(&FixSelection::rules(["rule-b".to_owned()]))
+                .unwrap()
+                .apply("abc")
+                .unwrap(),
+            "aBc"
+        );
+    }
+
+    #[test]
+    fn default_selection_claims_eligible_diagnostics_before_visiting_them() {
+        let first = DiagnosticFix::new("first", vec![edit(0, 1, "A")]);
+        let second = DiagnosticFix::new("second", vec![edit(1, 2, "B")]);
+        let diagnostics = [
+            diagnostic("first", [first.clone()]),
+            diagnostic("second", [second.clone()]),
+            diagnostic("shared", [first, second.preferred()]),
+        ];
+        let catalog = FixCatalog::build("ab", &diagnostics).unwrap();
+        assert_eq!(
+            catalog
+                .plan(&FixSelection::default())
+                .unwrap()
+                .apply("ab")
+                .unwrap(),
+            "Ab"
+        );
+
+        let selection = FixSelection::rules(["first".to_owned(), "second".to_owned()]);
+        let plan = catalog.plan(&selection).unwrap();
+        assert_eq!(plan.apply("ab").unwrap(), "AB");
+        let exact = FixSelection {
+            fix_ids: plan.selected_fix_ids().iter().cloned().collect(),
+            ..selection
+        };
+        assert_eq!(catalog.plan(&exact).unwrap(), plan);
+    }
+
+    #[test]
+    fn default_and_exact_plans_preserve_edit_boundary_semantics() {
+        for (left, right, expected) in [
+            (edit(1, 1, "Y"), edit(1, 1, "X"), Some("aXYbcd")),
+            (edit(0, 2, "X"), edit(0, 0, "Y"), Some("YXcd")),
+            (edit(0, 2, "X"), edit(2, 2, "Y"), Some("XYcd")),
+            (edit(0, 2, "X"), edit(2, 4, "Y"), Some("XY")),
+            (edit(0, 3, "X"), edit(1, 2, "Y"), None),
+            (edit(0, 3, "X"), edit(1, 1, "Y"), None),
+            (edit(0, 3, "X"), edit(0, 3, "Y"), None),
+        ] {
+            for (first, second) in [(&left, &right), (&right, &left)] {
+                let catalog = FixCatalog::build(
+                    "abcd",
+                    &[
+                        diagnostic("first", [DiagnosticFix::new("first", vec![first.clone()])]),
+                        diagnostic(
+                            "second",
+                            [DiagnosticFix::new("second", vec![second.clone()])],
+                        ),
+                    ],
+                )
+                .unwrap();
+                let first_id = candidate_id(&catalog, &first.replacement);
+                let second_id = candidate_id(&catalog, &second.replacement);
+                let plan = catalog.plan(&FixSelection::default()).unwrap();
+                let exact =
+                    catalog.plan(&FixSelection::exact([first_id.clone(), second_id.clone()]));
+                let mut edits = vec![
+                    CanonicalEdit::from_diagnostic(first),
+                    CanonicalEdit::from_diagnostic(second),
+                ];
+                edits.sort();
+                if let Some(expected) = expected {
+                    assert_eq!(plan.apply("abcd").unwrap(), expected);
+                    assert_eq!(exact.unwrap(), plan);
+                    assert!(validate_canonical_edits("abcd", &edits).is_ok());
+                } else {
+                    assert_eq!(plan.selected_fix_ids(), std::slice::from_ref(&first_id));
+                    assert_eq!(
+                        plan.skipped_conflicts(),
+                        &[SkippedFixConflict {
+                            rule_id: "second".to_owned(),
+                            fix_id: second_id,
+                            conflicting_fix_id: first_id,
+                        }]
+                    );
+                    assert!(matches!(
+                        exact,
+                        Err(FixPlanError::ConflictingExactFixes { .. })
+                    ));
+                    assert_eq!(
+                        validate_canonical_edits("abcd", &edits),
+                        Err("planned edits overlap")
+                    );
+                }
+            }
+        }
+
+        let shared = edit(1, 1, "X");
+        let catalog = FixCatalog::build(
+            "abcd",
+            &[
+                diagnostic(
+                    "first",
+                    [DiagnosticFix::new(
+                        "first",
+                        vec![shared.clone(), edit(0, 1, "A")],
+                    )],
+                ),
+                diagnostic(
+                    "second",
+                    [DiagnosticFix::new("second", vec![shared, edit(2, 3, "C")])],
+                ),
+            ],
+        )
+        .unwrap();
+        let plan = catalog.plan(&FixSelection::default()).unwrap();
+        assert_eq!(plan.edits().len(), 3);
+        assert_eq!(plan.apply("abcd").unwrap(), "AXbCd");
+    }
+
+    #[test]
+    fn default_selection_reports_the_earliest_accepted_conflict() {
+        let catalog = FixCatalog::build(
+            "abcde",
+            &[
+                diagnostic(
+                    "first",
+                    [DiagnosticFix::new("first", vec![edit(3, 3, "X")])],
+                ),
+                diagnostic(
+                    "second",
+                    [DiagnosticFix::new("second", vec![edit(1, 2, "Y")])],
+                ),
+                diagnostic(
+                    "third",
+                    [DiagnosticFix::new("third", vec![edit(0, 5, "Z")])],
+                ),
+            ],
+        )
+        .unwrap();
+        let plan = catalog.plan(&FixSelection::default()).unwrap();
+        assert_eq!(
+            plan.skipped_conflicts(),
+            &[SkippedFixConflict {
+                rule_id: "third".to_owned(),
+                fix_id: candidate_id(&catalog, "Z"),
+                conflicting_fix_id: candidate_id(&catalog, "X"),
+            }]
+        );
+    }
+
+    #[test]
+    fn default_selection_plans_and_applies_thousands_of_disjoint_edits() {
+        let count = 5_000;
+        let source = "ab".repeat(count);
+        let diagnostics = (0..count)
+            .rev()
+            .map(|index| {
+                diagnostic(
+                    "rule",
+                    [DiagnosticFix::new(
+                        "uppercase",
+                        vec![edit(2 * index, 2 * index + 1, "A")],
+                    )],
+                )
+            })
+            .collect::<Vec<_>>();
+        let plan = FixCatalog::build(&source, &diagnostics)
+            .unwrap()
+            .plan(&FixSelection::default())
+            .unwrap();
+        assert_eq!(plan.selected_fix_ids().len(), count);
+        assert!(plan.skipped_conflicts().is_empty());
+        assert_eq!(plan.apply(&source).unwrap(), "Ab".repeat(count));
     }
 
     #[test]

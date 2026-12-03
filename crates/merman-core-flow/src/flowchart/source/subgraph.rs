@@ -21,6 +21,9 @@ pub(super) struct SubgraphBuilder {
     pub(super) dropped_subgraph_members: Vec<FlowDroppedSubgraphMember>,
     subgraph_index: HashMap<String, usize>,
     claimed_members: HashMap<String, usize>,
+    visited: Vec<u32>,
+    visit_generation: u32,
+    ancestor_path: Vec<usize>,
     inherit_dir: bool,
     global_dir: Option<String>,
 }
@@ -34,6 +37,9 @@ impl SubgraphBuilder {
             dropped_subgraph_members: Vec::new(),
             subgraph_index: HashMap::new(),
             claimed_members: HashMap::new(),
+            visited: Vec::new(),
+            visit_generation: 0,
+            ancestor_path: Vec::new(),
             inherit_dir,
             global_dir,
         }
@@ -86,6 +92,7 @@ impl SubgraphBuilder {
         let mut seen: HashSet<String> = HashSet::new();
         let mut members: Vec<String> = Vec::new();
         let mut dir: Option<String> = None;
+        let mut has_known_subgraph = false;
 
         for (index, item) in items.into_iter().enumerate() {
             if index % 128 == 0 {
@@ -98,6 +105,7 @@ impl SubgraphBuilder {
                         continue;
                     }
                     if seen.insert(id.clone()) {
+                        has_known_subgraph |= self.subgraph_index.contains_key(&id);
                         members.push(id);
                     }
                 }
@@ -160,8 +168,11 @@ impl SubgraphBuilder {
                 label_type,
                 metadata: None,
             });
+            self.visited.push(0);
             index
         };
+        has_known_subgraph |= seen.contains(&id);
+        let mut nested_owners = HashMap::new();
         for (index, member) in members.into_iter().enumerate() {
             if index % 128 == 0 {
                 control.checkpoint()?;
@@ -170,7 +181,10 @@ impl SubgraphBuilder {
                 continue;
             }
             if let Some(&previous_owner) = self.claimed_members.get(member.as_str()) {
-                if previous_owner != owner && !self.is_nested_in(previous_owner, &seen, control)? {
+                if previous_owner != owner
+                    && !(has_known_subgraph
+                        && self.is_nested_in(previous_owner, &seen, &mut nested_owners, control)?)
+                {
                     self.dropped_subgraph_members
                         .push(FlowDroppedSubgraphMember {
                             node: member,
@@ -189,27 +203,53 @@ impl SubgraphBuilder {
     }
 
     fn is_nested_in(
-        &self,
+        &mut self,
         owner: usize,
         ancestor_members: &HashSet<String>,
+        nested_owners: &mut HashMap<usize, bool>,
         control: &OperationControl,
     ) -> OperationControlResult<bool> {
+        if let Some(&nested) = nested_owners.get(&owner) {
+            return Ok(nested);
+        }
+        self.visit_generation = self.visit_generation.wrapping_add(1);
+        if self.visit_generation == 0 {
+            for chunk in self.visited.chunks_mut(128) {
+                control.checkpoint()?;
+                chunk.fill(0);
+            }
+            self.visit_generation = 1;
+        }
+        self.ancestor_path.clear();
         let mut current = Some(owner);
-        let mut visited = HashSet::new();
+        let mut nested = false;
         while let Some(index) = current {
-            if visited.len().is_multiple_of(128) {
+            if self.ancestor_path.len().is_multiple_of(128) {
                 control.checkpoint()?;
             }
-            if !visited.insert(index) {
+            if let Some(&known) = nested_owners.get(&index) {
+                nested = known;
                 break;
             }
+            if self.visited[index] == self.visit_generation {
+                break;
+            }
+            self.visited[index] = self.visit_generation;
+            self.ancestor_path.push(index);
             let id = self.subgraphs[index].id.as_str();
             if ancestor_members.contains(id) {
-                return Ok(true);
+                nested = true;
+                break;
             }
             current = self.claimed_members.get(id).copied();
         }
-        Ok(false)
+        for (index, &visited) in self.ancestor_path.iter().enumerate() {
+            if (index + 1).is_multiple_of(128) {
+                control.checkpoint()?;
+            }
+            nested_owners.insert(visited, nested);
+        }
+        Ok(nested)
     }
 }
 
@@ -355,5 +395,42 @@ mod tests {
                 .map(|id| (id, 0))
                 .collect::<HashMap<_, _>>()
         );
+    }
+
+    #[test]
+    fn flowchart_deep_subgraph_membership_short_circuits_and_memoizes_owners() {
+        use std::fmt::Write;
+
+        let mut source = String::from("flowchart TB\n");
+        for depth in 0..2_000 {
+            writeln!(source, "subgraph g{depth}").unwrap();
+        }
+        let members = (0..2_000)
+            .map(|index| format!("x{index}"))
+            .collect::<Vec<_>>()
+            .join(" & ");
+        writeln!(source, "{members}").unwrap();
+        source.push_str(&"end\n".repeat(2_000));
+        for sibling in 0..2_000 {
+            write!(source, "subgraph sibling{sibling}\nx0\nend\n").unwrap();
+        }
+        write!(source, "subgraph parent\ng0 & {members}\nend\n").unwrap();
+        let ast = parse_ast(&source);
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(11_000);
+        let mut builder = SubgraphBuilder::new(false, None);
+        builder.visit_statements(&ast, &control).unwrap();
+        assert_eq!(builder.subgraphs.len(), 4_001);
+        assert_eq!(builder.subgraphs[0].id, "g1999");
+        assert_eq!(builder.subgraphs[0].nodes.len(), 2_000);
+        assert_eq!(builder.claimed_members.get("x0"), Some(&0));
+        assert_eq!(builder.subgraphs[4_000].nodes, ["g0"]);
+        assert_eq!(builder.dropped_subgraph_members.len(), 2_000);
+        for (index, dropped) in builder.dropped_subgraph_members.iter().enumerate() {
+            assert_eq!(dropped.node, "x0");
+            assert_eq!(dropped.kept_by, "g1999");
+            assert_eq!(dropped.dropped_from, format!("sibling{index}"));
+        }
+        assert_eq!(builder.visit_generation, 1);
     }
 }
