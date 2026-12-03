@@ -232,6 +232,15 @@ fn execute_graphical_with_pipeline(
             }
             #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
             if let merman::RenderOutput::Document(Some(document)) = &output {
+                report_native_math_fallback(
+                    prepared.quiet,
+                    prepared.pipeline.native_math_fallback_policy(),
+                    document
+                        .sealed_svg()
+                        .finalization_report()
+                        .native_math_fallback_count(),
+                    stderr,
+                );
                 permit.reserve_phase(
                     prepared
                         .admission
@@ -252,6 +261,12 @@ fn execute_graphical_with_pipeline(
                         svg.admission()
                             .reasons()
                             .contains(&merman::TargetAdmissionReason::FallbackCssResidual),
+                        stderr,
+                    );
+                    report_native_math_fallback(
+                        prepared.quiet,
+                        prepared.pipeline.native_math_fallback_policy(),
+                        svg.native_math_fallback_count(),
                         stderr,
                     );
                     #[cfg(feature = "layout-shoal")]
@@ -526,6 +541,12 @@ fn execute_raw_svg(
     stderr: &SharedWriter,
 ) -> Result<MaterializedArtifact, CliError> {
     let svg_bytes = svg.as_str().len();
+    report_native_math_fallback(
+        prepared.quiet,
+        prepared.pipeline.native_math_fallback_policy(),
+        svg.finalization_report().native_math_fallback_count(),
+        stderr,
+    );
     #[cfg(feature = "markdown")]
     let metadata = (None, None);
     match &prepared.output {
@@ -689,6 +710,30 @@ fn report_native_export_quality(
 fn report_fallback_css_residual(quiet: bool, residual: bool, stderr: &SharedWriter) {
     if residual {
         crate::diagnostics::DiagnosticSink::new(quiet, stderr).info("warning: fallback_css_residual: backend CSS may differ for converted HTML labels; best-effort rendering may differ");
+    }
+}
+
+#[cfg(feature = "svg")]
+fn report_native_math_fallback(
+    quiet: bool,
+    policy: merman::svg::NativeMathFallbackPolicy,
+    count: usize,
+    stderr: &SharedWriter,
+) {
+    if count != 0 {
+        let action = if policy == merman::svg::NativeMathFallbackPolicy::Drop {
+            "dropped"
+        } else {
+            "rendered as source text"
+        };
+        let noun = if count == 1 {
+            "occurrence"
+        } else {
+            "occurrences"
+        };
+        crate::diagnostics::DiagnosticSink::new(quiet, stderr).info(format!(
+            "warning: native_math_fallback_residual: {count} unavailable math {noun} {action}",
+        ));
     }
 }
 

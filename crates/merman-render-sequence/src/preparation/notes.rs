@@ -3,7 +3,7 @@ use super::constants::SEQUENCE_FRAME_GEOM_PAD_PX;
 use super::metrics::{
     SequenceDrawnTextNode, SequenceMathHeightMode, measure_drawn_svg_like_with_html_br,
     measure_sequence_label_for_layout_with_prepared, measure_svg_like_with_html_br,
-    wrap_sequence_label_like_mermaid_lines,
+    wrap_prepaid_sequence_label, wrap_sequence_label_like_mermaid_lines,
 };
 use merman_model::families::sequence::SequenceMessage;
 use merman_model::presentation::PresentationConfig;
@@ -106,7 +106,7 @@ pub(super) fn sequence_note_horizontal_model(
         )?
         .0
     } else if should_wrap {
-        let wrapped = wrap_sequence_label_like_mermaid_lines(
+        let wrapped = wrap_prepaid_sequence_label(
             text,
             ctx.measurer,
             ctx.note_text_style,
@@ -133,7 +133,7 @@ pub(super) fn sequence_note_horizontal_model(
     .max(0.0);
     if !matches!(placement, 0 | 1) && from == to && (!is_math_note || should_wrap) {
         let measured_text = if should_wrap {
-            wrap_sequence_label_like_mermaid_lines(
+            wrap_prepaid_sequence_label(
                 text,
                 ctx.measurer,
                 ctx.note_text_style,

@@ -252,7 +252,8 @@ impl Search {
             .checked_mul(2)
             .ok_or(WorkError::ArithmeticOverflow)?;
         self.begin_query(states, work)?;
-        self.trail_lookup.prepare(trails, states, work)?;
+        self.trail_lookup
+            .prepare(trails, &grid.lines, states, work)?;
         let (first_axis, final_axis) = (request.start_side.map(Side::axis), goal.axis);
         let start = grid.node(source).at;
         self.queue
@@ -335,8 +336,8 @@ impl Search {
                 let Some(trail_cost) = self.trail_lookup.cost(
                     trails,
                     leg,
-                    leg_key,
-                    (include.then(|| project(axis, from).0), separate),
+                    (leg_key, [&current, &destination]),
+                    (include, separate),
                     work,
                 )?
                 else {

@@ -12,6 +12,9 @@ use super::{
     PREPARED_MATH_NATIVE_CLASS, PreparedMathProjectionFingerprint, evidence::update_len_prefixed,
 };
 use super::{PreparedMathEvidenceLease, PreparedMathExpectation};
+#[cfg(feature = "prepared-math-svg")]
+use crate::svg_scan::checkpoint_loop;
+use crate::{Error, Result};
 
 #[cfg(all(test, feature = "prepared-math-svg"))]
 const PREPARED_MATH_NATIVE_CLASS_ATTRIBUTE: &str = r#"class="merman-prepared-math-native""#;
@@ -34,24 +37,48 @@ impl PreparedMathTerminalReceipt {
     pub fn from_terminal_svg(
         svg: &str,
         evidence: &PreparedMathEvidenceLease,
-    ) -> Result<Option<Self>, String> {
+    ) -> std::result::Result<Option<Self>, String> {
+        Self::from_terminal_svg_with_checkpoints(svg, evidence, &mut || Ok(())).map_err(|error| {
+            match error {
+                Error::SvgPostprocess { message, .. } => message,
+                other => other.to_string(),
+            }
+        })
+    }
+
+    /// Checks that the final SVG still contains the prepared math geometry and its instances,
+    /// propagating operation cancellation and resource checkpoints cleanly.
+    #[cfg(feature = "prepared-math-svg")]
+    pub fn from_terminal_svg_with_checkpoints(
+        svg: &str,
+        evidence: &PreparedMathEvidenceLease,
+        checkpoint: &mut impl FnMut() -> Result<()>,
+    ) -> Result<Option<Self>> {
+        checkpoint()?;
         if evidence.is_empty() {
             return Ok(None);
         }
-        evidence.validate_unique_occurrences()?;
+        evidence
+            .validate_unique_occurrences()
+            .map_err(receipt_error)?;
         if evidence
             .entries()
             .iter()
             .any(|entry| entry.projection_fingerprint().is_none())
         {
-            return Err("prepared-math occurrence is marked native-unavailable".to_owned());
+            return Err(receipt_error(
+                "prepared-math occurrence is marked native-unavailable",
+            ));
         }
 
-        let document = Document::parse(svg)
-            .map_err(|error| format!("prepared-math terminal SVG is malformed: {error}"))?;
+        checkpoint()?;
+        let document = Document::parse(svg).map_err(|error| {
+            receipt_error(format!("prepared-math terminal SVG is malformed: {error}"))
+        })?;
+        checkpoint()?;
         let root = document.root_element();
         if !native_svg_element(root, "svg") {
-            return Err("prepared-math terminal requires an SVG root".to_owned());
+            return Err(receipt_error("prepared-math terminal requires an SVG root"));
         }
         let namespace_context = root
             .namespaces()
@@ -63,11 +90,21 @@ impl PreparedMathTerminalReceipt {
         };
         let mut identifiers = HashMap::new();
         let mut references = HashMap::<&str, usize>::new();
-        for node in document.descendants().filter(|node| node.is_element()) {
-            if let Some(identifier) = node.attribute("id")
-                && identifiers.insert(identifier, node).is_some()
-            {
-                return Err(format!("duplicate prepared-math SVG id `{identifier}`"));
+        for (index, node) in document
+            .descendants()
+            .filter(|node| node.is_element())
+            .enumerate()
+        {
+            checkpoint_loop(index, checkpoint)?;
+            for (attribute_index, attribute) in node.attributes().enumerate() {
+                checkpoint_loop(attribute_index + 1, checkpoint)?;
+                if attribute.name() == "id" && identifiers.insert(attribute.value(), node).is_some()
+                {
+                    return Err(receipt_error(format!(
+                        "duplicate prepared-math SVG id `{}`",
+                        attribute.value(),
+                    )));
+                }
             }
             if native_svg_element(node, "use")
                 && let Some(target) = use_target(node)
@@ -83,6 +120,7 @@ impl PreparedMathTerminalReceipt {
             .filter(|node| node.is_element())
             .enumerate()
         {
+            checkpoint_loop(index, checkpoint)?;
             let Some(occurrence_id) =
                 unqualified_attribute(node, super::PREPARED_MATH_OCCURRENCE_ATTRIBUTE)
             else {
@@ -90,51 +128,58 @@ impl PreparedMathTerminalReceipt {
                 // rejected by the expected emission counts below.
                 continue;
             };
-            let (expected_index, expected) =
-                evidence.expectation(occurrence_id)?.ok_or_else(|| {
-                    format!("prepared-math terminal emitted unknown occurrence `{occurrence_id}`")
+            let (expected_index, expected) = evidence
+                .expectation(occurrence_id)
+                .map_err(receipt_error)?
+                .ok_or_else(|| {
+                    receipt_error(format!(
+                        "prepared-math terminal emitted unknown occurrence `{occurrence_id}`"
+                    ))
                 })?;
             if !unqualified_attribute(node, "class").is_some_and(|class| {
                 class
                     .split_ascii_whitespace()
                     .any(|token| token == PREPARED_MATH_NATIVE_CLASS)
             }) {
-                return Err(format!(
+                return Err(receipt_error(format!(
                     "prepared-math terminal occurrence `{occurrence_id}` is missing its native class"
-                ));
+                )));
             }
             emitted[expected_index] = emitted[expected_index].saturating_add(1);
             if emitted[expected_index] > expected.expected_emissions() {
-                return Err(format!(
+                return Err(receipt_error(format!(
                     "prepared-math terminal emitted duplicate occurrence `{occurrence_id}`"
-                ));
+                )));
             }
             let owner = {
                 if !owned_element(node, "use") {
-                    return Err(
-                        "prepared-math instance must reference a root definition".to_owned()
-                    );
-                }
-                let target = use_target(node).ok_or_else(|| {
-                    "prepared-math instance requires a local definition".to_owned()
-                })?;
-                if references.get(target) != Some(&1) || !used_definitions.insert(target) {
-                    return Err(format!(
-                        "prepared-math definition `{target}` requires one instance"
+                    return Err(receipt_error(
+                        "prepared-math instance must reference a root definition",
                     ));
                 }
-                let definition = *identifiers
-                    .get(target)
-                    .ok_or_else(|| format!("prepared-math definition `{target}` is missing"))?;
+                let target = use_target(node).ok_or_else(|| {
+                    receipt_error("prepared-math instance requires a local definition")
+                })?;
+                if references.get(target) != Some(&1) || !used_definitions.insert(target) {
+                    return Err(receipt_error(format!(
+                        "prepared-math definition `{target}` requires one instance"
+                    )));
+                }
+                let definition = *identifiers.get(target).ok_or_else(|| {
+                    receipt_error(format!("prepared-math definition `{target}` is missing"))
+                })?;
                 let root_definition = definition.parent_element().is_some_and(|parent| {
                     owned_element(parent, "defs") && parent.parent_element() == Some(root)
                 });
                 if !root_definition || !owned_element(definition, "g") {
-                    return Err("prepared-math definition must be a root-owned group".to_owned());
+                    return Err(receipt_error(
+                        "prepared-math definition must be a root-owned group",
+                    ));
                 }
-                if definition
-                    .attributes()
-                    .any(|attribute| attribute.namespace().is_some() || attribute.name() != "id")
+                if unqualified_attribute(definition, "id") != Some(target)
+                    || definition.attributes().any(|attribute| {
+                        attribute.namespace().is_some() || attribute.name() != "id"
+                    })
                     || definition
                         .parent_element()
                         .is_some_and(|parent| parent.attributes().next().is_some())
@@ -143,51 +188,62 @@ impl PreparedMathTerminalReceipt {
                         .parent_element()
                         .is_some_and(|parent| !same_namespace_context(parent, &namespace_context))
                 {
-                    return Err(
-                        "prepared-math definition wrappers must preserve projection paint"
-                            .to_owned(),
-                    );
+                    return Err(receipt_error(
+                        "prepared-math definition wrappers must preserve projection paint",
+                    ));
                 }
-                if node.children().any(|child| child.is_element())
-                    || node
-                        .ancestors()
-                        .filter(|ancestor| ancestor.is_element())
-                        .any(|ancestor| {
-                            ancestor.tag_name().namespace() != root.tag_name().namespace()
-                                || matches!(
-                                    ancestor.tag_name().name(),
-                                    "defs"
-                                        | "symbol"
-                                        | "clipPath"
-                                        | "mask"
-                                        | "marker"
-                                        | "pattern"
-                                        | "filter"
-                                )
-                        })
+                if node.children().any(|child| child.is_element()) {
+                    return Err(receipt_error(
+                        "prepared-math instance must be a visible leaf",
+                    ));
+                }
+                for (depth, ancestor) in node
+                    .ancestors()
+                    .filter(|ancestor| ancestor.is_element())
+                    .enumerate()
                 {
-                    return Err("prepared-math instance must be a visible leaf".to_owned());
+                    checkpoint_loop(depth, checkpoint)?;
+                    if ancestor.tag_name().namespace() != root.tag_name().namespace()
+                        || matches!(
+                            ancestor.tag_name().name(),
+                            "defs"
+                                | "symbol"
+                                | "clipPath"
+                                | "mask"
+                                | "marker"
+                                | "pattern"
+                                | "filter"
+                        )
+                    {
+                        return Err(receipt_error(
+                            "prepared-math instance must be a visible leaf",
+                        ));
+                    }
                 }
                 definition
             };
             let mut children = owner.children().filter(|child| child.is_element());
             let projection = children.next().ok_or_else(|| {
-                format!("prepared-math terminal occurrence `{occurrence_id}` has no projection")
+                receipt_error(format!(
+                    "prepared-math terminal occurrence `{occurrence_id}` has no projection"
+                ))
             })?;
             if !owned_element(projection, "g") {
-                return Err("prepared-math projection requires an SVG group".to_owned());
+                return Err(receipt_error(
+                    "prepared-math projection requires an SVG group",
+                ));
             }
             if children.next().is_some() {
-                return Err(format!(
+                return Err(receipt_error(format!(
                     "prepared-math terminal occurrence `{occurrence_id}` has duplicate projections"
-                ));
+                )));
             }
             let actual =
                 PreparedMathProjectionFingerprint::from_projection(&svg[projection.range()]);
             if Some(actual) != expected.projection_fingerprint() {
-                return Err(format!(
+                return Err(receipt_error(format!(
                     "prepared-math terminal occurrence `{occurrence_id}` has a mismatched projection"
-                ));
+                )));
             }
             instance_indices.push(index);
         }
@@ -198,19 +254,28 @@ impl PreparedMathTerminalReceipt {
             .zip(emitted.iter())
             .find(|(entry, emitted)| **emitted < entry.expected_emissions())
         {
-            return Err(format!(
+            return Err(receipt_error(format!(
                 "prepared-math terminal is missing occurrence `{}`",
                 missing.occurrence_id().as_str()
-            ));
+            )));
         }
 
-        let plan = crate::svg_validation::plan_svg_occurrences_for_receipt(svg)
-            .map_err(|error| format!("prepared-math reference expansion is invalid: {error}"))?;
-        if instance_indices
-            .into_iter()
-            .any(|index| plan.raw_element_occurrences().get(index) != Some(&1))
-        {
-            return Err("prepared-math occurrence must not be indirectly instantiated".to_owned());
+        let plan = crate::svg_validation::plan_svg_occurrences_for_receipt_with_checkpoints(
+            svg, checkpoint,
+        )
+        .map_err(|error| match error {
+            cancelled @ (Error::Cancelled(_) | Error::ResourceLimitExceeded(_)) => cancelled,
+            other => receipt_error(format!(
+                "prepared-math reference expansion is invalid: {other}"
+            )),
+        })?;
+        for (iteration, index) in instance_indices.into_iter().enumerate() {
+            checkpoint_loop(iteration, checkpoint)?;
+            if plan.raw_element_occurrences().get(index) != Some(&1) {
+                return Err(receipt_error(
+                    "prepared-math occurrence must not be indirectly instantiated",
+                ));
+            }
         }
 
         let occurrences = evidence
@@ -226,7 +291,7 @@ impl PreparedMathTerminalReceipt {
             )
             .collect::<Vec<_>>();
         Ok(Some(Self {
-            artifact_digest: artifact_digest(svg),
+            artifact_digest: artifact_digest_with_checkpoints(svg, checkpoint)?,
             occurrences: occurrences.into(),
         }))
     }
@@ -236,12 +301,23 @@ impl PreparedMathTerminalReceipt {
     pub fn from_terminal_svg(
         _svg: &str,
         evidence: &PreparedMathEvidenceLease,
-    ) -> Result<Option<Self>, String> {
+    ) -> std::result::Result<Option<Self>, String> {
         if evidence.is_empty() {
             Ok(None)
         } else {
             Err("prepared-math receipts require compiled SVG math projection".to_owned())
         }
+    }
+
+    /// Rejects nonempty evidence when native math projection is not compiled.
+    #[cfg(not(feature = "prepared-math-svg"))]
+    pub fn from_terminal_svg_with_checkpoints(
+        svg: &str,
+        evidence: &PreparedMathEvidenceLease,
+        checkpoint: &mut impl FnMut() -> Result<()>,
+    ) -> Result<Option<Self>> {
+        checkpoint()?;
+        Self::from_terminal_svg(svg, evidence).map_err(receipt_error)
     }
 
     pub fn occurrence_count(&self) -> usize {
@@ -286,12 +362,23 @@ fn same_namespace_context(node: Node<'_, '_>, expected: &HashMap<Option<&str>, &
             .all(|namespace| expected.get(&namespace.name()) == Some(&namespace.uri()))
 }
 
+fn receipt_error(message: impl Into<String>) -> Error {
+    Error::svg_postprocess("prepared-math-terminal-receipt", message)
+}
+
 #[cfg(feature = "prepared-math-svg")]
-fn artifact_digest(svg: &str) -> [u8; 32] {
+fn artifact_digest_with_checkpoints(
+    svg: &str,
+    checkpoint: &mut impl FnMut() -> Result<()>,
+) -> Result<[u8; 32]> {
     let mut hasher = Sha256::new();
     update_len_prefixed(&mut hasher, b"merman-prepared-math-terminal-artifact-v1");
-    update_len_prefixed(&mut hasher, svg.as_bytes());
-    hasher.finalize().into()
+    hasher.update((svg.len() as u64).to_le_bytes());
+    for chunk in svg.as_bytes().chunks(16 * 1024) {
+        checkpoint()?;
+        hasher.update(chunk);
+    }
+    Ok(hasher.finalize().into())
 }
 
 #[cfg(all(test, feature = "prepared-math-svg"))]
@@ -511,6 +598,55 @@ mod tests {
                 PreparedMathTerminalReceipt::from_terminal_svg(&invalid, &evidence).is_err(),
                 "{invalid}"
             );
+        }
+    }
+
+    #[test]
+    fn snapshot_and_terminal_receipt_reject_namespaced_ids_shadowing_math_definitions() {
+        use crate::math::PreparedMathCarrierSnapshot;
+        use crate::resources::{OperationWorkMeter, RenderResourcePolicy};
+
+        let occurrence =
+            PreparedMathOccurrenceId::indexed(DiagramFamilyId::FLOWCHART, "node-label", 0);
+        let projection = r#"<g><path d="M0 0h1"/></g>"#;
+        let evidence = available_evidence(occurrence.clone(), projection, 1);
+        let valid = format!(
+            concat!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg"><defs>"#,
+                r#"<clipPath id="math-clip"><rect width="10" height="10"/></clipPath>"#,
+                r#"<g id="merman-prepared-math-0">{}</g></defs>"#,
+                r#"<g clip-path="url(#math-clip)"><use class="merman-prepared-math-native" "#,
+                r##"data-merman-prepared-math-occurrence="{}" href="#merman-prepared-math-0"/></g></svg>"##,
+            ),
+            projection,
+            occurrence.as_str(),
+        );
+        let work = OperationWorkMeter::new(RenderResourcePolicy::interactive());
+        let snapshot = PreparedMathCarrierSnapshot::capture(&valid, &work, false).unwrap();
+        assert!(
+            PreparedMathTerminalReceipt::from_terminal_svg(&valid, &evidence)
+                .unwrap()
+                .is_some()
+        );
+
+        for id in ["math-clip", "merman-prepared-math-0"] {
+            for attribute in [
+                format!(r#"xml:id="{id}""#),
+                format!(r#"xmlns:q="urn:host" q:id="{id}""#),
+            ] {
+                let shadowed = valid.replace("<defs>", &format!("<defs><g {attribute}/>"));
+                let error = snapshot.verify(&shadowed, &work).unwrap_err();
+                assert!(
+                    error.to_string().contains(&format!("`#{id}` is ambiguous")),
+                    "{error}"
+                );
+                let error = PreparedMathTerminalReceipt::from_terminal_svg(&shadowed, &evidence)
+                    .unwrap_err();
+                assert!(
+                    error.contains(&format!("duplicate prepared-math SVG id `{id}`")),
+                    "{error}"
+                );
+            }
         }
     }
 

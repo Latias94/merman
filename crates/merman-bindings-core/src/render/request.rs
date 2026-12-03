@@ -131,6 +131,7 @@ impl RenderRequestPlan {
         };
         let output = svg.ok_or_else(no_diagram_error)?;
         let layout_adaptation = output.layout_adaptation();
+        let fallback_count = output.native_math_fallback_count();
         let theme_outcome =
             serde_json::to_value(output.theme_outcome()).map_err(internal_json_error)?;
         #[cfg(feature = "layout-shoal")]
@@ -142,7 +143,8 @@ impl RenderRequestPlan {
             output.into_parts().0,
             Some(theme_outcome),
         )
-        .with_layout_adaptation(layout_adaptation);
+        .with_layout_adaptation(layout_adaptation)
+        .with_native_math_fallback(self.native_math_fallback_policy(), fallback_count);
         #[cfg(feature = "layout-shoal")]
         let output = output.with_shoal_layout_frame(shoal_layout_frame);
         Ok(output)
@@ -240,6 +242,7 @@ impl RenderRequestPlan {
         }
         let plan = output.plan();
         let layout_adaptation = output.layout_adaptation();
+        let fallback_count = output.native_math_fallback_count();
         let theme_outcome =
             serde_json::to_value(output.theme_outcome()).map_err(internal_json_error)?;
         Ok(crate::operation::BindingOperationOutput::raster(
@@ -247,7 +250,8 @@ impl RenderRequestPlan {
             plan,
             theme_outcome,
         )
-        .with_layout_adaptation(layout_adaptation))
+        .with_layout_adaptation(layout_adaptation)
+        .with_native_math_fallback(self.native_math_fallback_policy(), fallback_count))
     }
 
     #[cfg(feature = "jpeg")]
@@ -279,6 +283,7 @@ impl RenderRequestPlan {
         }
         let plan = output.plan();
         let layout_adaptation = output.layout_adaptation();
+        let fallback_count = output.native_math_fallback_count();
         let theme_outcome =
             serde_json::to_value(output.theme_outcome()).map_err(internal_json_error)?;
         Ok(crate::operation::BindingOperationOutput::raster(
@@ -286,7 +291,8 @@ impl RenderRequestPlan {
             plan,
             theme_outcome,
         )
-        .with_layout_adaptation(layout_adaptation))
+        .with_layout_adaptation(layout_adaptation)
+        .with_native_math_fallback(self.native_math_fallback_policy(), fallback_count))
     }
 
     #[cfg(feature = "pdf")]
@@ -318,11 +324,20 @@ impl RenderRequestPlan {
         }
         let plan = output.plan();
         let layout_adaptation = output.layout_adaptation();
+        let fallback_count = output.native_math_fallback_count();
         let theme_outcome =
             serde_json::to_value(output.theme_outcome()).map_err(internal_json_error)?;
         Ok(
             crate::operation::BindingOperationOutput::pdf(output.into_bytes(), plan, theme_outcome)
-                .with_layout_adaptation(layout_adaptation),
+                .with_layout_adaptation(layout_adaptation)
+                .with_native_math_fallback(self.native_math_fallback_policy(), fallback_count),
+        )
+    }
+
+    fn native_math_fallback_policy(&self) -> merman::svg::NativeMathFallbackPolicy {
+        self.svg.pipeline.as_ref().map_or(
+            merman::svg::NativeMathFallbackPolicy::Strict,
+            SvgPipeline::native_math_fallback_policy,
         )
     }
 
@@ -527,6 +542,17 @@ impl RenderOperationConfig {
             }
             if let Some(drop_native_duplicate_fallbacks) = svg.drop_native_duplicate_fallbacks {
                 output.drop_native_duplicate_fallbacks = drop_native_duplicate_fallbacks;
+            }
+            if let Some(policy) = svg.native_math_fallback {
+                use crate::common::NativeMathFallbackJson;
+                use merman::svg::NativeMathFallbackPolicy;
+                output.native_math_fallback = match policy {
+                    NativeMathFallbackJson::Drop => NativeMathFallbackPolicy::Drop,
+                    NativeMathFallbackJson::Strict => NativeMathFallbackPolicy::Strict,
+                    NativeMathFallbackJson::SourceText => {
+                        NativeMathFallbackPolicy::FallbackToSourceText
+                    }
+                };
             }
         }
         let pipeline = output.pipeline();

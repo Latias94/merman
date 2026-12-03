@@ -204,6 +204,16 @@ pub(crate) struct SvgOptionsJson {
     pub(crate) pipeline: Option<String>,
     pub(crate) root_background_color: Option<String>,
     pub(crate) drop_native_duplicate_fallbacks: Option<bool>,
+    pub(crate) native_math_fallback: Option<NativeMathFallbackJson>,
+}
+
+#[cfg(feature = "svg")]
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum NativeMathFallbackJson {
+    Strict,
+    SourceText,
+    Drop,
 }
 
 #[cfg(any(feature = "png", feature = "jpeg"))]

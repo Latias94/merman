@@ -1,6 +1,24 @@
 use super::prelude::*;
 use crate::preparation::{SequenceMathHeightMode, prepared_sequence_math_terminal_geometry};
-use merman_render_core::math::PreparedMathLabel;
+use merman_render_core::math::{
+    PREPARED_MATH_FALLBACK_ATTRIBUTE, PREPARED_MATH_FALLBACK_SOURCE_TEXT_VALUE,
+    PREPARED_MATH_OCCURRENCE_ATTRIBUTE, PreparedMathLabel, PreparedMathOccurrenceId,
+};
+
+pub(super) struct DeclinedMathAttrs<'a>(pub(super) Option<&'a PreparedMathOccurrenceId>);
+
+impl std::fmt::Display for DeclinedMathAttrs<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if let Some(occurrence_id) = self.0 {
+            write!(
+                f,
+                r#" {PREPARED_MATH_FALLBACK_ATTRIBUTE}="{PREPARED_MATH_FALLBACK_SOURCE_TEXT_VALUE}" {PREPARED_MATH_OCCURRENCE_ATTRIBUTE}="{}""#,
+                occurrence_id.as_str(),
+            )?;
+        }
+        Ok(())
+    }
+}
 
 #[derive(Clone)]
 pub(super) struct SequenceKatexLabel<'a> {

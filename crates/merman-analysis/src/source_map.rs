@@ -390,15 +390,20 @@ impl SourceMap {
         let Some(start) = self.line_start(line_index) else {
             return Ok(None);
         };
-        if let Some(metric) = self.line_metric_cache().get(line_index) {
-            return Ok(Some(metric));
-        }
+        let budget_bytes = {
+            let mut cache = self.line_metric_cache();
+            if let Some(metric) = cache.get(line_index) {
+                return Ok(Some(metric));
+            }
+            cache.budget_bytes
+        };
 
         let next_start = self.line_start(line_index + 1).unwrap_or(self.source_len());
         let computed = Arc::new(line_metric_with_checkpoint(
             self.source(),
             start,
             next_start,
+            budget_bytes,
             &mut checkpoint,
         )?);
         let mut cache = self.line_metric_cache();
@@ -683,10 +688,13 @@ fn line_metric_cache_entry_weight(metric: &LineMetric) -> usize {
             .len()
             .saturating_mul(size_of::<ColumnCheckpoint>()),
     };
+    line_metric_cache_entry_overhead().saturating_add(checkpoints)
+}
+
+fn line_metric_cache_entry_overhead() -> usize {
     conservative_btree_entry_bytes::<usize, LineMetricCacheEntry>()
         .saturating_add(size_of::<LineMetric>())
         .saturating_add(ARC_ALLOCATION_OVERHEAD)
-        .saturating_add(checkpoints)
 }
 
 const LINE_COLUMN_CHECKPOINT_BYTES: usize = 1024;
@@ -917,6 +925,7 @@ fn line_metric_with_checkpoint<E>(
     source: &str,
     start: usize,
     next_start: usize,
+    budget_bytes: usize,
     mut checkpoint: impl FnMut() -> Result<(), E>,
 ) -> Result<LineMetric, E> {
     let content_end = line_content_end(source.as_bytes(), start, next_start);
@@ -938,13 +947,17 @@ fn line_metric_with_checkpoint<E>(
         });
     }
 
-    let mut checkpoints = vec![ColumnCheckpoint {
+    let checkpoint_capacity = budget_bytes.saturating_sub(line_metric_cache_entry_overhead())
+        / size_of::<ColumnCheckpoint>();
+    let stride = LINE_COLUMN_CHECKPOINT_BYTES.max(line.len().div_ceil(checkpoint_capacity.max(1)));
+    let mut checkpoints = Vec::with_capacity(line.len().div_ceil(stride));
+    checkpoints.push(ColumnCheckpoint {
         byte_offset: 0,
         char_column: 0,
         utf16_column: 0,
-    }];
+    });
     let mut utf16_column = 0usize;
-    let mut next_column_checkpoint = LINE_COLUMN_CHECKPOINT_BYTES;
+    let mut next_column_checkpoint = stride;
     let mut next_cancellation_checkpoint = 0usize;
 
     for (char_column, (relative, ch)) in line.char_indices().enumerate() {
@@ -958,7 +971,7 @@ fn line_metric_with_checkpoint<E>(
                 char_column,
                 utf16_column,
             });
-            next_column_checkpoint = relative.saturating_add(LINE_COLUMN_CHECKPOINT_BYTES);
+            next_column_checkpoint = relative.saturating_add(stride);
         }
         utf16_column += ch.len_utf16();
     }
@@ -1324,17 +1337,56 @@ mod tests {
     }
 
     #[test]
-    fn oversized_unicode_line_metric_is_correct_but_not_cached() {
-        let character_count = 8 * 1024 * 1024;
-        let source = "é".repeat(character_count);
-        let map = SourceMap::new(source.clone());
+    fn long_unicode_line_metric_adapts_its_stride_to_fit_the_cache() {
+        let unit = "é🤓界";
+        let checkpoints_at_full_budget =
+            SOURCE_MAP_LINE_METRIC_CACHE_BUDGET_BYTES / size_of::<ColumnCheckpoint>();
+        let fixed_stride_limit = checkpoints_at_full_budget * LINE_COLUMN_CHECKPOINT_BYTES;
+        let repeats = (fixed_stride_limit + fixed_stride_limit / 4).div_ceil(unit.len());
+        let map = SourceMap::new(format!("x\n{}\r\n", unit.repeat(repeats)));
+        let start = 2;
+        let end = start + unit.len() * repeats;
 
-        let span = map.span(0, source.len()).unwrap();
-        assert_eq!(span.end_line, 1);
-        assert_eq!(span.end_column, character_count + 1);
-        assert_eq!(span.lsp_range.end.character, character_count);
-        assert_eq!(map.cached_line_metric_count(), 0);
-        assert_eq!(map.cached_line_metric_bytes(), 0);
+        let span = map.span(start, end + 1).unwrap();
+        assert_eq!(span.end_line, 2);
+        assert_eq!(span.end_column, repeats * 3 + 1);
+        assert_eq!(span.lsp_range.end.character, repeats * 4);
+
+        for sample in [0, 113, repeats / 2, repeats - 1] {
+            let emoji_start = start + unit.len() * sample + 'é'.len_utf8();
+            let emoji_end = emoji_start + '🤓'.len_utf8();
+            let position = Utf16Position {
+                line: 1,
+                character: sample * 4 + 3,
+            };
+            assert_eq!(
+                map.line_col(emoji_end).unwrap(),
+                LineCol::new(2, sample * 3 + 3)
+            );
+            assert_eq!(map.utf16_position(emoji_end).unwrap(), position);
+            assert_eq!(
+                map.byte_offset_for_utf16_position(position),
+                Some(emoji_end)
+            );
+            assert_eq!(
+                map.byte_offset_for_utf16_position(Utf16Position {
+                    line: 1,
+                    character: position.character - 1,
+                }),
+                None
+            );
+        }
+
+        let cache = map.line_metric_cache();
+        let statistics = cache.statistics();
+        assert_eq!(statistics.misses, 1);
+        assert_eq!(statistics.hits, 16);
+        assert_eq!(statistics.oversized_entries, 0);
+        assert!(statistics.current_weight <= SOURCE_MAP_LINE_METRIC_CACHE_BUDGET_BYTES);
+        let LineColumns::Unicode { checkpoints } = &cache.entries[&1].metric.columns else {
+            panic!("Unicode line must retain column checkpoints");
+        };
+        assert!(checkpoints[1].byte_offset > LINE_COLUMN_CHECKPOINT_BYTES);
     }
 
     #[test]

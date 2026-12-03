@@ -23,8 +23,13 @@ impl C4BoundaryTree {
         for (index, boundary) in model.boundaries.iter().enumerate() {
             work.charge(boundary.alias.len())?;
             by_alias.entry(boundary.alias.as_str()).or_insert(index);
-            if boundary.parent_boundary.is_empty() && root.replace(index).is_some() {
-                return Err(invalid("c4: expected one implicit root boundary".into()));
+            if boundary.parent_boundary.is_empty() {
+                if boundary.alias.is_empty() {
+                    return Err(invalid("c4: self-parenting root boundary".into()));
+                }
+                if root.replace(index).is_some() {
+                    return Err(invalid("c4: expected one implicit root boundary".into()));
+                }
             }
         }
         let root = root.ok_or_else(|| {
@@ -56,6 +61,11 @@ impl C4BoundaryTree {
         for (index, boundary) in model.boundaries.iter().enumerate() {
             if index != root {
                 let parent = resolve(&boundary.parent_boundary, "boundary", index)?;
+                if parent == index {
+                    return Err(invalid(format!(
+                        "c4: self-parenting boundary record {index}"
+                    )));
+                }
                 tree.parents[index] = Some(parent);
                 let children = &mut tree.boundaries[parent];
                 children.try_reserve(1).map_err(allocation_error)?;
@@ -70,6 +80,7 @@ impl C4BoundaryTree {
             children.push(index);
         }
 
+        // Each non-root record has exactly one parent. A disconnected record implies a cycle.
         let mut stack = try_vec_with_capacity(1)?;
         stack.push((root, 0));
         let mut reached = 0;

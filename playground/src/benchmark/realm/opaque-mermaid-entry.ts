@@ -13,7 +13,8 @@ const boot = readBootIdentity();
 void startBenchmarkRealm(
   boot,
   __MERMAN_ENGINE_ARTIFACT_IDENTITY__,
-  "mermaid"
+  "mermaid",
+  { expectedParentOrigin: null }
 );
 
 function readBootIdentity(): RealmBootIdentity {

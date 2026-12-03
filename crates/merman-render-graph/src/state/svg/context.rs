@@ -1,7 +1,9 @@
 use super::*;
 
 pub(super) fn state_is_hidden(ctx: &StateRenderCtx<'_>, id: &str) -> bool {
-    ctx.hidden_prefixes.is_hidden(id)
+    ctx.style_plan
+        .svg_visibility(ctx.states, ctx.edges, ctx.work_meter)
+        .map_or(true, |visibility| visibility.is_hidden(id))
 }
 
 pub(super) fn state_data_look<'a>(ctx: &'a StateRenderCtx<'_>) -> &'a str {
@@ -64,5 +66,9 @@ pub(super) fn state_is_shadowed_self_loop_edge(
     ctx: &StateRenderCtx<'_>,
     edge: &StateSvgEdge,
 ) -> bool {
-    ctx.style_plan.is_shadowed_self_loop_edge(&edge.id)
+    ctx.style_plan
+        .svg_visibility(ctx.states, ctx.edges, ctx.work_meter)
+        .map_or(true, |visibility| {
+            visibility.is_shadowed_self_loop_edge(&edge.id)
+        })
 }

@@ -1713,7 +1713,7 @@ impl PresentationArtifact {
         if request
             .pipeline
             .as_ref()
-            .is_some_and(SvgPipeline::has_scoped_css)
+            .is_some_and(|pipeline| pipeline.has_scoped_css_for_family(self.family_id()))
         {
             return Ok(Some(
                 "native font measurement does not support scoped CSS applied after layout"

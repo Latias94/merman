@@ -1,12 +1,12 @@
 use super::SequenceLayoutCheckpoints;
 use super::constants::SEQUENCE_MESSAGE_WRAP_PADDING_SIDES;
 use super::message_metrics::SequenceMessageBoundMetrics;
+use super::metrics::wrap_prepaid_sequence_label;
 use super::metrics::{
     SequenceDrawnTextNode, SequenceMathHeightMode, measure_drawn_svg_like_with_html_br,
     measure_sequence_label_for_layout_with_prepared, measure_svg_like_with_html_br,
 };
 use super::native_theme::SequenceOpenMarkerLayout;
-use super::wrap_sequence_label_like_mermaid_lines;
 use crate::activation::SequenceActivationState;
 use merman_model::families::sequence::{
     SequenceCentralDecoration, SequenceMessage, SequenceMessageDirection, SequenceMessageMarker,
@@ -575,7 +575,7 @@ fn wrapped_message_text(
     let wrap_w = (bounded_width + SEQUENCE_MESSAGE_WRAP_PADDING_SIDES * ctx.wrap_padding)
         .max(ctx.actor_width_min)
         .max(1.0);
-    let lines = wrap_sequence_label_like_mermaid_lines(
+    let lines = wrap_prepaid_sequence_label(
         text,
         ctx.measurer,
         ctx.msg_text_style,

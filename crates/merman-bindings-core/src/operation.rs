@@ -424,6 +424,7 @@ impl PartialEq for BindingOperationData {
 struct BindingOperationDetails {
     output_plan: Option<BindingOutputPlan>,
     layout_adaptation: Option<BindingLayoutAdaptationObservation>,
+    native_math_fallback: Option<BindingNativeMathFallbackObservation>,
     theme_outcome: Option<Value>,
     shoal_layout_frame: Option<Box<RawValue>>,
 }
@@ -520,6 +521,11 @@ pub(crate) fn finish_semantic_json(
     use merman::model::operation::OperationLedgerError;
 
     if let Err(terminal) = control.terminal_checkpoint_at(OperationPhase::Semantic) {
+        let result_profile = result
+            .as_ref()
+            .err()
+            .and_then(|error| error.resource_details())
+            .map(|details| details.profile);
         let profile = |terminal_profile: Option<merman::model::resources::ResourceProfile>| {
             terminal_profile
                 .or_else(|| {
@@ -527,7 +533,9 @@ pub(crate) fn finish_semantic_json(
                         .input_resource_policy()
                         .map(|policy| policy.profile())
                 })
-                .map_or("unknown", merman::model::resources::ResourceProfile::id)
+                .map(merman::model::resources::ResourceProfile::id)
+                .or(result_profile)
+                .unwrap_or("unknown")
         };
         return Err(match terminal {
             OperationLedgerError::Cancelled(cancelled) => BindingError::cancelled(cancelled),
@@ -612,11 +620,29 @@ pub struct BindingOperationMetadata {
     byte_length: u64,
     output_plan: Option<BindingOutputPlan>,
     layout_adaptation: Option<BindingLayoutAdaptationObservation>,
+    native_math_fallback: Option<BindingNativeMathFallbackObservation>,
     theme_outcome: Option<Value>,
     shoal_layout_frame: Option<Value>,
     #[cfg(feature = "svg")]
     svg_viewport: Option<crate::BindingSvgViewport>,
     json: Arc<[u8]>,
+}
+
+/// Reports how many emitted occurrences required the selected native math fallback.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BindingNativeMathFallbackObservation {
+    policy: String,
+    fallback_count: u64,
+}
+
+impl BindingNativeMathFallbackObservation {
+    pub fn policy(&self) -> &str {
+        &self.policy
+    }
+
+    pub const fn fallback_count(&self) -> u64 {
+        self.fallback_count
+    }
 }
 
 impl BindingOperationMetadata {
@@ -668,6 +694,25 @@ impl BindingOperationMetadata {
                 })
             }
         };
+        let native_math_fallback = match object.get("native_math_fallback") {
+            None | Some(Value::Null) => None,
+            Some(value) => {
+                let object = value.as_object().ok_or_else(|| {
+                    BindingError::invalid_argument("native_math_fallback must be an object")
+                })?;
+                let policy = required_string(object, "policy")?;
+                let fallback_count = required_u64(object, "fallback_count")?;
+                if !matches!(policy, "source-text" | "drop") || fallback_count == 0 {
+                    return Err(BindingError::invalid_argument(
+                        "native_math_fallback requires policy source-text or drop and a positive fallback_count",
+                    ));
+                }
+                Some(BindingNativeMathFallbackObservation {
+                    policy: policy.to_owned(),
+                    fallback_count,
+                })
+            }
+        };
         let theme_outcome = match object.get("theme_outcome") {
             None | Some(Value::Null) => None,
             Some(value @ Value::Object(fields)) => {
@@ -716,6 +761,7 @@ impl BindingOperationMetadata {
             byte_length,
             output_plan,
             layout_adaptation,
+            native_math_fallback,
             theme_outcome,
             shoal_layout_frame,
             #[cfg(feature = "svg")]
@@ -736,6 +782,7 @@ impl BindingOperationMetadata {
         let BindingOperationDetails {
             output_plan,
             layout_adaptation,
+            native_math_fallback,
             theme_outcome,
             shoal_layout_frame,
         } = details;
@@ -748,6 +795,7 @@ impl BindingOperationMetadata {
             byte_length,
             output_plan: output_plan.as_ref(),
             layout_adaptation: layout_adaptation.as_ref(),
+            native_math_fallback: native_math_fallback.as_ref(),
             theme_outcome: theme_outcome.as_ref(),
             #[cfg(feature = "svg")]
             svg_viewport,
@@ -770,6 +818,7 @@ impl BindingOperationMetadata {
             byte_length,
             output_plan,
             layout_adaptation,
+            native_math_fallback,
             theme_outcome,
             shoal_layout_frame,
             #[cfg(feature = "svg")]
@@ -806,6 +855,11 @@ impl BindingOperationMetadata {
     #[must_use]
     pub const fn layout_adaptation(&self) -> Option<&BindingLayoutAdaptationObservation> {
         self.layout_adaptation.as_ref()
+    }
+
+    #[must_use]
+    pub const fn native_math_fallback(&self) -> Option<&BindingNativeMathFallbackObservation> {
+        self.native_math_fallback.as_ref()
     }
 
     #[must_use]
@@ -847,6 +901,21 @@ impl BindingOperationOutput {
         value: Option<merman::svg::LayoutAdaptationObservation>,
     ) -> Self {
         self.details.layout_adaptation = value.map(BindingLayoutAdaptationObservation::from_render);
+        self
+    }
+
+    #[cfg(feature = "svg")]
+    pub(crate) fn with_native_math_fallback(
+        mut self,
+        policy: merman::svg::NativeMathFallbackPolicy,
+        count: usize,
+    ) -> Self {
+        if count != 0 {
+            self.details.native_math_fallback = Some(BindingNativeMathFallbackObservation {
+                policy: policy.id().to_owned(),
+                fallback_count: count as u64,
+            });
+        }
         self
     }
 
@@ -959,6 +1028,8 @@ struct BindingOperationMetadataWire<'a> {
     output_plan: Option<&'a BindingOutputPlan>,
     #[serde(skip_serializing_if = "Option::is_none")]
     layout_adaptation: Option<&'a BindingLayoutAdaptationObservation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    native_math_fallback: Option<&'a BindingNativeMathFallbackObservation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     theme_outcome: Option<&'a Value>,
     #[cfg(feature = "svg")]

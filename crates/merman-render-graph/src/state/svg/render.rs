@@ -450,6 +450,8 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
     options: &StateSvgContext<'_>,
     #[cfg(feature = "layout-shoal")] title_cutouts: &[kurbo::Rect],
 ) -> Result<root_svg::RootedSvg> {
+    options.work_meter.checkpoint(OperationPhase::Emit)?;
+    let svg_style_plan = style_plan.for_svg();
     let elk_parity = options.route.elk_parity();
     #[cfg(feature = "layout-shoal")]
     let canonical_routes = options.route.canonical_routes();
@@ -615,7 +617,6 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
         #[cfg(feature = "layout-shoal")]
         caption_cutouts: None,
         parent,
-        hidden_prefixes: containment.hidden(),
         security_level_loose: state_render_settings.security_level_loose,
         links: &model.links,
         states: &model.states,
@@ -627,7 +628,7 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
         native_elevation,
         measurer,
         label_sidecar,
-        style_plan,
+        style_plan: &svg_style_plan,
         rough_cache,
     };
 
@@ -650,6 +651,7 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
     let roots = bucket_roots(&ctx)?;
     if ctx.uses_native_paint() {
         ctx.composite_paints = composite_paint::prepare_composite_paints(&ctx, containment)?;
+        ctx.work_meter.checkpoint(OperationPhase::Emit)?;
     }
     #[cfg(feature = "layout-shoal")]
     if ctx.uses_canonical_routes() && ctx.include_edges {

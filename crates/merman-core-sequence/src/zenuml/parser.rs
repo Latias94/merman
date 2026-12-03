@@ -1106,6 +1106,10 @@ struct Grammar<'a> {
     control: OperationControl,
     expression_depth_error: Cell<Option<SourceSpan>>,
     #[cfg(test)]
+    grammar_runs: Cell<usize>,
+    #[cfg(test)]
+    tasks_after_depth_error: Cell<usize>,
+    #[cfg(test)]
     participant_candidate_evaluations: Cell<usize>,
 }
 
@@ -1307,6 +1311,10 @@ impl<'a> Grammar<'a> {
             control: control.clone(),
             expression_depth_error: Cell::new(None),
             #[cfg(test)]
+            grammar_runs: Cell::new(0),
+            #[cfg(test)]
+            tasks_after_depth_error: Cell::new(0),
+            #[cfg(test)]
             participant_candidate_evaluations: Cell::new(0),
         }
     }
@@ -1326,11 +1334,13 @@ impl<'a> Grammar<'a> {
     }
 
     fn run_grammar_task(&self, initial: GrammarTask) -> GrammarValue {
-        let cancellation_kind = match &initial {
-            GrammarTask::Expression { .. } => 0,
-            GrammarTask::Creation { .. } => 1,
-            GrammarTask::Func { .. } => 2,
-            GrammarTask::Invocation { .. } => 3,
+        #[cfg(test)]
+        self.grammar_runs.set(self.grammar_runs.get() + 1);
+        let rejected = match &initial {
+            GrammarTask::Expression { .. } => GrammarValue::Expression(None),
+            GrammarTask::Creation { .. } => GrammarValue::Creation(None),
+            GrammarTask::Func { .. } => GrammarValue::Func(None),
+            GrammarTask::Invocation { .. } => GrammarValue::Invocation(None),
             _ => unreachable!("only grammar roots may start a grammar task"),
         };
         self.expression_depth_error.set(None);
@@ -1339,14 +1349,13 @@ impl<'a> Grammar<'a> {
         let mut inspected = 0usize;
 
         while let Some(task) = tasks.pop() {
+            #[cfg(test)]
+            if self.expression_depth_exceeded() {
+                self.tasks_after_depth_error
+                    .set(self.tasks_after_depth_error.get() + 1);
+            }
             if inspected.is_multiple_of(128) && self.control.checkpoint().is_err() {
-                return match cancellation_kind {
-                    0 => GrammarValue::Expression(None),
-                    1 => GrammarValue::Creation(None),
-                    2 => GrammarValue::Func(None),
-                    3 => GrammarValue::Invocation(None),
-                    _ => unreachable!("known cancellation projection"),
-                };
+                return rejected;
             }
             inspected = inspected.saturating_add(1);
             match task {
@@ -1356,15 +1365,12 @@ impl<'a> Grammar<'a> {
                     depth,
                 } => {
                     if depth > MAX_DIAGRAM_NESTING_DEPTH {
-                        if self.expression_depth_error.get().is_none() {
-                            self.expression_depth_error
-                                .set(Some(self.span(start, start.saturating_add(1))));
-                        }
-                        result = Some(GrammarValue::Expression(None));
-                    } else {
-                        tasks.push(GrammarTask::ExpressionAfterPrefix { min_bp, depth });
-                        tasks.push(GrammarTask::Prefix { start, depth });
+                        self.expression_depth_error
+                            .set(Some(self.span(start, start.saturating_add(1))));
+                        return rejected;
                     }
+                    tasks.push(GrammarTask::ExpressionAfterPrefix { min_bp, depth });
+                    tasks.push(GrammarTask::Prefix { start, depth });
                 }
                 GrammarTask::ExpressionAfterPrefix { min_bp, depth } => {
                     if let Some(left) = take_expression(&mut result) {
@@ -1408,9 +1414,7 @@ impl<'a> Grammar<'a> {
                     depth,
                 } => {
                     let Some(right) = take_expression(&mut result) else {
-                        result = Some(GrammarValue::Expression(
-                            self.expression_depth_error.get().is_none().then_some(left),
-                        ));
+                        result = Some(GrammarValue::Expression(Some(left)));
                         continue;
                     };
                     let combined = ExprMatch {
@@ -1457,8 +1461,6 @@ impl<'a> Grammar<'a> {
                             end: expr.end,
                             span: self.span(start, expr.end),
                         })));
-                    } else if self.expression_depth_error.get().is_some() {
-                        result = Some(GrammarValue::Expression(None));
                     } else {
                         tasks.push(GrammarTask::PrefixTryParenthesized { start, depth });
                     }
@@ -1471,8 +1473,6 @@ impl<'a> Grammar<'a> {
                             min_bp: 0,
                             depth: depth + 1,
                         });
-                    } else if self.expression_depth_error.get().is_some() {
-                        result = Some(GrammarValue::Expression(None));
                     } else {
                         tasks.push(GrammarTask::PrefixTryCreation { start, depth });
                     }
@@ -1501,8 +1501,6 @@ impl<'a> Grammar<'a> {
                             end: creation.end,
                             span: creation.span,
                         })));
-                    } else if self.expression_depth_error.get().is_some() {
-                        result = Some(GrammarValue::Expression(None));
                     } else {
                         tasks.push(GrammarTask::PrefixTryMessagePath { start, depth });
                     }
@@ -1514,8 +1512,6 @@ impl<'a> Grammar<'a> {
                             start: from_to.end,
                             depth,
                         });
-                    } else if self.expression_depth_error.get().is_some() {
-                        result = Some(GrammarValue::Expression(None));
                     } else {
                         tasks.push(GrammarTask::PrefixTryFunc { start, depth });
                     }
@@ -1542,9 +1538,6 @@ impl<'a> Grammar<'a> {
                                 end: func.end,
                                 span: func.span,
                             })));
-                        }
-                        _ if self.expression_depth_error.get().is_some() => {
-                            result = Some(GrammarValue::Expression(None));
                         }
                         _ if self.is_atom(start) => {
                             result = Some(GrammarValue::Expression(Some(ExprMatch {
@@ -1604,10 +1597,6 @@ impl<'a> Grammar<'a> {
                     invocation_start,
                 } => {
                     let invocation = take_invocation(&mut result);
-                    if invocation.is_none() && self.expression_depth_error.get().is_some() {
-                        result = Some(GrammarValue::Creation(None));
-                        continue;
-                    }
                     let end = invocation
                         .as_ref()
                         .map_or(invocation_start, |invocation| invocation.end);
@@ -1684,18 +1673,14 @@ impl<'a> Grammar<'a> {
                     first_emoji,
                 } => {
                     let Some(signature) = take_signature(&mut result) else {
-                        if self.expression_depth_error.get().is_some() {
-                            result = Some(GrammarValue::Func(None));
-                        } else {
-                            let span = self.span(start, end);
-                            result = Some(GrammarValue::Func(Some(FuncMatch {
-                                end,
-                                formatted,
-                                span,
-                                first_invoked,
-                                first_emoji,
-                            })));
-                        }
+                        let span = self.span(start, end);
+                        result = Some(GrammarValue::Func(Some(FuncMatch {
+                            end,
+                            formatted,
+                            span,
+                            first_invoked,
+                            first_emoji,
+                        })));
                         continue;
                     };
                     formatted.push('.');
@@ -1750,8 +1735,6 @@ impl<'a> Grammar<'a> {
                             formatted,
                             invoked: true,
                         })));
-                    } else if self.expression_depth_error.get().is_some() {
-                        result = Some(GrammarValue::Signature(None));
                     } else {
                         result = Some(GrammarValue::Signature(Some(SignatureMatch {
                             end: endpoint.end,
@@ -1873,10 +1856,6 @@ impl<'a> Grammar<'a> {
                     assignment_end,
                 } => {
                     let expression = take_expression(&mut result);
-                    if expression.is_none() && self.expression_depth_error.get().is_some() {
-                        result = Some(GrammarValue::Parameter(None));
-                        continue;
-                    }
                     let end = expression.map_or(assignment_end, |expression| expression.end);
                     let formatted = self.compact(start, end);
                     result = Some(GrammarValue::Parameter(Some(ParameterMatch {
@@ -2467,10 +2446,13 @@ impl<'a> Grammar<'a> {
             });
         }
 
-        if let Some(expr) = self.expression(start)
-            && matches!(self.kind(expr.end), Some(TokenKind::CloseParen))
+        let expression = self.expression(start);
+        if self.expression_depth_error.get().is_some()
+            || expression
+                .as_ref()
+                .is_some_and(|expr| matches!(self.kind(expr.end), Some(TokenKind::CloseParen)))
         {
-            return Some(expr);
+            return expression;
         }
 
         let mut end = start;
@@ -2483,7 +2465,7 @@ impl<'a> Grammar<'a> {
                 span: self.span(start, end),
             });
         }
-        self.expression(start)
+        expression
     }
 
     fn can_start_statement(&self, start: usize) -> bool {
@@ -2912,12 +2894,13 @@ mod tests {
             .expect("long flat ZenUML declaration parse must not overflow the stack");
     }
 
-    fn nested_expression_cases(depth: usize) -> [String; 4] {
+    fn nested_expression_cases(depth: usize) -> [String; 5] {
         [
             format!("{}x", "!".repeat(depth)),
             format!("{}x{}", "(".repeat(depth), ")".repeat(depth)),
             format!("{}x", "value=".repeat(depth)),
             format!("{}x{}", "F(".repeat(depth), ")".repeat(depth)),
+            format!("{}x{}", "A.B(".repeat(depth), ")".repeat(depth)),
         ]
     }
 
@@ -2975,6 +2958,26 @@ mod tests {
                 "parser did not recover after the bounded expression: {source}"
             );
         }
+    }
+
+    #[test]
+    fn deeply_nested_message_paths_fail_without_trying_prefix_alternatives() {
+        let expression = format!("{}x{}", "A.B(".repeat(260), ")".repeat(260));
+        let raw_tokens = super::super::lexer::lex(&expression);
+        let tokens = super::super::lexer::parser_tokens(&raw_tokens);
+        let grammar = Grammar::new(&expression, &tokens);
+        assert!(grammar.condition(0).is_none());
+        assert!(grammar.expression_depth_exceeded());
+        assert_eq!(grammar.grammar_runs.get(), 1);
+        assert_eq!(grammar.tasks_after_depth_error.get(), 0);
+
+        let source = format!("zenuml\n{expression}");
+        let parsed = parse_source(&source);
+        assert!(
+            parsed.diagnostics[0]
+                .message
+                .contains("expression nesting depth exceeds")
+        );
     }
 
     #[test]

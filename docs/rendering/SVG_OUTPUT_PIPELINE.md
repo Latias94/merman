@@ -241,6 +241,9 @@ Typical choices:
   Native projection does not prebuild an unused standalone-SVG target report.
 - Add `SvgPostprocessor` passes when a host application needs product-specific draft styling or
   metadata. The selected built-in preset always runs after these passes.
+- Use `SvgPipeline::with_family_postprocessor` to run a pass only when rendered family metadata
+  matches the selected diagram family. Use `with_families_postprocessor` for several families.
+  Both methods skip raw SVG without family metadata.
 
 ## Presets
 
@@ -259,6 +262,32 @@ Each output target still applies its own link admission policy.
 Use a typed render with the `math` capability and an active math renderer to project prepared
 formulas through `resvg_safe`. The render operation retains the renderer-owned SVG geometry and
 the evidence linking it to each label. The projection preserves formula paint and surrounding text.
+
+The pipeline checks prepared-math preservation immediately after each applicable host pass that
+changes the SVG. The `prepared-math-terminal-receipt` error identifies the pass and the changed
+invariants. Keep stylesheets, math carriers, ancestors, and their referenced definitions intact.
+Use theme configuration or `RootBackgroundPostprocessor` for styling, or scope unrelated passes
+with `with_family_postprocessor`. Finalization verifies the surviving native projection fingerprints
+against renderer-owned evidence.
+
+Native output uses `NativeMathFallbackPolicy::Strict` by default. Configure
+`SvgOutputPolicy::with_native_math_fallback` or `SvgPipeline::with_native_math_fallback` to opt in.
+Bindings use `svg.native_math_fallback`, and CLI `render`, `batch`, and `mmdc` use
+`--native-math-fallback`.
+
+| Policy | Binding and CLI value | Unavailable math |
+| --- | --- | --- |
+| `Strict` | `strict` | Rejects the output. |
+| `FallbackToSourceText` | `source-text` | Uses readable source text or the renderer's SVG text branch. |
+| `Drop` | `drop` | Removes the unavailable formula and keeps surrounding prose. |
+
+Both fallback policies preserve native geometry for available formulas. Finalization reports and
+standalone artifacts expose `native_math_fallback_count()`, which counts emitted occurrences. A
+label emitted twice contributes two. Best-effort admission reports
+`TargetAdmissionReason::NativeMathFallbackResidual` when the count is positive. `RequirePortable`
+rejects that output. The CLI warning reports the action and count. Binding operation metadata
+includes `{ "native_math_fallback": { "policy": "drop", "fallback_count": 2 } }` when fallback
+occurs.
 
 - Class supports prepared math in class titles, annotations, members, methods, notes, namespace
   titles, interface labels, and relationship captions. Both terminal cardinalities support it

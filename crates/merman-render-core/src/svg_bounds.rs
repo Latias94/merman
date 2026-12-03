@@ -76,16 +76,16 @@ fn svg_emitted_bounds_from_svg_inner(
     }
 
     impl AffineTransform {
-        fn apply_point(self, x: f64, y: f64) -> (f64, f64) {
+        fn apply_point(self, x: f64, y: f64) -> Option<(f64, f64)> {
             let ox = (self.a * x + self.c * y) + self.e;
             let oy = (self.b * x + self.d * y) + self.f;
-            (ox, oy)
+            (ox.is_finite() && oy.is_finite()).then_some((ox, oy))
         }
     }
 
     fn parse_f64(raw: &str) -> Option<f64> {
         let s = raw.trim().trim_end_matches("px").trim();
-        s.parse::<f64>().ok()
+        s.parse::<f64>().ok().filter(|value| value.is_finite())
     }
 
     fn deg_to_rad(deg: f64) -> f64 {
@@ -118,7 +118,12 @@ fn svg_emitted_bounds_from_svg_inner(
                 break;
             };
             let inner = rest[..end].replace(',', " ");
-            let mut parts = inner.split_whitespace().filter_map(parse_f64);
+            s = &rest[end + 1..];
+            let parts = inner.split_whitespace().map(parse_f64);
+            if parts.clone().any(|part| part.is_none()) {
+                continue;
+            }
+            let mut parts = parts.flatten();
 
             match name {
                 "translate" => {
@@ -215,8 +220,6 @@ fn svg_emitted_bounds_from_svg_inner(
                 }
                 _ => {}
             };
-
-            s = &rest[end + 1..];
         }
 
         // Caller owns `ops`.
@@ -224,12 +227,12 @@ fn svg_emitted_bounds_from_svg_inner(
 
     fn parse_view_box(view_box: &str) -> Option<(f64, f64, f64, f64)> {
         let buf = view_box.replace(',', " ");
-        let mut parts = buf.split_whitespace().filter_map(parse_f64);
-        let x = parts.next()?;
-        let y = parts.next()?;
-        let w = parts.next()?;
-        let h = parts.next()?;
-        if !(w.is_finite() && h.is_finite()) || w <= 0.0 || h <= 0.0 {
+        let mut parts = buf.split_whitespace();
+        let x = parse_f64(parts.next()?)?;
+        let y = parse_f64(parts.next()?)?;
+        let w = parse_f64(parts.next()?)?;
+        let h = parse_f64(parts.next()?)?;
+        if w <= 0.0 || h <= 0.0 {
             return None;
         }
         Some((x, y, w, h))
@@ -262,7 +265,7 @@ fn svg_emitted_bounds_from_svg_inner(
         let h = attr_value(attrs, "height")
             .and_then(parse_f64)
             .unwrap_or(vb_h);
-        if !(w.is_finite() && h.is_finite()) || w <= 0.0 || h <= 0.0 {
+        if w <= 0.0 || h <= 0.0 {
             return AffineTransform {
                 a: 1.0,
                 b: 0.0,
@@ -369,7 +372,10 @@ fn svg_emitted_bounds_from_svg_inner(
         }
 
         fn finish(self) -> Option<Bounds> {
-            self.bounds
+            self.bounds.filter(|bounds| {
+                (bounds.max_x - bounds.min_x).is_finite()
+                    && (bounds.max_y - bounds.min_y).is_finite()
+            })
         }
     }
 
@@ -386,17 +392,20 @@ fn svg_emitted_bounds_from_svg_inner(
         let mut have = false;
 
         let buf = points.replace(',', " ");
-        let mut nums = buf.split_whitespace().filter_map(parse_f64);
-        while let Some(x) = nums.next() {
-            let Some(y) = nums.next() else { break };
+        let mut nums = buf.split_whitespace();
+        while let Some(raw_x) = nums.next() {
+            let Some(raw_y) = nums.next() else { break };
+            let (Some(x), Some(y)) = (parse_f64(raw_x), parse_f64(raw_y)) else {
+                return;
+            };
             have = true;
             min_x = min_x.min(x);
             min_y = min_y.min(y);
             max_x = max_x.max(x);
             max_y = max_y.max(y);
         }
-        if have {
-            let b = apply_ops_bounds(
+        if have
+            && let Some(b) = apply_ops_bounds(
                 cur_ops,
                 el_ops,
                 Bounds {
@@ -405,7 +414,8 @@ fn svg_emitted_bounds_from_svg_inner(
                     max_x,
                     max_y,
                 },
-            );
+            )
+        {
             bounds.include(b);
         }
     }
@@ -417,31 +427,31 @@ fn svg_emitted_bounds_from_svg_inner(
         el_ops: &[AffineTransform],
         mut x: f64,
         mut y: f64,
-    ) -> (f64, f64) {
-        for op in el_ops.iter().rev() {
-            (x, y) = op.apply_point(x, y);
+    ) -> Option<(f64, f64)> {
+        if !(x.is_finite() && y.is_finite()) {
+            return None;
         }
-        for op in cur_ops.iter().rev() {
-            (x, y) = op.apply_point(x, y);
+        for op in el_ops.iter().rev().chain(cur_ops.iter().rev()) {
+            (x, y) = op.apply_point(x, y)?;
         }
-        (x, y)
+        Some((x, y))
     }
 
     fn apply_ops_bounds(
         cur_ops: &[AffineTransform],
         el_ops: &[AffineTransform],
         b: Bounds,
-    ) -> Bounds {
-        let (x0, y0) = apply_ops_point(cur_ops, el_ops, b.min_x, b.min_y);
-        let (x1, y1) = apply_ops_point(cur_ops, el_ops, b.min_x, b.max_y);
-        let (x2, y2) = apply_ops_point(cur_ops, el_ops, b.max_x, b.min_y);
-        let (x3, y3) = apply_ops_point(cur_ops, el_ops, b.max_x, b.max_y);
-        Bounds {
+    ) -> Option<Bounds> {
+        let (x0, y0) = apply_ops_point(cur_ops, el_ops, b.min_x, b.min_y)?;
+        let (x1, y1) = apply_ops_point(cur_ops, el_ops, b.min_x, b.max_y)?;
+        let (x2, y2) = apply_ops_point(cur_ops, el_ops, b.max_x, b.min_y)?;
+        let (x3, y3) = apply_ops_point(cur_ops, el_ops, b.max_x, b.max_y)?;
+        Some(Bounds {
             min_x: x0.min(x1).min(x2).min(x3),
             min_y: y0.min(y1).min(y2).min(y3),
             max_x: x0.max(x1).max(x2).max(x3),
             max_y: y0.max(y1).max(y2).max(y3),
-        }
+        })
     }
 
     // Elements under `<defs>` and other non-rendered containers (e.g. `<marker>`) must be ignored
@@ -522,7 +532,7 @@ fn svg_emitted_bounds_from_svg_inner(
                 let h = attr_value(attrs, "height")
                     .and_then(parse_f64)
                     .unwrap_or(0.0);
-                let b = apply_ops_bounds(
+                let Some(b) = apply_ops_bounds(
                     &cur_ops,
                     el_ops,
                     Bounds {
@@ -531,7 +541,9 @@ fn svg_emitted_bounds_from_svg_inner(
                         max_x: x + w,
                         max_y: y + h,
                     },
-                );
+                ) else {
+                    continue;
+                };
                 if w != 0.0 || h != 0.0 {
                     maybe_record_dbg(&mut dbg, tag, attrs, b.clone());
                 }
@@ -541,7 +553,7 @@ fn svg_emitted_bounds_from_svg_inner(
                 let cx = attr_value(attrs, "cx").and_then(parse_f64).unwrap_or(0.0);
                 let cy = attr_value(attrs, "cy").and_then(parse_f64).unwrap_or(0.0);
                 let r = attr_value(attrs, "r").and_then(parse_f64).unwrap_or(0.0);
-                let b = apply_ops_bounds(
+                let Some(b) = apply_ops_bounds(
                     &cur_ops,
                     el_ops,
                     Bounds {
@@ -550,7 +562,9 @@ fn svg_emitted_bounds_from_svg_inner(
                         max_x: cx + r,
                         max_y: cy + r,
                     },
-                );
+                ) else {
+                    continue;
+                };
                 if r != 0.0 {
                     maybe_record_dbg(&mut dbg, tag, attrs, b.clone());
                 }
@@ -561,7 +575,7 @@ fn svg_emitted_bounds_from_svg_inner(
                 let cy = attr_value(attrs, "cy").and_then(parse_f64).unwrap_or(0.0);
                 let rx = attr_value(attrs, "rx").and_then(parse_f64).unwrap_or(0.0);
                 let ry = attr_value(attrs, "ry").and_then(parse_f64).unwrap_or(0.0);
-                let b = apply_ops_bounds(
+                let Some(b) = apply_ops_bounds(
                     &cur_ops,
                     el_ops,
                     Bounds {
@@ -570,7 +584,9 @@ fn svg_emitted_bounds_from_svg_inner(
                         max_x: cx + rx,
                         max_y: cy + ry,
                     },
-                );
+                ) else {
+                    continue;
+                };
                 if rx != 0.0 || ry != 0.0 {
                     maybe_record_dbg(&mut dbg, tag, attrs, b.clone());
                 }
@@ -581,8 +597,12 @@ fn svg_emitted_bounds_from_svg_inner(
                 let y1 = attr_value(attrs, "y1").and_then(parse_f64).unwrap_or(0.0);
                 let x2 = attr_value(attrs, "x2").and_then(parse_f64).unwrap_or(0.0);
                 let y2 = attr_value(attrs, "y2").and_then(parse_f64).unwrap_or(0.0);
-                let (tx1, ty1) = apply_ops_point(&cur_ops, el_ops, x1, y1);
-                let (tx2, ty2) = apply_ops_point(&cur_ops, el_ops, x2, y2);
+                let Some((tx1, ty1)) = apply_ops_point(&cur_ops, el_ops, x1, y1) else {
+                    continue;
+                };
+                let Some((tx2, ty2)) = apply_ops_point(&cur_ops, el_ops, x2, y2) else {
+                    continue;
+                };
                 let b = Bounds {
                     min_x: tx1.min(tx2),
                     min_y: ty1.min(ty2),
@@ -595,8 +615,7 @@ fn svg_emitted_bounds_from_svg_inner(
             "path" => {
                 if let Some(d) = attr_value(attrs, "d")
                     && let Some(pb) = svg_path_bounds_from_d(d)
-                {
-                    let b0 = apply_ops_bounds(
+                    && let Some(b0) = apply_ops_bounds(
                         &cur_ops,
                         el_ops,
                         Bounds {
@@ -605,7 +624,8 @@ fn svg_emitted_bounds_from_svg_inner(
                             max_x: pb.max_x,
                             max_y: pb.max_y,
                         },
-                    );
+                    )
+                {
                     maybe_record_dbg(&mut dbg, tag, attrs, b0.clone());
                     bounds.include(b0);
                 }
@@ -624,7 +644,7 @@ fn svg_emitted_bounds_from_svg_inner(
                 let h = attr_value(attrs, "height")
                     .and_then(parse_f64)
                     .unwrap_or(0.0);
-                let b = apply_ops_bounds(
+                if let Some(b) = apply_ops_bounds(
                     &cur_ops,
                     el_ops,
                     Bounds {
@@ -633,11 +653,12 @@ fn svg_emitted_bounds_from_svg_inner(
                         max_x: x + w,
                         max_y: y + h,
                     },
-                );
-                if w != 0.0 || h != 0.0 {
-                    maybe_record_dbg(&mut dbg, tag, attrs, b.clone());
+                ) {
+                    if w != 0.0 || h != 0.0 {
+                        maybe_record_dbg(&mut dbg, tag, attrs, b.clone());
+                    }
+                    bounds.include(b);
                 }
-                bounds.include(b);
                 // The foreignObject viewport is in this coordinate space. Its HTML subtree
                 // can contain inline SVG with an independent viewport and transforms.
                 let _ = scanner.matching_end_with_checkpoints(scanned, &mut || {
@@ -654,6 +675,52 @@ fn svg_emitted_bounds_from_svg_inner(
 #[cfg(test)]
 mod svg_bbox_tests {
     use super::*;
+
+    #[test]
+    fn svg_emitted_bounds_rejects_overflowing_spans_between_finite_endpoints() {
+        for svg in [
+            r#"<svg><line x1="-1e308" x2="1e308"/></svg>"#,
+            r#"<svg><line y1="-1e308" y2="-1e308" x2="1"/><line y1="1e308" y2="1e308" x2="1"/></svg>"#,
+        ] {
+            assert!(svg_emitted_bounds_from_svg(svg).is_none());
+            assert!(debug_svg_emitted_bounds(svg).is_none());
+        }
+    }
+
+    #[test]
+    fn svg_emitted_bounds_ignores_nonfinite_numbers_and_overflowing_geometry() {
+        let valid = r#"<rect id="valid" x="NaN" width="10" height="20" transform="translate(NaN, 40) translate(2, 3)"/>"#;
+        let overflowing = [
+            r#"<rect x="1e308" width="1e308" height="10"/>"#,
+            r#"<circle cx="1e308" r="1e308"/>"#,
+            r#"<line x2="2" y2="2" transform="scale(1e308)"/>"#,
+            r#"<g transform="scale(1e308)"><path d="M0 0 L2 2"/></g>"#,
+            r#"<svg width="1e308" viewBox="0 0 0.1 10"><rect width="1" height="2"/></svg>"#,
+            r#"<foreignObject x="1e308" width="1e308" height="10"><rect width="99" height="99"/></foreignObject>"#,
+            r#"<polyline points="0,0 2,Infinity 100,100"/>"#,
+            r#"<path d="M 1e309 0"/>"#,
+        ];
+        for geometry in overflowing {
+            assert!(
+                svg_emitted_bounds_from_svg(&format!("<svg>{geometry}</svg>")).is_none(),
+                "{geometry}"
+            );
+        }
+
+        let svg = format!("<svg>{}{valid}</svg>", overflowing.concat());
+        let expected = Bounds {
+            min_x: 2.0,
+            min_y: 3.0,
+            max_x: 12.0,
+            max_y: 23.0,
+        };
+        let debug = debug_svg_emitted_bounds(&svg).unwrap();
+        assert_eq!(svg_emitted_bounds_from_svg(&svg), Some(expected.clone()));
+        assert_eq!(debug.bounds, expected);
+        for contributor in [debug.min_x, debug.min_y, debug.max_x, debug.max_y] {
+            assert_eq!(contributor.unwrap().id.as_deref(), Some("valid"));
+        }
+    }
 
     fn parse_root_viewbox(svg: &str) -> Option<(f64, f64, f64, f64)> {
         let start = svg.find("viewBox=\"")? + "viewBox=\"".len();

@@ -568,10 +568,11 @@ impl PreparedFlowchartMathLabel {
             Self::owner_retained_bytes(request.raw_label, metrics_style, foreground, render_id)
                 .saturating_sub(recorded_id_bytes);
         let occurrence_id = owner.prepared_math_occurrence_id();
+        let source: Arc<str> = request.raw_label.into();
         let outcome = match backend {
             Some(backend) => backend.prepare(
                 PrepareMathLabelRequest::flowchart(
-                    request.raw_label,
+                    &source,
                     request.config,
                     metrics_style,
                     foreground.value(),
@@ -580,6 +581,7 @@ impl PreparedFlowchartMathLabel {
                 )
                 .with_text_measurer(request.measurer)
                 .with_occurrence_id(&occurrence_id)
+                .with_shared_source(&source)
                 .with_owner_retained_bytes(owner_retained_bytes),
                 work_meter,
             )?,
@@ -588,7 +590,7 @@ impl PreparedFlowchartMathLabel {
             }
         };
         let retained_bytes = Self::retained_bytes_without_reservation(
-            request.raw_label,
+            &source,
             metrics_style,
             foreground,
             render_id,
@@ -599,7 +601,7 @@ impl PreparedFlowchartMathLabel {
         let reservation = work_meter.reserve_prepared_text_retained_bytes(retained_bytes)?;
         Ok(Some(Self {
             occurrence_id,
-            source: request.raw_label.into(),
+            source,
             style: metrics_style.clone(),
             foreground: foreground.clone(),
             max_width_bits: normalized_label_width_bits(request.max_width_px),
@@ -687,10 +689,13 @@ impl PreparedFlowchartMathLabel {
         match &self.outcome {
             MathPreparationOutcome::Prepared(prepared) => prepared.expectation(expected_emissions),
             MathPreparationOutcome::Unavailable(MathPreparationUnavailable::NotMath) => None,
-            MathPreparationOutcome::Unavailable(_) => Some(PreparedMathExpectation::unavailable(
-                self.occurrence_id.clone(),
-                expected_emissions,
-            )),
+            MathPreparationOutcome::Unavailable(_) => Some(
+                PreparedMathExpectation::unavailable(
+                    self.occurrence_id.clone(),
+                    expected_emissions,
+                )
+                .with_fallback_source(Arc::clone(&self.source)),
+            ),
         }
     }
 
@@ -716,7 +721,15 @@ pub enum FlowchartPreparedLabelResolution<'a> {
     NotPrepared,
     PreparedMath(&'a PreparedMathLabel),
     PreparedHtml(&'a PreparedFlowchartHtmlLabel),
+    PreparedHtmlWithDeclinedMath {
+        html: &'a PreparedFlowchartHtmlLabel,
+        occurrence_id: &'a PreparedMathOccurrenceId,
+    },
     Unavailable(MathPreparationUnavailable),
+    DeclinedMath {
+        reason: MathPreparationUnavailable,
+        occurrence_id: &'a PreparedMathOccurrenceId,
+    },
 }
 
 /// Immutable render-side index. It is private to a single prepared Flowchart family artifact.
@@ -841,15 +854,11 @@ impl FlowchartSvgLabelSidecar {
                         .prepared()
                         .and_then(PreparedMathLabel::native_projection)
                         .cloned(),
+                    entry.take_terminal_reservation(),
                 ))
             })
             .collect();
-        let reservations = self
-            .math
-            .iter()
-            .filter_map(PreparedFlowchartMathLabel::take_terminal_reservation)
-            .collect();
-        PreparedMathEvidenceLease::with_native_projections(entries, reservations)
+        PreparedMathEvidenceLease::with_entry_reservations(entries)
     }
 
     pub fn node_owner(&self, node_id: &str, swimlane: bool) -> Option<FlowchartSvgLabelOwner> {
@@ -939,19 +948,49 @@ impl FlowchartSvgLabelSidecar {
         if let Some(artifact) = prepared_math.and_then(|prepared| prepared.outcome.prepared()) {
             return FlowchartPreparedLabelResolution::PreparedMath(artifact);
         }
+        let declined_occurrence = prepared_math.and_then(|prepared| {
+            matches!(
+                prepared.outcome,
+                MathPreparationOutcome::Unavailable(reason)
+                    if reason != MathPreparationUnavailable::NotMath
+            )
+            .then_some(&prepared.occurrence_id)
+        });
         if let Some(prepared) = self
             .html
             .get(owner)
             .filter(|prepared| prepared.source.as_ref() == raw_source)
         {
-            return FlowchartPreparedLabelResolution::PreparedHtml(prepared);
+            return match declined_occurrence {
+                Some(occurrence_id) => {
+                    FlowchartPreparedLabelResolution::PreparedHtmlWithDeclinedMath {
+                        html: prepared,
+                        occurrence_id,
+                    }
+                }
+                None => FlowchartPreparedLabelResolution::PreparedHtml(prepared),
+            };
         }
         let Some(prepared) = prepared_math else {
             return FlowchartPreparedLabelResolution::NotPrepared;
         };
-        Self::resolve_prepared_math(prepared)
+        match &prepared.outcome {
+            MathPreparationOutcome::Prepared(artifact) => {
+                FlowchartPreparedLabelResolution::PreparedMath(artifact)
+            }
+            MathPreparationOutcome::Unavailable(MathPreparationUnavailable::NotMath) => {
+                FlowchartPreparedLabelResolution::Unavailable(MathPreparationUnavailable::NotMath)
+            }
+            MathPreparationOutcome::Unavailable(reason) => {
+                FlowchartPreparedLabelResolution::DeclinedMath {
+                    reason: *reason,
+                    occurrence_id: &prepared.occurrence_id,
+                }
+            }
+        }
     }
 
+    #[cfg(any(test, feature = "test-support"))]
     fn resolve_prepared_math(
         prepared: &PreparedFlowchartMathLabel,
     ) -> FlowchartPreparedLabelResolution<'_> {

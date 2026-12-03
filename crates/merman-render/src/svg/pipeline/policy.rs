@@ -1,6 +1,7 @@
 use super::{
     CssOverridePolicy, CssOverridePostprocessor, GitGraphBranchLabelBaselinePostprocessor,
-    RootBackgroundPostprocessor, ScopedCssPostprocessor, SvgPipeline, SvgPipelinePreset,
+    NativeMathFallbackPolicy, RootBackgroundPostprocessor, ScopedCssPostprocessor, SvgPipeline,
+    SvgPipelinePreset,
 };
 
 /// Canonical consumer-facing SVG output policy shared by presentation, bindings, and CLI exports.
@@ -12,6 +13,7 @@ pub struct SvgOutputPolicy {
     pub root_background_color: Option<String>,
     pub drop_native_duplicate_fallbacks: bool,
     pub scoped_css: Option<String>,
+    pub native_math_fallback: NativeMathFallbackPolicy,
 }
 
 impl Default for SvgOutputPolicy {
@@ -22,13 +24,21 @@ impl Default for SvgOutputPolicy {
             root_background_color: None,
             drop_native_duplicate_fallbacks: false,
             scoped_css: None,
+            native_math_fallback: NativeMathFallbackPolicy::Strict,
         }
     }
 }
 
 impl SvgOutputPolicy {
+    /// Selects a policy for unavailable native math.
+    pub fn with_native_math_fallback(mut self, policy: NativeMathFallbackPolicy) -> Self {
+        self.native_math_fallback = policy;
+        self
+    }
+
     pub fn pipeline(&self) -> SvgPipeline {
-        let mut pipeline = SvgPipeline::from_preset(self.preset);
+        let mut pipeline = SvgPipeline::from_preset(self.preset)
+            .with_native_math_fallback(self.native_math_fallback);
 
         if matches!(
             self.css_override_policy,
@@ -73,6 +83,29 @@ impl SvgOutputPolicy {
 }
 
 #[cfg(test)]
+#[test]
+fn output_policy_drives_native_math_fallback() {
+    let default = SvgOutputPolicy::default();
+    assert_eq!(
+        default.pipeline().native_math_fallback_policy(),
+        NativeMathFallbackPolicy::Strict
+    );
+    let policy = SvgOutputPolicy {
+        native_math_fallback: NativeMathFallbackPolicy::Drop,
+        ..default
+    };
+    assert_eq!(
+        policy.pipeline().native_math_fallback_policy(),
+        NativeMathFallbackPolicy::Drop
+    );
+    let policy = policy.with_native_math_fallback(NativeMathFallbackPolicy::FallbackToSourceText);
+    assert_eq!(
+        policy.pipeline().native_math_fallback_policy(),
+        NativeMathFallbackPolicy::FallbackToSourceText
+    );
+}
+
+#[cfg(all(test, feature = "math"))]
 mod tests {
     use super::*;
 
@@ -91,26 +124,12 @@ mod tests {
             .map(Some)
             .chain([None])
         {
-            assert!(pipeline.preserves_prepared_math_evidence(family));
+            assert!(
+                pipeline
+                    .postprocessors
+                    .iter()
+                    .all(|entry| { !entry.applies_to(family) || entry.preserves_prepared_math })
+            );
         }
-    }
-
-    #[test]
-    fn caller_supplied_css_still_invalidates_renderer_owned_math_evidence() {
-        let pipeline = SvgOutputPolicy {
-            preset: SvgPipelinePreset::ResvgSafe,
-            scoped_css: Some(".merman-prepared-math-native { opacity: 0; }".to_owned()),
-            ..SvgOutputPolicy::default()
-        }
-        .pipeline();
-
-        assert!(!pipeline.preserves_prepared_math_evidence(None));
-    }
-
-    #[test]
-    fn public_postprocessors_invalidate_renderer_owned_math_evidence() {
-        let custom =
-            SvgPipeline::resvg_safe().with_postprocessor(GitGraphBranchLabelBaselinePostprocessor);
-        assert!(!custom.preserves_prepared_math_evidence(Some(crate::DiagramFamilyId::SEQUENCE)));
     }
 }

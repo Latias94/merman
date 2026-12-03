@@ -117,9 +117,8 @@ pub(super) fn render_sequence_note(
         let _ = write!(out, r#" rx="{r}" ry="{r}""#, r = fmt(f64::from(radius)));
     }
     out.push_str("/>");
-    let prepared_math = ctx.math_sidecar.terminal_for_occurrence(
-        &crate::preparation::SequenceMathOccurrence::Note(message_index),
-    );
+    let note_occurrence = crate::preparation::SequenceMathOccurrence::Note(message_index);
+    let prepared_math = ctx.math_sidecar.terminal_for_occurrence(&note_occurrence);
     if let Some(katex) = sequence_katex_label(
         prepared_math,
         ctx.note_text_style,
@@ -132,6 +131,7 @@ pub(super) fn render_sequence_note(
             (y + n.height / 2.0 - katex.height / 2.0).round(),
         );
     } else if msg.wrap {
+        let declined_occurrence = ctx.math_sidecar.declined_occurrence_id(&note_occurrence);
         // Mermaid@11.12.2 (Sequence) wraps notes *after* placement width is known:
         //   noteModel.message = wrapLabel(msg.message, noteModel.width - 2*wrapPadding, noteFont)
         //
@@ -145,39 +145,63 @@ pub(super) fn render_sequence_note(
             ctx.note_text_style,
             ctx.checkpoints.text(),
         )?;
+        let line_count = lines.len();
         render_sequence_note_lines(
             out,
             lines.iter().map(String::as_str),
+            line_count,
             text_x,
             text_y,
             text_anchor,
             ctx,
+            declined_occurrence,
         )?;
     } else {
+        let declined_occurrence = ctx.math_sidecar.declined_occurrence_id(&note_occurrence);
+        let lines = split_mermaid_common_br_lines(raw);
+        let line_count = lines.len();
         render_sequence_note_lines(
             out,
-            split_mermaid_common_br_lines(raw),
+            lines,
+            line_count,
             text_x,
             text_y,
             text_anchor,
             ctx,
+            declined_occurrence,
         )?;
     }
     out.push_str("</g>");
     ctx.checkpoints.checkpoint()
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "The SVG writer takes geometry, styles, and declined math identity."
+)]
 fn render_sequence_note_lines<'a>(
     out: &mut impl SvgOutput,
     lines: impl IntoIterator<Item = &'a str>,
+    line_count: usize,
     text_x: f64,
     text_y: f64,
     text_anchor: &str,
     ctx: &SequenceNoteRenderContext<'_>,
+    declined_occurrence: Option<&merman_render_core::math::PreparedMathOccurrenceId>,
 ) -> Result<()> {
     let drawn_style = sequence_drawn_text_style(ctx.note_text_style, ctx.sanitize_config);
     let css = super::settings::sequence_text_style_attribute(ctx.note_text_style);
     let mut preceding_height = 0.0;
+    // Attach the occurrence to the full label so fallback can update every line.
+    let grouped = declined_occurrence.is_some() && line_count > 1;
+    let line_declined = if grouped { None } else { declined_occurrence };
+    if grouped {
+        let _ = write!(
+            out,
+            "<g{}>",
+            super::math_label::DeclinedMathAttrs(declined_occurrence)
+        );
+    }
     for (i, line) in lines.into_iter().enumerate() {
         ctx.checkpoints.checkpoint_loop(i)?;
         let decoded = crate::preparation::prepare_sequence_text_line(line);
@@ -190,10 +214,11 @@ fn render_sequence_note_lines<'a>(
         let style = ctx.note_typography.terminal_style("", css.clone());
         let _ = write!(
             &mut *out,
-            r#"<text x="{x}" y="{y}" text-anchor="{text_anchor}" dominant-baseline="middle" alignment-baseline="middle" class="noteText" dy="1em" style="{style}"><tspan x="{x}">{text}</tspan></text>"#,
+            r#"<text x="{x}" y="{y}" text-anchor="{text_anchor}" dominant-baseline="middle" alignment-baseline="middle" class="noteText" dy="1em" style="{style}"{declined}><tspan x="{x}">{text}</tspan></text>"#,
             x = fmt(text_x),
             y = fmt(y),
             style = escape_attr_display(&style),
+            declined = super::math_label::DeclinedMathAttrs(line_declined),
             text = super::escape_prepared_text(text)
         );
         out.checkpoint()?;
@@ -206,6 +231,9 @@ fn render_sequence_note_lines<'a>(
                 ctx.checkpoints.text(),
             )?;
         }
+    }
+    if grouped {
+        out.push_str("</g>");
     }
     ctx.checkpoints.checkpoint()
 }
@@ -229,6 +257,7 @@ mod tests {
         super::render_sequence_note_lines(
             &mut out,
             ["first", "", "last"],
+            3,
             50.0,
             10.0,
             "middle",
@@ -245,6 +274,7 @@ mod tests {
                 sanitize_config: &config,
                 checkpoints: super::SequenceEmitCheckpoints::for_emit(&meter),
             },
+            None,
         )
         .unwrap();
 
@@ -280,6 +310,7 @@ mod tests {
             super::render_sequence_note_lines(
                 &mut out,
                 ["first", "", "#38;"],
+                3,
                 50.0,
                 sequence_drawn_text_first_y(10.25, margin),
                 "middle",
@@ -296,6 +327,7 @@ mod tests {
                     sanitize_config: &config,
                     checkpoints: super::SequenceEmitCheckpoints::for_emit(&meter),
                 },
+                None,
             )
             .unwrap();
             let svg = format!("<svg>{out}</svg>");

@@ -35,6 +35,26 @@ final class MermanOperationMetadata {
     return outcome;
   }
 
+  /// Returns the number of math occurrences substituted or dropped.
+  MermanNativeMathFallbackObservation? get nativeMathFallback {
+    final fallback = jsonObject['native_math_fallback'];
+    if (fallback == null) return null;
+    if (fallback is Map<String, Object?>) {
+      final policy = fallback['policy'];
+      final count = fallback['fallback_count'];
+      if (policy is String &&
+          (policy == 'source-text' || policy == 'drop') &&
+          count is int &&
+          count > 0) {
+        return MermanNativeMathFallbackObservation(
+          policy: policy,
+          fallbackCount: count,
+        );
+      }
+    }
+    throw const FormatException('invalid native_math_fallback metadata');
+  }
+
   /// Decodes the preserved document, including fields unknown to this SDK.
   Map<String, Object?> get jsonObject {
     final value = jsonDecode(rawJson);
@@ -43,6 +63,17 @@ final class MermanOperationMetadata {
     }
     return _immutableJsonObject(value, 'operation metadata');
   }
+}
+
+/// Native export's substitution or removal of unavailable math.
+final class MermanNativeMathFallbackObservation {
+  const MermanNativeMathFallbackObservation({
+    required this.policy,
+    required this.fallbackCount,
+  });
+
+  final String policy;
+  final int fallbackCount;
 }
 
 /// Open output-plan vocabulary carried by operation metadata.

@@ -1,22 +1,25 @@
 use indexmap::IndexMap;
 use merman_model::OperationPhase;
-use merman_model::families::state::{StateDiagramRenderModel, StateDiagramRenderNode};
+use merman_model::families::state::{
+    StateDiagramRenderEdge, StateDiagramRenderModel, StateDiagramRenderNode, StateRecord,
+};
 use merman_model::presentation::PresentationConfig;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
+use merman_render_core::Result;
 use merman_render_core::layout_backend::GraphLayoutBackend;
 use merman_render_core::mermaid_style::{
     CssFontSizeContext, ParsedStyleDeclaration, is_label_style_key, is_safe_css_font_family_value,
     is_supported_css_font_style_value, is_supported_css_font_weight_value, parse_style_declaration,
     visit_parsed_style_declarations,
 };
+use merman_render_core::resources::{OperationWorkError, OperationWorkMeter};
 use merman_render_core::text::{FontStyle, TextMeasurer, TextMetrics, TextStyle, WrapMode};
-use merman_render_core::{Result, resources::OperationWorkMeter};
 use merman_theme_contract::v2::{Color, FamilyTheme};
 
 use super::{
-    HiddenPrefixMatcher, StateCompatibilityPlan, StateContainment, StateNodeKind,
+    StateCompatibilityPlan, StateContainment, StateNodeKind,
     containment::{allocation_failed, buffer},
 };
 
@@ -303,6 +306,64 @@ impl StateNodeStylePlan {
     }
 }
 
+#[derive(Debug, Default, Clone)]
+struct StateSvgPrefixTrie {
+    children: HashMap<(usize, u8), usize>,
+    terminal: HashSet<usize>,
+}
+
+impl StateSvgPrefixTrie {
+    fn insert(
+        &mut self,
+        prefix: &str,
+        meter: &OperationWorkMeter,
+    ) -> std::result::Result<(), OperationWorkError> {
+        meter.charge_emit_work(prefix.len())?;
+        let mut node = 0;
+        for (index, &byte) in prefix.as_bytes().iter().enumerate() {
+            if index.is_multiple_of(1024) {
+                meter.checkpoint(OperationPhase::Emit)?;
+            }
+            let next = self.children.len() + 1;
+            node = *self.children.entry((node, byte)).or_insert(next);
+        }
+        self.terminal.insert(node);
+        Ok(())
+    }
+
+    fn is_hidden(&self, id: &str) -> bool {
+        let mut node = 0;
+        let mut rest = id.as_bytes();
+        while let Some((&byte, suffix)) = rest.split_first() {
+            if rest.starts_with(b"----") && self.terminal.contains(&node) {
+                return true;
+            }
+            let Some(&next) = self.children.get(&(node, byte)) else {
+                return false;
+            };
+            node = next;
+            rest = suffix;
+        }
+        self.terminal.contains(&node)
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct StateSvgVisibility {
+    hidden_prefixes: StateSvgPrefixTrie,
+    shadowed_self_loop_edges: HashSet<String>,
+}
+
+impl StateSvgVisibility {
+    pub(super) fn is_hidden(&self, id: &str) -> bool {
+        self.hidden_prefixes.is_hidden(id)
+    }
+
+    pub(super) fn is_shadowed_self_loop_edge(&self, id: &str) -> bool {
+        self.shadowed_self_loop_edges.contains(id)
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct StateStylePlan {
     compatibility: StateCompatibilityPlan,
@@ -311,10 +372,11 @@ pub struct StateStylePlan {
     base_label_typography: ResolvedLabelTypography,
     title_text_style: TextStyle,
     title_style_attr: String,
-    classes: IndexMap<String, StateClassStylePlan>,
-    nodes: HashMap<String, Arc<StateNodeStylePlan>>,
-    shadowed_self_loop_edges: HashSet<String>,
+    classes: Arc<IndexMap<String, StateClassStylePlan>>,
+    nodes: Arc<HashMap<String, Arc<StateNodeStylePlan>>>,
     containment: Option<Arc<StateContainment>>,
+    uses_dagre: bool,
+    svg_visibility: OnceLock<std::result::Result<StateSvgVisibility, OperationWorkError>>,
 }
 
 impl StateStylePlan {
@@ -560,18 +622,6 @@ impl StateStylePlan {
             };
             nodes.insert(node.id.clone(), plan);
         }
-        let shadowed_self_loop_edges = if backend == GraphLayoutBackend::Dagre {
-            let fallback;
-            let hidden = if let Some(containment) = &containment {
-                containment.hidden()
-            } else {
-                fallback = super::state_hidden_prefixes(model);
-                &fallback
-            };
-            shadowed_self_loop_edges(model, hidden, charge)?
-        } else {
-            HashSet::new()
-        };
         Ok(Self {
             compatibility,
             #[cfg(feature = "layout-shoal")]
@@ -579,10 +629,11 @@ impl StateStylePlan {
             base_label_typography: ResolvedLabelTypography::new(base),
             title_text_style,
             title_style_attr,
-            classes,
-            nodes,
-            shadowed_self_loop_edges,
+            classes: Arc::new(classes),
+            nodes: Arc::new(nodes),
             containment,
+            uses_dagre: backend == GraphLayoutBackend::Dagre,
+            svg_visibility: OnceLock::new(),
         })
     }
 
@@ -637,8 +688,32 @@ impl StateStylePlan {
     pub fn containment(&self) -> Option<&StateContainment> {
         self.containment.as_deref()
     }
-    pub(crate) fn is_shadowed_self_loop_edge(&self, id: &str) -> bool {
-        self.shadowed_self_loop_edges.contains(id)
+    pub(super) fn for_svg(&self) -> Self {
+        Self {
+            compatibility: self.compatibility.clone(),
+            #[cfg(feature = "layout-shoal")]
+            transition_canvas: self.transition_canvas,
+            base_label_typography: self.base_label_typography.clone(),
+            title_text_style: self.title_text_style.clone(),
+            title_style_attr: self.title_style_attr.clone(),
+            classes: Arc::clone(&self.classes),
+            nodes: Arc::clone(&self.nodes),
+            containment: self.containment.clone(),
+            uses_dagre: self.uses_dagre,
+            svg_visibility: OnceLock::new(),
+        }
+    }
+
+    pub(super) fn svg_visibility(
+        &self,
+        states: &HashMap<String, StateRecord>,
+        edges: &[StateDiagramRenderEdge],
+        meter: &OperationWorkMeter,
+    ) -> std::result::Result<&StateSvgVisibility, OperationWorkError> {
+        self.svg_visibility
+            .get_or_init(|| build_svg_visibility(states, edges, self.uses_dagre, meter))
+            .as_ref()
+            .map_err(Clone::clone)
     }
 }
 
@@ -900,38 +975,57 @@ impl SourceStyle {
     }
 }
 
-fn shadowed_self_loop_edges(
-    model: &StateDiagramRenderModel,
-    hidden: &HiddenPrefixMatcher,
-    charge: impl Fn(usize) -> Result<()>,
-) -> Result<HashSet<String>> {
-    let mut retained_endpoints = HashSet::new();
-    let mut shadowed = HashSet::new();
-    for edge in model.edges.iter().rev() {
-        charge(edge.start.len().max(1))?;
-        if edge.start != edge.end {
-            continue;
-        }
-        charge(edge.classes.len())?;
-        if edge
-            .classes
-            .split_whitespace()
-            .any(|class| class == "note-edge")
-            || hidden.is_hidden(&edge.start)
-            || hidden.is_hidden(&edge.id)
-        {
-            continue;
-        }
-        retained_endpoints
-            .try_reserve(1)
-            .map_err(|_| allocation_failed())?;
-        if !retained_endpoints.insert(edge.start.as_str()) {
-            charge(edge.id.len().max(1))?;
-            shadowed.try_reserve(1).map_err(|_| allocation_failed())?;
-            shadowed.insert(edge.id.clone());
+fn build_svg_visibility(
+    states: &HashMap<String, StateRecord>,
+    edges: &[StateDiagramRenderEdge],
+    uses_dagre: bool,
+    meter: &OperationWorkMeter,
+) -> std::result::Result<StateSvgVisibility, OperationWorkError> {
+    meter.charge_emit_work(states.len())?;
+    let mut hidden_prefixes = StateSvgPrefixTrie::default();
+    for (id, state) in states {
+        if let Some(note) = state.note.as_ref().filter(|note| note.position.is_none()) {
+            meter.charge_emit_work(note.text.len())?;
+            if !note.text.trim().is_empty() {
+                hidden_prefixes.insert(id, meter)?;
+            }
+        } else {
+            meter.checkpoint(OperationPhase::Emit)?;
         }
     }
-    Ok(shadowed)
+    let mut shadowed_self_loop_edges = HashSet::new();
+    if uses_dagre {
+        meter.charge_emit_work(edges.len())?;
+        let mut retained_endpoints = HashSet::new();
+        for edge in edges.iter().rev() {
+            meter.charge_emit_work(edge.start.len().saturating_add(edge.end.len()))?;
+            if edge.start != edge.end {
+                continue;
+            }
+            meter.charge_emit_work(edge.id.len().saturating_add(edge.classes.len()))?;
+            if !state_edge_is_hidden(edge, &hidden_prefixes)
+                && !retained_endpoints.insert(edge.start.as_str())
+            {
+                shadowed_self_loop_edges.insert(edge.id.clone());
+            }
+        }
+    }
+    meter.checkpoint(OperationPhase::Emit)?;
+    Ok(StateSvgVisibility {
+        hidden_prefixes,
+        shadowed_self_loop_edges,
+    })
+}
+
+fn state_edge_is_hidden(
+    edge: &StateDiagramRenderEdge,
+    hidden_prefixes: &StateSvgPrefixTrie,
+) -> bool {
+    edge.classes
+        .split_whitespace()
+        .any(|class| class == "note-edge")
+        || hidden_prefixes.is_hidden(&edge.start)
+        || hidden_prefixes.is_hidden(&edge.id)
 }
 
 fn apply_source_shape_property(
@@ -1259,6 +1353,112 @@ mod tests {
             assert!(std::ptr::eq(ordinary, other));
             assert!(!std::ptr::eq(ordinary, group));
         }
+    }
+
+    #[test]
+    fn state_hidden_prefix_lookup_preserves_boundaries_and_scales_with_ids() {
+        use merman_model::families::state::{StateNote, StateRecord};
+        const COUNT: usize = 10_000;
+        let mut model = StateDiagramRenderModel::default();
+        let hidden = StateRecord {
+            note: Some(StateNote {
+                text: "hidden".into(),
+                position: None,
+            }),
+            ..Default::default()
+        };
+        for index in 0..COUNT {
+            let prefix = format!("state-{index}");
+            model.states.insert(prefix.clone(), hidden.clone());
+            let id = format!("{prefix}x----child");
+            model.nodes.push(semantic_node(&id, "rect"));
+            for suffix in ["visible", "latest"] {
+                model.edges.push(StateDiagramRenderEdge {
+                    id: format!("edge-{index}-{suffix}"),
+                    start: id.clone(),
+                    end: id.clone(),
+                    ..Default::default()
+                });
+            }
+            model.edges.push(StateDiagramRenderEdge {
+                id: format!("{prefix}----edge"),
+                start: id.clone(),
+                end: id,
+                ..Default::default()
+            });
+        }
+        model.states.insert(String::new(), hidden);
+
+        let plan = StateStylePlan::resolve_classic(&model, &json!({}), true);
+        let svg_plan = plan.for_svg();
+        let meter = OperationWorkMeter::new(Default::default());
+        assert!(svg_plan.svg_visibility.get().is_none());
+        let visibility = svg_plan
+            .svg_visibility(&model.states, &model.edges, &meter)
+            .unwrap();
+        for (index, node) in model.nodes.iter().enumerate() {
+            let prefix = format!("state-{index}");
+            assert!(visibility.is_hidden(&prefix));
+            assert!(visibility.is_hidden(&format!("{prefix}----child")));
+            assert!(!visibility.is_hidden(&format!("{prefix}---child")));
+            assert!(!visibility.is_hidden(&node.id));
+            assert!(visibility.is_shadowed_self_loop_edge(&format!("edge-{index}-visible")));
+            assert!(!visibility.is_shadowed_self_loop_edge(&format!("edge-{index}-latest")));
+            assert!(!visibility.is_shadowed_self_loop_edge(&format!("{prefix}----edge")));
+        }
+        assert!(visibility.is_hidden(""));
+        assert!(visibility.is_hidden("----child"));
+        assert!(!visibility.is_hidden("---child"));
+
+        assert!(plan.svg_visibility.get().is_none());
+        let other_plan = plan.for_svg();
+        let other = other_plan
+            .svg_visibility(&HashMap::new(), &[], &meter)
+            .unwrap();
+        assert!(!other.is_hidden("state-0----child"));
+        assert!(!other.is_shadowed_self_loop_edge("edge-0-visible"));
+    }
+
+    #[test]
+    fn state_svg_visibility_observes_emit_cancellation_and_budget() {
+        use merman_model::{OperationControl, families::state::StateNote};
+        use merman_render_core::resources::{RenderResourcePolicy, ResourceLimitId};
+
+        let mut model = StateDiagramRenderModel::default();
+        model.states.insert(
+            "prefix".repeat(1024),
+            StateRecord {
+                note: Some(StateNote {
+                    text: "hidden".into(),
+                    position: None,
+                }),
+                ..Default::default()
+            },
+        );
+        let plan = StateStylePlan::resolve_classic(&model, &json!({}), true);
+        let policy = RenderResourcePolicy::constrained();
+        for checkpoints in [0, 6] {
+            let control = OperationControl::new();
+            control.cancel_after_checkpoints(checkpoints);
+            let meter = OperationWorkMeter::new_with_control(policy, control);
+            let svg_plan = plan.for_svg();
+            assert!(svg_plan.svg_visibility.get().is_none());
+            assert!(matches!(
+                svg_plan.svg_visibility(&model.states, &model.edges, &meter),
+                Err(OperationWorkError::Cancelled(error)) if error.phase == OperationPhase::Emit
+            ));
+        }
+        let meter = OperationWorkMeter::new(
+            policy
+                .with_limit(ResourceLimitId::MaxLayoutWorkUnits, 7)
+                .unwrap(),
+        );
+        assert!(matches!(
+            plan.for_svg()
+                .svg_visibility(&model.states, &model.edges, &meter),
+            Err(OperationWorkError::ResourceLimitExceeded(_))
+        ));
+        assert_eq!(meter.used(), 7);
     }
 
     #[test]

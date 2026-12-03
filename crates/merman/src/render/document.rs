@@ -21,6 +21,7 @@ use super::target_admission::{
 /// Successful SVG output and the evidence for the operation that produced it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SvgOutput {
+    native_math_fallback_count: usize,
     layout_adaptation: Option<merman_render::LayoutAdaptationObservation>,
     shoal_layout_frame: Option<Arc<merman_render::ShoalLayoutFrame>>,
     svg: String,
@@ -337,6 +338,7 @@ impl RenderedDocument {
         let admission = native_raster_admission(export_report, &self.portability);
         enforce_portability_requirement(&self.evidence, &admission)?;
         Ok(RasterOutput {
+            native_math_fallback_count: self.svg.finalization_report().native_math_fallback_count(),
             layout_adaptation: self.layout_adaptation,
             bytes,
             evidence: Arc::clone(&self.evidence),
@@ -442,6 +444,7 @@ impl RenderedDocument {
         let admission = native_pdf_admission(export_report, &self.portability);
         enforce_portability_requirement(&self.evidence, &admission)?;
         Ok(PdfOutput {
+            native_math_fallback_count: self.svg.finalization_report().native_math_fallback_count(),
             layout_adaptation: self.layout_adaptation,
             bytes,
             evidence: Arc::clone(&self.evidence),
@@ -453,6 +456,11 @@ impl RenderedDocument {
 }
 
 impl SvgOutput {
+    /// Number of emitted math occurrences handled by native fallback.
+    pub const fn native_math_fallback_count(&self) -> usize {
+        self.native_math_fallback_count
+    }
+
     /// Reports the visual defaults used to render this SVG.
     pub const fn theme_outcome(&self) -> &ThemeOutcome {
         &self.theme_outcome
@@ -509,6 +517,7 @@ impl SvgOutput {
 #[cfg(any(feature = "png", feature = "jpeg"))]
 #[derive(Debug, Clone)]
 pub struct RasterOutput {
+    native_math_fallback_count: usize,
     layout_adaptation: Option<merman_render::LayoutAdaptationObservation>,
     bytes: Vec<u8>,
     evidence: Arc<RenderEvidence>,
@@ -519,6 +528,11 @@ pub struct RasterOutput {
 
 #[cfg(any(feature = "png", feature = "jpeg"))]
 impl RasterOutput {
+    /// Number of emitted math occurrences handled by native fallback.
+    pub const fn native_math_fallback_count(&self) -> usize {
+        self.native_math_fallback_count
+    }
+
     /// Actual width and overflow from explicitly adapted family placement.
     pub const fn layout_adaptation(&self) -> Option<merman_render::LayoutAdaptationObservation> {
         self.layout_adaptation
@@ -558,6 +572,7 @@ impl RasterOutput {
 #[cfg(feature = "pdf")]
 #[derive(Debug, Clone)]
 pub struct PdfOutput {
+    native_math_fallback_count: usize,
     layout_adaptation: Option<merman_render::LayoutAdaptationObservation>,
     bytes: Vec<u8>,
     evidence: Arc<RenderEvidence>,
@@ -568,6 +583,11 @@ pub struct PdfOutput {
 
 #[cfg(feature = "pdf")]
 impl PdfOutput {
+    /// Number of emitted math occurrences handled by native fallback.
+    pub const fn native_math_fallback_count(&self) -> usize {
+        self.native_math_fallback_count
+    }
+
     /// Actual width and overflow from explicitly adapted family placement.
     pub const fn layout_adaptation(&self) -> Option<merman_render::LayoutAdaptationObservation> {
         self.layout_adaptation
@@ -619,6 +639,7 @@ pub(super) fn finish_standalone_svg_target(
     crate::operation_runner::checkpoint(control, merman_model::OperationPhase::Postprocess)?;
     enforce_portability_requirement(&evidence, &admission)?;
     Ok(SvgOutput {
+        native_math_fallback_count: svg.native_math_fallback_count(),
         layout_adaptation,
         shoal_layout_frame,
         svg: svg.into_string(),

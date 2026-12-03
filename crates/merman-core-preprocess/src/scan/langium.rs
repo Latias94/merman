@@ -286,7 +286,27 @@ fn parse_acc_descr(source: &str, offset: usize, token_start: usize) -> Option<La
 
     let close = content_start + relative_close;
     let raw_end = close + 1;
-    let eol = consume_required_eol(source, raw_end)?;
+    let (eol, diagnostic) = if let Some(eol) = consume_required_eol(source, raw_end) {
+        (eol, None)
+    } else {
+        if !source[token_start..close].contains('\n') {
+            return None;
+        }
+        let trailing = raw_end + horizontal_whitespace_len(&source[raw_end..]);
+        let end = source[trailing..]
+            .find('\n')
+            .map_or(source.len(), |newline| trailing + newline + 1);
+        (
+            ConsumedEol {
+                end,
+                trailing_whitespace_span: None,
+            },
+            Some(LangiumCommonDiagnostic {
+                message: "expected end of line after accDescr block".to_string(),
+                span: SourceSpan::new(trailing, single_line_comment_end(source, trailing)),
+            }),
+        )
+    };
     let (value, value_span) = normalized_block_value(source, content_start, close);
     Some(LangiumCommonParse {
         fact: LangiumCommonFact {
@@ -297,7 +317,7 @@ fn parse_acc_descr(source: &str, offset: usize, token_start: usize) -> Option<La
         },
         consumed: eol.end - offset,
         trailing_whitespace_span: eol.trailing_whitespace_span,
-        diagnostic: None,
+        diagnostic,
     })
 }
 
@@ -924,13 +944,50 @@ mod tests {
             "accDescription: not a terminal\n",
             "title: not title syntax\n",
             "titlex\n",
-            "accDescr { value } trailing\n",
             "%% title hidden\n",
         ] {
             assert!(
                 parse_langium_common(source, 0).is_none(),
                 "unexpected match for {source:?}"
             );
+        }
+    }
+
+    #[test]
+    fn same_line_block_with_trailing_text_allows_tree_view_bare_node_fallback() {
+        let header = "treeView-beta\n";
+        for source in [
+            "treeView-beta\naccDescr {x} notes\n",
+            "treeView-beta\naccDescr {x} notes",
+        ] {
+            assert!(parse_langium_common(source, header.len()).is_none());
+        }
+    }
+
+    #[test]
+    fn malformed_block_description_consumes_through_its_closing_line() {
+        let next = "accDescr { valid { payload } %% comment\r\n";
+        for (prefix, suffix) in [
+            ("accDescr\n{ value ".to_string(), "\n"),
+            ("accDescr {\n".repeat(50_000), "\r\n"),
+            ("accDescr {\nvalue ".to_string(), ""),
+        ] {
+            let malformed = format!("{prefix}}} x{suffix}");
+            let source = if suffix.is_empty() {
+                malformed.clone()
+            } else {
+                format!("{malformed}{next}")
+            };
+            let parsed = parse_langium_common(&source, 0).unwrap();
+            assert_eq!(parsed.consumed, malformed.len());
+            assert_eq!(parsed.fact.raw_span, SourceSpan::new(0, prefix.len() + 1));
+            let diagnostic = parsed.diagnostic.unwrap();
+            assert_eq!(&source[diagnostic.span.start..diagnostic.span.end], "x");
+            if !suffix.is_empty() {
+                let valid = parse_langium_common(&source, parsed.consumed).unwrap();
+                assert_eq!(valid.fact.value, "valid { payload");
+                assert!(valid.diagnostic.is_none());
+            }
         }
     }
 }

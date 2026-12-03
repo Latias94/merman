@@ -52,6 +52,19 @@ import {
   type ErrorProjection,
 } from "../../runtime/error-projection.ts";
 import { applyScreenAvailableWidth } from "../../runtime/realm/screen-environment.ts";
+import { mountSafeBenchmarkSvg } from "./safe-svg-mount.ts";
+
+export { mountSafeBenchmarkSvg, validateSafeBenchmarkSvgElement } from "./safe-svg-mount.ts";
+
+export interface BenchmarkRealmStartOptions {
+  readonly expectedParentOrigin: string | null;
+}
+
+export interface ResolvedBenchmarkParentOrigin {
+  readonly expectedOrigin: string | null;
+  readonly targetOrigin: string;
+}
+
 export type BenchmarkAdapterLoader = (
   engine: BenchmarkEngine
 ) => Promise<BenchmarkEngineAdapter>;
@@ -110,28 +123,72 @@ function hasExactExports(
   );
 }
 
+export function resolveBenchmarkParentOrigin(
+  expectedParentOrigin: string | null,
+  selfOrigin: string
+): ResolvedBenchmarkParentOrigin {
+  if (expectedParentOrigin === null) {
+    if (selfOrigin !== "null") {
+      throw new RealmProtocolError(
+        "Opaque benchmark realm requires an opaque document origin."
+      );
+    }
+    return Object.freeze({ expectedOrigin: null, targetOrigin: "*" });
+  }
+  const normalized = parseConcreteOrigin(expectedParentOrigin);
+  if (normalized === null) {
+    throw new RealmProtocolError(
+      "Benchmark realm expected parent origin is invalid."
+    );
+  }
+  if (parseConcreteOrigin(selfOrigin) !== normalized) {
+    throw new RealmProtocolError(
+      "Trusted benchmark realm must run on the same concrete origin as its parent."
+    );
+  }
+  return Object.freeze({
+    expectedOrigin: normalized,
+    targetOrigin: normalized,
+  });
+}
+
 export async function startBenchmarkRealm(
   boot: RealmBootIdentity,
   expectedArtifact: RealmEngineArtifactIdentity,
-  expectedEngine: BenchmarkEngine
+  expectedEngine: BenchmarkEngine,
+  options: BenchmarkRealmStartOptions
 ): Promise<void> {
   if (window.parent === window) {
     throw new RealmProtocolError("Benchmark realm must run inside an iframe.");
   }
 
+  const { expectedOrigin, targetOrigin } = resolveBenchmarkParentOrigin(
+    options.expectedParentOrigin,
+    window.location.origin
+  );
+
   const initGate = createOneTimeRealmInitGate(boot, expectedArtifact);
   const onInit = (event: MessageEvent) => {
+    const ports = Array.isArray(event.ports) ? event.ports : [];
     if (
       event.source !== window.parent ||
       !isRealmMessageType(event.data, "realm-init")
     ) {
       return;
     }
-    void acceptInit(event);
+    if (expectedOrigin !== null && event.origin !== expectedOrigin) {
+      for (const port of ports) closeTransferredPort(port);
+      return;
+    }
+    void acceptInit(event.data, ports);
   };
-  const acceptInit = async (event: MessageEvent) => {
+  const acceptInit = async (data: unknown, ports: readonly MessagePort[]) => {
     try {
-      const init = initGate.consume(event.data, event.ports.length);
+      const init = initGate.consume(data, ports.length);
+      const port = ports[0];
+      if (!isMessagePortLike(port)) {
+        throw new RealmProtocolError("Realm INIT must transfer one MessagePort.");
+      }
       window.removeEventListener("message", onInit);
       const loadModule = await verifyAndCreateRealmEngineModuleLoader(
         init.engineArtifact,
@@ -146,29 +203,72 @@ export async function startBenchmarkRealm(
         return (await loadModule()).benchmarkEngineAdapter;
       };
       servePort(
-        event.ports[0],
+        port,
         init,
         loadAdapter,
         init.engineArtifact.resourceUrl
       );
     } catch {
-      for (const port of event.ports) port.close();
+      for (const port of ports) closeTransferredPort(port);
       window.removeEventListener("message", onInit);
     }
   };
 
-  window.addEventListener("message", onInit);
-  window.parent.postMessage(
-    validateRealmHello(
-      {
-        type: "realm-hello",
-        protocol: REALM_PROTOCOL_VERSION,
-        ...boot,
-      },
-      boot
-    ),
-    "*"
+  const hello = validateRealmHello(
+    {
+      type: "realm-hello",
+      protocol: REALM_PROTOCOL_VERSION,
+      ...boot,
+    },
+    boot
   );
+  window.addEventListener("message", onInit);
+  try {
+    window.parent.postMessage(hello, targetOrigin);
+  } catch (error) {
+    window.removeEventListener("message", onInit);
+    throw error;
+  }
+}
+
+function parseConcreteOrigin(value: unknown): string | null {
+  if (
+    typeof value !== "string" ||
+    value.length === 0 ||
+    value === "null" ||
+    value === "*"
+  ) {
+    return null;
+  }
+  try {
+    const parsed = new URL(value);
+    if (parsed.origin === "null" || parsed.origin !== value) {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+function isMessagePortLike(value: unknown): value is MessagePort {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as Partial<MessagePort>).postMessage === "function" &&
+    typeof (value as Partial<MessagePort>).start === "function" &&
+    typeof (value as Partial<MessagePort>).close === "function"
+  );
+}
+
+function closeTransferredPort(port: unknown): void {
+  if (
+    typeof port === "object" &&
+    port !== null &&
+    typeof (port as Partial<MessagePort>).close === "function"
+  ) {
+    (port as MessagePort).close();
+  }
 }
 
 function servePort(
@@ -481,12 +581,8 @@ async function executeSample(
 
     stage = "presentation";
     assertPresentationHost(host, request.payload);
-    host.innerHTML = svg;
+    const svgElement = mountSafeBenchmarkSvg(host, svg);
     mark("isolated_dom_inserted");
-    const svgElement = host.querySelector("svg");
-    if (!(svgElement instanceof SVGSVGElement)) {
-      throw new Error("Benchmark engine did not return an SVG root element.");
-    }
     const rect = svgElement.getBoundingClientRect();
     if (!isNonEmptyRect(rect)) {
       throw new Error("Benchmark SVG has no finite non-empty layout box.");

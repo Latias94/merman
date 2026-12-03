@@ -162,6 +162,7 @@ pub struct PrepareMathLabelRequest<'a> {
     wrap_mode: WrapMode,
     shell: MathLabelShell,
     occurrence_id: Option<&'a super::PreparedMathOccurrenceId>,
+    shared_source: Option<&'a Arc<str>>,
     owner_retained_bytes: usize,
 }
 
@@ -185,6 +186,7 @@ impl<'a> PrepareMathLabelRequest<'a> {
             wrap_mode: _wrap_mode,
             shell: MathLabelShell::Flowchart,
             occurrence_id: None,
+            shared_source: None,
             owner_retained_bytes: 0,
         }
     }
@@ -207,6 +209,13 @@ impl<'a> PrepareMathLabelRequest<'a> {
         self
     }
 
+    /// Reuses an owner-allocated source string so unavailable labels avoid duplicating and
+    /// double-charging retained source bytes on the `Strict` path.
+    pub const fn with_shared_source(mut self, source: &'a Arc<str>) -> Self {
+        self.shared_source = Some(source);
+        self
+    }
+
     pub const fn sequence(
         text: &'a str,
         config: &'a PresentationConfig,
@@ -224,6 +233,7 @@ impl<'a> PrepareMathLabelRequest<'a> {
             wrap_mode: WrapMode::HtmlLike,
             shell: MathLabelShell::Sequence,
             occurrence_id: None,
+            shared_source: None,
             owner_retained_bytes: 0,
         }
     }
@@ -237,6 +247,8 @@ pub struct PreparedMathLabel {
     browser_xhtml: Arc<str>,
     occurrence_id: Option<super::PreparedMathOccurrenceId>,
     native_projection: Option<Arc<PreparedMathNativeProjection>>,
+    fallback_source: Option<Arc<str>>,
+    owns_fallback_source: bool,
 }
 
 impl PreparedMathLabel {
@@ -249,6 +261,8 @@ impl PreparedMathLabel {
             browser_xhtml: Arc::from("<span/>"),
             occurrence_id: None,
             native_projection: None,
+            fallback_source: None,
+            owns_fallback_source: false,
         }
     }
 
@@ -280,14 +294,27 @@ impl PreparedMathLabel {
                 projection.fingerprint(),
                 expected_emissions,
             ),
-            None => super::PreparedMathExpectation::unavailable(occurrence_id, expected_emissions),
+            None => {
+                let expectation =
+                    super::PreparedMathExpectation::unavailable(occurrence_id, expected_emissions);
+                match &self.fallback_source {
+                    Some(source) => expectation.with_fallback_source(Arc::clone(source)),
+                    None => expectation,
+                }
+            }
         })
     }
 
     /// Exact bytes owned by this artifact under the prepared-math accounting contract.
     pub fn retained_bytes(&self) -> usize {
+        let fallback_source_bytes = if self.owns_fallback_source {
+            self.fallback_source.as_deref().map_or(0, str::len)
+        } else {
+            0
+        };
         std::mem::size_of::<Self>()
             .checked_add(self.browser_xhtml.len())
+            .and_then(|bytes| bytes.checked_add(fallback_source_bytes))
             .and_then(|bytes| {
                 bytes.checked_add(
                     self.native_projection
@@ -641,6 +668,15 @@ fn finish_external_preparation(
     else {
         return Ok(None);
     };
+    let (fallback_source, owns_fallback_source) =
+        if native_projection.is_none() && request.occurrence_id.is_some() {
+            match request.shared_source {
+                Some(source) => (Some(Arc::clone(source)), false),
+                None => (Some(Arc::from(request.text)), true),
+            }
+        } else {
+            (None, false)
+        };
     let artifact = PreparedMathLabel {
         metrics,
         max_line_height_px,
@@ -648,6 +684,8 @@ fn finish_external_preparation(
         browser_xhtml: Arc::from(browser_xhtml),
         occurrence_id: request.occurrence_id.cloned(),
         native_projection,
+        fallback_source,
+        owns_fallback_source,
     };
     work_meter.preflight_prepared_text_retained_bytes(
         request
@@ -719,8 +757,17 @@ fn browser_payload(
         PREFIX_UNAVAILABLE
     };
 
-    let retained_prefix = prepared_math_retained_prefix(request)
-        .saturating_add(native_projection.map_or(0, PreparedMathNativeProjection::retained_bytes));
+    let retained_prefix =
+        prepared_math_retained_prefix(request).saturating_add(native_projection.map_or_else(
+            || {
+                if request.occurrence_id.is_some() && request.shared_source.is_none() {
+                    request.text.len()
+                } else {
+                    0
+                }
+            },
+            PreparedMathNativeProjection::retained_bytes,
+        ));
     work_meter
         .preflight_prepared_text_retained_bytes(retained_prefix.saturating_add(rendered.len()))?;
     let max_browser_bytes = work_meter
