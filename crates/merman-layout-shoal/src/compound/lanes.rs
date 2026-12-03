@@ -37,8 +37,8 @@ pub(super) fn interior_curve_shell(
     (source != target
         && a.parent == Some(shell)
         && b.parent == Some(shell)
-        && !a.group_proxy
-        && !b.group_proxy)
+        && !a.solver.group_proxy
+        && !b.solver.group_proxy)
         .then_some(shell)
 }
 
@@ -951,7 +951,7 @@ fn finish_attempt(
             frame: Frame {
                 bounds: drawing.bounds,
                 items: Vec::new(),
-                item_ranks: drawing.node_ranks,
+                item_ranks: drawing.geometry.node_ranks,
                 title: None,
                 legs: Vec::new(),
                 ports: Vec::new(),
@@ -1055,8 +1055,8 @@ fn finish_attempt(
     }
     let mut frame = Frame {
         bounds: drawing.bounds,
-        items: drawing.nodes,
-        item_ranks: drawing.node_ranks,
+        items: drawing.geometry.nodes,
+        item_ranks: drawing.geometry.node_ranks,
         title: None,
         legs,
         ports: Vec::new(),
@@ -1147,7 +1147,7 @@ impl LaneRun<'_> {
             .ctx
             .lane_order_cache
             .filter(|_| {
-                matches!(self.ctx.options.width_policy, WidthPolicy::FitWidth { .. })
+                matches!(self.ctx.options.width_policy, WidthPolicy::FitWidth(_))
                     && (!has_deferred || self.ctx.options.strict_lane_routing)
             })
             .and_then(|c| c.try_borrow_mut().ok());
@@ -1289,7 +1289,7 @@ impl LaneRun<'_> {
         let mut plain = filled(self.wires.len(), false)?;
         let mut margins = filled(self.shells.len(), [0.0_f64; 2])?;
         let mut converge_cache = OrderCache::default();
-        let fit_width = matches!(self.ctx.options.width_policy, WidthPolicy::FitWidth { .. });
+        let fit_width = matches!(self.ctx.options.width_policy, WidthPolicy::FitWidth(_));
         let retire_set = |attempt: &Attempt,
                           try_blocked: bool,
                           work: &mut Work<'_>|
@@ -1968,8 +1968,8 @@ pub(super) fn root(
         order
     };
     let mut rank_options = *ctx.options;
-    rank_options.capture_node_ranks |= rank_options.compact_ranks
-        || matches!(rank_options.width_policy, WidthPolicy::FitWidth { .. });
+    rank_options.capture_node_ranks |=
+        rank_options.compact_ranks || matches!(rank_options.width_policy, WidthPolicy::FitWidth(_));
 
     let mut required_exits = false;
     let deferred = if ctx.options.strict_lane_routing {
@@ -2009,7 +2009,10 @@ pub(super) fn root(
     };
     let custom = wires.iter().any(|w| !w.flat());
     let mut saved_openings = None;
-    if !custom && let WidthPolicy::FitWidth { max_width, .. } = ctx.options.width_policy {
+    if !custom
+        && let WidthPolicy::FitWidth(crate::FitWidthOptions { max_width, .. }) =
+            ctx.options.width_policy
+    {
         let mut raw_extent = Extent::new(step.drawing.bounds);
         for (&id, &(rect, title)) in ctx.graph.lane_order.iter().zip(&step.rects) {
             work.visit(1)?;

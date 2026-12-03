@@ -38,8 +38,8 @@ pub(super) fn items(wire: &Wire, graph: &Graph) -> Option<[usize; 2]> {
         return None;
     };
     (a != b
-        && !graph.nodes[a].group_proxy
-        && !graph.nodes[b].group_proxy
+        && !graph.nodes[a].solver.group_proxy
+        && !graph.nodes[b].solver.group_proxy
         && wire.spec.start_label.is_none()
         && wire.spec.end_label.is_none())
     .then_some([a, b])

@@ -93,8 +93,10 @@ impl Coordinates {
         groups.extend(
             hierarchy.levels[..ctx.graph.groups.len()]
                 .iter()
-                .map(|level| GroupGeometry {
+                .zip(&ctx.graph.groups)
+                .map(|(level, group)| GroupGeometry {
                     effective_direction: level.direction,
+                    effective_padding: group.padding,
                     parent: None,
                     rect: Rect::default(),
                     title_center: None,
@@ -279,7 +281,7 @@ fn stitch(
                     stitches,
                     BorderStitch {
                         edge: EdgeId(leg.edge as u32),
-                        point: output.points.len() - 1,
+                        point: crate::work::count_u32(output.points.len() - 1)?,
                         group: GroupId(ctx.hierarchy.borders[border].level as u32),
                         side: ctx.sides[border],
                     },
@@ -320,7 +322,7 @@ pub(super) fn drawing(
     let mut border_stitches = reserved(ctx.hierarchy.borders.len())?;
     let mut stats = LayoutStats {
         components: root.stats.components,
-        truncated_border_ports: ctx.hierarchy.truncated,
+        truncated_border_ports: crate::work::count_u32(ctx.hierarchy.truncated)?,
         ..Default::default()
     };
     for frame in frames.iter() {
@@ -366,18 +368,20 @@ pub(super) fn drawing(
                 )?;
             }
         }
-        stats.reversed_edges += usize::from(edge.reversed_for_ranking);
+        stats.reversed_edges += u32::from(edge.reversed_for_ranking);
         edges.push(edge);
     }
     Ok(LayoutOutput {
-        nodes: coordinates.nodes,
-        node_ranks: coordinates.node_ranks,
-        groups: coordinates.groups,
-        edges,
-        truncated_routes,
-        border_stitches,
-        bounds: root.bounds,
-        direction: ctx.graph.direction,
+        geometry: crate::LayoutGeometry {
+            nodes: coordinates.nodes,
+            node_ranks: coordinates.node_ranks,
+            groups: coordinates.groups,
+            edges,
+            truncated_routes,
+            border_stitches,
+            bounds: root.bounds,
+            direction: ctx.graph.direction,
+        },
         stats,
     })
 }

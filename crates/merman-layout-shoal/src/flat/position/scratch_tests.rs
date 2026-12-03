@@ -27,7 +27,7 @@ fn layered(width: u32) -> Graph {
 struct Meter {
     checks: usize,
     reject_at: usize,
-    units: usize,
+    units: u64,
 }
 
 impl WorkControl for Meter {
@@ -39,7 +39,7 @@ impl WorkControl for Meter {
         Ok(())
     }
 
-    fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+    fn charge(&mut self, units: u64) -> Result<(), WorkError> {
         self.units += units;
         Ok(())
     }

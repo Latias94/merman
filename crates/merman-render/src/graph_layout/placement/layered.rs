@@ -6,7 +6,7 @@ use crate::layout_work::OperationLayoutWorkControl;
 use crate::{
     DiagramFamilyId, Error, LayoutAdaptation, LayoutAdaptationObservation, LayoutExecution, Result,
 };
-use merman_layout_shoal::{Axis, LayoutScratch, RankConstraint};
+use merman_layout_shoal::{Axis, FitWidthOptions, LayoutScratch, RankConstraint};
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::config::{config_f64, json_f64, json_value_is_truthy};
 use merman_render_core::graph_layout::ResolvedMetric;
@@ -44,7 +44,7 @@ pub(crate) struct Constraints<'a> {
     /// Locks the solve to a previously settled flow direction without re-trying cross-axis turns.
     ///
     /// Under `FitWidth`, this preserves spacing tightening, group tightening, and rank folding
-    /// (`WidthPolicy::FitWidth { allow_turn: false, .. }`) while delegating cross-axis direction
+    /// (with `FitWidthOptions::allow_turn` disabled) while delegating cross-axis direction
     /// rotation to `merman_layout_shoal::turn_graph_to_direction`. Callers supply `edge_ports`
     /// already expressed in the locked direction.
     pub(crate) locked_direction: Option<Direction>,
@@ -157,11 +157,8 @@ pub(crate) fn solve<'id>(
         split_incoming_ports: constraints.split_incoming_ports,
         width_turn_groups: constraints.width_turn_groups,
         adaptive_centered_titles: constraints.adaptive_centered_titles,
-        capture_group_insets: execution
-            .is_some_and(|run| run.family_id() == DiagramFamilyId::STATE),
         strict_lane_routing: execution.is_some_and(|e| e.native_family_theme().is_some())
             && !constraints.lane_order.is_empty(),
-        ..Default::default()
     };
     let Some(execution) = execution else {
         let solved = solve_with_optional_lock(
@@ -207,14 +204,21 @@ pub(crate) fn solve<'id>(
             painted_width,
         )))
     };
+    let spacing = spacing_for(graph, execution, &constraints);
     let width = if fit_width {
-        WidthPolicy::fit_width_for_host(
-            host_width,
-            content_budget,
-            locked_direction.is_none() && constraints.allow_turn,
-            640.0,
-            execution.fold_wide_ranks,
-        )
+        let mut fit = FitWidthOptions::new(content_budget)
+            .with_host_width(host_width)
+            .with_rank_folding(execution.fold_wide_ranks);
+        if locked_direction.is_none() && constraints.allow_turn {
+            fit = fit.with_turn_breakpoint(640.0);
+        }
+        if let Some(spacing) = spacing {
+            fit.preserve_node_spacing = spacing.preserve_node_spacing;
+            fit.preserve_rank_spacing = spacing.preserve_rank_spacing;
+            fit.preserve_group_padding = spacing.preserve_group_padding;
+            fit.turned_vertical_rank_spacing = spacing.turned_vertical_rank_spacing;
+        }
+        WidthPolicy::FitWidth(fit)
     } else {
         WidthPolicy::Natural
     };
@@ -254,14 +258,6 @@ pub(crate) fn solve<'id>(
         Vec::new()
     };
     let reuse_components = !fit_width && anchors.is_some();
-    let spacing = spacing_for(graph, execution, &constraints);
-    let scope_hints = shoal_bridge::ScopeHints {
-        preserve_node_spacing_in_fit_width: spacing.is_some_and(|s| s.preserve_node_spacing),
-        preserve_rank_spacing_in_fit_width: spacing.is_some_and(|s| s.preserve_rank_spacing),
-        preserve_group_padding_in_fit_width: spacing.is_some_and(|s| s.preserve_group_padding),
-        turned_vertical_rank_spacing: spacing.and_then(|s| s.turned_vertical_rank_spacing),
-        ..scope_hints
-    };
     let placement = Placement {
         width,
         spacing: spacing.map(|s| s.gaps),

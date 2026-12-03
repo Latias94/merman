@@ -1290,13 +1290,13 @@ mod tests {
 
     #[derive(Default)]
     struct Meter {
-        units: usize,
+        units: u64,
         checks: usize,
         stop: Option<usize>,
     }
 
     impl WorkControl for Meter {
-        fn charge(&mut self, count: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, count: u64) -> Result<(), WorkError> {
             self.units += count;
             Ok(())
         }
@@ -1327,7 +1327,7 @@ mod tests {
         assert_eq!(h.truncated, DEPTH as usize * graph.edges.len());
         assert!(h.paths.iter().all(|path| path.len() == 1));
         assert!(
-            meter.units < 64 * (graph.groups.len() + graph.edges.len()),
+            meter.units < 64 * (graph.groups.len() + graph.edges.len()) as u64,
             "{} units",
             meter.units
         );
@@ -1337,14 +1337,14 @@ mod tests {
     fn one_bulk_admission_covers_the_entire_border_and_leg_expansion() {
         #[derive(Default)]
         struct Charges {
-            batches: Vec<usize>,
+            batches: Vec<u64>,
             deny_at: Option<usize>,
         }
         impl WorkControl for Charges {
             fn check(&mut self) -> Result<(), WorkError> {
                 Ok(())
             }
-            fn charge(&mut self, count: usize) -> Result<(), WorkError> {
+            fn charge(&mut self, count: u64) -> Result<(), WorkError> {
                 let index = self.batches.len();
                 self.batches.push(count);
                 if self.deny_at == Some(index) {
@@ -1376,7 +1376,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             full.batches[expansion] - skipped.batches[expansion],
-            4 * DEPTH as usize
+            4 * u64::from(DEPTH)
         );
         let mut denied = Charges {
             deny_at: Some(expansion),

@@ -124,7 +124,7 @@ pub(crate) fn stage_turn(
     work: &mut Work<'_>,
 ) -> LayoutResult<(Graph, Options)> {
     validate::options(&options)?;
-    validate::width_outsets(graph, work)?;
+    validate::graph(graph, work)?;
     validate_original_edges(graph, work)?;
     let mut turned = copy_graph(graph, work)?;
     turn_graph_to_direction(&mut turned, &mut options, target, work)?;
@@ -337,7 +337,9 @@ pub(super) fn turn_down(
 
 pub(super) fn turned_options(mut options: Options) -> Options {
     options.group_policy.inherit_crossed_direction = false;
-    if let Some(rank) = options.turned_vertical_rank_spacing {
+    if let crate::WidthPolicy::FitWidth(fit) = options.width_policy
+        && let Some(rank) = fit.turned_vertical_rank_spacing
+    {
         options.spacing.rank = rank;
         options.spacing.component = options.spacing.component.max(rank);
     }

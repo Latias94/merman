@@ -24,12 +24,12 @@ fn numeric_cmp(a: f64, b: f64) -> Ordering {
 }
 
 fn synthetic(node: &NodeSpec) -> bool {
-    node.boundary.is_some() || (node.group_proxy && node.order_hint.is_none())
+    node.solver.boundary.is_some() || (node.solver.group_proxy && node.order_hint.is_none())
 }
 
 fn stateless_hint(node: &NodeSpec) -> Option<f64> {
     if node.editor_order_hint().is_some() {
-        node.internal_cross_key
+        node.solver.internal_cross_key
     } else {
         node.effective_cross_key()
     }
@@ -711,7 +711,7 @@ struct Rules<'a> {
 
 impl Rules<'_> {
     fn pin(&self, v: usize) -> i8 {
-        self.pins.get(v).map_or(0, |n| n.pin)
+        self.pins.get(v).map_or(0, |n| n.solver.pin)
     }
 
     fn lane(&self, v: usize) -> usize {

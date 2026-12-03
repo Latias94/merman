@@ -200,7 +200,6 @@ fn encode_level_key(
         | (u64::from(opt.compact_ranks) << 8)
         | (u64::from(opt.capture_node_ranks) << 9)
         | (u64::from(opt.inline_labels) << 10)
-        | (u64::from(opt.global_orthogonal) << 11)
         | (u64::from(gp.adaptive_title_clearance) << 12)
         | (u64::from(gp.adaptive_centered_titles) << 13)
         | (u64::from(gp.flush_top_left_titles) << 14)
@@ -219,25 +218,24 @@ fn encode_level_key(
             RankPolicy::BoundedNetworkSimplex { max_pivots } => 1 | (u64::from(max_pivots) << 32),
         },
     )?;
-    match opt.packing {
-        PackingPolicy::AspectTargeted { target_ratio } => push_f64s(&mut k, &[0.0, target_ratio])?,
-        PackingPolicy::BalancedAspect { target_ratio } => push_f64s(&mut k, &[1.0, target_ratio])?,
-        PackingPolicy::Strip => push(&mut k, 2)?,
-        PackingPolicy::FitWidth { max_width } => push_f64s(&mut k, &[3.0, max_width])?,
+    match opt.component_packing() {
+        crate::ComponentPacking::Standard(PackingPolicy::AspectTargeted { target_ratio }) => {
+            push_f64s(&mut k, &[0.0, target_ratio])?
+        }
+        crate::ComponentPacking::BalancedAspect { target_ratio } => {
+            push_f64s(&mut k, &[1.0, target_ratio])?
+        }
+        crate::ComponentPacking::Standard(PackingPolicy::Strip) => push(&mut k, 2)?,
+        crate::ComponentPacking::FitWidth { max_width } => push_f64s(&mut k, &[3.0, max_width])?,
     }
     match opt.width_policy {
         WidthPolicy::Natural => push(&mut k, 0)?,
-        WidthPolicy::FitWidth {
-            max_width,
-            allow_turn,
-            turn_breakpoint,
-            fold_wide_ranks,
-        } => {
+        WidthPolicy::FitWidth(fit) => {
             push(
                 &mut k,
-                1 | (u64::from(allow_turn) << 1) | (u64::from(fold_wide_ranks) << 2),
+                1 | (u64::from(fit.allow_turn) << 1) | (u64::from(fit.fold_wide_ranks) << 2),
             )?;
-            push_f64s(&mut k, &[max_width, turn_breakpoint])?;
+            push_f64s(&mut k, &[fit.max_width, fit.turn_breakpoint])?;
         }
     }
     Ok(k)
@@ -565,11 +563,11 @@ fn measure(
                     .get(group.0 as usize)
                     .expect("child solved before its parent");
                 let mut n = NodeSpec::new(child.bounds, slot as u32);
-                n.group_proxy = true;
+                n.solver.group_proxy = true;
                 if let Some(hint) = ctx.hierarchy.group_order_hint(group, level.direction) {
                     n.order_hint = Some(hint);
                     n.order_hint_direction = Some(level.direction);
-                    n.cross_only_order_hint = true;
+                    n.solver.cross_only_order_hint = true;
                 }
                 n
             }
@@ -578,7 +576,7 @@ fn measure(
         node.seq = slot as u32;
         node.align_flow(level.shape_direction);
         node.order_hint = node.order_hint_in(level.direction);
-        node.internal_cross_key = ctx.items[super::item_index(ctx.graph, item)];
+        node.solver.internal_cross_key = ctx.items[super::item_index(ctx.graph, item)];
         graph.nodes.push(node);
     }
     let (start, finish) = flow_sides(level.direction);
@@ -589,12 +587,12 @@ fn measure(
         if side == start || side == finish {
             let index = graph.nodes.len() as u32;
             let mut node = NodeSpec::new(Size::default(), index);
-            node.boundary = Some(if side == start {
+            node.solver.boundary = Some(if side == start {
                 BoundaryRank::Start
             } else {
                 BoundaryRank::End
             });
-            node.internal_cross_key = ctx.ports[border];
+            node.solver.internal_cross_key = ctx.ports[border];
             graph.nodes.push(node);
             dummies.push(Some(NodeId(index)));
         } else {
@@ -648,12 +646,12 @@ fn measure(
         let member = ends.map(|e| match e {
             End::Item {
                 slot, child: None, ..
-            } if !graph.nodes[slot].group_proxy => Some(slot),
+            } if !graph.nodes[slot].solver.group_proxy => Some(slot),
             _ => None,
         });
         if member.contains(&None) {
             for slot in member.into_iter().flatten() {
-                graph.nodes[slot].compound_contact = true;
+                graph.nodes[slot].solver.compound_contact = true;
             }
         }
         let wire = Wire {
@@ -700,7 +698,7 @@ fn measure(
         wires.push(wire);
     }
     for (node, pin) in graph.nodes.iter_mut().zip(pins) {
-        node.pin = pin.signum() as i8;
+        node.solver.pin = pin.signum() as i8;
     }
     Ok((graph, wires))
 }
@@ -781,7 +779,7 @@ pub(super) fn level(
                     .draw(&graph, ctx.options, expanded, work)?;
             cache.shared_work = cache.shared_work.saturating_add(shared);
             d
-        } else if matches!(ctx.options.width_policy, WidthPolicy::FitWidth { .. })
+        } else if matches!(ctx.options.width_policy, WidthPolicy::FitWidth(_))
             && let Some(orders) = ctx.leaf_orders
         {
             let mut cache = orders.borrow_mut();
@@ -797,11 +795,11 @@ pub(super) fn level(
             flat::run_with_detail(&graph, ctx.options, expanded, LayoutDetail::Geometry, work)?
         };
         if is_root
-            && let WidthPolicy::FitWidth {
+            && let WidthPolicy::FitWidth(crate::FitWidthOptions {
                 max_width,
                 fold_wide_ranks: true,
                 ..
-            } = ctx.options.width_policy
+            }) = ctx.options.width_policy
             && drawing.bounds.width > max_width
         {
             match work.capture_editor_choice(|work| {
@@ -822,15 +820,15 @@ pub(super) fn level(
                 Err(error) => return Err(error),
             }
         }
-        let mut edges = drawing.edges.into_iter();
+        let mut edges = drawing.geometry.edges.into_iter();
         for w in &mut wires {
             work.visit(1)?;
             if w.flat() {
                 w.route = edges.next();
             }
         }
-        let mut nodes = drawing.nodes;
-        let mut item_ranks = drawing.node_ranks;
+        let mut nodes = drawing.geometry.nodes;
+        let mut item_ranks = drawing.geometry.node_ranks;
         item_ranks.truncate(lv.items.len());
         fit_title::items(
             &mut wires,
@@ -873,10 +871,10 @@ pub(super) fn level(
         } else {
             0.0
         };
-        let mut content = drawing.bounds;
-        if is_root && matches!(ctx.options.width_policy, WidthPolicy::FitWidth { .. }) {
+        let mut content = drawing.geometry.bounds;
+        if is_root && matches!(ctx.options.width_policy, WidthPolicy::FitWidth(_)) {
             work.visit(graph.nodes.len())?;
-            for n in graph.nodes.iter().filter(|n| n.group_proxy) {
+            for n in graph.nodes.iter().filter(|n| n.solver.group_proxy) {
                 content.width = content.width.max(n.size.width);
             }
         }

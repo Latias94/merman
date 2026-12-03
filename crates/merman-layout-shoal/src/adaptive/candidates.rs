@@ -4,7 +4,7 @@ use super::evaluate::{CandidatePool, TrialInputs, WidthDrawing, WidthSolution};
 use super::turn::{
     copy_graph, turn_down, turn_graph_to_direction, turned_options, validate_original_edges,
 };
-use super::widths::{ContentBudget, HostWidth, PaintedWidth, painted_width};
+use super::widths::{ContentBudget, PaintedWidth, painted_width};
 use crate::compound;
 use crate::flat::{self, Expanded};
 use crate::validate;
@@ -16,7 +16,7 @@ use crate::{
 
 #[derive(Clone, Copy)]
 pub(crate) struct WidthTrial {
-    pub(super) options: Options,
+    pub(crate) options: Options,
     pub(super) turned: bool,
     pub(super) tight_groups: bool,
     pub(super) fold_at: Option<ContentBudget>,
@@ -28,22 +28,16 @@ pub(super) fn candidates(
     expanded: &mut Expanded,
     work: &mut Work<'_>,
 ) -> LayoutResult<WidthSolution> {
-    let WidthPolicy::FitWidth {
-        max_width,
-        allow_turn,
-        turn_breakpoint,
-        fold_wide_ranks,
-    } = options.width_policy
-    else {
+    let WidthPolicy::FitWidth(fit) = options.width_policy else {
         unreachable!()
     };
-    let budget = ContentBudget::new(max_width);
+    let budget = ContentBudget::new(fit.max_width);
+    let fold_wide_ranks = fit.fold_wide_ranks;
     let graph = inputs.original;
     validate::options(options)?;
-    validate::width_outsets(graph, work)?;
     let fixed_group_ports = validate_original_edges(graph, work)?;
     let mut wrapped = *options;
-    wrapped.packing = budget.packing();
+    wrapped.packing_override = Some(budget.packing());
     let original = WidthTrial {
         options: *options,
         turned: false,
@@ -54,17 +48,15 @@ pub(super) fn candidates(
     let mut normal_order: Option<flat::FlatOrder> = None;
     let mut turned_order: Option<flat::FlatOrder> = None;
     let mut tight = wrapped;
-    if !options.preserve_node_spacing_in_fit_width {
+    if !fit.preserve_node_spacing {
         tight.spacing.node *= 0.5;
     }
-    if !options.preserve_rank_spacing_in_fit_width {
+    if !fit.preserve_rank_spacing {
         tight.spacing.rank *= 0.75;
     }
-    let tight_groups = !graph.groups.is_empty() && !options.preserve_group_padding_in_fit_width;
-    let can_turn = allow_turn
-        && budget
-            .legacy_host()
-            .below(HostWidth::breakpoint(turn_breakpoint))
+    let tight_groups = !graph.groups.is_empty() && !fit.preserve_group_padding;
+    let can_turn = fit.allow_turn
+        && fit.host_width < fit.turn_breakpoint
         && matches!(graph.direction, Direction::Right | Direction::Left);
     let mut early_turned = None;
     let mut early_turned_swimlane = None;
@@ -256,12 +248,12 @@ pub(super) fn candidates(
                         let mut pool = CandidatePool::default();
                         pool.offer(Ok((drawing, choice)), compact_trial)?;
                         if !graph.groups.is_empty()
-                            && options.packing != wrapped.packing
+                            && options.component_packing() != wrapped.component_packing()
                             && has_multi_component_group(graph, work)?
                         {
                             let tight_natural = WidthTrial {
                                 options: Options {
-                                    packing: options.packing,
+                                    packing_override: options.packing_override,
                                     ..tight
                                 },
                                 ..compact_trial
@@ -292,7 +284,7 @@ pub(super) fn candidates(
         Ok((WidthDrawing::Compound(wide), editor_choice))
     } else if is_flat
         && graph.fit_width_node_outsets.is_empty()
-        && options.packing != wrapped.packing
+        && options.component_packing() != wrapped.component_packing()
     {
         let packed = inputs.solve(packed_trial, Some(&mut normal_order), expanded, work)?;
         let WidthDrawing::Flat(drawing, width) = &packed.0 else {
@@ -348,7 +340,7 @@ pub(super) fn candidates(
         }
     }
     let group_packing_can_differ = !graph.groups.is_empty()
-        && options.packing != wrapped.packing
+        && options.component_packing() != wrapped.component_packing()
         && has_multi_component_group(graph, work)?;
     let can_repack = (graph.lane_order.is_empty() || group_packing_can_differ)
         && !matches!(
@@ -358,7 +350,7 @@ pub(super) fn candidates(
             ..
         }) if drawing.stats.components <= 1
         );
-    if can_repack && initial_trial.options.packing != wrapped.packing {
+    if can_repack && initial_trial.options.component_packing() != wrapped.component_packing() {
         let candidate = match packed_flat {
             Some(packed) => Ok(packed),
             None => inputs.solve(
@@ -393,7 +385,7 @@ pub(super) fn candidates(
     if group_packing_can_differ {
         let tight_natural = WidthTrial {
             options: Options {
-                packing: options.packing,
+                packing_override: options.packing_override,
                 ..if lanes_proven_too_wide {
                     *options
                 } else {

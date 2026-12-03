@@ -8,7 +8,7 @@ use super::{
 };
 use kurbo::Line;
 use merman_layout_shoal::geom::{Bounds, Bvh, BvhEntry};
-use merman_layout_shoal::{route_grid_spans_with_blockers, route_grid_spans_with_soft_clearance};
+use merman_layout_shoal::ortho::{SpanRouteMode, SpanRouteRequest, route_spans};
 use merman_render_structured::block::{
     SHOAL_MIN_NODE_CLEARANCE as MIN_NODE_CLEARANCE, SHOAL_ROUGH_SHAFT_OUTSET as ROUGH_SHAFT_OUTSET,
 };
@@ -338,33 +338,28 @@ fn solve_batch(
                 .filter(|route| !prefer_node_clearance || !route.reserved_shaft)
                 .map(|route| route.points.as_slice()),
         );
-        let style = route_style.routing_style();
         let has_retry = node_outset > hard_outset;
-        let mut paths = if has_retry && matches!(preference, NodeClearance::Soft) {
-            let [hard_guides, hard_blockers] =
-                base.materialize(exterior_walls, hard_outset, work)?;
-            route_grid_spans_with_soft_clearance(
-                ((&guides, &blockers), (&hard_guides, &hard_blockers)),
-                frame,
-                edge_sep,
-                (pitch, &tracks),
-                &spans,
-                style,
-                work,
-            )
+        let hard = if has_retry && matches!(preference, NodeClearance::Soft) {
+            Some(base.materialize(exterior_walls, hard_outset, work)?)
         } else {
-            route_grid_spans_with_blockers(
-                (&guides, &blockers),
-                frame,
-                edge_sep,
-                (pitch, &tracks),
-                &spans,
-                style,
-                work,
-            )
-        }
-        .map_err(|error| work.map_shoal_error(error))?
-        .into_iter();
+            None
+        };
+        let mut request = SpanRouteRequest::new(&guides, &spans, edge_sep);
+        request.blockers = &blockers;
+        request.bounds = frame;
+        request.routing = route_style.routing_style();
+        request.parallel_spacing = pitch;
+        request.trails = &tracks;
+        request.mode = match &hard {
+            Some([obstacles, blockers]) => SpanRouteMode::SoftClearance {
+                obstacles,
+                blockers,
+            },
+            None => SpanRouteMode::Grid,
+        };
+        let mut paths = route_spans(&request, work)
+            .map_err(|error| work.map_shoal_error(error))?
+            .into_iter();
         let keep_pending = has_retry || return_unsolved;
         let mut pending = if keep_pending {
             work.try_vec_with_capacity(requests.len())?

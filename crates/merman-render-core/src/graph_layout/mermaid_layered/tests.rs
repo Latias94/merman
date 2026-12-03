@@ -87,7 +87,7 @@ fn shared_graph_keeps_occurrences_ports_loops_and_deferred_edges() {
     };
     assert_eq!((stitch.edge, stitch.group), (1, 0));
     let group = result.graph.groups[0].rect;
-    let knot = cross.points[stitch.point];
+    let knot = cross.points[stitch.point as usize];
     let (normal, border) = match stitch.side {
         Side::Top => (knot.y, group.y),
         Side::Right => (knot.x, group.x + group.width),

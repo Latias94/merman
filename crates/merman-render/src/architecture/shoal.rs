@@ -27,7 +27,7 @@ use crate::model::{
 use crate::resources::PreparedTextRetainedReservation;
 use crate::{Error, LayoutAdaptation, LayoutExecution, Result};
 use kurbo::Insets;
-use merman_layout_shoal::{LayoutError, NodeId, PortSideHint, WidthPolicy, grid};
+use merman_layout_shoal::{FitWidthOptions, LayoutError, NodeId, PortSideHint, WidthPolicy, grid};
 use merman_model::families::architecture::{
     ArchitectureDiagramModel, ArchitectureLayoutDirection, ArchitectureNodeKind,
     ArchitectureNodeModel,
@@ -938,12 +938,7 @@ fn layout_architecture_shoal_with_work(
         width: if trial != GridTrial::Natural
             && let Some(width) = width
         {
-            WidthPolicy::FitWidth {
-                max_width: width.painted,
-                allow_turn: false,
-                turn_breakpoint: 0.0,
-                fold_wide_ranks: false,
-            }
+            WidthPolicy::FitWidth(FitWidthOptions::new(width.painted))
         } else {
             WidthPolicy::Natural
         },
@@ -972,29 +967,22 @@ fn layout_architecture_shoal_with_work(
             }
         }
     }
-    let hints = grid::PlacementHints {
-        alignments: &alignments,
-        junctions: &junctions,
-    };
-    let anchors = group_ports.as_deref().unwrap_or_default();
-    let allow_folds = matches!(trial, GridTrial::FitFold | GridTrial::Fold);
-    let output = crate::layout_work::measure_layout_solve!(if trial != GridTrial::Natural
-        && let Some(width) = width
-    {
-        grid::layout_with_painted_width(
-            &measured,
-            hints,
-            anchors,
-            &options,
-            allow_folds,
-            |geometry| width.painted_width(model, geometry, icon),
-            work,
-        )
-    } else if allow_folds {
-        grid::layout_with_group_port_anchors(&measured, hints, anchors, &options, work)
-    } else {
-        grid::layout_unfolded_with_group_port_anchors(&measured, hints, anchors, &options, work)
-    });
+    let mut grid_options = grid::GridOptions::default();
+    grid_options.alignments = &alignments;
+    grid_options.junctions = &junctions;
+    grid_options.group_ports = group_ports.as_deref().unwrap_or_default();
+    grid_options.allow_folds = matches!(trial, GridTrial::FitFold | GridTrial::Fold);
+    let painted_width =
+        width.map(|width| move |geometry: &_| width.painted_width(model, geometry, icon));
+    if trial != GridTrial::Natural {
+        grid_options.painted_width = painted_width.as_ref().map(|measure| measure as &_);
+    }
+    let output = crate::layout_work::measure_layout_solve!(grid::layout(
+        &measured,
+        grid_options,
+        &options,
+        work
+    ));
     let grid::GroupPortLayout {
         geometry,
         junction_wires,

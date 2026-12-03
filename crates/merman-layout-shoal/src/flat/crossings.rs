@@ -75,13 +75,13 @@ mod tests {
     }
 
     #[derive(Default)]
-    struct Meter(usize);
+    struct Meter(u64);
 
     impl WorkControl for Meter {
         fn check(&mut self) -> Result<(), WorkError> {
             Ok(())
         }
-        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, units: u64) -> Result<(), WorkError> {
             self.0 += units;
             Ok(())
         }

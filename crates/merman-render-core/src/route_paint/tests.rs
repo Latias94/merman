@@ -673,7 +673,7 @@ fn wide_corners_clear_foreign_labels_without_changing_the_other_turn_or_stitches
             assert!(
                 segments(&result)
                     .iter()
-                    .any(|leg| leg.end() == position(points[stitch.point]))
+                    .any(|leg| leg.end() == position(points[stitch.point as usize]))
             );
         }
         assert_eq!(
@@ -733,7 +733,7 @@ fn a_blocked_sweep_and_chord_detour_without_moving_stitches_or_markers() {
     let points = [h(0., 0.), h(20., 0.), h(120., 60.), h(140., 60.)];
     let stitches = [1, 2].map(|point| BorderStitch {
         edge: 0,
-        group: point as u32,
+        group: point,
         point,
         side: Side::Left,
     });
@@ -772,7 +772,7 @@ fn a_blocked_sweep_and_chord_detour_without_moving_stitches_or_markers() {
     assert_eq!(segments[0].start(), Point::new(3., 0.));
     assert_eq!(segments[0].end(), Point::new(11., 0.));
     for stitch in stitches {
-        let port = position(points[stitch.point]);
+        let port = position(points[stitch.point as usize]);
         assert!(
             segments
                 .windows(2)
@@ -2180,7 +2180,7 @@ fn every_curve_passes_through_the_shared_group_port_in_one_subpath() {
         group: 0,
         side: Side::Top,
     };
-    let port = position(route[stitch.point]);
+    let port = position(route[stitch.point as usize]);
     for style in [
         RouteStyle::Curved,
         RouteStyle::Rounded(80.),

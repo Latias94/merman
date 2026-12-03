@@ -605,10 +605,13 @@ impl merman_layout_shoal::WorkControl for OperationLayoutWorkControl {
         self.charge(0)
     }
 
-    fn charge(&mut self, units: usize) -> std::result::Result<(), merman_layout_shoal::WorkError> {
+    fn charge(&mut self, units: u64) -> std::result::Result<(), merman_layout_shoal::WorkError> {
         self.flush_for_kernel()
             .map_err(|()| merman_layout_shoal::WorkError::Interrupted)?;
-        if let Err(error) = self.meter.charge(units) {
+        if let Err(error) = self
+            .meter
+            .charge_work_units(units, merman_model::OperationPhase::Layout)
+        {
             let _ = self.record_rejection(error);
             return Err(merman_layout_shoal::WorkError::Interrupted);
         }
@@ -618,17 +621,10 @@ impl merman_layout_shoal::WorkControl for OperationLayoutWorkControl {
         Ok(())
     }
 
-    fn charge_with_checkpoint(
-        &mut self,
-        units: usize,
-    ) -> std::result::Result<(), merman_layout_shoal::WorkError> {
-        self.charge(units)
-    }
-
     fn try_charge_optional(
         &mut self,
-        units: usize,
-        headroom: usize,
+        units: u64,
+        headroom: u64,
     ) -> std::result::Result<bool, merman_layout_shoal::WorkError> {
         self.flush_for_kernel()
             .map_err(|()| merman_layout_shoal::WorkError::Interrupted)?;
@@ -643,14 +639,6 @@ impl merman_layout_shoal::WorkControl for OperationLayoutWorkControl {
             self.adapter_batch_limit = compute_adapter_batch_limit_after_checkpoint(&self.meter);
         }
         Ok(admitted)
-    }
-
-    fn try_charge_optional_with_checkpoint(
-        &mut self,
-        units: usize,
-        headroom: usize,
-    ) -> std::result::Result<bool, merman_layout_shoal::WorkError> {
-        self.try_charge_optional(units, headroom)
     }
 }
 
@@ -750,7 +738,7 @@ mod shoal_tests {
 
         WorkControl::charge(&mut work, 3).unwrap();
         assert!(!work.try_charge_optional(0, 3).unwrap());
-        assert!(!work.try_charge_optional(usize::MAX, 1).unwrap());
+        assert!(!work.try_charge_optional(u64::MAX, 1).unwrap());
         assert!(work.try_charge_optional(1, 1).unwrap());
         assert!(!work.try_charge_optional(1, 1).unwrap());
         assert_eq!(meter.used(), 4);

@@ -4,6 +4,7 @@ use super::turn::turn_down;
 use super::*;
 use crate::compound::{self, CandidateWidth, Topology};
 use crate::{Axis, Direction, Endpoint, GroupId, PackingPolicy, PortSideHint};
+use crate::{ComponentPacking, FitWidthOptions, Insets, LayoutError, WidthPolicy};
 use crate::{
     EdgeSpec, GroupSpec, NodeId, NodeSpec, RoutingStyle, Side, Size, WorkControl, WorkError,
 };
@@ -31,12 +32,10 @@ fn width_turn_uses_host_not_the_margin_reduced_content_budget() {
     let layout = |host_width: f64| {
         let content_budget = host_width - 40.0;
         let options = Options {
-            width_policy: WidthPolicy::fit_width_for_host(
-                host_width,
-                content_budget,
-                true,
-                640.0,
-                false,
+            width_policy: WidthPolicy::FitWidth(
+                FitWidthOptions::new(content_budget)
+                    .with_host_width(host_width)
+                    .with_turn_breakpoint(640.0),
             ),
             ..Options::default()
         };
@@ -69,7 +68,11 @@ fn fit_width_preserves_natural_packing_when_it_already_fits() {
     };
     let natural = crate::layout(&graph, &Options::default()).unwrap();
     let options = Options {
-        width_policy: WidthPolicy::fit_width_for_host(500.0, 480.0, true, 640.0, false),
+        width_policy: WidthPolicy::FitWidth(
+            FitWidthOptions::new(480.0)
+                .with_host_width(500.0)
+                .with_turn_breakpoint(640.0),
+        ),
         ..Options::default()
     };
     let fitted = crate::layout(&graph, &options).unwrap();
@@ -153,12 +156,13 @@ fn fit_width_keeps_a_valid_fixed_group_port_when_tight_padding_cannot_hold_it() 
     };
     let natural = crate::layout(&graph, &natural_options).unwrap();
     let fitted_options = Options {
-        width_policy: WidthPolicy::FitWidth {
+        width_policy: WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width: natural.bounds.width - 1.0,
             allow_turn: false,
             turn_breakpoint: 640.0,
             fold_wide_ranks: false,
-        },
+            ..crate::FitWidthOptions::new(natural.bounds.width - 1.0)
+        }),
         ..natural_options
     };
     let fitted = crate::layout(&graph, &fitted_options).unwrap();
@@ -184,7 +188,7 @@ fn compound_width_trial_admits_copy_before_staging_and_keeps_natural_input() {
             Ok(())
         }
 
-        fn charge(&mut self, _units: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, _units: u64) -> Result<(), WorkError> {
             Err(WorkError::Interrupted)
         }
     }
@@ -200,7 +204,7 @@ fn compound_width_trial_admits_copy_before_staging_and_keeps_natural_input() {
         tight_groups: true,
         fold_at: None,
     };
-    let mut inputs = TrialInputs::new(&graph, trial.options.packing);
+    let mut inputs = TrialInputs::new(&graph, trial.options.component_packing());
     let mut meter = DenyCopies;
     let mut work = Work::new(&mut meter);
     assert_eq!(
@@ -230,7 +234,7 @@ fn turning_is_atomic_on_invalid_ports_and_late_work_failure() {
                 _ => Ok(()),
             }
         }
-        fn charge(&mut self, _: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, _: u64) -> Result<(), WorkError> {
             Ok(())
         }
     }
@@ -333,17 +337,18 @@ fn an_early_turn_keeps_normal_node_spacing_when_the_new_axis_fits() {
         ..Default::default()
     };
     let mut options = Options {
-        width_policy: WidthPolicy::FitWidth {
+        width_policy: WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width: 350.0,
             allow_turn: true,
             turn_breakpoint: 500.0,
             fold_wide_ranks: false,
-        },
+            ..crate::FitWidthOptions::new(350.0)
+        }),
         ..Default::default()
     };
     options.spacing.node = 64.0;
     let trial = candidates(
-        &mut TrialInputs::new(&graph, options.packing),
+        &mut TrialInputs::new(&graph, options.component_packing()),
         &options,
         &mut Expanded::default(),
         &mut Work::new(&mut crate::NoopWorkControl),
@@ -374,14 +379,15 @@ fn a_width_turn_keeps_owned_node_and_rank_gaps() {
         ..Default::default()
     };
     let mut options = Options {
-        preserve_node_spacing_in_fit_width: true,
-        preserve_rank_spacing_in_fit_width: true,
-        width_policy: WidthPolicy::FitWidth {
+        width_policy: WidthPolicy::FitWidth(crate::FitWidthOptions {
+            preserve_node_spacing: true,
+            preserve_rank_spacing: true,
             max_width: 240.0,
             allow_turn: true,
             turn_breakpoint: 300.0,
             fold_wide_ranks: false,
-        },
+            ..crate::FitWidthOptions::new(240.0)
+        }),
         ..Default::default()
     };
     options.spacing.node = 64.0;
@@ -395,7 +401,10 @@ fn a_width_turn_keeps_owned_node_and_rank_gaps() {
     assert!((b.y - (a.y + a.height) - 82.0).abs() < 1e-6);
     assert!(((c.x - d.x).abs() - c.width - 64.0).abs() < 1e-6);
 
-    options.preserve_node_spacing_in_fit_width = false;
+    let WidthPolicy::FitWidth(fit) = &mut options.width_policy else {
+        unreachable!()
+    };
+    fit.preserve_node_spacing = false;
     let compact = crate::layout(&graph, &options).unwrap();
     assert!(compact.bounds.width <= 240.0);
 }
@@ -422,22 +431,134 @@ fn a_tight_width_candidate_keeps_owned_group_padding() {
         ..Default::default()
     };
     let mut options = Options {
-        preserve_group_padding_in_fit_width: true,
-        width_policy: WidthPolicy::FitWidth {
+        width_policy: WidthPolicy::FitWidth(crate::FitWidthOptions {
+            preserve_group_padding: true,
             max_width: 170.0,
             allow_turn: false,
             turn_breakpoint: 0.0,
             fold_wide_ranks: false,
-        },
+            ..crate::FitWidthOptions::new(170.0)
+        }),
         ..Default::default()
     };
     let output = crate::layout(&graph, &options).unwrap();
     assert_eq!(output.bounds.width, 200.0);
+    assert_eq!(output.groups[0].effective_padding, group.padding);
     assert_eq!(output.nodes[0].x - output.groups[0].rect.x, 50.0);
 
-    options.preserve_group_padding_in_fit_width = false;
+    let WidthPolicy::FitWidth(fit) = &mut options.width_policy else {
+        unreachable!()
+    };
+    fit.preserve_group_padding = false;
     let compact = crate::layout(&graph, &options).unwrap();
     assert_eq!(compact.bounds.width, 160.0);
+    assert_eq!(compact.groups[0].effective_padding.left, 30.0);
+    assert_eq!(compact.groups[0].effective_padding.right, 30.0);
+}
+
+#[test]
+fn turned_editor_reference_scores_crossings_and_painted_width() {
+    use crate::{LayoutDetail, OrderHint, RoutePoint};
+
+    let mut graph = Graph {
+        direction: Direction::Right,
+        nodes: (0..4)
+            .map(|id| {
+                NodeSpec::new(
+                    Size {
+                        width: 60.0,
+                        height: 30.0,
+                    },
+                    id,
+                )
+            })
+            .collect(),
+        edges: [(0, 2), (1, 3), (0, 3)]
+            .map(|(from, to)| EdgeSpec::new(NodeId(from).into(), NodeId(to).into()))
+            .into(),
+        fit_width_node_outsets: vec![[0.0, 90.0]; 4],
+        ..Graph::default()
+    };
+    for (id, node) in graph.nodes.iter_mut().enumerate() {
+        node.order_hint_direction = Some(Direction::Down);
+        node.order_hint = Some(OrderHint {
+            rank: i32::from(id >= 2),
+            cross_key: (id % 2) as f64 * 100.0,
+        });
+    }
+    graph.edges[0].source_port = PortSideHint::Side(Side::Right);
+    let options = Options {
+        routing: RoutingStyle::Polyline,
+        width_policy: WidthPolicy::FitWidth(
+            FitWidthOptions::new(200.0).with_turn_breakpoint(300.0),
+        ),
+        ..Options::default()
+    };
+    let mut control = crate::NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let mut expanded = Expanded::default();
+    let (current, trial, effective) = run(&graph, &options, &mut expanded, &mut work).unwrap();
+    assert!(trial.turned);
+    assert_eq!(current.output.direction, Direction::Down);
+    assert_eq!(
+        effective.edges[0].source_port,
+        PortSideHint::Side(Side::Bottom)
+    );
+
+    let mut stateless = effective.clone().into_owned();
+    for node in &mut stateless.nodes {
+        node.order_hint = None;
+    }
+    let expected = crate::solve(
+        &stateless,
+        &trial.options,
+        &mut expanded,
+        LayoutDetail::Full,
+        &mut work,
+    )
+    .unwrap()
+    .output;
+    assert_eq!(expected.stats.routed_crossings, 0);
+    let painted = painted_width(&effective, &expected, &mut work).unwrap();
+    assert!(painted > expected.bounds.width);
+
+    // Exercise the comparison with a fixed routed crossing in the hinted drawing.
+    let mut current = current;
+    let point = |x, y| RoutePoint::new(x, y, Axis::Vertical);
+    current.output.edges[0].points = vec![point(0.0, 0.0), point(60.0, 60.0)];
+    current.output.edges[1].points = vec![point(60.0, 0.0), point(0.0, 60.0)];
+    current.output.edges[2].points = vec![point(0.0, 70.0), point(60.0, 70.0)];
+    current.output.stats.topological_crossings = 0;
+    current.exact_crossings = false;
+    let mut compare = |width, mut current: Solved| {
+        let mut trial = trial;
+        let WidthPolicy::FitWidth(fit) = &mut trial.options.width_policy else {
+            unreachable!()
+        };
+        fit.max_width = width;
+        // Keep the replay's placement settings, including its selected packing width.
+        work.charge(20_000).unwrap();
+        let reference = editor_reference(
+            &effective,
+            &trial.options,
+            Some(trial),
+            &mut current,
+            &mut expanded,
+            &mut work,
+        )
+        .unwrap();
+        assert!(current.exact_crossings);
+        assert_eq!(current.output.stats.routed_crossings, 1);
+        reference
+    };
+    // Reduce the current painted extent so the replay's ink can require extra space.
+    for node in &mut current.output.nodes {
+        node.x = 0.0;
+    }
+    current.output.bounds.width = expected.bounds.width;
+    let admitted = Solved::flat_with_crossings(current.output.clone(), false);
+    assert_eq!(compare(painted, admitted).unwrap().output, expected);
+    assert!(compare(expected.bounds.width, current).is_none());
 }
 
 #[test]
@@ -506,13 +627,13 @@ fn a_width_turn_transposes_lane_minima_and_resolves_ports_below_the_shell() {
 }
 
 #[test]
-fn an_unavailable_optional_lane_refinement_does_not_copy_the_graph() {
+fn an_unavailable_optional_refinement_does_not_charge_routing_work() {
     struct NoWork;
     impl WorkControl for NoWork {
         fn check(&mut self) -> Result<(), WorkError> {
             Ok(())
         }
-        fn charge(&mut self, _: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, _: u64) -> Result<(), WorkError> {
             panic!("a declined refinement must not charge mandatory work")
         }
     }
@@ -523,7 +644,6 @@ fn an_unavailable_optional_lane_refinement_does_not_copy_the_graph() {
     let mut trial = WidthTrial {
         options: Options {
             routing: RoutingStyle::Orthogonal,
-            global_orthogonal: true,
             ..Options::default()
         },
         turned: true,
@@ -533,9 +653,14 @@ fn an_unavailable_optional_lane_refinement_does_not_copy_the_graph() {
     for cap in [0, trial.options.caps.max_ortho_grid_nodes] {
         trial.options.caps.max_ortho_grid_nodes = cap;
         let mut drawing = Solved::flat(LayoutOutput::default());
-        trial
-            .refine_lanes(&graph, &mut drawing, &mut Work::new(&mut NoWork))
-            .unwrap();
+        crate::orthogonal::refine(
+            &graph,
+            &mut drawing,
+            &trial.options,
+            &mut Work::new(&mut NoWork),
+            None,
+        )
+        .unwrap();
         assert_eq!(drawing.output, LayoutOutput::default());
     }
 }
@@ -582,12 +707,13 @@ fn a_horizontal_width_trial_remaps_flow_ports_and_matching_subgroups() {
                 offset: -9.,
             };
             let options = Options {
-                width_policy: WidthPolicy::FitWidth {
+                width_policy: WidthPolicy::FitWidth(crate::FitWidthOptions {
                     max_width: 220.,
                     allow_turn: true,
                     turn_breakpoint: 300.,
                     fold_wide_ranks: false,
-                },
+                    ..crate::FitWidthOptions::new(220.)
+                }),
                 ..Default::default()
             };
             let drawing = crate::layout(&graph, &options).unwrap();
@@ -675,12 +801,13 @@ fn width_trials_score_child_shapes_on_the_enclosing_flow_within_a_fixed_scope() 
         ..Default::default()
     };
     let options = |allow_turn| Options {
-        width_policy: WidthPolicy::FitWidth {
+        width_policy: WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width: 40.0,
             allow_turn,
             turn_breakpoint: 640.0,
             fold_wide_ranks: false,
-        },
+            ..crate::FitWidthOptions::new(40.0)
+        }),
         ..Default::default()
     };
     let turned_candidate = {
@@ -913,12 +1040,13 @@ fn a_tall_upright_node_does_not_block_a_width_turn_with_its_old_face_offset() {
         offset: 35.,
     };
     let options = Options {
-        width_policy: WidthPolicy::FitWidth {
+        width_policy: WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width: 120.,
             allow_turn: true,
             turn_breakpoint: 200.,
             fold_wide_ranks: false,
-        },
+            ..crate::FitWidthOptions::new(120.)
+        }),
         ..Options::default()
     };
     let drawing = crate::layout(&graph, &options).unwrap();
@@ -951,12 +1079,13 @@ fn fit_width_never_exceeds_natural_width_when_all_candidates_overflow() {
     let natural_opts = Options::default();
     let nat = crate::layout(&flow_rel, &natural_opts).unwrap();
     let fit_opts = Options {
-        width_policy: WidthPolicy::FitWidth {
+        width_policy: WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width: 40.0,
             allow_turn: true,
             turn_breakpoint: 500.0,
             fold_wide_ranks: false,
-        },
+            ..crate::FitWidthOptions::new(40.0)
+        }),
         ..natural_opts
     };
     let fitted = crate::layout(&flow_rel, &fit_opts).unwrap();
@@ -1019,12 +1148,13 @@ fn fit_width_never_exceeds_natural_width_when_all_candidates_overflow() {
         ..Options::default()
     };
     let nat_compound = crate::layout(&compound, &opts).unwrap();
-    opts.width_policy = WidthPolicy::FitWidth {
+    opts.width_policy = WidthPolicy::FitWidth(crate::FitWidthOptions {
         max_width: 360.0,
         allow_turn: false,
         turn_breakpoint: 640.0,
         fold_wide_ranks: false,
-    };
+        ..crate::FitWidthOptions::new(360.0)
+    });
     let fit_compound = crate::layout(&compound, &opts).unwrap();
     assert!(
         fit_compound.bounds.width <= nat_compound.bounds.width.max(360.0) + 1e-6,
@@ -1122,13 +1252,14 @@ fn proof_bound_early_return_still_runs_natural_packing_for_multi_component_group
         ..Options::default()
     };
     let mut wrapped = base_opts;
-    wrapped.width_policy = WidthPolicy::FitWidth {
+    wrapped.width_policy = WidthPolicy::FitWidth(crate::FitWidthOptions {
         max_width,
         allow_turn: false,
         turn_breakpoint: 640.0,
         fold_wide_ranks: false,
-    };
-    wrapped.packing = PackingPolicy::FitWidth { max_width };
+        ..crate::FitWidthOptions::new(max_width)
+    });
+    wrapped.packing_override = Some(ComponentPacking::FitWidth { max_width });
     let mut control = crate::NoopWorkControl;
     let mut work = Work::new(&mut control);
     let mut expanded = Expanded::default();
@@ -1337,7 +1468,7 @@ fn turn_graph_to_direction_swaps_down_to_right_lane_padding_and_round_trips() {
         fn check(&mut self) -> Result<(), WorkError> {
             Err(WorkError::Interrupted)
         }
-        fn charge(&mut self, _: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, _: u64) -> Result<(), WorkError> {
             Err(WorkError::Interrupted)
         }
     }
@@ -1389,12 +1520,13 @@ fn early_turn_swimlane_validates_original_port_offsets_before_turning() {
         ..Graph::default()
     };
     let options = Options {
-        width_policy: WidthPolicy::FitWidth {
+        width_policy: WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width: 300.0,
             allow_turn: true,
             turn_breakpoint: 1000.0,
             fold_wide_ranks: true,
-        },
+            ..crate::FitWidthOptions::new(300.0)
+        }),
         ..Options::default()
     };
     assert_eq!(

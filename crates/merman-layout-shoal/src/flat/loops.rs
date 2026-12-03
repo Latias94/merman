@@ -475,7 +475,7 @@ pub(super) fn reserve_margins(
         }
         let node = &mut components[owner[id] as usize].nodes[local[id] as usize];
         if node.contour != crate::ShapeContourHint::Rectangle
-            || node.boundary.is_some()
+            || node.solver.boundary.is_some()
             || node.port_span.is_some()
             || node.perpendicular_port_span.is_some()
             || node.anchor_y.is_some()

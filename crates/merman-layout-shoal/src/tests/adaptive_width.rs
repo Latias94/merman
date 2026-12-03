@@ -1,4 +1,5 @@
-use merman_layout_shoal::{
+use crate::ComponentPacking;
+use crate::{
     Axis, Direction, EdgeSpec, Endpoint, Graph, GroupId, GroupSpec, Insets, KnotKind, LayoutError,
     LayoutGeometry, LayoutOutput, LayoutScratch, MarkerMetrics, NodeId, NodeSpec, Options,
     OrderHint, PackingPolicy, PortSideHint, Rect, RoutePoint, RoutingStyle, Side, Size,
@@ -22,12 +23,13 @@ fn edge(from: u32, to: u32) -> EdgeSpec {
 }
 
 fn fit(max_width: f64, allow_turn: bool, fold_wide_ranks: bool) -> WidthPolicy {
-    WidthPolicy::FitWidth {
+    WidthPolicy::FitWidth(crate::FitWidthOptions {
         max_width,
         allow_turn,
         turn_breakpoint: 640.0,
         fold_wide_ranks,
-    }
+        ..crate::FitWidthOptions::new(max_width)
+    })
 }
 
 #[test]
@@ -136,12 +138,13 @@ fn narrow_horizontal_flow_turns_without_rotating_boxes_or_physical_ports() {
         assert_eq!(unturned.direction, direction);
         assert!(unturned.bounds.width > 240.0);
 
-        options.width_policy = WidthPolicy::FitWidth {
+        options.width_policy = WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width: 240.0,
             allow_turn: true,
             turn_breakpoint: 240.0,
             fold_wide_ranks: false,
-        };
+            ..crate::FitWidthOptions::new(240.0)
+        });
         assert_eq!(layout(&graph, &options).unwrap(), unturned);
     }
 }
@@ -187,7 +190,7 @@ fn horizontal_turn_preserves_explicit_crossed_group_direction_and_stitches() {
     assert!(turned.nodes[0].y > turned.nodes[1].y);
     assert_eq!(turned.border_stitches.len(), 1);
     let stitch = turned.border_stitches[0];
-    let knot = turned.edges[stitch.edge.0 as usize].points[stitch.point];
+    let knot = turned.edges[stitch.edge.0 as usize].points[stitch.point as usize];
     let group = turned.groups[0].rect;
     assert!((group.x..=group.x + group.width).contains(&knot.x));
     assert_eq!(knot.y, group.y + group.height);
@@ -363,7 +366,7 @@ fn wide_marker_components() -> Graph {
 fn fit_width_wraps_an_isolate_clear_of_a_wide_start_marker() {
     let graph = wide_marker_components();
     let mut options = Options::default();
-    options.packing = PackingPolicy::FitWidth { max_width: 140.0 };
+    options.packing_override = Some(ComponentPacking::FitWidth { max_width: 140.0 });
     let legacy = layout(&graph, &options).unwrap();
     assert_eq!(legacy.bounds.width, 130.0);
     assert_eq!(legacy.nodes[2].x, 90.0);
@@ -714,9 +717,9 @@ fn folded_fan_captions_clear_the_other_leaves_and_shafts() {
 
 #[derive(Default)]
 struct Meter {
-    used: usize,
-    limit: Option<usize>,
-    cancel_at: Option<usize>,
+    used: u64,
+    limit: Option<u64>,
+    cancel_at: Option<u64>,
     declined_comparisons: usize,
 }
 
@@ -728,7 +731,7 @@ impl WorkControl for Meter {
         Ok(())
     }
 
-    fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+    fn charge(&mut self, units: u64) -> Result<(), WorkError> {
         self.used += units;
         if self.limit.is_some_and(|limit| self.used > limit) {
             return Err(WorkError::Interrupted);
@@ -736,7 +739,7 @@ impl WorkControl for Meter {
         Ok(())
     }
 
-    fn try_charge_optional(&mut self, units: usize, _headroom: usize) -> Result<bool, WorkError> {
+    fn try_charge_optional(&mut self, units: u64, _headroom: u64) -> Result<bool, WorkError> {
         self.check()?;
         assert_eq!(units, 0);
         self.declined_comparisons += 1;
@@ -857,7 +860,7 @@ fn only_the_selected_compound_width_attempts_refinement() {
 fn fit_width_marker_bounds_consume_the_shared_work_budget() {
     let graph = wide_marker_components();
     let mut options = Options::default();
-    options.packing = PackingPolicy::FitWidth { max_width: 500.0 };
+    options.packing_override = Some(ComponentPacking::FitWidth { max_width: 500.0 });
     let mut scratch = LayoutScratch::default();
     let mut legacy = Meter::default();
     layout_with_control(&graph, &options, &mut scratch, &mut legacy).unwrap();
@@ -890,7 +893,7 @@ fn width_trials_share_budget_and_cancel_without_poisoning_scratch() {
     let mut graph = graph(24, size(94.0, 34.0));
     graph.edges = (1..24).map(|leaf| edge(leaf, 0)).collect();
     let mut options = Options::default();
-    options.packing = PackingPolicy::FitWidth { max_width: 425.0 };
+    options.packing_override = Some(ComponentPacking::FitWidth { max_width: 425.0 });
     let mut scratch = LayoutScratch::default();
     let mut natural = Meter::default();
     layout_with_control(&graph, &options, &mut scratch, &mut natural).unwrap();
@@ -933,12 +936,9 @@ fn fit_width_only_admits_finite_width_parameters() {
         (5.0, -1.0),
         (5.0, f64::INFINITY),
     ] {
-        options.width_policy = WidthPolicy::FitWidth {
-            max_width,
-            turn_breakpoint,
-            allow_turn: false,
-            fold_wide_ranks: false,
-        };
+        options.width_policy = WidthPolicy::FitWidth(
+            crate::FitWidthOptions::new(max_width).with_turn_breakpoint(turn_breakpoint),
+        );
         assert_eq!(
             layout(&graph, &options),
             Err(LayoutError::InvalidInput("invalid width policy")),
@@ -978,9 +978,9 @@ fn spacing_only_retries_reuse_flat_order_with_fewer_work_units_and_identical_geo
     let max_width = (cold_tight_nat.bounds.width + natural.bounds.width) * 0.5;
 
     let mut wrapped_opts = base_options;
-    wrapped_opts.packing = PackingPolicy::FitWidth { max_width };
+    wrapped_opts.packing_override = Some(ComponentPacking::FitWidth { max_width });
     let mut tight_packed_opts = tight_options;
-    tight_packed_opts.packing = PackingPolicy::FitWidth { max_width };
+    tight_packed_opts.packing_override = Some(ComponentPacking::FitWidth { max_width });
 
     let mut cold_wrapped_geom = Meter::default();
     layout_geometry_with_control(
@@ -1077,9 +1077,9 @@ fn spacing_only_retries_reuse_flat_order_with_fewer_work_units_and_identical_geo
     // Guarantee `longitudinal_width_floor > turn_width` so `early_turn` triggers.
     assert!(12.0 * 90.0 > turn_width + 100.0, "turn_width={turn_width}");
     let mut compact_opts = Options::default();
-    compact_opts.packing = PackingPolicy::FitWidth {
+    compact_opts.packing_override = Some(ComponentPacking::FitWidth {
         max_width: turn_width,
-    };
+    });
     compact_opts.group_policy.inherit_crossed_direction = false;
     let normal_opts = compact_opts;
     compact_opts.spacing.node *= 0.5;
@@ -1119,12 +1119,13 @@ fn spacing_only_retries_reuse_flat_order_with_fewer_work_units_and_identical_geo
     assert!(expected_normal.bounds.width <= turn_width);
 
     let mut p08_opts = Options::default();
-    p08_opts.width_policy = WidthPolicy::FitWidth {
+    p08_opts.width_policy = WidthPolicy::FitWidth(crate::FitWidthOptions {
         max_width: turn_width,
         allow_turn: true,
         turn_breakpoint: turn_width + 200.0,
         fold_wide_ranks: false,
-    };
+        ..crate::FitWidthOptions::new(turn_width)
+    });
     let mut p08_fit_meter = Meter::default();
     let p08_fitted = layout_with_control(
         &p08,
@@ -1202,22 +1203,22 @@ fn spacing_only_retries_reuse_flat_order_with_fewer_work_units_and_identical_geo
         // Pack components vertically (max_width = 1.0) so we measure the widest single
         // component's wrapped vs tight width and choose a threshold strictly between them.
         let mut stacked_wrapped = Options::default();
-        stacked_wrapped.packing = PackingPolicy::FitWidth { max_width: 1.0 };
+        stacked_wrapped.packing_override = Some(ComponentPacking::FitWidth { max_width: 1.0 });
         let comp_wrapped_w = layout(&multi, &stacked_wrapped).unwrap().bounds.width;
         let mut stacked_tight = o;
-        stacked_tight.packing = PackingPolicy::FitWidth { max_width: 1.0 };
+        stacked_tight.packing_override = Some(ComponentPacking::FitWidth { max_width: 1.0 });
         let comp_tight_w = layout(&multi, &stacked_tight).unwrap().bounds.width;
         assert!(comp_tight_w < comp_wrapped_w);
         let target_w = (comp_tight_w + comp_wrapped_w) * 0.5;
-        o.packing = PackingPolicy::FitWidth {
+        o.packing_override = Some(ComponentPacking::FitWidth {
             max_width: target_w,
-        };
+        });
         let expected = layout(&multi, &o).unwrap();
         let mut cold_w = Meter::default();
         let mut w_opts = Options::default();
-        w_opts.packing = PackingPolicy::FitWidth {
+        w_opts.packing_override = Some(ComponentPacking::FitWidth {
             max_width: target_w,
-        };
+        });
         layout_geometry_with_control(&multi, &w_opts, &mut LayoutScratch::default(), &mut cold_w)
             .unwrap();
         let mut cold_t = Meter::default();

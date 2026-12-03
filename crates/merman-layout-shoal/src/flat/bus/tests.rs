@@ -621,14 +621,10 @@ fn declined_optional_work_keeps_every_route() {
         fn check(&mut self) -> Result<(), crate::WorkError> {
             Ok(())
         }
-        fn charge(&mut self, _: usize) -> Result<(), crate::WorkError> {
+        fn charge(&mut self, _: u64) -> Result<(), crate::WorkError> {
             Ok(())
         }
-        fn try_charge_optional(
-            &mut self,
-            units: usize,
-            _: usize,
-        ) -> Result<bool, crate::WorkError> {
+        fn try_charge_optional(&mut self, units: u64, _: u64) -> Result<bool, crate::WorkError> {
             Ok(units == 0)
         }
     }

@@ -1,8 +1,9 @@
 use super::{fit_title as fit, fit_title as ports, fit_title::Fit, *};
+use crate::ComponentPacking;
 use crate::compound::{hierarchy, sides};
 use crate::{
     Direction, EdgeId, GroupId, GroupSpec, Insets, MarkerMetrics, NoopWorkControl, Options,
-    OrderHint, PackingPolicy, RoutingStyle, TitlePosition, WidthPolicy, layout,
+    OrderHint, RoutingStyle, TitlePosition, WidthPolicy, layout,
 };
 
 fn size(width: f64, height: f64) -> Size {
@@ -128,8 +129,8 @@ fn measured_parallel_ports_enter_flat_as_boundary_ranks_and_perpendicular_ports_
         (local.nodes.len(), local.edges.len(), wires.len()),
         (3, 2, 3)
     );
-    assert_eq!(local.nodes[0].pin, -1);
-    assert_eq!(local.nodes[0].boundary, None);
+    assert_eq!(local.nodes[0].solver.pin, -1);
+    assert_eq!(local.nodes[0].solver.boundary, None);
     assert_eq!(local.nodes[0].effective_cross_key(), Some(9.));
     assert_eq!(local.nodes[0].order_rank(), Some(6));
     assert_eq!(local.nodes[0].order_hint, graph.nodes[0].order_hint);
@@ -140,8 +141,8 @@ fn measured_parallel_ports_enter_flat_as_boundary_ranks_and_perpendicular_ports_
         ),
         (Some(28.), Some(90.))
     );
-    assert_eq!(local.nodes[1].boundary, Some(BoundaryRank::Start));
-    assert_eq!(local.nodes[2].boundary, Some(BoundaryRank::End));
+    assert_eq!(local.nodes[1].solver.boundary, Some(BoundaryRank::Start));
+    assert_eq!(local.nodes[2].solver.boundary, Some(BoundaryRank::End));
     assert!(
         local.nodes[1..]
             .iter()
@@ -192,7 +193,7 @@ fn a_proxy_cross_key_does_not_change_the_feedback_edge_in_a_local_cycle() {
     };
     let (local, _) = measure(0, &pass, FrameArena::default().view(&[]), &mut work).unwrap();
     let layout = layout(&local, &options).unwrap();
-    let [a, b, c]: [_; 3] = layout.nodes.try_into().unwrap();
+    let [a, b, c]: [_; 3] = layout.geometry.nodes.try_into().unwrap();
     assert!(a.y < b.y && b.y < c.y);
 }
 
@@ -674,12 +675,13 @@ fn cross_group_routes_clear_automatic_titles_in_vertical_and_fit_width_layouts()
         (Direction::Up, WidthPolicy::Natural),
         (
             Direction::Right,
-            WidthPolicy::FitWidth {
+            WidthPolicy::FitWidth(crate::FitWidthOptions {
                 max_width: 320.0,
                 allow_turn: true,
                 turn_breakpoint: 640.0,
                 fold_wide_ranks: true,
-            },
+                ..crate::FitWidthOptions::new(320.0)
+            }),
         ),
     ] {
         let graph = Graph {
@@ -753,7 +755,7 @@ fn automatic_top_title_keeps_a_clear_trunk_and_reroutes_an_obstructed_one() {
     assert!(!frame.title_struck);
     let seam = &adapted.border_stitches[0];
     assert_eq!(seam.side, Side::Top);
-    let crossing_x = adapted.edges[0].points[seam.point].x;
+    let crossing_x = adapted.edges[0].points[seam.point as usize].x;
     assert!((crossing_x - adapted.nodes[0].center().x).abs() < 1e-8);
 
     let mut options = independent();
@@ -773,7 +775,7 @@ fn automatic_top_title_keeps_a_clear_trunk_and_reroutes_an_obstructed_one() {
     assert!(frame.rect.width > 300. + spec.padding.left + spec.padding.right);
     assert!(!frame.title_struck);
     let seam = drawing.border_stitches[0];
-    let points = &drawing.edges[0].points[seam.point..];
+    let points = &drawing.edges[0].points[seam.point as usize..];
     let title = centered(frame.title_center.unwrap(), graph.groups[0].title.unwrap());
     assert!(
         (points[0].x - drawing.nodes[0].center().x).abs() < 1e-8,
@@ -1207,7 +1209,10 @@ fn perpendicular_group_entry_clears_a_self_loop_label_with_the_full_marker() {
             (stitch.edge, stitch.group, stitch.side),
             (EdgeId(1), GroupId(0), Side::Bottom)
         );
-        assert_eq!(route.points[stitch.point].y, group.y + group.height);
+        assert_eq!(
+            route.points[stitch.point as usize].y,
+            group.y + group.height
+        );
     }
 }
 
@@ -1552,12 +1557,13 @@ fn oversized_boundary_marker() -> (Graph, Options) {
     };
     graph.edges.push(own);
     let mut options = independent();
-    options.width_policy = WidthPolicy::FitWidth {
+    options.width_policy = WidthPolicy::FitWidth(crate::FitWidthOptions {
         max_width: 160.0,
         allow_turn: false,
         turn_breakpoint: 640.0,
         fold_wide_ranks: false,
-    };
+        ..crate::FitWidthOptions::new(160.0)
+    });
     (graph, options)
 }
 
@@ -1618,7 +1624,7 @@ fn fit_width_packs_an_inward_oversized_marker_clear_of_the_next_component() {
     graph.edges[0].source_port = fixed(0.0);
     let mut legacy = options;
     legacy.width_policy = WidthPolicy::Natural;
-    legacy.packing = PackingPolicy::FitWidth { max_width: 160.0 };
+    legacy.packing_override = Some(ComponentPacking::FitWidth { max_width: 160.0 });
     let natural = layout(&graph, &legacy).unwrap();
     assert_eq!(natural.bounds.width, 150.0);
     assert_eq!(natural.groups[0].rect.width, 60.0);
@@ -1680,12 +1686,13 @@ fn fit_width_folds_a_disconnected_fan_beside_a_compound_component() {
         ..Graph::default()
     };
     let options = Options {
-        width_policy: WidthPolicy::FitWidth {
+        width_policy: WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width: 420.,
             allow_turn: false,
             turn_breakpoint: 640.,
             fold_wide_ranks: true,
-        },
+            ..crate::FitWidthOptions::new(420.)
+        }),
         ..independent()
     };
     let drawing = layout(&graph, &options).unwrap();
@@ -1791,7 +1798,7 @@ fn beside_title_reports_needs_room_when_shoulders_have_zero_capacity() {
 fn straighten_group_contacts_skips_wires_with_middle_label() {
     let mut graph = Graph::default();
     let mut proxy = node(0, 120.0, 60.0, None);
-    proxy.group_proxy = true;
+    proxy.solver.group_proxy = true;
     graph.nodes = vec![proxy, node(1, 40.0, 20.0, None)];
     let mut spec = edge(NodeId(0), NodeId(1));
     spec.label = Some(size(32.0, 14.0));

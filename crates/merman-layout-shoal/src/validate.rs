@@ -2,8 +2,8 @@
 
 use crate::work::{LayoutResult, Work};
 use crate::{
-    EdgeSpec, Graph, GroupSpec, LayoutError, NodeSpec, Options, PackingPolicy, PortSideHint, Side,
-    Size, WidthPolicy,
+    ComponentPacking, EdgeSpec, Graph, GroupSpec, LayoutError, NodeSpec, Options, PackingPolicy,
+    PortSideHint, Side, Size, WidthPolicy,
 };
 
 fn length(x: f64) -> bool {
@@ -41,48 +41,84 @@ pub(crate) fn options(options: &Options) -> LayoutResult<()> {
     ]
     .into_iter()
     .all(length)
-        || options
-            .turned_vertical_rank_spacing
-            .is_some_and(|gap| !length(gap))
     {
         return Err(LayoutError::InvalidInput(
             "spacing must be finite and nonnegative",
         ));
     }
     let positive = |v: f64| v.is_finite() && v > 0.0;
-    match options.packing {
-        PackingPolicy::AspectTargeted { target_ratio }
-        | PackingPolicy::BalancedAspect { target_ratio }
+    match options.component_packing() {
+        ComponentPacking::Standard(PackingPolicy::AspectTargeted { target_ratio })
+        | ComponentPacking::BalancedAspect { target_ratio }
             if !positive(target_ratio) =>
         {
             return Err(LayoutError::InvalidInput("invalid aspect target"));
         }
-        PackingPolicy::FitWidth { max_width } if !positive(max_width) => {
+        ComponentPacking::FitWidth { max_width } if !positive(max_width) => {
             return Err(LayoutError::InvalidInput("invalid packing width"));
         }
         _ => {}
     }
-    if let WidthPolicy::FitWidth {
-        max_width,
-        turn_breakpoint,
-        ..
-    } = options.width_policy
-        && (!positive(max_width) || !length(turn_breakpoint))
-    {
-        return Err(LayoutError::InvalidInput("invalid width policy"));
+    if let WidthPolicy::FitWidth(fit) = options.width_policy {
+        if !positive(fit.max_width) || !length(fit.host_width) || !length(fit.turn_breakpoint) {
+            return Err(LayoutError::InvalidInput("invalid width policy"));
+        }
+        if fit
+            .turned_vertical_rank_spacing
+            .is_some_and(|gap| !length(gap))
+        {
+            return Err(LayoutError::InvalidInput(
+                "spacing must be finite and nonnegative",
+            ));
+        }
     }
     Ok(())
 }
 
-pub(crate) fn width_outsets(graph: &Graph, work: &mut Work<'_>) -> LayoutResult<()> {
+pub(crate) fn graph(graph: &Graph, work: &mut Work<'_>) -> LayoutResult<()> {
     let outsets = &graph.fit_width_node_outsets;
     if !outsets.is_empty() {
         work.charge(outsets.len())?;
-        if outsets.len() != graph.nodes.len() || !outsets.iter().flatten().copied().all(length) {
+        if outsets.len() != graph.nodes.len() {
             return Err(LayoutError::InvalidInput("invalid FitWidth node outsets"));
+        }
+        for chunk in outsets.chunks(128) {
+            work.check()?;
+            if !chunk.iter().flatten().copied().all(length) {
+                return Err(LayoutError::InvalidInput("invalid FitWidth node outsets"));
+            }
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn natural_width_rejects_invalid_paint_outsets() {
+    use crate::{NodeSpec, NoopWorkControl, card_grid, grid, layout};
+
+    let mut graph = Graph::default();
+    graph.nodes.push(NodeSpec::new(Size::default(), 0));
+    let options = Options::default();
+    for outsets in [
+        vec![[0.0, 0.0]; 2],
+        vec![[-1.0, 0.0]],
+        vec![[0.0, f64::NAN]],
+        vec![[f64::INFINITY, 0.0]],
+    ] {
+        graph.fit_width_node_outsets = outsets;
+        let error = LayoutError::InvalidInput("invalid FitWidth node outsets");
+        assert_eq!(layout(&graph, &options).unwrap_err(), error);
+        assert_eq!(
+            grid::layout(&graph, Default::default(), &options, &mut NoopWorkControl).unwrap_err(),
+            error
+        );
+        assert_eq!(
+            card_grid::layout(&graph, &options, Default::default(), &mut NoopWorkControl)
+                .unwrap_err(),
+            error
+        );
+    }
 }
 
 pub(crate) fn node(node: &NodeSpec) -> LayoutResult<()> {
@@ -103,7 +139,7 @@ pub(crate) fn node(node: &NodeSpec) -> LayoutResult<()> {
             .is_some_and(|v| !length(v) || v > node.size.height)
         || (node.flow_relative_axis.is_some() && node.anchor_y.is_some())
         || node.order_hint.is_some_and(|h| !h.cross_key.is_finite())
-        || !(-1..=1).contains(&node.pin)
+        || !(-1..=1).contains(&node.solver.pin)
     {
         return Err(LayoutError::InvalidInput(
             "invalid node geometry, parent or order hint",

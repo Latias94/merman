@@ -316,7 +316,7 @@ pub enum TitlePosition {
 }
 
 #[non_exhaustive]
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug)]
 pub struct NodeSpec {
     pub size: Size,
     pub parent: Option<GroupId>,
@@ -341,6 +341,11 @@ pub struct NodeSpec {
     pub order_hint_direction: Option<Direction>,
     /// Used alongside a matching `order_hint` and explicit `order_hint_direction`.
     pub position_hint: Option<PositionHint>,
+    pub(crate) solver: SolverNodeMeta,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct SolverNodeMeta {
     pub(crate) current_incident_signature: Option<u64>,
     pub(crate) internal_cross_key: Option<f64>,
     pub(crate) cross_only_order_hint: bool,
@@ -348,6 +353,23 @@ pub struct NodeSpec {
     pub(crate) pin: i8,
     pub(crate) group_proxy: bool,
     pub(crate) compound_contact: bool,
+}
+
+impl PartialEq for NodeSpec {
+    fn eq(&self, other: &Self) -> bool {
+        self.size == other.size
+            && self.parent == other.parent
+            && self.contour == other.contour
+            && self.port_span == other.port_span
+            && self.perpendicular_port_span == other.perpendicular_port_span
+            && self.anchor_y == other.anchor_y
+            && self.split_incoming_ports == other.split_incoming_ports
+            && self.flow_relative_axis == other.flow_relative_axis
+            && self.seq == other.seq
+            && self.order_hint == other.order_hint
+            && self.order_hint_direction == other.order_hint_direction
+            && self.position_hint == other.position_hint
+    }
 }
 
 impl NodeSpec {
@@ -365,13 +387,7 @@ impl NodeSpec {
             order_hint: None,
             order_hint_direction: None,
             position_hint: None,
-            current_incident_signature: None,
-            internal_cross_key: None,
-            cross_only_order_hint: false,
-            boundary: None,
-            pin: 0,
-            group_proxy: false,
-            compound_contact: false,
+            solver: SolverNodeMeta::default(),
         }
     }
 
@@ -383,33 +399,35 @@ impl NodeSpec {
         current_incident_signature: Option<u64>,
     ) {
         self.position_hint = Some(hint);
-        self.current_incident_signature = current_incident_signature;
+        self.solver.current_incident_signature = current_incident_signature;
     }
 
     /// Supplies the current incident signature when capturing a frame for component reuse.
     pub fn set_current_incident_signature(&mut self, signature: Option<u64>) {
-        self.current_incident_signature = signature;
+        self.solver.current_incident_signature = signature;
     }
 
     pub(crate) fn effective_cross_key(&self) -> Option<f64> {
-        self.internal_cross_key
+        self.solver
+            .internal_cross_key
             .or(self.order_hint.map(|hint| hint.cross_key))
     }
 
     pub(crate) fn order_rank(&self) -> Option<i32> {
-        if self.cross_only_order_hint {
+        if self.solver.cross_only_order_hint {
             return None;
         }
         self.order_hint.map(|hint| hint.rank)
     }
 
     pub(crate) fn allows_local_routing(&self) -> bool {
-        !self.group_proxy && self.boundary.is_none() && !self.compound_contact
+        !self.solver.group_proxy && self.solver.boundary.is_none() && !self.solver.compound_contact
     }
 
     pub(crate) fn editor_order_hint(&self) -> Option<OrderHint> {
         self.order_hint.filter(|_| {
-            self.boundary.is_none() && (!self.group_proxy || self.cross_only_order_hint)
+            self.solver.boundary.is_none()
+                && (!self.solver.group_proxy || self.solver.cross_only_order_hint)
         })
     }
 
@@ -433,7 +451,7 @@ impl NodeSpec {
         max_band_drift: u32,
     ) -> Option<(f64, bool, u32)> {
         let hint = self.position_hint?;
-        if self.pin != 0
+        if self.solver.pin != 0
             || self.order_hint_direction != Some(direction)
             || self.editor_order_hint().is_none()
             || !hint.center.x.is_finite()
@@ -454,7 +472,7 @@ impl NodeSpec {
         };
         let unchanged = hint.size == self.size
             && hint.incident_signature.is_some()
-            && hint.incident_signature == self.current_incident_signature;
+            && hint.incident_signature == self.solver.current_incident_signature;
         Some((cross, unchanged, drift as u32))
     }
 
@@ -655,6 +673,8 @@ pub struct GroupGeometry {
     /// Enclosing group after parent-cycle repair.
     pub parent: Option<GroupId>,
     pub rect: Rect,
+    /// Physical insets of the selected layout, after width adaptation or a lane turn.
+    pub effective_padding: Insets,
     pub title_center: Option<Point>,
     /// A route still passes through the title's footprint after automatic placement.
     pub title_struck: bool,
@@ -676,7 +696,7 @@ pub struct TruncatedRoute {
 pub struct BorderStitch {
     pub edge: EdgeId,
     /// Index into the edge's [`EdgeGeometry::points`] in semantic source-to-target order.
-    pub point: usize,
+    pub point: u32,
     pub group: GroupId,
     pub side: Side,
 }
@@ -685,20 +705,28 @@ pub struct BorderStitch {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct LayoutStats {
-    pub components: usize,
-    pub scc_cyclic_count: usize,
-    pub reversed_edges: usize,
-    pub dummy_nodes: usize,
-    pub direct_fallback_edges: usize,
+    pub components: u32,
+    pub scc_cyclic_count: u32,
+    pub reversed_edges: u32,
+    pub dummy_nodes: u32,
+    pub direct_fallback_edges: u32,
     pub topological_crossings: u64,
     pub routed_crossings: u64,
-    pub truncated_border_ports: usize,
+    pub truncated_border_ports: u32,
 }
 
 /// All arrays use input order. The union of boxes, labels and points starts at `(0, 0)`.
 #[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LayoutOutput {
+    pub geometry: LayoutGeometry,
+    pub stats: LayoutStats,
+}
+
+/// Geometry in input order, with the same coordinate origin as [`LayoutOutput`].
+#[non_exhaustive]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LayoutGeometry {
     pub nodes: Vec<Rect>,
     /// Local ranks in node input order when [`crate::Options::capture_node_ranks`] is enabled.
     /// Disconnected components and compound containers have their own rank origins.
@@ -710,46 +738,24 @@ pub struct LayoutOutput {
     pub border_stitches: Vec<BorderStitch>,
     pub direction: Direction,
     pub bounds: Size,
-    pub stats: LayoutStats,
-}
-
-/// Geometry in input order, with the same coordinate origin as [`LayoutOutput`].
-#[non_exhaustive]
-#[derive(Clone, Debug, PartialEq)]
-pub struct LayoutGeometry {
-    pub nodes: Vec<Rect>,
-    /// Local ranks in node input order when [`crate::Options::capture_node_ranks`] is enabled.
-    pub node_ranks: Vec<u32>,
-    pub groups: Vec<GroupGeometry>,
-    pub edges: Vec<EdgeGeometry>,
-    pub truncated_routes: Vec<TruncatedRoute>,
-    pub border_stitches: Vec<BorderStitch>,
-    pub direction: Direction,
-    pub bounds: Size,
 }
 
 impl From<LayoutOutput> for LayoutGeometry {
     fn from(output: LayoutOutput) -> Self {
-        let LayoutOutput {
-            nodes,
-            node_ranks,
-            groups,
-            edges,
-            truncated_routes,
-            border_stitches,
-            direction,
-            bounds,
-            stats: _,
-        } = output;
-        Self {
-            nodes,
-            node_ranks,
-            groups,
-            edges,
-            truncated_routes,
-            border_stitches,
-            direction,
-            bounds,
-        }
+        output.geometry
+    }
+}
+
+impl std::ops::Deref for LayoutOutput {
+    type Target = LayoutGeometry;
+
+    fn deref(&self) -> &Self::Target {
+        &self.geometry
+    }
+}
+
+impl std::ops::DerefMut for LayoutOutput {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        &mut self.geometry
     }
 }

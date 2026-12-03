@@ -667,7 +667,7 @@ mod tests {
             fn check(&mut self) -> Result<(), WorkError> {
                 Ok(())
             }
-            fn charge(&mut self, _: usize) -> Result<(), WorkError> {
+            fn charge(&mut self, _: u64) -> Result<(), WorkError> {
                 Err(WorkError::Interrupted)
             }
         }

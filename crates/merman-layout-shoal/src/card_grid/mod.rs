@@ -2,16 +2,17 @@
 
 mod place;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use crate::geom::{Bounds, group_lead_side, include_node_outsets};
 use crate::grid::{Hierarchy, Metrics, Projection, rect, reserve_batch, route};
 use crate::validate;
-use crate::work::{LayoutResult, Work, filled, push};
+use crate::work::{LayoutResult, Work, count_u32, filled, push};
 use crate::{
-    Axis, Endpoint, Graph, LayoutError, LayoutGeometry, LayoutOutput, NodeId, Options,
-    PackingPolicy, Point, PortSideHint, Rect, Side, Size, WidthPolicy, WorkControl, WorkError,
+    Axis, ComponentPacking, Endpoint, Graph, LayoutError, LayoutGeometry, LayoutOutput, NodeId,
+    Options, Point, PortSideHint, Rect, Side, Size, WidthPolicy, WorkControl, WorkError,
 };
+use std::num::NonZeroU32;
 
 pub(crate) const TITLE_INSET: f64 = 10.0;
 
@@ -24,9 +25,9 @@ pub(crate) fn track_spacing(options: &Options) -> f64 {
 
 fn fit_width_target(options: &Options) -> f64 {
     match options.width_policy {
-        WidthPolicy::FitWidth { max_width, .. } => max_width,
-        WidthPolicy::Natural => match options.packing {
-            PackingPolicy::FitWidth { max_width } => max_width,
+        WidthPolicy::FitWidth(crate::FitWidthOptions { max_width, .. }) => max_width,
+        WidthPolicy::Natural => match options.component_packing() {
+            ComponentPacking::FitWidth { max_width } => max_width,
             _ => f64::INFINITY,
         },
     }
@@ -139,17 +140,18 @@ impl CardGridGeometryProfile {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct CardGridOptions {
-    pub card_columns: Option<usize>,
-    pub boundary_columns: Option<usize>,
+    pub card_columns: Option<NonZeroU32>,
+    pub boundary_columns: Option<NonZeroU32>,
     preferred: [bool; 2],
     compact_mixed_scopes: bool,
     profile: CardGridGeometryProfile,
+    check_port_spans: bool,
 }
 
 impl CardGridOptions {
     pub fn with_column_limits(
-        card_columns: Option<usize>,
-        boundary_columns: Option<usize>,
+        card_columns: Option<NonZeroU32>,
+        boundary_columns: Option<NonZeroU32>,
     ) -> Self {
         Self {
             card_columns,
@@ -175,9 +177,11 @@ impl CardGridOptions {
         ]
     }
 
-    fn limit_columns(&mut self, limit: usize) {
+    fn limit_columns(&mut self, limit: usize) -> LayoutResult<()> {
+        let limit = NonZeroU32::new(count_u32(limit)?).expect("positive column limit");
         self.card_columns = Some(self.card_columns.unwrap_or(limit).min(limit));
         self.boundary_columns = Some(self.boundary_columns.unwrap_or(limit).min(limit));
+        Ok(())
     }
 
     /// Allows automatic natural rows to flank a single leaf boundary when it saves space.
@@ -191,40 +195,22 @@ impl CardGridOptions {
         self.profile = profile;
         self
     }
+
+    /// Reports insufficient port spans so the caller can remeasure cards before routing.
+    pub fn with_port_span_checks(mut self, check: bool) -> Self {
+        self.check_port_spans = check;
+        self
+    }
 }
 
-/// Places each boundary's cards on a compact grid in authored order. Nested boundaries occupy
-/// their own rows after the cards. A requested width can reduce the number of columns at every depth.
-/// Geometry remains in input order. Captured ranks are local row indices.
-pub fn layout_with_control(
-    graph: &Graph,
-    options: &Options,
-    control: &mut impl WorkControl,
-) -> Result<LayoutGeometry, LayoutError> {
-    layout_with_hints(graph, options, CardGridOptions::default(), control)
-}
-
-/// Places a card grid with caller-supplied row limits. `None` uses the aspect target.
-pub fn layout_with_hints(
-    graph: &Graph,
-    options: &Options,
-    hints: CardGridOptions,
-    control: &mut impl WorkControl,
-) -> Result<LayoutGeometry, LayoutError> {
-    let CardGridLayout::Placed(candidate) = layout(graph, options, hints, false, control)? else {
-        unreachable!("port span checks are disabled")
-    };
-    Ok(candidate.geometry)
-}
-
-#[doc(hidden)]
+#[derive(Debug)]
 pub struct CardGridCandidate {
     pub geometry: LayoutGeometry,
     pub painted_width: f64,
 }
 
 /// Result of laying out renderer-owned card contours.
-#[doc(hidden)]
+#[derive(Debug)]
 pub enum CardGridLayout {
     Placed(CardGridCandidate),
     /// The owner must remeasure these cards before routing. Width is the usable top/bottom
@@ -236,28 +222,19 @@ pub enum CardGridLayout {
     },
 }
 
-/// Lays out cards, returning any missing port spans to the contour owner before routing.
-#[doc(hidden)]
-pub fn layout_with_port_capacity(
-    graph: &Graph,
-    options: &Options,
-    hints: CardGridOptions,
-    control: &mut impl WorkControl,
-) -> Result<CardGridLayout, LayoutError> {
-    layout(graph, options, hints, true, control)
-}
-
-fn layout(
+/// Places cards in authored order and child boundaries in their own rows. A width budget
+/// can reduce the number of columns at any depth. Geometry is returned in input order.
+/// Captured ranks are local row indices.
+pub fn layout(
     graph: &Graph,
     options: &Options,
     mut hints: CardGridOptions,
-    check_port_capacity: bool,
     control: &mut impl WorkControl,
 ) -> Result<CardGridLayout, LayoutError> {
     let mut work = Work::new(control);
     work.check()?;
     validate::options(options)?;
-    validate::width_outsets(graph, &mut work)?;
+    validate::graph(graph, &mut work)?;
     if !graph.lane_order.is_empty() {
         return Err(LayoutError::Unsupported("swimlanes on a card grid"));
     }
@@ -319,10 +296,10 @@ fn layout(
                 &mut edges,
                 &retry.edge_order,
                 options,
-                check_port_capacity,
+                hints.check_port_spans,
                 &mut work,
             )?
-        } else if check_port_capacity {
+        } else if hints.check_port_spans {
             classic_port_spans(graph, &drawing, &edges, options, &mut work)?
         } else {
             Vec::new()
@@ -394,7 +371,7 @@ fn layout(
             }
         } else {
             if best.is_some() {
-                hints.limit_columns(columns);
+                hints.limit_columns(columns)?;
             }
             work.finish()?;
             return Ok(CardGridLayout::NeedsPortSpan {
@@ -412,7 +389,7 @@ fn layout(
             work.finish()?;
             return Ok(CardGridLayout::Placed(candidate));
         }
-        hints.limit_columns(columns - 1);
+        hints.limit_columns(columns - 1)?;
         retry.reset(&mut work)?;
     }
 }

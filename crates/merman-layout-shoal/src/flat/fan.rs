@@ -943,12 +943,9 @@ mod tests {
 
     fn fit(max_width: f64) -> Options {
         Options {
-            width_policy: WidthPolicy::FitWidth {
-                max_width,
-                turn_breakpoint: 0.0,
-                allow_turn: false,
-                fold_wide_ranks: true,
-            },
+            width_policy: WidthPolicy::FitWidth(
+                crate::FitWidthOptions::new(max_width).with_rank_folding(true),
+            ),
             ..Options::default()
         }
     }
@@ -1263,12 +1260,11 @@ mod tests {
                 .push(EdgeSpec::new(NodeId(0).into(), NodeId(seq).into()));
         }
         let options = Options {
-            width_policy: WidthPolicy::FitWidth {
-                max_width: 240.0,
-                turn_breakpoint: 0.0,
-                allow_turn: true,
-                fold_wide_ranks: true,
-            },
+            width_policy: WidthPolicy::FitWidth(
+                crate::FitWidthOptions::new(240.0)
+                    .with_turn_breakpoint(0.0)
+                    .with_rank_folding(true),
+            ),
             ..Options::default()
         };
         let mut control = NoopWorkControl;

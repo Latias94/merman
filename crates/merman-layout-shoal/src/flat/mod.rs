@@ -3,6 +3,7 @@
 mod acyclic;
 mod bus;
 mod component_cache;
+pub(crate) use component_cache::ComponentCache;
 mod corridor;
 mod crossings;
 mod expand;
@@ -573,7 +574,7 @@ fn rank_spans_inner(
     u32::try_from(nodes.len()).map_err(|_| WorkError::ArithmeticOverflow)?;
     let total = validate::rank_link_count(edge_count, constraints.len())?;
     work.charge(nodes.len())?;
-    let boundaries = nodes.iter().any(|n| n.boundary.is_some());
+    let boundaries = nodes.iter().any(|n| n.solver.boundary.is_some());
     work.charge(total)?;
     let mut links = crate::work::reserved(total)?;
     for (edge, spec) in edges.enumerate() {
@@ -735,7 +736,7 @@ pub(crate) fn longitudinal_chain_floor(
     u32::try_from(nodes.len()).map_err(|_| WorkError::ArithmeticOverflow)?;
     let total = validate::rank_link_count(edges.len(), constraints.len())?;
     work.charge(nodes.len())?;
-    let boundaries = nodes.iter().any(|n| n.boundary.is_some());
+    let boundaries = nodes.iter().any(|n| n.solver.boundary.is_some());
     work.charge(total)?;
     let mut links = crate::work::reserved(total)?;
     for (edge, spec) in edges.iter().enumerate() {
@@ -1118,14 +1119,14 @@ fn run_packed_with_order(
         OrderSlot::Flat(_) => (None, None, None, None),
     };
     let mut stats = LayoutStats {
-        components: components.len(),
+        components: crate::work::count_u32(components.len())?,
         ..Default::default()
     };
     let mut tiles = crate::work::reserved(components.len())?;
     let mut folded = false;
     for (comp_index, c) in components.into_iter().enumerate() {
         let mut local = *options;
-        local.caps.max_dummies -= stats.dummy_nodes;
+        local.caps.max_dummies -= stats.dummy_nodes as usize;
         local.inline_labels &= fold_at.is_none();
         let cache = fold_at.is_none() && g.component_cache.active_for(&c);
         let accepted_measured = cache && !g.component_cache.accepted_unmeasured();
@@ -1190,7 +1191,7 @@ fn run_packed_with_order(
         if let Some(reused) = flat_reuse {
             *slot = Some(reused);
         } else if let Some(captured) = flat_capture
-            && captured.components.len() == stats.components
+            && captured.components.len() == stats.components as usize
         {
             *slot = Some(captured);
         }
@@ -1473,10 +1474,10 @@ fn solve_component(
             route_scene::certify_final_clearance(&mut drawing, graph, work)?;
         }
         let stats = LayoutStats {
-            scc_cyclic_count: orientation.cyclic_sccs,
-            dummy_nodes: dummies,
-            direct_fallback_edges: fallbacks,
-            reversed_edges: reversed,
+            scc_cyclic_count: crate::work::count_u32(orientation.cyclic_sccs)?,
+            dummy_nodes: crate::work::count_u32(dummies)?,
+            direct_fallback_edges: crate::work::count_u32(fallbacks)?,
+            reversed_edges: crate::work::count_u32(reversed)?,
             topological_crossings: crossings,
             routed_crossings: if mode.measure_crossings {
                 crossings::pairs(&drawing.edges, work)?

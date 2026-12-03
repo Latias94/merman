@@ -36,7 +36,16 @@ fn fixed_loop_cannot_pass_through_a_neighbor_on_its_terminal_lead() {
     };
     options.spacing.node = 48.0;
     assert!(matches!(
-        layout_with_control(&graph, &[row], &options, &mut NoopWorkControl),
+        layout(
+            &graph,
+            GridOptions {
+                alignments: &[row],
+                ..Default::default()
+            },
+            &options,
+            &mut NoopWorkControl
+        )
+        .map(|result| result.geometry),
         Err(LayoutError::Unroutable(_))
     ));
 }
@@ -57,8 +66,21 @@ fn single_fixed_loop_has_the_search_inset_reserved_before_routing() {
     };
     let metrics = Metrics::new(&options);
     for drawing in [
-        layout_with_control(&graph, &[], &options, &mut NoopWorkControl).unwrap(),
-        crate::card_grid::layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap(),
+        layout(
+            &graph,
+            GridOptions::default(),
+            &options,
+            &mut NoopWorkControl,
+        )
+        .map(|result| result.geometry)
+        .unwrap(),
+        crate::card_grid::tests::geometry(
+            &graph,
+            &options,
+            Default::default(),
+            &mut NoopWorkControl,
+        )
+        .unwrap(),
     ] {
         let group_right = drawing.groups[0].rect.x + drawing.groups[0].rect.width;
         let node_right = drawing.nodes[0].x + drawing.nodes[0].width;
@@ -89,8 +111,21 @@ fn group_self_loop_occurrences_take_distinct_outward_tiers() {
         ..Options::default()
     };
     for drawing in [
-        layout_with_control(&graph, &[], &options, &mut NoopWorkControl).unwrap(),
-        crate::card_grid::layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap(),
+        layout(
+            &graph,
+            GridOptions::default(),
+            &options,
+            &mut NoopWorkControl,
+        )
+        .map(|result| result.geometry)
+        .unwrap(),
+        crate::card_grid::tests::geometry(
+            &graph,
+            &options,
+            Default::default(),
+            &mut NoopWorkControl,
+        )
+        .unwrap(),
     ] {
         let bounds = drawing.groups[0].rect;
         let anchor = point([bounds.x + bounds.width, bounds.center().y]);
@@ -126,9 +161,13 @@ fn native_group_ports_use_the_resolved_shaft_and_marker_width() {
         edges: vec![loop_edge],
         ..Default::default()
     };
-    let drawing =
-        crate::card_grid::layout_with_control(&graph, &Options::default(), &mut NoopWorkControl)
-            .unwrap();
+    let drawing = crate::card_grid::tests::geometry(
+        &graph,
+        &Options::default(),
+        Default::default(),
+        &mut NoopWorkControl,
+    )
+    .unwrap();
     let points = &drawing.edges[0].points;
     assert!((points[0].y - points.last().unwrap().y).abs() >= 48.0);
 }
@@ -151,8 +190,21 @@ fn grid_terminal_leads_keep_the_derived_runway_without_a_measured_override() {
         ..Options::default()
     };
     for drawing in [
-        layout_with_control(&graph, &[], &options, &mut NoopWorkControl).unwrap(),
-        crate::card_grid::layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap(),
+        layout(
+            &graph,
+            GridOptions::default(),
+            &options,
+            &mut NoopWorkControl,
+        )
+        .map(|result| result.geometry)
+        .unwrap(),
+        crate::card_grid::tests::geometry(
+            &graph,
+            &options,
+            Default::default(),
+            &mut NoopWorkControl,
+        )
+        .unwrap(),
     ] {
         let points = &drawing.edges[0].points;
         assert_eq!(points[1].x - points[0].x, 80.0);
@@ -196,29 +248,33 @@ fn canonical_card_retry_keeps_the_original_border_port_owner() {
     let edges = [0, 1].map(|i| (projections[i], [Side::Right, Side::Left]));
     let mut route = |order: &[usize]| {
         let mut drawing = LayoutOutput {
-            nodes: [(60.0, 60.0), (60.0, 125.0), (250.0, 60.0), (250.0, 125.0)]
-                .map(|(x, y)| Rect {
-                    x,
-                    y,
-                    width: 20.0,
-                    height: 20.0,
-                })
-                .to_vec(),
-            groups: vec![crate::GroupGeometry {
-                parent: None,
-                rect: Rect {
-                    x: 20.0,
-                    y: 20.0,
-                    width: 160.0,
-                    height: 160.0,
+            geometry: crate::LayoutGeometry {
+                nodes: [(60.0, 60.0), (60.0, 125.0), (250.0, 60.0), (250.0, 125.0)]
+                    .map(|(x, y)| Rect {
+                        x,
+                        y,
+                        width: 20.0,
+                        height: 20.0,
+                    })
+                    .to_vec(),
+                groups: vec![crate::GroupGeometry {
+                    effective_padding: Default::default(),
+                    parent: None,
+                    rect: Rect {
+                        x: 20.0,
+                        y: 20.0,
+                        width: 160.0,
+                        height: 160.0,
+                    },
+                    title_center: None,
+                    title_struck: false,
+                    effective_direction: graph.direction,
+                }],
+                bounds: Size {
+                    width: 400.0,
+                    height: 240.0,
                 },
-                title_center: None,
-                title_struck: false,
-                effective_direction: graph.direction,
-            }],
-            bounds: Size {
-                width: 400.0,
-                height: 240.0,
+                ..Default::default()
             },
             ..Default::default()
         };

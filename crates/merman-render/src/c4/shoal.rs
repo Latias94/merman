@@ -23,7 +23,7 @@ use crate::model::{Bounds, C4DiagramLayout, C4RelLayout};
 use crate::{Error, LayoutAdaptation, LayoutAdaptationObservation, LayoutExecution, Result};
 use kurbo::{Insets, Shape, Vec2};
 use merman_layout_shoal::card_grid::{CardGridCandidate, CardGridGeometryProfile, CardGridLayout};
-use merman_layout_shoal::{LayoutError, WidthPolicy, card_grid};
+use merman_layout_shoal::{FitWidthOptions, LayoutError, WidthPolicy, card_grid};
 use merman_model::families::c4::{C4DiagramModel, C4LayoutConfig, C4RowPreferences};
 use merman_render_core::graph_layout::shoal::{
     Constraints, Placement, project_input, project_output,
@@ -578,12 +578,7 @@ fn layout_c4_shoal_with_work(
     };
     let input = Placement {
         width: if let Some(max_width) = fit_ink_width {
-            WidthPolicy::FitWidth {
-                max_width,
-                allow_turn: false,
-                turn_breakpoint: 0.0,
-                fold_wide_ranks: true,
-            }
+            WidthPolicy::FitWidth(FitWidthOptions::new(max_width).with_rank_folding(true))
         } else {
             WidthPolicy::Natural
         },
@@ -612,7 +607,13 @@ fn layout_c4_shoal_with_work(
         title_clearance
     };
     let mut measured = project_input(&graph, &input, work)?;
-    let row_limit = |value: f64| (value.is_finite() && value >= 1.0).then_some(value as usize);
+    let row_limit = |value: f64| {
+        if value.is_finite() {
+            std::num::NonZeroU32::new(value as u32)
+        } else {
+            None
+        }
+    };
     let mut rows = if let Some(authored) = authored_rows {
         let card_columns = authored.cards.and_then(row_limit);
         let boundary_columns = authored.boundaries.and_then(row_limit);
@@ -629,13 +630,14 @@ fn layout_c4_shoal_with_work(
         )
         .prefer_columns(true, true)
     }
-    .with_geometry_profile(profile);
+    .with_geometry_profile(profile)
+    .with_port_span_checks(true);
     let mut fallback: Option<CardGridCandidate> = None;
     let mut rollback = Vec::new();
     let narrowed = loop {
-        let attempt = crate::layout_work::measure_layout_solve!(
-            card_grid::layout_with_port_capacity(&measured, &options, rows, work)
-        );
+        let attempt = crate::layout_work::measure_layout_solve!(card_grid::layout(
+            &measured, &options, rows, work
+        ));
         let spans = match attempt {
             Ok(CardGridLayout::Placed(candidate)) => {
                 break fallback

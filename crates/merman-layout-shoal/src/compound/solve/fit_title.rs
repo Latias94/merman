@@ -555,7 +555,7 @@ impl Fit {
         let title_margin = TITLE_CLEAR.max(protected_title_margin);
         let has_title = title.width > 0.0 && title.height > 0.0;
         let mut title_clear = title_margin;
-        let fit_width = matches!(options.width_policy, WidthPolicy::FitWidth { .. });
+        let fit_width = matches!(options.width_policy, WidthPolicy::FitWidth(_));
         let (mut marker_insets, mut fixed_offsets, mut fixed_reach) =
             ([0.0_f64; 4], [0.0_f64; 4], [0.0_f64; 4]);
         let mut port_widths = [[0.0_f64; 2]; 4];
@@ -1308,7 +1308,7 @@ pub(super) fn solve_shell(
 ) -> LayoutResult<(Fit, Vec<Point>, Option<Rect>)> {
     let width_cap = match options.width_policy {
         WidthPolicy::Natural => f64::INFINITY,
-        WidthPolicy::FitWidth { max_width, .. } => max_width,
+        WidthPolicy::FitWidth(crate::FitWidthOptions { max_width, .. }) => max_width,
     };
     let place = |fit: &Fit, g: Option<&GroupSpec>, work: &mut Work<'_>| {
         let mut ports = border(wires, nodes, fit, port_count, options, work)?;
@@ -1467,13 +1467,13 @@ mod tests {
 
     #[test]
     fn compound_custom_faces_charge_every_item_before_allocating_the_slots() {
-        struct AdmitOne(Vec<usize>);
+        struct AdmitOne(Vec<u64>);
         impl WorkControl for AdmitOne {
             fn check(&mut self) -> Result<(), WorkError> {
                 Ok(())
             }
 
-            fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+            fn charge(&mut self, units: u64) -> Result<(), WorkError> {
                 self.0.push(units);
                 if self.0.len() == 1 {
                     Ok(())
@@ -1510,7 +1510,7 @@ mod tests {
             &mut Work::new(&mut meter),
         );
         assert_eq!(result, Err(WorkError::Interrupted.into()));
-        assert_eq!(meter.0, [1, rects.len()]);
+        assert_eq!(meter.0, [1, rects.len() as u64]);
         assert!(wires[0].contacts.iter().all(Option::is_none));
     }
 
@@ -1561,7 +1561,7 @@ mod tests {
         };
         assert_eq!(
             fit_work(&members) - fit_work(&members[..1]),
-            members.len() - 1
+            members.len() as u64 - 1
         );
     }
 }

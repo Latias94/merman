@@ -231,7 +231,6 @@ impl Placement<'_> {
     pub fn options_for(&self, measured: &MeasuredGraph) -> shoal::Options {
         let mut options = shoal::Options::default();
         options.routing = measured.routing;
-        options.global_orthogonal = measured.routing == shoal::RoutingStyle::Orthogonal;
         (
             options.spacing.node,
             options.spacing.rank,
@@ -275,15 +274,6 @@ pub fn project_output(
     solved: shoal::LayoutGeometry,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<SolvedGraph> {
-    project_output_with_group_insets(measured, solved, &[], work)
-}
-
-pub fn project_output_with_group_insets(
-    measured: &MeasuredGraph,
-    solved: shoal::LayoutGeometry,
-    insets: &[shoal::Insets],
-    work: &mut OperationLayoutWorkControl,
-) -> Result<SolvedGraph> {
     if measured.nodes.len() != solved.nodes.len()
         || measured.groups.len() != solved.groups.len()
         || measured.edges.len() != solved.edges.len()
@@ -304,12 +294,11 @@ pub fn project_output_with_group_insets(
         measured.groups.iter().zip(solved.groups).enumerate(),
         work,
         |(index, (group, geometry))| {
+            let inset = geometry.effective_padding;
             Ok(SolvedGroup {
                 parent: geometry.parent.map(|id| id.0),
                 rect: geometry.rect,
-                padding: insets.get(index).map_or(group.padding, |inset| {
-                    kurbo::Insets::new(inset.left, inset.top, inset.right, inset.bottom)
-                }),
+                padding: kurbo::Insets::new(inset.left, inset.top, inset.right, inset.bottom),
                 title: placed_label(group.title, geometry.title_center, "group title", index)?,
                 title_struck: geometry.title_struck,
                 direction: geometry.effective_direction,

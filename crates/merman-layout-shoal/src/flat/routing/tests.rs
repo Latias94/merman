@@ -1898,15 +1898,15 @@ fn a_long_departure_guard_leaves_room_for_the_next_sweep_in_both_edge_orders() {
 
 #[derive(Default)]
 struct Meter {
-    used: usize,
-    limit: Option<usize>,
+    used: u64,
+    limit: Option<u64>,
 }
 
 impl WorkControl for Meter {
     fn check(&mut self) -> Result<(), WorkError> {
         Ok(())
     }
-    fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+    fn charge(&mut self, units: u64) -> Result<(), WorkError> {
         self.used = self
             .used
             .checked_add(units)
@@ -1939,7 +1939,7 @@ fn sparse_sweep_and_dense_fallback_take_subquadratic_work_and_large_fans_share_t
                 })
                 .collect::<Vec<_>>());
             let mut meter = Meter {
-                limit: Some(count * 180),
+                limit: Some(count as u64 * 180),
                 ..Meter::default()
             };
             let mut work = Work::new(&mut meter);
@@ -2030,8 +2030,8 @@ fn fixed_offset_ports_match_rect_center_without_ulp_drift_in_extras() {
         side: Side::Top,
         offset: off_b,
     };
-    scene.c.nodes[0].group_proxy = true;
-    scene.c.nodes[1].group_proxy = true;
+    scene.c.nodes[0].solver.group_proxy = true;
+    scene.c.nodes[1].solver.group_proxy = true;
 
     let mut drawing = scene.draw();
     let before = drawing.edges[0].1.points.clone();
@@ -2065,8 +2065,8 @@ fn compound_proxy_gap_does_not_charge_shared_runway_on_adjacent_label_band() {
     scene.g.target_offset[1] = -20.;
     scene.g.source_offset[2] = 40.;
     scene.g.target_offset[3] = 20.;
-    scene.c.nodes[0].group_proxy = true;
-    scene.c.nodes[1].group_proxy = true;
+    scene.c.nodes[0].solver.group_proxy = true;
+    scene.c.nodes[1].solver.group_proxy = true;
 
     let drawing = scene.draw();
     let label_bottom = drawing.edges[0].1.label_center.unwrap().y + 10.0;

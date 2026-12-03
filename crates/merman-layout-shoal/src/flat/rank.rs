@@ -18,8 +18,8 @@ pub(super) fn orient(
     let mut directed = reserved(links.len())?;
     for &link in links {
         work.visit(1)?;
-        let from = nodes[link.from as usize].boundary;
-        let to = nodes[link.to as usize].boundary;
+        let from = nodes[link.from as usize].solver.boundary;
+        let to = nodes[link.to as usize].solver.boundary;
         if from.is_some() && from == to {
             return Err(LayoutError::InvalidInput(
                 "edge joins ports on the same boundary rank",
@@ -46,7 +46,7 @@ fn normalize_boundaries(
     let (mut before, mut after) = (0, 0);
     for (node, &value) in nodes.iter().zip(rank.iter()) {
         work.visit(1)?;
-        match node.boundary {
+        match node.solver.boundary {
             Some(BoundaryRank::Start) => before = 1,
             Some(BoundaryRank::End) => after = 1,
             None => {
@@ -64,7 +64,7 @@ fn normalize_boundaries(
         work.visit(1)?;
         let (from, to) = (arc.from as usize, arc.to as usize);
         let span = u64::from(arc.span.max(1));
-        match (nodes[from].boundary, nodes[to].boundary) {
+        match (nodes[from].solver.boundary, nodes[to].solver.boundary) {
             (Some(BoundaryRank::Start), None) => {
                 before = before.max(span.saturating_sub(rank[to] - low))
             }
@@ -82,7 +82,7 @@ fn normalize_boundaries(
         .max(through);
     for (node, value) in nodes.iter().zip(rank) {
         work.visit(1)?;
-        *value = match node.boundary {
+        *value = match node.solver.boundary {
             Some(BoundaryRank::Start) => 0,
             Some(BoundaryRank::End) => end,
             None => (*value - low) + before,
@@ -116,7 +116,7 @@ pub(super) fn assign(
     if boundaries && let Some(nodes) = nodes {
         for (value, node) in rank.iter_mut().zip(nodes) {
             work.visit(1)?;
-            *value = u64::from(node.boundary != Some(BoundaryRank::Start));
+            *value = u64::from(node.solver.boundary != Some(BoundaryRank::Start));
         }
     }
     for &v in topo {
@@ -174,7 +174,7 @@ fn adjust_zero_slack_hints(
     // The linear scan of `nodes` is already covered by `work.charge(n)` in `assign`.
     let hinted = nodes
         .iter()
-        .filter(|node| node.boundary.is_none() && node.order_rank().is_some())
+        .filter(|node| node.solver.boundary.is_none() && node.order_rank().is_some())
         .count();
     if hinted == 0 {
         return Ok(());
@@ -183,7 +183,7 @@ fn adjust_zero_slack_hints(
     let mut deltas = reserved(hinted)?;
     for (v, node) in nodes.iter().enumerate() {
         work.visit(1)?;
-        if node.boundary.is_none()
+        if node.solver.boundary.is_none()
             && let Some(hint_rank) = node.order_rank()
         {
             deltas.push(i128::from(rank[v]) - i128::from(hint_rank));
@@ -212,7 +212,7 @@ fn adjust_zero_slack_hints(
             let v = topo[if pass % 2 == 0 { i } else { n - 1 - i }];
             let idx = v as usize;
             let node = &nodes[idx];
-            if node.boundary.is_some() {
+            if node.solver.boundary.is_some() {
                 continue;
             }
             let Some(hint_rank) = node.order_rank() else {
@@ -715,7 +715,7 @@ mod tests {
 
         fn port(seq: u32, rank: BoundaryRank, key: f64) -> NodeSpec {
             let mut port = NodeSpec::new(Size::default(), seq);
-            port.boundary = Some(rank);
+            port.solver.boundary = Some(rank);
             port.order_hint = Some(OrderHint {
                 rank: 0,
                 cross_key: key,
@@ -828,7 +828,7 @@ mod tests {
             prepare_component(&c[0], &graph, &options, &mut work, &mut g).unwrap();
             let span = u64::from(u32::MAX);
             assert_eq!(g.logical_rank, [0, span, 2 * span]);
-            graph.nodes[2].boundary = Some(BoundaryRank::Start);
+            graph.nodes[2].solver.boundary = Some(BoundaryRank::Start);
             assert!(matches!(
                 flat::rank_spans_with_constraints(
                     &graph.nodes,
@@ -846,7 +846,7 @@ mod tests {
             let mut graph = Graph::default();
             graph.nodes.extend((0..3).map(node));
             for id in 0..3 {
-                graph.nodes[id].pin = id as i8 - 1;
+                graph.nodes[id].solver.pin = id as i8 - 1;
                 graph
                     .nodes
                     .push(port(3 + id as u32, BoundaryRank::Start, -(id as f64)));

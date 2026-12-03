@@ -2125,12 +2125,12 @@ mod tests {
 
     #[test]
     fn perimeter_fallback_respects_tight_work_budget() {
-        struct Budget(usize);
+        struct Budget(u64);
         impl WorkControl for Budget {
             fn check(&mut self) -> Result<(), WorkError> {
                 Ok(())
             }
-            fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+            fn charge(&mut self, units: u64) -> Result<(), WorkError> {
                 self.0 = self.0.checked_sub(units).ok_or(WorkError::Interrupted)?;
                 Ok(())
             }

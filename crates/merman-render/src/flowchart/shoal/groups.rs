@@ -383,10 +383,12 @@ fn agentflow_title_pressure(
             continue;
         }
         let points = &solved.edges[stitch.edge].points;
-        let port = points[stitch.point];
+        let port = points[stitch.point as usize];
         let (Some(before), Some(after)) = (
-            stitch.point.checked_sub(1).and_then(|i| points.get(i)),
-            points.get(stitch.point + 1),
+            (stitch.point as usize)
+                .checked_sub(1)
+                .and_then(|i| points.get(i)),
+            points.get(stitch.point as usize + 1),
         ) else {
             continue;
         };

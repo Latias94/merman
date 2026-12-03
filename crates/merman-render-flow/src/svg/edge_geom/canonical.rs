@@ -265,8 +265,8 @@ fn prepare<'a>(
     work.charge(stitches.len())?;
     for stitch in stitches {
         let (profile, center) = group_contour(ctx, stitch.group).ok_or_else(invalid)?;
-        let port = points.get_mut(stitch.point).ok_or_else(invalid)?;
-        let layout_point = &solved_points[stitch.point];
+        let port = points.get_mut(stitch.point as usize).ok_or_else(invalid)?;
+        let layout_point = &solved_points[stitch.point as usize];
         *port = translate(profile.contact(
             &center,
             stitch.side,

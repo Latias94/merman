@@ -1,33 +1,34 @@
 use super::*;
+use crate::ComponentPacking;
 use crate::{EdgeSpec, GroupId, GroupSpec, NodeId, NodeSpec, Size, WorkControl};
 
 #[derive(Default)]
-struct Meter(usize);
+struct Meter(u64);
 
 impl WorkControl for Meter {
     fn check(&mut self) -> Result<(), WorkError> {
         Ok(())
     }
 
-    fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+    fn charge(&mut self, units: u64) -> Result<(), WorkError> {
         self.0 += units;
         Ok(())
     }
 }
 
-struct CappedMeter(usize);
+struct CappedMeter(u64);
 
 impl WorkControl for CappedMeter {
     fn check(&mut self) -> Result<(), WorkError> {
         Ok(())
     }
 
-    fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+    fn charge(&mut self, units: u64) -> Result<(), WorkError> {
         self.0 = self.0.checked_sub(units).ok_or(WorkError::Interrupted)?;
         Ok(())
     }
 
-    fn try_charge_optional(&mut self, units: usize, headroom: usize) -> Result<bool, WorkError> {
+    fn try_charge_optional(&mut self, units: u64, headroom: u64) -> Result<bool, WorkError> {
         if units > self.0.saturating_sub(headroom) || headroom > self.0 {
             return Ok(false);
         }
@@ -234,12 +235,13 @@ fn stitched_member_paths_settle_deterministically_within_work_budget() {
     assert_eq!(constrained.edges.len(), graph.edges.len());
 
     let mut fitted = options;
-    fitted.width_policy = WidthPolicy::FitWidth {
+    fitted.width_policy = WidthPolicy::FitWidth(crate::FitWidthOptions {
         max_width: 520.0,
         allow_turn: false,
         turn_breakpoint: 0.0,
         fold_wide_ranks: true,
-    };
+        ..crate::FitWidthOptions::new(520.0)
+    });
     let fit_out = crate::layout_with_control(
         &graph,
         &fitted,
@@ -323,13 +325,14 @@ fn serial_member_paths_keep_a_crossing_free_layout() {
 fn a_leaf_width_witness_replays_the_full_frame_and_root() {
     let (graph, mut options) = stitched_member_paths();
     for max_width in [520.0, 900.0] {
-        options.width_policy = WidthPolicy::FitWidth {
+        options.width_policy = WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width,
             allow_turn: false,
             turn_breakpoint: 0.0,
             fold_wide_ranks: false,
-        };
-        options.packing = crate::PackingPolicy::FitWidth { max_width };
+            ..crate::FitWidthOptions::new(max_width)
+        });
+        options.packing_override = Some(ComponentPacking::FitWidth { max_width });
         let mut scratch = Expanded::default();
         let mut control = crate::NoopWorkControl;
         let mut work = Work::new(&mut control);
@@ -553,12 +556,13 @@ fn a_nested_crossing_exposed_by_the_first_port_retry_is_rechecked() {
     .collect();
     for width_policy in [
         WidthPolicy::Natural,
-        WidthPolicy::FitWidth {
+        WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width: 1200.0,
             allow_turn: true,
             turn_breakpoint: 640.0,
             fold_wide_ranks: false,
-        },
+            ..crate::FitWidthOptions::new(1200.0)
+        }),
     ] {
         let options = Options {
             width_policy,
@@ -568,13 +572,12 @@ fn a_nested_crossing_exposed_by_the_first_port_retry_is_rechecked() {
             options,
             Options {
                 routing: crate::RoutingStyle::Orthogonal,
-                global_orthogonal: true,
                 ..options
             },
         ] {
             let mut control = crate::NoopWorkControl;
             let drawing = crate::layout(&graph, &options).unwrap();
-            if !options.global_orthogonal {
+            if options.routing != crate::RoutingStyle::Orthogonal {
                 assert_eq!(drawing.stats.routed_crossings, 1);
             }
             assert_eq!(
@@ -704,7 +707,7 @@ fn opposing_routes_follow_the_inner_order_at_a_shared_seam() {
                 stitch.group == GroupId(3) && stitch.side == Side::Top && stitch.edge.0 == edge
             })
             .unwrap();
-        drawing.edges[edge as usize].points[seam.point].x
+        drawing.edges[edge as usize].points[seam.point as usize].x
     };
     assert!(seam_x(0) - seam_x(10) >= options.spacing.min_port_pitch);
     assert!(seam_x(8) - seam_x(0) >= options.spacing.min_port_pitch);
@@ -1066,25 +1069,29 @@ fn assembled_clearance_accounts_for_foreign_labels_titles_and_markers() {
     let mut interior = route(&[(40.0, 40.0), (55.0, 96.0)], (Side::Bottom, Side::Top));
     interior.corridor_clearance = 14.0;
     let drawing = LayoutOutput {
-        nodes: vec![node(30.0, 24.0), node(45.0, 96.0), node(91.0, 40.0)],
-        groups: vec![GroupGeometry {
-            parent: None,
-            rect: Rect {
-                width: 150.0,
-                height: 140.0,
-                ..Default::default()
-            },
-            title_center: None,
-            title_struck: false,
-            effective_direction: graph.direction,
-        }],
-        edges: vec![
-            interior,
-            route(
-                &[(101.0, 56.0), (101.0, 70.0), (111.0, 48.0)],
-                (Side::Bottom, Side::Right),
-            ),
-        ],
+        geometry: crate::LayoutGeometry {
+            nodes: vec![node(30.0, 24.0), node(45.0, 96.0), node(91.0, 40.0)],
+            groups: vec![GroupGeometry {
+                effective_padding: Default::default(),
+                parent: None,
+                rect: Rect {
+                    width: 150.0,
+                    height: 140.0,
+                    ..Default::default()
+                },
+                title_center: None,
+                title_struck: false,
+                effective_direction: graph.direction,
+            }],
+            edges: vec![
+                interior,
+                route(
+                    &[(101.0, 56.0), (101.0, 70.0), (111.0, 48.0)],
+                    (Side::Bottom, Side::Right),
+                ),
+            ],
+            ..Default::default()
+        },
         ..Default::default()
     };
     let solve = |graph: &Graph, mut drawing: LayoutOutput| {
@@ -1263,111 +1270,115 @@ fn port_turn_hints_skips_own_group_border_and_splits_opposite_end_faces() {
     // edge 1 leaves g0 Bottom at x=80 and enters g1 Top at x=20
     // edge 2 has NO BorderStitch because it ends on Group 0 itself.
     let output = LayoutOutput {
-        bounds: Size {
-            width: 120.0,
-            height: 220.0,
+        geometry: crate::LayoutGeometry {
+            bounds: Size {
+                width: 120.0,
+                height: 220.0,
+            },
+            nodes: vec![Rect::default(); 6],
+            node_ranks: vec![0; 6],
+            groups: vec![
+                GroupGeometry {
+                    effective_padding: Default::default(),
+                    rect: Rect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: 120.0,
+                        height: 100.0,
+                    },
+                    parent: None,
+                    title_center: None,
+                    title_struck: false,
+                    effective_direction: Direction::Down,
+                },
+                GroupGeometry {
+                    effective_padding: Default::default(),
+                    rect: Rect {
+                        x: 0.0,
+                        y: 150.0,
+                        width: 120.0,
+                        height: 70.0,
+                    },
+                    parent: None,
+                    title_center: None,
+                    title_struck: false,
+                    effective_direction: Direction::Up,
+                },
+            ],
+            edges: vec![
+                EdgeGeometry {
+                    points: vec![
+                        RoutePoint::new(20.0, 50.0, Axis::Vertical),
+                        RoutePoint::new(20.0, 100.0, Axis::Vertical),
+                        RoutePoint::new(80.0, 150.0, Axis::Vertical),
+                        RoutePoint::new(80.0, 180.0, Axis::Vertical),
+                    ],
+                    ports: (Side::Bottom, Side::Top),
+                    label_center: None,
+                    start_label_center: None,
+                    end_label_center: None,
+                    corridor_clearance: 0.0,
+                    shared_bus: false,
+                    reversed_for_ranking: false,
+                },
+                EdgeGeometry {
+                    points: vec![
+                        RoutePoint::new(80.0, 50.0, Axis::Vertical),
+                        RoutePoint::new(80.0, 100.0, Axis::Vertical),
+                        RoutePoint::new(20.0, 150.0, Axis::Vertical),
+                        RoutePoint::new(20.0, 180.0, Axis::Vertical),
+                    ],
+                    ports: (Side::Bottom, Side::Top),
+                    label_center: None,
+                    start_label_center: None,
+                    end_label_center: None,
+                    corridor_clearance: 0.0,
+                    shared_bus: false,
+                    reversed_for_ranking: false,
+                },
+                EdgeGeometry {
+                    points: vec![
+                        RoutePoint::new(50.0, 50.0, Axis::Vertical),
+                        RoutePoint::new(50.0, 100.0, Axis::Vertical),
+                    ],
+                    ports: (Side::Bottom, Side::Bottom),
+                    label_center: None,
+                    start_label_center: None,
+                    end_label_center: None,
+                    corridor_clearance: 0.0,
+                    shared_bus: false,
+                    reversed_for_ranking: false,
+                },
+            ],
+            border_stitches: vec![
+                BorderStitch {
+                    edge: EdgeId(0),
+                    point: 1,
+                    group: GroupId(0),
+                    side: Side::Bottom,
+                },
+                BorderStitch {
+                    edge: EdgeId(0),
+                    point: 2,
+                    group: GroupId(1),
+                    side: Side::Top,
+                },
+                BorderStitch {
+                    edge: EdgeId(1),
+                    point: 1,
+                    group: GroupId(0),
+                    side: Side::Bottom,
+                },
+                BorderStitch {
+                    edge: EdgeId(1),
+                    point: 2,
+                    group: GroupId(1),
+                    side: Side::Top,
+                },
+            ],
+            direction: Direction::Down,
+            truncated_routes: Vec::new(),
         },
-        nodes: vec![Rect::default(); 6],
-        node_ranks: vec![0; 6],
-        groups: vec![
-            GroupGeometry {
-                rect: Rect {
-                    x: 0.0,
-                    y: 0.0,
-                    width: 120.0,
-                    height: 100.0,
-                },
-                parent: None,
-                title_center: None,
-                title_struck: false,
-                effective_direction: Direction::Down,
-            },
-            GroupGeometry {
-                rect: Rect {
-                    x: 0.0,
-                    y: 150.0,
-                    width: 120.0,
-                    height: 70.0,
-                },
-                parent: None,
-                title_center: None,
-                title_struck: false,
-                effective_direction: Direction::Up,
-            },
-        ],
-        edges: vec![
-            EdgeGeometry {
-                points: vec![
-                    RoutePoint::new(20.0, 50.0, Axis::Vertical),
-                    RoutePoint::new(20.0, 100.0, Axis::Vertical),
-                    RoutePoint::new(80.0, 150.0, Axis::Vertical),
-                    RoutePoint::new(80.0, 180.0, Axis::Vertical),
-                ],
-                ports: (Side::Bottom, Side::Top),
-                label_center: None,
-                start_label_center: None,
-                end_label_center: None,
-                corridor_clearance: 0.0,
-                shared_bus: false,
-                reversed_for_ranking: false,
-            },
-            EdgeGeometry {
-                points: vec![
-                    RoutePoint::new(80.0, 50.0, Axis::Vertical),
-                    RoutePoint::new(80.0, 100.0, Axis::Vertical),
-                    RoutePoint::new(20.0, 150.0, Axis::Vertical),
-                    RoutePoint::new(20.0, 180.0, Axis::Vertical),
-                ],
-                ports: (Side::Bottom, Side::Top),
-                label_center: None,
-                start_label_center: None,
-                end_label_center: None,
-                corridor_clearance: 0.0,
-                shared_bus: false,
-                reversed_for_ranking: false,
-            },
-            EdgeGeometry {
-                points: vec![
-                    RoutePoint::new(50.0, 50.0, Axis::Vertical),
-                    RoutePoint::new(50.0, 100.0, Axis::Vertical),
-                ],
-                ports: (Side::Bottom, Side::Bottom),
-                label_center: None,
-                start_label_center: None,
-                end_label_center: None,
-                corridor_clearance: 0.0,
-                shared_bus: false,
-                reversed_for_ranking: false,
-            },
-        ],
-        border_stitches: vec![
-            BorderStitch {
-                edge: EdgeId(0),
-                point: 1,
-                group: GroupId(0),
-                side: Side::Bottom,
-            },
-            BorderStitch {
-                edge: EdgeId(0),
-                point: 2,
-                group: GroupId(1),
-                side: Side::Top,
-            },
-            BorderStitch {
-                edge: EdgeId(1),
-                point: 1,
-                group: GroupId(0),
-                side: Side::Bottom,
-            },
-            BorderStitch {
-                edge: EdgeId(1),
-                point: 2,
-                group: GroupId(1),
-                side: Side::Top,
-            },
-        ],
-        direction: Direction::Down,
-        truncated_routes: Vec::new(),
         stats: LayoutStats::default(),
     };
 
@@ -1571,24 +1582,27 @@ fn compound_refinement_uniformly_preserves_previously_clear_titles() {
 
     let make = |crossings: u64, struck: [bool; 2], width: f64| Drawing {
         output: LayoutOutput {
-            groups: struck
-                .map(|title_struck| GroupGeometry {
-                    effective_direction: Direction::Down,
-                    parent: None,
-                    rect: Rect::default(),
-                    title_center: None,
-                    title_struck,
-                })
-                .into(),
-            bounds: Size {
-                width: 300.0,
-                height: 200.0,
+            geometry: crate::LayoutGeometry {
+                groups: struck
+                    .map(|title_struck| GroupGeometry {
+                        effective_padding: Default::default(),
+                        effective_direction: Direction::Down,
+                        parent: None,
+                        rect: Rect::default(),
+                        title_center: None,
+                        title_struck,
+                    })
+                    .into(),
+                bounds: Size {
+                    width: 300.0,
+                    height: 200.0,
+                },
+                ..Default::default()
             },
             stats: LayoutStats {
                 routed_crossings: crossings,
                 ..LayoutStats::default()
             },
-            ..LayoutOutput::default()
         },
         width,
         editor_choice: false,

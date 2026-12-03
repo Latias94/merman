@@ -88,7 +88,7 @@ impl Clearance {
         mut boxes: Vec<(Rect, ObstacleOwner)>,
         work: &mut impl WorkControl,
     ) -> Result<Self, LayoutError> {
-        work.charge_with_checkpoint(boxes.len())?;
+        work.charge(boxes.len() as u64)?;
         boxes.retain(valid_obstacle);
         if boxes.is_empty() {
             return Ok(Self::default());

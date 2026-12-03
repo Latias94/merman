@@ -198,7 +198,7 @@ mod tests {
                 Ok(())
             }
 
-            fn charge(&mut self, _: usize) -> Result<(), WorkError> {
+            fn charge(&mut self, _: u64) -> Result<(), WorkError> {
                 Err(WorkError::Interrupted)
             }
         }

@@ -1,7 +1,7 @@
-use merman_layout_shoal::{
-    Direction, EdgeSpec, Graph, LayoutError, LayoutScratch, NodeId, NodeSpec, Options,
-    PackingPolicy, Point, PortSideHint, Side, Size, WidthPolicy, WorkControl, WorkError, layout,
-    layout_with_control,
+use crate::{
+    ComponentPacking, Direction, EdgeSpec, Graph, LayoutError, LayoutScratch, NodeId, NodeSpec,
+    Options, PackingPolicy, Point, PortSideHint, Side, Size, WidthPolicy, WorkControl, WorkError,
+    layout, layout_with_control,
 };
 
 const DIRECTIONS: [Direction; 4] = [
@@ -10,7 +10,7 @@ const DIRECTIONS: [Direction; 4] = [
     Direction::Right,
     Direction::Left,
 ];
-const BALANCED: PackingPolicy = PackingPolicy::BalancedAspect { target_ratio: 1.6 };
+const BALANCED: ComponentPacking = ComponentPacking::BalancedAspect { target_ratio: 1.6 };
 
 fn size(width: f64, height: f64) -> Size {
     Size { width, height }
@@ -30,9 +30,9 @@ fn graph(sizes: &[(f64, f64)], edges: &[(u32, u32)]) -> Graph {
     graph
 }
 
-fn options(packing: PackingPolicy, gap: f64) -> Options {
+fn options(packing: ComponentPacking, gap: f64) -> Options {
     let mut options = Options::default();
-    options.packing = packing;
+    options.packing_override = Some(packing);
     options.spacing.component = gap;
     options
 }
@@ -64,7 +64,11 @@ fn skyline_fills_low_spans_in_authored_order() {
     );
     graph.nodes.swap(0, 4);
     graph.nodes.swap(1, 5);
-    let shelf = layout(&graph, &options(Options::default().packing, 10.0)).unwrap();
+    let shelf = layout(
+        &graph,
+        &options(Options::default().component_packing(), 10.0),
+    )
+    .unwrap();
     assert_eq!(shelf.bounds, size(530.0, 200.0));
     let options = options(BALANCED, 10.0);
     let packed = layout(&graph, &options).unwrap();
@@ -91,7 +95,7 @@ fn target_ratio_describes_physical_width_and_height_in_every_flow() {
         for (packing, expected) in [
             (BALANCED, size(104.0, 76.0)),
             (
-                PackingPolicy::BalancedAspect {
+                ComponentPacking::BalancedAspect {
                     target_ratio: 0.625,
                 },
                 size(76.0, 104.0),
@@ -145,7 +149,11 @@ fn complete_component_footprints_translate_together_and_keep_the_gap() {
     let gap = 12.0;
     for direction in DIRECTIONS {
         graph.direction = direction;
-        let strip = layout(&graph, &options(PackingPolicy::Strip, gap)).unwrap();
+        let strip = layout(
+            &graph,
+            &options(ComponentPacking::Standard(PackingPolicy::Strip), gap),
+        )
+        .unwrap();
         let packed = layout(&graph, &options(BALANCED, gap)).unwrap();
         assert_ne!(packed.bounds, strip.bounds, "{direction:?}");
         assert_eq!(packed.stats, strip.stats);
@@ -219,14 +227,14 @@ fn complete_component_footprints_translate_together_and_keep_the_gap() {
 #[test]
 fn fragmented_skylines_have_bounded_work_and_keep_the_shelf_on_exhaustion() {
     #[derive(Default)]
-    struct Meter(usize);
+    struct Meter(u64);
 
     impl WorkControl for Meter {
         fn check(&mut self) -> Result<(), WorkError> {
             Ok(())
         }
 
-        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, units: u64) -> Result<(), WorkError> {
             self.0 += units;
             Ok(())
         }
@@ -247,32 +255,33 @@ fn fragmented_skylines_have_bounded_work_and_keep_the_shelf_on_exhaustion() {
         .unwrap();
         (output, meter.0)
     };
-    let (shelf, shelf_work) = run(Options::default().packing);
+    let (shelf, shelf_work) = run(Options::default().component_packing());
     assert_eq!(shelf.bounds, size(1658.0, 1858.0));
     let (packed, packed_work) = run(BALANCED);
     assert_eq!(packed, shelf);
-    assert!((sizes.len()..=128 * sizes.len()).contains(&(packed_work - shelf_work)));
+    assert!((sizes.len() as u64..=128 * sizes.len() as u64).contains(&(packed_work - shelf_work)));
 }
 
 #[test]
 fn balanced_aspect_requires_a_positive_finite_ratio_and_fit_width_still_wraps() {
     let graph = graph(&[(20.0, 20.0); 6], &[]);
     for target_ratio in [0.0, -1.0, f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
-        let options = options(PackingPolicy::BalancedAspect { target_ratio }, 8.0);
+        let options = options(ComponentPacking::BalancedAspect { target_ratio }, 8.0);
         assert_eq!(
             layout(&graph, &options),
             Err(LayoutError::InvalidInput("invalid aspect target"))
         );
     }
-    let mut options = options(PackingPolicy::Strip, 8.0);
-    options.width_policy = WidthPolicy::FitWidth {
+    let mut options = options(ComponentPacking::Standard(PackingPolicy::Strip), 8.0);
+    options.width_policy = WidthPolicy::FitWidth(crate::FitWidthOptions {
         max_width: 48.0,
         allow_turn: false,
         turn_breakpoint: 0.0,
         fold_wide_ranks: false,
-    };
+        ..crate::FitWidthOptions::new(48.0)
+    });
     let shelf = layout(&graph, &options).unwrap();
     assert_eq!(shelf.bounds, size(48.0, 76.0));
-    options.packing = BALANCED;
+    options.packing_override = Some(BALANCED);
     assert_eq!(layout(&graph, &options).unwrap(), shelf);
 }

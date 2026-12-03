@@ -1677,9 +1677,6 @@ pub(super) fn fit(
     draw: impl Fn(&mut PlacedGrid, &mut Work<'_>) -> LayoutResult<GroupPortLayout>,
     work: &mut Work<'_>,
 ) -> LayoutResult<GroupPortLayout> {
-    if matches!(options.width_policy, WidthPolicy::FitWidth { .. }) {
-        validate::width_outsets(graph, work)?;
-    }
     let env = GridEnv {
         graph,
         hierarchy,
@@ -1716,7 +1713,8 @@ pub(super) fn fit(
         }
         result => result?,
     };
-    let WidthPolicy::FitWidth { max_width, .. } = options.width_policy else {
+    let WidthPolicy::FitWidth(crate::FitWidthOptions { max_width, .. }) = options.width_policy
+    else {
         return draw(&mut original, work);
     };
     let try_draw = |placed: &mut PlacedGrid,
@@ -1945,8 +1943,11 @@ pub(super) fn materialize(
         options,
     };
     let mut drawing = LayoutOutput {
-        direction: graph.direction,
-        node_ranks: std::mem::take(&mut placed.node_ranks),
+        geometry: crate::LayoutGeometry {
+            direction: graph.direction,
+            node_ranks: std::mem::take(&mut placed.node_ranks),
+            ..Default::default()
+        },
         ..Default::default()
     };
     if placed.blocks.is_empty() {
@@ -1977,9 +1978,15 @@ pub(super) fn materialize(
         if item < hierarchy.node_count {
             drawing.nodes.push(rect);
         } else {
-            let group = &graph.groups[item - hierarchy.node_count];
+            let id = item - hierarchy.node_count;
+            let group = &graph.groups[id];
             drawing.groups.push(GroupGeometry {
                 parent: group.parent,
+                effective_padding: architecture_group_padding(
+                    group,
+                    &hierarchy.scopes[id],
+                    metrics,
+                ),
                 rect,
                 title_center: group_title_center(group, rect, metrics.title_inset(), true),
                 title_struck: false,

@@ -559,7 +559,7 @@ mod tests {
 
     #[derive(Default)]
     struct Meter {
-        units: usize,
+        units: u64,
         checks: usize,
         stop_at: Option<usize>,
     }
@@ -572,7 +572,7 @@ mod tests {
             self.checks += 1;
             Ok(())
         }
-        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, units: u64) -> Result<(), WorkError> {
             self.units += units;
             Ok(())
         }

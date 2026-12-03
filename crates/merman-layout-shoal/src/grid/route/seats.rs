@@ -1272,17 +1272,21 @@ mod tests {
             ..Rect::default()
         };
         let drawing = LayoutOutput {
-            nodes: vec![body],
-            groups: vec![crate::GroupGeometry {
-                parent: None,
-                rect: Rect { x: 150.0, ..body },
-                title_center: None,
-                title_struck: false,
-                effective_direction: graph.direction,
-            }],
-            bounds: Size {
-                width: 300.0,
-                height: 120.0,
+            geometry: crate::LayoutGeometry {
+                nodes: vec![body],
+                groups: vec![crate::GroupGeometry {
+                    effective_padding: Default::default(),
+                    parent: None,
+                    rect: Rect { x: 150.0, ..body },
+                    title_center: None,
+                    title_struck: false,
+                    effective_direction: graph.direction,
+                }],
+                bounds: Size {
+                    width: 300.0,
+                    height: 120.0,
+                },
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -1327,12 +1331,12 @@ mod tests {
 
     #[test]
     fn site_order_admits_its_full_batch_before_provisioning_indices() {
-        struct DenyBatch(usize);
+        struct DenyBatch(u64);
         impl WorkControl for DenyBatch {
             fn check(&mut self) -> Result<(), WorkError> {
                 Ok(())
             }
-            fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+            fn charge(&mut self, units: u64) -> Result<(), WorkError> {
                 assert_eq!(units, self.0);
                 Err(WorkError::Interrupted)
             }
@@ -1340,18 +1344,20 @@ mod tests {
 
         let sites = [Site::new(0, Side::Right, 0.0, 0.0, 0); 16];
         assert_eq!(
-            site_order(&sites, &mut Work::new(&mut DenyBatch(sites.len()))),
+            site_order(&sites, &mut Work::new(&mut DenyBatch(sites.len() as u64))),
             Err(WorkError::Interrupted.into()),
         );
         assert_eq!(
             reserve_batch::<usize>(
                 isize::MAX as usize / size_of::<usize>(),
-                &mut Work::new(&mut DenyBatch(isize::MAX as usize / size_of::<usize>()))
+                &mut Work::new(&mut DenyBatch(
+                    (isize::MAX as usize / size_of::<usize>()) as u64
+                ))
             ),
             Err(WorkError::Interrupted.into()),
         );
         assert_eq!(
-            reserve_batch::<usize>(usize::MAX, &mut Work::new(&mut DenyBatch(usize::MAX))),
+            reserve_batch::<usize>(usize::MAX, &mut Work::new(&mut DenyBatch(u64::MAX))),
             Err(WorkError::ArithmeticOverflow.into()),
         );
     }
@@ -1383,25 +1389,28 @@ mod tests {
         let hierarchy = Hierarchy::new(&graph, &mut work).unwrap();
         let metrics = Metrics::new(&options);
         let drawing = LayoutOutput {
-            nodes: vec![
-                Rect {
-                    x: 60.0,
-                    y: 0.0,
-                    width: 40.0,
-                    height: 20.0,
+            geometry: crate::LayoutGeometry {
+                nodes: vec![
+                    Rect {
+                        x: 60.0,
+                        y: 0.0,
+                        width: 40.0,
+                        height: 20.0,
+                    },
+                    Rect {
+                        x: 100.0,
+                        y: 60.0,
+                        width: 40.0,
+                        height: 20.0,
+                    },
+                ],
+                bounds: Size {
+                    width: 200.0,
+                    height: 120.0,
                 },
-                Rect {
-                    x: 100.0,
-                    y: 60.0,
-                    width: 40.0,
-                    height: 20.0,
-                },
-            ],
-            bounds: Size {
-                width: 200.0,
-                height: 120.0,
+                ..Default::default()
             },
-            ..LayoutOutput::default()
+            ..Default::default()
         };
         let context = Routing {
             graph: &graph,

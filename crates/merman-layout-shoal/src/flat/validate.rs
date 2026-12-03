@@ -69,8 +69,8 @@ pub(super) fn partition(
             ));
         }
         validate::node(node)?;
-        boundaries |= node.boundary.is_some();
-        pinned |= node.pin != 0;
+        boundaries |= node.solver.boundary.is_some();
+        pinned |= node.solver.pin != 0;
         has_editor_hints =
             has_editor_hints || node.order_hint.is_some() || node.position_hint.is_some();
     }
@@ -156,7 +156,7 @@ pub(super) fn partition(
             local[v as usize] = i as u32;
             let mut node = graph.nodes[v as usize];
             node.order_hint = node.order_hint_in(graph.direction);
-            component.group_proxies |= node.group_proxy;
+            component.group_proxies |= node.solver.group_proxy;
             push(&mut component.nodes, node)?;
         }
         component.margin_left = filled(component.ids.len(), 0.0)?;

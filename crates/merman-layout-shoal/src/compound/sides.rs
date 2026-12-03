@@ -70,11 +70,11 @@ pub(super) fn assign(
                     node.order_hint = graph.nodes[id.0 as usize].order_hint_in(level.direction);
                 }
                 Endpoint::Group(id) => {
-                    node.group_proxy = true;
+                    node.solver.group_proxy = true;
                     if let Some(hint) = hierarchy.group_order_hint(id, level.direction) {
                         node.order_hint = Some(hint);
                         node.order_hint_direction = Some(level.direction);
-                        node.cross_only_order_hint = true;
+                        node.solver.cross_only_order_hint = true;
                     }
                 }
             }
@@ -85,7 +85,7 @@ pub(super) fn assign(
                 Size::default(),
                 u32::try_from(nodes.len()).map_err(|_| WorkError::ArithmeticOverflow)?,
             );
-            node.boundary = if sides[port] == start {
+            node.solver.boundary = if sides[port] == start {
                 Some(BoundaryRank::Start)
             } else if sides[port] == end {
                 Some(BoundaryRank::End)

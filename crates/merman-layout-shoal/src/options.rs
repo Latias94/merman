@@ -36,26 +36,28 @@ impl Default for Spacing {
 pub enum RoutingStyle {
     #[default]
     Curved,
+    /// Use obstacle-aware global refinement when the layered routes can be improved.
     Orthogonal,
     Polyline,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum CyclePolicy {
+pub(crate) enum CyclePolicy {
     /// Anchor small cycles at their authored entry and use greedy FAS for larger cycles.
     #[default]
     HybridAdaptive,
+    #[cfg_attr(not(test), allow(dead_code))]
     SccGreedyFas,
+    #[cfg_attr(not(test), allow(dead_code))]
     SccDfs,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub enum RankPolicy {
+pub(crate) enum RankPolicy {
     #[default]
     TightenedLongestPath,
-    BoundedNetworkSimplex {
-        max_pivots: u32,
-    },
+    #[cfg_attr(not(test), allow(dead_code))]
+    BoundedNetworkSimplex { max_pivots: u32 },
 }
 
 #[non_exhaustive]
@@ -86,15 +88,8 @@ pub enum PackingPolicy {
     AspectTargeted {
         target_ratio: f64,
     },
-    /// Pack complete components against a two-dimensional skyline in drawing coordinates.
-    BalancedAspect {
-        target_ratio: f64,
-    },
     /// Place disconnected components in one strip across the flow axis.
     Strip,
-    FitWidth {
-        max_width: f64,
-    },
 }
 
 impl Default for PackingPolicy {
@@ -103,21 +98,83 @@ impl Default for PackingPolicy {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ComponentPacking {
+    Standard(PackingPolicy),
+    #[cfg_attr(not(test), allow(dead_code))]
+    BalancedAspect {
+        target_ratio: f64,
+    },
+    FitWidth {
+        max_width: f64,
+    },
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum WidthPolicy {
     #[default]
     Natural,
-    FitWidth {
-        max_width: f64,
-        allow_turn: bool,
-        turn_breakpoint: f64,
-        fold_wide_ranks: bool,
-    },
+    FitWidth(FitWidthOptions),
+}
+
+/// Measured content budget and the adaptations allowed to fit it.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FitWidthOptions {
+    /// Container width before deducting viewport margins. Turns use this width.
+    pub host_width: f64,
+    /// Width available to the painted drawing after deducting viewport margins.
+    pub max_width: f64,
+    pub allow_turn: bool,
+    pub turn_breakpoint: f64,
+    pub fold_wide_ranks: bool,
+    /// Keep the caller's node spacing in every trial.
+    pub preserve_node_spacing: bool,
+    /// Keep the caller's rank spacing in compact trials.
+    pub preserve_rank_spacing: bool,
+    /// Keep measured group padding in every trial.
+    pub preserve_group_padding: bool,
+    /// Rank spacing after turning vertical, also used as a lower bound for component spacing.
+    pub turned_vertical_rank_spacing: Option<f64>,
+}
+
+impl FitWidthOptions {
+    /// Fits a content width with no direction change or rank folding by default.
+    pub fn new(max_width: f64) -> Self {
+        Self {
+            host_width: max_width,
+            max_width,
+            allow_turn: false,
+            turn_breakpoint: 0.0,
+            fold_wide_ranks: false,
+            preserve_node_spacing: false,
+            preserve_rank_spacing: false,
+            preserve_group_padding: false,
+            turned_vertical_rank_spacing: None,
+        }
+    }
+
+    pub fn with_host_width(mut self, host_width: f64) -> Self {
+        self.host_width = host_width;
+        self
+    }
+
+    /// Allows horizontal layouts to turn vertical below the given host width.
+    pub fn with_turn_breakpoint(mut self, turn_breakpoint: f64) -> Self {
+        self.allow_turn = true;
+        self.turn_breakpoint = turn_breakpoint;
+        self
+    }
+
+    pub fn with_rank_folding(mut self, fold_wide_ranks: bool) -> Self {
+        self.fold_wide_ranks = fold_wide_ranks;
+        self
+    }
 }
 
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct BudgetCaps {
+pub(crate) struct BudgetCaps {
     pub max_dummies: usize,
     pub max_sweeps: u32,
     pub max_transpose_nodes: usize,
@@ -152,8 +209,6 @@ pub struct Options {
     pub routing: RoutingStyle,
     /// Allow unlabelled orthogonal fans of consistently styled edges to share a trunk.
     pub bus_routing: bool,
-    /// Use obstacle-aware global routing for orthogonal paths when a route can be improved.
-    pub global_orthogonal: bool,
     /// Try centering short middle labels on their route within the original rank gap.
     pub inline_labels: bool,
     /// Allow adjacent ranks to use free space below or above their shorter members.
@@ -162,23 +217,22 @@ pub struct Options {
     pub strict_lane_routing: bool,
     /// Reuse proven unchanged flat components from the last accepted editor solve in the scratch.
     pub reuse_unchanged_components: bool,
-    pub cycle_policy: CyclePolicy,
-    pub rank_policy: RankPolicy,
+    pub(crate) cycle_policy: CyclePolicy,
+    pub(crate) rank_policy: RankPolicy,
     pub group_policy: GroupPolicy,
     pub packing: PackingPolicy,
+    pub(crate) packing_override: Option<ComponentPacking>,
     pub width_policy: WidthPolicy,
-    /// Keep the caller's node spacing in all FitWidth trials.
-    pub preserve_node_spacing_in_fit_width: bool,
-    /// Keep rank spacing when FitWidth tries tighter node spacing.
-    pub preserve_rank_spacing_in_fit_width: bool,
-    /// Keep the measured group padding in all FitWidth trials.
-    pub preserve_group_padding_in_fit_width: bool,
-    /// Rank spacing for candidates that FitWidth turns from horizontal to vertical.
-    /// A turned candidate also uses this as a lower bound for its component spacing.
-    pub turned_vertical_rank_spacing: Option<f64>,
-    pub caps: BudgetCaps,
+    pub(crate) caps: BudgetCaps,
     /// Include each node's local layered rank in the result for editor sessions.
     pub capture_node_ranks: bool,
+}
+
+impl Options {
+    pub(crate) fn component_packing(&self) -> ComponentPacking {
+        self.packing_override
+            .unwrap_or(ComponentPacking::Standard(self.packing))
+    }
 }
 
 impl Default for Options {
@@ -187,7 +241,6 @@ impl Default for Options {
             spacing: Spacing::default(),
             routing: RoutingStyle::default(),
             bus_routing: true,
-            global_orthogonal: false,
             inline_labels: true,
             compact_ranks: true,
             strict_lane_routing: false,
@@ -196,11 +249,8 @@ impl Default for Options {
             rank_policy: RankPolicy::default(),
             group_policy: GroupPolicy::default(),
             packing: PackingPolicy::default(),
+            packing_override: None,
             width_policy: WidthPolicy::default(),
-            preserve_node_spacing_in_fit_width: false,
-            preserve_rank_spacing_in_fit_width: false,
-            preserve_group_padding_in_fit_width: false,
-            turned_vertical_rank_spacing: None,
             caps: BudgetCaps::default(),
             capture_node_ranks: false,
         }

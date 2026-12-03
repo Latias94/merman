@@ -149,7 +149,7 @@ impl<'a> RoutePaintRequest<'a> {
         let mut begin = 0;
         for finish in stitches
             .iter()
-            .map(|stitch| stitch.point)
+            .map(|stitch| stitch.point as usize)
             .chain(std::iter::once(last))
         {
             // A shared stitch can appear twice in the same route.

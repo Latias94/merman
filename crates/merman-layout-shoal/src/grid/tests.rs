@@ -37,7 +37,17 @@ fn solve(graph: &Graph, alignments: &[Alignment]) -> LayoutGeometry {
         capture_node_ranks: true,
         ..Default::default()
     };
-    layout_with_control(graph, alignments, &options, &mut NoopWorkControl).unwrap()
+    layout(
+        graph,
+        GridOptions {
+            alignments,
+            ..Default::default()
+        },
+        &options,
+        &mut NoopWorkControl,
+    )
+    .map(|result| result.geometry)
+    .unwrap()
 }
 
 fn at(knot: crate::RoutePoint) -> Point {
@@ -60,8 +70,19 @@ fn grid_admission_rejects_layered_rank_constraints() {
     };
     let options = Options::default();
     for result in [
-        layout_with_control(&graph, &[], &options, &mut NoopWorkControl),
-        crate::card_grid::layout_with_control(&graph, &options, &mut NoopWorkControl),
+        layout(
+            &graph,
+            GridOptions::default(),
+            &options,
+            &mut NoopWorkControl,
+        )
+        .map(|result| result.geometry),
+        crate::card_grid::tests::geometry(
+            &graph,
+            &options,
+            Default::default(),
+            &mut NoopWorkControl,
+        ),
     ] {
         assert!(matches!(result, Err(LayoutError::Unsupported(_))));
     }
@@ -184,12 +205,16 @@ fn positive_node_spans_must_survive_grid_coordinate_rounding() {
             axis: Axis::Horizontal,
         };
         assert_eq!(
-            layout_with_control(
+            layout(
                 &graph,
-                &[alignment],
+                GridOptions {
+                    alignments: &[alignment],
+                    ..Default::default()
+                },
                 &Options::default(),
                 &mut NoopWorkControl
-            ),
+            )
+            .map(|result| result.geometry),
             Err(PRECISION),
             "large={large:?}, small={small:?}",
         );
@@ -215,7 +240,16 @@ fn positive_track_gap_must_survive_grid_coordinate_rounding() {
     let mut options = Options::default();
     options.spacing.rank = 48.0;
     assert_eq!(
-        layout_with_control(&graph, &[alignment], &options, &mut NoopWorkControl),
+        layout(
+            &graph,
+            GridOptions {
+                alignments: &[alignment],
+                ..Default::default()
+            },
+            &options,
+            &mut NoopWorkControl
+        )
+        .map(|result| result.geometry),
         Err(PRECISION)
     );
 }
@@ -256,7 +290,13 @@ fn positive_sibling_group_gap_must_survive_padding_rounding() {
     options.spacing.rank = 0.0;
     options.spacing.edge = 8.5;
     assert_eq!(
-        layout_with_control(&graph, &[], &options, &mut NoopWorkControl),
+        layout(
+            &graph,
+            GridOptions::default(),
+            &options,
+            &mut NoopWorkControl
+        )
+        .map(|result| result.geometry),
         Err(PRECISION),
     );
 }
@@ -316,7 +356,17 @@ fn automatic_top_title_keeps_the_center_entry_straight_between_two_fans() {
         bus_routing: false,
         ..Default::default()
     };
-    let solved = layout_with_control(&graph, &alignments, &options, &mut NoopWorkControl).unwrap();
+    let solved = layout(
+        &graph,
+        GridOptions {
+            alignments: &alignments,
+            ..Default::default()
+        },
+        &options,
+        &mut NoopWorkControl,
+    )
+    .map(|result| result.geometry)
+    .unwrap();
     let x = solved.nodes[1].center().x;
     let route = &solved.edges[0].points;
     assert!(route.iter().all(|knot| knot.x == x), "{route:?}");
@@ -327,7 +377,7 @@ fn automatic_top_title_keeps_the_center_entry_straight_between_two_fans() {
         .find(|stitch| stitch.edge == crate::EdgeId(0))
         .unwrap();
     assert_eq!(
-        (stitch.side, route[stitch.point].y),
+        (stitch.side, route[stitch.point as usize].y),
         (Side::Top, solved.groups[0].rect.y)
     );
     let title_left = solved.groups[0].title_center.unwrap().x - 20.0;
@@ -338,8 +388,17 @@ fn automatic_top_title_keeps_the_center_entry_straight_between_two_fans() {
     );
 
     graph.groups[0].title_position = crate::TitlePosition::TopCenter;
-    let centered =
-        layout_with_control(&graph, &alignments, &options, &mut NoopWorkControl).unwrap();
+    let centered = layout(
+        &graph,
+        GridOptions {
+            alignments: &alignments,
+            ..Default::default()
+        },
+        &options,
+        &mut NoopWorkControl,
+    )
+    .map(|result| result.geometry)
+    .unwrap();
     assert_eq!(centered.groups[0].title_center.unwrap().x, x);
     assert!(centered.edges[0].points.iter().any(|knot| knot.x != x));
 }
@@ -486,12 +545,16 @@ fn declared_star_alignment_packs_513_nodes_within_its_work_budget() {
             axis: Axis::Horizontal,
         })
         .collect();
-    let drawing = layout_with_control(
+    let drawing = layout(
         &graph,
-        &alignments,
+        GridOptions {
+            alignments: &alignments,
+            ..Default::default()
+        },
         &Options::default(),
         &mut Limit(100_000),
     )
+    .map(|result| result.geometry)
     .unwrap();
     assert_eq!(drawing.nodes.len(), 513);
     for pair in drawing.nodes.windows(2) {
@@ -567,15 +630,26 @@ fn fit_width_repacks_cross_group_alignment_tracks() {
     let max_width = 500.0;
     assert!(solve(&graph, &alignments).bounds.width > max_width);
     let options = Options {
-        width_policy: crate::WidthPolicy::FitWidth {
+        width_policy: crate::WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width,
             allow_turn: false,
             turn_breakpoint: 0.0,
             fold_wide_ranks: false,
-        },
+            ..crate::FitWidthOptions::new(max_width)
+        }),
         ..Default::default()
     };
-    let fitted = layout_with_control(&graph, &alignments, &options, &mut Limit(50_000)).unwrap();
+    let fitted = layout(
+        &graph,
+        GridOptions {
+            alignments: &alignments,
+            ..Default::default()
+        },
+        &options,
+        &mut Limit(50_000),
+    )
+    .map(|result| result.geometry)
+    .unwrap();
     assert!(fitted.bounds.width <= max_width, "{:?}", fitted.bounds);
     for Alignment { first, next, .. } in alignments {
         let first = fitted.nodes[first.0 as usize].center();
@@ -606,15 +680,28 @@ fn fit_width_reflows_narrow_aligned_groups_beside_a_wide_sibling() {
     let max_width = 700.0;
     assert!(solve(&graph, &alignments).bounds.width > max_width);
     let options = Options {
-        width_policy: crate::WidthPolicy::FitWidth {
+        width_policy: crate::WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width,
             allow_turn: false,
             turn_breakpoint: 0.0,
             fold_wide_ranks: false,
-        },
+            ..crate::FitWidthOptions::new(max_width)
+        }),
         ..Default::default()
     };
-    let draw = || layout_with_control(&graph, &alignments, &options, &mut Limit(50_000)).unwrap();
+    let draw = || {
+        layout(
+            &graph,
+            GridOptions {
+                alignments: &alignments,
+                ..Default::default()
+            },
+            &options,
+            &mut Limit(50_000),
+        )
+        .map(|result| result.geometry)
+        .unwrap()
+    };
     let fitted = draw();
     assert!(fitted.bounds.width <= max_width, "{:?}", fitted.bounds);
     for Alignment { first, next, .. } in alignments {
@@ -657,8 +744,17 @@ fn cross_group_alignment_packs_unrelated_sibling_group_without_depth_exhaustion(
         next: NodeId(next),
         axis: Axis::Horizontal,
     });
-    let drawing =
-        layout_with_control(&graph, &alignments, &Options::default(), &mut Limit(50_000)).unwrap();
+    let drawing = layout(
+        &graph,
+        GridOptions {
+            alignments: &alignments,
+            ..Default::default()
+        },
+        &Options::default(),
+        &mut Limit(50_000),
+    )
+    .map(|result| result.geometry)
+    .unwrap();
     for Alignment { first, next, .. } in alignments {
         let a = drawing.nodes[first.0 as usize].center();
         let b = drawing.nodes[next.0 as usize].center();
@@ -691,12 +787,16 @@ fn reverse_acyclic_alignment_chain_solves_in_linear_work() {
             axis: Axis::Horizontal,
         })
         .collect();
-    let drawing = layout_with_control(
+    let drawing = layout(
         &graph,
-        &alignments,
+        GridOptions {
+            alignments: &alignments,
+            ..Default::default()
+        },
         &Options::default(),
         &mut Limit(100_000),
     )
+    .map(|result| result.geometry)
     .unwrap();
     for i in 1..n as usize {
         assert!(drawing.nodes[i].x < drawing.nodes[i - 1].x);
@@ -717,12 +817,16 @@ fn grid_rejects_self_referential_alignment() {
             axis,
         };
         assert!(matches!(
-            layout_with_control(
+            layout(
                 &graph,
-                &[alignment],
+                GridOptions {
+                    alignments: &[alignment],
+                    ..Default::default()
+                },
                 &Options::default(),
                 &mut NoopWorkControl
-            ),
+            )
+            .map(|result| result.geometry),
             Err(LayoutError::InvalidInput(_))
         ));
     }
@@ -740,12 +844,16 @@ fn contradictory_alignment_order_is_diagnosed_before_routing() {
         axis: Axis::Horizontal,
     });
     assert!(matches!(
-        layout_with_control(
+        layout(
             &graph,
-            &alignments,
+            GridOptions {
+                alignments: &alignments,
+                ..Default::default()
+            },
             &Options::default(),
             &mut NoopWorkControl
-        ),
+        )
+        .map(|result| result.geometry),
         Err(LayoutError::InvalidInput(_))
     ));
 }
@@ -791,7 +899,7 @@ fn explicit_junction_links_yield_to_a_spine_with_one_link_per_face() {
         ],
         ..Default::default()
     };
-    let hints = PlacementHints {
+    let hints = GridOptions {
         junctions: &[NodeId(3)],
         ..Default::default()
     };
@@ -799,7 +907,9 @@ fn explicit_junction_links_yield_to_a_spine_with_one_link_per_face() {
         routing: RoutingStyle::Orthogonal,
         ..Default::default()
     };
-    let solved = layout_with_placement_hints(&graph, hints, &options, &mut Limit(10_000)).unwrap();
+    let solved = layout(&graph, hints, &options, &mut Limit(10_000))
+        .map(|result| result.geometry)
+        .unwrap();
     let [first, turn, last] = std::array::from_fn(|i| solved.nodes[i].center());
     assert_eq!(first.x, turn.x);
     assert_eq!(turn.y, last.y);
@@ -845,32 +955,41 @@ fn fit_width_stacks_linked_groups_and_preserves_local_rows_and_ports() {
     let width_options = |max_width| Options {
         routing: RoutingStyle::Orthogonal,
         capture_node_ranks: true,
-        width_policy: crate::WidthPolicy::FitWidth {
+        width_policy: crate::WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width,
             allow_turn: false,
             turn_breakpoint: 0.0,
             fold_wide_ranks: false,
-        },
+            ..crate::FitWidthOptions::new(max_width)
+        }),
         ..Default::default()
     };
     let solve_at = |max_width, alignments: &[Alignment]| {
-        layout_with_control(
+        layout(
             &graph,
-            alignments,
+            GridOptions {
+                alignments,
+                ..Default::default()
+            },
             &width_options(max_width),
             &mut NoopWorkControl,
         )
+        .map(|result| result.geometry)
         .unwrap()
     };
     assert_eq!(solve_at(natural.bounds.width + 1.0, &alignments), natural);
     let fitted = solve_at(420.0, &alignments);
     assert_eq!(
-        layout_with_control(
+        layout(
             &graph,
-            &alignments,
+            GridOptions {
+                alignments: &alignments,
+                ..Default::default()
+            },
             &width_options(420.0),
             &mut Limit(20_000)
-        ),
+        )
+        .map(|result| result.geometry),
         Ok(fitted.clone())
     );
     let [_, upper, lower] = fitted.groups.as_slice() else {
@@ -940,15 +1059,26 @@ fn fit_width_wraps_group_columns_using_local_node_widths() {
 
     let options = Options {
         routing: RoutingStyle::Orthogonal,
-        width_policy: crate::WidthPolicy::FitWidth {
+        width_policy: crate::WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width,
             allow_turn: false,
             turn_breakpoint: 0.0,
             fold_wide_ranks: true,
-        },
+            ..crate::FitWidthOptions::new(max_width)
+        }),
         ..Default::default()
     };
-    let fitted = layout_with_control(&graph, &alignments, &options, &mut NoopWorkControl).unwrap();
+    let fitted = layout(
+        &graph,
+        GridOptions {
+            alignments: &alignments,
+            ..Default::default()
+        },
+        &options,
+        &mut NoopWorkControl,
+    )
+    .map(|result| result.geometry)
+    .unwrap();
     assert!(fitted.bounds.width <= max_width, "{:?}", fitted.bounds);
     let [first, below, beside, wrapped] = std::array::from_fn(|i| fitted.nodes[i + 1].center());
     assert_eq!(first.x, below.x);
@@ -979,15 +1109,23 @@ fn fit_width_wraps_a_scope_using_child_boundary_widths() {
 
     let options = Options {
         routing: RoutingStyle::Orthogonal,
-        width_policy: crate::WidthPolicy::FitWidth {
+        width_policy: crate::WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width,
             allow_turn: false,
             turn_breakpoint: 0.0,
             fold_wide_ranks: true,
-        },
+            ..crate::FitWidthOptions::new(max_width)
+        }),
         ..Default::default()
     };
-    let fitted = layout_with_control(&graph, &[], &options, &mut NoopWorkControl).unwrap();
+    let fitted = layout(
+        &graph,
+        GridOptions::default(),
+        &options,
+        &mut NoopWorkControl,
+    )
+    .map(|result| result.geometry)
+    .unwrap();
     assert!(fitted.bounds.width <= max_width, "{:?}", fitted.bounds);
     let (upper, lower) = (fitted.groups[1].rect, fitted.groups[2].rect);
     assert_eq!(upper.x, lower.x);
@@ -1035,9 +1173,9 @@ fn fit_width_turns_only_folded_point_junction_ports() {
         };
         let junctions = [NodeId(1), NodeId(2), NodeId(3)];
         let solve = |width_policy| {
-            layout_with_placement_hints(
+            layout(
                 &graph,
-                PlacementHints {
+                GridOptions {
                     junctions: &junctions,
                     ..Default::default()
                 },
@@ -1048,13 +1186,17 @@ fn fit_width_turns_only_folded_point_junction_ports() {
                 },
                 &mut NoopWorkControl,
             )
+            .map(|result| result.geometry)
             .unwrap()
         };
-        let fit_width = |max_width| crate::WidthPolicy::FitWidth {
-            max_width,
-            allow_turn: false,
-            turn_breakpoint: 0.0,
-            fold_wide_ranks: false,
+        let fit_width = |max_width| {
+            crate::WidthPolicy::FitWidth(crate::FitWidthOptions {
+                max_width,
+                allow_turn: false,
+                turn_breakpoint: 0.0,
+                fold_wide_ranks: false,
+                ..crate::FitWidthOptions::new(max_width)
+            })
         };
         let natural = solve(crate::WidthPolicy::Natural);
         assert!(
@@ -1108,28 +1250,31 @@ fn folded_point_junctions_turn_both_contacts_when_an_alignment_places_the_middle
         ],
         ..Default::default()
     };
-    let fitted = layout_with_placement_hints(
+    let fitted = layout(
         &graph,
-        PlacementHints {
+        GridOptions {
             alignments: &[Alignment {
                 first: NodeId(1),
                 next: NodeId(2),
                 axis: Axis::Vertical,
             }],
             junctions: &[NodeId(1), NodeId(2)],
+            ..Default::default()
         },
         &Options {
             routing: RoutingStyle::Orthogonal,
-            width_policy: crate::WidthPolicy::FitWidth {
+            width_policy: crate::WidthPolicy::FitWidth(crate::FitWidthOptions {
                 max_width: 140.0,
                 allow_turn: false,
                 turn_breakpoint: 0.0,
                 fold_wide_ranks: false,
-            },
+                ..crate::FitWidthOptions::new(140.0)
+            }),
             ..Default::default()
         },
         &mut NoopWorkControl,
     )
+    .map(|result| result.geometry)
     .unwrap();
     let j1 = fitted.nodes[1].center();
     let j2 = fitted.nodes[2].center();
@@ -1157,16 +1302,25 @@ fn fit_width_counts_the_routed_overhang_and_discards_unused_margins() {
     let options = Options {
         routing: RoutingStyle::Orthogonal,
         capture_node_ranks: true,
-        width_policy: crate::WidthPolicy::FitWidth {
+        width_policy: crate::WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width,
             allow_turn: false,
             turn_breakpoint: 0.0,
             fold_wide_ranks: false,
-        },
+            ..crate::FitWidthOptions::new(max_width)
+        }),
         ..Default::default()
     };
-    let fit =
-        |graph: &Graph| layout_with_control(graph, &[], &options, &mut NoopWorkControl).unwrap();
+    let fit = |graph: &Graph| {
+        layout(
+            graph,
+            GridOptions::default(),
+            &options,
+            &mut NoopWorkControl,
+        )
+        .map(|result| result.geometry)
+        .unwrap()
+    };
     let straight = solve(&graph, &[]);
     assert_eq!(straight.bounds.width, 168.0);
     assert_eq!(fit(&graph), straight);
@@ -1191,15 +1345,23 @@ fn fit_width_retries_a_fold_when_routing_overhangs_its_columns() {
     let max_width = 175.0;
     let options = Options {
         routing: RoutingStyle::Orthogonal,
-        width_policy: crate::WidthPolicy::FitWidth {
+        width_policy: crate::WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width,
             allow_turn: false,
             turn_breakpoint: 0.0,
             fold_wide_ranks: false,
-        },
+            ..crate::FitWidthOptions::new(max_width)
+        }),
         ..Default::default()
     };
-    let fitted = layout_with_control(&graph, &[], &options, &mut NoopWorkControl).unwrap();
+    let fitted = layout(
+        &graph,
+        GridOptions::default(),
+        &options,
+        &mut NoopWorkControl,
+    )
+    .map(|result| result.geometry)
+    .unwrap();
     assert!(fitted.bounds.width <= max_width, "{:?}", fitted.bounds);
     assert!(fitted.nodes.iter().all(|node| node.x == fitted.nodes[0].x));
     assert_eq!(fitted.edges[0].ports, (Side::Right, Side::Right));
@@ -1215,7 +1377,13 @@ fn fit_width_validates_grid_node_outsets() {
             ..Default::default()
         };
         assert!(matches!(
-            layout_with_control(&graph, &[], &options, &mut NoopWorkControl),
+            layout(
+                &graph,
+                GridOptions::default(),
+                &options,
+                &mut NoopWorkControl
+            )
+            .map(|result| result.geometry),
             Err(LayoutError::InvalidInput("invalid FitWidth node outsets"))
         ));
     }
@@ -1230,17 +1398,20 @@ fn fit_width_folds_for_metered_node_outsets() {
     let max_width = solve(&graph, &[]).bounds.width;
     graph.fit_width_node_outsets = vec![[10.0, 0.0], [0.0, 10.0]];
     let options = Options {
-        width_policy: crate::WidthPolicy::FitWidth {
+        width_policy: crate::WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width,
             allow_turn: false,
             turn_breakpoint: 0.0,
             fold_wide_ranks: false,
-        },
+            ..crate::FitWidthOptions::new(max_width)
+        }),
         ..Default::default()
     };
     let budget = 20_000;
     let mut meter = Limit(budget);
-    let fitted = layout_with_control(&graph, &[], &options, &mut meter).unwrap();
+    let fitted = layout(&graph, GridOptions::default(), &options, &mut meter)
+        .map(|result| result.geometry)
+        .unwrap();
     assert_eq!(fitted.nodes[0].x, fitted.nodes[1].x);
     assert!(
         crate::geom::width_with_node_outsets(
@@ -1250,7 +1421,13 @@ fn fit_width_folds_for_metered_node_outsets() {
         ) <= max_width
     );
     assert_eq!(
-        layout_with_control(&graph, &[], &options, &mut Limit(budget - meter.0 - 1)),
+        layout(
+            &graph,
+            GridOptions::default(),
+            &options,
+            &mut Limit(budget - meter.0 - 1)
+        )
+        .map(|result| result.geometry),
         Err(LayoutError::Work(WorkError::Interrupted))
     );
 }
@@ -1266,12 +1443,13 @@ fn painted_width_fixture() -> (Graph, Options) {
     let options = Options {
         routing: RoutingStyle::Orthogonal,
         bus_routing: false,
-        width_policy: crate::WidthPolicy::FitWidth {
+        width_policy: crate::WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width: 10_000.0,
             allow_turn: false,
             turn_breakpoint: 0.0,
             fold_wide_ranks: false,
-        },
+            ..crate::FitWidthOptions::new(10_000.0)
+        }),
         ..Default::default()
     };
     (graph, options)
@@ -1281,7 +1459,9 @@ fn painted_width_fixture() -> (Graph, Options) {
 fn painted_width_admits_nodes_groups_and_route_points_before_the_callback() {
     let (graph, options) = painted_width_fixture();
     let mut baseline = Limit(100_000);
-    let raw = layout_with_control(&graph, &[], &options, &mut baseline).unwrap();
+    let raw = layout(&graph, GridOptions::default(), &options, &mut baseline)
+        .map(|result| result.geometry)
+        .unwrap();
     let required = 100_000 - baseline.0;
     let visits = raw.nodes.len()
         + raw.groups.len()
@@ -1289,25 +1469,26 @@ fn painted_width_admits_nodes_groups_and_route_points_before_the_callback() {
         + raw.edges.iter().map(|edge| edge.points.len()).sum::<usize>();
     let called = std::cell::Cell::new(false);
     let solve = |budget| {
-        layout_with_painted_width(
+        layout(
             &graph,
-            PlacementHints::default(),
-            &[],
-            &options,
-            true,
-            |drawing| {
-                called.set(true);
-                drawing.bounds.width
+            GridOptions {
+                allow_folds: true,
+                painted_width: Some(&|drawing| {
+                    called.set(true);
+                    drawing.bounds.width
+                }),
+                ..GridOptions::default()
             },
+            &options,
             &mut Limit(budget),
         )
     };
     assert!(matches!(
-        solve(required + visits - 1),
+        solve(required + visits as u64 - 1),
         Err(LayoutError::Work(WorkError::Interrupted)),
     ));
     assert!(!called.get());
-    assert_eq!(solve(required + visits).unwrap().geometry, raw);
+    assert_eq!(solve(required + visits as u64).unwrap().geometry, raw);
     assert!(called.get());
 }
 
@@ -1324,23 +1505,24 @@ fn painted_width_cancellation_cannot_publish_a_drawing() {
             Ok(())
         }
 
-        fn charge(&mut self, _: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, _: u64) -> Result<(), WorkError> {
             Ok(())
         }
     }
 
     let (graph, options) = painted_width_fixture();
     let cancelled = Cell::new(false);
-    let result = layout_with_painted_width(
+    let result = layout(
         &graph,
-        PlacementHints::default(),
-        &[],
-        &options,
-        true,
-        |drawing| {
-            cancelled.set(true);
-            drawing.bounds.width
+        GridOptions {
+            allow_folds: true,
+            painted_width: Some(&|drawing| {
+                cancelled.set(true);
+                drawing.bounds.width
+            }),
+            ..GridOptions::default()
         },
+        &options,
         &mut Cancelled(&cancelled),
     );
     assert!(cancelled.get());
@@ -1366,17 +1548,28 @@ fn compact_columns_charge_for_neighboring_groups_in_a_wide_row() {
             })
             .collect();
         let options = Options {
-            width_policy: crate::WidthPolicy::FitWidth {
+            width_policy: crate::WidthPolicy::FitWidth(crate::FitWidthOptions {
                 max_width: 1.0,
                 allow_turn: false,
                 turn_breakpoint: 0.0,
                 fold_wide_ranks: false,
-            },
+                ..crate::FitWidthOptions::new(1.0)
+            }),
             ..Default::default()
         };
         let budget = 500_000;
         let mut limit = Limit(budget);
-        let fitted = layout_with_control(&graph, &alignments, &options, &mut limit).unwrap();
+        let fitted = layout(
+            &graph,
+            GridOptions {
+                alignments: &alignments,
+                ..Default::default()
+            },
+            &options,
+            &mut limit,
+        )
+        .map(|result| result.geometry)
+        .unwrap();
         for pair in fitted.groups.windows(2) {
             let [left, right] = [pair[0].rect, pair[1].rect];
             assert_eq!(left.y, right.y);
@@ -1417,15 +1610,26 @@ fn compact_columns_contain_a_wide_child_on_a_shorter_row() {
         axis: Axis::Horizontal,
     }];
     let options = Options {
-        width_policy: crate::WidthPolicy::FitWidth {
+        width_policy: crate::WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width: 260.0,
             allow_turn: false,
             turn_breakpoint: 0.0,
             fold_wide_ranks: false,
-        },
+            ..crate::FitWidthOptions::new(260.0)
+        }),
         ..Default::default()
     };
-    let fitted = layout_with_control(&graph, &aligned, &options, &mut Limit(20_000)).unwrap();
+    let fitted = layout(
+        &graph,
+        GridOptions {
+            alignments: &aligned,
+            ..Default::default()
+        },
+        &options,
+        &mut Limit(20_000),
+    )
+    .map(|result| result.geometry)
+    .unwrap();
     let parent = fitted.groups[0].rect;
     let child = fitted.groups[1].rect;
     assert!(child.y + child.height < fitted.nodes[1].y);
@@ -1472,20 +1676,34 @@ fn fit_width_keeps_the_original_grid_when_a_fold_invalidates_fixed_group_ports()
     let options = Options {
         routing: RoutingStyle::Orthogonal,
         capture_node_ranks: true,
-        width_policy: crate::WidthPolicy::FitWidth {
+        width_policy: crate::WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width: 100.0,
             allow_turn: false,
             turn_breakpoint: 0.0,
             fold_wide_ranks: false,
-        },
+            ..crate::FitWidthOptions::new(100.0)
+        }),
         ..Default::default()
     };
     assert_eq!(
-        layout_with_control(&graph, &[], &options, &mut NoopWorkControl),
+        layout(
+            &graph,
+            GridOptions::default(),
+            &options,
+            &mut NoopWorkControl
+        )
+        .map(|result| result.geometry),
         Ok(natural)
     );
     graph.edges[0].source_port = PortSideHint::Side(Side::Right);
-    let folded = layout_with_control(&graph, &[], &options, &mut NoopWorkControl).unwrap();
+    let folded = layout(
+        &graph,
+        GridOptions::default(),
+        &options,
+        &mut NoopWorkControl,
+    )
+    .map(|result| result.geometry)
+    .unwrap();
     assert!(folded.groups[0].rect.y + folded.groups[0].rect.height < folded.groups[1].rect.y);
 }
 
@@ -1528,7 +1746,7 @@ fn nested_and_empty_groups_pack_disjointly_and_keep_border_stitches() {
     );
     assert!(inner_border.point < outer_border.point);
     for stitch in &solved.border_stitches {
-        let p = at(solved.edges[0].points[stitch.point]);
+        let p = at(solved.edges[0].points[stitch.point as usize]);
         let rect = solved.groups[stitch.group.0 as usize].rect;
         assert!(contains(
             rect,
@@ -1575,10 +1793,12 @@ fn junction_wires_follow_the_group_contacts_retained_by_the_border_port_budget()
             ..Default::default()
         };
         options.caps.max_border_ports = cap;
-        let layout = layout_with_group_port_anchors(
+        let layout = layout(
             &graph,
-            PlacementHints::default(),
-            &anchors,
+            GridOptions {
+                group_ports: &anchors,
+                ..GridOptions::default()
+            },
             &options,
             &mut NoopWorkControl,
         )
@@ -1649,8 +1869,15 @@ fn card_captions_clear_other_scopes_and_stay_near_their_relationships() {
     options.spacing.edge = 6.0;
     options.spacing.node = 50.0;
     options.spacing.rank = 50.0;
-    let solve =
-        || crate::card_grid::layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap();
+    let solve = || {
+        crate::card_grid::tests::geometry(
+            &graph,
+            &options,
+            Default::default(),
+            &mut NoopWorkControl,
+        )
+        .unwrap()
+    };
     let drawing = solve();
     let captions: Vec<_> = drawing
         .edges
@@ -1713,8 +1940,11 @@ fn tall_card_caption_fits_between_rows_at_the_same_width() {
     };
     let options = Options::default();
     let solve = |graph: &Graph| {
-        let hints = crate::card_grid::CardGridOptions::with_column_limits(Some(1), None);
-        crate::card_grid::layout_with_hints(graph, &options, hints, &mut NoopWorkControl).unwrap()
+        let hints = crate::card_grid::CardGridOptions::with_column_limits(
+            Some(std::num::NonZeroU32::MIN),
+            None,
+        );
+        crate::card_grid::tests::geometry(graph, &options, hints, &mut NoopWorkControl).unwrap()
     };
     let unlabelled = solve(&graph);
     let size = Size {
@@ -1875,7 +2105,17 @@ fn capped_visibility_routes_through_the_measured_grid_gutters() {
     }
     let mut options = Options::default();
     options.caps.max_ortho_grid_nodes = 0;
-    let solved = layout_with_control(&graph, &alignments, &options, &mut NoopWorkControl).unwrap();
+    let solved = layout(
+        &graph,
+        GridOptions {
+            alignments: &alignments,
+            ..Default::default()
+        },
+        &options,
+        &mut NoopWorkControl,
+    )
+    .map(|result| result.geometry)
+    .unwrap();
     let route = &solved.edges[0].points;
     assert!(route.len() >= 6);
     for leg in route.windows(2) {
@@ -1914,7 +2154,7 @@ fn opposite_boundary_leads_can_meet_at_one_point() {
 
 #[test]
 fn grid_uses_measured_runways_and_shaft_width_at_both_ends() {
-    use crate::card_grid::{CardGridGeometryProfile, CardGridOptions, layout_with_hints};
+    use crate::card_grid::{CardGridGeometryProfile, CardGridOptions, tests::geometry};
 
     let mut service = node(0, None);
     service.size.height = 120.0;
@@ -1948,14 +2188,14 @@ fn grid_uses_measured_runways_and_shaft_width_at_both_ends() {
     };
     for layout in [
         solve(&graph, &[]),
-        layout_with_hints(
+        geometry(
             &graph,
             &options,
             CardGridOptions::default().with_geometry_profile(CardGridGeometryProfile::Native),
             &mut NoopWorkControl,
         )
         .unwrap(),
-        layout_with_hints(
+        geometry(
             &graph,
             &options,
             CardGridOptions::default().with_geometry_profile(CardGridGeometryProfile::Classic),
@@ -1972,7 +2212,7 @@ fn grid_uses_measured_runways_and_shaft_width_at_both_ends() {
 
 #[test]
 fn fixed_center_self_loops_take_distinct_outward_tiers() {
-    use crate::card_grid::{CardGridGeometryProfile, CardGridOptions, layout_with_hints};
+    use crate::card_grid::{CardGridGeometryProfile, CardGridOptions, tests::geometry};
 
     let options = Options {
         routing: RoutingStyle::Orthogonal,
@@ -1997,7 +2237,7 @@ fn fixed_center_self_loops_take_distinct_outward_tiers() {
             let outward = |p: crate::RoutePoint| [p.x, p.y][axis] * sign as f64;
             for drawing in [
                 solve(&graph, &[]),
-                layout_with_hints(
+                geometry(
                     &graph,
                     &options,
                     CardGridOptions::default()
@@ -2044,7 +2284,14 @@ fn facing_fan_uses_distinct_tracks_within_its_work_budget() {
             .collect(),
         ..Default::default()
     };
-    let solved = layout_with_control(&graph, &[], &Options::default(), &mut Limit(50_000)).unwrap();
+    let solved = layout(
+        &graph,
+        GridOptions::default(),
+        &Options::default(),
+        &mut Limit(50_000),
+    )
+    .map(|result| result.geometry)
+    .unwrap();
     let tracks: Vec<_> = solved
         .edges
         .iter()
@@ -2098,13 +2345,15 @@ fn five_marked_junction_branches_nest_by_distance_without_crossings() {
         routing: RoutingStyle::Orthogonal,
         ..Default::default()
     };
-    let hints = PlacementHints {
+    let hints = GridOptions {
         junctions: &[NodeId(5)],
         ..Default::default()
     };
     let mut control = NoopWorkControl;
     for _ in 0..2 {
-        let result = layout_with_placement_hints(&graph, hints, &options, &mut control).unwrap();
+        let result = layout(&graph, hints, &options, &mut control)
+            .map(|result| result.geometry)
+            .unwrap();
         let mut work = Work::new(&mut control);
         let tracks: Vec<_> = result.edges[4..]
             .iter()
@@ -2237,13 +2486,27 @@ fn grid_comb_falls_back_atomically_when_a_branch_or_budget_rejects_it() {
     let mut unbundled = options;
     unbundled.bus_routing = false;
     let ordinary = |graph: &Graph, alignments: &[Alignment]| {
-        layout_with_control(graph, alignments, &unbundled, &mut NoopWorkControl).unwrap()
+        layout(
+            graph,
+            GridOptions {
+                alignments,
+                ..Default::default()
+            },
+            &unbundled,
+            &mut NoopWorkControl,
+        )
+        .map(|result| result.geometry)
+        .unwrap()
     };
-    let fallback = layout_with_control(&graph, &[], &options, &mut Limit(50_000)).unwrap();
+    let fallback = layout(&graph, GridOptions::default(), &options, &mut Limit(50_000))
+        .map(|result| result.geometry)
+        .unwrap();
     assert_eq!(fallback, ordinary(&graph, &[]));
 
     let mut baseline = Limit(50_000);
-    layout_with_control(&graph, &[], &unbundled, &mut baseline).unwrap();
+    layout(&graph, GridOptions::default(), &unbundled, &mut baseline)
+        .map(|result| result.geometry)
+        .unwrap();
     let required = 50_000 - baseline.0;
     let mut budget = OptionalBudget {
         limit: Limit(required),
@@ -2251,7 +2514,9 @@ fn grid_comb_falls_back_atomically_when_a_branch_or_budget_rejects_it() {
         cancel_on_trial: false,
     };
     assert_eq!(
-        layout_with_control(&graph, &[], &options, &mut budget).unwrap(),
+        layout(&graph, GridOptions::default(), &options, &mut budget)
+            .map(|result| result.geometry)
+            .unwrap(),
         fallback
     );
     assert_eq!(budget.first_trial, Some(0));
@@ -2262,7 +2527,7 @@ fn grid_comb_falls_back_atomically_when_a_branch_or_budget_rejects_it() {
         cancel_on_trial: true,
     };
     assert_eq!(
-        layout_with_control(&graph, &[], &options, &mut budget),
+        layout(&graph, GridOptions::default(), &options, &mut budget).map(|result| result.geometry),
         Err(LayoutError::Work(WorkError::Interrupted))
     );
 
@@ -2286,16 +2551,25 @@ fn grid_comb_falls_back_atomically_when_a_branch_or_budget_rejects_it() {
             axis: Axis::Horizontal,
         },
     ];
-    let fallback =
-        layout_with_control(&graph, &alignments, &options, &mut NoopWorkControl).unwrap();
+    let fallback = layout(
+        &graph,
+        GridOptions {
+            alignments: &alignments,
+            ..Default::default()
+        },
+        &options,
+        &mut NoopWorkControl,
+    )
+    .map(|result| result.geometry)
+    .unwrap();
     assert_eq!(fallback.edges, ordinary(&graph, &alignments).edges);
 }
 
-struct Limit(usize);
+struct Limit(u64);
 
 struct OptionalBudget {
     limit: Limit,
-    first_trial: Option<usize>,
+    first_trial: Option<u64>,
     cancel_on_trial: bool,
 }
 
@@ -2304,11 +2578,11 @@ impl WorkControl for OptionalBudget {
         Ok(())
     }
 
-    fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+    fn charge(&mut self, units: u64) -> Result<(), WorkError> {
         self.limit.charge(units)
     }
 
-    fn try_charge_optional(&mut self, units: usize, headroom: usize) -> Result<bool, WorkError> {
+    fn try_charge_optional(&mut self, units: u64, headroom: u64) -> Result<bool, WorkError> {
         self.first_trial.get_or_insert(self.limit.0);
         if self.cancel_on_trial && units != 0 {
             return Err(WorkError::Interrupted);
@@ -2326,12 +2600,12 @@ impl WorkControl for Limit {
         Ok(())
     }
 
-    fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+    fn charge(&mut self, units: u64) -> Result<(), WorkError> {
         self.0 = self.0.checked_sub(units).ok_or(WorkError::Interrupted)?;
         Ok(())
     }
 
-    fn try_charge_optional(&mut self, _: usize, _: usize) -> Result<bool, WorkError> {
+    fn try_charge_optional(&mut self, _: u64, _: u64) -> Result<bool, WorkError> {
         Ok(false)
     }
 }
@@ -2347,10 +2621,20 @@ fn interrupted_grid_solve_leaves_input_reusable() {
     };
     let options = Options::default();
     assert_eq!(
-        layout_with_control(&graph, &[], &options, &mut Limit(80)),
+        layout(&graph, GridOptions::default(), &options, &mut Limit(80))
+            .map(|result| result.geometry),
         Err(LayoutError::Work(WorkError::Interrupted))
     );
-    assert!(layout_with_control(&graph, &[], &options, &mut NoopWorkControl).is_ok());
+    assert!(
+        layout(
+            &graph,
+            GridOptions::default(),
+            &options,
+            &mut NoopWorkControl
+        )
+        .map(|result| result.geometry)
+        .is_ok()
+    );
 }
 
 #[test]
@@ -2369,11 +2653,26 @@ fn collinear_face_nudges_are_deterministic_and_respect_work_budget() {
         ..Default::default()
     };
     let options = Options::default();
-    let first = layout_with_control(&graph, &[], &options, &mut NoopWorkControl).unwrap();
-    let second = layout_with_control(&graph, &[], &options, &mut NoopWorkControl).unwrap();
+    let first = layout(
+        &graph,
+        GridOptions::default(),
+        &options,
+        &mut NoopWorkControl,
+    )
+    .map(|result| result.geometry)
+    .unwrap();
+    let second = layout(
+        &graph,
+        GridOptions::default(),
+        &options,
+        &mut NoopWorkControl,
+    )
+    .map(|result| result.geometry)
+    .unwrap();
     assert_eq!(first.edges, second.edges);
     assert_eq!(
-        layout_with_control(&graph, &[], &options, &mut Limit(40)),
+        layout(&graph, GridOptions::default(), &options, &mut Limit(40))
+            .map(|result| result.geometry),
         Err(LayoutError::Work(WorkError::Interrupted))
     );
 }
@@ -2446,15 +2745,23 @@ fn tight_architecture_group_with_four_labeled_internal_edges_does_not_panic() {
         ..Default::default()
     };
     let options = Options {
-        width_policy: crate::WidthPolicy::FitWidth {
+        width_policy: crate::WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width: 240.0,
             allow_turn: false,
             turn_breakpoint: 0.0,
             fold_wide_ranks: true,
-        },
+            ..crate::FitWidthOptions::new(240.0)
+        }),
         ..Options::default()
     };
-    let solved = layout_with_control(&graph, &[], &options, &mut NoopWorkControl).unwrap();
+    let solved = layout(
+        &graph,
+        GridOptions::default(),
+        &options,
+        &mut NoopWorkControl,
+    )
+    .map(|result| result.geometry)
+    .unwrap();
     assert_eq!(solved.edges.len(), 4);
     assert!(solved.edges.iter().all(|e| e.label_center.is_some()));
 }
@@ -2499,16 +2806,23 @@ fn fit_width_monotonically_folds_scopes_widened_by_compact_fan_captions() {
     let max_width = 320.0;
     let options = Options {
         routing: RoutingStyle::Orthogonal,
-        width_policy: crate::WidthPolicy::FitWidth {
+        width_policy: crate::WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width,
             allow_turn: false,
             turn_breakpoint: 0.0,
             fold_wide_ranks: true,
-        },
+            ..crate::FitWidthOptions::new(max_width)
+        }),
         ..Default::default()
     };
-    let unlabeled =
-        layout_with_control(&base_graph(None), &[], &options, &mut NoopWorkControl).unwrap();
+    let unlabeled = layout(
+        &base_graph(None),
+        GridOptions::default(),
+        &options,
+        &mut NoopWorkControl,
+    )
+    .map(|result| result.geometry)
+    .unwrap();
     assert!(
         unlabeled.bounds.width <= max_width,
         "{:?}",
@@ -2518,15 +2832,16 @@ fn fit_width_monotonically_folds_scopes_widened_by_compact_fan_captions() {
     assert!(unlabeled.nodes[4].x < unlabeled.nodes[5].x);
     assert!(unlabeled.nodes[0].center().y != unlabeled.nodes[3].center().y);
 
-    let labeled = layout_with_control(
+    let labeled = layout(
         &base_graph(Some(Size {
             width: 180.0,
             height: 20.0,
         })),
-        &[],
+        GridOptions::default(),
         &options,
         &mut NoopWorkControl,
     )
+    .map(|result| result.geometry)
     .unwrap();
     assert!(
         labeled.bounds.width <= max_width,
@@ -2569,19 +2884,26 @@ fn fit_width_admits_natural_vertical_caption_gaps_without_sideways_spill() {
     let fit_options = |max_width| Options {
         routing: RoutingStyle::Orthogonal,
         capture_node_ranks: true,
-        width_policy: crate::WidthPolicy::FitWidth {
+        width_policy: crate::WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width,
             allow_turn: false,
             turn_breakpoint: 0.0,
             fold_wide_ranks: true,
-        },
+            ..crate::FitWidthOptions::new(max_width)
+        }),
         ..Default::default()
     };
 
     // Under FitWidth(100.0), natural vertical caption_gaps keeps the tall caption centered
     // between the two nodes instead of pushing it sideways to ~170px.
-    let fitted =
-        layout_with_control(&graph, &[], &fit_options(100.0), &mut NoopWorkControl).unwrap();
+    let fitted = layout(
+        &graph,
+        GridOptions::default(),
+        &fit_options(100.0),
+        &mut NoopWorkControl,
+    )
+    .map(|result| result.geometry)
+    .unwrap();
     assert!(
         fitted.bounds.width <= 100.0,
         "FitWidth(100.0) must keep tall vertical caption centered (got {:?}, natural={:?})",
@@ -2595,8 +2917,14 @@ fn fit_width_admits_natural_vertical_caption_gaps_without_sideways_spill() {
 
     // Even when max_width is tighter than the natural width itself, FitWidth must not
     // widen beyond natural.
-    let tighter =
-        layout_with_control(&graph, &[], &fit_options(50.0), &mut NoopWorkControl).unwrap();
+    let tighter = layout(
+        &graph,
+        GridOptions::default(),
+        &fit_options(50.0),
+        &mut NoopWorkControl,
+    )
+    .map(|result| result.geometry)
+    .unwrap();
     assert!(
         tighter.bounds.width <= natural.bounds.width,
         "tight FitWidth widened past natural: {:?} vs {:?}",
@@ -2634,16 +2962,23 @@ fn fit_width_preserves_natural_disconnected_grid_when_natural_fits_budget() {
     let fit_options = |max_width| Options {
         routing: RoutingStyle::Orthogonal,
         capture_node_ranks: true,
-        width_policy: crate::WidthPolicy::FitWidth {
+        width_policy: crate::WidthPolicy::FitWidth(crate::FitWidthOptions {
             max_width,
             allow_turn: false,
             turn_breakpoint: 0.0,
             fold_wide_ranks: true,
-        },
+            ..crate::FitWidthOptions::new(max_width)
+        }),
         ..Default::default()
     };
-    let fitted =
-        layout_with_control(&graph, &[], &fit_options(600.0), &mut NoopWorkControl).unwrap();
+    let fitted = layout(
+        &graph,
+        GridOptions::default(),
+        &fit_options(600.0),
+        &mut NoopWorkControl,
+    )
+    .map(|result| result.geometry)
+    .unwrap();
     assert_eq!(
         fitted, natural,
         "FitWidth(600.0) must return exact Natural layout instead of wrapping early"
@@ -2651,12 +2986,13 @@ fn fit_width_preserves_natural_disconnected_grid_when_natural_fits_budget() {
 
     // When the budget is strictly smaller than the natural width, FitWidth still wraps.
     let tighter_limit = natural.bounds.width - 20.0;
-    let wrapped = layout_with_control(
+    let wrapped = layout(
         &graph,
-        &[],
+        GridOptions::default(),
         &fit_options(tighter_limit),
         &mut NoopWorkControl,
     )
+    .map(|result| result.geometry)
     .unwrap();
     assert!(
         wrapped.bounds.width <= tighter_limit,

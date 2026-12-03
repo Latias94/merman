@@ -1123,8 +1123,8 @@ fn snap_label_bundles(
         }
         // Equal-height tiers share a baseline when the dominant attachments already agree
         // within one port pitch. The minority can legitimately go to another row in the tier.
-        let flush = c.nodes[a].group_proxy
-            && c.nodes[b].group_proxy
+        let flush = c.nodes[a].solver.group_proxy
+            && c.nodes[b].solver.group_proxy
             && (g.width[a] - g.width[b]).abs() < COLLINEAR
             && median.abs() <= NODE_SNAP;
         let delta = (s.data.x[b] - s.data.x[a]) - if flush { 0.0 } else { median };
@@ -1945,7 +1945,7 @@ fn project_mental_map(
         Ok(c.nodes
             .iter()
             .enumerate()
-            .filter(|(_, n)| n.boundary.is_none() && !n.group_proxy)
+            .filter(|(_, n)| n.solver.boundary.is_none() && !n.solver.group_proxy)
             .map(|(i, _)| coords[i] - s.g.width[i] * 0.5)
             .fold(f64::INFINITY, f64::min))
     };
@@ -1970,9 +1970,9 @@ fn project_mental_map(
     clear_reserve(&mut row.pools, widest)?;
     let locked = |v: usize| {
         s.data.protected[v]
-            || c.nodes
-                .get(v)
-                .is_some_and(|n| n.pin != 0 || n.boundary.is_some() || n.group_proxy)
+            || c.nodes.get(v).is_some_and(|n| {
+                n.solver.pin != 0 || n.solver.boundary.is_some() || n.solver.group_proxy
+            })
     };
     for sweep in 0..MENTAL_MAP_SWEEPS {
         let orig = origin(x, work)?;

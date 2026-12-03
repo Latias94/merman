@@ -938,20 +938,23 @@ mod tests {
             ..Default::default()
         };
         let drawing = LayoutOutput {
-            nodes: vec![
-                Rect {
-                    width: 10.0,
-                    ..bounds
+            geometry: crate::LayoutGeometry {
+                nodes: vec![
+                    Rect {
+                        width: 10.0,
+                        ..bounds
+                    },
+                    Rect {
+                        x: 90.0,
+                        width: 10.0,
+                        ..bounds
+                    },
+                ],
+                bounds: Size {
+                    width: 100.0,
+                    height: 4.0,
                 },
-                Rect {
-                    x: 90.0,
-                    width: 10.0,
-                    ..bounds
-                },
-            ],
-            bounds: Size {
-                width: 100.0,
-                height: 4.0,
+                ..Default::default()
             },
             ..Default::default()
         };

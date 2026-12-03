@@ -1,20 +1,7 @@
 //! Widths of the host, the available content box, and the painted drawing.
 
 use crate::work::{LayoutResult, Work};
-use crate::{Graph, LayoutError, LayoutOutput, PackingPolicy, WidthPolicy};
-
-#[derive(Clone, Copy)]
-pub(super) struct HostWidth(f64);
-
-impl HostWidth {
-    pub(super) fn below(self, breakpoint: Self) -> bool {
-        self.0 < breakpoint.0
-    }
-
-    pub(super) fn breakpoint(value: f64) -> Self {
-        Self(value)
-    }
-}
+use crate::{ComponentPacking, Graph, LayoutError, LayoutOutput};
 
 #[derive(Clone, Copy)]
 pub(super) struct ContentBudget(f64);
@@ -28,8 +15,8 @@ impl ContentBudget {
         self.0
     }
 
-    pub(super) fn packing(self) -> PackingPolicy {
-        PackingPolicy::FitWidth { max_width: self.0 }
+    pub(super) fn packing(self) -> ComponentPacking {
+        ComponentPacking::FitWidth { max_width: self.0 }
     }
 
     pub(super) fn fits(self, width: PaintedWidth) -> bool {
@@ -38,11 +25,6 @@ impl ContentBudget {
 
     pub(super) fn keeps_editor_fit(self, reference: PaintedWidth, current: PaintedWidth) -> bool {
         reference.0 <= self.0.max(current.0)
-    }
-
-    // The public FitWidth variant predates host widths and stores only the one number.
-    pub(super) fn legacy_host(self) -> HostWidth {
-        HostWidth(self.0)
     }
 }
 
@@ -60,26 +42,6 @@ impl PaintedWidth {
 
     pub(super) fn total_cmp(&self, other: &Self) -> std::cmp::Ordering {
         self.0.total_cmp(&other.0)
-    }
-}
-
-impl WidthPolicy {
-    /// Fit the painted content into its budget, but judge a direction change at the host width.
-    pub fn fit_width_for_host(
-        host_width: f64,
-        content_budget: f64,
-        allow_turn: bool,
-        turn_breakpoint: f64,
-        fold_wide_ranks: bool,
-    ) -> Self {
-        let host = HostWidth(host_width);
-        let budget = ContentBudget::new(content_budget);
-        Self::FitWidth {
-            max_width: budget.get(),
-            allow_turn: allow_turn && host.below(HostWidth::breakpoint(turn_breakpoint)),
-            turn_breakpoint,
-            fold_wide_ranks,
-        }
     }
 }
 

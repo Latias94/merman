@@ -167,15 +167,16 @@ impl<'a> RoutePaintWork<'a> {
 #[cfg(all(feature = "resources", feature = "layout-shoal"))]
 impl WorkControl for RoutePaintWork<'_> {
     fn check(&mut self) -> std::result::Result<(), WorkError> {
-        self.charge_with_checkpoint(0)
+        WorkControl::charge(self, 0)
     }
 
-    fn charge(&mut self, units: usize) -> std::result::Result<(), WorkError> {
-        self.charge_with_checkpoint(units)
-    }
-
-    fn charge_with_checkpoint(&mut self, units: usize) -> std::result::Result<(), WorkError> {
-        (*self).charge(units).map_err(|_| WorkError::Interrupted)
+    fn charge(&mut self, units: u64) -> std::result::Result<(), WorkError> {
+        if let Some((meter, phase)) = self.operation {
+            meter
+                .charge_work_units(units, phase)
+                .map_err(|_| WorkError::Interrupted)?;
+        }
+        Ok(())
     }
 }
 

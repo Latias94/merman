@@ -20,36 +20,19 @@ impl Error for WorkError {}
 /// One control per operation. `check` polls cancellation without consuming units.
 pub trait WorkControl {
     fn check(&mut self) -> Result<(), WorkError>;
-    fn charge(&mut self, units: usize) -> Result<(), WorkError>;
 
-    /// Admits work and polls cancellation. A meter whose charge already polls may fuse the calls.
-    #[doc(hidden)]
-    fn charge_with_checkpoint(&mut self, units: usize) -> Result<(), WorkError> {
-        self.check()?;
-        self.charge(units)
-    }
+    /// Polls cancellation and admits the requested work.
+    fn charge(&mut self, units: u64) -> Result<(), WorkError>;
 
     /// Attempts to charge optional work while leaving `headroom` units for required work.
     /// Declining with `Ok(false)` leaves the operation active and consumes no units.
-    /// The default admits and charges work. A control with a budget can override this method
-    /// to preserve headroom for the rest of the solve.
-    fn try_charge_optional(&mut self, units: usize, _headroom: usize) -> Result<bool, WorkError> {
+    /// An override must poll cancellation even when it declines work or `units` is zero.
+    fn try_charge_optional(&mut self, units: u64, _headroom: u64) -> Result<bool, WorkError> {
         self.check()?;
         if units != 0 {
             self.charge(units)?;
         }
         Ok(true)
-    }
-
-    /// Polls cancellation before trying optional work, including when the charge is declined.
-    #[doc(hidden)]
-    fn try_charge_optional_with_checkpoint(
-        &mut self,
-        units: usize,
-        headroom: usize,
-    ) -> Result<bool, WorkError> {
-        self.check()?;
-        self.try_charge_optional(units, headroom)
     }
 }
 
@@ -60,7 +43,7 @@ impl WorkControl for NoopWorkControl {
     fn check(&mut self) -> Result<(), WorkError> {
         Ok(())
     }
-    fn charge(&mut self, _units: usize) -> Result<(), WorkError> {
+    fn charge(&mut self, _units: u64) -> Result<(), WorkError> {
         Ok(())
     }
 }
@@ -108,6 +91,10 @@ impl From<WorkError> for LayoutError {
 
 pub(crate) type LayoutResult<T> = Result<T, LayoutError>;
 
+pub(crate) fn count_u32(count: usize) -> LayoutResult<u32> {
+    u32::try_from(count).map_err(|_| WorkError::ArithmeticOverflow.into())
+}
+
 pub(crate) fn reserved<T>(len: usize) -> LayoutResult<Vec<T>> {
     let mut vec = Vec::new();
     vec.try_reserve_exact(len)
@@ -130,16 +117,16 @@ pub(crate) fn push<T>(vec: &mut Vec<T>, value: T) -> LayoutResult<()> {
 
 pub(crate) struct Work<'a> {
     control: &'a mut dyn WorkControl,
-    pending: usize,
-    total: usize,
+    pending: u64,
+    total: u64,
     optional: Option<Allowance>,
     optional_declined: bool,
     pub(crate) editor_choice: bool,
 }
 
 struct Allowance {
-    limit: usize,
-    headroom: usize,
+    limit: u64,
+    headroom: u64,
 }
 
 impl<'a> Work<'a> {
@@ -158,8 +145,13 @@ impl<'a> Work<'a> {
         Ok(self.control.check()?)
     }
 
+    /// Admit one unit for each item in a platform-sized slice or buffer.
+    pub(crate) fn charge(&mut self, count: usize) -> LayoutResult<()> {
+        self.charge_units(count as u64)
+    }
+
     /// Admit a bulk operation and any preceding partial traversal batch.
-    pub(crate) fn charge(&mut self, units: usize) -> LayoutResult<()> {
+    pub(crate) fn charge_units(&mut self, units: u64) -> LayoutResult<()> {
         let units = self
             .pending
             .checked_add(units)
@@ -175,14 +167,14 @@ impl<'a> Work<'a> {
                     false
                 } else {
                     self.control
-                        .try_charge_optional_with_checkpoint(units, allowance.headroom)?
+                        .try_charge_optional(units, allowance.headroom)?
                 };
                 if !admitted {
                     self.optional_declined = true;
                     return Err(WorkError::Interrupted.into());
                 }
             } else {
-                self.control.charge_with_checkpoint(units)?;
+                self.control.charge(units)?;
             }
             self.total = total;
             self.pending = 0;
@@ -194,7 +186,7 @@ impl<'a> Work<'a> {
     pub(crate) fn visit(&mut self, units: usize) -> LayoutResult<()> {
         self.pending = self
             .pending
-            .checked_add(units)
+            .checked_add(units as u64)
             .ok_or(WorkError::ArithmeticOverflow)?;
         if self.pending >= 512 {
             self.charge(0)?;
@@ -207,7 +199,7 @@ impl<'a> Work<'a> {
         self.check()
     }
 
-    pub(crate) fn completed(&self) -> usize {
+    pub(crate) fn completed(&self) -> u64 {
         self.total
     }
 
@@ -231,7 +223,7 @@ impl<'a> Work<'a> {
 
     pub(crate) fn compare_with_limit<T>(
         &mut self,
-        limit: Option<usize>,
+        limit: Option<u64>,
         draw: impl FnOnce(&mut Work<'_>) -> LayoutResult<T>,
     ) -> LayoutResult<Option<T>> {
         self.finish()?;
@@ -267,7 +259,7 @@ impl<'a> Work<'a> {
 
     /// Replenishes local trial room after a caller proves an improvement. The shared
     /// meter still charges the completed attempt and reserves the original headroom.
-    pub(crate) fn retain_trial_room_after_progress(&mut self, started: usize) {
+    pub(crate) fn retain_trial_room_after_progress(&mut self, started: u64) {
         if let Some(allowance) = &mut self.optional {
             allowance.limit = allowance
                 .limit
@@ -279,7 +271,7 @@ impl<'a> Work<'a> {
     /// part of the baseline cost while retaining the original headroom for the caller.
     pub(crate) fn compare_scored<S, Score, T>(
         &mut self,
-        limit: usize,
+        limit: u64,
         state: &mut S,
         score: impl FnOnce(&S, &mut Work<'_>) -> LayoutResult<Score>,
         redraw: impl FnOnce(&mut S, Score, &mut Work<'_>) -> LayoutResult<T>,
@@ -300,8 +292,9 @@ impl<'a> Work<'a> {
 
     pub(crate) fn charge_sort(&mut self, len: usize) -> LayoutResult<()> {
         if len > 1 {
-            self.charge(
-                len.checked_mul(len.ilog2() as usize + 1)
+            self.charge_units(
+                (len as u64)
+                    .checked_mul(u64::from(len.ilog2()) + 1)
                     .ok_or(WorkError::ArithmeticOverflow)?,
             )?;
         }
@@ -344,12 +337,12 @@ mod tests {
     #[test]
     fn observer_only_control_admits_and_charges_the_same_trials_as_noop() {
         #[derive(Default)]
-        struct Observer(usize);
+        struct Observer(u64);
         impl WorkControl for Observer {
             fn check(&mut self) -> Result<(), WorkError> {
                 Ok(())
             }
-            fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+            fn charge(&mut self, units: u64) -> Result<(), WorkError> {
                 self.0 += units;
                 Ok(())
             }
@@ -366,6 +359,55 @@ mod tests {
         let mut observer = Observer::default();
         assert_eq!(solve(&mut observer), solve(&mut NoopWorkControl));
         assert_eq!(observer.0, 147);
+    }
+
+    #[test]
+    fn work_and_comparison_headroom_can_exceed_u32() {
+        #[derive(Default)]
+        struct Meter {
+            used: u64,
+            headroom: u64,
+        }
+
+        impl WorkControl for Meter {
+            fn check(&mut self) -> Result<(), WorkError> {
+                Ok(())
+            }
+
+            fn charge(&mut self, units: u64) -> Result<(), WorkError> {
+                self.used = self
+                    .used
+                    .checked_add(units)
+                    .ok_or(WorkError::ArithmeticOverflow)?;
+                Ok(())
+            }
+
+            fn try_charge_optional(
+                &mut self,
+                units: u64,
+                headroom: u64,
+            ) -> Result<bool, WorkError> {
+                if units == 0 {
+                    self.headroom = headroom;
+                }
+                self.charge(units)?;
+                Ok(true)
+            }
+        }
+
+        let mut meter = Meter::default();
+        let mut work = Work::new(&mut meter);
+        let units = u64::from(u32::MAX) + 512;
+        work.visit(511).unwrap();
+        work.charge_units(units - 511).unwrap();
+        assert_eq!(work.completed(), units);
+        assert_eq!(
+            work.compare(|trial| trial.charge_units(units)),
+            Ok(Some(()))
+        );
+        assert_eq!(work.finish(), Ok(()));
+        assert_eq!(meter.used, 2 * units);
+        assert_eq!(meter.headroom, 2 * units);
     }
 
     #[test]
@@ -443,7 +485,7 @@ mod tests {
             fn check(&mut self) -> Result<(), WorkError> {
                 Ok(())
             }
-            fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+            fn charge(&mut self, units: u64) -> Result<(), WorkError> {
                 assert_eq!(units, 4 * (2 + 1));
                 Err(WorkError::ArithmeticOverflow)
             }
@@ -458,10 +500,10 @@ mod tests {
     }
 
     #[test]
-    fn traversal_batches_exactly_and_still_polls_controls_that_only_check() {
+    fn traversal_batches_exactly_and_polls_cancellation_on_charge() {
         #[derive(Default)]
         struct Control {
-            charged: usize,
+            charged: u64,
             interrupted: bool,
         }
         impl WorkControl for Control {
@@ -472,7 +514,8 @@ mod tests {
                     Ok(())
                 }
             }
-            fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+            fn charge(&mut self, units: u64) -> Result<(), WorkError> {
+                self.check()?;
                 self.charged += units;
                 Ok(())
             }

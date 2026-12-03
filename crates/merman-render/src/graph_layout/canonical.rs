@@ -227,7 +227,7 @@ impl CanonicalRoutes {
                 }
                 let &port = edge
                     .points
-                    .get(stitch.point)
+                    .get(stitch.point as usize)
                     .ok_or_else(|| invalid("Missing canonical group stitch"))?;
                 stitch_contacts.push(contours.group(
                     stitch.group,
@@ -533,7 +533,7 @@ impl CanonicalRoutes {
             .iter()
             .zip(&self.stitch_contacts[route.stitches.clone()])
         {
-            points[stitch.point] = translated(contact);
+            points[stitch.point as usize] = translated(contact);
         }
         let (start_ref, start_lead) =
             route_paint::marker_lead(contacts.0, route.sides.0, route.markers.0);

@@ -2,6 +2,7 @@
 
 mod channels;
 
+use crate::flat::ComponentCache;
 use crate::geom::{Bounds, Bvh, BvhEntry, CrossingLeg};
 use crate::ortho::{OrthoRequest, OrthoRouter, OrthoSegment};
 use crate::work::{LayoutResult, Work, filled, push, reserved};
@@ -19,65 +20,90 @@ pub(crate) fn refine(
     drawing: &mut Solved,
     options: &Options,
     work: &mut Work<'_>,
-) -> LayoutResult<()> {
-    refine_with(graph, drawing, options, work, |_| Ok(None))
-}
-
-pub(crate) fn refine_with(
-    graph: &Graph,
-    drawing: &mut Solved,
-    options: &Options,
-    work: &mut Work<'_>,
-    prepare: impl FnOnce(&mut Work<'_>) -> LayoutResult<Option<Graph>>,
+    mut cache: Option<&mut ComponentCache>,
 ) -> LayoutResult<()> {
     if options.routing != RoutingStyle::Orthogonal
-        || !options.global_orthogonal
         || options.caps.max_ortho_grid_nodes == 0
         || graph.edges.len() > MAX_ROUTES
         || graph.nodes.len().saturating_add(graph.groups.len()) > MAX_BODIES
     {
         return Ok(());
     }
-    let trial = work.compare(|trial| {
-        let prepared = prepare(trial)?;
-        measured_refinement(prepared.as_ref().unwrap_or(graph), drawing, options, trial)
-    });
-    let Some(Some((changes, crossings))) = (match trial {
+    if let Some(cache) = cache.as_deref_mut()
+        && let Some(refinement) = cache.replay_refinement(graph, &drawing.output, options, work)?
+    {
+        refinement.apply(drawing);
+        return Ok(());
+    }
+    let trial = work.compare(|trial| measured_refinement(graph, drawing, options, trial));
+    let Some(Some(refinement)) = (match trial {
         Ok(result) => result,
         Err(LayoutError::Unroutable(_) | LayoutError::AllocationLimit) => None,
         Err(error) => return Err(error),
     }) else {
         return Ok(());
     };
-    for (geom, change) in drawing.output.edges.iter_mut().zip(changes) {
-        if let Some(points) = change {
-            geom.points = points;
-            geom.corridor_clearance = 0.0;
-        }
+    if let Some(cache) = cache {
+        cache.remember_refinement(graph, &drawing.output, options, &refinement, work)?;
     }
-    drawing.output.stats.routed_crossings = crossings;
-    drawing.exact_crossings = true;
+    refinement.apply(drawing);
     Ok(())
 }
 
 type Changes = Vec<Option<Vec<RoutePoint>>>;
+
+#[derive(Debug)]
+pub(crate) struct Refinement {
+    pub(crate) changes: Changes,
+    pub(crate) crossings: RefinementCrossings,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum RefinementCrossings {
+    Removed(u64),
+    Measured(u64),
+}
+
+impl Refinement {
+    fn apply(self, drawing: &mut Solved) {
+        for (geom, change) in drawing.output.edges.iter_mut().zip(self.changes) {
+            if let Some(points) = change {
+                geom.points = points;
+                geom.corridor_clearance = 0.0;
+            }
+        }
+        let crossings = &mut drawing.output.stats.routed_crossings;
+        match self.crossings {
+            // A packed flat scene can be replayed by either layout entrypoint. Apply the
+            // reduction to this solve's count, which may be deferred in geometry-only solves.
+            RefinementCrossings::Removed(removed) => *crossings = crossings.saturating_sub(removed),
+            RefinementCrossings::Measured(total) => {
+                *crossings = total;
+                drawing.exact_crossings = true;
+            }
+        }
+    }
+}
 
 fn measured_refinement(
     graph: &Graph,
     solved: &mut Solved,
     options: &Options,
     work: &mut Work<'_>,
-) -> LayoutResult<Option<(Changes, u64)>> {
+) -> LayoutResult<Option<Refinement>> {
     let (mut changes, removed) = route(graph, &solved.output, options, work)?;
     if !changes.iter().any(Option::is_some) {
         return Ok(None);
     }
     solved.measure_crossings(graph, options.routing, work)?;
     let drawing = &mut solved.output;
-    let before = drawing.stats.routed_crossings;
     if graph.groups.is_empty() && graph.lane_order.is_empty() {
-        return Ok(Some((changes, before.saturating_sub(removed))));
+        return Ok(Some(Refinement {
+            changes,
+            crossings: RefinementCrossings::Removed(removed),
+        }));
     }
+    let before = drawing.stats.routed_crossings;
     let swap = |drawing: &mut LayoutOutput, changes: &mut Changes| {
         for (edge, points) in drawing.edges.iter_mut().zip(changes) {
             if let Some(points) = points {
@@ -96,7 +122,10 @@ fn measured_refinement(
     );
     swap(drawing, &mut changes);
     let after = after?;
-    Ok((after <= before).then_some((changes, after)))
+    Ok((after <= before).then_some(Refinement {
+        changes,
+        crossings: RefinementCrossings::Measured(after),
+    }))
 }
 
 fn route(
@@ -438,8 +467,28 @@ fn propose(
     route
         .try_reserve(2)
         .map_err(|_| LayoutError::AllocationLimit)?;
-    route.insert(0, *first);
-    route.push(*last);
+    route.insert(
+        0,
+        RoutePoint {
+            axis: start_side.axis(),
+            ..*first
+        },
+    );
+    route.push(RoutePoint {
+        axis: end_side.axis(),
+        ..*last
+    });
+    // The span router keeps its fixed endpoint knots. With the port leads restored,
+    // each axis must describe the preceding leg of the complete route.
+    let mut previous = route[0];
+    for next in &mut route[1..] {
+        if previous.x != next.x {
+            next.axis = Axis::Horizontal;
+        } else if previous.y != next.y {
+            next.axis = Axis::Vertical;
+        }
+        previous = *next;
+    }
     Ok(Some(route))
 }
 

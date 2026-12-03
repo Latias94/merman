@@ -69,7 +69,10 @@ pub(super) fn bands(
             let kind = g.kind[vertex];
             band.has_node |= kind == Kind::Node;
             band.has_compound_seam |= matches!(kind, Kind::StartPort | Kind::EndPort)
-                || (kind == Kind::Node && c.nodes.get(vertex).is_some_and(|node| node.group_proxy));
+                || (kind == Kind::Node
+                    && c.nodes
+                        .get(vertex)
+                        .is_some_and(|node| node.solver.group_proxy));
             retained |= kind != Kind::Dummy || g.keep[vertex];
             band.inserted_label_tier |= inserted_between_nodes && kind == Kind::Label;
         }

@@ -519,9 +519,9 @@ fn caption_gaps(
 }
 
 fn aspect_target(options: &Options) -> f64 {
-    match options.packing {
-        PackingPolicy::AspectTargeted { target_ratio }
-        | PackingPolicy::BalancedAspect { target_ratio } => target_ratio,
+    match options.component_packing() {
+        crate::ComponentPacking::Standard(PackingPolicy::AspectTargeted { target_ratio })
+        | crate::ComponentPacking::BalancedAspect { target_ratio } => target_ratio,
         _ => 1.6,
     }
 }
@@ -918,7 +918,9 @@ impl Placer<'_> {
         let limit = [hints.card_columns, hints.boundary_columns]
             .into_iter()
             .zip(present)
-            .filter_map(|(limit, present)| limit.filter(|_| present))
+            .filter_map(|(limit, present)| {
+                limit.filter(|_| present).map(|limit| limit.get() as usize)
+            })
             .fold(count, usize::min)
             .max(1);
         let native = self.insets.profile.is_native();
@@ -1253,7 +1255,10 @@ impl Placer<'_> {
                             &side_items,
                             &[],
                             available,
-                            CardGridOptions::with_column_limits(Some(1), None),
+                            CardGridOptions::with_column_limits(
+                                Some(std::num::NonZeroU32::MIN),
+                                None,
+                            ),
                             work,
                         )?;
                         let top = if native {
@@ -1396,7 +1401,10 @@ pub(super) fn place(
     work: &mut Work<'_>,
 ) -> LayoutResult<Placement> {
     let mut drawing = LayoutOutput {
-        direction: graph.direction,
+        geometry: crate::LayoutGeometry {
+            direction: graph.direction,
+            ..Default::default()
+        },
         ..Default::default()
     };
     if graph.nodes.is_empty() && graph.groups.is_empty() {
@@ -1428,6 +1436,7 @@ pub(super) fn place(
         work.visit(1)?;
         drawing.groups.push(GroupGeometry {
             parent: g.parent,
+            effective_padding: g.padding,
             rect: Rect::default(),
             title_center: None,
             title_struck: false,
@@ -1539,6 +1548,7 @@ pub(super) fn place(
             let insets = scope_insets(id);
             let pad = insets.routing_padding(spec);
             let scope = if let Some(group) = drawing.groups.get_mut(id) {
+                group.effective_padding = pad;
                 group.title_center = if native {
                     boundary_title_center(&graph.groups[id], group.rect)
                 } else {

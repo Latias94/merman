@@ -311,11 +311,8 @@ impl WorkControl for CancelAtFinish {
     fn check(&mut self) -> Result<(), WorkError> {
         Err(WorkError::Interrupted)
     }
-    fn charge(&mut self, _: usize) -> Result<(), WorkError> {
+    fn charge(&mut self, _: u64) -> Result<(), WorkError> {
         Ok(())
-    }
-    fn charge_with_checkpoint(&mut self, units: usize) -> Result<(), WorkError> {
-        self.charge(units)
     }
 }
 

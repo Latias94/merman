@@ -354,7 +354,6 @@ fn claims_swimlane() -> (Graph, Options) {
     options.spacing.node = 50.0;
     options.spacing.rank = 50.0;
     options.compact_ranks = true;
-    options.global_orthogonal = true;
     options.group_policy.inherit_crossed_direction = false;
     (graph, options)
 }
@@ -392,7 +391,10 @@ fn nested_top_entry_clears_the_measured_title_in_both_axes() {
         .find(|stitch| stitch.edge.0 == 2 && stitch.group == GroupId(2))
         .unwrap();
     assert_eq!(stitch.side, Side::Top);
-    assert_eq!(drawing.edges[2].points[stitch.point].y, group.rect.y);
+    assert_eq!(
+        drawing.edges[2].points[stitch.point as usize].y,
+        group.rect.y
+    );
 }
 
 #[test]
@@ -528,12 +530,13 @@ fn fit_width_apron_uses_direct_end_faces_without_inflating_unused_lane_margins()
     let mut options = orthogonal();
     options.compact_ranks = true;
     options.caps.max_dummies = 0;
-    options.width_policy = WidthPolicy::FitWidth {
+    options.width_policy = WidthPolicy::FitWidth(crate::FitWidthOptions {
         max_width: 200.0,
         allow_turn: false,
         turn_breakpoint: 640.0,
         fold_wide_ranks: false,
-    };
+        ..crate::FitWidthOptions::new(200.0)
+    });
     for direction in [Direction::Down, Direction::Up] {
         graph.direction = direction;
         let side = PortSideHint::Side(flow_sides(direction).1);
@@ -628,7 +631,7 @@ fn rank_compaction_keeps_the_shared_minimum_lane_depth() {
         };
         options.compact_ranks = true;
         let drawing = layout(&graph, &options).unwrap();
-        for group in drawing.groups {
+        for group in drawing.geometry.groups {
             let rect = group.rect;
             let span = axes.along(Point {
                 x: rect.width,
@@ -842,12 +845,13 @@ fn cross_lane_explicit_port_hints_are_not_retired_and_preserve_side_and_offset()
             },
             Options {
                 compact_ranks: true,
-                width_policy: crate::WidthPolicy::FitWidth {
+                width_policy: crate::WidthPolicy::FitWidth(crate::FitWidthOptions {
                     max_width: 300.0,
                     allow_turn: false,
                     turn_breakpoint: 0.0,
                     fold_wide_ranks: true,
-                },
+                    ..crate::FitWidthOptions::new(300.0)
+                }),
                 ..orthogonal()
             },
         ] {
@@ -1654,12 +1658,13 @@ fn astra_two_lane_lr_cycle_deferred_reversal_matches_final_node_ranks() {
         },
         Options {
             compact_ranks: true,
-            width_policy: WidthPolicy::FitWidth {
+            width_policy: WidthPolicy::FitWidth(crate::FitWidthOptions {
                 max_width: 420.0,
                 allow_turn: false,
                 turn_breakpoint: 0.0,
                 fold_wide_ranks: false,
-            },
+                ..crate::FitWidthOptions::new(420.0)
+            }),
             ..orthogonal()
         },
     ] {
@@ -1739,12 +1744,13 @@ fn sol_weighted_retired_cross_lane_edge_preserves_target_rank() {
         },
         Options {
             compact_ranks: true,
-            width_policy: WidthPolicy::FitWidth {
+            width_policy: WidthPolicy::FitWidth(crate::FitWidthOptions {
                 max_width: 240.0,
                 allow_turn: false,
                 turn_breakpoint: 0.0,
                 fold_wide_ranks: false,
-            },
+                ..crate::FitWidthOptions::new(240.0)
+            }),
             ..base
         },
     ] {
@@ -1874,12 +1880,13 @@ fn s43_style_fit_width_is_monotone_across_700_1000_and_natural() {
         layout(
             &graph,
             &Options {
-                width_policy: WidthPolicy::FitWidth {
+                width_policy: WidthPolicy::FitWidth(crate::FitWidthOptions {
                     max_width,
                     allow_turn: true,
                     turn_breakpoint: 1200.0,
                     fold_wide_ranks: true,
-                },
+                    ..crate::FitWidthOptions::new(max_width)
+                }),
                 ..base
             },
         )
@@ -1943,12 +1950,13 @@ fn three_lane_td_fit_width_420_never_exceeds_natural() {
     let fitted = layout(
         &graph,
         &Options {
-            width_policy: WidthPolicy::FitWidth {
+            width_policy: WidthPolicy::FitWidth(crate::FitWidthOptions {
                 max_width: 420.0,
                 allow_turn: true,
                 turn_breakpoint: 640.0,
                 fold_wide_ranks: true,
-            },
+                ..crate::FitWidthOptions::new(420.0)
+            }),
             ..base
         },
     )
@@ -2291,14 +2299,14 @@ fn lane_scene_replace_wire_is_atomic_on_error_and_scales_logarithmically() {
     use crate::{WorkControl, WorkError};
 
     struct Meter {
-        used: usize,
-        limit: Option<usize>,
+        used: u64,
+        limit: Option<u64>,
     }
     impl WorkControl for Meter {
         fn check(&mut self) -> Result<(), WorkError> {
             Ok(())
         }
-        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, units: u64) -> Result<(), WorkError> {
             let next = self.used.saturating_add(units);
             if self.limit.is_some_and(|limit| next > limit) {
                 return Err(WorkError::Interrupted);

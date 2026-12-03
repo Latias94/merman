@@ -168,7 +168,7 @@ pub(super) fn assemble(
                     &mut stitches,
                     BorderStitch {
                         edge: EdgeId(index as u32),
-                        point: points.len() - 1,
+                        point: crate::work::count_u32(points.len() - 1)?,
                         group: GroupId((site.owner - hierarchy.node_count) as u32),
                         side: site.side,
                     },

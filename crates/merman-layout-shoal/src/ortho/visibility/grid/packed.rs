@@ -636,8 +636,8 @@ mod tests {
                 self.0 = self.0.checked_sub(1).ok_or(WorkError::Interrupted)?;
                 Ok(())
             }
-            fn charge(&mut self, _: usize) -> Result<(), WorkError> {
-                Ok(())
+            fn charge(&mut self, _: u64) -> Result<(), WorkError> {
+                self.check()
             }
         }
         let mut control = NoopWorkControl;

@@ -10,7 +10,7 @@ use super::{
     containment, face_span, intersects, knot_point, label_box, minimum_pitch, normal, opposite,
     parallel_spacing, shape_box,
 };
-use merman_layout_shoal::OrthogonalSpan;
+use merman_layout_shoal::ortho::OrthogonalSpan;
 
 #[derive(Clone, Copy)]
 pub(super) struct LabelPass(pub(super) [Anchor; 2]);

@@ -1310,7 +1310,12 @@ pub(super) fn straighten_group_contacts(
     options: &Options,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
-    if !graph.nodes.iter().take(rects.len()).any(|n| n.group_proxy) {
+    if !graph
+        .nodes
+        .iter()
+        .take(rects.len())
+        .any(|n| n.solver.group_proxy)
+    {
         return Ok(());
     }
     let pitch = options.spacing.port_pitch;
@@ -1328,7 +1333,7 @@ pub(super) fn straighten_group_contacts(
             else {
                 continue;
             };
-            if !graph.nodes[slot].group_proxy
+            if !graph.nodes[slot].solver.group_proxy
                 || [wires[wi].spec.start_label, wires[wi].spec.end_label][end].is_some()
             {
                 continue;

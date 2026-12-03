@@ -1,4 +1,5 @@
-use merman_layout_shoal::{
+use crate::ComponentPacking;
+use crate::{
     Axis, CyclePolicy, Direction, EdgeGeometry, EdgeSpec, Endpoint, Graph, GroupId, GroupSpec,
     LayoutError, LayoutGeometry, LayoutOutput, LayoutScratch, MarkerMetrics, NodeId, NodeSpec,
     NoopWorkControl, Options, PackingPolicy, Point, PortSideHint, RankConstraint, Rect, RoutePoint,
@@ -279,14 +280,14 @@ fn check_geometry(g: &Graph, options: &Options, drawing: &LayoutOutput) {
     assert_eq!(drawing.edges.len(), g.edges.len());
     assert!(drawing.groups.is_empty());
     assert_eq!(
-        drawing.stats.reversed_edges,
+        drawing.stats.reversed_edges as usize,
         drawing
             .edges
             .iter()
             .filter(|e| e.reversed_for_ranking)
             .count()
     );
-    assert!(drawing.stats.dummy_nodes <= options.caps.max_dummies);
+    assert!(drawing.stats.dummy_nodes as usize <= options.caps.max_dummies);
     let nodes: Vec<_> = drawing
         .nodes
         .iter()
@@ -503,7 +504,7 @@ fn mixed_cycles_count_only_physical_reversals_and_keep_route_occurrences() {
     check_geometry(&g, &options, &drawing);
     assert_eq!(drawing.stats.components, 1);
     assert_eq!(drawing.stats.scc_cyclic_count, 1);
-    assert_eq!(drawing.stats.reversed_edges, 0);
+    assert_eq!(drawing.stats.reversed_edges as usize, 0);
     assert_eq!(drawing.node_ranks, [0, 1, 2]);
     assert_eq!(layout(&g, &options).unwrap(), drawing);
 }
@@ -515,12 +516,13 @@ fn fit_width_turn_preserves_rank_constraints_and_physical_contacts() {
     g.rank_constraints = vec![RankConstraint::new(NodeId(1).into(), NodeId(2).into(), 2)];
     let mut options = Options::default();
     options.capture_node_ranks = true;
-    options.width_policy = WidthPolicy::FitWidth {
+    options.width_policy = WidthPolicy::FitWidth(crate::FitWidthOptions {
         max_width: 240.0,
         allow_turn: true,
         turn_breakpoint: 640.0,
         fold_wide_ranks: false,
-    };
+        ..crate::FitWidthOptions::new(240.0)
+    });
     let drawing = layout(&g, &options).unwrap();
     assert_eq!(drawing.direction, Direction::Down);
     assert_eq!(drawing.node_ranks, [0, 1, 2, 3]);
@@ -543,7 +545,7 @@ fn aspect_and_fit_width_wrap_components_while_strip_follows_the_cross_axis() {
     let mut g = graph(vec![size(side, side); 12], vec![]);
     let mut options = Options::default();
     options.spacing.component = gap;
-    let default_packing = options.packing;
+    let default_packing = options.component_packing();
     for direction in DIRECTIONS {
         g.direction = direction;
         let across = |s: Size| match direction {
@@ -551,6 +553,7 @@ fn aspect_and_fit_width_wrap_components_while_strip_follows_the_cross_axis() {
             Direction::Right | Direction::Left => s.height / s.width,
         };
         options.packing = PackingPolicy::Strip;
+        options.packing_override = None;
         let strip = layout(&g, &options).unwrap();
         check_geometry(&g, &options, &strip);
         let strip_depth = match direction {
@@ -561,14 +564,14 @@ fn aspect_and_fit_width_wrap_components_while_strip_follows_the_cross_axis() {
         let mut square_ratio = 0.0;
         for policy in [
             default_packing,
-            PackingPolicy::AspectTargeted { target_ratio: 1.0 },
-            PackingPolicy::AspectTargeted { target_ratio: 4.0 },
-            PackingPolicy::FitWidth { max_width: width },
+            ComponentPacking::Standard(PackingPolicy::AspectTargeted { target_ratio: 1.0 }),
+            ComponentPacking::Standard(PackingPolicy::AspectTargeted { target_ratio: 4.0 }),
+            ComponentPacking::FitWidth { max_width: width },
         ] {
-            options.packing = policy;
+            options.packing_override = Some(policy);
             let drawing = layout(&g, &options).unwrap();
             check_geometry(&g, &options, &drawing);
-            assert_eq!(drawing.stats.components, g.nodes.len());
+            assert_eq!(drawing.stats.components as usize, g.nodes.len());
             assert!(drawing.bounds.width > side && drawing.bounds.height > side);
             for (index, rect) in drawing.nodes.iter().enumerate() {
                 for other in &drawing.nodes[index + 1..] {
@@ -579,7 +582,7 @@ fn aspect_and_fit_width_wrap_components_while_strip_follows_the_cross_axis() {
                 }
             }
             match policy {
-                PackingPolicy::AspectTargeted { target_ratio } => {
+                ComponentPacking::Standard(PackingPolicy::AspectTargeted { target_ratio }) => {
                     let ratio = across(drawing.bounds);
                     assert!(
                         (ratio / target_ratio).ln().abs()
@@ -591,12 +594,13 @@ fn aspect_and_fit_width_wrap_components_while_strip_follows_the_cross_axis() {
                         assert!(ratio > square_ratio);
                     }
                 }
-                PackingPolicy::FitWidth { max_width } => {
+                ComponentPacking::FitWidth { max_width } => {
                     assert!(drawing.bounds.width <= max_width);
                     assert_eq!(drawing.nodes[0].y, drawing.nodes[1].y);
                     assert!(drawing.nodes[2].y >= drawing.nodes[0].y + side + gap);
                 }
-                PackingPolicy::Strip | PackingPolicy::BalancedAspect { .. } => {
+                ComponentPacking::Standard(PackingPolicy::Strip)
+                | ComponentPacking::BalancedAspect { .. } => {
                     panic!("packing policy outside this fixture")
                 }
             }
@@ -771,7 +775,7 @@ fn cycles_reverse_only_inside_each_scc_and_return_semantic_contacts() {
                 check_geometry(&g, &options, &drawing);
                 assert_eq!(drawing.stats.components, 1);
                 assert_eq!(drawing.stats.scc_cyclic_count, 2);
-                assert_eq!(drawing.stats.reversed_edges, 2);
+                assert_eq!(drawing.stats.reversed_edges as usize, 2);
                 assert!(!drawing.edges[0].reversed_for_ranking);
                 for (forward, back) in [(1, 3), (2, 4)] {
                     assert_ne!(
@@ -808,7 +812,7 @@ fn self_loops_keep_separate_exterior_routes_labels_and_semantic_ends() {
             let drawing = layout(&g, &options).unwrap();
             check_geometry(&g, &options, &drawing);
             assert_eq!(drawing.stats.scc_cyclic_count, 0);
-            assert_eq!(drawing.stats.reversed_edges, 0);
+            assert_eq!(drawing.stats.reversed_edges as usize, 0);
             let owner = BoxExtents::of(drawing.nodes[0]);
             for (index, side) in loops.into_iter().zip([outer, other, outer]) {
                 let route = &drawing.edges[index];
@@ -874,9 +878,9 @@ fn terminal_labels_stay_with_their_semantic_ends_and_clear_all_marker_boxes() {
         };
     }
     let mut options = Options::default();
-    options.packing = PackingPolicy::FitWidth {
+    options.packing_override = Some(ComponentPacking::FitWidth {
         max_width: input.nodes[0].size.width,
-    };
+    });
     options.spacing.rank = 160.0;
     for direction in DIRECTIONS {
         input.direction = direction;
@@ -885,7 +889,7 @@ fn terminal_labels_stay_with_their_semantic_ends_and_clear_all_marker_boxes() {
             let drawing = layout(&input, &options).unwrap();
             check_geometry(&input, &options, &drawing);
             assert_eq!(drawing.stats.components, 2);
-            assert_eq!(drawing.stats.reversed_edges, 1);
+            assert_eq!(drawing.stats.reversed_edges as usize, 1);
             let next_row = drawing.nodes[0].y + drawing.nodes[0].height + options.spacing.component;
             let mut markers = Vec::new();
             let mut labels = Vec::new();
@@ -1020,9 +1024,9 @@ fn invalid_endpoints_and_measurements_report_input_errors() {
 }
 #[derive(Default)]
 struct Meter {
-    total: usize,
-    budget: Option<usize>,
-    denied_total: Option<usize>,
+    total: u64,
+    budget: Option<u64>,
+    denied_total: Option<u64>,
     checks: usize,
     reject_check: Option<usize>,
 }
@@ -1036,7 +1040,7 @@ impl WorkControl for Meter {
             Ok(())
         }
     }
-    fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+    fn charge(&mut self, units: u64) -> Result<(), WorkError> {
         assert!(units > 0);
         let next = self
             .total
@@ -1067,7 +1071,7 @@ fn redundant_rank_constraints_charge_work_and_preserve_geometry_after_retry() {
     g.rank_constraints = vec![RankConstraint::new(NodeId(0).into(), NodeId(1).into(), 1); 512];
     let (expected, full_meter) = measured(&g, &options);
     assert_eq!(expected, baseline);
-    assert!(full_meter.total >= base_meter.total + g.rank_constraints.len());
+    assert!(full_meter.total >= base_meter.total + g.rank_constraints.len() as u64);
 
     let mut scratch = LayoutScratch::default();
     for budget in [base_meter.total, full_meter.total - 1] {
@@ -1263,7 +1267,7 @@ fn ordinary_long_edge_uses_an_interior_channel_and_direct_cap_preserves_its_labe
             let drawing = layout(&g, &options).unwrap();
             check_geometry(&g, &options, &drawing);
             assert_eq!(drawing.stats.direct_fallback_edges, 0);
-            assert_eq!(drawing.stats.dummy_nodes, last - 1);
+            assert_eq!(drawing.stats.dummy_nodes as usize, last - 1);
             let (lo, hi) = drawing
                 .nodes
                 .iter()
@@ -1378,7 +1382,7 @@ fn wide_shared_fans_and_overlapping_long_edges_respect_work_and_expansion_caps()
         check_geometry(&admitted, &options, &drawing);
         assert_eq!(drawing.stats.direct_fallback_edges > 0, needs_fallback);
         let point_count: usize = drawing.edges.iter().map(|route| route.points.len()).sum();
-        assert!(point_count <= meter.total && meter.total <= interactive_work);
+        assert!(point_count as u64 <= meter.total && meter.total <= interactive_work);
 
         let large = build(4096);
         let budget = meter.total;
@@ -1389,7 +1393,7 @@ fn wide_shared_fans_and_overlapping_long_edges_respect_work_and_expansion_caps()
         match layout_with_control(&large, &options, &mut scratch, &mut meter) {
             Ok(drawing) => {
                 assert_eq!(drawing.edges.len(), large.edges.len());
-                assert!(drawing.stats.dummy_nodes <= options.caps.max_dummies);
+                assert!(drawing.stats.dummy_nodes as usize <= options.caps.max_dummies);
                 assert_eq!(drawing.stats.direct_fallback_edges > 0, needs_fallback);
                 for (route, spec) in drawing.edges.iter().zip(&large.edges) {
                     check_terminals(&large, &drawing.nodes, spec, route);
@@ -1479,7 +1483,7 @@ fn caller_can_interrupt_at_admission_during_work_and_before_delivery() {
         assert!(meter.total <= budget);
     }
     let mut overflow = Meter {
-        total: usize::MAX,
+        total: u64::MAX,
         ..Meter::default()
     };
     assert_eq!(
@@ -1625,7 +1629,7 @@ fn normalization_preserves_representable_marker_shafts_or_reports_precision_loss
 
 #[test]
 fn short_and_zero_height_multi_self_loops_separate_cleanly() {
-    use merman_layout_shoal::ShapeContourHint;
+    use crate::ShapeContourHint;
 
     let options = Options::default();
     let marker = MarkerMetrics {
@@ -1874,7 +1878,7 @@ fn explicit_same_side_port_hints_spread_without_stacking() {
 
 #[test]
 fn s63_agentflow_outer_cycle_keeps_user_prompt_at_top_above_planner() {
-    use merman_layout_shoal::{GroupId, GroupSpec};
+    use crate::{GroupId, GroupSpec};
 
     // Mirrors `fixtures/_verification/shoal-stress/mmd/S63_agentflow_dense_parallel_tokyo.mmd`
     // in both agentflow connector ordering (User seq = 8 after cluster vertices) and flowchart

@@ -303,12 +303,12 @@ mod tests {
 
     #[test]
     fn interrupted_merge_keeps_the_old_boxes_and_can_retry() {
-        struct Budget(usize);
+        struct Budget(u64);
         impl WorkControl for Budget {
             fn check(&mut self) -> Result<(), WorkError> {
                 Ok(())
             }
-            fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+            fn charge(&mut self, units: u64) -> Result<(), WorkError> {
                 self.0 = self.0.checked_sub(units).ok_or(WorkError::Interrupted)?;
                 Ok(())
             }
@@ -323,7 +323,7 @@ mod tests {
         }
         let next = square(0.0, 0.0);
         assert_eq!(
-            index.insert(next, &mut Budget(LEAF_SIZE)),
+            index.insert(next, &mut Budget(LEAF_SIZE as u64)),
             Err(WorkError::Interrupted.into())
         );
         assert_eq!(index.any_overlap(next, &mut control), Ok(false));

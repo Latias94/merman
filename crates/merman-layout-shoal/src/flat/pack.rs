@@ -5,8 +5,8 @@ use super::*;
 use crate::geom::Bounds;
 use crate::work::reserved;
 use crate::{
-    EdgeGeometry, Endpoint, LayoutOutput, LayoutStats, PackingPolicy, Point, Rect, Side,
-    WidthPolicy,
+    ComponentPacking, EdgeGeometry, Endpoint, LayoutOutput, LayoutStats, PackingPolicy, Point,
+    Rect, Side, WidthPolicy,
 };
 use std::collections::VecDeque;
 
@@ -186,11 +186,11 @@ impl Tile {
         drawing.transform(graph.direction, Point::default(), Point::default());
         let bounds = drawing.bounds(
             graph,
-            matches!(width_policy, WidthPolicy::FitWidth { .. }),
+            matches!(width_policy, WidthPolicy::FitWidth(_)),
             work,
         )?;
         let mut x_outsets = [0.0_f64; 2];
-        if matches!(width_policy, WidthPolicy::FitWidth { .. })
+        if matches!(width_policy, WidthPolicy::FitWidth(_))
             && !graph.fit_width_node_outsets.is_empty()
         {
             for (&id, rect) in ids.iter().zip(&drawing.nodes) {
@@ -490,9 +490,11 @@ pub(super) fn assemble(
 ) -> LayoutResult<LayoutOutput> {
     let gap = options.spacing.component;
     let horizontal = matches!(graph.direction, Direction::Left | Direction::Right);
-    let (positions, bounds) = match options.packing {
-        PackingPolicy::Strip => shelves(&tiles, gap, f64::INFINITY, horizontal, false, work)?,
-        PackingPolicy::FitWidth { max_width } => {
+    let (positions, bounds) = match options.component_packing() {
+        ComponentPacking::Standard(PackingPolicy::Strip) => {
+            shelves(&tiles, gap, f64::INFINITY, horizontal, false, work)?
+        }
+        ComponentPacking::FitWidth { max_width } => {
             let fit_paint = !graph.fit_width_node_outsets.is_empty();
             let rows = shelves(&tiles, gap, max_width, false, fit_paint, work)?;
             if tiles.len() >= 3
@@ -515,14 +517,14 @@ pub(super) fn assemble(
                 rows
             }
         }
-        PackingPolicy::AspectTargeted { target_ratio } => {
+        ComponentPacking::Standard(PackingPolicy::AspectTargeted { target_ratio }) => {
             let (area, widest) = aspect_measure(&tiles, gap, horizontal, work)?;
             let root = target_ratio.sqrt();
             let limit = (area.sqrt() * root).max(widest);
             let physical = if horizontal { root.recip() } else { root };
             aspect_shelves(&tiles, gap, limit, horizontal, physical, work)?
         }
-        PackingPolicy::BalancedAspect { target_ratio } => {
+        ComponentPacking::BalancedAspect { target_ratio } => {
             balanced_skyline(&tiles, gap, target_ratio, horizontal, work)?
         }
     };
@@ -591,14 +593,16 @@ pub(super) fn assemble(
         routes.push(route);
     }
     Ok(LayoutOutput {
-        nodes,
-        node_ranks,
-        groups: Vec::new(),
-        edges: routes,
-        truncated_routes: Vec::new(),
-        border_stitches: Vec::new(),
-        direction: graph.direction,
-        bounds,
+        geometry: crate::LayoutGeometry {
+            nodes,
+            node_ranks,
+            groups: Vec::new(),
+            edges: routes,
+            truncated_routes: Vec::new(),
+            border_stitches: Vec::new(),
+            direction: graph.direction,
+            bounds,
+        },
         stats,
     })
 }
@@ -665,18 +669,19 @@ mod tests {
                     component: 8.0,
                     ..Default::default()
                 },
-                packing: PackingPolicy::FitWidth {
+                packing_override: Some(ComponentPacking::FitWidth {
                     max_width: inherited_width,
-                },
+                }),
                 ..Default::default()
             };
             let mut fit_width = options;
-            fit_width.width_policy = WidthPolicy::FitWidth {
+            fit_width.width_policy = WidthPolicy::FitWidth(crate::FitWidthOptions {
                 max_width: 44.0,
                 allow_turn: false,
                 turn_breakpoint: 640.0,
                 fold_wide_ranks: false,
-            };
+                ..crate::FitWidthOptions::new(44.0)
+            });
             let fitted = layout(&graph, &fit_width).unwrap();
             assert_eq!(graph.groups[0].packing, None);
             graph.groups[0].packing = Some(PackingPolicy::Strip);
@@ -714,9 +719,9 @@ mod tests {
                 component: 0.0,
                 ..Default::default()
             },
-            packing: PackingPolicy::FitWidth {
+            packing_override: Some(ComponentPacking::FitWidth {
                 max_width: size.width,
-            },
+            }),
             ..Default::default()
         };
         let out = layout(&graph, &options).unwrap();

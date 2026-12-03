@@ -2105,15 +2105,15 @@ mod tests {
     use crate::{NodeId, NoopWorkControl, RoutePoint, Size, WorkControl};
 
     struct Budget {
-        left: usize,
-        used: usize,
+        left: u64,
+        used: u64,
     }
 
     impl WorkControl for Budget {
         fn check(&mut self) -> Result<(), WorkError> {
             Ok(())
         }
-        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, units: u64) -> Result<(), WorkError> {
             self.left = self.left.checked_sub(units).ok_or(WorkError::Interrupted)?;
             self.used += units;
             Ok(())
@@ -2197,7 +2197,7 @@ mod tests {
         let edges = graph.edges.len();
         let sort = edges * (edges.ilog2() as usize + 1);
         let mut budget = Budget {
-            left: sort + 64 * TARGETS as usize,
+            left: sort as u64 + 64 * TARGETS as u64,
             used: 0,
         };
         let x = vec![0.0; vertices];
@@ -2310,7 +2310,7 @@ mod tests {
         let pair_step = |_: f64, _: f64| 12.0;
         let mut out = Vec::new();
         let mut full = Budget {
-            left: usize::MAX,
+            left: u64::MAX,
             used: 0,
         };
         {
@@ -2325,7 +2325,7 @@ mod tests {
         }
         // 28 binary-search iterations over 80 anchors must charge substantially more than O(group).
         assert!(
-            full.used >= 28 * (group.len() + anchors.len()),
+            full.used >= 28 * (group.len() + anchors.len()) as u64,
             "expected binary search metering >= {}, got {}",
             28 * (group.len() + anchors.len()),
             full.used
@@ -2444,7 +2444,7 @@ mod tests {
         let options = Options::default();
 
         let mut full_spread = Budget {
-            left: usize::MAX,
+            left: u64::MAX,
             used: 0,
         };
         let mut ports_full = ports.clone();
@@ -2462,7 +2462,7 @@ mod tests {
             .unwrap();
             work.finish().unwrap();
         }
-        let pair_checks = count * (count - 1) / 2;
+        let pair_checks = count as u64 * (count as u64 - 1) / 2;
         assert!(
             full_spread.used >= pair_checks,
             "expected quadratic pair scan metering >= {pair_checks}, got {}",

@@ -1,7 +1,8 @@
-//! Bounded snapshots of accepted, unpacked editor components.
+//! Bounded snapshots of accepted editor components and their packed orthogonal routes.
 
 use super::{Component, Constraint, Drawing};
-use crate::scratch::{capacity_bytes, retention_weights};
+use crate::orthogonal::Refinement;
+use crate::scratch::{RetainedWeight, capacity_bytes, retention_weights};
 use crate::work::{LayoutResult, Work, reserved};
 use crate::{
     Axis, Direction, EdgeGeometry, EdgeSpec, Graph, LayoutError, LayoutOutput, LayoutStats, NodeId,
@@ -20,6 +21,8 @@ retention_weights! {
     Edge => EDGE_WEIGHT,
     Constraint => CONSTRAINT_WEIGHT,
     RoutePoint => ROUTE_POINT_WEIGHT,
+    Rect => 32,
+    Option<Vec<RoutePoint>> => 24,
 }
 
 #[derive(Default, Debug)]
@@ -28,12 +31,13 @@ pub(crate) struct ComponentCache {
     pending: Entries,
     pending_limit: usize,
     active: bool,
+    replayed_refinement: bool,
 }
 
 impl ComponentCache {
     pub(crate) fn begin(&mut self, limit: usize) {
         // The previous snapshot remains available until the current solve is accepted.
-        self.pending = Entries::default();
+        self.discard_pending();
         self.pending_limit = limit.saturating_sub(self.accepted.bytes());
         self.active = limit > 0;
     }
@@ -45,6 +49,7 @@ impl ComponentCache {
     pub(crate) fn discard_pending(&mut self) {
         self.pause();
         self.pending = Entries::default();
+        self.replayed_refinement = false;
     }
 
     pub(super) fn accepted_unmeasured(&self) -> bool {
@@ -56,8 +61,49 @@ impl ComponentCache {
             entry.capture(output);
         }
         self.pending.rows.sort_unstable_by_key(|entry| entry.key);
+        if self.replayed_refinement {
+            self.pending.refinement = self.accepted.refinement.take();
+        }
         self.accepted = std::mem::take(&mut self.pending);
         self.pause();
+    }
+
+    pub(crate) fn replay_refinement(
+        &mut self,
+        graph: &Graph,
+        output: &LayoutOutput,
+        options: &Options,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<Refinement>> {
+        let Some(snapshot) = &self.accepted.refinement else {
+            return Ok(None);
+        };
+        let replay = work
+            .compare(|work| optional_allocation(snapshot.replay(graph, output, options, work)))?
+            .flatten();
+        self.replayed_refinement = replay.is_some();
+        Ok(replay)
+    }
+
+    pub(crate) fn remember_refinement(
+        &mut self,
+        graph: &Graph,
+        output: &LayoutOutput,
+        options: &Options,
+        refinement: &Refinement,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<()> {
+        let available = self.pending_limit.saturating_sub(self.pending.bytes());
+        if !self.pending.rows.is_empty() && available > 0 {
+            self.pending.refinement = work
+                .compare(|work| {
+                    optional_allocation(RefinementSnapshot::new(
+                        graph, output, options, refinement, available, work,
+                    ))
+                })?
+                .flatten();
+        }
+        Ok(())
     }
 
     pub(crate) fn retained_bytes(&self) -> usize {
@@ -67,6 +113,9 @@ impl ComponentCache {
     pub(crate) fn trim(&mut self, limit: usize) {
         if capacity_bytes(&self.accepted.rows) > limit {
             self.accepted = Entries::default();
+        }
+        if self.accepted.bytes() > limit {
+            self.accepted.refinement = None;
         }
         while self.accepted.bytes() > limit {
             self.accepted.remove_last();
@@ -158,11 +207,14 @@ struct Entries {
     rows: Vec<Entry>,
     bytes: usize,
     unmeasured: bool,
+    refinement: Option<RefinementSnapshot>,
 }
 
 impl Entries {
     fn bytes(&self) -> usize {
-        capacity_bytes(&self.rows).saturating_add(self.bytes)
+        capacity_bytes(&self.rows)
+            .saturating_add(self.bytes)
+            .saturating_add(self.refinement.as_ref().map_or(0, |scene| scene.bytes))
     }
 
     fn remove_last(&mut self) {
@@ -246,6 +298,115 @@ struct Edge {
     geometry: EdgeGeometry,
 }
 
+/// Global routing shares obstacles and prior routes across packed components. Replay requires
+/// the same packed scene, and the local routes remain available for packing and edited scenes.
+#[derive(Debug)]
+struct RefinementSnapshot {
+    bounds: Size,
+    nodes: Vec<Rect>,
+    edges: Vec<Edge>,
+    spacing: f64,
+    grid_limit: usize,
+    refined: Refinement,
+    bytes: usize,
+}
+
+impl RefinementSnapshot {
+    fn new(
+        graph: &Graph,
+        output: &LayoutOutput,
+        options: &Options,
+        refinement: &Refinement,
+        limit: usize,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<Self>> {
+        let mut bytes = output
+            .nodes
+            .len()
+            .saturating_mul(Rect::WEIGHT)
+            .saturating_add(output.edges.len().saturating_mul(EDGE_WEIGHT))
+            .saturating_add(
+                refinement
+                    .changes
+                    .len()
+                    .saturating_mul(Option::<Vec<RoutePoint>>::WEIGHT),
+            );
+        for points in output
+            .edges
+            .iter()
+            .map(|edge| &edge.points)
+            .chain(refinement.changes.iter().flatten())
+        {
+            work.visit(1)?;
+            bytes = bytes.saturating_add(points.len().saturating_mul(ROUTE_POINT_WEIGHT));
+            if bytes > limit {
+                return Ok(None);
+            }
+        }
+
+        work.charge(output.nodes.len() + output.edges.len())?;
+        let mut nodes = reserved(output.nodes.len())?;
+        nodes.extend_from_slice(&output.nodes);
+        let mut edges = reserved(output.edges.len())?;
+        for (&spec, geometry) in graph.edges.iter().zip(&output.edges) {
+            edges.push(Edge {
+                spec,
+                geometry: copy_edge(geometry, work)?,
+            });
+        }
+        let refined = copy_refinement(refinement, work)?;
+        let mut bytes =
+            capacity_bytes(&nodes) + capacity_bytes(&edges) + capacity_bytes(&refined.changes);
+        for points in edges
+            .iter()
+            .map(|edge| &edge.geometry.points)
+            .chain(refined.changes.iter().flatten())
+        {
+            bytes = bytes.saturating_add(capacity_bytes(points));
+        }
+        Ok((bytes <= limit).then_some(Self {
+            bounds: output.bounds,
+            nodes,
+            edges,
+            spacing: options.spacing.edge,
+            grid_limit: options.caps.max_ortho_grid_nodes,
+            refined,
+            bytes,
+        }))
+    }
+
+    fn replay(
+        &self,
+        graph: &Graph,
+        output: &LayoutOutput,
+        options: &Options,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Option<Refinement>> {
+        if self.spacing.to_bits() != options.spacing.edge.to_bits()
+            || self.grid_limit != options.caps.max_ortho_grid_nodes
+            || size_bits(self.bounds) != size_bits(output.bounds)
+            || self.nodes.len() != output.nodes.len()
+            || self.edges.len() != output.edges.len()
+        {
+            return Ok(None);
+        }
+        for (a, b) in self.nodes.iter().zip(&output.nodes) {
+            work.visit(1)?;
+            let bits = |r: &Rect| [r.x, r.y, r.width, r.height].map(f64::to_bits);
+            if bits(a) != bits(b) {
+                return Ok(None);
+            }
+        }
+        for ((saved, spec), geometry) in self.edges.iter().zip(&graph.edges).zip(&output.edges) {
+            work.visit(1)?;
+            if !same_edge(saved.spec, *spec) || !same_route(&saved.geometry, geometry, work)? {
+                return Ok(None);
+            }
+        }
+        copy_refinement(&self.refined, work).map(Some)
+    }
+}
+
 impl Entry {
     fn new(
         c: &Component,
@@ -281,7 +442,7 @@ impl Entry {
         let mut nodes = reserved(n)?;
         for (i, &output_id) in c.ids.iter().enumerate() {
             work.visit(3)?;
-            let Some(incident_signature) = c.nodes[i].current_incident_signature else {
+            let Some(incident_signature) = c.nodes[i].solver.current_incident_signature else {
                 return Ok(None);
             };
             nodes.push(Node {
@@ -402,8 +563,9 @@ impl Entry {
             spec.seq = old.spec.seq;
             if !same_declaration
                 || spec != old.spec
+                || spec.solver != old.spec.solver
                 || node_bits(spec) != node_bits(old.spec)
-                || node.current_incident_signature != Some(old.incident_signature)
+                || node.solver.current_incident_signature != Some(old.incident_signature)
                 || !node
                     .position_hint_in(self.direction, old.rank)
                     .is_some_and(|(_, unchanged)| unchanged)
@@ -471,7 +633,7 @@ fn node_spec(mut spec: NodeSpec) -> NodeSpec {
     spec.order_hint = None;
     spec.order_hint_direction = None;
     spec.position_hint = None;
-    spec.current_incident_signature = None;
+    spec.solver.current_incident_signature = None;
     spec
 }
 
@@ -479,10 +641,16 @@ fn size_bits(size: Size) -> [u64; 2] {
     [size.width.to_bits(), size.height.to_bits()]
 }
 
-fn node_bits(node: NodeSpec) -> ([u64; 2], [Option<u64>; 3]) {
+fn node_bits(node: NodeSpec) -> ([u64; 2], [Option<u64>; 4]) {
     (
         size_bits(node.size),
-        [node.port_span, node.perpendicular_port_span, node.anchor_y].map(|v| v.map(f64::to_bits)),
+        [
+            node.port_span,
+            node.perpendicular_port_span,
+            node.anchor_y,
+            node.solver.internal_cross_key,
+        ]
+        .map(|v| v.map(f64::to_bits)),
     )
 }
 
@@ -518,18 +686,62 @@ fn same_edge(a: EdgeSpec, b: EdgeSpec) -> bool {
     a == b
         && labels(a) == labels(b)
         && markers(a) == markers(b)
+        && a.shaft_width.to_bits() == b.shaft_width.to_bits()
+        && a.raw_marker_runways().map(f64::to_bits) == b.raw_marker_runways().map(f64::to_bits)
+        && a.weight.to_bits() == b.weight.to_bits()
         && offset(a.source_port) == offset(b.source_port)
         && offset(a.target_port) == offset(b.target_port)
 }
 
-fn copy_edge(edge: &EdgeGeometry, work: &mut Work<'_>) -> LayoutResult<EdgeGeometry> {
-    work.charge(edge.points.len())?;
-    let mut points = reserved(edge.points.len())?;
-    for chunk in edge.points.chunks(128) {
+fn same_route(a: &EdgeGeometry, b: &EdgeGeometry, work: &mut Work<'_>) -> LayoutResult<bool> {
+    let labels = |e: &EdgeGeometry| {
+        [e.label_center, e.start_label_center, e.end_label_center]
+            .map(|p| p.map(|p| [p.x.to_bits(), p.y.to_bits()]))
+    };
+    if a.ports != b.ports
+        || a.shared_bus != b.shared_bus
+        || labels(a) != labels(b)
+        || a.points.len() != b.points.len()
+    {
+        return Ok(false);
+    }
+    work.charge(a.points.len())?;
+    Ok(a.points.iter().zip(&b.points).all(|(a, b)| {
+        a.axis == b.axis
+            && a.kind == b.kind
+            && a.x.to_bits() == b.x.to_bits()
+            && a.y.to_bits() == b.y.to_bits()
+    }))
+}
+
+fn copy_refinement(refinement: &Refinement, work: &mut Work<'_>) -> LayoutResult<Refinement> {
+    work.charge(refinement.changes.len())?;
+    let mut changes = reserved(refinement.changes.len())?;
+    for change in &refinement.changes {
+        let points = change.as_ref().map(|p| copy_points(p, work)).transpose()?;
+        changes.push(points);
+    }
+    Ok(Refinement {
+        changes,
+        crossings: refinement.crossings,
+    })
+}
+
+fn copy_points(route: &[RoutePoint], work: &mut Work<'_>) -> LayoutResult<Vec<RoutePoint>> {
+    work.charge(route.len())?;
+    let mut points = reserved(route.len())?;
+    for chunk in route.chunks(128) {
         work.check()?;
         points.extend_from_slice(chunk);
     }
-    Ok(EdgeGeometry { points, ..*edge })
+    Ok(points)
+}
+
+fn copy_edge(edge: &EdgeGeometry, work: &mut Work<'_>) -> LayoutResult<EdgeGeometry> {
+    Ok(EdgeGeometry {
+        points: copy_points(&edge.points, work)?,
+        ..*edge
+    })
 }
 
 #[cfg(test)]
@@ -541,19 +753,19 @@ mod tests {
     };
 
     #[derive(Default)]
-    struct Meter(usize);
+    struct Meter(u64);
 
     impl WorkControl for Meter {
         fn check(&mut self) -> Result<(), WorkError> {
             Ok(())
         }
 
-        fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+        fn charge(&mut self, units: u64) -> Result<(), WorkError> {
             self.0 += units;
             Ok(())
         }
 
-        fn try_charge_optional(&mut self, units: usize, _: usize) -> Result<bool, WorkError> {
+        fn try_charge_optional(&mut self, units: u64, _: u64) -> Result<bool, WorkError> {
             self.charge(units)?;
             Ok(true)
         }
@@ -634,7 +846,7 @@ mod tests {
                     Axis::Horizontal => center.y,
                 },
             });
-            let sig = node.current_incident_signature;
+            let sig = node.solver.current_incident_signature;
             node.set_position_hint(
                 PositionHint {
                     center: Point {
@@ -650,6 +862,65 @@ mod tests {
                 sig,
             );
         }
+    }
+
+    #[test]
+    fn unchanged_orthogonal_scene_replays_the_accepted_routes() {
+        let mut graph = measured_graph(Direction::Down);
+        let options = Options {
+            routing: crate::RoutingStyle::Orthogonal,
+            ..options()
+        };
+        let mut scratch = LayoutScratch::default();
+        let refined =
+            layout_with_control(&graph, &options, &mut scratch, &mut Meter::default()).unwrap();
+        let mut layered = options;
+        layered.caps.max_ortho_grid_nodes = 0;
+        assert_ne!(refined.edges, layout(&graph, &layered).unwrap().edges);
+        assert!(
+            scratch
+                .frame()
+                .expanded
+                .component_cache
+                .accepted
+                .refinement
+                .is_some()
+        );
+        restore(&mut graph, &refined, &[0, 1], 0);
+        restore(&mut graph, &refined, &[2, 3, 4], 0);
+
+        let mut replay_work = Meter::default();
+        let replay = layout_with_control(&graph, &options, &mut scratch, &mut replay_work).unwrap();
+        assert_eq!(replay, refined);
+        let snapshot = scratch
+            .frame()
+            .expanded
+            .component_cache
+            .accepted
+            .refinement
+            .take()
+            .unwrap();
+        let mut reroute_work = Meter::default();
+        let rerouted =
+            layout_with_control(&graph, &options, &mut scratch, &mut reroute_work).unwrap();
+        assert_eq!(rerouted, layout(&graph, &layered).unwrap());
+        assert!(replay_work.0 < reroute_work.0);
+
+        // Added bodies can disable the global pass while the original components still match.
+        scratch.frame().expanded.component_cache.accepted.refinement = Some(snapshot);
+        graph.nodes.resize(513, NodeSpec::new(Size::default(), 5));
+        let over_limit =
+            layout_with_control(&graph, &options, &mut scratch, &mut Meter::default()).unwrap();
+        assert_eq!(over_limit, layout(&graph, &layered).unwrap());
+        assert!(
+            scratch
+                .frame()
+                .expanded
+                .component_cache
+                .accepted
+                .refinement
+                .is_none()
+        );
     }
 
     #[test]
@@ -1013,12 +1284,12 @@ mod tests {
 
         // An interrupted Geometry solve must discard its unmeasured pending state without
         // tainting the accepted measured snapshot.
-        struct FailAfter(usize);
+        struct FailAfter(u64);
         impl WorkControl for FailAfter {
             fn check(&mut self) -> Result<(), WorkError> {
                 Ok(())
             }
-            fn charge(&mut self, units: usize) -> Result<(), WorkError> {
+            fn charge(&mut self, units: u64) -> Result<(), WorkError> {
                 if units >= self.0 {
                     self.0 = 0;
                     return Err(WorkError::Interrupted);

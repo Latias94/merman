@@ -33,7 +33,7 @@ pub enum Endpoint {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BorderStitch {
     pub edge: usize,
-    pub point: usize,
+    pub point: u32,
     pub group: u32,
     pub side: Side,
 }

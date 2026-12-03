@@ -157,7 +157,8 @@ mod tests {
                 Ok(())
             }
 
-            fn charge(&mut self, _units: usize) -> Result<(), WorkError> {
+            fn charge(&mut self, _units: u64) -> Result<(), WorkError> {
+                self.check()?;
                 self.0 -= 1;
                 Ok(())
             }

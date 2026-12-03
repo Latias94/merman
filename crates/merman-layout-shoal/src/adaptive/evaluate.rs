@@ -1,24 +1,27 @@
 //! Solve, replay, and compare width candidates using measured paint extents.
 
 use super::candidates::{WidthTrial, tighten_groups};
-use super::turn::{copy_graph, turn_down};
+use super::turn::copy_graph;
 use super::widths::{ContentBudget, PaintedWidth, painted_width};
 use crate::compound::{self, CandidateWidth, Topology};
 use crate::flat::{self, Expanded};
 use crate::work::{LayoutResult, Work};
 use crate::{
-    Graph, LayoutDetail, LayoutError, LayoutOutput, Options, PackingPolicy, Solved, WidthPolicy,
+    ComponentPacking, Graph, LayoutDetail, LayoutError, LayoutOutput, Options, Solved, WidthPolicy,
 };
+use std::borrow::Cow;
 
 impl WidthTrial {
     pub(super) fn classify<T>(
         self,
-        packing: PackingPolicy,
+        packing: ComponentPacking,
         result: LayoutResult<T>,
     ) -> LayoutResult<T> {
         match result {
             Err(compound::GROUP_PORT_OUTSIDE_FACE)
-                if self.tight_groups || self.turned || self.options.packing != packing =>
+                if self.tight_groups
+                    || self.turned
+                    || self.options.component_packing() != packing =>
             {
                 Err(LayoutError::Unroutable(
                     "adapted group face cannot fit its fixed port",
@@ -28,18 +31,12 @@ impl WidthTrial {
         }
     }
 
-    pub(crate) fn replay(
+    fn replay(
         self,
-        graph: &mut Graph,
+        graph: &Graph,
         expanded: &mut Expanded,
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<Solved>> {
-        if self.turned {
-            turn_down(graph, &self.options, work)?;
-        }
-        if self.tight_groups {
-            tighten_groups(graph, work)?;
-        }
         if let Some(max_width) = self.fold_at {
             flat::fold(
                 graph,
@@ -55,22 +52,6 @@ impl WidthTrial {
                 crate::solve(graph, &self.options, expanded, LayoutDetail::Geometry, work)?;
             Ok(Some(output))
         }
-    }
-
-    pub(crate) fn refine_lanes(
-        self,
-        graph: &Graph,
-        drawing: &mut Solved,
-        work: &mut Work<'_>,
-    ) -> LayoutResult<()> {
-        crate::orthogonal::refine_with(graph, drawing, &self.options, work, |trial| {
-            if !self.turned {
-                return Ok(None);
-            }
-            let mut turned = copy_graph(graph, trial)?;
-            turn_down(&mut turned, &self.options, trial)?;
-            Ok(Some(turned))
-        })
     }
 }
 
@@ -143,14 +124,14 @@ impl WidthDrawing {
 
 pub(super) struct TrialInputs<'a> {
     pub(super) original: &'a Graph,
-    packing: PackingPolicy,
+    packing: ComponentPacking,
     pub(super) turned: Option<Graph>,
     pub(super) compact: [Option<Graph>; 2],
     topologies: [Option<Topology>; 2],
 }
 
 impl<'a> TrialInputs<'a> {
-    pub(super) fn new(graph: &'a Graph, packing: PackingPolicy) -> Self {
+    pub(super) fn new(graph: &'a Graph, packing: ComponentPacking) -> Self {
         Self {
             original: graph,
             packing,
@@ -177,6 +158,20 @@ impl<'a> TrialInputs<'a> {
                 .expect("tight trial has a tightened graph")
         } else {
             self.original_axis(trial.turned)
+        }
+    }
+
+    pub(super) fn into_graph(mut self, trial: WidthTrial) -> Cow<'a, Graph> {
+        if trial.tight_groups {
+            Cow::Owned(
+                self.compact[usize::from(trial.turned)]
+                    .take()
+                    .expect("tight trial graph"),
+            )
+        } else if trial.turned {
+            Cow::Owned(self.turned.expect("turned trial graph"))
+        } else {
+            Cow::Borrowed(self.original)
         }
     }
 
@@ -381,7 +376,7 @@ impl CandidatePool {
     }
 }
 
-/// Compare the chosen geometry against a replay without editor hints.
+/// Compare drawings on the same measured graph, including the selected width adaptations.
 pub(crate) fn editor_reference(
     graph: &Graph,
     options: &Options,
@@ -400,10 +395,10 @@ pub(crate) fn editor_reference(
             work.visit(1)?;
             node.order_hint = None;
             node.position_hint = None;
-            node.current_incident_signature = None;
+            node.solver.current_incident_signature = None;
         }
         let mut candidate = match width_trial {
-            Some(trial) => trial.replay(&mut reference, expanded, work),
+            Some(trial) => trial.replay(&reference, expanded, work),
             None => {
                 crate::solve(&reference, options, expanded, LayoutDetail::Geometry, work).map(Some)
             }
@@ -422,7 +417,9 @@ pub(crate) fn editor_reference(
         Ok(Some(Some(reference)))
             if crate::improves_crossings(&reference.output.stats, &current.output.stats) =>
         {
-            if let WidthPolicy::FitWidth { max_width, .. } = options.width_policy {
+            if let WidthPolicy::FitWidth(crate::FitWidthOptions { max_width, .. }) =
+                options.width_policy
+            {
                 let budget = ContentBudget::new(max_width);
                 let width = painted_width(graph, &reference.output, work)?;
                 let current = painted_width(graph, &current.output, work)?;

@@ -18,7 +18,7 @@ fn fixed_graph(direction: Direction, lanes: &[(f64, f64, bool)]) -> Graph {
             },
             seq,
         );
-        node.group_proxy = true;
+        node.solver.group_proxy = true;
         graph.nodes.push(node);
     }
     for &(from, to, reverse) in lanes {
@@ -77,7 +77,7 @@ fn separated_proxy_lanes_remain_straight_for_parallel_and_antiparallel_semantic_
         ] {
             let mut graph = fixed_graph(direction, &[(-23., -23., false), (23., 23., reverse)]);
             if proxies != 2 {
-                graph.nodes[proxies].group_proxy = false;
+                graph.nodes[proxies].solver.group_proxy = false;
                 assert_eq!(expanded(&graph).layers.len(), 2);
             }
             for cycle_policy in [CyclePolicy::SccGreedyFas, CyclePolicy::SccDfs] {
@@ -143,8 +143,8 @@ fn any_shared_reversed_close_unheld_or_labeled_lane_keeps_the_parallel_tier() {
     });
     assert_eq!(expanded(&graph).layers.len(), 3);
     let mut graph = template();
-    graph.nodes[0].group_proxy = false;
-    graph.nodes[1].group_proxy = false;
+    graph.nodes[0].solver.group_proxy = false;
+    graph.nodes[1].solver.group_proxy = false;
     assert_eq!(expanded(&graph).layers.len(), 3);
     let mut graph = template();
     graph.edges[0].min_rank_span = 4;
