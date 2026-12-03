@@ -8,6 +8,8 @@ import { createEditorSession, editorDiagnostics } from "../src/runtime-editor.js
 import { createRenderSession } from "../src/runtime-render-session.js";
 import {
   createBrowserTextMeasurementSession,
+  drawListJson,
+  drawListJsonWithTextMeasurer,
   exportThemePreset,
   layoutJsonWithTextMeasurer,
   parseJson,
@@ -348,6 +350,15 @@ void rendererOnlyEditorLimit;
 // Prepared redraws retain parse configuration and can select a theme per output.
 import type { BrowserPreparedSource, PreparedSourceOutputOptions, HostTextMeasurerPreparedSourceOutputOptions } from "../src/public-types.js";
 declare const preparedSource: BrowserPreparedSource;
+drawListJson("flowchart LR\nA --> B", { draw_list: { expand_markers: true } });
+drawListJsonWithTextMeasurer("flowchart LR\nA --> B", () => undefined, { drawList: { expandMarkers: true } });
+createRenderSession().drawListJson("flowchart LR\nA --> B", { drawList: { expandMarkers: false } });
+preparedSource.drawListJson({ drawList: { expandMarkers: true } });
+preparedSource.drawListJsonWithTextMeasurer(() => undefined, { draw_list: { expand_markers: true } });
+// @ts-expect-error Use only one spelling for the DrawList option group.
+preparedSource.drawListJson({ drawList: {}, draw_list: {} });
+// @ts-expect-error Marker expansion takes a boolean.
+preparedSource.drawListJson({ drawList: { expandMarkers: "true" } });
 preparedSource.renderSvg({ layout: { container_width: 480 }, background: "#F7F3E8", resources, timeout_ms: 100 });
 preparedSource.renderSvgWithTextMeasurer(() => undefined, { svg: { diagram_id: "retained" } });
 const preparedOutput: PreparedSourceOutputOptions = { layout: { container_width: 640 } };

@@ -59,16 +59,14 @@ const STATIC_SVG_OPTION_GROUP_IDS = BINDING_OPTION_GROUP_SPECS
     (spec) =>
       spec.always_available ||
       spec.requires_svg_pipeline ||
-      spec.any_capability_ids.some((id) =>
-        ["layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"].includes(id)
-      ),
+      spec.any_capability_ids.some((id) => NODE_WIRE_CONTRACT.artifact.capability_ids.includes(id)),
   )
   .map((spec) => spec.id);
 const STATIC_SVG_METADATA_IDS = METADATA_SPECS
   .filter(
     (spec) =>
       spec.required_capability_id === null ||
-      ["layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"].includes(
+      NODE_WIRE_CONTRACT.artifact.capability_ids.includes(
         spec.required_capability_id,
       ),
   )
@@ -184,7 +182,7 @@ const CAPABILITY_RECIPE = {
   capability_recipe: {
     descriptor: "capabilities/feature-surface-v1.json",
     target: "native",
-    capabilities: ["layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"],
+    capabilities: NODE_WIRE_CONTRACT.artifact.capability_ids,
   },
 };
 const CAPABILITY_RECIPE_DIGEST = digestJson(CAPABILITY_RECIPE);
@@ -210,8 +208,8 @@ const RUNTIME_CATALOG = {
     };
   }),
   capabilities: {
-    capability_ids: ["layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"],
-    output_ids: ["svg"],
+    capability_ids: CANDIDATE_RUNTIME_CONTRACT.capabilityIds,
+    output_ids: CANDIDATE_RUNTIME_CONTRACT.outputIds,
     operation_ids: CANDIDATE_RUNTIME_CONTRACT.operationIds,
     system_adapter_ids: [],
     text_measurement: {
@@ -219,12 +217,7 @@ const RUNTIME_CATALOG = {
       provider_ids: ["deterministic"],
     },
   },
-  output_contracts: [{
-    id: "svg",
-    media_type: "image/svg+xml",
-    system_fonts: null,
-    embedded_images: null,
-  }],
+  output_contracts: NODE_WIRE_CONTRACT.artifact.output_contracts,
   registry: { diagram_family_count: 35, diagram_families: [...DIAGRAM_FAMILIES] },
   resources: {
     general_binding_default_profile: "interactive",
@@ -236,7 +229,7 @@ const RUNTIME_CATALOG = {
       overridable: true,
       hard_cap: false,
       minimum_value: 1,
-      operation_ids: ["layout-json", "semantic-json", "svg", "svg-plan-json"],
+      operation_ids: ["draw-list-json", "layout-json", "semantic-json", "svg", "svg-plan-json"],
     }],
     profiles: [
       {
@@ -1136,6 +1129,7 @@ test("a build receipt is bound to the exact measured artifact", (context) => {
       diagram_families: DIAGRAM_FAMILIES,
       features: [
         "all-diagrams",
+        "draw-list",
         "layout-cytoscape",
         "layout-dagre",
         "layout-elk",

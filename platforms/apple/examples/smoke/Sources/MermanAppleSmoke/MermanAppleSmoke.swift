@@ -12,7 +12,7 @@ struct MermanAppleSmoke {
         let catalog = try JSONSerialization.jsonObject(with: catalogData) as? [String: Any]
         let capabilities = catalog?["capabilities"] as? [String: Any]
         let capabilityIds = Set(capabilities?["capability_ids"] as? [String] ?? [])
-        guard capabilityIds.isSuperset(of: ["svg", "math", "layout-elk"]),
+        guard capabilityIds.isSuperset(of: ["svg", "draw-list", "math", "layout-elk"]),
               capabilityIds.isDisjoint(with: ["png", "jpeg", "pdf"]) else {
             throw SmokeError.failed("recommended Apple SVG capabilities drifted")
         }
@@ -28,6 +28,30 @@ struct MermanAppleSmoke {
               !mathematicalSvg.contains(#"data-merman-math-native="unavailable""#),
               !mathematicalSvg.contains("<foreignObject") else {
             throw SmokeError.failed("interactive mathematical SVG smoke failed")
+        }
+        let drawListSource = """
+            ---
+            config:
+              layout: dagre
+              look: classic
+              htmlLabels: false
+              flowchart:
+                htmlLabels: false
+                curve: linear
+            ---
+            flowchart LR
+            Alpha --> Beta
+            """
+        let drawList = try client.drawListJson(source: drawListSource, optionsJson: nil)
+        let diagram = try JSONSerialization.jsonObject(with: Data(drawList.utf8)) as? [String: Any]
+        let markerOptions = #"{"draw_list":{"expand_markers":true}}"#
+        let expanded = try mathematicalEngine.drawListJson(source: drawListSource, optionsJson: markerOptions)
+        let expandedDiagram = try JSONSerialization.jsonObject(with: Data(expanded.utf8)) as? [String: Any]
+        guard diagram?["schemaVersion"] as? Int == 1,
+              let markers = diagram?["markers"] as? [Any], !markers.isEmpty,
+              (expandedDiagram?["markers"] as? [Any])?.isEmpty == true,
+              try client.drawListJson(source: drawListSource, optionsJson: markerOptions) == expanded else {
+            throw SmokeError.failed("DrawList marker expansion smoke failed")
         }
         try mathematicalEngine.close()
         let iconPack = MermanIconPack(

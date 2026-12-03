@@ -657,6 +657,8 @@ public protocol MermanProtocol: AnyObject, Sendable {
 
     func diagramFamilyCapabilities()  -> [MermanDiagramFamilyCapability]
 
+    func drawListJson(source: String, optionsJson: String?) throws  -> String
+
     func edgeGeometryJson(source: String, optionsJson: String?) throws  -> String
 
     /**
@@ -862,6 +864,17 @@ open func diagramFamilyCapabilities() -> [MermanDiagramFamilyCapability]  {
         uniffiCallStatus in
     uniffi_merman_uniffi_fn_method_merman_diagram_family_capabilities(
             self.uniffiCloneHandle(),uniffiCallStatus
+    )
+})
+}
+
+open func drawListJson(source: String, optionsJson: String?)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeMermanError_lift) {
+        uniffiCallStatus in
+    uniffi_merman_uniffi_fn_method_merman_draw_list_json(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(source),
+        FfiConverterOptionString.lower(optionsJson),uniffiCallStatus
     )
 })
 }
@@ -1200,6 +1213,8 @@ public protocol MermanEngineProtocol: AnyObject, Sendable {
      */
     func close() throws
 
+    func drawListJson(source: String, optionsJson: String?) throws  -> String
+
     func edgeGeometryJson(source: String, optionsJson: String?) throws  -> String
 
     /**
@@ -1375,6 +1390,17 @@ open func close()throws   {try rustCallWithError(FfiConverterTypeMermanError_lif
             self.uniffiCloneHandle(),uniffiCallStatus
     )
 }
+}
+
+open func drawListJson(source: String, optionsJson: String?)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeMermanError_lift) {
+        uniffiCallStatus in
+    uniffi_merman_uniffi_fn_method_mermanengine_draw_list_json(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(source),
+        FfiConverterOptionString.lower(optionsJson),uniffiCallStatus
+    )
+})
 }
 
 open func edgeGeometryJson(source: String, optionsJson: String?)throws  -> String  {
@@ -5667,6 +5693,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_merman_uniffi_checksum_method_merman_diagram_family_capabilities() != 24556) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_merman_uniffi_checksum_method_merman_draw_list_json() != 10239) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_merman_uniffi_checksum_method_merman_edge_geometry_json() != 25877) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -5749,6 +5778,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_merman_uniffi_checksum_method_mermanengine_close() != 63246) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_merman_uniffi_checksum_method_mermanengine_draw_list_json() != 23043) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_merman_uniffi_checksum_method_mermanengine_edge_geometry_json() != 8404) {

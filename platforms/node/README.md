@@ -89,6 +89,14 @@ labels. It does not
 provide browser `Document` or owner-document admission APIs; use `@mermanjs/web*` for browser DOM
 mounting.
 
+## DrawList JSON
+
+Both transports expose `drawListJson(source, { options })` and `drawListJsonSync(source, { options })`.
+Use `options: { draw_list: { expand_markers: true } }` to bake endpoint markers into paths.
+`executeOperation({ operationId: "draw-list-json", source, options })` and its synchronous
+counterpart also return operation metadata. See the supported diagrams and required settings in
+[Draw List Options](../../docs/bindings/OPTIONS_JSON.md#draw-list-options).
+
 The native package supports macOS arm64/x64, Linux arm64/x64 glibc/musl, and Windows x64 MSVC.
 Both Node transports include deterministic SVG with math plus Cytoscape and ELK layouts. Binary
 export, analysis, ASCII, text-measurement callbacks, browser fallback, and runtime downloads remain

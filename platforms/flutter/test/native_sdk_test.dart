@@ -13,6 +13,14 @@ import 'package:merman/src/merman_ffi.dart'
 import 'package:test/test.dart';
 
 void main() {
+  test('DrawList projects ABI operation code 20', () {
+    expect(MermanOperation.fromNativeCode(20), MermanOperation.drawListJson);
+    expect(
+      MermanOperation.fromOperationId('draw-list-json'),
+      MermanOperation.drawListJson,
+    );
+  });
+
   test('negative timeouts fail even below one millisecond', () {
     for (final micros in [-1, -999, -1000]) {
       expect(
@@ -217,6 +225,41 @@ void main() {
     'native ABI v4',
     () {
       const source = 'flowchart LR\nA[Hello] --> B[World]';
+
+      test('both clients render DrawList JSON and expand markers', () {
+        final client = Merman.openPath(library!);
+        final engine = MermanEngine.openPath(library);
+        addTearDown(engine.close);
+        const drawListSource = '''---
+config:
+  layout: dagre
+  look: classic
+  htmlLabels: false
+  flowchart:
+    htmlLabels: false
+    curve: linear
+---
+flowchart LR
+Alpha --> Beta''';
+        const markerOptions = '{"draw_list":{"expand_markers":true}}';
+        final drawList =
+            jsonDecode(client.drawListJson(drawListSource))
+                as Map<String, Object?>;
+        expect(drawList['schemaVersion'], 1);
+        expect(drawList['markers'], isNotEmpty);
+        final expanded = client.drawListJson(
+          drawListSource,
+          optionsJson: markerOptions,
+        );
+        expect(
+          engine.drawListJson(drawListSource, optionsJson: markerOptions),
+          expanded,
+        );
+        expect(
+          (jsonDecode(expanded) as Map<String, Object?>)['markers'],
+          isEmpty,
+        );
+      });
 
       test('engine and control are finalizable and explicitly close once', () {
         final client = Merman.openPath(library!);

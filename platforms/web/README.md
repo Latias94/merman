@@ -141,14 +141,19 @@ prepared theme and can override it through `PreparedSourceOutputOptions.theme`. 
 fresh cancellation, deadline and resource admission. Layout options retain each diagram family's
 documented meaning.
 
-Use `renderSvgResult()` on the snapshot for execution metadata, or `edgeGeometryJson()` for
-edge geometry. All four output methods have `WithTextMeasurer` variants that accept the measurer
-for that call. Keep `environment.text_measurement` omitted when selecting a host measurer;
-this restriction also applies to defaults supplied during preparation.
+Use `renderSvgResult()` on the snapshot for execution metadata, `edgeGeometryJson()` for edge
+geometry, or `drawListJson()` for compact DrawList JSON. All output methods have
+`WithTextMeasurer` variants that accept the measurer for that call. Omit
+`environment.text_measurement` from both output and preparation options when selecting a host measurer.
 The wrapper stays bound to its creating WASM runtime. Dispose is idempotent and
 invalidates the wrapper immediately; disposal inside a measurement callback frees Rust data after
 the active call returns. Calls after disposal fail explicitly. Semantic JSON is an export, not a
 serialized snapshot format. Analysis, editor and ASCII packages do not expose `prepareSource()`.
+
+The full and render packages also expose `drawListJson()` as a one-shot function and a render
+session method. Pass `{ drawList: { expandMarkers: true } }` or the wire option
+`{ draw_list: { expand_markers: true } }` to bake endpoint markers into paths. See the supported
+diagrams and required settings in [Draw List Options](../../docs/bindings/OPTIONS_JSON.md#draw-list-options).
 
 ## Maintain a mounted diagram
 

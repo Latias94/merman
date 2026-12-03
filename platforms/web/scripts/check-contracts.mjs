@@ -114,6 +114,11 @@ const requiredRuntimeBindings = [
   ...canonicalOperationFacades,
 ];
 
+const retainedRenderMethods = [
+  "renderSvg", "renderSvgResult", "layoutJson", "drawListJson", "edgeGeometryJson",
+  "renderSvgWithTextMeasurer", "renderSvgResultWithTextMeasurer", "layoutJsonWithTextMeasurer",
+  "drawListJsonWithTextMeasurer", "edgeGeometryJsonWithTextMeasurer",
+];
 const requiredTypeProperties = new Map([
   [
     "BrowserEditorSession",
@@ -136,8 +141,10 @@ const requiredTypeProperties = new Map([
     ],
   ],
   ["BrowserTextMeasurementSession", ["measure", "dispose"]],
-  ["BrowserRenderSession", ["renderSvg", "renderSvgResult", "layoutJson", "edgeGeometryJson", "renderSvgWithTextMeasurer", "renderSvgResultWithTextMeasurer", "layoutJsonWithTextMeasurer", "edgeGeometryJsonWithTextMeasurer", "dispose"]],
-  ["BrowserPreparedSource", ["renderSvg", "renderSvgResult", "layoutJson", "edgeGeometryJson", "renderSvgWithTextMeasurer", "renderSvgResultWithTextMeasurer", "layoutJsonWithTextMeasurer", "edgeGeometryJsonWithTextMeasurer", "dispose"]],
+  ["BrowserRenderSession", [...retainedRenderMethods, "dispose"]],
+  ["BrowserPreparedSource", [...retainedRenderMethods, "dispose"]],
+  ["DrawListBindingOptions", ["drawList", "draw_list"]],
+  ["PreparedSourceDrawListOptions", ["drawList", "draw_list"]],
   ["ResourceOptions", ["profile", "limits"]],
   ["EditorResourceOptions", ["profile", "limits"]],
   [
@@ -264,11 +271,11 @@ const requiredTypePropertyAnnotations = [
 let failed = false;
 failed ||= reportMissing(
   "check-contracts: wasm-bindgen RenderSession is missing scoped outputs",
-  ["renderSvg", "renderSvgResult", "layoutJson", "edgeGeometryJson", "renderSvgWithTextMeasurer", "renderSvgResultWithTextMeasurer", "layoutJsonWithTextMeasurer", "edgeGeometryJsonWithTextMeasurer", "free"].filter(name => !rawRenderSessionProperties.has(name)),
+  [...retainedRenderMethods, "free"].filter(name => !rawRenderSessionProperties.has(name)),
 );
 failed ||= reportMissing(
   "check-contracts: wasm-bindgen PreparedSource is missing retained outputs",
-  ["renderSvg", "renderSvgResult", "layoutJson", "edgeGeometryJson", "renderSvgWithTextMeasurer", "renderSvgResultWithTextMeasurer", "layoutJsonWithTextMeasurer", "edgeGeometryJsonWithTextMeasurer", "free"].filter(name => !rawPreparedSourceProperties.has(name)),
+  [...retainedRenderMethods, "free"].filter(name => !rawPreparedSourceProperties.has(name)),
 );
 
 failed ||= reportMissing(

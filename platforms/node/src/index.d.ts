@@ -28,6 +28,7 @@ export interface MermanBindingOptions {
     max_text_size?: never;
   };
   parse?: { suppress_errors?: boolean };
+  draw_list?: { expand_markers?: boolean };
   layout?: {
     adaptation?: "none" | "fit-width";
     container_width?: number;
@@ -392,13 +393,15 @@ export interface RenderSvgOptions {
   optionsJson?: string;
 }
 
-type SvgPlanOptions = Omit<RenderSvgOptions, "diagramId"> & { diagramId?: never };
+type DiagramOperationOptions = Omit<RenderSvgOptions, "diagramId"> & { diagramId?: never };
 
 export interface MermanOperationRequest {
   operationId: string;
   source: string;
   uri?: string | null;
-  /** Raw per-request Options JSON merged over the reusable engine baseline. */
+  /** Per-request options merged over the engine baseline. Supply either `options` or `optionsJson`. */
+  options?: MermanBindingOptions;
+  /** Raw per-request Options JSON. Supply either `optionsJson` or `options`. */
   optionsJson?: string;
 }
 
@@ -558,11 +561,13 @@ export declare class MermanEngine {
   renderSvg(source: string, options?: RenderSvgOptions): Promise<string>;
   /** Synchronous rendering is intended only for explicit SSG build paths. */
   renderSvgSync(source: string, options?: Omit<RenderSvgOptions, "signal">): string;
-  svgPlanJson(source: string, options?: SvgPlanOptions): Promise<string>;
+  svgPlanJson(source: string, options?: DiagramOperationOptions): Promise<string>;
   svgPlanJsonSync(
     source: string,
-    options?: Omit<SvgPlanOptions, "signal">,
+    options?: Omit<DiagramOperationOptions, "signal">,
   ): string;
+  drawListJson(source: string, options?: DiagramOperationOptions): Promise<string>;
+  drawListJsonSync(source: string, options?: Omit<DiagramOperationOptions, "signal">): string;
   themeCatalog(): ThemeCatalog;
   /** Exports the editable v2 document, including every declared appearance. */
   exportThemePreset(

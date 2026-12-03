@@ -215,6 +215,7 @@ test("candidate runtime outputs follow explicit binding operation ownership", ()
 
   assert.deepEqual(contract.capabilityIds, NODE_WIRE_CONTRACT.artifact.capability_ids);
   assert.deepEqual(contract.operationIds, [
+    "draw-list-json",
     "export-theme-preset",
     "layout-json",
     "resolve-theme",
@@ -222,7 +223,7 @@ test("candidate runtime outputs follow explicit binding operation ownership", ()
     "svg",
     "svg-plan-json",
   ]);
-  assert.deepEqual(contract.outputIds, ["svg"]);
+  assert.deepEqual(contract.outputIds, ["draw-list-json", "svg"]);
 });
 
 test("merman-node forwards every candidate capability leaf without a private aggregate", async () => {

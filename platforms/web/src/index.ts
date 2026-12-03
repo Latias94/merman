@@ -92,6 +92,8 @@ export {
 } from "./runtime-ascii.js";
 export {
   createBrowserTextMeasurementSession,
+  drawListJson,
+  drawListJsonWithTextMeasurer,
   prepareSource,
   exportThemePreset,
   edgeGeometryJson,

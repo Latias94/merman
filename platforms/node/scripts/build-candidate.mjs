@@ -497,6 +497,25 @@ export function probeCandidateRuntime(stage, recipe) {
     if (recipe.localLayout === "grid" || recipe.localLayout === "layered") {
       probeLocalMermaidLayout(engine, recipe, svgRequest);
     }
+    const drawListSource = readFileSync(path.join(repositoryRoot, "fixtures/bindings/draw-list-flowchart.mmd"), "utf8");
+    for (const expandMarkers of [false, true]) {
+      const response = parseWireResponse(engine.executeSync(JSON.stringify({
+        operation_id: "draw-list-json",
+        source: drawListSource,
+        options_json: JSON.stringify({ draw_list: { expand_markers: expandMarkers } }),
+      })));
+      if (
+        response.ok !== true || response.result?.operation_id !== "draw-list-json" ||
+        response.result.media_type !== "application/json"
+      ) {
+        throw new Error(`${recipe.candidate} runtime DrawList probe failed.`);
+      }
+      const drawList = JSON.parse(response.result.data);
+      if (drawList.schemaVersion !== 1 || !Array.isArray(drawList.markers) ||
+          (drawList.markers.length === 0) !== expandMarkers) {
+        throw new Error(`${recipe.candidate} runtime DrawList marker expansion drifted.`);
+      }
+    }
     const svgEvidence = svgTransportEvidence(success.result.data);
     const math = parseWireResponse(engine.executeSync(JSON.stringify({
       operation_id: "svg",

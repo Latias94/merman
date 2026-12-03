@@ -54,6 +54,25 @@ fun runMermanSmoke() {
     check(engine.analyzeJson("flowchart TD\nA --> B").isNotEmpty()) {
         "analysis smoke failed"
     }
+    val drawListSource = """
+        ---
+        config:
+          layout: dagre
+          look: classic
+          htmlLabels: false
+          flowchart:
+            htmlLabels: false
+            curve: linear
+        ---
+        flowchart LR
+        Alpha --> Beta
+    """.trimIndent()
+    val drawList = JSONObject(Merman.drawListJson(drawListSource))
+    check(drawList.getInt("schemaVersion") == 1 && drawList.getJSONArray("markers").length() > 0)
+    val markerOptions = """{"draw_list":{"expand_markers":true}}"""
+    val expandedDrawList = engine.drawListJson(drawListSource, markerOptions)
+    check(expandedDrawList == Merman.drawListJson(drawListSource, markerOptions))
+    check(JSONObject(expandedDrawList).getJSONArray("markers").length() == 0)
     val mathSource = "flowchart TD\nA[\"\$\$x^2\$\$\"] --> B"
     listOf(
         "one-shot" to Merman.renderSvg(mathSource),

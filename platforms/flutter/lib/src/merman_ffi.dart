@@ -2559,6 +2559,12 @@ class Merman {
   Map<String, Object?> layoutJson(String source, {String? optionsJson}) =>
       _json(MermanOperation.layoutJson, source, optionsJson: optionsJson);
 
+  String drawListJson(String source, {String? optionsJson}) => execute(
+    MermanOperation.drawListJson,
+    source,
+    optionsJson: optionsJson,
+  ).utf8Text;
+
   Map<String, Object?> analyzeJson(String source, {String? optionsJson}) =>
       _json(MermanOperation.analysisJson, source, optionsJson: optionsJson);
 
@@ -2862,6 +2868,12 @@ class MermanEngine implements ffi.Finalizable {
 
   Map<String, Object?> layoutJson(String source, {String? optionsJson}) =>
       _json(MermanOperation.layoutJson, source, optionsJson: optionsJson);
+
+  String drawListJson(String source, {String? optionsJson}) => execute(
+    MermanOperation.drawListJson,
+    source,
+    optionsJson: optionsJson,
+  ).utf8Text;
 
   Map<String, Object?> analyzeJson(String source, {String? optionsJson}) =>
       _json(MermanOperation.analysisJson, source, optionsJson: optionsJson);
