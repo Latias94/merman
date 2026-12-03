@@ -12,7 +12,8 @@ use super::css::{
 };
 use crate::svg_scan::{
     SvgTagScanner, checkpoint_loop, end_tag_name, escape_xml_attr,
-    extract_quoted_attr_with_checkpoints, next_svg_quoted_attr_with_checkpoints, start_tag_name,
+    extract_quoted_attr_with_checkpoints, is_svg_attr_whitespace,
+    next_svg_quoted_attr_with_checkpoints, start_tag_name,
 };
 
 #[cfg(test)]
@@ -129,7 +130,16 @@ fn sanitize_tag_attributes<'a, E>(
         out.push_str(&tag[copied_until..attr.full_start]);
         match replacement {
             AttrReplacement::Unchanged => {}
-            AttrReplacement::Drop => {}
+            AttrReplacement::Drop => {
+                if tag
+                    .get(attr.full_end..)
+                    .and_then(|tail| tail.chars().next())
+                    .is_some_and(|next| !is_svg_attr_whitespace(next) && !matches!(next, '/' | '>'))
+                    && !out.chars().next_back().is_some_and(is_svg_attr_whitespace)
+                {
+                    out.push(' ');
+                }
+            }
             AttrReplacement::Replace(replacement) => out.push_str(&replacement),
         }
         copied_until = attr.full_end;
@@ -1666,5 +1676,79 @@ mod tests {
             },
         );
         assert_eq!(result, Err("cancelled"));
+    }
+
+    #[test]
+    fn sanitize_element_attributes_preserves_ogham_space_marks_in_tag_names() {
+        let scripts = "<svg><\u{1680}:script>alert(1)</\u{1680}:script><a\u{1680}:script>alert(2)</a\u{1680}:script><path d=\"M0 0\"/></svg>";
+        let out = sanitize_element_attributes(scripts);
+        assert_eq!(out, r#"<svg><path d="M0 0"/></svg>"#);
+        roxmltree::Document::parse(&out).expect("output must remain valid XML");
+
+        let image = "<svg xmlns:a\u{1680}=\"http://www.w3.org/2000/svg\"><a\u{1680}:image href=\"https://example.invalid/x.png\"/></svg>";
+        let out = sanitize_element_attributes(image);
+        assert!(!out.contains("example.invalid"), "got: {out}");
+        assert!(out.contains(r#"href="""#), "got: {out}");
+        roxmltree::Document::parse(&out).expect("output must remain valid XML");
+
+        let nested_rect = "<svg><rect width=\"10\" height=\"10\"><rect width=\"0\"><rect\u{1680}x></rect\u{1680}x></rect><path d=\"M0 0\"/></rect></svg>";
+        let out = sanitize_element_attributes(nested_rect);
+        assert_eq!(
+            out,
+            r#"<svg><rect width="10" height="10"><path d="M0 0"/></rect></svg>"#
+        );
+        roxmltree::Document::parse(&out).expect("output must remain valid XML");
+    }
+
+    #[test]
+    fn sanitize_element_attributes_prevents_drop_splicing_and_strips_adjacent_attrs() {
+        let spliced_event = r#"<svg><g on onclick="x"load="payload()"/></svg>"#;
+        let out = sanitize_element_attributes(spliced_event);
+        assert_eq!(out, r#"<svg><g on load="payload()"/></svg>"#);
+        assert!(!out.to_ascii_lowercase().contains("onload"), "got: {out}");
+
+        let spliced_anchor_href = r#"<svg><a h onclick="x"ref="javascript:payload()"/></svg>"#;
+        let out = sanitize_element_attributes(spliced_anchor_href);
+        assert_eq!(out, r#"<svg><a h ref="javascript:payload()"/></svg>"#);
+        assert!(!out.to_ascii_lowercase().contains("href"), "got: {out}");
+
+        let spliced_image_href = r#"<svg><image h onclick="x"ref="file:///etc/passwd"/></svg>"#;
+        let out = sanitize_element_attributes(spliced_image_href);
+        assert_eq!(out, r#"<svg><image h ref="file:///etc/passwd"/></svg>"#);
+        assert!(!out.to_ascii_lowercase().contains("href"), "got: {out}");
+
+        let adjacent_event = r#"<svg><g a="1"onload="payload()"/></svg>"#;
+        let out = sanitize_element_attributes(adjacent_event);
+        assert_eq!(out, r#"<svg><g a="1"/></svg>"#);
+        roxmltree::Document::parse(&out).expect("output must remain valid XML");
+
+        let adjacent_multi_drop = r#"<svg><g a="1"onclick="x"onmouseover="y"b="2"/></svg>"#;
+        let out = sanitize_element_attributes(adjacent_multi_drop);
+        assert_eq!(out, r#"<svg><g a="1" b="2"/></svg>"#);
+        roxmltree::Document::parse(&out).expect("output must remain valid XML");
+
+        let adjacent_drop_and_href = r#"<svg><a h onclick="x"href="javascript:payload()"/></svg>"#;
+        let out = sanitize_element_attributes(adjacent_drop_and_href);
+        assert!(!out.to_ascii_lowercase().contains("onclick"), "got: {out}");
+        assert!(!out.to_ascii_lowercase().contains("href"), "got: {out}");
+    }
+
+    #[test]
+    fn sanitize_element_attributes_strips_active_elements_after_dtd_comment_quotes() {
+        let with_comment = r#"<!DOCTYPE svg [ <!-- " --> ]><svg><script>alert(1)</script><rect width="10" height="10"/></svg>"#;
+        let out = sanitize_element_attributes(with_comment);
+        assert_eq!(
+            out,
+            r#"<!DOCTYPE svg [ <!-- " --> ]><svg><rect width="10" height="10"/></svg>"#
+        );
+        assert!(!out.to_ascii_lowercase().contains("script"), "got: {out}");
+
+        let with_pi = r#"<!DOCTYPE svg [ <?pi " ]> ?> ]><svg><script>alert(1)</script><path d="M0 0"/></svg>"#;
+        let out = sanitize_element_attributes(with_pi);
+        assert_eq!(
+            out,
+            r#"<!DOCTYPE svg [ <?pi " ]> ?> ]><svg><path d="M0 0"/></svg>"#
+        );
+        assert!(!out.to_ascii_lowercase().contains("script"), "got: {out}");
     }
 }
