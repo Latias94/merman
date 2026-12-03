@@ -189,11 +189,7 @@ impl<'a> PreparedNodes<'a> {
         } else {
             css_width(&compatibility.stroke_width, meter)?
         };
-        let outline = SceneStroke {
-            color: border,
-            width,
-            dash: None,
-        };
+        let outline = SceneStroke::new(border, width);
         let mut surface = ScenePaint {
             fill: Some(fill),
             stroke: Some(outline),

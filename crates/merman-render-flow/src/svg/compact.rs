@@ -982,9 +982,8 @@ fn render_scene<T>(
             paint: ScenePaint {
                 fill: None,
                 stroke: Some(SceneStroke {
-                    color: base.map_or(line_color, solid_color),
-                    width: edge.stroke_width,
                     dash: edge.dotted.then_some(DOTTED_DASH),
+                    ..SceneStroke::new(base.map_or(line_color, solid_color), edge.stroke_width)
                 }),
             },
             start_marker: markers.reference(start_marker, true, width, base)?,
@@ -1026,6 +1025,7 @@ fn render_scene<T>(
                 window: SceneClipWindow {
                     frame: edge.shaft.inflate(outset, outset),
                     cutouts: &window.holes,
+                    circle_cutouts: &[],
                     separate_markers: window.separate_markers,
                 },
             }

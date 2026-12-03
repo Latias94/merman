@@ -2451,6 +2451,16 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
         &self,
         options: &SvgRenderOptions,
     ) -> Result<crate::draw_list::DrawList> {
+        self.render_draw_list_with_options(options, &crate::draw_list::DrawListOptions::default())
+    }
+
+    /// Exports the compact scene with optional marker expansion.
+    #[cfg(feature = "native-compact")]
+    pub fn render_draw_list_with_options(
+        &self,
+        options: &SvgRenderOptions,
+        draw_list_options: &crate::draw_list::DrawListOptions,
+    ) -> Result<crate::draw_list::DrawList> {
         let session = self.context.session();
         session.checkpoint(OperationPhase::Emit)?;
         if session.portability_requirement() == ThemePortabilityRequirement::RequirePortable {
@@ -2473,10 +2483,11 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
             &debug,
             true,
             |scene, layers, _| {
-                crate::draw_list::DrawList::from_paint_scene(
+                crate::draw_list::DrawList::from_paint_scene_with_options(
                     self.family_id().as_str(),
                     scene,
                     layers,
+                    draw_list_options,
                     session.work_meter(),
                 )
             },

@@ -356,11 +356,9 @@ impl Captions {
                     radius: plate.radius,
                     paint: ScenePaint {
                         fill: Some(fill),
-                        stroke: plate.stroke.map(|(color, width)| SceneStroke {
-                            color: solid_color(color),
-                            width,
-                            dash: None,
-                        }),
+                        stroke: plate
+                            .stroke
+                            .map(|(color, width)| SceneStroke::new(solid_color(color), width)),
                     },
                 }
             });

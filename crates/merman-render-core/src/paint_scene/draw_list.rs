@@ -7,7 +7,16 @@ use serde::{Deserialize, Deserializer, Serialize, de};
 use super::*;
 use crate::json_output::{buffer_layout_json, write_bounded_layout_json};
 
+mod expand_markers;
+
+pub use super::{SceneLineCap as DrawLineCap, SceneLineJoin as DrawLineJoin};
+
 pub const DRAW_LIST_SCHEMA_VERSION: u32 = 1;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DrawListOptions {
+    pub expand_markers: bool,
+}
 
 /// A complete drawing in diagram coordinates, independent of the source and render session.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -83,8 +92,18 @@ pub struct DrawMarker {
     pub height: f64,
     pub units: DrawMarkerUnits,
     pub orient: DrawMarkerOrient,
-    /// Use round stroke caps and joins and allow paint outside the viewport.
+    /// Use round stroke caps and joins, and allow overflow by default.
     pub round_stroke: bool,
+    pub commands: Vec<DrawPathCommand>,
+    pub paint: DrawPaint,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_parts: Vec<DrawMarkerPart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overflow_visible: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DrawMarkerPart {
     pub commands: Vec<DrawPathCommand>,
     pub paint: DrawPaint,
 }
@@ -173,10 +192,23 @@ pub struct DrawPaint {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DrawStroke {
     pub color: DrawColor,
     pub width: f64,
     pub dash: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "is_butt")]
+    pub line_cap: DrawLineCap,
+    #[serde(default, skip_serializing_if = "is_miter")]
+    pub line_join: DrawLineJoin,
+}
+
+fn is_butt(cap: &DrawLineCap) -> bool {
+    *cap == DrawLineCap::Butt
+}
+
+fn is_miter(join: &DrawLineJoin) -> bool {
+    *join == DrawLineJoin::Miter
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -187,6 +219,22 @@ pub struct DrawPath {
     /// Zero-based indices into the DrawList marker table.
     pub start_marker: Option<usize>,
     pub end_marker: Option<usize>,
+    /// Intersect these clips in group-local coordinates before applying group effects.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clips: Vec<DrawLocalClip>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum DrawLocalClip {
+    Rect {
+        bounds: DrawBox,
+        radius: f64,
+    },
+    TransformedRect {
+        bounds: DrawBox,
+        transform: DrawGroupTransform,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -226,6 +274,14 @@ pub struct DrawClipWindow {
     pub cutouts: Vec<DrawClipRect>,
     /// Paint endpoint markers without the shaft window when this is true.
     pub separate_markers: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub circle_cutouts: Vec<DrawClipCircle>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct DrawClipCircle {
+    pub center: [f64; 2],
+    pub radius: f64,
 }
 
 /// Clip contour coordinates, in endpoint form to preserve the emitted edges of the rectangle.
@@ -319,7 +375,7 @@ pub enum DrawFontStyle {
     Oblique,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DrawEdgeLayers {
     /// Reusable surface clips, indexed by layer references. Empty slots are not referenceable.
     pub clips: Vec<Option<DrawSurfaceClip>>,
@@ -373,6 +429,22 @@ impl DrawList {
         family: &str,
         scene: &PaintScene<'_>,
         layers: SceneEdgeLayers<'_>,
+        meter: &OperationWorkMeter,
+    ) -> Result<Self> {
+        Self::from_paint_scene_with_options(
+            family,
+            scene,
+            layers,
+            &DrawListOptions::default(),
+            meter,
+        )
+    }
+
+    pub fn from_paint_scene_with_options(
+        family: &str,
+        scene: &PaintScene<'_>,
+        layers: SceneEdgeLayers<'_>,
+        options: &DrawListOptions,
         meter: &OperationWorkMeter,
     ) -> Result<Self> {
         meter.checkpoint(OperationPhase::Emit)?;
@@ -457,7 +529,11 @@ impl DrawList {
             },
         });
         meter.checkpoint(OperationPhase::Emit)?;
-        Ok(draw_list)
+        if options.expand_markers {
+            draw_list.into_expanded_markers(meter)
+        } else {
+            Ok(draw_list)
+        }
     }
 
     pub const fn schema_version(&self) -> u32 {
@@ -519,6 +595,10 @@ impl DrawListData {
             positive_size(marker.width, marker.height)?;
             validate_draw_commands(&marker.commands)?;
             marker.paint.validate()?;
+            for part in &marker.extra_parts {
+                validate_draw_commands(&part.commands)?;
+                part.paint.validate()?;
+            }
         }
         for clip in self.edge_layers.clips.iter().flatten() {
             clip.bounds.validate()?;
@@ -655,6 +735,10 @@ impl DrawItem {
                 for &cutout in &window.cutouts {
                     validate_clip_rect(cutout)?;
                 }
+                for cutout in &window.circle_cutouts {
+                    point(cutout.center)?;
+                    positive(cutout.radius)?;
+                }
             }
             Self::Text(text) => {
                 point(text.position)?;
@@ -691,6 +775,21 @@ impl DrawPath {
         self.paint.validate()?;
         marker_index(self.start_marker, marker_count)?;
         marker_index(self.end_marker, marker_count)?;
+        for clip in &self.clips {
+            match *clip {
+                DrawLocalClip::Rect { bounds, radius } => {
+                    bounds.validate()?;
+                    nonnegative(radius)?;
+                }
+                DrawLocalClip::TransformedRect { bounds, transform } => {
+                    bounds.validate()?;
+                    group_transform_values(SceneGroupTransform {
+                        columns: transform.columns,
+                        translation: transform.translation,
+                    })?;
+                }
+            }
+        }
         Ok(())
     }
 }
@@ -859,6 +958,18 @@ impl Projection<'_> {
             round_stroke: marker.round_stroke,
             commands: self.commands(marker.commands)?,
             paint: paint(marker.paint)?,
+            extra_parts: marker
+                .extra_parts
+                .iter()
+                .map(|part| {
+                    self.meter.charge_emit_work(1)?;
+                    Ok(DrawMarkerPart {
+                        commands: self.commands(part.commands)?,
+                        paint: paint(part.paint)?,
+                    })
+                })
+                .collect::<Result<_>>()?,
+            overflow_visible: marker.overflow_visible,
         })
     }
 
@@ -923,6 +1034,7 @@ impl Projection<'_> {
             paint: paint(path.paint)?,
             start_marker: self.marker_ref(path.start_marker)?,
             end_marker: self.marker_ref(path.end_marker)?,
+            clips: Vec::new(),
         })
     }
 
@@ -968,7 +1080,6 @@ impl Projection<'_> {
                 }
             }
             SceneItem::Path(path) => DrawItem::Path(self.path(path)?),
-            #[cfg(any(feature = "route-paint", feature = "svg-edge-parity"))]
             SceneItem::WindowedPath { path, window } => DrawItem::WindowedPath {
                 path: self.path(path)?,
                 window: self.window(window)?,
@@ -1007,7 +1118,6 @@ impl Projection<'_> {
         })
     }
 
-    #[cfg(any(feature = "route-paint", feature = "svg-edge-parity"))]
     fn window(&self, window: SceneClipWindow<'_>) -> Result<DrawClipWindow> {
         let rect = |rect: kurbo::Rect| -> Result<DrawClipRect> {
             Ok(DrawClipRect {
@@ -1032,6 +1142,17 @@ impl Projection<'_> {
             frame,
             cutouts,
             separate_markers: window.separate_markers,
+            circle_cutouts: window
+                .circle_cutouts
+                .iter()
+                .map(|circle| {
+                    self.meter.charge_emit_work(1)?;
+                    Ok(DrawClipCircle {
+                        center: coordinates(circle.center)?,
+                        radius: positive_number(circle.radius)?,
+                    })
+                })
+                .collect::<Result<_>>()?,
         })
     }
 
@@ -1055,7 +1176,6 @@ impl Projection<'_> {
         if !row.is_empty() {
             let path = match item {
                 SceneItem::Path(path) => path,
-                #[cfg(any(feature = "route-paint", feature = "svg-edge-parity"))]
                 SceneItem::WindowedPath { path, .. } => path,
                 _ => return Err(invalid("edge layers require a path")),
             };
@@ -1239,6 +1359,8 @@ fn paint(value: ScenePaint) -> Result<DrawPaint> {
                         .dash
                         .map(|[on, off]| -> Result<_> { Ok([length(on)?, length(off)?]) })
                         .transpose()?,
+                    line_cap: stroke.line_cap,
+                    line_join: stroke.line_join,
                 })
             })
             .transpose()?,

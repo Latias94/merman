@@ -3,6 +3,107 @@
 #[cfg(feature = "diagram-sequence")]
 const SEQUENCE_CONFIG: &str = "---\nconfig:\n  look: classic\n  theme: default\n---\n";
 
+#[cfg(all(feature = "diagram-flowchart", feature = "layout-dagre"))]
+const FLOWCHART_MARKERS: &str = "---\nconfig:\n  layout: dagre\n  look: classic\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n    curve: linear\n---\nflowchart LR\nA --> B";
+
+#[cfg(feature = "diagram-sequence")]
+const SEQUENCE_MARKERS: &str =
+    "---\nconfig:\n  look: classic\n  theme: default\n---\nsequenceDiagram\nA->>B: Ready";
+
+#[test]
+#[cfg(any(
+    feature = "diagram-sequence",
+    all(feature = "diagram-flowchart", feature = "layout-dagre")
+))]
+fn marker_expansion_preserves_default_v1_bytes_and_matches_prepared_source() {
+    use merman::draw_list::DrawItem;
+    use merman::svg::{RenderResourcePolicy, ResourceLimitId};
+    use merman::{
+        DrawList, DrawListRequest, OperationControl, PrepareSourceRequest, RenderOutput,
+        RenderRequest, RenderTarget, Renderer,
+    };
+
+    let renderer = Renderer::new();
+    for (source, legacy) in [
+        #[cfg(all(feature = "diagram-flowchart", feature = "layout-dagre"))]
+        (FLOWCHART_MARKERS, (2428, 0x0e063131d738e131_u64)),
+        #[cfg(feature = "diagram-sequence")]
+        (SEQUENCE_MARKERS, (5021, 0xad78c052ba9da349_u64)),
+    ] {
+        let prepared = renderer
+            .prepare_source(PrepareSourceRequest::new(source, OperationControl::new()))
+            .unwrap()
+            .unwrap();
+        for expand in [false, true] {
+            let defaults = renderer.default_draw_list_request();
+            let request = DrawListRequest {
+                environment: defaults.environment,
+                layout: defaults.layout,
+            }
+            .with_expand_markers(!expand)
+            .with_expand_markers(expand);
+            assert_eq!(request.expand_markers(), expand);
+            let draw = renderer
+                .render_draw_list_with(source, request.clone(), OperationControl::new())
+                .unwrap();
+            let json = renderer
+                .render_draw_list_json_with(source, request.clone(), OperationControl::new())
+                .unwrap();
+            let RenderOutput::DrawListJson(Some(typed)) = renderer
+                .render(RenderRequest::draw_list_json(
+                    source,
+                    OperationControl::new(),
+                    request.clone(),
+                ))
+                .unwrap()
+            else {
+                panic!("expected DrawList JSON")
+            };
+            assert_eq!(typed, json);
+            assert_eq!(
+                renderer
+                    .render_prepared_draw_list_json(
+                        &prepared,
+                        request.clone(),
+                        OperationControl::new()
+                    )
+                    .unwrap(),
+                json
+            );
+            assert_eq!(DrawList::from_json(&json).unwrap(), draw);
+            assert_eq!(draw.markers().is_empty(), expand);
+            let items = draw.groups().iter().flat_map(|group| &group.items);
+            assert_eq!(
+                items
+                    .filter_map(|item| match item {
+                        DrawItem::Path(path) | DrawItem::WindowedPath { path, .. } => Some(path),
+                        _ => None,
+                    })
+                    .any(|path| path.start_marker.is_some() || path.end_marker.is_some()),
+                !expand
+            );
+            if !expand {
+                let fingerprint = json.bytes().fold(0xcbf29ce484222325_u64, |hash, byte| {
+                    (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+                });
+                assert_eq!((json.len(), fingerprint), legacy);
+                assert_eq!(renderer.render_draw_list_json(source).unwrap(), json);
+            }
+
+            let mut capped = request;
+            capped.environment = capped.environment.with_resource_policy(
+                RenderResourcePolicy::default()
+                    .with_limit(ResourceLimitId::MaxLayoutJsonBytes, json.len() - 1)
+                    .unwrap(),
+            );
+            assert!(
+                matches!(renderer.render_prepared(&prepared, RenderTarget::DrawListJson(capped), OperationControl::new()),
+                Err(merman::RenderError::ResourceLimitExceeded(details)) if details.id == "max_layout_json_bytes")
+            );
+        }
+    }
+}
+
 #[cfg(any(
     feature = "diagram-sequence",
     all(
@@ -403,6 +504,7 @@ A --> B"#,
                             start_marker: layer.start_marker,
                             end_marker: layer.end_marker,
                             commands: path.commands.clone(),
+                            clips: path.clips.clone(),
                         };
                         let mut children = svg_layer.children().filter(|node| node.is_element());
                         assert_path(

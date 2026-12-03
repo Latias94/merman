@@ -137,6 +137,106 @@ pub fn svg_path_bounds_include_quadratic(
     );
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SvgEndpointArc {
+    pub start: [f64; 2],
+    pub end: [f64; 2],
+    pub radii: [f64; 2],
+    pub x_axis_rotation_deg: f64,
+    pub large_arc: bool,
+    pub sweep: bool,
+}
+
+pub(crate) struct ArcCenter {
+    center: [f64; 2],
+    radii: [f64; 2],
+    rotation: [f64; 2],
+    endpoint_angles: [f64; 2],
+    delta: f64,
+}
+
+impl SvgEndpointArc {
+    pub(crate) fn to_center(self) -> Option<ArcCenter> {
+        use std::f64::consts::TAU;
+
+        let [x0, y0] = self.start;
+        let [x1, y1] = self.end;
+        let [mut rx, mut ry] = self.radii.map(f64::abs);
+        if self.start == self.end || rx == 0.0 || ry == 0.0 {
+            return None;
+        }
+
+        let (sin_phi, cos_phi) = self
+            .x_axis_rotation_deg
+            .rem_euclid(360.0)
+            .to_radians()
+            .sin_cos();
+        let dx = x0.midpoint(-x1);
+        let dy = y0.midpoint(-y1);
+        let mut chord_x = (cos_phi * dx + sin_phi * dy) / rx;
+        let mut chord_y = (-sin_phi * dx + cos_phi * dy) / ry;
+        let half_chord = chord_x.hypot(chord_y);
+        if half_chord == 0.0 || !half_chord.is_finite() {
+            return None;
+        }
+
+        let sign = if self.large_arc == self.sweep {
+            -1.0
+        } else {
+            1.0
+        };
+        let (center_x, center_y) = if half_chord >= 1.0 {
+            rx *= half_chord;
+            ry *= half_chord;
+            chord_x /= half_chord;
+            chord_y /= half_chord;
+            (0.0, 0.0)
+        } else {
+            let offset = sign * ((1.0 - half_chord) * (1.0 + half_chord)).sqrt();
+            (
+                offset * (chord_y / half_chord),
+                offset * (-chord_x / half_chord),
+            )
+        };
+
+        let cxp = rx * center_x;
+        let cyp = ry * center_y;
+        let minor_arc_angle = 2.0 * half_chord.min(1.0).asin();
+        let extent = if self.large_arc {
+            TAU - minor_arc_angle
+        } else {
+            minor_arc_angle
+        };
+
+        Some(ArcCenter {
+            center: [
+                cos_phi * cxp - sin_phi * cyp + x0.midpoint(x1),
+                sin_phi * cxp + cos_phi * cyp + y0.midpoint(y1),
+            ],
+            radii: [rx, ry],
+            rotation: [cos_phi, sin_phi],
+            endpoint_angles: [1.0, -1.0]
+                .map(|side| (side * chord_y - center_y).atan2(side * chord_x - center_x)),
+            delta: if self.sweep { extent } else { -extent },
+        })
+    }
+}
+
+impl ArcCenter {
+    #[cfg(feature = "paint-scene")]
+    pub(crate) fn tangent_angles(&self) -> [f64; 2] {
+        let [rx, ry] = self.radii;
+        let [cos_phi, sin_phi] = self.rotation;
+        let scale = rx.max(ry);
+        self.endpoint_angles.map(|angle| {
+            let (sin, cos) = angle.sin_cos();
+            let dx = -rx / scale * sin * self.delta.signum();
+            let dy = ry / scale * cos * self.delta.signum();
+            (sin_phi * dx + cos_phi * dy).atan2(cos_phi * dx - sin_phi * dy)
+        })
+    }
+}
+
 pub fn svg_path_bounds_from_d(d: &str) -> Option<SvgPathBounds> {
     use std::f64::consts::PI;
 
@@ -223,107 +323,21 @@ pub fn svg_path_bounds_from_d(d: &str) -> Option<SvgPathBounds> {
         }
     }
 
-    fn vec_angle(ux: f64, uy: f64, vx: f64, vy: f64) -> f64 {
-        let dot = ux * vx + uy * vy;
-        let det = ux * vy - uy * vx;
-        det.atan2(dot)
-    }
-
-    #[derive(Debug, Clone, Copy)]
-    struct ArcBoundsInput {
-        x0: f64,
-        y0: f64,
-        rx0: f64,
-        ry0: f64,
-        x_axis_rotation_deg: f64,
-        large_arc: bool,
-        sweep: bool,
-        x1: f64,
-        y1: f64,
-    }
-
-    fn arc_include_bounds(b: &mut SvgPathBounds, arc: ArcBoundsInput) {
-        let ArcBoundsInput {
-            x0,
-            y0,
-            rx0,
-            ry0,
-            x_axis_rotation_deg,
-            large_arc,
-            sweep,
-            x1,
-            y1,
-        } = arc;
-        // Per SVG 1.1 endpoint-to-center arc conversion.
-        // See: https://www.w3.org/TR/SVG/implnote.html#ArcImplementationNotes
-        if rx0.abs() < 1e-12 || ry0.abs() < 1e-12 {
-            b.include_point(x0, y0);
-            b.include_point(x1, y1);
+    fn arc_include_bounds(bounds: &mut SvgPathBounds, arc: SvgEndpointArc) {
+        let [x0, y0] = arc.start;
+        let [x1, y1] = arc.end;
+        bounds.include_point(x0, y0);
+        bounds.include_point(x1, y1);
+        let Some(ArcCenter {
+            center: [cx, cy],
+            radii: [rx, ry],
+            rotation: [cos_phi, sin_phi],
+            endpoint_angles: [start, end],
+            delta,
+        }) = arc.to_center()
+        else {
             return;
-        }
-
-        let phi = x_axis_rotation_deg.to_radians();
-        let (cos_phi, sin_phi) = (phi.cos(), phi.sin());
-        let mut rx = rx0.abs();
-        let mut ry = ry0.abs();
-
-        let dx2 = (x0 - x1) / 2.0;
-        let dy2 = (y0 - y1) / 2.0;
-
-        let x1p = cos_phi * dx2 + sin_phi * dy2;
-        let y1p = -sin_phi * dx2 + cos_phi * dy2;
-
-        let x1p2 = x1p * x1p;
-        let y1p2 = y1p * y1p;
-
-        // Ensure radii are large enough.
-        let lam = x1p2 / (rx * rx) + y1p2 / (ry * ry);
-        if lam > 1.0 {
-            let s = lam.sqrt();
-            rx *= s;
-            ry *= s;
-        }
-
-        let rx2 = rx * rx;
-        let ry2 = ry * ry;
-
-        let num = (rx2 * ry2) - (rx2 * y1p2) - (ry2 * x1p2);
-        let den = (rx2 * y1p2) + (ry2 * x1p2);
-        if den.abs() < 1e-24 {
-            b.include_point(x0, y0);
-            b.include_point(x1, y1);
-            return;
-        }
-        let mut sq = num / den;
-        if sq < 0.0 {
-            sq = 0.0;
-        }
-        let sign = if large_arc == sweep { -1.0 } else { 1.0 };
-        let coef = sign * sq.sqrt();
-
-        let cxp = coef * (rx * y1p) / ry;
-        let cyp = coef * (-ry * x1p) / rx;
-
-        let cx = cos_phi * cxp - sin_phi * cyp + (x0 + x1) / 2.0;
-        let cy = sin_phi * cxp + cos_phi * cyp + (y0 + y1) / 2.0;
-
-        let ux = (x1p - cxp) / rx;
-        let uy = (y1p - cyp) / ry;
-        let vx = (-x1p - cxp) / rx;
-        let vy = (-y1p - cyp) / ry;
-
-        let theta1 = vec_angle(1.0, 0.0, ux, uy);
-        let mut delta = vec_angle(ux, uy, vx, vy);
-
-        if !sweep && delta > 0.0 {
-            delta -= 2.0 * PI;
-        } else if sweep && delta < 0.0 {
-            delta += 2.0 * PI;
-        }
-
-        let start = theta1;
-        let end = theta1 + delta;
-
+        };
         let arc_point = |theta: f64| -> (f64, f64) {
             let (ct, st) = (theta.cos(), theta.sin());
             let x = cx + rx * ct * cos_phi - ry * st * sin_phi;
@@ -331,12 +345,10 @@ pub fn svg_path_bounds_from_d(d: &str) -> Option<SvgPathBounds> {
             (x, y)
         };
 
-        b.include_point(x0, y0);
-        b.include_point(x1, y1);
         let (sx, sy) = arc_point(start);
         let (ex, ey) = arc_point(end);
-        b.include_point(sx, sy);
-        b.include_point(ex, ey);
+        bounds.include_point(sx, sy);
+        bounds.include_point(ex, ey);
 
         // Extrema angles for rotated ellipse. See derivative analysis in many references.
         // x extrema: tan(theta) = -(ry*sin(phi)) / (rx*cos(phi))
@@ -346,7 +358,7 @@ pub fn svg_path_bounds_from_d(d: &str) -> Option<SvgPathBounds> {
             let t = tx_base + (k as f64) * PI;
             if angle_between(t, start, delta) {
                 let (x, y) = arc_point(t);
-                b.include_point(x, y);
+                bounds.include_point(x, y);
             }
         }
 
@@ -355,7 +367,7 @@ pub fn svg_path_bounds_from_d(d: &str) -> Option<SvgPathBounds> {
             let t = ty_base + (k as f64) * PI;
             if angle_between(t, start, delta) {
                 let (x, y) = arc_point(t);
-                b.include_point(x, y);
+                bounds.include_point(x, y);
             }
         }
     }
@@ -683,16 +695,13 @@ pub fn svg_path_bounds_from_d(d: &str) -> Option<SvgPathBounds> {
                 if let Some(cur) = b.as_mut() {
                     arc_include_bounds(
                         cur,
-                        ArcBoundsInput {
-                            x0: cx,
-                            y0: cy,
-                            rx0: rx,
-                            ry0: ry,
+                        SvgEndpointArc {
+                            start: [cx, cy],
+                            end: [x1, y1],
+                            radii: [rx, ry],
                             x_axis_rotation_deg: rot,
                             large_arc,
                             sweep,
-                            x1,
-                            y1,
                         },
                     );
                 } else {
@@ -704,16 +713,13 @@ pub fn svg_path_bounds_from_d(d: &str) -> Option<SvgPathBounds> {
                     };
                     arc_include_bounds(
                         &mut cur,
-                        ArcBoundsInput {
-                            x0: cx,
-                            y0: cy,
-                            rx0: rx,
-                            ry0: ry,
+                        SvgEndpointArc {
+                            start: [cx, cy],
+                            end: [x1, y1],
+                            radii: [rx, ry],
                             x_axis_rotation_deg: rot,
                             large_arc,
                             sweep,
-                            x1,
-                            y1,
                         },
                     );
                     b = Some(cur);

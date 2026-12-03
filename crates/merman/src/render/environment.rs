@@ -71,6 +71,10 @@ pub struct SvgEnvironment {
     backend: BackendRenderEnvironment,
     pub(super) native_theme: Option<crate::theme::ThemeSelection>,
     pub(super) background: Option<crate::theme::Color>,
+    #[cfg(feature = "native-compact")]
+    pub(super) draw_list_options: crate::draw_list::DrawListOptions,
+    #[cfg(feature = "native-compact")]
+    pub(super) draw_list_math_fallback: crate::svg::NativeMathFallbackPolicy,
     #[cfg(any(
         feature = "png",
         feature = "jpeg",
@@ -109,6 +113,10 @@ impl SvgEnvironment {
         Self {
             native_theme: None,
             background: None,
+            #[cfg(feature = "native-compact")]
+            draw_list_options: crate::draw_list::DrawListOptions::default(),
+            #[cfg(feature = "native-compact")]
+            draw_list_math_fallback: crate::svg::NativeMathFallbackPolicy::default(),
             #[cfg(any(
                 feature = "png",
                 feature = "jpeg",

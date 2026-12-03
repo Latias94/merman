@@ -136,11 +136,7 @@ impl Clusters {
             radius,
             paint: ScenePaint {
                 fill: Some(fill),
-                stroke: Some(SceneStroke {
-                    color: stroke,
-                    width,
-                    dash: None,
-                }),
+                stroke: Some(SceneStroke::new(stroke, width)),
             },
         }));
 

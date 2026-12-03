@@ -329,6 +329,8 @@ impl RenderEnvironment {
             portability_requirement: self.theme_portability,
             native_theme: None,
             canvas_background: None,
+            #[cfg(feature = "native-compact")]
+            native_math_fallback: crate::math::NativeMathFallbackPolicy::default(),
         })
     }
 }
@@ -361,9 +363,26 @@ pub struct RenderSession {
     portability_requirement: ThemePortabilityRequirement,
     native_theme: Option<crate::theme::NativeTheme>,
     canvas_background: Option<crate::theme::Color>,
+    #[cfg(feature = "native-compact")]
+    native_math_fallback: crate::math::NativeMathFallbackPolicy,
 }
 
 impl RenderSession {
+    /// Selects the math fallback policy for compact native projections.
+    #[cfg(feature = "native-compact")]
+    pub fn with_native_math_fallback(
+        mut self,
+        policy: crate::math::NativeMathFallbackPolicy,
+    ) -> Self {
+        self.native_math_fallback = policy;
+        self
+    }
+
+    #[cfg(feature = "native-compact")]
+    pub const fn native_math_fallback(&self) -> crate::math::NativeMathFallbackPolicy {
+        self.native_math_fallback
+    }
+
     #[cfg(feature = "layout-shoal")]
     pub(crate) fn use_shoal_text_widths(&mut self) {
         self.text_measurement.use_shoal_text_widths();
@@ -525,7 +544,8 @@ impl RenderSession {
         }
     }
 
-    pub(crate) fn work_meter(&self) -> &Arc<OperationWorkMeter> {
+    #[doc(hidden)]
+    pub fn work_meter(&self) -> &Arc<OperationWorkMeter> {
         &self.work_meter
     }
 

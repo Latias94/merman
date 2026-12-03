@@ -571,11 +571,7 @@ fn project_actor_shadows(
 }
 
 fn stroke(color: SceneColor, width: f64) -> SceneStroke {
-    SceneStroke {
-        color,
-        width,
-        dash: None,
-    }
+    SceneStroke::new(color, width)
 }
 
 fn surface(fill: &str, border: &str, width: f64, meter: &OperationWorkMeter) -> Result<ScenePaint> {
@@ -1352,6 +1348,8 @@ fn prepare_sequence_compact<'a>(
             units: SceneMarkerUnits::UserSpaceOnUse,
             orient: SceneMarkerOrient::AutoStartReverse,
             round_stroke: false,
+            extra_parts: &[],
+            overflow_visible: None,
             commands: arrowhead.commands,
             paint: ScenePaint {
                 fill: Some(signal_color),

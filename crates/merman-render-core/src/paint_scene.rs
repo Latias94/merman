@@ -119,7 +119,6 @@ pub enum SceneItem<'a> {
     Ellipse(SceneEllipse),
     Polygon(ScenePolygon<'a>),
     Path(ScenePath<'a>),
-    #[cfg(any(feature = "route-paint", feature = "svg-edge-parity"))]
     WindowedPath {
         path: ScenePath<'a>,
         window: SceneClipWindow<'a>,
@@ -139,6 +138,38 @@ pub struct SceneStroke {
     pub color: SceneColor,
     pub width: f64,
     pub dash: Option<[f64; 2]>,
+    pub line_cap: SceneLineCap,
+    pub line_join: SceneLineJoin,
+}
+
+impl SceneStroke {
+    pub const fn new(color: SceneColor, width: f64) -> Self {
+        Self {
+            color,
+            width,
+            dash: None,
+            line_cap: SceneLineCap::Butt,
+            line_join: SceneLineJoin::Miter,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SceneLineCap {
+    #[default]
+    Butt,
+    Round,
+    Square,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SceneLineJoin {
+    #[default]
+    Miter,
+    Round,
+    Bevel,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -228,13 +259,19 @@ pub struct SceneEdgeLayers<'a> {
     pub paths: &'a [&'a [SceneEdgeLayer]],
 }
 
-/// Keeps the shaft inside the frame and subtracts the union of the caption rectangles.
-#[cfg(any(feature = "route-paint", feature = "svg-edge-parity"))]
+/// Keeps the shaft inside the frame and subtracts the union of the cutouts.
 #[derive(Debug, Clone, Copy)]
 pub struct SceneClipWindow<'a> {
     pub frame: kurbo::Rect,
     pub cutouts: &'a [kurbo::Rect],
+    pub circle_cutouts: &'a [SceneClipCircle],
     pub separate_markers: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SceneClipCircle {
+    pub center: [f64; 2],
+    pub radius: f64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -257,8 +294,16 @@ pub struct SceneMarker<'a> {
     pub height: f64,
     pub units: SceneMarkerUnits,
     pub orient: SceneMarkerOrient,
-    /// Paint the marker stroke with round caps and joins outside its viewport if needed.
+    /// Use round stroke caps and joins, and allow overflow by default.
     pub round_stroke: bool,
+    pub commands: &'a [ScenePathCommand],
+    pub paint: ScenePaint,
+    pub extra_parts: &'a [SceneMarkerPart<'a>],
+    pub overflow_visible: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SceneMarkerPart<'a> {
     pub commands: &'a [ScenePathCommand],
     pub paint: ScenePaint,
 }
@@ -361,6 +406,13 @@ struct SceneSvgWriter<'a, 'id> {
     scope: SvgId<'id>,
     marker_count: usize,
     elements: usize,
+}
+
+#[derive(Clone, Copy)]
+struct WindowRef {
+    group: usize,
+    item: usize,
+    has_mask: bool,
 }
 
 impl SceneSvgWriter<'_, '_> {
@@ -503,8 +555,6 @@ impl SceneSvgWriter<'_, '_> {
         }
         self.emit(format_args!(">"))?;
         for (item_index, item) in group.items.iter().enumerate() {
-            #[cfg(not(any(feature = "route-paint", feature = "svg-edge-parity")))]
-            let _ = item_index;
             self.elements(1)?;
             let layers = if let Some(paths) = edge_layers.as_mut() {
                 paths
@@ -523,9 +573,12 @@ impl SceneSvgWriter<'_, '_> {
                     self.edge_overlays(path, None, false, clips, layers)?;
                     continue;
                 }
-                #[cfg(any(feature = "route-paint", feature = "svg-edge-parity"))]
                 SceneItem::WindowedPath { path, window } => {
-                    let id = (index, item_index);
+                    let id = WindowRef {
+                        group: index,
+                        item: item_index,
+                        has_mask: !window.circle_cutouts.is_empty(),
+                    };
                     self.windowed_path(path, window, id)?;
                     self.edge_overlays(path, Some(id), window.separate_markers, clips, layers)?;
                     continue;
@@ -639,7 +692,7 @@ impl SceneSvgWriter<'_, '_> {
     fn path(
         &mut self,
         path: ScenePath<'_>,
-        window_id: Option<(usize, usize)>,
+        window_id: Option<WindowRef>,
         marker_carrier: bool,
     ) -> Result<()> {
         self.path_open(path.commands)?;
@@ -668,22 +721,35 @@ impl SceneSvgWriter<'_, '_> {
                 ))?;
             }
         }
-        if let Some((group, item)) = window_id {
+        if let Some(WindowRef {
+            group,
+            item,
+            has_mask,
+        }) = window_id
+        {
             self.emit(format_args!(
                 r##" clip-path="url(#{scope}-scene-window-{group}-{item})""##
             ))?;
+            if has_mask {
+                self.emit(format_args!(
+                    r##" mask="url(#{scope}-scene-circles-{group}-{item})""##
+                ))?;
+            }
         }
         self.emit(format_args!("/>"))
     }
 
-    #[cfg(any(feature = "route-paint", feature = "svg-edge-parity"))]
     fn windowed_path(
         &mut self,
         path: ScenePath<'_>,
         window: SceneClipWindow<'_>,
-        id: (usize, usize),
+        id: WindowRef,
     ) -> Result<()> {
-        let (group, item) = id;
+        let WindowRef {
+            group,
+            item,
+            has_mask,
+        } = id;
         let scope = self.scope;
         self.elements(3 + usize::from(window.separate_markers))?;
         self.meter
@@ -696,13 +762,35 @@ impl SceneSvgWriter<'_, '_> {
             window.cutouts,
             self.meter,
         )?;
+        if has_mask {
+            let frame = crate::svg_output::cutout::clip_frame(window.frame, 0.0, window.cutouts)?;
+            let frame = RectAttributes(SceneBox {
+                x: frame.x0,
+                y: frame.y0,
+                width: frame.width(),
+                height: frame.height(),
+            });
+            self.elements(3_usize.saturating_add(window.circle_cutouts.len()))?;
+            self.emit(format_args!(
+                r#"<defs><mask id="{scope}-scene-circles-{group}-{item}" maskUnits="userSpaceOnUse" {frame}><rect {frame} fill="white"/>"#
+            ))?;
+            for circle in window.circle_cutouts {
+                self.meter.charge_emit_work(1)?;
+                let [cx, cy] = point(circle.center)?;
+                let radius = positive(circle.radius)?;
+                self.emit(format_args!(
+                    r#"<circle cx="{cx}" cy="{cy}" r="{radius}" fill="black"/>"#
+                ))?;
+            }
+            self.emit(format_args!("</mask></defs>"))?;
+        }
         self.path_with_window(path, Some(id), window.separate_markers)
     }
 
     fn path_with_window(
         &mut self,
         mut path: ScenePath<'_>,
-        id: Option<(usize, usize)>,
+        id: Option<WindowRef>,
         separate_markers: bool,
     ) -> Result<()> {
         let carrier = separate_markers.then_some(path);
@@ -720,7 +808,7 @@ impl SceneSvgWriter<'_, '_> {
     fn edge_overlays(
         &mut self,
         path: ScenePath<'_>,
-        id: Option<(usize, usize)>,
+        id: Option<WindowRef>,
         separate_markers: bool,
         clips: &[Option<SceneSurfaceClip>],
         layers: &[SceneEdgeLayer],
@@ -749,7 +837,7 @@ impl SceneSvgWriter<'_, '_> {
     }
 
     fn marker(&mut self, index: usize, marker: SceneMarker<'_>) -> Result<()> {
-        self.elements(2)?;
+        self.elements(2_usize.saturating_add(marker.extra_parts.len()))?;
         let scope = self.scope;
         let [width, height] = positive_size(marker.width, marker.height)?;
         let [reference_x, reference_y] = point(marker.reference)?;
@@ -768,18 +856,32 @@ impl SceneSvgWriter<'_, '_> {
             let view_box = ViewBox::new(view_box)?;
             self.emit(format_args!(r#" viewBox="{view_box}""#))?;
         }
-        if marker.round_stroke {
+        if marker.overflow_visible.unwrap_or(marker.round_stroke) {
             self.emit(format_args!(r#" overflow="visible""#))?;
         }
         self.emit(format_args!(">"))?;
-        self.path_open(marker.commands)?;
-        self.paint(marker.paint)?;
-        if marker.round_stroke {
-            self.emit(format_args!(
-                r#" stroke-linecap="round" stroke-linejoin="round""#
-            ))?;
+        for (commands, mut paint) in std::iter::once((marker.commands, marker.paint)).chain(
+            marker
+                .extra_parts
+                .iter()
+                .map(|part| (part.commands, part.paint)),
+        ) {
+            self.path_open(commands)?;
+            if marker.round_stroke
+                && let Some(stroke) = &mut paint.stroke
+            {
+                stroke.line_cap = SceneLineCap::Round;
+                stroke.line_join = SceneLineJoin::Round;
+            }
+            self.paint(paint)?;
+            if marker.round_stroke && paint.stroke.is_none() {
+                self.emit(format_args!(
+                    r#" stroke-linecap="round" stroke-linejoin="round""#
+                ))?;
+            }
+            self.emit(format_args!("/>"))?;
         }
-        self.emit(format_args!("/></marker>"))
+        self.emit(format_args!("</marker>"))
     }
 
     fn path_open(&mut self, commands: &[ScenePathCommand]) -> Result<()> {
@@ -856,6 +958,20 @@ impl SceneSvgWriter<'_, '_> {
                 nonnegative(off)?;
                 let [on, off] = [on, off].map(canonical_number);
                 self.emit(format_args!(r#" stroke-dasharray="{on} {off}""#))?;
+            }
+            if let Some(cap) = match stroke.line_cap {
+                SceneLineCap::Butt => None,
+                SceneLineCap::Round => Some("round"),
+                SceneLineCap::Square => Some("square"),
+            } {
+                self.emit(format_args!(r#" stroke-linecap="{cap}""#))?;
+            }
+            if let Some(join) = match stroke.line_join {
+                SceneLineJoin::Miter => None,
+                SceneLineJoin::Round => Some("round"),
+                SceneLineJoin::Bevel => Some("bevel"),
+            } {
+                self.emit(format_args!(r#" stroke-linejoin="{join}""#))?;
             }
         }
         Ok(())

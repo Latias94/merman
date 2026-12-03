@@ -43,7 +43,7 @@ math = [
 ]
 math-labels = ["html", "text-layout", "dep:sha2"]
 native-typography = ["css-style"]
-paint-scene = ["css-style", "svg-output"]
+paint-scene = ["css-style", "dep:kurbo", "svg-bounds", "svg-output"]
 prepared-math-svg = ["math-labels", "svg-validation", "dep:roxmltree"]
 resources = ["dep:merman-model", "dep:thiserror"]
 resources-agentflow = ["resources", "merman-model/diagram-agentflow"]

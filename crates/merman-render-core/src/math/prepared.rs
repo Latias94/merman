@@ -102,12 +102,14 @@ pub struct PreparedMathNativeProjection {
     width_px: f64,
     height_px: f64,
     fingerprint: super::PreparedMathProjectionFingerprint,
+    vector: Option<Box<super::PreparedMathVectorProjection>>,
 }
 
 impl PreparedMathNativeProjection {
     #[cfg(any(test, feature = "test-support", feature = "math"))]
     pub fn new(svg: String, width_px: f64, height_px: f64) -> Self {
         Self {
+            vector: None,
             fingerprint: super::PreparedMathProjectionFingerprint::from_projection(&svg),
             svg,
             width_px: format_number(width_px)
@@ -135,8 +137,22 @@ impl PreparedMathNativeProjection {
         self.fingerprint
     }
 
+    pub fn vector(&self) -> Option<&super::PreparedMathVectorProjection> {
+        self.vector.as_deref()
+    }
+
+    pub fn with_vector(mut self, vector: super::PreparedMathVectorProjection) -> Self {
+        self.vector = Some(Box::new(vector));
+        self
+    }
+
     pub(crate) fn retained_bytes(&self) -> usize {
-        std::mem::size_of::<Self>().saturating_add(self.svg.len())
+        std::mem::size_of::<Self>()
+            .saturating_add(self.svg.len())
+            .saturating_add(
+                self.vector()
+                    .map_or(0, super::PreparedMathVectorProjection::retained_bytes),
+            )
     }
 }
 
