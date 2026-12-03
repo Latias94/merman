@@ -1,6 +1,7 @@
 //! Shared family and glyph selection over classification retained from admitted font bytes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, RwLock};
 use usvg::fontdb::{Database, FaceInfo, Family, ID, Query, Stretch, Style, Weight};
 
 #[derive(Clone, Copy, Default)]
@@ -25,8 +26,77 @@ impl FaceClass {
 }
 
 #[derive(Clone, Default)]
+struct FaceCoverage {
+    /// Sorted, coalesced inclusive `[start, end]` Unicode scalar ranges mapped to a valid
+    /// non-zero glyph (`0 < gid < num_glyphs`) by at least one Unicode cmap subtable.
+    ranges: Box<[(u32, u32)]>,
+}
+
+impl FaceCoverage {
+    fn from_face(face: &ttf_parser::Face<'_>) -> Self {
+        let Some(cmap) = face.tables().cmap else {
+            return Self::default();
+        };
+        let num_glyphs = face.number_of_glyphs();
+        let mut codepoints = Vec::new();
+        for subtable in cmap.subtables {
+            if !subtable.is_unicode() {
+                continue;
+            }
+            subtable.codepoints(|cp| {
+                if subtable
+                    .glyph_index(cp)
+                    .is_some_and(|glyph| glyph.0 != 0 && glyph.0 < num_glyphs)
+                {
+                    codepoints.push(cp);
+                }
+            });
+        }
+        if codepoints.is_empty() {
+            return Self::default();
+        }
+        codepoints.sort_unstable();
+        let mut ranges: Vec<(u32, u32)> = Vec::new();
+        for cp in codepoints {
+            if let Some(last) = ranges.last_mut()
+                && cp <= last.1.saturating_add(1)
+            {
+                if cp > last.1 {
+                    last.1 = cp;
+                }
+                continue;
+            }
+            ranges.push((cp, cp));
+        }
+        Self {
+            ranges: ranges.into_boxed_slice(),
+        }
+    }
+
+    fn covers(&self, character: char) -> bool {
+        let cp = u32::from(character);
+        let idx = self.ranges.partition_point(|&(_, end)| end < cp);
+        self.ranges
+            .get(idx)
+            .is_some_and(|&(start, end)| start <= cp && cp <= end)
+    }
+}
+
+#[derive(Default)]
 pub(crate) struct FontSelectionPolicy {
     classes: BTreeMap<ID, FaceClass>,
+    /// Lazy compact cmap coverage cache keyed by face ID admitted into this policy.
+    /// Shared across renders when the policy is held behind `Arc` (e.g. `shared_system_fonts()`).
+    coverage: Arc<RwLock<HashMap<ID, Option<FaceCoverage>>>>,
+}
+
+impl Clone for FontSelectionPolicy {
+    fn clone(&self) -> Self {
+        Self {
+            classes: self.classes.clone(),
+            coverage: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
 }
 
 impl FontSelectionPolicy {
@@ -53,6 +123,9 @@ impl FontSelectionPolicy {
             .with_face_data(source_id, classify)
             .unwrap_or_default();
         self.classes.insert(id, class);
+        if let Ok(mut cache) = self.coverage.write() {
+            cache.remove(&id);
+        }
     }
 
     pub(crate) fn allows_implicit(&self, id: ID) -> bool {
@@ -190,6 +263,31 @@ impl FontSelectionPolicy {
         self.query_generic(database, Family::Serif, weight, stretch, style)
     }
 
+    fn face_covers_character(&self, id: ID, character: char, database: &Database) -> bool {
+        if let Ok(cache) = self.coverage.read()
+            && let Some(entry) = cache.get(&id)
+        {
+            return entry
+                .as_ref()
+                .is_some_and(|coverage| coverage.covers(character));
+        }
+        // Parse compact cmap ranges outside the lock so disk reads never block concurrent lookups.
+        let computed = database
+            .with_face_data(id, |bytes, index| {
+                ttf_parser::Face::parse(bytes, index)
+                    .ok()
+                    .map(|face| FaceCoverage::from_face(&face))
+            })
+            .flatten();
+        let covered = computed
+            .as_ref()
+            .is_some_and(|coverage| coverage.covers(character));
+        if let Ok(mut cache) = self.coverage.write() {
+            cache.insert(id, computed);
+        }
+        covered
+    }
+
     pub(crate) fn glyph_fallback(
         &self,
         character: char,
@@ -206,13 +304,7 @@ impl FontSelectionPolicy {
             {
                 return None;
             }
-            database
-                .with_face_data(face.id, |bytes, index| {
-                    ttf_parser::Face::parse(bytes, index)
-                        .ok()
-                        .is_some_and(|face| covers_character(&face, character))
-                })
-                .unwrap_or(false)
+            self.face_covers_character(face.id, character, database)
                 .then_some(face.id)
         })
     }
@@ -686,4 +778,24 @@ pub(crate) fn face_family_name(face: &FaceInfo) -> Option<String> {
         .find(|(_, language)| *language == usvg::fontdb::Language::English_UnitedStates)
         .or_else(|| face.families.first())
         .map(|(family, _)| family.clone())
+}
+
+#[cfg(all(test, feature = "bundled-fonts"))]
+#[test]
+fn face_coverage_cache_matches_direct_cmap_lookup() {
+    let bytes = include_bytes!("../assets/fonts/Cousine-Regular.ttf");
+    let face = ttf_parser::Face::parse(bytes, 0).expect("bundled Cousine parses");
+    let coverage = FaceCoverage::from_face(&face);
+    for ch in [
+        'A', 'z', '0', ' ', '—', '✓', '中', '日', '😀', '\u{0000}', '\u{0378}',
+    ] {
+        assert_eq!(
+            coverage.covers(ch),
+            covers_character(&face, ch),
+            "coverage mismatch for U+{:04X}",
+            u32::from(ch)
+        );
+    }
+    assert!(coverage.covers('A'));
+    assert!(!coverage.covers('中'));
 }

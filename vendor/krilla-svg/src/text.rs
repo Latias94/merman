@@ -190,10 +190,7 @@ impl<'a> Fonts<'a> {
     reason = "fontdb exposes filesystem sources only when its optional features are enabled"
 )]
 fn shared_binary_data(source: &Source) -> Option<Data> {
-    match source {
-        Source::Binary(data) => Some(data.clone().into()),
-        _ => None,
-    }
+    usvg::load_shared_font_source(source).map(Into::into)
 }
 
 #[cfg(test)]

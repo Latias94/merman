@@ -2,8 +2,16 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use std::collections::HashMap;
+#[cfg(all(feature = "system-fonts", not(target_arch = "wasm32")))]
+use std::collections::VecDeque;
+#[cfg(all(feature = "system-fonts", not(target_arch = "wasm32")))]
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+#[cfg(all(feature = "system-fonts", not(target_arch = "wasm32")))]
+use std::sync::{Mutex, OnceLock};
+#[cfg(all(feature = "system-fonts", not(target_arch = "wasm32")))]
+use std::time::SystemTime;
 
 use fontdb::{Database, ID};
 use skrifa::font::Variation;
@@ -170,19 +178,127 @@ impl FontCache {
     }
 }
 
+#[cfg(all(feature = "system-fonts", not(target_arch = "wasm32")))]
+const MAX_SHARED_FONT_FILE_BYTES: usize = 48 * 1024 * 1024;
+#[cfg(all(feature = "system-fonts", not(target_arch = "wasm32")))]
+const MAX_SHARED_FONT_CACHE_BYTES: usize = 96 * 1024 * 1024;
+
+#[cfg(all(feature = "system-fonts", not(target_arch = "wasm32")))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FontFileStamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+#[cfg(all(feature = "system-fonts", not(target_arch = "wasm32")))]
+struct CachedFontFile {
+    stamp: FontFileStamp,
+    bytes: Arc<Vec<u8>>,
+}
+
+#[cfg(all(feature = "system-fonts", not(target_arch = "wasm32")))]
+#[derive(Default)]
+struct SharedFontFileCache {
+    entries: HashMap<PathBuf, CachedFontFile>,
+    lru: VecDeque<PathBuf>,
+    total_bytes: usize,
+}
+
+#[cfg(all(feature = "system-fonts", not(target_arch = "wasm32")))]
+impl SharedFontFileCache {
+    fn get(&mut self, path: &Path, stamp: FontFileStamp) -> Option<Arc<Vec<u8>>> {
+        let hit = self
+            .entries
+            .get(path)
+            .filter(|entry| entry.stamp == stamp)
+            .map(|entry| Arc::clone(&entry.bytes));
+        if hit.is_some() {
+            if let Some(pos) = self.lru.iter().position(|p| p.as_path() == path) {
+                self.lru.remove(pos);
+            }
+            self.lru.push_back(path.to_path_buf());
+        }
+        hit
+    }
+
+    fn insert(&mut self, path: PathBuf, stamp: FontFileStamp, bytes: Arc<Vec<u8>>) {
+        let len = bytes.len();
+        if len > MAX_SHARED_FONT_FILE_BYTES || len > MAX_SHARED_FONT_CACHE_BYTES {
+            return;
+        }
+        if let Some(old) = self.entries.remove(&path) {
+            self.total_bytes = self.total_bytes.saturating_sub(old.bytes.len());
+            if let Some(pos) = self.lru.iter().position(|p| p == &path) {
+                self.lru.remove(pos);
+            }
+        }
+        while self.total_bytes.saturating_add(len) > MAX_SHARED_FONT_CACHE_BYTES {
+            let Some(oldest) = self.lru.pop_front() else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&oldest) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.bytes.len());
+            }
+        }
+        self.total_bytes = self.total_bytes.saturating_add(len);
+        self.lru.push_back(path.clone());
+        self.entries.insert(path, CachedFontFile { stamp, bytes });
+    }
+}
+
+/// Loads an immutable font file into a bounded, metadata-verified process cache so repeated
+/// SVG/PDF/raster exports share one backing allocation without copying or re-reading the file.
+#[cfg(all(feature = "system-fonts", not(target_arch = "wasm32")))]
+pub fn load_shared_font_file(path: &Path) -> Option<Arc<dyn AsRef<[u8]> + Sync + Send>> {
+    static CACHE: OnceLock<Mutex<SharedFontFileCache>> = OnceLock::new();
+    let metadata = std::fs::metadata(path).ok()?;
+    let stamp = FontFileStamp {
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+    };
+    let cache = CACHE.get_or_init(|| Mutex::new(SharedFontFileCache::default()));
+    if let Ok(mut guard) = cache.lock() {
+        if let Some(bytes) = guard.get(path, stamp) {
+            return Some(bytes as Arc<dyn AsRef<[u8]> + Sync + Send>);
+        }
+    }
+    // Never hold the cache lock across filesystem I/O.
+    let bytes = Arc::new(std::fs::read(path).ok()?);
+    if bytes.len() as u64 == stamp.len {
+        if let Ok(mut guard) = cache.lock() {
+            guard.insert(path.to_path_buf(), stamp, Arc::clone(&bytes));
+        }
+    }
+    Some(bytes as Arc<dyn AsRef<[u8]> + Sync + Send>)
+}
+
+/// Returns shared immutable backing bytes for a `fontdb::Source`, using the bounded process file
+/// cache for filesystem sources when `system-fonts` is enabled.
+#[allow(unreachable_patterns)]
+pub fn load_shared_font_source(
+    source: &fontdb::Source,
+) -> Option<Arc<dyn AsRef<[u8]> + Sync + Send>> {
+    match source {
+        fontdb::Source::Binary(data) => Some(Arc::clone(data)),
+        #[cfg(feature = "memmap-fonts")]
+        fontdb::Source::SharedFile(_, data) => Some(Arc::clone(data)),
+        #[cfg(all(feature = "system-fonts", not(target_arch = "wasm32")))]
+        fontdb::Source::File(path) => load_shared_font_file(path),
+        _ => None,
+    }
+}
+
 impl LoadedFont {
     fn new(id: ID, fontdb: &Database) -> Option<Self> {
-        // Share the font data if it is already in memory, otherwise copy it.
-        let font = match fontdb.face_source(id)? {
-            (fontdb::Source::Binary(data), face_index) => skrifa::Font::new(data, face_index),
-            #[cfg(feature = "memmap-fonts")]
-            (fontdb::Source::SharedFile(_, data), face_index) => {
-                skrifa::Font::new(data, face_index)
-            }
-            #[allow(unreachable_patterns)]
-            _ => fontdb.with_face_data(id, |data, face_index| {
+        // Share the font data if it is already in memory or cached in the bounded file cache,
+        // avoiding redundant disk reads and `.to_vec()` copies across renders.
+        let (source, face_index) = fontdb.face_source(id)?;
+        let font = if let Some(data) = load_shared_font_source(&source) {
+            skrifa::Font::new(data, face_index)
+        } else {
+            fontdb.with_face_data(id, |data, face_index| {
                 skrifa::Font::new(data.to_vec(), face_index)
-            })?,
+            })?
         }?;
 
         Some(Self {

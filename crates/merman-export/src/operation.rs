@@ -561,6 +561,16 @@ pub fn mark_current_thread_has_large_export_stack() {
 #[cfg(target_arch = "wasm32")]
 pub fn mark_current_thread_has_large_export_stack() {}
 
+/// Runs `job` on a thread guaranteed to have at least [`RECURSIVE_SVG_BACKEND_STACK_BYTES`]
+/// of stack space, reusing the current thread when it is already inside an export stack frame.
+pub fn run_on_export_stack<T, F>(control: &OperationControl, job: F) -> Result<T>
+where
+    T: Send,
+    F: FnOnce(&OperationControl) -> Result<T> + Send,
+{
+    run_recursive_svg_backend(control, job)
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn run_recursive_svg_backend<T, F>(control: &OperationControl, job: F) -> Result<T>
 where

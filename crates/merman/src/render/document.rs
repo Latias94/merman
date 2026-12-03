@@ -394,7 +394,9 @@ impl RenderedDocument {
         options: &merman_export::RasterOptions,
         control: OperationControl,
     ) -> Result<RasterOutput, RenderError> {
-        self.prepare_png_export(options, control)?.encode()
+        run_export_pipeline_on_stack(&control, |control| {
+            self.prepare_png_export(options, control)?.encode()
+        })
     }
 
     #[cfg(feature = "jpeg")]
@@ -432,7 +434,9 @@ impl RenderedDocument {
         options: &merman_export::RasterOptions,
         control: OperationControl,
     ) -> Result<RasterOutput, RenderError> {
-        self.prepare_jpeg_export(options, control)?.encode()
+        run_export_pipeline_on_stack(&control, |control| {
+            self.prepare_jpeg_export(options, control)?.encode()
+        })
     }
 
     #[cfg(any(feature = "png", feature = "jpeg"))]
@@ -483,7 +487,9 @@ impl RenderedDocument {
         options: &merman_export::PdfOptions,
         control: OperationControl,
     ) -> Result<PdfOutput, RenderError> {
-        self.prepare_pdf_export(options, control)?.encode()
+        run_export_pipeline_on_stack(&control, |control| {
+            self.prepare_pdf_export(options, control)?.encode()
+        })
     }
 
     #[cfg(feature = "outlined-svg")]
@@ -532,7 +538,9 @@ impl RenderedDocument {
         options: &merman_export::OutlinedSvgOptions,
         control: OperationControl,
     ) -> Result<OutlinedSvgOutput, RenderError> {
-        self.prepare_outlined_svg_export(options, control)?.encode()
+        run_export_pipeline_on_stack(&control, |control| {
+            self.prepare_outlined_svg_export(options, control)?.encode()
+        })
     }
 
     #[cfg(all(
@@ -834,6 +842,21 @@ impl OutlinedSvgOutput {
     pub const fn admission(&self) -> &TargetAdmissionReceipt {
         &self.admission
     }
+}
+
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
+fn run_export_pipeline_on_stack<T, F>(control: &OperationControl, job: F) -> Result<T, RenderError>
+where
+    T: Send,
+    F: FnOnce(OperationControl) -> Result<T, RenderError> + Send,
+{
+    merman_export::run_on_export_stack(control, move |control| Ok(job(control.clone())))
+        .map_err(map_export_error)?
 }
 
 #[allow(clippy::too_many_arguments)]

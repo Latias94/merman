@@ -9,6 +9,9 @@ use svgtypes::FontFamily;
 use crate::{Font, FontStretch, FontStyle, FontVariation, Text};
 
 pub(crate) mod cache;
+#[cfg(all(feature = "system-fonts", not(target_arch = "wasm32")))]
+pub use cache::load_shared_font_file;
+pub use cache::load_shared_font_source;
 pub(crate) mod flatten;
 
 mod colr;

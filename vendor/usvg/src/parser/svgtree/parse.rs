@@ -146,7 +146,7 @@ fn parse_xml_node_children<'input>(
     parent: roxmltree::Node<'_, 'input>,
     origin: roxmltree::Node,
     parent_id: NodeId,
-    style_sheet: &simplecss::StyleSheet,
+    style_sheet: &IndexedStyleSheet<'_>,
     ignore_ids: bool,
     depth: u32,
     max_depth: u32,
@@ -174,7 +174,7 @@ fn parse_xml_node<'input>(
     node: roxmltree::Node<'_, 'input>,
     origin: roxmltree::Node,
     parent_id: NodeId,
-    style_sheet: &simplecss::StyleSheet,
+    style_sheet: &IndexedStyleSheet<'_>,
     ignore_ids: bool,
     depth: u32,
     max_depth: u32,
@@ -235,7 +235,7 @@ pub(crate) fn parse_svg_element<'input>(
     xml_node: roxmltree::Node<'_, 'input>,
     parent_id: NodeId,
     tag_name: EId,
-    style_sheet: &simplecss::StyleSheet,
+    style_sheet: &IndexedStyleSheet<'_>,
     ignore_ids: bool,
     doc: &mut Document<'input>,
 ) -> Result<NodeId, Error> {
@@ -352,18 +352,16 @@ pub(crate) fn parse_svg_element<'input>(
         }
     };
 
-    // Apply CSS.
-    for rule in &style_sheet.rules {
-        if rule.selector.matches(&XmlNode(xml_node)) {
-            for declaration in &rule.declarations {
-                write_declaration(
-                    declaration,
-                    roxmltree::StringStorage::new_owned,
-                    &mut insert_attribute,
-                );
-            }
+    // Apply CSS (indexed by rightmost compound selector, evaluated in exact sorted rule order).
+    style_sheet.for_each_matching_rule(xml_node, |rule| {
+        for declaration in &rule.declarations {
+            write_declaration(
+                declaration,
+                roxmltree::StringStorage::new_owned,
+                &mut insert_attribute,
+            );
         }
-    }
+    });
 
     // Split an unbound `style` attribute (ignore namespaced attributes like `xml:style` or `x:style`).
     if let Some(style) = xml_node
@@ -634,7 +632,7 @@ fn parse_svg_use_element<'input>(
     node: roxmltree::Node<'_, 'input>,
     origin: roxmltree::Node,
     parent_id: NodeId,
-    style_sheet: &simplecss::StyleSheet,
+    style_sheet: &IndexedStyleSheet<'_>,
     depth: u32,
     max_depth: u32,
     doc: &mut Document<'input>,
@@ -1411,7 +1409,10 @@ fn parse_single_css_declaration<'a>(segment: &'a str) -> Option<Declaration<'a>>
 /// Parses a preprocessed (at-rule- and comment-free) CSS stylesheet into `simplecss::Rule`s
 /// using strict CSS3 string, escape, and nested-delimiter boundaries instead of `simplecss`'s
 /// byte-scanning error recovery.
-fn parse_css_stylesheet_into<'a>(css: &'a str, rules: &mut Vec<simplecss::Rule<'a>>) {
+fn parse_css_stylesheet_into<'a>(
+    css: &'a str,
+    rules: &mut Vec<(simplecss::Rule<'a>, RightmostSelectorKey<'a>)>,
+) {
     let bytes = css.as_bytes();
     let len = bytes.len();
     let mut i = 0usize;
@@ -1529,37 +1530,337 @@ fn parse_css_stylesheet_into<'a>(css: &'a str, rules: &mut Vec<simplecss::Rule<'
                 return;
             }
             if let Some(selector) = simplecss::Selector::parse(trimmed) {
-                rules.push(simplecss::Rule {
-                    selector,
-                    declarations: declarations.clone(),
-                });
+                rules.push((
+                    simplecss::Rule {
+                        selector,
+                        declarations: declarations.clone(),
+                    },
+                    extract_rightmost_selector_key(trimmed),
+                ));
             }
         });
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RightmostSelectorKey<'a> {
+    Id(&'a str),
+    Class(&'a str),
+    Tag(&'a str),
+    Universal,
+}
+
+pub(crate) struct IndexedStyleSheet<'a> {
+    rules: Vec<simplecss::Rule<'a>>,
+    by_id: HashMap<&'a str, Vec<usize>>,
+    by_class: HashMap<&'a str, Vec<usize>>,
+    by_tag: HashMap<&'a str, Vec<usize>>,
+    universal: Vec<usize>,
+}
+
+impl<'a> IndexedStyleSheet<'a> {
+    fn from_rules(mut entries: Vec<(simplecss::Rule<'a>, RightmostSelectorKey<'a>)>) -> Self {
+        // Preserve simplecss specificity sorting order (stable sort keeps source order on ties).
+        entries.sort_by_cached_key(|(rule, _)| rule.selector.specificity());
+
+        let mut rules = Vec::with_capacity(entries.len());
+        let mut by_id: HashMap<&'a str, Vec<usize>> = HashMap::new();
+        let mut by_class: HashMap<&'a str, Vec<usize>> = HashMap::new();
+        let mut by_tag: HashMap<&'a str, Vec<usize>> = HashMap::new();
+        let mut universal = Vec::new();
+
+        for (idx, (rule, key)) in entries.into_iter().enumerate() {
+            rules.push(rule);
+            match key {
+                RightmostSelectorKey::Id(id) => by_id.entry(id).or_default().push(idx),
+                RightmostSelectorKey::Class(cls) => by_class.entry(cls).or_default().push(idx),
+                RightmostSelectorKey::Tag(tag) => by_tag.entry(tag).or_default().push(idx),
+                RightmostSelectorKey::Universal => universal.push(idx),
+            }
+        }
+
+        Self {
+            rules,
+            by_id,
+            by_class,
+            by_tag,
+            universal,
+        }
+    }
+
+    fn for_each_matching_rule(
+        &self,
+        xml_node: roxmltree::Node<'_, '_>,
+        mut apply: impl FnMut(&simplecss::Rule<'a>),
+    ) {
+        if self.rules.is_empty() {
+            return;
+        }
+        let mut id_slice: Option<&[usize]> = None;
+        let mut tag_slice: Option<&[usize]> = None;
+        let mut class_attr: Option<&str> = None;
+
+        if !self.by_id.is_empty() || !self.by_class.is_empty() {
+            for attr in xml_node.attributes() {
+                if attr.namespace().is_some() {
+                    continue;
+                }
+                if attr.name() == "id" && !self.by_id.is_empty() {
+                    if let Some(bucket) = self.by_id.get(attr.value()) {
+                        id_slice = Some(bucket.as_slice());
+                    }
+                } else if attr.name() == "class" && !self.by_class.is_empty() {
+                    class_attr = Some(attr.value());
+                }
+            }
+        }
+
+        if !self.by_tag.is_empty() && matches!(xml_node.tag_name().namespace(), None | Some(SVG_NS))
+        {
+            if let Some(bucket) = self.by_tag.get(xml_node.tag_name().name()) {
+                tag_slice = Some(bucket.as_slice());
+            }
+        }
+
+        let univ_slice = (!self.universal.is_empty()).then_some(self.universal.as_slice());
+
+        // Fast path: zero allocation when only a single bucket contributes candidates.
+        let mut single_bucket: Option<&[usize]> = None;
+        let mut bucket_count = 0usize;
+        for slice in [univ_slice, tag_slice, id_slice].into_iter().flatten() {
+            single_bucket = Some(slice);
+            bucket_count += 1;
+        }
+        if let Some(classes) = class_attr {
+            for cls in classes.split_ascii_whitespace() {
+                if let Some(bucket) = self.by_class.get(cls) {
+                    single_bucket = Some(bucket.as_slice());
+                    bucket_count += 1;
+                }
+            }
+        }
+
+        if bucket_count == 0 {
+            return;
+        }
+
+        let element = XmlNode(xml_node);
+        if bucket_count == 1 {
+            if let Some(indices) = single_bucket {
+                for &idx in indices {
+                    let rule = &self.rules[idx];
+                    if rule.selector.matches(&element) {
+                        apply(rule);
+                    }
+                }
+            }
+            return;
+        }
+
+        let mut candidates = Vec::new();
+        if let Some(slice) = univ_slice {
+            candidates.extend_from_slice(slice);
+        }
+        if let Some(slice) = tag_slice {
+            candidates.extend_from_slice(slice);
+        }
+        if let Some(slice) = id_slice {
+            candidates.extend_from_slice(slice);
+        }
+        if let Some(classes) = class_attr {
+            for cls in classes.split_ascii_whitespace() {
+                if let Some(bucket) = self.by_class.get(cls) {
+                    candidates.extend_from_slice(bucket);
+                }
+            }
+        }
+        candidates.sort_unstable();
+        candidates.dedup();
+        for idx in candidates {
+            let rule = &self.rules[idx];
+            if rule.selector.matches(&element) {
+                apply(rule);
+            }
+        }
+    }
+}
+
+fn is_plain_css_ident_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_' || b == b'-'
+}
+
+fn is_plain_css_ident_continue(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+/// Conservatively extracts one mandatory `#id`, `.class`, or `tag` constraint from the
+/// rightmost compound selector. Any selector with escapes or non-plain syntax falls back to
+/// `Universal` so no matching rule can ever be skipped.
+fn extract_rightmost_selector_key<'a>(selector: &'a str) -> RightmostSelectorKey<'a> {
+    if selector.is_empty() || selector.contains('\\') || selector.contains(',') {
+        return RightmostSelectorKey::Universal;
+    }
+    let bytes = selector.as_bytes();
+    let mut i = 0usize;
+    let mut bracket_depth = 0usize;
+    let mut paren_depth = 0usize;
+    let mut quote: Option<u8> = None;
+    let mut rightmost_start = 0usize;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+        if let Some(q) = quote {
+            if b == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => quote = Some(b),
+            b'[' => bracket_depth += 1,
+            b']' => bracket_depth = bracket_depth.saturating_sub(1),
+            b'(' => paren_depth += 1,
+            b')' => paren_depth = paren_depth.saturating_sub(1),
+            b' ' | b'\t' | b'\n' | b'\r' | b'\x0c' | b'>' | b'+' | b'~'
+                if bracket_depth == 0 && paren_depth == 0 =>
+            {
+                rightmost_start = i + 1;
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    if quote.is_some() || bracket_depth != 0 || paren_depth != 0 {
+        return RightmostSelectorKey::Universal;
+    }
+
+    let compound = &selector[rightmost_start..];
+    if compound.is_empty() {
+        return RightmostSelectorKey::Universal;
+    }
+    let cbytes = compound.as_bytes();
+    let mut pos = 0usize;
+    let mut tag: Option<&'a str> = None;
+    let mut class: Option<&'a str> = None;
+    let mut id: Option<&'a str> = None;
+
+    // Optional leading type selector (skip `*` and namespace-prefixed `ns|tag`).
+    if is_plain_css_ident_start(cbytes[0]) {
+        let start = 0usize;
+        pos = 1;
+        while pos < cbytes.len() && is_plain_css_ident_continue(cbytes[pos]) {
+            pos += 1;
+        }
+        if cbytes.get(pos) == Some(&b'|') {
+            return RightmostSelectorKey::Universal;
+        }
+        tag = Some(&compound[start..pos]);
+    } else if cbytes[0] == b'*' {
+        pos = 1;
+        if cbytes.get(pos) == Some(&b'|') {
+            return RightmostSelectorKey::Universal;
+        }
+    }
+
+    let mut c_bracket = 0usize;
+    let mut c_paren = 0usize;
+    let mut c_quote: Option<u8> = None;
+    while pos < cbytes.len() {
+        let b = cbytes[pos];
+        if let Some(q) = c_quote {
+            if b == q {
+                c_quote = None;
+            }
+            pos += 1;
+            continue;
+        }
+        match b {
+            b'"' | b'\'' => {
+                c_quote = Some(b);
+                pos += 1;
+            }
+            b'[' => {
+                c_bracket += 1;
+                pos += 1;
+            }
+            b']' => {
+                c_bracket = c_bracket.saturating_sub(1);
+                pos += 1;
+            }
+            b'(' => {
+                c_paren += 1;
+                pos += 1;
+            }
+            b')' => {
+                c_paren = c_paren.saturating_sub(1);
+                pos += 1;
+            }
+            b'#' if c_bracket == 0 && c_paren == 0 => {
+                let start = pos + 1;
+                let mut end = start;
+                if end < cbytes.len() && is_plain_css_ident_start(cbytes[end]) {
+                    end += 1;
+                    while end < cbytes.len() && is_plain_css_ident_continue(cbytes[end]) {
+                        end += 1;
+                    }
+                    if id.is_none() {
+                        id = Some(&compound[start..end]);
+                    }
+                    pos = end;
+                } else {
+                    return RightmostSelectorKey::Universal;
+                }
+            }
+            b'.' if c_bracket == 0 && c_paren == 0 => {
+                let start = pos + 1;
+                let mut end = start;
+                if end < cbytes.len() && is_plain_css_ident_start(cbytes[end]) {
+                    end += 1;
+                    while end < cbytes.len() && is_plain_css_ident_continue(cbytes[end]) {
+                        end += 1;
+                    }
+                    if class.is_none() {
+                        class = Some(&compound[start..end]);
+                    }
+                    pos = end;
+                } else {
+                    return RightmostSelectorKey::Universal;
+                }
+            }
+            _ => pos += 1,
+        }
+    }
+
+    if let Some(id) = id {
+        RightmostSelectorKey::Id(id)
+    } else if let Some(class) = class {
+        RightmostSelectorKey::Class(class)
+    } else if let Some(tag) = tag {
+        RightmostSelectorKey::Tag(tag)
+    } else {
+        RightmostSelectorKey::Universal
     }
 }
 
 fn resolve_css<'a>(
     style_texts: &'a [String],
     style_sheet: Option<&'a str>,
-) -> simplecss::StyleSheet<'a> {
-    let mut sheet = simplecss::StyleSheet::new();
+) -> IndexedStyleSheet<'a> {
+    let mut rules = Vec::new();
 
     // Injected style sheets do not override internal ones (we mimic the logic of rsvg-convert),
     // so we need to parse it first.
     if let Some(style_sheet) = style_sheet {
-        parse_css_stylesheet_into(style_sheet, &mut sheet.rules);
+        parse_css_stylesheet_into(style_sheet, &mut rules);
     }
 
     for text in style_texts {
-        parse_css_stylesheet_into(text, &mut sheet.rules);
+        parse_css_stylesheet_into(text, &mut rules);
     }
 
-    // Preserve simplecss specificity sorting order (stable sort keeps source order on ties).
-    sheet
-        .rules
-        .sort_by_cached_key(|rule| rule.selector.specificity());
-
-    sheet
+    IndexedStyleSheet::from_rules(rules)
 }
 
 struct XmlNode<'a, 'input: 'a>(roxmltree::Node<'a, 'input>);
@@ -1836,5 +2137,93 @@ fn push_link<'a, 'input: 'a>(
         if link.tag_name() == Some(tag_name) {
             references.push((node, aid, link));
         }
+    }
+}
+
+#[cfg(test)]
+mod css_index_tests {
+    use super::*;
+
+    #[test]
+    fn indexed_stylesheet_matches_linear_scan_in_exact_order() {
+        let css = r#"
+            * { opacity: 0.9; }
+            rect { fill: #111; }
+            .node rect { fill: #222; }
+            #root .node > rect.box { fill: #333; }
+            #hero { stroke: #444; }
+            .alpha.beta { stroke-width: 2; }
+            .beta { stroke-width: 1; }
+            [data-kind="edge"] { fill: none; }
+            g > path:first-child { stroke: #555; }
+            rect.box { fill: #666 !important; }
+        "#;
+        let svg = r#"
+            <svg xmlns="http://www.w3.org/2000/svg" id="root">
+                <g class="node">
+                    <rect id="hero" class="box alpha beta" width="10" height="10"/>
+                    <path data-kind="edge" d="M0 0 L10 10"/>
+                </g>
+                <g>
+                    <path d="M0 0 L5 5"/>
+                    <path class="beta" d="M1 1 L6 6"/>
+                </g>
+            </svg>
+        "#;
+        let doc = roxmltree::Document::parse(svg).unwrap();
+        let style_texts = [css.to_string()];
+        let sheet = resolve_css(&style_texts, None);
+
+        for node in doc.descendants().filter(|n| n.is_element()) {
+            let mut linear_ptrs = Vec::new();
+            let element = XmlNode(node);
+            for rule in &sheet.rules {
+                if rule.selector.matches(&element) {
+                    linear_ptrs.push(rule as *const simplecss::Rule<'_>);
+                }
+            }
+
+            let mut indexed_ptrs = Vec::new();
+            sheet.for_each_matching_rule(node, |rule| {
+                indexed_ptrs.push(rule as *const simplecss::Rule<'_>);
+            });
+
+            assert_eq!(
+                indexed_ptrs,
+                linear_ptrs,
+                "selector index mismatch on <{}> id={:?} class={:?}",
+                node.tag_name().name(),
+                node.attribute("id"),
+                node.attribute("class"),
+            );
+        }
+    }
+
+    #[test]
+    fn rightmost_selector_key_extracts_selectively_and_falls_back_safely() {
+        assert_eq!(
+            extract_rightmost_selector_key("#root .node rect.box"),
+            RightmostSelectorKey::Class("box")
+        );
+        assert_eq!(
+            extract_rightmost_selector_key("#root .node > rect"),
+            RightmostSelectorKey::Tag("rect")
+        );
+        assert_eq!(
+            extract_rightmost_selector_key("#root > g#hero.box"),
+            RightmostSelectorKey::Id("hero")
+        );
+        assert_eq!(
+            extract_rightmost_selector_key(".node [data-x=\"a.b\"]"),
+            RightmostSelectorKey::Universal
+        );
+        assert_eq!(
+            extract_rightmost_selector_key("*"),
+            RightmostSelectorKey::Universal
+        );
+        assert_eq!(
+            extract_rightmost_selector_key(".escaped\\:cls"),
+            RightmostSelectorKey::Universal
+        );
     }
 }
