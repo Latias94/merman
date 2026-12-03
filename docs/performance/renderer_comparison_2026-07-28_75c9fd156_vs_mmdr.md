@@ -167,6 +167,9 @@ recomputable without the ignored raw sample file.
 
 ## Reproduction
 
+Run the archived comparison script from Merman revision `75c9fd1560b67496a5cf0ec65f201f1d1f295f09`,
+with the mmdr checkout at `7ff1196ed297c32a65a6b3cdc28f3ca3787fb65e`. [Archived script](https://github.com/Latias94/merman/blob/75c9fd1560b67496a5cf0ec65f201f1d1f295f09/tools/bench/compare_mermaid_renderers.py)
+
 ```console
 python3 tools/bench/compare_mermaid_renderers.py \
   --preset long \

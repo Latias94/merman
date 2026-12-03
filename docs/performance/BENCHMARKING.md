@@ -274,8 +274,12 @@ It measures:
 
 The native `pipeline` groups require `svg,compat-json,editor-facts,layout-dagre`.
 The recipe above includes all diagram families. Cargo defaults supply Cytoscape and ELK.
-With defaults disabled, bench-list verification uses
-`all-diagrams,svg,compat-json,editor-facts,layout-cytoscape,layout-dagre,layout-elk,math`.
+The `regression` entry under `performance_workflow` in `tools/bench/corpus.json` owns the
+native feature list and Cargo default-feature policy. `bench.py criterion-list`, `bench.py ab`
+and the Performance workflow use that recipe for native discovery and preflight. The A/B command
+reads each revision's own registry and accepts explicit feature overrides for historical revisions.
+An explicit `criterion-list --features` list disables Cargo defaults unless you also pass
+`--default-features`.
 
 The native corpus registers prepared-render, Sequence message, and parser memory contracts under
 `tools/bench/corpus.json` in `memory_bounds`, keyed by lane ID. The entries fix metric bounds,
@@ -441,11 +445,9 @@ gh workflow run performance.yml \
 ```
 
 The workflow accepts `comparable` and `closeout`; use `closeout` for the five medium U25 families.
-The larger `large-closeout` suite is intentionally excluded from unattended timing and must be run
-locally for the tracked closeout scorecard. Pull requests whose changed paths select the performance
-owner still compile and verify the complete ASCII benchmark list without a timing label. Ordinary
-renderer changes do not run the standalone performance contracts unless `perf` or
-`perf-frontmatter` is applied.
+Run the larger `large-closeout` suite locally for the tracked closeout scorecard. The standalone
+Performance workflow compiles and verifies the complete ASCII list on scheduled runs, manual
+dispatches, and path-matched pull requests with `perf` or `perf-frontmatter`.
 
 For a decision-grade adjacent-revision comparison, first ensure both checkouts contain the same
 benchmark-only harness: `pipeline.rs` and its ASCII and identity modules, the `Cargo.toml` bench

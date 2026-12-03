@@ -11,6 +11,7 @@ from statistics import median
 from .weekly import work_outcomes
 from .coverage import _indexed, _schema_v1, _source_digest, summarize_coverage
 from .reference import compare_reference
+from .workloads import selected_layout_operations
 
 
 VERSION = r"v?\d+\.\d+\.\d+(?:-[a-zA-Z0-9.-]+)?(?:\+[a-zA-Z0-9.-]+)?"
@@ -440,16 +441,19 @@ def load_layouts(path):
     report, report_sha = _read_report(path)
     if not _schema_v1(report) or report.get("surface") != "rust-layouts":
         raise ValueError("expected a native layout comparison report")
+    svg_operation = report.get("svg_operation", "svg")
+    operations = set(selected_layout_operations(report.get("operations", "both"), svg_operation))
     rows = []
     for scenario, observation in report["rows"].items():
         status = observation["status"]
         medians = observation.get("median_ns", {}) if status == "matching-inventories" else {}
         if status == "matching-inventories" and (
-            medians.keys() != LAYOUTS or any(data.keys() != {"layout-json", "svg"} for data in medians.values())
+            medians.keys() != LAYOUTS or any(data.keys() != operations for data in medians.values())
             or any(type(value) not in (int, float) or not isfinite(value) or value < 0
                    for data in medians.values() for value in data.values())
         ):
             raise ValueError(f"invalid layout medians for {scenario}")
         rows.append(dict(scenario=scenario, status=status, median_ns=medians))
     return dict(plan_sha256=_digest(report["plan_sha256"]), runner_sha256=_digest(report["runner_sha256"]),
-                report_sha256=report_sha, rows=rows)
+                report_sha256=report_sha, rows=rows,
+                **({"svg_operation": svg_operation} if "svg_operation" in report else {}))

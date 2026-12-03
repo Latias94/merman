@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import subprocess
 
+from .paths import paths_collide
 from .workloads import LAYOUTS, build_runner, digest, parse_workload_json, run_rust, write, write_chrome_trace
 
 
@@ -131,17 +132,10 @@ def main(argv: list[str] | None = None) -> int:
             parser.error("build receipt verification requires --runner and --runner-receipt")
         if args.with_memory and not (args.memory_runner and args.memory_runner_receipt):
             parser.error("build receipts with --with-memory require --memory-runner and --memory-runner-receipt")
-    inputs = {path.resolve() for path in (
-        args.plan, args.runner, args.memory_runner, args.runner_receipt, args.memory_runner_receipt,
-    ) if path}
-    outputs = [args.out.resolve()]
-    if args.chrome_trace:
-        outputs.append(args.chrome_trace.resolve())
+    inputs = (args.plan, args.runner, args.memory_runner, args.runner_receipt, args.memory_runner_receipt)
     try:
-        for index, output in enumerate(outputs):
-            if any(output == other or (output.exists() and other.exists() and output.samefile(other))
-                   for other in (*inputs, *outputs[:index])):
-                parser.error("choose report and trace paths distinct from each other and the inputs")
+        if paths_collide(args.out, *inputs) or (args.chrome_trace and paths_collide(args.chrome_trace, args.out, *inputs)):
+            parser.error("choose report and trace paths distinct from each other and the inputs")
         report, success = collect(args)
         write(args.out, report)
     except (OSError, ValueError, KeyError, subprocess.CalledProcessError) as error:

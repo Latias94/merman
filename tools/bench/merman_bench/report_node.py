@@ -10,7 +10,7 @@ from statistics import median
 from sys import float_info
 
 from .coverage import _schema_v1, _source_digest, summarize_coverage
-from .node import _comparison_file, _process_order
+from .node import PEAK_RSS_BEFORE_VALIDATION, _comparison_file, _process_order
 from .reference import (LAYOUTS, NODE_PRODUCTS, _product as reference_product,
                         _scenario as compare_scenario,
                         node_expected_layout_capabilities, node_worker_failures, product_label, valid_node_variant_label)
@@ -357,7 +357,7 @@ def _duration(value):
     return value if type(value) in (int, float) and 0 <= value <= float_info.max else None
 
 
-def _worker_measurements(row, init_scope):
+def _worker_measurements(row, init_scope, *, rss_boundary_matches):
     import_scoped = init_scope == "package-import-and-engine-creation"
     init = _duration(row.get("init_ms")) if import_scoped else None
     cold = row["cold_batch"]
@@ -374,7 +374,7 @@ def _worker_measurements(row, init_scope):
             through = _duration(cold.get("init_through_first_svg_ms"))
             if through is not None and any(v is not None and v > through for v in (init, call)):
                 through = None
-    rss = row.get("peak_rss_kib")
+    rss = row.get("peak_rss_kib") if rss_boundary_matches else None
     return dict(initialize_ms=init, first_svg_ms=elapsed, init_through_first_svg_ms=through,
                 peak_rss_mib=rss / 1024 if type(rss) is int and 0 < rss <= float_info.max else None)
 
@@ -452,11 +452,13 @@ def _round_workers(folder, order, collection, rounds, frozen, plan, audit, measu
         if not raw:
             continue
         drawings = _drawing_rows(audit, rounds["reference_identities"][label], raw["samples"])
+        boundary = raw.get("peak_rss_boundary")
         for index, row in enumerate(raw["scenarios"]):
             name = row["id"]
             if _measured_worker(row, index, plan[name], raw):
                 verified[name, label] = (raw, row)
-                measurements[name, label].append(_worker_measurements(row, raw.get("init_scope")))
+                matches = boundary == rounds.get("peak_rss_boundary") and row.get("peak_rss_boundary", boundary) == boundary
+                measurements[name, label].append(_worker_measurements(row, raw.get("init_scope"), rss_boundary_matches=matches))
                 if _passed_drawing(drawings.get(name), row, plan[name]):
                     passed.add((name, label))
     return verified, passed
@@ -678,6 +680,7 @@ def _load(directory, *, independent):
     incomplete |= any(case["reason"] in INCOMPLETE for cases in observations for case in cases.values())
     host = next((records[e]["host"] for e in products if records.get(e, {}).get("host")), {})
     planned = inventory["planned"]
+    rss_boundary = rounds.get("peak_rss_boundary")
     return dict(kind="node-rounds" if independent else "node-matrix", suite=_text(inventory["suite"]),
                 status="incomplete" if incomplete else "complete",
                 planned=dict(scenarios=planned["scenarios"], requests=planned["requests"], distinct_sources=planned["distinct_sources"],
@@ -688,6 +691,7 @@ def _load(directory, *, independent):
                 products=products, coverage={p: _coverage(p, scenarios, observations, named=named) for p in peers},
                 process_rounds=count, warm_batches_per_worker=warm_batches if type(warm_batches) is int else None, latency=latency,
                 **({"startup": startup} if independent else {}),
+                **({"peak_rss_boundary": rss_boundary} if rss_boundary in (PEAK_RSS_BEFORE_VALIDATION, "after-validation") else {}),
                 **({"baseline": left} if named else {}))
 
 
@@ -709,8 +713,7 @@ def load_rounds(path: Path) -> dict:
     Merman engine creation. First SVG times only the cold batch's first call when it returned a
     drawable SVG. Import through first SVG uses the recorded interval from before import until
     that call returns, including intervening setup. Both SVG timers end before validation.
-    Peak RSS is the worker's own high-water mark after cold/warm batches and output checks and
-    before artifact hashing, converted from KiB to MiB. Older collectors omit these latter two
-    observations. Process launch is outside all three timers.
+    Peak RSS is the worker's own high-water mark at the recorded boundary, converted from KiB
+    to MiB. Process launch is outside all three timers.
     """
     return _load(path.parent if path.name == "process-rounds.json" else path, independent=True)

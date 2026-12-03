@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any, Iterable, Sequence
 
 from . import stats as stats
+from .ci import CORPUS as DEFAULT_CORPUS, load_registry, pipeline_recipe
 from .host import (
     best_effort_cpu_model,
     expand_filter_to_exact_benches,
@@ -48,10 +49,10 @@ from .corpus import (
     resolve_merman_fixture_path,
     select_corpus_fixtures,
 )
+from .paths import first_existing_path, paths_collide
 from .pipeline_fixtures import PIPELINE_STAGE_MODULE, sync_pipeline_fixtures
 
 
-DEFAULT_CORPUS = "tools/bench/corpus.json"
 DEFAULT_MARKDOWN_OUT = "target/bench/self_comparison.md"
 DEFAULT_JSON_OUT = "target/bench/self_comparison.json"
 JOINT_PROTOCOL = "joint_non_regression_v1"
@@ -246,7 +247,6 @@ def fmt_time(value: float | None) -> str:
     return pretty_time(value)
 
 
-_BENCH_LIST_LINE = re.compile(r"^(?P<bench>[A-Za-z0-9_.:/-]+):\s*benchmark\s*$")
 _PREFLIGHT_PREFIX = "[bench][preflight]"
 _POSTFLIGHT_PREFIX = "[bench][postflight]"
 PIPELINE_LANE_ENV = "MERMAN_BENCH_PIPELINE_LANE"
@@ -1179,15 +1179,12 @@ def _prepare_runner(
         )
         _require_success(listed, command=list_command, cwd=recipe.checkout)
         combined = "\n".join((listed.stdout, listed.stderr))
-        benches: set[str] = set()
-        for raw in combined.splitlines():
-            match = _BENCH_LIST_LINE.match(strip_ansi(raw).strip())
-            if match:
-                benches.add(match.group("bench"))
-        if not benches:
-            raise ContractViolation(
-                f"Criterion discovery returned no benchmarks for {recipe.label}"
-            )
+        from .criterion import PipelineBenchListError, parse_criterion_bench_list
+
+        try:
+            benches = set(parse_criterion_bench_list(combined))
+        except PipelineBenchListError as error:
+            raise ContractViolation(f"{recipe.label}: {error}") from error
         skipped = parse_skip_lines(combined)
         preflight_receipts = parse_preflight_receipts(combined)
         if provenance["corpus"]["preflight_receipts_required"]:
@@ -2363,7 +2360,7 @@ def _resolve_output_paths(
         json_path = head_dir / json_path
     markdown_path = markdown_path.resolve()
     json_path = json_path.resolve()
-    if markdown_path == json_path or _same_existing_file(markdown_path, json_path):
+    if paths_collide(markdown_path, json_path):
         raise ContractViolation(
             "--out and --json-out must resolve to distinct files so Markdown cannot overwrite "
             "the JSON audit evidence"
@@ -2371,25 +2368,13 @@ def _resolve_output_paths(
     return markdown_path, json_path
 
 
-def _same_existing_file(first: Path, second: Path) -> bool:
-    if not first.exists() or not second.exists():
-        return False
-    try:
-        return os.path.samefile(first, second)
-    except OSError as error:
-        raise ContractViolation(
-            f"failed to verify performance evidence output identity: {error}"
-        ) from error
-
-
 def _joint_plan_path(json_path: Path) -> Path:
     return json_path.with_name(json_path.stem + ".calibration-plan.json")
 
 
 def _guard_joint_plan_outputs(plan: Path, markdown: Path, report: Path) -> None:
-    for other in (markdown, report):
-        if plan.resolve() == other.resolve() or _same_existing_file(plan, other):
-            raise ContractViolation("calibration plan must be distinct from report outputs")
+    if paths_collide(plan, markdown, report):
+        raise ContractViolation("calibration plan must be distinct from report outputs")
 
 
 def _write_joint_plan(path: Path, report: dict[str, Any]) -> dict[str, Any]:
@@ -2443,18 +2428,31 @@ def _build_recipe(args: argparse.Namespace, side: str) -> RunnerRecipe:
     target_value = getattr(args, f"{side}_target_dir")
     target_dir = Path(target_value).resolve() if target_value else checkout / "target"
     corpus_value = getattr(args, f"{side}_corpus")
+    package = getattr(args, f"{side}_package")
+    bench = getattr(args, f"{side}_bench")
+    corpus_view = getattr(args, f"{side}_corpus_view", None)
+    features = getattr(args, f"{side}_features")
+    default_features = getattr(args, f"{side}_default_features")
+    if features is None:
+        registered = pipeline_recipe(checkout, package=package, bench=bench, corpus_view=corpus_view)
+        if registered is not None:
+            features = str(registered["features"])
+            if default_features is None:
+                default_features = bool(registered["default_features"])
+        else:
+            features = "svg" if side == "base" else str(load_registry().by_id["regression"]["features"])
     return RunnerRecipe(
         label=side,
         checkout=checkout,
-        package=getattr(args, f"{side}_package"),
-        bench=getattr(args, f"{side}_bench"),
-        features=_parse_features(getattr(args, f"{side}_features")),
-        default_features=getattr(args, f"{side}_default_features"),
+        package=package,
+        bench=bench,
+        features=_parse_features(features),
+        default_features=True if default_features is None else default_features,
         toolchain=getattr(args, f"{side}_toolchain") or None,
         target_dir=target_dir,
         locked=True,
         corpus=Path(corpus_value),
-        corpus_view=getattr(args, f"{side}_corpus_view", None),
+        corpus_view=corpus_view,
         target=getattr(args, f"{side}_target") or None,
         logical_operations=getattr(args, f"{side}_logical_operations") or 1,
     )
@@ -3104,17 +3102,16 @@ def decision_grade_main(argv: list[str]) -> int:
     parser.add_argument("--head-bench", default="pipeline")
     parser.add_argument(
         "--base-features",
-        default="svg",
-        help="Base checkout's features; override independently for its benchmark recipe.",
+        help="Base checkout's features (default: its registered recipe or svg for older bases).",
     )
     parser.add_argument(
-        "--head-features", default="all-diagrams,svg,compat-json,editor-facts,layout-dagre"
+        "--head-features", help="Head checkout's features (default: its registered pipeline recipe)."
     )
     parser.add_argument(
-        "--base-default-features", action=argparse.BooleanOptionalAction, default=True
+        "--base-default-features", action=argparse.BooleanOptionalAction
     )
     parser.add_argument(
-        "--head-default-features", action=argparse.BooleanOptionalAction, default=True
+        "--head-default-features", action=argparse.BooleanOptionalAction
     )
     parser.add_argument("--base-toolchain", default="")
     parser.add_argument("--head-toolchain", default="")
@@ -3191,7 +3188,7 @@ def decision_grade_main(argv: list[str]) -> int:
             markdown_value=args.out,
             json_value=args.json_out,
         )
-    except ContractViolation as error:
+    except (ContractViolation, OSError) as error:
         print(f"invalid performance evidence outputs: {error}", file=sys.stderr)
         return 2
 
@@ -3201,9 +3198,9 @@ def decision_grade_main(argv: list[str]) -> int:
         try:
             plan_path = _joint_plan_path(json_path)
             _guard_joint_plan_outputs(plan_path, markdown_path, json_path)
-            if plan_path.exists() or plan_path.is_symlink():
+            if first_existing_path([plan_path]):
                 raise ContractViolation("calibration plan already exists; use fresh experiment output paths")
-        except ContractViolation as error:
+        except (ContractViolation, OSError) as error:
             print(f"invalid performance evidence outputs: {error}", file=sys.stderr)
             return 2
 
@@ -3221,7 +3218,7 @@ def decision_grade_main(argv: list[str]) -> int:
     if joint:
         try:
             _guard_joint_plan_outputs(_joint_plan_path(json_path), markdown_path, json_path)
-        except ContractViolation as error:
+        except (ContractViolation, OSError) as error:
             print(f"refused to overwrite calibration plan: {error}", file=sys.stderr)
             return 2
         for error in _joint_plan_verification_errors(report["method"]):
@@ -3236,17 +3233,20 @@ def decision_grade_main(argv: list[str]) -> int:
     if joint:
         try:
             _guard_joint_plan_outputs(_joint_plan_path(json_path), markdown_path, json_path)
-        except ContractViolation as error:
+        except (ContractViolation, OSError) as error:
             _append_contract_error(report, "report_projection", str(error))
             _finalize_summary(report)
             plan_path = _joint_plan_path(json_path)
-            if plan_path.resolve() != json_path.resolve() and not _same_existing_file(plan_path, json_path):
-                write_json_report(json_path, report)
+            try:
+                if not paths_collide(plan_path, json_path):
+                    write_json_report(json_path, report)
+            except OSError as preservation_error:
+                print(f"failed to preserve JSON performance evidence: {preservation_error}", file=sys.stderr)
             print(f"refused to overwrite calibration plan: {error}", file=sys.stderr)
             return 2
     try:
-        outputs_collide = _same_existing_file(markdown_path, json_path)
-    except ContractViolation as error:
+        outputs_collide = paths_collide(markdown_path, json_path)
+    except OSError as error:
         outputs_collide = True
         collision_message = str(error)
     else:

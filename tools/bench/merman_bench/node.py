@@ -11,10 +11,12 @@ import sys
 
 from .coverage import summarize_coverage
 from .drawing import audit_drawings
+from .paths import first_existing_path
 from .reference import LAYOUTS, NODE_PRODUCTS, compare_reference, node_worker_failures, product_label, valid_node_variant_label
 
 
 HERE = Path(__file__).resolve().parents[1]
+PEAK_RSS_BEFORE_VALIDATION = "after-final-render-before-validation"
 
 
 def write_report(path, value):
@@ -171,11 +173,13 @@ def _collect_process_rounds(dest, products, inventory, rounds, warm_batches, col
     samples = {peer: {s["id"]: [] for s in inventory["scenarios"]} for peer in peers}
     history, reference_products, reference_outputs = [], {}, {}
     reference_observer = None
+    rss_boundaries = set()
     for index in range(rounds):
         order = _process_order(products, index)
         directory = dest / "rounds" / f"{index + 1:03d}"
         directory.mkdir(parents=True)
         coverage, raw, compared, observer = collect(directory, order)
+        rss_boundaries.update(report.get("peak_rss_boundary") for report in raw.values())
         if reference_observer is None:
             reference_observer = observer
         collection = coverage["collection"]
@@ -193,8 +197,10 @@ def _collect_process_rounds(dest, products, inventory, rounds, warm_batches, col
             for name, sample in observations.items():
                 scenarios[name].append(dict(round=index + 1, **sample))
 
+    rss_boundary = rss_boundaries.pop() if len(rss_boundaries) == 1 else None
     return dict(schema_version=1, classification="diagnostic", plan_sha256=inventory["plan_sha256"],
                 process_rounds=rounds, warm_batches_per_worker=warm_batches, left=left,
+                **({"peak_rss_boundary": rss_boundary} if rss_boundary else {}),
                 reference_identities=reference_products, rounds=history,
                 collection_status="incomplete" if any(r["status"] == "incomplete" for r in history) else "complete",
                 comparisons={peer: {name: _summarize_pairs(series) for name, series in scenarios.items()}
@@ -336,9 +342,8 @@ def collect_node_matrix(args):
         files.extend(["rounds", "process-rounds.json"])
     if variants:
         files.append("variants.json")
-    for name in files:
-        if (dest / name).exists():
-            raise FileExistsError(f"{dest / name} already exists. Select a fresh result directory.")
+    if occupied := first_existing_path(dest / name for name in files):
+        raise FileExistsError(f"{occupied} already exists. Select a fresh result directory.")
     plan = dest / "plan.json"
     with plan.open("xb") as file:
         file.write(raw_plan)
@@ -419,6 +424,8 @@ def _collect_round(args, plan, raw_plan, dest, order, recipes, versions, invento
                 raise ValueError("collector returned a different plan or engine")
             if report.get("variant") != variant:
                 raise ValueError("collector returned different variant settings")
+            if report.get("peak_rss_boundary") not in (None, PEAK_RSS_BEFORE_VALIDATION, "after-validation"):
+                raise ValueError("collector returned an unknown peak RSS boundary")
             if direct_id and report.get("diagram_id_mode") != "plan":
                 raise ValueError("collector did not apply the direct diagram IDs")
             if (check_samples and

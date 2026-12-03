@@ -874,7 +874,7 @@ class CriterionListContractsTest(unittest.TestCase):
 class PipelineFixtureContractsTest(unittest.TestCase):
     def test_legacy_inventory_marker_checks_mirrored_embed_bytes(self) -> None:
         with tempfile.TemporaryDirectory() as raw:
-            root = Path(raw)
+            root = Path(raw).resolve()
             source = root / "fixtures" / "alpha.mmd"
             embedded = (
                 root

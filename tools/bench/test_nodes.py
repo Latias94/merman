@@ -247,7 +247,7 @@ class ProcessRoundTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        root = Path(tmp.name)
+        root = Path(tmp.name).resolve()
         self.args = SimpleNamespace(plan=root / "input.json", out_dir=root / "bundle", peer=None,
                                     process_rounds=2, samples=2, timeout_seconds=30,
                                     merman_module=None, check_drawings=False, chrome=None)
@@ -339,6 +339,21 @@ class ProcessRoundTests(unittest.TestCase):
                                          "--out", str(markdown)]), 0)
             self.assertEqual(bench_main(["report", "--from", str(receipt), "--check"]), 0)
         return json.loads(receipt.read_bytes())["measurements"]["node_rounds"], markdown.read_text(encoding="utf-8")
+
+    def test_peak_rss_boundary_survives_collection_and_publication(self):
+        boundary = "after-final-render-before-validation"
+
+        def record_rss(round_no, raw):
+            raw["peak_rss_boundary"] = boundary
+            for row in raw["scenarios"]:
+                row.update(peak_rss_boundary=boundary, peak_rss_kib=round_no * 1024)
+
+        self.edit = record_rss
+        self.assertEqual(self.run_matrix()["peak_rss_boundary"], boundary)
+        projected, markdown = self.publish_rounds()
+        self.assertEqual(projected["peak_rss_boundary"], boundary)
+        self.assertTrue(all(row["peak_rss_mib"] == 1.5 for row in projected["startup"]))
+        self.assertIn("before output validation and drawing capture", markdown)
 
     def test_order_and_paired_distribution_from_each_workers_warm_median(self):
         self.args.process_rounds = 6
