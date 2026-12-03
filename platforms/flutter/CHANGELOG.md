@@ -4,14 +4,21 @@
 
 ### Breaking changes
 
-- Upgrade the Dart package and its native assets together for Native C ABI `4` and Options JSON schema `4`. Theme v2 replaces schema-1 theme recipes with schema-2 theme documents, updates theme catalog/authoring operations, and reports `theme_outcome` in graphical metadata. [Theme v2 guide](../../docs/rendering/custom-diagram-themes.md), [Binding options](../../docs/bindings/OPTIONS_JSON.md#diagram-theme)
-- Pass `MermanThemeAppearance.light` or `.dark` to `resolveTheme` instead of a string. Successful results expose contrast grade and rows and can return expanded or contrast-fixed documents.
+- Upgrade the Dart package and its native assets together for Native C ABI `4` (including `MERMAN_NATIVE_OPERATION_DRAW_LIST_JSON`, code `20`) and Options JSON schema `4`. Theme v2 replaces schema-1 theme recipes with schema-2 theme documents (21 built-in presets, 31 Light/Dark appearances, `overrides[].data`), updates theme catalog/authoring operations, and reports `theme_outcome` in graphical metadata. [Theme v2 guide](../../docs/rendering/custom-diagram-themes.md), [Binding options](../../docs/bindings/OPTIONS_JSON.md#diagram-theme)
+- Pass `MermanThemeAppearance.light` or `.dark` to `resolveTheme` instead of a string. Successful results expose contrast grade, polarity notices, and rows and can return expanded or contrast-fixed documents. [#474](https://github.com/Latias94/merman/pull/474)
+
+### Added
+
+- Add `drawListJson()` on `Merman` and `MermanEngine` to export versioned `DrawList v1` JSON (with optional `draw_list.expand_markers`) for supported Flowchart, Sequence, Class, State, and ER diagrams. [SVG output pipeline](../../docs/rendering/SVG_OUTPUT_PIPELINE.md), [#484](https://github.com/Latias94/merman/pull/484), [#539](https://github.com/Latias94/merman/pull/539), [#540](https://github.com/Latias94/merman/pull/540)
+- Add `renderAsciiResult()` on `Merman` and `MermanEngine` with Theme v2 / Mermaid palette alignment and color output for Architecture, C4, and ZenUML. [#457](https://github.com/Latias94/merman/pull/457)
+- Support `svg.native_math_fallback` (`"strict"`, `"source-text"`, or `"drop"`) with `native_math_fallback` operation metadata, and `svg.outlines` on custom native assets built with `outlined-svg`. [#533](https://github.com/Latias94/merman/pull/533), [#534](https://github.com/Latias94/merman/pull/534)
 
 ### Changed and fixed
 
-- Advance to Mermaid `12.4.1`, including containment-cycle recovery, crowded ELK arrowhead spreading, Unicode LB30 East Asian line breaking, and geometry and contrast fixes across diagram families. [Mermaid 12.4 migration](../../docs/migrations/mermaid-12-4.md)
+- Advance to Mermaid `12.4.1`, including containment-cycle recovery, crowded ELK arrowhead spreading, HTML label overflow across graph backends, Flowchart inline class/shape-data and concatenated label fixes, Unicode LB30 East Asian line breaking, and geometry and contrast fixes across diagram families. [Mermaid 12.4 migration](../../docs/migrations/mermaid-12-4.md), [#459](https://github.com/Latias94/merman/pull/459), [#460](https://github.com/Latias94/merman/pull/460), [#461](https://github.com/Latias94/merman/pull/461), [#480](https://github.com/Latias94/merman/pull/480), [#533](https://github.com/Latias94/merman/pull/533)
 - Compile one-shot theme settings once while retaining operation-specific option checks. Reject negative timeouts and round positive sub-millisecond timeouts up to one millisecond.
-- Release abandoned engine and operation-control handles and share one native text-measurement callback per isolate.
+- Release abandoned engine and operation-control handles, fix FFI memory leaks and options policy checks, share one native text-measurement callback per isolate, and harden streaming icon-registry preflight and FFI result contracts. [#475](https://github.com/Latias94/merman/pull/475), [#493](https://github.com/Latias94/merman/pull/493), [#505](https://github.com/Latias94/merman/pull/505), [#525](https://github.com/Latias94/merman/pull/525), [#531](https://github.com/Latias94/merman/pull/531)
+- Reduce rendering allocations and latency across Dagre, ELK, Shoal, Swimlane, and shared configuration/theme sections, and harden parser, layout, and renderer resource bounds against DoS inputs. [#532](https://github.com/Latias94/merman/pull/532), [#541](https://github.com/Latias94/merman/pull/541)
 - Custom native assets can opt into Shoal with `layout-shoal`. The packaged assets keep their existing layout selection.
 
 ## [0.11.0] - 2026-11-21

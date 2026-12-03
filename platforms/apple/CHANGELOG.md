@@ -8,12 +8,18 @@ The format is based on Keep a Changelog, and this package follows the merman wor
 
 ### Breaking changes
 
-- Upgrade the generated Swift sources and XCFramework together and migrate Options JSON from schema `3` to `4` for Theme v2. Use `export-theme-preset` and `resolve-theme` through `execute(request:)`, and read `theme_outcome` in graphical metadata. UniFFI binding API remains `8`. [Theme v2 guide](../../docs/rendering/custom-diagram-themes.md), [Binding options](../../docs/bindings/OPTIONS_JSON.md#diagram-theme)
+- Upgrade the generated Swift sources and XCFramework together and migrate Options JSON from schema `3` to `4` for Theme v2 (21 built-in presets, 31 Light/Dark appearances, `overrides[].data`, unified contrast grading, auto-fix writeback, and polarity notices). Use `export-theme-preset` and `resolve-theme` through `execute(request:)`, and read `theme_outcome` in graphical metadata. UniFFI binding API remains `8`. [Theme v2 guide](../../docs/rendering/custom-diagram-themes.md), [Binding options](../../docs/bindings/OPTIONS_JSON.md#diagram-theme)
+
+### Added
+
+- Add `drawListJson(source:optionsJson:)` on `Merman` and `MermanEngine` to export versioned `DrawList v1` JSON (with optional `draw_list.expand_markers`) for supported Flowchart, Sequence, Class, State, and ER diagrams. [SVG output pipeline](../../docs/rendering/SVG_OUTPUT_PIPELINE.md), [#484](https://github.com/Latias94/merman/pull/484), [#539](https://github.com/Latias94/merman/pull/539), [#540](https://github.com/Latias94/merman/pull/540)
+- Add `renderSvgResult` with operation metadata, and make `MermanError` a `LocalizedError` with `code`, `codeName`, `kind`, and `message` accessors. [#475](https://github.com/Latias94/merman/pull/475)
+- Support `svg.native_math_fallback` (`"strict"`, `"source-text"`, or `"drop"`) with `native_math_fallback` operation metadata, and `svg.outlines` on custom XCFramework builds compiled with `outlined-svg`. [#533](https://github.com/Latias94/merman/pull/533), [#534](https://github.com/Latias94/merman/pull/534)
 
 ### Changed and fixed
 
-- Advance to Mermaid `12.4.1`, including containment-cycle recovery, crowded ELK arrowhead spreading, Unicode LB30 East Asian line breaking, and geometry and contrast fixes across diagram families. [Mermaid 12.4 migration](../../docs/migrations/mermaid-12-4.md)
-- Add `renderSvgResult` with operation metadata, and make `MermanError` a `LocalizedError` with `code`, `codeName`, `kind`, and `message` accessors.
+- Advance to Mermaid `12.4.1`, including containment-cycle recovery, crowded ELK arrowhead spreading, HTML label overflow across graph backends, Flowchart inline class/shape-data and concatenated label fixes, Unicode LB30 East Asian line breaking, Theme v2 ASCII palette alignment, and geometry and contrast fixes across diagram families. [Mermaid 12.4 migration](../../docs/migrations/mermaid-12-4.md), [#457](https://github.com/Latias94/merman/pull/457), [#459](https://github.com/Latias94/merman/pull/459), [#460](https://github.com/Latias94/merman/pull/460), [#461](https://github.com/Latias94/merman/pull/461), [#480](https://github.com/Latias94/merman/pull/480), [#533](https://github.com/Latias94/merman/pull/533)
+- Harden streaming icon-registry preflight, FFI error/UTF-8 result contracts, and workspace-wide parser, layout, and renderer resource bounds while reducing rendering latency and allocations across layout backends. [#525](https://github.com/Latias94/merman/pull/525), [#531](https://github.com/Latias94/merman/pull/531), [#532](https://github.com/Latias94/merman/pull/532), [#541](https://github.com/Latias94/merman/pull/541)
 - Custom XCFramework builds can opt into Shoal with `layout-shoal`. The prebuilt layout selection is unchanged.
 
 ## [0.11.0] - 2026-11-21

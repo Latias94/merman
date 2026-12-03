@@ -6,21 +6,24 @@ All notable changes to the `@mermanjs/node` package group will be documented in 
 
 ### Breaking changes
 
-- Upgrade the loader and its native addon or Node-WASM artifact together for Node transport API `3` and Binding Options JSON schema `4`. Theme v2 uses `export-theme-preset` and `resolve-theme` for authoring and reports `theme_outcome` in SVG operation metadata. [Theme v2 guide](../../docs/rendering/custom-diagram-themes.md), [Binding options](../../docs/bindings/OPTIONS_JSON.md#diagram-theme)
+- Upgrade the loader and its native addon or Node-WASM artifact together for Node transport API `3` and Binding Options JSON schema `4`. Theme v2 uses `export-theme-preset` and `resolve-theme` for authoring (21 built-in presets, 31 Light/Dark appearances, `overrides[].data`, unified contrast grading, auto-fix writeback, and polarity notices) and reports `theme_outcome` in SVG operation metadata. [Theme v2 guide](../../docs/rendering/custom-diagram-themes.md), [Binding options](../../docs/bindings/OPTIONS_JSON.md#diagram-theme)
 
 ### Added
 
-- Support explicit async engine scope disposal (`Symbol.asyncDispose`) alongside synchronous `dispose()` in `@mermanjs/node`. [#429](https://github.com/Latias94/merman/pull/429)
-- Target Mermaid `12.4.0` semantics and support opt-in local source builds with Mermaid `grid`, Mermaid `layered`, and experimental `shoal` layouts. [Mermaid 12.4 migration](../../docs/migrations/mermaid-12-4.md), [#385](https://github.com/Latias94/merman/pull/385)
+- Support explicit async engine scope disposal (`Symbol.asyncDispose`) alongside synchronous `dispose()` in `@mermanjs/node`, and accept typed `options` objects alongside raw `optionsJson` on `MermanOperationRequest`. [#429](https://github.com/Latias94/merman/pull/429), [#540](https://github.com/Latias94/merman/pull/540)
+- Export versioned `DrawList v1` JSON via `drawListJson()` and `drawListJsonSync()` (with optional `draw_list.expand_markers`) for supported Flowchart, Sequence, Class, State, and ER diagrams. [SVG output pipeline](../../docs/rendering/SVG_OUTPUT_PIPELINE.md), [#484](https://github.com/Latias94/merman/pull/484), [#539](https://github.com/Latias94/merman/pull/539), [#540](https://github.com/Latias94/merman/pull/540)
+- Support `svg.native_math_fallback` (`"strict"`, `"source-text"`, or `"drop"`) with `native_math_fallback` operation metadata, and `svg.outlines` on native builds compiled with `outlined-svg`. [#533](https://github.com/Latias94/merman/pull/533), [#534](https://github.com/Latias94/merman/pull/534)
+- Target Mermaid `12.4.1` semantics (including containment-cycle recovery) and support opt-in local source builds with Mermaid `grid`, Mermaid `layered`, and experimental `shoal` layouts. [Mermaid 12.4 migration](../../docs/migrations/mermaid-12-4.md), [#385](https://github.com/Latias94/merman/pull/385), [#461](https://github.com/Latias94/merman/pull/461)
 
 ### Performance
 
-- Use `mimalloc` for Windows x64 N-API builds and bound direct SVG source admission before payload allocation. [#406](https://github.com/Latias94/merman/pull/406)
+- Use `mimalloc` for Windows x64 N-API builds, bound direct SVG source admission before payload allocation, and share zero-override configuration/theme sections alongside faster Dagre, ELK, Shoal, and Swimlane layout solvers. [#406](https://github.com/Latias94/merman/pull/406), [#445](https://github.com/Latias94/merman/pull/445), [#456](https://github.com/Latias94/merman/pull/456), [#541](https://github.com/Latias94/merman/pull/541)
 
 ### Changed and fixed
 
-- Preserve JSON wire limit traversal order, string field-limit diagnostics, byte-ceiling precedence on raw JSON documents, and explicit diagram ID admission; reject invalid async SVG options as promise rejections. [#394](https://github.com/Latias94/merman/pull/394), [#429](https://github.com/Latias94/merman/pull/429)
-- Include Mermaid `12.4.0` ELK arrowhead spreading, Unicode LB30 East Asian line breaking, and geometry and contrast fixes across Flowchart, Sequence, Gantt, GitGraph, Journey, Mindmap, Chart, and Structured diagrams. [#348](https://github.com/Latias94/merman/pull/348), [#410](https://github.com/Latias94/merman/pull/410)
+- Preserve JSON wire limit traversal order, string field-limit diagnostics, byte-ceiling precedence on raw JSON documents, and explicit diagram ID admission; reject invalid async SVG options as promise rejections; fix package exports, TypeScript contracts, and Node-WASM lifecycle handling. [#394](https://github.com/Latias94/merman/pull/394), [#429](https://github.com/Latias94/merman/pull/429), [#469](https://github.com/Latias94/merman/pull/469), [#493](https://github.com/Latias94/merman/pull/493)
+- Harden N-API and Node SDK security boundaries with bounded JS string admission, icon-pack envelope bounds, streaming icon-registry preflight, `AbortSignal` lifecycle validation, and workspace-wide parser, layout, and renderer DoS/complexity limits. [#522](https://github.com/Latias94/merman/pull/522), [#525](https://github.com/Latias94/merman/pull/525), [#528](https://github.com/Latias94/merman/pull/528), [#531](https://github.com/Latias94/merman/pull/531), [#532](https://github.com/Latias94/merman/pull/532)
+- Include Mermaid `12.4.1` ELK arrowhead spreading, HTML label overflow across graph backends, Flowchart inline class/shape-data and concatenated label fixes, Unicode LB30 East Asian line breaking, and geometry and contrast fixes across Flowchart, Sequence, Gantt, GitGraph, Journey, Mindmap, Chart, and Structured diagrams. [#348](https://github.com/Latias94/merman/pull/348), [#410](https://github.com/Latias94/merman/pull/410), [#459](https://github.com/Latias94/merman/pull/459), [#460](https://github.com/Latias94/merman/pull/460), [#480](https://github.com/Latias94/merman/pull/480), [#533](https://github.com/Latias94/merman/pull/533)
 
 ## [0.11.0] - 2026-11-21
 
