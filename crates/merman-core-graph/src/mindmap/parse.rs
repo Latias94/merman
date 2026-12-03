@@ -1,7 +1,7 @@
 use super::db::{MindmapDb, MindmapNodeInput};
 use super::utils::{
-    NodeSpec, NodeSpecContinuation, is_statement_terminator, node_closing_delimiter_at_start,
-    parse_node_spec, starts_node_spec, strip_inline_comment,
+    NodeSpec, NodeSpecContinuation, NodeTextContinuation, is_statement_terminator,
+    node_closing_delimiter_at_start, parse_node_spec, starts_node_spec, strip_inline_comment,
 };
 use merman_core_preprocess::scan::starts_with_case_insensitive;
 use merman_model::config::MermaidConfig;
@@ -239,6 +239,8 @@ enum MindmapParsedEvent {
 #[derive(Debug, Default)]
 struct MindmapParsedLines {
     events: Vec<MindmapParsedEvent>,
+    #[cfg(test)]
+    full_line_parse_bytes: usize,
     #[cfg(feature = "editor-facts")]
     directive_prefixes: Vec<String>,
     #[cfg(feature = "editor-facts")]
@@ -291,7 +293,7 @@ fn record_mindmap_error(
     });
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy)]
 enum MindmapContinuationState {
     Node {
         syntax: NodeSpecContinuation,
@@ -323,6 +325,10 @@ fn handle_mindmap_line(
     parsed: &mut MindmapParsedLines,
     first_error: &mut Option<MindmapSourceIssue>,
 ) -> MindmapLineOutcome {
+    #[cfg(test)]
+    {
+        parsed.full_line_parse_bytes += line.len();
+    }
     if line.trim().is_empty() {
         return MindmapLineOutcome::Done;
     }
@@ -524,9 +530,12 @@ fn pending_mindmap_line_should_synchronize(
         // ICON consumes every physical line until ')', regardless of node-like text or indent.
         return false;
     };
+    if syntax.has_open_text() {
+        return false;
+    }
     let (indent, rest) = split_indent(physical_line);
     let rest = rest.trim_end();
-    if rest.is_empty() || syntax.has_open_text() || indent > original_indent {
+    if rest.is_empty() || indent > original_indent {
         return false;
     }
     // `(` also opens an anonymous sibling; only a standalone closer continues this node.
@@ -539,13 +548,53 @@ fn pending_mindmap_line_should_synchronize(
     indent <= original_indent && is_safe_mindmap_statement(physical_line)
 }
 
+fn mindmap_node_closes_on_physical_line(
+    NodeSpecContinuation::AwaitingClosingDelimiter { text }: &mut NodeSpecContinuation,
+    line: &str,
+    control: &OperationControl,
+) -> OperationControlResult<bool> {
+    let mut chars = line.char_indices().peekable();
+    let mut next_checkpoint = 0;
+    while let Some((offset, ch)) = chars.next() {
+        if offset >= next_checkpoint {
+            control.checkpoint()?;
+            next_checkpoint = offset + 1024;
+        }
+        match (*text, ch) {
+            (Some(NodeTextContinuation::QuotedMarkdown), '`')
+                if chars.next_if(|(_, next)| *next == '"').is_some() =>
+            {
+                *text = None;
+            }
+            (Some(NodeTextContinuation::Quoted), '"')
+            | (Some(NodeTextContinuation::BareMarkdown), '`') => *text = None,
+            (None, '"') => {
+                *text = Some(if chars.next_if(|(_, next)| *next == '`').is_some() {
+                    NodeTextContinuation::QuotedMarkdown
+                } else {
+                    NodeTextContinuation::Quoted
+                });
+            }
+            (None, '`') => *text = Some(NodeTextContinuation::BareMarkdown),
+            (None | Some(NodeTextContinuation::BareMarkdown), _)
+                if node_closing_delimiter_at_start(&line[offset..]).is_some() =>
+            {
+                return Ok(true);
+            }
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
 fn process_mindmap_physical_line(
     physical_line: &str,
     line_start: usize,
     pending: &mut Option<PendingMindmapLine>,
     parsed: &mut MindmapParsedLines,
     first_error: &mut Option<MindmapSourceIssue>,
-) {
+    control: &OperationControl,
+) -> OperationControlResult<()> {
     if pending
         .as_ref()
         .is_some_and(|current| pending_mindmap_line_should_synchronize(current, physical_line))
@@ -557,13 +606,19 @@ fn process_mindmap_physical_line(
     if let Some(mut current) = pending.take() {
         current.text.push('\n');
         current.text.push_str(physical_line);
-        if current.syntax.state == MindmapContinuationState::Icon && !physical_line.contains(')') {
+        let closes = match &mut current.syntax.state {
+            MindmapContinuationState::Icon => physical_line.contains(')'),
+            MindmapContinuationState::Node { syntax, .. } => {
+                mindmap_node_closes_on_physical_line(syntax, physical_line, control)?
+            }
+        };
+        if !closes {
             let content = physical_line.trim_end();
             if !content.is_empty() {
                 current.syntax.statement_span.end = line_start + content.len();
             }
             *pending = Some(current);
-            return;
+            return Ok(());
         }
         match handle_mindmap_line(&current.text, current.start, parsed, first_error) {
             MindmapLineOutcome::Done => {}
@@ -572,7 +627,7 @@ fn process_mindmap_physical_line(
                 *pending = Some(current);
             }
         }
-        return;
+        return Ok(());
     }
 
     if let MindmapLineOutcome::NeedMoreInput(syntax) =
@@ -584,6 +639,7 @@ fn process_mindmap_physical_line(
             syntax,
         });
     }
+    Ok(())
 }
 
 /// Scans source once, retaining recovered events and the first syntax issue.
@@ -682,7 +738,8 @@ fn scan_mindmap_syntax(
             &mut pending,
             &mut parsed,
             &mut first_error,
-        );
+            control,
+        )?;
     }
     for segment in lines {
         control.checkpoint()?;
@@ -695,7 +752,8 @@ fn scan_mindmap_syntax(
             &mut pending,
             &mut parsed,
             &mut first_error,
-        );
+            control,
+        )?;
     }
     if let Some(pending) = pending {
         finish_pending_mindmap_line(pending, &mut first_error);
@@ -711,14 +769,13 @@ fn scan_mindmap_syntax(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use merman_model::families::mindmap::{
+        NODE_TYPE_BANG, NODE_TYPE_CIRCLE, NODE_TYPE_CLOUD, NODE_TYPE_HEXAGON, NODE_TYPE_RECT,
+        NODE_TYPE_ROUNDED_RECT,
+    };
 
     #[test]
     fn semantic_shape_uses_the_actual_generic_closing_token() {
-        use merman_model::families::mindmap::{
-            NODE_TYPE_BANG, NODE_TYPE_CIRCLE, NODE_TYPE_CLOUD, NODE_TYPE_HEXAGON, NODE_TYPE_RECT,
-            NODE_TYPE_ROUNDED_RECT,
-        };
-
         // Generic NODE_DEND is deliberately permissive in the selected Jison grammar.
         for (source, label, node_type) in [
             ("root(Label]", "Label", NODE_TYPE_CLOUD),
@@ -744,5 +801,117 @@ mod tests {
             assert_eq!(model.nodes[0].descr, label, "{source}");
             assert_eq!(model.nodes[0].node_type, node_type, "{source}");
         }
+    }
+
+    #[test]
+    fn mindmap_long_multiline_nodes_preserve_shapes_payloads_and_spans() {
+        let blank_lines = "\n".repeat(50_000);
+        let control = OperationControl::new();
+        let config = MermaidConfig::empty_object();
+        let prefix = "mindmap\n  root";
+        for (open, close, node_type, markdown) in [
+            ("(\"", "\")", NODE_TYPE_ROUNDED_RECT, false),
+            ("((", "))", NODE_TYPE_CIRCLE, false),
+            ("[", "]", NODE_TYPE_RECT, false),
+            ("[\"`", "`\"]", NODE_TYPE_RECT, true),
+        ] {
+            let closing_indent = if open.ends_with(['"', '`']) { "" } else { "  " };
+            let expected_payload = format!("\n{blank_lines}    标签\n{closing_indent}");
+            let long = format!("{prefix}{open}{expected_payload}{close}\n    child\n");
+            let short = format!("{prefix}{open}标签{close}\n    child\n");
+            let syntax = scan_mindmap_syntax(
+                &long,
+                #[cfg(feature = "editor-facts")]
+                true,
+                &control,
+            )
+            .unwrap();
+            assert!(syntax.parsed.full_line_parse_bytes <= long.len() * 2);
+            let [
+                MindmapParsedEvent::Node(root),
+                MindmapParsedEvent::Node(child),
+            ] = syntax.parsed.events.as_slice()
+            else {
+                panic!("expected a root and its child for {open}");
+            };
+            #[cfg(feature = "editor-facts")]
+            let payload_start = prefix.len() + open.len();
+            assert_eq!(root.descr_raw, expected_payload);
+            assert_eq!(
+                root.selection,
+                SourceSpan::new(prefix.len() - 4, prefix.len())
+            );
+            #[cfg(feature = "editor-facts")]
+            assert_eq!(
+                root.payload_span,
+                Some(SourceSpan::new(
+                    payload_start,
+                    payload_start + expected_payload.len()
+                ))
+            );
+            assert_eq!(child.id_raw, "child");
+            let model = syntax
+                .into_source(&config, &control)
+                .unwrap()
+                .unwrap()
+                .into_model();
+            let short_model = parse_mindmap_syntax_controlled(&short, &control)
+                .unwrap()
+                .into_source(&config, &control)
+                .unwrap()
+                .unwrap()
+                .into_model();
+            assert_eq!(model.nodes[0].node_type, node_type);
+            assert_eq!(model.nodes[0].node_type, short_model.nodes[0].node_type);
+            assert_eq!(model.nodes[0].descr_is_markdown, markdown);
+            assert_eq!(model.nodes[0].descr, expected_payload);
+            assert_eq!(model.nodes[0].children, short_model.nodes[0].children);
+        }
+    }
+
+    #[test]
+    fn mindmap_continuation_matches_full_node_parse_for_generic_closers_and_text_states() {
+        let control = OperationControl::new();
+        for statement in [
+            "  root(\"part )\r\n    \\ ] (( \"\r\n  -) %% comment",
+            "  root((\"part\n    ]\")) %% comment",
+            "  root))part\n    label((",
+            "  root)part\n    label(",
+            "  root{{part\n    label}}",
+            "  root[\"`part\n  \" ) ] (( ``\n  end`\"\n  ]",
+            "  root[`bare\n  marker ]",
+            "  root[`bare\n  marker`\n  ]",
+        ] {
+            let input = format!("mindmap\n{statement}\n");
+            let syntax = parse_mindmap_syntax_controlled(&input, &control).unwrap();
+            assert!(syntax.first_error.is_none(), "{statement:?}");
+            let mut reference = MindmapParsedLines::default();
+            let mut error = None;
+            let outcome =
+                handle_mindmap_line(statement, "mindmap\n".len(), &mut reference, &mut error);
+            assert!(matches!(outcome, MindmapLineOutcome::Done));
+            assert!(error.is_none(), "{statement:?}");
+            let [MindmapParsedEvent::Node(actual)] = syntax.parsed.events.as_slice() else {
+                panic!("expected one node for {statement:?}");
+            };
+            let [MindmapParsedEvent::Node(expected)] = reference.events.as_slice() else {
+                panic!("expected one reference node for {statement:?}");
+            };
+            assert_eq!(actual.descr_raw, expected.descr_raw, "{statement:?}");
+            assert_eq!(
+                actual.descr_is_markdown, expected.descr_is_markdown,
+                "{statement:?}"
+            );
+            assert_eq!(actual.ty, expected.ty, "{statement:?}");
+            assert_eq!(actual.selection, expected.selection, "{statement:?}");
+        }
+    }
+
+    #[test]
+    fn mindmap_continuation_checks_cancellation_within_a_physical_line() {
+        let input = format!("mindmap\n  root(\"\n{}\")\n", "字".repeat(8_192));
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(6);
+        assert!(parse_mindmap_syntax_controlled(&input, &control).is_err());
     }
 }

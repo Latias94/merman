@@ -1913,6 +1913,48 @@ fn classic_perimeter_track_does_not_shift_under_loop_reserve() {
 }
 
 #[test]
+fn native_curved_route_preserves_fixed_ports_beside_a_centered_title() {
+    let mut graph = cards(1);
+    graph.nodes[0].size = Size {
+        width: 200.0,
+        height: 80.0,
+    };
+    graph.nodes[0].parent = Some(GroupId(0));
+    let mut group = GroupSpec::new(0);
+    group.title = Some(Size {
+        width: 40.0,
+        height: 12.0,
+    });
+    group.title_position = crate::TitlePosition::TopCenter;
+    graph.groups.push(group);
+    let port = PortSideHint::FixedOffset {
+        side: Side::Top,
+        offset: -25.0,
+    };
+    let mut relation = EdgeSpec::new(GroupId(0).into(), NodeId(0).into());
+    relation.source_port = port;
+    relation.target_port = port;
+    graph.edges.push(relation);
+    let mut options = Options {
+        routing: crate::RoutingStyle::Curved,
+        ..Options::default()
+    };
+    options.spacing.edge = 8.0;
+
+    let layout = layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap();
+    let group = &layout.groups[0];
+    let card = layout.nodes[0];
+    let points = &layout.edges[0].points;
+    let x = group.rect.center().x - 25.0;
+    assert_eq!(card.center().x - 25.0, x);
+    assert_eq!(group.title_center.unwrap().x - 25.0, x);
+    assert_eq!(points.first().unwrap().y, group.rect.y);
+    assert_eq!(points.last().unwrap().y, card.y);
+    assert!(points.iter().all(|point| point.x == x));
+    assert!(points.windows(2).all(|pair| pair[0].y < pair[1].y));
+}
+
+#[test]
 fn native_reserved_leads_allow_short_diverging_fixed_ports() {
     let mut graph = cards(2);
     let mut top = edge(0, 1);

@@ -271,8 +271,10 @@ Remaining fallback ledger:
 - Syntax highlighting: full-document, range, and delta semantic-token transport is backed solely by
   the canonical Tree-sitter highlight query. The LSP adapter maps portable captures to a fixed set
   of standard token types, splits multiline captures, resolves overlaps, and converts source
-  positions to UTF-16. Source changes advance a syntax epoch and invalidate cached token state;
-  strict-analysis configuration changes do not rebuild syntax trees. Delta requests reuse cached
+  positions to UTF-16. Semantic-token range endpoints past the end of a line clamp to the end of
+  its content. Endpoints that split a surrogate pair or refer to a nonexistent line are invalid.
+  Source changes advance a syntax epoch and invalidate cached token state.
+  Strict-analysis configuration changes do not rebuild syntax trees. Delta requests reuse cached
   previous token state only when the result id belongs to the current syntax epoch; otherwise they
   return full tokens.
 - Unavailable facts: source-start headers/templates are catalog-backed, while unknown or

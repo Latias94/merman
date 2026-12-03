@@ -9,7 +9,7 @@ mod runways;
 use gutters::{CardSkip, GutterSpan, LaneUse, card_channel, gutter_route, simple_candidate};
 
 use super::*;
-use crate::card_grid::{CardGridGeometryProfile, track_spacing};
+use crate::card_grid::{CURVED_CORNER_RADIUS, CardGridGeometryProfile, track_spacing};
 use crate::geom::Bounds;
 use crate::ortho::{OrthoRequest, OrthoRouter, OrthoSegment};
 use crate::{
@@ -18,6 +18,7 @@ use crate::{
 };
 
 const SNAP_EPS: f64 = 1e-9;
+const ROUNDED_TITLE_INSET: f64 = CURVED_CORNER_RADIUS * (1.0 - std::f64::consts::FRAC_1_SQRT_2);
 const NO_GRID_CHANNEL: LayoutError =
     LayoutError::Unroutable("no clear orthogonal channel in grid scope");
 const NO_CARD_LANE: LayoutError =
@@ -1445,7 +1446,12 @@ impl Routing<'_> {
         Ok(())
     }
 
-    fn walls(&self, scope: usize, work: &mut Work<'_>) -> LayoutResult<Vec<Rect>> {
+    fn walls(
+        &self,
+        scope: usize,
+        title_inset: f64,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Vec<Rect>> {
         let items = &self.hierarchy.scopes[scope].items;
         work.charge(items.len() + 1)?;
         let mut walls = reserved(items.len() + 1)?;
@@ -1453,17 +1459,29 @@ impl Routing<'_> {
             work.visit(1)?;
             walls.push(rect(self.drawing, item));
         }
-        walls.extend(self.title(scope));
+        if let Some(title) = self.title(scope) {
+            walls.push(Rect {
+                x: title.x - title_inset,
+                y: title.y - title_inset,
+                width: title.width + 2.0 * title_inset,
+                height: title.height + 2.0 * title_inset,
+            });
+        }
         Ok(walls)
     }
 
-    fn router(&self, scope: usize, work: &mut Work<'_>) -> LayoutResult<OrthoRouter> {
+    fn router(
+        &self,
+        scope: usize,
+        title_inset: f64,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<OrthoRouter> {
         let sep = self.metrics.separation;
         let clearance = self
             .card_profile
             .map_or(sep / 2.0, |profile| profile.node_clearance(sep));
         let mut router = OrthoRouter::with_node_clearance(
-            &self.walls(scope, work)?,
+            &self.walls(scope, title_inset, work)?,
             clearance,
             self.options.caps.max_ortho_grid_nodes,
             work,
@@ -1486,7 +1504,7 @@ impl Routing<'_> {
             routers.resize_with(self.hierarchy.scopes.len(), || None);
         }
         if routers[scope].is_none() {
-            routers[scope] = Some(self.router(scope, work)?);
+            routers[scope] = Some(self.router(scope, 0.0, work)?);
         }
         Ok(routers[scope].as_ref().unwrap())
     }
@@ -2236,8 +2254,16 @@ pub(crate) fn draw(
             };
             let router = match scope_routers.get_mut(scope).and_then(Option::take) {
                 Some(r) => r,
-                None => ctx.router(scope, work)?,
+                None => ctx.router(scope, 0.0, work)?,
             };
+            let mut rounded_router = (native_cards
+                && options.routing == crate::RoutingStyle::Curved
+                && ctx.title(scope).is_some())
+            .then(|| {
+                ctx.router(scope, ROUNDED_TITLE_INSET, work)
+                    .map(|router| (router, 0))
+            })
+            .transpose()?;
             let mut sr = ScopeRouter {
                 ctx: &ctx,
                 is_group: scope != hierarchy.root(),
@@ -2267,7 +2293,13 @@ pub(crate) fn draw(
                 let part = &parts[order.get(index).copied().unwrap_or(index)];
                 has_captions |= part.labels.iter().any(Option::is_some);
                 sr.lanes.set_active_edge(Some(part.edge));
-                let points = match sr.route_part(part, &plan.sites, &routes, work) {
+                let points = match sr.route_part_with_title_clearance(
+                    part,
+                    &plan.sites,
+                    &routes,
+                    rounded_router.as_mut(),
+                    work,
+                ) {
                     Ok(points) => {
                         sr.lanes.set_active_edge(None);
                         points
@@ -2491,6 +2523,27 @@ fn inset_bounds(frame: Rect, inset: f64, leads: [RoutePoint; 2]) -> Rect {
 }
 
 impl ScopeRouter<'_> {
+    fn route_part_with_title_clearance(
+        &mut self,
+        part: &Part,
+        sites: &[Site],
+        routes: &[Vec<RoutePoint>],
+        rounded_router: Option<&mut (OrthoRouter, usize)>,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<Vec<RoutePoint>> {
+        if let Some((router, recorded)) = rounded_router {
+            std::mem::swap(&mut self.router, router);
+            std::mem::swap(&mut self.recorded, recorded);
+            let preferred = self.route_part(part, sites, routes, work);
+            std::mem::swap(&mut self.router, router);
+            std::mem::swap(&mut self.recorded, recorded);
+            if !matches!(preferred, Err(LayoutError::Unroutable(_))) {
+                return preferred;
+            }
+        }
+        self.route_part(part, sites, routes, work)
+    }
+
     fn record_pending(
         router: &mut OrthoRouter,
         recorded: &mut usize,

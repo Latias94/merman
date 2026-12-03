@@ -7,13 +7,19 @@ use svgtypes::{PathParser, PathSegment};
 
 use super::core::{_c, Options};
 use crate::core::{_cc, FillStyle, Op, OpSet, OpSetType, OpType};
+use crate::filler::dashed_filler::DashedFiller as Dashed;
+use crate::filler::dot_filler::DotFiller as Dots;
 use crate::filler::get_filler;
+use crate::filler::hatch_filler::HatchFiller as Hatch;
+use crate::filler::scan_line_hachure::ScanlineHachureFiller;
+use crate::filler::zig_zag_filler::ZigZagFiller as ZigZag;
+use crate::filler::zig_zag_line_filler::ZigZagLineFiller as ZigZagLine;
 use crate::filler::FillerType::{
     DashedFiller, DotFiller, HatchFiller, ScanLineHachure, ZigZagFiller, ZigZagLineFiller,
 };
 use crate::geometry::{convert_bezier_quadratic_to_cubic, BezierQuadratic};
 use crate::svg_path::{absolutize, normalize};
-use crate::work::{advance, finite, UnlimitedWork, WorkControl, WorkError};
+use crate::work::{advance, finite, UnlimitedWork, WorkBudget, WorkControl, WorkError};
 use crate::SvgPathSegment;
 
 pub(crate) fn validate_options(options: &Options) -> Result<(), WorkError> {
@@ -46,13 +52,35 @@ pub fn line_with_control<F: Float + Trig + FromPrimitive>(
     control: &mut impl WorkControl,
 ) -> Result<OpSet<F>, WorkError> {
     validate_options(options)?;
-    finite(&[x1, y1, x2, y2, (x1 - x2).powi(2) + (y1 - y2).powi(2)])?;
+    let ops = double_line_with_control(point2(x1, y1), point2(x2, y2), options, false, control)?;
+    Ok(OpSet {
+        op_set_type: OpSetType::Path,
+        ops,
+        size: None,
+        path: None,
+    })
+}
+
+pub(crate) fn double_line_with_control<F: Float + Trig + FromPrimitive>(
+    start: Point2D<F>,
+    end: Point2D<F>,
+    options: &mut Options,
+    filling: bool,
+    control: &mut impl WorkControl,
+) -> Result<Vec<Op<F>>, WorkError> {
+    finite(&[
+        start.x,
+        start.y,
+        end.x,
+        end.y,
+        (start - end).square_length(),
+    ])?;
     control.charge(4)?;
-    let result = line(x1, y1, x2, y2, options);
-    for operation in &result.ops {
+    let ops = _double_line(start.x, start.y, end.x, end.y, options, filling);
+    for operation in &ops {
         finite(&operation.data)?;
     }
-    Ok(result)
+    Ok(ops)
 }
 
 pub fn rectangle_with_control<F: Float + Trig + FromPrimitive>(
@@ -164,22 +192,23 @@ pub fn hachure_fill_polygons_with_control<F: Float + Trig + FromPrimitive>(
     options: &mut Options,
     control: &mut impl WorkControl,
 ) -> Result<OpSet<F>, WorkError> {
-    use crate::filler::scan_line_hachure::ScanlineHachureFiller;
     match options.fill_style {
-        None | Some(FillStyle::Hachure) => {
+        None | Some(FillStyle::Hachure | FillStyle::Solid) => {
             ScanlineHachureFiller::new().fill_polygons_with_control(polygons, options, control)
         }
         Some(FillStyle::CrossHatch) => {
-            let mut first = ScanlineHachureFiller::new()
-                .fill_polygons_with_control(polygons, options, control)?;
-            options.set_hachure_angle(options.hachure_angle.map(|angle| angle + 90.0));
-            let mut second = ScanlineHachureFiller::new()
-                .fill_polygons_with_control(polygons, options, control)?;
-            control.charge(second.ops.len())?;
-            first.ops.append(&mut second.ops);
-            Ok(first)
+            Hatch::new().fill_polygons_with_control(polygons, options, control)
         }
-        _ => Err(WorkError::UnsupportedFill),
+        Some(FillStyle::Dashed) => {
+            Dashed::new().fill_polygons_with_control(polygons, options, control)
+        }
+        Some(FillStyle::Dots) => Dots::new().fill_polygons_with_control(polygons, options, control),
+        Some(FillStyle::ZigZag) => {
+            ZigZag::new().fill_polygons_with_control(polygons, options, control)
+        }
+        Some(FillStyle::ZigZagLine) => {
+            ZigZagLine::new().fill_polygons_with_control(polygons, options, control)
+        }
     }
 }
 
@@ -475,6 +504,18 @@ pub fn ellipse<F: Float + Trig + FromPrimitive>(
     ellipse_with_params(x, y, o, &params).opset
 }
 
+pub(crate) fn ellipse_with_control<F: Float + Trig + FromPrimitive>(
+    x: F,
+    y: F,
+    width: F,
+    height: F,
+    o: &mut Options,
+    control: &mut impl WorkControl,
+) -> Result<OpSet<F>, WorkError> {
+    let params = generate_ellipse_params_with_control(width, height, o, control)?;
+    Ok(ellipse_with_params_with_control(x, y, o, &params, control)?.opset)
+}
+
 pub fn generate_ellipse_params<F: Float + Trig + FromPrimitive>(
     width: F,
     height: F,
@@ -574,35 +615,102 @@ pub fn arc<F: Float + Trig + FromPrimitive>(
     params: ArcRenderParams<F>,
     o: &mut Options,
 ) -> OpSet<F> {
+    arc_with_control(params, o, &mut UnlimitedWork).unwrap_or_else(|_| OpSet {
+        op_set_type: OpSetType::Path,
+        ops: Vec::new(),
+        path: None,
+        size: None,
+    })
+}
+
+fn normalized_arc_angles<F: Float + FromPrimitive>(start: F, stop: F) -> Result<(F, F), WorkError> {
+    let span = stop - start;
+    if !span.is_finite() || span <= F::zero() {
+        return Err(WorkError::InvalidGeometry);
+    }
+    let legacy_turn = _c::<F>(f32::PI() * 2.0);
+    let (start, stop) = if start >= F::zero() {
+        (start, stop)
+    } else if start >= -legacy_turn {
+        if span >= legacy_turn {
+            return Ok((F::zero(), legacy_turn));
+        }
+        (advance(start, legacy_turn)?, advance(stop, legacy_turn)?)
+    } else {
+        let two_pi = _cc::<F>(std::f64::consts::TAU);
+        advance(start, two_pi)?;
+        if span >= two_pi {
+            return Ok((F::zero(), two_pi));
+        }
+        let phase = Float::atan2(Float::sin(start), Float::cos(start));
+        let normalized = if phase < F::zero() {
+            phase + two_pi
+        } else {
+            phase
+        };
+        let normalized = if normalized == two_pi {
+            F::zero()
+        } else {
+            normalized
+        };
+        if !(normalized >= F::zero() && normalized < two_pi) {
+            return Err(WorkError::InvalidGeometry);
+        }
+        return Ok((normalized, advance(normalized, span)?));
+    };
+    let span = stop - start;
+    if !span.is_finite() || span <= F::zero() {
+        Err(WorkError::InvalidGeometry)
+    } else if span > legacy_turn {
+        Ok((F::zero(), legacy_turn))
+    } else {
+        Ok((start, stop))
+    }
+}
+
+fn arc_step_count<F: Float + FromPrimitive>(o: &Options) -> Result<F, WorkError> {
+    let steps = o.curve_step_count.unwrap_or(1.0);
+    if !steps.is_finite() || steps <= 0.0 {
+        return Err(WorkError::InvalidGeometry);
+    }
+    Ok(_c(steps))
+}
+
+fn arc_radii<F: Float + Trig + FromPrimitive>(
+    arc: ArcParams<F>,
+    o: &mut Options,
+) -> Result<(F, F), WorkError> {
+    finite(&[arc.x, arc.y, arc.width, arc.height])?;
+    let rx = Float::abs(arc.width / _c(2.0));
+    let ry = Float::abs(arc.height / _c(2.0));
+    let rx = rx + _offset_opt(rx * _c(0.01), o, None);
+    let ry = ry + _offset_opt(ry * _c(0.01), o, None);
+    finite(&[rx, ry])?;
+    Ok((rx, ry))
+}
+
+pub fn arc_with_control<F: Float + Trig + FromPrimitive>(
+    params: ArcRenderParams<F>,
+    o: &mut Options,
+    control: &mut impl WorkControl,
+) -> Result<OpSet<F>, WorkError> {
     let ArcRenderParams { arc, rough_closure } = params;
     let ArcParams {
-        x,
-        y,
-        width,
-        height,
+        x: cx,
+        y: cy,
         start,
         stop,
         closed,
+        ..
     } = arc;
-    let cx = x;
-    let cy = y;
-    let mut rx = Float::abs(width / _c(2.0));
-    let mut ry = Float::abs(height / _c(2.0));
-    rx = rx + _offset_opt(rx * _c(0.01), o, None);
-    ry = ry + _offset_opt(ry * _c(0.01), o, None);
-    let mut strt: F = start;
-    let mut stp: F = stop;
-    while strt < _c(0.0) {
-        strt = strt + _c(f32::PI() * 2.0);
-        stp = stp + _c(f32::PI() * 2.0);
-    }
-    if (stp - strt) > _c(f32::PI() * 2.0) {
-        strt = _c(0.0);
-        stp = _c(f32::PI() * 2.0);
-    }
-    let ellipse_inc: F = _c::<F>(f32::PI() * 2.0) / _c(o.curve_step_count.unwrap_or(1.0));
+    validate_options(o)?;
+    let steps: F = arc_step_count(o)?;
+    let (strt, stp) = normalized_arc_angles(start, stop)?;
+    let ellipse_inc = _c::<F>(f32::PI() * 2.0) / steps;
     let arc_inc = Float::min(ellipse_inc / _c(2.0), (stp - strt) / _c(2.0));
-    let mut ops = _arc(
+    advance(strt, arc_inc)?;
+    let (rx, ry) = arc_radii(arc, o)?;
+    let mut ops = sample_arc(
         ArcPointsSpec {
             increment: arc_inc,
             cx,
@@ -614,9 +722,10 @@ pub fn arc<F: Float + Trig + FromPrimitive>(
             offset: _c(1.0),
         },
         o,
-    );
+        control,
+    )?;
     if !o.disable_multi_stroke.unwrap_or(false) {
-        let mut o2 = _arc(
+        let mut o2 = sample_arc(
             ArcPointsSpec {
                 increment: arc_inc,
                 cx,
@@ -628,44 +737,37 @@ pub fn arc<F: Float + Trig + FromPrimitive>(
                 offset: _c(1.5),
             },
             o,
-        );
+            control,
+        )?;
         ops.append(&mut o2);
     }
     if closed {
+        let start_x = cx + rx * Float::cos(strt);
+        let start_y = cy + ry * Float::sin(strt);
         if rough_closure {
-            ops.append(&mut _double_line(
-                cx,
-                cy,
-                cx + rx * Float::cos(strt),
-                cy + ry * Float::sin(strt),
-                o,
-                false,
-            ));
-            ops.append(&mut _double_line(
-                cx,
-                cy,
-                cx + rx * Float::cos(stp),
-                cy + ry * Float::sin(stp),
-                o,
-                false,
-            ));
+            ops.extend(line_with_control(cx, cy, start_x, start_y, o, control)?.ops);
+            let stop_x = cx + rx * Float::cos(stp);
+            let stop_y = cy + ry * Float::sin(stp);
+            ops.extend(line_with_control(cx, cy, stop_x, stop_y, o, control)?.ops);
         } else {
+            finite(&[start_x, start_y])?;
+            control.charge(2)?;
             ops.push(Op {
                 op: OpType::LineTo,
                 data: vec![cx, cy],
             });
             ops.push(Op {
                 op: OpType::LineTo,
-                data: vec![cx + rx * Float::cos(strt), cy + ry * Float::sin(strt)],
+                data: vec![start_x, start_y],
             });
         }
     }
-    OpSet {
+    Ok(OpSet {
         op_set_type: OpSetType::Path,
         ops,
         path: None,
         size: None,
-    }
+    })
 }
 
 pub fn solid_fill_polygon<F: Float + Trig + FromPrimitive>(
@@ -1154,7 +1256,73 @@ fn compute_ellipse_points_with_control<F: Float + Trig + FromPrimitive>(
     Ok(vec![all_points, core_points])
 }
 
-fn _arc<F: Float + Trig + FromPrimitive>(spec: ArcPointsSpec<F>, o: &mut Options) -> Vec<Op<F>> {
+const MAX_ARC_SAMPLES: usize = 65_536;
+
+struct ArcSampling<F> {
+    start: F,
+    stop: F,
+    increment: F,
+    estimated_samples: usize,
+}
+
+impl<F: Float> ArcSampling<F> {
+    fn prepare(
+        start: F,
+        stop: F,
+        increment: F,
+        extra_points: usize,
+        control: &mut impl WorkControl,
+    ) -> Result<Self, WorkError> {
+        let estimated_samples = if start <= stop {
+            advance(start, increment)?;
+            let steps = ((stop - start) / increment).floor();
+            steps
+                .to_usize()
+                .filter(|steps| *steps < MAX_ARC_SAMPLES)
+                .ok_or(WorkError::InvalidGeometry)?
+                + 1
+        } else {
+            0
+        };
+        control.charge(estimated_samples + extra_points)?;
+        Ok(Self {
+            start,
+            stop,
+            increment,
+            estimated_samples,
+        })
+    }
+
+    fn append_points(
+        self,
+        points: &mut Vec<Point2D<F>>,
+        control: &mut impl WorkControl,
+        mut point_at: impl FnMut(F) -> Point2D<F>,
+    ) -> Result<(), WorkError> {
+        let mut angle = self.start;
+        let mut samples = 0;
+        while angle <= self.stop {
+            if samples == MAX_ARC_SAMPLES {
+                return Err(WorkError::InvalidGeometry);
+            }
+            if samples >= self.estimated_samples {
+                control.charge(1)?;
+            }
+            let point = point_at(angle);
+            finite(&[point.x, point.y])?;
+            points.push(point);
+            samples += 1;
+            angle = advance(angle, self.increment)?;
+        }
+        Ok(())
+    }
+}
+
+fn sample_arc<F: Float + Trig + FromPrimitive>(
+    spec: ArcPointsSpec<F>,
+    o: &mut Options,
+    control: &mut impl WorkControl,
+) -> Result<Vec<Op<F>>, WorkError> {
     let ArcPointsSpec {
         increment,
         cx,
@@ -1166,27 +1334,25 @@ fn _arc<F: Float + Trig + FromPrimitive>(spec: ArcPointsSpec<F>, o: &mut Options
         offset,
     } = spec;
     let rad_offset = strt + _offset_opt(_c(0.1), o, None);
-    let mut points: Vec<Point2D<F>> = vec![Point2D::new(
+    finite(&[rad_offset])?;
+    let sampling = ArcSampling::prepare(rad_offset, stp, increment, 3, control)?;
+    let mut points = Vec::with_capacity(sampling.estimated_samples + 3);
+    let first = Point2D::new(
         _offset_opt(offset, o, None) + cx + _c::<F>(0.9) * rx * Float::cos(rad_offset - increment),
         _offset_opt(offset, o, None) + cy + _c::<F>(0.9) * ry * Float::sin(rad_offset - increment),
-    )];
-    let mut angle = rad_offset;
-    while angle <= stp {
-        points.push(Point2D::new(
+    );
+    finite(&[first.x, first.y])?;
+    points.push(first);
+    sampling.append_points(&mut points, control, |angle| {
+        Point2D::new(
             _offset_opt(offset, o, None) + cx + rx * Float::cos(angle),
             _offset_opt(offset, o, None) + cy + ry * Float::sin(angle),
-        ));
-        angle = angle + increment;
-    }
-    points.push(Point2D::new(
-        cx + rx * Float::cos(stp),
-        cy + ry * Float::sin(stp),
-    ));
-    points.push(Point2D::new(
-        cx + rx * Float::cos(stp),
-        cy + ry * Float::sin(stp),
-    ));
-    _curve(&points, None, o)
+        )
+    })?;
+    let last = Point2D::new(cx + rx * Float::cos(stp), cy + ry * Float::sin(stp));
+    finite(&[last.x, last.y])?;
+    points.extend([last, last]);
+    curve_with_control(&points, None, o, control)
 }
 
 fn _bezier_quadratic_to<F: Float + Trig + FromPrimitive>(
@@ -1327,44 +1493,58 @@ pub fn pattern_fill_arc<F>(
 where
     F: Float + FromPrimitive + Trig,
 {
-    let cx = x;
-    let cy = y;
-    let mut rx = F::abs(width / _c(2.0));
-    let mut ry = F::abs(height / _c(2.0));
+    const MAX_ARC_FILL_WORK: usize = 1_000_000;
 
-    rx = rx + _offset_opt(rx * _c(0.01), o, None);
-    ry = ry + _offset_opt(ry * _c(0.01), o, None);
+    let arc = ArcParams {
+        x,
+        y,
+        width,
+        height,
+        start,
+        stop,
+        closed: true,
+    };
+    pattern_fill_arc_with_control(arc, o, &mut WorkBudget(MAX_ARC_FILL_WORK)).unwrap_or_else(|_| {
+        OpSet {
+            op_set_type: OpSetType::FillSketch,
+            ops: Vec::new(),
+            size: None,
+            path: None,
+        }
+    })
+}
 
-    let mut strt = start;
-    let mut stp = stop;
-    let two_pi = _c::<F>(f32::PI()) * _c::<F>(2.0);
+pub fn pattern_fill_arc_with_control<F: Float + FromPrimitive + Trig>(
+    arc: ArcParams<F>,
+    o: &mut Options,
+    control: &mut impl WorkControl,
+) -> Result<OpSet<F>, WorkError> {
+    let points = arc_sector_points(arc, o, control)?;
+    hachure_fill_polygons_with_control(&mut [points], o, control)
+}
 
-    while strt < _c(0.0) {
-        strt = strt + two_pi;
-        stp = stp + two_pi;
-    }
-
-    if (stp - strt) > two_pi {
-        strt = F::zero();
-        stp = two_pi;
-    }
-
-    let increment = (stp / strt) / o.curve_step_count.map(|a| _c(a)).unwrap_or_else(|| _c(1.0));
-    let mut points: Vec<Point2D<F>> = vec![];
-
-    let mut angle = strt;
-
-    while angle <= stp {
-        points.push(point2(
-            cx + rx * Float::cos(angle),
-            cy + ry * Float::sin(angle),
-        ));
-        angle = angle + increment;
-    }
-
-    points.push(point2(cx + rx * Float::cos(stp), cy + ry * Float::sin(stp)));
-    points.push(point2(cx, cy));
-    pattern_fill_polygons(vec![points], o)
+fn arc_sector_points<F: Float + FromPrimitive + Trig>(
+    arc: ArcParams<F>,
+    o: &mut Options,
+    control: &mut impl WorkControl,
+) -> Result<Vec<Point2D<F>>, WorkError> {
+    let ArcParams {
+        x, y, start, stop, ..
+    } = arc;
+    validate_options(o)?;
+    let steps: F = arc_step_count(o)?;
+    let (start, stop) = normalized_arc_angles(start, stop)?;
+    let increment = (stop - start) / steps;
+    finite(&[x, y])?;
+    let sampling = ArcSampling::prepare(start, stop, increment, 2, control)?;
+    let (rx, ry) = arc_radii(arc, o)?;
+    let point_at = |angle| point2(x + rx * Float::cos(angle), y + ry * Float::sin(angle));
+    let mut points = Vec::with_capacity(sampling.estimated_samples + 2);
+    sampling.append_points(&mut points, control, point_at)?;
+    let last = point_at(stop);
+    finite(&[last.x, last.y])?;
+    points.extend([last, point2(x, y)]);
+    Ok(points)
 }
 
 pub fn svg_path<F>(path: String, o: &mut Options) -> OpSet<F>
@@ -1586,6 +1766,159 @@ mod test {
 
     fn get_default_options() -> Options {
         options_with_seed(345.0)
+    }
+
+    #[test]
+    fn arc_rejects_nonadvancing_normalization_and_sampling() {
+        let mut options = get_default_options();
+        options.roughness = Some(0.0);
+        for (start, stop) in [(-1e20_f64, 0.0), (1e16, 1e16 + 2.0)] {
+            let arc = super::ArcParams {
+                x: 0.0,
+                y: 0.0,
+                width: 100.0,
+                height: 100.0,
+                start,
+                stop,
+                closed: true,
+            };
+            let outline = super::arc(
+                super::ArcRenderParams {
+                    arc,
+                    rough_closure: true,
+                },
+                &mut options,
+            );
+            let fill = super::pattern_fill_arc(
+                arc.x,
+                arc.y,
+                arc.width,
+                arc.height,
+                start,
+                stop,
+                &mut options,
+            );
+            assert!(outline.ops.is_empty());
+            assert!(fill.ops.is_empty());
+        }
+    }
+
+    #[test]
+    fn arc_normalizes_large_negative_angles_in_one_reduction() {
+        let start = -1e12_f64;
+        let stop = start + 1.0;
+        let (normalized_start, normalized_stop) =
+            super::normalized_arc_angles(start, stop).unwrap();
+        assert!((0.0..std::f64::consts::TAU).contains(&normalized_start));
+        assert_eq!(normalized_stop - normalized_start, 1.0);
+
+        let arc = super::ArcParams {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 60.0,
+            start,
+            stop,
+            closed: true,
+        };
+        let normalized = super::ArcParams {
+            start: normalized_start,
+            stop: normalized_stop,
+            ..arc
+        };
+        let mut options = get_default_options();
+        options.roughness = Some(0.0);
+        let mut normalized_options = get_default_options();
+        normalized_options.roughness = Some(0.0);
+        let render = |arc, options| {
+            super::arc(
+                super::ArcRenderParams {
+                    arc,
+                    rough_closure: true,
+                },
+                options,
+            )
+        };
+        let actual = render(arc, &mut options);
+        let expected = render(normalized, &mut normalized_options);
+        assert!(!actual.ops.is_empty());
+        assert_eq!(actual, expected);
+        for (op, angle) in [(&actual.ops[0], start), (actual.ops.last().unwrap(), stop)] {
+            let endpoint = &op.data[op.data.len() - 2..];
+            assert!((endpoint[0] - 50.0 * angle.cos()).abs() < 1e-12);
+            assert!((endpoint[1] - 30.0 * angle.sin()).abs() < 1e-12);
+        }
+        assert_eq!(options.random(), normalized_options.random());
+    }
+
+    #[test]
+    fn single_turn_negative_start_clamps_before_shifting_a_huge_stop() {
+        let turn = f64::from(std::f32::consts::TAU);
+        assert_eq!(
+            super::normalized_arc_angles(-1.0_f64, 1e20),
+            Ok((0.0, turn))
+        );
+        assert_eq!(
+            super::normalized_arc_angles(-1.0, turn - 1.0),
+            Ok((0.0, turn))
+        );
+    }
+
+    #[test]
+    fn arc_sector_accepts_the_maximum_inclusive_sample_count() {
+        let mut options = get_default_options();
+        options.roughness = Some(0.0);
+        options.curve_step_count = Some(65_535.5);
+        let arc = super::ArcParams {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 100.0,
+            start: 0.0,
+            stop: std::f64::consts::FRAC_PI_2,
+            closed: true,
+        };
+        let points =
+            super::arc_sector_points(arc, &mut options, &mut super::UnlimitedWork).unwrap();
+        assert_eq!(points.len(), super::MAX_ARC_SAMPLES + 2);
+    }
+
+    #[test]
+    fn finite_arc_keeps_sample_order_and_following_random_value() {
+        let mut options = get_default_options();
+        options.roughness = Some(0.0);
+        options.curve_step_count = Some(1.0);
+        let arc = super::ArcParams {
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 60.0,
+            start: -0.5_f64,
+            stop: 0.5,
+            closed: false,
+        };
+        let outline = super::arc(
+            super::ArcRenderParams {
+                arc,
+                rough_closure: true,
+            },
+            &mut options,
+        );
+        let turn = f64::from(std::f32::consts::TAU);
+        let samples = [turn - 0.5, turn, turn + 0.5, turn + 0.5];
+        let endpoints = samples.map(|angle| [50.0 * angle.cos(), 30.0 * angle.sin()]);
+        assert_eq!(outline.ops.len(), 8);
+        for stroke in outline.ops.as_chunks::<4>().0 {
+            assert_eq!(stroke[0].op, OpType::Move);
+            for (op, endpoint) in stroke.iter().zip(endpoints) {
+                assert_eq!(&op.data[op.data.len() - 2..], &endpoint);
+            }
+        }
+        let mut expected = get_default_options();
+        for _ in 0..(2 + 2 * (3 + 2 * 3)) {
+            expected.random();
+        }
+        assert_eq!(options.random(), expected.random());
     }
 
     #[test]

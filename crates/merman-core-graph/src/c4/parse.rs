@@ -838,27 +838,29 @@ fn c4_macro_statement_source<'a>(
     Ok(source)
 }
 
-fn parse_macro_stmt_spanned(t: &str, stmt_start: usize) -> C4Result<Option<SpannedMacroStmt>> {
+fn parse_macro_stmt_spanned(
+    t: &str,
+    stmt_start: usize,
+    control: &OperationControl,
+) -> OperationControlResult<C4Result<Option<SpannedMacroStmt>>> {
     let t = t.trim_end();
     let Some(paren) = t.find('(') else {
-        return Ok(None);
+        return Ok(Ok(None));
     };
     let name = t[..paren].trim().to_string();
     if name.is_empty() {
-        return Ok(None);
+        return Ok(Ok(None));
     }
 
     let after = &t[paren + 1..];
     let args_start = stmt_start + paren + 1;
     let Some(end_paren) = find_c4_closing_paren(after) else {
-        return Err(C4Diagnostic::fallback(format!(
+        return Ok(Err(C4Diagnostic::fallback(format!(
             "unterminated macro call: {t}"
-        )));
+        ))));
     };
 
     let args_raw = &after[..end_paren];
-    let parsed_args = parse_args_csv_spanned(args_raw, args_start);
-
     let trailing_raw = &after[end_paren + 1..];
     let trailing_whitespace = leading_whitespace_len(trailing_raw);
     let rest = &trailing_raw[trailing_whitespace..];
@@ -867,27 +869,30 @@ fn parse_macro_stmt_spanned(t: &str, stmt_start: usize) -> C4Result<Option<Spann
         if after.trim().is_empty() {
             has_lbrace = true;
         } else {
-            return Err(C4Diagnostic::fallback(format!(
+            return Ok(Err(C4Diagnostic::fallback(format!(
                 "unexpected tokens after '{{' in macro: {t}"
-            )));
+            ))));
         }
     } else if !rest.is_empty() {
-        return Err(C4Diagnostic::fallback(format!(
+        return Ok(Err(C4Diagnostic::fallback(format!(
             "unexpected trailing tokens in macro: {t}"
-        )));
+        ))));
     }
 
-    let args = parsed_args?;
-    Ok(Some(SpannedMacroStmt {
-        name,
-        args,
-        span: SourceSpan::new(stmt_start, stmt_start + t.len()),
-        args_span: SourceSpan::new(
-            stmt_start + paren + 1,
-            stmt_start + paren + 1 + args_raw.len(),
-        ),
-        has_lbrace,
-    }))
+    Ok(
+        parse_args_csv_spanned(args_raw, args_start, control)?.map(|args| {
+            Some(SpannedMacroStmt {
+                name,
+                args,
+                span: SourceSpan::new(stmt_start, stmt_start + t.len()),
+                args_span: SourceSpan::new(
+                    stmt_start + paren + 1,
+                    stmt_start + paren + 1 + args_raw.len(),
+                ),
+                has_lbrace,
+            })
+        }),
+    )
 }
 
 fn find_c4_closing_paren(input: &str) -> Option<usize> {
@@ -902,23 +907,33 @@ fn find_c4_closing_paren(input: &str) -> Option<usize> {
     None
 }
 
-fn parse_args_csv_spanned(input: &str, base_offset: usize) -> C4Result<Vec<SpannedArg>> {
+fn parse_args_csv_spanned(
+    input: &str,
+    base_offset: usize,
+    control: &OperationControl,
+) -> OperationControlResult<C4Result<Vec<SpannedArg>>> {
     let mut out = Vec::new();
     let mut cur = input;
     let mut cursor = base_offset;
     loop {
-        if cur.trim().is_empty() {
+        if !out.is_empty() && out.len().is_multiple_of(128) {
+            control.checkpoint()?;
+        }
+        if cur.trim_start().is_empty() {
             break;
         }
         let (seg, comma) = split_next_arg(cur);
-        out.push(parse_arg_spanned(seg, cursor)?);
+        match parse_arg_spanned(seg, cursor) {
+            Ok(arg) => out.push(arg),
+            Err(error) => return Ok(Err(error)),
+        }
         let Some((comma_offset, rest)) = comma else {
             break;
         };
         cursor += comma_offset + 1;
         cur = rest;
     }
-    Ok(out)
+    Ok(Ok(out))
 }
 
 fn parse_arg_spanned(seg: &str, seg_base: usize) -> C4Result<SpannedArg> {
@@ -1277,7 +1292,7 @@ fn parse_c4_semantic_source(
         } else {
             t
         };
-        let stmt = match parse_macro_stmt_spanned(macro_source, stmt_start) {
+        let stmt = match parse_macro_stmt_spanned(macro_source, stmt_start, control)? {
             Ok(Some(stmt)) => stmt,
             Ok(None) => {
                 issues.push(c4_parse_issue(
@@ -1629,4 +1644,36 @@ fn split_next_arg(input: &str) -> (&str, Option<(usize, &str)>) {
 }
 
 #[cfg(test)]
-mod tests;
+mod tests {
+    include!("parse/tests.rs");
+
+    #[test]
+    fn c4_comma_run_with_trailing_whitespace_preserves_args_and_checks_cancellation() {
+        let args = format!("{}{}", ",".repeat(50_000), " ".repeat(50_000));
+        let source = format!("C4Context\nPerson({args})");
+        let config = MermaidConfig::empty_object();
+        let control = OperationControl::new();
+        let model = parse_c4_model_controlled(&source, &config, &control)
+            .unwrap()
+            .unwrap();
+        let short = parse_c4_model_controlled("C4Context\nPerson(,,,,,, )", &config, &control)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(model).unwrap(),
+            serde_json::to_value(short).unwrap()
+        );
+
+        let parsed = parse_args_csv_spanned(&args, 17, &control)
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed.len(), 50_000);
+        for (index, arg) in parsed.iter().enumerate() {
+            assert_eq!(arg.span(), SourceSpan::new(17 + index, 17 + index));
+        }
+
+        let control = OperationControl::new();
+        control.cancel_after_checkpoints(2);
+        assert!(parse_args_csv_spanned(&args, 17, &control).is_err());
+    }
+}

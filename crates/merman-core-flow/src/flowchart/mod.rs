@@ -58,6 +58,147 @@ pub use tokens::{FlowchartExpectationKind, FlowchartLexicalExpectation};
 pub use tokens::{FlowchartLexicalEvent, Tok as FlowchartToken};
 use tokens::{LexError, Tok};
 
+#[cfg(any(
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane",
+    feature = "diagram-agentflow"
+))]
+pub(crate) mod retained {
+    use super::LinkStylePos;
+    use merman_model::resources::{InputResourceLimitId, InputResourcePolicy, ResourceProfile};
+    use merman_model::{OperationControl, OperationControlResult};
+    use std::collections::HashSet;
+
+    pub(crate) const LIMIT_ERROR: &str = "Flow presentation exceeds the pre-admission limit for retained text bytes or directive items";
+    const POLICY: InputResourcePolicy =
+        InputResourcePolicy::for_profile(ResourceProfile::TrustedNative);
+
+    #[derive(Clone, Copy, Default)]
+    pub(crate) struct RetainedMaterialization {
+        pub(crate) bytes: usize,
+        pub(crate) items: usize,
+    }
+
+    impl RetainedMaterialization {
+        pub(crate) fn charge(
+            &mut self,
+            copies: usize,
+            bytes: usize,
+            items: usize,
+        ) -> Result<(), &'static str> {
+            let bytes = copies
+                .checked_mul(bytes)
+                .and_then(|added| self.bytes.checked_add(added))
+                .filter(|&total| {
+                    POLICY
+                        .value(InputResourceLimitId::MaxModelTextBytes)
+                        .is_none_or(|max| total <= max)
+                });
+            let items = copies
+                .checked_mul(items)
+                .and_then(|added| self.items.checked_add(added))
+                .filter(|&total| {
+                    POLICY
+                        .value(InputResourceLimitId::MaxModelItems)
+                        .is_none_or(|max| total <= max)
+                });
+            let (Some(bytes), Some(items)) = (bytes, items) else {
+                return Err(LIMIT_ERROR);
+            };
+            self.bytes = bytes;
+            self.items = items;
+            Ok(())
+        }
+    }
+
+    pub(crate) fn style_size(
+        styles: &[String],
+        control: &OperationControl,
+    ) -> OperationControlResult<(usize, bool)> {
+        let mut bytes = 0usize;
+        let mut has_fill = false;
+        for (index, style) in styles.iter().enumerate() {
+            if index.is_multiple_of(128) {
+                control.checkpoint()?;
+            }
+            bytes = bytes.saturating_add(style.len());
+            has_fill |= style.starts_with("fill");
+        }
+        Ok((bytes, has_fill))
+    }
+
+    pub(crate) fn unique_link_style_positions(
+        positions: &[LinkStylePos],
+        edge_count: usize,
+        control: &OperationControl,
+    ) -> OperationControlResult<Result<Vec<Option<usize>>, usize>> {
+        let mut seen = HashSet::new();
+        let mut unique = Vec::new();
+        for (ordinal, position) in positions.iter().enumerate() {
+            if ordinal.is_multiple_of(128) {
+                control.checkpoint()?;
+            }
+            let index = match *position {
+                LinkStylePos::Default => None,
+                LinkStylePos::Index(index) if index < edge_count => Some(index),
+                LinkStylePos::Index(index) => return Ok(Err(index)),
+            };
+            if seen.insert(index) {
+                unique.push(index);
+            }
+        }
+        Ok(Ok(unique))
+    }
+
+    pub(crate) fn extend_styles(
+        destination: &mut Vec<String>,
+        styles: &[String],
+        control: &OperationControl,
+    ) -> OperationControlResult<()> {
+        for (index, style) in styles.iter().enumerate() {
+            if index.is_multiple_of(128) {
+                control.checkpoint()?;
+            }
+            destination.push(style.clone());
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn style_replay_checkpoints_inside_the_copy_and_deduplicates_positions() {
+            let control = OperationControl::new();
+            let mut positions = vec![LinkStylePos::Index(0); 25_000];
+            positions.extend([LinkStylePos::Index(1), LinkStylePos::Index(0)]);
+            assert_eq!(
+                unique_link_style_positions(&positions, 2, &control)
+                    .unwrap()
+                    .unwrap(),
+                [Some(0), Some(1)]
+            );
+            let styles = vec!["stroke:red".to_owned(); 512];
+            let mut copied = Vec::new();
+            control.cancel_after_checkpoints(1);
+            assert!(extend_styles(&mut copied, &styles, &control).is_err());
+            assert_eq!(copied, styles[..128]);
+        }
+
+        #[test]
+        fn retained_materialization_ceiling_is_cumulative_and_checks_overflow() {
+            let mut retained = RetainedMaterialization::default();
+            retained.charge(1, 16 * 1024 * 1024, 200_000).unwrap();
+            assert_eq!(retained.charge(1, 1, 0), Err(LIMIT_ERROR));
+            assert_eq!(retained.charge(1, 0, 1), Err(LIMIT_ERROR));
+            assert_eq!(retained.charge(usize::MAX, 2, 2), Err(LIMIT_ERROR));
+            assert_eq!(retained.bytes, 16 * 1024 * 1024);
+            assert_eq!(retained.items, 200_000);
+        }
+    }
+}
+
 /// The presentation statements whose lexical rules are shared by Flowchart and Agentflow.
 #[cfg(feature = "diagram-agentflow")]
 #[derive(Debug, Clone)]
@@ -69,30 +210,49 @@ pub enum PresentationStatement {
     LinkStyle(LinkStyleStmt),
 }
 
+#[cfg(feature = "diagram-agentflow")]
+type PresentationLexResult = Result<(usize, PresentationStatement, usize), FlowchartLexicalError>;
+
 /// Lexes a presentation statement using byte offsets relative to `source`.
 ///
 /// The family applies the statement's effects in its own database replay.
 #[cfg(feature = "diagram-agentflow")]
 pub fn lex_presentation_statement(
     source: &str,
-) -> Option<Result<(usize, PresentationStatement, usize), FlowchartLexicalError>> {
-    let mut lexer = Lexer::new(source);
+    control: &merman_model::OperationControl,
+) -> merman_model::OperationControlResult<Option<PresentationLexResult>> {
+    let lexer = Lexer::new(source);
+    if !["style", "classDef", "class", "click", "linkStyle"]
+        .iter()
+        .any(|keyword| lexer.starts_with_kw(keyword))
+    {
+        return Ok(None);
+    }
+    for _ in source.as_bytes().chunks(4096) {
+        control.checkpoint()?;
+    }
+    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+    let lexer = lexer.with_control(control);
+    let mut lexer = lexer;
     let event = lexer
         .lex_style_stmt()
         .or_else(|| lexer.lex_classdef_stmt())
         .or_else(|| lexer.lex_class_assign_stmt())
         .or_else(|| lexer.lex_click_stmt())
-        .or_else(|| lexer.lex_link_style_stmt())?;
-    Some(event.map(|(start, token, end)| {
-        let statement = match token {
-            Tok::StyleStmt(style) => PresentationStatement::Style(style),
-            Tok::ClassDefStmt(class) => PresentationStatement::ClassDef(class),
-            Tok::ClassAssignStmt(class) => PresentationStatement::ClassAssign(class),
-            Tok::ClickStmt(click) => PresentationStatement::Click(click),
-            Tok::LinkStyleStmt(style) => PresentationStatement::LinkStyle(style),
-            _ => unreachable!("presentation lexer returns only presentation tokens"),
-        };
-        (start, statement, end)
+        .or_else(|| lexer.lex_link_style_stmt());
+    control.checkpoint()?;
+    Ok(event.map(|event| {
+        event.map(|(start, token, end)| {
+            let statement = match token {
+                Tok::StyleStmt(style) => PresentationStatement::Style(style),
+                Tok::ClassDefStmt(class) => PresentationStatement::ClassDef(class),
+                Tok::ClassAssignStmt(class) => PresentationStatement::ClassAssign(class),
+                Tok::ClickStmt(click) => PresentationStatement::Click(click),
+                Tok::LinkStyleStmt(style) => PresentationStatement::LinkStyle(style),
+                _ => unreachable!("presentation lexer returns only presentation tokens"),
+            };
+            (start, statement, end)
+        })
     }))
 }
 

@@ -5,12 +5,14 @@ use super::{
     AnalyzerOptionsPreparation, ConfigurationUpdateOutcome, DEFAULT_LSP_MAX_DOCUMENT_DIAGRAMS,
     DEFAULT_LSP_MAX_SOURCE_BYTES, DocumentDiagnosticState, DocumentSource, DocumentSyncLoss,
     DocumentUnavailableDiagnostic, PreparedDocumentContent, SessionState,
-    apply_available_text_changes, apply_changes_to_base, default_lsp_analysis_options,
+    apply_available_text_changes, apply_changes_to_base, char_offset_for_lsp_position,
+    default_lsp_analysis_options,
 };
 use merman_analysis::{
     AnalysisCancellationToken, AnalysisConfigChange, AnalysisRuleConfig, DiagnosticSeverity,
 };
 use merman_editor_core::DocumentKind;
+use ropey::Rope;
 use tower_lsp_server::ls_types::{Position, Range, TextDocumentContentChangeEvent, Uri};
 
 const DIAGRAM_SOURCE: &str = "flowchart TD\nA-->B\n";
@@ -451,6 +453,79 @@ async fn change_contract_covers_stale_empty_invalid_and_later_full_replacement()
     assert_eq!(
         recovered.document.retained_text().unwrap().as_ref(),
         "sequenceDiagram\nAlice->>Bob: Hello\n"
+    );
+}
+
+#[test]
+fn rope_utf16_positions_clamp_and_preserve_character_boundaries() {
+    for newline in ["\r\n", "\n", "\r"] {
+        let source = format!("ascii{newline}a中😀z{newline}{newline}終");
+        let rope = Rope::from_str(&source);
+        for (column, expected) in [(0, 0), (3, 3), (5, 5), (99, 5)] {
+            assert_eq!(
+                char_offset_for_lsp_position(&rope, Position::new(0, column)),
+                Some(expected)
+            );
+        }
+        let start = 5 + newline.len();
+        for (column, expected) in [
+            (0, Some(0)),
+            (1, Some(1)),
+            (2, Some(2)),
+            (3, None),
+            (4, Some(3)),
+            (5, Some(4)),
+            (u32::MAX, Some(4)),
+        ] {
+            assert_eq!(
+                char_offset_for_lsp_position(&rope, Position::new(1, column)),
+                expected.map(|offset| start + offset)
+            );
+        }
+        assert_eq!(
+            char_offset_for_lsp_position(&rope, Position::new(2, 100)),
+            Some(start + 4 + newline.len())
+        );
+        assert_eq!(
+            char_offset_for_lsp_position(&rope, Position::new(3, 100)),
+            Some(rope.len_chars())
+        );
+        assert_eq!(
+            char_offset_for_lsp_position(&rope, Position::new(4, 0)),
+            None
+        );
+    }
+}
+
+#[test]
+fn many_ranged_edits_apply_sequentially_near_the_end_of_a_long_line() {
+    let prefix = "a中😀".repeat(32_768);
+    let column = 4 * 32_768;
+    let source = format!("flowchart TD\r\n{prefix}😀z\r\nB\n");
+    let change = |start, end, text: &str| TextDocumentContentChangeEvent {
+        range: Some(Range::new(Position::new(1, start), Position::new(1, end))),
+        range_length: None,
+        text: text.to_owned(),
+    };
+    let mut changes = Vec::new();
+    for _ in 0..1_000 {
+        changes.push(change(column, column + 2, "中"));
+        changes.push(change(column, column + 1, "😀"));
+    }
+    let cancellation = AnalysisCancellationToken::new();
+    let mut invalid_changes = changes.clone();
+    invalid_changes.push(change(column + 1, column + 2, "X"));
+    assert_eq!(
+        apply_available_text_changes(&source, invalid_changes, &cancellation),
+        Ok(Err(()))
+    );
+
+    changes.push(change(column + 2, u32::MAX, "!"));
+    assert_eq!(
+        apply_available_text_changes(&source, changes, &cancellation)
+            .unwrap()
+            .unwrap(),
+        format!("flowchart TD\r\n{prefix}😀!\r\nB\n")
     );
 }
 
