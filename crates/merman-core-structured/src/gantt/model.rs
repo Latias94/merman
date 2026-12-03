@@ -325,7 +325,7 @@ impl GanttDb {
                 }
             }
             StartTimeRaw::GetStartDate { start_data } => {
-                let start_time = get_start_date(self, format, &start_data, runtime)?;
+                let start_time = get_start_date(self, format, &start_data, runtime, work.control)?;
                 if let Some(start_time) = start_time {
                     self.raw_tasks[pos].start_time = Some(start_time);
                 }
@@ -344,6 +344,7 @@ impl GanttDb {
             &end_data,
             self.inclusive_end_dates,
             runtime,
+            work.control,
         )?;
         self.raw_tasks[pos].end_time = end_time;
         self.raw_tasks[pos].processed = self.raw_tasks[pos].end_time.is_some();

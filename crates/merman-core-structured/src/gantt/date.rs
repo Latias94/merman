@@ -1,7 +1,8 @@
 use super::*;
-use merman_model::text::is_ecmascript_whitespace;
+use merman_model::{OperationControlResult, text::is_ecmascript_whitespace};
 
 pub(super) const JS_MAX_TIME_MILLIS: i64 = 8_640_000_000_000_000;
+const STRICT_DATE_BYTE_CHECK_INTERVAL: usize = 256;
 
 pub(super) fn js_date_from_unix_millis(milliseconds: i64) -> Option<OffsetDateTime> {
     (-JS_MAX_TIME_MILLIS..=JS_MAX_TIME_MILLIS)
@@ -211,7 +212,7 @@ fn tokenize_dayjs_format(
     Ok(out)
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Default)]
 struct DayjsParsedParts {
     year: Option<i32>,
     month: Option<u32>,
@@ -239,57 +240,31 @@ fn split_at_char_boundary(s: &str, byte_idx: usize) -> (&str, &str) {
 
 pub(super) fn parse_dayjs_like_strict(
     date_format: &DayjsFormat,
-    s: &str,
+    mut input: &str,
     runtime: &OperationContext,
-) -> Option<OffsetDateTime> {
-    if date_format.empty {
-        return None;
-    }
-    let items = &date_format.items;
-
-    fn parse_signed_i64_prefix(input: &str) -> Option<(i64, &str)> {
-        let bytes = input.as_bytes();
-        if bytes.is_empty() {
-            return None;
-        }
-        let mut i = 0usize;
-        let sign: i64 = if bytes[0] == b'-' {
-            i = 1;
-            -1
-        } else {
-            1
-        };
-        let start_digits = i;
-        while i < bytes.len() && bytes[i].is_ascii_digit() {
-            i += 1;
-        }
-        if i == start_digits {
-            return None;
-        }
-        let v: i64 = input[start_digits..i].parse().ok()?;
-        Some((sign.checked_mul(v)?, &input[i..]))
-    }
-
+    control: &OperationControl,
+) -> OperationControlResult<Option<OffsetDateTime>> {
     fn parse_int_exact(s: &str, digits: usize) -> Option<(u32, &str)> {
-        if s.len() < digits {
-            return None;
-        }
-        let (head, tail) = split_at_char_boundary(s, digits);
-        if head.len() != digits || !head.chars().all(|c| c.is_ascii_digit()) {
+        let (head, tail) = s.split_at_checked(digits)?;
+        if !head.bytes().all(|byte| byte.is_ascii_digit()) {
             return None;
         }
         let v = head.parse().ok()?;
         Some((v, tail))
     }
 
-    fn parse_int_var(s: &str, min: usize, max: usize) -> Vec<(u32, &str)> {
-        let mut out = Vec::new();
-        for digits in (min..=max).rev() {
-            if let Some((v, tail)) = parse_int_exact(s, digits) {
-                out.push((v, tail));
-            }
-        }
-        out
+    fn parse_int_greedy(input: &str) -> Option<(u32, &str)> {
+        let digits = if input.as_bytes().get(1).is_some_and(u8::is_ascii_digit) {
+            2
+        } else {
+            1
+        };
+        parse_int_exact(input, digits)
+    }
+
+    fn strip_ascii_case_prefix<'a>(input: &'a str, prefix: &str) -> Option<&'a str> {
+        let (head, tail) = input.split_at_checked(prefix.len())?;
+        head.eq_ignore_ascii_case(prefix).then_some(tail)
     }
 
     fn parse_offset(s: &str, with_colon: bool) -> Option<(i32, &str)> {
@@ -337,20 +312,14 @@ pub(super) fn parse_dayjs_like_strict(
             "jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec",
         ];
 
-        let lower = s.to_lowercase();
-        for (i, name) in MONTHS.iter().enumerate() {
-            if lower.starts_with(name) {
-                let tail = &s[name.len()..];
-                return Some(((i as u32) + 1, tail));
-            }
-        }
-        for (i, name) in MONTHS_SHORT.iter().enumerate() {
-            if lower.starts_with(name) {
-                let tail = &s[name.len()..];
-                return Some(((i as u32) + 1, tail));
-            }
-        }
-        None
+        MONTHS
+            .into_iter()
+            .chain(MONTHS_SHORT)
+            .enumerate()
+            .find_map(|(index, name)| {
+                let tail = strip_ascii_case_prefix(s, name)?;
+                Some(((index % 12 + 1) as u32, tail))
+            })
     }
 
     fn parse_weekday_name(s: &str) -> Option<&str> {
@@ -365,291 +334,208 @@ pub(super) fn parse_dayjs_like_strict(
         ];
         const DAYS_SHORT: [&str; 7] = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"];
 
-        let lower = s.to_lowercase();
-        for name in DAYS {
-            if lower.starts_with(name) {
-                return Some(&s[name.len()..]);
-            }
-        }
-        for name in DAYS_SHORT {
-            if lower.starts_with(name) {
-                return Some(&s[name.len()..]);
-            }
-        }
-        None
+        DAYS.into_iter()
+            .chain(DAYS_SHORT)
+            .find_map(|name| strip_ascii_case_prefix(s, name))
     }
 
     fn parse_day_ordinal(s: &str) -> Option<(u32, &str)> {
-        let candidates = parse_int_var(s, 1, 2);
-        for (day, tail) in candidates {
-            let tail_lower = tail.to_lowercase();
-            for suffix in ["st", "nd", "rd", "th"] {
-                if tail_lower.starts_with(suffix) {
-                    return Some((day, &tail[suffix.len()..]));
-                }
-            }
-        }
-        None
+        let (day, tail) = parse_int_greedy(s)?;
+        ["st", "nd", "rd", "th"]
+            .into_iter()
+            .find_map(|suffix| Some((day, strip_ascii_case_prefix(tail, suffix)?)))
     }
 
     fn parse_ampm(s: &str) -> Option<(bool, &str)> {
-        let lower = s.to_lowercase();
-        if lower.starts_with("am") {
-            return Some((false, &s[2..]));
-        }
-        if lower.starts_with("pm") {
-            return Some((true, &s[2..]));
-        }
-        None
+        [("am", false), ("pm", true)]
+            .into_iter()
+            .find_map(|(prefix, is_pm)| Some((is_pm, strip_ascii_case_prefix(s, prefix)?)))
     }
 
-    fn parse_items<'a>(
-        items: &[DayjsFormatItem],
+    fn parse_token<'a>(
+        token: DayjsToken,
         input: &'a str,
-        parts: &DayjsParsedParts,
-    ) -> Option<(&'a str, DayjsParsedParts)> {
-        if items.is_empty() {
-            return Some((input, parts.clone()));
-        }
-
-        match &items[0] {
-            DayjsFormatItem::Literal(lit) => {
-                let input = input.strip_prefix(lit.as_str())?;
-                parse_items(&items[1..], input, parts)
+        parts: &mut DayjsParsedParts,
+    ) -> Option<&'a str> {
+        let parse_number: fn(&str) -> Option<(u32, &str)> = match token {
+            DayjsToken::Month1
+            | DayjsToken::Day1
+            | DayjsToken::Hour24_1
+            | DayjsToken::Hour12_1
+            | DayjsToken::Minute1
+            | DayjsToken::Second1 => parse_int_greedy,
+            _ => |input| parse_int_exact(input, 2),
+        };
+        let rest = match token {
+            DayjsToken::Year4 => {
+                let (year, rest) = parse_int_exact(input, 4)?;
+                parts.year = Some(year as i32);
+                rest
             }
-            DayjsFormatItem::Token(tok) => match tok {
-                DayjsToken::Year4 => {
-                    let (y, rest) = parse_int_exact(input, 4)?;
-                    let mut next = parts.clone();
-                    next.year = Some(y as i32);
-                    parse_items(&items[1..], rest, &next)
-                }
-                DayjsToken::Year2 => {
-                    let (y2, rest) = parse_int_exact(input, 2)?;
-                    let y2 = y2 as i32;
-                    let year = if y2 <= 68 { 2000 + y2 } else { 1900 + y2 };
-                    let mut next = parts.clone();
-                    next.year = Some(year);
-                    parse_items(&items[1..], rest, &next)
-                }
-                DayjsToken::Month2 => {
-                    let (m, rest) = parse_int_exact(input, 2)?;
-                    if !(1..=12).contains(&m) {
-                        return None;
-                    }
-                    let mut next = parts.clone();
-                    next.month = Some(m);
-                    parse_items(&items[1..], rest, &next)
-                }
-                DayjsToken::Month1 => {
-                    for (m, rest) in parse_int_var(input, 1, 2) {
-                        if !(1..=12).contains(&m) {
-                            continue;
-                        }
-                        let mut next = parts.clone();
-                        next.month = Some(m);
-                        if let Some(r) = parse_items(&items[1..], rest, &next) {
-                            return Some(r);
-                        }
-                    }
-                    None
-                }
-                DayjsToken::MonthNameShort | DayjsToken::MonthNameLong => {
-                    let (m, rest) = parse_month_name(input)?;
-                    let mut next = parts.clone();
-                    next.month = Some(m);
-                    parse_items(&items[1..], rest, &next)
-                }
-                DayjsToken::Day2 => {
-                    let (d, rest) = parse_int_exact(input, 2)?;
-                    if !(1..=31).contains(&d) {
-                        return None;
-                    }
-                    let mut next = parts.clone();
-                    next.day = Some(d);
-                    parse_items(&items[1..], rest, &next)
-                }
-                DayjsToken::Day1 => {
-                    for (d, rest) in parse_int_var(input, 1, 2) {
-                        if !(1..=31).contains(&d) {
-                            continue;
-                        }
-                        let mut next = parts.clone();
-                        next.day = Some(d);
-                        if let Some(r) = parse_items(&items[1..], rest, &next) {
-                            return Some(r);
-                        }
-                    }
-                    None
-                }
-                DayjsToken::DayOrdinal => {
-                    let (d, rest) = parse_day_ordinal(input)?;
-                    if !(1..=31).contains(&d) {
-                        return None;
-                    }
-                    let mut next = parts.clone();
-                    next.day = Some(d);
-                    parse_items(&items[1..], rest, &next)
-                }
-                DayjsToken::Hour24_2 => {
-                    let (h, rest) = parse_int_exact(input, 2)?;
-                    if h > 23 {
-                        return None;
-                    }
-                    let mut next = parts.clone();
-                    next.hour24 = Some(h);
-                    parse_items(&items[1..], rest, &next)
-                }
-                DayjsToken::Hour24_1 => {
-                    for (h, rest) in parse_int_var(input, 1, 2) {
-                        if h > 23 {
-                            continue;
-                        }
-                        let mut next = parts.clone();
-                        next.hour24 = Some(h);
-                        if let Some(r) = parse_items(&items[1..], rest, &next) {
-                            return Some(r);
-                        }
-                    }
-                    None
-                }
-                DayjsToken::Hour12_2 => {
-                    let (h, rest) = parse_int_exact(input, 2)?;
-                    if !(1..=12).contains(&h) {
-                        return None;
-                    }
-                    let mut next = parts.clone();
-                    next.hour12 = Some(h);
-                    parse_items(&items[1..], rest, &next)
-                }
-                DayjsToken::Hour12_1 => {
-                    for (h, rest) in parse_int_var(input, 1, 2) {
-                        if !(1..=12).contains(&h) {
-                            continue;
-                        }
-                        let mut next = parts.clone();
-                        next.hour12 = Some(h);
-                        if let Some(r) = parse_items(&items[1..], rest, &next) {
-                            return Some(r);
-                        }
-                    }
-                    None
-                }
-                DayjsToken::Minute2 => {
-                    let (m, rest) = parse_int_exact(input, 2)?;
-                    if m > 59 {
-                        return None;
-                    }
-                    let mut next = parts.clone();
-                    next.minute = Some(m);
-                    parse_items(&items[1..], rest, &next)
-                }
-                DayjsToken::Minute1 => {
-                    for (m, rest) in parse_int_var(input, 1, 2) {
-                        if m > 59 {
-                            continue;
-                        }
-                        let mut next = parts.clone();
-                        next.minute = Some(m);
-                        if let Some(r) = parse_items(&items[1..], rest, &next) {
-                            return Some(r);
-                        }
-                    }
-                    None
-                }
-                DayjsToken::Second2 => {
-                    let (sec, rest) = parse_int_exact(input, 2)?;
-                    if sec > 59 {
-                        return None;
-                    }
-                    let mut next = parts.clone();
-                    next.second = Some(sec);
-                    parse_items(&items[1..], rest, &next)
-                }
-                DayjsToken::Second1 => {
-                    for (sec, rest) in parse_int_var(input, 1, 2) {
-                        if sec > 59 {
-                            continue;
-                        }
-                        let mut next = parts.clone();
-                        next.second = Some(sec);
-                        if let Some(r) = parse_items(&items[1..], rest, &next) {
-                            return Some(r);
-                        }
-                    }
-                    None
-                }
-                DayjsToken::Millis3 => {
-                    let (ms, rest) = parse_int_exact(input, 3)?;
-                    if ms > 999 {
-                        return None;
-                    }
-                    let mut next = parts.clone();
-                    next.millis = Some(ms);
-                    parse_items(&items[1..], rest, &next)
-                }
-                DayjsToken::Millis2 => {
-                    let (ms, rest) = parse_int_exact(input, 2)?;
-                    if ms > 99 {
-                        return None;
-                    }
-                    let mut next = parts.clone();
-                    next.millis = Some(ms * 10);
-                    parse_items(&items[1..], rest, &next)
-                }
-                DayjsToken::Millis1 => {
-                    let (ms, rest) = parse_int_exact(input, 1)?;
-                    if ms > 9 {
-                        return None;
-                    }
-                    let mut next = parts.clone();
-                    next.millis = Some(ms * 100);
-                    parse_items(&items[1..], rest, &next)
-                }
-                DayjsToken::OffsetColon => {
-                    let (mins, rest) = parse_offset(input, true)?;
-                    let mut next = parts.clone();
-                    next.offset_minutes = Some(mins);
-                    parse_items(&items[1..], rest, &next)
-                }
-                DayjsToken::OffsetNoColon => {
-                    let (mins, rest) = parse_offset(input, false)?;
-                    let mut next = parts.clone();
-                    next.offset_minutes = Some(mins);
-                    parse_items(&items[1..], rest, &next)
-                }
-                DayjsToken::AmPmUpper | DayjsToken::AmPmLower => {
-                    let (is_pm, rest) = parse_ampm(input)?;
-                    let mut next = parts.clone();
-                    next.ampm_is_pm = Some(is_pm);
-                    parse_items(&items[1..], rest, &next)
-                }
-                DayjsToken::UnixMs => {
-                    let (ms, rest) = parse_signed_i64_prefix(input)?;
-                    let mut next = parts.clone();
-                    next.unix_ms = Some(ms);
-                    parse_items(&items[1..], rest, &next)
-                }
-                DayjsToken::UnixSec => {
-                    let (sec, rest) = parse_signed_i64_prefix(input)?;
-                    let mut next = parts.clone();
-                    next.unix_ms = Some(sec.checked_mul(1000)?);
-                    parse_items(&items[1..], rest, &next)
-                }
-                DayjsToken::WeekdayLong | DayjsToken::WeekdayShort => {
-                    let rest = parse_weekday_name(input)?;
-                    parse_items(&items[1..], rest, parts)
-                }
-            },
+            DayjsToken::Year2 => {
+                let (year, rest) = parse_int_exact(input, 2)?;
+                let century = if year <= 68 { 2000 } else { 1900 };
+                parts.year = Some(century + year as i32);
+                rest
+            }
+            DayjsToken::Month1 | DayjsToken::Month2 => {
+                let (month, rest) = parse_number(input)?;
+                parts.month = Some((1..=12).contains(&month).then_some(month)?);
+                rest
+            }
+            DayjsToken::MonthNameShort | DayjsToken::MonthNameLong => {
+                let (month, rest) = parse_month_name(input)?;
+                parts.month = Some(month);
+                rest
+            }
+            DayjsToken::Day1 | DayjsToken::Day2 | DayjsToken::DayOrdinal => {
+                let (day, rest) = if token == DayjsToken::DayOrdinal {
+                    parse_day_ordinal(input)?
+                } else {
+                    parse_number(input)?
+                };
+                parts.day = Some((1..=31).contains(&day).then_some(day)?);
+                rest
+            }
+            DayjsToken::Hour24_1 | DayjsToken::Hour24_2 => {
+                let (hour, rest) = parse_number(input)?;
+                parts.hour24 = Some((hour <= 23).then_some(hour)?);
+                rest
+            }
+            DayjsToken::Hour12_1 | DayjsToken::Hour12_2 => {
+                let (hour, rest) = parse_number(input)?;
+                parts.hour12 = Some((1..=12).contains(&hour).then_some(hour)?);
+                rest
+            }
+            DayjsToken::Minute1 | DayjsToken::Minute2 => {
+                let (minute, rest) = parse_number(input)?;
+                parts.minute = Some((minute <= 59).then_some(minute)?);
+                rest
+            }
+            DayjsToken::Second1 | DayjsToken::Second2 => {
+                let (second, rest) = parse_number(input)?;
+                parts.second = Some((second <= 59).then_some(second)?);
+                rest
+            }
+            DayjsToken::Millis1 | DayjsToken::Millis2 | DayjsToken::Millis3 => {
+                let (width, scale) = match token {
+                    DayjsToken::Millis1 => (1, 100),
+                    DayjsToken::Millis2 => (2, 10),
+                    _ => (3, 1),
+                };
+                let (millis, rest) = parse_int_exact(input, width)?;
+                parts.millis = Some(millis * scale);
+                rest
+            }
+            DayjsToken::OffsetColon | DayjsToken::OffsetNoColon => {
+                let (minutes, rest) = parse_offset(input, token == DayjsToken::OffsetColon)?;
+                parts.offset_minutes = Some(minutes);
+                rest
+            }
+            DayjsToken::AmPmUpper | DayjsToken::AmPmLower => {
+                let (is_pm, rest) = parse_ampm(input)?;
+                parts.ampm_is_pm = Some(is_pm);
+                rest
+            }
+            DayjsToken::UnixMs | DayjsToken::UnixSec => return None,
+            DayjsToken::WeekdayLong | DayjsToken::WeekdayShort => parse_weekday_name(input)?,
+        };
+        Some(rest)
+    }
+
+    control.checkpoint()?;
+    if date_format.empty {
+        return Ok(None);
+    }
+    let mut parts = DayjsParsedParts::default();
+    for (index, item) in date_format.items.iter().enumerate() {
+        if index > 0 && index.is_multiple_of(GANTT_DATE_WORK_CHECK_INTERVAL) {
+            control.checkpoint()?;
+        }
+        let tail = match item {
+            DayjsFormatItem::Literal(literal) => strip_literal_prefix(input, literal, control)?,
+            DayjsFormatItem::Token(token @ (DayjsToken::UnixMs | DayjsToken::UnixSec)) => {
+                let Some((timestamp, tail)) = parse_signed_i64_prefix(input, control)? else {
+                    return Ok(None);
+                };
+                let scale = if *token == DayjsToken::UnixSec {
+                    1000
+                } else {
+                    1
+                };
+                let Some(milliseconds) = timestamp.checked_mul(scale) else {
+                    return Ok(None);
+                };
+                parts.unix_ms = Some(milliseconds);
+                Some(tail)
+            }
+            DayjsFormatItem::Token(token) => parse_token(*token, input, &mut parts),
+        };
+        let Some(tail) = tail else { return Ok(None) };
+        input = tail;
+    }
+    Ok(if input.is_empty() {
+        resolve_dayjs_parts(parts, runtime)
+    } else {
+        None
+    })
+}
+
+fn strip_literal_prefix<'a>(
+    input: &'a str,
+    literal: &str,
+    control: &OperationControl,
+) -> OperationControlResult<Option<&'a str>> {
+    let Some((head, tail)) = input.split_at_checked(literal.len()) else {
+        return Ok(None);
+    };
+    let actual = head.as_bytes().chunks(STRICT_DATE_BYTE_CHECK_INTERVAL);
+    let expected = literal.as_bytes().chunks(STRICT_DATE_BYTE_CHECK_INTERVAL);
+    for (index, (actual, expected)) in actual.zip(expected).enumerate() {
+        if index > 0 {
+            control.checkpoint()?;
+        }
+        if actual != expected {
+            return Ok(None);
         }
     }
+    Ok(Some(tail))
+}
 
-    let parts = DayjsParsedParts::default();
-    let (rest, parts) = parse_items(items, s, &parts)?;
-    if !rest.is_empty() {
-        return None;
+fn parse_signed_i64_prefix<'a>(
+    input: &'a str,
+    control: &OperationControl,
+) -> OperationControlResult<Option<(i64, &'a str)>> {
+    let (sign, digits) = input
+        .strip_prefix('-')
+        .map_or((1, input), |tail| (-1, tail));
+    let mut magnitude = 0i64;
+    let mut end = 0;
+    'digits: for chunk in digits.as_bytes().chunks(STRICT_DATE_BYTE_CHECK_INTERVAL) {
+        if end > 0 {
+            control.checkpoint()?;
+        }
+        for &byte in chunk {
+            if !byte.is_ascii_digit() {
+                break 'digits;
+            }
+            let Some(next) = magnitude
+                .checked_mul(10)
+                .and_then(|prefix| prefix.checked_add(i64::from(byte - b'0')))
+            else {
+                return Ok(None);
+            };
+            magnitude = next;
+            end += 1;
+        }
     }
+    Ok((end > 0).then(|| (sign * magnitude, &digits[end..])))
+}
 
+fn resolve_dayjs_parts(
+    parts: DayjsParsedParts,
+    runtime: &OperationContext,
+) -> Option<OffsetDateTime> {
     if let Some(ms) = parts.unix_ms {
         return js_date_from_unix_millis(ms);
     }
@@ -1048,7 +934,8 @@ pub(super) fn get_start_date(
     date_format: &DayjsFormat,
     raw: &str,
     runtime: &OperationContext,
-) -> Result<Option<OffsetDateTime>> {
+    control: &OperationControl,
+) -> std::result::Result<Option<OffsetDateTime>, GanttTaskError> {
     let s = raw.trim_matches(is_ecmascript_whitespace);
 
     if let Some(ids) = relative_ref_ids(s, "after") {
@@ -1085,21 +972,21 @@ pub(super) fn get_start_date(
     // it uses `new Date(Number(str))` rather than strict dayjs parsing. This treats the numeric
     // payload as *milliseconds* for both `x` and `X`.
     if date_format.timestamp
-        && is_ascii_digits(s)
-        && let Ok(ms) = s.parse::<i64>()
+        && s.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        && let Some((ms, "")) = parse_signed_i64_prefix(s, control)?
         && let Some(dt) = js_date_from_unix_millis(ms)
     {
         return Ok(Some(dt));
     }
 
-    if let Some(dt) = parse_dayjs_like_strict(date_format, s, runtime) {
+    if let Some(dt) = parse_dayjs_like_strict(date_format, s, runtime, control)? {
         return Ok(Some(dt));
     }
 
     let dt = parse_js_date_fallback(s, runtime)?;
     let year = dt.year();
     if !(-10000..=10000).contains(&year) {
-        return Err(GanttSourceIssue::fallback(format!("Invalid date:{s}")));
+        return Err(GanttSourceIssue::fallback(format!("Invalid date:{s}")).into());
     }
     Ok(Some(dt))
 }
@@ -1208,7 +1095,8 @@ pub(super) fn get_end_date(
     raw: &str,
     inclusive: bool,
     runtime: &OperationContext,
-) -> Result<Option<OffsetDateTime>> {
+    control: &OperationControl,
+) -> OperationControlResult<Option<OffsetDateTime>> {
     let s = raw.trim_matches(is_ecmascript_whitespace);
 
     if let Some(ids) = relative_ref_ids(s, "until") {
@@ -1241,7 +1129,7 @@ pub(super) fn get_end_date(
         });
     }
 
-    if let Some(mut dt) = parse_dayjs_like_strict(date_format, s, runtime) {
+    if let Some(mut dt) = parse_dayjs_like_strict(date_format, s, runtime, control)? {
         if inclusive {
             dt = add_days_local(dt, 1, runtime).unwrap_or(dt);
         }
@@ -1395,13 +1283,12 @@ pub(super) fn format_dayjs_like(
                 }
             }
             DayjsToken::AmPmUpper | DayjsToken::AmPmLower => {
-                let is_pm = civil.hour() >= 12;
-                let s = if is_pm { "PM" } else { "AM" };
-                match tok {
-                    DayjsToken::AmPmUpper => out.push_str(s),
-                    DayjsToken::AmPmLower => out.push_str(&s.to_lowercase()),
-                    _ => {}
-                }
+                out.push_str(match (civil.hour() >= 12, *tok == DayjsToken::AmPmUpper) {
+                    (false, true) => "AM",
+                    (true, true) => "PM",
+                    (false, false) => "am",
+                    (true, false) => "pm",
+                });
             }
             DayjsToken::UnixMs => out.push_str(&dt.timestamp_millis().to_string()),
             DayjsToken::UnixSec => out.push_str(&dt.timestamp_seconds().to_string()),
@@ -1410,4 +1297,141 @@ pub(super) fn format_dayjs_like(
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use merman_model::{MermaidConfig, runtime::RuntimePolicy};
+
+    fn runtime() -> OperationContext {
+        RuntimePolicy::deterministic().begin_operation().unwrap()
+    }
+
+    #[test]
+    fn gantt_date_text_tokens_reject_non_ascii_matches_without_panicking() {
+        for (pattern, input) in [
+            ("ddd", "FRİ"),
+            ("dddd", "FRİDAY"),
+            ("MMMM", "APRİL"),
+            ("MMM", "KAN"),
+            ("Do", "1Sİ"),
+            ("Do", "1SK"),
+            ("A", "Pİ"),
+            ("a", "aK"),
+        ] {
+            let control = OperationControl::new();
+            let format = DayjsFormat::compile(pattern, &control).unwrap();
+            assert!(
+                parse_dayjs_like_strict(&format, input, &runtime(), &control)
+                    .unwrap()
+                    .is_none()
+            );
+
+            let source = format!("gantt\ndateFormat {pattern}\nTask : {input}, 1d");
+            let syntax = super::super::parse_gantt_syntax_controlled(
+                &source,
+                &MermaidConfig::default(),
+                false,
+                &control,
+            )
+            .unwrap()
+            .unwrap()
+            .unwrap();
+            assert!(matches!(
+                syntax.into_source(runtime(), &control),
+                Err(GanttTaskError::Source(_))
+            ));
+        }
+
+        let control = OperationControl::new();
+        let format = DayjsFormat::compile("ddd MMMM Do h A YYYY", &control).unwrap();
+        let date =
+            parse_dayjs_like_strict(&format, "fRi aPrIl 1ST 2 pM 2024", &runtime(), &control)
+                .unwrap()
+                .unwrap();
+        assert_eq!(date.local_datetime().hour(), 14);
+    }
+
+    #[test]
+    fn gantt_strict_date_accepts_long_formats() {
+        let control = OperationControl::new();
+        let runtime = runtime();
+        let pattern = format!("{}YYYY", "YYYY/".repeat(128));
+        let input = format!("{}2024", "2024/".repeat(128));
+        let format = DayjsFormat::compile(&pattern, &control).unwrap();
+        assert_eq!(format.items.len(), 257);
+        let date = parse_dayjs_like_strict(&format, &input, &runtime, &control)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            date.local_datetime().date(),
+            CivilDate::new(2024, 1, 1).unwrap()
+        );
+
+        let format = DayjsFormat::compile(&"SSS".repeat(50_000), &control).unwrap();
+        let date = parse_dayjs_like_strict(&format, &"1".repeat(150_000), &runtime, &control)
+            .unwrap()
+            .unwrap();
+        assert_eq!(date.local_datetime().millisecond(), 111);
+    }
+
+    #[test]
+    fn gantt_strict_date_matches_variable_width_digits_greedily() {
+        let control = OperationControl::new();
+        let runtime = runtime();
+        let format = DayjsFormat::compile("YYYY-MD", &control).unwrap();
+        let date = parse_dayjs_like_strict(&format, "2024-111", &runtime, &control)
+            .unwrap()
+            .unwrap();
+        assert_eq!((date.month(), date.local_datetime().day()), (11, 1));
+        for input in ["2024-12", "2024-239"] {
+            assert!(
+                parse_dayjs_like_strict(&format, input, &runtime, &control)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+
+        let format = DayjsFormat::compile(&"MD".repeat(60), &control).unwrap();
+        let input = format!("{}!", "1".repeat(119));
+        assert!(
+            parse_dayjs_like_strict(&format, &input, &runtime, &control)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            parse_dayjs_like_strict(&format, &"1".repeat(240), &runtime, &control)
+                .unwrap()
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn gantt_strict_date_checks_cancellation_at_entry_and_inside_long_tokens() {
+        let runtime = runtime();
+        let compile_control = OperationControl::new();
+        let control = OperationControl::new();
+        let format = DayjsFormat::compile("YYYY", &compile_control).unwrap();
+        control.cancel();
+        assert!(parse_dayjs_like_strict(&format, "2024", &runtime, &control).is_err());
+
+        let literal = "界".repeat(256);
+        let literal_format = format!("[{literal}]YYYY");
+        for (pattern, input) in [
+            (literal_format.as_str(), format!("{literal}2024")),
+            ("x", format!("{}1", "0".repeat(768))),
+            ("X", format!("-{}1", "0".repeat(768))),
+        ] {
+            let format = DayjsFormat::compile(pattern, &compile_control).unwrap();
+            assert!(
+                parse_dayjs_like_strict(&format, &input, &runtime, &compile_control)
+                    .unwrap()
+                    .is_some()
+            );
+            let control = OperationControl::new();
+            control.cancel_after_checkpoints(1);
+            assert!(parse_dayjs_like_strict(&format, &input, &runtime, &control).is_err());
+        }
+    }
 }

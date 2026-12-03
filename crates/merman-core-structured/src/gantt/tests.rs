@@ -1,7 +1,7 @@
 use super::*;
-use merman_model::OperationControl;
 use merman_model::runtime::RuntimePolicy;
 use merman_model::time::LocalTimeZone;
+use merman_model::{OperationControl, OperationControlResult};
 
 fn runtime() -> OperationContext {
     runtime_in(LocalTimeZone::utc())
@@ -36,7 +36,13 @@ fn parse_dayjs_like_strict(
     text: &str,
     runtime: &OperationContext,
 ) -> Option<OffsetDateTime> {
-    super::parse_dayjs_like_strict(&compile_format(fmt), text, runtime)
+    super::parse_dayjs_like_strict(
+        &compile_format(fmt),
+        text,
+        runtime,
+        &OperationControl::new(),
+    )
+    .unwrap()
 }
 
 fn get_end_date(
@@ -46,8 +52,16 @@ fn get_end_date(
     end: &str,
     inclusive: bool,
     runtime: &OperationContext,
-) -> Result<Option<OffsetDateTime>> {
-    super::get_end_date(db, start, &compile_format(fmt), end, inclusive, runtime)
+) -> OperationControlResult<Option<OffsetDateTime>> {
+    super::get_end_date(
+        db,
+        start,
+        &compile_format(fmt),
+        end,
+        inclusive,
+        runtime,
+        &OperationControl::new(),
+    )
 }
 
 fn large_gantt_db(task_count: usize) -> GanttDb {
@@ -313,7 +327,7 @@ fn gantt_date_index_handles_hundreds_of_exceptions_and_checks_cancellation_durin
 #[test]
 fn gantt_date_adjustment_checks_cancellation_inside_one_task() {
     let runtime = runtime();
-    for checkpoints in [0, 6] {
+    for checkpoints in [0, 8] {
         let mut db = GanttDb::default();
         db.set_date_format("YYYY-MM-DD");
         db.set_excludes("weekends, 2024-02-29", &OperationControl::new())
@@ -423,7 +437,7 @@ fn gantt_without_adjustable_tasks_does_not_index_date_exceptions() {
             .unwrap();
         db.add_task("Task", "", task);
         let control = OperationControl::new();
-        control.cancel_after_checkpoints(4);
+        control.cancel_after_checkpoints(6);
         db.finalize_tasks_controlled(&runtime(), &control).unwrap();
         assert!(db.raw_tasks[0].render_end_time.is_none());
     }
@@ -529,6 +543,78 @@ fn gantt_task_finalization_observes_cancellation_inside_large_task_sets() {
     control.cancel_after_checkpoints(2);
 
     assert!(db.finalize_tasks_controlled(&runtime, &control).is_err());
+}
+
+#[test]
+fn gantt_task_finalization_propagates_cancellation_during_date_matching() {
+    let control = OperationControl::new();
+    let literal = "_".repeat(768);
+    let source = format!(
+        "gantt\ndateFormat [{literal}]YYYY\nFirst : {literal}2024, 1d\nSecond : invalid, 1d"
+    );
+    let parse = || {
+        parse_gantt_syntax_controlled(
+            &source,
+            &merman_model::MermaidConfig::default(),
+            false,
+            &control,
+        )
+        .unwrap()
+        .unwrap()
+        .unwrap()
+    };
+    assert!(matches!(
+        parse().into_source(runtime(), &control),
+        Err(GanttTaskError::Source(error)) if error.message == "Invalid date:invalid"
+    ));
+    let syntax = parse();
+    control.cancel_after_checkpoints(4);
+    assert!(matches!(
+        syntax.into_source(runtime(), &control),
+        Err(GanttTaskError::Cancelled(_))
+    ));
+}
+
+#[test]
+fn gantt_semantic_projection_uses_its_own_cancellation_control() {
+    let compile_control = OperationControl::new();
+    let pattern = format!("{}YYYY", "YYYY/".repeat(128));
+    let start = format!("{}2024", "2024/".repeat(128));
+    let end = format!("{}2025", "2025/".repeat(128));
+    let diagram = format!("gantt\ndateFormat {pattern}\nTask : {start}, {end}");
+    let source = || {
+        parse_gantt_syntax_controlled(
+            &diagram,
+            &merman_model::MermaidConfig::default(),
+            false,
+            &compile_control,
+        )
+        .unwrap()
+        .unwrap()
+        .unwrap()
+        .into_source(runtime(), &compile_control)
+        .unwrap()
+    };
+    let ready = source();
+    let cancelled_during_projection = source();
+    compile_control.cancel();
+
+    let projection_control = OperationControl::new();
+    let model = ready
+        .into_semantic_model(&projection_control)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        model.tasks[0].end_constraint,
+        GanttTaskEndConstraint::Fixed { value: end }
+    );
+
+    projection_control.cancel_after_checkpoints(3);
+    assert!(
+        cancelled_during_projection
+            .into_semantic_model(&projection_control)
+            .is_err()
+    );
 }
 
 #[cfg(feature = "presentation")]
