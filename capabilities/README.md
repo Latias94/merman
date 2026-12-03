@@ -98,7 +98,7 @@ boundaries. [ADR-0100](../docs/adr/0100-prebuilt-product-entry-points.md) and
 [ADR-0101](../docs/adr/0101-binding-product-delivery.md) amend the original
 [ADR-0079](../docs/adr/0079-default-native-prebuilt-capability-sku.md) selection.
 
-Native C/C++ consumers should start with `sdk-native-full`: SVG, PNG, JPEG, PDF, ASCII, math,
+Native C/C++ consumers should start with `sdk-native-full`: SVG (including outlines), PNG, JPEG, PDF, ASCII, math,
 both layout backends, and caller-owned font bytes. Native C and WASI SDKs already have a published
 `0.9.3` release; main's contracts must still be paired with main's headers and libraries. The
 `c-abi-native` profile remains a complete host reference build for ABI verification and custom

@@ -18,6 +18,7 @@ export { MermanEngine };
 
 export function createNodeEngine(options) {
   return createEngineWithTransport(options, {
+    candidate: "node-wasm",
     localLayout,
     loadTransport: async (optionsJson, iconPacksJson) => {
       const transport = await loadNodeWasmTransport(optionsJson, {

@@ -655,7 +655,7 @@ pub(super) fn axes(
 ) -> Result<Vec<FontVariation>, &'static str> {
     #[cfg(windows)]
     if let Some(digest) = expected.fvar_digest
-        && !table.is_some_and(|data| <[u8; 32]>::from(Sha256::digest(data)) == digest)
+        && table.is_none_or(|data| <[u8; 32]>::from(Sha256::digest(data)) != digest)
     {
         return Err("font no longer has the variation axes selected by the platform");
     }

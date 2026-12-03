@@ -11,6 +11,15 @@ use crate::{ImageHrefResolver, ImageRendering, ShapeRendering, Size, TextRenderi
 /// The default nesting limit when parsing.
 pub const DEFAULT_MAX_DEPTH: u32 = 1024;
 
+/// Default maximum uncompressed size in bytes accepted for SVGZ and OpenType SVG glyph payloads.
+pub const DEFAULT_MAX_SVGZ_BYTES: usize = 16 * 1024 * 1024;
+
+/// Default maximum decoded size in bytes accepted for a single embedded data-URL image.
+pub const DEFAULT_MAX_EMBEDDED_IMAGE_BYTES: usize = 16 * 1024 * 1024;
+
+/// Default maximum aggregate decoded bytes accepted across embedded images and OpenType SVG glyphs.
+pub const DEFAULT_MAX_TOTAL_EMBEDDED_IMAGE_BYTES: usize = 32 * 1024 * 1024;
+
 /// Processing options.
 #[derive(Debug)]
 pub struct Options<'a> {
@@ -109,6 +118,60 @@ pub struct Options<'a> {
     /// The maximum nesting allowed while parsing. If this limit is exceeded,
     /// the parser will return an error.
     pub max_depth: u32,
+}
+
+/// Additional resource controls for SVG parsing, shared by built-in nested images and glyphs.
+#[derive(Clone)]
+#[non_exhaustive]
+pub struct ParseLimits {
+    /// Maximum uncompressed bytes accepted when decoding SVGZ or OpenType `SVG ` glyph payloads.
+    ///
+    /// Default: `DEFAULT_MAX_SVGZ_BYTES` (16 MiB)
+    pub max_svgz_bytes: usize,
+
+    /// Maximum decoded bytes accepted for one embedded data-URL image or OpenType `SVG ` glyph.
+    ///
+    /// Default: `Some(DEFAULT_MAX_EMBEDDED_IMAGE_BYTES)` (16 MiB)
+    pub max_embedded_image_bytes: Option<usize>,
+
+    /// Maximum aggregate decoded bytes accepted across embedded data-URL images and OpenType `SVG ` glyphs.
+    ///
+    /// The built-in image resolver shares this budget across nested documents. For embedded
+    /// SVGZ images, the budget includes the expansion even if the decoded SVG is invalid.
+    ///
+    /// Default: `Some(DEFAULT_MAX_TOTAL_EMBEDDED_IMAGE_BYTES)` (32 MiB)
+    pub max_total_embedded_image_bytes: Option<usize>,
+    /// Maximum cumulative points and close commands expanded from font glyphs.
+    pub max_glyph_outline_units: Option<usize>,
+
+    /// Returns `false` to abort conversion at a checkpoint.
+    pub should_continue: Option<std::sync::Arc<dyn Fn() -> bool + Send + Sync>>,
+}
+
+impl std::fmt::Debug for ParseLimits {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ParseLimits")
+            .field("max_svgz_bytes", &self.max_svgz_bytes)
+            .field("max_embedded_image_bytes", &self.max_embedded_image_bytes)
+            .field(
+                "max_total_embedded_image_bytes",
+                &self.max_total_embedded_image_bytes,
+            )
+            .field("max_glyph_outline_units", &self.max_glyph_outline_units)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for ParseLimits {
+    fn default() -> Self {
+        Self {
+            max_svgz_bytes: DEFAULT_MAX_SVGZ_BYTES,
+            max_embedded_image_bytes: Some(DEFAULT_MAX_EMBEDDED_IMAGE_BYTES),
+            max_total_embedded_image_bytes: Some(DEFAULT_MAX_TOTAL_EMBEDDED_IMAGE_BYTES),
+            max_glyph_outline_units: None,
+            should_continue: None,
+        }
+    }
 }
 
 #[cfg(feature = "text")]

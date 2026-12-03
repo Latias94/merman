@@ -143,6 +143,10 @@ impl Default for MmdcRenderCliArgs {
 #[cfg(feature = "svg")]
 #[derive(Debug, Clone, ClapArgs, Default)]
 pub(crate) struct MmdcArgs {
+    #[cfg(feature = "outlined-svg")]
+    #[command(flatten)]
+    pub(crate) outlines: super::SvgOutlineCliArgs,
+
     /// Input Mermaid file. Use `-` for stdin.
     #[arg(
         short = 'i',

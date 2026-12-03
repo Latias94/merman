@@ -14,8 +14,8 @@ use crate::resource_contract::{
 #[cfg(feature = "analysis")]
 use super::artifact_analysis_options;
 use super::options::{
-    BaseBindingOptions, base_options_from_wire, parse_options_value, parse_options_with_theme,
-    reject_unavailable_option_groups, validate_output_options_for_scope,
+    BaseBindingOptions, base_options_from_wire, outlined_resource_scope, parse_options_value,
+    parse_options_with_theme, reject_unavailable_option_groups, validate_output_options_for_scope,
 };
 use super::options_value::{self, OptionsValue, OptionsValueRef};
 use super::options_wire::{BindingOptions, ResourceOptionsJson};
@@ -105,7 +105,12 @@ fn binding_resource_profile(
         .unwrap_or(merman::model::resources::GENERAL_BINDING_DEFAULT_RESOURCE_PROFILE))
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 pub(crate) struct BindingExportResourceOptions {
     #[cfg(any(feature = "png", feature = "jpeg"))]
     pub(crate) raster_size_limit: merman::svg::export::RasterSizeLimit,
@@ -115,7 +120,12 @@ pub(crate) struct BindingExportResourceOptions {
     pub(crate) conversion_limits: merman::svg::export::SvgConversionLimits,
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 pub(crate) fn binding_export_resource_options(
     resources: Option<&ResourceOptionsJson>,
 ) -> Result<BindingExportResourceOptions, BindingError> {
@@ -164,7 +174,12 @@ pub(crate) fn binding_export_resource_options(
     })
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 fn export_resource_value(
     values: &BTreeMap<&'static str, Option<usize>>,
     stable_id: &'static str,
@@ -192,7 +207,12 @@ fn export_resource_u32(
         .transpose()
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 fn export_resource_u64(
     values: &BTreeMap<&'static str, Option<usize>>,
     stable_id: &'static str,
@@ -388,7 +408,10 @@ pub(crate) fn parse_one_shot_options_with_resource_ceiling(
 
     validate_output_options_for_scope(&wire.value, scope)?;
     if let Some(resources) = &options.analysis.resources {
-        validate_resource_limits_for_scope(resources, scope)?;
+        validate_resource_limits_for_scope(
+            resources,
+            outlined_resource_scope(scope, &wire.value, false),
+        )?;
     }
     reject_unavailable_option_groups(&wire.value, artifact_contract)?;
     validate_artifact_resource_options(options.analysis.resources.as_ref(), artifact_contract)?;

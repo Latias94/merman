@@ -40,6 +40,7 @@ features = [
     "math",
     "native-fonts",
     "network-icons",
+    "outlined-svg",
     "parallel-markdown",
     "pdf",
     "platform-system-font-default",
@@ -254,6 +255,7 @@ default = [
     "layout-elk",
     "markdown",
     "native-fonts",
+    "outlined-svg",
     "parallel-markdown",
     "pdf",
     "platform-system-font-default",
@@ -278,6 +280,7 @@ svg = [
     "merman/svg",
 ]
 native-fonts = ["svg", "merman/native-fonts"]
+bundled-fonts = ["native-fonts", "merman/bundled-fonts"]
 system-fonts = ["native-fonts", "merman/system-fonts"]
 platform-system-font-query = ["system-fonts", "merman/experimental-system-font-query"]
 # Standard source and archive builds use the platform provider for native exports.
@@ -290,6 +293,7 @@ ascii = ["dep:ctrlc", "dep:merman-fs-tx", "merman-fs-tx/atomic", "merman/ascii"]
 png = ["svg", "merman/png", "system-fonts"]
 jpeg = ["svg", "merman/jpeg", "system-fonts"]
 pdf = ["svg", "merman/pdf", "system-fonts"]
+outlined-svg = ["svg", "merman/outlined-svg", "system-fonts"]
 layout-cytoscape = ["svg", "merman/layout-cytoscape"]
 layout-dagre = ["svg", "merman/layout-dagre"]
 layout-elk = ["svg", "merman/layout-elk"]

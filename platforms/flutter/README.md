@@ -272,6 +272,11 @@ The packaged library is deterministic and does not include native clock, time-zo
 
 Use `constrained` for untrusted or multi-tenant input, `interactive` for cooperative local editing, and `trusted-native` for local native automation. `MermanResourceOptionsBuilder` produces the shared resource-options fragment. Its profile is optional: omit it for a reusable request that must inherit its constructor ceiling, and use `MermanResourceOverrideId` for limits. The runtime catalog is the source of truth for compiled capabilities, accepted option groups, constructor services, service limits, and enforced operation limits. See the [options contract](https://github.com/Latias94/merman/blob/main/docs/bindings/OPTIONS_JSON.md) for the complete schema.
 
+Custom C ABI libraries that advertise `outlined-svg` accept
+`optionsJson: '{"svg":{"outlines":true}}'` on SVG requests. Configure the engine with native font
+bytes or use a build with system font discovery and installed fonts. Labels become outlines for
+font-independent SVG image display and cannot be selected as text.
+
 The default interactive profile admits SVG math. Explicit `constrained` policy rejects the
 native math backend with `MermanMissingCapabilityException` and capability `math`; compiled
 math does not remove the need for host execution and memory limits.

@@ -51,6 +51,8 @@ export interface MermanBindingOptions {
   background?: string;
   svg?: {
     diagram_id?: string;
+    /** Outline SVG text for font-independent display. Requires the native outlined-svg capability. */
+    outlines?: boolean;
     pipeline?: "parity" | "static" | "readable" | "resvg-safe";
     root_background_color?: string;
     drop_native_duplicate_fallbacks?: boolean;

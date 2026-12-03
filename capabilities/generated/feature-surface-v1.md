@@ -2,7 +2,7 @@
 
 # Capability Surface v1
 
-Semantic digest: `sha256:d87c24bf5465d03f8e11464dec009b29a0755d9e49b3e429040c70434e873f9a`
+Semantic digest: `sha256:f7034da68430e811d341a5548728977c037b017b923689b92fbaed070387097a`
 
 ## Public Leaves
 
@@ -24,6 +24,7 @@ Semantic digest: `sha256:d87c24bf5465d03f8e11464dec009b29a0755d9e49b3e429040c704
 | `math` | `Engine` | `native`, `web` | `svg` | Render Mermaid math labels with the selected math engine. |
 | `native-fonts` | `Adapter` | `native` | none | Compile reusable native font measurement for shared graphical text, wrapping, bounds and computed lengths; CLI use requires runtime opt-in and shares selected font bytes with native painting while reporting unsupported or missing-glyph fallbacks. |
 | `network-icons` | `Tool` | `native` | none | Compile CLI network icon loading commands. |
+| `outlined-svg` | `Engine` | `native` | `svg` | Convert SVG text to outlines using the same native fonts as diagram layout. |
 | `parallel-markdown` | `Tool` | `native` | none | Compile parallel CLI Markdown batch processing. |
 | `pdf` | `Output` | `native` | none | Export rendered diagrams as PDF. |
 | `png` | `Output` | `native` | none | Export rendered diagrams as PNG. |

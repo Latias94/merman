@@ -29,6 +29,7 @@ struct CapabilityDocument<'a> {
     diagram_families: Vec<&'static str>,
     capabilities: Vec<CapabilityView<'a>>,
     outputs: Vec<OutputView<'a>>,
+    outlined_svg: bool,
     #[cfg(feature = "native-fonts")]
     native_fonts: NativeFontsView,
     #[cfg(feature = "ascii")]
@@ -301,6 +302,7 @@ pub(crate) fn write_compiled_capabilities(
             .filter(|output| capability_ids.contains(&output.capability.id()))
             .map(output_view)
             .collect(),
+        outlined_svg: cfg!(feature = "outlined-svg"),
         #[cfg(feature = "ascii")]
         ascii: ascii_capability_document(),
         #[cfg(all(
@@ -574,6 +576,7 @@ fn compiled_capability_ids() -> Vec<&'static str> {
     include_capability!("math", "math");
     include_capability!("native-fonts", "native-fonts");
     include_capability!("network-icons", "network-icons");
+    include_capability!("outlined-svg", "outlined-svg");
     include_capability!("parallel-markdown", "parallel-markdown");
     include_capability!("pdf", "pdf");
     include_capability!("png", "png");

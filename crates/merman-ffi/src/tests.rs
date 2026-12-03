@@ -3507,6 +3507,58 @@ fn font_constructor_rejects_an_undersized_record_in_a_two_entry_array() {
     assert_constructor_failure_left_result_unwritten(&api, &mut result);
 }
 
+#[cfg(all(feature = "outlined-svg", feature = "diagram-flowchart"))]
+#[test]
+fn outlined_svg_uses_registered_fonts_through_the_native_abi() {
+    let api = api_table();
+    let mut config_result = native_result();
+    let mut token = 0;
+    let fonts = [borrowed_slice(include_bytes!(
+        "../../merman-export/assets/fonts/Cousine-Regular.ttf"
+    ))];
+    let config = MermanNativeFontEngineConfig {
+        struct_size: native_struct_size::<MermanNativeFontEngineConfig>(),
+        options_json: borrowed_slice(b""),
+        fonts: fonts.as_ptr(),
+        font_count: fonts.len(),
+        use_bundled_fonts: 0,
+    };
+    assert_eq!(
+        unsafe { api.engine_new_with_fonts.unwrap()(&config, &mut token, &mut config_result) },
+        MERMAN_NATIVE_STATUS_OK
+    );
+    unsafe { api.result_free.unwrap()(&mut config_result) };
+
+    let request = native_request_with_options(
+        MERMAN_NATIVE_OPERATION_SVG,
+        b"flowchart TD\nA[Hello] --> B[World]",
+        br#"{"svg":{"diagram_id":"inventory","outlines":true}}"#,
+    );
+    let mut result = native_result();
+    assert_eq!(
+        unsafe { api.execute_collect.unwrap()(token, &request, &mut result) },
+        MERMAN_NATIVE_STATUS_OK
+    );
+    assert_eq!(result.operation, MERMAN_NATIVE_OPERATION_SVG);
+    let data = unsafe { std::slice::from_raw_parts(result.data.data, result.data.len) };
+    let svg = std::str::from_utf8(data).unwrap();
+    assert!(svg.contains("id=\"inventory\"") && svg.contains("viewBox=\"0 0 "));
+    assert!(svg.contains("<path") && !svg.contains("<text") && !svg.contains("<foreignObject"));
+    let metadata = unsafe {
+        std::slice::from_raw_parts(
+            result.metadata_or_error_json.data,
+            result.metadata_or_error_json.len,
+        )
+    };
+    let metadata: serde_json::Value = serde_json::from_slice(metadata).unwrap();
+    assert!(metadata["svg_viewport"].is_object());
+    unsafe { api.result_free.unwrap()(&mut result) };
+    assert_eq!(
+        unsafe { api.engine_try_close.unwrap()(token) },
+        MERMAN_NATIVE_STATUS_OK
+    );
+}
+
 #[cfg(all(
     feature = "png",
     feature = "jpeg",

@@ -12,7 +12,7 @@ use crate::operation::{
     run_recursive_svg_backend,
 };
 use crate::resource_metadata::DEFAULT_MAX_PDF_FILTER_IMAGE_PIXELS;
-use crate::viewport::{parse_root_svg_metadata, svg_usvg_options};
+use crate::viewport::{parse_root_svg_metadata, svg_usvg_limits, svg_usvg_options};
 use crate::{
     EmbeddedImageLimit, EmbeddedImagePlan, ExportError, ExportFontPlan, ExportRgbaColor,
     ParsedExportSvg, Result, SvgConversionLimits, SvgConversionPlan, SvgExportFonts,
@@ -429,7 +429,8 @@ fn prepare_pdf_on_backend_stack(
         font_context,
     } = parse_svg_tree(
         source,
-        svg_usvg_options(metadata),
+        svg_usvg_options(&metadata),
+        &svg_usvg_limits(options.embedded_image_limit),
         fonts,
         options.conversion_limits,
         control,

@@ -151,8 +151,7 @@ pub(super) fn render_state_node_svg(
     } else {
         ""
     };
-    let overflow =
-        |width, height| html_label_overflow_attr(ctx.uses_canonical_routes(), width, height);
+    let overflow = |width, height| html_label_overflow_attr(true, width, height);
     let node_style = ctx.style_plan.node(node_id);
     let compatibility = ctx.style_plan.compatibility();
     let node_text_style = node_style

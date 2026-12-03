@@ -10,12 +10,19 @@ pub enum RenderArtifactKind {
     Png,
     Jpeg,
     Pdf,
+    OutlinedSvg,
 }
 
 #[cfg(feature = "svg")]
 impl RenderArtifactKind {
     /// Complete target vocabulary for this API revision, independent of enabled Cargo features.
-    pub const ALL: &'static [Self] = &[Self::Svg, Self::Png, Self::Jpeg, Self::Pdf];
+    pub const ALL: &'static [Self] = &[
+        Self::Svg,
+        Self::Png,
+        Self::Jpeg,
+        Self::Pdf,
+        Self::OutlinedSvg,
+    ];
 
     pub const fn id(self) -> &'static str {
         match self {
@@ -23,6 +30,7 @@ impl RenderArtifactKind {
             Self::Png => "png",
             Self::Jpeg => "jpeg",
             Self::Pdf => "pdf",
+            Self::OutlinedSvg => "outlined-svg",
         }
     }
 }
@@ -309,15 +317,39 @@ pub(super) fn document_portability_report(
 }
 
 #[cfg(feature = "svg")]
+fn measurement_entry_is_host_dependent(
+    entry: &merman_render::environment::TextMeasurementSummary,
+    evidence: &RenderEvidence,
+) -> bool {
+    if entry.count() == 0
+        || entry.provenance().source != merman_render::environment::TextMeasurementSource::Host
+    {
+        return false;
+    }
+    #[cfg(feature = "native-fonts")]
+    if let Some(diagnostics) = evidence.native_font_diagnostics()
+        && !diagnostics.uses_system_fonts()
+        && entry.provenance().identity.profile().as_str() == "native-fonts"
+        && entry.provenance().identity.version() == diagnostics.identity()
+    {
+        return false;
+    }
+    #[cfg(not(feature = "native-fonts"))]
+    let _ = evidence;
+    true
+}
+
+#[cfg(feature = "svg")]
 fn portability_report(
     evidence: &RenderEvidence,
     native_svg: Option<&merman_render::svg::ResvgCompatibleSvg>,
     terminal_status: merman_render::svg::StandaloneSvgTerminalStatus,
 ) -> DocumentPortabilityReport {
-    let host_measurements = evidence.measurement().entries().iter().any(|entry| {
-        entry.count() > 0
-            && entry.provenance().source == merman_render::environment::TextMeasurementSource::Host
-    });
+    let host_measurements = evidence
+        .measurement()
+        .entries()
+        .iter()
+        .any(|entry| measurement_entry_is_host_dependent(entry, evidence));
     portability_report_from_summary(
         evidence.family_id(),
         host_measurements,
@@ -378,7 +410,12 @@ fn portability_report_from_summary(
     }
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 fn inherit_document_portability(
     report: &DocumentPortabilityReport,
     reasons: &mut Vec<TargetAdmissionReason>,
@@ -387,7 +424,12 @@ fn inherit_document_portability(
     (!report.is_evidence_valid(), report.is_host_dependent())
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 fn export_font_source(fonts: merman_export::ExportFontPlan) -> TargetFontSource {
     if matches!(
         fonts.source_mode(),
@@ -489,9 +531,15 @@ fn svg_admission(
     )
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 fn classify_native_export_fonts(
     fonts: merman_export::ExportFontPlan,
+    explicit_fonts_are_portable: bool,
     reasons: &mut Vec<TargetAdmissionReason>,
 ) -> (bool, bool) {
     let mut rejected = false;
@@ -504,7 +552,7 @@ fn classify_native_export_fonts(
         rejected = true;
         reasons.push(TargetAdmissionReason::FontResolutionIncomplete);
     }
-    if fonts.is_host_dependent() {
+    if fonts.used_system_fonts() || (!explicit_fonts_are_portable && fonts.is_host_dependent()) {
         host_dependent = true;
         reasons.push(TargetAdmissionReason::SystemOrHostFontDependency);
     }
@@ -519,7 +567,7 @@ pub(super) fn native_raster_admission(
     let mut reasons = Vec::new();
     let (mut rejected, mut host_dependent) = inherit_document_portability(document, &mut reasons);
     let (fonts_rejected, fonts_host_dependent) =
-        classify_native_export_fonts(report.fonts(), &mut reasons);
+        classify_native_export_fonts(report.fonts(), false, &mut reasons);
     rejected |= fonts_rejected;
     host_dependent |= fonts_host_dependent;
     if report.directional_filter_transform_residual() {
@@ -544,6 +592,30 @@ pub(super) fn native_raster_admission(
     )
 }
 
+#[cfg(feature = "outlined-svg")]
+pub(super) fn outlined_svg_admission(
+    report: merman_export::OutlinedSvgExportReport,
+    document: &DocumentPortabilityReport,
+    explicit_fonts: bool,
+) -> TargetAdmissionReceipt {
+    let mut reasons = Vec::new();
+    let (rejected, host_dependent) = inherit_document_portability(document, &mut reasons);
+    let (fonts_rejected, fonts_host_dependent) =
+        classify_native_export_fonts(report.fonts, explicit_fonts, &mut reasons);
+    if report.fallback_css_residual {
+        reasons.push(TargetAdmissionReason::FallbackCssResidual);
+    }
+    TargetAdmissionReceipt::new(
+        RenderArtifactKind::OutlinedSvg,
+        classify_target_admission(
+            rejected || fonts_rejected || report.fallback_css_residual,
+            host_dependent || fonts_host_dependent,
+        ),
+        reasons,
+        export_font_source(report.fonts),
+    )
+}
+
 #[cfg(feature = "pdf")]
 pub(super) fn native_pdf_admission(
     report: merman_export::PdfExportReport,
@@ -552,7 +624,7 @@ pub(super) fn native_pdf_admission(
     let mut reasons = Vec::new();
     let (mut rejected, mut host_dependent) = inherit_document_portability(document, &mut reasons);
     let (fonts_rejected, fonts_host_dependent) =
-        classify_native_export_fonts(report.fonts(), &mut reasons);
+        classify_native_export_fonts(report.fonts(), false, &mut reasons);
     rejected |= fonts_rejected;
     host_dependent |= fonts_host_dependent;
     if report.directional_filter_transform_residual() {

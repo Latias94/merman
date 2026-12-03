@@ -162,6 +162,9 @@ pub(crate) fn convert(
     let Some(end_x) = text::convert(
         &mut text,
         cache.text_font_options.unwrap_or(state.opt),
+        state.opt,
+        &cache.budget,
+        &mut cache.limit_exceeded,
         &mut cache.fonts,
         probe_end_anchor,
         &mut parent.text_font_omissions,

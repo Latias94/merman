@@ -13,6 +13,7 @@ keywords = ["mermaid", "diagrams", "svg", "parser", "headless"]
 categories = ["parser-implementations", "visualization"]
 exclude = [
     "tests/mindmap_br_variants_031.rs",
+    "tests/outlined_svg.rs",
     "tests/resvg_safe_fixture_smoke.rs",
     "tests/zed_mermaid_issue_fixtures.rs",
     "tests/zed_pr_57644_corpus.rs",
@@ -28,6 +29,7 @@ features = [
     "png",
     "jpeg",
     "pdf",
+    "outlined-svg",
     "layout-cytoscape",
     "layout-dagre",
     "layout-elk",
@@ -404,6 +406,7 @@ editor-facts = ["merman-core/editor-facts"]
 svg = ["presentation", "dep:merman-render", "merman-render/presets", "dep:merman-theme-contract"]
 native-compact = ["svg", "merman-render/native-compact"]
 native-fonts = ["svg", "dep:merman-export", "merman-export/native-fonts"]
+bundled-fonts = ["native-fonts", "merman-export/bundled-fonts"]
 system-fonts = ["native-fonts", "merman-export/system-fonts"]
 experimental-system-font-query = ["system-fonts", "merman-export/experimental-system-font-query"]
 analysis = ["dep:merman-analysis"]
@@ -423,6 +426,7 @@ complete-svg-elk = ["complete-svg", "layout-elk"]
 png = ["svg", "dep:merman-export", "merman-export/png"]
 jpeg = ["svg", "dep:merman-export", "merman-export/jpeg"]
 pdf = ["svg", "dep:merman-export", "merman-export/pdf"]
+outlined-svg = ["svg", "dep:merman-export", "merman-export/outlined-svg"]
 [dependencies]
 merman-model = { workspace = true, features = ["terminal-text"] }
 merman-markup = { workspace = true, optional = true, features = ["color"] }
@@ -447,6 +451,7 @@ merman-ascii-test-contracts = { path = "../merman-ascii-test-contracts" }
 merman-fixture-render-context = { path = "../merman-fixture-render-context" }
 png.workspace = true
 roxmltree.workspace = true
+resvg.workspace = true
 rustybuzz.workspace = true
 serde.workspace = true
 serde_json.workspace = true

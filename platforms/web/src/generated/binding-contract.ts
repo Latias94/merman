@@ -92,6 +92,12 @@ export const CAPABILITY_SPECS = [
     "implication_ids": []
   },
   {
+    "id": "outlined-svg",
+    "implication_ids": [
+      "svg"
+    ]
+  },
+  {
     "id": "parallel-markdown",
     "implication_ids": []
   },

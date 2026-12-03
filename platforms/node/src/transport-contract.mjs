@@ -17,14 +17,18 @@ export function localLayoutCapability(localLayout) {
   return `layout-${localLayout}`;
 }
 
-export function nodeWireContract(localLayout = null) {
-  const capability = localLayoutCapability(localLayout);
-  if (capability === null) return NODE_WIRE_CONTRACT;
+export function nodeWireContract(localLayout = null, transport = null, advertised = []) {
+  const extra = [localLayoutCapability(localLayout)];
+  if (transport === "napi" && Array.isArray(advertised) && advertised.includes("outlined-svg")) {
+    extra.push("outlined-svg");
+  }
+  const capabilities = extra.filter(Boolean);
+  if (capabilities.length === 0) return NODE_WIRE_CONTRACT;
   return deepFreeze({
     ...NODE_WIRE_CONTRACT,
     artifact: {
       ...NODE_WIRE_CONTRACT.artifact,
-      capability_ids: [...NODE_WIRE_CONTRACT.artifact.capability_ids, capability].sort(),
+      capability_ids: [...NODE_WIRE_CONTRACT.artifact.capability_ids, ...capabilities].sort(),
     },
   });
 }

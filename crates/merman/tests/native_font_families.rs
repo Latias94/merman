@@ -854,7 +854,7 @@ fn rich_text_fallback_shapes_selected_faces_without_svg_only_style_interference(
     feature = "diagram-state",
     feature = "diagram-er"
 ))]
-fn standalone_svg_label_ink_fits_the_clipped_viewport_with_matching_faces() {
+fn standalone_svg_label_ink_fits_the_visible_viewport_with_matching_faces() {
     fn shaped_text<'a>(group: &'a usvg::Group, label: &str) -> Option<&'a usvg::Text> {
         group.children().iter().find_map(|node| match node {
             usvg::Node::Group(group) => shaped_text(group, label),
@@ -952,7 +952,7 @@ fn standalone_svg_label_ink_fits_the_clipped_viewport_with_matching_faces() {
                 viewport
                     .attribute("style")
                     .unwrap()
-                    .contains("overflow:hidden"),
+                    .contains("overflow:visible"),
                 "{label}"
             );
             let original = source_xml
@@ -974,7 +974,7 @@ fn standalone_svg_label_ink_fits_the_clipped_viewport_with_matching_faces() {
                 dimensions(original),
                 "{label}: source viewport dimensions"
             );
-            // Flattened outlines are in the label's local viewBox, before resvg clips its ink.
+            // Flattened outlines are in the label's local viewBox.
             let ink = text.flattened().bounding_box().unwrap();
             assert!(
                 ink.width() > 0.0 && ink.height() > 0.0,

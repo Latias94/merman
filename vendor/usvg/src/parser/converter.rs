@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -12,7 +13,7 @@ use tiny_skia_path::PathBuilder;
 
 use super::svgtree::{self, AId, EId, FromValue, SvgNode};
 use super::units::{self, convert_length};
-use super::{Error, Options, marker};
+use super::{Error, Options, ParseBudget, marker};
 use crate::parser::paint_server::process_paint;
 use crate::*;
 
@@ -74,6 +75,9 @@ pub struct Cache<'a> {
     image_index: usize,
 
     pub(crate) limit_exceeded: bool,
+    pub(crate) budget: Rc<ParseBudget>,
+    #[cfg(feature = "text")]
+    pub(super) builtin_data_only_images: bool,
     conversion_work: usize,
     conversion_depth: u32,
     resource_depth: u32,
@@ -113,6 +117,7 @@ pub(super) struct TextAnchorProbe {
 impl<'a> Cache<'a> {
     pub(crate) fn new(
         svg_doc: &'a svgtree::Document<'a>,
+        budget: Rc<ParseBudget>,
         #[cfg(feature = "text")] fontdb: Arc<Database>,
     ) -> Self {
         Self {
@@ -143,6 +148,9 @@ impl<'a> Cache<'a> {
             image_index: 0,
 
             limit_exceeded: false,
+            budget,
+            #[cfg(feature = "text")]
+            builtin_data_only_images: false,
             conversion_work: 0,
             conversion_depth: 0,
             resource_depth: 0,
@@ -440,6 +448,7 @@ impl SvgColorExt for svgtypes::Color {
 pub(crate) fn convert_doc(svg_doc: &svgtree::Document, opt: &Options) -> Result<Tree, Error> {
     let mut cache = Cache::new(
         svg_doc,
+        Rc::default(),
         #[cfg(feature = "text")]
         opt.fontdb.clone(),
     );
@@ -1061,6 +1070,19 @@ fn convert_path(
         return;
     }
 
+    #[cfg(feature = "text")]
+    if cache.builtin_data_only_images
+        && (!cache.budget.should_continue()
+            || !cache.budget.charge_glyph_outline(
+                tiny_skia_path
+                    .points()
+                    .len()
+                    .saturating_add(tiny_skia_path.verbs().len()),
+            ))
+    {
+        cache.limit_exceeded = true;
+        return;
+    }
     let has_bbox = tiny_skia_path.bounds().width() > 0.0 && tiny_skia_path.bounds().height() > 0.0;
     let mut fill_omissions = TextFontOmissions::default();
     let mut stroke_omissions = TextFontOmissions::default();

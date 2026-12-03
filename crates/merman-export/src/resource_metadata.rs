@@ -65,7 +65,12 @@ impl ExportResourceLimits {
         output_ids: ALL_OUTPUT_IDS,
     };
 
-    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    ))]
     pub(crate) const COMPILED: Self = Self {
         output_ids: &[
             #[cfg(feature = "png")]
@@ -74,6 +79,8 @@ impl ExportResourceLimits {
             "jpeg",
             #[cfg(feature = "pdf")]
             "pdf",
+            #[cfg(feature = "outlined-svg")]
+            "outlined-svg",
         ],
     };
 
@@ -106,7 +113,12 @@ impl ExportResourceLimits {
     }
 
     /// Returns the selected limit's full list of enforcing formats.
-    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    ))]
     pub(crate) fn output_ids(self, stable_id: &str) -> Option<&'static [&'static str]> {
         self.limit(stable_id).map(|limit| limit.group.output_ids)
     }
@@ -140,7 +152,7 @@ struct Limit {
     group: LimitGroup,
 }
 
-const ALL_OUTPUT_IDS: &[&str] = &["png", "jpeg", "pdf"];
+const ALL_OUTPUT_IDS: &[&str] = &["png", "jpeg", "pdf", "outlined-svg"];
 const RASTER_ALLOCATION: LimitGroup = LimitGroup {
     phase: "raster_allocation",
     output_ids: &["png", "jpeg"],

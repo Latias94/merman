@@ -25,6 +25,7 @@ use std::path::{Path, PathBuf};
     feature = "png",
     feature = "jpeg",
     feature = "pdf",
+    feature = "outlined-svg",
     all(not(target_family = "wasm"), any(test, feature = "system-fonts"))
 ))]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -311,6 +312,7 @@ pub struct NativeFontContext(Arc<FontContextInner>);
     feature = "png",
     feature = "jpeg",
     feature = "pdf",
+    feature = "outlined-svg",
     all(not(target_family = "wasm"), any(test, feature = "system-fonts"))
 ))]
 #[derive(Clone)]
@@ -324,6 +326,7 @@ pub(crate) struct NativeExportFontObserver {
     feature = "png",
     feature = "jpeg",
     feature = "pdf",
+    feature = "outlined-svg",
     all(not(target_family = "wasm"), any(test, feature = "system-fonts"))
 ))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -337,6 +340,7 @@ pub(crate) enum NativeExportFontSource {
     feature = "png",
     feature = "jpeg",
     feature = "pdf",
+    feature = "outlined-svg",
     all(not(target_family = "wasm"), any(test, feature = "system-fonts"))
 ))]
 impl NativeExportFontObserver {
@@ -344,6 +348,7 @@ impl NativeExportFontObserver {
         feature = "png",
         feature = "jpeg",
         feature = "pdf",
+        feature = "outlined-svg",
         all(test, not(target_family = "wasm"))
     ))]
     fn new(database: &usvg::fontdb::Database) -> Self {
@@ -371,6 +376,7 @@ impl NativeExportFontObserver {
         feature = "png",
         feature = "jpeg",
         feature = "pdf",
+        feature = "outlined-svg",
         all(test, not(target_family = "wasm"))
     ))]
     pub(crate) fn admitted_faces(
@@ -387,6 +393,7 @@ impl NativeExportFontObserver {
         feature = "png",
         feature = "jpeg",
         feature = "pdf",
+        feature = "outlined-svg",
         all(test, feature = "system-fonts", not(target_family = "wasm"))
     ))]
     pub(crate) fn family_fallback_used(&self) -> bool {
@@ -401,6 +408,7 @@ impl NativeExportFontObserver {
         feature = "png",
         feature = "jpeg",
         feature = "pdf",
+        feature = "outlined-svg",
         all(test, not(target_family = "wasm"))
     ))]
     pub(crate) fn glyph_fallback_used(&self) -> bool {
@@ -600,6 +608,7 @@ impl NativeFontContext {
         feature = "png",
         feature = "jpeg",
         feature = "pdf",
+        feature = "outlined-svg",
         all(test, not(target_family = "wasm"))
     ))]
     pub(crate) fn apply_to_usvg_options_for_export(
@@ -637,6 +646,7 @@ impl NativeFontContext {
         feature = "png",
         feature = "jpeg",
         feature = "pdf",
+        feature = "outlined-svg",
         all(test, feature = "system-fonts", not(target_family = "wasm"))
     ))]
     pub(crate) fn fontdb_for_export(&self) -> Arc<usvg::fontdb::Database> {
@@ -669,6 +679,11 @@ impl NativeFontContext {
             state: RwLock::new(MeasurementState::default()),
             fatal: OnceLock::new(),
         }
+    }
+
+    /// Returns whether this active context is bound to the exact same operation scope.
+    pub fn shares_operation(&self, control: &OperationControl) -> bool {
+        self.0.control.shares_scope(control)
     }
 
     /// Starts an independently controlled export while retaining already admitted font bytes.
@@ -768,6 +783,7 @@ impl FontContextInner {
     feature = "png",
     feature = "jpeg",
     feature = "pdf",
+    feature = "outlined-svg",
     all(test, not(target_family = "wasm"))
 ))]
 fn native_export_font_resolver(

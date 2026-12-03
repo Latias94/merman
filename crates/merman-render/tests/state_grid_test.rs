@@ -266,6 +266,66 @@ stateDiagram-v2
                     .filter_map(|node| node.text())
                     .any(|text| text.contains("**changes**"))
             );
+            if html_labels {
+                let foreign_object = helper
+                    .descendants()
+                    .find(|node| node.has_tag_name("foreignObject"))
+                    .expect("State Grid HTML transition label foreignObject");
+                assert_eq!(
+                    foreign_object.attribute("style"),
+                    Some("overflow: visible;"),
+                    "State Grid transition label foreignObject must allow overflow"
+                );
+                let rendered = prepare(&parsed)
+                    .render_svg(
+                        &SvgRenderOptions {
+                            diagram_id: Some("state-grid".into()),
+                            ..Default::default()
+                        },
+                        &Default::default(),
+                    )
+                    .unwrap();
+                let finalized = rendered
+                    .finalize_resvg(&merman_render::svg::SvgPipeline::resvg_safe())
+                    .unwrap();
+                let lowered_doc = Document::parse(finalized.svg().as_str()).unwrap();
+                assert!(
+                    !lowered_doc
+                        .descendants()
+                        .any(|node| node.has_tag_name("foreignObject"))
+                );
+                let lowered_helper = lowered_doc
+                    .descendants()
+                    .find(|node| {
+                        node.attribute("id") == Some("state-grid-edge-label-Review-Draft-edge2")
+                    })
+                    .expect("lowered State Grid transition label");
+                let lowered_root = if let Some(instance) = lowered_helper
+                    .descendants()
+                    .find(|node| node.has_tag_name("use") && node.attribute("href").is_some())
+                {
+                    let target = instance
+                        .attribute("href")
+                        .unwrap()
+                        .strip_prefix('#')
+                        .unwrap();
+                    lowered_doc
+                        .descendants()
+                        .find(|node| node.attribute("id") == Some(target))
+                        .expect("lowered State Grid fallback definition")
+                } else {
+                    lowered_helper
+                };
+                let lowered_svg = lowered_root
+                    .descendants()
+                    .find(|node| node.has_tag_name("svg"))
+                    .expect("lowered nested <svg> for State Grid transition label");
+                let style = lowered_svg.attribute("style").unwrap_or_default();
+                assert!(
+                    style.contains("overflow:visible") && !style.contains("overflow:hidden"),
+                    "lowered State Grid transition label must keep overflow visible: {style}"
+                );
+            }
             assert_eq!(edge_paths(&doc).count(), 3);
             assert!(edge_paths(&doc).all(|node| node.attribute("marker-end")
                 == Some("url(#state-grid_stateDiagram-barbEnd)")));

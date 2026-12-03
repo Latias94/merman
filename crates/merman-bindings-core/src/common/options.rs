@@ -335,6 +335,7 @@ pub(super) fn parse_request_overlay(
         BindingRequestOptions::Raw(request_options_json),
         resource_scope,
         &DEFAULT_ARTIFACT_SNAPSHOT,
+        false,
     )
 }
 
@@ -342,6 +343,7 @@ pub(crate) fn parse_request_overlay_for_artifact(
     request_options: BindingRequestOptions<'_>,
     resource_scope: BindingResourceScope,
     artifact_contract: &ValidatedArtifactContract,
+    default_outlines: bool,
 ) -> Result<BindingRequestOverlay, BindingError> {
     let (request_options_json, request_value) = match request_options {
         BindingRequestOptions::Raw(json) => (json, options_json_value(json)?),
@@ -381,6 +383,8 @@ pub(crate) fn parse_request_overlay_for_artifact(
         .object_mut()
         .expect("validated options normalize to an object")
         .swap_remove("resources");
+    let resource_scope =
+        outlined_resource_scope(resource_scope, &normalized_wire.value, default_outlines);
     let requested_resources =
         parse_request_resource_options(resources.as_ref().map(OptionsValue::view), resource_scope)?;
     Ok(BindingRequestOverlay::Override {
@@ -628,6 +632,17 @@ pub(super) fn validate_output_options_for_scope(
     let Some(options) = value.as_object() else {
         return Ok(());
     };
+    if scope != BindingResourceScope::Svg
+        && value
+            .get("svg")
+            .and_then(|svg| svg.get("outlines"))
+            .and_then(Value::as_bool)
+            == Some(true)
+    {
+        return Err(BindingError::invalid_argument(
+            "svg.outlines applies only to the svg operation",
+        ));
+    }
     for group in ["export_matte", "raster", "jpeg", "pdf"] {
         let accepted = match group {
             "export_matte" => matches!(
@@ -669,7 +684,27 @@ pub(crate) fn validate_one_shot_resource_options(
     let resources = normalization_wrapper(&wire.value)
         .and_then(|wrapper| root.get(wrapper)?.get("resources"))
         .or_else(|| root.get("resources"));
+    let resource_scope = outlined_resource_scope(resource_scope, &wire.value, false);
     parse_request_resource_options(resources, resource_scope).map(drop)
+}
+
+pub(super) fn outlined_resource_scope(
+    scope: BindingResourceScope,
+    value: &Value,
+    defaults: bool,
+) -> BindingResourceScope {
+    let outlines = match value.get("svg") {
+        None => defaults,
+        Some(Value::Object(svg)) => svg
+            .get("outlines")
+            .map_or(defaults, |value| value.as_bool() == Some(true)),
+        Some(_) => false,
+    };
+    if scope == BindingResourceScope::Svg && outlines {
+        BindingResourceScope::OutlinedSvg
+    } else {
+        scope
+    }
 }
 
 fn request_selects_runtime_policy(value: &Value) -> bool {

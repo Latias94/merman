@@ -47,6 +47,8 @@ const NODE_SUPPLEMENTAL_CAPABILITIES: &[CapabilityKey] = merman_bindings_core::m
     CapabilityKey::LayoutShoal,
     #[cfg(feature = "math")]
     CapabilityKey::Math,
+    #[cfg(all(feature = "outlined-svg", not(target_arch = "wasm32")))]
+    CapabilityKey::OutlinedSvg,
 ];
 
 // Keep feature selection in the transport owner. Dependency features may be unified by Cargo.
@@ -57,6 +59,10 @@ static ARTIFACT_CONTRACT: ValidatedArtifactContract =
         .with_all_available_metadata()
         .with_constructor_services(&[ConstructorServiceKey::IconRegistry])
         .with_runtime_policy_exposure(RuntimePolicyExposure::DeterministicOnly)
+        .with_outlined_svg_system_fonts(cfg!(all(
+            feature = "outlined-svg",
+            not(target_arch = "wasm32")
+        )))
         .materialize();
 static NODE_WIRE_CONTRACT: LazyLock<NodeWireContract> = LazyLock::new(|| {
     let mut contract = serde_json::from_str::<NodeWireContract>(NODE_WIRE_CONTRACT_JSON)
@@ -72,6 +78,7 @@ static NODE_WIRE_CONTRACT: LazyLock<NodeWireContract> = LazyLock::new(|| {
                     CapabilityKey::LayoutGrid
                         | CapabilityKey::LayoutLayered
                         | CapabilityKey::LayoutShoal
+                        | CapabilityKey::OutlinedSvg
                 )
             })
             .map(|key| key.id().to_owned()),

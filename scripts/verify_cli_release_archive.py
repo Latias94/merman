@@ -405,7 +405,12 @@ def _cli_release_runtime_ids(
     _require_exact_json(
         "cli-release cargo.features",
         cargo_features,
-        sorted(["all-diagrams", "platform-system-font-default", "system-fonts", *runtime_ids]),
+        sorted([
+            "all-diagrams",
+            "platform-system-font-default",
+            "system-fonts",
+            *runtime_ids,
+        ]),
     )
     for label, values in (
         ("cli-release expected runtime_ids", runtime_ids),

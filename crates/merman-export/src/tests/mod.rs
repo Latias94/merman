@@ -224,6 +224,7 @@ fn exporter_backend_ignores_local_image_even_before_svg_sanitization() {
     let parsed = parse_svg_tree(
         &source,
         options,
+        &usvg::ParseLimits::default(),
         SvgExportFonts::Retained(&svg),
         SvgConversionLimits::default(),
         &OperationControl::new(),

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use fontdb::{Database, ID};
@@ -16,7 +17,7 @@ use tiny_skia_path::{NonZeroRect, Size, Transform};
 use xmlwriter::XmlWriter;
 
 use super::colr::GlyphPainter;
-use crate::parser::OptionLog;
+use crate::parser::{OptionLog, ParseBudget};
 use crate::{FontVariation, GlyphId, Image, ImageKind, ImageRendering, Node, Options, Tree};
 
 pub(crate) struct FontCache {
@@ -30,15 +31,15 @@ pub(crate) struct FontCache {
 pub(crate) struct LoadedFont {
     pub(crate) font: skrifa::Font,
     instances: HashMap<Vec<FontVariation>, LoadedInstance>,
-    svg: HashMap<GlyphId, Option<Node>>,
+    svg: HashMap<GlyphId, (Option<Node>, usize)>,
     raster: HashMap<GlyphId, Option<BitmapImage>>,
 }
 
 pub(crate) struct LoadedInstance {
     pub(crate) font: skrifa::Font,
     pub(crate) plans: Vec<harfrust::ShapePlan>,
-    outlines: HashMap<GlyphId, Option<tiny_skia_path::Path>>,
-    colr: HashMap<GlyphId, Option<Tree>>,
+    outlines: HashMap<GlyphId, (Option<tiny_skia_path::Path>, usize)>,
+    colr: HashMap<GlyphId, (Option<Tree>, usize)>,
 }
 
 #[derive(Clone)]
@@ -73,13 +74,29 @@ impl FontCache {
         id: ID,
         glyph: GlyphId,
         variations: &[FontVariation],
-    ) -> Option<tiny_skia_path::Path> {
-        let instance = self.load(id)?.instance(variations);
-        instance
-            .outlines
-            .entry(glyph)
-            .or_insert_with(|| outline(&instance.font, glyph))
-            .clone()
+        budget: &ParseBudget,
+    ) -> Result<Option<tiny_skia_path::Path>, crate::Error> {
+        let Some(loaded) = self.load(id) else {
+            return Ok(None);
+        };
+        let instance = loaded.instance(variations);
+        match instance.outlines.entry(glyph) {
+            std::collections::hash_map::Entry::Occupied(entry) => {
+                let (path, units) = entry.get();
+                if !budget.charge_glyph_outline(*units) {
+                    return Err(crate::Error::ElementsLimitReached);
+                }
+                Ok(path.clone())
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let (path, units) = outline(&instance.font, glyph, budget)?;
+                if !budget.charge_glyph_outline(units) {
+                    return Err(crate::Error::ElementsLimitReached);
+                }
+                entry.insert((path.clone(), units));
+                Ok(path)
+            }
+        }
     }
 
     pub(crate) fn colr(
@@ -87,32 +104,55 @@ impl FontCache {
         id: ID,
         glyph: GlyphId,
         variations: &[FontVariation],
-    ) -> Option<Tree> {
-        let loaded = self.load(id)?;
+        resource_options: &Options,
+        budget: &ParseBudget,
+    ) -> Result<Option<Tree>, crate::Error> {
+        let Some(loaded) = self.load(id) else {
+            return Ok(None);
+        };
         if loaded.font.color_glyphs().is_empty() {
-            return None;
+            return Ok(None);
         }
-
         let instance = loaded.instance(variations);
+        if let Some((tree, units)) = instance.colr.get(&glyph) {
+            if !budget.charge_glyph_outline(*units) {
+                return Err(crate::Error::ElementsLimitReached);
+            }
+            return Ok(tree.clone());
+        }
+        let before = budget.glyph_outline_units();
+        let tree = colr(&instance.font, glyph, resource_options, budget)?;
         instance
             .colr
-            .entry(glyph)
-            .or_insert_with(|| colr(&instance.font, glyph))
-            .clone()
+            .insert(glyph, (tree.clone(), budget.glyph_outline_units() - before));
+        Ok(tree)
     }
 
-    pub(crate) fn svg(&mut self, id: ID, glyph: GlyphId) -> Option<Node> {
-        let loaded = self.load(id)?;
+    pub(crate) fn svg(
+        &mut self,
+        id: ID,
+        glyph: GlyphId,
+        resource_options: &Options,
+        budget: &Rc<ParseBudget>,
+    ) -> Result<Option<Node>, crate::Error> {
+        let Some(loaded) = self.load(id) else {
+            return Ok(None);
+        };
         if loaded.font.tables().svg().is_err() {
-            return None;
+            return Ok(None);
         }
-
-        let font = &loaded.font;
+        if let Some((node, units)) = loaded.svg.get(&glyph) {
+            if !budget.charge_glyph_outline(*units) {
+                return Err(crate::Error::ElementsLimitReached);
+            }
+            return Ok(node.clone());
+        }
+        let before = budget.glyph_outline_units();
+        let node = svg(&loaded.font, glyph, resource_options, budget)?;
         loaded
             .svg
-            .entry(glyph)
-            .or_insert_with(|| svg(font, glyph))
-            .clone()
+            .insert(glyph, (node.clone(), budget.glyph_outline_units() - before));
+        Ok(node)
     }
 
     pub(crate) fn raster(&mut self, id: ID, glyph: GlyphId) -> Option<BitmapImage> {
@@ -209,16 +249,91 @@ impl PathSink for PathBuilder {
     }
 }
 
+pub(crate) struct BoundedOutlineSink<'a, S> {
+    pub(crate) sink: S,
+    budget: &'a ParseBudget,
+    max_units: usize,
+    pub(crate) units: usize,
+    pub(crate) stopped: bool,
+}
+
+impl<'a, S> BoundedOutlineSink<'a, S> {
+    pub(crate) fn new(sink: S, budget: &'a ParseBudget) -> Self {
+        Self {
+            sink,
+            budget,
+            max_units: budget.remaining_glyph_outline_units().unwrap_or(usize::MAX),
+            units: 0,
+            stopped: false,
+        }
+    }
+
+    fn record(&mut self, units: usize) -> bool {
+        if self.stopped {
+            return false;
+        }
+        let next = self.units.saturating_add(units);
+        if next > self.max_units
+            || (self.units / 256 != next / 256 && !self.budget.should_continue())
+        {
+            self.stopped = true;
+            return false;
+        }
+        self.units = next;
+        true
+    }
+}
+
+impl<S: PathSink> PathSink for BoundedOutlineSink<'_, S> {
+    fn move_to(&mut self, x: f32, y: f32) {
+        if self.record(1) {
+            self.sink.move_to(x, y);
+        }
+    }
+
+    fn line_to(&mut self, x: f32, y: f32) {
+        if self.record(1) {
+            self.sink.line_to(x, y);
+        }
+    }
+
+    fn quad_to(&mut self, cx0: f32, cy0: f32, x: f32, y: f32) {
+        if self.record(2) {
+            self.sink.quad_to(cx0, cy0, x, y);
+        }
+    }
+
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        if self.record(3) {
+            self.sink.curve_to(cx0, cy0, cx1, cy1, x, y);
+        }
+    }
+
+    fn close(&mut self) {
+        if self.record(1) {
+            self.sink.close();
+        }
+    }
+}
+
 #[inline(never)]
-fn outline(font: &skrifa::Font, glyph_id: GlyphId) -> Option<tiny_skia_path::Path> {
-    let outline = font.outline_glyphs().get(glyph_id.into())?;
-
-    let mut builder = PathBuilder::default();
-    outline
-        .draw(&DrawOptions::default(), DrawMemory::Scratch, &mut builder)
-        .ok()?;
-
-    builder.builder.finish()
+fn outline(
+    font: &skrifa::Font,
+    glyph_id: GlyphId,
+    budget: &ParseBudget,
+) -> Result<(Option<tiny_skia_path::Path>, usize), crate::Error> {
+    let Some(outline) = font.outline_glyphs().get(glyph_id.into()) else {
+        return Ok((None, 0));
+    };
+    let mut builder = BoundedOutlineSink::new(PathBuilder::default(), budget);
+    let drawn = outline.draw(&DrawOptions::default(), DrawMemory::Scratch, &mut builder);
+    if builder.stopped {
+        return Err(crate::Error::ElementsLimitReached);
+    }
+    Ok((
+        drawn.ok().and_then(|_| builder.sink.builder.finish()),
+        builder.units,
+    ))
 }
 
 fn raster(font: &skrifa::Font, glyph_id: GlyphId) -> Option<BitmapImage> {
@@ -234,28 +349,33 @@ fn raster(font: &skrifa::Font, glyph_id: GlyphId) -> Option<BitmapImage> {
     };
 
     match image.pixels() {
-        Pixels::Png(data) => Some(BitmapImage {
-            image: Image {
-                id: String::new(),
-                visible: true,
-                size: Size::from_wh(image.width() as f32, image.height() as f32)?,
-                rendering_mode: ImageRendering::OptimizeQuality,
-                kind: ImageKind::PNG(Arc::new(data.to_vec())),
-                abs_transform: Transform::default(),
-                abs_bounding_box: NonZeroRect::from_xywh(
-                    0.0,
-                    0.0,
-                    image.width() as f32,
-                    image.height() as f32,
-                )?,
-            },
-            x: image.inner_x_bearing() as i16,
-            y: image.inner_y_bearing() as i16,
-            pixels_per_em: image.ppem_x(),
-            bearing_x,
-            bearing_y,
-            is_sbix: image.source() == BitmapSource::Sbix,
-        }),
+        Pixels::Png(data) => {
+            let kind = ImageKind::PNG(Arc::new(data.to_vec()));
+            kind.png_dimensions()?;
+            // The strike metrics place the glyph. Consumers use IHDR for decode budgets.
+            Some(BitmapImage {
+                image: Image {
+                    id: String::new(),
+                    visible: true,
+                    size: Size::from_wh(image.width() as f32, image.height() as f32)?,
+                    rendering_mode: ImageRendering::OptimizeQuality,
+                    kind,
+                    abs_transform: Transform::default(),
+                    abs_bounding_box: NonZeroRect::from_xywh(
+                        0.0,
+                        0.0,
+                        image.width() as f32,
+                        image.height() as f32,
+                    )?,
+                },
+                x: image.inner_x_bearing() as i16,
+                y: image.inner_y_bearing() as i16,
+                pixels_per_em: image.ppem_x(),
+                bearing_x,
+                bearing_y,
+                is_sbix: image.source() == BitmapSource::Sbix,
+            })
+        }
         // TODO: implement other bitmap formats
         Pixels::Bgra(_) | Pixels::Mask(_) => None,
     }
@@ -270,7 +390,12 @@ fn is_apple_color_emoji(font: &skrifa::Font) -> bool {
         })
 }
 
-fn svg(font: &skrifa::Font, glyph_id: GlyphId) -> Option<Node> {
+fn svg(
+    font: &skrifa::Font,
+    glyph_id: GlyphId,
+    resource_options: &Options,
+    budget: &Rc<ParseBudget>,
+) -> Result<Option<Node>, crate::Error> {
     // SEE: https://docs.rs/read-fonts/latest/read_fonts/tables/svg/type.Svg.html
 
     // TODO: Technically not 100% accurate because the SVG format in a OTF font
@@ -279,32 +404,103 @@ fn svg(font: &skrifa::Font, glyph_id: GlyphId) -> Option<Node> {
 
     // TODO: Glyph records can contain the data for multiple glyphs. We should
     // add a cache so we don't need to reparse the data every time.
-    let svg_table = font.tables().svg().ok()?;
-    let image_data = svg_table.glyph_data(glyph_id.into())?;
-    let tree = Tree::from_data(image_data, &Options::default()).ok()?;
+    let Ok(svg_table) = font.tables().svg() else {
+        return Ok(None);
+    };
+    let Some(image_data) = svg_table.glyph_data(glyph_id.into()) else {
+        return Ok(None);
+    };
+    if resource_options.max_depth == 0 {
+        return Err(crate::Error::ElementsLimitReached);
+    }
+
+    let per_payload_cap = budget
+        .limits
+        .max_svgz_bytes
+        .min(budget.limits.max_embedded_image_bytes.unwrap_or(usize::MAX));
+    let remaining_total = budget.remaining_image_bytes();
+    let effective_cap = remaining_total.map_or(per_payload_cap, |rem| per_payload_cap.min(rem));
+
+    #[cfg(feature = "svgz")]
+    let decoded_owned;
+    let svg_bytes: &[u8] = if image_data.starts_with(&[0x1f, 0x8b]) {
+        #[cfg(feature = "svgz")]
+        {
+            decoded_owned = match crate::parser::decompress_svgz_limited(image_data, effective_cap)
+            {
+                Ok(data) => data,
+                Err(crate::Error::ElementsLimitReached) => {
+                    return Err(crate::Error::ElementsLimitReached);
+                }
+                Err(_) => return Ok(None),
+            };
+            &decoded_owned
+        }
+        #[cfg(not(feature = "svgz"))]
+        {
+            let _ = effective_cap;
+            return Ok(None);
+        }
+    } else {
+        if image_data.len() > effective_cap {
+            return Err(crate::Error::ElementsLimitReached);
+        }
+        image_data
+    };
+
+    if !budget.charge_image_bytes(svg_bytes.len()) {
+        return Err(crate::Error::ElementsLimitReached);
+    }
+
+    let Ok(text) = std::str::from_utf8(svg_bytes) else {
+        return Ok(None);
+    };
+
+    let glyph_options = Tree::nested_options(resource_options);
+    let tree = match Tree::from_str_with_budget(text, &glyph_options, Rc::clone(budget), true) {
+        Ok(tree) => tree,
+        Err(error) if error.is_limit_exceeded() => return Err(crate::Error::ElementsLimitReached),
+        Err(_) => return Ok(None),
+    };
 
     // Twitter Color Emoji seems to always have one SVG record per glyph,
     // while Noto Color Emoji sometimes contains multiple ones. It's kind of hacky,
     // but the best we have for now.
-    let document_list = svg_table.svg_document_list().ok()?;
-    let doc_record = document_list.document_records().iter().find(|r| {
+    let Ok(document_list) = svg_table.svg_document_list() else {
+        return Ok(None);
+    };
+    let Some(doc_record) = document_list.document_records().iter().find(|r| {
         (r.start_glyph_id.get().to_u32()..=r.end_glyph_id.get().to_u32()).contains(&glyph_id.0)
-    })?;
+    }) else {
+        return Ok(None);
+    };
     let node = if doc_record.start_glyph_id == doc_record.end_glyph_id {
         Node::Group(Box::new(tree.root))
     } else {
-        tree.node_by_id(&format!("glyph{}", glyph_id.0))
+        let Some(node) = tree
+            .node_by_id(&format!("glyph{}", glyph_id.0))
             .log_none(|| {
                 log::warn!("Failed to find SVG glyph node for glyph {}", glyph_id.0);
             })
-            .cloned()?
+            .cloned()
+        else {
+            return Ok(None);
+        };
+        node
     };
 
-    Some(node)
+    Ok(Some(node))
 }
 
-fn colr(font: &skrifa::Font, glyph_id: GlyphId) -> Option<Tree> {
-    let color_glyph = font.color_glyphs().get(glyph_id.into())?;
+fn colr(
+    font: &skrifa::Font,
+    glyph_id: GlyphId,
+    resource_options: &Options,
+    budget: &ParseBudget,
+) -> Result<Option<Tree>, crate::Error> {
+    let Some(color_glyph) = font.color_glyphs().get(glyph_id.into()) else {
+        return Ok(None);
+    };
 
     let mut svg = XmlWriter::new(xmlwriter::Options::default());
 
@@ -327,10 +523,379 @@ fn colr(font: &skrifa::Font, glyph_id: GlyphId) -> Option<Tree> {
         outline_transform: Matrix::default(),
         transforms_stack: vec![Matrix::default()],
         clip_stack: Vec::new(),
+        budget,
+        limit_exceeded: false,
     };
 
-    color_glyph.paint(&mut glyph_painter).ok()?;
+    let painted = color_glyph.paint(&mut glyph_painter);
+    if glyph_painter.limit_exceeded {
+        return Err(crate::Error::ElementsLimitReached);
+    }
+    if painted.is_err() {
+        return Ok(None);
+    }
     svg.end_element();
 
-    Tree::from_data(svg.end_document().as_bytes(), &Options::default()).ok()
+    let colr_options = Options {
+        resources_dir: None,
+        image_href_resolver: crate::ImageHrefResolver {
+            resolve_data: Box::new(|_, _, _| None),
+            resolve_string: Box::new(|_, _| None),
+        },
+        max_depth: resource_options.max_depth.saturating_sub(1),
+        ..Options::default()
+    };
+    Ok(Tree::from_str(&svg.end_document(), &colr_options).ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn inject_svg_table(base_ttf: &[u8], glyph_id: u16, svg_payload: &[u8]) -> Vec<u8> {
+        let sfnt_version = &base_ttf[0..4];
+        let num_tables = u16::from_be_bytes([base_ttf[4], base_ttf[5]]) as usize;
+        let mut tables: Vec<([u8; 4], Vec<u8>)> = Vec::with_capacity(num_tables + 1);
+        for i in 0..num_tables {
+            let rec = 12 + i * 16;
+            let tag: [u8; 4] = base_ttf[rec..rec + 4].try_into().unwrap();
+            if &tag == b"SVG " {
+                continue;
+            }
+            let offset =
+                u32::from_be_bytes(base_ttf[rec + 8..rec + 12].try_into().unwrap()) as usize;
+            let length =
+                u32::from_be_bytes(base_ttf[rec + 12..rec + 16].try_into().unwrap()) as usize;
+            tables.push((tag, base_ttf[offset..offset + length].to_vec()));
+        }
+
+        // OpenType SVG table header (10 bytes) + SVGDocumentList (2 + 12 bytes) + payload.
+        let mut svg_table = Vec::with_capacity(24 + svg_payload.len());
+        svg_table.extend_from_slice(&0u16.to_be_bytes()); // version
+        svg_table.extend_from_slice(&10u32.to_be_bytes()); // svgDocumentListOffset
+        svg_table.extend_from_slice(&0u32.to_be_bytes()); // reserved
+        svg_table.extend_from_slice(&1u16.to_be_bytes()); // numEntries
+        svg_table.extend_from_slice(&glyph_id.to_be_bytes()); // startGlyphID
+        svg_table.extend_from_slice(&glyph_id.to_be_bytes()); // endGlyphID
+        svg_table.extend_from_slice(&14u32.to_be_bytes()); // svgDocOffset from SVGDocumentList
+        svg_table.extend_from_slice(&(svg_payload.len() as u32).to_be_bytes()); // svgDocLength
+        svg_table.extend_from_slice(svg_payload);
+        tables.push((*b"SVG ", svg_table));
+        tables.sort_by_key(|(tag, _)| *tag);
+
+        let n = tables.len() as u16;
+        let max_pow2 = (n as u32).next_power_of_two() / if n.is_power_of_two() { 1 } else { 2 };
+        let search_range = (max_pow2 * 16) as u16;
+        let entry_selector = max_pow2.trailing_zeros() as u16;
+        let range_shift = n * 16 - search_range;
+
+        let mut out = Vec::new();
+        out.extend_from_slice(sfnt_version);
+        out.extend_from_slice(&n.to_be_bytes());
+        out.extend_from_slice(&search_range.to_be_bytes());
+        out.extend_from_slice(&entry_selector.to_be_bytes());
+        out.extend_from_slice(&range_shift.to_be_bytes());
+
+        let mut data_offset = 12 + tables.len() * 16;
+        let mut directory = Vec::with_capacity(tables.len() * 16);
+        let mut body = Vec::new();
+        for (tag, data) in &tables {
+            let mut sum = 0u32;
+            for chunk in data.chunks(4) {
+                let mut padded = [0u8; 4];
+                padded[..chunk.len()].copy_from_slice(chunk);
+                sum = sum.wrapping_add(u32::from_be_bytes(padded));
+            }
+            directory.extend_from_slice(tag);
+            directory.extend_from_slice(&sum.to_be_bytes());
+            directory.extend_from_slice(&(data_offset as u32).to_be_bytes());
+            directory.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            body.extend_from_slice(data);
+            let pad = (4 - (data.len() % 4)) % 4;
+            body.extend(std::iter::repeat_n(0u8, pad));
+            data_offset += data.len() + pad;
+        }
+        out.extend_from_slice(&directory);
+        out.extend_from_slice(&body);
+        out
+    }
+
+    fn first_mapped_char_and_glyph(ttf: &[u8]) -> (char, u16) {
+        let font = skrifa::FontRef::from_index(ttf, 0).unwrap();
+        let charmap = skrifa::charmap::Charmap::new(&font);
+        for ch in 'A'..='z' {
+            if let Some(gid) = charmap.map(ch) {
+                if gid.to_u32() != 0 {
+                    return (ch, gid.to_u32() as u16);
+                }
+            }
+        }
+        panic!("test font must map at least one ASCII letter");
+    }
+
+    fn font_family_name(ttf: &[u8]) -> String {
+        let mut db = fontdb::Database::new();
+        db.load_font_data(ttf.to_vec());
+        db.faces().next().unwrap().families[0].0.clone()
+    }
+
+    fn tree_has_image(group: &crate::Group) -> bool {
+        for node in group.children() {
+            match node {
+                crate::Node::Image(_) => return true,
+                crate::Node::Group(g) if tree_has_image(g) => return true,
+                crate::Node::Text(t) if tree_has_image(t.flattened()) => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn outline_limits_apply_before_path_growth_and_checkpoint_between_cached_glyphs() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let ttf = include_bytes!("../../tests/fonts/slant-only.ttf");
+        let (ch, _) = first_mapped_char_and_glyph(ttf);
+        let family = font_family_name(ttf);
+        let mut opt = Options::default();
+        opt.fontdb_mut().load_font_data(ttf.to_vec());
+        let input = |letters: &str| {
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="500" height="100"><text x="10" y="50" font-family="{family}">{letters}</text></svg>"#
+            )
+        };
+        let single = input(&ch.to_string());
+        let repeated = input(&ch.to_string().repeat(128));
+        let budget = ParseBudget::new(&crate::ParseLimits {
+            max_glyph_outline_units: Some(10_000),
+            ..Default::default()
+        });
+        let tree = Tree::from_str_with_budget(&single, &opt, Rc::clone(&budget), false).unwrap();
+        assert!(matches!(tree.root().children(), [Node::Text(_)]));
+        let one_glyph = budget.glyph_outline_units();
+        assert!(one_glyph > 1);
+        let mut limits = crate::ParseLimits {
+            max_glyph_outline_units: Some(one_glyph),
+            ..Default::default()
+        };
+        assert!(Tree::from_str_with_limits(&single, &opt, &limits).is_ok());
+        assert!(matches!(
+            Tree::from_str_with_limits(&repeated, &opt, &limits),
+            Err(crate::Error::ElementsLimitReached)
+        ));
+        limits.max_glyph_outline_units = Some(one_glyph - 1);
+        assert!(matches!(
+            Tree::from_str_with_limits(&single, &opt, &limits),
+            Err(crate::Error::ElementsLimitReached)
+        ));
+
+        let checks = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&checks);
+        limits.max_glyph_outline_units = None;
+        limits.should_continue = Some(Arc::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed) < 8
+        }));
+        assert!(matches!(
+            Tree::from_str_with_limits(&repeated, &opt, &limits),
+            Err(crate::Error::ElementsLimitReached)
+        ));
+        assert_eq!(checks.load(Ordering::Relaxed), 9);
+    }
+
+    #[test]
+    fn opentype_svg_table_cannot_read_local_filesystem_images() {
+        let base_ttf = include_bytes!("../../tests/fonts/slant-only.ttf");
+        let (ch, glyph_id) = first_mapped_char_and_glyph(base_ttf);
+        let family = font_family_name(base_ttf);
+
+        // 1x1 valid PNG.
+        let png_bytes: &[u8] = &[
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        let tmp_path = std::env::temp_dir().join(format!(
+            "merman-usvg-ot-svg-secret-{}.png",
+            std::process::id()
+        ));
+        std::fs::write(&tmp_path, png_bytes).unwrap();
+        let path_str = tmp_path.to_string_lossy().replace('\\', "/");
+
+        let glyph_svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><image width="10" height="10" href="{path_str}"/><rect width="20" height="20" fill="red"/></svg>"#
+        );
+        let ttf = inject_svg_table(base_ttf, glyph_id, glyph_svg.as_bytes());
+
+        let mut fontdb = fontdb::Database::new();
+        fontdb.load_font_data(ttf);
+        let fontdb = Arc::new(fontdb);
+
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><text x="10" y="50" font-family="{family}" font-size="24">{ch}</text></svg>"#
+        );
+
+        let mut opt = Options::default();
+        opt.resources_dir = tmp_path.parent().map(std::path::Path::to_path_buf);
+        let tree = Tree::try_from_str_with_text_fonts(
+            &svg,
+            &opt,
+            crate::ImageHrefPolicy::DataOnly,
+            |font_opt| {
+                font_opt.fontdb = Arc::clone(&fontdb);
+                true
+            },
+        )
+        .unwrap()
+        .unwrap();
+        let _ = std::fs::remove_file(&tmp_path);
+
+        assert!(
+            !tree_has_image(tree.root()),
+            "OpenType SVG glyph must never read local filesystem images"
+        );
+    }
+
+    #[cfg(feature = "svgz")]
+    #[test]
+    fn opentype_svg_table_rejects_oversized_gzip_payload() {
+        use std::io::Write as _;
+
+        let base_ttf = include_bytes!("../../tests/fonts/slant-only.ttf");
+        let (ch, glyph_id) = first_mapped_char_and_glyph(base_ttf);
+        let family = font_family_name(base_ttf);
+
+        let mut raw_svg =
+            String::from(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">"#);
+        raw_svg.push_str(&" ".repeat(32 * 1024));
+        raw_svg.push_str(r#"<rect width="10" height="10" fill="red"/></svg>"#);
+
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(raw_svg.as_bytes()).unwrap();
+        let gz_payload = encoder.finish().unwrap();
+        assert!(gz_payload.len() < 1024);
+
+        let ttf = inject_svg_table(base_ttf, glyph_id, &gz_payload);
+        let mut fontdb = fontdb::Database::new();
+        fontdb.load_font_data(ttf);
+        let fontdb = Arc::new(fontdb);
+
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><text x="10" y="50" font-family="{family}" font-size="24">{ch}</text></svg>"#
+        );
+
+        let limits = crate::ParseLimits {
+            max_svgz_bytes: 4096,
+            ..Default::default()
+        };
+        let err = Tree::try_from_str_with_text_fonts_and_limits(
+            &svg,
+            &Options::default(),
+            crate::ImageHrefPolicy::DataOnly,
+            &limits,
+            |font_opt| {
+                font_opt.fontdb = Arc::clone(&fontdb);
+                true
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, crate::Error::ElementsLimitReached),
+            "expected ElementsLimitReached for oversized gzip glyph payload, got {err:?}"
+        );
+
+        let direct_err = crate::decompress_svgz_limited(&gz_payload, 4096).unwrap_err();
+        assert!(matches!(direct_err, crate::Error::ElementsLimitReached));
+    }
+
+    #[test]
+    fn opentype_svg_table_rejects_oversized_embedded_data_image() {
+        use base64::Engine as _;
+
+        let base_ttf = include_bytes!("../../tests/fonts/slant-only.ttf");
+        let (ch, glyph_id) = first_mapped_char_and_glyph(base_ttf);
+        let family = font_family_name(base_ttf);
+
+        let payload = vec![0xABu8; 4096];
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&payload);
+        let glyph_svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><image width="10" height="10" href="data:image/png;base64,{encoded}"/></svg>"#
+        );
+        let ttf = inject_svg_table(base_ttf, glyph_id, glyph_svg.as_bytes());
+        let mut fontdb = fontdb::Database::new();
+        fontdb.load_font_data(ttf);
+        let fontdb = Arc::new(fontdb);
+
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><text x="10" y="50" font-family="{family}" font-size="24">{ch}</text></svg>"#
+        );
+
+        let limits = crate::ParseLimits {
+            max_embedded_image_bytes: Some(1024),
+            ..Default::default()
+        };
+        let err = Tree::try_from_str_with_text_fonts_and_limits(
+            &svg,
+            &Options::default(),
+            crate::ImageHrefPolicy::DataOnly,
+            &limits,
+            |font_opt| {
+                font_opt.fontdb = Arc::clone(&fontdb);
+                true
+            },
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, crate::Error::ElementsLimitReached),
+            "expected ElementsLimitReached for oversized embedded data image in glyph, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn opentype_svg_nested_images_share_the_parent_budget_and_report_limits() {
+        use base64::Engine as _;
+
+        let nested_image = |child: &str| {
+            let encoded = base64::engine::general_purpose::STANDARD.encode(child);
+            format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><image width="100" height="100" href="data:image/svg+xml;base64,{encoded}"/><rect width="10" height="10"/></svg>"#,
+            )
+        };
+        let leaf = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><g><g><g><rect width="100" height="100"/></g></g></g></svg>"#;
+        let child = nested_image(leaf);
+        let glyph_svg = nested_image(&child);
+        let base_ttf = include_bytes!("../../tests/fonts/slant-only.ttf");
+        let (ch, glyph_id) = first_mapped_char_and_glyph(base_ttf);
+        let family = font_family_name(base_ttf);
+        let mut fontdb = fontdb::Database::new();
+        fontdb.load_font_data(inject_svg_table(base_ttf, glyph_id, glyph_svg.as_bytes()));
+        let input = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100"><text x="10" y="50" font-family="{family}" font-size="24">{ch}</text></svg>"#,
+        );
+        let total = glyph_svg.len() + child.len() + leaf.len();
+        let mut limits = crate::ParseLimits {
+            max_total_embedded_image_bytes: Some(total),
+            ..Default::default()
+        };
+        let mut options = Options {
+            fontdb: Arc::new(fontdb),
+            ..Options::default()
+        };
+        let tree = Tree::from_str_with_limits(&input, &options, &limits).unwrap();
+        assert!(tree_has_image(tree.root()));
+
+        limits.max_total_embedded_image_bytes = Some(total - 1);
+        assert!(matches!(
+            Tree::from_str_with_limits(&input, &options, &limits),
+            Err(crate::Error::ElementsLimitReached)
+        ));
+
+        limits.max_total_embedded_image_bytes = Some(total);
+        options.max_depth = 6;
+        assert!(matches!(
+            Tree::from_str_with_limits(&input, &options, &limits),
+            Err(crate::Error::ElementsLimitReached)
+        ));
+    }
 }

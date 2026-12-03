@@ -182,6 +182,17 @@
       }
     },
     {
+      "id": "outlined-svg",
+      "kind": "engine",
+      "description": "Convert SVG text to outlines using the same native fonts as diagram layout.",
+      "targets": ["native"],
+      "implications": ["svg"],
+      "absence": {
+        "error_id": "missing-capability",
+        "contract": "SVG requests with svg.outlines enabled return a typed missing-capability error when outlined SVG is absent."
+      }
+    },
+    {
       "id": "system-clock",
       "kind": "adapter",
       "description": "Compile the native system clock adapter.",

@@ -1,0 +1,13 @@
+erDiagram
+    CUSTOMER ||--o{ PURCHASE_ORDER : "places through the storefront"
+    PURCHASE_ORDER ||--|{ ORDER_LINE_ITEM : "contains one or more"
+    PRODUCT_CATALOGUE ||--o{ ORDER_LINE_ITEM : "referenced by"
+
+    CUSTOMER {
+        string customer_id "assigned at registration"
+        string billing_country "ISO code; never null"
+    }
+    PURCHASE_ORDER {
+        string order_reference
+        string fulfilment_status "pending, shipped or delivered"
+    }

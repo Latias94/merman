@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #define MERMAN_CAPABILITY_DESCRIPTOR_SCHEMA_VERSION 1
-#define MERMAN_CAPABILITY_DESCRIPTOR_DIGEST "sha256:d87c24bf5465d03f8e11464dec009b29a0755d9e49b3e429040c70434e873f9a"
+#define MERMAN_CAPABILITY_DESCRIPTOR_DIGEST "sha256:f7034da68430e811d341a5548728977c037b017b923689b92fbaed070387097a"
 
 #define MERMAN_TARGET_NATIVE "native"
 #define MERMAN_TARGET_TYPST "typst"
@@ -29,6 +29,7 @@
 #define MERMAN_CAPABILITY_MATH "math"
 #define MERMAN_CAPABILITY_NATIVE_FONTS "native-fonts"
 #define MERMAN_CAPABILITY_NETWORK_ICONS "network-icons"
+#define MERMAN_CAPABILITY_OUTLINED_SVG "outlined-svg"
 #define MERMAN_CAPABILITY_PARALLEL_MARKDOWN "parallel-markdown"
 #define MERMAN_CAPABILITY_PDF "pdf"
 #define MERMAN_CAPABILITY_PNG "png"
@@ -209,6 +210,14 @@ static const char *const MERMAN_CAPABILITY_NETWORK_ICONS_TARGETS[] = {
     "native",
 };
 
+static const char *const MERMAN_CAPABILITY_OUTLINED_SVG_TARGETS[] = {
+    "native",
+};
+
+static const char *const MERMAN_CAPABILITY_OUTLINED_SVG_IMPLICATIONS[] = {
+    "svg",
+};
+
 static const char *const MERMAN_CAPABILITY_PARALLEL_MARKDOWN_TARGETS[] = {
     "native",
 };
@@ -273,6 +282,7 @@ static const MermanCapabilityDescriptor MERMAN_CAPABILITIES[] = {
     { "math", "engine", "Render Mermaid math labels with the selected math engine.", MERMAN_CAPABILITY_MATH_TARGETS, 2, MERMAN_CAPABILITY_MATH_IMPLICATIONS, 1 },
     { "native-fonts", "adapter", "Compile reusable native font measurement for shared graphical text, wrapping, bounds and computed lengths; CLI use requires runtime opt-in and shares selected font bytes with native painting while reporting unsupported or missing-glyph fallbacks.", MERMAN_CAPABILITY_NATIVE_FONTS_TARGETS, 1, NULL, 0 },
     { "network-icons", "tool", "Compile CLI network icon loading commands.", MERMAN_CAPABILITY_NETWORK_ICONS_TARGETS, 1, NULL, 0 },
+    { "outlined-svg", "engine", "Convert SVG text to outlines using the same native fonts as diagram layout.", MERMAN_CAPABILITY_OUTLINED_SVG_TARGETS, 1, MERMAN_CAPABILITY_OUTLINED_SVG_IMPLICATIONS, 1 },
     { "parallel-markdown", "tool", "Compile parallel CLI Markdown batch processing.", MERMAN_CAPABILITY_PARALLEL_MARKDOWN_TARGETS, 1, NULL, 0 },
     { "pdf", "output", "Export rendered diagrams as PDF.", MERMAN_CAPABILITY_PDF_TARGETS, 1, NULL, 0 },
     { "png", "output", "Export rendered diagrams as PNG.", MERMAN_CAPABILITY_PNG_TARGETS, 1, NULL, 0 },
@@ -284,7 +294,7 @@ static const MermanCapabilityDescriptor MERMAN_CAPABILITIES[] = {
     { "system-timezone", "adapter", "Compile the native system time-zone adapter.", MERMAN_CAPABILITY_SYSTEM_TIMEZONE_TARGETS, 1, NULL, 0 },
     { "system-timing", "adapter", "Compile the native monotonic timing adapter.", MERMAN_CAPABILITY_SYSTEM_TIMING_TARGETS, 1, NULL, 0 },
 };
-#define MERMAN_CAPABILITY_COUNT 26u
+#define MERMAN_CAPABILITY_COUNT 27u
 
 static const char *const MERMAN_OUTPUT_ASCII_TARGETS[] = {
     "native",

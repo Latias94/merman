@@ -41,11 +41,15 @@ fn push_outline_paths(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn flatten(
     id: String,
     mode: TextRendering,
     abs_transform: Transform,
     spans: &[layout::Span],
+    resource_options: &crate::Options,
+    budget: &std::rc::Rc<crate::parser::ParseBudget>,
+    limit_exceeded: &mut bool,
     fonts: &mut FontCache,
 ) -> Option<(Group, NonZeroRect)> {
     let mut new_children = vec![];
@@ -76,8 +80,12 @@ pub(crate) fn flatten(
         let variations = &span.variations;
 
         for glyph in &span.positioned_glyphs {
-            // A (best-effort conversion of a) COLR glyph.
-            if let Some(tree) = fonts.colr(glyph.font, glyph.id, variations) {
+            if *limit_exceeded || !budget.should_continue() || !budget.charge_glyph_outline(1) {
+                *limit_exceeded = true;
+                return None;
+            }
+            let colr = fonts.colr(glyph.font, glyph.id, variations, resource_options, budget);
+            if let Some(tree) = glyph_result(colr, limit_exceeded)? {
                 push_outline_paths(
                     span,
                     &mut span_builder,
@@ -96,7 +104,10 @@ pub(crate) fn flatten(
                 new_children.push(Node::Group(Box::new(group)));
             }
             // An SVG glyph. Will return the usvg node containing the glyph descriptions.
-            else if let Some(node) = fonts.svg(glyph.font, glyph.id) {
+            else if let Some(node) = glyph_result(
+                fonts.svg(glyph.font, glyph.id, resource_options, budget),
+                limit_exceeded,
+            )? {
                 push_outline_paths(
                     span,
                     &mut span_builder,
@@ -144,7 +155,10 @@ pub(crate) fn flatten(
 
                 new_children.push(Node::Group(Box::new(group)));
             } else {
-                let outline = fonts.outline(glyph.font, glyph.id, variations);
+                let outline = glyph_result(
+                    fonts.outline(glyph.font, glyph.id, variations, budget),
+                    limit_exceeded,
+                )?;
 
                 if let Some(outline) = outline.and_then(|p| p.transform(glyph.outline_transform()))
                 {
@@ -179,4 +193,8 @@ pub(crate) fn flatten(
 
     let stroke_bbox = group.stroke_bounding_box()?.to_non_zero_rect()?;
     Some((group, stroke_bbox))
+}
+
+fn glyph_result<T>(result: Result<T, crate::Error>, limit_exceeded: &mut bool) -> Option<T> {
+    result.map_err(|_| *limit_exceeded = true).ok()
 }

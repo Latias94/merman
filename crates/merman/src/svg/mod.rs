@@ -101,7 +101,8 @@ pub const fn layout_layered_available() -> bool {
     feature = "native-fonts",
     feature = "png",
     feature = "jpeg",
-    feature = "pdf"
+    feature = "pdf",
+    feature = "outlined-svg"
 ))]
 pub mod export {
     pub use merman_export::*;

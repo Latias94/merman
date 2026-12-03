@@ -4,7 +4,12 @@ use merman::model::resources::ResourceProfile;
 
 #[cfg(all(
     not(feature = "export-resource-metadata"),
-    any(feature = "png", feature = "jpeg", feature = "pdf")
+    any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    )
 ))]
 use merman::svg::export::ExportResourceLimitDescriptor;
 #[cfg(feature = "export-resource-metadata")]
@@ -39,7 +44,8 @@ pub struct BindingResourceLimitDescriptor {
     feature = "export-resource-metadata",
     feature = "png",
     feature = "jpeg",
-    feature = "pdf"
+    feature = "pdf",
+    feature = "outlined-svg"
 ))]
 impl From<ExportResourceLimitDescriptor> for BindingResourceLimitDescriptor {
     fn from(descriptor: ExportResourceLimitDescriptor) -> Self {
@@ -133,7 +139,12 @@ fn compose_resource_contract(
 fn binding_resource_limit_descriptors() -> Vec<BindingResourceLimitDescriptor> {
     #[allow(unused_mut)]
     let mut limits = non_export_resource_limit_descriptors();
-    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    ))]
     limits.extend(
         merman::svg::export::export_resource_limit_descriptors()
             .into_iter()
@@ -241,7 +252,12 @@ pub(crate) fn resource_profile_value(
         ));
     }
 
-    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    ))]
     if let Some(value) = merman::svg::export::export_resource_profile_value(profile, stable_id) {
         return Some(value);
     }
@@ -303,7 +319,12 @@ pub(crate) fn resource_limit_owner(stable_id: &str) -> BindingResourceOwner {
         return BindingResourceOwner::Capability("svg");
     }
 
-    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    ))]
     if let Some(output_ids) = merman::svg::export::export_resource_limit_output_ids(stable_id) {
         return BindingResourceOwner::Outputs(output_ids);
     }
@@ -321,6 +342,8 @@ pub(crate) enum BindingResourceScope {
     Layout,
     EdgeGeometry,
     Svg,
+    SvgPlan,
+    OutlinedSvg,
     Png,
     Jpeg,
     Pdf,
@@ -362,7 +385,12 @@ impl BindingResourceScope {
                             | "max_geometry_json_bytes"
                     )
             }
-            Self::Svg => input.is_some() || render,
+            Self::Svg | Self::SvgPlan => input.is_some() || render,
+            Self::OutlinedSvg => {
+                input.is_some()
+                    || render
+                    || export_outputs.is_some_and(|outputs| outputs.contains(&"outlined-svg"))
+            }
             Self::Png => {
                 input.is_some()
                     || render
@@ -390,7 +418,8 @@ impl BindingResourceScope {
             Self::Ascii => "ASCII render",
             Self::Layout => "layout",
             Self::EdgeGeometry => "edge geometry",
-            Self::Svg => "SVG render",
+            Self::Svg | Self::SvgPlan => "SVG render",
+            Self::OutlinedSvg => "outlined SVG export",
             Self::Png => "PNG export",
             Self::Jpeg => "JPEG export",
             Self::Pdf => "PDF export",
@@ -438,11 +467,21 @@ fn is_render_limit(stable_id: &str) -> bool {
 }
 
 fn export_limit_output_ids(stable_id: &str) -> Option<&'static [&'static str]> {
-    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    ))]
     {
         merman::svg::export::export_resource_limit_output_ids(stable_id)
     }
-    #[cfg(not(any(feature = "png", feature = "jpeg", feature = "pdf")))]
+    #[cfg(not(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    )))]
     {
         let _ = stable_id;
         None
@@ -461,7 +500,12 @@ fn projected_export_metadata_does_not_expand_runtime_limits() {
         ("max_pdf_filter_image_pixels", cfg!(feature = "pdf")),
         (
             "max_svg_conversion_subroots",
-            cfg!(any(feature = "png", feature = "jpeg", feature = "pdf")),
+            cfg!(any(
+                feature = "png",
+                feature = "jpeg",
+                feature = "pdf",
+                feature = "outlined-svg"
+            )),
         ),
     ] {
         assert!(projection.limits.iter().any(|limit| limit.stable_id == id));

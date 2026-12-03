@@ -857,6 +857,7 @@ fn source_order_selects_the_first_error_within_each_options_phase() {
         BindingRequestOptions::Decoded(decoded),
         BindingResourceScope::Model,
         &DEFAULT_ARTIFACT_SNAPSHOT,
+        false,
     )
     .unwrap_err();
     assert_eq!(decoded, raw);
@@ -883,6 +884,7 @@ fn source_order_reaches_nested_analysis_validation() {
         BindingRequestOptions::Decoded(decoded),
         BindingResourceScope::Model,
         &DEFAULT_ARTIFACT_SNAPSHOT,
+        false,
     )
     .unwrap_err();
     assert_eq!(error, raw_error);
