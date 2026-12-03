@@ -3362,7 +3362,6 @@ test("async operations validate signal upfront with TypeError before transport e
   );
 
   const invalidSignals = [
-    null,
     {},
     new EventTarget(),
     { addEventListener() {}, removeEventListener() {} },
@@ -3440,6 +3439,7 @@ test("async operations validate signal upfront with TypeError before transport e
   assert.equal(added[0][0], "abort");
   assert.deepEqual(removed, added);
   assert.equal(await engine.renderSvg("flowchart TD\nD", { signal: undefined }), "<svg />");
+  assert.equal(await engine.renderSvg("flowchart TD\nD", { signal: null }), "<svg />");
   assert.equal(
     await engine.renderSvg("flowchart TD\nE", { signal: AbortSignal.timeout(100) }),
     "<svg />",

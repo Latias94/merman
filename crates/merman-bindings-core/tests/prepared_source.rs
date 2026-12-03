@@ -25,6 +25,35 @@ fn source_theme_precedence_only_checks_a_preset_appearance_when_selected() {
 }
 
 #[test]
+fn source_theme_precedence_validates_exported_documents_before_deferring_selection() {
+    let document =
+        serde_json::from_str::<serde_json::Value>(merman::theme::BuiltinPreset::Lacquer.json())
+            .unwrap();
+    let options = |document| {
+        serde_json::json!({
+            "theme": { "document": document, "appearance": "light", "precedence": "source" },
+        })
+        .to_string()
+    };
+    let engine = BindingEngine::new(options(document).as_bytes()).unwrap();
+    let source = b"---\nconfig:\n  theme: forest\n---\nflowchart LR\nA --> B";
+    assert_eq!(
+        engine.render_svg(source).unwrap(),
+        BindingEngine::new(b"").unwrap().render_svg(source).unwrap()
+    );
+    assert!(
+        engine
+            .render_svg(b"flowchart LR\nA --> B")
+            .unwrap_err()
+            .message()
+            .contains("does not have a light appearance")
+    );
+    let invalid = options(serde_json::json!({ "schema_version": 3, "extends": "lacquer" }));
+    let error = BindingEngine::new(invalid.as_bytes()).err().unwrap();
+    assert!(error.message().contains("theme.document.schema_version"));
+}
+
+#[test]
 fn retained_source_outputs_share_frozen_semantics_and_independent_controls() {
     let engine =
         BindingEngine::new(br#"{"site_config":{"flowchart":{"htmlLabels":false}}}"#).unwrap();

@@ -25,31 +25,30 @@ pub(crate) struct RenderArgs {
         feature = "svg",
         any(feature = "layout-shoal", feature = "diagram-kanban")
     ))]
-    #[arg(long, requires = "container_width", help_heading = "Layout viewport")]
+    #[arg(
+        long,
+        requires = "container_width",
+        help_heading = "Layout viewport",
+        hide_short_help = true
+    )]
     pub(crate) fit_width: bool,
 
     /// Replay an optional Shoal preview layout frame from a JSON file.
     #[cfg(feature = "layout-shoal")]
-    #[arg(long, value_name = "PATH", value_hint = ValueHint::FilePath, help_heading = "Render input and output")]
+    #[arg(long, value_name = "PATH", value_hint = ValueHint::FilePath, help_heading = "Render input and output", hide_short_help = true)]
     pub(crate) preview_frame_in: Option<PathBuf>,
 
     /// Write a captured Shoal preview layout frame to a new JSON file when available.
     #[cfg(feature = "layout-shoal")]
-    #[arg(long, value_name = "PATH", value_hint = ValueHint::FilePath, help_heading = "Render input and output")]
+    #[arg(long, value_name = "PATH", value_hint = ValueHint::FilePath, help_heading = "Render input and output", hide_short_help = true)]
     pub(crate) preview_frame_out: Option<PathBuf>,
 
-    /// Interpret the input as Mermaid source or an existing SVG document.
-    #[cfg(any(
-        feature = "png",
-        feature = "jpeg",
-        feature = "pdf",
-        feature = "outlined-svg"
-    ))]
+    /// Interpret the input as Mermaid source or an existing SVG document for PNG, JPEG, or PDF output.
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
     #[arg(
         long = "input-kind",
         value_enum,
-        help_heading = "Render input and output",
-        hide_short_help = true
+        help_heading = "Render input and output"
     )]
     pub(crate) input_kind: Option<RenderInputKind>,
 
@@ -61,6 +60,37 @@ pub(crate) struct RenderArgs {
 
     #[command(flatten)]
     pub(crate) operation: OperationCliArgs,
+}
+
+/// Keeps render help changes local to `render`, even for shared flattened arguments.
+pub(crate) fn configure_render_help(command: clap::Command) -> clap::Command {
+    let output = if cfg!(feature = "svg") {
+        "merman-cli render diagram.mmd -o diagram.svg"
+    } else {
+        "merman-cli render diagram.mmd -o diagram.txt"
+    };
+    let format = if cfg!(feature = "png") {
+        "merman-cli render diagram.mmd --format png --scale 2"
+    } else if cfg!(feature = "ascii") {
+        "merman-cli render diagram.mmd --format unicode -o -"
+    } else {
+        "merman-cli render diagram.mmd --svg-pipeline resvg-safe"
+    };
+    let examples = format!("EXAMPLES:\n  {output}\n  merman-cli render -\n  {format}");
+
+    let command = command.mut_args(|argument| match argument.get_long() {
+        Some(
+            "config-file" | "theme-precedence" | "font-family" | "font-file" | "font-dir"
+            | "font-measurement" | "font-system" | "jpeg-quality",
+        ) => argument.hide_short_help(true),
+        Some("svg-pipeline" | "native-math-fallback") => argument.hide_short_help(false),
+        _ => argument,
+    });
+    #[cfg(feature = "ascii")]
+    let command = command.after_long_help(format!(
+        "{examples}\n  merman-cli render diagram.mmd --format unicode --resource-limit max_ascii_layout_work_units=64000000\n  merman-cli render diagram.mmd --format unicode --resource-profile unbounded-for-trusted-input --operation-timeout-ms 30000\n\nASCII resource controls:\n  Increase a single limit with --resource-limit; it does not guarantee completion.\n  The unbounded profile removes all policy budgets, retaining hard guards.\n  The optional timeout is cooperative and independent of resource budgets.\n  No operation deadline is set unless --operation-timeout-ms is supplied."
+    ));
+    command.after_help(examples)
 }
 
 #[cfg(feature = "markdown")]
@@ -1091,12 +1121,7 @@ pub(crate) fn native_only_render_format(value: &str) -> Option<RenderFormatSpec>
     render_format_spec(value).filter(|format| matches!(format.feature, "ascii" | "jpeg"))
 }
 
-#[cfg(any(
-    feature = "png",
-    feature = "jpeg",
-    feature = "pdf",
-    feature = "outlined-svg"
-))]
+#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub(crate) enum RenderInputKind {
     Mermaid,

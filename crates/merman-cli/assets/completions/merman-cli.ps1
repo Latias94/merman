@@ -174,7 +174,7 @@ Register-ArgumentCompleter -Native -CommandName 'merman-cli' -ScriptBlock {
         'merman-cli;render' {
             [CompletionResult]::new('-o', '-o', [CompletionResultType]::ParameterName, 'Output file. Use `-` for stdout')
             [CompletionResult]::new('--output', '--output', [CompletionResultType]::ParameterName, 'Output file. Use `-` for stdout')
-            [CompletionResult]::new('--input-kind', '--input-kind', [CompletionResultType]::ParameterName, 'Interpret the input as Mermaid source or an existing SVG document')
+            [CompletionResult]::new('--input-kind', '--input-kind', [CompletionResultType]::ParameterName, 'Interpret the input as Mermaid source or an existing SVG document for PNG, JPEG, or PDF output')
             [CompletionResult]::new('-f', '-f', [CompletionResultType]::ParameterName, 'Output format. Defaults to the first compiled output format')
             [CompletionResult]::new('--format', '--format', [CompletionResultType]::ParameterName, 'Output format. Defaults to the first compiled output format')
             [CompletionResult]::new('--svg-pipeline', '--svg-pipeline', [CompletionResultType]::ParameterName, 'SVG consumer: parity (default), static for fixed markup, or resvg-safe for resvg/usvg')

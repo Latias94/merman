@@ -50,13 +50,9 @@ pub fn render_quadrantchart_svg(
     let use_max_width = use_max_width(effective_config);
 
     let mut out = BoundedSvgOutput::new(context.work_meter);
-    let root_bounds = root_svg::DiagramBounds::from_extents(
-        0.0,
-        0.0,
-        layout.width.max(1.0),
-        layout.height.max(1.0),
-        0.0,
-    );
+    let (min_y, max_y) = layout.viewport_y_extents();
+    let root_bounds =
+        root_svg::DiagramBounds::from_extents(0.0, min_y, layout.width.max(1.0), max_y, 0.0);
     let mut root_chrome = root_svg::RootChrome::new(diagram_id, "quadrantChart");
     root_chrome.aria_labelledby = aria_labelledby.as_deref();
     root_chrome.aria_describedby = aria_describedby.as_deref();

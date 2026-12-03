@@ -105,6 +105,9 @@ const FOREIGN_OBJECT_LABEL_ELEMENTS = new Set([
   "sup",
   "code",
   "pre",
+  "ul",
+  "ol",
+  "li",
 ]);
 
 const FOREIGN_OBJECT_INTERACTIVE_ATTRIBUTES = new Set([
@@ -330,7 +333,7 @@ function assertSafeElement(
   }
   if (inForeignObject) {
     if (!FOREIGN_OBJECT_LABEL_ELEMENTS.has(tagName)) {
-      throw new Error("Benchmark SVG contains unsupported foreignObject content.");
+      throw new Error(`Benchmark SVG contains unsupported foreignObject content: <${element.localName}>.`);
     }
     return;
   }

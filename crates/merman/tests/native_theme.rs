@@ -382,3 +382,29 @@ fn native_state_draws_depth_and_preserves_authored_node_paint() {
                 .is_some_and(|style| style.contains("fill:#123456 !important"))
     }));
 }
+#[cfg(all(feature = "svg", feature = "diagram-info"))]
+#[test]
+fn exported_theme_selects_an_appearance_only_when_it_applies() {
+    use merman::theme::{
+        Appearance, BuiltinPreset, ThemeCompiler, ThemePrecedence, ThemeSelection,
+    };
+    use merman::{OperationControl, RenderError, Renderer, SvgRequest};
+
+    let renderer = Renderer::new();
+    let source = "---\nconfig:\n  theme: forest\n---\ninfo\n";
+    let document = ThemeCompiler::new()
+        .parse_json(BuiltinPreset::Lacquer.json().as_bytes())
+        .unwrap();
+    let selection = ThemeSelection::document(document, Some(Appearance::Light))
+        .unwrap()
+        .with_precedence(ThemePrecedence::Source);
+    let request = SvgRequest::default().with_native_theme(selection);
+    let error = renderer
+        .render_svg_with("info\n", request.clone(), OperationControl::new())
+        .unwrap_err();
+    assert!(matches!(error, RenderError::Theme(err) if err.path() == Some("appearance")));
+    let skipped = renderer
+        .render_svg_with(source, request, OperationControl::new())
+        .unwrap();
+    assert_eq!(skipped.svg(), renderer.render_svg(source).unwrap().svg());
+}

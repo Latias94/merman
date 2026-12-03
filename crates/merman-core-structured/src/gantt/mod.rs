@@ -184,6 +184,8 @@ struct GanttDateIndex<'a> {
     literal_excluded: bool,
     canonical_lookup: bool,
     custom_format: Option<GanttCustomDateFormat<'a>>,
+    /// Sorted holidays on working weekdays, when all exceptions use civil dates.
+    canonical_holidays: Option<Vec<CivilDate>>,
 }
 
 struct GanttCustomDateFormat<'a> {
@@ -206,6 +208,7 @@ impl<'a> GanttDateIndex<'a> {
             literal_excluded: false,
             canonical_lookup: !db.includes.is_empty(),
             custom_format: None,
+            canonical_holidays: None,
         };
         let literal = format.literal();
         let mut include_max_bytes = 0;
@@ -245,11 +248,32 @@ impl<'a> GanttDateIndex<'a> {
                 });
             }
         }
+        if !index.literal_excluded
+            && index.includes.is_empty()
+            && index.excluded_weekdays != 0
+            && !index
+                .custom_format
+                .as_ref()
+                .is_some_and(|format| format.check_excludes)
+        {
+            let mut holidays = Vec::new();
+            for (offset, value) in index.excludes.iter().enumerate() {
+                if offset.is_multiple_of(GANTT_DATE_WORK_CHECK_INTERVAL) {
+                    control.checkpoint()?;
+                }
+                if let Some(date) = parse_canonical_date_key(value)
+                    && index.excluded_weekdays
+                        & weekday_mask_monday_based(date.weekday().number_from_monday())
+                        == 0
+                {
+                    holidays.push(date);
+                }
+            }
+            holidays.sort_unstable();
+            holidays.dedup();
+            index.canonical_holidays = Some(holidays);
+        }
         Ok(index)
-    }
-
-    fn weekdays_only(&self) -> bool {
-        !self.literal_excluded && self.includes.is_empty() && self.excludes.is_empty()
     }
 
     fn is_invalid_date(
@@ -269,14 +293,9 @@ impl<'a> GanttDateIndex<'a> {
         if weekday_excluded && self.includes.is_empty() {
             return Ok(true);
         }
-        let canonical = self.canonical_lookup.then(|| {
-            format!(
-                "{:04}-{:02}-{:02}",
-                civil.year(),
-                civil.month(),
-                civil.day()
-            )
-        });
+        let canonical = self
+            .canonical_lookup
+            .then(|| canonical_date_key(civil.date()));
         let contains_canonical =
             |dates: &HashSet<String>| canonical.as_ref().is_some_and(|date| dates.contains(date));
         if contains_canonical(&self.includes) {
@@ -298,6 +317,60 @@ impl<'a> GanttDateIndex<'a> {
     }
 }
 
+fn canonical_date_key(date: CivilDate) -> String {
+    format!("{:04}-{:02}-{:02}", date.year(), date.month(), date.day())
+}
+
+fn parse_canonical_date_key(value: &str) -> Option<CivilDate> {
+    let (year_month, day) = value.rsplit_once('-')?;
+    let (year, month) = year_month.rsplit_once('-')?;
+    let date = CivilDate::new(year.parse().ok()?, month.parse().ok()?, day.parse().ok()?)?;
+    (value == canonical_date_key(date)).then_some(date)
+}
+
+fn skip_whole_weeks(
+    start: OffsetDateTime,
+    end: OffsetDateTime,
+    date: CivilDate,
+    holidays: &[CivilDate],
+    working_days: i64,
+    runtime: &OperationContext,
+) -> Option<(OffsetDateTime, OffsetDateTime)> {
+    let remaining_days = end
+        .timestamp_millis()
+        .saturating_sub(start.timestamp_millis())
+        / MILLIS_PER_DAY;
+    let mut weeks = remaining_days / working_days;
+    if weeks == 0 {
+        return None;
+    }
+
+    // Each holiday can join two runs of excluded weekdays. Leave dense runs to the
+    // day-by-day path so the consecutive-exclusions guard still applies.
+    const MAX_SKIPPED_HOLIDAYS: usize = (MAX_CONSECUTIVE_EXCLUDED_DAYS - 6) / 7;
+    let first = holidays.partition_point(|holiday| *holiday < date);
+    if let Some(next) = holidays.get(first + MAX_SKIPPED_HOLIDAYS) {
+        weeks = weeks.min(next.days_since(date) / 7);
+    }
+    let holidays = &holidays[first..];
+    // The loop can resume with its previous-day state intact only after a working day.
+    while weeks > 0 {
+        let next_date = date.checked_add_days(weeks * 7)?;
+        let count = holidays.partition_point(|holiday| *holiday < next_date);
+        if holidays[..count]
+            .last()
+            .is_some_and(|holiday| next_date.days_since(*holiday) == 1)
+        {
+            weeks -= 1;
+            continue;
+        }
+        let start = add_days_local(start, weeks * 7, runtime)?;
+        let end = add_days_local(end, weeks * (7 - working_days) + count as i64, runtime)?;
+        return Some((start, end));
+    }
+    None
+}
+
 fn fix_task_dates(
     dates: &GanttDateIndex<'_>,
     mut start_time: OffsetDateTime,
@@ -317,36 +390,35 @@ fn fix_task_dates(
         .into());
     }
     let skip_weeks = excluded != 0 && runtime.local_time_zone().fixed_offset_minutes().is_some();
-    let excluded_days = i64::from(excluded.count_ones());
-    let working_days = 7 - excluded_days;
+    let working_days = 7 - i64::from(excluded.count_ones());
 
     let mut invalid = false;
     let mut render_end_time: Option<OffsetDateTime> = None;
     let mut consecutive_invalid_days = 0usize;
     while start_time <= end_time {
         work.charge_step()?;
-        let excluded_today = if dates.weekdays_only() {
-            let weekday = datetime_to_local_civil(start_time, runtime)
-                .weekday()
-                .number_from_monday();
+        let excluded_today = if let Some(holidays) = dates.canonical_holidays.as_deref() {
+            let local_date = datetime_to_local_civil(start_time, runtime).date();
+            let weekday = local_date.weekday().number_from_monday();
             let previous_weekday = if weekday == 1 { 7 } else { weekday - 1 };
-            if skip_weeks && !invalid && excluded & weekday_mask_monday_based(previous_weekday) == 0
+            if skip_weeks
+                && !invalid
+                && excluded & weekday_mask_monday_based(previous_weekday) == 0
+                && let Some((start, end)) = skip_whole_weeks(
+                    start_time,
+                    end_time,
+                    local_date,
+                    holidays,
+                    working_days,
+                    runtime,
+                )
             {
-                let remaining_days = end_time
-                    .timestamp_millis()
-                    .saturating_sub(start_time.timestamp_millis())
-                    / MILLIS_PER_DAY;
-                let weeks = remaining_days / working_days;
-                if weeks > 0
-                    && let Some(start) = add_days_local(start_time, weeks * 7, runtime)
-                    && let Some(end) = add_days_local(end_time, weeks * excluded_days, runtime)
-                {
-                    start_time = start;
-                    end_time = end;
-                    continue;
-                }
+                start_time = start;
+                end_time = end;
+                continue;
             }
             excluded & weekday_mask_monday_based(weekday) != 0
+                || holidays.binary_search(&local_date).is_ok()
         } else {
             dates.is_invalid_date(start_time, runtime, work)?
         };

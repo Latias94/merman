@@ -49,6 +49,27 @@ test("mountSafeBenchmarkSvg supports XML-prefixed SVG roots via image/svg+xml fa
   assert.equal(mounted[0], root);
 });
 
+test("mountSafeBenchmarkSvg admits HTML lists and reports unsupported label tags", () => {
+  const { host, mounted } = createFakeMountHost();
+  const label = (content: string) =>
+    `<svg xmlns="${SVG_NS}"><foreignObject><div xmlns="${HTML_NS}">${content}</div></foreignObject></svg>`;
+  const root = mountSafeBenchmarkSvg(
+    host,
+    label('<ul class="items"><li>First<ol><li>Nested</li></ol></li></ul>'),
+  ) as unknown as FakeElement;
+  assert.equal(root.querySelectorAll("li").length, 2);
+  assert.throws(
+    () => mountSafeBenchmarkSvg(host, label("<section>Unsupported</section>")),
+    /unsupported foreignObject content: <section>/,
+  );
+  assert.throws(
+    () => mountSafeBenchmarkSvg(host, label('<ul><li tabindex="0">Interactive</li></ul>')),
+    /interactive foreignObject attributes/,
+  );
+  assert.equal(mounted.length, 1);
+  assert.equal(mounted[0], root);
+});
+
 test("mountSafeBenchmarkSvg rejects active elements, handlers, unsafe URLs, and unsafe CSS before touching host", () => {
   const rejectedSvgs = [
     "<div>not svg</div>",

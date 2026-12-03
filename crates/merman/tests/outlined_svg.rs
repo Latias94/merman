@@ -6,7 +6,9 @@
 ))]
 
 use merman::svg::export::{NativeFontContext, OutlinedSvgOptions};
-use merman::svg::{RenderResourcePolicy, ResourceLimitId};
+use merman::svg::{
+    RenderResourcePolicy, ResourceLimitId, SvgPipeline, SvgPipelinePreset, SvgRenderOptions,
+};
 use merman::{
     OperationControl, OutlinedSvgRequest, RenderError, RenderOutput, RenderRequest, Renderer,
     SvgEnvironment, SvgRequest, TargetAdmissionReason, TargetAdmissionStatus,
@@ -48,11 +50,9 @@ fn outlined_svg_renderer_helpers_use_builder_defaults_and_request_overrides() {
     let control = OperationControl::new();
     let renderer = Renderer::builder()
         .with_default_layout(merman::LayoutBackend::Dagre)
-        .with_svg_environment(
-            SvgEnvironment::deterministic()
-                .with_native_font_context(cousine_context(&control))
-                .unwrap(),
-        )
+        .with_native_font_context(cousine_context(&control))
+        .unwrap()
+        .with_svg_pipeline(SvgPipeline::resvg_safe())
         .build()
         .unwrap();
     let output = renderer.render_outlined_svg(ISSUE_521_ER).unwrap();
@@ -61,8 +61,14 @@ fn outlined_svg_renderer_helpers_use_builder_defaults_and_request_overrides() {
     assert!(!output.svg().contains("<text"));
 
     let request = renderer.default_outlined_svg_request();
-    let mut svg = request.svg.clone();
-    svg.options.diagram_id = Some("inventory".into());
+    assert_eq!(
+        request.svg.pipeline.as_ref().unwrap().preset(),
+        SvgPipelinePreset::ResvgSafe
+    );
+    let svg = request.svg.clone().with_options(SvgRenderOptions {
+        diagram_id: Some("inventory".into()),
+        ..Default::default()
+    });
     let request = request.with_svg(svg).with_options(OutlinedSvgOptions {
         matte: Some("#123456".into()),
         ..Default::default()

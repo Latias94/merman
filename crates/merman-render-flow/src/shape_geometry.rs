@@ -36,12 +36,31 @@ pub(crate) use outline::rectangle_commands;
 #[serde(rename_all = "camelCase")]
 pub struct FlowchartShapeGeometry {
     pub id: String,
+    /// The allocated slot in diagram coordinates. `x` and `y` are its center.
     pub allocated: FlowchartShapeRect,
     pub boundary: Option<FlowchartShapeBoundary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decorations: Vec<FlowchartShapeDecoration>,
     pub label_bounds: Option<FlowchartShapeRect>,
     pub content_bounds: Option<FlowchartShapeRect>,
+}
+
+impl FlowchartShapeGeometry {
+    /// The allocated slot as a top-left rectangle in diagram coordinates.
+    pub fn allocated_bounds(&self) -> FlowchartShapeRect {
+        let FlowchartShapeRect {
+            x,
+            y,
+            width,
+            height,
+        } = self.allocated;
+        FlowchartShapeRect {
+            x: x - width / 2.0,
+            y: y - height / 2.0,
+            width,
+            height,
+        }
+    }
 }
 
 /// A top-left rectangle in node-local coordinates, except for the allocated slot.

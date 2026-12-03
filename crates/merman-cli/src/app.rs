@@ -296,16 +296,7 @@ fn cli_command_base() -> clap::Command {
             )
         });
     #[cfg(any(feature = "svg", feature = "ascii"))]
-    let command = command.mut_subcommand("render", |subcommand| {
-        let subcommand = subcommand.after_help(
-            "Examples:\n  merman-cli render diagram.mmd\n\nMore options: `merman-cli render --help` shows advanced renderer, resource, and security controls.",
-        );
-        #[cfg(feature = "ascii")]
-        let subcommand = subcommand.after_long_help(
-            "Examples:\n  merman-cli render diagram.mmd\n  merman-cli render diagram.mmd --format unicode --resource-limit max_ascii_layout_work_units=64000000\n  merman-cli render diagram.mmd --format unicode --resource-profile unbounded-for-trusted-input --operation-timeout-ms 30000\n\nASCII resource controls:\n  Increase a single limit with --resource-limit; it does not guarantee completion.\n  The unbounded profile removes all policy budgets, retaining hard guards.\n  The optional timeout is cooperative and independent of resource budgets.\n  No operation deadline is set unless --operation-timeout-ms is supplied.",
-        );
-        subcommand
-    });
+    let command = command.mut_subcommand("render", crate::cli::configure_render_help);
     #[cfg(feature = "markdown")]
     let command = command.mut_subcommand("batch", |subcommand| {
         subcommand.after_help(
@@ -1469,6 +1460,69 @@ mod tests {
         };
         assert_eq!(app.execute(), ExitCode::from(3));
         assert!(bytes(&stderr_bytes).contains("cwd unavailable"));
+    }
+
+    #[cfg(any(feature = "svg", feature = "ascii"))]
+    #[test]
+    fn render_short_help_lists_common_options_and_examples() {
+        fn has_flag(help: &str, flag: &str) -> bool {
+            help.lines().map(str::trim_start).any(|line| {
+                line.starts_with('-') && line.split_whitespace().take(2).any(|word| word == flag)
+            })
+        }
+
+        let help = |flag| {
+            let error = cli_command_base()
+                .try_get_matches_from(["merman-cli", "render", flag])
+                .unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::DisplayHelp);
+            error.to_string()
+        };
+        let short = help("-h");
+        let long = help("--help");
+        assert!(short.contains("[INPUT]"));
+        assert!(long.contains("EXAMPLES:\n") && long.contains("merman-cli render -"));
+        assert_eq!(
+            short.split_once("EXAMPLES:\n").unwrap().1.lines().count(),
+            3
+        );
+
+        let svg = cfg!(feature = "svg");
+        let raster = cfg!(any(feature = "png", feature = "jpeg"));
+        let outlines = cfg!(feature = "outlined-svg");
+        for (flag, enabled) in [
+            ("--output", true),
+            ("--format", true),
+            ("--input-kind", raster || cfg!(feature = "pdf")),
+            ("--theme", true),
+            ("--appearance", true),
+            ("--background", svg),
+            ("--svg-pipeline", svg),
+            ("--svg-outlines", outlines),
+            ("--native-math-fallback", svg),
+            ("--scale", raster),
+            ("--width", svg),
+            ("--height", svg),
+            ("--quiet", true),
+        ] {
+            assert_eq!(has_flag(&short, flag), enabled, "{flag}\n{short}");
+        }
+        for (flag, enabled) in [
+            ("--config-file", true),
+            ("--theme-precedence", true),
+            ("--math-renderer", svg),
+            ("--font-measurement", cfg!(feature = "native-fonts")),
+            ("--font-system", cfg!(feature = "native-fonts")),
+            (
+                "--fit-width",
+                svg && cfg!(any(feature = "layout-shoal", feature = "diagram-kanban")),
+            ),
+            ("--preview-frame-in", cfg!(feature = "layout-shoal")),
+            ("--preview-frame-out", cfg!(feature = "layout-shoal")),
+        ] {
+            assert!(!has_flag(&short, flag), "{flag}\n{short}");
+            assert_eq!(has_flag(&long, flag), enabled, "{flag}\n{long}");
+        }
     }
 
     #[cfg(all(

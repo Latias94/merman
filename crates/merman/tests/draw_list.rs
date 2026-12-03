@@ -79,6 +79,32 @@ mod scene {
         }
     }
 
+    #[cfg(all(feature = "diagram-flowchart", feature = "layout-dagre"))]
+    #[test]
+    fn flowchart_document_labels_keep_literal_ampersands_in_svg_and_draw_list() {
+        let source = flowchart(
+            "dagre",
+            r#"flowchart LR
+A@{ shape: doc, label: "R&D; owner" }
+B@{ shape: doc, label: "A & B" }
+A --> B"#,
+        );
+        let svg = Renderer::new()
+            .render_svg_with(&source, themed(), OperationControl::new())
+            .unwrap();
+        assert!(svg.svg().contains(">R&amp;D; owner</text>"));
+        assert!(svg.svg().contains(">A &amp; B</text>"));
+        let draw = compare_compact(&source, "flowchart");
+        for label in ["R&D; owner", "A & B"] {
+            assert!(
+                draw.groups()
+                    .iter()
+                    .flat_map(|group| &group.items)
+                    .any(|item| matches!(item, DrawItem::Text(text) if text.text == label))
+            );
+        }
+    }
+
     #[cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
     #[test]
     fn shoal_replays_caption_windows_and_surface_overlays() {

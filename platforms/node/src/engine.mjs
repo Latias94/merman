@@ -13,12 +13,12 @@ import {
   abortError,
   addJsonEnvelopeBytes,
   addJsonEnvelopeStringBytes,
-  assertOperationSignal,
   assertUtf8Field,
   decodeWireInvocationError,
   decodeWireResponse,
   encodeTransportJson,
   jsonStringFieldBytes,
+  normalizeOperationSignal,
   parseRuntimeCatalogJsonText,
   parseTransportJsonText,
   sameJsonValue,
@@ -244,8 +244,9 @@ export function encodeIconPacks(packs, maxEnvelopeBytes = ICON_PACK_MAX_ENVELOPE
       throw new TypeError(`iconPacks[${index}] must be an enumerable data property.`);
     }
     const pack = elementDescriptor.value;
+    const jsonCopyHint = "Pass a plain copy such as `{ json: pack.json }`.";
     if (!isPlainObject(pack)) {
-      throw new TypeError("iconPacks entries must contain an already loaded JSON string.");
+      throw new TypeError(`iconPacks[${index}] must be a plain object with a json string. ${jsonCopyHint}`);
     }
 
     let json;
@@ -260,7 +261,8 @@ export function encodeIconPacks(packs, maxEnvelopeBytes = ICON_PACK_MAX_ENVELOPE
       }
       const descriptor = Object.getOwnPropertyDescriptor(pack, key);
       if (!descriptor?.enumerable || !("value" in descriptor)) {
-        throw new TypeError(`iconPacks[${index}].${key} must be an enumerable data property.`);
+        const hint = key === "json" ? ` ${jsonCopyHint}` : "";
+        throw new TypeError(`iconPacks[${index}].${key} must be an enumerable data property.${hint}`);
       }
       if (key === "json") {
         json = descriptor.value;
@@ -495,9 +497,9 @@ export class MermanEngine {
 
   #execute(request, options = {}, includeMetadata, diagramId) {
     try {
-      const { signal, timeoutMs } = options;
+      const { timeoutMs } = options;
       this.#executor.assertOpen();
-      assertOperationSignal(signal);
+      const signal = normalizeOperationSignal(options.signal);
       const directSvg = this.#usesDirectSvg(request, includeMetadata);
       const prepared = prepareOperationRequest(request, { timeoutMs, directSvg });
       const { expectation } = prepared;

@@ -53,6 +53,104 @@ fn owned_draw_list_retains_only_visible_text_and_validated_geometry() {
     let meter = OperationWorkMeter::new(RenderResourcePolicy::default());
     let json = draw.to_json_bounded(&meter).unwrap();
     assert_eq!(json, serde_json::to_string(&draw).unwrap());
+    assert_eq!(DrawList::from_json(&json).unwrap(), draw);
+}
+
+#[test]
+fn owned_draw_list_rejects_other_schema_versions() {
+    let draw = with_sequence_paint(|scene| {
+        DrawList::from_paint_scene(
+            "sequence",
+            scene,
+            SceneEdgeLayers::default(),
+            &OperationWorkMeter::new(RenderResourcePolicy::default()),
+        )
+        .unwrap()
+    });
+    let mut json = serde_json::to_value(draw).unwrap();
+    for version in [0, super::draw_list::DRAW_LIST_SCHEMA_VERSION + 1] {
+        json["schemaVersion"] = version.into();
+        let error = DrawList::from_json(&json.to_string()).unwrap_err();
+        assert!(matches!(error, Error::Json(_)));
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("unsupported DrawList schemaVersion {version}"))
+        );
+        assert!(serde_json::from_value::<DrawList>(json.clone()).is_err());
+    }
+    json.as_object_mut().unwrap().remove("schemaVersion");
+    assert!(DrawList::from_json(&json.to_string()).is_err());
+}
+
+#[test]
+fn owned_draw_list_rejects_invalid_wire_geometry_and_resource_indices() {
+    let draw = with_sequence_paint(|scene| {
+        DrawList::from_paint_scene(
+            "sequence",
+            scene,
+            SceneEdgeLayers::default(),
+            &OperationWorkMeter::new(RenderResourcePolicy::default()),
+        )
+        .unwrap()
+    });
+    let valid = serde_json::to_value(draw).unwrap();
+    for (pointer, value, message) in [
+        ("/viewport/width", serde_json::json!(-1), "dimension"),
+        (
+            "/viewport/viewBox/height",
+            serde_json::json!(-1),
+            "dimension",
+        ),
+        (
+            "/groups/1/items/0/startMarker",
+            serde_json::json!(1),
+            "absent marker",
+        ),
+        (
+            "/groups/1/items/0/endMarker",
+            serde_json::json!(1),
+            "absent marker",
+        ),
+        (
+            "/edgeLayers/paths",
+            serde_json::json!([[{ "clip": 0, "color": { "red": 0, "green": 0, "blue": 0, "alpha": 1 } }]]),
+            "absent surface clip",
+        ),
+    ] {
+        let mut value_tree = valid.clone();
+        *value_tree.pointer_mut(pointer).unwrap() = value;
+        let json = value_tree.to_string();
+        assert!(
+            DrawList::from_json(&json)
+                .unwrap_err()
+                .to_string()
+                .contains(message)
+        );
+        assert!(
+            serde_json::from_str::<DrawList>(&json)
+                .unwrap_err()
+                .to_string()
+                .contains(message)
+        );
+    }
+
+    let mut value_tree = valid;
+    value_tree["viewport"]["viewBox"]["x"] = serde_json::json!(1e308);
+    value_tree["viewport"]["viewBox"]["width"] = serde_json::json!(1e308);
+    let json = value_tree.to_string();
+    assert!(
+        DrawList::from_json(&json)
+            .unwrap_err()
+            .to_string()
+            .contains("non-finite coordinate")
+    );
+    assert!(
+        serde_json::from_str::<DrawList>(&json)
+            .unwrap_err()
+            .to_string()
+            .contains("non-finite coordinate")
+    );
 }
 
 #[test]

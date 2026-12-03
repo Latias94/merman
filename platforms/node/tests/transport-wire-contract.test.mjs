@@ -13,11 +13,11 @@ import {
   MermanOperationError,
   NODE_TRANSPORT_FIELD_LIMITS,
   NODE_TRANSPORT_LIMITS,
-  assertOperationSignal,
   assertUtf8Field,
   decodeWireResponse,
   encodeTransportJson,
   jsonStringFieldBytes,
+  normalizeOperationSignal,
   parseTransportJsonText,
   snapshotTransportJsonValue,
 } from "../src/errors.mjs";
@@ -1466,33 +1466,46 @@ test("encodeIconPacks enforces exact escaped UTF-8 envelope bytes and rejects is
   assert.equal(stringify.mock.callCount(), 0);
 });
 
-test("assertOperationSignal accepts native, timeout, aborted, and cross-realm signals while rejecting EventTarget-like objects", () => {
+test("normalizeOperationSignal accepts absent, native and cross-realm signals", () => {
   const crossRealmSignal = vm.runInNewContext(
     "Object.assign(Object.create({ get aborted() { return false; } }), { addEventListener() {}, removeEventListener() {} })",
   );
   assert.equal(crossRealmSignal instanceof Object, false);
   assert.equal(Object.hasOwn(crossRealmSignal, "aborted"), false);
+  for (const absent of [undefined, null]) {
+    assert.equal(normalizeOperationSignal(absent), undefined);
+  }
   for (const validSignal of [
-    undefined,
     new AbortController().signal,
     AbortSignal.abort(),
     AbortSignal.timeout(100),
     crossRealmSignal,
   ]) {
-    assert.doesNotThrow(() => assertOperationSignal(validSignal));
+    assert.equal(normalizeOperationSignal(validSignal), validSignal);
   }
 
   for (const invalidSignal of [
     new EventTarget(),
     { addEventListener() {}, removeEventListener() {} },
     { aborted: true },
-    null,
     123,
   ]) {
     assert.throws(
-      () => assertOperationSignal(invalidSignal),
+      () => normalizeOperationSignal(invalidSignal),
       { name: "TypeError", message: /operation signal must be an AbortSignal/i },
     );
+  }
+});
+
+test("icon pack json diagnostics suggest a plain copy without invoking the getter", () => {
+  const getJson = () => assert.fail("admission read the json getter");
+  const ownGetter = Object.defineProperty({}, "json", { enumerable: true, get: getJson });
+  const inheritedGetter = Object.create(ownGetter);
+  for (const pack of [ownGetter, inheritedGetter]) {
+    assert.throws(() => encodeIconPacks([pack]), {
+      name: "TypeError",
+      message: /iconPacks\[0\].*\bjson\b.*\{ json: pack\.json \}/,
+    });
   }
 });
 

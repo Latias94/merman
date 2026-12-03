@@ -329,7 +329,10 @@ impl ResourceLimitExceeded {
             ("native_font_measurements", ResourceLimitCause::Ceiling) => {
                 "; simplify the diagram or increase NativeFontLimits::max_measurements via NativeFontOptions::with_limits before loading fonts; render resource profiles do not change this limit"
             }
-            _ => "",
+            (id, ResourceLimitCause::Ceiling) => {
+                merman_model::operation::resource_limit_recovery_hint(id)
+            }
+            (_, ResourceLimitCause::ArithmeticOverflow) => "",
         }
     }
 
@@ -796,6 +799,30 @@ impl SvgRequest {
         }
     }
 
+    /// Selects the SVG generation and postprocessing pipeline for this request.
+    pub fn with_pipeline(mut self, pipeline: SvgPipeline) -> Self {
+        self.pipeline = Some(pipeline);
+        self
+    }
+
+    /// Replaces the environment, including its theme, background, and host services.
+    pub fn with_environment(mut self, environment: SvgEnvironment) -> Self {
+        self.environment = environment;
+        self
+    }
+
+    /// Sets the layout and viewport options.
+    pub fn with_layout(mut self, layout: LayoutOptions) -> Self {
+        self.layout = layout;
+        self
+    }
+
+    /// Sets the SVG rendering options.
+    pub fn with_options(mut self, options: SvgRenderOptions) -> Self {
+        self.options = options;
+        self
+    }
+
     /// Selects the producer for standalone SVG. Layout-only targets do not emit SVG.
     ///
     /// The native compact profile requires an enabled renderer for the diagram. It does not
@@ -938,24 +965,69 @@ impl AsciiRequest {
 }
 
 #[cfg(feature = "png")]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct PngRequest {
     pub svg: SvgRequest,
     pub options: merman_export::RasterOptions,
 }
 
+#[cfg(feature = "png")]
+impl PngRequest {
+    /// Sets the layout and SVG generation request.
+    pub fn with_svg(mut self, svg: SvgRequest) -> Self {
+        self.svg = svg;
+        self
+    }
+
+    /// Sets the raster export options.
+    pub fn with_options(mut self, options: merman_export::RasterOptions) -> Self {
+        self.options = options;
+        self
+    }
+}
+
 #[cfg(feature = "jpeg")]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct JpegRequest {
     pub svg: SvgRequest,
     pub options: merman_export::RasterOptions,
 }
 
+#[cfg(feature = "jpeg")]
+impl JpegRequest {
+    /// Sets the layout and SVG generation request.
+    pub fn with_svg(mut self, svg: SvgRequest) -> Self {
+        self.svg = svg;
+        self
+    }
+
+    /// Sets the raster export options.
+    pub fn with_options(mut self, options: merman_export::RasterOptions) -> Self {
+        self.options = options;
+        self
+    }
+}
+
 #[cfg(feature = "pdf")]
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct PdfRequest {
     pub svg: SvgRequest,
     pub options: merman_export::PdfOptions,
+}
+
+#[cfg(feature = "pdf")]
+impl PdfRequest {
+    /// Sets the layout and SVG generation request.
+    pub fn with_svg(mut self, svg: SvgRequest) -> Self {
+        self.svg = svg;
+        self
+    }
+
+    /// Sets the page and PDF export options.
+    pub fn with_options(mut self, options: merman_export::PdfOptions) -> Self {
+        self.options = options;
+        self
+    }
 }
 
 #[cfg(feature = "outlined-svg")]

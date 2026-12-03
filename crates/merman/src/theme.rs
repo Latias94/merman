@@ -176,10 +176,18 @@ pub struct ThemeSelection {
 #[derive(Clone, Debug)]
 enum ThemeInput {
     Preset(BuiltinPreset, Option<Appearance>),
+    Document(Arc<DeferredThemeDocument>),
     Compiled {
         preset: Option<BuiltinPreset>,
         theme: Arc<ResolvedThemeV2>,
     },
+}
+
+#[derive(Debug)]
+struct DeferredThemeDocument {
+    document: ThemeDocumentV2,
+    appearance: Option<Appearance>,
+    resolved: OnceLock<Result<Arc<ResolvedThemeV2>, ThemeError>>,
 }
 
 impl ThemeSelection {
@@ -203,6 +211,23 @@ impl ThemeSelection {
                 preset: Some(preset),
                 theme,
             },
+            precedence: ThemePrecedence::Host,
+            background: None,
+        })
+    }
+
+    /// Validates a design and resolves its appearance on first use, after precedence is applied.
+    pub fn document(
+        document: ThemeDocumentV2,
+        appearance: Option<Appearance>,
+    ) -> Result<Self, ThemeError> {
+        ThemeCompiler::new().validate_document(&document)?;
+        Ok(Self {
+            input: ThemeInput::Document(Arc::new(DeferredThemeDocument {
+                document,
+                appearance,
+                resolved: OnceLock::new(),
+            })),
             precedence: ThemePrecedence::Host,
             background: None,
         })
@@ -249,6 +274,10 @@ impl ThemeSelection {
             ThemeInput::Preset(preset, appearance) => {
                 ThemeCompiler::new().compile_preset(*preset, *appearance)?
             }
+            ThemeInput::Document(input) => input
+                .resolved
+                .get_or_init(|| ThemeCompiler::new().compile(&input.document, input.appearance))
+                .clone()?,
             ThemeInput::Compiled { theme, .. } => Arc::clone(theme),
         }))
     }
@@ -268,6 +297,7 @@ impl ThemeSelection {
                 mode: ThemeMode::MermanNative,
                 preset_id: match self.input {
                     ThemeInput::Preset(preset, _) => Some(preset),
+                    ThemeInput::Document(_) => None,
                     ThemeInput::Compiled { preset, .. } => preset,
                 },
                 appearance: Some(resolved.appearance()),

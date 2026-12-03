@@ -175,6 +175,121 @@ fn gantt_date_adjustment_preserves_partial_weeks_and_explicit_exceptions() {
 }
 
 #[test]
+fn gantt_fast_skips_weekday_holidays_once_and_ignores_weekend_overlap() {
+    let runtime = runtime_in(LocalTimeZone::fixed(8 * 60).unwrap());
+    let control = OperationControl::new();
+    let base = parse_js_date_fallback("2026-12-21T13:45:00", &runtime).unwrap();
+    for weekend in ["friday", "saturday"] {
+        let mut db = GanttDb::default();
+        db.set_date_format("YYYY-MM-DD");
+        db.set_weekend(weekend);
+        db.set_excludes(
+            "weekends, 2026-12-25, 2026-12-25, 2026-12-26, 2026-12-28",
+            &control,
+        )
+        .unwrap();
+        let format = compile_format(&db.date_format);
+        let dates = GanttDateIndex::new(&db, &format, &control).unwrap();
+        for offset in 0..7 {
+            let start = add_days_local(base, offset, &runtime).unwrap();
+            for duration in [0, 4, 5, 6, 9, 10, 100] {
+                let end = add_days_local(start, duration, &runtime).unwrap();
+                let mut work = GanttDateWork {
+                    control: &control,
+                    steps: 0,
+                };
+                let actual = fix_task_dates(&dates, start, end, &runtime, &mut work).unwrap();
+                assert_eq!(
+                    actual,
+                    adjust_one_day_at_a_time(&db, start, end, &runtime),
+                    "{weekend}, offset {offset}, duration {duration}"
+                );
+                assert!(work.steps < 30, "{} steps for {duration} days", work.steps);
+            }
+        }
+    }
+}
+
+#[test]
+fn gantt_weekend_skipping_with_a_holiday_stays_below_the_date_work_ceiling() {
+    let runtime = runtime();
+    let control = OperationControl::new();
+    let start = parse_js_date_fallback("2026-12-21", &runtime).unwrap();
+    let end = add_days_local(start, MAX_GANTT_DATE_WORK as i64 + 4, &runtime).unwrap();
+    let mut db = GanttDb::default();
+    db.set_date_format("YYYY-MM-DD");
+    db.set_excludes("weekends, 2026-12-25", &control).unwrap();
+    let format = compile_format(&db.date_format);
+    let dates = GanttDateIndex::new(&db, &format, &control).unwrap();
+    let mut work = GanttDateWork {
+        control: &control,
+        steps: 0,
+    };
+    let (end, _) = fix_task_dates(&dates, start, end, &runtime, &mut work).unwrap();
+    assert_eq!(end, add_days_local(start, 1_400_007, &runtime).unwrap());
+    assert!(work.steps < 20, "{} steps", work.steps);
+}
+
+#[test]
+fn gantt_week_jump_shortens_when_a_holiday_precedes_the_landing() {
+    let runtime = runtime();
+    let control = OperationControl::new();
+    let start = parse_js_date_fallback("2026-05-06", &runtime).unwrap();
+    let duration = 200_000;
+    let holiday = canonical_date_key(
+        start
+            .local_datetime()
+            .date()
+            .checked_add_days(duration * 7 - 1)
+            .unwrap(),
+    );
+    let mut db = GanttDb::default();
+    db.set_date_format("YYYY-MM-DD");
+    db.set_excludes(
+        &format!("monday, wednesday, thursday, friday, saturday, sunday, {holiday}"),
+        &control,
+    )
+    .unwrap();
+    let format = compile_format(&db.date_format);
+    let dates = GanttDateIndex::new(&db, &format, &control).unwrap();
+    let mut work = GanttDateWork {
+        control: &control,
+        steps: 0,
+    };
+    let end = add_days_local(start, duration, &runtime).unwrap();
+    let (adjusted_end, _) = fix_task_dates(&dates, start, end, &runtime, &mut work).unwrap();
+    assert_eq!(
+        adjusted_end,
+        add_days_local(start, duration * 7 + 13, &runtime).unwrap()
+    );
+    assert!(work.steps < 30, "{} steps", work.steps);
+}
+
+#[test]
+fn gantt_week_skipping_preserves_the_consecutive_exclusions_limit() {
+    let runtime = runtime();
+    let control = OperationControl::new();
+    let start = parse_js_date_fallback("2026-12-21", &runtime).unwrap();
+    let mut db = GanttDb::default();
+    db.set_date_format("YYYY-MM-DD");
+    db.set_excludes("weekends", &control).unwrap();
+    let date = start.local_datetime().date();
+    db.excludes
+        .extend((7..=400).map(|offset| canonical_date_key(date.checked_add_days(offset).unwrap())));
+    let format = compile_format(&db.date_format);
+    let dates = GanttDateIndex::new(&db, &format, &control).unwrap();
+    let mut work = GanttDateWork {
+        control: &control,
+        steps: 0,
+    };
+    let end = add_days_local(start, 1000, &runtime).unwrap();
+    assert!(
+        matches!(fix_task_dates(&dates, start, end, &runtime, &mut work),
+        Err(GanttTaskError::Source(issue)) if issue.message.contains("no includable date found"))
+    );
+}
+
+#[test]
 fn gantt_date_index_matches_custom_and_canonical_keys_with_includes_precedence() {
     let runtime = runtime();
     let mut db = GanttDb::default();
@@ -373,6 +488,11 @@ fn gantt_tasks_share_the_date_adjustment_budget() {
         matches!(&error, OperationLedgerError::ResourceLimitExceeded(details)
         if details.id == GANTT_DATE_WORK_LIMIT_ID && details.consumed == MAX_GANTT_DATE_WORK as u64)
     );
+    assert!(
+        error
+            .to_string()
+            .contains("Shorten task durations or split the schedule")
+    );
     work.control.cancel();
     assert_eq!(
         work.control
@@ -452,7 +572,7 @@ fn gantt_weekday_only_index_skips_formatting_and_preserves_first_seen_order() {
     assert_eq!(db.excludes, ["friday", "monday", "tuesday"]);
     let format = compile_format("MM/DD");
     let dates = GanttDateIndex::new(&db, &format, &control).unwrap();
-    assert!(dates.weekdays_only());
+    assert_eq!(dates.canonical_holidays.as_deref(), Some([].as_slice()));
     assert!(dates.custom_format.is_none() && !dates.canonical_lookup);
 
     db.set_includes("2024-02-21, A,2024-02-21", &control)

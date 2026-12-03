@@ -2,7 +2,7 @@ use crate::cli::NativeThemeCliArgs;
 use crate::error::CliError;
 use crate::input::{InputLimit, InputReadError};
 use crate::invocation::ResolvedInput;
-use merman::theme::{BuiltinPreset, ThemeCompiler, ThemeError, ThemeSelection};
+use merman::theme::{BuiltinPreset, ThemeCompiler, ThemeError, ThemePrecedence, ThemeSelection};
 use merman::{OperationControl, OperationPhase};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -98,20 +98,24 @@ pub(crate) fn prepare(
         Some(ThemeInput::Document(input)) => {
             let compiler = ThemeCompiler::new();
             let bytes = read_document(input.file(), stdin, &compiler, control)?;
-            let resolved = compiler
-                .compile_json(&bytes, args.appearance)
-                .map_err(|error| {
-                    CliError::InvalidInput(format!(
-                        "invalid theme document {}",
-                        format_error(&error)
-                    ))
-                })?;
-            ThemeSelection::compiled(resolved)
+            compiler
+                .parse_json(&bytes)
+                .and_then(|document| match args.theme_precedence {
+                    ThemePrecedence::Host => compiler
+                        .compile(&document, args.appearance)
+                        .map(ThemeSelection::compiled),
+                    ThemePrecedence::Source => ThemeSelection::document(document, args.appearance),
+                })
+                .map_err(invalid_document)?
         }
         Some(ThemeInput::Mermaid(_)) | None => return Ok(None),
     };
     crate::operation::checkpoint(control, OperationPhase::Admission)?;
     Ok(Some(theme.with_precedence(args.theme_precedence)))
+}
+
+fn invalid_document(error: ThemeError) -> CliError {
+    CliError::InvalidInput(format!("invalid theme document {}", format_error(&error)))
 }
 
 fn read_document(
@@ -255,12 +259,7 @@ pub(crate) fn check(args: ResolvedThemeCheck, context: &mut RunContext) -> Resul
             )?;
             return Ok(2);
         }
-        Err(error) => {
-            return Err(CliError::InvalidInput(format!(
-                "invalid theme document {}",
-                format_error(&error)
-            )));
-        }
+        Err(error) => return Err(invalid_document(error)),
     };
     #[derive(Serialize)]
     struct AppearanceDetails<'a> {
@@ -296,6 +295,9 @@ pub(crate) fn check(args: ResolvedThemeCheck, context: &mut RunContext) -> Resul
         })
         .collect::<Vec<_>>();
     let all_appearances_ok = reports.iter().all(|report| report.ok);
+    let no_default_notice = primary.is_none().then_some(
+        "Notice: This theme omits default_appearance. Pass --appearance <name> when rendering, or set default_appearance in the JSON.",
+    );
     if args.json {
         #[derive(Serialize)]
         struct CheckResult<'a> {
@@ -319,6 +321,9 @@ pub(crate) fn check(args: ResolvedThemeCheck, context: &mut RunContext) -> Resul
             true,
             &context.stdout,
         )?;
+        if let Some(notice) = no_default_notice {
+            crate::diagnostics::DiagnosticSink::new(false, &context.stderr).info(notice);
+        }
     } else {
         let mut output = String::new();
         for (index, report) in reports.iter().enumerate() {
@@ -345,6 +350,9 @@ pub(crate) fn check(args: ResolvedThemeCheck, context: &mut RunContext) -> Resul
             for notice in report.details.notices {
                 let _ = writeln!(output, "Warning: {}", format_notice(notice));
             }
+        }
+        if let Some(notice) = no_default_notice {
+            let _ = writeln!(output, "\n{notice}");
         }
         crate::io::write_stdout(output.as_bytes(), &context.stdout)?;
     }

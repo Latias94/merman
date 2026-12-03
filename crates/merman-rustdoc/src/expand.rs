@@ -1,4 +1,4 @@
-use proc_macro2::TokenStream;
+use proc_macro2::{TokenStream, TokenTree};
 use quote::quote;
 use syn::{
     Attribute, Expr, ExprLit, Fields, ForeignItem, ImplItem, Item, Lit, LitStr, Meta, TraitItem,
@@ -272,8 +272,7 @@ fn rewrite_attrs(attrs: &mut Vec<Attribute>, context: &mut Expansion<'_>) -> Res
             }
             documents.extend(deferred.documents);
         } else {
-            // Rust owns conditional expansion. A cfg_attr may emit docs (even through
-            // another cfg_attr), so keep it between the original literal groups.
+            // Keep potential conditional doc text between the original literal groups.
             if may_emit_doc_text(&attr) {
                 flush_documents(
                     &mut documents,
@@ -300,8 +299,31 @@ fn rewrite_attrs(attrs: &mut Vec<Attribute>, context: &mut Expansion<'_>) -> Res
 }
 
 fn may_emit_doc_text(attr: &Attribute) -> bool {
-    (attr.path().is_ident("doc") && matches!(&attr.meta, Meta::NameValue(_)))
-        || attr.path().is_ident("cfg_attr")
+    fn emits_doc_text(meta: &Meta) -> bool {
+        if !meta.path().is_ident("cfg_attr") {
+            return meta.path().is_ident("doc") && matches!(meta, Meta::NameValue(_));
+        }
+        let Meta::List(list) = meta else {
+            return true;
+        };
+        list.parse_args_with(|input: ParseStream<'_>| {
+            if !matches!(input.parse::<TokenTree>()?, TokenTree::Ident(_)) {
+                return Ok(true);
+            }
+            while !input.is_empty() && !input.peek(Token![,]) {
+                input.parse::<TokenTree>()?;
+            }
+            if input.is_empty() {
+                return Ok(false);
+            }
+            input.parse::<Token![,]>()?;
+            let items = input.parse_terminated(Meta::parse, Token![,])?;
+            Ok(items.iter().any(emits_doc_text))
+        })
+        .unwrap_or(true)
+    }
+
+    emits_doc_text(&attr.meta)
 }
 
 fn deferred_doc(attr: &Attribute, helper: &syn::Path) -> Result<Option<DeferredDoc>> {

@@ -76,8 +76,12 @@ test("parent session validates SVG then projects immutable evidence without SVG"
   const warmRequest = await harness.nextRequest();
   sequence = sendProgress(harness, warmRequest, WARM_PROGRESS, sequence);
   sequence += 1;
-  harness.respond(successResponse(warmRequest, warmTrace(), sequence));
-  assert.equal((await warm).type, "benchmark-sample-success");
+  const listSvg = '<svg xmlns="http://www.w3.org/2000/svg"><foreignObject><div xmlns="http://www.w3.org/1999/xhtml"><ul><li>One</li></ul><ol><li>Two</li></ol></div></foreignObject></svg>';
+  harness.respond(successResponse(warmRequest, warmTrace(), sequence, listSvg));
+  const warmResult = await warm;
+  assert.equal(warmResult.type, "benchmark-sample-success");
+  assert.equal(warmResult.svgBytes, Buffer.byteLength(listSvg));
+  assert.equal("svg" in warmResult, false);
   assert.equal(harness.pendingTimers.size, 1);
 
   session.dispose();

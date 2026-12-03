@@ -378,7 +378,7 @@ export interface RenderSvgOptions {
    * carrying canonical cancellation details once transport admission or a renderer checkpoint
    * observes the request.
    */
-  signal?: AbortSignal;
+  signal?: AbortSignal | null;
   /**
    * Relative monotonic deadline in milliseconds, starting when the Rust transport admits the
    * operation. Values must be integers from 0 through 4,294,967,295.

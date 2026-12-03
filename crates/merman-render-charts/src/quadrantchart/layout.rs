@@ -459,7 +459,7 @@ pub fn layout_quadrantchart_diagram_typed(
         );
         let (label_y, label_baseline) =
             if cfg.point_labels_follow_radius && y.is_finite() && binding.radius.is_finite() {
-                let offset = extent + cfg.point_text_padding.max(0.0);
+                let offset = extent + cfg.point_text_padding;
                 let below = y + offset;
                 let above = y - offset;
                 if below + cfg.point_label_font_size > chart_height - x_axis_space_bottom
@@ -551,6 +551,36 @@ pub fn layout_quadrantchart_diagram_typed(
     })
 }
 
+impl QuadrantChartDiagramLayout {
+    pub(super) fn viewport_y_extents(&self) -> (f64, f64) {
+        let height = self.height.max(1.0);
+        let mut min_y: f64 = 0.0;
+        let mut max_y = height;
+        for point in &self.points {
+            let label = &point.text;
+            if label.text.is_empty() || !label.x.is_finite() || !label.y.is_finite() {
+                continue;
+            }
+            if label.y < 0.0 {
+                let ascent = if label.horizontal_pos == "bottom" {
+                    label.font_size
+                } else {
+                    0.0
+                };
+                min_y = min_y.min(label.y - ascent);
+            } else if label.y > height {
+                let descent = if label.horizontal_pos == "top" {
+                    label.font_size
+                } else {
+                    0.0
+                };
+                max_y = max_y.max(label.y + descent);
+            }
+        }
+        (min_y, max_y)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -586,6 +616,32 @@ mod tests {
             }],
             classes: Default::default(),
         }
+    }
+
+    #[test]
+    fn quadrantchart_point_text_padding_is_signed_and_checks_the_resulting_position() {
+        let model = chart_point();
+        let config = json!({ "quadrantChart": { "pointTextPadding": -12 } });
+        let mut settings = QuadrantChartLayoutSettings::from_effective_config(&config);
+        let theme = QuadrantChartCssBinding::resolve(&config);
+        for follow_radius in [false, true] {
+            settings.point_labels_follow_radius = follow_radius;
+            let layout =
+                layout_quadrantchart_diagram_typed(&model, None, &settings, &theme, None).unwrap();
+            let point = &layout.points[0];
+            let radius = if follow_radius { point.radius } else { 0.0 };
+            assert_eq!(point.text.y, point.y + (radius - 12.0));
+        }
+        for padding in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            settings.point_text_padding = padding;
+            let error = layout_quadrantchart_diagram_typed(&model, None, &settings, &theme, None)
+                .unwrap_err();
+            assert!(error.to_string().contains("pointTextPadding"));
+        }
+        settings.point_text_padding = -1e39;
+        let error =
+            layout_quadrantchart_diagram_typed(&model, None, &settings, &theme, None).unwrap_err();
+        assert!(error.to_string().contains("point position"));
     }
 
     #[test]

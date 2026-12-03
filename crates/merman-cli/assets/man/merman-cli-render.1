@@ -23,7 +23,7 @@ Input Mermaid file. Use `\-` for stdin
 Output file. Use `\-` for stdout
 .TP
 \fB\-\-input\-kind\fR \fI<INPUT_KIND>\fR
-Interpret the input as Mermaid source or an existing SVG document
+Interpret the input as Mermaid source or an existing SVG document for PNG, JPEG, or PDF output
 .sp
 \fIPossible values:\fR
 .RS 14
@@ -469,8 +469,10 @@ Cancel the complete command operation after this many milliseconds.
 
 The deadline starts before input acquisition and covers generation, rendering, and publication. Omit this option for no deadline. Zero cancels at the first cooperative checkpoint. Resource budgets are independent; an unbounded resource profile does not disable this deadline. Blocking backend calls return to a checkpoint before cancellation.
 .SH EXTRA
-Examples:
-  merman\-cli render diagram.mmd
+EXAMPLES:
+  merman\-cli render diagram.mmd \-o diagram.svg
+  merman\-cli render \-
+  merman\-cli render diagram.mmd \-\-format png \-\-scale 2
   merman\-cli render diagram.mmd \-\-format unicode \-\-resource\-limit max_ascii_layout_work_units=64000000
   merman\-cli render diagram.mmd \-\-format unicode \-\-resource\-profile unbounded\-for\-trusted\-input \-\-operation\-timeout\-ms 30000
 

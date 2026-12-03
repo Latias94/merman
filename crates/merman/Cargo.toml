@@ -550,6 +550,18 @@ name = "render_png"
 required-features = ["diagram-flowchart", "layout-dagre", "png", "system-fonts"]
 
 [[example]]
+name = "render_outlined_svg"
+required-features = ["diagram-flowchart", "layout-dagre", "outlined-svg", "bundled-fonts"]
+
+[[example]]
+name = "export_draw_list"
+required-features = ["diagram-sequence", "native-compact"]
+
+[[example]]
+name = "render_pdf"
+required-features = ["diagram-sequence", "pdf", "bundled-fonts"]
+
+[[example]]
 name = "render_terminal"
 required-features = ["ascii"]
 

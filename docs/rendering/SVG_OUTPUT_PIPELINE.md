@@ -1,5 +1,12 @@
 # SVG Output Pipeline
 
+| Output | Choose it for | Label behavior |
+| --- | --- | --- |
+| `parity` (default) | Browsers and WebViews that render Mermaid HTML labels | Preserves `<foreignObject>` and Mermaid CSS. |
+| `readable` | Consumers that skip HTML labels but can display SVG text | Adds text overlays. Browsers that paint both layers may show duplicate text. |
+| `resvg-safe` / `static` | Use `resvg-safe` for resvg/usvg and `static` for fixed Mermaid markup. | `resvg-safe` converts HTML labels and validates local resources. `static` trims unused generated palette rules and retains the label markup. |
+| Outlined SVG (`--svg-outlines`) | Image tags, wikis, and viewers without the source fonts | Converts glyphs to paths or embedded bitmap strikes. Fonts are needed at render time and labels are no longer selectable. |
+
 `merman` has distinct SVG output contracts:
 
 - A default typed `RenderTarget::Svg` request returns Mermaid-parity SVG.
@@ -54,7 +61,7 @@ font resolution and portability evidence. Outlined labels cannot be selected as 
 
 ```rust
 use merman::svg::export::{NativeFontContext, OutlinedSvgOptions};
-use merman::{LayoutBackend, OperationControl, Renderer, SvgEnvironment};
+use merman::{LayoutBackend, OperationControl, Renderer};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let control = OperationControl::new();
@@ -62,7 +69,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let fonts = NativeFontContext::from_font_bytes([font_bytes], Default::default(), &control)?;
     let renderer = Renderer::builder()
         .with_default_layout(LayoutBackend::Dagre)
-        .with_svg_environment(SvgEnvironment::deterministic().with_native_font_context(fonts)?)
+        .with_native_font_context(fonts)?
         .build()?;
     let request = renderer.default_outlined_svg_request().with_options(OutlinedSvgOptions {
         matte: Some("white".to_owned()),

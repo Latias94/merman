@@ -20,6 +20,60 @@ test("VS Code SVG safety policy is generated from the Web canonical policy", asy
   await assertGeneratedSvgSafetyPolicyCurrent();
 });
 
+test("foreignObject admits list labels with inert attributes", () => {
+  const label = (content) => `<svg><foreignObject>${content}</foreignObject></svg>`;
+  for (const validate of validators) {
+    assert.doesNotThrow(() => validate(label('<ul class="label"><li>One<ol start="2"><li>Two</li></ol></li></ul>'), "test"));
+    for (const tag of ["ul", "ol", "li"]) {
+      assert.throws(() => validate(label(`<${tag} tabindex="0">One</${tag}>`), "test"), /interactive foreignObject attributes/);
+    }
+  }
+});
+
+test("viewport offsets are checked on the element or with overlapping CSS selectors", () => {
+  const accepted = [
+    '<svg><g style="position:absolute"/><g style="position:relative;top:2px"/></svg>',
+    '<svg><foreignObject><div style="position:absolute"></div><div style="position:relative;top:2px"></div></foreignObject></svg>',
+    '<svg><style>#a{position:absolute}@media all{#b{position:relative;top:2px}}</style><g id="a"/><g id="b"/></svg>',
+    '<svg><style>svg > g{position:absolute}text{position:relative;top:2px}</style><g/><text>label</text></svg>',
+    '<svg><style>.tooltip{position:absolute}</style><g class="label" style="position:relative;top:2px"/></svg>',
+    '<svg><g id="a" style="position:absolute"/><g id="b"/><style>#b{position:relative;top:2px}</style></svg>',
+    '<svg><style>span:hover{position:absolute}div.note{position:relative;top:2px}</style></svg>',
+    '<svg><style>#a:is(.one, .two), span[data-note="x,y"]{position:absolute}div#b{top:2px}</style></svg>',
+  ];
+  const rejected = [
+    '<svg><g style="position:absolute;top:2px"/></svg>',
+    '<svg><g class="tooltip active" style="top:2px"/><style>.tooltip{position:absolute}</style></svg>',
+    '<svg><style>.label{position:absolute}</style><foreignObject><div class="&#108;abel" style="top:2px"></div></foreignObject></svg>',
+    '<svg><style>g{position:absolute}@media all{#label{top:2px}}</style><g id="label"/></svg>',
+    '<svg><style>#a,#b{position:absolute}</style><style>#b{top:2px}</style><g id="b"/></svg>',
+    '<svg style="position:absolute"><g style="position:inherit;top:2px"/></svg>',
+    '<svg><style>#a:is(.one, .two), span[data-note="x,y"]{position:absolute}span{top:2px}</style></svg>',
+    '<svg><style>span:hover, :hover{position:absolute}div.note{top:2px}</style></svg>',
+  ];
+  for (const validate of validators) {
+    for (const svg of accepted) assert.doesNotThrow(() => validate(svg, "test"), svg);
+    for (const svg of rejected) assert.throws(() => validate(svg, "test"), /viewport-escaping CSS/, svg);
+  }
+});
+
+test("CSS selector registration is shared by nested rule groups and bounded across rules", () => {
+  const selectors = Array.from({ length: 192 }, (_, index) => `span.s${index}`).join(",");
+  const groups = "@media all{position:absolute}".repeat(100);
+  for (const validate of validators) {
+    assert.doesNotThrow(() => validate(`<svg><style>${selectors}{${groups}}div{top:2px}</style></svg>`, "test"));
+    assert.throws(
+      () => validate('<svg><style>span{@media all{position:absolute}@supports (display:block){top:2px}}</style></svg>', "test"),
+      /viewport-escaping CSS/,
+    );
+    const manySelectors = Array.from({ length: 16_385 }, (_, index) => `.s${index}`).join(",");
+    assert.throws(
+      () => validate(`<svg><style>${manySelectors}{position:absolute}</style></svg>`, "test"),
+      /CSS selector registration limit/,
+    );
+  }
+});
+
 test("SVG admission accepts shared comments and refuses divergent comment boundaries", () => {
   for (const validate of validators) {
     assert.doesNotThrow(() =>

@@ -1,7 +1,32 @@
 use std::{collections::HashSet, mem::discriminant};
 
-use super::{ShapeCoverage, ShapeCoverage::*, coverage};
+use super::{
+    FlowchartShapeGeometry, FlowchartShapeRect, ShapeCoverage, ShapeCoverage::*, coverage,
+};
 use crate::{bpmn::BpmnShape, shapes::FlowchartShape::*};
+
+#[test]
+fn allocated_bounds_converts_the_diagram_space_center_to_top_left() {
+    let shape = FlowchartShapeGeometry {
+        id: "document".into(),
+        allocated: FlowchartShapeRect {
+            x: 60.0,
+            y: -10.0,
+            width: 25.0,
+            height: 9.0,
+        },
+        boundary: None,
+        decorations: Vec::new(),
+        label_bounds: None,
+        content_bounds: None,
+    };
+    let bounds = shape.allocated_bounds().rect();
+    assert_eq!(bounds, kurbo::Rect::new(47.5, -14.5, 72.5, -5.5));
+    assert_eq!(
+        bounds.center(),
+        kurbo::Point::new(shape.allocated.x, shape.allocated.y)
+    );
+}
 
 #[test]
 fn stage_one_coverage_classifies_all_shapes_and_bpmn_subkinds() {

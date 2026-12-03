@@ -1,7 +1,8 @@
 # Embedding Merman in a Rust application
 
-This guide targets `0.11.0`. Match coupled packages to that release. The dependency examples use a sibling checkout, so adjust `path`
-to your local source. Use the [0.8.0 to 0.9.0 upgrade guide](../release/V080_TO_V090_UPGRADE_GUIDE.md) for
+This guide uses the current source checkout. Match coupled package versions when using a release.
+The dependency examples use a sibling checkout, so adjust `path` to your local source. Use the
+[0.8.0 to 0.9.0 upgrade guide](../release/V080_TO_V090_UPGRADE_GUIDE.md) for
 published managed JSON and canonical record migrations, the
 [versioned upgrade index](../release/README.md) for other releases, and
 [package surfaces](../release/PACKAGE_SURFACES.md) to choose a binding or artifact.
@@ -9,6 +10,54 @@ For native preset selection, editable documents, and per-render theme outcomes, 
 [Theme v2 guide](custom-diagram-themes.md).
 
 The [0.10 prepared-rendering migration](../migrations/render-reuse-host-integration.md) covers reusable parsed sources, borrowed low-level family preparation and independent geometry budgets when upgrading from `0.9.x`.
+
+## Choosing an Input and Output
+
+| Where the diagram goes | Mermaid source to output | Features and prerequisites |
+| --- | --- | --- |
+| Browser or WebView with HTML-rich labels | `render_svg` with the default parity pipeline | `svg` |
+| SVG viewed without the original fonts | `render_outlined_svg` | `outlined-svg` and [native fonts](#native-export-fonts) |
+| Fixed markup or SVG for resvg/usvg | `render_svg_with` using static generation for fixed markup or `SvgPipeline::resvg_safe()` for resvg | `svg` |
+| Image file or vector PDF | `render_png`, `render_jpeg`, or `render_pdf` | `png`, `jpeg`, or `pdf` and [native fonts](#native-export-fonts) |
+| Canvas or GPU painter | `render_draw_list` or `render_draw_list_json` for admitted Flowchart and Sequence diagrams | `native-compact` |
+| Terminal or plain-text log | `render_ascii` with ASCII or Unicode options | `ascii` |
+
+The facade takes Mermaid source as `&str`. To reuse parsed source, see
+[prepared rendering](#redraw-unchanged-source-in-development-builds). For an existing SVG file,
+see [CLI conversion](../../crates/merman-cli/README.md#existing-svg-input). See the
+[SVG output pipeline](SVG_OUTPUT_PIPELINE.md) for viewer requirements and the
+[runnable examples](../../crates/merman/examples/README.md) for each Rust entry point.
+
+### Native export fonts
+
+Outlined SVG, PNG, JPEG, and PDF rendering from Mermaid source need fonts at render time. Enable
+`system-fonts` on a host with usable installed fonts, or enable `native-fonts` and supply a
+`NativeFontContext` from explicit font bytes. The `bundled-fonts` feature provides bytes you can
+use to build that context.
+
+## Choose a Renderer entry point
+
+1. **One-shot defaults.** Call `Renderer::new().render_svg(source)?` or choose the typed output
+   method in the table. The one-argument methods use bounded defaults and expect a diagram.
+2. **Shared defaults.** Keep one renderer around when several calls share a theme, pipeline,
+   fonts, or background. Configure it with
+   `Renderer::builder().with_native_theme(theme).with_svg_pipeline(pipeline).build()?`.
+   With `native-fonts`, use `with_native_font_context(fonts)?` to share the fonts used for layout
+   and native export. Call it after `with_svg_environment` if you supply your own environment.
+3. **Per-request overrides.** Copy `renderer.default_svg_request()` and set `with_pipeline`,
+   `with_environment`, `with_layout`, or `with_options` before calling `render_svg_with` with an
+   `OperationControl`. For PNG, JPEG, and PDF, the target request's `with_svg` and `with_options`
+   set the graphical and export options. Use `renderer.render(RenderRequest::new(source, target,
+   control))` to set the input policy for one operation. Parsing is strict by default. To handle
+   undetected graphical input as `Ok(RenderOutput::Svg(None))`, set `ParseOptions::lenient()` on
+   the request. ASCII rendering returns `RenderError::NoDiagram` when no diagram is present.
+
+The typed `*_with` methods use the target settings you pass. Copy the renderer's default request
+to retain shared settings, or start with a fresh request for independent settings. All typed
+helpers apply the builder's input policy together with any stricter ceilings from
+`Renderer::with_resource_policy`. Graphical `*_with` methods also apply the supplied environment's
+input ceilings. Use `RenderRequest::with_resource_policy` for an explicit input policy on
+`Renderer::render`.
 
 ## Select languages, outputs, and layout backends
 
@@ -55,19 +104,6 @@ Mindmap displays a frontmatter `title` above the tree and uses it as the SVG acc
 To draw a Mindmap node icon such as `::icon(lucide:star)`, register the corresponding Iconify
 pack on the render environment with `with_icon_registry`. Matching icons reserve space alongside
 the measured label and render as self-contained SVG.
-
-The one-argument helpers use bounded defaults for SVG, ASCII, PNG, JPEG, and PDF. They return
-`RenderError::NoDiagram` when detection finds no diagram, without hiding errors in a recognized
-diagram. For per-call limits and cancellation, use the relevant `*_with` method with an explicit
-target request and `OperationControl`, or use `Renderer::render(RenderRequest)` to retain the
-optional-output contract.
-Start from `renderer.default_svg_request()` or `renderer.default_ascii_request()` to keep the
-builder's target settings when you supply a control or per-call override. A fresh `SvgRequest`
-or `AsciiRequest` supplies its own target settings. All typed helpers apply the builder's
-configured input policy together with any stricter ceilings from `Renderer::with_resource_policy`.
-Graphical `*_with` methods also enforce the supplied SVG environment's input ceilings. Use
-`Renderer::render` with `RenderRequest::with_resource_policy` to choose an input policy for a
-specific operation.
 
 `with_output_profile(SvgOutputProfile::NativeCompact)` selects compact standalone SVG where the
 `native-compact` feature and diagram support it. The selection carries through
@@ -150,14 +186,15 @@ The former `HeadlessRenderer` and its source-to-SVG methods are replaced by `Ren
 use merman::SourcePresentationConfig;
 use merman::svg::{CssOverridePostprocessor, SvgPipeline};
 use merman::{
-    MermaidEngine, OperationControl, RenderOutput, RenderRequest, Renderer, SvgRequest,
+    MermaidEngine, OperationControl, ParseOptions, RenderOutput, RenderRequest, Renderer,
+    SvgRequest,
 };
 
 fn render_for_host(
     source: &str,
     config: SourcePresentationConfig,
     diagram_id: String,
-) -> Result<String, Box<dyn std::error::Error>> {
+) -> Result<Option<String>, Box<dyn std::error::Error>> {
     let renderer = Renderer::new()
         .with_presentation_engine(MermaidEngine::new().with_site_config(config));
     let mut request = SvgRequest::default();
@@ -166,11 +203,14 @@ fn render_for_host(
         SvgPipeline::resvg_safe()
             .with_postprocessor(CssOverridePostprocessor::strip_existing_important()),
     );
-    let output = renderer.render(RenderRequest::svg(source, OperationControl::new(), request))?;
-    let RenderOutput::Svg(Some(svg)) = output else {
-        return Err("no Mermaid diagram detected".into());
+    let output = renderer.render(
+        RenderRequest::svg(source, OperationControl::new(), request)
+            .with_parse_options(ParseOptions::lenient()),
+    )?;
+    let RenderOutput::Svg(svg) = output else {
+        unreachable!("SVG requests return SVG output");
     };
-    Ok(svg.svg().to_owned())
+    Ok(svg.map(|svg| svg.svg().to_owned()))
 }
 ```
 
