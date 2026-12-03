@@ -15,15 +15,17 @@ pub(in crate::ortho) struct Node {
     pub at: Point,
     // Left, right, top, bottom, in drawing coordinates.
     adjacent: [usize; 4],
+    pub runs: [usize; 2],
 }
 
 impl Node {
     const NO_VERTEX: usize = usize::MAX;
 
-    fn new(at: Point, adjacent: [Option<usize>; 4]) -> Self {
+    fn new(at: Point, runs: [usize; 2], adjacent: [Option<usize>; 4]) -> Self {
         Self {
             at,
             adjacent: adjacent.map(|id| id.unwrap_or(Self::NO_VERTEX)),
+            runs,
         }
     }
 
@@ -234,7 +236,7 @@ impl Grid {
                     &mut self.nodes,
                     &mut self.tails[h],
                     &mut above,
-                    Point { x: ev.x, y },
+                    (Point { x: ev.x, y }, [h, ev.line]),
                     (&mut terminals, query.anchors, query.cap),
                 )? {
                     return Ok(GridBuild::ExceedsCap);
@@ -295,10 +297,13 @@ impl Grid {
                     &mut self.nodes,
                     &mut self.tails[h],
                     &mut above,
-                    Point {
-                        x: line.fixed,
-                        y: horizontals[h].fixed,
-                    },
+                    (
+                        Point {
+                            x: line.fixed,
+                            y: horizontals[h].fixed,
+                        },
+                        [h, v],
+                    ),
                     (&mut terminals, anchors, cap),
                 )
             };
@@ -611,7 +616,7 @@ fn connect(
     nodes: &mut Vec<Node>,
     tail: &mut Option<usize>,
     above: &mut Option<usize>,
-    at: Point,
+    (at, runs): (Point, [usize; 2]),
     (terminals, anchors, cap): (&mut [Option<usize>; 2], [Point; 2], usize),
 ) -> LayoutResult<bool> {
     if nodes.len() == cap {
@@ -624,7 +629,7 @@ fn connect(
             .map_err(|_| LayoutError::AllocationLimit)?;
     }
     let left = tail.replace(id);
-    nodes.push(Node::new(at, [left, None, *above, None]));
+    nodes.push(Node::new(at, runs, [left, None, *above, None]));
     if let Some(left) = left {
         nodes[left].adjacent[1] = id;
     }
