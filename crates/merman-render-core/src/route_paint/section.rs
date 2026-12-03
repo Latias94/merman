@@ -1,4 +1,4 @@
-use super::clearance::{self, EdgeClearance, MAX_CANDIDATE_BOXES};
+use super::clearance::{self, BATCH_LEGS, EdgeClearance, MAX_CANDIDATE_BOXES, MAX_SECTION_BOXES};
 use super::operation::DetourBudget;
 use super::pen::{Pen, RouteOutput, circular_arc, svg_cubic, svg_point, svg_quarter};
 use super::step::{
@@ -215,8 +215,6 @@ pub(super) struct FollowingSections<'a> {
     end: Terminal,
 }
 
-const BATCH_LEGS: usize = (MAX_CANDIDATE_BOXES - 2) / 2;
-
 #[derive(Default)]
 pub(super) struct SectionCandidates {
     regions: QueryRegions,
@@ -225,7 +223,7 @@ pub(super) struct SectionCandidates {
 
 #[derive(Default)]
 struct QueryRegions {
-    boxes: [Rect; MAX_CANDIDATE_BOXES],
+    boxes: [Rect; MAX_SECTION_BOXES],
     count: usize,
 }
 
@@ -255,7 +253,9 @@ impl QueryRegions {
     ) -> Result<(), RoutePaintError> {
         let last = sections.points.len() - 1;
         let mut begin = sections.begin;
-        for finish in section_ends(sections.stitches, last).take(MAX_CANDIDATE_BOXES - self.count) {
+        for finish in section_ends(sections.stitches, last)
+            .take(MAX_CANDIDATE_BOXES.saturating_sub(self.count))
+        {
             let Some(points) = sections.points.get(begin..=finish) else {
                 break;
             };
@@ -522,14 +522,14 @@ impl<E> SectionPainter<'_, '_, '_, E> {
             for i in begin..(begin + BATCH_LEGS).min(body.len()) {
                 let from = position(body[i - 1]);
                 let to = position(body[i]);
-                let line = line_bounds(from, to);
                 if self.style == RouteStyle::Curved && !aligned(from, to) {
                     let contour = body[i - 1].kind == KnotKind::ContourDeparture;
-                    let full = sweep_curve(from, body[i], contour, 1.0);
-                    regions.include(line.union(clearance::control_bounds(svg_cubic(full))));
-                } else {
-                    regions.include(line);
+                    for bounds in guard.sweep_boxes(sweep_curve(from, body[i], contour, 1.0)) {
+                        regions.include(bounds);
+                    }
+                    continue;
                 }
+                regions.include(line_bounds(from, to));
                 if let Some(turn) = RightAngle::at(body, i) {
                     let bounds = if let RouteStyle::Rounded(radius) = self.style {
                         let (start, end, radius, clockwise) = rounded_turn(to, &turn, radius, 1.0);
@@ -678,12 +678,7 @@ impl<E> SectionPainter<'_, '_, '_, E> {
                     }
                     merged_through = through;
                 } else {
-                    self.sweep(
-                        body[i],
-                        body[i - 1].kind == KnotKind::ContourDeparture,
-                        batch,
-                        &mut crossbar_candidates,
-                    )?;
+                    self.sweep(body[i - 1], body[i], batch, &mut crossbar_candidates)?;
                 }
             } else {
                 self.line_or_detour(p, batch)?;
@@ -783,11 +778,12 @@ impl<E> SectionPainter<'_, '_, '_, E> {
 
     fn sweep(
         &mut self,
+        start: RoutePoint,
         end: RoutePoint,
-        contour_departure: bool,
         batch: Option<&SectionCandidates>,
         crossbar_candidates: &mut Vec<Rect>,
     ) -> Result<(), RouteCommandError<E>> {
+        let contour_departure = start.kind == KnotKind::ContourDeparture;
         if !contour_departure
             && let Some(guard) = self.clearance
             && let Some(turns) = steep_crossbar(self.pen.at, end, guard, crossbar_candidates)?
@@ -802,13 +798,16 @@ impl<E> SectionPainter<'_, '_, '_, E> {
         let curve = |scale| sweep_curve(self.pen.at, end, contour_departure, scale);
         let full = curve(1.0);
         let sweep = if let Some((guard, batch)) = self.clearance.zip(batch)
-            && batch.blocks_cubic(guard, full)?
-        {
+            && if self.pen.at == position(start) {
+                guard.candidates_block_cubic(&batch.obstacles, full)?
+            } else {
+                guard.blocks_cubic(full)?
+            } {
             let Some(scale) = shrink_smoothing_scale(|scale| {
                 if scale == 0.0 {
-                    batch.blocks_line(guard, self.pen.at, target)
+                    guard.blocks_line(self.pen.at, target)
                 } else {
-                    batch.blocks_cubic(guard, curve(scale))
+                    guard.blocks_cubic(curve(scale))
                 }
             })?
             else {

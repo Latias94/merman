@@ -2754,3 +2754,117 @@ fn metered_detour_honors_the_operation_ceiling_past_4096_visits() {
         ));
     }
 }
+
+#[cfg(all(feature = "layout-shoal", feature = "resources"))]
+#[test]
+fn arrowed_500_node_stars_bound_paint_work_and_emit_deterministic_paths() {
+    use crate::resources::{OperationWorkMeter, RenderResourcePolicy, ResourceLimitId};
+    use merman_model::OperationPhase;
+
+    const LEAVES: u32 = 499;
+    const WORK_CEILING: usize = 80_000;
+    let arrow = Marker {
+        trim: 4.,
+        depth: 13.,
+        width: 12.,
+    };
+    let leaf_x = |leaf| f64::from(leaf) * 196.;
+    let hub_x = leaf_x(LEAVES / 2);
+    let sides = (Side::Bottom, Side::Top);
+    let policy = RenderResourcePolicy::unbounded_for_trusted_input();
+    let capped = policy
+        .with_limit(ResourceLimitId::MaxLayoutWorkUnits, WORK_CEILING)
+        .unwrap();
+    let rect = |x, top, bottom| Rect::new(x - 75., top, x + 75., bottom);
+    for (name, fan_in, target_y, markers) in [
+        ("fan-out-500 -->", false, 76., (Marker::default(), arrow)),
+        ("fan-in-500 <-->", true, 89., (arrow, arrow)),
+    ] {
+        let (leaf_y, leaf_side, hub_y) = if fan_in {
+            (0., sides.0, target_y)
+        } else {
+            (target_y, sides.1, 0.)
+        };
+        let node_bounds = |x, y| {
+            if y == 0. {
+                rect(x, -45., 0.)
+            } else {
+                rect(x, y, y + 45.)
+            }
+        };
+        let hub = Endpoint::Node(0);
+        let mut obstacles = vec![(node_bounds(hub_x, hub_y), ObstacleOwner::Node(0))];
+        if fan_in {
+            obstacles.push(marker_obstacle(0, hub, v(hub_x, hub_y), sides.1, arrow).unwrap());
+        }
+        for leaf in 0..LEAVES {
+            let leaf_node = leaf + 1;
+            let x = leaf_x(leaf);
+            obstacles.push((node_bounds(x, leaf_y), ObstacleOwner::Node(leaf_node)));
+            obstacles.push(
+                marker_obstacle(
+                    leaf as usize,
+                    Endpoint::Node(leaf_node),
+                    v(x, leaf_y),
+                    leaf_side,
+                    arrow,
+                )
+                .unwrap(),
+            );
+        }
+        let clearance = Clearance::new(obstacles).unwrap();
+        let draw = |policy| {
+            let meter = OperationWorkMeter::new(policy);
+            let work = RoutePaintWork::new(&meter, OperationPhase::Emit);
+            let mut scratch = RoutePaintScratch::default();
+            let mut paths = Vec::new();
+            for leaf in 0..LEAVES {
+                let endpoint = Endpoint::Node(leaf + 1);
+                let x = leaf_x(leaf);
+                let ((from, to), endpoints) = if fan_in {
+                    ((x, hub_x), (endpoint, hub))
+                } else {
+                    ((hub_x, x), (hub, endpoint))
+                };
+                let start = v(from, 0.);
+                let end = v(to, target_y);
+                let boundary = |x, y| RoutePoint {
+                    kind: KnotKind::GapBoundary,
+                    ..v(x, y)
+                };
+                let points = [
+                    start,
+                    boundary(from, if fan_in { 17. } else { 4. }),
+                    boundary(to, target_y - 17.),
+                    end,
+                ];
+                let guard = clearance
+                    .for_edge(leaf as usize, endpoints, Vec2::ZERO, 1.)
+                    .with_terminal_contacts((start, end));
+                let painted = RoutePaintRequest {
+                    points: &points,
+                    sides,
+                    markers,
+                    style: RouteStyle::Curved,
+                    curve_terminals: CurveTerminals::Smooth,
+                    stitches: &[],
+                    clearance: Some(guard),
+                }
+                .paint_svg(&mut scratch, Solved, work)
+                .unwrap_or_else(|error| panic!("{name}, leaf {leaf}: {error}"));
+                paths.push(painted.d);
+            }
+            (paths, meter.used())
+        };
+        let (paths, units) = draw(policy);
+        assert!(
+            (10_000..WORK_CEILING).contains(&units),
+            "{name} consumed {units} units"
+        );
+        assert_eq!(
+            paths.iter().filter(|path| path.contains('C')).count(),
+            LEAVES as usize - 1
+        );
+        assert_eq!(draw(capped), (paths, units), "{name}");
+    }
+}

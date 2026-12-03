@@ -149,6 +149,8 @@ fn valid_obstacle((rect, _): &(Rect, ObstacleOwner)) -> bool {
 type DetourVisit<'a> = Option<&'a mut dyn FnMut() -> Result<(), RoutePaintError>>;
 
 pub(super) const MAX_CANDIDATE_BOXES: usize = 16;
+pub(super) const BATCH_LEGS: usize = (MAX_CANDIDATE_BOXES - 2) / 2;
+pub(super) const MAX_SECTION_BOXES: usize = 2 + 3 * BATCH_LEGS;
 
 #[derive(Clone, Copy)]
 pub struct EdgeClearance<'a> {
@@ -368,9 +370,9 @@ impl<'a> EdgeClearance<'a> {
         let Some((&first, rest)) = boxes.split_first() else {
             return Ok(());
         };
-        debug_assert!(boxes.len() <= MAX_CANDIDATE_BOXES);
+        debug_assert!(boxes.len() <= MAX_SECTION_BOXES);
         let mut union_query = self.query_bounds(first);
-        let mut queries = [Rect::ZERO; MAX_CANDIDATE_BOXES];
+        let mut queries = [Rect::ZERO; MAX_SECTION_BOXES];
         let queries = &mut queries[..boxes.len()];
         queries[0] = union_query;
         for (query, &bounds) in queries[1..].iter_mut().zip(rest) {
@@ -541,6 +543,25 @@ impl<'a> EdgeClearance<'a> {
         // Short end sections separate the terminal rows from the broad middle of a fan curve.
         // Each subcurve stays in its control hull. Pad the hulls for subdivision and translation
         // roundoff so obstacles close to a boundary still reach the exact intersection test.
+        let padding = self.query_outset() + self.cubic_hull_padding(bounds);
+        self.cubic_sections(curve, bounds, |hull| {
+            (hull + self.paint_to_layout).inflate(padding, padding)
+        })
+    }
+
+    pub(super) fn sweep_boxes(self, curve: CubicBez) -> [Rect; 3] {
+        let curve = svg_cubic(curve);
+        let bounds = control_bounds(curve);
+        let padding = self.cubic_hull_padding(bounds);
+        let boxes = self.cubic_sections(curve, bounds, |hull| hull.inflate(padding, padding));
+        if boxes.iter().all(|bounds| bounds.is_finite()) {
+            boxes
+        } else {
+            [bounds; 3]
+        }
+    }
+
+    fn cubic_hull_padding(self, bounds: Rect) -> f64 {
         let magnitude = bounds
             .x0
             .abs()
@@ -551,8 +572,15 @@ impl<'a> EdgeClearance<'a> {
             .max(self.paint_to_layout.y.abs())
             .max(self.node_outset.abs())
             .max(1.0);
-        let padding = self.query_outset() + 64.0 * f64::EPSILON * magnitude;
-        let padded = |hull: Rect| (hull + self.paint_to_layout).inflate(padding, padding);
+        64.0 * f64::EPSILON * magnitude
+    }
+
+    fn cubic_sections(
+        self,
+        curve: CubicBez,
+        bounds: Rect,
+        padded: impl Fn(Rect) -> Rect,
+    ) -> [Rect; 3] {
         let monotone = |a, b, c, d| (a <= b && b <= c && c <= d) || (a >= b && b >= c && c >= d);
         if self.stroke_outset >= 0.0
             && bounds.is_finite()
@@ -1312,6 +1340,7 @@ mod tests {
             CubicBez::new(curve.p3, curve.p2, curve.p1, curve.p0),
             CubicBez::new((0., 47.), (1_000., 31.), (400., 92.), (1_200., 48.)),
         ] {
+            let curve = svg_cubic(curve);
             for (rect, owner) in nodes.iter().copied().chain(
                 [0.0, 0.03, 0.03125, 0.0625, 0.5, 0.9375, 0.96875, 0.97, 1.0].map(|t| {
                     let point = curve.eval(t) + offset;
@@ -1323,12 +1352,43 @@ mod tests {
             ) {
                 let tree = Clearance::new(vec![(rect, owner)]).unwrap();
                 let route = tree.for_edge(0, (Endpoint::Node(0), Endpoint::Node(1)), offset, 1.);
+                let expected =
+                    route.blocked(control_bounds(curve), |rect| cubic_enters(curve, rect));
+                let mut candidates = Vec::new();
+                route
+                    .collect_candidates_multi(&route.sweep_boxes(curve), &mut candidates)
+                    .unwrap();
                 assert_eq!(
                     route.blocks_cubic(curve),
-                    route.blocked(control_bounds(curve), |rect| cubic_enters(curve, rect)),
-                    "{curve:?} near {rect:?}",
+                    expected,
+                    "{curve:?} near {rect:?}"
+                );
+                assert_eq!(
+                    route.candidates_block_cubic(&candidates, curve),
+                    expected,
+                    "batched {curve:?} near {rect:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn batched_sweep_checks_snapped_endpoints_with_an_open_stroke_boundary() {
+        let curve = CubicBez::new((0., 0.), (0., 20.), (80., 40.), (80., 60. - 0.5e-6));
+        let offset = Vec2::new(16_384., -512.);
+        let outset = 0.75;
+        for (bottom, blocked) in [(60.75, false), (60.75 - 0.25e-6, true)] {
+            let obstacle = Rect::new(79., bottom, 82., 65.) + offset;
+            let tree = Clearance::new(vec![(obstacle, ObstacleOwner::EdgeLabel(1))]).unwrap();
+            let guard = tree.for_edge(0, (Endpoint::Node(0), Endpoint::Node(1)), offset, outset);
+            let mut candidates = Vec::new();
+            guard
+                .collect_candidates_multi(&guard.sweep_boxes(curve), &mut candidates)
+                .unwrap();
+            assert_eq!(
+                guard.candidates_block_cubic(&candidates, curve),
+                Ok(blocked)
+            );
         }
     }
 
