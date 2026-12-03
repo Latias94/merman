@@ -5,7 +5,7 @@ use super::nodes::{
     render_class_render_tree,
 };
 use super::root::{CLASS_GRAPH_MARGIN_PX, ClassAccessibility, write_class_svg_document};
-use super::viewbox::{ClassViewBoxContext, class_viewbox};
+use super::viewbox::{ClassViewBox, ClassViewBoxContext, class_viewbox};
 use super::*;
 use crate::class::{ClassRenderPlan, ClassRoutePlan};
 use merman_render_core::svg_output::timing::RenderTimings;
@@ -99,6 +99,101 @@ pub fn render_class_diagram_svg_with_title_cutouts(
     options: ClassSvgContext<'_>,
     #[cfg(feature = "layout-shoal")] title_cutouts: &[kurbo::Rect],
 ) -> Result<root_svg::RootedSvg> {
+    let timing = options.timing;
+    let total_timer = timing.start();
+    let mut timings = RenderTimings::default();
+    let mut detail = ClassRenderDetails::default();
+    let diagram_id = options.diagram_id;
+    let emit = ClassEmitCheckpoint {
+        work_meter: options.work_meter,
+        #[cfg(feature = "native-compact")]
+        scene: None,
+    };
+    let accessibility = ClassAccessibility::prepare(model, diagram_id, options.work_meter)?;
+    let aria_roledescription = model.model().diagram_type.as_str();
+    let mut out = BoundedSvgOutput::new(options.work_meter);
+    let view_box = paint_class(
+        &mut out,
+        layout,
+        model,
+        plan,
+        mermaid_config,
+        diagram_title,
+        measurer,
+        &options,
+        emit,
+        accessibility.reserved_suffixes(diagram_id),
+        &mut timings,
+        &mut detail,
+        #[cfg(feature = "layout-shoal")]
+        title_cutouts,
+    )?;
+    let finalize_guard = timing.section(&mut timings.finalize_svg);
+    let final_root_spec = class_root_spec(&view_box, plan);
+    let mut prefix = BoundedSvgOutput::new(options.work_meter);
+    #[cfg(all(feature = "layout-layered", feature = "layout-dagre"))]
+    let extra_attrs: &[(&str, &str)] = if matches!(
+        plan.labels.layered,
+        crate::class::layered::Paint::DagreFallback
+    ) {
+        &[("data-layout-fallback", "dagre")]
+    } else {
+        &[]
+    };
+    #[cfg(not(all(feature = "layout-layered", feature = "layout-dagre")))]
+    let extra_attrs = &[];
+    let root_document = write_class_svg_document(
+        &mut prefix,
+        &accessibility,
+        diagram_id,
+        aria_roledescription,
+        &options.viewport,
+        final_root_spec,
+        extra_attrs,
+    )?;
+    out.replace_range(0..0, &prefix.finish()?)?;
+    out.push_str("</svg>");
+    let out = out.finish()?;
+    drop(finalize_guard);
+    if let Some(start) = total_timer {
+        timings.total = start.elapsed();
+        emit_class_render_timing(&timings, &detail, layout);
+    }
+    root_document.complete(out)
+}
+
+pub(super) fn class_root_spec(
+    view_box: &ClassViewBox<'_>,
+    plan: &ClassRenderPlan,
+) -> root_svg::RootViewportSpec {
+    root_svg::RootViewportSpec::mermaid(
+        root_svg::DiagramBounds::from_view_box(
+            view_box.min_x,
+            view_box.min_y,
+            view_box.width,
+            view_box.height,
+        ),
+        plan.render_config.use_max_width,
+    )
+    .with_max_width(root_svg::RootMaxWidth::CssSixSignificant(view_box.width))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn paint_class<'title>(
+    out: &mut impl SvgOutput,
+    layout: &ClassDiagramLayout,
+    model: &ClassSvgModel,
+    plan: &ClassRenderPlan,
+    mermaid_config: &merman_model::presentation::PresentationConfig,
+    diagram_title: Option<&'title str>,
+    measurer: &dyn TextMeasurer,
+    options: &ClassSvgContext<'_>,
+    emit: ClassEmitCheckpoint<'_>,
+    reserved_suffixes: [Option<&str>; 2],
+    timings: &mut RenderTimings,
+    detail: &mut ClassRenderDetails,
+    #[cfg(feature = "layout-shoal")] title_cutouts: &[kurbo::Rect],
+) -> Result<ClassViewBox<'title>> {
     let ClassRenderPlan {
         labels: prepared_labels,
         relation_theme,
@@ -108,19 +203,11 @@ pub fn render_class_diagram_svg_with_title_cutouts(
         ..
     } = plan;
     let timing = options.timing;
-    let total_timer = timing.start();
-    let mut timings = RenderTimings::default();
-
-    let mut detail = ClassRenderDetails::default();
     let diagram_id = options.diagram_id;
-    let emit = ClassEmitCheckpoint {
-        work_meter: options.work_meter,
-    };
-    let accessibility = ClassAccessibility::prepare(model, diagram_id, options.work_meter)?;
     let aria_roledescription = model.model().diagram_type.as_str();
 
     let build_ctx_guard = timing.section(&mut timings.build_ctx);
-    let hand_drawn_seed = options.hand_drawn_seed;
+    let hand_drawn_seed = options.hand_drawn_seed.clone();
     #[cfg(feature = "layout-shoal")]
     let canonical_routes = match options.route {
         ClassSvgRoute::Canonical(routes) => Some(routes),
@@ -200,40 +287,42 @@ pub fn render_class_diagram_svg_with_title_cutouts(
     let mut content_bounds: Option<Bounds> = None;
 
     let render_guard = timing.section(&mut timings.render_svg);
-    let mut out = BoundedSvgOutput::new(options.work_meter);
-    let root_context = &options.viewport;
     emit.checkpoint()?;
 
     // Mermaid emits a single `<style>` element with diagram-scoped CSS.
-    out.push_str("<style>");
-    write_class_css(
-        &mut merman_render_core::svg_output::XmlTextOutput::new(&mut out),
-        diagram_id.semantic_str(),
-        typography_theme,
-        relation_theme,
-        settings.native_style.as_ref(),
-    )?;
-    if let Some(native) = &settings.native_style {
-        super::css::write_class_native_css(
-            &mut merman_render_core::svg_output::XmlTextOutput::new(&mut out),
+    if emit.writes_svg() {
+        out.push_str("<style>");
+        write_class_css(
+            &mut merman_render_core::svg_output::XmlTextOutput::new(out),
             diagram_id.semantic_str(),
-            native,
+            typography_theme,
             relation_theme,
-            typography_theme.css_binding(),
+            settings.native_style.as_ref(),
         )?;
+        if let Some(native) = &settings.native_style {
+            super::css::write_class_native_css(
+                &mut merman_render_core::svg_output::XmlTextOutput::new(out),
+                diagram_id.semantic_str(),
+                native,
+                relation_theme,
+                typography_theme.css_binding(),
+            )?;
+        }
+        out.push_str("</style>");
+        out.checkpoint()?;
     }
-    out.push_str("</style>");
-    out.checkpoint()?;
     emit.checkpoint()?;
 
     // Mermaid wraps diagram content (defs + root) in a single `<g>` element.
-    out.push_str("<g>");
-    out.checkpoint()?;
+    if emit.writes_svg() {
+        out.push_str("<g>");
+        out.checkpoint()?;
+    }
     // Mermaid 12 shares host markers across registered layouts.
     let used_markers =
         (uses_canonical_routes || settings.native_style.is_some()).then(std::cell::Cell::default);
-    if used_markers.is_none() {
-        class_markers(&mut out, diagram_id, aria_roledescription, None)?;
+    if emit.writes_svg() && used_markers.is_none() {
+        class_markers(out, diagram_id, aria_roledescription, None)?;
     }
     emit.checkpoint()?;
 
@@ -402,7 +491,7 @@ pub fn render_class_diagram_svg_with_title_cutouts(
             .chain(note_by_id.keys().copied())
             .chain(iface_by_id.keys().copied())
             .chain(edge_dom_ids.iter().map(String::as_str)),
-        accessibility.reserved_suffixes(diagram_id),
+        reserved_suffixes,
         options.work_meter,
     )?;
 
@@ -435,56 +524,72 @@ pub fn render_class_diagram_svg_with_title_cutouts(
         emit,
     };
     if uses_flat_dom {
-        out.push_str(r#"<g class="root">"#);
+        if emit.writes_svg() {
+            out.push_str(r#"<g class="root">"#);
+        }
         render_class_flat_adapter_dom(
             ClassNodesRenderState {
-                out: &mut out,
+                out,
                 content_bounds: &mut content_bounds,
-                detail: &mut detail,
+                detail,
             },
             &nodes_ctx,
             &group_ctx,
         )?;
-        out.push_str("</g>"); // root
-        out.push_str("</g>"); // wrapper
+        if emit.writes_svg() {
+            out.push_str("</g>"); // root
+            out.push_str("</g>"); // wrapper
+        }
     } else {
-        out.push_str(r#"<g class="root">"#);
-        out.checkpoint()?;
+        if emit.writes_svg() {
+            out.push_str(r#"<g class="root">"#);
+            out.checkpoint()?;
+        }
         render_class_render_tree(
             ClassNodesRenderState {
-                out: &mut out,
+                out,
                 content_bounds: &mut content_bounds,
-                detail: &mut detail,
+                detail,
             },
             &nodes_ctx,
             &group_ctx,
         )?;
-        out.push_str("</g>"); // root
-        out.push_str("</g>"); // wrapper
-        out.checkpoint()?;
+        if emit.writes_svg() {
+            out.push_str("</g>"); // root
+            out.push_str("</g>"); // wrapper
+            out.checkpoint()?;
+        }
     }
     if let Some(s) = nodes_start {
         detail.nodes += s.elapsed();
     }
-    if let Some(used) = &used_markers {
-        class_markers(&mut out, diagram_id, aria_roledescription, Some(used.get()))?;
+    if emit.writes_svg()
+        && let Some(used) = &used_markers
+    {
+        class_markers(out, diagram_id, aria_roledescription, Some(used.get()))?;
     }
 
     // Mermaid 12 renderers append shared resources after the graph wrapper. ELK changes
     // only the layout geometry and edge z-order; it does not create a second top-level painter.
-    typography_theme
-        .css_binding()
-        .look_defs
-        .write_shadow_defs(&mut out, diagram_id)?;
-    typography_theme
-        .css_binding()
-        .look_defs
-        .write_gradient(&mut out, diagram_id)?;
+    if emit.writes_svg() {
+        typography_theme
+            .css_binding()
+            .look_defs
+            .write_shadow_defs(out, diagram_id)?;
+        typography_theme
+            .css_binding()
+            .look_defs
+            .write_gradient(out, diagram_id)?;
+    }
     emit.checkpoint()?;
 
     drop(render_guard);
     let viewbox_guard = timing.section(&mut timings.viewbox);
 
+    #[cfg(feature = "native-compact")]
+    if let Some(scene) = emit.scene() {
+        scene.include_depth_bounds(&mut content_bounds);
+    }
     let view_box = class_viewbox(ClassViewBoxContext {
         content_bounds,
         viewport_padding: settings.viewport_padding,
@@ -511,56 +616,13 @@ pub fn render_class_diagram_svg_with_title_cutouts(
 
     // Mermaid renders the diagram title as a direct child of `<svg>` (outside the wrapper `<g>`),
     // centered in the root viewport.
-    if let Some(title) = view_box.title.as_ref() {
-        super::label::write_class_diagram_title(&mut out, title.x, title.y, title.text);
+    if emit.writes_svg()
+        && let Some(title) = view_box.title.as_ref()
+    {
+        super::label::write_class_diagram_title(out, title.x, title.y, title.text);
         out.checkpoint()?;
     }
 
     drop(viewbox_guard);
-    let finalize_guard = timing.section(&mut timings.finalize_svg);
-
-    let final_root_spec = root_svg::RootViewportSpec::mermaid(
-        root_svg::DiagramBounds::from_view_box(
-            view_box.min_x,
-            view_box.min_y,
-            view_box.width,
-            view_box.height,
-        ),
-        settings.use_max_width,
-    )
-    .with_max_width(root_svg::RootMaxWidth::CssSixSignificant(view_box.width));
-    // Fixed sizing needs the final dimensions when the root is opened. Build its small
-    // prefix after measuring content rather than changing a deferred document's sizing mode.
-    let mut prefix = BoundedSvgOutput::new(options.work_meter);
-    #[cfg(all(feature = "layout-layered", feature = "layout-dagre"))]
-    let extra_attrs: &[(&str, &str)] = if matches!(
-        prepared_labels.layered,
-        crate::class::layered::Paint::DagreFallback
-    ) {
-        &[("data-layout-fallback", "dagre")]
-    } else {
-        &[]
-    };
-    #[cfg(not(all(feature = "layout-layered", feature = "layout-dagre")))]
-    let extra_attrs = &[];
-    let root_document = write_class_svg_document(
-        &mut prefix,
-        &accessibility,
-        diagram_id,
-        aria_roledescription,
-        root_context,
-        final_root_spec,
-        extra_attrs,
-    )?;
-    out.replace_range(0..0, &prefix.finish()?)?;
-
-    out.push_str("</svg>");
-    let out = out.finish()?;
-    drop(finalize_guard);
-
-    if let Some(s) = total_timer {
-        timings.total = s.elapsed();
-        emit_class_render_timing(&timings, &detail, layout);
-    }
-    root_document.complete(out)
+    Ok(view_box)
 }

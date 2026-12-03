@@ -18,6 +18,11 @@ type Rect = super::Rect;
 
 mod bounds;
 
+#[cfg(feature = "native-compact")]
+mod compact;
+#[cfg(feature = "native-compact")]
+pub use compact::{ClassCompactOptions, with_native_compact_scene};
+
 mod context;
 use context::{ClassRenderDetails, ClassRenderLookups, emit_class_render_timing};
 

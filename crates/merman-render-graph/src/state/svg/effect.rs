@@ -26,12 +26,34 @@ pub(super) fn render_state_node_shadows(
                 .node(id)
                 .and_then(crate::state::StateNodeStylePlan::radius_override)
                 .unwrap_or(ctx.style_plan.compatibility().rect_radius);
-            let outline = RoundedRect::from_rect(bounds, radius).to_path(0.1);
             let center = (layout.x - origin.0, layout.y - origin.1);
-            viewport.include_elevation(
-                outline.bounding_box() + state_svg_offset(center.0, center.1),
-                elevation,
-            )?;
+            let offset = state_svg_offset(center.0, center.1);
+            #[cfg(feature = "native-compact")]
+            if viewport.scene.is_some() {
+                viewport.include_elevation(bounds + offset, elevation)?;
+            }
+            #[cfg(feature = "native-compact")]
+            if let Some((scene, origin)) = viewport.scene_origin() {
+                use super::compact;
+                use merman_render_core::theme_svg::elevation::HardShadows;
+                let shadows = HardShadows::resolve(elevation)
+                    .ok_or_else(|| compact::unsupported("state-native-material"))?;
+                let items = shadows
+                    .rectangles(compact::scene_box(bounds), radius)
+                    .map(compact::Item::Rect)
+                    .collect();
+                scene.push(
+                    ctx,
+                    Some(id),
+                    compact::SceneRole::Depth,
+                    origin + offset,
+                    items,
+                    None,
+                )?;
+                continue;
+            }
+            let outline = RoundedRect::from_rect(bounds, radius).to_path(0.1);
+            viewport.include_elevation(outline.bounding_box() + offset, elevation)?;
             let shadow_id = format!("{}-state-{index}", ctx.diagram_id);
             let _ = viewport
                 .depth_filters_mut()

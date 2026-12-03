@@ -120,7 +120,7 @@ fn redux_background_at(background_colors: &[String], slot: usize) -> Option<&str
     Some(background_colors[index].trim())
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(any(feature = "layout-shoal", feature = "native-compact"))]
 pub(super) fn er_redux_palette(
     binding: &ErCssBinding,
     color_index: usize,

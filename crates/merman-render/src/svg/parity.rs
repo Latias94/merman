@@ -785,6 +785,48 @@ pub(crate) fn with_native_compact_family_scene<T>(
                 visit,
             )
         }
+        #[cfg(all(
+            feature = "diagram-class",
+            any(
+                feature = "layout-dagre",
+                feature = "layout-elk",
+                feature = "layout-shoal",
+                feature = "layout-grid",
+                feature = "layout-layered"
+            )
+        ))]
+        crate::family::BuiltinFamilyArtifact::Class(artifact) => class::with_native_compact_scene(
+            artifact,
+            metadata,
+            &execution,
+            include_interactions,
+            visit,
+        ),
+        #[cfg(all(
+            feature = "diagram-state",
+            any(
+                feature = "layout-dagre",
+                feature = "layout-elk",
+                feature = "layout-shoal",
+                feature = "layout-grid",
+                feature = "layout-layered"
+            )
+        ))]
+        crate::family::BuiltinFamilyArtifact::State(artifact) => state::with_native_compact_scene(
+            artifact,
+            metadata,
+            &execution,
+            include_interactions,
+            visit,
+        ),
+        #[cfg(feature = "diagram-er")]
+        crate::family::BuiltinFamilyArtifact::Er(artifact) => er::with_native_compact_scene(
+            artifact,
+            metadata,
+            &execution,
+            include_interactions,
+            visit,
+        ),
         _ => Err(crate::family::compact_family_unavailable()),
     };
     execution.finish_diagram_id_projection()?;

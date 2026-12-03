@@ -80,16 +80,39 @@ pub(super) fn render_state_diagram_svg_model(
     measurer: &dyn TextMeasurer,
     options: &SvgExecution<'_>,
 ) -> Result<RootedSvg> {
+    with_state_svg_context(routes, style_plan, options, |context, _title_cutouts| {
+        write_state_svg(
+            layout,
+            model,
+            label_sidecar,
+            style_plan,
+            effective_config,
+            diagram_title,
+            measurer,
+            context,
+            #[cfg(feature = "layout-shoal")]
+            _title_cutouts,
+        )
+    })
+}
+
+#[cfg(feature = "layout-shoal")]
+type StateTitleCutouts<'a> = &'a [kurbo::Rect];
+#[cfg(not(feature = "layout-shoal"))]
+type StateTitleCutouts<'a> = &'a [()];
+
+fn with_state_svg_context<T>(
+    routes: &StateRoutes,
+    style_plan: &StateStylePlan,
+    options: &SvgExecution<'_>,
+    write: impl FnOnce(&StateSvgContext<'_>, StateTitleCutouts<'_>) -> Result<T>,
+) -> Result<T> {
     #[cfg(feature = "layout-shoal")]
     let canonical_painter;
-    #[cfg(feature = "layout-shoal")]
-    let title_cutouts: &[kurbo::Rect];
+    let title_cutouts: StateTitleCutouts<'_>;
     let route = match routes {
         StateRoutes::Prepared(plan) => {
-            #[cfg(feature = "layout-shoal")]
-            {
-                title_cutouts = &[];
-            }
+            title_cutouts = &[];
             StateSvgRoute::Prepared(plan)
         }
         #[cfg(feature = "layout-shoal")]
@@ -104,6 +127,9 @@ pub(super) fn render_state_diagram_svg_model(
         }
     };
 
+    #[cfg(not(feature = "layout-shoal"))]
+    let _ = style_plan;
+
     let diagram_id = options.diagram_id_or("merman");
     let context = StateSvgContext {
         diagram_id,
@@ -117,17 +143,76 @@ pub(super) fn render_state_diagram_svg_model(
         include_nodes: options.debug.include_nodes,
         native_theme: options.native_family_theme(),
     };
-    write_state_svg(
-        layout,
-        model,
-        label_sidecar,
-        style_plan,
-        effective_config,
-        diagram_title,
-        measurer,
-        &context,
-        #[cfg(feature = "layout-shoal")]
-        title_cutouts,
+    write(&context, title_cutouts)
+}
+
+#[cfg(all(
+    feature = "native-compact",
+    any(
+        feature = "layout-dagre",
+        feature = "layout-elk",
+        feature = "layout-shoal",
+        feature = "layout-grid",
+        feature = "layout-layered"
+    )
+))]
+pub(super) fn with_native_compact_scene<T>(
+    artifact: &crate::family::StateFamilyArtifact<'_>,
+    metadata: &merman_model::presentation::PresentationMetadata,
+    execution: &SvgExecution<'_>,
+    include_interactions: bool,
+    visit: impl FnOnce(
+        &merman_render_core::paint_scene::PaintScene<'_>,
+        merman_render_core::paint_scene::SceneEdgeLayers<'_>,
+        merman_render_core::svg_css::SvgId<'_>,
+    ) -> Result<T>,
+) -> Result<T> {
+    use merman_theme_contract::v2::Texture;
+
+    let debug = execution.debug;
+    if !debug.include_edges
+        || !debug.include_nodes
+        || !debug.include_clusters
+        || debug.include_cluster_debug_markers
+        || debug.include_edge_id_labels
+        || debug.include_timing_diagnostics
+    {
+        return Err(crate::Error::UnsupportedSvgOutputProfile {
+            profile: crate::svg::SvgOutputProfile::NativeCompact,
+            reason: "state-diagnostics",
+        });
+    }
+    let session = execution.family.session();
+    let textured_canvas = session.native_theme().is_some_and(|theme| {
+        theme
+            .resolved()
+            .canvas()
+            .textures
+            .iter()
+            .any(|texture| !matches!(texture, Texture::None))
+    });
+    with_state_svg_context(
+        artifact.routes(),
+        artifact.style(),
+        execution,
+        |context, _title_cutouts| {
+            merman_render_graph::state::with_native_compact_scene(
+                artifact.pair().layout(),
+                artifact.pair().semantic(),
+                artifact.label_sidecar(),
+                artifact.style(),
+                &metadata.effective_config,
+                metadata.title.as_deref(),
+                execution.text_measurer(),
+                context,
+                #[cfg(feature = "layout-shoal")]
+                _title_cutouts,
+                session.canvas_background(),
+                textured_canvas,
+                include_interactions,
+                visit,
+            )
+        },
     )
 }
 

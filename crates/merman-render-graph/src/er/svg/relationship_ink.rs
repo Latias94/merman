@@ -142,14 +142,7 @@ impl<'a> RelationshipInk<'a> {
         bounds: Rect,
         marker_paint: CardinalityPaint,
     ) -> Result<Option<(String, bool)>> {
-        let Some((color, outline)) = self.resolver.paint(
-            &self.surfaces,
-            bounds,
-            self.preferred,
-            GRAPHIC_CONTRAST,
-            &mut |_| Ok(true),
-        )?
-        else {
+        let Some((color, outline)) = self.marker_paint(bounds)? else {
             return Ok(None);
         };
         let key = (marker, color, outline.map(Color::channels));
@@ -159,5 +152,15 @@ impl<'a> RelationshipInk<'a> {
             marker_paint.write_ink(out, marker, &id, (color, outline), CASING_OUTSET)?;
         }
         Ok(Some((id, outline.is_some())))
+    }
+
+    pub(super) fn marker_paint(&mut self, bounds: Rect) -> Result<Option<Paint<'a>>> {
+        self.resolver.paint(
+            &self.surfaces,
+            bounds,
+            self.preferred,
+            GRAPHIC_CONTRAST,
+            &mut |_| Ok(true),
+        )
     }
 }

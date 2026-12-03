@@ -1,7 +1,7 @@
 use super::*;
 use crate::state::transition_end_barb;
 use base64::Engine as _;
-#[cfg(feature = "layout-shoal")]
+#[cfg(any(feature = "layout-shoal", feature = "native-compact"))]
 use merman_render_core::svg_bounds::svg_path_bounds_from_d;
 #[cfg(test)]
 use merman_render_core::svg_edge_parity::curve::curve_basis_path_d;
@@ -837,10 +837,14 @@ fn write_state_edge_path(
     let mut separate_caption_marker = false;
     #[cfg(feature = "layout-shoal")]
     let mut ink = StateTransitionInk::default();
+    #[cfg(all(feature = "layout-shoal", feature = "native-compact"))]
+    let mut scene_window = None;
+    #[cfg(all(feature = "layout-shoal", feature = "native-compact"))]
+    let mut contrast_bounds = None;
     #[cfg(feature = "layout-shoal")]
     let canonical = match ctx.canonical_routes {
         Some(paint) => {
-            if mask_terminal {
+            if mask_terminal && viewport.emits_svg() {
                 scratch.canonical.route.measure_length();
             }
             let origin = kurbo::Vec2::new(origin_x, origin_y);
@@ -915,6 +919,13 @@ fn write_state_edge_path(
                 bounds =
                     bounds.union(marker_rect.inflate(marker_casing_outset, marker_casing_outset));
             }
+            #[cfg(feature = "native-compact")]
+            if viewport.scene.is_some() && (ink.shaft.is_some() || ink.end.is_some()) {
+                let clip = marker_ink_bounds.map_or(bounds, |marker_rect| {
+                    bounds.union(marker_rect.inflate(marker_casing_outset, marker_casing_outset))
+                });
+                contrast_bounds = Some(clip.inflate(1.0, 1.0));
+            }
             let mut holes = ctx
                 .caption_cutouts
                 .as_ref()
@@ -953,14 +964,6 @@ fn write_state_edge_path(
                 }
             }
             if !holes.is_empty() {
-                cutout::write_defs(
-                    out,
-                    format_args!("{}_state-edge-label-{ordinal}", ctx.diagram_id),
-                    bounds,
-                    1.0,
-                    &holes,
-                    work_meter,
-                )?;
                 label_cutout = true;
                 separate_caption_marker = marker_end
                     && if let Some(marker_bounds) = marker_bounds {
@@ -979,6 +982,28 @@ fn write_state_edge_path(
                                 + casing_outset.max(marker_casing_outset),
                         )
                     };
+                #[cfg(feature = "native-compact")]
+                if viewport.scene.is_some() {
+                    scene_window = Some((bounds.inflate(1.0, 1.0), holes, separate_caption_marker));
+                } else {
+                    cutout::write_defs(
+                        out,
+                        format_args!("{}_state-edge-label-{ordinal}", ctx.diagram_id),
+                        bounds,
+                        1.0,
+                        &holes,
+                        work_meter,
+                    )?;
+                }
+                #[cfg(not(feature = "native-compact"))]
+                cutout::write_defs(
+                    out,
+                    format_args!("{}_state-edge-label-{ordinal}", ctx.diagram_id),
+                    bounds,
+                    1.0,
+                    &holes,
+                    work_meter,
+                )?;
             }
             viewport.include_world_rect(bounds + origin, 0.0)?;
             Some(geometry)
@@ -1003,13 +1028,14 @@ fn write_state_edge_path(
         None => None,
     };
     let legacy;
-    let (base_d, paint_d, points) = 'geometry: {
+    let (base_d, paint_d, points, _legacy_geometry) = 'geometry: {
         #[cfg(feature = "layout-layered")]
         if let Some(paint) = layered {
             break 'geometry (
                 paint.path.as_str(),
                 paint.path.as_str(),
                 paint.points.as_slice(),
+                None,
             );
         }
         #[cfg(feature = "layout-grid")]
@@ -1018,6 +1044,7 @@ fn write_state_edge_path(
                 paint.path.as_str(),
                 paint.path.as_str(),
                 paint.points.as_slice(),
+                None,
             );
         }
 
@@ -1028,11 +1055,12 @@ fn write_state_edge_path(
                 path_d,
                 geometry.rough_d.as_deref().unwrap_or(path_d),
                 geometry.data_points,
+                None,
             );
         }
         legacy = state_edge_prepare_geometry(ctx, le, arrow_type_end, origin_x, origin_y);
         let path_d = legacy.rendered_d.as_str();
-        break 'geometry (path_d, path_d, legacy.data_points.as_slice());
+        break 'geometry (path_d, path_d, legacy.data_points.as_slice(), Some(&legacy));
     };
     let hopped_d = ctx.elk_line_hop_paths.get(edge_id).map(String::as_str);
     #[cfg(feature = "layout-grid")]
@@ -1055,6 +1083,122 @@ fn write_state_edge_path(
             None
         };
     let rendered_d = rough_d.as_deref().unwrap_or(rendered_d);
+    #[cfg(feature = "native-compact")]
+    if viewport.scene.is_some() {
+        use super::compact;
+        #[cfg(feature = "layout-shoal")]
+        use merman_render_core::paint_scene::SceneLineJoin;
+        use merman_render_core::paint_scene::{SceneRole, SceneStroke};
+
+        let width = state_paint_stroke_width(compatibility.transition_width());
+        if rendered_d.is_empty() || width <= 0.0 {
+            return Ok(());
+        }
+        if !ctx.uses_canonical_routes() {
+            viewport.include_prepared_edge(
+                rendered_d,
+                width,
+                marker_end.then_some((native_marker, neo_marker)),
+            )?;
+        }
+        let scene_window = if !ctx.uses_canonical_routes() {
+            prepared_transition_window(
+                ctx,
+                le,
+                rendered_d,
+                _legacy_geometry,
+                (origin_x, origin_y),
+                width,
+                marker_end,
+            )?
+        } else {
+            #[cfg(feature = "layout-shoal")]
+            {
+                scene_window
+            }
+            #[cfg(not(feature = "layout-shoal"))]
+            {
+                None
+            }
+        };
+        let Some((scene, origin)) = viewport.scene_origin() else {
+            return Ok(());
+        };
+        #[cfg(feature = "layout-shoal")]
+        let contrast_clip = contrast_bounds
+            .map(|bounds| scene.transition_surface_clip(bounds, work_meter))
+            .transpose()?;
+        #[cfg(not(feature = "layout-shoal"))]
+        let contrast_clip = None;
+        let default_color = literal_fill(&compatibility.transition_color)
+            .ok_or_else(|| compact::unsupported("state-transition-paint"))?;
+        #[cfg(feature = "layout-shoal")]
+        let (shaft_color, shaft_outline) =
+            ink.shaft.map_or((default_color, None), |(color, outline)| {
+                (literal_fill(color).unwrap_or(default_color), outline)
+            });
+        #[cfg(not(feature = "layout-shoal"))]
+        let shaft_color = default_color;
+        let default_marker_paint = || {
+            let color = if !neo_marker && native_marker.is_none() {
+                literal_fill(&compatibility.line_color).unwrap_or(default_color)
+            } else {
+                default_color
+            };
+            (color, None)
+        };
+        #[cfg(feature = "layout-shoal")]
+        let (marker_color, marker_outline) = ink
+            .end
+            .map_or_else(default_marker_paint, |(color, outline)| {
+                (literal_fill(color).unwrap_or(default_color), outline)
+            });
+        #[cfg(not(feature = "layout-shoal"))]
+        let (marker_color, marker_outline) = default_marker_paint();
+        let marker = marker_end.then(|| {
+            scene.marker(
+                neo_marker,
+                native_marker,
+                marker_color,
+                marker_outline,
+                width,
+            )
+        });
+        let dash = classes
+            .split_whitespace()
+            .any(|class| class == "note-edge")
+            .then_some([5.0, 5.0]);
+        let commands = compact::path_commands(rendered_d, work_meter)?;
+        let mut items = Vec::new();
+        #[cfg(feature = "layout-shoal")]
+        if let Some(outline) = shaft_outline {
+            let window = scene_window
+                .clone()
+                .map(|(frame, cutouts, _)| (frame, cutouts, false));
+            items.push(compact::contrast_path(
+                contrast_clip,
+                commands.clone(),
+                SceneStroke {
+                    dash,
+                    line_join: SceneLineJoin::Round,
+                    ..SceneStroke::new(compact::solid_color(outline), width + 2.0)
+                },
+                None,
+                window,
+            ));
+        }
+        items.push(compact::contrast_path(
+            contrast_clip,
+            commands,
+            SceneStroke {
+                dash,
+                ..SceneStroke::new(compact::solid_color(shaft_color), width)
+            },
+            marker,
+            scene_window,
+        ));
+        return scene.push(ctx, Some(edge_id), SceneRole::Edge, origin, items, None);
+    }
     #[cfg(feature = "layout-shoal")]
     let rough_centerline = (hopped_d.is_none()
         && canonical
@@ -1323,6 +1467,127 @@ pub(super) fn state_edge_label_fill(
     })
 }
 
+pub(super) struct StateTransitionCaption {
+    pub(super) ink: Option<&'static str>,
+    pub(super) plate:
+        Option<merman_render_core::theme_svg::edge_label_background::EdgeLabelBackplate>,
+}
+
+fn state_transition_label_position(
+    ctx: &StateRenderCtx<'_>,
+    edge: &LayoutEdge,
+    label: &merman_render_core::LayoutLabel,
+    arrow_type_end: Option<&str>,
+    (origin_x, origin_y): (f64, f64),
+) -> LayoutPoint {
+    let geometry = if ctx.uses_canonical_routes() || ctx.uses_layered() || ctx.uses_grid() {
+        None
+    } else {
+        Some(state_edge_prepare_geometry(
+            ctx,
+            edge,
+            arrow_type_end,
+            origin_x,
+            origin_y,
+        ))
+    };
+    prepared_transition_label_position(label, geometry.as_ref(), (origin_x, origin_y))
+}
+
+fn prepared_transition_label_position(
+    label: &merman_render_core::LayoutLabel,
+    geometry: Option<&StatePreparedEdgeGeometry>,
+    (origin_x, origin_y): (f64, f64),
+) -> LayoutPoint {
+    let anchor = LayoutPoint {
+        x: label.x - origin_x,
+        y: label.y - origin_y,
+    };
+    let Some(geometry) = geometry else {
+        return anchor;
+    };
+    position_edge_label(
+        anchor,
+        Some(&geometry.original_label_path_points),
+        &geometry.label_path_points,
+        &geometry.rendered_d,
+        geometry.points_were_explicitly_updated,
+    )
+}
+
+#[cfg(feature = "native-compact")]
+fn prepared_transition_window(
+    ctx: &StateRenderCtx<'_>,
+    edge: &LayoutEdge,
+    d: &str,
+    geometry: Option<&StatePreparedEdgeGeometry>,
+    origin: (f64, f64),
+    stroke_width: f64,
+    marker_end: bool,
+) -> Result<Option<super::compact::TransitionWindow>> {
+    use merman_render_core::svg_output::cutout::CaptionCutouts;
+    let Some(label) = edge
+        .label
+        .as_ref()
+        .filter(|label| label.width > 0.0 && label.height > 0.0)
+    else {
+        return Ok(None);
+    };
+    ctx.work_meter.charge_emit_work(d.len().div_ceil(16))?;
+    let Some(bounds) = svg_path_bounds_from_d(d) else {
+        return Ok(None);
+    };
+    let anchor = prepared_transition_label_position(label, geometry, origin);
+    let hole = kurbo::Rect::from_center_size((anchor.x, anchor.y), (label.width, label.height));
+    let outset = stroke_width / 2.0;
+    let bounds = kurbo::Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y)
+        .inflate(outset, outset);
+    if bounds.intersect(hole).area() <= 0.0 {
+        return Ok(None);
+    }
+    let holes = CaptionCutouts::new([hole], ctx.work_meter)?.shaft_holes(
+        d,
+        bounds,
+        outset,
+        kurbo::Vec2::ZERO,
+        ctx.work_meter,
+    )?;
+    Ok((!holes.is_empty()).then(|| (bounds.union(hole).inflate(1.0, 1.0), holes, marker_end)))
+}
+
+pub(super) fn state_transition_caption(
+    ctx: &StateRenderCtx<'_>,
+    bounds: kurbo::Rect,
+    center: kurbo::Point,
+) -> Result<StateTransitionCaption> {
+    let compatibility = ctx.style_plan.compatibility();
+    let Some(paint) = compatibility.native_edge_label_paint else {
+        return Ok(StateTransitionCaption {
+            ink: None,
+            plate: None,
+        });
+    };
+    let fill = state_edge_label_fill(ctx, paint, center)?;
+    #[cfg(feature = "layout-shoal")]
+    let automatic = paint
+        .automatic_caption
+        .filter(|_| ctx.uses_canonical_routes())
+        .map(|plate| plate.with_surface(fill));
+    let ink = literal_fill(&compatibility.transition_label_color).and_then(|default_ink| {
+        #[cfg(feature = "layout-shoal")]
+        let fill = automatic.map_or(fill, |plate| plate.text_backdrop(default_ink));
+        adaptive_text_ink(fill, default_ink)
+    });
+    #[cfg(feature = "layout-shoal")]
+    let automatic = automatic.and_then(|plate| plate.prepare(bounds));
+    #[cfg(not(feature = "layout-shoal"))]
+    let automatic = None;
+    Ok(StateTransitionCaption {
+        ink,
+        plate: automatic.or_else(|| prepare_backplate(bounds, paint.mode, fill, paint.border)),
+    })
+}
+
 pub(super) fn render_state_edge_label(
     out: &mut impl SvgOutput,
     ctx: &StateRenderCtx<'_>,
@@ -1512,6 +1777,10 @@ pub(super) fn render_state_edge_label(
         label_text.trim()
     };
     if label_text.is_empty() {
+        #[cfg(feature = "native-compact")]
+        if viewport.scene.is_some() {
+            return Ok(());
+        }
         if ctx.uses_elk_adapter_dom || ctx.uses_layered() {
             return Ok(());
         }
@@ -1531,28 +1800,13 @@ pub(super) fn render_state_edge_label(
         return Ok(());
     };
 
-    let label_position = LayoutPoint {
-        x: lbl.x - origin_x,
-        y: lbl.y - origin_y,
-    };
-    let label_position = if ctx.uses_canonical_routes() || ctx.uses_layered() {
-        label_position
-    } else {
-        let geometry = state_edge_prepare_geometry(
-            ctx,
-            le,
-            transition_end_barb(&edge.arrow_type_end),
-            origin_x,
-            origin_y,
-        );
-        position_edge_label(
-            label_position,
-            Some(&geometry.original_label_path_points),
-            &geometry.label_path_points,
-            &geometry.rendered_d,
-            geometry.points_were_explicitly_updated,
-        )
-    };
+    let label_position = state_transition_label_position(
+        ctx,
+        le,
+        lbl,
+        transition_end_barb(&edge.arrow_type_end),
+        (origin_x, origin_y),
+    );
     let w = lbl.width.max(0.0);
     let h = lbl.height.max(0.0);
     let anchor = state_svg_offset(label_position.x, label_position.y);
@@ -1569,6 +1823,63 @@ pub(super) fn render_state_edge_label(
         state_svg_rect(-paint_w / 2.0, -paint_h / 2.0, paint_w, paint_h) + anchor,
         0.0,
     )?;
+    let center = kurbo::Point::new(label_position.x + origin_x, label_position.y + origin_y);
+    let bounds = kurbo::Rect::from_center_size((0.0, 0.0), (w, h));
+    let caption = state_transition_caption(ctx, bounds, center)?;
+    if let Some(plate) = caption.plate {
+        viewport.include_rect(plate.paint_bounds() + anchor, 0.0)?;
+    }
+    #[cfg(feature = "native-compact")]
+    if viewport.scene.is_some() {
+        use super::compact;
+        let Some((scene, origin)) = viewport.scene_origin() else {
+            return Ok(());
+        };
+        let compatibility = ctx.style_plan.compatibility();
+        let mut items = Vec::new();
+        if let Some(plate) = caption.plate {
+            items.push(compact::backplate(plate));
+        } else if compatibility.native_edge_label_paint.is_none()
+            && let Some(fill) = compact::color(if ctx.html_labels {
+                &compatibility.edge_label_background
+            } else {
+                &compatibility.label_background
+            })?
+        {
+            items.push(compact::rect(
+                bounds,
+                0.0,
+                merman_render_core::paint_scene::ScenePaint {
+                    fill: Some(fill),
+                    stroke: None,
+                },
+            ));
+        }
+        compact::Label {
+            text: label_text,
+            measured: measured_geometry,
+            position: [
+                0.0,
+                if measured_geometry.is_some() || ctx.html_labels {
+                    -h / 2.0
+                } else {
+                    0.0
+                },
+            ],
+            centered: true,
+            style: ctx.style_plan.base_text_style(),
+            ink: caption.ink.unwrap_or(&compatibility.transition_label_color),
+        }
+        .append(&mut items, ctx)?;
+        return scene.push(
+            ctx,
+            Some(&edge.id),
+            compact::SceneRole::EdgeLabel,
+            origin + anchor,
+            items,
+            None,
+        );
+    }
     let html_inset_backdrop =
         if ctx.html_labels && ctx.uses_canonical_routes() && w > 0.0 && h > 0.0 {
             let inset = ctx.style_plan.shoal_html_edge_label_inset();
@@ -1591,35 +1902,15 @@ pub(super) fn render_state_edge_label(
     );
     let native_background = ctx.style_plan.compatibility().native_edge_label_paint;
     let mut adaptive_label_style = String::new();
-    if let Some(paint) = native_background {
-        let center = kurbo::Point::new(label_position.x + origin_x, label_position.y + origin_y);
-        let fill = state_edge_label_fill(ctx, paint, center)?;
-        #[cfg(feature = "layout-shoal")]
-        let plate = paint
-            .automatic_caption
-            .filter(|_| ctx.uses_canonical_routes())
-            .map(|plate| plate.with_surface(fill));
-        let label_color = &ctx.style_plan.compatibility().transition_label_color;
-        if let Some(ink) = literal_fill(label_color).and_then(|default_ink| {
-            #[cfg(feature = "layout-shoal")]
-            let fill = plate.map_or(fill, |plate| plate.text_backdrop(default_ink));
-            adaptive_text_ink(fill, default_ink)
-        }) {
+    if native_background.is_some() {
+        if let Some(ink) = caption.ink {
             adaptive_label_style = if ctx.html_labels {
                 format!("color:{ink} !important;")
             } else {
                 format!("fill:{ink};")
             };
         }
-        let bounds = kurbo::Rect::from_center_size((0.0, 0.0), (w, h));
-        #[cfg(feature = "layout-shoal")]
-        let automatic = plate.and_then(|plate| plate.prepare(bounds));
-        #[cfg(not(feature = "layout-shoal"))]
-        let automatic = None;
-        if let Some(backplate) =
-            automatic.or_else(|| prepare_backplate(bounds, paint.mode, fill, paint.border))
-        {
-            viewport.include_rect(backplate.paint_bounds() + anchor, 0.0)?;
+        if let Some(backplate) = caption.plate {
             let _ = backplate.write(out);
         }
         out.checkpoint()?;

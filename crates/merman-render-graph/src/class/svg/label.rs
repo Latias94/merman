@@ -70,15 +70,19 @@ pub(super) fn render_class_html_label(out: &mut impl SvgOutput, spec: &ClassHtml
     out.push_str("</span>");
 }
 
-pub(super) fn write_class_svg_plain_node_text(out: &mut impl SvgOutput, text: &str) {
-    let lines = merman_render_core::text::DeterministicTextMeasurer::normalized_text_lines(text)
+pub(super) fn class_svg_plain_node_lines(text: &str) -> Vec<Vec<String>> {
+    merman_render_core::text::DeterministicTextMeasurer::normalized_text_lines(text)
         .into_iter()
         .map(|line| {
             merman_render_core::text::non_markdown_svg_words(&line)
                 .map(str::to_owned)
                 .collect()
         })
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+pub(super) fn write_class_svg_plain_node_text(out: &mut impl SvgOutput, text: &str) {
+    let lines = class_svg_plain_node_lines(text);
     out.push_str(r#"<g><rect class="background" style="stroke: none"/>"#);
     merman_render_core::text::svg_label::write_svg_text_source_word_lines_with_style(
         out, &lines, "", false, None,

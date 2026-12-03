@@ -89,6 +89,8 @@ pub(super) struct ClassNodeDividerContext<'a> {
     pub look: &'a str,
     pub use_neo_line_class: bool,
     pub timing: RenderTiming,
+    #[cfg(feature = "native-compact")]
+    pub scene: Option<&'a std::cell::RefCell<super::compact::ClassScene>>,
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -169,6 +171,8 @@ pub(super) struct ClassHtmlNodeBodyContext<'a> {
     pub timing: RenderTiming,
     pub native: Option<&'a crate::class::ClassNativeStyle>,
     pub paint_heading: bool,
+    #[cfg(feature = "native-compact")]
+    pub scene: Option<&'a std::cell::RefCell<super::compact::ClassScene>>,
 }
 
 pub(super) struct ClassSvgNodeBodyContext<'a> {
@@ -191,6 +195,8 @@ pub(super) struct ClassSvgNodeBodyContext<'a> {
     pub timing: RenderTiming,
     pub native: Option<&'a crate::class::ClassNativeStyle>,
     pub paint_heading: bool,
+    #[cfg(feature = "native-compact")]
+    pub scene: Option<&'a std::cell::RefCell<super::compact::ClassScene>>,
 }
 
 fn write_class_color_slot(
@@ -301,7 +307,8 @@ pub(super) fn render_class_node_basic_container<O: SvgOutput>(
     layout_node: &LayoutNode,
     position: ClassNodeRenderPosition,
     ctx: &ClassNodeBasicContainerContext<'_>,
-) -> ClassNodeBasicContainerResult {
+    emit: ClassEmitCheckpoint<'_>,
+) -> merman_render_core::Result<ClassNodeBasicContainerResult> {
     let out = &mut *state.out;
     let content_bounds = &mut *state.content_bounds;
     let mut stats = ClassNodeRenderStats::default();
@@ -312,21 +319,51 @@ pub(super) fn render_class_node_basic_container<O: SvgOutput>(
     let top = -h / 2.0;
     let rough_seed = ctx.hand_drawn_seed.clone();
     let hand_drawn = ctx.look == "handDrawn";
-    out.push_str(r#"<g class="basic label-container outer-path">"#);
-    if let Some(radius) = ctx.radius.filter(|_| !hand_drawn) {
-        let _ = write!(
-            out,
-            r#"<rect class="class-native-box" x="{}" y="{}" width="{}" height="{}" rx="{}" style="fill:{};stroke:{};stroke-width:{};{}"/></g>"#,
-            fmt(left),
-            fmt(top),
-            fmt(w),
-            fmt(h),
-            fmt(radius),
-            escape_attr_display(ctx.node_fill),
-            escape_attr_display(ctx.node_stroke),
-            escape_attr_display(ctx.node_stroke_width),
-            escape_attr_display(ctx.node_fill_style_attr),
+    #[cfg(feature = "native-compact")]
+    if let Some(mut scene) = emit.scene() {
+        use super::compact::{fill, stroke, width};
+        use merman_render_core::paint_scene::ScenePaint;
+        let bounds = kurbo::Rect::from_origin_size(
+            (
+                position.node_bounds_tx + left,
+                position.node_bounds_ty + top,
+            ),
+            (w, h),
         );
+        let radius = ctx.radius.unwrap_or(0.0);
+        scene.depth(bounds, radius);
+        scene.rect(
+            bounds,
+            radius,
+            ScenePaint {
+                fill: fill(ctx.node_fill)?,
+                stroke: if ctx.radius.is_some() {
+                    stroke(ctx.node_stroke, width(ctx.node_stroke_width)?)?
+                } else {
+                    None
+                },
+            },
+        );
+    }
+    if emit.writes_svg() {
+        out.push_str(r#"<g class="basic label-container outer-path">"#);
+    }
+    if let Some(radius) = ctx.radius.filter(|_| !hand_drawn) {
+        if emit.writes_svg() {
+            let _ = write!(
+                out,
+                r#"<rect class="class-native-box" x="{}" y="{}" width="{}" height="{}" rx="{}" style="fill:{};stroke:{};stroke-width:{};{}"/></g>"#,
+                fmt(left),
+                fmt(top),
+                fmt(w),
+                fmt(h),
+                fmt(radius),
+                escape_attr_display(ctx.node_fill),
+                escape_attr_display(ctx.node_stroke),
+                escape_attr_display(ctx.node_stroke_width),
+                escape_attr_display(ctx.node_fill_style_attr),
+            );
+        }
         include_xywh(
             content_bounds,
             position.node_bounds_tx + left,
@@ -334,7 +371,7 @@ pub(super) fn render_class_node_basic_container<O: SvgOutput>(
             w,
             h,
         );
-        return ClassNodeBasicContainerResult {
+        return Ok(ClassNodeBasicContainerResult {
             geometry: ClassNodeBoxGeometry {
                 w,
                 h,
@@ -342,12 +379,12 @@ pub(super) fn render_class_node_basic_container<O: SvgOutput>(
                 rough_seed,
             },
             stats,
-        };
+        });
     }
     let backed_hand_drawn = hand_drawn && ctx.rough_backing;
     if backed_hand_drawn {
         write_class_rough_backing(out, left, top, w, h, ctx.node_fill, ctx.fill_opacity);
-    } else if !hand_drawn {
+    } else if !hand_drawn && emit.writes_svg() {
         let _ = write!(
             out,
             r#"<path d="M{} {} L{} {} L{} {} L{} {}" stroke="none" stroke-width="0" fill="{}" style="{}"/>"#,
@@ -403,6 +440,21 @@ pub(super) fn render_class_node_basic_container<O: SvgOutput>(
         stats.path_bounds += s.elapsed();
         stats.path_bounds_calls += 1;
     }
+    #[cfg(feature = "native-compact")]
+    if let Some(mut scene) = emit.scene() {
+        use super::compact::{OwnedPath, commands, stroke, width};
+        use merman_render_core::paint_scene::ScenePaint;
+        let offset = kurbo::Vec2::new(position.node_bounds_tx, position.node_bounds_ty);
+        scene.path(OwnedPath {
+            commands: commands(&stroke_d, offset, ctx.work_meter)?,
+            paint: ScenePaint {
+                fill: None,
+                stroke: stroke(ctx.node_stroke, width(ctx.node_stroke_width)?)?,
+            },
+            markers: [None; 2],
+            window: None,
+        });
+    }
     if hand_drawn {
         write_class_rough_hatch(
             out,
@@ -412,22 +464,24 @@ pub(super) fn render_class_node_basic_container<O: SvgOutput>(
             ctx.fill_opacity,
         );
     }
-    let _ = write!(
-        out,
-        r#"<path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}" style="{}"/>"#,
-        escape_attr_display(&stroke_d),
-        escape_attr_display(ctx.node_stroke),
-        escape_attr_display(ctx.node_stroke_width),
-        escape_attr_display(ctx.node_stroke_dasharray),
-        escape_attr_display(if backed_hand_drawn {
-            ctx.rough_outline_style
-        } else {
-            ctx.node_stroke_style_attr
-        }),
-    );
-    out.push_str("</g>");
+    if emit.writes_svg() {
+        let _ = write!(
+            out,
+            r#"<path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}" style="{}"/>"#,
+            escape_attr_display(&stroke_d),
+            escape_attr_display(ctx.node_stroke),
+            escape_attr_display(ctx.node_stroke_width),
+            escape_attr_display(ctx.node_stroke_dasharray),
+            escape_attr_display(if backed_hand_drawn {
+                ctx.rough_outline_style
+            } else {
+                ctx.node_stroke_style_attr
+            }),
+        );
+        out.push_str("</g>");
+    }
 
-    ClassNodeBasicContainerResult {
+    Ok(ClassNodeBasicContainerResult {
         geometry: ClassNodeBoxGeometry {
             w,
             h,
@@ -435,7 +489,7 @@ pub(super) fn render_class_node_basic_container<O: SvgOutput>(
             rough_seed,
         },
         stats,
-    }
+    })
 }
 
 fn write_class_native_heading(
@@ -444,19 +498,52 @@ fn write_class_native_heading(
     bottom: f64,
     native: &crate::class::ClassNativeStyle,
     stroke_width: &str,
-) {
+    #[cfg(feature = "native-compact")] scene: Option<(
+        &mut super::compact::ClassScene,
+        ClassNodeRenderPosition,
+    )>,
+) -> merman_render_core::Result<()> {
     let inset = stroke_width.parse::<f64>().unwrap_or(1.0).max(0.0) / 2.0;
     let left = geometry.left + inset;
     let right = geometry.left + geometry.w - inset;
     let top = -geometry.h / 2.0 + inset;
     let bottom = bottom.min(geometry.h / 2.0 - inset);
     if right <= left || bottom <= top {
-        return;
+        return Ok(());
     }
     let radius = (native.radius - inset)
         .max(0.0)
         .min((right - left) / 2.0)
         .min(bottom - top);
+    #[cfg(feature = "native-compact")]
+    if let Some((scene, position)) = scene {
+        use merman_render_core::paint_scene::{ScenePaint, ScenePathCommand::*};
+        let at = |x, y| [x + position.node_bounds_tx, y + position.node_bounds_ty];
+        scene.path(super::compact::OwnedPath {
+            commands: vec![
+                MoveTo(at(left, top + radius)),
+                QuadTo {
+                    control: at(left, top),
+                    end: at(left + radius, top),
+                },
+                LineTo(at(right - radius, top)),
+                QuadTo {
+                    control: at(right, top),
+                    end: at(right, top + radius),
+                },
+                LineTo(at(right, bottom)),
+                LineTo(at(left, bottom)),
+                Close,
+            ],
+            paint: ScenePaint {
+                fill: super::compact::fill(&native.emphasis)?,
+                stroke: None,
+            },
+            markers: [None; 2],
+            window: None,
+        });
+        return Ok(());
+    }
     let _ = write!(
         out,
         r#"<path class="class-native-header" d="M{} {} Q{} {} {} {} H{} Q{} {} {} {} V{} H{} Z" style="fill:{};stroke:none"/>"#,
@@ -475,6 +562,7 @@ fn write_class_native_heading(
         fmt(left),
         escape_attr_display(&native.emphasis),
     );
+    Ok(())
 }
 
 pub(super) fn render_class_node_dividers<O: SvgOutput>(
@@ -485,22 +573,30 @@ pub(super) fn render_class_node_dividers<O: SvgOutput>(
     divider_ys: [f64; 2],
     rough_seed: &roughr::core::RoughRandomness,
     ctx: &ClassNodeDividerContext<'_>,
-) -> ClassNodeRenderStats {
+) -> merman_render_core::Result<ClassNodeRenderStats> {
     let out = &mut *state.out;
     let content_bounds = &mut *state.content_bounds;
     let mut stats = ClassNodeRenderStats::default();
 
     for y in divider_ys {
-        let _ = write!(
-            out,
-            r#"<g class="divider{}" style="{}">"#,
-            if ctx.use_neo_line_class {
-                " neo-line"
-            } else {
-                ""
-            },
-            escape_attr_display(ctx.node_stroke_style_attr)
-        );
+        #[cfg(feature = "native-compact")]
+        let mut scene = ctx.scene.map(std::cell::RefCell::borrow_mut);
+        #[cfg(feature = "native-compact")]
+        let writes_svg = scene.is_none();
+        #[cfg(not(feature = "native-compact"))]
+        let writes_svg = true;
+        if writes_svg {
+            let _ = write!(
+                out,
+                r#"<g class="divider{}" style="{}">"#,
+                if ctx.use_neo_line_class {
+                    " neo-line"
+                } else {
+                    ""
+                },
+                escape_attr_display(ctx.node_stroke_style_attr)
+            );
+        }
         let d = if ctx.look == "handDrawn" {
             class_rough_hand_drawn_line_path(
                 left,
@@ -530,6 +626,22 @@ pub(super) fn render_class_node_dividers<O: SvgOutput>(
             stats.path_bounds += s.elapsed();
             stats.path_bounds_calls += 1;
         }
+        #[cfg(feature = "native-compact")]
+        if let Some(scene) = scene.as_deref_mut() {
+            use super::compact::{OwnedPath, commands, stroke, width};
+            use merman_render_core::paint_scene::ScenePaint;
+            let offset = kurbo::Vec2::new(position.node_bounds_tx, position.node_bounds_ty);
+            scene.path(OwnedPath {
+                commands: commands(&d, offset, ctx.work_meter)?,
+                paint: ScenePaint {
+                    fill: None,
+                    stroke: stroke(ctx.node_stroke, width(ctx.node_stroke_width)?)?,
+                },
+                markers: [None; 2],
+                window: None,
+            });
+            continue;
+        }
         let _ = write!(
             out,
             r#"<path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="{}" style="{}"/>"#,
@@ -542,7 +654,7 @@ pub(super) fn render_class_node_dividers<O: SvgOutput>(
         out.push_str("</g>");
     }
 
-    stats
+    Ok(stats)
 }
 
 pub(super) fn render_class_html_node_body<O: SvgOutput>(
@@ -773,6 +885,12 @@ pub(super) fn render_class_html_node_body<O: SvgOutput>(
     ]);
     let has_dividers = !ctx.hide_empty_members_box || members_rows != 0 || methods_rows != 0;
 
+    #[cfg(feature = "native-compact")]
+    let mut scene = ctx.scene.map(std::cell::RefCell::borrow_mut);
+    #[cfg(feature = "native-compact")]
+    let writes_svg = scene.is_none();
+    #[cfg(not(feature = "native-compact"))]
+    let writes_svg = true;
     if let Some(native) = ctx.native.filter(|_| ctx.paint_heading) {
         let heading_bottom = if ctx.uses_canonical_routes && has_dividers {
             divider1_y
@@ -785,108 +903,180 @@ pub(super) fn render_class_html_node_body<O: SvgOutput>(
             heading_bottom,
             native,
             ctx.node_stroke_width,
-        );
-        out.push_str(r#"<g class="class-native-heading">"#);
+            #[cfg(feature = "native-compact")]
+            scene.as_deref_mut().map(|scene| (scene, position)),
+        )?;
+        if writes_svg {
+            out.push_str(r#"<g class="class-native-heading">"#);
+        }
     }
 
-    if let Some(annotation_text) = annotation_text.as_deref() {
-        let annotation_max_width_px = annotation_prepared.map_or_else(
+    #[cfg(feature = "native-compact")]
+    if let Some(scene) = scene.as_deref_mut() {
+        use merman_render_core::paint_scene::SceneTextAnchor::{Middle, Start};
+        let position = |x, y, width, height| {
+            kurbo::Rect::from_origin_size(
+                (position.node_bounds_tx + x, position.node_bounds_ty + y),
+                (width, height),
+            )
+        };
+        let ink = scene.class_text;
+        let heading_ink = ctx
+            .native
+            .filter(|_| ctx.paint_heading)
+            .map(|native| super::compact::color(&native.on_emphasis))
+            .transpose()?
+            .unwrap_or(ink);
+        if let Some(text) = annotation_text.as_deref() {
+            scene.html_text(
+                text,
+                position(
+                    annotation_group_x,
+                    annotation_group_y - annotation_height / 2.0,
+                    annotation_width,
+                    annotation_height,
+                ),
+                Middle,
+                ctx.text_style,
+                heading_ink,
+            )?;
+        }
+        let title_style = ctx.native.map_or_else(
             || {
-                crate::class::class_html_create_text_width_px(
-                    annotation_text,
-                    ctx.measurer,
-                    ctx.html_calc_text_style,
-                )
+                let mut style = ctx.text_style.clone();
+                style.font_weight = Some("bolder".to_owned());
+                style
             },
-            |prepared| Ok(prepared.max_width_px),
+            |native| native.title_style.clone(),
+        );
+        scene.html_text(
+            title_text,
+            position(title_x, title_y - 12.0, title_width, title_height),
+            Middle,
+            &title_style,
+            heading_ink,
         )?;
-        let annotation_div_style =
-            class_html_div_style(annotation_width.max(1.0), annotation_max_width_px);
+        let style = ctx
+            .native
+            .map_or(ctx.text_style, |native| &native.code_style);
+        for (group_y, rows) in [
+            (members_group_y, &members_rows_rendered),
+            (methods_group_y, &methods_rows_rendered),
+        ] {
+            for row in &rows.rows {
+                let style = super::compact::member_style(style, &row.row_style)?;
+                let bounds = position(
+                    members_x,
+                    group_y + row.y,
+                    row.metrics.width.max(1.0),
+                    row.metrics.height.max(ctx.line_height).max(1.0),
+                );
+                scene.html_member_text(&row.text, bounds, Start, &style, ink)?;
+            }
+        }
+    }
+    #[cfg(feature = "native-compact")]
+    drop(scene);
+    if writes_svg {
+        if let Some(annotation_text) = annotation_text.as_deref() {
+            let annotation_max_width_px = annotation_prepared.map_or_else(
+                || {
+                    crate::class::class_html_create_text_width_px(
+                        annotation_text,
+                        ctx.measurer,
+                        ctx.html_calc_text_style,
+                    )
+                },
+                |prepared| Ok(prepared.max_width_px),
+            )?;
+            let annotation_div_style =
+                class_html_div_style(annotation_width.max(1.0), annotation_max_width_px);
+            let _ = write!(
+                out,
+                r#"<g class="annotation-group text" transform="translate({}, {})">"#,
+                fmt(annotation_group_x),
+                fmt(annotation_group_y)
+            );
+            render_class_html_node_label_group(
+                out,
+                &ClassHtmlNodeLabelGroupSpec {
+                    label_style: "",
+                    translate_y: -annotation_height / 2.0,
+                    width: annotation_width.max(1.0),
+                    height: annotation_height.max(1.0),
+                    div_style: annotation_div_style.as_str(),
+                    text: annotation_text,
+                    include_p: true,
+                    extra_span_class: Some("markdown-node-label"),
+                    span_style: Some(ctx.node_label_style_attr),
+                    prepared_xhtml: annotation_prepared
+                        .and_then(ClassPreparedHtmlLabel::prepared_xhtml),
+                    mermaid_config: ctx.mermaid_config,
+                    math_renderer: ctx.math_renderer,
+                },
+            );
+            out.push_str("</g>");
+        } else {
+            let _ = write!(
+                out,
+                r#"<g class="annotation-group text" transform="translate(0, {})"/>"#,
+                fmt(annotation_group_y)
+            );
+        }
+
+        let title_div_style = class_html_div_style(title_width, title_max_width_px);
         let _ = write!(
             out,
-            r#"<g class="annotation-group text" transform="translate({}, {})">"#,
-            fmt(annotation_group_x),
-            fmt(annotation_group_y)
+            r#"<g class="label-group text" transform="translate({}, {})">"#,
+            fmt(title_x),
+            fmt(title_y)
         );
+        let native_title_weight = ctx
+            .native
+            .and_then(|native| native.title_style.font_weight.as_deref())
+            .map(|weight| format!("font-weight:{weight}"));
         render_class_html_node_label_group(
             out,
             &ClassHtmlNodeLabelGroupSpec {
-                label_style: "",
-                translate_y: -annotation_height / 2.0,
-                width: annotation_width.max(1.0),
-                height: annotation_height.max(1.0),
-                div_style: annotation_div_style.as_str(),
-                text: annotation_text,
+                label_style: native_title_weight
+                    .as_deref()
+                    .unwrap_or("font-weight: bolder"),
+                translate_y: -12.0,
+                width: title_width,
+                height: title_height,
+                div_style: title_div_style.as_str(),
+                text: title_text,
                 include_p: true,
                 extra_span_class: Some("markdown-node-label"),
                 span_style: Some(ctx.node_label_style_attr),
-                prepared_xhtml: annotation_prepared
-                    .and_then(ClassPreparedHtmlLabel::prepared_xhtml),
+                prepared_xhtml: prepared_html.and_then(|prepared| prepared.title.prepared_xhtml()),
                 mermaid_config: ctx.mermaid_config,
                 math_renderer: ctx.math_renderer,
             },
         );
         out.push_str("</g>");
-    } else {
-        let _ = write!(
+        if ctx.paint_heading {
+            out.push_str("</g>");
+        }
+
+        render_class_html_node_rows_group(
             out,
-            r#"<g class="annotation-group text" transform="translate(0, {})"/>"#,
-            fmt(annotation_group_y)
+            "members-group text",
+            members_x,
+            members_group_y,
+            &members_rows_rendered,
+            ctx,
+        );
+
+        render_class_html_node_rows_group(
+            out,
+            "methods-group text",
+            members_x,
+            methods_group_y,
+            &methods_rows_rendered,
+            ctx,
         );
     }
-
-    let title_div_style = class_html_div_style(title_width, title_max_width_px);
-    let _ = write!(
-        out,
-        r#"<g class="label-group text" transform="translate({}, {})">"#,
-        fmt(title_x),
-        fmt(title_y)
-    );
-    let native_title_weight = ctx
-        .native
-        .and_then(|native| native.title_style.font_weight.as_deref())
-        .map(|weight| format!("font-weight:{weight}"));
-    render_class_html_node_label_group(
-        out,
-        &ClassHtmlNodeLabelGroupSpec {
-            label_style: native_title_weight
-                .as_deref()
-                .unwrap_or("font-weight: bolder"),
-            translate_y: -12.0,
-            width: title_width,
-            height: title_height,
-            div_style: title_div_style.as_str(),
-            text: title_text,
-            include_p: true,
-            extra_span_class: Some("markdown-node-label"),
-            span_style: Some(ctx.node_label_style_attr),
-            prepared_xhtml: prepared_html.and_then(|prepared| prepared.title.prepared_xhtml()),
-            mermaid_config: ctx.mermaid_config,
-            math_renderer: ctx.math_renderer,
-        },
-    );
-    out.push_str("</g>");
-    if ctx.paint_heading {
-        out.push_str("</g>");
-    }
-
-    render_class_html_node_rows_group(
-        out,
-        "members-group text",
-        members_x,
-        members_group_y,
-        &members_rows_rendered,
-        ctx,
-    );
-
-    render_class_html_node_rows_group(
-        out,
-        "methods-group text",
-        members_x,
-        methods_group_y,
-        &methods_rows_rendered,
-        ctx,
-    );
 
     Ok(if !has_dividers {
         ClassNodeRenderStats::default()
@@ -910,8 +1100,10 @@ pub(super) fn render_class_html_node_body<O: SvgOutput>(
                 look: ctx.look,
                 use_neo_line_class: ctx.use_neo_line_class,
                 timing: ctx.timing,
+                #[cfg(feature = "native-compact")]
+                scene: ctx.scene,
             },
-        )
+        )?
     })
 }
 
@@ -1156,6 +1348,12 @@ pub(super) fn render_class_svg_node_body<O: SvgOutput>(
         },
         |[members, _]| members,
     );
+    #[cfg(feature = "native-compact")]
+    let mut scene = ctx.scene.map(std::cell::RefCell::borrow_mut);
+    #[cfg(feature = "native-compact")]
+    let writes_svg = scene.is_none();
+    #[cfg(not(feature = "native-compact"))]
+    let writes_svg = true;
     if let Some(native) = ctx.native.filter(|_| ctx.paint_heading) {
         let heading_bottom =
             if compact_dividers.is_some() || (ctx.uses_canonical_routes && has_dividers) {
@@ -1169,62 +1367,150 @@ pub(super) fn render_class_svg_node_body<O: SvgOutput>(
             heading_bottom,
             native,
             ctx.node_stroke_width,
-        );
-        out.push_str(r#"<g class="class-native-heading">"#);
+            #[cfg(feature = "native-compact")]
+            scene.as_deref_mut().map(|scene| (scene, position)),
+        )?;
+        if writes_svg {
+            out.push_str(r#"<g class="class-native-heading">"#);
+        }
     }
-    render_class_svg_node_runs_group(
-        out,
-        "annotation-group text",
-        ann_new_x,
-        ann_new_y,
-        &annotation_runs,
-        node_label_style,
-    );
+    if writes_svg {
+        render_class_svg_node_runs_group(
+            out,
+            "annotation-group text",
+            ann_new_x,
+            ann_new_y,
+            &annotation_runs,
+            node_label_style,
+        );
 
-    let native_title_weight = ctx
-        .native
-        .and_then(|native| native.title_style.font_weight.as_deref())
-        .map(|weight| format!("font-weight:{weight}"));
-    render_class_svg_title_group(
-        out,
-        adjusted_label_group_x,
-        label_new_y,
-        title_label,
-        &title_metrics,
-        node_label_style,
-        native_title_weight
-            .as_deref()
-            .unwrap_or("font-weight: bolder"),
-    );
-    if ctx.paint_heading {
-        out.push_str("</g>");
+        let native_title_weight = ctx
+            .native
+            .and_then(|native| native.title_style.font_weight.as_deref())
+            .map(|weight| format!("font-weight:{weight}"));
+        render_class_svg_title_group(
+            out,
+            adjusted_label_group_x,
+            label_new_y,
+            title_label,
+            &title_metrics,
+            node_label_style,
+            native_title_weight
+                .as_deref()
+                .unwrap_or("font-weight: bolder"),
+        );
+        if ctx.paint_heading {
+            out.push_str("</g>");
+        }
     }
 
     let members_new_y = compact_dividers.map_or_else(
         || adjust_y(members_ty),
         |[members, _]| members + EMPTY_SECTION_HEIGHT / 2.0,
     );
-    render_class_svg_node_runs_group(
-        out,
-        "members-group text",
-        adjusted_text_group_x,
-        members_new_y,
-        &members_runs,
-        node_label_style,
-    );
+    if writes_svg {
+        render_class_svg_node_runs_group(
+            out,
+            "members-group text",
+            adjusted_text_group_x,
+            members_new_y,
+            &members_runs,
+            node_label_style,
+        );
+    }
 
     let methods_new_y = compact_dividers.map_or_else(
         || adjust_y(methods_ty),
         |[_, methods]| methods + EMPTY_SECTION_HEIGHT / 2.0,
     );
-    render_class_svg_node_runs_group(
-        out,
-        "methods-group text",
-        adjusted_text_group_x,
-        methods_new_y,
-        &methods_runs,
-        node_label_style,
-    );
+    if writes_svg {
+        render_class_svg_node_runs_group(
+            out,
+            "methods-group text",
+            adjusted_text_group_x,
+            methods_new_y,
+            &methods_runs,
+            node_label_style,
+        );
+    }
+    #[cfg(feature = "native-compact")]
+    if let Some(scene) = scene.as_deref_mut() {
+        use merman_render_core::paint_scene::SceneTextAnchor::Start;
+        let at = |x, y| kurbo::Point::new(x + position.node_bounds_tx, y + position.node_bounds_ty);
+        let ink = scene.class_text;
+        let heading_ink = ctx
+            .native
+            .filter(|_| ctx.paint_heading)
+            .map(|native| super::compact::color(&native.on_emphasis))
+            .transpose()?
+            .unwrap_or(ink);
+        let title_style = if let Some(native) = ctx.native {
+            crate::class::class_svg_text_with_family(&native.title_style, ctx.font_family)
+                .into_owned()
+        } else {
+            let mut style = text_style.as_ref().clone();
+            style.font_weight = Some("bolder".to_owned());
+            style
+        };
+        let title_y = label_new_y
+            - title_metrics.height.max(0.0) / (2.0 * title_metrics.line_count.max(1) as f64);
+        for (index, (group, runs, style, fill)) in [
+            (
+                at(ann_new_x, ann_new_y),
+                &annotation_runs,
+                text_style.as_ref(),
+                heading_ink,
+            ),
+            (
+                at(adjusted_text_group_x, members_new_y),
+                &members_runs,
+                ctx.native
+                    .map_or(text_style.as_ref(), |native| &native.code_style),
+                ink,
+            ),
+            (
+                at(adjusted_text_group_x, methods_new_y),
+                &methods_runs,
+                ctx.native
+                    .map_or(text_style.as_ref(), |native| &native.code_style),
+                ink,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            for run in runs {
+                let style = super::compact::member_style(style, &run.style)?;
+                let origin = group
+                    + kurbo::Vec2::new(
+                        0.0,
+                        run.y_offset
+                            - run.metrics.height.max(0.0)
+                                / (2.0 * run.metrics.line_count.max(1) as f64),
+                    );
+                if run.literal_fallback {
+                    scene.svg_words(&[vec![run.text.clone()]], origin, Start, &style, fill)?;
+                } else if let Some(label) = &run.type_label {
+                    scene.markdown(label.lines(), origin, Start, &style, fill, ctx.measurer)?;
+                } else {
+                    let label = ClassSvgLabel::new(&run.text);
+                    scene.markdown(label.lines(), origin, Start, &style, fill, ctx.measurer)?;
+                }
+            }
+            if index == 0 {
+                scene.markdown(
+                    title_label.lines(),
+                    at(adjusted_label_group_x, title_y),
+                    Start,
+                    &title_style,
+                    heading_ink,
+                    ctx.measurer,
+                )?;
+            }
+        }
+    }
+    #[cfg(feature = "native-compact")]
+    drop(scene);
 
     // Dividers (classBox.ts uses group bbox heights).
     Ok(if !has_dividers {
@@ -1262,8 +1548,10 @@ pub(super) fn render_class_svg_node_body<O: SvgOutput>(
                 look: ctx.look,
                 use_neo_line_class: ctx.use_neo_line_class,
                 timing: ctx.timing,
+                #[cfg(feature = "native-compact")]
+                scene: ctx.scene,
             },
-        )
+        )?
     })
 }
 
@@ -1699,6 +1987,8 @@ mod typography_tests {
         work_meter: &'a merman_render_core::resources::OperationWorkMeter,
     ) -> ClassSvgNodeBodyContext<'a> {
         ClassSvgNodeBodyContext {
+            #[cfg(feature = "native-compact")]
+            scene: None,
             work_meter,
             measurer,
             text_style: style,

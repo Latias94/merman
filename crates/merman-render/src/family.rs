@@ -53,7 +53,19 @@ pub fn validate_svg_output_profile(
             feature = "layout-shoal"
         )
     )) && family == Some(DiagramFamilyId::FLOWCHART);
-    if cfg!(feature = "native-compact") && (sequence || flowchart) {
+    let graph_layout = cfg!(any(
+        feature = "layout-dagre",
+        feature = "layout-elk",
+        feature = "layout-shoal",
+        feature = "layout-grid",
+        feature = "layout-layered"
+    ));
+    let class = cfg!(feature = "diagram-class") && family == Some(DiagramFamilyId::CLASS);
+    let state = cfg!(feature = "diagram-state") && family == Some(DiagramFamilyId::STATE);
+    let er = cfg!(feature = "diagram-er") && family == Some(DiagramFamilyId::ER);
+    if cfg!(feature = "native-compact")
+        && (sequence || flowchart || (graph_layout && (class || state)) || er)
+    {
         Ok(())
     } else {
         Err(compact_family_unavailable())

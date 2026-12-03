@@ -281,7 +281,9 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
     };
     let mut edge_label_centers =
         FxHashMap::with_capacity_and_hasher(ordered_edges.len(), Default::default());
-    let _ = write!(out, r#"<g class="{}">"#, ctx.edge_paths_class);
+    if ctx.emit.writes_svg() {
+        let _ = write!(out, r#"<g class="{}">"#, ctx.edge_paths_class);
+    }
     out.checkpoint()?;
     #[cfg(feature = "layout-layered")]
     let mut layered_axes = ctx.layered.map(|layered| layered.axes.iter());
@@ -300,7 +302,9 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
             continue;
         }
 
-        class_edge_dom_id_into(&mut edge_dom_id_buf, e, ctx.relation_index_by_id)?;
+        if ctx.emit.writes_svg() {
+            class_edge_dom_id_into(&mut edge_dom_id_buf, e, ctx.relation_index_by_id)?;
+        }
 
         if !uses_canonical_routes {
             edge_raw_points.clear();
@@ -684,9 +688,11 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
                 .enumerate()
             {
                 if let (Some((paint, bounds)), Some(spec)) = (paint, spec) {
-                    let slot =
-                        ink.marker(out, ctx.diagram_id, ctx.diagram_marker_class, spec, paint)?;
-                    shaft_markers[index] = Some(ClassMarkerReference::Adapted(slot));
+                    if ctx.emit.writes_svg() {
+                        let slot =
+                            ink.marker(out, ctx.diagram_id, ctx.diagram_marker_class, spec, paint)?;
+                        shaft_markers[index] = Some(ClassMarkerReference::Adapted(slot));
+                    }
                     if paint.1.is_some() {
                         let outset = CLASS_RELATION_CASING_OUTSET;
                         #[cfg(feature = "layout-shoal")]
@@ -700,44 +706,46 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
             }
         }
 
-        let json_start = ctx.timing.start();
-        edge_points_json_buf.clear();
-        let axis_json = {
-            #[cfg(feature = "layout-layered")]
-            if let Some(axes) = axis_tags {
-                ctx.work_meter.charge_emit_work(data_points.len())?;
-                merman_render_core::svg_edge_parity::path_numbers::json_stringify_axis_points_into(
+        if ctx.emit.writes_svg() {
+            let json_start = ctx.timing.start();
+            edge_points_json_buf.clear();
+            let axis_json = {
+                #[cfg(feature = "layout-layered")]
+                if let Some(axes) = axis_tags {
+                    ctx.work_meter.charge_emit_work(data_points.len())?;
+                    merman_render_core::svg_edge_parity::path_numbers::json_stringify_axis_points_into(
                     &mut edge_points_json_buf,
                     data_points,
                     axes,
                     &mut edge_points_json_ryu,
                 );
-                ctx.work_meter
-                    .charge_emit_work(edge_points_json_buf.len())?;
-                true
-            } else {
+                    ctx.work_meter
+                        .charge_emit_work(edge_points_json_buf.len())?;
+                    true
+                } else {
+                    false
+                }
+                #[cfg(not(feature = "layout-layered"))]
                 false
+            };
+            if !axis_json {
+                json_stringify_points_into(
+                    &mut edge_points_json_buf,
+                    data_points,
+                    &mut edge_points_json_ryu,
+                );
             }
-            #[cfg(not(feature = "layout-layered"))]
-            false
-        };
-        if !axis_json {
-            json_stringify_points_into(
-                &mut edge_points_json_buf,
-                data_points,
-                &mut edge_points_json_ryu,
-            );
-        }
-        if let Some(s) = json_start {
-            detail.edge_points_json += s.elapsed();
-        }
+            if let Some(s) = json_start {
+                detail.edge_points_json += s.elapsed();
+            }
 
-        let b64_start = ctx.timing.start();
-        edge_points_b64_buf.clear();
-        base64::engine::general_purpose::STANDARD
-            .encode_string(edge_points_json_buf.as_bytes(), &mut edge_points_b64_buf);
-        if let Some(s) = b64_start {
-            detail.edge_points_b64 += s.elapsed();
+            let b64_start = ctx.timing.start();
+            edge_points_b64_buf.clear();
+            base64::engine::general_purpose::STANDARD
+                .encode_string(edge_points_json_buf.as_bytes(), &mut edge_points_b64_buf);
+            if let Some(s) = b64_start {
+                detail.edge_points_b64 += s.elapsed();
+            }
         }
 
         edge_class_buf.clear();
@@ -757,6 +765,8 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
 
         #[cfg(feature = "layout-shoal")]
         let mut separate_markers = [None; 2];
+        #[cfg(feature = "native-compact")]
+        let mut scene_window = None;
         let cutout_key = ctx
             .relation_index_by_id
             .get(e.id.as_str())
@@ -827,15 +837,34 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
                     );
                 }
                 let paint = shaft.inflate(outset, outset);
-                let id = ctx.diagram_id;
-                cutout::write_defs(
-                    out,
-                    format_args!("{id}{suffix}{ordinal}"),
-                    paint,
-                    1.0,
-                    holes,
-                    ctx.work_meter,
-                )?;
+                if ctx.emit.writes_svg() {
+                    let id = ctx.diagram_id;
+                    cutout::write_defs(
+                        out,
+                        format_args!("{id}{suffix}{ordinal}"),
+                        paint,
+                        1.0,
+                        holes,
+                        ctx.work_meter,
+                    )?;
+                }
+                #[cfg(feature = "native-compact")]
+                if !ctx.emit.writes_svg() {
+                    let offset = kurbo::Vec2::new(ctx.bounds_dx, ctx.bounds_dy);
+                    let frame = holes
+                        .iter()
+                        .copied()
+                        .fold(paint, |frame, hole| frame.union(hole));
+                    #[cfg(feature = "layout-shoal")]
+                    let separate = separate_markers.iter().any(Option::is_some);
+                    #[cfg(not(feature = "layout-shoal"))]
+                    let separate = false;
+                    scene_window = Some((
+                        frame.inflate(1.0, 1.0) + offset,
+                        holes.iter().map(|&hole| hole + offset).collect(),
+                        separate,
+                    ));
+                }
                 Some((suffix, ordinal))
             } else {
                 None
@@ -843,6 +872,76 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
         } else {
             None
         };
+        #[cfg(feature = "native-compact")]
+        if let Some(mut scene) = ctx.emit.scene() {
+            use super::compact::{OwnedPath, color, commands, solid};
+            use merman_render_core::paint_scene::{
+                SceneLineJoin, ScenePaint, SceneRole, SceneStroke,
+            };
+            let offset = kurbo::Vec2::new(ctx.bounds_dx, ctx.bounds_dy);
+            let commands = commands(render_d, offset, ctx.work_meter)?;
+            if commands.len() < 2 {
+                continue;
+            }
+            let default_paint = ctx.relation_theme.relation_css_default();
+            let mut markers = [None; 2];
+            let main_background = scene.main_background.clone();
+            for (index, spec) in [start_marker_paint, end_marker_paint]
+                .into_iter()
+                .enumerate()
+            {
+                if let Some(spec) = spec {
+                    let adapted = edge_ink.markers[index].map(|(paint, _)| paint);
+                    let paint = adapted.unwrap_or((default_paint, None));
+                    let key = (spec.key(), paint.0.to_owned(), paint.1.map(Color::channels));
+                    markers[index] = Some(scene.marker(key, || {
+                        spec.compact(paint, &main_background, adapted.is_some(), ctx.work_meter)
+                    })?);
+                }
+            }
+            let dash = match edge_pattern {
+                "edge-pattern-dashed" => Some([3.0; 2]),
+                "edge-pattern-dotted" => Some([2.0; 2]),
+                _ => None,
+            };
+            scene.begin(SceneRole::Edge, Some(&e.id));
+            if let Some(outline) = casing {
+                scene.path(OwnedPath {
+                    commands: commands.clone(),
+                    paint: ScenePaint {
+                        fill: None,
+                        stroke: Some(SceneStroke {
+                            dash,
+                            line_join: SceneLineJoin::Round,
+                            ..SceneStroke::new(
+                                solid(outline),
+                                2.0 * (ink_stroke_outset + CLASS_RELATION_CASING_OUTSET),
+                            )
+                        }),
+                    },
+                    markers: [None; 2],
+                    window: scene_window.clone(),
+                });
+            }
+            let width = relation_stroke_width.map_or_else(
+                || super::compact::width(width_binding.css()),
+                |width| Ok(f64::from(width)),
+            )?;
+            let ink = color(edge_ink.shaft.map_or(default_paint, |(paint, _)| paint))?;
+            scene.path(OwnedPath {
+                commands,
+                paint: ScenePaint {
+                    fill: None,
+                    stroke: Some(SceneStroke {
+                        dash,
+                        ..SceneStroke::new(ink, width)
+                    }),
+                },
+                markers,
+                window: scene_window,
+            });
+            continue;
+        }
 
         edge_style_buf.clear();
         if use_neo_mask {
@@ -989,7 +1088,9 @@ pub(super) fn render_class_edge_paths<'edges, O: SvgOutput>(
             )?;
         }
     }
-    out.push_str("</g>");
+    if ctx.emit.writes_svg() {
+        out.push_str("</g>");
+    }
     out.checkpoint()?;
     if let Some(s) = edge_paths_start {
         detail.edge_paths += s.elapsed();
@@ -1073,13 +1174,17 @@ pub(super) fn render_class_edge_labels<O: SvgOutput>(
     let mut edge_dom_id_buf = String::new();
     let edge_labels_start = ctx.timing.start();
     let ordered_edges = &path_emission.ordered_edges;
-    out.push_str(r#"<g class="edgeLabels">"#);
+    if ctx.emit.writes_svg() {
+        out.push_str(r#"<g class="edgeLabels">"#);
+    }
     out.checkpoint()?;
     // Mermaid's serialized SVG keeps all `edgeLabel` groups before `edgeTerminals`.
     // ELK awaits each edge label and its terminals; Dagre inserts center labels concurrently.
     for e in ordered_edges.iter().copied() {
         ctx.emit.checkpoint()?;
-        class_edge_dom_id_into(&mut edge_dom_id_buf, e, ctx.relation_index_by_id)?;
+        if ctx.emit.writes_svg() {
+            class_edge_dom_id_into(&mut edge_dom_id_buf, e, ctx.relation_index_by_id)?;
+        }
         let relation = ctx.relations_by_id.get(e.id.as_str()).copied();
         let label_text = if ctx.uses_grid() {
             // Grid moved the center text to the nodes layer. Terminals retain the empty wrapper.
@@ -1163,7 +1268,9 @@ pub(super) fn render_class_edge_labels<O: SvgOutput>(
             render_class_edge_terminals(out, e, false, content_bounds, ctx)?;
         }
     }
-    out.push_str("</g>");
+    if ctx.emit.writes_svg() {
+        out.push_str("</g>");
+    }
     out.checkpoint()?;
     if let Some(s) = edge_labels_start {
         detail.edge_labels += s.elapsed();
@@ -1216,6 +1323,78 @@ fn render_class_edge_label_group<O: SvgOutput>(
     let background_fill = ctx.edge_label_fill((center_x, center_y));
     #[cfg(feature = "layout-shoal")]
     let plate = background_fill.and_then(|fill| ctx.automatic_caption(fill));
+    #[cfg(feature = "native-compact")]
+    if let Some(mut scene) = ctx.emit.scene() {
+        use super::compact::{plain, solid, unsupported};
+        use merman_render_core::paint_scene::{ScenePaint, SceneRole, SceneTextAnchor::Middle};
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        if math.is_some() {
+            return Err(unsupported("class-math-label"));
+        }
+        plain(&normalized)?;
+        let center = kurbo::Point::new(center_x + ctx.bounds_dx, center_y + ctx.bounds_dy);
+        let caption =
+            label.map(|label| kurbo::Rect::from_center_size(center, (label.width, label.height)));
+        let style = scene.text_style.clone();
+        let ink = scene.class_text;
+        scene.begin(SceneRole::EdgeLabel, None);
+        if let Some(bounds) = caption {
+            let fill = background_fill.map(solid).or(scene.edge_background);
+            #[cfg(feature = "layout-shoal")]
+            if let Some(plate) = plate {
+                if let Some(plate) = plate.prepare(bounds) {
+                    scene.backplate(plate);
+                }
+            } else if let Some(fill) = fill.filter(|fill| fill.alpha > 0.0) {
+                scene.rect(
+                    bounds,
+                    0.0,
+                    ScenePaint {
+                        fill: Some(fill),
+                        stroke: None,
+                    },
+                );
+            }
+            #[cfg(not(feature = "layout-shoal"))]
+            if let Some(fill) = fill.filter(|fill| fill.alpha > 0.0) {
+                scene.rect(
+                    bounds,
+                    0.0,
+                    ScenePaint {
+                        fill: Some(fill),
+                        stroke: None,
+                    },
+                );
+            }
+        }
+        if let Some(prepared) = prepared_svg_label {
+            let bounds = &prepared.text_bounds;
+            let origin = if label.is_some() {
+                center
+                    - kurbo::Vec2::new(
+                        (bounds.min_x + bounds.max_x) / 2.0,
+                        (bounds.min_y + bounds.max_y) / 2.0,
+                    )
+            } else {
+                center
+            };
+            scene.markdown(
+                prepared.label.lines(),
+                origin,
+                Middle,
+                &style,
+                ink,
+                ctx.text_measurer,
+            )?;
+        } else if let Some(bounds) = caption {
+            scene.html_text(&normalized, bounds, Middle, &style, ink)?;
+        } else {
+            scene.text(trimmed, [center.x, center.y], Middle, &style, ink)?;
+        }
+        return Ok(());
+    }
     #[cfg(feature = "layout-shoal")]
     let background_fill = background_fill.map(|fill| plate.map_or(fill, |_| Color::TRANSPARENT));
     let open_caption = |out: &mut O, width, height| {
@@ -1428,6 +1607,40 @@ fn render_class_edge_terminals(
             #[cfg(feature = "layout-shoal")]
             let bounds = plate.map_or(bounds, |plate| plate.footprint(bounds));
             include_rect(content_bounds, bounds.x0, bounds.y0, bounds.x1, bounds.y1);
+            #[cfg(feature = "native-compact")]
+            if let Some(mut scene) = ctx.emit.scene() {
+                use super::compact::{plain, unsupported};
+                use merman_render_core::paint_scene::{SceneRole, SceneTextAnchor::Middle};
+                if math.is_some() {
+                    return Err(unsupported("class-math-label"));
+                }
+                let plain = plain(text)?;
+                let center = kurbo::Point::new(
+                    label.x + ctx.content_tx + ctx.bounds_dx,
+                    label.y + ctx.content_ty + ctx.bounds_dy,
+                );
+                scene.begin(SceneRole::EdgeLabel, None);
+                let label_bounds =
+                    kurbo::Rect::from_center_size(center, (label.width, label.height));
+                #[cfg(feature = "layout-shoal")]
+                if let Some(plate) = plate.and_then(|plate| plate.prepare(label_bounds)) {
+                    scene.backplate(plate);
+                }
+                let ink = scene.class_text;
+                if ctx.edge_use_html_labels {
+                    scene.html_text(text, label_bounds, Middle, ctx.terminal_text_style, ink)?;
+                } else {
+                    let y = terminal_svg_origin_y(text, label, ctx);
+                    scene.svg_words(
+                        &super::label::class_svg_plain_node_lines(&plain),
+                        center + kurbo::Vec2::new(0.0, y),
+                        Middle,
+                        ctx.terminal_text_style,
+                        ink,
+                    )?;
+                }
+                continue;
+            }
             render_class_edge_terminal_group(
                 out,
                 label,
@@ -1492,17 +1705,25 @@ fn render_class_edge_terminal_group<O: SvgOutput>(
         }
         out.push_str("</span></div></foreignObject></g></g>");
     } else {
-        let bbox_y = ctx
-            .text_measurer
-            .measure_svg_create_text_bbox_y_offset_px(text, ctx.terminal_text_style);
         let _ = write!(
             out,
             r#"<g class="inner" transform="translate(0, {})"><g><rect class="background" style="stroke: none"/>"#,
-            fmt(-(bbox_y + label.height / 2.0))
+            fmt(terminal_svg_origin_y(text, label, ctx))
         );
         write_class_svg_edge_text(out, text, false);
         out.push_str("</g></g></g>");
     }
+}
+
+fn terminal_svg_origin_y(
+    text: &str,
+    label: &LayoutLabel,
+    ctx: &ClassEdgeGroupsRenderContext<'_>,
+) -> f64 {
+    let bbox_y = ctx
+        .text_measurer
+        .measure_svg_create_text_bbox_y_offset_px(text, ctx.terminal_text_style);
+    -(bbox_y + label.height / 2.0)
 }
 
 fn render_class_terminal_label(
