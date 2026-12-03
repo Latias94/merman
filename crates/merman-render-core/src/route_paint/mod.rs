@@ -14,7 +14,7 @@ pub use step::{group_lead_side, marker_bounds, marker_lead, marker_obstacle};
 
 use crate::route_types::{BorderStitch, Marker, RoutePoint, Side};
 use crate::{Bounds, LayoutPoint};
-use kurbo::{PathSeg, Point, Rect};
+use kurbo::{PathSeg, Point};
 use pen::RouteOutput;
 use std::convert::Infallible;
 
@@ -157,7 +157,7 @@ pub struct RoutePaintScratch {
     measured_length: Option<f64>,
     record_segments: bool,
     segments: Vec<PathSeg>,
-    candidates: Vec<Rect>,
+    candidates: Vec<section::SectionCandidates>,
     rough_centerline: Option<String>,
 }
 

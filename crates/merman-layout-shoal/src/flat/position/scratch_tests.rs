@@ -45,16 +45,16 @@ impl WorkControl for Meter {
     }
 }
 
-fn coordinate_buffers(scratch: &mut LayoutScratch) -> [*const u32; 3] {
+fn coordinate_buffers(scratch: &mut LayoutScratch) -> [*const (); 3] {
     let frame = scratch.frame();
     let position = &frame.expanded.position_scratch;
     assert!(!position.lists.pred.entries.is_empty());
-    assert!(!position.compaction.outgoing.is_empty());
+    assert!(!position.compaction.vertices.is_empty());
     assert!(!position.blocks.root.is_empty());
     [
-        position.lists.pred.entries.as_ptr(),
-        position.compaction.outgoing.as_ptr(),
-        position.blocks.root.as_ptr(),
+        position.lists.pred.entries.as_ptr().cast(),
+        position.compaction.vertices.as_ptr().cast(),
+        position.blocks.root.as_ptr().cast(),
     ]
 }
 

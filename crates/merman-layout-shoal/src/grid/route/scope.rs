@@ -99,17 +99,7 @@ pub(super) fn clear(
             return Ok(false);
         }
     }
-    for leg in path.windows(2) {
-        if position(leg[0]) != position(leg[1]) {
-            let Some(seg) = OrthoSegment::between(leg[0], leg[1]) else {
-                return Ok(false);
-            };
-            if router.channel(seg, Some(bounds), work)?.is_none() {
-                return Ok(false);
-            }
-        }
-    }
-    Ok(true)
+    router.orthogonal_path_is_clear(path, bounds, work)
 }
 
 pub(super) fn dogleg(a: RoutePoint, b: RoutePoint, axis: Axis, value: f64) -> [RoutePoint; 4] {

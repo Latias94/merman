@@ -1,8 +1,8 @@
-use super::clearance::{self, EdgeClearance};
+use super::clearance::{self, EdgeClearance, MAX_CANDIDATE_BOXES};
 use super::operation::DetourBudget;
 use super::pen::{Pen, RouteOutput, circular_arc, svg_cubic, svg_point, svg_quarter};
 use super::step::{
-    ALIGN_EPS, RightAngle, StepCrossbar, Terminal, aligned, caption_crossbar, has_offset_leg,
+    ALIGN_EPS, RightAngle, StepCrossbar, Terminal, aligned, at, caption_crossbar, has_offset_leg,
     move_step, position, prepare_body, push_knot, shrink_smoothing_scale, steep_crossbar, steps,
     sweep_curve, sweep_shortcut, unmarked,
 };
@@ -12,7 +12,7 @@ use super::{
 };
 use crate::Bounds;
 use crate::route_types::{KnotKind, RoutePoint};
-use kurbo::{Point, Rect};
+use kurbo::{CubicBez, Point, Rect};
 
 type Terminals<'a> = (Option<&'a Terminal>, Option<&'a Terminal>);
 
@@ -78,13 +78,26 @@ impl<'a> RoutePaintRequest<'a> {
         } else {
             RouteStyle::Linear
         };
-        // Keep all obstacles while reducing hard outsets. Restore the full outset when
-        // retrying with same-face sibling markers exempted, then with only hard obstacles.
-        for guard in std::iter::once(guard)
-            .chain(guard.with_terminal_recovery(self.sides))
-            .chain(std::iter::once(guard.hard_obstacles_only()))
-            .flat_map(EdgeClearance::with_relaxed_outsets)
-        {
+        let alternate_guards = || {
+            guard
+                .with_terminal_recovery(self.sides)
+                .into_iter()
+                .chain(std::iter::once(guard.hard_obstacles_only()))
+                .flat_map(EdgeClearance::with_relaxed_outsets)
+        };
+        let rounded = matches!(self.style, RouteStyle::Rounded(_)).then(|| {
+            guard
+                .with_relaxed_outsets()
+                .skip(1)
+                .chain(alternate_guards())
+                .map(|guard| (self.style, guard))
+        });
+        for (style, guard) in rounded.into_iter().flatten().chain(
+            guard
+                .with_relaxed_outsets()
+                .chain(alternate_guards())
+                .map(|guard| (style, guard)),
+        ) {
             match attempt(Self {
                 style,
                 clearance: Some(guard),
@@ -142,16 +155,14 @@ impl<'a> RoutePaintRequest<'a> {
             ),
             style,
             clearance,
-            candidates: &mut scratch.candidates,
             budget,
         };
         let (knots, body) = (&mut scratch.knots, &mut scratch.body);
+        if let Some(batch) = scratch.candidates.first_mut() {
+            batch.regions.count = 0;
+        }
         let mut begin = 0;
-        for finish in stitches
-            .iter()
-            .map(|stitch| stitch.point as usize)
-            .chain(std::iter::once(last))
-        {
+        for (index, finish) in section_ends(stitches, last).enumerate() {
             // A shared stitch can appear twice in the same route.
             if finish == begin {
                 continue;
@@ -166,6 +177,13 @@ impl<'a> RoutePaintRequest<'a> {
                 ),
                 knots,
                 body,
+                &mut scratch.candidates,
+                (style == RouteStyle::Curved && finish < last).then(|| FollowingSections {
+                    points,
+                    stitches: &stitches[index + 1..],
+                    begin: finish,
+                    end,
+                }),
             )?;
             painter.pen.flush_line()?;
             begin = finish;
@@ -177,11 +195,132 @@ impl<'a> RoutePaintRequest<'a> {
     }
 }
 
+fn section_ends(
+    stitches: &[crate::route_types::BorderStitch],
+    last: usize,
+) -> impl Iterator<Item = usize> {
+    stitches
+        .iter()
+        .map(|stitch| stitch.point as usize)
+        .chain(std::iter::once(last))
+}
+
+pub(super) struct FollowingSections<'a> {
+    points: &'a [RoutePoint],
+    stitches: &'a [crate::route_types::BorderStitch],
+    begin: usize,
+    end: Terminal,
+}
+
+const BATCH_LEGS: usize = (MAX_CANDIDATE_BOXES - 2) / 2;
+
+#[derive(Default)]
+pub(super) struct SectionCandidates {
+    regions: QueryRegions,
+    obstacles: Vec<Rect>,
+}
+
+#[derive(Default)]
+struct QueryRegions {
+    boxes: [Rect; MAX_CANDIDATE_BOXES],
+    count: usize,
+}
+
+impl QueryRegions {
+    fn as_slice(&self) -> &[Rect] {
+        &self.boxes[..self.count]
+    }
+
+    fn include(&mut self, bounds: Rect) {
+        self.boxes[self.count] = bounds;
+        self.count += 1;
+    }
+
+    fn covers(&self, bounds: Rect) -> bool {
+        self.as_slice().iter().any(|&region| {
+            region.x0 <= bounds.x0
+                && region.y0 <= bounds.y0
+                && region.x1 >= bounds.x1
+                && region.y1 >= bounds.y1
+        })
+    }
+
+    fn include_following(
+        &mut self,
+        sections: FollowingSections<'_>,
+        work: RoutePaintWork<'_>,
+    ) -> Result<(), RoutePaintError> {
+        let last = sections.points.len() - 1;
+        let mut begin = sections.begin;
+        for finish in section_ends(sections.stitches, last).take(MAX_CANDIDATE_BOXES - self.count) {
+            let Some(points) = sections.points.get(begin..=finish) else {
+                break;
+            };
+            if points.len() < 2 {
+                continue;
+            }
+            if finish - sections.begin > MAX_CANDIDATE_BOXES {
+                break;
+            }
+            work.debit(points.len())?;
+            let first = svg_point(position(points[0]));
+            let mut bounds = Rect::from_points(first, first);
+            for &point in &points[1..] {
+                bounds = bounds.union_pt(svg_point(position(point)));
+            }
+            if finish == last {
+                bounds = bounds
+                    .union_pt(svg_point(sections.end.lead_end()))
+                    .union_pt(svg_point(sections.end.shaft_end()));
+            }
+            if !bounds.is_finite() {
+                break;
+            }
+            self.include(bounds);
+            begin = finish;
+        }
+        Ok(())
+    }
+}
+
+impl SectionCandidates {
+    fn blocks_line(
+        &self,
+        guard: EdgeClearance<'_>,
+        from: Point,
+        to: Point,
+    ) -> Result<bool, RoutePaintError> {
+        if self.regions.covers(line_bounds(from, to)) {
+            guard.candidates_block_line(&self.obstacles, from, to)
+        } else {
+            guard.blocks_line(from, to)
+        }
+    }
+
+    fn blocks_cubic(
+        &self,
+        guard: EdgeClearance<'_>,
+        curve: CubicBez,
+    ) -> Result<bool, RoutePaintError> {
+        if self
+            .regions
+            .covers(clearance::control_bounds(svg_cubic(curve)))
+        {
+            guard.candidates_block_cubic(&self.obstacles, curve)
+        } else {
+            guard.blocks_cubic(curve)
+        }
+    }
+}
+
+fn line_bounds(from: Point, to: Point) -> Rect {
+    Rect::from_points(svg_point(from), svg_point(to))
+}
+
 pub(super) struct SectionPainter<'output, 'scratch, 'work, E> {
     pub(super) pen: Pen<'output, 'work, E>,
     pub(super) style: RouteStyle,
     pub(super) clearance: Option<EdgeClearance<'work>>,
-    pub(super) candidates: &'scratch mut Vec<Rect>,
     pub(super) budget: &'scratch mut DetourBudget<'work>,
 }
 
@@ -192,6 +331,8 @@ impl<E> SectionPainter<'_, '_, '_, E> {
         terminals: Terminals<'_>,
         route: &mut Vec<RoutePoint>,
         body: &mut Vec<RoutePoint>,
+        batches: &mut Vec<SectionCandidates>,
+        following: Option<FollowingSections<'_>>,
     ) -> Result<(), RouteCommandError<E>> {
         let work = self.budget.work;
         let style = self.style;
@@ -293,17 +434,27 @@ impl<E> SectionPainter<'_, '_, '_, E> {
             steps(route, style, body, (None, None), clearance, work)?;
             std::mem::swap(route, body);
         }
-        self.pen.start_path(body.len(), style)?;
         let end = terminals.1.map(Terminal::shaft_end);
         if let Some(guard) = clearance
             && (style.stepped() || style == RouteStyle::Linear)
         {
+            self.pen.start_path(body.len(), style)?;
             return self.draw_polyline(body, end, guard);
         }
-        self.fixed_line(position(body[0]))?;
-        self.draw_body(body, terminals)?;
+        if let Some(guard) = clearance {
+            self.collect_section(body, terminals, guard, batches, following)?;
+            if matches!(style, RouteStyle::Rounded(_))
+                && self.resolve_rounded_body(body, route, guard, batches)?
+            {
+                std::mem::swap(body, route);
+                self.collect_section(body, terminals, guard, batches, None)?;
+            }
+        }
+        self.pen.start_path(body.len(), style)?;
+        self.pen.line(position(body[0]))?;
+        self.draw_body(body, terminals, batches)?;
         if let Some(end) = end {
-            self.fixed_line(end)?;
+            self.pen.line(end)?;
         }
         Ok(())
     }
@@ -340,41 +491,148 @@ impl<E> SectionPainter<'_, '_, '_, E> {
         Ok(())
     }
 
-    fn line_or_detour(&mut self, to: Point) -> Result<(), RouteCommandError<E>> {
-        if let Some(guard) = self.clearance
-            && guard.blocks_line(self.pen.at, to)?
-        {
-            self.detour_to(to, guard, matches!(self.style, RouteStyle::Rounded(_)))
-        } else {
-            self.pen.line(to)
+    fn collect_section(
+        &self,
+        body: &[RoutePoint],
+        terminals: Terminals<'_>,
+        guard: EdgeClearance<'_>,
+        batches: &mut Vec<SectionCandidates>,
+        following: Option<FollowingSections<'_>>,
+    ) -> Result<(), RoutePaintError> {
+        let end = terminals.1.map(Terminal::shaft_end);
+        let batch_count = (body.len() - 1).div_ceil(BATCH_LEGS).max(1);
+        if batches.len() < batch_count {
+            RoutePaintWork::try_reserve_route(batches, batch_count - batches.len())?;
+            batches.resize_with(batch_count, SectionCandidates::default);
         }
+        let (first, last) = (position(body[0]), position(body[body.len() - 1]));
+        let mut following = following.filter(|_| batch_count == 1);
+        for (index, batch) in batches[..batch_count].iter_mut().enumerate() {
+            let mut regions = QueryRegions::default();
+            if index == 0 {
+                regions.include(line_bounds(self.pen.at, first));
+                if let Some(end) = end {
+                    regions.include(line_bounds(last, end));
+                }
+            }
+            let begin = index * BATCH_LEGS + 1;
+            for i in begin..(begin + BATCH_LEGS).min(body.len()) {
+                let from = position(body[i - 1]);
+                let to = position(body[i]);
+                let line = line_bounds(from, to);
+                if self.style == RouteStyle::Curved && !aligned(from, to) {
+                    let contour = body[i - 1].kind == KnotKind::ContourDeparture;
+                    let full = sweep_curve(from, body[i], contour, 1.0);
+                    regions.include(line.union(clearance::control_bounds(svg_cubic(full))));
+                } else {
+                    regions.include(line);
+                }
+                if let Some(turn) = RightAngle::at(body, i) {
+                    let bounds = if let RouteStyle::Rounded(radius) = self.style {
+                        let (start, end, radius, clockwise) = rounded_turn(to, &turn, radius, 1.0);
+                        let svg = svg_quarter(start, end, radius, clockwise);
+                        circular_arc(&svg)?
+                            .map_or(Rect::from_points(svg.from, svg.to), |(_, bounds)| bounds)
+                    } else {
+                        clearance::control_bounds(svg_cubic(turn.cubic(body, i, terminals)(1.0)))
+                    };
+                    regions.include(bounds.union_pt(svg_point(to)));
+                }
+            }
+            // A stitched section can share the preceding walk when its prepared
+            // geometry lies inside the regions that walk already covered.
+            if index != 0
+                || !regions
+                    .as_slice()
+                    .iter()
+                    .all(|&bounds| batch.regions.covers(bounds))
+            {
+                if let Some(following) = following.take() {
+                    regions.include_following(following, self.budget.work)?;
+                }
+                guard.collect_candidates_multi(regions.as_slice(), &mut batch.obstacles)?;
+                batch.regions = regions;
+            }
+            if index == 0
+                && (guard.candidates_block_line(&batch.obstacles, self.pen.at, first)?
+                    || if let Some(end) = end {
+                        guard.candidates_block_line(&batch.obstacles, last, end)?
+                    } else {
+                        false
+                    })
+            {
+                return Err(RoutePaintError::NoClearDetour);
+            }
+        }
+        Ok(())
+    }
+
+    fn resolve_rounded_body(
+        &mut self,
+        body: &[RoutePoint],
+        detoured: &mut Vec<RoutePoint>,
+        guard: EdgeClearance<'_>,
+        batches: &[SectionCandidates],
+    ) -> Result<bool, RoutePaintError> {
+        let mut rebuilt = false;
+        for (index, pair) in body.windows(2).enumerate() {
+            let [from, to] = [pair[0], pair[1]].map(position);
+            if guard.candidates_block_line(&batches[index / BATCH_LEGS].obstacles, from, to)? {
+                if !rebuilt {
+                    rebuilt = true;
+                    detoured.clear();
+                    self.budget.work.debit(index + 1)?;
+                    RoutePaintWork::try_reserve_route(detoured, body.len())?;
+                    detoured.extend_from_slice(&body[..=index]);
+                }
+                let path = guard.detour(from, to, true, self.budget)?;
+                for &point in &path[..path.len() - 1] {
+                    push_detour_knot(detoured, at(point, pair[1].axis), guard, self.budget.work)?;
+                }
+            }
+            if rebuilt {
+                push_detour_knot(detoured, pair[1], guard, self.budget.work)?;
+            }
+        }
+        Ok(rebuilt)
+    }
+
+    fn line_or_detour(
+        &mut self,
+        to: Point,
+        batch: Option<&SectionCandidates>,
+    ) -> Result<(), RouteCommandError<E>> {
+        if let Some((guard, batch)) = self.clearance.zip(batch)
+            && batch.blocks_line(guard, self.pen.at, to)?
+        {
+            if matches!(self.style, RouteStyle::Rounded(_)) {
+                return Err(RoutePaintError::NoClearDetour.into());
+            }
+            return self.detour_to(to, guard, false);
+        }
+        self.pen.line(to)
     }
 
     fn draw_body(
         &mut self,
         body: &[RoutePoint],
         terminals: Terminals<'_>,
+        batches: &[SectionCandidates],
     ) -> Result<(), RouteCommandError<E>> {
         let style = self.style;
         let shortcut = self.clearance.filter(|guard| guard.can_shortcut_sweep());
         let mut merged_through = 0;
-        let mut turn_candidates_until = 0;
+        let mut crossbar_candidates = Vec::new();
         for i in 1..body.len() {
             if i <= merged_through {
                 continue;
             }
             let p = position(body[i]);
+            let batch = self.clearance.map(|_| &batches[(i - 1) / BATCH_LEGS]);
             if matches!(style, RouteStyle::Curved | RouteStyle::Rounded(_))
                 && let Some(turn) = RightAngle::at(body, i)
             {
-                let mut charge_full = true;
-                if let Some(guard) = self.clearance
-                    && i >= turn_candidates_until
-                {
-                    turn_candidates_until = self.collect_turns(body, i, terminals, guard)?;
-                    charge_full = false;
-                }
-                self.draw_turn(body, i, turn, terminals, charge_full)?;
+                self.draw_turn(body, i, turn, terminals, batch)?;
             } else if style == RouteStyle::Curved && !aligned(position(body[i - 1]), p) {
                 if let Some(guard) = shortcut
                     && self.budget.can_try_shortcut()
@@ -388,10 +646,15 @@ impl<E> SectionPainter<'_, '_, '_, E> {
                     }
                     merged_through = through;
                 } else {
-                    self.sweep(body[i], body[i - 1].kind == KnotKind::ContourDeparture)?;
+                    self.sweep(
+                        body[i],
+                        body[i - 1].kind == KnotKind::ContourDeparture,
+                        batch,
+                        &mut crossbar_candidates,
+                    )?;
                 }
             } else {
-                self.line_or_detour(p)?;
+                self.line_or_detour(p, batch)?;
             }
         }
         Ok(())
@@ -403,7 +666,7 @@ impl<E> SectionPainter<'_, '_, '_, E> {
         end: Option<Point>,
         guard: EdgeClearance<'_>,
     ) -> Result<(), RouteCommandError<E>> {
-        const LEGS: usize = 4;
+        const LEGS: usize = MAX_CANDIDATE_BOXES;
         let orthogonal = self.style.stepped();
         let mut targets = body.iter().copied().map(position).chain(end);
         let count = body.len() + usize::from(end.is_some());
@@ -443,90 +706,49 @@ impl<E> SectionPainter<'_, '_, '_, E> {
         Ok(())
     }
 
-    fn collect_turns(
-        &mut self,
-        body: &[RoutePoint],
-        i: usize,
-        terminals: Terminals<'_>,
-        guard: EdgeClearance<'_>,
-    ) -> Result<usize, RoutePaintError> {
-        const TURN_BATCH: usize = 8;
-        let mut boxes = [Rect::ZERO; TURN_BATCH];
-        let mut count = 0;
-        let mut scan = i;
-        while scan < body.len() && count < TURN_BATCH {
-            if scan > i && !aligned(position(body[scan - 1]), position(body[scan])) {
-                break;
-            }
-            if let Some(turn) = RightAngle::at(body, scan) {
-                boxes[count] = match self.style {
-                    RouteStyle::Rounded(radius) => {
-                        let r = radius.min(turn.before).min(turn.after);
-                        let p = position(body[scan]);
-                        let svg = svg_quarter(
-                            p - turn.incoming * r,
-                            p + turn.outgoing * r,
-                            r,
-                            turn.incoming.cross(turn.outgoing) > 0.0,
-                        );
-                        circular_arc(&svg)?
-                            .map_or(Rect::from_points(svg.from, svg.to), |(_, bounds)| bounds)
-                    }
-                    _ => {
-                        clearance::control_bounds(svg_cubic(turn.cubic(body, scan, terminals)(1.0)))
-                    }
-                };
-                count += 1;
-            }
-            scan += 1;
-        }
-        guard.collect_candidates_multi(&boxes[..count], self.candidates)?;
-        Ok(scan)
-    }
-
     fn draw_turn(
         &mut self,
         body: &[RoutePoint],
         i: usize,
         turn: RightAngle,
         terminals: Terminals<'_>,
-        charge_full: bool,
+        batch: Option<&SectionCandidates>,
     ) -> Result<(), RouteCommandError<E>> {
         let p = position(body[i]);
-        let guard = self.clearance;
+        let clearance = self.clearance.zip(batch);
+        let approach_blocked = |to| {
+            clearance.map_or(Ok(false), |(guard, batch)| {
+                batch.blocks_line(guard, self.pen.at, to)
+            })
+        };
         if let RouteStyle::Rounded(radius) = self.style {
-            let r = radius.min(turn.before).min(turn.after);
-            let (u, v) = (turn.incoming, turn.outgoing);
-            let clockwise = u.cross(v) > 0.0;
-            let blocked = |scale, charge| {
-                guard.map_or(Ok(false), |guard| {
-                    let r = r * scale;
+            let blocked = |scale| {
+                clearance.map_or(Ok(false), |(guard, batch)| {
+                    let (start, end, radius, clockwise) = rounded_turn(p, &turn, radius, scale);
                     guard.candidates_block_quarter(
-                        self.candidates,
-                        svg_quarter(p - u * r, p + v * r, r, clockwise),
-                        charge,
+                        &batch.obstacles,
+                        svg_quarter(start, end, radius, clockwise),
+                        |bounds| batch.regions.covers(bounds),
                     )
                 })
             };
-            let scale = smoothing_scale(blocked, charge_full)?;
-            if let Some(r) = scale.map(|scale| r * scale).filter(|r| *r > 1e-6) {
-                let start = p - u * r;
-                if !self.blocked_line(start)? {
+            if let Some(scale) = smoothing_scale(blocked)? {
+                let (start, end, radius, clockwise) = rounded_turn(p, &turn, radius, scale);
+                if radius > 1e-6 && !approach_blocked(start)? {
                     self.pen.line(start)?;
-                    return self.pen.quarter_arc(r, clockwise, p + v * r);
+                    return self.pen.quarter_arc(radius, clockwise, end);
                 }
             }
         } else {
             let curve = turn.cubic(body, i, terminals);
-            let blocked = |scale, charge| {
-                guard.map_or(Ok(false), |guard| {
-                    guard.candidates_block_cubic(self.candidates, curve(scale), charge)
+            let blocked = |scale| {
+                clearance.map_or(Ok(false), |(guard, batch)| {
+                    batch.blocks_cubic(guard, curve(scale))
                 })
             };
-            if let Some(scale) = smoothing_scale(blocked, charge_full)?.filter(|scale| *scale > 0.0)
-            {
+            if let Some(scale) = smoothing_scale(blocked)?.filter(|scale| *scale > 0.0) {
                 let safe = curve(scale);
-                if !self.blocked_line(safe.p0)? {
+                if !approach_blocked(safe.p0)? {
                     self.pen.line(safe.p0)?;
                     return self.pen.cubic(safe.p1, safe.p2, safe.p3);
                 }
@@ -534,17 +756,19 @@ impl<E> SectionPainter<'_, '_, '_, E> {
         }
         // Smoothing could not clear the corner or its approach. Check the unsmoothed turn
         // and detour if necessary. A trapped fixed point yields a typed geometry error.
-        self.line_or_detour(p)
+        self.line_or_detour(p, batch)
     }
 
     fn sweep(
         &mut self,
         end: RoutePoint,
         contour_departure: bool,
+        batch: Option<&SectionCandidates>,
+        crossbar_candidates: &mut Vec<Rect>,
     ) -> Result<(), RouteCommandError<E>> {
         if !contour_departure
             && let Some(guard) = self.clearance
-            && let Some(turns) = steep_crossbar(self.pen.at, end, guard, self.candidates)?
+            && let Some(turns) = steep_crossbar(self.pen.at, end, guard, crossbar_candidates)?
         {
             for turn in turns {
                 self.pen.line(turn.p0)?;
@@ -555,16 +779,14 @@ impl<E> SectionPainter<'_, '_, '_, E> {
         let target = position(end);
         let curve = |scale| sweep_curve(self.pen.at, end, contour_departure, scale);
         let full = curve(1.0);
-        let sweep = if let Some(guard) = self.clearance
-            && guard.blocks_cubic(full)?
+        let sweep = if let Some((guard, batch)) = self.clearance.zip(batch)
+            && batch.blocks_cubic(guard, full)?
         {
-            guard
-                .collect_candidates(clearance::control_bounds(svg_cubic(full)), self.candidates)?;
             let Some(scale) = shrink_smoothing_scale(|scale| {
                 if scale == 0.0 {
-                    guard.candidates_block_line(self.candidates, self.pen.at, target)
+                    batch.blocks_line(guard, self.pen.at, target)
                 } else {
-                    guard.candidates_block_cubic(self.candidates, curve(scale), true)
+                    batch.blocks_cubic(guard, curve(scale))
                 }
             })?
             else {
@@ -581,12 +803,50 @@ impl<E> SectionPainter<'_, '_, '_, E> {
     }
 }
 
+fn rounded_turn(
+    point: Point,
+    turn: &RightAngle,
+    radius: f64,
+    scale: f64,
+) -> (Point, Point, f64, bool) {
+    let radius = radius.min(turn.before).min(turn.after) * scale;
+    (
+        point - turn.incoming * radius,
+        point + turn.outgoing * radius,
+        radius,
+        turn.incoming.cross(turn.outgoing) > 0.0,
+    )
+}
+
+fn push_detour_knot(
+    knots: &mut Vec<RoutePoint>,
+    knot: RoutePoint,
+    guard: EdgeClearance<'_>,
+    work: RoutePaintWork<'_>,
+) -> Result<(), RoutePaintError> {
+    work.debit(1)?;
+    let to = position(knot);
+    while let [.., previous, corner] = knots.as_slice() {
+        let (from, via) = (position(*previous), position(*corner));
+        if corner.kind != KnotKind::Free
+            || !((from.x == via.x && via.x == to.x) || (from.y == via.y && via.y == to.y))
+            || (via - from).dot(to - via) >= 0.0
+            || guard.blocks_line(from, to)?
+        {
+            break;
+        }
+        knots.pop();
+    }
+    RoutePaintWork::try_reserve_route(knots, 1)?;
+    push_knot(knots, knot);
+    Ok(())
+}
+
 fn smoothing_scale(
-    blocked: impl Fn(f64, bool) -> Result<bool, RoutePaintError>,
-    charge_full: bool,
+    blocked: impl Fn(f64) -> Result<bool, RoutePaintError>,
 ) -> Result<Option<f64>, RoutePaintError> {
-    if blocked(1.0, charge_full)? {
-        shrink_smoothing_scale(|scale| blocked(scale, true))
+    if blocked(1.0)? {
+        shrink_smoothing_scale(blocked)
     } else {
         Ok(Some(1.0))
     }

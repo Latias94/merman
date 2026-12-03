@@ -1,11 +1,11 @@
 //! Arena-backed AVL index with an in-order link per row for allocation-free range scans.
 
-use std::cmp::Ordering;
 use std::num::NonZeroUsize;
 use std::ops::Bound::{self, Excluded, Included, Unbounded};
+use std::{cell::Cell, cmp::Ordering};
 
 use super::{Line, Ordinate, OrthoSegment, push};
-use crate::work::LayoutResult;
+use crate::work::{LayoutResult, Work};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct RowId(NonZeroUsize);
@@ -49,6 +49,15 @@ impl Row {
 pub(super) struct Lines {
     rows: Vec<Row>,
     root: Link,
+    revision: u64,
+    starts: [Cell<Option<RangeStart>>; 32],
+}
+
+#[derive(Clone, Copy)]
+struct RangeStart {
+    revision: u64,
+    lower: Bound<Ordinate>,
+    first: Link,
 }
 
 impl Lines {
@@ -93,8 +102,11 @@ impl Lines {
         Some(id)
     }
 
-    pub(super) fn get(&self, key: Ordinate) -> Option<&Line> {
-        self.find(key).map(|id| &self.row(id).line)
+    pub(super) fn get(&self, key: Ordinate, work: &mut Work<'_>) -> LayoutResult<Option<&Line>> {
+        Ok(self
+            .range((Included(key), Included(key)), work)?
+            .next()
+            .map(|(_, line)| line))
     }
 
     fn find(&self, key: Ordinate) -> Link {
@@ -113,24 +125,10 @@ impl Lines {
     pub(super) fn range(
         &self,
         (lower, upper): (Bound<Ordinate>, Bound<Ordinate>),
-    ) -> impl Iterator<Item = (Ordinate, &Line)> {
-        let mut current = self.root;
-        let mut first = None;
-        while let Some(id) = current {
-            let row = self.row(id);
-            let in_range = match lower {
-                Included(key) => row.fixed >= key,
-                Excluded(key) => row.fixed > key,
-                Unbounded => true,
-            };
-            if in_range {
-                first = Some(id);
-                current = row.children[LEFT];
-            } else {
-                current = row.children[RIGHT];
-            }
-        }
-        std::iter::from_fn(move || {
+        work: &mut Work<'_>,
+    ) -> LayoutResult<impl Iterator<Item = (Ordinate, &Line)> + use<'_>> {
+        let mut first = self.range_start(lower, work)?;
+        Ok(std::iter::from_fn(move || {
             let row = self.row(first?);
             let in_range = match upper {
                 Included(key) => row.fixed <= key,
@@ -142,13 +140,71 @@ impl Lines {
             }
             first = row.next;
             Some((row.fixed, &row.line))
-        })
+        }))
+    }
+
+    fn range_start(&self, lower: Bound<Ordinate>, work: &mut Work<'_>) -> LayoutResult<Link> {
+        if self.root.is_none() {
+            return Ok(None);
+        }
+        // Adjacent grid legs repeatedly start their range scans at the same ordinates.
+        // Cache the first row, including misses, for this revision of the index.
+        let bits = match lower {
+            Included(key) | Excluded(key) => key.0.to_bits(),
+            Unbounded => 0,
+        };
+        let mixed = bits.wrapping_mul(0x9e3779b97f4a7c15);
+        let slot = &self.starts[((mixed ^ (mixed >> 32)) >> 59) as usize];
+        work.visit(1)?;
+        if let Some(entry) = slot.get()
+            && entry.revision == self.revision
+            && entry.lower == lower
+        {
+            return Ok(entry.first);
+        }
+        let mut current = self.root;
+        let mut first = None;
+        while let Some(id) = current {
+            work.visit(1)?;
+            let row = self.row(id);
+            if lower == Included(row.fixed) {
+                first = Some(id);
+                break;
+            }
+            let in_range = match lower {
+                Included(key) | Excluded(key) => row.fixed > key,
+                Unbounded => true,
+            };
+            if in_range {
+                first = Some(id);
+                current = row.children[LEFT];
+            } else {
+                current = row.children[RIGHT];
+            }
+        }
+        slot.set(Some(RangeStart {
+            revision: self.revision,
+            lower,
+            first,
+        }));
+        Ok(first)
     }
 
     pub(super) fn insert(&mut self, leg: OrthoSegment) -> LayoutResult<()> {
         let fixed = Ordinate::new(leg.fixed);
+        let previous = self.len();
         self.root = Some(self.insert_at(self.root, [None, None], fixed, leg)?);
+        if self.len() != previous {
+            self.invalidate_starts();
+        }
         Ok(())
+    }
+
+    fn invalidate_starts(&mut self) {
+        self.revision = self.revision.wrapping_add(1);
+        if self.revision == 0 {
+            self.starts.fill_with(|| Cell::new(None));
+        }
     }
 
     fn insert_at(
@@ -191,6 +247,7 @@ impl Lines {
         let root = self.root.expect("staged row has a root");
         self.root = self.remove_at(root, id, None);
         self.rows.pop();
+        self.invalidate_starts();
     }
 
     fn remove_at(&mut self, root: RowId, removed: RowId, previous: Link) -> Link {
@@ -279,6 +336,7 @@ impl Lines {
 mod tests {
     use super::*;
     use crate::model::Axis;
+    use crate::work::NoopWorkControl;
 
     fn check_subtree(lines: &Lines, root: Link, ordered: &mut Vec<f64>) -> u8 {
         let Some(root) = root else {
@@ -305,15 +363,23 @@ mod tests {
             let mut ordered = Vec::new();
             check_subtree(lines, lines.root, &mut ordered);
             assert_eq!(ordered, expected);
-            let all = lines.range((Unbounded, Unbounded)).map(|(key, _)| key.0);
+            let mut control = NoopWorkControl;
+            let mut work = Work::new(&mut control);
+            let all = lines
+                .range((Unbounded, Unbounded), &mut work)
+                .unwrap()
+                .map(|(key, _)| key.0);
             assert!(all.eq(expected.iter().copied()));
             let range = (Excluded(Ordinate::new(20.0)), Included(Ordinate::new(90.0)));
-            let bounded = lines.range(range).map(|(key, _)| key.0);
-            assert!(
-                bounded.eq(expected
-                    .into_iter()
-                    .filter(|&key| key > 20.0 && key <= 90.0))
-            );
+            for _ in 0..2 {
+                let bounded = lines.range(range, &mut work).unwrap().map(|(key, _)| key.0);
+                assert!(
+                    bounded.eq(expected
+                        .iter()
+                        .copied()
+                        .filter(|&key| key > 20.0 && key <= 90.0))
+                );
+            }
         };
         for (index, fixed) in keys.clone().enumerate() {
             lines

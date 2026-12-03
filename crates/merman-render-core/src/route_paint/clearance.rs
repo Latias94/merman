@@ -147,6 +147,8 @@ fn valid_obstacle((rect, _): &(Rect, ObstacleOwner)) -> bool {
 
 type DetourVisit<'a> = Option<&'a mut dyn FnMut() -> Result<(), RoutePaintError>>;
 
+pub(super) const MAX_CANDIDATE_BOXES: usize = 16;
+
 #[derive(Clone, Copy)]
 pub struct EdgeClearance<'a> {
     obstacles: Option<&'a Obstacles>,
@@ -286,6 +288,7 @@ impl<'a> EdgeClearance<'a> {
         }
     }
 
+    #[cfg(test)]
     pub(super) fn collect_candidates(
         self,
         bounds: Rect,
@@ -299,7 +302,6 @@ impl<'a> EdgeClearance<'a> {
         boxes: &[Rect],
         out: &mut Vec<Rect>,
     ) -> Result<(), RoutePaintError> {
-        const MAX_BOXES: usize = 8;
         out.clear();
         let Some(obstacles) = self.obstacles else {
             return Ok(());
@@ -307,10 +309,10 @@ impl<'a> EdgeClearance<'a> {
         let Some((&first, rest)) = boxes.split_first() else {
             return Ok(());
         };
-        debug_assert!(boxes.len() <= MAX_BOXES);
+        debug_assert!(boxes.len() <= MAX_CANDIDATE_BOXES);
         let max_outset = self.query_outset();
         let mut union_query = (first + self.paint_to_layout).inflate(max_outset, max_outset);
-        let mut queries = [Rect::ZERO; MAX_BOXES];
+        let mut queries = [Rect::ZERO; MAX_CANDIDATE_BOXES];
         let queries = &mut queries[..boxes.len()];
         queries[0] = union_query;
         for (query, &bounds) in queries[1..].iter_mut().zip(rest) {
@@ -530,7 +532,7 @@ impl<'a> EdgeClearance<'a> {
     }
 
     pub(super) fn blocks_path(self, points: &[Point]) -> Result<bool, RoutePaintError> {
-        const LEGS: usize = 4;
+        const LEGS: usize = MAX_CANDIDATE_BOXES;
         for (index, rest) in points.get(1..).unwrap_or_default().chunks(LEGS).enumerate() {
             let start = index * LEGS;
             let path = &points[start..start + rest.len() + 1];
@@ -756,37 +758,44 @@ impl<'a> EdgeClearance<'a> {
         self,
         candidates: &[Rect],
         curve: CubicBez,
-        charge: bool,
     ) -> Result<bool, RoutePaintError> {
-        if charge {
-            self.work.debit(candidates.len())?;
-        }
         if !curve.is_finite() {
             return Err(RoutePaintError::InvalidGeometry);
         }
         let curve = svg_cubic(curve);
         let bounds = control_bounds(curve);
-        Ok(candidates
-            .iter()
-            .any(|&rect| overlaps(bounds, rect) && cubic_enters(curve, rect)))
+        for &rect in candidates {
+            self.work.debit(1)?;
+            if overlaps(bounds, rect) && cubic_enters(curve, rect) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub(super) fn candidates_block_quarter(
         self,
         candidates: &[Rect],
         svg: SvgArc,
-        charge: bool,
+        covered: impl FnOnce(Rect) -> bool,
     ) -> Result<bool, RoutePaintError> {
-        if charge {
-            self.work.debit(candidates.len())?;
-        }
-        if candidates.is_empty() {
-            return Ok(false);
-        }
         let arc = circular_arc(&svg)?;
-        Ok(candidates
-            .iter()
-            .any(|&rect| quarter_enters(svg, arc, rect)))
+        let bounds = arc.map_or(Rect::from_points(svg.from, svg.to), |(_, bounds)| bounds);
+        if !covered(bounds) {
+            return self.query(
+                bounds,
+                None,
+                |_| true,
+                |rect| quarter_enters(svg, arc, rect),
+            );
+        }
+        for &rect in candidates {
+            self.work.debit(1)?;
+            if overlaps(bounds, rect) && quarter_enters(svg, arc, rect) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     pub(super) fn candidates_block_line(
@@ -795,15 +804,18 @@ impl<'a> EdgeClearance<'a> {
         from: Point,
         to: Point,
     ) -> Result<bool, RoutePaintError> {
-        self.work.debit(candidates.len())?;
         if !from.is_finite() || !to.is_finite() {
             return Err(RoutePaintError::InvalidGeometry);
         }
         let [from, to] = [from, to].map(svg_point);
         let bounds = Rect::from_points(from, to);
-        Ok(candidates
-            .iter()
-            .any(|&rect| overlaps(bounds, rect) && line_enters(from, to, rect)))
+        for &rect in candidates {
+            self.work.debit(1)?;
+            if overlaps(bounds, rect) && line_enters(from, to, rect) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }
 
@@ -1011,7 +1023,11 @@ mod tests {
                 .collect_candidates(Rect::from_points(from, to), &mut candidates)
                 .unwrap();
             assert_eq!(
-                guard.candidates_block_quarter(&candidates, svg_quarter(from, to, 0.0, true), true),
+                guard.candidates_block_quarter(
+                    &candidates,
+                    svg_quarter(from, to, 0.0, true),
+                    |_| true
+                ),
                 Ok(expected)
             );
         }

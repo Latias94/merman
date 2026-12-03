@@ -7,7 +7,7 @@ use super::step::{
 use super::*;
 use crate::route_types::{Axis, Endpoint, KnotKind, SVG_LENGTH_ACCURACY, sweep_handle_fraction};
 use RoutePaintMode::{Solved, Strict};
-use kurbo::{BezPath, ParamCurve, ParamCurveArclen, PathEl, Shape, Vec2};
+use kurbo::{BezPath, ParamCurve, ParamCurveArclen, PathEl, Rect, Shape, Vec2};
 
 const UNMETERED: RoutePaintWork<'static> = RoutePaintWork::unmetered();
 
@@ -1522,11 +1522,17 @@ fn a_captioned_step_between_borders_uses_one_clear_crossbar() {
         pen,
         style: RouteStyle::StepAfter,
         clearance: Some(guard(&unblocked)),
-        candidates: &mut Vec::new(),
         budget: &mut DetourBudget::new(UNMETERED, false),
     };
     painter
-        .draw_section(&points, (None, None), &mut Vec::new(), &mut Vec::new())
+        .draw_section(
+            &points,
+            (None, None),
+            &mut Vec::new(),
+            &mut Vec::new(),
+            &mut Vec::new(),
+            None,
+        )
         .unwrap();
     painter.pen.finish().unwrap();
     assert_eq!(svg, "M0,0L0,42L36,42L36,90");
@@ -2419,6 +2425,75 @@ fn curved_and_rounded_check_straight_corner_approaches_and_fixed_marker_stubs() 
                     ));
                 }
             }
+        }
+    }
+}
+
+#[test]
+fn rounded_recovery_keeps_arcs_when_only_the_terminal_stroke_outset_is_blocked() {
+    let points = [h(0.0, 0.0), h(50.0, 0.0), v(50.0, 90.0)];
+    let obstacle = Rect::new(3.0, 0.5, 7.0, 2.0);
+    for owner in [ObstacleOwner::Node(2), ObstacleOwner::GroupTitle(0)] {
+        let tree = Clearance::new(vec![(obstacle, owner)]).unwrap();
+        let request = RoutePaintRequest {
+            points: &points,
+            sides: (Side::Right, Side::Top),
+            style: RouteStyle::Rounded(10.0),
+            markers: (marker(2.0, 8.0), marker(2.0, 8.0)),
+            curve_terminals: CurveTerminals::Fixed,
+            stitches: &[],
+            clearance: Some(tree.for_edge(
+                0,
+                (Endpoint::Node(0), Endpoint::Node(1)),
+                Vec2::ZERO,
+                1.0,
+            )),
+        };
+        let mut scratch = RoutePaintScratch::default();
+        assert!(matches!(
+            request.paint_svg(&mut scratch, Strict, UNMETERED),
+            Err(RoutePaintError::NoClearDetour)
+        ));
+        let path = request.paint_svg(&mut scratch, Solved, UNMETERED).unwrap();
+        assert!(
+            path.d.contains('A') && !samples_inside(&path, obstacle),
+            "{}",
+            path.d
+        );
+    }
+}
+
+#[test]
+fn rounded_interior_detour_rounds_the_rebuilt_turns_without_a_micro_jog() {
+    let points = [v(0.0, 0.0), v(0.0, 40.0), h(100.0, 40.0), v(100.0, 90.0)];
+    let label = Rect::new(10.002, 34.0, 55.0, 46.0);
+    let tree = Clearance::new(vec![(label, ObstacleOwner::EdgeLabel(1))]).unwrap();
+    let path = svg_path(
+        &points,
+        (Side::Bottom, Side::Top),
+        RouteStyle::Rounded(10.0),
+        Default::default(),
+        CurveTerminals::Fixed,
+        &[],
+        Some(tree.for_edge(0, (Endpoint::Node(0), Endpoint::Node(1)), Vec2::ZERO, 0.0)),
+    )
+    .unwrap();
+    assert_eq!(path.d.matches('A').count(), 2, "{}", path.d);
+    assert!(!samples_inside(&path, label), "{}", path.d);
+    let shaft = segments(&path);
+    for segment in &shaft {
+        if let PathSeg::Line(line) = segment {
+            assert!((line.p1 - line.p0).hypot() >= 1.0, "{}", path.d);
+        }
+    }
+    for pair in shaft.windows(2) {
+        if let [PathSeg::Line(first), PathSeg::Line(second)] = pair {
+            let (incoming, outgoing) = (first.p1 - first.p0, second.p1 - second.p0);
+            assert!(
+                incoming.cross(outgoing) == 0.0 && incoming.dot(outgoing) > 0.0,
+                "{}",
+                path.d
+            );
         }
     }
 }

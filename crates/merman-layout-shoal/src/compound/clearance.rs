@@ -21,10 +21,6 @@ pub(super) struct Corridor {
 enum Owner {
     Node(usize),
     Marker(usize),
-    Group {
-        frame: Bounds,
-        title: Option<Bounds>,
-    },
     Wall,
 }
 
@@ -35,11 +31,16 @@ enum Walls {
     Indexed(Bvh<Wall>),
 }
 
+struct AssembledWalls {
+    groups: Vec<(Bounds, Option<Bounds>)>,
+    walls: Walls,
+}
+
 fn assembled_walls(
     graph: &Graph,
     drawing: &LayoutOutput,
     work: &mut Work<'_>,
-) -> LayoutResult<Walls> {
+) -> LayoutResult<AssembledWalls> {
     let capacity = drawing
         .groups
         .len()
@@ -47,6 +48,7 @@ fn assembled_walls(
         .ok_or(WorkError::ArithmeticOverflow)?;
     work.charge(capacity)?;
     let mut walls = reserved(capacity)?;
+    let mut groups = reserved(drawing.groups.len())?;
     for (id, &rect) in drawing.nodes.iter().enumerate() {
         let bounds = Bounds::of(rect);
         if bounds.has_area() {
@@ -61,11 +63,7 @@ fn assembled_walls(
             .map(|(center, size)| Bounds::centered(center, size))
             .filter(|b| b.has_area());
         if frame.has_area() {
-            // Index the two obstacles together and measure them separately at the leaf.
-            walls.push((
-                title.map_or(frame, |ink| frame.union(ink)),
-                Owner::Group { frame, title },
-            ));
+            groups.push((frame, title));
         } else if let Some(title) = title {
             walls.push((title, Owner::Wall));
         }
@@ -108,15 +106,12 @@ fn assembled_walls(
         }
     }
     // A short scan avoids building an index for small drawings.
-    if walls.len() <= 64 {
-        Ok(Walls::Small(walls))
+    let walls = if walls.len() <= 64 {
+        Walls::Small(walls)
     } else {
-        Ok(Walls::Indexed(Bvh::build_with_work(
-            walls,
-            |wall| wall.0,
-            work,
-        )?))
-    }
+        Walls::Indexed(Bvh::build_with_work(walls, |wall| wall.0, work)?)
+    };
+    Ok(AssembledWalls { groups, walls })
 }
 
 /// Recheck the translated routes. A lane's proof uses the settled alignment and
@@ -164,23 +159,30 @@ pub(super) fn certify_assembled(
             Some(walls) => walls,
             empty => empty.insert(assembled_walls(graph, drawing, work)?),
         };
+        for &(frame, title) in &walls.groups {
+            work.visit(1)?;
+            let inside = proof.inside_room(frame);
+            if inside >= 0.0 {
+                proof.radius = proof.radius.min(inside);
+            } else {
+                proof.limit(frame);
+            }
+            if let Some(title) = title {
+                proof.limit(title);
+            }
+            if proof.radius() == 0.0 {
+                break;
+            }
+        }
+        if proof.radius() == 0.0 {
+            continue;
+        }
         let check = |proof: &mut Corridor, &(bounds, owner): &Wall| match owner {
             Owner::Node(node) if node == source.0 as usize || node == target.0 as usize => {}
             Owner::Marker(edge) if edge == id => {}
-            Owner::Group { frame, title } => {
-                let inside = proof.inside_room(frame);
-                if inside >= 0.0 {
-                    proof.radius = proof.radius.min(inside);
-                } else {
-                    proof.limit(frame);
-                }
-                if let Some(title) = title {
-                    proof.limit(title);
-                }
-            }
             _ => proof.limit(bounds),
         };
-        match walls {
+        match &walls.walls {
             Walls::Small(walls) => {
                 for wall in walls {
                     work.visit(1)?;

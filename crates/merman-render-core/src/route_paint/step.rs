@@ -527,15 +527,15 @@ pub(super) fn steep_crossbar(
             candidates,
         )?;
         let scale = if candidates.is_empty()
-            || (!guard.candidates_block_cubic(candidates, full_a, false)?
-                && !guard.candidates_block_cubic(candidates, full_b, true)?)
+            || (!guard.candidates_block_cubic(candidates, full_a)?
+                && !guard.candidates_block_cubic(candidates, full_b)?)
         {
             1.0
         } else {
             let Some(scale) = shrink_smoothing_scale(|scale| {
                 let [a, b] = turns(scale);
-                Ok(guard.candidates_block_cubic(candidates, a, true)?
-                    || guard.candidates_block_cubic(candidates, b, true)?)
+                Ok(guard.candidates_block_cubic(candidates, a)?
+                    || guard.candidates_block_cubic(candidates, b)?)
             })?
             else {
                 continue;
@@ -791,7 +791,7 @@ impl Terminal {
         self.tip + self.normal * self.marker.trim
     }
 
-    fn lead_end(&self) -> Point {
+    pub(super) fn lead_end(&self) -> Point {
         self.shaft_end() + self.normal * self.lead()
     }
 

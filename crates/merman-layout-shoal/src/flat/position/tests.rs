@@ -331,6 +331,7 @@ fn a_parallel_fixed_port_bundle_uses_its_weighted_offset_in_every_sweep() {
                 lanes: None,
             };
             let mut blocks = Blocks::default();
+            blocks.prepare(g.rank.len(), &mut work).unwrap();
             sweep
                 .align(&g.layers, top_down, right, &mut blocks, &mut work)
                 .unwrap();

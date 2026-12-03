@@ -546,9 +546,19 @@ impl OrthoRouter {
         else {
             return Ok(None);
         };
-        let Some(start_rays) = self.obstacles.rays(start, bounds, work)? else {
+        let seeds = [
+            (Axis::Horizontal, start),
+            (Axis::Vertical, start),
+            (Axis::Horizontal, end),
+            (Axis::Vertical, end),
+        ];
+        let count = if start == end { 2 } else { 4 };
+        let [Some(h), Some(v), end_h, end_v, ..] =
+            self.obstacles.rays(&seeds[..count], bounds, work)?
+        else {
             return Ok(None);
         };
+        let start_rays = [h, v];
         if start == end {
             let mut path = reserved(2)?;
             path.push(request.start);
@@ -557,9 +567,10 @@ impl OrthoRouter {
             }
             return Ok(Some(path));
         }
-        let Some(end_rays) = self.obstacles.rays(end, bounds, work)? else {
+        let (Some(h), Some(v)) = (end_h, end_v) else {
             return Ok(None);
         };
+        let end_rays = [h, v];
         let goal = search::Goal::new(end, end_rays, request.end_side);
         if !goal.has_terminal_leg()
             || !search::Goal::new(start, start_rays, request.start_side).has_terminal_leg()
@@ -830,10 +841,11 @@ impl OrthoRouter {
         work: &mut Work<'_>,
     ) -> LayoutResult<usize> {
         let pitch = self.trails.spacing;
-        let mut count = 4;
         if pitch == 0.0 || self.trails.is_empty() {
-            return Ok(count);
+            return Ok(4);
         }
+        let mut seeds = [(Axis::Horizontal, anchors[0]); 8];
+        let mut seed_count = 0;
         for (slot, at) in anchors.into_iter().enumerate() {
             for (axis, ray) in [
                 (Axis::Horizontal, rays[2 * slot + 1]),
@@ -847,12 +859,22 @@ impl OrthoRouter {
                         } else {
                             Point { x: offset, ..at }
                         };
-                        if let Some(ray) = self.obstacles.ray(axis, pt, bounds, work)? {
-                            rays[count] = ray;
-                            count += 1;
-                        }
+                        seeds[seed_count] = (axis, pt);
+                        seed_count += 1;
                     }
                 }
+            }
+        }
+        let mut count = 4;
+        if seed_count > 0 {
+            for ray in self
+                .obstacles
+                .rays(&seeds[..seed_count], bounds, work)?
+                .into_iter()
+                .flatten()
+            {
+                rays[count] = ray;
+                count += 1;
             }
         }
         Ok(count)
@@ -908,6 +930,47 @@ impl OrthoRouter {
         Ok(result)
     }
 
+    /// Checks a fixed orthogonal trace in batches. A clearance-only query need
+    /// not find the two obstacles limiting how far each leg could slide.
+    pub(crate) fn orthogonal_path_is_clear(
+        &self,
+        path: &[RoutePoint],
+        frame: Rect,
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        let frame = Bounds::new(frame)?;
+        const LEGS: usize = 8;
+        for (index, chunk) in path.get(1..).unwrap_or_default().chunks(LEGS).enumerate() {
+            let mut from = at(path[index * LEGS]);
+            let mut legs = [frame; LEGS];
+            let mut count = 0;
+            for &knot in chunk {
+                let to = at(knot);
+                if from == to {
+                    continue;
+                }
+                if OrthoSegment::from_points(from, to).is_none()
+                    || !frame.contains(from)
+                    || !frame.contains(to)
+                {
+                    return Ok(false);
+                }
+                legs[count] = Bounds::between(from, to);
+                count += 1;
+                from = to;
+            }
+            if count != 0
+                && !self
+                    .obstacles
+                    .orthogonal_legs_are_clear(&legs[..count], work)?
+            {
+                return Ok(false);
+            }
+        }
+        work.finish()?;
+        Ok(true)
+    }
+
     /// Checks a guarded corner or terminal footprint against the scope's obstacle halos.
     pub(crate) fn area_is_clear(
         &self,
@@ -953,6 +1016,7 @@ fn other_axis(axis: Axis) -> Axis {
     }
 }
 
+#[track_caller]
 fn sort<T>(
     values: &mut [T],
     cmp: impl Fn(&T, &T) -> Ordering,

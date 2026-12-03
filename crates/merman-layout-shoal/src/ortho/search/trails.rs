@@ -166,13 +166,8 @@ impl TrailLookup {
         }
         if let (Some(cost), Some(start)) = (price.cost, include_start) {
             let crossing = &trails.lines[1 - axis_id(leg.axis)];
-            work.visit(lookup_work(crossing))?;
-            return Ok(Some(add_crossings(
-                leg,
-                cost,
-                crossing.get(Ordinate::new(start)),
-                work,
-            )?));
+            let line = crossing.get(Ordinate::new(start), work)?;
+            return Ok(Some(add_crossings(leg, cost, line, work)?));
         }
         Ok(price.cost)
     }
@@ -286,7 +281,6 @@ impl Trails {
         if crossing.is_empty() {
             return Ok(Some(parallel));
         }
-        work.visit(lookup_work(crossing))?;
         let bound = |value| {
             let key = Ordinate::new(value);
             if include_start == Some(value) {
@@ -295,7 +289,7 @@ impl Trails {
                 Excluded(key)
             }
         };
-        let candidates = crossing.range((bound(leg.min), bound(leg.max)));
+        let candidates = crossing.range((bound(leg.min), bound(leg.max)), work)?;
         Ok(Some(add_crossings(
             leg,
             parallel,
@@ -338,19 +332,17 @@ impl Trails {
             return Ok(0.0);
         }
         if self.spacing <= 0.0 {
-            work.visit(lookup_work(lines))?;
-            return match lines.get(Ordinate::new(leg.fixed)) {
+            return match lines.get(Ordinate::new(leg.fixed), work)? {
                 Some(line) => line.add_overlap(leg, 0.0, work),
                 None => Ok(0.0),
             };
         }
-        work.visit(lookup_work(lines))?;
         let nearby = (
             Included(Ordinate::new(leg.fixed - self.spacing)),
             Included(Ordinate::new(leg.fixed + self.spacing)),
         );
         let mut cost = 0.0;
-        for (fixed, line) in lines.range(nearby) {
+        for (fixed, line) in lines.range(nearby, work)? {
             work.visit(1)?;
             if (fixed.0 - leg.fixed).abs() < self.spacing {
                 cost = line.add_overlap(leg, cost, work)?;
@@ -413,9 +405,12 @@ mod tests {
     type Snapshot = [Vec<(f64, Vec<[f64; 2]>)>; 2];
 
     fn snapshot(trails: &Trails) -> Snapshot {
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
         trails.lines.each_ref().map(|lines| {
             lines
-                .range((Unbounded, Unbounded))
+                .range((Unbounded, Unbounded), &mut work)
+                .unwrap()
                 .map(|(fixed, line)| (fixed.0, line.spans().collect()))
                 .collect()
         })
@@ -621,28 +616,35 @@ mod tests {
         );
         assert!(trails.lines[1].is_empty());
         assert_eq!(trails.lines[0].len(), ROWS as usize);
-        for (index, (fixed, row)) in (0..ROWS).zip(trails.lines[0].range((Unbounded, Unbounded))) {
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        for (index, (fixed, row)) in (0..ROWS).zip(
+            trails.lines[0]
+                .range((Unbounded, Unbounded), &mut work)
+                .unwrap(),
+        ) {
             assert_eq!(fixed.0, f64::from(index));
             assert!(row.spans().eq([[0.0, 10.0]]));
         }
-        trails
-            .record(&points, &mut Work::new(&mut NoopWorkControl))
-            .unwrap();
+        trails.record(&points, &mut work).unwrap();
         let (first, _) = trails.lines[0]
-            .range((Unbounded, Unbounded))
+            .range((Unbounded, Unbounded), &mut work)
+            .unwrap()
             .next()
             .unwrap();
         assert_eq!(first.0, -1.0);
         assert!(
             trails.lines[0]
-                .get(Ordinate::new(10.0))
+                .get(Ordinate::new(10.0), &mut work)
+                .unwrap()
                 .unwrap()
                 .spans()
                 .eq([[0.0, 10.0], [0.0, 8.0]])
         );
         assert!(
             trails.lines[1]
-                .get(Ordinate::new(8.0))
+                .get(Ordinate::new(8.0), &mut work)
+                .unwrap()
                 .unwrap()
                 .spans()
                 .eq([[-1.0, 10.0]])

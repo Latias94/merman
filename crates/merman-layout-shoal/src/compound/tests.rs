@@ -1139,6 +1139,88 @@ fn assembled_clearance_accounts_for_foreign_labels_titles_and_markers() {
 }
 
 #[test]
+fn assembled_clearance_preserves_nested_frame_and_title_distances() {
+    use crate::{Axis, EdgeGeometry, GroupGeometry, Point, Rect, RoutePoint};
+
+    let mut graph = Graph {
+        groups: vec![GroupSpec::new(0), GroupSpec::new(1)],
+        edges: vec![EdgeSpec::new(NodeId(0).into(), NodeId(1).into())],
+        ..Default::default()
+    };
+    graph.groups[1].parent = Some(GroupId(0));
+    let frame = |x, y, width, height, parent| GroupGeometry {
+        effective_padding: Default::default(),
+        parent,
+        rect: Rect {
+            x,
+            y,
+            width,
+            height,
+        },
+        title_center: None,
+        title_struck: false,
+        effective_direction: graph.direction,
+    };
+    let drawing = LayoutOutput {
+        geometry: crate::LayoutGeometry {
+            nodes: vec![
+                Rect {
+                    x: 200.0,
+                    width: 20.0,
+                    height: 20.0,
+                    ..Default::default()
+                };
+                65
+            ],
+            groups: vec![
+                frame(0.0, 0.0, 150.0, 140.0, None),
+                frame(32.0, 30.0, 60.0, 90.0, Some(GroupId(0))),
+            ],
+            edges: vec![EdgeGeometry {
+                points: vec![
+                    RoutePoint::new(40.0, 40.0, Axis::Vertical),
+                    RoutePoint::new(40.0, 96.0, Axis::Vertical),
+                ],
+                ports: (Side::Bottom, Side::Top),
+                label_center: None,
+                start_label_center: None,
+                end_label_center: None,
+                shared_bus: false,
+                corridor_clearance: 18.0,
+                reversed_for_ranking: false,
+            }],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let certify = |graph: &Graph, mut drawing: LayoutOutput| {
+        clearance::certify_assembled(
+            graph,
+            &mut drawing,
+            &Options::default(),
+            None,
+            &mut Work::new(&mut crate::NoopWorkControl),
+        )
+        .unwrap();
+        drawing.edges[0].corridor_clearance
+    };
+    let slack = 1.01e-6 + 64.0 * f64::EPSILON * 96.0;
+    assert_eq!(certify(&graph, drawing.clone()), (40.0 - slack) - 32.0);
+
+    let mut titled = drawing.clone();
+    graph.groups[1].title = Some(Size {
+        width: 8.0,
+        height: 10.0,
+    });
+    titled.groups[1].title_center = Some(Point { x: 50.0, y: 66.0 });
+    assert_eq!(certify(&graph, titled), 46.0 - (40.0 + slack));
+
+    let mut crossing = drawing;
+    crossing.groups[1].rect.height = 50.0;
+    assert_eq!(certify(&graph, crossing), 0.0);
+}
+
+#[test]
 fn compound_border_seats_wide_markers_with_an_ink_gap() {
     let mut graph = Graph {
         groups: vec![GroupSpec::new(0)],

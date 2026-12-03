@@ -450,8 +450,11 @@ fn search_cannot_avoid_crossing_cost_with_an_immediate_backtrack() {
     let bounds = Bounds::new(rect(-1.0, -100.0, 102.0, 200.0)).unwrap();
     let req = request((0.0, 0.0), (100.0, 0.0));
     let anchors = [at(req.start), at(req.end)];
-    let [start_rays, end_rays] =
-        anchors.map(|anchor| obstacles.rays(anchor, bounds, &mut work).unwrap().unwrap());
+    let seeds = anchors.map(|anchor| [(Axis::Horizontal, anchor), (Axis::Vertical, anchor)]);
+    let [a, b, c, d, ..] = obstacles
+        .rays(seeds.as_flattened(), bounds, &mut work)
+        .unwrap();
+    let [start_rays, end_rays] = [[a.unwrap(), b.unwrap()], [c.unwrap(), d.unwrap()]];
     let mut rays = [start_rays[0], start_rays[1], end_rays[0], end_rays[1]];
     let spur = [
         OrthoSegment::between(point(50.0, 1.0), point(51.0, 1.0)).unwrap(),
