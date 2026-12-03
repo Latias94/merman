@@ -139,11 +139,20 @@ fn occupied(
             mark(span(axes, Bounds::of(rect)), true)?;
         }
         let markers = [w.spec.start_marker, w.spec.end_marker];
+        let widths = w.spec.port_widths();
         for (end, rw) in w.spec.marker_runways().into_iter().enumerate() {
             let c = travel(w, end);
+            // Closing an empty rank must preserve the same lateral shell-port
+            // separation used when these contacts were seated.
+            let width =
+                if matches!(w.ends[end], End::Lane { .. }) && c.side.axis() != axes.start.axis() {
+                    BoundaryRoutes::port_pitch(widths[end], spacing)
+                } else {
+                    markers[end].width
+                };
             let lead = MarkerMetrics {
                 length: route::runway(rw, spacing)?,
-                ..markers[end]
+                width,
             };
             mark(span(axes, Bounds::marker(c.at, c.side, lead)), false)?;
         }
@@ -317,7 +326,6 @@ pub(super) fn close_with_openings(
         for c in w.contacts.iter_mut().flatten() {
             shift(if vert { &mut c.at.y } else { &mut c.at.x }, work)?;
         }
-        r.corridor_clearance = 0.0;
     }
     let ext = if vert {
         &mut drawing.bounds.height

@@ -169,20 +169,20 @@ mod tests {
         let mut memo = LevelMemo::new(1).unwrap();
         let mut control = NoopWorkControl;
         let mut work = Work::new(&mut control);
-        let first = memo.insert(0, vec![0], 0, frame(0), &mut work).unwrap();
+        let first = memo.insert(0, vec![0], frame(0), &mut work).unwrap();
         for key in 1..=MAX_MEMO_PER_LEVEL {
-            memo.insert(0, vec![key as u64], 0, frame(key), &mut work)
+            memo.insert(0, vec![key as u64], frame(key), &mut work)
                 .unwrap();
         }
-        assert_eq!(memo.get(0, &[0], 0, &mut work).unwrap(), None);
-        let retained = memo.get(0, &[1], 0, &mut work).unwrap().unwrap();
+        assert_eq!(memo.get(0, &[0], &mut work).unwrap(), None);
+        let retained = memo.get(0, &[1], &mut work).unwrap().unwrap();
         let transient = memo.arena.insert(frame(10), &mut work).unwrap();
         assert_eq!(first.index(), transient.index());
         assert_ne!(first, transient);
 
         memo.arena
             .release_transient(&[Some(retained), Some(transient)]);
-        assert_eq!(memo.get(0, &[1], 0, &mut work).unwrap(), Some(retained));
+        assert_eq!(memo.get(0, &[1], &mut work).unwrap(), Some(retained));
         assert_eq!(memo.arena.get(retained).bounds.width, 1.0);
         let replacement = memo.arena.insert(frame(11), &mut work).unwrap();
         assert_eq!(replacement.index(), transient.index());

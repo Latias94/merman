@@ -4,12 +4,13 @@ mod place;
 #[cfg(test)]
 mod tests;
 
+use crate::geom::{Bounds, group_lead_side, include_node_outsets};
 use crate::grid::{Hierarchy, Metrics, Projection, rect, reserve_batch, route};
 use crate::validate;
 use crate::work::{LayoutResult, Work, filled, push};
 use crate::{
-    Axis, Graph, LayoutError, LayoutGeometry, LayoutOutput, NodeId, Options, PackingPolicy,
-    PortSideHint, Rect, Side, Size, WidthPolicy, WorkControl, WorkError,
+    Axis, Endpoint, Graph, LayoutError, LayoutGeometry, LayoutOutput, NodeId, Options,
+    PackingPolicy, Point, PortSideHint, Rect, Side, Size, WidthPolicy, WorkControl, WorkError,
 };
 
 pub(crate) const TITLE_INSET: f64 = 10.0;
@@ -28,6 +29,66 @@ fn fit_width_target(options: &Options) -> f64 {
             PackingPolicy::FitWidth { max_width } => max_width,
             _ => f64::INFINITY,
         },
+    }
+}
+
+fn painted_width(
+    graph: &Graph,
+    drawing: &LayoutOutput,
+    profile: CardGridGeometryProfile,
+    work: &mut Work<'_>,
+) -> LayoutResult<f64> {
+    // Routing has normalized the occupied extent. Add ink that can extend past
+    // the solved boxes and knots, retaining the overhang on each side separately.
+    work.charge(graph.fit_width_node_outsets.len())?;
+    let [mut left, mut right] = include_node_outsets(
+        [0.0, drawing.bounds.width],
+        &drawing.nodes,
+        &graph.fit_width_node_outsets,
+    );
+    let mut truncated = drawing.truncated_routes.iter().peekable();
+    let position = |p: crate::RoutePoint| Point { x: p.x, y: p.y };
+    for (id, (route, spec)) in drawing.edges.iter().zip(&graph.edges).enumerate() {
+        work.visit(1)?;
+        let endpoints = if truncated
+            .peek()
+            .is_some_and(|route| route.edge.0 as usize == id)
+        {
+            let route = truncated.next().unwrap();
+            [route.source, route.target]
+        } else {
+            [spec.source, spec.target]
+        };
+        let shaft_outset = spec.shaft_width * 0.5 + profile.sketch_clearance();
+        if shaft_outset > 0.0 {
+            for knot in &route.points {
+                work.visit(1)?;
+                left = left.min(knot.x - shaft_outset);
+                right = right.max(knot.x + shaft_outset);
+            }
+        }
+        let last = route.points.len() - 1;
+        for (endpoint, (terminal, neighbor, side, marker)) in endpoints.into_iter().zip([
+            (0, 1, route.ports.0, spec.start_marker),
+            (last, last - 1, route.ports.1, spec.end_marker),
+        ]) {
+            let at = position(route.points[terminal]);
+            let side = if matches!(endpoint, Endpoint::Group(_)) {
+                group_lead_side(side, at, position(route.points[neighbor]))
+            } else {
+                side
+            };
+            if let Some(ink) = Bounds::marker_footprint(at, side, marker) {
+                left = left.min(ink.x[0]);
+                right = right.max(ink.x[1]);
+            }
+        }
+    }
+    let width = right - left;
+    if width.is_finite() {
+        Ok(width)
+    } else {
+        Err(LayoutError::Precision("non-finite painted layout width"))
     }
 }
 
@@ -286,7 +347,7 @@ fn layout(
             ) {
                 Ok(_) => {
                     let width = if max_width.is_finite() {
-                        crate::adaptive::painted_width(graph, &drawing, &mut work)?
+                        painted_width(graph, &drawing, profile, &mut work)?
                     } else {
                         drawing.bounds.width
                     };

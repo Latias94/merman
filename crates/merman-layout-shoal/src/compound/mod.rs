@@ -1,6 +1,7 @@
 //! Solve each container in its own drawing coordinates and join its routes at shared border ports.
 
 mod assemble;
+mod clearance;
 mod crossings;
 mod hierarchy;
 mod lanes;
@@ -1636,6 +1637,14 @@ impl Prepared {
                 Err(error) => return Err(error),
             }
         }
+        // Only the selected drawing needs the cross-level and settled lane proofs.
+        clearance::certify_assembled(
+            graph,
+            &mut drawing.output,
+            options,
+            topology.hierarchy.lanes.as_ref(),
+            work,
+        )?;
         work.editor_choice |= drawing.editor_choice;
         Ok(Solved {
             output: drawing.output,

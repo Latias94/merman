@@ -25,7 +25,9 @@ use kurbo::{Insets, Shape, Vec2};
 use merman_layout_shoal::card_grid::{CardGridCandidate, CardGridGeometryProfile, CardGridLayout};
 use merman_layout_shoal::{LayoutError, WidthPolicy, card_grid};
 use merman_model::families::c4::{C4DiagramModel, C4LayoutConfig, C4RowPreferences};
-use merman_render_core::graph_layout::shoal::{Placement, project_input, project_output};
+use merman_render_core::graph_layout::shoal::{
+    Constraints, Placement, project_input, project_output,
+};
 use merman_render_core::rough_svg::{
     constrained_rough_edge_in_corridor, element_randomness, operation_randomness,
 };
@@ -558,6 +560,22 @@ fn layout_c4_shoal_with_work(
         execution,
         work,
     )?;
+    let card_outset = execution
+        .family
+        .native_theme()
+        .map_or(1.0, |theme| theme.form.stroke_width / 2.0);
+    let (edge_shaft_widths, node_outsets) = if fit_width {
+        work.charge_adapter(work.checked_add(relation_count, shape_count)?)?;
+        let mut shafts = work.try_vec_with_capacity(relation_count)?;
+        let mut nodes = work.try_vec_with_capacity(shape_count)?;
+        // Native hand-drawn profiles already include their sketch displacement.
+        let extra = sketch_clearance - profile.sketch_clearance();
+        shafts.resize(relation_count, 2.0 * (stroke_outset + extra));
+        nodes.resize(shape_count, [card_outset; 2]);
+        (shafts, nodes)
+    } else {
+        (Vec::new(), Vec::new())
+    };
     let input = Placement {
         width: if let Some(max_width) = fit_ink_width {
             WidthPolicy::FitWidth {
@@ -571,6 +589,11 @@ fn layout_c4_shoal_with_work(
         },
         capture_ranks: execution.capture_shoal_frame,
         hints: &hints,
+        constraints: Constraints {
+            edge_shaft_widths: &edge_shaft_widths,
+            fit_width_node_outsets: &node_outsets,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let mut options = input.options_for(&graph);
@@ -762,10 +785,6 @@ fn layout_c4_shoal_with_work(
         max_x: solved.bounds.width,
         max_y: solved.bounds.height,
     };
-    let card_outset = execution
-        .family
-        .native_theme()
-        .map_or(1.0, |theme| theme.form.stroke_width / 2.0);
     if fit_width {
         let rectangles = solved
             .nodes

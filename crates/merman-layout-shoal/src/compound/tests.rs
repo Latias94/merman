@@ -880,6 +880,292 @@ fn level_memo_distinguishes_port_sep_bus_routing_reuse_and_caps() {
 }
 
 #[test]
+fn memoized_siblings_respect_the_remaining_dummy_budget() {
+    let mut graph = Graph::default();
+    for group in 0..2 {
+        graph.groups.push(GroupSpec::new(group));
+        let first = 3 * group;
+        for i in 0..3 {
+            let mut node = NodeSpec::new(
+                Size {
+                    width: 48.0,
+                    height: 26.0,
+                },
+                first + i,
+            );
+            node.parent = Some(GroupId(group));
+            graph.nodes.push(node);
+        }
+        for (from, to) in [(0, 1), (1, 2), (0, 2)] {
+            graph.edges.push(EdgeSpec::new(
+                NodeId(first + from).into(),
+                NodeId(first + to).into(),
+            ));
+        }
+    }
+    let mut control = crate::NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let mut options = Options {
+        compact_ranks: false,
+        ..Default::default()
+    };
+    options.caps.max_dummies = 3;
+    let hierarchy = hierarchy::build(&graph, &options, &mut work).unwrap();
+    let memo = RefCell::new(LevelMemo::new(hierarchy.levels.len()).unwrap());
+    let pass = Pass {
+        graph: &graph,
+        hierarchy: &hierarchy,
+        options: &options,
+        sides: &[],
+        items: &[None; 8],
+        ports: &[],
+        ordered_by_editor: false,
+        lane_order_cache: None,
+        leaf_orders: None,
+        memo: Some(&memo),
+    };
+    let mut expanded = Expanded::default();
+    let mut frames = Frames::new(hierarchy.levels.len()).unwrap();
+    let [.., second, first] = hierarchy.order.as_slice() else {
+        panic!("expected two sibling levels");
+    };
+    let mut draw = |frames: &mut Frames, cap| {
+        let mut options = options;
+        options.caps.max_dummies = cap;
+        frames
+            .draw(
+                &Pass {
+                    options: &options,
+                    ..pass
+                },
+                &mut expanded,
+                None,
+                &mut work,
+            )
+            .unwrap();
+        [*first, *second].map(|id| frames.levels[id].unwrap())
+    };
+    let warm = draw(&mut frames, 3);
+    let tight = draw(&mut frames, 1);
+    {
+        let memo = memo.borrow();
+        assert_eq!(memo.arena.get(tight[0]).stats.dummy_nodes, 1);
+        assert_eq!(memo.arena.get(tight[1]).stats.dummy_nodes, 0);
+        assert_eq!(memo.arena.get(tight[1]).stats.direct_fallback_edges, 1);
+    }
+    let both_fit = draw(&mut frames, 2);
+    assert_eq!(memo.borrow().arena.get(both_fit[1]).stats.dummy_nodes, 1);
+    assert_ne!(
+        warm[1], both_fit[1],
+        "the second sibling had different remaining caps"
+    );
+}
+
+#[test]
+fn compound_clearance_covers_an_interior_sweep_but_excludes_a_stitched_edge() {
+    let mut graph = Graph::default();
+    let mut group = GroupSpec::new(0);
+    group.padding = crate::Insets {
+        top: 24.0,
+        right: 24.0,
+        bottom: 24.0,
+        left: 24.0,
+    };
+    graph.groups.push(group);
+    for id in 0..4 {
+        let mut node = NodeSpec::new(
+            Size {
+                width: 48.0,
+                height: 32.0,
+            },
+            id,
+        );
+        node.parent = (id != 2).then_some(GroupId(0));
+        graph.nodes.push(node);
+    }
+    let mut interior = EdgeSpec::new(NodeId(0).into(), NodeId(1).into());
+    interior.source_port = PortSideHint::FixedOffset {
+        side: Side::Bottom,
+        offset: -6.0,
+    };
+    interior.target_port = PortSideHint::FixedOffset {
+        side: Side::Top,
+        offset: 6.0,
+    };
+    interior.start_marker = crate::MarkerMetrics {
+        length: 8.0,
+        width: 6.0,
+    };
+    graph.edges.push(interior);
+    graph
+        .edges
+        .push(EdgeSpec::new(NodeId(1).into(), NodeId(2).into()));
+    graph
+        .edges
+        .push(EdgeSpec::new(NodeId(0).into(), NodeId(3).into()));
+
+    let drawing = crate::layout(&graph, &Options::default()).unwrap();
+    let route = &drawing.edges[0];
+    assert!(
+        route.points.windows(2).any(|pair| pair[0].x != pair[1].x),
+        "{route:?}"
+    );
+    assert!(route.corridor_clearance > 2.0, "{route:?}");
+    assert!(drawing.border_stitches.iter().any(|s| s.edge.0 == 1));
+    assert_eq!(drawing.edges[1].corridor_clearance, 0.0);
+}
+
+#[test]
+fn assembled_clearance_accounts_for_foreign_labels_titles_and_markers() {
+    use crate::{Axis, EdgeGeometry, GroupGeometry, MarkerMetrics, Point, Rect, RoutePoint};
+
+    let node = |x, y| Rect {
+        x,
+        y,
+        width: 20.0,
+        height: 16.0,
+    };
+    let route = |points: &[(f64, f64)], ports| EdgeGeometry {
+        points: points
+            .iter()
+            .map(|&(x, y)| RoutePoint::new(x, y, Axis::Vertical))
+            .collect(),
+        ports,
+        label_center: None,
+        start_label_center: None,
+        end_label_center: None,
+        shared_bus: false,
+        corridor_clearance: 0.0,
+        reversed_for_ranking: false,
+    };
+    let mut graph = Graph {
+        groups: vec![GroupSpec::new(0)],
+        nodes: (0..3)
+            .map(|id| {
+                let mut spec = NodeSpec::new(
+                    Size {
+                        width: 20.0,
+                        height: 16.0,
+                    },
+                    id,
+                );
+                spec.parent = Some(GroupId(0));
+                spec
+            })
+            .collect(),
+        edges: vec![
+            EdgeSpec::new(NodeId(0).into(), NodeId(1).into()),
+            EdgeSpec::new(NodeId(2).into(), NodeId(2).into()),
+        ],
+        ..Default::default()
+    };
+    graph.edges[0].start_marker = MarkerMetrics {
+        length: 6.0,
+        width: 6.0,
+    };
+    let mut interior = route(&[(40.0, 40.0), (55.0, 96.0)], (Side::Bottom, Side::Top));
+    interior.corridor_clearance = 14.0;
+    let drawing = LayoutOutput {
+        nodes: vec![node(30.0, 24.0), node(45.0, 96.0), node(91.0, 40.0)],
+        groups: vec![GroupGeometry {
+            parent: None,
+            rect: Rect {
+                width: 150.0,
+                height: 140.0,
+                ..Default::default()
+            },
+            title_center: None,
+            title_struck: false,
+            effective_direction: graph.direction,
+        }],
+        edges: vec![
+            interior,
+            route(
+                &[(101.0, 56.0), (101.0, 70.0), (111.0, 48.0)],
+                (Side::Bottom, Side::Right),
+            ),
+        ],
+        ..Default::default()
+    };
+    let solve = |graph: &Graph, mut drawing: LayoutOutput| {
+        clearance::certify_assembled(
+            graph,
+            &mut drawing,
+            &Options::default(),
+            None,
+            &mut Work::new(&mut crate::NoopWorkControl),
+        )
+        .unwrap();
+        drawing.edges[0].corridor_clearance
+    };
+    assert_eq!(
+        solve(&graph, drawing.clone()),
+        14.0,
+        "own marker must be excluded"
+    );
+
+    let near = Point { x: 65.0, y: 66.0 };
+    let size = Size {
+        width: 8.0,
+        height: 10.0,
+    };
+    let mut labeled = drawing.clone();
+    graph.edges[1].label = Some(size);
+    labeled.edges[1].label_center = Some(near);
+    let label_radius = solve(&graph, labeled);
+    assert!((5.99..6.0).contains(&label_radius), "{label_radius}");
+    graph.edges[1].label = None;
+
+    let mut titled = drawing.clone();
+    graph.groups[0].title = Some(size);
+    titled.groups[0].title_center = Some(near);
+    let title_radius = solve(&graph, titled);
+    assert_eq!(title_radius, label_radius);
+    graph.groups[0].title = None;
+
+    graph.edges[1].start_marker = MarkerMetrics {
+        length: 8.0,
+        width: 80.0,
+    };
+    let marker_radius = solve(&graph, drawing);
+    assert_eq!(marker_radius, label_radius);
+}
+
+#[test]
+fn compound_border_seats_wide_markers_with_an_ink_gap() {
+    let mut graph = Graph {
+        groups: vec![GroupSpec::new(0)],
+        ..Default::default()
+    };
+    let mut node = NodeSpec::new(
+        Size {
+            width: 24.0,
+            height: 36.0,
+        },
+        0,
+    );
+    node.parent = Some(GroupId(0));
+    graph.nodes.push(node);
+    let widths = [54.0, 50.0];
+    for (width, side) in widths.into_iter().zip([Side::Left, Side::Right]) {
+        let mut edge = EdgeSpec::new(GroupId(0).into(), NodeId(0).into());
+        edge.source_port = PortSideHint::Side(Side::Top);
+        edge.target_port = PortSideHint::Side(side);
+        edge.start_marker = crate::MarkerMetrics {
+            length: 10.0,
+            width,
+        };
+        graph.edges.push(edge);
+    }
+    let drawing = crate::layout(&graph, &Options::default()).unwrap();
+    let [a, b] = [0, 1].map(|i| drawing.edges[i].points[0]);
+    assert_eq!(a.y, drawing.groups[0].rect.y);
+    assert_eq!(b.y, a.y);
+    let required = (widths[0] + widths[1]) * 0.5 + crate::PORT_INK_GAP;
+    assert!((a.x - b.x).abs() >= required, "{a:?} and {b:?}");
+}
+
+#[test]
 fn topology_order_uses_real_node_spacing_when_positions_are_assigned() {
     let mut graph = Graph::default();
     graph.groups.push(GroupSpec::new(0));

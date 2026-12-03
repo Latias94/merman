@@ -43,7 +43,6 @@ pub(super) struct PlacedTitle {
 
 struct MemoEntry {
     key: Vec<u64>,
-    dummy_cap: usize,
     frame: FrameId,
 }
 
@@ -63,19 +62,10 @@ impl LevelMemo {
         })
     }
 
-    fn get(
-        &self,
-        level: usize,
-        key: &[u64],
-        remaining_dummies: usize,
-        work: &mut Work<'_>,
-    ) -> LayoutResult<Option<FrameId>> {
+    fn get(&self, level: usize, key: &[u64], work: &mut Work<'_>) -> LayoutResult<Option<FrameId>> {
         for e in &self.buckets[level] {
             work.visit(1)?;
-            let stats = &self.arena.get(e.frame).stats;
-            let cap_ok = e.dummy_cap == remaining_dummies
-                || (stats.direct_fallback_edges == 0 && stats.dummy_nodes <= remaining_dummies);
-            if cap_ok && e.key.len() == key.len() {
+            if e.key.len() == key.len() && e.key[0] == key[0] {
                 work.visit(key.len() / 16 + 1)?;
                 if e.key.as_slice() == key {
                     return Ok(Some(e.frame));
@@ -89,7 +79,6 @@ impl LevelMemo {
         &mut self,
         level: usize,
         key: Vec<u64>,
-        dummy_cap: usize,
         frame: Frame,
         work: &mut Work<'_>,
     ) -> LayoutResult<FrameId> {
@@ -104,11 +93,7 @@ impl LevelMemo {
         if bucket.len() == MAX_MEMO_PER_LEVEL {
             self.arena.release(bucket.remove(0).frame);
         }
-        bucket.push(MemoEntry {
-            key,
-            dummy_cap,
-            frame,
-        });
+        bucket.push(MemoEntry { key, frame });
         self.arena.mark_memoized(frame);
         Ok(frame)
     }
@@ -155,10 +140,12 @@ fn encode_level_key(
         .ok_or(WorkError::ArithmeticOverflow)?;
     let capacity = entries
         .checked_mul(2)
-        .and_then(|words| words.checked_add(44))
+        .and_then(|words| words.checked_add(45))
         .ok_or(WorkError::ArithmeticOverflow)?;
     work.charge(entries + 1)?;
     let mut k = reserved(capacity)?;
+    // Check the shrinking per-level budget before comparing the variable-length payload.
+    push(&mut k, ctx.options.caps.max_dummies as u64)?;
     for &item in &level.items {
         push_opt_f64(&mut k, ctx.items[super::item_index(ctx.graph, item)])?;
         if let Endpoint::Group(g) = item {
@@ -464,16 +451,19 @@ impl Wire {
     }
 
     pub(super) fn label_rects(&self) -> [Option<Rect>; 3] {
-        let Some(r) = &self.route else {
-            return [None; 3];
-        };
-        [
-            r.label_center.zip(self.spec.label),
-            r.start_label_center.zip(self.spec.start_label),
-            r.end_label_center.zip(self.spec.end_label),
-        ]
-        .map(|pair| pair.map(|(c, s)| centered(c, s)))
+        self.route
+            .as_ref()
+            .map_or([None; 3], |route| label_rects(route, &self.spec))
     }
+}
+
+pub(super) fn label_rects(route: &EdgeGeometry, spec: &EdgeSpec) -> [Option<Rect>; 3] {
+    [
+        route.label_center.zip(spec.label),
+        route.start_label_center.zip(spec.start_label),
+        route.end_label_center.zip(spec.end_label),
+    ]
+    .map(|pair| pair.map(|(c, s)| centered(c, s)))
 }
 
 fn end(
@@ -768,7 +758,7 @@ pub(super) fn level(
     let memo_key = if !memo.buckets.is_empty() && lv.items.len() + lv.ports.len() <= MAX_MEMO_NODES
     {
         let key = encode_level_key(id, ctx, frames, work)?;
-        if let Some(hit) = memo.get(id, &key, ctx.options.caps.max_dummies, work)? {
+        if let Some(hit) = memo.get(id, &key, work)? {
             return Ok(hit);
         }
         Some(key)
@@ -928,7 +918,7 @@ pub(super) fn level(
     })?;
     frame.editor_choice = local_choice;
     if let Some(key) = memo_key {
-        memo.insert(id, key, ctx.options.caps.max_dummies, frame, work)
+        memo.insert(id, key, frame, work)
     } else {
         memo.arena.insert(frame, work)
     }

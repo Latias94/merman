@@ -1745,13 +1745,15 @@ fn clean_packed_tiles_keep_clearance_but_compound_stitches_defer_it() {
     graph.groups.push(group);
     graph.nodes[0].parent = Some(crate::GroupId(0));
     let compound = crate::layout(&graph, &options).unwrap();
-    assert!(!compound.border_stitches.is_empty());
     assert!(
         compound
-            .edges
+            .border_stitches
             .iter()
-            .all(|edge| edge.corridor_clearance == 0.0)
+            .all(|stitch| stitch.edge.0 == 0)
     );
+    assert!(!compound.border_stitches.is_empty());
+    assert_eq!(compound.edges[0].corridor_clearance, 0.0);
+    assert!(compound.edges[1].corridor_clearance > 2.0);
 }
 
 #[test]

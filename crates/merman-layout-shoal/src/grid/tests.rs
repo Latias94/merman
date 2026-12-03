@@ -589,6 +589,51 @@ fn fit_width_repacks_cross_group_alignment_tracks() {
 }
 
 #[test]
+fn fit_width_reflows_narrow_aligned_groups_beside_a_wide_sibling() {
+    let mut graph = Graph {
+        nodes: (0..8)
+            .map(|seq| node(seq, Some(if seq == 7 { 2 } else { u32::from(seq >= 3) })))
+            .collect(),
+        groups: (0..3).map(|seq| group(seq, None)).collect(),
+        ..Default::default()
+    };
+    graph.nodes[7].size.width = 440.0;
+    let alignments = [(0, 3), (1, 6)].map(|(first, next)| Alignment {
+        first: NodeId(first),
+        next: NodeId(next),
+        axis: Axis::Horizontal,
+    });
+    let max_width = 700.0;
+    assert!(solve(&graph, &alignments).bounds.width > max_width);
+    let options = Options {
+        width_policy: crate::WidthPolicy::FitWidth {
+            max_width,
+            allow_turn: false,
+            turn_breakpoint: 0.0,
+            fold_wide_ranks: false,
+        },
+        ..Default::default()
+    };
+    let draw = || layout_with_control(&graph, &alignments, &options, &mut Limit(50_000)).unwrap();
+    let fitted = draw();
+    assert!(fitted.bounds.width <= max_width, "{:?}", fitted.bounds);
+    for Alignment { first, next, .. } in alignments {
+        let a = fitted.nodes[first.0 as usize].center();
+        let b = fitted.nodes[next.0 as usize].center();
+        assert_eq!(a.y, b.y);
+        assert!(a.x < b.x);
+    }
+    for (index, group) in fitted.groups.iter().enumerate() {
+        assert!(
+            fitted.groups[..index]
+                .iter()
+                .all(|peer| { !Bounds::of(peer.rect).overlaps_strictly(Bounds::of(group.rect)) })
+        );
+    }
+    assert_eq!(fitted, draw());
+}
+
+#[test]
 fn cross_group_alignment_packs_unrelated_sibling_group_without_depth_exhaustion() {
     // 23 nodes, 0 edges, 3 root groups: G0={7..22}, G1={0,1,2}, G2={3,4,5,6},
     // with horizontal cross-group alignments 0->3 and 1->6.

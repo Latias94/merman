@@ -1241,6 +1241,10 @@ fn width_trial_cards() -> (Graph, Options) {
     }
     let options = Options {
         capture_node_ranks: true,
+        spacing: crate::Spacing {
+            node: 44.0,
+            ..Default::default()
+        },
         width_policy: WidthPolicy::FitWidth {
             max_width: 250.0,
             allow_turn: false,
@@ -1250,6 +1254,72 @@ fn width_trial_cards() -> (Graph, Options) {
         ..Default::default()
     };
     (graph, options)
+}
+
+#[test]
+fn fit_width_keeps_a_routed_card_row_within_its_ink_budget() {
+    let (mut graph, options) = width_trial_cards();
+    let mut relation = edge(0, 1);
+    relation.shaft_width = 2.0;
+    relation.end_marker = crate::MarkerMetrics {
+        length: 8.0,
+        width: 6.0,
+    };
+    graph.edges.push(relation);
+
+    let drawing = layout_with_control(&graph, &options, &mut NoopWorkControl).unwrap();
+    assert_eq!(drawing.node_ranks, [0, 0]);
+    assert_eq!(drawing.bounds.width, 244.0);
+    assert!(
+        drawing.edges[0]
+            .points
+            .iter()
+            .all(|p| (0.0..=244.0).contains(&p.x))
+    );
+}
+
+#[test]
+fn fit_width_retries_when_the_exterior_shaft_ink_exceeds_the_budget() {
+    let (mut graph, mut options) = width_trial_cards();
+    let mut relation = edge(0, 0);
+    let port = PortSideHint::FixedOffset {
+        side: Side::Left,
+        offset: 0.0,
+    };
+    relation.source_port = port;
+    relation.target_port = port;
+    relation.shaft_width = 16.0;
+    graph.edges.push(relation);
+    let natural = layout_with_control(
+        &graph,
+        &Options {
+            width_policy: WidthPolicy::Natural,
+            ..options
+        },
+        &mut NoopWorkControl,
+    )
+    .unwrap();
+    assert_eq!(natural.node_ranks, [0, 0]);
+    options.width_policy = WidthPolicy::FitWidth {
+        max_width: natural.bounds.width + 4.0,
+        allow_turn: false,
+        turn_breakpoint: 0.0,
+        fold_wide_ranks: true,
+    };
+    let CardGridLayout::Placed(candidate) = layout_with_port_capacity(
+        &graph,
+        &options,
+        CardGridOptions::default(),
+        &mut NoopWorkControl,
+    )
+    .unwrap() else {
+        panic!("fixed loop ports should fit on the card")
+    };
+    assert_eq!(candidate.geometry.node_ranks, [0, 1]);
+    assert_eq!(
+        candidate.painted_width,
+        candidate.geometry.bounds.width + 8.0
+    );
 }
 
 #[test]

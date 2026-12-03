@@ -643,6 +643,33 @@ fn rank_compaction_keeps_the_shared_minimum_lane_depth() {
 }
 
 #[test]
+fn curved_lane_clearance_is_certified_after_compacting_empty_ranks() {
+    let mut graph = swimlane(&[0, 0, 0], &[(0, 1), (1, 2)]);
+    graph.edges[0].min_rank_span = 4;
+    let mut options = Options {
+        routing: RoutingStyle::Curved,
+        ..orthogonal()
+    };
+    for direction in DIRECTIONS {
+        graph.direction = direction;
+        let full = layout(&graph, &options).unwrap();
+        options.compact_ranks = true;
+        let compact = layout(&graph, &options).unwrap();
+        options.compact_ranks = false;
+        let axes = Axes::new(direction);
+        assert!(
+            depth(axes.start, compact.bounds) < depth(axes.start, full.bounds),
+            "{direction:?}: {:?} vs {:?}",
+            compact.bounds,
+            full.bounds
+        );
+        let route = &compact.edges[0];
+        assert!(route.corridor_clearance > 2.0, "{direction:?}: {route:?}");
+        assert!(compact.border_stitches.is_empty());
+    }
+}
+
+#[test]
 fn rank_compaction_preserves_fixed_offsets_on_lane_side_walls() {
     let mut graph = swimlane(&[0, 0], &[(0, 1)]);
     graph.edges[0].min_rank_span = 4;
@@ -1101,6 +1128,7 @@ fn strict_bypass_checks_closed_lanes_outside_its_endpoint_span() {
             foreign,
             &shells,
             25.0,
+            [None; 2],
             &mut work,
         )
         .unwrap()
@@ -1220,7 +1248,98 @@ fn shell_lead_reservations_keep_fixed_ports_clear_of_unmarked_wide_shafts() {
     let [slide, pinned] = wires.each_ref().map(|wire| wire.contacts[0].unwrap().at);
     assert_eq!(pinned, Point::default());
     assert_eq!(slide.x, pinned.x);
-    assert!((slide.y - pinned.y).abs() >= 40.0 + crate::PORT_INK_GAP);
+    assert!((slide.y - pinned.y).abs() >= 40.0 + orthogonal().spacing.edge * 0.5);
+}
+
+#[test]
+fn apron_gate_checks_the_marker_box_against_an_enclosed_lane() {
+    use super::apron::{ApronState, ApronTracks, route_apron};
+    use super::scene::LaneScene;
+
+    let mut graph = swimlane(&[0, 2, 1], &[(0, 1)]);
+    let options = orthogonal();
+    let fixed = PortSideHint::FixedOffset {
+        side: Side::Bottom,
+        offset: 0.0,
+    };
+    graph.edges[0].source_port = fixed;
+    graph.edges[0].target_port = fixed;
+    let nodes = [
+        boundary_shell(25.0, 40.0, 20.0, 30.0).0,
+        boundary_shell(130.0, 40.0, 20.0, 30.0).0,
+        boundary_shell(65.0, 10.0, 20.0, 20.0).0,
+    ];
+    let lanes = route::Lanes {
+        axes: Axes::new(Direction::Down),
+        owners: &[0, 2, 1],
+        rects: vec![
+            boundary_shell(0.0, 0.0, 50.0, 100.0),
+            boundary_shell(50.0, 0.0, 50.0, 100.0),
+            boundary_shell(100.0, 0.0, 60.0, 100.0),
+        ],
+        feedback: &[],
+    };
+    let mut wire = Wire {
+        ends: [0, 1].map(|slot| End::Item {
+            slot,
+            hint: fixed,
+            child: None,
+        }),
+        spec: graph.edges[0],
+        route: None,
+        contacts: [0, 1].map(|slot| {
+            Some(Contact {
+                side: Side::Bottom,
+                at: face(nodes[slot], Side::Bottom, nodes[slot].center().x),
+            })
+        }),
+    };
+    let mut control = crate::NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let closed = route::ClosedLanes::new(&graph, lanes.owners, &mut work).unwrap();
+    let mut scene =
+        LaneScene::for_test(&graph, &nodes, &options.spacing, 2, &[], &mut work).unwrap();
+    let apron_is_clear = |scene: &LaneScene<'_>, wire: &Wire, work: &mut Work<'_>| {
+        route_apron(
+            scene,
+            (0, wire),
+            [0, 1],
+            (&lanes, &options),
+            &mut ApronTracks::default(),
+            ApronState {
+                needed: &mut [[0.0; 2]; 3],
+                current: &[[0.0; 2]; 3],
+                side_used: &[[0; 2]; 3],
+                can_retry: false,
+                foreign: closed.excluding_endpoints(wire, lanes.owners),
+            },
+            work,
+        )
+        .unwrap()
+        .is_some()
+    };
+    for (width, expect_clear) in [(20.0, true), (36.0, false)] {
+        wire.spec.start_marker = MarkerMetrics {
+            length: 12.0,
+            width,
+        };
+        assert_eq!(
+            apron_is_clear(&scene, &wire, &mut work),
+            expect_clear,
+            "marker width {width}"
+        );
+    }
+    wire.spec.start_marker.width = 20.0;
+    let contact = wire.contacts[0].unwrap();
+    let footprint = crate::geom::Bounds::marker(contact.at, contact.side, wire.spec.start_marker);
+    let sibling = scene::Paint::Marker {
+        end: (0, 0),
+        at: contact.at,
+    };
+    let _ = scene
+        .replace_wire(1, [(footprint, sibling)], &mut work)
+        .unwrap();
+    assert!(!apron_is_clear(&scene, &wire, &mut work));
 }
 
 #[test]

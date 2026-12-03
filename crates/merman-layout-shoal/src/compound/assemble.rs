@@ -222,7 +222,20 @@ fn stitch(
         start_label_center: None,
         end_label_center: None,
         shared_bus: false,
-        corridor_clearance: 0.0,
+        corridor_clearance: match path {
+            [(level, slot)]
+                if matches!(
+                    ctx.hierarchy.levels[*level].legs[*slot].source,
+                    Terminal::Item(Endpoint::Node(_), None)
+                ) && matches!(
+                    ctx.hierarchy.levels[*level].legs[*slot].target,
+                    Terminal::Item(Endpoint::Node(_), None)
+                ) =>
+            {
+                first.corridor_clearance
+            }
+            _ => 0.0,
+        },
         reversed_for_ranking: false,
     };
     for &(level, slot) in path {

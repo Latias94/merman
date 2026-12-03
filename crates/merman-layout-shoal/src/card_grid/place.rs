@@ -64,8 +64,8 @@ impl BoundaryInsets {
             .max(TITLE_INSET + title.height + self.title_gap + self.margin / 4.0)
     }
 
-    fn padding(self, group: Option<&GroupSpec>) -> Insets {
-        if group.is_none() {
+    fn routing_padding(self, group: Option<&GroupSpec>) -> Insets {
+        let Some(group) = group else {
             let pad = self.root_wall + self.extra;
             return Insets {
                 top: pad,
@@ -73,15 +73,13 @@ impl BoundaryInsets {
                 bottom: pad,
                 left: pad,
             };
-        }
-        let mut padding = group.map_or(Insets::default(), |g| g.padding);
+        };
+        let mut padding = group.padding;
         padding.left = padding.left.max(self.wall);
         padding.right = padding.right.max(self.wall);
         padding.top = padding.top.max(self.wall);
         padding.bottom = padding.bottom.max(self.wall);
-        if let Some(group) = group
-            && let Some(title) = group.title
-        {
+        if let Some(title) = group.title {
             let band = if self.profile.is_native() {
                 (TITLE_INSET + title.height + self.title_gap + self.margin / 2.0)
                     .max(self.title_track(title) + self.node_clearance)
@@ -721,7 +719,7 @@ impl Placer<'_> {
             }
             let pad = self
                 .scope_insets(parent)
-                .padding(self.graph.groups.get(parent));
+                .routing_padding(self.graph.groups.get(parent));
             center[0] += pad.left;
             center[1] += pad.top;
             entry_x += pad.left;
@@ -796,7 +794,7 @@ impl Placer<'_> {
             let boundary_scope = boundary - self.hierarchy.node_count;
             let pad = self
                 .scope_insets(boundary_scope)
-                .padding(self.graph.groups.get(boundary_scope));
+                .routing_padding(self.graph.groups.get(boundary_scope));
             let (mut left, mut right) = (f64::INFINITY, f64::NEG_INFINITY);
             for &item in &scope.items {
                 work.visit(1)?;
@@ -1469,9 +1467,11 @@ pub(super) fn place(
         if !extra.is_finite() || extra < 0.0 {
             return Err(PRECISION);
         }
+        // Only a drawn frame consumes the content budget before routing. The root
+        // still has perimeter tracks, whose ink is measured after the routes are solved.
         if id != root {
             let outer = available[hierarchy.parent[hierarchy.node_count + id]];
-            let pad = scope_insets(id).padding(graph.groups.get(id));
+            let pad = scope_insets(id).routing_padding(graph.groups.get(id));
             available[id] = (outer - pad.left - pad.right).max(0.0);
         }
     }
@@ -1496,7 +1496,7 @@ pub(super) fn place(
             work.visit(1)?;
             let scope = &hierarchy.scopes[id];
             let extra = expansion(id);
-            let pad = scope_insets(id).padding(graph.groups.get(id));
+            let pad = scope_insets(id).routing_padding(graph.groups.get(id));
             placer.gap = Size {
                 width: base_gap.width + extra,
                 height: base_gap.height + extra,
@@ -1522,6 +1522,8 @@ pub(super) fn place(
                 }
                 placer.drawing.groups[id].rect = checked_rect(r)?;
             } else {
+                // The router uses this extent for its exterior tracks. Route
+                // normalization replaces it with the occupied extent.
                 checked_rect(Rect {
                     width,
                     height,
@@ -1535,7 +1537,7 @@ pub(super) fn place(
             work.visit(1)?;
             let spec = graph.groups.get(id);
             let insets = scope_insets(id);
-            let pad = insets.padding(spec);
+            let pad = insets.routing_padding(spec);
             let scope = if let Some(group) = drawing.groups.get_mut(id) {
                 group.title_center = if native {
                     boundary_title_center(&graph.groups[id], group.rect)

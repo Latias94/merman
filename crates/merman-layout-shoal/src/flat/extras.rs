@@ -4,8 +4,8 @@
 mod tests;
 
 use super::corridor::{
-    NO_CORRIDOR, Obstacles, Owner, PRECISION, RouteWalls, advance, centered_bounds, finite,
-    intersects_label, rect_bounds, redraw,
+    NO_CORRIDOR, Obstacles, Owner, PRECISION, RouteWalls, advance, boundary_port_gap,
+    centered_bounds, finite, intersects_label, rect_bounds, redraw,
 };
 #[cfg(test)]
 use super::corridor::{bounds_to_rect, corridor_connect, route_point};
@@ -499,6 +499,12 @@ impl BoundaryRoutes {
         Self(Obstacles::new())
     }
 
+    pub(crate) fn port_pitch(width: f64, spacing: &Spacing) -> f64 {
+        spacing
+            .min_port_pitch
+            .max(width + boundary_port_gap(spacing))
+    }
+
     pub(crate) fn obstacle(&mut self, rect: Rect, work: &mut Work<'_>) -> LayoutResult<()> {
         self.0.add(Owner::Node, rect_bounds(rect)?, work)
     }
@@ -551,14 +557,14 @@ impl BoundaryRoutes {
         id: u32,
         contact: (Point, Side),
         (spec, end): (&EdgeSpec, usize),
-        separate_ports: bool,
+        spacing: Option<&Spacing>,
         blocked: &mut Vec<(f64, f64)>,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
         self.0.blocked_contacts(
             id,
             contact,
-            (reserved_port(spec, end), separate_ports),
+            (reserved_port(spec, end), spacing),
             blocked,
             work,
         )
@@ -573,7 +579,14 @@ impl BoundaryRoutes {
         blocked: &mut Vec<(f64, f64)>,
         work: &mut Work<'_>,
     ) -> LayoutResult<()> {
-        self.blocked_contacts(id, contact, (spec, end), true, blocked, work)?;
+        self.blocked_contacts(
+            id,
+            contact,
+            (spec, end),
+            Some(&options.spacing),
+            blocked,
+            work,
+        )?;
         self.0.block_marker_contacts(
             id,
             contact,
@@ -638,7 +651,7 @@ impl BoundaryRoutes {
         work: &mut Work<'_>,
     ) -> LayoutResult<bool> {
         self.0
-            .clear_lane_marker(id, side, Port { at, side }.marker(marker)?, work)
+            .clear_lane_marker(id, side, Port { at, side }.marker(marker)?, false, work)
     }
 
     pub(crate) fn draw(
@@ -678,7 +691,10 @@ impl BoundaryRoutes {
                 continue;
             }
             let ink = port.marker(marker)?;
-            if !self.0.clear_lane_marker(id, port.side, ink, work)? {
+            if !self
+                .0
+                .clear_lane_marker(id, port.side, ink, strict_bypass, work)?
+            {
                 return Err(LayoutError::Unroutable(
                     "swimlane marker overlaps an obstacle",
                 ));
