@@ -60,6 +60,8 @@ use crate::environment::RenderSession;
 use crate::math::{PreparedMathEvidenceLease, PreparedMathTerminalReceipt};
 use crate::svg::SvgOutputProfile;
 use crate::{Error, Result};
+#[cfg(feature = "math")]
+use merman_model::OperationPhase;
 use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
@@ -934,176 +936,119 @@ impl SvgPipeline {
             Err(error) => return Err(error),
         };
         let has_prepared_math = prepared_math_evidence.is_some_and(|evidence| !evidence.is_empty());
+        let inline = self.inline_contract.is_some();
+        let prepare_for_postprocessors = |mut svg: Cow<'a, str>, structure| {
+            for stage in preset::builtin_stages_before_postprocessors(self.preset) {
+                execution.checkpoint()?;
+                let (output, _) =
+                    stage.apply(svg, metadata, execution, structure, prepared_math_evidence)?;
+                svg = output;
+                execution.checkpoint()?;
+                execution.preflight_svg_byte_count(svg.len())?;
+            }
+            if self.isolate_ids {
+                svg = embedding::normalize_renderer_ids(svg, metadata, execution)?;
+            }
+            Ok::<_, Error>(svg)
+        };
+        if has_prepared_math || inline {
+            current = prepare_for_postprocessors(current, structure)?;
+        }
+        if inline {
+            // Admit the input before host passes or any lossy compatibility projection.
+            execution
+                .validation()
+                .validate_static_inline_admission(&current)?;
+        }
+
         let mut next_pass_index = 0usize;
-        let native_math_fallback_count;
-        let native_only;
-        let prepared_math_evidence =
-            if has_prepared_math {
-                for stage in preset::builtin_stages_before_postprocessors(self.preset) {
-                    execution.checkpoint()?;
-                    let (output, _) = stage.apply(
-                        current,
-                        metadata,
-                        execution,
-                        structure,
-                        prepared_math_evidence,
-                    )?;
-                    current = output;
-                    execution.checkpoint()?;
-                    execution.preflight_svg_byte_count(current.len())?;
-                }
-                if self.isolate_ids {
-                    current = embedding::normalize_renderer_ids(current, metadata, execution)?;
-                }
-                if self.inline_contract.is_some()
-                    && self
-                        .postprocessors
-                        .iter()
-                        .any(|entry| !entry.publication && entry.applies_to(metadata.family_id()))
-                {
+        if has_prepared_math {
+            let (output, host_output) = self.run_postprocessors(
+                current,
+                metadata,
+                session,
+                Some(false),
+                true,
+                &mut next_pass_index,
+            )?;
+            current = output;
+            if host_output && (self.preset != SvgPipelinePreset::Parity || inline) {
+                current = crate::xml::strip_forbidden_xml_1_0_chars_cow_with_checkpoints(
+                    current,
+                    || execution.checkpoint(),
+                )?;
+                structure = execution.validation().validate_xml(&current)?;
+                if inline {
                     execution
                         .validation()
                         .validate_static_inline_admission(&current)?;
                 }
+            }
+        }
 
-                let (output, host_output) = self.run_postprocessors(
-                    current,
-                    metadata,
-                    session,
-                    Some(false),
-                    true,
-                    &mut next_pass_index,
-                )?;
-                current = output;
-                if host_output
-                    && (self.preset != SvgPipelinePreset::Parity || self.inline_contract.is_some())
-                {
-                    current = crate::xml::strip_forbidden_xml_1_0_chars_cow_with_checkpoints(
-                        current,
-                        || execution.checkpoint(),
-                    )?;
-                    structure = execution.validation().validate_xml(current.as_ref())?;
-                }
-                let (output, residual) =
-                    self.apply_native_math_fallback(current, prepared_math_evidence, execution)?;
-                current = output;
-                native_math_fallback_count = residual;
-                native_only = prepared_math_evidence
-                    .filter(|_| native_math_fallback_count != 0)
-                    .map(PreparedMathEvidenceLease::without_unavailable);
-                let effective_evidence = native_only.as_ref().or(prepared_math_evidence);
-                if native_math_fallback_count != 0 {
-                    structure = execution.validation().validate_xml(current.as_ref())?;
-                }
+        let (output, native_math_fallback_count) =
+            self.apply_native_math_fallback(current, prepared_math_evidence, execution)?;
+        current = output;
+        let fallback_changed = native_math_fallback_count != 0;
+        let native_only = prepared_math_evidence
+            .filter(|_| fallback_changed)
+            .map(PreparedMathEvidenceLease::without_unavailable);
+        let effective_evidence = native_only.as_ref().or(prepared_math_evidence);
+        if fallback_changed {
+            structure = execution.validation().validate_xml(&current)?;
+        }
 
-                if self.inline_contract.is_some() {
-                    // Materialize the private prepared-math payload before inline publication and
-                    // admission. Browser XHTML supplies occurrence placement only; native geometry
-                    // comes from the renderer-owned evidence lease and never from browser markup.
-                    execution.checkpoint()?;
-                    let (projected, changed) = preset::BuiltinSvgStage::PreparedMathProjection
-                        .apply(current, metadata, execution, structure, effective_evidence)?;
-                    current = projected;
-                    execution.checkpoint()?;
-                    execution.preflight_svg_byte_count(current.len())?;
-                    if changed {
-                        structure = execution.validation().validate_xml(current.as_ref())?;
-                    }
-                }
-                if self.inline_contract == Some(InlineContract::Static) {
-                    current = step_animation::project_static(current, execution)?;
-                }
-                if self.inline_contract.is_some() {
-                    execution
-                        .validation()
-                        .validate_static_inline_admission(current.as_ref())?;
-                    let (output, changed) = self.run_postprocessors(
-                        current,
-                        metadata,
-                        session,
-                        Some(true),
-                        false,
-                        &mut next_pass_index,
-                    )?;
-                    current = output;
-                    if changed {
-                        current = crate::xml::strip_forbidden_xml_1_0_chars_cow_with_checkpoints(
-                            current,
-                            || execution.checkpoint(),
-                        )?;
-                        structure = execution.validation().validate_xml(current.as_ref())?;
-                    }
-                }
-                effective_evidence
-            } else {
-                let (output, residual) =
-                    self.apply_native_math_fallback(current, prepared_math_evidence, execution)?;
-                current = output;
-                native_math_fallback_count = residual;
-                if native_math_fallback_count != 0 {
-                    structure = execution.validation().validate_xml(current.as_ref())?;
-                }
-                if self.inline_contract.is_some() {
-                    execution.checkpoint()?;
-                    let (projected, changed) = preset::BuiltinSvgStage::PreparedMathProjection
-                        .apply(
-                            current,
-                            metadata,
-                            execution,
-                            structure,
-                            prepared_math_evidence,
-                        )?;
-                    current = projected;
-                    execution.checkpoint()?;
-                    execution.preflight_svg_byte_count(current.len())?;
-                    if changed {
-                        structure = execution.validation().validate_xml(current.as_ref())?;
-                    }
-                }
-                if self.inline_contract == Some(InlineContract::Static) {
-                    current = step_animation::project_static(current, execution)?;
-                }
-                for stage in preset::builtin_stages_before_postprocessors(self.preset) {
-                    execution.checkpoint()?;
-                    let (output, _) = stage.apply(
-                        current,
-                        metadata,
-                        execution,
-                        structure,
-                        prepared_math_evidence,
-                    )?;
-                    current = output;
-                    execution.checkpoint()?;
-                    execution.preflight_svg_byte_count(current.len())?;
-                }
-                if self.isolate_ids {
-                    current = embedding::normalize_renderer_ids(current, metadata, execution)?;
-                }
-                if self.inline_contract.is_some() {
-                    execution
-                        .validation()
-                        .validate_static_inline_admission(current.as_ref())?;
-                }
-                let (output, opaque_output) = self.run_postprocessors(
+        if inline {
+            // Browser XHTML supplies placement. Native geometry comes from the evidence lease.
+            execution.checkpoint()?;
+            let (projected, math_changed) = preset::BuiltinSvgStage::PreparedMathProjection.apply(
+                current,
+                metadata,
+                execution,
+                structure,
+                effective_evidence,
+            )?;
+            current = projected;
+            execution.checkpoint()?;
+            execution.preflight_svg_byte_count(current.len())?;
+            if math_changed {
+                structure = execution.validation().validate_xml(&current)?;
+            }
+            let mut step_changed = false;
+            if self.inline_contract == Some(InlineContract::Static)
+                && let Cow::Owned(projected) =
+                    step_animation::project_static(Cow::Borrowed(&current), execution)?
+            {
+                current = Cow::Owned(projected);
+                step_changed = true;
+            }
+            if fallback_changed || math_changed || step_changed {
+                execution
+                    .validation()
+                    .validate_static_inline_admission(&current)?;
+            }
+        } else if !has_prepared_math {
+            current = prepare_for_postprocessors(current, structure)?;
+        }
+
+        if !has_prepared_math || inline {
+            let (output, opaque_output) = self.run_postprocessors(
+                current,
+                metadata,
+                session,
+                has_prepared_math.then_some(true),
+                false,
+                &mut next_pass_index,
+            )?;
+            current = output;
+            if opaque_output && (self.preset != SvgPipelinePreset::Parity || inline) {
+                current = crate::xml::strip_forbidden_xml_1_0_chars_cow_with_checkpoints(
                     current,
-                    metadata,
-                    session,
-                    None,
-                    false,
-                    &mut next_pass_index,
+                    || execution.checkpoint(),
                 )?;
-                current = output;
-                if opaque_output
-                    && (self.preset != SvgPipelinePreset::Parity || self.inline_contract.is_some())
-                {
-                    current = crate::xml::strip_forbidden_xml_1_0_chars_cow_with_checkpoints(
-                        current,
-                        || execution.checkpoint(),
-                    )?;
-                    structure = execution.validation().validate_xml(current.as_ref())?;
-                }
-                prepared_math_evidence
-            };
+                structure = execution.validation().validate_xml(&current)?;
+            }
+        }
         execution.checkpoint()?;
         let (finalized, _) = preset::apply_preset_cow(
             self.preset,
@@ -1112,7 +1057,7 @@ impl SvgPipeline {
             execution,
             structure,
             self.drop_native_duplicate_fallbacks,
-            prepared_math_evidence,
+            effective_evidence,
         )?;
         let finalized =
             crate::xml::strip_forbidden_xml_1_0_chars_cow_with_checkpoints(finalized, || {
@@ -1134,7 +1079,7 @@ impl SvgPipeline {
         }
         if terminal_validation == PipelineTerminalValidation::Immediate
             && (self.preset == SvgPipelinePreset::ResvgSafe || self.inline_contract.is_some())
-            && let Some(evidence) = prepared_math_evidence.filter(|evidence| !evidence.is_empty())
+            && let Some(evidence) = effective_evidence.filter(|evidence| !evidence.is_empty())
         {
             PreparedMathTerminalReceipt::from_terminal_svg_with_checkpoints(
                 finalized.as_ref(),
@@ -1198,7 +1143,7 @@ impl SvgPipeline {
         next_pass_index: &mut usize,
     ) -> Result<(Cow<'a, str>, bool)> {
         let execution = SvgPostprocessExecution::new(session);
-        let mut ran = false;
+        let mut needs_revalidation = false;
         #[cfg(feature = "math")]
         let mut baseline = None;
         for entry in &self.postprocessors {
@@ -1208,7 +1153,6 @@ impl SvgPipeline {
                 continue;
             }
             execution.checkpoint()?;
-            ran = true;
             let pass_index = *next_pass_index;
             *next_pass_index = next_pass_index.saturating_add(1);
             let postprocessor = &entry.processor;
@@ -1228,30 +1172,50 @@ impl SvgPipeline {
             let result = if verify_pass {
                 let output = postprocessor.process(Cow::Borrowed(current.as_ref()), &ctx);
                 match output {
-                    Ok(output) if output.as_ref() == current.as_ref() => Ok(current),
+                    Ok(Cow::Borrowed(output))
+                        if std::ptr::eq(output.as_ptr(), current.as_ptr())
+                            && output.len() == current.len() =>
+                    {
+                        Ok(current)
+                    }
                     Ok(output) => {
+                        execution.preflight_svg_byte_count(output.len())?;
+                        execution.checkpoint()?;
                         let work = execution.work_meter();
-                        let snapshot = match &baseline {
-                            Some(snapshot) => snapshot,
-                            None => {
-                                baseline.insert(crate::math::PreparedMathCarrierSnapshot::capture(
-                                    &current,
-                                    work,
-                                    self.preset == SvgPipelinePreset::ResvgSafe,
-                                )?)
-                            }
-                        };
-                        snapshot.verify_after_pass(&output, work, postprocessor.name())?;
-                        Ok(Cow::Owned(output.into_owned()))
+                        work.charge_work(
+                            1 + current.len().min(output.len()) / (16 * 1024),
+                            OperationPhase::Postprocess,
+                        )?;
+                        if output.as_ref() == current.as_ref() {
+                            Ok(current)
+                        } else {
+                            let snapshot = match &baseline {
+                                Some(snapshot) => snapshot,
+                                None => baseline.insert(
+                                    crate::math::PreparedMathCarrierSnapshot::capture(
+                                        &current,
+                                        work,
+                                        self.preset == SvgPipelinePreset::ResvgSafe,
+                                    )?,
+                                ),
+                            };
+                            snapshot.verify_after_pass(&output, work, postprocessor.name())?;
+                            needs_revalidation = true;
+                            Ok(Cow::Owned(output.into_owned()))
+                        }
                     }
                     Err(error) => Err(error),
                 }
             } else {
                 baseline = None;
+                needs_revalidation = true;
                 postprocessor.process(current, &ctx)
             };
             #[cfg(not(feature = "math"))]
-            let result = postprocessor.process(current, &ctx);
+            let result = {
+                needs_revalidation = true;
+                postprocessor.process(current, &ctx)
+            };
             execution.checkpoint()?;
             current = match result {
                 Ok(current) => current,
@@ -1281,7 +1245,7 @@ impl SvgPipeline {
             };
             execution.preflight_svg_byte_count(current.len())?;
         }
-        Ok((current, ran))
+        Ok((current, needs_revalidation))
     }
 
     pub fn process_to_string(&self, svg: &str, session: &RenderSession) -> Result<String> {

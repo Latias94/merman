@@ -408,6 +408,66 @@ fn inline_contract_admits_before_any_lossy_postprocessor() {
 }
 
 #[test]
+fn static_inline_admission_checks_legacy_math_before_drop() {
+    let svg = concat!(
+        r#"<svg xmlns="http://www.w3.org/2000/svg"><foreignObject width="10" height="10">"#,
+        r#"<div xmlns="http://www.w3.org/1999/xhtml" data-merman-math-native="unavailable">"#,
+        r#"<img src="https://evil.example/x.png"/></div></foreignObject></svg>"#,
+    );
+    let error = SvgPipeline::parity()
+        .with_static_inline_contract("embed")
+        .with_native_math_fallback(NativeMathFallbackPolicy::Drop)
+        .process_to_string(svg, &render_session())
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::SvgPostprocess { ref pass, ref message }
+            if pass == "validate-static-inline-svg" && message.contains("forbidden <img>")),
+        "{error}"
+    );
+}
+
+#[cfg(feature = "math")]
+#[test]
+fn static_inline_admission_checks_prepared_math_before_drop() {
+    let family = crate::DiagramFamilyId::FLOWCHART;
+    let occurrence = crate::math::PreparedMathOccurrenceId::indexed(family, "node-label", 0);
+    let svg = format!(
+        concat!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg"><switch data-merman-prepared-math-switch="v1">"#,
+            r#"<foreignObject width="10" height="10">"#,
+            r#"<div xmlns="http://www.w3.org/1999/xhtml"><span class="merman-prepared-math" "#,
+            r#"data-merman-prepared-math-native="unavailable" data-merman-prepared-math-occurrence="{}">"#,
+            r#"<img src="https://evil.example/x.png"/></span></div></foreignObject>"#,
+            r#"<text>$$x^2$$</text></switch></svg>"#,
+        ),
+        occurrence.as_str(),
+    );
+    let evidence = PreparedMathEvidenceLease::new(
+        vec![
+            crate::math::PreparedMathExpectation::unavailable(occurrence, 1)
+                .with_fallback_source(Arc::from("$$x^2$$")),
+        ],
+        Vec::new(),
+    );
+    let metadata = SvgPostprocessMetadata::new().with_family_id(family);
+    let error = SvgPipeline::parity()
+        .with_static_inline_contract("embed")
+        .with_native_math_fallback(NativeMathFallbackPolicy::Drop)
+        .process_generated_with_metadata_and_math_evidence(
+            svg,
+            &metadata,
+            &render_session(),
+            Some(&evidence),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::SvgPostprocess { ref pass, ref message }
+            if pass == "validate-static-inline-svg" && message.contains("forbidden <img>")),
+        "{error}"
+    );
+}
+
+#[test]
 fn inline_contract_validates_after_all_custom_postprocessors() {
     struct InjectResource;
     impl SvgPostprocessor for InjectResource {
@@ -571,7 +631,7 @@ fn inline_pipelines_reuse_unchanged_math_structure_but_revalidate_opaque_output(
 
 #[cfg(feature = "math")]
 #[test]
-fn inline_pipelines_project_renderer_owned_math_before_admission() {
+fn inline_pipelines_admit_input_and_project_renderer_owned_math_for_publication() {
     let projection = concat!(
         r#"<g data-merman-prepared-math-width="8" data-merman-prepared-math-height="9">"#,
         r#"<path d="M0 0h1v1z"/></g>"#,
@@ -614,11 +674,11 @@ fn inline_pipelines_project_renderer_owned_math_before_admission() {
     for (pipeline, expected_calls) in [
         (
             SvgPipeline::parity().with_static_inline_contract("static-math"),
-            8,
+            9,
         ),
         (
             SvgPipeline::parity().with_browser_inline_contract("browser-math"),
-            7,
+            8,
         ),
     ] {
         let (result, work) = test_support::measure_xml_validation_work(|| {
@@ -929,32 +989,44 @@ fn inline_immediate_math_receipt_propagates_cancellation() {
 
 #[test]
 fn inline_pipelines_reject_forged_math_projection_without_evidence() {
-    let svg = concat!(
-        r#"<svg xmlns="http://www.w3.org/2000/svg">"#,
-        r#"<foreignObject width="10" height="11"><div xmlns="http://www.w3.org/1999/xhtml">"#,
-        r#"<span class="merman-prepared-math" data-merman-prepared-math-native="v1" "#,
-        r#"data-merman-prepared-math-occurrence="flowchart/node-label/0">browser"#,
-        r#"<template data-merman-prepared-math-projection="v1">"#,
-        r#"<g data-merman-prepared-math-width="8" data-merman-prepared-math-height="9">"#,
-        r#"<path d="M0 0h1v1z"/></g></template></span></div></foreignObject></svg>"#,
-    );
     let session = render_session();
-    let metadata =
-        SvgPostprocessMetadata::from_svg(svg).with_family_id(crate::DiagramFamilyId::FLOWCHART);
+    let metadata = SvgPostprocessMetadata::new().with_family_id(crate::DiagramFamilyId::FLOWCHART);
 
     for pipeline in [
         SvgPipeline::parity().with_static_inline_contract("static-math"),
         SvgPipeline::parity().with_browser_inline_contract("browser-math"),
     ] {
-        let error = pipeline
-            .process_with_metadata(svg, &metadata, &session)
-            .unwrap_err();
-        assert!(matches!(
-            error,
-            Error::SvgPostprocess { ref pass, ref message }
-                if pass == "prepared-math-projection"
-                    && message.contains("renderer-owned occurrence evidence")
-        ));
+        for (payload, expected_pass, expected_message) in [
+            (
+                "",
+                "prepared-math-projection",
+                "renderer-owned occurrence evidence",
+            ),
+            (
+                r#"<template data-merman-prepared-math-projection="v1"><g><path d="M0 0h1v1z"/></g></template>"#,
+                "validate-static-inline-svg",
+                "forbidden XHTML element <template>",
+            ),
+        ] {
+            let svg = format!(
+                concat!(
+                    r#"<svg xmlns="http://www.w3.org/2000/svg">"#,
+                    r#"<foreignObject width="10" height="11"><div xmlns="http://www.w3.org/1999/xhtml">"#,
+                    r#"<span class="merman-prepared-math" data-merman-prepared-math-native="v1" "#,
+                    r#"data-merman-prepared-math-occurrence="flowchart/node-label/0">browser{}"#,
+                    r#"</span></div></foreignObject></svg>"#,
+                ),
+                payload
+            );
+            let error = pipeline
+                .process_with_metadata(&svg, &metadata, &session)
+                .unwrap_err();
+            assert!(
+                matches!(error, Error::SvgPostprocess { ref pass, ref message }
+                    if pass == expected_pass && message.contains(expected_message)),
+                "{error}"
+            );
+        }
     }
 }
 
@@ -1312,6 +1384,72 @@ fn pipeline_checks_control_after_an_opaque_postprocessor() {
     };
     assert_eq!(error.phase, OperationPhase::Postprocess);
     assert_eq!(error.reason, CancelReason::Requested);
+}
+
+#[cfg(feature = "math")]
+#[test]
+fn prepared_math_postprocessor_identity_comparisons_charge_work_for_owned_outputs() {
+    use crate::resources::{RenderResourcePolicy, ResourceLimitId};
+
+    struct IdentityPass {
+        copy: bool,
+    }
+
+    impl SvgPostprocessor for IdentityPass {
+        fn name(&self) -> &'static str {
+            "identity"
+        }
+
+        fn process<'a>(
+            &self,
+            svg: Cow<'a, str>,
+            _: &SvgPostprocessContext<'_>,
+        ) -> Result<Cow<'a, str>> {
+            Ok(if self.copy {
+                Cow::Owned(svg.into_owned())
+            } else {
+                svg
+            })
+        }
+    }
+
+    let svg = format!("<svg><!--{}--></svg>", "x".repeat(32 * 1024));
+    let metadata = SvgPostprocessMetadata::new();
+    for (copy, limit, expected_work) in [(false, 1, 0), (true, 6, 6), (true, 3, 3)] {
+        let session = crate::environment::RenderEnvironment::deterministic()
+            .with_resource_policy(
+                RenderResourcePolicy::unbounded_for_trusted_input()
+                    .with_limit(ResourceLimitId::MaxLayoutWorkUnits, limit)
+                    .unwrap(),
+            )
+            .begin_session()
+            .unwrap();
+        let mut pass_index = 0;
+        let result = SvgPipeline::parity()
+            .with_postprocessor(IdentityPass { copy })
+            .with_postprocessor(IdentityPass { copy })
+            .run_postprocessors(
+                Cow::Borrowed(&svg),
+                &metadata,
+                &session,
+                Some(false),
+                true,
+                &mut pass_index,
+            );
+        if copy && limit == 3 {
+            let Error::ResourceLimitExceeded(error) = result.unwrap_err() else {
+                panic!("expected the second copy to exceed the work budget");
+            };
+            assert_eq!(error.limit, "max_layout_work_units");
+            assert_eq!(error.actual, 6);
+        } else {
+            let (output, needs_revalidation) = result.unwrap();
+            assert!(matches!(output, Cow::Borrowed(output) if output == svg));
+            assert!(!needs_revalidation);
+        }
+        assert_eq!(session.work_meter().used(), expected_work);
+        assert_eq!(pass_index, 2);
+    }
 }
 
 #[test]
