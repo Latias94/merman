@@ -1,5 +1,15 @@
+use super::corridors::{
+    CurveLevel, LEVEL_TOUCH, grade_shelf_neighbors, meetings, prove_sweep, reaches, sample,
+    sweep_x, sweep_y, weighed_tracks,
+};
+use super::emit::draw_piece;
 use super::*;
-use crate::flat::Link;
+use crate::flat::route_scene::certify_final_clearance;
+use crate::flat::{Kind, Link};
+use crate::{
+    Axis, Direction, EdgeGeometry, KnotKind, MIN_CROSSBAR_ARM, MarkerMetrics, Point, PortSideHint,
+    RoutePoint, ShapeContourHint, Side, Size, sweep_handle_fraction,
+};
 use crate::{EdgeSpec, NodeId, NodeSpec, NoopWorkControl, WorkControl};
 
 const STYLES: [RoutingStyle; 3] = [
@@ -105,6 +115,75 @@ fn terminal_arrival_hint_respects_fixed_ports_and_nonterminal_ellipse_geometry()
         let after = crate::layout(&graph, &options).unwrap();
         assert_eq!(before.edges, after.edges);
     }
+}
+
+#[test]
+fn direct_parallel_edges_respect_face_spacing_and_fixed_offsets() {
+    let mut graph = Graph {
+        nodes: (0..3)
+            .map(|seq| {
+                NodeSpec::new(
+                    Size {
+                        width: 80.0,
+                        height: 24.0,
+                    },
+                    seq,
+                )
+            })
+            .collect(),
+        edges: [(0, 1), (1, 2), (0, 2), (0, 2), (0, 2)]
+            .map(|(from, to)| EdgeSpec::new(NodeId(from).into(), NodeId(to).into()))
+            .into(),
+        ..Graph::default()
+    };
+    let mut options = Options {
+        compact_ranks: false,
+        ..Options::default()
+    };
+    options.caps.max_dummies = 0;
+    options.spacing.edge = 18.0;
+    let check = |graph: &Graph, edge_start: usize, ends: [usize; 2], fixed: Option<[f64; 2]>| {
+        let drawing = crate::layout(graph, &options).unwrap();
+        assert_eq!(drawing.stats.direct_fallback_edges, 3);
+        for (end, node) in ends.into_iter().enumerate() {
+            let mut contacts = std::array::from_fn::<_, 3, _>(|i| {
+                let points = &drawing.edges[edge_start + i].points;
+                if end == 0 {
+                    points[0].x
+                } else {
+                    points.last().unwrap().x
+                }
+            });
+            if let Some(offsets) = fixed {
+                assert_eq!(contacts[0], drawing.nodes[node].center().x + offsets[end]);
+            }
+            contacts.sort_by(f64::total_cmp);
+            assert!(
+                contacts
+                    .windows(2)
+                    .all(|ends| ends[1] - ends[0] >= options.spacing.edge)
+            );
+        }
+        assert_eq!(drawing.edges, crate::layout(graph, &options).unwrap().edges);
+    };
+    check(&graph, 2, [0, 2], None);
+    let mut isolated_edge = EdgeSpec::new(NodeId(0).into(), NodeId(1).into());
+    isolated_edge.min_rank_span = 2;
+    let isolated = Graph {
+        nodes: graph.nodes[..2].to_vec(),
+        edges: vec![isolated_edge; 3],
+        ..Graph::default()
+    };
+    check(&isolated, 0, [0, 1], None);
+    graph.edges[2].source_port = PortSideHint::FixedOffset {
+        side: Side::Bottom,
+        offset: 5.0,
+    };
+    graph.edges[2].target_port = PortSideHint::FixedOffset {
+        side: Side::Top,
+        offset: -3.0,
+    };
+    check(&graph, 2, [0, 2], Some([5.0, -3.0]));
 }
 
 #[test]
@@ -864,6 +943,44 @@ fn zero_edge_spacing_reserves_representable_tracks_at_coarse_coordinates() {
 }
 
 #[test]
+fn zero_rank_spacing_keeps_active_gaps_and_pads_marker_trim_at_coarse_coordinates() {
+    let height = 2.0_f64.powi(53);
+    let mut scene = Scene::new(
+        &[height, 32.0, 32.0],
+        &[&[0], &[1], &[2]],
+        &[&[0, 1]],
+        &[0.0; 3],
+    );
+    scene.options.routing = RoutingStyle::Polyline;
+    scene.options.spacing.rank = 0.0;
+    let unmarked = scene.draw();
+    assert!(unmarked.nodes[1].y > height);
+    assert_eq!(unmarked.nodes[2].y, unmarked.nodes[1].y + 32.0);
+
+    // The 3-unit trim rounds up to 4 at the first tip. The paintable shaft
+    // still needs all 11 units of marker depth after trimming that tip.
+    scene.graph.edges[0].start_marker = MarkerMetrics {
+        length: 14.0,
+        width: 4.0,
+    };
+    let marked = scene.draw();
+    let points = &marked.edges[0].1.points;
+    assert!(points.last().unwrap().y - (points[0].y + 3.0) >= 11.0);
+    assert_eq!(marked.nodes[2].y, marked.nodes[1].y + 32.0);
+
+    // Rank compaction can shorten a straight shaft. At this scale the trim
+    // rounds from 17 to 32, so a 64-unit gap would leave only 32 of the required 41.
+    scene.graph.nodes.truncate(2);
+    scene.graph.nodes[0].size.height = 2.0_f64.powi(57);
+    scene.graph.nodes[1].size.height = 64.0;
+    scene.graph.edges[0].start_marker.length = 58.0;
+    assert!(scene.options.compact_ranks);
+    let compacted = crate::layout(&scene.graph, &scene.options).unwrap();
+    let points = &compacted.edges[0].points;
+    assert!(points.last().unwrap().y - (points[0].y + 17.0) >= 41.0);
+}
+
+#[test]
 fn nearby_but_distinct_ports_keep_their_track_precedence() {
     let mut gap = gap(&[(0., 200.), (0.4, 100.)]);
     let a = gap.pieces[0].span;
@@ -1350,12 +1467,7 @@ fn adjacent_sweeps_in_a_three_rank_dag_keep_their_geometry_and_gain_clearance() 
 
     options.reuse_unchanged_components = true;
     let cached = crate::layout(&scene.graph, &options).unwrap();
-    assert_eq!(drawing.nodes, cached.nodes);
-    for (certified, fallback) in drawing.edges.iter().zip(cached.edges) {
-        assert_eq!(certified.points, fallback.points);
-        assert_eq!(certified.ports, fallback.ports);
-        assert_eq!(fallback.corridor_clearance, 0.);
-    }
+    assert_eq!(drawing, cached);
 }
 
 #[test]
@@ -1593,7 +1705,7 @@ fn a_terminal_label_can_limit_a_different_gap_from_its_terminal_rank() {
 }
 
 #[test]
-fn independently_packed_tiles_and_compound_stitches_defer_clearance() {
+fn clean_packed_tiles_keep_clearance_but_compound_stitches_defer_it() {
     let mut graph = Scene::new(
         &[20.0; 3],
         &[&[0], &[1], &[2]],
@@ -1608,6 +1720,15 @@ fn independently_packed_tiles_and_compound_stitches_defer_clearance() {
     graph.nodes.push(NodeSpec::new(graph.nodes[0].size, 3));
     let packed = crate::layout(&graph, &options).unwrap();
     assert_eq!(packed.stats.components, 2);
+    assert!(
+        packed
+            .edges
+            .iter()
+            .all(|edge| edge.corridor_clearance > 2.0)
+    );
+    let mut touching = options;
+    touching.spacing.component = 0.0;
+    let packed = crate::layout(&graph, &touching).unwrap();
     assert!(
         packed
             .edges
@@ -1631,6 +1752,30 @@ fn independently_packed_tiles_and_compound_stitches_defer_clearance() {
             .iter()
             .all(|edge| edge.corridor_clearance == 0.0)
     );
+}
+
+#[test]
+fn a_cycle_does_not_prevent_clearance_in_a_clean_forward_gap() {
+    let graph = Graph {
+        nodes: (0..4)
+            .map(|seq| {
+                NodeSpec::new(
+                    Size {
+                        width: 40.0,
+                        height: 24.0,
+                    },
+                    seq,
+                )
+            })
+            .collect(),
+        edges: [(0, 1), (1, 0), (1, 2), (2, 3)]
+            .map(|(from, to)| EdgeSpec::new(NodeId(from).into(), NodeId(to).into()))
+            .into(),
+        ..Graph::default()
+    };
+    let drawing = crate::layout(&graph, &Options::default()).unwrap();
+    assert_eq!(drawing.stats.scc_cyclic_count, 1);
+    assert!(drawing.edges[3].corridor_clearance > 2.0);
 }
 
 #[test]

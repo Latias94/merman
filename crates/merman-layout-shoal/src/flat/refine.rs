@@ -2059,6 +2059,14 @@ pub(super) struct RefineScratch {
     mental_map: ProjectionScratch,
 }
 
+crate::scratch::retention_weights! {
+    PortRun => 48,
+    PortSlot => 16,
+    LabelOffset => 24,
+    Option<Anchor> => 24,
+    Option<Fan> => 32,
+}
+
 impl RefineScratch {
     pub(super) fn retained_bytes(&self) -> usize {
         let PassScratch {

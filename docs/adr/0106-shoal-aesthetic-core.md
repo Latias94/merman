@@ -54,6 +54,8 @@ Eliminate solver-painter guesswork across crate boundaries:
 - **Corridor Safety Proof**. Record a proved clearance radius in `corridor_clearance`, in drawing
   units. The canonical painter can use it for a curved edge when the stroke outset is known and
   smaller than the radius, the box and contour contacts coincide, and the edge has no stitches.
+  Clean node-only bands can be certified within their component. Final label boxes and other
+  edges' marker footprints constrain that radius, as does the space between packed components.
 - **Solved-Route Recovery**. If a paint-time obstacle traps a solved route, the painter tries a
   guarded polyline that can skip trapped interior knots while preserving border stitches and
   terminal runways. It first relaxes overlapping markers at the same node face, then tests node

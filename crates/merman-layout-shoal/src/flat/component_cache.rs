@@ -1,12 +1,26 @@
 //! Bounded snapshots of accepted, unpacked editor components.
 
 use super::{Component, Constraint, Drawing};
-use crate::scratch::capacity_bytes;
+use crate::scratch::{capacity_bytes, retention_weights};
 use crate::work::{LayoutResult, Work, reserved};
 use crate::{
     Axis, Direction, EdgeGeometry, EdgeSpec, Graph, LayoutError, LayoutOutput, LayoutStats, NodeId,
-    NodeSpec, Options, Point, PortSideHint, Rect, Size,
+    NodeSpec, Options, Point, PortSideHint, Rect, RoutePoint, Size,
 };
+
+const ENTRY_WEIGHT: usize = 424;
+const NODE_WEIGHT: usize = 296;
+const EDGE_WEIGHT: usize = 296;
+const CONSTRAINT_WEIGHT: usize = 12;
+const ROUTE_POINT_WEIGHT: usize = 24;
+
+retention_weights! {
+    Entry => ENTRY_WEIGHT,
+    Node => NODE_WEIGHT,
+    Edge => EDGE_WEIGHT,
+    Constraint => CONSTRAINT_WEIGHT,
+    RoutePoint => ROUTE_POINT_WEIGHT,
+}
 
 #[derive(Default, Debug)]
 pub(crate) struct ComponentCache {
@@ -116,11 +130,11 @@ impl ComponentCache {
             return Ok(());
         }
         let left = self.pending_limit.saturating_sub(self.pending.bytes());
-        let Some(left) = left.checked_sub(size_of::<Entry>()) else {
+        let Some(left) = left.checked_sub(ENTRY_WEIGHT) else {
             return Ok(());
         };
         // Prepay the publication sort and witness update. Publication follows the final work check.
-        let sort_cost = (self.pending_limit / size_of::<Entry>()).ilog2() as usize + 1;
+        let sort_cost = (self.pending_limit / ENTRY_WEIGHT).ilog2() as usize + 1;
         let entry = work.compare(|work| {
             work.visit(sort_cost)?;
             optional_allocation(Entry::new(component, graph, options, local, left, work))
@@ -157,7 +171,7 @@ impl Entries {
 
     fn push(&mut self, entry: Entry, measured: bool, limit: usize) {
         let available = limit.saturating_sub(self.bytes.saturating_add(entry.bytes));
-        let slots = available / size_of::<Entry>();
+        let slots = available / ENTRY_WEIGHT;
         let len = self.rows.len();
         if self.rows.capacity() > slots || len == slots {
             return;
@@ -245,20 +259,15 @@ impl Entry {
         let m = local.drawing.edges.len();
         let constraints_len = c.constraints.len();
         let mut bytes = n
-            .saturating_mul(size_of::<Node>())
-            .saturating_add(m.saturating_mul(size_of::<Edge>()))
-            .saturating_add(constraints_len.saturating_mul(size_of::<Constraint>()));
+            .saturating_mul(NODE_WEIGHT)
+            .saturating_add(m.saturating_mul(EDGE_WEIGHT))
+            .saturating_add(constraints_len.saturating_mul(CONSTRAINT_WEIGHT));
         if bytes > limit {
             return Ok(None);
         }
         for (_, route) in &local.drawing.edges {
             work.visit(1)?;
-            bytes = bytes.saturating_add(
-                route
-                    .points
-                    .len()
-                    .saturating_mul(size_of::<crate::RoutePoint>()),
-            );
+            bytes = bytes.saturating_add(route.points.len().saturating_mul(ROUTE_POINT_WEIGHT));
             if bytes > limit {
                 return Ok(None);
             }

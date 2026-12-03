@@ -1262,6 +1262,10 @@ pub(super) struct OrderScratch {
     neighbors: [NeighborKeys; 2],
 }
 
+crate::scratch::retention_weights! {
+    Option<(u32, Ordering)> => 8,
+}
+
 impl OrderScratch {
     pub(super) fn retained_bytes(&self) -> usize {
         capacity_bytes(&self.fenwick.tree)

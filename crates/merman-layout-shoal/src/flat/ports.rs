@@ -359,6 +359,14 @@ impl Centering {
     }
 }
 
+crate::scratch::retention_weights! {
+    PortRole => 1,
+    Pool => 24,
+    Interval => 16,
+    PendingFace => 48,
+    FacePort => 40,
+}
+
 impl SpinePorts {
     #[cfg(test)]
     pub(super) fn reserve_for_test(&mut self, slots: usize) {
@@ -943,7 +951,7 @@ pub(super) struct ParallelFan {
 
 #[derive(Default)]
 pub(super) struct ParallelPorts {
-    pub(super) direct: Vec<[f64; 2]>,
+    pub(super) direct: Vec<Option<[f64; 2]>>,
     pub(super) fans: Vec<[Option<ParallelFan>; 2]>,
 }
 
@@ -1222,7 +1230,13 @@ pub(super) fn balance_parallel_ports(
         }
         let usable = (ranges[0][1] - ranges[0][0]).min(ranges[1][1] - ranges[1][0]);
         let center = ranges.map(|[lo, hi]| lo.midpoint(hi));
-        let pitch = options.spacing.port_pitch.max(required).min(usable / steps);
+        // An all-direct bundle has no channel allocation to give it edge spacing.
+        let preferred_pitch = if previous.is_none() {
+            options.spacing.port_pitch.max(options.spacing.edge)
+        } else {
+            options.spacing.port_pitch
+        };
+        let pitch = preferred_pitch.max(required).min(usable / steps);
         let even = pitch > 0.0 && pitch >= required;
         let mut used = -usable * 0.5;
         let extra = if even {
@@ -1276,9 +1290,9 @@ pub(super) fn balance_parallel_ports(
             } else {
                 if result.direct.is_empty() {
                     work.charge(c.links.len())?;
-                    result.direct = filled(c.links.len(), [0.0; 2])?;
+                    result.direct = filled(c.links.len(), None)?;
                 }
-                result.direct[member.edge] = [source, target];
+                result.direct[member.edge] = Some([source, target]);
             }
         }
     }

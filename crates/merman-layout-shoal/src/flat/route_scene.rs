@@ -963,7 +963,18 @@ impl Clearance {
     }
 }
 
-/// Restrict node-only corridor certificates to the final placed label scene.
+pub(super) fn marker_footprints(route: &EdgeGeometry, spec: &EdgeSpec) -> [Option<Bounds>; 2] {
+    let [first, .., last] = route.points.as_slice() else {
+        return [None; 2];
+    };
+    // The port normals give the painter's departure and reverse arrival tangents.
+    [
+        Bounds::marker_footprint(point(*first), route.ports.0, spec.start_marker),
+        Bounds::marker_footprint(point(*last), route.ports.1, spec.end_marker),
+    ]
+}
+
+/// Restrict node-only corridor certificates to the final label and marker scene.
 pub(super) fn certify_final_clearance(
     drawing: &mut Drawing,
     graph: &Graph,
@@ -977,11 +988,19 @@ pub(super) fn certify_final_clearance(
     {
         return Ok(());
     }
-    let mut labels = Vec::new();
+    let mut obstacles = Vec::new();
     for (id, route) in &drawing.edges {
         work.visit(1)?;
         let spec = &graph.edges[*id as usize];
-        if !visit_edge_labels(route, spec, graph.direction, |b| push(&mut labels, b))? {
+        let labels_fit = visit_edge_labels(route, spec, graph.direction, |b| {
+            push(&mut obstacles, (b, None))
+        })?;
+        let mut markers_fit = true;
+        for bounds in marker_footprints(route, spec).into_iter().flatten() {
+            markers_fit &= bounds.finite();
+            push(&mut obstacles, (bounds, Some(*id)))?;
+        }
+        if !labels_fit || !markers_fit {
             work.visit(drawing.edges.len())?;
             for (_, r) in &mut drawing.edges {
                 r.corridor_clearance = 0.0;
@@ -989,17 +1008,17 @@ pub(super) fn certify_final_clearance(
             return Ok(());
         }
     }
-    if labels.is_empty() {
+    if obstacles.is_empty() {
         return Ok(());
     }
     let sep = |a: Bounds, b: Bounds| {
         let gap = |[a0, a1]: [f64; 2], [b0, b1]: [f64; 2]| (a0 - b1).max(b0 - a1);
         gap(a.x, b.x).max(gap(a.y, b.y)).max(0.0) * 0.99
     };
-    let tree = (labels.len() > 1)
-        .then(|| Bvh::from_bounds(std::mem::take(&mut labels), work))
+    let tree = (obstacles.len() > 1)
+        .then(|| Bvh::build_with_work(std::mem::take(&mut obstacles), |item| item.0, work))
         .transpose()?;
-    for (_, route) in &mut drawing.edges {
+    for (id, route) in &mut drawing.edges {
         work.visit(1)?;
         let margin = &mut route.corridor_clearance;
         if *margin <= 0.0 {
@@ -1015,18 +1034,22 @@ pub(super) fn certify_final_clearance(
                 work.visit(1)?;
                 Ok(match entry {
                     BvhEntry::Node(envelope) => Continue(sep(hull, envelope) < *margin),
-                    BvhEntry::Item(label) => {
-                        *margin = margin.min(sep(hull, *label));
+                    BvhEntry::Item(&(bounds, owner)) if owner != Some(*id) => {
+                        *margin = margin.min(sep(hull, bounds));
                         if *margin == 0.0 {
                             Break(())
                         } else {
                             Continue(true)
                         }
                     }
+                    BvhEntry::Item(_) => Continue(true),
                 })
             })?;
         } else {
-            *margin = margin.min(sep(hull, labels[0]));
+            let (bounds, owner) = obstacles[0];
+            if owner != Some(*id) {
+                *margin = margin.min(sep(hull, bounds));
+            }
         }
     }
     Ok(())
@@ -1036,6 +1059,50 @@ pub(super) fn certify_final_clearance(
 mod tests {
     use super::*;
     use crate::NoopWorkControl;
+
+    #[test]
+    fn foreign_markers_limit_clearance_without_counting_the_owners_markers() {
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let route = |x, corridor_clearance| EdgeGeometry {
+            points: vec![
+                RoutePoint::new(x, 0.0, Axis::Vertical),
+                RoutePoint::new(x, 40.0, Axis::Vertical),
+            ],
+            ports: (Side::Bottom, Side::Top),
+            label_center: None,
+            start_label_center: None,
+            end_label_center: None,
+            shared_bus: false,
+            corridor_clearance,
+            reversed_for_ranking: false,
+        };
+        let mut drawing = Drawing {
+            nodes: Vec::new(),
+            edges: vec![(0, route(0.0, 8.0)), (1, route(10.0, 0.0))],
+        };
+        let mut own = EdgeSpec::new(crate::NodeId(0).into(), crate::NodeId(1).into());
+        let mut foreign = own;
+        own.start_marker = MarkerMetrics {
+            length: 8.0,
+            width: 4.0,
+        };
+        own.end_marker = own.start_marker;
+        let mut graph = Graph {
+            edges: vec![own, foreign],
+            ..Graph::default()
+        };
+        certify_final_clearance(&mut drawing, &graph, &mut work).unwrap();
+        assert_eq!(drawing.edges[0].1.corridor_clearance, 8.0);
+
+        foreign.end_marker = MarkerMetrics {
+            length: 12.0,
+            width: 18.0,
+        };
+        graph.edges[1] = foreign;
+        certify_final_clearance(&mut drawing, &graph, &mut work).unwrap();
+        assert_eq!(drawing.edges[0].1.corridor_clearance, 0.99);
+    }
 
     #[test]
     fn a_linear_shaft_uses_segment_intersection_and_a_curved_shaft_reserves_its_sweep() {

@@ -189,61 +189,16 @@ fn layout_impl(
         if reuse_components {
             frame.pause_components();
         }
-        let comparison = work.compare(|work| {
-            solved.measure_crossings(graph, options.routing, work)?;
-            if !solved.has_crossings() {
-                return Ok(None);
-            }
-            let mut reference = adaptive::copy_graph(graph, work)?;
-            for node in &mut reference.nodes {
-                work.visit(1)?;
-                node.order_hint = None;
-                node.position_hint = None;
-                node.current_incident_signature = None;
-            }
-            let mut drawing = match width_trial {
-                Some(trial) => trial.replay(&mut reference, frame.expanded, work),
-                None => solve(
-                    &reference,
-                    options,
-                    frame.expanded,
-                    LayoutDetail::Geometry,
-                    work,
-                )
-                .map(Some),
-            }?;
-            if let Some(drawing) = &mut drawing {
-                drawing.measure_crossings_up_to(
-                    &reference,
-                    options.routing,
-                    solved.output.stats.routed_crossings.saturating_add(1),
-                    work,
-                )?;
-            }
-            Ok(drawing)
-        });
-        match comparison {
-            Ok(Some(Some(reference)))
-                if improves_crossings(&reference.output.stats, &solved.output.stats) =>
-            {
-                let fits = match options.width_policy {
-                    WidthPolicy::Natural => true,
-                    WidthPolicy::FitWidth { max_width, .. } => {
-                        adaptive::painted_width(graph, &reference.output, &mut work)?
-                            <= max_width.max(adaptive::painted_width(
-                                graph,
-                                &solved.output,
-                                &mut work,
-                            )?)
-                    }
-                };
-                if fits {
-                    keep_components = false;
-                    solved = reference;
-                }
-            }
-            Ok(_) | Err(LayoutError::Unroutable(_)) => {}
-            Err(error) => return Err(error),
+        if let Some(reference) = adaptive::editor_reference(
+            graph,
+            options,
+            width_trial,
+            &mut solved,
+            frame.expanded,
+            &mut work,
+        )? {
+            keep_components = false;
+            solved = reference;
         }
     }
     if let Some(trial) = width_trial.filter(|_| !graph.lane_order.is_empty()) {

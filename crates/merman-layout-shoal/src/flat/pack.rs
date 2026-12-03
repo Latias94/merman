@@ -1,5 +1,6 @@
 //! Translate complete components together, including middle/terminal labels and fixed-side detours.
 
+use super::route_scene::marker_footprints;
 use super::*;
 use crate::geom::Bounds;
 use crate::work::reserved;
@@ -535,6 +536,8 @@ pub(super) fn assemble(
     };
     work.charge(graph.edges.len())?;
     let mut edges = filled(graph.edges.len(), None)?;
+    let packed = tiles.len() > 1;
+    let mut marker_overhang = 0.0_f64;
     for (mut tile, at) in tiles.into_iter().zip(positions) {
         let origin = Point {
             x: tile.bounds.x,
@@ -555,9 +558,26 @@ pub(super) fn assemble(
         }
         for (id, e) in tile.drawing.edges {
             work.visit(e.points.len())?;
+            if packed && gap > 0.0 && options.width_policy == WidthPolicy::Natural {
+                let spec = &graph.edges[id as usize];
+                for mark in marker_footprints(&e, spec).into_iter().flatten() {
+                    marker_overhang = marker_overhang
+                        .max(at.x - mark.x[0])
+                        .max(mark.x[1] - (at.x + tile.bounds.width))
+                        .max(at.y - mark.y[0])
+                        .max(mark.y[1] - (at.y + tile.bounds.height));
+                }
+            }
             edges[id as usize] = Some(e);
         }
     }
+    // Labels are inside the packed tile. In natural layouts marker ink can extend past it.
+    let tile_clearance = if packed {
+        let roundoff = 16.0 * f64::EPSILON * bounds.width.max(bounds.height).max(1.0);
+        0.49 * (gap - marker_overhang - roundoff).max(0.0)
+    } else {
+        f64::INFINITY
+    };
     work.charge(edges.len())?;
     let mut routes = reserved(edges.len())?;
     for (pending, spec) in edges.into_iter().zip(&graph.edges) {
@@ -567,6 +587,7 @@ pub(super) fn assemble(
             return Err(LayoutError::Unsupported("subgraphs"));
         };
         snap_to_faces(&mut route, nodes[from.0 as usize], nodes[to.0 as usize])?;
+        route.corridor_clearance = route.corridor_clearance.min(tile_clearance);
         routes.push(route);
     }
     Ok(LayoutOutput {

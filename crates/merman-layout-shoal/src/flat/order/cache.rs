@@ -14,6 +14,14 @@ use crate::{
 use std::borrow::Cow;
 use std::mem::{swap, take};
 
+const ENTRY_WEIGHT: usize = 3880;
+crate::scratch::retention_weights! {
+    Entry => ENTRY_WEIGHT,
+    crate::NodeSpec => 216,
+    crate::EdgeSpec => 184,
+    crate::RankConstraint => 20,
+}
+
 const MAX_BYTES: usize = 64 * 1024;
 
 type Tier = (u64, bool);
@@ -245,7 +253,7 @@ fn spacing(options: &Options) -> (f64, f64) {
 
 impl Entry {
     fn bytes(&self) -> usize {
-        size_of::<Self>()
+        ENTRY_WEIGHT
             + capacity_bytes(&self.graph.nodes)
             + capacity_bytes(&self.graph.edges)
             + capacity_bytes(&self.graph.rank_constraints)

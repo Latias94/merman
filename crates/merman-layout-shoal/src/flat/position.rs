@@ -847,6 +847,10 @@ pub(super) struct PositionScratch {
     lane_extents: Vec<[(f64, f64); 4]>,
 }
 
+crate::scratch::retention_weights! {
+    Constraint => 16,
+}
+
 impl PositionScratch {
     pub(super) fn spine_buffer(&mut self) -> &mut SpinePorts {
         &mut self.ports.spine

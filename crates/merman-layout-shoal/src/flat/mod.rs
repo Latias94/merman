@@ -26,7 +26,7 @@ mod route_scene;
 mod routing;
 mod validate;
 
-use crate::scratch::capacity_bytes;
+use crate::scratch::{capacity_bytes as bytes, retention_weights};
 use crate::work::{LayoutResult, Work, filled};
 use crate::{
     Axis, Direction, Graph, LayoutError, NodeSpec, Options, RankConstraint, Size, WorkError,
@@ -91,6 +91,12 @@ impl Kind {
     fn interior(self) -> bool {
         matches!(self, Self::Dummy | Self::Label)
     }
+}
+
+retention_weights! {
+    Kind => 1,
+    label_place::InlineLabel => 16,
+    order::ExteriorLane => 16,
 }
 
 #[derive(Debug, Default)]
@@ -299,13 +305,13 @@ impl Expanded {
     }
 
     pub(crate) fn retain_empty_rows(&mut self, max_bytes: usize) {
-        let headers = capacity_bytes(&self.layers).saturating_add(capacity_bytes(&self.chains));
+        let headers = bytes(&self.layers).saturating_add(bytes(&self.chains));
         // Check the row headers first so cleanup only scans rows that could fit the idle cap.
         let fits = max_bytes.checked_sub(headers).is_some_and(|remaining| {
             self.layers
                 .iter()
                 .chain(&self.chains)
-                .try_fold(remaining, |left, row| left.checked_sub(capacity_bytes(row)))
+                .try_fold(remaining, |left, row| left.checked_sub(bytes(row)))
                 .is_some()
         });
         if !fits {
@@ -345,9 +351,6 @@ impl Expanded {
     }
 
     pub(super) fn retained_bytes(&self) -> usize {
-        fn bytes<T>(v: &Vec<T>) -> usize {
-            v.capacity() * size_of::<T>()
-        }
         let nested = |v: &Vec<Vec<u32>>| bytes(v) + v.iter().map(bytes).sum::<usize>();
         let csr = |c: &Csr| bytes(&c.start) + bytes(&c.entries);
         bytes(&self.rank)
@@ -1466,7 +1469,7 @@ fn solve_component(
         if options.compact_ranks && !folded_component && c.constraints.is_empty() {
             routing::compact_ranks(&mut drawing, c, g, graph, options, work)?;
         }
-        if !folded_component && g.routing_scratch.needs_label_clearance {
+        if !folded_component && g.routing_scratch.needs_final_clearance {
             route_scene::certify_final_clearance(&mut drawing, graph, work)?;
         }
         let stats = LayoutStats {

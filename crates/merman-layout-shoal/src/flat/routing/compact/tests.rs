@@ -51,6 +51,8 @@ fn try_slide(approach: EdgeSpec, wall: EdgeSpec, route: EdgeGeometry, earliest: 
     let mut scene = Scene::read(&drawing, &graph, &mut remaining, &mut work)
         .unwrap()
         .unwrap();
+    let mut options = Options::default();
+    options.spacing.edge = 4.0;
     slide(
         &mut drawing,
         &graph,
@@ -58,7 +60,7 @@ fn try_slide(approach: EdgeSpec, wall: EdgeSpec, route: EdgeGeometry, earliest: 
         1,
         (0, None),
         earliest,
-        4.0,
+        &options,
     );
     drawing
 }

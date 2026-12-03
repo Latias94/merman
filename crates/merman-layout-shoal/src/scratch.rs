@@ -9,8 +9,52 @@ pub(crate) fn clear_reserve<T>(values: &mut Vec<T>, len: usize) -> LayoutResult<
         .map_err(|_| LayoutError::AllocationLimit)
 }
 
-pub(crate) fn capacity_bytes<T>(values: &Vec<T>) -> usize {
-    values.capacity() * size_of::<T>()
+/// Retention budgets use canonical 64-bit element weights on every target.
+pub(crate) trait RetainedWeight {
+    const WEIGHT: usize;
+}
+
+macro_rules! retention_weights {
+    ($($element:ty => $weight:expr),+ $(,)?) => {$ (
+        impl $crate::scratch::RetainedWeight for $element {
+            const WEIGHT: usize = $weight;
+        }
+        const _: () = assert!(size_of::<$element>() <= $weight);
+    )+ };
+}
+pub(crate) use retention_weights;
+
+retention_weights! {
+    bool => 1,
+    u8 => 1,
+    u32 => 4,
+    i32 => 4,
+    f32 => 4,
+    u64 => 8,
+    i64 => 8,
+    f64 => 8,
+    usize => 8,
+    (u32, u32) => 8,
+    (usize, usize) => 16,
+    (f64, f32) => 16,
+    (f64, f64) => 16,
+    Option<u32> => 8,
+    Option<u64> => 16,
+    Option<usize> => 16,
+    Option<(f64, f64)> => 24,
+}
+
+impl<T> RetainedWeight for Vec<T> {
+    const WEIGHT: usize = 24;
+}
+const _: () = assert!(size_of::<Vec<u8>>() <= Vec::<u8>::WEIGHT);
+
+impl<T: RetainedWeight, const N: usize> RetainedWeight for [T; N] {
+    const WEIGHT: usize = T::WEIGHT * N;
+}
+
+pub(crate) fn capacity_bytes<T: RetainedWeight>(values: &Vec<T>) -> usize {
+    values.capacity().saturating_mul(T::WEIGHT)
 }
 
 /// Reusable layout arrays and accepted editor geometry, bounded between solves and after errors.
@@ -47,6 +91,7 @@ impl LayoutScratch {
             expanded: Expanded::default(),
         }
     }
+    /// Retained storage charged against the same budget on all targets.
     pub fn retained_bytes(&self) -> usize {
         self.expanded
             .retained_bytes()
