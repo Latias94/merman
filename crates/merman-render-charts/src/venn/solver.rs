@@ -7,9 +7,20 @@ use std::collections::{HashMap, HashSet};
 use std::f64::consts::{PI, TAU};
 
 use indexmap::IndexMap;
+use merman_render_core::{Error, resources::OperationWorkMeter};
 use ryu_js::Buffer;
 
 const SMALL: f64 = 1e-10;
+const WORK_BATCH: usize = 64;
+
+enum VennWork {
+    Units(usize),
+    MdsMatrices(usize),
+    PairIds {
+        left_bytes: usize,
+        right_bytes: usize,
+    },
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct VennArea {
@@ -114,10 +125,17 @@ pub enum VennLayoutError {
     EmptySingleSetAreas,
 }
 
+impl From<VennLayoutError> for Error {
+    fn from(error: VennLayoutError) -> Self {
+        Self::InvalidModel {
+            message: error.to_string(),
+        }
+    }
+}
+
 pub type VennLayoutResult<T> = std::result::Result<T, VennLayoutError>;
 pub type VennSolution = IndexMap<String, VennCircle>;
 
-type VennResult<T> = VennLayoutResult<T>;
 type Solution = VennSolution;
 
 #[derive(Debug, Clone)]
@@ -188,7 +206,38 @@ pub fn compute_venn_layout(
     data: &[VennArea],
     options: &VennLayoutOptions,
 ) -> VennLayoutResult<Vec<VennLayoutArea>> {
-    let mut solution = venn(data, options)?;
+    compute_venn_layout_with_work(data, options, &|_| Ok(()))
+}
+
+pub(super) fn compute_venn_layout_with_work_meter(
+    data: &[VennArea],
+    options: &VennLayoutOptions,
+    work_meter: &OperationWorkMeter,
+) -> merman_render_core::Result<Vec<VennLayoutArea>> {
+    compute_venn_layout_with_work(data, options, &|work| {
+        let units = match work {
+            VennWork::Units(units) => units,
+            VennWork::MdsMatrices(dimension) => dimension
+                .checked_mul(dimension)
+                .and_then(|cells| cells.checked_mul(2))
+                .ok_or_else(|| work_meter.arithmetic_overflow())?,
+            VennWork::PairIds {
+                left_bytes,
+                right_bytes,
+            } => left_bytes
+                .checked_add(right_bytes)
+                .ok_or_else(|| work_meter.arithmetic_overflow())?,
+        };
+        work_meter.charge(units).map_err(Error::from)
+    })
+}
+
+fn compute_venn_layout_with_work<E: From<VennLayoutError>>(
+    data: &[VennArea],
+    options: &VennLayoutOptions,
+    charge: &impl Fn(VennWork) -> Result<(), E>,
+) -> Result<Vec<VennLayoutArea>, E> {
+    let mut solution = venn_with_work(data, options, charge)?;
     if options.normalize {
         solution = normalize_solution(&solution, options.orientation);
     }
@@ -199,7 +248,13 @@ pub fn compute_venn_layout(
         options.padding,
         options.scale_to_fit,
     );
-    let text_centres = compute_text_centres(&circles, data, options.symmetrical_text_centre);
+    let charge_units = &|units| charge(VennWork::Units(units));
+    let text_centres = compute_text_centres(
+        &circles,
+        data,
+        options.symmetrical_text_centre,
+        charge_units,
+    )?;
 
     let mut helpers = Vec::with_capacity(data.len());
     for area in data {
@@ -208,7 +263,7 @@ pub fn compute_venn_layout(
             .iter()
             .filter_map(|set| circles.get(set).cloned())
             .collect();
-        let arcs = intersection_area_arcs(&area_circles);
+        let arcs = intersection_area_arcs(&area_circles, charge_units)?;
         let path = arcs_to_path(&arcs, options.round);
         let text = text_centres
             .get(&sets_key(&area.sets))
@@ -231,8 +286,17 @@ pub fn compute_venn_layout(
 }
 
 pub fn venn(sets: &[VennArea], options: &VennLayoutOptions) -> VennLayoutResult<VennSolution> {
-    let areas = add_missing_areas(sets, options.distinct);
-    let mut circles = best_initial_layout(&areas, options)?;
+    venn_with_work(sets, options, &|_| Ok(()))
+}
+
+fn venn_with_work<E: From<VennLayoutError>>(
+    sets: &[VennArea],
+    options: &VennLayoutOptions,
+    charge: &impl Fn(VennWork) -> Result<(), E>,
+) -> Result<VennSolution, E> {
+    let areas = add_missing_areas(sets, options.distinct, charge)?;
+    let mut circles = best_initial_layout(&areas, options, charge)?;
+    let charge = &|units| charge(VennWork::Units(units));
     let setids: Vec<String> = circles.keys().cloned().collect();
     let mut initial = Vec::with_capacity(setids.len() * 2);
     for setid in &setids {
@@ -245,8 +309,9 @@ pub fn venn(sets: &[VennArea], options: &VennLayoutOptions) -> VennLayoutResult<
         max_iterations: Some(options.max_iterations),
         min_error_delta: None,
     };
-    let solution = nelder_mead(
+    let solution = nelder_mead_with_work(
         |values| {
+            charge(setids.len())?;
             let mut current = Solution::new();
             for (i, setid) in setids.iter().enumerate() {
                 let base = &circles[setid];
@@ -260,11 +325,11 @@ pub fn venn(sets: &[VennArea], options: &VennLayoutOptions) -> VennLayoutResult<
                     },
                 );
             }
-            loss_function(&current, &areas)
+            loss_function_with_work(&current, &areas, charge)
         },
         &initial,
         &params,
-    );
+    )?;
 
     for (i, setid) in setids.iter().enumerate() {
         if let Some(circle) = circles.get_mut(setid) {
@@ -275,7 +340,11 @@ pub fn venn(sets: &[VennArea], options: &VennLayoutOptions) -> VennLayoutResult<
     Ok(circles)
 }
 
-fn add_missing_areas(areas: &[VennArea], distinct: bool) -> Vec<VennArea> {
+fn add_missing_areas<E>(
+    areas: &[VennArea],
+    distinct: bool,
+    charge: &impl Fn(VennWork) -> Result<(), E>,
+) -> Result<Vec<VennArea>, E> {
     let mut out = areas.to_vec();
 
     if distinct {
@@ -319,12 +388,16 @@ fn add_missing_areas(areas: &[VennArea], distinct: bool) -> Vec<VennArea> {
         for j in i + 1..ids.len() {
             let a = &ids[i];
             let b = &ids[j];
+            charge(VennWork::PairIds {
+                left_bytes: a.len(),
+                right_bytes: b.len(),
+            })?;
             if !pairs.contains(&format!("{a};{b}")) {
                 out.push(VennArea::new([a.clone(), b.clone()], 0.0));
             }
         }
     }
-    out
+    Ok(out)
 }
 
 pub fn distance_from_intersect_area(r1: f64, r2: f64, overlap: f64) -> f64 {
@@ -341,12 +414,17 @@ pub fn distance_from_intersect_area(r1: f64, r2: f64, overlap: f64) -> f64 {
     )
 }
 
-fn best_initial_layout(areas: &[VennArea], options: &VennLayoutOptions) -> VennResult<Solution> {
-    let mut initial = greedy_layout(areas)?;
+fn best_initial_layout<E: From<VennLayoutError>>(
+    areas: &[VennArea],
+    options: &VennLayoutOptions,
+    charge: &impl Fn(VennWork) -> Result<(), E>,
+) -> Result<Solution, E> {
+    let charge_units = &|units| charge(VennWork::Units(units));
+    let mut initial = greedy_layout_with_work(areas, charge_units)?;
     if areas.len() >= 8 {
-        let constrained = constrained_mds_layout(areas, options)?;
-        let constrained_loss = loss_function(&constrained, areas);
-        let greedy_loss = loss_function(&initial, areas);
+        let constrained = constrained_mds_layout(areas, options, charge)?;
+        let constrained_loss = loss_function_with_work(&constrained, areas, charge_units)?;
+        let greedy_loss = loss_function_with_work(&initial, areas, charge_units)?;
         if constrained_loss + 1e-8 < greedy_loss {
             initial = constrained;
         }
@@ -355,10 +433,20 @@ fn best_initial_layout(areas: &[VennArea], options: &VennLayoutOptions) -> VennR
 }
 
 pub fn greedy_layout(areas: &[VennArea]) -> VennLayoutResult<VennSolution> {
+    greedy_layout_with_work(areas, &|_| Ok(()))
+}
+
+fn greedy_layout_with_work<E: From<VennLayoutError>>(
+    areas: &[VennArea],
+    charge: &impl Fn(usize) -> Result<(), E>,
+) -> Result<VennSolution, E> {
     let mut circles = Solution::new();
     let mut set_overlaps: IndexMap<String, Vec<SetOverlap>> = IndexMap::new();
 
-    for area in areas {
+    for (index, area) in areas.iter().enumerate() {
+        if index % WORK_BATCH == 0 {
+            charge((areas.len() - index).min(WORK_BATCH))?;
+        }
         if area.sets.len() == 1 {
             let set = area.sets[0].clone();
             circles.insert(
@@ -374,10 +462,16 @@ pub fn greedy_layout(areas: &[VennArea]) -> VennLayoutResult<VennSolution> {
         }
     }
     if circles.is_empty() {
-        return Err(VennLayoutError::EmptySingleSetAreas);
+        return Err(VennLayoutError::EmptySingleSetAreas.into());
     }
 
-    for area in areas.iter().filter(|a| a.sets.len() == 2) {
+    for (index, area) in areas.iter().enumerate() {
+        if index % WORK_BATCH == 0 {
+            charge((areas.len() - index).min(WORK_BATCH))?;
+        }
+        if area.sets.len() != 2 {
+            continue;
+        }
         let left = &area.sets[0];
         let right = &area.sets[1];
         let Some(left_circle) = circles.get(left) else {
@@ -438,12 +532,13 @@ pub fn greedy_layout(areas: &[VennArea]) -> VennLayoutResult<VennSolution> {
             .collect();
         overlap.sort_by(|a, b| b.size.total_cmp(&a.size));
         if overlap.is_empty() {
-            return Err(VennLayoutError::MissingPairwiseOverlap(set_index.clone()));
+            return Err(VennLayoutError::MissingPairwiseOverlap(set_index.clone()).into());
         }
 
         let set = circles[set_index].clone();
         let mut points = Vec::new();
         for j in 0..overlap.len() {
+            charge(4)?;
             let p1 = &circles[&overlap[j].set];
             let d1 = distance_from_intersect_area(set.radius, p1.radius, overlap[j].size);
             points.push(VennPoint {
@@ -464,6 +559,9 @@ pub fn greedy_layout(areas: &[VennArea]) -> VennLayoutResult<VennSolution> {
             });
 
             for k in j + 1..overlap.len() {
+                if (k - j - 1) % WORK_BATCH == 0 {
+                    charge((overlap.len() - k).min(WORK_BATCH))?;
+                }
                 let p2 = &circles[&overlap[k].set];
                 let d2 = distance_from_intersect_area(set.radius, p2.radius, overlap[k].size);
                 points.extend(circle_circle_intersection(
@@ -490,7 +588,7 @@ pub fn greedy_layout(areas: &[VennArea]) -> VennLayoutResult<VennSolution> {
                 circle.x = point.x;
                 circle.y = point.y;
             }
-            let local_loss = loss_function(&circles, areas);
+            let local_loss = loss_function_with_work(&circles, areas, charge)?;
             if local_loss < best_loss {
                 best_loss = local_loss;
                 best_point = point;
@@ -529,7 +627,11 @@ fn position_set(
     positioned.insert(set.to_string());
 }
 
-fn constrained_mds_layout(areas: &[VennArea], options: &VennLayoutOptions) -> VennResult<Solution> {
+fn constrained_mds_layout<E: From<VennLayoutError>>(
+    areas: &[VennArea],
+    options: &VennLayoutOptions,
+    charge: &impl Fn(VennWork) -> Result<(), E>,
+) -> Result<Solution, E> {
     let mut sets = Vec::new();
     let mut setids = HashMap::new();
     for area in areas {
@@ -539,14 +641,16 @@ fn constrained_mds_layout(areas: &[VennArea], options: &VennLayoutOptions) -> Ve
         }
     }
     if sets.is_empty() {
-        return Err(VennLayoutError::EmptySingleSetAreas);
+        return Err(VennLayoutError::EmptySingleSetAreas.into());
     }
 
+    charge(VennWork::MdsMatrices(sets.len()))?;
+    let charge_units = &|units| charge(VennWork::Units(units));
     let (mut distances, constraints) = get_distance_matrices(areas, &sets, &setids);
     let norm =
         norm2(&distances.iter().map(|row| norm2(row)).collect::<Vec<_>>()) / distances.len() as f64;
     if !norm.is_finite() || norm == 0.0 {
-        return greedy_layout(areas);
+        return greedy_layout_with_work(areas, charge_units);
     }
     for row in &mut distances {
         for value in row {
@@ -557,14 +661,17 @@ fn constrained_mds_layout(areas: &[VennArea], options: &VennLayoutOptions) -> Ve
     let mut rng = XorShift64Star::new(options.random_seed);
     let mut best: Option<CgState> = None;
     for _ in 0..options.restarts {
+        charge_units(0)?;
         let initial: Vec<f64> = (0..distances.len() * 2)
             .map(|_| rng.next_f64_unit())
             .collect();
         let current = conjugate_gradient(
-            |x, fxprime| constrained_mds_gradient(x, fxprime, &distances, &constraints),
+            |x, fxprime| {
+                constrained_mds_gradient(x, fxprime, &distances, &constraints, charge_units)
+            },
             &initial,
             Some(options.max_iterations),
-        );
+        )?;
         if best.as_ref().is_none_or(|b| current.fx < b.fx) {
             best = Some(current);
         }
@@ -623,18 +730,22 @@ fn get_distance_matrices(
     (distances, constraints)
 }
 
-fn constrained_mds_gradient(
+fn constrained_mds_gradient<E>(
     x: &[f64],
     fxprime: &mut [f64],
     distances: &[Vec<f64>],
     constraints: &[Vec<i8>],
-) -> f64 {
+    charge: &impl Fn(usize) -> Result<(), E>,
+) -> Result<f64, E> {
     fxprime.fill(0.0);
     let mut loss = 0.0;
     for i in 0..distances.len() {
         let xi = x[2 * i];
         let yi = x[2 * i + 1];
         for j in i + 1..distances.len() {
+            if (j - i - 1) % WORK_BATCH == 0 {
+                charge((distances.len() - j).min(WORK_BATCH))?;
+            }
             let xj = x[2 * j];
             let yj = x[2 * j + 1];
             let dij = distances[i][j];
@@ -656,12 +767,28 @@ fn constrained_mds_gradient(
             fxprime[2 * j + 1] += 4.0 * delta * (yj - yi);
         }
     }
-    loss
+    Ok(loss)
 }
 
 pub fn loss_function(circles: &VennSolution, overlaps: &[VennArea]) -> f64 {
+    loss_function_with_work(
+        circles,
+        overlaps,
+        &|_| Ok::<_, std::convert::Infallible>(()),
+    )
+    .unwrap_or_else(|error| match error {})
+}
+
+fn loss_function_with_work<E>(
+    circles: &VennSolution,
+    overlaps: &[VennArea],
+    charge: &impl Fn(usize) -> Result<(), E>,
+) -> Result<f64, E> {
     let mut output = 0.0;
-    for area in overlaps {
+    for (index, area) in overlaps.iter().enumerate() {
+        if index % WORK_BATCH == 0 {
+            charge((overlaps.len() - index).min(WORK_BATCH))?;
+        }
         if area.sets.len() == 1 {
             continue;
         }
@@ -674,17 +801,18 @@ pub fn loss_function(circles: &VennSolution, overlaps: &[VennArea]) -> f64 {
             };
             circle_overlap(left.radius, right.radius, distance(left, right))
         } else {
+            charge(area.sets.len())?;
             let area_circles: Vec<VennCircle> = area
                 .sets
                 .iter()
                 .filter_map(|set| circles.get(set).cloned())
                 .collect();
-            intersection_area(&area_circles)
+            intersection_area_stats_with_work(&area_circles, charge)?.area
         };
         let weight = area.weight.unwrap_or(1.0);
         output += weight * (overlap - area.size) * (overlap - area.size);
     }
-    output
+    Ok(output)
 }
 
 pub fn normalize_solution(solution: &VennSolution, orientation: f64) -> VennSolution {
@@ -953,18 +1081,28 @@ pub fn intersection_area(circles: &[VennCircle]) -> f64 {
 }
 
 fn intersection_area_stats(circles: &[VennCircle]) -> AreaStats {
+    intersection_area_stats_with_work(circles, &|_| Ok::<_, std::convert::Infallible>(()))
+        .unwrap_or_else(|error| match error {})
+}
+
+fn intersection_area_stats_with_work<E>(
+    circles: &[VennCircle],
+    charge: &impl Fn(usize) -> Result<(), E>,
+) -> Result<AreaStats, E> {
     if circles.is_empty() {
-        return AreaStats {
+        return Ok(AreaStats {
             area: 0.0,
             arcs: Vec::new(),
-        };
+        });
     }
 
-    let intersection_points = get_intersection_points(circles);
-    let mut inner_points: Vec<IntersectionPoint> = intersection_points
-        .into_iter()
-        .filter(|p| contained_in_circles(p.point, circles))
-        .collect();
+    let intersection_points = get_intersection_points(circles, charge)?;
+    let mut inner_points = Vec::new();
+    for point in intersection_points {
+        if contained_in_circles(point.point, circles, charge)? {
+            inner_points.push(point);
+        }
+    }
 
     let mut arc_area = 0.0;
     let mut polygon_area = 0.0;
@@ -1065,22 +1203,39 @@ fn intersection_area_stats(circles: &[VennCircle]) -> AreaStats {
     }
 
     polygon_area /= 2.0;
-    AreaStats {
+    Ok(AreaStats {
         area: arc_area + polygon_area,
         arcs,
+    })
+}
+
+fn contained_in_circles<E>(
+    point: VennPoint,
+    circles: &[VennCircle],
+    charge: &impl Fn(usize) -> Result<(), E>,
+) -> Result<bool, E> {
+    for batch in circles.chunks(WORK_BATCH) {
+        charge(batch.len())?;
+        if !batch
+            .iter()
+            .all(|circle| distance_point_circle(point, circle) < circle.radius + SMALL)
+        {
+            return Ok(false);
+        }
     }
+    Ok(true)
 }
 
-fn contained_in_circles(point: VennPoint, circles: &[VennCircle]) -> bool {
-    circles
-        .iter()
-        .all(|circle| distance_point_circle(point, circle) < circle.radius + SMALL)
-}
-
-fn get_intersection_points(circles: &[VennCircle]) -> Vec<IntersectionPoint> {
+fn get_intersection_points<E>(
+    circles: &[VennCircle],
+    charge: &impl Fn(usize) -> Result<(), E>,
+) -> Result<Vec<IntersectionPoint>, E> {
     let mut out = Vec::new();
     for i in 0..circles.len() {
         for j in i + 1..circles.len() {
+            if (j - i - 1) % WORK_BATCH == 0 {
+                charge((circles.len() - j).min(WORK_BATCH))?;
+            }
             for point in circle_circle_intersection(&circles[i], &circles[j]) {
                 out.push(IntersectionPoint {
                     point,
@@ -1090,7 +1245,7 @@ fn get_intersection_points(circles: &[VennCircle]) -> Vec<IntersectionPoint> {
             }
         }
     }
-    out
+    Ok(out)
 }
 
 pub fn circle_area(r: f64, width: f64) -> f64 {
@@ -1174,11 +1329,12 @@ fn get_center(points: impl IntoIterator<Item = VennPoint>) -> VennPoint {
     center
 }
 
-fn compute_text_centres(
+fn compute_text_centres<E>(
     circles: &Solution,
     areas: &[VennArea],
     symmetrical_text_centre: bool,
-) -> HashMap<String, VennTextPoint> {
+    charge: &impl Fn(usize) -> Result<(), E>,
+) -> Result<HashMap<String, VennTextPoint>, E> {
     let overlapped = get_overlapping_circles(circles);
     let mut out = HashMap::new();
     for area in areas {
@@ -1203,10 +1359,10 @@ fn compute_text_centres(
         }
         out.insert(
             sets_key(&area.sets),
-            compute_text_centre(&interior, &exterior, symmetrical_text_centre),
+            compute_text_centre_with_work(&interior, &exterior, symmetrical_text_centre, charge)?,
         );
     }
-    out
+    Ok(out)
 }
 
 pub fn compute_text_centre(
@@ -1214,12 +1370,24 @@ pub fn compute_text_centre(
     exterior: &[VennCircle],
     symmetrical_text_centre: bool,
 ) -> VennTextPoint {
+    compute_text_centre_with_work(interior, exterior, symmetrical_text_centre, &|_| {
+        Ok::<_, std::convert::Infallible>(())
+    })
+    .unwrap_or_else(|error| match error {})
+}
+
+fn compute_text_centre_with_work<E>(
+    interior: &[VennCircle],
+    exterior: &[VennCircle],
+    symmetrical_text_centre: bool,
+    charge: &impl Fn(usize) -> Result<(), E>,
+) -> Result<VennTextPoint, E> {
     if interior.is_empty() {
-        return VennTextPoint {
+        return Ok(VennTextPoint {
             x: 0.0,
             y: 0.0,
             disjoint: true,
-        };
+        });
     }
 
     let mut points = Vec::new();
@@ -1253,14 +1421,24 @@ pub fn compute_text_centre(
         }
     }
 
-    let solution = nelder_mead(
-        |p| -circle_margin(VennPoint { x: p[0], y: p[1] }, interior, exterior),
+    let solution = nelder_mead_with_work(
+        |point| {
+            Ok::<_, std::convert::Infallible>(-circle_margin(
+                VennPoint {
+                    x: point[0],
+                    y: point[1],
+                },
+                interior,
+                exterior,
+            ))
+        },
         &[initial.x, initial.y],
         &OptimParams {
             max_iterations: Some(500),
             min_error_delta: Some(1e-10),
         },
     )
+    .unwrap_or_else(|error| match error {})
     .x;
 
     let ret = VennTextPoint {
@@ -1280,42 +1458,42 @@ pub fn compute_text_centre(
         distance_point_circle(VennPoint { x: ret.x, y: ret.y }, circle) >= circle.radius
     });
     if valid_interior && valid_exterior {
-        return ret;
+        return Ok(ret);
     }
 
     if interior.len() == 1 {
-        return VennTextPoint {
+        return Ok(VennTextPoint {
             x: interior[0].x,
             y: interior[0].y,
             disjoint: false,
-        };
+        });
     }
 
-    let area_stats = intersection_area_stats(interior);
+    let area_stats = intersection_area_stats_with_work(interior, charge)?;
     if area_stats.arcs.is_empty() {
-        return VennTextPoint {
+        return Ok(VennTextPoint {
             x: 0.0,
             y: -1000.0,
             disjoint: true,
-        };
+        });
     }
     if area_stats.arcs.len() == 1 {
-        return VennTextPoint {
+        return Ok(VennTextPoint {
             x: area_stats.arcs[0].circle.x,
             y: area_stats.arcs[0].circle.y,
             disjoint: false,
-        };
+        });
     }
     if !exterior.is_empty() {
-        return compute_text_centre(interior, &[], false);
+        return compute_text_centre_with_work(interior, &[], false, charge);
     }
 
     let center = get_center(area_stats.arcs.iter().map(|arc| arc.p1));
-    VennTextPoint {
+    Ok(VennTextPoint {
         x: center.x,
         y: center.y,
         disjoint: false,
-    }
+    })
 }
 
 fn circle_margin(current: VennPoint, interior: &[VennCircle], exterior: &[VennCircle]) -> f64 {
@@ -1351,15 +1529,15 @@ fn get_overlapping_circles(circles: &Solution) -> HashMap<String, Vec<String>> {
     out
 }
 
-fn intersection_area_arcs(circles: &[VennCircle]) -> Vec<VennArc> {
-    if circles.is_empty() {
-        return Vec::new();
-    }
-    intersection_area_stats(circles).arcs
+fn intersection_area_arcs<E>(
+    circles: &[VennCircle],
+    charge: &impl Fn(usize) -> Result<(), E>,
+) -> Result<Vec<VennArc>, E> {
+    Ok(intersection_area_stats_with_work(circles, charge)?.arcs)
 }
 
 pub fn intersection_area_path(circles: &[VennCircle], round: Option<usize>) -> String {
-    arcs_to_path(&intersection_area_arcs(circles), round)
+    arcs_to_path(&intersection_area_stats(circles).arcs, round)
 }
 
 fn arcs_to_path(arcs: &[VennArc], round: Option<usize>) -> String {
@@ -1477,10 +1655,11 @@ where
     a + delta
 }
 
-fn nelder_mead<F>(mut f: F, x0: &[f64], parameters: &OptimParams) -> OptimResult
-where
-    F: FnMut(&[f64]) -> f64,
-{
+fn nelder_mead_with_work<E>(
+    mut objective: impl FnMut(&[f64]) -> Result<f64, E>,
+    x0: &[f64],
+    parameters: &OptimParams,
+) -> Result<OptimResult, E> {
     let n = x0.len();
     let max_iterations = parameters.max_iterations.unwrap_or(n * 200);
     let non_zero_delta = 1.05;
@@ -1495,7 +1674,7 @@ where
     let mut simplex = Vec::with_capacity(n + 1);
     simplex.push(SimplexPoint {
         x: x0.to_vec(),
-        fx: f(x0),
+        fx: objective(x0)?,
     });
     for i in 0..n {
         let mut point = x0.to_vec();
@@ -1504,7 +1683,7 @@ where
         } else {
             zero_delta
         };
-        let fx = f(&point);
+        let fx = objective(&point)?;
         simplex.push(SimplexPoint { x: point, fx });
     }
 
@@ -1535,10 +1714,10 @@ where
 
         let worst = simplex[n].x.clone();
         weighted_sum(&mut reflected, 1.0 + rho, &centroid, -rho, &worst);
-        let reflected_fx = f(&reflected);
+        let reflected_fx = objective(&reflected)?;
         if reflected_fx < simplex[0].fx {
             weighted_sum(&mut expanded, 1.0 + chi, &centroid, -chi, &worst);
-            let expanded_fx = f(&expanded);
+            let expanded_fx = objective(&expanded)?;
             if expanded_fx < reflected_fx {
                 update_simplex(&mut simplex[n], &expanded, expanded_fx);
             } else {
@@ -1548,7 +1727,7 @@ where
             let mut should_reduce = false;
             if reflected_fx > simplex[n].fx {
                 weighted_sum(&mut contracted, 1.0 + psi, &centroid, -psi, &worst);
-                let contracted_fx = f(&contracted);
+                let contracted_fx = objective(&contracted)?;
                 if contracted_fx < simplex[n].fx {
                     update_simplex(&mut simplex[n], &contracted, contracted_fx);
                 } else {
@@ -1562,7 +1741,7 @@ where
                     psi * rho,
                     &worst,
                 );
-                let contracted_fx = f(&contracted);
+                let contracted_fx = objective(&contracted)?;
                 if contracted_fx < reflected_fx {
                     update_simplex(&mut simplex[n], &contracted, contracted_fx);
                 } else {
@@ -1578,7 +1757,7 @@ where
                 for point in simplex.iter_mut().skip(1) {
                     let current = point.x.clone();
                     weighted_sum(&mut point.x, 1.0 - sigma, &best, sigma, &current);
-                    point.fx = f(&point.x);
+                    point.fx = objective(&point.x)?;
                 }
             }
         } else {
@@ -1587,9 +1766,9 @@ where
     }
 
     simplex.sort_by(|a, b| a.fx.total_cmp(&b.fx));
-    OptimResult {
+    Ok(OptimResult {
         x: simplex[0].x.clone(),
-    }
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -1603,9 +1782,13 @@ fn update_simplex(point: &mut SimplexPoint, value: &[f64], fx: f64) {
     point.fx = fx;
 }
 
-fn conjugate_gradient<F>(mut f: F, initial: &[f64], max_iterations: Option<usize>) -> CgState
+fn conjugate_gradient<F, E>(
+    mut f: F,
+    initial: &[f64],
+    max_iterations: Option<usize>,
+) -> Result<CgState, E>
 where
-    F: FnMut(&[f64], &mut [f64]) -> f64,
+    F: FnMut(&[f64], &mut [f64]) -> Result<f64, E>,
 {
     let mut current = CgState {
         x: initial.to_vec(),
@@ -1618,11 +1801,11 @@ where
     let mut a = 1.0;
     let max_iterations = max_iterations.unwrap_or(initial.len() * 20);
 
-    current.fx = f(&current.x, &mut current.fxprime);
+    current.fx = f(&current.x, &mut current.fxprime)?;
     scale(&mut pk, &current.fxprime, -1.0);
 
     for _ in 0..max_iterations {
-        a = wolfe_line_search(&mut f, &pk, &current, &mut next, a);
+        a = wolfe_line_search(&mut f, &pk, &current, &mut next, a)?;
         if a == 0.0 {
             scale(&mut pk, &current.fxprime, -1.0);
         } else {
@@ -1639,18 +1822,18 @@ where
         }
     }
 
-    current
+    Ok(current)
 }
 
-fn wolfe_line_search<F>(
+fn wolfe_line_search<F, E>(
     f: &mut F,
     pk: &[f64],
     current: &CgState,
     next: &mut CgState,
     mut a: f64,
-) -> f64
+) -> Result<f64, E>
 where
-    F: FnMut(&[f64], &mut [f64]) -> f64,
+    F: FnMut(&[f64], &mut [f64]) -> Result<f64, E>,
 {
     let phi0 = current.fx;
     let phi_prime0 = dot(&current.fxprime, pk);
@@ -1664,7 +1847,7 @@ where
 
     for iteration in 0..10 {
         weighted_sum(&mut next.x, 1.0, &current.x, a, pk);
-        next.fx = f(&next.x, &mut next.fxprime);
+        next.fx = f(&next.x, &mut next.fxprime)?;
         let phi = next.fx;
         let phi_prime = dot(&next.fxprime, pk);
         if phi > phi0 + c1 * a * phi_prime0 || (iteration > 0 && phi >= phi_old) {
@@ -1673,7 +1856,7 @@ where
             );
         }
         if phi_prime.abs() <= -c2 * phi_prime0 {
-            return a;
+            return Ok(a);
         }
         if phi_prime >= 0.0 {
             return zoom(f, pk, current, next, a, a0, phi, phi0, phi_prime0, c1, c2);
@@ -1682,11 +1865,11 @@ where
         a0 = a;
         a *= 2.0;
     }
-    a
+    Ok(a)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn zoom<F>(
+fn zoom<F, E>(
     f: &mut F,
     pk: &[f64],
     current: &CgState,
@@ -1698,21 +1881,21 @@ fn zoom<F>(
     phi_prime0: f64,
     c1: f64,
     c2: f64,
-) -> f64
+) -> Result<f64, E>
 where
-    F: FnMut(&[f64], &mut [f64]) -> f64,
+    F: FnMut(&[f64], &mut [f64]) -> Result<f64, E>,
 {
     for _ in 0..16 {
         let a = (a_lo + a_high) / 2.0;
         weighted_sum(&mut next.x, 1.0, &current.x, a, pk);
-        next.fx = f(&next.x, &mut next.fxprime);
+        next.fx = f(&next.x, &mut next.fxprime)?;
         let phi = next.fx;
         let phi_prime = dot(&next.fxprime, pk);
         if phi > phi0 + c1 * a * phi_prime0 || phi >= phi_lo {
             a_high = a;
         } else {
             if phi_prime.abs() <= -c2 * phi_prime0 {
-                return a;
+                return Ok(a);
             }
             if phi_prime * (a_high - a_lo) >= 0.0 {
                 a_high = a_lo;
@@ -1721,7 +1904,7 @@ where
             phi_lo = phi;
         }
     }
-    0.0
+    Ok(0.0)
 }
 
 fn dot(a: &[f64], b: &[f64]) -> f64 {
@@ -2043,8 +2226,181 @@ mod tests {
             .map(|_| VennArea::new(["A"], 10.0))
             .collect::<Vec<_>>();
         assert_eq!(
-            add_missing_areas(&duplicate_singletons, false).len(),
+            add_missing_areas(&duplicate_singletons, false, &|_| Ok::<_, VennLayoutError>(
+                ()
+            ))
+            .unwrap()
+            .len(),
             duplicate_singletons.len()
+        );
+    }
+
+    #[test]
+    fn missing_pair_expansion_charges_utf8_ids_before_greedy_layout() {
+        use merman_render_core::resources::{RenderResourcePolicy, ResourceLimitId};
+
+        let left = "é".repeat(1024);
+        let right = "雪".repeat(1024);
+        let areas = [VennArea::new([&left], 10.0), VennArea::new([&right], 10.0)];
+        let pair_bytes = left.len() + right.len();
+        let policy = RenderResourcePolicy::interactive()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, pair_bytes - 1)
+            .unwrap();
+        let meter = OperationWorkMeter::new(policy);
+        let Err(Error::ResourceLimitExceeded(error)) =
+            compute_venn_layout_with_work_meter(&areas, &VennLayoutOptions::default(), &meter)
+        else {
+            panic!("expected the pair IDs to exceed the work budget");
+        };
+        assert_eq!(error.limit, "max_layout_work_units");
+        assert_eq!(error.actual, pair_bytes);
+        assert_eq!(meter.used(), 0);
+    }
+
+    #[test]
+    fn final_geometry_arc_generation_and_text_fallback_check_cancellation_in_batches() {
+        use merman_model::{OperationControl, OperationPhase};
+        use merman_render_core::resources::RenderResourcePolicy;
+
+        let mut circles = vec![c("A", 10.0, 0.0, 1.0); WORK_BATCH + 1];
+        circles.push(c("B", 20.0, 0.0, 1.0));
+        assert!(compute_text_centre(&circles, &[], true).disjoint);
+        assert_eq!(intersection_area_path(&circles, None), "M 0 0");
+
+        for text_fallback in [false, true] {
+            let control = OperationControl::new();
+            let meter = OperationWorkMeter::new_with_control(
+                RenderResourcePolicy::interactive(),
+                control.clone(),
+            );
+            let charge = |units| -> merman_render_core::Result<()> { Ok(meter.charge(units)?) };
+            control.cancel_after_checkpoints(1);
+            let result = if text_fallback {
+                compute_text_centre_with_work(&circles, &[], true, &charge).map(|_| ())
+            } else {
+                intersection_area_arcs(&circles, &charge).map(|_| ())
+            };
+            assert!(
+                matches!(result, Err(Error::Cancelled(error)) if error.phase == OperationPhase::Layout)
+            );
+            assert_eq!(meter.used(), WORK_BATCH);
+        }
+    }
+
+    #[test]
+    fn duplicate_singletons_charge_both_mds_matrices_before_allocation() {
+        use merman_render_core::resources::{RenderResourcePolicy, ResourceLimitId};
+
+        let count = 2_048;
+        let areas = vec![VennArea::new(["A"], 10.0); count];
+        let greedy_work = 2 * count;
+        let policy = RenderResourcePolicy::interactive()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, greedy_work)
+            .unwrap();
+        let meter = OperationWorkMeter::new(policy);
+        let Err(Error::ResourceLimitExceeded(error)) =
+            compute_venn_layout_with_work_meter(&areas, &VennLayoutOptions::default(), &meter)
+        else {
+            panic!("expected both MDS matrices to be rejected before allocation");
+        };
+        assert_eq!(error.limit, "max_layout_work_units");
+        assert_eq!(error.actual, greedy_work + 2 * count * count);
+        assert_eq!(meter.used(), greedy_work);
+    }
+
+    #[test]
+    fn intersection_loss_charges_duplicate_member_pairs_and_point_inclusion() {
+        use merman_model::{OperationControl, OperationPhase};
+        use merman_render_core::resources::RenderResourcePolicy;
+
+        let circles = VennSolution::from_iter([("A", 0.0), ("B", 1.0)].map(|(set, x)| {
+            (
+                set.to_owned(),
+                VennCircle {
+                    set: set.to_owned(),
+                    x,
+                    y: 0.0,
+                    radius: 2.0,
+                },
+            )
+        }));
+        let duplicates = WORK_BATCH + 6;
+        let members = duplicates + 1;
+        let areas = [VennArea::new(
+            std::iter::repeat_n("A", duplicates).chain(["B"]),
+            1.0,
+        )];
+        let pair_work = duplicates * members / 2;
+        let point_work = 2 * duplicates * members;
+        let policy = RenderResourcePolicy::interactive();
+        let meter = OperationWorkMeter::new(policy);
+        let score = |meter: &OperationWorkMeter| {
+            loss_function_with_work(
+                &circles,
+                &areas,
+                &|units| -> merman_render_core::Result<()> { Ok(meter.charge(units)?) },
+            )
+        };
+        assert_eq!(score(&meter).unwrap(), loss_function(&circles, &areas));
+        assert_eq!(meter.used(), 1 + members + pair_work + point_work);
+
+        let control = OperationControl::new();
+        let cancelled = OperationWorkMeter::new_with_control(policy, control.clone());
+        let pair_batches: usize = (1..members).map(|count| count.div_ceil(WORK_BATCH)).sum();
+        control.cancel_after_checkpoints(2 + pair_batches + 1);
+        assert!(matches!(
+            score(&cancelled),
+            Err(Error::Cancelled(error)) if error.phase == OperationPhase::Layout
+        ));
+        assert_eq!(cancelled.used(), 1 + members + pair_work + WORK_BATCH);
+    }
+
+    #[test]
+    fn greedy_scoring_checks_cancellation_inside_a_candidate() {
+        use merman_model::{OperationControl, OperationPhase};
+        use merman_render_core::resources::RenderResourcePolicy;
+
+        let singletons: Vec<_> = (0..12)
+            .map(|index| VennArea::new([format!("S{index}")], 1.0))
+            .collect();
+        let areas =
+            add_missing_areas(&singletons, false, &|_| Ok::<_, VennLayoutError>(())).unwrap();
+        assert!(areas.len() > WORK_BATCH);
+        let control = OperationControl::new();
+        let meter = OperationWorkMeter::new_with_control(
+            RenderResourcePolicy::unbounded_for_trusted_input(),
+            control.clone(),
+        );
+        let setup_batches = 2 * areas.len().div_ceil(WORK_BATCH);
+        control.cancel_after_checkpoints(setup_batches + 2);
+        let error = greedy_layout_with_work(&areas, &|units| -> merman_render_core::Result<()> {
+            Ok(meter.charge(units)?)
+        })
+        .unwrap_err();
+        let Error::Cancelled(error) = error else {
+            panic!("expected the second score batch to observe cancellation");
+        };
+        assert_eq!(error.phase, OperationPhase::Layout);
+        assert_eq!(meter.used(), 2 * areas.len() + 4 + WORK_BATCH);
+    }
+
+    #[test]
+    fn controlled_venn_keeps_paths_centres_and_circles_identical() {
+        let areas = [
+            VennArea::new(["A"], 12.0),
+            VennArea::new(["B"], 10.0),
+            VennArea::new(["C"], 8.0),
+            VennArea::new(["D"], 7.0),
+            VennArea::new(["A", "B"], 5.0),
+            VennArea::new(["B", "C"], 4.0),
+        ];
+        let options = VennLayoutOptions::default();
+        let meter = OperationWorkMeter::new(
+            merman_render_core::resources::RenderResourcePolicy::interactive(),
+        );
+        assert_eq!(
+            compute_venn_layout_with_work_meter(&areas, &options, &meter).unwrap(),
+            compute_venn_layout(&areas, &options).unwrap()
         );
     }
 }

@@ -1,7 +1,11 @@
 //! GitGraph preparation, layout, styling, and complete SVG emission.
 
 use merman_model::{families::git_graph::GitGraphDiagramModel, presentation::PresentationConfig};
-use merman_render_core::{Result, text::TextMeasurer};
+use merman_render_core::{
+    Result,
+    resources::{OperationWorkMeter, RenderResourcePolicy},
+    text::TextMeasurer,
+};
 use merman_theme_contract::v2::FamilyTheme;
 
 mod css_binding;
@@ -28,12 +32,31 @@ pub fn prepare_gitgraph_diagram(
     native: Option<&FamilyTheme>,
     measurer: &dyn TextMeasurer,
 ) -> Result<(GitGraphDiagramLayout, GitGraphTypographyThemePlan)> {
+    prepare_gitgraph_diagram_with_work_meter(
+        model,
+        config,
+        native,
+        measurer,
+        &OperationWorkMeter::new(RenderResourcePolicy::interactive()),
+    )
+}
+
+/// Prepares GitGraph geometry under the caller's shared layout work and cancellation control.
+pub fn prepare_gitgraph_diagram_with_work_meter(
+    model: &GitGraphDiagramModel,
+    config: &PresentationConfig,
+    native: Option<&FamilyTheme>,
+    measurer: &dyn TextMeasurer,
+    work_meter: &OperationWorkMeter,
+) -> Result<(GitGraphDiagramLayout, GitGraphTypographyThemePlan)> {
+    work_meter.charge(0)?;
     let mut typography = match native {
         Some(theme) => GitGraphTypographyThemePlan::for_native(config, theme),
         None => GitGraphTypographyThemePlan::resolve(config),
     };
     typography.measure_native_tags(model, measurer);
-    let layout = layout::layout_gitgraph_diagram_typed(model, config, &typography, measurer)?;
+    let layout =
+        layout::layout_gitgraph_diagram_typed(model, config, &typography, measurer, work_meter)?;
     Ok((layout, typography))
 }
 
