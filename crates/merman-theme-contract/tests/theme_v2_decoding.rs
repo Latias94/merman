@@ -553,6 +553,97 @@ fn standalone_appearances_inherit_shared_seed_colors() {
 }
 
 #[test]
+fn tagged_object_kinds_accept_strings_and_reject_integer_tags() {
+    let compiler = ThemeCompiler::new();
+
+    for texture in [
+        r#"{"kind":"none"}"#,
+        r#"{"kind":"grid","step_px":16}"#,
+        r#"{"kind":"dots","step_px":12,"radius_px":1.5}"#,
+        r#"{"kind":"ruled","line_height_px":24}"#,
+        r#"{"kind":"fibers","angle_deg":45,"cross":true}"#,
+        r#"{"kind":"scanlines","step_px":4}"#,
+        r##"{"kind":"radial_wash","color":"#123456"}"##,
+    ] {
+        let input = format!(
+            r#"{{"schema_version":2,"appearances":{{"light":{{"canvas":{{"textures":[{texture}]}}}}}}}}"#
+        );
+        let document = compiler.parse_json(input.as_bytes()).unwrap();
+        assert_eq!(
+            document,
+            serde_json::from_str::<ThemeDocumentV2>(&input).unwrap()
+        );
+        let encoded = serde_json::to_vec(&document).unwrap();
+        assert_eq!(document, compiler.parse_json(&encoded).unwrap());
+    }
+
+    for effect in [
+        r##"{"kind":"layered_stack","layers":[{"dx":1,"dy":2,"color":"#000000"}]}"##,
+        r##"{"kind":"glow","color":"#123456","blur":2}"##,
+    ] {
+        let input = format!(r#"{{"schema_version":2,"form":{{"elevation":{effect}}}}}"#);
+        let document = compiler.parse_json(input.as_bytes()).unwrap();
+        assert_eq!(
+            document,
+            serde_json::from_str::<ThemeDocumentV2>(&input).unwrap()
+        );
+        let encoded = serde_json::to_vec(&document).unwrap();
+        assert_eq!(document, compiler.parse_json(&encoded).unwrap());
+    }
+
+    for (input, path) in [
+        (
+            r#"{"schema_version":2,"appearances":{"light":{"canvas":{"textures":[{"kind":0}]}}}}"#,
+            "appearances.light.canvas.textures[0].kind",
+        ),
+        (
+            r#"{"schema_version":2,"appearances":{"light":{"canvas":{"textures":[{"kind":1,"step_px":16}]}}}}"#,
+            "appearances.light.canvas.textures[0].kind",
+        ),
+        (
+            r#"{"schema_version":2,"appearances":{"light":{"canvas":{"textures":[{"kind":{"grid":null},"step_px":16}]}}}}"#,
+            "appearances.light.canvas.textures[0].kind",
+        ),
+        (
+            r##"{"schema_version":2,"form":{"elevation":{"kind":0,"layers":[{"dx":1,"dy":2,"color":"#000000"}]}}}"##,
+            "form.elevation.kind",
+        ),
+        (
+            r##"{"schema_version":2,"form":{"elevation":{"kind":1,"color":"#123456","blur":2}}}"##,
+            "form.elevation.kind",
+        ),
+        (
+            r##"{"schema_version":2,"appearances":{"light":{"elevation":{"kind":1,"color":"#123456","blur":2}}}}"##,
+            "appearances.light.elevation.kind",
+        ),
+        (
+            r##"{"schema_version":2,"overrides":[{"families":["flowchart"],"elevation":{"kind":0,"layers":[{"dx":1,"dy":2,"color":"#000000"}]}}]}"##,
+            "overrides[0].elevation.kind",
+        ),
+        (
+            r##"{"schema_version":2,"form":{"elevation":{"kind":{"glow":null},"color":"#123456","blur":2}}}"##,
+            "form.elevation.kind",
+        ),
+    ] {
+        assert!(
+            serde_json::from_str::<ThemeDocumentV2>(input).is_err(),
+            "{input}"
+        );
+        assert!(
+            serde_json::from_value::<ThemeDocumentV2>(serde_json::from_str(input).unwrap())
+                .is_err(),
+            "{input}"
+        );
+        let error = compiler.parse_json(input.as_bytes()).unwrap_err();
+        assert_eq!(error.path(), Some(path), "{input}: {error}");
+        assert!(
+            error.to_string().contains("expected a string"),
+            "{input}: {error}"
+        );
+    }
+}
+
+#[test]
 fn trailing_input_is_rejected_after_a_valid_document() {
     let error = ThemeCompiler::new()
         .parse_json(b"{\"schema_version\": 2}\n[]")
