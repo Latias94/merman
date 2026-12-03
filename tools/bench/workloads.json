@@ -7,7 +7,9 @@
     "flowchart-missing-target": "flowchart LR\n  A --> B\n  B -->\n",
     "edit-draft": "flowchart LR\nA[Review] --> B[Draft]",
     "edit-incomplete": "flowchart LR\nA[Review] -->",
-    "edit-repaired": "flowchart LR\nA[Review] --> C[Approved]"
+    "edit-repaired": "flowchart LR\nA[Review] --> C[Approved]",
+    "shoal-edit-start": "---\nconfig:\n  look: classic\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n    curve: linear\n---\nflowchart LR\nA[Start] --> B[Review]",
+    "shoal-edit-publish": "---\nconfig:\n  look: classic\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n    curve: linear\n---\nflowchart LR\nA[Start] --> B[Review]\nB --> C[Publish]"
   },
   "fixture_files": {
     "flowchart-cjk-approval": "fixtures/flowchart/upstream_html_demos_flowchart_flowchart_002.mmd",
@@ -25,6 +27,8 @@
     "edit-draft": ["Review", "Draft"],
     "edit-incomplete": [],
     "edit-repaired": ["Review", "Approved"],
+    "shoal-edit-start": ["Start", "Review"],
+    "shoal-edit-publish": ["Start", "Review", "Publish"],
     "flowchart_tiny": ["Start", "End"],
     "flow-padding": ["A", "B"],
     "seq-message": ["hi"],
@@ -159,7 +163,9 @@
     {"id": "mermaid-examples-author", "manifest": "documents/mermaid-examples-author.json"},
     {"id": "mermaid-c4-author", "manifest": "documents/mermaid-c4-author.json"},
     {"id": "editor-fixed-id", "diagram_id": "preview-01", "fixtures": ["edit-draft", "edit-incomplete", "edit-repaired"]},
-    {"id": "editor-rotating-id", "fixtures": ["edit-draft", "edit-incomplete", "edit-repaired"]}
+    {"id": "editor-rotating-id", "fixtures": ["edit-draft", "edit-incomplete", "edit-repaired"]},
+    {"id": "shoal-edit-replay", "diagram_id": "shoal-preview", "fixtures": ["shoal-edit-start", "shoal-edit-publish"]},
+    {"id": "outlined-svg-cjk", "fixtures": ["flowchart-cjk-approval"]}
   ],
   "topologies": {
     "quick": [

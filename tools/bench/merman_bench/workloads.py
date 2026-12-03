@@ -27,7 +27,7 @@ HERE = Path(__file__).resolve().parents[1]
 FAMILY_MANIFEST = ROOT / "playground/examples/manifest.json"
 WORKLOADS = HERE / "workloads.json"
 LAYOUT_EVIDENCE_DAGRE = ("flowchart", "agentflow", "class", "state", "requirement", "usecase")
-LAYOUT_EVIDENCE_ENGINES = (*LAYOUT_EVIDENCE_DAGRE, "architecture", "block", "c4", "er", "swimlane")
+SHOAL_FAMILIES = (*LAYOUT_EVIDENCE_DAGRE, "architecture", "block", "c4", "er", "swimlane")
 OPERATIONS = (
     "svg-data",
     "svg",
@@ -36,7 +36,18 @@ OPERATIONS = (
     "prepare-retained",
     "static-svg",
     "resvg-svg",
+    "native-compact",
+    "draw-list",
+    "outlined-svg",
 )
+SVG_OPERATIONS = {"svg-data", "svg", "static-svg", "resvg-svg", "native-compact", "outlined-svg"}
+FRAME_OPERATIONS = {"svg", "native-compact"}
+OPERATION_FEATURES = {
+    "native-compact": ("native-compact",),
+    "draw-list": ("native-compact",),
+    # Outlining uses installed fonts so the full multilingual fixture can be resolved.
+    "outlined-svg": ("outlined-svg", "native-fonts", "system-fonts"),
+}
 LAYOUT_SVG_OPERATIONS = ("svg", "svg-data")
 LAYOUT_OPERATION_SELECTIONS = ("both", "svg", "layout-json")
 
@@ -214,7 +225,7 @@ def document_scenario(manifest):
     )
 
 
-def family_scenarios(reviews):
+def family_scenarios(reviews, *, families=None):
     """Project the playground's reviewed baselines and attach their public SVG label facts."""
     manifest = parse_workload_json(FAMILY_MANIFEST.read_bytes(), FAMILY_MANIFEST)
     examples = manifest["examples"]
@@ -240,6 +251,11 @@ def family_scenarios(reviews):
         )
     if reasons.keys() != {key for key, values in labels.items() if values == []}:
         raise ValueError("empty_label_reasons must match the family examples with empty expected_labels")
+    if families is not None:
+        missing = set(families) - {row["diagramType"] for row in rows}
+        if missing:
+            raise ValueError(f"missing family-baseline for {sorted(missing)}")
+        rows = [row for row in rows if row["diagramType"] in families]
 
     cases = []
     for row in sorted(rows, key=lambda row: row["order"]):
@@ -327,8 +343,10 @@ def materialize(args):
             )
         )
 
-    if args.suite in ("full", "families") or any(name.startswith("family-") for name in args.scenario):
-        cases.extend(family_scenarios(catalog["family_labels"]))
+    family_suites = ("families", "shoal-families")
+    if args.suite in ("full", *family_suites) or any(name.startswith("family-") for name in args.scenario):
+        families = SHOAL_FAMILIES if args.suite == "shoal-families" else None
+        cases.extend(family_scenarios(catalog["family_labels"], families=families))
 
     for suite in corpus.suites:
         name = f"corpus-{suite}"
@@ -361,13 +379,13 @@ def materialize(args):
     topologies = []
     stage_scenarios = []
     topology_suite = args.suite
-    if args.suite == "families" or (args.scenario and args.suite == "quick"):
+    if args.suite in family_suites or (args.scenario and args.suite == "quick"):
         topology_suite = "full"
     for series in catalog["topologies"][topology_suite]:
         for shape, nodes, order in product(series["shapes"], series["nodes"], series.get("orders", ["canonical"])):
             canonical = f"{shape}-{nodes}"
             name = canonical if order == "canonical" else f"{canonical}-{order}"
-            if (args.scenario or args.suite == "families") and name not in args.scenario:
+            if (args.scenario or args.suite in family_suites) and name not in args.scenario:
                 continue
             source, edges = topology_source(shape, nodes, order)
             topologies.append(
@@ -396,13 +414,14 @@ def materialize(args):
             **({"stage_scenarios": stage_scenarios} if stage_scenarios else {})}
 
 
-def build_runner(metric, *, shoal=False):
+def build_runner(metric, *, shoal=False, operation="svg-data"):
     name = "memory" if metric in ("memory", "stage-memory", "heap-profile") else "workloads"
     features = ["benchmark-stages"] if metric in ("stages", "stage-memory") else []
     if metric == "heap-profile":
         features.append("dhat-heap")
     if shoal:
         features.append("layout-shoal")
+    features.extend(OPERATION_FEATURES.get(operation, ()))
     # Path dependencies have the same crate names and versions in two revision worktrees.
     # Keep a reusable build slot per checkout even when the caller normally shares targets.
     parent = Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))
@@ -451,9 +470,6 @@ def child(runner, job, *, timeout=None):
     return json.loads(result.stdout)
 
 
-SVG_OPERATIONS = {"svg-data", "svg", "static-svg", "resvg-svg"}
-
-
 def rust_signatures(outputs, requests, operation):
     if not isinstance(outputs, list) or len(outputs) != len(requests):
         raise ValueError("incomplete Rust verification outputs")
@@ -467,7 +483,9 @@ def rust_signatures(outputs, requests, operation):
             verdict = validate_rejection(None, message) if outcome == "reject" else {"status": "render-error"}
             signatures.append({**verdict, "message": message})
         elif svg and isinstance(output, str):
-            verdict = validate_svg(output, request.get("expected_labels", []), outcome)
+            # The outliner verifies its font coverage before returning shapes in place of text.
+            labels = [] if operation == "outlined-svg" else request.get("expected_labels", [])
+            verdict = validate_svg(output, labels, outcome)
             data = output.encode("utf-8")
             signature = dict(bytes=len(data), sha256=digest(data), observed_size=len(data))
             if verdict["status"] != "ok":
@@ -476,8 +494,9 @@ def rust_signatures(outputs, requests, operation):
                 signature["output_class"] = verdict["output_class"]
             signatures.append(signature)
         else:
+            min_size = 0 if operation == "draw-list" else 1
             if (not isinstance(output, dict) or type(output.get("bytes")) is not int or output["bytes"] <= 0
-                    or type(output.get("observed_size")) is not int or output["observed_size"] <= 0
+                    or type(output.get("observed_size")) is not int or output["observed_size"] < min_size
                     or not re.fullmatch(r"[0-9a-f]{64}", str(output.get("sha256")))):
                 raise ValueError("invalid Rust verification identity")
             if svg:  # Frozen runners only return identities from their embedded reader.
@@ -486,6 +505,11 @@ def rust_signatures(outputs, requests, operation):
                 if output["observed_size"] != output["bytes"]:
                     raise ValueError("invalid verification identity from the frozen Rust runner")
                 frozen = True
+            if operation == "draw-list":
+                if output.get("observed_size_unit") != "items" or not isinstance(output.get("family"), str):
+                    raise ValueError("invalid DrawList verification identity")
+                if not output["observed_size"] and outcome == "draw":
+                    output = {**output, "status": "empty-draw-list"}
             signatures.append({"status": "unexpected-success"} if outcome == "reject" else output)
     return signatures, svg and not frozen
 
@@ -557,7 +581,7 @@ def check_layout_evidence(response, job, signatures, requested, *, inventory, st
                                  message=f"requested {requested}, expected {expected_backend}, observed {actual} ({family})")
         else:
             actual = None
-            if len(required) == 1 and family in LAYOUT_EVIDENCE_ENGINES:
+            if len(required) == 1 and family in SHOAL_FAMILIES:
                 actual = required[0]
             elif not required and family in LAYOUT_EVIDENCE_DAGRE:
                 actual = "dagre"
@@ -570,7 +594,11 @@ def check_layout_evidence(response, job, signatures, requested, *, inventory, st
                                  message=f"requested {requested}, observed {observed} ({family})")
         if "status" in signature:
             continue
-        if job["operation"] == "layout-json":
+        if job["operation"] == "draw-list":
+            if output.get("family") != family:
+                raise ValueError(f"returned DrawList family differs from layout evidence for {diagram_id}")
+            continue
+        elif job["operation"] == "layout-json":
             product = output.get("layout_json")
             if not isinstance(product, dict):
                 raise ValueError("layout verification requires layout JSON from the runner")
@@ -687,16 +715,35 @@ def run_rust(args, *, raw=None, runner=None, memory_runner=None, layout_comparis
         raise ValueError("stage attribution requires an SVG operation")
     verify_layout = shoal or stages
     resource_profile = getattr(args, "resource_profile", None)
+    fit_width = getattr(args, "fit_width", None)
+    native_theme = getattr(args, "native_theme", None)
+    compile_mode = getattr(args, "theme_compile_mode", None)
+    frame_mode = getattr(args, "shoal_frame_mode", None)
+    if fit_width is not None and (not isfinite(fit_width) or fit_width <= 0):
+        raise ValueError("--fit-width must be positive and finite")
+    if compile_mode == "cold-compile" and not native_theme:
+        raise ValueError("--theme-compile-mode cold-compile requires --native-theme")
+    if (fit_width is not None or native_theme is not None) and args.operation in ("prepare-drop", "prepare-retained"):
+        raise ValueError("--fit-width and --native-theme require a layout or drawing operation")
+    replay_frames = frame_mode not in (None, "none")
+    if replay_frames and args.operation not in FRAME_OPERATIONS:
+        raise ValueError("--shoal-frame-mode with capture requires --operation svg or native-compact")
+    render_options = {key: value for key, value in dict(
+        fit_width=fit_width,
+        native_theme=native_theme,
+        theme_compile_mode=compile_mode or ("precompiled" if native_theme is not None else None),
+        shoal_frame_mode=frame_mode,
+    ).items() if value is not None}
     if exact and (args.metric != "clock" or args.operation not in SVG_OPERATIONS):
         raise ValueError("--verify-measured-svg requires an SVG operation and --metric clock")
     if args.check_drawings and (work or args.operation not in SVG_OPERATIONS):
         raise ValueError("--check-drawings requires an SVG operation")
-    if work and (args.site_layout or args.site_css_bytes or resource_profile or args.operation != "svg-data"):
+    if work and (args.site_layout or args.site_css_bytes or resource_profile or render_options or args.operation != "svg-data"):
         raise ValueError(
             "work probes default ELK without resource, site or operation overrides; use clock or memory for explicit layouts"
         )
-    if verify_layout and args.operation not in SVG_OPERATIONS | {"layout-json"}:
-        raise ValueError("layout verification requires an SVG or layout-json operation")
+    if verify_layout and args.operation not in SVG_OPERATIONS | {"layout-json", "draw-list"}:
+        raise ValueError("layout verification requires an SVG, layout-json or draw-list operation")
     site = {}
     if args.site_css_bytes:
         rule = ".r{opacity:0.8;}"
@@ -721,9 +768,13 @@ def run_rust(args, *, raw=None, runner=None, memory_runner=None, layout_comparis
         heap_profile.parent.mkdir(parents=True, exist_ok=True)
     if runner is None:
         metric = "heap-profile" if heap_profile else args.metric
-        runner = args.runner.resolve() if args.runner else build_runner(metric, shoal=shoal)
+        runner = args.runner.resolve() if args.runner else build_runner(
+            metric, shoal=shoal or replay_frames, operation=args.operation,
+        )
     if with_memory and memory_runner is None:
-        memory_runner = frozen_memory.resolve() if frozen_memory else build_runner("stage-memory", shoal=shoal)
+        memory_runner = frozen_memory.resolve() if frozen_memory else build_runner(
+            "stage-memory", shoal=shoal or replay_frames, operation=args.operation,
+        )
     if with_memory and memory_runner.resolve() == runner.resolve():
         raise ValueError("stage timing and allocation collection require separate executables")
     options = {
@@ -733,6 +784,7 @@ def run_rust(args, *, raw=None, runner=None, memory_runner=None, layout_comparis
         "site_css_bytes": args.site_css_bytes,
         "site_layout": args.site_layout,
         "samples": 1 if work else args.samples,
+        **render_options,
         **({"resource_profile": resource_profile} if resource_profile else {}),
         **({"clock_boundary": "returned-svg"} if exact else {}),
         **({"stage_trace": True} if trace_path is not None else {}),
@@ -751,6 +803,9 @@ def run_rust(args, *, raw=None, runner=None, memory_runner=None, layout_comparis
         row = child(executable, job, timeout=timeout) if timeout is not None else child(executable, job)
         if resource_profile and row.get("resource_profile") != resource_profile:
             raise ValueError(f"workload runner did not confirm resource profile {resource_profile!r}")
+        for key, value in render_options.items():
+            if row.get(key) != value:
+                raise ValueError(f"workload runner did not confirm {key}={value!r}")
         fingerprints.add(row.pop("harness_sha256"))
         if len(fingerprints) != 1:
             raise ValueError("workload runner harness changed or differs between observation executables")
@@ -766,6 +821,9 @@ def run_rust(args, *, raw=None, runner=None, memory_runner=None, layout_comparis
                                              inventory=layout_comparison, stages=stages)
             if job["operation"] == "layout-json":
                 signatures = [{k: v for k, v in signature.items() if k != "layout_json"} for signature in signatures]
+        adaptation = response.get("layout_adaptation") if fit_width is not None else None
+        if fit_width is not None and (not isinstance(adaptation, list) or len(adaptation) != len(outputs)):
+            raise ValueError("fit width verification requires per-request layout adaptation evidence")
         validation_modes.add(shared)
         if len(validation_modes) > 1:
             raise ValueError("Rust verification protocol changed during observation")
@@ -781,7 +839,7 @@ def run_rust(args, *, raw=None, runner=None, memory_runner=None, layout_comparis
                     check["status"] = "not-checked"
                 elif isinstance(output, str) and "status" not in signature:
                     pending_drawings.append((check, dict(svg=output, facts=facts)))
-        return signatures, evidence
+        return signatures, evidence, adaptation
 
     for case in selected:
         print(case["id"], file=sys.stderr, flush=True)
@@ -807,6 +865,7 @@ def run_rust(args, *, raw=None, runner=None, memory_runner=None, layout_comparis
             "requests": requests,
             "warmups": args.warmups,
             "site": site or None,
+            **render_options,
             **({"stage_trace": True} if trace_path is not None else {}),
             **({"heap_profile": str(heap_profile)} if heap_profile else {}),
             **({"resource_profile": resource_profile} if resource_profile else {}),
@@ -814,9 +873,11 @@ def run_rust(args, *, raw=None, runner=None, memory_runner=None, layout_comparis
         row = rows[case["id"]] = {"expected_outcomes": outcomes}
         phase = "before-measurement"
         try:
-            signatures, evidence = verify(job, row)
+            signatures, evidence, adaptation = verify(job, row)
             if verify_layout:
                 row["layout_evidence"] = evidence
+            if fit_width is not None:
+                row["layout_adaptation"] = adaptation
             if stages:
                 row["stage_layout"] = summarize_stage_layout(evidence, args.site_layout)
             statuses = [s.get("status", "ok") for s in signatures]
@@ -831,7 +892,7 @@ def run_rust(args, *, raw=None, runner=None, memory_runner=None, layout_comparis
                     for sample in row["samples"]:
                         validate_stage_timing(sample)
             phase = "after-measurement"
-            if verify(job) != (signatures, evidence):
+            if verify(job) != (signatures, evidence, adaptation):
                 row.update(status="measurement-mismatch", error="verification changed after sampling", completed=0, samples=[])
         except (OSError, subprocess.SubprocessError) as error:
             if not layout_comparison:
@@ -846,7 +907,7 @@ def run_rust(args, *, raw=None, runner=None, memory_runner=None, layout_comparis
             if not row.get("status"):
                 memory_job = dict(job, metric="stage-memory")
                 memory_job.pop("stage_trace", None)
-                if verify(memory_job) != (signatures, evidence):
+                if verify(memory_job) != (signatures, evidence, adaptation):
                     raise ValueError(f"{case['id']}: stage memory runner returned different verified output")
                 measured = {}
                 measure_rust_samples(observe, memory_job, signatures, args.samples, False, measured)
@@ -854,7 +915,7 @@ def run_rust(args, *, raw=None, runner=None, memory_runner=None, layout_comparis
                     raise ValueError(f"{case['id']}: {measured['error']} during stage memory collection")
                 for sample in measured["samples"]:
                     validate_stage_memory(sample)
-                if verify(memory_job) != (signatures, evidence):
+                if verify(memory_job) != (signatures, evidence, adaptation):
                     raise ValueError(f"{case['id']}: stage memory verification changed after sampling")
                 row["memory_samples"] = measured["samples"]
         if row.get("error"):
@@ -1070,7 +1131,7 @@ def compare(base, head, *, drawing_products=None):
             if old["outputs"] != new["outputs"]:
                 differences[name]["status"] = "outcome-changed"
             continue
-        if old["outputs"] != new["outputs"]:
+        if old["outputs"] != new["outputs"] or old.get("layout_adaptation") != new.get("layout_adaptation"):
             differences[name] = {"status": "output-changed"}
             continue
         if "expected_outcomes" not in old or "expected_outcomes" not in new:
@@ -1148,7 +1209,7 @@ def main(argv=None):
     drawings.add_argument("--chrome", type=Path, help="Chromium executable (default: Puppeteer configuration)")
     drawings.add_argument("--require-pass", action="store_true", help="return a failure for missing or failing drawing evidence")
     plan = sub.add_parser("plan", help="freeze portable source bytes and occurrence IDs")
-    plan.add_argument("--suite", choices=["quick", "full", "families", "topology-orders"], default="quick")
+    plan.add_argument("--suite", choices=["quick", "full", "families", "shoal-families", "topology-orders"], default="quick")
     plan.add_argument(
         "--document", type=Path, action="append", default=[], help="ordered local .mmd file manifest"
     )
@@ -1188,6 +1249,12 @@ def main(argv=None):
     run.add_argument("--with-memory", action="store_true", help="collect stage allocations in a separate executable")
     run.add_argument("--memory-runner", type=Path, help="use a frozen stage memory executable with --with-memory")
     run.add_argument("--operation", choices=OPERATIONS, default="svg-data")
+    run.add_argument("--fit-width", type=float, help="request width adaptation where supported, in CSS pixels")
+    run.add_argument("--native-theme", help="Theme v2 preset or studio-sketch")
+    run.add_argument("--theme-compile-mode", choices=["precompiled", "cold-compile"],
+                     help="compile the selected theme once per process or within each batch (default: precompiled)")
+    run.add_argument("--shoal-frame-mode", choices=["none", "in-memory", "json-roundtrip"],
+                     help="capture and replay Shoal frames between SVG requests (default: none)")
     run.add_argument("--site-css-bytes", type=int, default=0)
     run.add_argument("--site-layout", choices=LAYOUTS, help="site default for rendering (Shoal requires layout evidence)")
     run.add_argument("--verify-measured-svg", action="store_true",

@@ -139,6 +139,40 @@ python tools/bench/bench.py rust --plan target/bench/plan.json --scenario small-
 python tools/bench/bench.py compare target/bench/base.json target/bench/head.json --out target/bench/diff.json
 ```
 
+### Shoal, Theme v2 and native outputs
+
+`shoal-families` freezes one reviewed Playground example for each of the 11 Shoal-capable
+families. Select `--site-layout shoal` to verify the backend alongside the expected SVG labels.
+`--fit-width 480` requests FitWidth and wide-rank folding in a 480 × 600 CSS-pixel container.
+The receipt records `layout_adaptation` for each request, with the requested and actual widths
+and overflow status when the output reports an adaptation.
+
+```console
+python tools/bench/bench.py plan --suite shoal-families --out target/bench/shoal.json
+python tools/bench/bench.py rust --plan target/bench/shoal.json --metric clock --operation svg --site-layout shoal --fit-width 480 --require-complete --out target/bench/shoal-fit.json
+python tools/bench/bench.py plan --scenario shoal-edit-replay --scenario outlined-svg-cjk --out target/bench/native-outputs.json
+python tools/bench/bench.py rust --plan target/bench/native-outputs.json --scenario shoal-edit-replay --metric clock --operation svg --site-layout shoal --shoal-frame-mode json-roundtrip --require-complete --out target/bench/shoal-replay.json
+```
+
+For `shoal-edit-replay`, use `--shoal-frame-mode none`, `in-memory` or `json-roundtrip` with
+`--operation svg` or `native-compact` where the backend returns frames. Each batch starts with
+no prior frame. JSON round-trip mode includes encoding and decoding between edits.
+
+`--native-theme` accepts Theme v2 preset IDs such as `studio` and `cyberpunk`, `studio-dark`
+for Studio's dark appearance, `editorial` for Swiss, and `studio-sketch` for Studio with sketch
+edges. `--theme-compile-mode precompiled` compiles once before warmups. `cold-compile`
+includes one fresh document compilation per batch. Active options are recorded in `options`.
+
+`--operation native-compact` selects compact SVG. `draw-list` measures construction of the
+owned drawing and checks its item count. Both run on `shoal-edit-replay` with `--site-layout
+shoal`, using that scenario's classic look and SVG labels. Verification serializes the draw list separately
+to record its byte size and SHA-256. `outlined-svg` measures SVG with glyph outlines. Its
+`outlined-svg-cjk` scenario uses the multilingual approval diagram and requires installed
+fonts that cover its Latin and CJK text. Verification checks font coverage and SVG structure.
+The automatic runner enables the required native output features.
+
+### Full suite and topology cases
+
 The full plan includes a five-diagram project guide, Zed issue examples, configured multilingual
 labels, default and explicit Dagre layouts, mixed families, two equal-length 100-message Sequence
 inputs with repeated or unique labels, and 32 topology rows. Five shapes have 50, 100, 250 and
@@ -613,8 +647,9 @@ npm --prefix playground run verify:opaque-realm
 npm --prefix playground run build:prepared
 ```
 
-Compare the SHA-256 of `playground/dist/assets/merman_wasm_bg-*.wasm` with the WASM entry in the
-package's `artifacts/provenance.json`. Record the tag, npm integrity and served WASM digest with the
+The built corpus receipt records the Merman package version in `versions.merman` and the
+manifest-selected WASM file and SHA-256 in `execution.mermanWasm`. Compare that digest with the
+WASM entry in the package's `artifacts/provenance.json`. Record the tag and npm integrity with the
 raw corpus. For a source-build measurement, record the checkout and identify it as a local build.
 
 ```console

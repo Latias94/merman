@@ -129,6 +129,105 @@ class PublicWorkloadsTest(unittest.TestCase):
                 self.assertEqual(request["source"], source)
                 self.assertEqual(request["source_sha256"], bench.digest(source.encode()))
 
+    def test_shoal_families_plan_preserves_canonical_sources_and_reviewed_labels(self):
+        families = {
+            "flowchart", "agentflow", "architecture", "block", "c4", "class", "er",
+            "requirement", "state", "swimlane", "usecase",
+        }
+        reviews = bench.load(bench.WORKLOADS)["family_labels"]["expected_labels"]
+        with tempfile.TemporaryDirectory() as tmp:
+            frozen = Path(tmp) / "shoal.json"
+            self.assertEqual(bench_main(["plan", "--suite", "shoal-families", "--out", str(frozen)]), 0)
+            result = bench.load(frozen)
+        self.assertEqual(result["suite"], "shoal-families")
+        self.assertEqual(result["topologies"], [])
+        self.assertEqual(len(result["scenarios"]), 11)
+        self.assertEqual({case["family"] for case in result["scenarios"]}, families)
+        self.assertEqual(
+            result["scenarios"],
+            [case for case in plan("families")["scenarios"] if case["family"] in families],
+        )
+        for case in result["scenarios"]:
+            (request,) = case["requests"]
+            self.assertTrue(request["expected_labels"])
+            self.assertEqual(request["expected_labels"], reviews[request["fixture"]])
+
+    def test_rust_cli_forwards_and_records_render_options(self):
+        cases = (
+            ("native-compact", "shoal-edit-replay", {
+                "fit_width": 480.0, "native_theme": "studio", "theme_compile_mode": "cold-compile",
+                "shoal_frame_mode": "json-roundtrip",
+            }),
+            ("draw-list", "small-svg", {"native_theme": "studio-dark", "theme_compile_mode": "precompiled"}),
+            ("outlined-svg", "outlined-svg-cjk", {"shoal_frame_mode": "none"}),
+        )
+        for operation, scenario, expected in cases:
+            with self.subTest(operation=operation), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                frozen, report, binary = (directory / name for name in ("plan.json", "report.json", "runner"))
+                bench.write(frozen, plan(names=[scenario]))
+                binary.write_bytes(b"stub")
+                requests = bench.load(frozen)["scenarios"][0]["requests"]
+                args = ["rust", "--plan", str(frozen), "--out", str(report), "--operation", operation,
+                        "--metric", "clock", "--samples", "1", "--warmups", "0", "--require-complete",
+                        "--revision", "frozen"]
+                for key, value in expected.items():
+                    if operation == "draw-list" and key == "theme_compile_mode":
+                        continue  # Exercise the default with a theme selected.
+                    args.extend((f"--{key.replace('_', '-')}", str(value)))
+
+                def observe(runner, job):
+                    self.assertEqual(runner, binary)
+                    self.assertEqual(job["operation"], operation)
+                    self.assertEqual(job["requests"], requests)
+                    self.assertEqual({key: job[key] for key in expected}, expected)
+                    if operation == "draw-list":
+                        outputs = [dict(bytes=100, sha256="a" * 64, observed_size=2,
+                                        observed_size_unit="items", family="flowchart")]
+                        sizes = [2]
+                    elif operation == "outlined-svg":
+                        outputs = ['<svg><path d="M0 0L1 1"/></svg>']
+                        sizes = [len(outputs[0])]
+                    else:
+                        outputs = ["<svg>" + "".join(f"<text>{label}</text>" for label in request["expected_labels"])
+                                   + "</svg>" for request in requests]
+                        sizes = [len(output) for output in outputs]
+                    result = dict(harness_sha256="fixed", **expected)
+                    if job.get("verify_only"):
+                        result["outputs"] = outputs
+                        if "fit_width" in expected:
+                            result["layout_adaptation"] = [dict(mode="fit-width", requested_width=480.0,
+                                                                actual_width=320.0, overflowed=False)] * len(requests)
+                    else:
+                        result.update(sizes=sizes, metrics={"elapsed_ns": 100})
+                    return result
+
+                with patch.object(bench, "child", side_effect=observe) as child, \
+                        patch.object(bench, "build_runner", return_value=binary) as build, redirect_stderr(io.StringIO()):
+                    self.assertEqual(bench_main(args), 0)
+                    self.assertEqual(child.call_count, 3)
+                    build.assert_called_once_with("clock", shoal=operation == "native-compact", operation=operation)
+                result = bench.load(report)
+                self.assertEqual(result["options"]["operation"], operation)
+                self.assertEqual({key: result["options"][key] for key in expected}, expected)
+                self.assertEqual(result["rows"][scenario]["completed"], len(requests))
+                if "fit_width" in expected:
+                    self.assertEqual(result["rows"][scenario]["layout_adaptation"][0]["requested_width"], 480.0)
+
+    def test_build_runner_selects_features_for_each_new_operation(self):
+        artifact = {"reason": "compiler-artifact", "target": {"name": "memory"}, "executable": "a-runner"}
+        result = subprocess.CompletedProcess([], 0, stdout=json.dumps(artifact).encode())
+        for operation, features in (
+            ("native-compact", ["native-compact"]),
+            ("draw-list", ["native-compact"]),
+            ("outlined-svg", ["outlined-svg", "native-fonts", "system-fonts"]),
+        ):
+            with self.subTest(operation=operation), patch.object(bench.subprocess, "run", return_value=result) as cargo:
+                self.assertEqual(bench.build_runner("stage-memory", shoal=True, operation=operation), Path("a-runner"))
+                command = cargo.call_args.args[0]
+                self.assertEqual(command[command.index("--features") + 1].split(","),
+                                 ["benchmark-stages", "layout-shoal", *features])
+
     def test_malformed_label_alternatives_identify_the_request(self):
         for facts in ([[]], [["x", " "]], [["x", 1]], [[["x"]]]):
             with self.subTest(facts=facts), self.assertRaisesRegex(ValueError, "review expected labels for doc/x"):
@@ -154,6 +253,13 @@ class PublicWorkloadsTest(unittest.TestCase):
         self.assertEqual([r["expected_outcome"] for r in requests], ["draw", "reject", "draw"])
         for a, b in zip(requests, rotating["requests"], strict=True):
             self.assertEqual({**a, "diagram_id": b["diagram_id"]}, b)
+
+    def test_shoal_replay_adds_one_edge_to_the_same_preview(self):
+        (case,) = plan(names=["shoal-edit-replay"])["scenarios"]
+        base, edited = case["requests"]
+        self.assertEqual(base["diagram_id"], edited["diagram_id"])
+        self.assertEqual(edited["source"], base["source"] + "\nB --> C[Publish]")
+        self.assertEqual(edited["expected_labels"], base["expected_labels"] + ["Publish"])
 
     def test_external_drawings_follow_only_the_declaring_document_and_filename(self):
         files = ["block-4", "block-1", "flowchart_tiny", "block-1"]
