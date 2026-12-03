@@ -16,8 +16,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: security-audit-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: >-
+    security-audit-${{ github.workflow }}-${{ github.event_name }}-${{
+      github.event_name == 'push' && github.sha ||
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && github.run_id ||
+      github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
 
 jobs:
   cargo-dependency-policy:
@@ -34,10 +38,12 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: security-audit
-          cache-targets: false
+          cache-targets: true
+          cache-workspace-crates: false
+          cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: false
 
