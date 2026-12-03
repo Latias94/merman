@@ -404,6 +404,41 @@ impl BuiltinSvgComputedLength {
         }
     }
 
+    pub(in crate::text) fn raw_width_px(&self) -> f64 {
+        self.line.width_px().max(0.0)
+    }
+
+    /// Returns a width floor for a borrowed prefix, independent of how the cluster ends.
+    /// Hangul leading Jamo each contribute two Unicode columns, including the choseong
+    /// filler. Vowel and trailing Jamo may add zero columns but cannot remove that advance.
+    pub(in crate::text) fn borrowed_prefix_exceeds<E>(
+        &self,
+        text: &str,
+        width: f64,
+        charge: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        for (index, jamo) in text
+            .chars()
+            .take_while(|ch| matches!(ch, '\u{1100}'..='\u{115f}' | '\u{a960}'..='\u{a97c}'))
+            .enumerate()
+        {
+            charge(jamo.len_utf8())?;
+            if (index + 1) as f64 * self.line.font_size > width {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    pub(in crate::text) fn pending_width_work(&self) -> usize {
+        let state = self.line.state.borrow();
+        if state.pending_width_dirty {
+            state.pending_grapheme.len().saturating_mul(2)
+        } else {
+            0
+        }
+    }
+
     pub(in crate::text) fn reset(&mut self) {
         self.line.reset();
     }

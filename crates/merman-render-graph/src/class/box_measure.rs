@@ -36,6 +36,13 @@ pub(super) struct ClassBoxMeasureCtx<'a> {
 }
 
 impl ClassBoxMeasureCtx<'_> {
+    fn charge_wrap_work(&mut self, units: usize) -> Result<()> {
+        if let Some(work) = self.work.as_deref_mut() {
+            work.charge_adapter(units)?;
+        }
+        Ok(())
+    }
+
     fn prepare_html(
         &mut self,
         (role, id, index): (&'static str, &str, Option<usize>),
@@ -147,105 +154,24 @@ pub(super) fn class_box_dimensions(
     let html_heading_line_height =
         (compact_empty_box && use_html_labels).then_some(text_style.font_size * 1.5);
 
-    fn wrap_class_svg_text_like_mermaid(
-        text: &str,
-        probe_text: &str,
-        measurer: &dyn TextMeasurer,
-        style: &TextStyle,
-        probe_style: &TextStyle,
-        wrap_probe_font_size: f64,
-        bold: bool,
-    ) -> String {
-        let Some(wrap_width_px) = mermaid_class_svg_create_text_width_px(
+    let wrap_svg = |ctx: &mut ClassBoxMeasureCtx<'_>,
+                    text: &str,
+                    probe_text: &str,
+                    style: &TextStyle,
+                    probe_style: &TextStyle| {
+        let Some(width) = mermaid_class_svg_create_text_width_px(
             measurer,
             probe_text,
             probe_style,
             wrap_probe_font_size,
-        ) else {
-            return text.to_string();
+        )?
+        else {
+            return Ok(text.to_owned());
         };
-        let mut lines: Vec<String> = Vec::new();
-        for line in merman_render_core::text::DeterministicTextMeasurer::normalized_text_lines(text)
-        {
-            let mut tokens = std::collections::VecDeque::from(
-                merman_render_core::text::DeterministicTextMeasurer::split_line_to_words(&line),
-            );
-            let mut cur = String::new();
-
-            while let Some(tok) = tokens.pop_front() {
-                if cur.is_empty() && tok == " " {
-                    continue;
-                }
-
-                let candidate = format!("{cur}{tok}");
-                let candidate_w = if bold {
-                    let bold_style = TextStyle {
-                        font_family: style.font_family.clone(),
-                        font_size: style.font_size,
-                        font_weight: Some("bolder".to_string()),
-                        font_style: None,
-                    };
-                    measurer.measure_svg_text_computed_length_px(candidate.trim_end(), &bold_style)
-                } else {
-                    measurer.measure_svg_text_computed_length_px(candidate.trim_end(), style)
-                };
-                if candidate_w <= wrap_width_px {
-                    cur = candidate;
-                    continue;
-                }
-
-                if !cur.trim().is_empty() {
-                    lines.push(cur.trim_end().to_string());
-                    cur.clear();
-                    tokens.push_front(tok);
-                    continue;
-                }
-
-                if tok == " " {
-                    continue;
-                }
-
-                // Token itself does not fit on an empty line; split by characters.
-                let chars = tok.chars().collect::<Vec<_>>();
-                let mut cut = 1usize;
-                while cut < chars.len() {
-                    let head: String = chars[..cut].iter().collect();
-                    let head_w = if bold {
-                        let bold_style = TextStyle {
-                            font_family: style.font_family.clone(),
-                            font_size: style.font_size,
-                            font_weight: Some("bolder".to_string()),
-                            font_style: None,
-                        };
-                        measurer.measure_svg_text_computed_length_px(head.as_str(), &bold_style)
-                    } else {
-                        measurer.measure_svg_text_computed_length_px(head.as_str(), style)
-                    };
-                    if head_w > wrap_width_px {
-                        break;
-                    }
-                    cut += 1;
-                }
-                cut = cut.saturating_sub(1).max(1);
-                let head: String = chars[..cut].iter().collect();
-                let tail: String = chars[cut..].iter().collect();
-                lines.push(head);
-                if !tail.is_empty() {
-                    tokens.push_front(tail);
-                }
-            }
-
-            if !cur.trim().is_empty() {
-                lines.push(cur.trim_end().to_string());
-            }
-        }
-
-        if lines.len() <= 1 {
-            text.to_string()
-        } else {
-            lines.join("\n")
-        }
-    }
+        merman_render_core::text::wrap_class_svg_plain_text(text, measurer, style, width, |units| {
+            ctx.charge_wrap_work(units)
+        })
+    };
 
     let measure_label = |ctx: &mut ClassBoxMeasureCtx<'_>,
                          text: &str,
@@ -272,7 +198,7 @@ pub(super) fn class_box_dimensions(
         } else {
             html_calc_text_style
         };
-        let max_width_px = class_html_create_text_width_px(text, measurer, calc_style);
+        let max_width_px = class_html_create_text_width_px(text, measurer, calc_style)?;
         Ok(if use_html_labels {
             let prepared =
                 ctx.prepare_html((role, id, index), text, style, label_ink, max_width_px)?;
@@ -291,15 +217,7 @@ pub(super) fn class_box_dimensions(
             )
         } else {
             let wrapped = if matches!(wrap_mode, WrapMode::SvgLike | WrapMode::SvgLikeSingleRun) {
-                wrap_class_svg_text_like_mermaid(
-                    text,
-                    text,
-                    measurer,
-                    style,
-                    calc_style,
-                    wrap_probe_font_size,
-                    false,
-                )
+                wrap_svg(ctx, text, text, style, calc_style)?
             } else {
                 text.to_string()
             };
@@ -371,43 +289,47 @@ pub(super) fn class_box_dimensions(
     } else {
         html_calc_text_style
     };
-    let svg_title = (!use_html_labels).then(|| {
-        if node.type_param.contains('<') && title_source.ends_with("&gt;") {
-            let label = ClassSvgLabel::from_type_source(
-                &title_text,
-                measurer,
-                title_style,
-                title_calc_style,
-                wrap_probe_font_size,
-                wrap_mode,
-            );
-            return ClassSvgTitleLabel {
-                label,
-                literal_first_row: false,
+    let svg_title = (!use_html_labels)
+        .then(|| -> Result<_> {
+            if node.type_param.contains('<') && title_source.ends_with("&gt;") {
+                let label = ClassSvgLabel::from_type_source(
+                    &title_text,
+                    measurer,
+                    title_style,
+                    title_calc_style,
+                    wrap_probe_font_size,
+                    wrap_mode,
+                    |units| ctx.charge_wrap_work(units),
+                )?;
+                return Ok(ClassSvgTitleLabel {
+                    label,
+                    literal_first_row: false,
+                });
+            }
+            let wrapped = if matches!(wrap_mode, WrapMode::SvgLike | WrapMode::SvgLikeSingleRun)
+                && title_markdown_analysis
+                    .as_ref()
+                    .is_some_and(MermaidMarkdownAnalysis::all_runs_normal)
+            {
+                wrap_svg(
+                    ctx,
+                    &title_text,
+                    &title_source,
+                    title_style,
+                    title_calc_style,
+                )?
+            } else {
+                title_text.clone()
             };
-        }
-        let wrapped = if matches!(wrap_mode, WrapMode::SvgLike | WrapMode::SvgLikeSingleRun)
-            && title_markdown_analysis
-                .as_ref()
-                .is_some_and(MermaidMarkdownAnalysis::all_runs_normal)
-        {
-            wrap_class_svg_text_like_mermaid(
-                &title_text,
-                &title_source,
-                measurer,
-                title_style,
-                title_calc_style,
-                wrap_probe_font_size,
-                false,
-            )
-        } else {
-            title_text.clone()
-        };
-        ClassSvgTitleLabel::new(&title_source, &wrapped)
-    });
-    let title_max_width_px = use_html_labels.then(|| {
-        class_html_create_text_width_px(title_text.as_str(), measurer, title_calc_style).max(1)
-    });
+            Ok(ClassSvgTitleLabel::new(&title_source, &wrapped))
+        })
+        .transpose()?;
+    let title_max_width_px = use_html_labels
+        .then(|| {
+            class_html_create_text_width_px(title_text.as_str(), measurer, title_calc_style)
+                .map(|width| width.max(1))
+        })
+        .transpose()?;
 
     let bold_title_style = if let Some(native) = ctx.native_title_style {
         if use_html_labels {
@@ -482,7 +404,8 @@ pub(super) fn class_box_dimensions(
                         probe_style,
                         wrap_probe_font_size,
                         wrap_mode,
-                    );
+                        |units| ctx.charge_wrap_work(units),
+                    )?;
                     (label.type_metrics(measurer, &style), None)
                 } else {
                     measure_label(

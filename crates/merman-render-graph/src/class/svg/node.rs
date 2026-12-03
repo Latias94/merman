@@ -551,7 +551,7 @@ pub(super) fn render_class_html_node_body<O: SvgOutput>(
     geometry: ClassNodeBoxGeometry,
     label_plan: Option<&ClassNodeLabelPlan>,
     ctx: &ClassHtmlNodeBodyContext<'_>,
-) -> ClassNodeRenderStats {
+) -> merman_render_core::Result<ClassNodeRenderStats> {
     let out = &mut *state.out;
     let content_bounds = &mut *state.content_bounds;
     let padding = ctx.class_padding.max(0.0);
@@ -595,8 +595,8 @@ pub(super) fn render_class_html_node_body<O: SvgOutput>(
                 ctx.html_calc_text_style,
             )
         },
-        |prepared| prepared.title.max_width_px,
-    );
+        |prepared| Ok(prepared.title.max_width_px),
+    )?;
     let title_metrics = prepared_html.map_or_else(
         || {
             let (base, weight) = ctx
@@ -635,37 +635,41 @@ pub(super) fn render_class_html_node_body<O: SvgOutput>(
 
     let annotation_text = node.annotation_text_for_render();
     let annotation_prepared = prepared_html.and_then(|prepared| prepared.annotation.as_ref());
-    let annotation_metrics = annotation_text.as_deref().map(|text| {
-        annotation_prepared.map_or_else(
-            || {
-                let style = crate::class::class_html_node_text_style(
-                    ctx.text_style,
-                    "",
-                    ctx.node_label_style_attr,
-                );
-                let max_width_px = crate::class::class_html_create_text_width_px(
-                    text,
-                    ctx.measurer,
-                    ctx.html_calc_text_style,
-                );
-                ctx.mermaid_config
-                    .and_then(|config| {
-                        crate::class::class_math_label_metrics(
-                            text,
-                            ctx.measurer,
-                            &style,
-                            Some(max_width_px.max(1) as f64),
-                            config,
-                            ctx.math_renderer,
-                        )
-                    })
-                    .unwrap_or_else(|| {
-                        class_html_label_metrics(ctx.measurer, &style, text, max_width_px, "")
-                    })
-            },
-            |prepared| prepared.metrics,
-        )
-    });
+    let annotation_metrics = annotation_text
+        .as_deref()
+        .map(|text| -> merman_render_core::Result<_> {
+            annotation_prepared.map_or_else(
+                || {
+                    let style = crate::class::class_html_node_text_style(
+                        ctx.text_style,
+                        "",
+                        ctx.node_label_style_attr,
+                    );
+                    let max_width_px = crate::class::class_html_create_text_width_px(
+                        text,
+                        ctx.measurer,
+                        ctx.html_calc_text_style,
+                    )?;
+                    Ok(ctx
+                        .mermaid_config
+                        .and_then(|config| {
+                            crate::class::class_math_label_metrics(
+                                text,
+                                ctx.measurer,
+                                &style,
+                                Some(max_width_px.max(1) as f64),
+                                config,
+                                ctx.math_renderer,
+                            )
+                        })
+                        .unwrap_or_else(|| {
+                            class_html_label_metrics(ctx.measurer, &style, text, max_width_px, "")
+                        }))
+                },
+                |prepared| Ok(prepared.metrics),
+            )
+        })
+        .transpose()?;
     let annotation_width = annotation_metrics
         .as_ref()
         .map(|metrics| metrics.width.max(1.0))
@@ -705,7 +709,7 @@ pub(super) fn render_class_html_node_body<O: SvgOutput>(
         class_row_metrics.map(|rows| rows.members.as_slice()),
         prepared_html.map(|prepared| prepared.members.as_slice()),
         &html_rows_ctx,
-    );
+    )?;
     let members_group_raw_height = members_rows_rendered.raw_height;
     let members_group_y = compact_dividers.map_or_else(
         || annotation_height + title_height + gap * 2.0 + text_translate_y,
@@ -722,7 +726,7 @@ pub(super) fn render_class_html_node_body<O: SvgOutput>(
         class_row_metrics.map(|rows| rows.methods.as_slice()),
         prepared_html.map(|prepared| prepared.methods.as_slice()),
         &html_rows_ctx,
-    );
+    )?;
     let methods_group_y = compact_dividers.map_or_else(
         || annotation_height + title_height + methods_offset_base + text_translate_y - trim_members,
         |[_, methods]| methods + EMPTY_SECTION_HEIGHT / 2.0,
@@ -793,8 +797,8 @@ pub(super) fn render_class_html_node_body<O: SvgOutput>(
                     ctx.html_calc_text_style,
                 )
             },
-            |prepared| prepared.max_width_px,
-        );
+            |prepared| Ok(prepared.max_width_px),
+        )?;
         let annotation_div_style =
             class_html_div_style(annotation_width.max(1.0), annotation_max_width_px);
         let _ = write!(
@@ -885,7 +889,7 @@ pub(super) fn render_class_html_node_body<O: SvgOutput>(
         ctx,
     );
 
-    if !has_dividers {
+    Ok(if !has_dividers {
         ClassNodeRenderStats::default()
     } else {
         render_class_node_dividers(
@@ -909,7 +913,7 @@ pub(super) fn render_class_html_node_body<O: SvgOutput>(
                 timing: ctx.timing,
             },
         )
-    }
+    })
 }
 
 fn vertical_box_padding(padding: f64, empty: bool, render_extra_box: bool) -> f64 {
@@ -937,7 +941,7 @@ pub(super) fn render_class_svg_node_body<O: SvgOutput>(
     geometry: ClassNodeBoxGeometry,
     prepared_title: &ClassPreparedSvgTitle,
     ctx: &ClassSvgNodeBodyContext<'_>,
-) -> ClassNodeRenderStats {
+) -> merman_render_core::Result<ClassNodeRenderStats> {
     let out = &mut *state.out;
     let content_bounds = &mut *state.content_bounds;
     let padding = ctx.class_padding.max(0.0);
@@ -993,7 +997,8 @@ pub(super) fn render_class_svg_node_body<O: SvgOutput>(
                 probe_style,
                 ctx.wrap_probe_font_size,
                 false,
-            );
+                ctx.work_meter,
+            )?;
         }
         let metrics = merman_render_core::text::measure_markdown_with_inline_styles(
             ctx.measurer,
@@ -1022,7 +1027,7 @@ pub(super) fn render_class_svg_node_body<O: SvgOutput>(
     let label_group_width = title_metrics.width.max(0.0);
 
     let (members_runs, members_rect) =
-        measure_class_svg_node_rows(&node.members, ctx, text_padding);
+        measure_class_svg_node_rows(&node.members, ctx, text_padding)?;
     let mut members_group_height = members_rect.as_ref().map(|r| r.height()).unwrap_or(0.0);
     if members_group_height <= 0.0 {
         // Mermaid reserves half a gap when the members group is empty.
@@ -1030,7 +1035,7 @@ pub(super) fn render_class_svg_node_body<O: SvgOutput>(
     }
 
     let (methods_runs, methods_rect) =
-        measure_class_svg_node_rows(&node.methods, ctx, text_padding);
+        measure_class_svg_node_rows(&node.methods, ctx, text_padding)?;
 
     // textHelper(...) pre-adjust group transforms.
     let ann_tx = -annotation_group_width / 2.0;
@@ -1223,7 +1228,7 @@ pub(super) fn render_class_svg_node_body<O: SvgOutput>(
     );
 
     // Dividers (classBox.ts uses group bbox heights).
-    if !has_dividers {
+    Ok(if !has_dividers {
         ClassNodeRenderStats::default()
     } else {
         let members_h = members_rect.as_ref().map(|r| r.height()).unwrap_or(0.0);
@@ -1260,7 +1265,7 @@ pub(super) fn render_class_svg_node_body<O: SvgOutput>(
                 timing: ctx.timing,
             },
         )
-    }
+    })
 }
 
 pub(super) fn measure_class_html_node_rows<'a>(
@@ -1268,7 +1273,7 @@ pub(super) fn measure_class_html_node_rows<'a>(
     row_metrics: Option<&[merman_render_core::text::TextMetrics]>,
     prepared_rows: Option<&'a [ClassPreparedHtmlLabel]>,
     ctx: &ClassHtmlNodeRowsContext<'_>,
-) -> ClassHtmlNodeRows<'a> {
+) -> merman_render_core::Result<ClassHtmlNodeRows<'a>> {
     let mut raw_height = 0.0;
     let mut rows = Vec::with_capacity(members.len());
     for (idx, member) in members.iter().enumerate() {
@@ -1282,8 +1287,8 @@ pub(super) fn measure_class_html_node_rows<'a>(
                     ctx.html_calc_text_style,
                 )
             },
-            |prepared| prepared.max_width_px,
-        );
+            |prepared| Ok(prepared.max_width_px),
+        )?;
         let metrics = prepared
             .map(|prepared| prepared.metrics)
             .unwrap_or_else(|| {
@@ -1317,7 +1322,7 @@ pub(super) fn measure_class_html_node_rows<'a>(
         });
     }
 
-    ClassHtmlNodeRows { rows, raw_height }
+    Ok(ClassHtmlNodeRows { rows, raw_height })
 }
 
 pub(super) fn render_class_html_node_label_group(
@@ -1409,7 +1414,7 @@ fn measure_class_svg_node_rows(
     rows: &[ClassMember],
     ctx: &ClassSvgNodeBodyContext<'_>,
     text_padding: f64,
-) -> (Vec<ClassSvgNodeLabelRun>, Option<Rect>) {
+) -> merman_render_core::Result<(Vec<ClassSvgNodeLabelRun>, Option<Rect>)> {
     let mut runs = Vec::with_capacity(rows.len());
     let mut rect: Option<Rect> = None;
     let mut y_offset = 0.0;
@@ -1434,16 +1439,20 @@ fn measure_class_svg_node_rows(
         } else {
             ctx.html_calc_text_style
         };
-        let type_label = generic_source.as_deref().map(|source| {
-            ClassSvgLabel::from_type_source(
-                source,
-                ctx.measurer,
-                &text_style,
-                probe_style,
-                ctx.wrap_probe_font_size,
-                WrapMode::SvgLike,
-            )
-        });
+        let type_label = generic_source
+            .as_deref()
+            .map(|source| {
+                ClassSvgLabel::from_type_source(
+                    source,
+                    ctx.measurer,
+                    &text_style,
+                    probe_style,
+                    ctx.wrap_probe_font_size,
+                    WrapMode::SvgLike,
+                    |units| Ok(ctx.work_meter.charge_emit_work(units)?),
+                )
+            })
+            .transpose()?;
         if let Some(fallback) = fallback {
             text = fallback;
         }
@@ -1458,7 +1467,8 @@ fn measure_class_svg_node_rows(
                 probe_style,
                 ctx.wrap_probe_font_size,
                 false,
-            );
+                ctx.work_meter,
+            )?;
         }
         let metrics = if let Some(label) = &type_label {
             label.type_metrics(ctx.measurer, &text_style)
@@ -1491,7 +1501,7 @@ fn measure_class_svg_node_rows(
         });
         y_offset += metrics.height.max(0.0) + text_padding;
     }
-    (runs, rect)
+    Ok((runs, rect))
 }
 
 pub(super) fn render_class_svg_node_runs_group(
@@ -1742,7 +1752,7 @@ mod typography_tests {
         let ctx = body_context(&measurer, &base, &meter);
 
         for (rows, font_size) in [(&node.members, 32.0), (&node.methods, 24.0)] {
-            let (runs, rect) = measure_class_svg_node_rows(rows, &ctx, 3.0);
+            let (runs, rect) = measure_class_svg_node_rows(rows, &ctx, 3.0).unwrap();
             assert_eq!(runs[0].metrics.height, font_size);
             assert_eq!(runs[1].metrics.height, 16.0);
             assert_eq!(runs[1].y_offset, font_size + 3.0);
@@ -1793,7 +1803,7 @@ mod typography_tests {
         let base = TextStyle::default();
         let meter = merman_render_core::resources::OperationWorkMeter::new(Default::default());
         let ctx = body_context(&measurer, &base, &meter);
-        let (runs, _) = measure_class_svg_node_rows(&node.members[..1], &ctx, 3.0);
+        let (runs, _) = measure_class_svg_node_rows(&node.members[..1], &ctx, 3.0).unwrap();
 
         assert_eq!(runs[0].text, "W\nW\nW\nW\nW\nW");
         assert_eq!(runs[0].metrics.line_count, 6);
@@ -1868,7 +1878,7 @@ mod typography_tests {
         let base = TextStyle::default();
         let meter = merman_render_core::resources::OperationWorkMeter::new(Default::default());
         let ctx = body_context(&measurer, &base, &meter);
-        let (runs, _) = measure_class_svg_node_rows(&node.members, &ctx, 3.0);
+        let (runs, _) = measure_class_svg_node_rows(&node.members, &ctx, 3.0).unwrap();
 
         assert!(runs[0].literal_fallback);
         assert!(!runs[1].literal_fallback);
