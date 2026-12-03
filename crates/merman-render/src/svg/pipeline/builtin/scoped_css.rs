@@ -53,6 +53,7 @@ impl SvgPostprocessor for ScopedCssPostprocessor {
         svg: Cow<'a, str>,
         ctx: &SvgPostprocessContext<'_>,
     ) -> Result<Cow<'a, str>> {
+        ctx.check_css_override(self.override_policy)?;
         apply_scoped_css(
             svg,
             &self.css,

@@ -29,6 +29,8 @@ use options_value::OptionsValue;
 #[cfg(feature = "ascii")]
 pub(crate) use options_wire::AsciiOptionsJson;
 pub(crate) use options_wire::BindingOptions;
+#[cfg(feature = "svg")]
+pub(crate) use options_wire::NativeMathFallbackJson;
 #[cfg(feature = "pdf")]
 pub(crate) use options_wire::PdfPageOptionsJson;
 #[cfg(feature = "analysis")]

@@ -34,6 +34,7 @@ impl SvgPostprocessor for CssOverridePostprocessor {
         svg: Cow<'a, str>,
         ctx: &SvgPostprocessContext<'_>,
     ) -> Result<Cow<'a, str>> {
+        ctx.check_css_override(self.policy)?;
         match self.policy {
             CssOverridePolicy::Preserve => Ok(svg),
             CssOverridePolicy::StripExistingImportant => {

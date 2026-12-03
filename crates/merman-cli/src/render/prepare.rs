@@ -595,7 +595,8 @@ pub(crate) fn prepare_graphical_output(
         } else {
             None
         };
-    let pipeline = svg_output_pipeline(pipeline_kind, output_background.as_deref(), css.as_deref());
+    let pipeline = svg_output_pipeline(pipeline_kind, output_background.as_deref(), css.as_deref())
+        .with_native_math_fallback(common.render.native_math_fallback);
     let pipeline = if mmdc_compat && !raw_svg {
         pipeline.with_generation(merman::svg::SvgGeneration::Full)
     } else if !raw_svg && !matches!(&output, PreparedGraphicalOutput::Svg) {
@@ -764,6 +765,7 @@ fn prepare_rustdoc_renderer(
         },
     };
     let render = crate::invocation::ResolvedRenderOptions {
+        native_math_fallback: merman::svg::NativeMathFallbackPolicy::Strict,
         #[cfg(feature = "layout-shoal")]
         preview_frame_in: None,
         #[cfg(feature = "layout-shoal")]

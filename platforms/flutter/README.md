@@ -120,6 +120,7 @@ final output = merman.execute(MermanOperation.semanticJson, source);
 final semantic = output.jsonObject;
 print(output.metadata.runtimePolicy);
 print(output.metadata.rawJson); // Includes additive fields from newer producers.
+print(output.metadata.nativeMathFallback?.fallbackCount);
 ```
 
 Convenience methods use `execute` to expose operations such as `analysisFactsJson`, `svgPlanJson`, and Theme v2 authoring. `renderPng`, `renderJpeg`, `renderPdf`, and `renderAscii` retain their simple byte- or text-returning forms; the matching `renderPngResult`, `renderJpegResult`, `renderPdfResult`, and `renderAsciiResult` methods expose metadata and effective resource-limited output plans. Known raster, PDF, and ASCII plans have typed classes, while a future plan kind becomes `MermanUnknownOutputPlan` with preserved JSON.

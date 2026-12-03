@@ -32,13 +32,14 @@ pub use merman_render::svg::validate_static_inline_svg;
 pub use merman_render::svg::{
     CssOverridePolicy, CssOverridePostprocessor, ForeignObjectFallbackPostprocessor, IconPack,
     IconRegistry, IconRegistryBuildError, IconRegistryBuildErrorKind, IconRegistryBuilder,
-    IconRegistryResourceLimitDescriptor, IconRegistryResourceLimitId, ResvgCompatibleSvg,
-    RootBackgroundPostprocessor, SanitizeCssPostprocessor, SanitizeSvgAttributesPostprocessor,
-    ScopedCssPostprocessor, StripForeignObjectPostprocessor, SvgDebugOptions,
-    SvgFinalizationReport, SvgGeneration, SvgOutputPolicy, SvgOutputProfile, SvgPipeline,
-    SvgPipelinePreset, SvgPostprocessContext, SvgPostprocessMetadata, SvgPostprocessor,
-    SvgRenderOptions, SvgResourceClosure, extract_svg_root_metadata, finalize_resvg_svg,
-    foreign_object_label_fallback_svg_text, icon_registry_resource_limit_descriptors,
+    IconRegistryResourceLimitDescriptor, IconRegistryResourceLimitId, NativeMathFallbackPolicy,
+    ResvgCompatibleSvg, RootBackgroundPostprocessor, SanitizeCssPostprocessor,
+    SanitizeSvgAttributesPostprocessor, ScopedCssPostprocessor, StripForeignObjectPostprocessor,
+    SvgDebugOptions, SvgFinalizationReport, SvgGeneration, SvgOutputPolicy, SvgOutputProfile,
+    SvgPipeline, SvgPipelinePreset, SvgPostprocessContext, SvgPostprocessMetadata,
+    SvgPostprocessor, SvgRenderOptions, SvgResourceClosure, extract_svg_root_metadata,
+    finalize_resvg_svg, foreign_object_label_fallback_svg_text,
+    icon_registry_resource_limit_descriptors,
 };
 pub use merman_render::text::{
     DeterministicTextMeasurer, FontCatalog, FontCatalogFingerprint, FontSource, FontSourcePolicy,

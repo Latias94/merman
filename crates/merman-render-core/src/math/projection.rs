@@ -4,8 +4,9 @@ use merman_model::family::DiagramFamilyId;
 use roxmltree::{Document, Node};
 
 use super::{
-    LEGACY_NATIVE_ATTRIBUTE, NATIVE_ATTRIBUTE, PREPARED_MATH_NATIVE_CLASS,
-    PREPARED_MATH_OCCURRENCE_ATTRIBUTE, PreparedMathEvidenceLease, projection_error,
+    LEGACY_NATIVE_ATTRIBUTE, NATIVE_ATTRIBUTE, PREPARED_MATH_FALLBACK_ATTRIBUTE,
+    PREPARED_MATH_NATIVE_CLASS, PREPARED_MATH_OCCURRENCE_ATTRIBUTE, PreparedMathEvidenceLease,
+    projection_error,
 };
 use crate::Result;
 use crate::svg_css::sanitize_svg_id;
@@ -36,6 +37,7 @@ pub fn project_prepared_math_with_checkpoints(
     let mut identifiers = HashSet::new();
     let mut browser_occurrences = Vec::new();
     let mut has_native_projection = false;
+    let mut has_declined_fallback = false;
     for (index, node) in document
         .descendants()
         .filter(|node| node.is_element())
@@ -50,10 +52,19 @@ pub fn project_prepared_math_with_checkpoints(
         if attribute(node, NATIVE_ATTRIBUTE).is_some() {
             browser_occurrences.push(node);
         }
+        has_declined_fallback |= attribute(node, PREPARED_MATH_FALLBACK_ATTRIBUTE).is_some();
         has_native_projection |= attribute(node, PREPARED_MATH_OCCURRENCE_ATTRIBUTE).is_some();
-        for identifier in node.attributes().filter(|value| value.name() == "id") {
-            identifiers.insert(identifier.value().to_owned());
+        for (attribute_index, attribute) in node.attributes().enumerate() {
+            checkpoint_loop(attribute_index + 1, checkpoint)?;
+            if attribute.name() == "id" {
+                identifiers.insert(attribute.value().to_owned());
+            }
         }
+    }
+    if has_declined_fallback {
+        return Err(projection_error(
+            "prepared-math occurrence is marked native-unavailable",
+        ));
     }
     if browser_occurrences.is_empty() && evidence.is_none_or(PreparedMathEvidenceLease::is_empty) {
         // Serialized native geometry is ordinary untrusted SVG on reimport. Its inert occurrence
@@ -445,6 +456,19 @@ mod tests {
                 r#"data-merman-prepared-math-occurrence="{}""#,
                 occurrence_id.as_str()
             )),
+            "{output}"
+        );
+
+        let occupied = svg.replacen(
+            r#"<g transform="translate(5 6)">"#,
+            r#"<g xml:id="merman-prepared-math-0"/><g xmlns:q="urn:host" q:id="merman-prepared-math-1"/><g transform="translate(5 6)">"#,
+            1,
+        );
+        let output =
+            project_prepared_math(&occupied, Some(DiagramFamilyId::FLOWCHART), Some(&evidence))
+                .unwrap();
+        assert!(
+            output.contains(r##"href="#merman-prepared-math-2""##),
             "{output}"
         );
     }

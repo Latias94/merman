@@ -42,7 +42,7 @@ pub fn validate_svg_output_profile(
         return Ok(());
     }
     if let Some(pipeline) = pipeline {
-        pipeline.validate_output_profile(profile)?;
+        pipeline.validate_output_profile(profile, family)?;
     }
     let sequence = cfg!(feature = "diagram-sequence") && family == Some(DiagramFamilyId::SEQUENCE);
     let flowchart = cfg!(all(
@@ -1865,6 +1865,7 @@ pub struct RenderedFamilySvg {
     output_profile: SvgOutputProfile,
     prepared_math_evidence: PreparedMathEvidenceLease,
     prepared_math_evidence_valid: bool,
+    native_math_fallback_count: usize,
     family_id: DiagramFamilyId,
     output_mutated: bool,
     metadata: PresentationMetadata,
@@ -1952,26 +1953,24 @@ impl RenderedFamilySvg {
     /// Applies an output pipeline while retaining the renderer-owned family capability.
     pub fn apply_pipeline(mut self, pipeline: &SvgPipeline) -> Result<Self> {
         self.session.checkpoint(OperationPhase::Postprocess)?;
-        pipeline.validate_output_profile(self.output_profile)?;
+        pipeline.validate_output_profile(self.output_profile, Some(self.family_id()))?;
         if self.output_profile == SvgOutputProfile::NativeCompact {
             return Ok(self);
         }
         let output_metadata = self.output_metadata()?;
-        let requires_prepared_math_projection = pipeline.requires_prepared_math_projection();
-        let preserves_prepared_math = self.prepared_math_evidence_valid
-            && pipeline.preserves_prepared_math_evidence(output_metadata.family_id());
-        let supplies_prepared_math = self.prepared_math_evidence_valid
-            && (preserves_prepared_math || requires_prepared_math_projection);
         let source_svg = std::mem::take(&mut self.svg);
-        let processed_svg = pipeline.process_generated_with_metadata_and_math_evidence(
-            source_svg,
-            &output_metadata,
-            &self.session,
-            supplies_prepared_math.then_some(&self.prepared_math_evidence),
-        )?;
+        let (processed_svg, native_math_fallback_count) = pipeline
+            .process_generated_with_metadata_and_math_evidence(
+                source_svg,
+                &output_metadata,
+                &self.session,
+                self.prepared_math_evidence_valid
+                    .then_some(&self.prepared_math_evidence),
+            )?;
         self.svg = processed_svg;
-        if !preserves_prepared_math {
-            self.prepared_math_evidence_valid = false;
+        if native_math_fallback_count != 0 {
+            self.prepared_math_evidence = self.prepared_math_evidence.without_unavailable();
+            self.native_math_fallback_count += native_math_fallback_count;
         }
         self.session.work_meter().preflight_svg_byte_count(
             self.svg.len(),
@@ -1993,8 +1992,7 @@ impl RenderedFamilySvg {
             });
         }
         let output_metadata = self.output_metadata()?;
-        let prepared_math_evidence_valid = self.prepared_math_evidence_valid
-            && pipeline.preserves_prepared_math_evidence(output_metadata.family_id());
+        let prepared_math_evidence_valid = self.prepared_math_evidence_valid;
         if !self.prepared_math_evidence.is_empty() && !prepared_math_evidence_valid {
             return Err(Error::svg_postprocess(
                 "prepared-math-terminal-receipt",
@@ -2011,7 +2009,7 @@ impl RenderedFamilySvg {
             &output_metadata,
             &self.session,
             prepared_math_evidence,
-            prepared_math_evidence_valid,
+            self.native_math_fallback_count,
         )?;
         self.session.work_meter().preflight_svg_byte_count(
             svg.as_str().len(),
@@ -2043,16 +2041,31 @@ impl RenderedFamilySvg {
             Some(pipeline) if pipeline.preset() == SvgPipelinePreset::ResvgSafe => self
                 .finalize_resvg(pipeline)
                 .map(RenderedResvgCompatibleSvg::into_standalone),
-            Some(pipeline) => self
-                .apply_pipeline(pipeline)?
-                .finalize_exact_standalone(pipeline),
-            None => self.finalize_exact_standalone(&SvgPipeline::parity()),
+            Some(pipeline) => {
+                let split_publication = pipeline.splits_publication(
+                    self.prepared_math_evidence_valid && !self.prepared_math_evidence.is_empty(),
+                );
+                self.apply_pipeline(pipeline)?
+                    .finalize_exact_standalone(pipeline, split_publication)
+            }
+            None => self.finalize_exact_standalone(&SvgPipeline::parity(), false),
         }
     }
 
-    fn finalize_exact_standalone(self, pipeline: &SvgPipeline) -> Result<RenderedStandaloneSvg> {
+    fn finalize_exact_standalone(
+        self,
+        pipeline: &SvgPipeline,
+        split_publication: bool,
+    ) -> Result<RenderedStandaloneSvg> {
         self.session.checkpoint(OperationPhase::Postprocess)?;
-        let artifact = StandaloneSvgArtifact::finalize_exact(self.svg, pipeline, &self.session)?;
+        let artifact = StandaloneSvgArtifact::finalize_exact(
+            self.svg,
+            pipeline,
+            Some(self.family_id),
+            split_publication,
+            &self.session,
+            self.native_math_fallback_count,
+        )?;
         self.session.checkpoint(OperationPhase::Postprocess)?;
         Ok(RenderedStandaloneSvg {
             layout_adaptation: self.layout_adaptation,
@@ -2532,6 +2545,7 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
             output_profile,
             prepared_math_evidence,
             prepared_math_evidence_valid: true,
+            native_math_fallback_count: 0,
             family_id,
             output_mutated,
             metadata: self.metadata.clone(),

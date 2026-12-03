@@ -100,6 +100,9 @@ pub(super) fn write_loop_text_lines(
         return ctx.checkpoints.checkpoint();
     }
 
+    let declined_occurrence = ctx.math_sidecar.declined_occurrence_id(
+        &crate::preparation::SequenceMathOccurrence::BlockLabel(occurrence_id.to_owned()),
+    );
     let drawn_style = sequence_drawn_text_style(ctx.style, ctx.config);
     let css = super::settings::sequence_text_style_attribute(ctx.style);
     let mut preceding_height = 0.0;
@@ -110,6 +113,17 @@ pub(super) fn write_loop_text_lines(
         placement.max_width,
         ctx.checkpoints,
     )?;
+    let line_count = lines.len();
+    // Attach the occurrence to the full label so fallback can update every line.
+    let grouped = declined_occurrence.is_some() && line_count > 1;
+    let line_declined = if grouped { None } else { declined_occurrence };
+    if grouped {
+        let _ = write!(
+            out,
+            "<g{}>",
+            super::math_label::DeclinedMathAttrs(declined_occurrence)
+        );
+    }
     for (i, line) in lines.into_iter().enumerate() {
         ctx.checkpoints.checkpoint_loop(i)?;
         let first_y = sequence_drawn_text_first_y(placement.y0, ctx.margin);
@@ -125,19 +139,21 @@ pub(super) fn write_loop_text_lines(
         if placement.use_tspan {
             let _ = write!(
                 out,
-                r#"<text x="{x}" y="{y}" text-anchor="middle" class="loopText"{dy} style="{style}"><tspan x="{x}">{text}</tspan></text>"#,
+                r#"<text x="{x}" y="{y}" text-anchor="middle" class="loopText"{dy} style="{style}"{declined}><tspan x="{x}">{text}</tspan></text>"#,
                 x = fmt(placement.x),
                 y = fmt(y),
                 style = escape_attr_display(&style),
+                declined = super::math_label::DeclinedMathAttrs(line_declined),
                 text = super::escape_prepared_text(line)
             );
         } else {
             let _ = write!(
                 out,
-                r#"<text x="{x}" y="{y}" text-anchor="middle" class="loopText"{dy} style="{style}">{text}</text>"#,
+                r#"<text x="{x}" y="{y}" text-anchor="middle" class="loopText"{dy} style="{style}"{declined}>{text}</text>"#,
                 x = fmt(placement.x),
                 y = fmt(y),
                 style = escape_attr_display(&style),
+                declined = super::math_label::DeclinedMathAttrs(line_declined),
                 text = super::escape_prepared_text(line)
             );
         }
@@ -156,6 +172,9 @@ pub(super) fn write_loop_text_lines(
                 ctx.checkpoints.text(),
             )?;
         }
+    }
+    if grouped {
+        out.push_str("</g>");
     }
     ctx.checkpoints.checkpoint()
 }

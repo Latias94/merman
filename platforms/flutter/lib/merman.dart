@@ -24,6 +24,7 @@ export 'src/generated/text_measurement_protocol.dart'
 export 'src/operation_metadata.dart'
     show
         MermanAsciiOutputPlan,
+        MermanNativeMathFallbackObservation,
         MermanOperationMetadata,
         MermanOutputPlan,
         MermanPdfFilterImagesOutputPlan,
