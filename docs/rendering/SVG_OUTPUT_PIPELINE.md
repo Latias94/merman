@@ -99,12 +99,14 @@ slots present in the rendered document. The SVG retains its authored CSS, labels
 accessibility metadata, and viewBox. Hosts that change container classes or `data-color-id`
 after rendering can select `SvgGeneration::Full` to keep every generated palette slot available.
 
-Rust PNG/JPEG/PDF requests and native CLI PNG/JPEG/PDF exports select static generation by
-default. Rust callers can override it with `SvgPipeline::with_generation(SvgGeneration::Full)`.
-Ordinary SVG, Web, `mmdc`, and reusable Rust `RenderedDocument` requests default to full styles.
-Browser-inline publication, applicable opaque postprocessors, and Flowchart-family renders with
-an icon registry retain the complete palette. Conversion from existing SVG starts with the
-supplied document and applies the selected consumer pipeline.
+Rust PNG/JPEG/PDF requests, native CLI PNG/JPEG/PDF exports, and standalone `ResvgSafe` SVG
+pipelines (`SvgPipeline::resvg_safe()`, `--svg-pipeline resvg-safe`, `svg.pipeline: "resvg-safe"`,
+and the Typst plugin) select `SvgGeneration::Static` by default. Rust callers can override it with
+`SvgPipeline::with_generation(SvgGeneration::Full)`. Ordinary `parity` and `readable` SVG, Web,
+`mmdc`, and reusable Rust `RenderedDocument` requests default to full styles. Browser-inline
+publication, applicable opaque postprocessors, and Flowchart-family renders with an icon registry
+retain the complete palette. Conversion from existing SVG starts with the supplied document and
+applies the selected consumer pipeline.
 
 Generation is independent of `Parity`, `Readable`, and `ResvgSafe`. Static generation with
 `Parity` retains browser HTML labels and animation markup. The static-inline and resvg-safe

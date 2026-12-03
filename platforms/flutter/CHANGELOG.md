@@ -19,6 +19,7 @@
 - Compile one-shot theme settings once while retaining operation-specific option checks. Reject negative timeouts and round positive sub-millisecond timeouts up to one millisecond.
 - Release abandoned engine and operation-control handles, fix FFI memory leaks and options policy checks, share one native text-measurement callback per isolate, and harden streaming icon-registry preflight and FFI result contracts. [#475](https://github.com/Latias94/merman/pull/475), [#493](https://github.com/Latias94/merman/pull/493), [#505](https://github.com/Latias94/merman/pull/505), [#525](https://github.com/Latias94/merman/pull/525), [#531](https://github.com/Latias94/merman/pull/531)
 - Reduce rendering allocations and latency across Dagre, ELK, Shoal, Swimlane, and shared configuration/theme sections, and harden parser, layout, and renderer resource bounds against DoS inputs. [#532](https://github.com/Latias94/merman/pull/532), [#541](https://github.com/Latias94/merman/pull/541)
+- Default `svg.pipeline: "resvg-safe"` to static palette generation (omitting unused Flowchart/Agentflow/Swimlane container palette CSS rules; visually unchanged, smaller SVG snapshots). [#471](https://github.com/Latias94/merman/pull/471)
 - Custom native assets can opt into Shoal with `layout-shoal`. The packaged assets keep their existing layout selection.
 
 ## [0.11.0] - 2026-11-21
