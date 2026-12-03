@@ -212,7 +212,7 @@ _arguments "${_arguments_options[@]}" : \
 '--input-kind=[Interpret the input as Mermaid source or an existing SVG document for PNG, JPEG, or PDF output]:INPUT_KIND:(mermaid svg)' \
 '-f+[Output format. Defaults to the first compiled output format]:FORMAT:(svg ascii unicode png jpg pdf draw-list-json)' \
 '--format=[Output format. Defaults to the first compiled output format]:FORMAT:(svg ascii unicode png jpg pdf draw-list-json)' \
-'--layout=[Set the default layout backend for DrawList JSON output]:BACKEND:(dagre elk grid layered shoal)' \
+'--layout=[Set the default layout backend for DrawList JSON output]:BACKEND:(dagre elk)' \
 '--svg-pipeline=[SVG consumer\: parity (default), static for fixed markup, or resvg-safe for resvg/usvg]:SVG_PIPELINE:((parity\:"Default for browsers and Webviews; preserves Mermaid HTML labels and styles"
 static\:"Generates SVG for fixed markup, emitting only the container palette slots it uses"
 readable\:"Advanced text fallback for consumers that ignore HTML labels; browsers may show duplicates"

@@ -433,7 +433,7 @@ pub(crate) struct NativeRenderOptions {
     #[arg(
         long,
         value_name = "BACKEND",
-        value_parser = ["dagre", "elk", "grid", "layered", "shoal"],
+        value_parser = draw_list_layout_value_parser(),
         help_heading = "DrawList output"
     )]
     pub(crate) layout: Option<String>,
@@ -444,6 +444,23 @@ pub(crate) struct NativeRenderOptions {
     #[cfg(feature = "ascii")]
     #[command(flatten)]
     pub(crate) text: Option<TextOutputCliArgs>,
+}
+
+#[cfg(feature = "draw-list")]
+fn draw_list_layout_value_parser() -> impl TypedValueParser<Value = String> {
+    const BACKENDS: &[&str] = &[
+        #[cfg(feature = "layout-dagre")]
+        "dagre",
+        #[cfg(feature = "layout-elk")]
+        "elk",
+        #[cfg(feature = "layout-grid")]
+        "grid",
+        #[cfg(feature = "layout-layered")]
+        "layered",
+        #[cfg(feature = "layout-shoal")]
+        "shoal",
+    ];
+    clap::builder::PossibleValuesParser::new(BACKENDS.iter().copied())
 }
 
 #[cfg(feature = "markdown")]

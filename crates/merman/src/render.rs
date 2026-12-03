@@ -871,8 +871,12 @@ impl Default for DrawListRequest {
 #[cfg(feature = "native-compact")]
 impl From<SvgRequest> for DrawListRequest {
     fn from(request: SvgRequest) -> Self {
+        let mut environment = request.environment;
+        if let Some(pipeline) = request.pipeline {
+            environment.draw_list_math_fallback = pipeline.native_math_fallback_policy();
+        }
         Self {
-            environment: request.environment,
+            environment,
             layout: request.layout,
         }
     }

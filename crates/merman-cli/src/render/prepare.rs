@@ -162,18 +162,9 @@ impl PreparedGraphicalOutput {
         match self {
             Self::Svg => merman::RenderTarget::Svg(svg),
             #[cfg(feature = "draw-list")]
-            Self::DrawListJson { expand_markers } => {
-                let math_fallback = svg
-                    .pipeline
-                    .as_ref()
-                    .map(SvgPipeline::native_math_fallback_policy)
-                    .unwrap_or_default();
-                merman::RenderTarget::DrawListJson(
-                    merman::DrawListRequest::from(svg)
-                        .with_expand_markers(*expand_markers)
-                        .with_native_math_fallback(math_fallback),
-                )
-            }
+            Self::DrawListJson { expand_markers } => merman::RenderTarget::DrawListJson(
+                merman::DrawListRequest::from(svg).with_expand_markers(*expand_markers),
+            ),
             #[cfg(feature = "outlined-svg")]
             Self::OutlinedSvg { options } => {
                 svg.environment

@@ -93,6 +93,27 @@ mod rendering {
         use std::process::Output;
 
         #[test]
+        fn layout_flag_matches_frontmatter_selection() {
+            let args = ["render", "-", "--format", "draw-list-json", "--quiet"];
+            for (backend, routing_config) in [
+                ("dagre", "  flowchart:\n    curve: linear\n"),
+                #[cfg(feature = "layout-elk")]
+                ("elk", "  elk:\n    lineHops: false\n"),
+            ] {
+                let source = format!(
+                    "---\nconfig:\n  look: classic\n  htmlLabels: false\n{routing_config}---\nflowchart LR\nA[Start] --> B[Done]\n"
+                );
+                let mut explicit_args = args.to_vec();
+                explicit_args.extend(["--layout", backend]);
+                let explicit = successful_draw_list(&run_with_stdin(&explicit_args, &source));
+                let configured_source =
+                    source.replacen("config:\n", &format!("config:\n  layout: {backend}\n"), 1);
+                let configured = successful_draw_list(&run_with_stdin(&args, &configured_source));
+                assert_eq!(explicit, configured, "{backend}");
+            }
+        }
+
+        #[test]
         fn marker_expansion_replaces_references_with_paths() {
             let mut args = vec!["render", "-", "--format", "draw-list-json", "--quiet"];
             let referenced = run_with_stdin(&args, FLOWCHART);

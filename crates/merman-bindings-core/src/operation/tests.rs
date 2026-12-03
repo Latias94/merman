@@ -366,26 +366,83 @@ fn draw_list_json_exposes_the_compact_render_resource_scope() {
 
 #[cfg(not(feature = "draw-list"))]
 #[test]
-fn draw_list_json_reports_the_missing_capability() {
+fn draw_list_json_reports_the_missing_capability_before_options() {
     let source = b"flowchart LR\nA --> B";
-    let error = crate::draw_list_json(source, b"").unwrap_err();
-    assert_eq!(error.status(), BindingStatus::UnsupportedOperation);
-    assert_eq!(error.kind(), crate::BindingErrorKind::MissingCapability);
-    assert_eq!(error.capability_id(), Some("draw-list"));
+    let engine = BindingEngine::new(b"").unwrap();
     #[cfg(all(feature = "svg", feature = "diagram-flowchart"))]
-    {
-        let prepared = crate::BindingEngine::new(b"")
-            .unwrap()
-            .prepare_source(source, crate::OperationControl::new())
-            .unwrap();
-        let error = prepared
-            .draw_list_json(
-                b"",
-                crate::OperationControl::new(),
-                &crate::BindingEngineServices::new(),
-            )
-            .unwrap_err();
+    let prepared = engine
+        .prepare_source(source, OperationControl::new())
+        .unwrap();
+
+    for options in [
+        b"".as_slice(),
+        br#"{"draw_list":{"expand_markers":true}}"#.as_slice(),
+    ] {
+        let request =
+            BindingOperationRequest::new("draw-list-json", source).with_options_json(options);
+        let error = crate::draw_list_json(source, options).unwrap_err();
+        assert_eq!(error.status(), BindingStatus::UnsupportedOperation);
+        assert_eq!(error.kind(), crate::BindingErrorKind::MissingCapability);
         assert_eq!(error.capability_id(), Some("draw-list"));
+        assert_eq!(engine.execute(request).unwrap_err(), error);
+        #[cfg(all(feature = "svg", feature = "diagram-flowchart"))]
+        assert_eq!(
+            prepared
+                .draw_list_json(
+                    options,
+                    OperationControl::new(),
+                    &BindingEngineServices::new()
+                )
+                .unwrap_err(),
+            error
+        );
+    }
+}
+
+#[cfg(all(
+    feature = "draw-list",
+    feature = "diagram-flowchart",
+    feature = "layout-dagre",
+    feature = "math"
+))]
+#[test]
+fn draw_list_json_honors_native_math_fallback() {
+    let source = br#"---
+config:
+  layout: dagre
+  look: classic
+  htmlLabels: false
+  flowchart:
+    curve: linear
+---
+flowchart LR
+A["Valid $$x^2$$ and broken $$\frac{1}{$$ end"] --> B
+"#;
+    let strict =
+        crate::draw_list_json(source, br#"{"svg":{"native_math_fallback":"strict"}}"#).unwrap_err();
+    assert_eq!(strict.status(), BindingStatus::RenderError);
+    assert!(strict.message().contains("math-label"), "{strict:?}");
+
+    for policy in ["source-text", "drop"] {
+        let options = serde_json::json!({"svg": {"native_math_fallback": policy}}).to_string();
+        let bytes = crate::draw_list_json(source, options.as_bytes()).unwrap();
+        let draw_list: Value = serde_json::from_slice(&bytes).unwrap();
+        let text = draw_list["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|group| group["items"].as_array().unwrap())
+            .filter(|item| item["kind"] == "text")
+            .filter_map(|item| item["text"].as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(text.contains("Valid") && text.contains("and broken") && text.contains("end"));
+        assert!(!text.contains("$$x^2$$"), "{text}");
+        assert_eq!(
+            text.contains(r"$$\frac{1}{$$"),
+            policy == "source-text",
+            "{text}"
+        );
     }
 }
 

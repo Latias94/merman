@@ -798,6 +798,8 @@ does not depend on them.
 
 The `draw-list-json` operation requires the `draw-list` capability. It returns DrawList JSON
 with `schemaVersion: 1` for supported Flowchart, Sequence, Class, State, and ER diagrams.
+A request on an artifact without the capability returns `missing-capability: draw-list`
+before DrawList options are parsed.
 DrawList uses the native compact renderer. A Dagre flowchart needs the classic look, SVG labels,
 and `flowchart.curve: linear`. For Sequence diagrams, set `look: classic` and `theme: default`
 to select the classic look with the actor palette disabled.
@@ -819,7 +821,7 @@ If the operation exceeds the limit, it returns a structured resource error witho
 | `svg.outlines` | boolean | `false` | Convert SVG text to font-independent outlines. Requires the `outlined-svg` capability and selects `resvg-safe` when no pipeline is given. |
 | `svg.root_background_color` | string | none | Host-owned root `<svg>` inline `background-color` replacement when top-level `background` is omitted. |
 | `svg.drop_native_duplicate_fallbacks` | boolean | `false` | Adds generic duplicate fallback cleanup after readable or `resvg-safe` fallback generation. `resvg-safe` already removes generated fallback groups for native SVG `<switch>` text fallbacks, and this option covers additional native/fallback duplicate surfaces. |
-| `svg.native_math_fallback` | string | `strict` | `strict`, `source-text`, or `drop`. Native output (`resvg-safe`, static inline SVG, and binary export) rejects unavailable math in `strict`, substitutes readable text in `source-text`, or removes unavailable formulas in `drop`. Both fallback policies retain the native projection of available formulas. |
+| `svg.native_math_fallback` | string | `strict` | `strict`, `source-text`, or `drop`. Native output (DrawList, `resvg-safe`, static inline SVG, and binary export) rejects unavailable math in `strict`, substitutes readable text in `source-text`, or removes unavailable formulas in `drop`. Both fallback policies retain the native projection of available formulas. |
 
 For SVG, PNG, JPEG, and PDF, operation metadata includes `native_math_fallback` when fallback
 occurs. It contains `policy` (`"source-text"` or `"drop"`) and `fallback_count`, the number of

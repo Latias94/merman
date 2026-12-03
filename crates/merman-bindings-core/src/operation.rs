@@ -122,6 +122,19 @@ impl BindingOperationKind {
         )
     }
 
+    fn prepare_with_admission<T>(
+        self,
+        admit: impl FnOnce() -> Result<AdmittedArtifactOperation, BindingError>,
+        prepare_options: impl FnOnce() -> Result<T, BindingError>,
+    ) -> Result<(AdmittedArtifactOperation, T), BindingError> {
+        if self.key() == OperationKey::DrawListJson {
+            let admitted = admit()?;
+            return Ok((admitted, prepare_options()?));
+        }
+        let prepared = prepare_options()?;
+        Ok((admit()?, prepared))
+    }
+
     pub(crate) const fn resource_scope(self) -> BindingResourceScope {
         match self.key() {
             OperationKey::AnalysisJson
@@ -1185,15 +1198,20 @@ impl ValidatedArtifactContract {
         services: BindingEngineServices,
         control: OperationControl,
     ) -> Result<PreparedEngineExecution, BindingError> {
-        crate::common::validate_one_shot_resource_options(
-            options_json,
-            operation.resource_scope(),
+        let (admitted, engine) = operation.prepare_with_admission(
+            || self.admit_operation(operation),
+            || {
+                crate::common::validate_one_shot_resource_options(
+                    options_json,
+                    operation.resource_scope(),
+                )?;
+                let engine = self.create_engine_with_services(options_json, services)?;
+                control
+                    .checkpoint_at(OperationPhase::Admission)
+                    .map_err(BindingError::cancelled)?;
+                Ok(engine)
+            },
         )?;
-        let engine = self.create_engine_with_services(options_json, services)?;
-        control
-            .checkpoint_at(OperationPhase::Admission)
-            .map_err(BindingError::cancelled)?;
-        let admitted = self.admit_operation(operation)?;
         Ok(PreparedEngineExecution {
             engine,
             admitted,
@@ -1240,25 +1258,31 @@ impl ValidatedArtifactContract {
                 "transport resource ceilings apply only to diagram operations",
             ));
         }
-        let (options, base_options) = crate::common::parse_one_shot_options_with_resource_ceiling(
-            request.options_json,
-            ceiling_profile_id,
-            ceiling_overrides,
-            allowed_request_limit_ids,
-            self,
-            operation.resource_scope(),
-            normalize,
+        let (admitted, engine) = operation.prepare_with_admission(
+            || self.admit_operation(operation),
+            || {
+                let (options, base_options) =
+                    crate::common::parse_one_shot_options_with_resource_ceiling(
+                        request.options_json,
+                        ceiling_profile_id,
+                        ceiling_overrides,
+                        allowed_request_limit_ids,
+                        self,
+                        operation.resource_scope(),
+                        normalize,
+                    )?;
+                let engine = BindingEngine::from_parsed_options_for_contract(
+                    Arc::new(*self),
+                    &options,
+                    base_options,
+                    BindingEngineServices::new(),
+                )?;
+                control
+                    .checkpoint_at(OperationPhase::Admission)
+                    .map_err(BindingError::cancelled)?;
+                Ok(engine)
+            },
         )?;
-        let engine = BindingEngine::from_parsed_options_for_contract(
-            Arc::new(*self),
-            &options,
-            base_options,
-            BindingEngineServices::new(),
-        )?;
-        control
-            .checkpoint_at(OperationPhase::Admission)
-            .map_err(BindingError::cancelled)?;
-        let admitted = self.admit_operation(operation)?;
         let output = engine.execute_admitted_output(
             admitted,
             request.source,
@@ -1464,8 +1488,10 @@ impl BindingEngine {
                 execute_theme_output(admitted, request.source, request.options_json, &control)?;
             return Ok(BindingOperationExecution { operation, output });
         }
-        let prepared = prepare_options(operation)?;
-        let admitted = self.admit_operation(operation)?;
+        let (admitted, prepared) = operation.prepare_with_admission(
+            || self.admit_operation(operation),
+            || prepare_options(operation),
+        )?;
         let output = match prepared {
             crate::engine::PreparedRequestOverlay::Unchanged => self.execute_admitted_output(
                 admitted,

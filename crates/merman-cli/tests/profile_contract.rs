@@ -608,6 +608,7 @@ fn assert_option_ownership(case: &str, capabilities: &BTreeSet<&str>, commands: 
             ("svg", "--background"),
             ("ascii", "--ascii-charset"),
             ("draw-list", "--draw-list-expand-markers"),
+            ("draw-list", "--layout <BACKEND>"),
             ("icons", "--icon-pack-source"),
             ("network-icons", "--allow-network"),
             ("pdf", "--pdf-filter-scale"),
@@ -617,6 +618,17 @@ fn assert_option_ownership(case: &str, capabilities: &BTreeSet<&str>, commands: 
                 capabilities.contains(capability),
                 "{flag} help ownership drifted in case {case}:\n{help}"
             );
+        }
+        if let Some((_, layout_help)) = help.split_once("--layout <BACKEND>") {
+            let values = layout_help
+                .lines()
+                .map(str::trim)
+                .take_while(|line| !line.starts_with('-') && !line.ends_with(':'))
+                .find_map(|line| line.strip_prefix("[possible values: "))
+                .and_then(|line| line.strip_suffix(']'))
+                .unwrap_or_default();
+            let expected = expected_draw_list_layouts().collect::<Vec<_>>().join(", ");
+            assert_eq!(values, expected, "{case}:\n{help}");
         }
         assert_eq!(
             help.contains("--raster-max-width"),
@@ -670,6 +682,18 @@ fn assert_option_ownership(case: &str, capabilities: &BTreeSet<&str>, commands: 
             "mmdc parallel option ownership drifted in case {case}:\n{help}"
         );
     }
+}
+
+fn expected_draw_list_layouts() -> impl Iterator<Item = &'static str> {
+    [
+        ("dagre", cfg!(feature = "layout-dagre")),
+        ("elk", cfg!(feature = "layout-elk")),
+        ("grid", cfg!(feature = "layout-grid")),
+        ("layered", cfg!(feature = "layout-layered")),
+        ("shoal", cfg!(feature = "layout-shoal")),
+    ]
+    .into_iter()
+    .filter_map(|(backend, enabled)| enabled.then_some(backend))
 }
 
 fn command_help(command: &str) -> String {
@@ -1396,6 +1420,17 @@ fn workflow_completions() {
             .filter_map(|(format, enabled)| enabled.then_some(format.to_owned()))
             .collect::<BTreeSet<_>>();
             assert_eq!(format_values, expected_formats);
+
+            assert_eq!(
+                render.contains("--layout"),
+                capabilities.contains(&"draw-list")
+            );
+            if render.contains("--layout") {
+                assert_eq!(
+                    bash_completion_values(&script, "render", "--layout"),
+                    expected_draw_list_layouts().map(str::to_owned).collect()
+                );
+            }
 
             for option in ["--theme", "--appearance", "--theme-precedence"] {
                 assert!(render.contains(option));

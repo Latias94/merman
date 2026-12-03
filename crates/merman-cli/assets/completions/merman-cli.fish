@@ -142,10 +142,7 @@ jpg\t''
 pdf\t''
 draw-list-json\t''"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l layout -d 'Set the default layout backend for DrawList JSON output' -r -f -a "dagre\t''
-elk\t''
-grid\t''
-layered\t''
-shoal\t''"
+elk\t''"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l svg-pipeline -d 'SVG consumer: parity (default), static for fixed markup, or resvg-safe for resvg/usvg' -r -f -a "parity\t'Default for browsers and Webviews; preserves Mermaid HTML labels and styles'
 static\t'Generates SVG for fixed markup, emitting only the container palette slots it uses'
 readable\t'Advanced text fallback for consumers that ignore HTML labels; browsers may show duplicates'

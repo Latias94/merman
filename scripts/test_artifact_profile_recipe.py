@@ -103,7 +103,7 @@ class ArtifactProfileRecipeTests(unittest.TestCase):
             artifact_profile_recipe.recommend_artifact_profile("wasi", target="aarch64-apple-ios")
         with self.assertRaisesRegex(artifact_profile_recipe.ArtifactProfileError, "requires.*target"):
             artifact_profile_recipe.recommend_artifact_profile("flutter")
-        with self.assertRaisesRegex(artifact_profile_recipe.ArtifactProfileError, "supported outputs: ascii, svg"):
+        with self.assertRaisesRegex(artifact_profile_recipe.ArtifactProfileError, "supported outputs: ascii, draw-list-json, svg"):
             artifact_profile_recipe.recommend_artifact_profile("python", output="png")
 
     def test_discovery_tracks_changed_descriptor_capabilities(self) -> None:
@@ -227,13 +227,14 @@ class ArtifactProfileRecipeTests(unittest.TestCase):
 
         self.assertEqual(
             baseline["cargo"]["features"],
-            ["all-diagrams", "analysis", "ascii", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"],
+            ["all-diagrams", "analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"],
         )
         self.assertEqual(
             baseline["expected"]["capabilities"],
-            ["analysis", "ascii", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"],
+            ["analysis", "ascii", "draw-list", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"],
         )
-        self.assertEqual(baseline["expected"]["outputs"], ["ascii", "svg"])
+        self.assertEqual(baseline["expected"]["runtime_ids"], baseline["expected"]["capabilities"])
+        self.assertEqual(baseline["expected"]["outputs"], ["ascii", "draw-list-json", "svg"])
 
         for profile_id in profile_ids[1:]:
             with self.subTest(profile_id=profile_id):
@@ -251,8 +252,11 @@ class ArtifactProfileRecipeTests(unittest.TestCase):
                 profile = artifact_profile_recipe.recommend_artifact_profile(host)
                 self.assertTrue(capabilities.issubset(profile.capabilities))
                 self.assertTrue(capabilities.issubset(profile.cargo.features))
+                self.assertEqual("draw-list" in profile.capabilities, host != "wasi")
+                self.assertEqual("draw-list" in profile.cargo.features, host != "wasi")
+                self.assertEqual("draw-list-json" in profile.outputs, host != "wasi")
         apple = artifact_profile_recipe.recommend_artifact_profile("swift")
-        self.assertEqual(apple.outputs, ("ascii", "svg"))
+        self.assertEqual(apple.outputs, ("ascii", "draw-list-json", "svg"))
         self.assertFalse({"png", "jpeg", "pdf", "native-fonts"}.intersection(apple.capabilities))
 
     def test_c_abi_reference_profile_remains_complete(self) -> None:
@@ -263,6 +267,7 @@ class ArtifactProfileRecipeTests(unittest.TestCase):
                 "all-diagrams",
                 "analysis",
                 "ascii",
+                "draw-list",
                 "fixes",
                 "jpeg",
                 "layout-cytoscape",

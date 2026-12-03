@@ -31,10 +31,10 @@ test("checked-in Web descriptor owns complete SVG and independent task packages"
   );
   assertPackageContract("full", {
     runtimeProfile: "full",
-    features: ["all-diagrams", "analysis", "ascii", "editor", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"],
-    capabilities: ["analysis", "ascii", "editor", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"],
-    runtimeIds: ["analysis", "ascii", "editor", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"],
-    outputs: ["ascii", "svg"],
+    features: ["all-diagrams", "analysis", "ascii", "draw-list", "editor", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"],
+    capabilities: ["analysis", "ascii", "draw-list", "editor", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"],
+    runtimeIds: ["analysis", "ascii", "draw-list", "editor", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"],
+    outputs: ["ascii", "draw-list-json", "svg"],
   });
   assertPackageContract("editor", {
     runtimeProfile: "editor",
@@ -45,10 +45,24 @@ test("checked-in Web descriptor owns complete SVG and independent task packages"
   });
   assertPackageContract("render", {
     runtimeProfile: "render",
-    features: ["all-diagrams", "layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"],
-    capabilities: ["layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"],
-    runtimeIds: ["layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"],
-    outputs: ["svg"],
+    features: ["all-diagrams", "draw-list", "layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"],
+    capabilities: ["draw-list", "layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"],
+    runtimeIds: ["draw-list", "layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"],
+    outputs: ["draw-list-json", "svg"],
+  });
+  assertPackageContract("analysis", {
+    runtimeProfile: "analysis",
+    features: ["all-diagrams", "analysis"],
+    capabilities: ["analysis"],
+    runtimeIds: ["analysis"],
+    outputs: [],
+  });
+  assertPackageContract("ascii", {
+    runtimeProfile: "ascii",
+    features: ["ascii", "ascii-diagrams"],
+    capabilities: ["ascii"],
+    runtimeIds: ["ascii"],
+    outputs: ["ascii"],
   });
 });
 

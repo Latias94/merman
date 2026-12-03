@@ -1363,7 +1363,7 @@ _merman__cli() {
                     return 0
                     ;;
                 --layout)
-                    COMPREPLY=($(compgen -W "dagre elk grid layered shoal" -- "${cur}"))
+                    COMPREPLY=($(compgen -W "dagre elk" -- "${cur}"))
                     return 0
                     ;;
                 --svg-pipeline)
