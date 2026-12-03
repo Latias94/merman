@@ -69,32 +69,33 @@ This cycle adds Merman's public cross-renderer benchmark suite ([Renderer benchm
 
 #### 1. `0.11.0` (Dagre / ELK) vs. current `main` (Dagre / ELK / Shoal)
 
-Same-host Windows 11 x64 (`Intel i9-13900KF`, Rust `1.100.0`, 12 alternating fresh-process rounds, 2 warmups, `interactive` profile) comparing released `v0.11.0` (`2ce0fa458`) against `origin/main` (`fac0aff001`) on identical Flowchart inputs ([full report](docs/performance/2026-12-03-v0110-to-main.md)):
+Same-host Windows 11 x64 (`Intel i9-13900KF`, Rust `1.100.0`, 12 alternating fresh-process rounds, 2 warmups, `interactive` profile) comparing released `v0.11.0` (`2ce0fa458`) against `e904f4efcd` on identical Flowchart inputs ([full report](docs/performance/2026-12-04-v0110-to-main.md)):
 
 | Flowchart workload | `0.11.0` Dagre | Current Dagre | `0.11.0` ELK | Current ELK | Current Shoal |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Two nodes (`small-svg`) | `0.18 ms` | **`0.16 ms`** | `0.20 ms` | `0.22 ms` | `0.17 ms` |
-| 12 nodes, 6 nested groups | `2.03 ms` | `1.64 ms` | `1.38 ms` | `1.32 ms` | **`0.88 ms`** |
-| 75 nodes with cycles (`scc-75`) | `8.04 ms` | `6.54 ms` | `16.06 ms` | `12.68 ms` | **`2.25 ms`** |
-| 100 nodes with cycles (`scc-100`) | `10.42 ms` | `8.21 ms` | Budget limit | `14.21 ms` | **`2.94 ms`** |
-| 500-node chain (`chain-500`) | `17.02 ms` | `11.83 ms` | `11.85 ms` | `8.62 ms` | **`5.76 ms`** |
-| 500 nodes, fan-out (`fan-out-500`) | `17.08 ms` | **`12.24 ms`** | Budget limit | `16.24 ms` | `22.25 ms` |
+| Two nodes (`small-svg`) | `0.17 ms` | **`0.16 ms`** | `0.20 ms` | `0.19 ms` | `0.18 ms` |
+| 12 nodes, 6 nested groups | `1.99 ms` | `1.23 ms` | `1.31 ms` | `1.11 ms` | **`0.81 ms`** |
+| 75 nodes with cycles (`scc-75`) | `7.52 ms` | `3.86 ms` | `15.36 ms` | `5.41 ms` | **`2.19 ms`** |
+| 100 nodes with cycles (`scc-100`) | `9.87 ms` | `4.77 ms` | Budget limit | `7.15 ms` | **`2.61 ms`** |
+| 500-node chain (`chain-500`) | `16.00 ms` | `6.47 ms` | `11.25 ms` | `7.14 ms` | **`5.06 ms`** |
+| 500 nodes, fan-in (`fan-in-500`) | `16.38 ms` | `6.81 ms` | Budget limit | `12.25 ms` | **`6.44 ms`** |
+| 500 nodes, fan-out (`fan-out-500`) | `16.32 ms` | `6.75 ms` | Budget limit | `12.03 ms` | **`6.36 ms`** |
 
-Five of six Dagre Flowcharts and all four previously completing ELK Flowcharts produced **byte-identical SVG** between `0.11.0` and `main` (`flowchart-nested-layout` Dagre kept the same `65,317 B` length with updated SVG content); ELK on `scc-100` and `fan-out-500` previously hit the `14,100,000` interactive layout work-unit limit in `0.11.0` and now completes within the unchanged limit. On the paired Apple M4 Pro check of `fac0aff001` ([2026-12-03 Shoal report](docs/performance/2026-12-03-shoal.md#stress-coverage-and-heap-use)), Shoal allocated `629.4 KiB` cumulative heap (`167.6 KiB` peak growth, `2,884` allocations) on the nested Flowchart versus `1,283.9 KiB` for ELK and `1,961.7 KiB` for Dagre, completed **22/32** `constrained` stress topologies (vs. **15/32** Dagre and **4/32** ELK) and **31/36** `constrained` statement-order stress variants (vs. **1/36** Dagre and **0/36** ELK), and covered all 11 Shoal families alongside `FitWidth 480`, `NativeCompact` (~95% smaller SVG on the edit-replay fixture), `DrawList`, `OutlinedSvg`, and Theme v2 (`studio` precompiled `0.424 ms` and `47,561 B` vs. classic `0.416 ms` and `66,466 B`).
+Six of seven Dagre Flowcharts and all four previously completing ELK Flowcharts produced **byte-identical SVG** between `0.11.0` and `e904f4efcd` (`flowchart-nested-layout` Dagre kept the same `65,317 B` length with updated SVG content); ELK on `scc-100`, `fan-in-500`, and `fan-out-500` previously hit the `14,100,000` interactive layout work-unit limit in `0.11.0` and now completes within the unchanged limit. On the paired Apple M4 Pro benchmark of `e904f4efcd` ([2026-12-04 Shoal report](docs/performance/2026-12-04-shoal.md#stress-coverage-and-heap-use)), instrumented heap allocations on the nested Flowchart dropped across every backend — Shoal (`645.8 KiB`, `159.3 KiB` peak growth, `2,652` allocations), ELK (`1,179.6 KiB`, `8,084` allocations, down from `11,155`), and Dagre (`1,427.6 KiB`, `7,430` allocations, down from `16,692`) — while constrained stress completion reached **22/32** topologies (**31/36** statement orders) on Shoal, **15/32** on Dagre, and **5/32** on ELK, and outlined CJK SVG generation (`outlined-svg-cjk`) dropped from `88.92 ms` to **`6.54 ms`** with byte-identical `98,136 B` output.
 
 #### 2. Comparing with Mermaid v13 and Pele
 
-The Apple M4 Pro Flowchart SVG medians below come from the paired `fac0aff001` benchmark report. Merman ran in native Rust (12 rotating fresh-process rounds, 2 warmups), and the reference workers ran Pele `1.13.0` and Mermaid `13.0.0-alpha.3` in Node `v26.11.0` (12 warm calls per worker). [2026-12-03 report](docs/performance/2026-12-03-shoal.md#node-reference-renders-pele1130-and-mermaid1300-alpha3)
+The Apple M4 Pro Flowchart SVG medians below come from the paired `e904f4efcd` benchmark report. Merman ran in native Rust (12 rotating fresh-process rounds, 2 warmups), and the reference workers ran Pele `1.13.0` and Mermaid `13.0.0-alpha.3` in Node `v26.11.0` (12 warm calls per worker). [2026-12-04 report](docs/performance/2026-12-04-shoal.md#node-reference-renders-pele1130-and-mermaid1300-alpha3)
 
 | Flowchart | Merman Shoal (native Rust) | Pele `1.13.0` (Node) | Mermaid `v13` (Node) |
 | --- | ---: | ---: | ---: |
-| Two nodes (`small-svg`) | `0.090 ms` | `0.142 ms` | `0.207 ms` |
-| 12 nodes in 6 nested groups | `0.409 ms` | `0.939 ms` | `0.957 ms` |
-| 75 nodes with cycles | `1.151 ms` | `2.150 ms` | `2.459 ms` |
-| 100 nodes with cycles | `1.533 ms` | `2.348 ms` | `3.028 ms` |
-| 500-node chain | `3.011 ms` | `2.952 ms` | `4.402 ms` |
-| 500 nodes, fan-in | `3.882 ms` | `3.651 ms` | `5.960 ms` |
-| 500 nodes, fan-out | `12.306 ms` | `3.592 ms` | `6.630 ms` |
+| Two nodes (`small-svg`) | **`0.110 ms`** | `0.166 ms` | `0.250 ms` |
+| 12 nodes in 6 nested groups | **`0.451 ms`** | `0.973 ms` | `1.119 ms` |
+| 75 nodes with cycles | **`1.163 ms`** | `2.177 ms` | `2.647 ms` |
+| 100 nodes with cycles | **`1.551 ms`** | `2.343 ms` | `2.934 ms` |
+| 500-node chain | **`2.985 ms`** | `3.731 ms` | `4.486 ms` |
+| 500 nodes, fan-in | **`3.983 ms`** | `4.000 ms` | `6.509 ms` |
+| 500 nodes, fan-out | `4.023 ms` | **`3.612 ms`** | `6.251 ms` |
 
 - **Node cold start (`init -> first SVG`) & memory** (Windows x64, released `0.11.0`, [full report](docs/performance/reports/2026-11-23-windows-x64.md#node-startup-and-peak-memory)): Merman N-API reached first SVG in `40.79 ms` vs. Mermaid v13's `280.75 ms` and Pele's `44.10 ms`, with lower worker peak RSS on cyclic `scc-75` (`68.53 MiB` vs. Pele `87.22 MiB` and Mermaid v13 `94.73 MiB`).
 - *Scope note:* The table above compares native Rust execution against Node workers on the same host; in warm Node-to-Node short-batch runs on `0.11.0`, Pele and Mermaid v13 remain faster on several scenarios — documented transparently in the [Windows x64 report](docs/performance/reports/2026-11-23-windows-x64.md).
@@ -110,10 +111,10 @@ One fresh CLI process per diagram on Windows x64 (`merman-cli 0.11.0` vs. `mmdc 
 | Flowchart -> PNG | `99.97 ms` | `2,457.30 ms` |
 | Sequence -> PNG | `87.89 ms` | `1,815.25 ms` |
 
-Additional runtime optimizations for Rust, ELK, and Node:
+Additional runtime optimizations across layout engines, rendering, export, and Node:
 
-- **Rust renderer & preparation:** Borrowed configuration and shared site palettes across Flowchart, ClassDef, Journey, and Sankey preparation remove redundant allocations and unused theme ordinal tables; Flowchart layout queries skip node paint preparation; `resvg-safe` CSS validates without reserialization. [#340](https://github.com/Latias94/merman/pull/340), [#341](https://github.com/Latias94/merman/pull/341), [#346](https://github.com/Latias94/merman/pull/346), [#354](https://github.com/Latias94/merman/pull/354), [#374](https://github.com/Latias94/merman/pull/374), [#375](https://github.com/Latias94/merman/pull/375), [#376](https://github.com/Latias94/merman/pull/376), [#377](https://github.com/Latias94/merman/pull/377), [#406](https://github.com/Latias94/merman/pull/406)
-- **ELK layout engine:** Peels simplex leaves in linear time, bounds scalar model-order sorting, filters separated orthogonal routing segments, and disposes detached component graphs iteratively. [#342](https://github.com/Latias94/merman/pull/342), [#343](https://github.com/Latias94/merman/pull/343), [#344](https://github.com/Latias94/merman/pull/344), [#394](https://github.com/Latias94/merman/pull/394)
+- **Rust renderer, parsers & export:** Shared zero-override configuration and theme sections across all diagram families remove deep config clones; flattened Flowchart AST/lexer storage, zero-allocation HTML wrap metrics, hoisted Sequence message paint styles, streaming line-hop path rewriting, lazy `ResvgSafe` fallback ancestry, and direct `Pixmap` consumption reduce allocations across SVG and raster/PDF export; metadata-verified font byte sharing, indexed `usvg` CSS selector buckets, and shared export worker stacks cut outlined CJK SVG generation from `88.92 ms` to `6.54 ms`. [#340](https://github.com/Latias94/merman/pull/340), [#341](https://github.com/Latias94/merman/pull/341), [#346](https://github.com/Latias94/merman/pull/346), [#354](https://github.com/Latias94/merman/pull/354), [#374](https://github.com/Latias94/merman/pull/374), [#375](https://github.com/Latias94/merman/pull/375), [#376](https://github.com/Latias94/merman/pull/376), [#377](https://github.com/Latias94/merman/pull/377), [#406](https://github.com/Latias94/merman/pull/406)
+- **Dagre, ELK, Shoal & Swimlane layout:** Dugong uses dense slot indices across the solver graph, network-simplex CSR projection, normalization, flat compound fast paths, and reusable ordering/crossing scratch buffers; ELK indexes model-order layer positions, adds a scalar total-order port-sorting fast path, reuses P3 crossing buffers, and compacts P5 orthogonal routing; Shoal splits curved route-paint queries into cubic sub-hulls, indexes exterior overlaps, and shares cached component geometry; Swimlane indexes quantized candidate keys and reuses crossing subtotals and route buffers. [#342](https://github.com/Latias94/merman/pull/342), [#343](https://github.com/Latias94/merman/pull/343), [#344](https://github.com/Latias94/merman/pull/344), [#394](https://github.com/Latias94/merman/pull/394)
 - **Node.js:** Windows x64 N-API builds use `mimalloc`, and direct SVG admission bounds input scanning before payload allocation. [#406](https://github.com/Latias94/merman/pull/406)
 
 ### For Rust embedders: modular workspace and `PaintScene` compact SVG
