@@ -1,5 +1,6 @@
 use super::parsers::*;
 use super::{NativeThemeCliArgs, OperationCliArgs, ResourceCliArgs, SourceCliArgs};
+use clap::builder::{EnumValueParser, PossibleValue, TypedValueParser};
 use clap::{Args as ClapArgs, ValueEnum, ValueHint};
 use std::path::PathBuf;
 
@@ -417,10 +418,25 @@ pub(crate) struct NativeRenderOptions {
     #[arg(
         short = 'f',
         long = "format",
-        value_enum,
+        value_parser = NativeRenderFormatParser,
         help_heading = "Render input and output"
     )]
     pub(crate) format: Option<RenderFormat>,
+
+    /// Bake endpoint markers and edge overlays into DrawList paths.
+    #[cfg(feature = "draw-list")]
+    #[arg(long, help_heading = "DrawList output")]
+    pub(crate) draw_list_expand_markers: bool,
+
+    /// Set the default layout backend for DrawList JSON output.
+    #[cfg(feature = "draw-list")]
+    #[arg(
+        long,
+        value_name = "BACKEND",
+        value_parser = ["dagre", "elk", "grid", "layered", "shoal"],
+        help_heading = "DrawList output"
+    )]
+    pub(crate) layout: Option<String>,
 
     #[command(flatten)]
     pub(crate) graphical: GraphicalRenderCliArgs,
@@ -1066,6 +1082,47 @@ pub(crate) enum RenderFormat {
     Jpeg,
     #[cfg(feature = "pdf")]
     Pdf,
+    #[cfg(feature = "draw-list")]
+    #[value(name = "draw-list-json", alias = "draw-list")]
+    DrawListJson,
+}
+
+#[cfg(any(feature = "svg", feature = "ascii"))]
+#[derive(Clone)]
+struct NativeRenderFormatParser;
+
+#[cfg(any(feature = "svg", feature = "ascii"))]
+impl TypedValueParser for NativeRenderFormatParser {
+    type Value = RenderFormat;
+
+    fn parse_ref(
+        &self,
+        command: &clap::Command,
+        argument: Option<&clap::Arg>,
+        value: &std::ffi::OsStr,
+    ) -> Result<Self::Value, clap::Error> {
+        #[cfg(not(feature = "draw-list"))]
+        if value
+            .to_str()
+            .and_then(render_format_spec)
+            .is_some_and(|format| format.feature == "draw-list")
+        {
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::InvalidValue,
+                "missing capability: draw-list. Build the CLI with the `draw-list` feature to use --format draw-list-json.",
+            )
+            .with_cmd(command));
+        }
+        EnumValueParser::<RenderFormat>::new().parse_ref(command, argument, value)
+    }
+
+    fn possible_values(&self) -> Option<Box<dyn Iterator<Item = PossibleValue> + '_>> {
+        Some(Box::new(
+            RenderFormat::value_variants()
+                .iter()
+                .filter_map(ValueEnum::to_possible_value),
+        ))
+    }
 }
 
 #[cfg(feature = "markdown")]
@@ -1119,6 +1176,7 @@ pub(crate) fn render_format_spec(value: &str) -> Option<RenderFormatSpec> {
         "png" => ("png", "png"),
         "jpg" | "jpeg" => ("jpg", "jpeg"),
         "pdf" => ("pdf", "pdf"),
+        "draw-list-json" | "draw-list" => ("draw-list-json", "draw-list"),
         _ => return None,
     };
     Some(RenderFormatSpec { canonical, feature })
@@ -1126,7 +1184,8 @@ pub(crate) fn render_format_spec(value: &str) -> Option<RenderFormatSpec> {
 
 #[cfg(feature = "svg")]
 pub(crate) fn native_only_render_format(value: &str) -> Option<RenderFormatSpec> {
-    render_format_spec(value).filter(|format| matches!(format.feature, "ascii" | "jpeg"))
+    render_format_spec(value)
+        .filter(|format| matches!(format.feature, "ascii" | "draw-list" | "jpeg"))
 }
 
 #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
@@ -1150,6 +1209,8 @@ impl RenderFormat {
             RenderFormat::Jpeg => "jpg",
             #[cfg(feature = "pdf")]
             RenderFormat::Pdf => "pdf",
+            #[cfg(feature = "draw-list")]
+            RenderFormat::DrawListJson => "json",
         }
     }
 
@@ -1166,6 +1227,8 @@ impl RenderFormat {
             Self::Svg => false,
             #[cfg(feature = "ascii")]
             Self::Ascii | Self::Unicode => false,
+            #[cfg(feature = "draw-list")]
+            Self::DrawListJson => false,
         }
     }
 
@@ -1181,6 +1244,8 @@ impl RenderFormat {
             Self::Jpeg => false,
             #[cfg(feature = "pdf")]
             Self::Pdf => false,
+            #[cfg(feature = "draw-list")]
+            Self::DrawListJson => false,
         }
     }
 }

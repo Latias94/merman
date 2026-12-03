@@ -44,6 +44,7 @@ const ALL_OPTIONAL_COMMANDS: &[&str] = &[
 const DEFAULT_CAPABILITIES: &[&str] = &[
     "analysis",
     "ascii",
+    "draw-list",
     "fixes",
     "icons",
     "jpeg",
@@ -224,6 +225,8 @@ fn compiled_capabilities_for_auto_detection() -> Vec<&'static str> {
         "analysis",
         #[cfg(feature = "ascii")]
         "ascii",
+        #[cfg(feature = "draw-list")]
+        "draw-list",
         #[cfg(feature = "fixes")]
         "fixes",
         #[cfg(feature = "icons")]
@@ -604,6 +607,7 @@ fn assert_option_ownership(case: &str, capabilities: &BTreeSet<&str>, commands: 
             ("svg", "--svg-pipeline"),
             ("svg", "--background"),
             ("ascii", "--ascii-charset"),
+            ("draw-list", "--draw-list-expand-markers"),
             ("icons", "--icon-pack-source"),
             ("network-icons", "--allow-network"),
             ("pdf", "--pdf-filter-scale"),
@@ -623,6 +627,7 @@ fn assert_option_ownership(case: &str, capabilities: &BTreeSet<&str>, commands: 
         for (capability, format) in [
             ("svg", "svg"),
             ("ascii", "ascii"),
+            ("draw-list", "draw-list-json"),
             ("png", "png"),
             ("jpeg", "jpg"),
             ("pdf", "pdf"),
@@ -638,6 +643,8 @@ fn assert_option_ownership(case: &str, capabilities: &BTreeSet<&str>, commands: 
 
     if commands.contains("batch") {
         let help = command_help("batch");
+        assert!(!help.contains("draw-list-json"));
+        assert!(!help.contains("--draw-list-expand-markers"));
         assert_eq!(
             help.contains("--jobs"),
             capabilities.contains("parallel-markdown"),
@@ -798,6 +805,7 @@ fn workflow_mmdc_native_format_guidance() {
             ("jpg", "jpeg", cfg!(feature = "jpeg")),
             ("ascii", "ascii", cfg!(feature = "ascii")),
             ("unicode", "ascii", cfg!(feature = "ascii")),
+            ("draw-list-json", "draw-list", cfg!(feature = "draw-list")),
         ] {
             let output = run(
                 &["mmdc", "-i", "-", "-o", "-", "-e", format],
@@ -1382,6 +1390,7 @@ fn workflow_completions() {
                 ("png", cfg!(feature = "png")),
                 ("jpg", cfg!(feature = "jpeg")),
                 ("pdf", cfg!(feature = "pdf")),
+                ("draw-list-json", cfg!(feature = "draw-list")),
             ]
             .into_iter()
             .filter_map(|(format, enabled)| enabled.then_some(format.to_owned()))

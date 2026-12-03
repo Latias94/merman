@@ -158,7 +158,13 @@ pub(crate) fn execute_rustdoc_svg_raw<T>(
             .map_err(CliError::with_graphical_limit_help)?;
     match artifact.output.payload {
         ArtifactPayload::Svg(svg) => Ok(collect(svg)),
-        #[cfg(any(feature = "ascii", feature = "png", feature = "jpeg", feature = "pdf"))]
+        #[cfg(any(
+            feature = "ascii",
+            feature = "draw-list",
+            feature = "png",
+            feature = "jpeg",
+            feature = "pdf"
+        ))]
         ArtifactPayload::Bytes(_) => Err(CliError::InvalidOutput(
             "Rustdoc rendering requires an SVG artifact".to_string(),
         )),
@@ -257,6 +263,13 @@ fn execute_graphical_with_pipeline(
                 )?;
             }
             match (&prepared.output, output) {
+                #[cfg(feature = "draw-list")]
+                (
+                    PreparedGraphicalOutput::DrawListJson { .. },
+                    merman::RenderOutput::DrawListJson(draw_list),
+                ) => draw_list
+                    .map(|json| MaterializedArtifact::bytes(json.into_bytes()))
+                    .ok_or(CliError::NoDiagram),
                 (PreparedGraphicalOutput::Svg, merman::RenderOutput::Svg(Some(svg))) => {
                     crate::theme::report_outcome(
                         svg.theme_outcome(),
@@ -630,6 +643,10 @@ fn execute_raw_svg(
     #[cfg(feature = "markdown")]
     let metadata = (None, None);
     match &prepared.output {
+        #[cfg(feature = "draw-list")]
+        PreparedGraphicalOutput::DrawListJson { .. } => Err(CliError::InvalidOutput(
+            "DrawList JSON requires Mermaid input".to_owned(),
+        )),
         PreparedGraphicalOutput::Svg => Err(CliError::InvalidOutput(
             "SVG output entered the encoded backend".to_string(),
         )),
@@ -894,7 +911,13 @@ fn report_pdf_filter_plan(
 enum ArtifactPayload {
     #[cfg(feature = "svg")]
     Svg(String),
-    #[cfg(any(feature = "ascii", feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[cfg(any(
+        feature = "ascii",
+        feature = "draw-list",
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf"
+    ))]
     Bytes(Vec<u8>),
 }
 
@@ -903,7 +926,13 @@ impl ArtifactPayload {
         match self {
             #[cfg(feature = "svg")]
             Self::Svg(svg) => svg.as_bytes(),
-            #[cfg(any(feature = "ascii", feature = "png", feature = "jpeg", feature = "pdf"))]
+            #[cfg(any(
+                feature = "ascii",
+                feature = "draw-list",
+                feature = "png",
+                feature = "jpeg",
+                feature = "pdf"
+            ))]
             Self::Bytes(bytes) => bytes,
         }
     }
@@ -920,7 +949,7 @@ struct MaterializedArtifact {
 }
 
 impl MaterializedArtifact {
-    #[cfg(feature = "ascii")]
+    #[cfg(any(feature = "ascii", feature = "draw-list"))]
     fn bytes(bytes: Vec<u8>) -> Self {
         Self {
             payload: ArtifactPayload::Bytes(bytes),
@@ -937,7 +966,13 @@ impl MaterializedArtifact {
     fn retained_capacity(&self) -> Result<usize, CliError> {
         let capacity = match &self.payload {
             ArtifactPayload::Svg(svg) => svg.capacity(),
-            #[cfg(any(feature = "ascii", feature = "png", feature = "jpeg", feature = "pdf"))]
+            #[cfg(any(
+                feature = "ascii",
+                feature = "draw-list",
+                feature = "png",
+                feature = "jpeg",
+                feature = "pdf"
+            ))]
             ArtifactPayload::Bytes(bytes) => bytes.capacity(),
         };
         #[cfg(feature = "layout-shoal")]
@@ -982,4 +1017,101 @@ impl ExecutedArtifact {
 pub(crate) struct ExecutedMetadata {
     pub(crate) title: Option<String>,
     pub(crate) desc: Option<String>,
+}
+
+#[cfg(all(
+    test,
+    feature = "draw-list",
+    feature = "diagram-flowchart",
+    feature = "layout-dagre"
+))]
+mod draw_list_tests {
+    use super::*;
+    use crate::invocation::{InvocationFacts, ResolvedInvocation};
+    use clap::Parser;
+    use std::io::{self, Cursor, Write};
+    use std::path::Path;
+
+    struct NoPublish;
+
+    impl Write for NoPublish {
+        fn write(&mut self, _bytes: &[u8]) -> io::Result<usize> {
+            panic!("failed render tried to publish stdout");
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn prepare(args: &[&str], cwd: &Path) -> (PreparedWorkflow, RunContext) {
+        let cli = crate::cli::Cli::try_parse_from(
+            ["merman-cli", "render", "-", "--format", "draw-list-json"]
+                .into_iter()
+                .chain(args.iter().copied()),
+        )
+        .unwrap();
+        let facts = InvocationFacts {
+            cwd: Some(cwd.to_path_buf()),
+            stdin_is_terminal: false,
+            stdout_is_terminal: false,
+            color: Default::default(),
+        };
+        let invocation = crate::invocation::resolve(cli, &facts).unwrap();
+        let mut context = RunContext::for_test(
+            Box::new(Cursor::new(
+                b"---\nconfig:\n  layout: dagre\n  look: classic\n  htmlLabels: false\n  flowchart:\n    curve: linear\n---\nflowchart LR\nA --> B",
+            )),
+            SharedWriter::new(NoPublish),
+            SharedWriter::new(io::sink()),
+        );
+        context.begin_operation(&invocation).unwrap();
+        let (invocation, publications) = crate::output::preflight(invocation, cwd, &context)
+            .unwrap()
+            .into_parts();
+        let ResolvedInvocation::Render(resolved) = invocation else {
+            panic!("expected render invocation");
+        };
+        let prepared =
+            super::super::prepare::prepare_render_for_native(*resolved, publications, &mut context)
+                .unwrap();
+        (prepared, context)
+    }
+
+    #[test]
+    fn byte_limit_returns_the_structured_layout_json_error() {
+        let temp = tempfile::tempdir().unwrap();
+        let (prepared, mut context) = prepare(
+            &["--resource-limit", "max_layout_json_bytes=1"],
+            temp.path(),
+        );
+        let error = execute_render(prepared, &mut context).unwrap_err();
+        let CliError::GraphicalResourceLimit { source: limit, .. } = error else {
+            panic!("expected a structured resource error, got {error:?}");
+        };
+        assert_eq!(limit.id, "max_layout_json_bytes");
+        assert_eq!(limit.maximum, 1);
+        assert_eq!(limit.phase, "geometry_output");
+    }
+
+    #[test]
+    fn cancellation_after_preparation_keeps_the_destination_intact() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("output.json");
+        std::fs::write(&path, b"previous output").unwrap();
+        for destination in ["-", "output.json"] {
+            let (prepared, mut context) = prepare(&["-o", destination], temp.path());
+            context.operation_control().cancel();
+            let error = execute_render(prepared, &mut context).unwrap_err();
+            assert_eq!(
+                error
+                    .as_cancelled()
+                    .expect("structured cancellation")
+                    .reason,
+                merman::CancelReason::Requested
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), b"previous output");
+            assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), 1);
+        }
+    }
 }

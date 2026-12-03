@@ -257,6 +257,21 @@ as NativeCompact SVG. The compact profile's construct and theme admission also a
 Flowchart and Class click navigation and tooltips can be carried as inert metadata on the
 corresponding drawing group. Hosts decide whether to display tooltips or follow links.
 
+The `draw-list` CLI feature exposes the same JSON through single-diagram `render`.
+For Flowchart with Dagre, set `look: classic`, `htmlLabels: false`, and `flowchart.curve: linear`
+in diagram or site config to satisfy compact rendering admission.
+
+```sh
+merman-cli render diagram.mmd --format draw-list-json --layout dagre -o diagram.json
+merman-cli render diagram.mmd --format draw-list --draw-list-expand-markers -o -
+```
+
+Select the format explicitly. For file input, the default output replaces the input suffix with
+`.json`. Use `--layout` to select the default backend for graph families, `--theme` to select the
+theme, and `--background` to override the canvas color. Diagram layout settings can override the
+default backend. The CLI publishes only after the full JSON fits `max_layout_json_bytes`, which
+you can set with `--resource-limit`.
+
 ```rust
 use merman::{OperationControl, Renderer};
 
@@ -305,8 +320,7 @@ is set, paint the endpoint markers without the shaft window.
 The JSON helpers enforce `RenderResourcePolicy::max_layout_json_bytes` and check cancellation
 at Emit before publishing any bytes. Once publication starts, only a caller writer failure can
 interrupt it. Marker expansion also uses that ceiling to bound allocations before copying
-geometry. The schema version is independent of the crate version. Stage 2A exposes this contract
-through Rust and JSON.
+geometry. The schema version is independent of the crate version.
 
 ## Artifact Evidence Lanes
 

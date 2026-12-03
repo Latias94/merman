@@ -210,8 +210,9 @@ _arguments "${_arguments_options[@]}" : \
 '-o+[Output file. Use \`-\` for stdout]:OUTPUT:_files' \
 '--output=[Output file. Use \`-\` for stdout]:OUTPUT:_files' \
 '--input-kind=[Interpret the input as Mermaid source or an existing SVG document for PNG, JPEG, or PDF output]:INPUT_KIND:(mermaid svg)' \
-'-f+[Output format. Defaults to the first compiled output format]:FORMAT:(svg ascii unicode png jpg pdf)' \
-'--format=[Output format. Defaults to the first compiled output format]:FORMAT:(svg ascii unicode png jpg pdf)' \
+'-f+[Output format. Defaults to the first compiled output format]:FORMAT:(svg ascii unicode png jpg pdf draw-list-json)' \
+'--format=[Output format. Defaults to the first compiled output format]:FORMAT:(svg ascii unicode png jpg pdf draw-list-json)' \
+'--layout=[Set the default layout backend for DrawList JSON output]:BACKEND:(dagre elk grid layered shoal)' \
 '--svg-pipeline=[SVG consumer\: parity (default), static for fixed markup, or resvg-safe for resvg/usvg]:SVG_PIPELINE:((parity\:"Default for browsers and Webviews; preserves Mermaid HTML labels and styles"
 static\:"Generates SVG for fixed markup, emitting only the container palette slots it uses"
 readable\:"Advanced text fallback for consumers that ignore HTML labels; browsers may show duplicates"
@@ -294,6 +295,7 @@ unbounded-for-trusted-input\:"Explicitly disable policy budgets while retaining 
 '*--resource-limit=[Override a resource budget as STABLE_ID=POSITIVE_U64. Can be repeated]:STABLE_ID=POSITIVE_U64:_default' \
 '--operation-timeout-ms=[Cancel the complete command operation after this many milliseconds]:MILLISECONDS:_default' \
 '--fit-width[Fit Shoal or Kanban placement toward --width in CSS pixels when supported (experimental)]' \
+'--draw-list-expand-markers[Bake endpoint markers and edge overlays into DrawList paths]' \
 '--svg-outlines[Convert SVG text to vector paths for font-independent display in <img>, Confluence, and wikis]' \
 '-q[Suppress non-error log output]' \
 '--quiet[Suppress non-error log output]' \
