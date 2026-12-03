@@ -24,7 +24,7 @@ use merman_model::families::sequence::{
 };
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::{
-    LayoutEdge, LayoutNode, Result,
+    Bounds, LayoutEdge, LayoutNode, Result,
     text::{TextMeasurer, TextStyle},
 };
 use std::collections::HashMap;
@@ -86,6 +86,32 @@ struct OpenSequenceBlockLayout {
     sequence_item_index: usize,
     resolved_x: [Option<f64>; 2],
     section_ys_by_id: rustc_hash::FxHashMap<String, f64>,
+}
+
+struct OpenSequenceRectLayout {
+    geometry: SequenceRectOpen,
+    empty_descendant_bounds: Option<Bounds>,
+}
+
+fn union_rect_bounds(bounds: &mut Bounds, child: &Bounds) {
+    bounds.min_x = bounds.min_x.min(child.min_x);
+    bounds.min_y = bounds.min_y.min(child.min_y);
+    bounds.max_x = bounds.max_x.max(child.max_x);
+    bounds.max_y = bounds.max_y.max(child.max_y);
+}
+
+fn include_rect_node_bounds(node: &mut LayoutNode, child_bounds: &Bounds) {
+    let original = Bounds::from_center(node.x, node.y, node.width, node.height);
+    let mut union = original.clone();
+    union_rect_bounds(&mut union, child_bounds);
+    if union.min_x != original.min_x || union.max_x != original.max_x {
+        node.x = (union.min_x + union.max_x) / 2.0;
+        node.width = union.max_x - union.min_x;
+    }
+    if union.min_y != original.min_y || union.max_y != original.max_y {
+        node.y = (union.min_y + union.max_y) / 2.0;
+        node.height = union.max_y - union.min_y;
+    }
 }
 
 #[derive(Default)]
@@ -281,6 +307,21 @@ fn record_frame_horizontal_visit() {
     FRAME_HORIZONTAL_VISITS.set(FRAME_HORIZONTAL_VISITS.get() + 1);
 }
 
+fn visit_open_frame_bounds(
+    open_blocks: &mut [OpenSequenceBlockLayout],
+    checkpoints: SequenceLayoutCheckpoints<'_>,
+    mut visit: impl FnMut(&mut OpenSequenceBlockLayout),
+) -> Result<()> {
+    checkpoints.work_meter.charge(open_blocks.len())?;
+    for (index, block) in open_blocks.iter_mut().enumerate() {
+        checkpoints.checkpoint_loop(index)?;
+        #[cfg(test)]
+        record_frame_horizontal_visit();
+        visit(block);
+    }
+    Ok(())
+}
+
 fn merge_frame_envelopes(
     current: &mut FrameEnvelope,
     incoming: FrameEnvelope,
@@ -298,17 +339,13 @@ fn merge_frame_envelopes(
         let side = FrameSide::BOTH[side_index];
         *slot = current.outermost(incoming, side, box_margin, margin_error);
         if slot.is_none() {
-            checkpoints.work_meter.charge(open_blocks.len())?;
-            for (index, block) in open_blocks.iter_mut().enumerate() {
-                checkpoints.checkpoint_loop(index)?;
-                #[cfg(test)]
-                record_frame_horizontal_visit();
+            visit_open_frame_bounds(open_blocks, checkpoints, |block| {
                 let endpoint = side.outermost(
                     current.at(side, block.sequence_item_index, box_margin),
                     incoming.at(side, block.sequence_item_index, box_margin),
                 );
                 side.include(&mut block.resolved_x[side_index], endpoint);
-            }
+            })?;
         }
     }
     Ok(())
@@ -319,7 +356,7 @@ struct SequenceLayoutLoopState<'a> {
     sequence_items: Vec<SequenceItemBounds>,
     open_sequence_blocks: Vec<OpenSequenceBlockLayout>,
     block_layouts_by_id: rustc_hash::FxHashMap<String, SequenceBlockLayout>,
-    rect_stack: Vec<SequenceRectOpen>,
+    rect_stack: Vec<OpenSequenceRectLayout>,
     activation_state: SequenceActivationState,
     activation_geometry: SequenceActivationGeometryBuilder,
     actor_lifecycle: SequenceActorLifecycle<'a>,
@@ -429,30 +466,29 @@ impl<'a> SequenceLayoutLoopState<'a> {
 
         // A rect uses the same insertions as a control frame. Closing an item propagates
         // its horizontal bounds to the parent with one more box margin.
-        if !self.rect_stack.is_empty()
-            && let Some(item) = self.sequence_items.last_mut()
-        {
-            item.include_horizontal(min_x - box_margin, max_x + box_margin);
+        if let Some(item) = self.sequence_items.last_mut() {
+            if !self.rect_stack.is_empty() {
+                item.include_horizontal(min_x - box_margin, max_x + box_margin);
+            }
+            if !self.open_sequence_blocks.is_empty()
+                && matches!(self.frame_envelope_mode, FrameEnvelopeMode::Deferred { .. })
+            {
+                #[cfg(test)]
+                record_frame_horizontal_visit();
+                extend_horizontal(&mut item.frame_content, min_x, max_x);
+            }
         }
 
-        if self.open_sequence_blocks.is_empty() {
-            return Ok(());
-        }
-        match self.frame_envelope_mode {
-            FrameEnvelopeMode::Deferred { .. } => {
-                if let Some(item) = self.sequence_items.last_mut() {
-                    #[cfg(test)]
-                    record_frame_horizontal_visit();
-                    extend_horizontal(&mut item.frame_content, min_x, max_x);
-                }
-            }
-            FrameEnvelopeMode::Legacy => include_legacy_frame_horizontal(
+        if !self.open_sequence_blocks.is_empty()
+            && matches!(self.frame_envelope_mode, FrameEnvelopeMode::Legacy)
+        {
+            include_legacy_frame_horizontal(
                 &mut self.open_sequence_blocks,
                 sequence_item_depth,
                 [min_x, max_x],
                 box_margin,
                 ctx.checkpoints,
-            )?,
+            )?;
         }
         Ok(())
     }
@@ -546,11 +582,7 @@ fn include_legacy_frame_horizontal(
     box_margin: f64,
     checkpoints: SequenceLayoutCheckpoints<'_>,
 ) -> Result<()> {
-    checkpoints.work_meter.charge(open_blocks.len())?;
-    for (index, block) in open_blocks.iter_mut().enumerate() {
-        checkpoints.checkpoint_loop(index)?;
-        #[cfg(test)]
-        record_frame_horizontal_visit();
+    visit_open_frame_bounds(open_blocks, checkpoints, |block| {
         let margin = depth.saturating_sub(block.sequence_item_index) as f64 * box_margin;
         for (side, (resolved, x)) in FrameSide::BOTH
             .into_iter()
@@ -558,8 +590,7 @@ fn include_legacy_frame_horizontal(
         {
             side.include(resolved, side.apply_margin(x, margin));
         }
-    }
-    Ok(())
+    })
 }
 
 fn include_block_stopy(
@@ -694,10 +725,10 @@ fn handle_sequence_rect(
             if semantics.kind == SequenceControlKind::Rect
                 && semantics.role == SequenceControlRole::Start =>
         {
-            state.rect_stack.push(SequenceRectOpen::new(
-                msg.id.clone(),
-                state.cursor_y + box_margin,
-            ));
+            state.rect_stack.push(OpenSequenceRectLayout {
+                geometry: SequenceRectOpen::new(msg.id.clone(), state.cursor_y + box_margin),
+                empty_descendant_bounds: None,
+            });
             state.cursor_y += rect_step_start;
             state.open_content_block();
             Ok(true)
@@ -709,20 +740,35 @@ fn handle_sequence_rect(
             let (horizontal, envelope) = state.close_content_block(box_margin, ctx.checkpoints)?;
             state.propagate_frame_envelope(envelope, box_margin, ctx.checkpoints)?;
             if let Some(open) = state.rect_stack.pop() {
-                let mut closed = open.close(state.actor_center_bounds);
+                let mut closed = open.geometry.close(state.actor_center_bounds);
                 if let Some((left, right)) = horizontal {
                     closed.node.x = (left + right) / 2.0;
                     closed.node.width = (right - left).max(1.0);
                 }
-                nodes.push(closed.node);
-
+                if let Some(bounds) = &open.empty_descendant_bounds {
+                    include_rect_node_bounds(&mut closed.node, bounds);
+                }
                 if let Some(parent) = state.rect_stack.last_mut() {
-                    parent.include_min_max(
+                    parent.geometry.include_min_max(
                         closed.left - SEQUENCE_FRAME_SIDE_PAD_PX,
                         closed.right + SEQUENCE_FRAME_SIDE_PAD_PX,
                         closed.bottom,
                     );
+                    if horizontal.is_none() || open.empty_descendant_bounds.is_some() {
+                        let bounds = Bounds::from_center(
+                            closed.node.x,
+                            closed.node.y,
+                            closed.node.width,
+                            closed.node.height,
+                        );
+                        if let Some(parent_bounds) = &mut parent.empty_descendant_bounds {
+                            union_rect_bounds(parent_bounds, &bounds);
+                        } else {
+                            parent.empty_descendant_bounds = Some(bounds);
+                        }
+                    }
                 }
+                nodes.push(closed.node);
             }
             Ok(true)
         }
@@ -1028,32 +1074,293 @@ pub(super) fn build_sequence_layout_graph(
 }
 
 fn include_rect_stack_bounds(
-    rect_stack: &mut [SequenceRectOpen],
+    rect_stack: &mut [OpenSequenceRectLayout],
     min_x: f64,
     max_x: f64,
     max_y: f64,
 ) {
     if let Some(open) = rect_stack.last_mut() {
-        open.include_min_max(min_x, max_x, max_y);
+        open.geometry.include_min_max(min_x, max_x, max_y);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        FrameEndpoint, FrameEnvelopeMode, FrameSide, OpenSequenceBlockLayout, SequenceItemBounds,
-        SequenceLayoutCheckpoints, close_content_bounds, frame_envelope_mode, frame_margin_error,
-        include_block_stopy, include_legacy_frame_horizontal, merge_frame_envelopes,
+        FRAME_HORIZONTAL_VISITS, FrameEndpoint, FrameEnvelopeMode, FrameSide,
+        OpenSequenceBlockLayout, SequenceItemBounds, SequenceLayoutCheckpoints,
+        close_content_bounds, frame_envelope_mode, frame_margin_error, include_block_stopy,
+        include_legacy_frame_horizontal, merge_frame_envelopes,
     };
     use crate::frame::SEQUENCE_CHECKPOINT_INTERVAL;
-    use merman_model::OperationControl;
+    use crate::preparation::{
+        prepare_sequence_diagram_typed_with_title_and_work_meter, sequence_layout_work_units,
+        test_support::presentation_config,
+    };
+    use merman_core::{MermaidEngine, ParseOptions};
     use merman_model::families::sequence::{
         LINETYPE_LOOP_END, LINETYPE_LOOP_START, LINETYPE_RECT_END, LINETYPE_RECT_START,
-        SequenceMessage, SequenceMessagePayload,
+        SequenceControlKind, SequenceControlRole, SequenceDiagramModel, SequenceMessage,
+        SequenceMessagePayload,
     };
+    use merman_model::presentation::RenderSemanticModel;
+    use merman_model::{OperationControl, OperationPhase};
+    use merman_render_core::Error;
     use merman_render_core::resources::{
         OperationWorkMeter, RenderResourcePolicy, ResourceLimitId,
     };
+    use merman_render_core::text::{
+        DeterministicTextMeasurer, TextMeasurer, TextMetrics, TextStyle,
+    };
+    use serde_json::json;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    fn sequence_model(source: &str) -> SequenceDiagramModel {
+        let parsed = MermaidEngine::new()
+            .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
+            .unwrap()
+            .unwrap()
+            .into_presentation();
+        let RenderSemanticModel::Sequence(model) = parsed.model() else {
+            panic!("expected Sequence model");
+        };
+        model.clone()
+    }
+
+    #[test]
+    fn rect_contains_empty_nested_rect() {
+        let model = sequence_model(
+            "sequenceDiagram\n\
+             participant A\n\
+             participant B\n\
+             participant C\n\
+             A->>C: before\n\
+             rect rgb(220,221,222)\n\
+             A->>B: inside\n\
+             rect rgb(222,221,220)\n\
+             end\n\
+             end\n\
+             A->>B: after\n",
+        );
+        for margin in [10.0, -40.0] {
+            let rects = prepared_rects(&model, margin);
+            let [inner, outer] = rects.as_slice() else {
+                panic!("expected two rects in close order");
+            };
+            assert!(outer.x - outer.width / 2.0 <= inner.x - inner.width / 2.0);
+            assert!(outer.x + outer.width / 2.0 >= inner.x + inner.width / 2.0);
+            assert!(outer.y - outer.height / 2.0 <= inner.y - inner.height / 2.0);
+            assert!(outer.y + outer.height / 2.0 >= inner.y + inner.height / 2.0);
+        }
+    }
+
+    #[test]
+    fn empty_rect_does_not_accrue_enclosing_loop_margins() {
+        let diagram = |inner: &str| {
+            sequence_model(&format!(
+                "sequenceDiagram\nrect rgb(220,221,222)\nA->>B: inside\n{}{inner}{}end\n",
+                "loop repeat\n".repeat(20),
+                "end\n".repeat(20),
+            ))
+        };
+        let baseline = prepared_rects(&diagram(""), 10.0);
+        let nested = prepared_rects(&diagram("rect rgb(222,221,220)\nend\n"), 10.0);
+        let [baseline] = baseline.as_slice() else {
+            panic!("expected one baseline rect");
+        };
+        let [inner, outer] = nested.as_slice() else {
+            panic!("expected two nested rects in close order");
+        };
+        assert_eq!((outer.x, outer.width), (baseline.x, baseline.width));
+        assert!(outer.y + outer.height / 2.0 >= inner.y + inner.height / 2.0);
+    }
+
+    fn prepared_rects(
+        model: &SequenceDiagramModel,
+        margin: f64,
+    ) -> Vec<merman_render_core::LayoutNode> {
+        prepare_sequence_diagram_typed_with_title_and_work_meter(
+            model,
+            None,
+            &presentation_config(json!({"sequence": {"boxMargin": margin}})),
+            None,
+            &DeterministicTextMeasurer::default(),
+            None,
+            Arc::new(OperationWorkMeter::new(
+                RenderResourcePolicy::unbounded_for_trusted_input(),
+            )),
+        )
+        .unwrap()
+        .layout()
+        .nodes
+        .iter()
+        .filter(|node| node.id.starts_with("rect-"))
+        .cloned()
+        .collect()
+    }
+
+    #[test]
+    fn deep_mixed_frames_match_per_insertion_bounds_with_linear_visits() {
+        const GROUPS: usize = 28;
+        const CONTROL_BLOCKS_PER_GROUP: usize = 6;
+        const SIGNALS_PER_GROUP: usize = 3;
+        const INNER_MESSAGES: usize = 2_048;
+        let model = sequence_model(&format!(
+            "sequenceDiagram\nparticipant A\nparticipant B\nparticipant C\n{}{}{}",
+            "loop repeat\nA->>B: outer\nalt branch\nopt optional\npar first\n\
+             critical primary\nbreak interrupt\nrect rgb(220,221,222)\n"
+                .repeat(GROUPS),
+            "B->>C: inner\n".repeat(INNER_MESSAGES),
+            "end\nend\noption fallback\nB->>C: fallback\nend\nand parallel\n\
+             B->>C: parallel\nend\nend\nend\nend\n"
+                .repeat(GROUPS),
+        ));
+        let base_work = sequence_layout_work_units(&model).unwrap();
+        let policy = RenderResourcePolicy::trusted_native()
+            .with_limit(ResourceLimitId::MaxLayoutWorkUnits, base_work)
+            .unwrap();
+
+        for margin in [10.0, 7.3] {
+            FRAME_HORIZONTAL_VISITS.set(0);
+            let meter = Arc::new(OperationWorkMeter::new(policy));
+            let prepared = prepare_sequence_diagram_typed_with_title_and_work_meter(
+                &model,
+                None,
+                &presentation_config(json!({"sequence": {"boxMargin": margin}})),
+                None,
+                &DeterministicTextMeasurer::default(),
+                None,
+                Arc::clone(&meter),
+            )
+            .unwrap();
+            let layout = prepared.layout();
+            assert_eq!(meter.used(), base_work);
+            assert_eq!(
+                FRAME_HORIZONTAL_VISITS.get(),
+                INNER_MESSAGES
+                    + SIGNALS_PER_GROUP * GROUPS
+                    + CONTROL_BLOCKS_PER_GROUP * GROUPS
+                    + ((CONTROL_BLOCKS_PER_GROUP + 1) * GROUPS - 1)
+            );
+
+            let actors: HashMap<_, _> = layout
+                .nodes
+                .iter()
+                .filter_map(|node| Some((node.id.strip_prefix("actor-top-")?, node)))
+                .collect();
+            let mut stack = Vec::new();
+            let mut expected = HashMap::new();
+            for message in &model.messages {
+                if let Some(control) = message.control_semantics() {
+                    match control.role {
+                        SequenceControlRole::Start => {
+                            stack.push((message.id.as_str(), control.kind))
+                        }
+                        SequenceControlRole::End => {
+                            stack.pop().unwrap();
+                        }
+                        _ => {}
+                    }
+                } else if let (Some(from), Some(to)) =
+                    (message.from.as_deref(), message.to.as_deref())
+                {
+                    let (from, to) = (actors[from], actors[to]);
+                    let left = from.x.min(to.x) - 1.0;
+                    let right = from.x.max(to.x) + 1.0;
+                    let actor_left = (from.x - from.width / 2.0).min(to.x - to.width / 2.0);
+                    let (mut rect_left, mut rect_right) = (left, right);
+                    for (offset, &(id, kind)) in stack.iter().rev().enumerate() {
+                        rect_left -= margin;
+                        rect_right += margin;
+                        let (mut left, right) = if kind == SequenceControlKind::Rect {
+                            (rect_left, rect_right)
+                        } else {
+                            let depth_margin = (offset + 1) as f64 * margin;
+                            (left - depth_margin, right + depth_margin)
+                        };
+                        if kind == SequenceControlKind::Critical {
+                            left = left.min(actor_left - 9.0);
+                        }
+                        let bounds = expected.entry(id).or_insert((left, right));
+                        *bounds = (bounds.0.min(left), bounds.1.max(right));
+                    }
+                }
+            }
+            assert_eq!(layout.frames.len(), CONTROL_BLOCKS_PER_GROUP * GROUPS);
+            for frame in &layout.frames {
+                let (left, right) = expected[frame.id.as_str()];
+                assert_eq!((frame.x, frame.width), (left, right - left));
+                if matches!(
+                    frame.kind,
+                    SequenceControlKind::Par | SequenceControlKind::Critical
+                ) {
+                    assert_eq!(frame.sections.len(), 1);
+                }
+            }
+            let rects: Vec<_> = layout
+                .nodes
+                .iter()
+                .filter_map(|node| Some((node.id.strip_prefix("rect-")?, node)))
+                .collect();
+            assert_eq!(rects.len(), GROUPS);
+            for (id, node) in rects {
+                let (left, right) = expected[id];
+                assert_eq!((node.x, node.width), ((left + right) / 2.0, right - left));
+            }
+        }
+    }
+
+    #[test]
+    fn deep_frame_layout_observes_cancellation_between_insertions() {
+        struct CancelDuringLayout {
+            control: OperationControl,
+            inner: DeterministicTextMeasurer,
+        }
+
+        impl TextMeasurer for CancelDuringLayout {
+            fn measure(&self, text: &str, style: &TextStyle) -> TextMetrics {
+                self.inner.measure(text, style)
+            }
+
+            fn measure_svg_raw_text_bbox_height_px(&self, text: &str, style: &TextStyle) -> f64 {
+                if text == "trigger" && FRAME_HORIZONTAL_VISITS.get() == 1 {
+                    self.control.cancel_after_checkpoints(2);
+                }
+                self.inner.measure_svg_raw_text_bbox_height_px(text, style)
+            }
+        }
+
+        let depth = 3 * SEQUENCE_CHECKPOINT_INTERVAL - 2;
+        let model = sequence_model(&format!(
+            "sequenceDiagram\n{}A->>B: first\nA->>B: trigger\n{}{}",
+            "loop repeat\n".repeat(depth),
+            "A->>B:\n".repeat(2_048),
+            "end\n".repeat(depth),
+        ));
+        assert!(model.messages[depth + 2].message_text().is_empty());
+        let control = OperationControl::new();
+        let measurer = CancelDuringLayout {
+            control: control.clone(),
+            inner: DeterministicTextMeasurer::default(),
+        };
+        FRAME_HORIZONTAL_VISITS.set(0);
+        let error = prepare_sequence_diagram_typed_with_title_and_work_meter(
+            &model,
+            None,
+            &presentation_config(json!({})),
+            None,
+            &measurer,
+            None,
+            Arc::new(OperationWorkMeter::new_with_control(
+                RenderResourcePolicy::trusted_native(),
+                control,
+            )),
+        )
+        .unwrap_err();
+        assert!(matches!(error, Error::Cancelled(error) if error.phase == OperationPhase::Layout));
+        assert_eq!(FRAME_HORIZONTAL_VISITS.get(), 2);
+    }
 
     fn typed_message(message_type: i32) -> SequenceMessage {
         SequenceMessage {
