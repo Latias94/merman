@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 //! Render Mermaid diagrams in rustdoc as inline SVG.
 //!
@@ -35,10 +36,10 @@
 //! commit fragments with `merman-cli rustdoc build/check`, then consume them through standard
 //! `#[doc = include_str!("...")]`. This also supports crate-level documentation.
 //!
-//! The default selects `all-diagrams`, `svg`, `layout-cytoscape`, and `layout-elk`, including
-//! the EPL-2.0 ELK implementation. Math is opt-in; add `math` when upgrading diagrams that
-//! relied on alpha.6's math-enabled default. System clock, time-zone, random, and timing
-//! adapters are not enabled. To omit ELK and render only Flowchart with the base SVG renderer:
+//! The default selects `all-diagrams`, `svg`, `layout-cytoscape`, `layout-dagre`, and `layout-elk`,
+//! including the EPL-2.0 ELK implementation. Math is opt-in; add `math` when diagrams contain TeX
+//! formulas. System clock, time-zone, random, and timing adapters are not enabled. To omit ELK and
+//! render only Flowchart with the base SVG renderer:
 //!
 //! ```toml
 //! [dependencies]
@@ -121,7 +122,7 @@
 //! on lazy continuation lines without those prefixes report an error; add the required prefix or
 //! use `fail = "keep-source"`. Dynamic `#[doc = include_str!(...)]` remains outside this macro.
 //!
-//! # Facade re-exports (unreleased)
+//! # Facade re-exports
 //!
 //! If an application depends only on a facade, re-export both `merman` and `__render_doc` from
 //! that facade and write `#[facade::merman(crate_path = "::facade")]` on the application item.
@@ -203,7 +204,7 @@
 //! SVG limits remain finite. Ordinary documentation needs no budget configuration; the general
 //! library and Web defaults remain `interactive` at 14,100,000 units.
 //!
-//! Work units measure deterministic admission work, not elapsed time or memory. Alpha.7's ELK
+//! Work units measure deterministic admission work, not elapsed time or memory. Mermaid 12's ELK
 //! default can require more units than Dagre, especially for Class diagrams with nested namespaces.
 //! For an exceptional trusted diagram, use a finite override to raise only the reported budget:
 //!

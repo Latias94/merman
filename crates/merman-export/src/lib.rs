@@ -353,7 +353,7 @@ impl Default for EmbeddedImageLimit {
     }
 }
 
-/// Optional host-system font capability shared by native PNG, JPEG, and PDF exporters.
+/// Optional host-system font capability shared by native Outlined SVG, PNG, JPEG, and PDF exporters.
 ///
 /// This static contract reports what a compiled backend can do. A concrete export consults this
 /// source only when its sealed font-source policy permits it; [`ExportFontPlan`] reports whether
@@ -374,7 +374,7 @@ pub struct SystemFontEnvironmentContract {
     pub resource_bounded: bool,
 }
 
-/// Embedded-image behavior shared by the native PNG, JPEG, and PDF exporters.
+/// Embedded-image behavior shared by the native Outlined SVG, PNG, JPEG, and PDF exporters.
 #[cfg(any(
     feature = "png",
     feature = "jpeg",

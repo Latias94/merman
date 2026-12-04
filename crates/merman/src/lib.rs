@@ -64,10 +64,16 @@
 //! - `draw-list`: opt-in renderer-neutral `DrawList` v1 output (`Renderer::render_draw_list`,
 //!   `Renderer::render_draw_list_json`, and `merman::draw_list`) for Flowchart, Sequence, Class,
 //!   State, and ER diagrams. Implies `native-compact` and `svg`; omitted from defaults.
-//! - `outlined-svg`: SVG export with glyph outlines for font-independent viewing. Implies `svg`.
+//! - `native-compact`: compact native SVG (`SvgOutputProfile::NativeCompact`) and renderer-neutral
+//!   `DrawList v1` (`merman::draw_list`). Implies `svg`.
+//! - `outlined-svg`: SVG export with glyph outlines for font-independent viewing. Implies `svg` and `native-fonts`.
 //! - `ascii`: ASCII/Unicode text rendering through `merman::ascii`.
 //! - `png`, `jpeg`, and `pdf`: bounded binary export through `merman::svg::export`; each
 //!   implies `svg` but does not imply either of the other binary formats.
+//! - `native-fonts`, `bundled-fonts`, and `system-fonts`: explicit `NativeFontContext` loading,
+//!   bundled Cousine fallback bytes, and host OS font discovery for shared measurement and export.
+//! - `layout-dagre`, `layout-elk`, `layout-cytoscape`, `layout-shoal`, `layout-grid`, and
+//!   `layout-layered`: selectable layout engines; each implies `svg`.
 //! - `math`: opt-in pure-Rust math label rendering for the SVG path; this implies
 //!   `svg` and is not included in defaults.
 //!

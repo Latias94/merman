@@ -1476,7 +1476,12 @@ impl Renderer {
         render_svg_data_target(semantic, request).map(Some)
     }
 
-    /// Renders an owned DrawList for an admitted Flowchart or Sequence diagram.
+    /// Renders an owned DrawList for an admitted Flowchart, Sequence, Class, State, or ER diagram.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RenderError::NoDiagram`] when no Mermaid diagram is detected, or a typed parse,
+    /// layout, capability, resource, cancellation, or compact-admission error.
     #[cfg(feature = "native-compact")]
     pub fn render_draw_list(&self, source: &str) -> Result<DrawList, RenderError> {
         self.render_draw_list_with(

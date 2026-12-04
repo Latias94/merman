@@ -79,7 +79,7 @@ pub struct PdfOptions {
     pub filter_image_limit: PdfFilterImageLimit,
     /// Header-derived pixel budget for embedded PNG/JPEG/GIF/WebP images.
     pub embedded_image_limit: EmbeddedImageLimit,
-    /// Structural budget shared with PNG/JPEG conversion.
+    /// Structural budget shared with Outlined SVG, PNG, and JPEG conversion.
     pub conversion_limits: SvgConversionLimits,
     #[cfg(feature = "native-fonts")]
     pub font_context: Option<NativeFontContext>,

@@ -7,7 +7,10 @@ authors = ["Axel Forsman <axelsfor@gmail.com>", "Mingzhen Zhuang <superfrankie62
 license = "Apache-2.0"
 repository.workspace = true
 description = "Unicode line breaking with cancellable input iteration for Merman"
+documentation = "https://docs.rs/merman-unicode-linebreak"
 readme = "README.md"
+keywords = ["unicode", "linebreak", "text", "uax14", "merman"]
+categories = ["text-processing", "internationalization"]
 include = ["src/**/*", "LICENSE", "README.md", "UPSTREAM_README.md", "UPSTREAM.json", "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_LICENSES/**/*"]
 
 [lib]

@@ -239,7 +239,7 @@ impl RendererBuilder {
 
     /// Selects the profile used by [`Renderer::render_svg`] and its default request.
     ///
-    /// The one-argument PNG, JPEG, and PDF helpers keep the Mermaid parity profile.
+    /// The one-argument Outlined SVG, PNG, JPEG, and PDF helpers keep the Mermaid parity profile.
     #[cfg(feature = "svg")]
     pub fn with_output_profile(mut self, profile: SvgOutputProfile) -> Self {
         self.svg_output_profile = profile;
