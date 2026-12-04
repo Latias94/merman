@@ -1119,9 +1119,9 @@ fn compact_sequence_rejects_non_standalone_or_custom_pipeline() {
             compact_request(),
         ))
         .map(|_| ())
-        .expect_err("compact is not a graphical document export target");
+        .expect_err("compact is not a retained document profile");
     let reason = compact_unsupported(error);
-    assert!(reason.contains("standalone"), "{reason}");
+    assert!(reason.contains("retained document"), "{reason}");
 
     #[cfg(feature = "native-compact")]
     {
