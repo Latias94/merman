@@ -55,7 +55,7 @@ fn real_header_recovery_range_differences_are_accepted() {
         assert!(incremental.root_node().has_error());
         assert!(fresh.root_node().has_error());
         assert_eq!(keyword(&incremental).start_byte(), 3);
-        assert_eq!(keyword(&fresh).start_byte(), 2);
+        assert_eq!(keyword(&fresh).start_byte(), 3);
         assert_equivalent(incremental.root_node(), fresh.root_node(), &source);
         assert_equivalent(fresh.root_node(), incremental.root_node(), &source);
     }
@@ -75,7 +75,7 @@ fn no_newline_error_keyword_regression_is_accepted() {
     assert!(left_error.is_error() && right_error.is_error());
     assert_eq!(left_error.range(), right_error.range());
     assert_eq!(left_error.child(0).unwrap().byte_range(), 2..9);
-    assert_eq!(right_error.child(0).unwrap().byte_range(), 1..9);
+    assert_eq!(right_error.child(0).unwrap().byte_range(), 2..9);
     assert_equivalent(incremental.root_node(), fresh.root_node(), &source);
     assert_edit_sequence(include_bytes!(
         "../seeds/tree-sitter-edits/08_error_keyword_trivia.bin"
@@ -218,7 +218,7 @@ fn recovered_valid_tokens_can_retain_leading_extras() {
     let (source, incremental, fresh) = edited_pair(initial, 0, 1, b"\n");
     assert!(!incremental.root_node().has_error());
     assert!(!fresh.root_node().has_error());
-    assert_eq!(keyword(&incremental).byte_range(), 1..17);
+    assert_eq!(keyword(&incremental).byte_range(), 2..17);
     assert_eq!(keyword(&fresh).byte_range(), 2..17);
     assert_equivalent(incremental.root_node(), fresh.root_node(), &source);
     assert_edit_sequence(include_bytes!(

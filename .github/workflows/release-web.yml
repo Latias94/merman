@@ -139,7 +139,7 @@ jobs:
         uses: Swatinem/rust-cache@v2.9.3
 
       - name: Setup Node
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: "26.13.0"
           registry-url: "https://registry.npmjs.org"
@@ -149,7 +149,7 @@ jobs:
         run: npm install --global --ignore-scripts --registry=https://registry.npmjs.org/ npm@12.2.2
 
       - name: Install wasm-tools
-        uses: taiki-e/install-action@v2.90.6
+        uses: taiki-e/install-action@v2.90.13
         with:
           tool: wasm-tools@1.263.0
 
@@ -233,7 +233,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: "26.13.0"
           registry-url: "https://registry.npmjs.org"

@@ -1,6 +1,12 @@
 # Changelog
 
-## 0.3.5 - Unreleased
+## 0.3.6 - Unreleased
+
+- Align `frontmatter` delimiter and body nodes with strict same-indentation fence rules and update portable, Neovim, Helix, and Zed editor queries.
+- Accept both Agentflow headers, mixed quoted and plain Flowchart labels, class shorthand before node metadata, and Mermaid 12.4.1 grammar/query updates.
+- Advance the pinned Tree-sitter CLI, Rust runtime, and Web runtime toolchain to `0.27.2` while retaining ABI 15 and the `cc >= 1.10.0` minimum.
+
+## 0.3.5 - 2026-11-22
 
 - Highlight node IDs that start with a dot, including `...`, in Flowchart, Swimlane, and Agentflow. Compact edges such as `.a-.->.b` in Flowchart keep the full operator highlighted.
 - Preserve literal ampersands in Flowchart node IDs and keep surrounding whitespace outside arrow and edge-label captures. Recognize compact arrows in additional endpoint and label forms.

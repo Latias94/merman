@@ -68,7 +68,7 @@ The same owner runs `testDebugUnitTest`, checks both AAR ABI slices with NDK `ll
 builds the external APK with uncompressed libraries, checks all its shared libraries, and invokes
 `zipalign -v -c -P 16 4`. Its API 35 `google_apis_ps16k` x86-64 emulator must report `16384` from
 `adb shell getconf PAGE_SIZE` before running JNI tests. This proves runtime execution on x86-64;
-ARM64 receives delivered ELF and APK checks, not an ARM64 device claim. NDK r30 and AGP 9.5.1
+ARM64 receives delivered ELF and APK checks, not an ARM64 device claim. NDK r30 and AGP 9.5.3
 are the current pinned owners of alignment defaults. Actual produced bytes are checked, rather
 than inferring compatibility from those versions. See the
 [Android 16 KB qualification procedure](https://developer.android.com/guide/practices/page-sizes).

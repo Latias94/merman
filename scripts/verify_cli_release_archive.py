@@ -512,6 +512,12 @@ def _release_capabilities_contract(
         "layout-shoal" in runtime_ids or "kanban" in diagram_families
     ):
         contract["layout_fit_width"] = True
+    if "layout-shoal" in runtime_ids:
+        contract["preview_layout_frame"] = {
+            "protocol_version": 1,
+            "max_bytes": 4 * 1024 * 1024,
+            "private_output": target is None or "windows" not in target,
+        }
     return contract
 
 

@@ -49,8 +49,8 @@ class GenerationTests(unittest.TestCase):
                 )
 
     def test_cli_version_is_exact(self) -> None:
-        validate_cli_version("tree-sitter 0.27.1")
-        with self.assertRaisesRegex(SystemExit, "expected tree-sitter 0.27.1"):
+        validate_cli_version("tree-sitter 0.27.2")
+        with self.assertRaisesRegex(SystemExit, "expected tree-sitter 0.27.2"):
             validate_cli_version("tree-sitter 0.26.12")
 
     def test_checked_in_parser_records_grammar_version(self) -> None:

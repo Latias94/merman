@@ -276,7 +276,7 @@ jobs:
           components: clippy
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2.90.6
+        uses: taiki-e/install-action@v2.90.13
         with:
           tool: nextest@0.9.151
 
@@ -427,7 +427,7 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2.90.6
+        uses: taiki-e/install-action@v2.90.13
         with:
           tool: nextest@0.9.151
 
@@ -474,7 +474,7 @@ jobs:
 
       - name: Setup Node for generated Mermaid artifacts
         if: matrix.parity
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: "26.13.0"
           cache: npm
@@ -626,7 +626,7 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2.90.6
+        uses: taiki-e/install-action@v2.90.13
         with:
           tool: nextest@0.9.151
 
@@ -732,7 +732,7 @@ jobs:
           fi
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2.90.6
+        uses: taiki-e/install-action@v2.90.13
         with:
           tool: nextest@0.9.151
 
@@ -924,7 +924,7 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2.90.6
+        uses: taiki-e/install-action@v2.90.13
         with:
           tool: nextest@0.9.151
 
@@ -984,7 +984,7 @@ jobs:
         run: |
           sudo apt-get update --error-on=any
           sudo apt-get install --no-install-recommends --yes libfontconfig1-dev lld pkg-config
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         with:
           node-version: "26.13.0"
           cache: npm
@@ -1097,7 +1097,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: "26.13.0"
           cache: npm
@@ -1129,7 +1129,7 @@ jobs:
 
       - name: Install pinned wasm-pack for real Node candidates
         if: matrix.candidate == 'node-wasm'
-        uses: taiki-e/install-action@v2.90.6
+        uses: taiki-e/install-action@v2.90.13
         with:
           tool: wasm-pack@0.15.1
 
@@ -1250,7 +1250,7 @@ jobs:
           cache-on-failure: false
 
       - name: Install wasm-tools
-        uses: taiki-e/install-action@v2.90.6
+        uses: taiki-e/install-action@v2.90.13
         with:
           tool: wasm-tools@1.263.0
 
@@ -1277,7 +1277,7 @@ jobs:
           "${typst_root}/typst" --version
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@v2.90.6
+        uses: taiki-e/install-action@v2.90.13
         with:
           tool: nextest@0.9.151
 
@@ -1349,7 +1349,7 @@ jobs:
           cache-on-failure: false
 
       - name: Install wasm-tools
-        uses: taiki-e/install-action@v2.90.6
+        uses: taiki-e/install-action@v2.90.13
         with:
           tool: wasm-tools@1.263.0
 

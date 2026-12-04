@@ -1,5 +1,5 @@
 [versions]
-android-gradle-plugin = "9.5.1"
+android-gradle-plugin = "9.5.3"
 dokka = "2.3.0"
 java = "27"
 ndk = "30.0.16248370"

@@ -28,8 +28,8 @@
     "tree-sitter": {
       "path": "repo-ref/tree-sitter",
       "url": "https://github.com/tree-sitter/tree-sitter.git",
-      "ref": "v0.27.1",
-      "commit": "10eb5ac119eec9cb4267a8e035066473983f5f3a"
+      "ref": "v0.27.2",
+      "commit": "3fb7be49145acfb07e33b61ed5689e2b6771b2e9"
     },
     "tree-sitter-templates": {
       "path": "repo-ref/tree-sitter-templates",
@@ -124,8 +124,8 @@
     "dompurify": {
       "path": "repo-ref/dompurify",
       "url": "https://github.com/cure53/DOMPurify.git",
-      "ref": "3.4.18",
-      "commit": "37abc335c6a0aad2ac4f9dce6bd256d40c17acc4"
+      "ref": "3.5.1",
+      "commit": "64db587148c15e3c7be227f360e0c6d2f139e536"
     },
     "sanitize-url": {
       "path": "repo-ref/sanitize-url-7.1.2",

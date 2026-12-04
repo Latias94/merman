@@ -7,8 +7,8 @@ It is generated from `docs/release/THIRD_PARTY_COMPONENTS.json`.
 
 Merman selects DOMPurify's Apache-2.0 option for generated sanitizer defaults; the exact upstream Apache-2.0 license file is preserved.
 
-- Version: `3.4.18`
-- Source: https://github.com/cure53/DOMPurify.git @ `37abc335c6a0aad2ac4f9dce6bd256d40c17acc4`
+- Version: `3.5.1`
+- Source: https://github.com/cure53/DOMPurify.git @ `64db587148c15e3c7be227f360e0c6d2f139e536`
 - Relationship: `generated`, `translated`
 - License: `(Apache-2.0 OR MPL-2.0)`
 - Legal file: `THIRD_PARTY_LICENSES/dompurify/LICENSE`
