@@ -852,7 +852,7 @@ fn compact_scene_serializes_only_typed_paint_and_escaped_text() {
         let shaft = children[5].first_element_child().unwrap();
         assert_eq!(marker.attribute("id"), Some("seq-main-scene-marker-0"));
         assert_eq!(marker.attribute("orient"), Some("auto-start-reverse"));
-        assert_eq!(shaft.attribute("d"), Some("M16 30 L80 30"));
+        assert_eq!(shaft.attribute("d"), Some("M16 30H80"));
         assert_eq!(shaft.attribute("stroke-dasharray"), Some("3 3"));
         assert_eq!(
             shaft.attribute("marker-end"),
@@ -937,16 +937,16 @@ fn compact_scene_emits_typed_contours_under_the_element_and_work_limits() {
     assert_eq!(ellipse.attribute("rx"), Some("4"));
     assert_eq!(ellipse.attribute("ry"), Some("2"));
     assert_eq!(polygon.attribute("points"), Some("1,-1 9,-1 5,3"));
-    assert_eq!(
-        path.attribute("d"),
-        Some("M0 0 Q4 2 8 0 A4 2 -32.5 0 1 0 0 Z")
-    );
+    assert_eq!(path.attribute("d"), Some("M0 0Q4 2 8 0A4 2-32.5 0 1 0 0Z"));
 
     let elements = parsed
         .descendants()
         .filter(roxmltree::Node::is_element)
         .count();
-    assert_eq!(meter.used(), elements + 2 + 3 + commands.len());
+    assert_eq!(
+        meter.used(),
+        elements + 2 + 3 + commands.len() + 3 * items.len()
+    );
     for (id, actual, limit_name) in [
         (
             ResourceLimitId::MaxSvgElements,
@@ -1116,7 +1116,7 @@ fn surface_overlays_reuse_the_shaft_window_and_preserve_both_marker_passes() {
             .count();
         let paths: Vec<_> = doc
             .descendants()
-            .filter(|node| node.has_tag_name("path") && node.attribute("d") == Some("M0 10 L40 10"))
+            .filter(|node| node.has_tag_name("path") && node.attribute("d") == Some("M0 10H40"))
             .collect();
         assert_eq!(paths.len(), 4);
         for pair in paths.as_chunks::<2>().0 {
@@ -1542,5 +1542,482 @@ fn compact_scene_observes_cancellation_before_validation_and_inside_a_path() {
         writer.path_open(&commands),
         Err(Error::Cancelled(error)) if error.phase == OperationPhase::Emit
     ));
-    assert_eq!(writer.out.as_str().matches('L').count(), 63);
+    assert_eq!(writer.out.as_str().matches(['L', 'H']).count(), 63);
+}
+
+fn compact_group<'a>(items: &'a [SceneItem<'a>]) -> SceneGroup<'a> {
+    SceneGroup {
+        id: None,
+        role: SceneRole::Edge,
+        effects: None,
+        interaction: None,
+        items,
+    }
+}
+
+fn compact_test_svg(scene: &PaintScene<'_>) -> String {
+    write_svg(
+        scene,
+        scope(),
+        &OperationWorkMeter::new(RenderResourcePolicy::default()),
+    )
+    .unwrap()
+}
+
+#[test]
+fn compact_scene_hoists_typography_but_keeps_baselines_on_text() {
+    let families = [SceneFontFamily::Named("A & B")];
+    let style = SceneTextStyle {
+        families: &families,
+        size: 16.0,
+        weight: Some(600),
+        style: FontStyle::Italic,
+        fill: INK,
+    };
+    let runs = [
+        SceneTextRun {
+            text: "one",
+            position: [10.0, 15.0],
+            dy: 0.0,
+        },
+        SceneTextRun {
+            text: "two",
+            position: [10.0, 30.0],
+            dy: 0.0,
+        },
+    ];
+    let multiline = SceneTextRuns {
+        runs: &runs,
+        anchor: SceneTextAnchor::Middle,
+        baseline: SceneTextBaseline::Central,
+        style,
+        text_length: None,
+        reserved_bounds: None,
+    };
+    let items = [
+        SceneItem::TextRuns(multiline),
+        SceneItem::TextRuns(SceneTextRuns {
+            baseline: SceneTextBaseline::Middle,
+            ..multiline
+        }),
+        SceneItem::Text(SceneText {
+            text: "three",
+            position: [10.0, 45.0],
+            dy: 0.0,
+            anchor: SceneTextAnchor::End,
+            baseline: SceneTextBaseline::Alphabetic,
+            style: SceneTextStyle {
+                families: &[SceneFontFamily::Generic(GenericFontFamily::Monospace)],
+                size: 12.5,
+                weight: Some(400),
+                style: FontStyle::Normal,
+                fill: CANVAS,
+            },
+            reserved_bounds: None,
+        }),
+    ];
+    let svg = compact_test_svg(&scene(&[], &[compact_group(&items)]));
+    let xml = roxmltree::Document::parse(&svg).unwrap();
+    let group = xml.root_element().last_element_child().unwrap();
+    let [central, middle, alphabetic] = group
+        .children()
+        .filter(roxmltree::Node::is_element)
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap();
+    for (attribute, shared, override_value) in [
+        ("font-family", r#""A & B""#, "monospace"),
+        ("font-size", "16px", "12.5px"),
+        ("font-style", "italic", "normal"),
+        ("font-weight", "600", "400"),
+        ("text-anchor", "middle", "end"),
+        ("fill", "#0E2037", "#FAFAFF"),
+    ] {
+        assert_eq!(group.attribute(attribute), Some(shared));
+        assert_eq!(central.attribute(attribute), None);
+        assert_eq!(middle.attribute(attribute), None);
+        assert_eq!(alphabetic.attribute(attribute), Some(override_value));
+    }
+    for attribute in ["dominant-baseline", "alignment-baseline"] {
+        assert_eq!(group.attribute(attribute), None);
+        assert_eq!(central.attribute(attribute), Some("central"));
+        assert_eq!(middle.attribute(attribute), Some("middle"));
+        assert_eq!(alphabetic.attribute(attribute), Some("alphabetic"));
+        assert!(
+            central
+                .children()
+                .all(|span| span.has_tag_name("tspan") && span.attribute(attribute).is_none())
+        );
+    }
+    assert_eq!(alphabetic.attribute("fill-opacity"), Some("0.5"));
+
+    let SceneItem::Text(mut last) = items[2] else {
+        unreachable!();
+    };
+    last.style.weight = None;
+    let items = [items[0], items[1], SceneItem::Text(last)];
+    let svg = compact_test_svg(&scene(&[], &[compact_group(&items)]));
+    let xml = roxmltree::Document::parse(&svg).unwrap();
+    let group = xml.root_element().last_element_child().unwrap();
+    assert_eq!(group.attribute("font-weight"), None);
+    assert_eq!(
+        group
+            .first_element_child()
+            .unwrap()
+            .attribute("font-weight"),
+        Some("600")
+    );
+    assert_eq!(
+        group.last_element_child().unwrap().attribute("font-weight"),
+        None
+    );
+}
+
+#[test]
+fn compact_scene_hoists_markers_only_for_pure_identically_marked_paths() {
+    with_sequence_paint(|original| {
+        let SceneItem::Path(mut path) = original.groups[2].items[0] else {
+            unreachable!();
+        };
+        path.paint.stroke = Some(SceneStroke::new(INK, 1.5));
+        path.start_marker = path.end_marker;
+        let marked = SceneItem::Path(path);
+        let pure = [marked, marked, marked];
+        let rect = original.groups[0].items[0];
+        let unmarked = SceneItem::Path(ScenePath {
+            start_marker: None,
+            end_marker: None,
+            ..path
+        });
+        let windowed = SceneItem::WindowedPath {
+            path,
+            window: SceneClipWindow {
+                frame: kurbo::Rect::new(0.0, 0.0, 80.0, 60.0),
+                cutouts: &[kurbo::Rect::new(25.0, 25.0, 37.0, 35.0)],
+                circle_cutouts: &[],
+                separate_markers: true,
+            },
+        };
+        let with_rect = [marked, marked, rect];
+        let with_unmarked = [marked, marked, unmarked];
+        let with_window = [marked, marked, windowed];
+        for (items, should_hoist) in [
+            (&pure, true),
+            (&with_rect, false),
+            (&with_unmarked, false),
+            (&with_window, false),
+        ] {
+            let group = compact_group(items);
+            let svg = compact_test_svg(&scene(original.markers, &[group]));
+            let xml = roxmltree::Document::parse(&svg).unwrap();
+            let group = xml.root_element().last_element_child().unwrap();
+            let first = group.first_element_child().unwrap();
+            for attribute in ["marker-start", "marker-end"] {
+                let marker = Some("url(#seq-main-scene-marker-0)");
+                assert_eq!(
+                    group.attribute(attribute),
+                    if should_hoist { marker } else { None }
+                );
+                assert_eq!(
+                    first.attribute(attribute),
+                    if should_hoist { None } else { marker }
+                );
+            }
+            if should_hoist {
+                assert_eq!(group.attribute("fill"), Some("none"));
+                assert_eq!(group.attribute("stroke"), Some("#0E2037"));
+                assert_eq!(group.attribute("stroke-width"), Some("1.5"));
+                assert!(group.children().all(|child| child.attributes().len() == 1
+                    && child.attribute("d") == Some("M16 30H80")));
+            }
+        }
+
+        let group = compact_group(&pure);
+        let svg = write_svg_with_edge_layers(
+            &scene(original.markers, &[group]),
+            scope(),
+            &OperationWorkMeter::new(RenderResourcePolicy::default()),
+            SceneEdgeLayers {
+                clips: &[Some(SceneSurfaceClip {
+                    bounds: VIEW_BOX,
+                    radius: 0.0,
+                })],
+                paths: &[
+                    &[],
+                    &[SceneEdgeLayer {
+                        clip: 0,
+                        color: CANVAS,
+                        start_marker: None,
+                        end_marker: None,
+                    }],
+                    &[],
+                ],
+            },
+        )
+        .unwrap();
+        let xml = roxmltree::Document::parse(&svg).unwrap();
+        let group = xml.root_element().last_element_child().unwrap();
+        assert_eq!(group.attribute("marker-end"), None);
+        let overlay = group
+            .children()
+            .find(|child| child.has_tag_name("g"))
+            .unwrap();
+        assert_eq!(
+            overlay
+                .first_element_child()
+                .unwrap()
+                .attribute("marker-end"),
+            None
+        );
+        assert_eq!(
+            overlay.first_element_child().unwrap().attribute("stroke"),
+            Some("#FAFAFF")
+        );
+    });
+}
+
+#[test]
+fn compact_scene_overrides_inherited_paint_and_preserves_marker_width() {
+    with_sequence_paint(|original| {
+        let SceneItem::Path(path) = original.groups[2].items[0] else {
+            unreachable!();
+        };
+        let translucent = ScenePath {
+            paint: ScenePaint {
+                fill: Some(CANVAS),
+                stroke: Some(SceneStroke::new(CANVAS, 2.0)),
+            },
+            ..path
+        };
+        let opaque = ScenePath {
+            paint: ScenePaint {
+                fill: Some(SceneColor {
+                    alpha: 1.0,
+                    ..CANVAS
+                }),
+                stroke: Some(SceneStroke::new(
+                    SceneColor {
+                        alpha: 1.0,
+                        ..CANVAS
+                    },
+                    2.0,
+                )),
+            },
+            ..path
+        };
+        let unpainted = ScenePath {
+            paint: ScenePaint {
+                fill: None,
+                stroke: None,
+            },
+            ..path
+        };
+        let items = [translucent, opaque, unpainted, translucent, translucent].map(SceneItem::Path);
+        let svg = compact_test_svg(&scene(original.markers, &[compact_group(&items)]));
+        let xml = roxmltree::Document::parse(&svg).unwrap();
+        let group = xml.root_element().last_element_child().unwrap();
+        assert_eq!(group.attribute("fill"), Some("#FAFAFF"));
+        assert_eq!(group.attribute("stroke"), Some("#FAFAFF"));
+        assert_eq!(group.attribute("stroke-width"), Some("2"));
+        assert_eq!(group.attribute("fill-opacity"), None);
+        assert_eq!(group.attribute("stroke-opacity"), None);
+        let children: Vec<_> = group.children().collect();
+        for (attribute, opacity) in [("fill", "fill-opacity"), ("stroke", "stroke-opacity")] {
+            assert_eq!(children[0].attribute(opacity), Some("0.5"));
+            assert_eq!(children[1].attribute(opacity), None);
+            assert_eq!(children[2].attribute(attribute), Some("none"));
+        }
+        assert_eq!(children[2].attribute("stroke-width"), Some("1"));
+    });
+}
+
+#[test]
+fn compact_scene_marker_and_clip_ids_are_document_scoped() {
+    with_compound_marker_scene(true, |scene, layers| {
+        let svg = |id| {
+            write_svg_with_edge_layers(
+                scene,
+                SvgId::new(id).unwrap(),
+                &OperationWorkMeter::new(RenderResourcePolicy::default()),
+                layers,
+            )
+            .unwrap()
+        };
+        let document = format!("<page>{}{}</page>", svg("diagram-a"), svg("diagram-b"));
+        let xml = roxmltree::Document::parse(&document).unwrap();
+        let mut ids = std::collections::HashSet::new();
+        for svg in xml.root_element().children() {
+            let root = svg.attribute("id").unwrap();
+            let prefix = format!("{root}-");
+            let elements = svg.descendants().filter(roxmltree::Node::is_element);
+            for id in elements.clone().filter_map(|node| node.attribute("id")) {
+                assert!(ids.insert(id), "duplicate id {id}");
+            }
+            for (attribute, tag) in [
+                ("marker-start", "marker"),
+                ("marker-end", "marker"),
+                ("clip-path", "clipPath"),
+                ("mask", "mask"),
+            ] {
+                let mut found = false;
+                for reference in elements
+                    .clone()
+                    .filter_map(|node| node.attribute(attribute))
+                {
+                    let id = reference
+                        .strip_prefix("url(#")
+                        .unwrap()
+                        .strip_suffix(')')
+                        .unwrap();
+                    assert!(id.starts_with(&prefix));
+                    assert!(
+                        elements
+                            .clone()
+                            .any(|node| node.has_tag_name(tag) && node.attribute("id") == Some(id))
+                    );
+                    found = true;
+                }
+                assert!(found, "missing {attribute}");
+            }
+        }
+    });
+}
+
+#[test]
+fn compact_scene_path_shorthand_preserves_geometry_and_exact_decimals() {
+    use ScenePathCommand::*;
+    let commands = [
+        MoveTo([2.0, -3.0]),
+        LineTo([5.0, -3.0]),
+        LineTo([5.0, -6.0]),
+        QuadTo {
+            control: [-7.0, 9.0],
+            end: [8.0, -6.0],
+        },
+        LineTo([9.0, -6.0]),
+        CubicTo {
+            control1: [10.0, -1.0],
+            control2: [-2.0, -3.0],
+            end: [-4.0, 10.0],
+        },
+        LineTo([-4.0, 8.0]),
+        ArcTo {
+            radii: [12.0, 8.0],
+            x_axis_rotation_deg: -30.0,
+            large_arc: false,
+            clockwise: true,
+            end: [-8.0, -9.0],
+        },
+        LineTo([-9.0, -9.0]),
+        Close,
+        LineTo([0.0, -3.0]),
+        MoveTo([1.25, -0.000_000_001]),
+        LineTo([1.234_567_890_123_45, -0.000_000_001]),
+    ];
+    let path = SceneItem::Path(ScenePath {
+        commands: &commands,
+        paint: ScenePaint {
+            fill: None,
+            stroke: None,
+        },
+        start_marker: None,
+        end_marker: None,
+    });
+    let svg = compact_test_svg(&scene(&[], &[compact_group(&[path])]));
+    let xml = roxmltree::Document::parse(&svg).unwrap();
+    let data = xml
+        .descendants()
+        .find_map(|node| node.attribute("d"))
+        .unwrap();
+    assert_eq!(
+        data,
+        "M2-3H5V-6Q-7 9 8-6H9C10-1-2-3-4 10V8A12 8-30 0 1-8-9H-9ZH0M1.25 0H1.23456789012345"
+    );
+    let original = "M2 -3 L5 -3 L5 -6 Q-7 9 8 -6 L9 -6 C10 -1 -2 -3 -4 10 L-4 8 A12 8 -30 0 1 -8 -9 L-9 -9 Z L0 -3 M1.25 0 L1.23456789012345 0";
+    assert_eq!(
+        kurbo::BezPath::from_svg(data).unwrap(),
+        kurbo::BezPath::from_svg(original).unwrap()
+    );
+}
+
+#[test]
+fn compact_scene_shrinks_a_500_node_chain_without_changing_element_order() {
+    with_sequence_paint(|original| {
+        let [SceneItem::Rect(rect), SceneItem::Text(label)] = original.groups[0].items else {
+            unreachable!();
+        };
+        let nodes: Vec<_> = (0..500)
+            .flat_map(|index| {
+                let x = f64::from(index) * 40.0;
+                [
+                    SceneItem::Rect(SceneRect {
+                        bounds: SceneBox { x, ..rect.bounds },
+                        ..*rect
+                    }),
+                    SceneItem::Text(SceneText {
+                        text: "Node",
+                        position: [x + 16.0, 8.0],
+                        ..*label
+                    }),
+                ]
+            })
+            .collect();
+        let commands: Vec<_> = (0..499)
+            .map(|index| {
+                let x = f64::from(index) * 40.0;
+                [
+                    ScenePathCommand::MoveTo([x + 32.0, 8.0]),
+                    ScenePathCommand::LineTo([x + 40.0, 8.0]),
+                ]
+            })
+            .collect();
+        let edges: Vec<_> = commands
+            .iter()
+            .map(|commands| {
+                SceneItem::Path(ScenePath {
+                    commands,
+                    paint: ScenePaint {
+                        fill: None,
+                        stroke: Some(SceneStroke::new(INK, 1.5)),
+                    },
+                    start_marker: None,
+                    end_marker: Some(SceneMarkerRef(0)),
+                })
+            })
+            .collect();
+        let groups = [
+            compact_group(&edges),
+            SceneGroup {
+                role: SceneRole::Node,
+                ..compact_group(&nodes)
+            },
+        ];
+        let mut scene = scene(original.markers, &groups);
+        scene.viewport.view_box.width = 20_000.0;
+        scene.viewport.width = scene.viewport.view_box.width;
+        let svg = compact_test_svg(&scene);
+        assert!(svg.len() < 125_000, "{} bytes", svg.len());
+        let xml = roxmltree::Document::parse(&svg).unwrap();
+        let nodes = xml.root_element().last_element_child().unwrap();
+        let edges = nodes.prev_sibling_element().unwrap();
+        assert_eq!(edges.children().count(), 499);
+        assert!(
+            edges
+                .children()
+                .all(|path| path.has_tag_name("path") && path.attributes().len() == 1)
+        );
+        assert_eq!(nodes.children().count(), 1000);
+        assert!(
+            nodes
+                .children()
+                .enumerate()
+                .all(
+                    |(index, node)| node.has_tag_name(if index.is_multiple_of(2) {
+                        "rect"
+                    } else {
+                        "text"
+                    })
+                )
+        );
+    });
 }
