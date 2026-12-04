@@ -1,5 +1,7 @@
 # Shoal
 
+[![Crates.io](https://img.shields.io/crates/v/merman-layout-shoal.svg)](https://crates.io/crates/merman-layout-shoal) [![Documentation](https://docs.rs/merman-layout-shoal/badge.svg)](https://docs.rs/merman-layout-shoal) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 `merman-layout-shoal` is an experimental Rust layout engine for measured directed multigraphs. It accepts nested groups, cycles, self-loops, parallel edges, disconnected components, port hints, and middle or terminal labels. It returns rectangles, edge paths, label anchors and the drawing extent in any of four directions. The crate uses the Rust standard library.
 
 ```rust
@@ -21,7 +23,7 @@ assert_eq!(drawing.edges[0].points[0].x, source.x + source.width);
 assert_eq!(result.stats.components, 1);
 ```
 
-Run the example to inspect the box contacts and the label of an edge spanning three stages. [Example source](examples/measured_dag.rs)
+Run the example to inspect the box contacts and the label of an edge spanning three stages. [Example source](https://github.com/Latias94/merman/blob/main/crates/merman-layout-shoal/examples/measured_dag.rs)
 
 ```console
 cargo run -p merman-layout-shoal --example measured_dag

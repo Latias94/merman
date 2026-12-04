@@ -1,5 +1,7 @@
 # Merman for browsers
 
+[![@mermanjs/web on npm](https://img.shields.io/npm/v/%40mermanjs%2Fweb.svg?label=%40mermanjs%2Fweb)](https://www.npmjs.com/package/@mermanjs/web) [![@mermanjs/web-render on npm](https://img.shields.io/npm/v/%40mermanjs%2Fweb-render.svg?label=%40mermanjs%2Fweb-render)](https://www.npmjs.com/package/@mermanjs/web-render) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 Use Merman's Rust parser, renderers, analysis, and editor APIs in a browser through WebAssembly.
 
 This guide documents `0.11.0`. Check the [host installation guide](../../docs/release/PREBUILT_PRODUCTS.md#published-versions) for verified versions and channel availability. See the [current changelog](../../CHANGELOG.md) for changes and upgrade actions.

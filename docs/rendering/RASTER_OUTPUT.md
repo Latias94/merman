@@ -1,25 +1,23 @@
-# SVG, PNG, JPEG, and PDF Output
+# SVG, Outlined SVG, PNG, JPEG, and PDF Output
 
-> [!NOTE]
-> This guide documents the current `main` branch. The `RenderedDocument` and target-admission APIs
-> were introduced after the published `0.8.0-alpha.5` tag. Use matching Git revisions while trying
-> these examples, or consult the tagged documentation for a published release.
+Merman exposes five graphical output contracts from the same headless render operation. SVG is the
+pure vector path. Outlined SVG (`outlined-svg`) converts glyphs to vector `<path>` outlines (or
+embedded bitmap strikes for color emoji) so viewers do not need the source fonts installed. PNG and
+JPEG allocate a final pixel buffer. PDF keeps ordinary SVG geometry as vector content and
+rasterizes only operations such as filters that require a bitmap.
 
-Merman exposes four output contracts from the same headless render operation. SVG is the pure
-vector path. PNG and JPEG allocate a final pixel buffer. PDF keeps ordinary SVG geometry as vector
-content and rasterizes only operations such as filters that require a bitmap.
-
-PNG/JPEG and PDF export start from the explicit `SvgPipeline::resvg_safe()` contract. Callers can
-also request that contract for SVG output. The pipeline converts common `<foreignObject>` labels
-into SVG `<text>` fallbacks, removes the original HTML, strips active SVG content and unsupported
-CSS, and returns a sealed `ResvgCompatibleSvg` artifact. The default Mermaid-parity SVG path
-remains unchanged.
+Outlined SVG, PNG/JPEG, and PDF export all start from the explicit `SvgPipeline::resvg_safe()`
+contract. Callers can also request that contract for SVG output. The pipeline converts common
+`<foreignObject>` labels into SVG `<text>` fallbacks, removes the original HTML, strips active SVG
+content and unsupported CSS, and returns a sealed `ResvgCompatibleSvg` artifact. The default
+Mermaid-parity SVG path remains unchanged.
 
 ## Output and resource contracts
 
 | Output | Sizing policy | Default resource boundary |
 | --- | --- | --- |
 | SVG | Preserves the computed vector `viewBox` and root dimensions. | No global width or height cap. Source, layout, label, and SVG-byte budgets still apply. |
+| Outlined SVG | Preserves responsive `viewBox`, validated root ID, and title/description metadata; labels are converted to non-selectable paths. | Shares `resvg-safe`, native-font, embedded-image, and recursive-backend depth limits; no final pixmap budget. |
 | PNG/JPEG | Derives a pixel size from the SVG, optional fit box, and scale. | `RasterOptions` limits each side to 4096 pixels and the image to 16,777,216 pixels before allocation. |
 | PDF | Uses `PdfOptions` and a vector page policy independent of `RasterOptions`. | No page-pixel budget. Localized filter bitmaps and embedded raster images have separate budgets. |
 
@@ -35,11 +33,13 @@ stack. Raw parity SVG does not enter this recursive backend and is not subject t
 
 ### Host fonts and embedded images
 
-On the development line, codec selection (`png`, `jpeg`, `pdf`) and host discovery
-(`system-fonts`) are independent Cargo features. A codec without a retained font
-catalog, an explicit native font context, or compiled and authorized system discovery
-returns `FontSourceUnavailable`; it does not silently paint missing text. The
-`release/0.9.x` line preserves the published native codec features' implicit discovery.
+Export codec selection (`outlined-svg`, `png`, `jpeg`, `pdf`) and host font discovery
+(`system-fonts`) are independent Cargo features. A codec without a retained font catalog, an
+explicit native font context, or compiled and authorized system discovery returns
+`FontSourceUnavailable`; it does not silently paint missing text. Official CLI and default source
+CLI builds enable `platform-system-font-default`, which queries installed OS fonts on demand
+(DirectWrite on Windows, Core Text on macOS, Fontconfig on Linux) instead of scanning every font
+directory upfront.
 
 `NativeFontContext::from_font_bytes(...)` admits a bounded caller-owned set without
 filesystem discovery. `with_strict_glyph_coverage(true)` rejects missing coverage in
@@ -161,13 +161,15 @@ required.
 
 ## Library usage
 
-Enable the binary outputs the application uses (`png`, `jpeg`, and/or `pdf`) on the `merman`
-crate. PNG and JPEG share bitmap preparation. PDF has its own vector export path.
-The following Flowchart example exports PNG and PDF using system fonts.
+Enable the export outputs the application uses (`outlined-svg`, `png`, `jpeg`, and/or `pdf`) plus
+the required diagram and layout features on the `merman` crate. PNG and JPEG share bitmap
+preparation; PDF has its own vector export path; Outlined SVG shares the `merman-usvg` glyph-outline
+path (see [Outlined SVG](SVG_OUTPUT_PIPELINE.md#outlined-svg) for the full `render_outlined_svg_with`
+example). The following Flowchart example exports PNG and PDF using system fonts.
 
 ```toml
 [dependencies]
-merman = { version = "0.11.0", default-features = false, features = ["diagram-flowchart", "png", "pdf", "system-fonts"] }
+merman = { version = "0.11.0", default-features = false, features = ["diagram-flowchart", "layout-dagre", "png", "pdf", "system-fonts"] }
 ```
 
 ```rust
@@ -208,10 +210,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Use `prepare_png_export`, `prepare_jpeg_export`, or `prepare_pdf_export` when a scheduler must
-inspect the frozen allocation report before encoding. Calling `encode()` on the prepared value
-returns the same evidence-bearing `RasterOutput` or `PdfOutput` as the corresponding one-step
-`export_*` method.
+Use `prepare_png_export`, `prepare_jpeg_export`, `prepare_pdf_export`, or
+`prepare_outlined_svg_export` when a scheduler must inspect the frozen allocation report before
+encoding. Calling `encode()` on the prepared value returns the same evidence-bearing
+`RasterOutput`, `PdfOutput`, or `OutlinedSvgOutput` as the corresponding one-step `export_*` method.
 
 `RenderedDocument` freezes layout, terminal SVG resources, render evidence, and the standalone SVG
 admission once. Document completion does not enforce that SVG receipt; inspect
@@ -269,10 +271,13 @@ transitive SVG/raster implementation closure, so this is an API and direct-featu
 than a claim that a PDF-only binary contains no raster implementation at all. The artifact-profile
 closure checks record that residual explicitly.
 
-Use `prepare_raster` or `prepare_pdf` when a host needs to inspect frozen export evidence or reserve
-memory before encoding. `PreparedRaster::report_for_output` and `PreparedPdf::report` expose that
-evidence without reparsing the SVG. Their scheduling weights include the native recursive-backend
-worker stack in addition to output pixels, decoded images, and encoder overhead.
+Use `prepare_raster`, `prepare_pdf`, or `prepare_outlined_svg` when a host needs to inspect frozen
+export evidence or reserve memory before encoding. `PreparedRaster::report_for_output`,
+`PreparedPdf::report`, and `PreparedOutlinedSvg::report` expose that evidence without reparsing the
+SVG. Their scheduling weights include the native recursive-backend worker stack in addition to
+output pixels, decoded images, and encoder overhead. Low-level `merman-export` functions return `merman_export::ExportError`, whose backend error
+variants (`SvgParse(String)`, `PngEncode(String)`, `JpegEncode(String)`, `PdfConvert(String)`)
+carry sanitized diagnostic cause messages.
 
 ## Known gaps
 

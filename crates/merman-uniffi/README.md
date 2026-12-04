@@ -1,6 +1,6 @@
 # merman-uniffi
 
-[![Crates.io](https://img.shields.io/crates/v/merman-uniffi.svg)](https://crates.io/crates/merman-uniffi) [![Documentation](https://docs.rs/merman-uniffi/badge.svg)](https://docs.rs/merman-uniffi) [![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/Latias94/merman/blob/main/LICENSE-APACHE)
+[![Crates.io](https://img.shields.io/crates/v/merman-uniffi.svg)](https://crates.io/crates/merman-uniffi) [![Documentation](https://docs.rs/merman-uniffi/badge.svg)](https://docs.rs/merman-uniffi) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
 
 Generate high-level native bindings for Merman's headless Mermaid parser, analyzer, layout engine, and renderers with [UniFFI](https://mozilla.github.io/uniffi-rs/). This crate is the source of the published Python package and the Apple SwiftPM package; native hosts that need a stable language-neutral C boundary should use [`merman-ffi`](https://crates.io/crates/merman-ffi).
 
@@ -14,7 +14,7 @@ Most applications should not generate UniFFI bindings themselves:
 - Swift users consume the [Merman Apple package](https://github.com/Latias94/merman/tree/main/platforms/apple#readme).
 - Hosts that need a language-neutral ABI use [`merman-ffi`](https://crates.io/crates/merman-ffi).
 
-See the [host guide](../../docs/release/PREBUILT_PRODUCTS.md) for available wrapper versions and installation channels. Use this crate directly when maintaining one of those projections or building a new UniFFI host.
+See the [host guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md) for available wrapper versions and installation channels. Use this crate directly when maintaining one of those projections or building a new UniFFI host.
 
 ## Build A Binding Library
 
@@ -57,7 +57,7 @@ when SVG is absent and return a structured `svg` missing-capability error when c
 
 `MermanOperationRequestV4` and `execute()` are the transport-neutral path for every output. Named methods such as `render_svg()` and `render_png()` are convenience wrappers over that same descriptor-owned dispatch. Generic request options live in `MermanOperationRequestV4.options_json`; `execute()` has no parallel options argument. Set `MermanOperationRequestV4.control` to a `MermanOperationControl` when the host needs to cancel or deadline one operation. Construct the control with an optional relative `timeout_ms`, retain another reference, and call `cancel()` from a worker or callback thread; the request clones the shared control before synchronous execution and does not hold a registry lock while rendering. Cancellation is cooperative, so an opaque callback may finish before the next checkpoint. One-shot requests construct a fresh engine and may select `runtime_policy`. Reusable request options deeply merge over the construction baseline without mutating it and cannot change its constructor-owned runtime policy. The package uses the same versioned options as the C ABI. Diagnostics remain schema `1` and parser facts use schema `3`, independently of UniFFI binding API `8`; other facts versions are rejected at the boundary, the removed TextScan shape is not retained, and the Flowchart-only rich graph is no longer part of the facts payload.
 
-Facts schema `3` requires per-diagram `appearance` evidence with `known` or `unknown` state. Known declarations carry exact source spans and provenance; they are distinct from render metadata. See the [source appearance migration](../../docs/release/UNRELEASED_CONTRACT_VERSIONS.md#source-appearance-and-render-evidence-follow-up).
+Facts schema `3` requires per-diagram `appearance` evidence with `known` or `unknown` state. Known declarations carry exact source spans and provenance; they are distinct from render metadata. See the [source appearance migration](https://github.com/Latias94/merman/blob/main/docs/release/UNRELEASED_CONTRACT_VERSIONS.md#source-appearance-and-render-evidence-follow-up).
 
 Merman `0.10.0` uses facts schema `3`; published `0.10.0-alpha.1` retains facts schema `2`. Regenerate wrappers from the exact native library for the selected release and ship them together.
 
@@ -123,7 +123,7 @@ The one-shot and reusable `execute()` methods expose `export-theme-preset` and `
 Pass `expand: true` to include `expanded_document`. A successful response includes
 `contrast_grade` and `contrast_rows`, and includes `fixed_document` when `auto_fix_contrast`
 changes the document. The API 8 records continue to carry these JSON payloads.
-[Options JSON](../../docs/bindings/OPTIONS_JSON.md#diagram-theme) · [Theme guide](../../docs/rendering/custom-diagram-themes.md)
+[Options JSON](https://github.com/Latias94/merman/blob/main/docs/bindings/OPTIONS_JSON.md#diagram-theme) · [Theme guide](https://github.com/Latias94/merman/blob/main/docs/rendering/custom-diagram-themes.md)
 
 ## Text Measurement Ownership
 

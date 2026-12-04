@@ -23,7 +23,9 @@ terminal themes, and public options.
 | Usecase | [Roles, boundaries, relationships, and ordered JSON tables](USECASE_SUPPORT.md) |
 | ZenUML | [Family-owned lifelines, nested controls, and complete reading records](ZENUML_SUPPORT.md) |
 
-Class and ER keep their [joint capability matrix](../ASCII_CLASS_ER_CAPABILITY_MATRIX.md).
+Class and ER share the unified graph engine documented in the [support matrix](../ASCII_SUPPORT_MATRIX.md)
+(the historical [joint capability matrix (`v0.11.0`)](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_CLASS_ER_CAPABILITY_MATRIX.md)
+is preserved in Git history).
 Packet, XYChart, and structured-text families are described by the shared support matrix and
 the crate's public API documentation.
 
@@ -34,9 +36,8 @@ the crate's public API documentation.
 | Compare terminal references and understand intentional differences | [Reference comparison](ASCII_REFERENCE_COMPARISON.md) |
 | Find current implementation gaps and acceptance conditions | [Gap registry](ASCII_GAP_REGISTRY.md) |
 | Check resource, cancellation, and panic boundaries | [Resource audit](../ASCII_RESOURCE_AND_PANIC_AUDIT.md) |
-| Check family admission and width evidence | [Admission report](../ASCII_PHASE_GATE_REPORT.md) |
-| Reproduce the immutable copied-fixture boundary | [V1 coverage contract](V1_MERMAID_ASCII_COVERAGE.md) |
-| Interpret later reference-fixture discoveries | [Moving-reference manifest](ASCII_MOVING_REFERENCE_MANIFEST.md) |
+| Check historical family admission and width evidence (`v0.11.0`) | [Archived admission report](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_PHASE_GATE_REPORT.md) |
+| Reproduce the historical copied-fixture / moving-reference manifests (`v0.11.0`) | [V1 coverage](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ascii/V1_MERMAID_ASCII_COVERAGE.md) and [moving-reference manifest](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ascii/ASCII_MOVING_REFERENCE_MANIFEST.md) |
 
 Detailed support and evidence documents live here. The crate retains its package README, legal
 notices, and fixture-local documentation and data. Runtime capability evidence points to these

@@ -1,5 +1,7 @@
 # merman-render-charts
 
+[![Crates.io](https://img.shields.io/crates/v/merman-render-charts.svg)](https://crates.io/crates/merman-render-charts) [![Documentation](https://docs.rs/merman-render-charts/badge.svg)](https://docs.rs/merman-render-charts) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 The `diagram-pie` feature provides preparation, typed layout, theme binding, and complete SVG
 emission for Pie diagrams. `merman-render` supplies the operation's text measurer and viewport
 context and applies the terminal SVG policies.

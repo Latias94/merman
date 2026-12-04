@@ -98,6 +98,6 @@ The [adapter](../../../crates/merman-ascii-structured/src/git_graph.rs),
 [records](../../../crates/merman-ascii/src/output/git_graph.rs) own this contract.
 [Parser-backed tests](../../../crates/merman-ascii/tests/git_graph_tracks.rs) trace rendered
 connections backwards along time, treating crossings independently, and compare the reachable
-parents against the typed model. The [admission report](../ASCII_PHASE_GATE_REPORT.md#gitgraph-branch-track-admission)
+parents against the typed model. The [admission report](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_PHASE_GATE_REPORT.md#gitgraph-branch-track-admission)
 records the representative widths and tradeoffs. `repo-ref/mermaid-ascii` has no GitGraph
 implementation or accepted byte oracle. No Grok or Codex renderer code was consulted.

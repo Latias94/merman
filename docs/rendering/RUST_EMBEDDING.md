@@ -19,7 +19,7 @@ The [0.10 prepared-rendering migration](../migrations/render-reuse-host-integrat
 | SVG viewed without the original fonts | `render_outlined_svg` | `outlined-svg` and [native fonts](#native-export-fonts) |
 | Fixed markup or SVG for resvg/usvg | `render_svg_with` using static generation for fixed markup or `SvgPipeline::resvg_safe()` for resvg | `svg` |
 | Image file or vector PDF | `render_png`, `render_jpeg`, or `render_pdf` | `png`, `jpeg`, or `pdf` and [native fonts](#native-export-fonts) |
-| Canvas or GPU painter | `render_draw_list` or `render_draw_list_json` for admitted Flowchart and Sequence diagrams | `native-compact` |
+| Canvas or GPU painter | `render_draw_list` or `render_draw_list_json` for admitted Flowchart, Sequence, Class, State, and ER diagrams ([DrawList v1 guide](DRAW_LIST.md)) | `native-compact` |
 | Terminal or plain-text log | `render_ascii` with ASCII or Unicode options | `ascii` |
 
 The facade takes Mermaid source as `&str`. To reuse parsed source, see
@@ -297,7 +297,9 @@ for source reuse and independent operation control.
 
 ## Example: an editor with a family allowlist
 
-The reviewed Zed reference snapshot pins `0.8.0-alpha.5` and selects `svg, layout-cytoscape` with defaults disabled. Updating that declaration alone compiles on alpha.7, but strict parsing fails because no built-in family is selected. Add `all-diagrams` to preserve the former language surface, or select the families from the host's own allowlist:
+Applications that want to embed a bounded subset of diagram families without pulling in ELK or
+math can disable default features and list only the allowed `diagram-*` selectors alongside `svg`
+and the required layout engines:
 
 ```toml
 merman = { path = "../merman/crates/merman", default-features = false, features = [
@@ -309,21 +311,17 @@ merman = { path = "../merman/crates/merman", default-features = false, features 
 ] }
 ```
 
-These 13 logical families cover that reference snapshot's allowlist; `graph`, State header variants, and `xychart-beta` use the selector of their owning family. The all-family recipe retains parser availability beyond that allowlist; the subset recipe deliberately rejects other languages. Neither declaration adds ELK or math. Review newly accepted languages separately if the host later expands its allowlist.
-
-Migrate the alpha.5 API as well: move `with_site_config` to `MermaidEngine` with a
-`SourcePresentationConfig`, install it through `Renderer::with_presentation_engine`, move
-`with_diagram_id` to the SVG request, remove `with_vendored_text_measurer`, and replace
-`render_svg_with_pipeline_sync` with the operation above. Keep the host's theme configuration,
-readability policy, and output checks. The independent feature consumer exercises all 13 families
-through the resvg-safe pipeline; it does not replace Zed's GPUI, final font, CSS, or raster
-integration tests.
+These 13 logical families cover a typical documentation/editor allowlist (`graph`, State header
+variants, and `xychart-beta` use the selector of their owning family). Replacing the explicit list
+with `all-diagrams` retains every built-in parser; keeping a subset deliberately rejects other
+languages with a structured unsupported-diagram error. Neither declaration adds ELK or math. Add
+`layout-shoal` if the host also wants the pure-Rust [Shoal layout engine](SHOAL_LAYOUT.md).
 
 Parser-backed editor and analysis defaults use `SemanticParser` and do not evaluate visual
-themes. They no longer report visual theme color or theme-evaluation-limit diagnostics by
-default. Enabling presentation or compatibility JSON does not change that default. Hosts that
-need visual-theme validation must request full presentation explicitly; a successful editor
-snapshot does not establish that the graphical preview will succeed.
+themes. They do not report visual theme color or theme-evaluation-limit diagnostics by default,
+even when presentation or compatibility JSON is compiled. Hosts that need visual-theme validation
+must request full presentation explicitly; a successful editor snapshot does not establish that a
+graphical preview will succeed.
 
 ## Handle unavailable languages and backends
 
@@ -381,7 +379,7 @@ Mermaid 12 changes default layout, theme, and look. To request the earlier prese
 
 Default SVG measurement is deterministic and font-agnostic. For applications that measure in their display toolkit, `DeterministicTextMeasurer::with_width_callback(...)` accepts widths of complete candidate strings and lets Merman own wrapping. Use a host provider when measurement can fail. Test titles, multiline labels, Unicode and zoom in the final display stack. See the [monospace callback example](../../crates/merman/examples/render_svg_monospace.rs).
 
-The default runtime is deterministic. Enable and select native clock, time-zone, or random adapters only when the host needs them. In particular, date-dependent Gantt output should be tested with an explicit deterministic or native policy. Apply resource limits at the operation boundary and keep host scheduling, document versions, and retained caches in the host. See the [resource-policy host guide](../integrations/RESOURCE_POLICY.md), [host integration recipes](../../crates/merman/examples/README.md#host-integration-recipes) and [the symbol migration reference](../release/UNRELEASED_UPGRADE_GUIDE.md) for detailed replacements.
+The default runtime is deterministic. Enable and select native clock, time-zone, or random adapters only when the host needs them. In particular, date-dependent Gantt output should be tested with an explicit deterministic or native policy. Apply resource limits at the operation boundary and keep host scheduling, document versions, and retained caches in the host. See the [resource-policy host guide](../integrations/RESOURCE_POLICY.md) and [host integration recipes](../../crates/merman/examples/README.md#host-integration-recipes).
 
 ### Match standalone SVG labels to resvg fonts
 
@@ -445,4 +443,6 @@ fonttools varLib.instancer Recursive.ttf wght=700 -o Bold.ttf
 ```
 
 Even with a matching face, italic or overhanging glyphs can extend past their text advance.
-The source viewport still clips ink that crosses its boundary.
+ER, Class, State, and Usecase emit `overflow: visible` on positive-size HTML label viewports (and
+preserve that rule in `resvg-safe` nested SVG viewports) so fallback glyphs are not hard-clipped;
+other families clip ink that crosses their source viewport boundary.

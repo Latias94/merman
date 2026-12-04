@@ -91,3 +91,17 @@ To reuse an editable document across requests, call `ThemeCompiler::compile_json
 Use `themeCatalog()` to populate a theme picker in Web and Node. `exportThemePreset(id)` returns an editable document. `resolveTheme(document, options)` accepts an object or raw JSON and reports compilation notices or a document-relative diagnostic. The Playground theme workshop offers preset selection, color and form controls, JSON editing, contrast diagnostics, and preview.
 
 [Binding options](../bindings/OPTIONS_JSON.md#diagram-theme) · [Family support](diagram-theme-coverage.md) · [Rust example](../../crates/merman/examples/custom_diagram_theme.rs)
+
+## Design references and license
+
+Selected visual theme directions (including historical 0.10.0 gallery designs such as Brutalist,
+Spotless, Cyberpunk, and Ghibli, and Theme v2's `cyberpunk`) draw design inspiration from
+[Modern Mermaid by gotoailab](https://github.com/gotoailab/modern_mermaid) (snapshot commit
+[`a021cbce37fc0b07a9f4791c28e983101ea06f2d`](https://github.com/gotoailab/modern_mermaid/tree/a021cbce37fc0b07a9f4791c28e983101ea06f2d),
+MIT-licensed, copyright 2024 Modern Mermaid Team). Keep the
+[license notice](../../fixtures/themes/licenses/modern-mermaid-MIT.txt) and follow the
+[design-reference and font policy](../alignment/EXTERNAL_FIXTURES.md#design-references-and-fonts)
+when refreshing reference material. `cyberpunk` also draws palette contrast inspiration from
+[Cyberpunk 2077](https://www.cyberpunk.net/us/en/cyberpunk-2077) using original vector recipes and
+host fonts without game artwork, logos, or brand fonts. The historical 0.10.0 Theme v1 gallery is
+retained in Git history at tag [`v0.10.0`](https://github.com/Latias94/merman/blob/v0.10.0/docs/rendering/theme-gallery/README.md).

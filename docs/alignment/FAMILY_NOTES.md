@@ -1057,7 +1057,7 @@ Owners: [keyword scope tests](../../crates/merman-core/tests/state_keyword_scope
 [viewport and interaction tests](../../crates/merman-render/tests/state_viewport_interaction_test.rs),
 [controlled State ELK tests](../../crates/merman-render/tests/state_elk_layout_test.rs),
 [semantic-label admission](SEMANTIC_LABEL_PARITY.md), and
-[State SVG diagnostics](../rendering/STATE_DEBUG_SVG.md#parity-root-viewport-debugging).
+[State SVG diagnostics](../rendering/DEBUG_SVG.md#parity-root-viewport-debugging).
 
 ## Swimlane
 

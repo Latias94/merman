@@ -1,6 +1,6 @@
 # Merman For Flutter
 
-[![pub package](https://img.shields.io/pub/v/merman.svg)](https://pub.dev/packages/merman) [![License: MIT](https://img.shields.io/badge/license-MIT-yellow)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT) [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](https://github.com/Latias94/merman/blob/main/LICENSE-APACHE)
+[![pub package](https://img.shields.io/pub/v/merman.svg)](https://pub.dev/packages/merman) [![Dart >= 3.10](https://img.shields.io/badge/dart-%3E%3D3.10-59636e.svg)](https://dart.dev/) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
 
 Parse, analyze, lay out, and render Mermaid diagrams in Flutter or standalone Dart without a browser or JavaScript runtime. The package uses Merman's size-tagged native function table and Native Assets to bundle libraries for supported targets.
 

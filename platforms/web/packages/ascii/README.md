@@ -1,5 +1,7 @@
 # @mermanjs/web-ascii
 
+[![npm](https://img.shields.io/npm/v/%40mermanjs%2Fweb-ascii.svg)](https://www.npmjs.com/package/@mermanjs/web-ascii) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 Render supported Mermaid diagram families as ASCII or Unicode text in a browser.
 
 The current source uses Web transport API `12` and Options JSON schema `4`. Keep the facade, generated glue, and WASM at the same exact version and source revision. Check the [host installation guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md#published-versions) for verified versions and channel availability.

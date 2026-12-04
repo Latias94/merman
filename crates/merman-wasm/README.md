@@ -1,6 +1,6 @@
 # merman-wasm
 
-[![Crates.io](https://img.shields.io/crates/v/merman-wasm.svg)](https://crates.io/crates/merman-wasm) [![Documentation](https://docs.rs/merman-wasm/badge.svg)](https://docs.rs/merman-wasm)
+[![Crates.io](https://img.shields.io/crates/v/merman-wasm.svg)](https://crates.io/crates/merman-wasm) [![Documentation](https://docs.rs/merman-wasm/badge.svg)](https://docs.rs/merman-wasm) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
 
 The internal `wasm-bindgen` transport behind Merman's public browser packages.
 
@@ -10,7 +10,7 @@ It is browser-only. It is not a Node.js/SSR transport and is not the import-free
 
 ## Use The Public Packages
 
-See the [host guide](../../docs/release/PREBUILT_PRODUCTS.md) for available versions and the [browser package guide](https://github.com/Latias94/merman/tree/main/platforms/web#readme) for version-matched installation, initialization, and package selection. Use the same release version for the transport contract and npm package artifacts.
+See the [host guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md) for available versions and the [browser package guide](https://github.com/Latias94/merman/tree/main/platforms/web#readme) for version-matched installation, initialization, and package selection. Use the same release version for the transport contract and npm package artifacts.
 
 ## Transport Contract
 
@@ -24,7 +24,7 @@ Current source builds report the contracts below. Published `0.11.0` uses transp
 - runtime catalog schema `1`;
 - text-measurement protocol version `1`;
 - diagnostics payload schema `1`;
-- analysis-facts payload schema `3` (generic semantic facts and required per-diagram `appearance`, tagged `known` or `unknown`; the Flowchart-only rich graph remains removed). See the [source appearance migration](../../docs/release/UNRELEASED_CONTRACT_VERSIONS.md#source-appearance-and-render-evidence-follow-up).
+- analysis-facts payload schema `3` (generic semantic facts and required per-diagram `appearance`, tagged `known` or `unknown`; the Flowchart-only rich graph remains removed). See the [source appearance migration](https://github.com/Latias94/merman/blob/main/docs/release/UNRELEASED_CONTRACT_VERSIONS.md#source-appearance-and-render-evidence-follow-up).
 - theme catalog and editable documents at schema `2`, with `metadata.theme_outcome` for SVG results.
 
 These contracts are independently versioned. Native ABI numbers, Typst plugin ABI numbers, Mermaid diagram IDs, and JSON payload versions are not interchangeable.
@@ -62,7 +62,7 @@ source-relative diagnostics. The public Web wrapper builds this request from
 
 Use `theme: "studio"` in render options to select a default appearance, or wrap a preset ID or
 an editable document in a selector to request `light` or `dark`. Read `metadata.theme_outcome` for
-the result's rendering mode, appearance, and notices. [Browser theme guide](../../platforms/web/README.md#choose-a-preset-for-a-diagram)
+the result's rendering mode, appearance, and notices. [Browser theme guide](https://github.com/Latias94/merman/blob/main/platforms/web/README.md#choose-a-preset-for-a-diagram)
 
 ## Cooperative cancellation and deadlines
 

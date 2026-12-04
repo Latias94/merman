@@ -11,57 +11,24 @@ artifacts and their matching documentation.
 
 ## Release versions
 
-Merman `0.9.3` is the latest published patch on `0.9.0` and retains Mermaid `12.1.0`, parser `2.0.1`, and reference CLI
-`12.0.0` compatibility. See the [0.9.3 release notes](README.md#merman-093) for its selected fixes
-and the [0.8.0 to 0.9.0 upgrade guide](V080_TO_V090_UPGRADE_GUIDE.md) for the preceding API,
-command, and output changes.
+Published `0.11.0` uses Options JSON schema `3`, CLI contract `8`, Web transport `11`, Node
+transport `2`, Native C / Flutter ABI `3`, UniFFI API `8`, Android JNI `2`, and ASCII output
+schema `4`. Earlier `0.9.x` and `0.10.0` release baselines are retained in Git history at their
+corresponding tags (`v0.9.3`, `v0.10.0`, `v0.11.0`) and indexed in [Releases and upgrades](README.md).
 
-The `0.10.0-alpha.1` baseline selects Mermaid `12.2.0`, retaining parser `2.0.1` and reference CLI
-`12.0.0`. Its source and artifact admission are recorded in [ADR-0094](../adr/0094-mermaid-12-2-upstream-transition.md).
-This transition does not change package versions, feature ownership, or transport schemas.
+The current `main` source pins Mermaid `12.4.1` in the [upstream lock](../../tools/upstreams/REPOS.lock.json).
+See the [Mermaid 12.4 migration](../migrations/mermaid-12-4.md) and
+[Unreleased contract audit](UNRELEASED_CONTRACT_VERSIONS.md) for observable changes since `0.11.0`:
+Options JSON uses schema `4`, Theme v2 documents and catalogs use schema `2`, parser/editor facts
+use schema `3`, and ASCII output plans use schema `4`. Transport versions are independent: native C
+and Flutter use ABI `4`, Swift and Python use UniFFI API `8`, Android uses JNI transport `2`, WASI
+uses ABI `1`, Typst plugin uses ABI `4`, Web uses transport API `12`, Node uses transport API `3`,
+and CLI uses contract `9`. Build wrappers and runtime artifacts from the same revision.
+[Theme v2 guide](../rendering/custom-diagram-themes.md)
 
-The `0.10.0-alpha.2` release selects Mermaid `12.3.0`, parser `2.0.1`, reference CLI `12.2.0`,
-the exact ELK `0.12.1` behavior oracle, and Cytoscape `3.34.4`. Its shared source baseline is
-the immutable [`v0.10.0-alpha.2` tag](https://github.com/Latias94/merman/tree/v0.10.0-alpha.2).
-Published alpha.1 identities remain unchanged. See the
-[alpha.2 migration](../migrations/mermaid-12-3.md) for source and output changes, including
-the explicit static projection for animated Step edges. Individual channel availability is
-recorded in the [host guide](PREBUILT_PRODUCTS.md#published-versions).
-
-Published `0.10.0-alpha.1` uses Options JSON schema `3`, Web transport API `8`, analysis facts
-schema `2`, and theme execution evidence schema `1`. The `0.10.0-alpha.2` release retains Options
-JSON schema `3` and uses Web transport API `9`, analysis facts schema `3`, and theme execution
-evidence schema `2`. Both alpha releases provide prepared sources and mounted diagrams; their
-wrappers and artifacts must match the same contract versions. Shared release contracts do not
-establish availability on every channel. Use immutable `v0.9.3` and its matching documentation
-for the published maintenance APIs. See the
-[alpha.2 changelog](../../CHANGELOG.md#0100-alpha2---2026-11-06) for required migrations.
-
-Merman `0.10.0` refactors theme recipe and catalog schema `1` to support optional
-paired appearances. It uses Web transport API `10`, CLI contract `7`, and Options JSON schema `3`.
-See the [tagged theme guide](https://github.com/Latias94/merman/blob/v0.10.0/docs/rendering/custom-diagram-themes.md)
-for that release's document format and appearance selection.
-
-Published `0.11.0` SDKs use Options JSON schema `3`. The published C and Flutter libraries use
-native C ABI `3`. Consult the [published host guide](PREBUILT_PRODUCTS.md#published-versions)
-before choosing assets for that release.
-
-The current source pins Mermaid `12.4.1` in the [upstream lock](../../tools/upstreams/REPOS.lock.json).
-See the [Mermaid migration guide](../migrations/mermaid-12-4.md) for observable behavior changes.
-Options JSON uses schema `4`, Theme v2 documents and the theme catalog use schema `2`,
-parser/editor facts use schema `3`, and ASCII output plans use schema `4`. Transport versions
-are independent: native C and Flutter use ABI `4`, Swift and Python use UniFFI API `8`,
-Android uses JNI transport `2`, and WASI uses ABI `1`. Web transport API `12`, Node transport
-API `3`, and CLI contract `9` have their own version boundaries. Build wrappers and runtime
-artifacts from the same revision. [Theme v2 guide](../rendering/custom-diagram-themes.md)
-
-The alpha.2 release requires the independent `roughr-merman 0.12.6` and Tree-sitter Mermaid
-`0.3.3` releases. Both prerequisites were published and independently verified before their
-coupled workspace dependents; the [publication ledger](PUBLISH_ORDER.md#0100-alpha2-publication)
-records their Cargo, grammar npm, and standalone grammar delivery identities. Published alpha.1
-retains Roughr `0.12.5` and grammar `0.3.2`. Typst wrappers `0.5.0` and `0.4.0` bundle Merman
-`0.9.0` and `0.8.0`, respectively. See the [dependency policy](../DEPENDENCY_POLICY.md) for
-compatible version requirements and intentional upgrade exceptions.
+Independently versioned prerequisites (`roughr-merman 0.12.6`, `tree-sitter-mermaid 0.3.5`, and
+Typst wrapper `@preview/merman`) follow their own release tracks; see the
+[dependency policy](../DEPENDENCY_POLICY.md) and [Publish Order](PUBLISH_ORDER.md).
 
 ## Choose A Surface
 
@@ -139,9 +106,9 @@ by their owner workflow, not implied to exist for an already published version.
 
 | Profile | Math | ELK | Native outputs | WASI outputs |
 | --- | --- | --- | --- | --- |
-| `standard` | No | No | SVG, PNG, JPEG, PDF, ASCII | SVG, PNG |
-| `math` | Yes | No | SVG, PNG, JPEG, PDF, ASCII | SVG, PNG |
-| `full` | Yes | Yes | SVG, PNG, JPEG, PDF, ASCII | SVG, PNG |
+| `standard` | No | No | SVG, Outlined SVG, DrawList JSON, PNG, JPEG, PDF, ASCII | SVG, PNG |
+| `math` | Yes | No | SVG, Outlined SVG, DrawList JSON, PNG, JPEG, PDF, ASCII | SVG, PNG |
+| `full` | Yes | Yes | SVG, Outlined SVG, DrawList JSON, PNG, JPEG, PDF, ASCII | SVG, PNG |
 
 Native archives target Apple ARM64/x86-64, GNU Linux ARM64/x86-64 and Windows x86-64
 MSVC; each includes both shared and static libraries. WASI uses `wasm32-wasip1`, without
@@ -235,8 +202,9 @@ The repository-owned delivery routes are:
    before it is enabled.
 11. Independent Cargo, scoped npm, and GitHub publication for `tree-sitter-mermaid` through
     `release-tree-sitter-mermaid.yml` after both registry identities are bootstrapped.
-12. Typst Universe preparation for `@preview/merman:0.7.0`. Its current source builds with Merman
-    `0.11.0` and Theme v2. Typst wrapper releases are independent of crates.io and workspace tags.
+12. Typst Universe preparation for `@preview/merman:0.7.0`. Its current source builds against
+    current `main` (Mermaid `12.4.1`, Shoal, and Theme v2). Typst wrapper releases are independent
+    of crates.io and workspace tags.
     [Typst package guide](../../distribution/typst/merman/README.md)
 
 The source-crate route and native-artifact routes must be audited separately. Publishing
@@ -321,11 +289,11 @@ self-hosting. It contains exactly one owned WASM artifact at
 
 | Package | Artifact profile | Intended use |
 | --- | --- | --- |
-| `@mermanjs/web` | `web-full` | Browser SDK: SVG with math, analysis, ASCII, editor intelligence, Dagre, ELK, and Cytoscape layouts. |
-| `@mermanjs/web-analysis` | `web-analysis` | Analysis, diagnostics, facts, and detection without rendering. |
-| `@mermanjs/web-editor` | `web-editor` | Analysis plus parser-backed editor intelligence, intended for a dedicated Worker. |
+| `@mermanjs/web` | `web-full` | Browser SDK: SVG with math, DrawList v1, Theme v2, analysis, fixes, ASCII, editor intelligence, Dagre, ELK, Cytoscape, and Shoal layouts. |
+| `@mermanjs/web-analysis` | `web-analysis` | Analysis, diagnostics, facts, and detection without rendering or fixes. |
+| `@mermanjs/web-editor` | `web-editor` | Analysis, fixes, and parser-backed editor intelligence, intended for a dedicated Worker. |
 | `@mermanjs/web-ascii` | `web-ascii` | ASCII/Unicode diagram output. |
-| `@mermanjs/web-render` | `web-render` | SVG-only renderer with math, Dagre, ELK, and Cytoscape layouts. |
+| `@mermanjs/web-render` | `web-render` | Rendering package: SVG with math, DrawList v1, Theme v2, Dagre, ELK, Cytoscape, and Shoal layouts. |
 
 The package group deliberately has no Node or SSR fallback. Browser consumers import one package,
 then use its generated wrapper and runtime capability report. Unsupported operations are rejected by
@@ -485,8 +453,8 @@ reuse belongs only to real `typst-package-smoke --skip-wasm-build`, with current
 The producer's raw and optimized files and manifest remain private, and only the final WASM
 enters the package. A schema-3 artifact requires one fresh production pass.
 
-The recorded math-inclusive Web measurements and historical budget rationale belong to
-[the 2026-11-01 binding WASM report](../performance/binding_wasm_budget_2026-11-01.md).
+Historical pre-Shoal math-inclusive Web measurements and budget rationale are retained in Git
+history at tag [`v0.11.0`](https://github.com/Latias94/merman/blob/v0.11.0/docs/performance/binding_wasm_budget_2026-11-01.md).
 Compare final package bytes from the same source and toolchain when investigating size changes.
 
 The following table is historical evidence from the 2026-08-03 complete-SVG admission refresh,

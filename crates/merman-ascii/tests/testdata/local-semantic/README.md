@@ -57,7 +57,7 @@ shared hard errors and never select a summary.
 | Structured summary | Dense crossings or route/overlay collisions make a routed grid misleading. | Every endpoint, connector, and label line is visible under `relations:`; `<br>` does not leak. |
 | Unsupported boundary | Mermaid syntax has semantics the ASCII renderer cannot honestly represent yet. | Prefer focused parser/model tests that assert `UnsupportedFeature`; add a fixture only when the input itself documents a durable boundary. |
 
-See [ASCII Class / ER Capability Matrix](../../../../../docs/rendering/ASCII_CLASS_ER_CAPABILITY_MATRIX.md) for the current comparison against `beautiful-mermaid` and `mermaid-ascii`.
+See the [ASCII support matrix](../../../../../docs/rendering/ASCII_SUPPORT_MATRIX.md) (and the archived [Class / ER capability matrix (`v0.11.0`)](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_CLASS_ER_CAPABILITY_MATRIX.md)) for the comparison against `beautiful-mermaid` and `mermaid-ascii`.
 
 Current covered Class capabilities include association (`--` / `..`), inheritance, realization, aggregation, composition, notes, lollipop/interface nodes, endpoint cardinality labels, CJK/emoji member and relationship labels, multiline labels, parallel lanes, crossing reroutes, disconnected components, simple sibling-namespace / namespace-to-root / nested-sibling facade routing, dense summary fallback, and tight-budget summary fallback.
 Current covered Class local semantic fixtures also include namespace-qualified relationships, byte-length-framed facade member identity, and wide member / summary-label coverage. Dense or colliding cross-namespace relations remain lossless summaries.

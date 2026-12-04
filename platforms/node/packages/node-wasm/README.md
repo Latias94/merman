@@ -1,5 +1,7 @@
 # @mermanjs/node-wasm
 
+[![npm](https://img.shields.io/npm/v/%40mermanjs%2Fnode-wasm.svg)](https://www.npmjs.com/package/@mermanjs/node-wasm) [![Node.js >= 22](https://img.shields.io/badge/node-%3E%3D22-59636e.svg)](https://nodejs.org/) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 Explicit Node-targeted WebAssembly rendering for Node.js 22+ and static-site build pipelines.
 This is a separate opt-in package; `@mermanjs/node` remains the native N-API package and never
 silently falls back to browser or Node WASM.

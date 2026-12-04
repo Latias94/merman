@@ -114,7 +114,7 @@ presentation details remain explicit limits of the Partial contract.
   controlled projection traversal and typed traversal-allocation errors.
 - [`ascii_api.rs`](../../../crates/merman/tests/ascii_api.rs) compares canonical/full output and
   reports for one basic scene and its complete Plain width fallback.
-- [`ascii_smoke.rs`](../../../crates/merman-cli/tests/ascii_smoke.rs) verifies CLI capability
+- [`ascii_smoke.rs`](../../../crates/merman-cli/tests/cli_contract/ascii_smoke.rs) verifies CLI capability
   admission, detector mapping, primary output, complete fallback, and report transport.
 - The [binding ASCII tests](../../../crates/merman-bindings-core/src/ascii.rs) verify the same
   primary/fallback result plan and rejected output combinations with `diagram-zenuml` selected

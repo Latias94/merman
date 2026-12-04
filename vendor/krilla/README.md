@@ -1,8 +1,10 @@
 # merman-krilla
 
+[![Crates.io](https://img.shields.io/crates/v/merman-krilla.svg)](https://crates.io/crates/merman-krilla) [![Documentation](https://docs.rs/merman-krilla/badge.svg)](https://docs.rs/merman-krilla) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/vendor/krilla/LICENSE-MIT)
+
 Merman's PDF writer is based on Krilla 0.8.2. It assigns unique CID subset tags when a
 document embeds multiple instances of one variable font. `merman-krilla-svg` uses this
-package to write PDF objects. See [UPSTREAM.md](UPSTREAM.md) for provenance and patch scope.
+package to write PDF objects. See [UPSTREAM.md](https://github.com/Latias94/merman/blob/main/vendor/krilla/UPSTREAM.md) for provenance and patch scope.
 
 <!-- cargo-rdme start -->
 

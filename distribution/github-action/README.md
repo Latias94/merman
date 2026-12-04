@@ -1,5 +1,7 @@
 # Setup Merman CLI
 
+[![GitHub Release](https://img.shields.io/github/v/release/Latias94/merman.svg)](https://github.com/Latias94/merman/releases) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 Install an exact official Merman CLI release in a GitHub Actions job. The action adds
 `merman-cli` to `PATH` for subsequent steps. It runs with Node.js 24 provided by the runner,
 uses the runner's `tar` command to extract archives, and has no npm dependencies.

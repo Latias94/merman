@@ -1,5 +1,7 @@
 # merman-core-flow
 
+[![Crates.io](https://img.shields.io/crates/v/merman-core-flow.svg)](https://crates.io/crates/merman-core-flow) [![Documentation](https://docs.rs/merman-core-flow/badge.svg)](https://docs.rs/merman-core-flow) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 Stateful tokenization, grammar actions, and semantic model construction for Mermaid Flowchart,
 Swimlane, and Agentflow. The independent `diagram-agentflow` feature parses Agentflow source
 and reuses the shared presentation directive lexer. `editor-facts` enables lexical spans and

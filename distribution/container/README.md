@@ -1,5 +1,7 @@
 # Merman CLI container
 
+[![GitHub Release](https://img.shields.io/github/v/release/Latias94/merman.svg)](https://github.com/Latias94/merman/releases) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 Build and run the complete CLI without Rust, Node.js, or Chromium. The image uses a GNU runtime,
 includes CA certificates and DejaVu fonts, and runs as an unprivileged user. It supports native
 `linux/amd64` and `linux/arm64` builds from their matching verified release archives.

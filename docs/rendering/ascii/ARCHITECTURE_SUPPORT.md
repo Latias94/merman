@@ -106,7 +106,7 @@ contacts aligned with the anchoring member, rather than the SVG renderer's fixed
 - [`architecture_model.rs`](../../../crates/merman-ascii/tests/architecture_model.rs) owns
   family-local semantic, routing, record, resource, and cancellation coverage.
 - [`ascii_api.rs`](../../../crates/merman/tests/ascii_api.rs),
-  [`ascii_smoke.rs`](../../../crates/merman-cli/tests/ascii_smoke.rs), and the
+  [`ascii_smoke.rs`](../../../crates/merman-cli/tests/cli_contract/ascii_smoke.rs), and the
   [binding ASCII tests](../../../crates/merman-bindings-core/src/ascii.rs) own host parity and
   report transport for a small service pair and Plain width fallback.
 - [`fixtures/architecture`](../../../fixtures/architecture/) and the selected Mermaid revision

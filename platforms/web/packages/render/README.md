@@ -1,5 +1,7 @@
 # @mermanjs/web-render
 
+[![npm](https://img.shields.io/npm/v/%40mermanjs%2Fweb-render.svg)](https://www.npmjs.com/package/@mermanjs/web-render) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 Render Mermaid diagrams to SVG and `DrawList v1` JSON in a browser with Dagre, Cytoscape, ELK, and
 experimental Shoal layouts, without shipping the analysis, editor, or ASCII workflows from the
 complete SDK.

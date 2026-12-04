@@ -1,5 +1,7 @@
 # Merman For Apple Platforms
 
+[![GitHub Release](https://img.shields.io/github/v/release/Latias94/merman.svg)](https://github.com/Latias94/merman/releases) [![Swift 5.9+](https://img.shields.io/badge/Swift-5.9%2B-59636e.svg)](https://swift.org/) [![iOS 14+ | macOS 12+](https://img.shields.io/badge/platforms-iOS%2014%2B%20%7C%20macOS%2012%2B-59636e.svg)](https://github.com/Latias94/merman/releases) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 Parse, analyze, lay out, and render Mermaid diagrams from Swift on iOS and macOS without a WebView or JavaScript runtime. The `Merman` SwiftPM product is a direct UniFFI binding packaged as a binary XCFramework plus generated Swift source.
 
 The current source examples use the [Mermaid `12.4.1` baseline](../../docs/release/PACKAGE_SURFACES.md#release-versions), Options JSON schema `4`, facts schema `3`, and Theme v2. For migration from `0.10.0` to the published `0.11.0` release, see the [upgrade index](../../docs/release/README.md#merman-0110).

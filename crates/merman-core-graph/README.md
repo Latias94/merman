@@ -1,5 +1,7 @@
 # merman-core-graph
 
+[![Crates.io](https://img.shields.io/crates/v/merman-core-graph.svg)](https://crates.io/crates/merman-core-graph) [![Documentation](https://docs.rs/merman-core-graph/badge.svg)](https://docs.rs/merman-core-graph) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 Parsing for Mermaid graph diagrams. `diagram-architecture` owns Architecture grammar, ordered
 validation, and canonical model construction. `diagram-c4` owns C4 parsing and database replay.
 `diagram-class` owns Class syntax and replays the source-ordered grammar actions into the canonical

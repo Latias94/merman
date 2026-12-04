@@ -9,9 +9,9 @@
 > [`merman`](https://crates.io/crates/merman) and use its operation-scoped `Renderer` with a typed
 > target request.
 
-Direct users own the typed presentation data, render session, text measurement, layout, and SVG postprocessing lifecycle. This package has no production dependency on Mermaid source parsing. See the [model/source migration](../../docs/migrations/model-source-boundaries.md) for independent data construction.
+Direct users own the typed presentation data, render session, text measurement, layout, and SVG postprocessing lifecycle. This package has no production dependency on Mermaid source parsing. See the [model/source migration](https://github.com/Latias94/merman/blob/main/docs/migrations/model-source-boundaries.md) for independent data construction.
 
-This guide covers `merman-render 0.11.0`. Upgrade shared model and renderer packages together. See the [model/source migration](../../docs/migrations/model-source-boundaries.md) for changes from `0.9.x` and the [host guide](../../docs/release/PREBUILT_PRODUCTS.md) for available versions and installation channels.
+This guide covers `merman-render 0.11.0`. Upgrade shared model and renderer packages together. See the [model/source migration](https://github.com/Latias94/merman/blob/main/docs/migrations/model-source-boundaries.md) for changes from `0.9.x` and the [host guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md) for available versions and installation channels.
 
 ## What It Provides
 
@@ -33,7 +33,7 @@ handlers; these selectors also forward to model data. SVG itself is intrinsic to
 with their own layouts. Select a `layout-*` feature to render families that require a graph engine. Family payloads and artifacts are conditional public
 types. If another dependency widens model data, a family missing its local render handler returns an
 explicit unsupported result before backend planning. See the
-[migration guide](../../docs/FEATURES.md#select-diagram-families).
+[migration guide](https://github.com/Latias94/merman/blob/main/docs/FEATURES.md#select-diagram-families).
 
 Optional features add text support, layout backends, and system adapters.
 
@@ -42,7 +42,10 @@ Optional features add text support, layout backends, and system adapters.
 | `layout-cytoscape` | Architecture FCoSE and non-`tidy-tree` Mindmap COSE-Bilkent layout through `manatee`. |
 | `layout-dagre` | Dagre compatibility adapter and Mermaid 12 loader fallback for the supported graph families. |
 | `layout-elk` | Mermaid’s registered ELK layout algorithms for the supported graph families. |
-| `layout-shoal` | Experimental layered layout and orthogonal edge routing for supported families. |
+| `layout-grid` | Mermaid 12.4 Grid layout for Flowchart, Swimlane, Agentflow, Class, ER, Mindmap, Requirement, State, and Usecase. |
+| `layout-layered` | Mermaid 12.4 Layered layout for Flowchart, Swimlane, Agentflow, Class, ER, Mindmap, Requirement, State, and Usecase. |
+| `layout-shoal` | Pure-Rust layered, swimlane, grid, card-grid, and Block orthogonal layout engine across 11 families. |
+| `native-compact` | Compact native SVG (`SvgOutputProfile::NativeCompact`) and `PaintScene` / `DrawList v1` projection for Flowchart, Sequence, Class, State, and ER. |
 | `markdown-labels` | Shared Markdown label parsing and `text::measure_markdown_with_inline_styles`. Diagram families that use the shared Markdown label path enable it automatically. |
 | `math` | RaTeX parsing, layout, SVG output, and embedded math fonts. |
 | `system-clock`, `system-timezone`, `system-random`, `system-timing` | Explicit host runtime adapters; none are selected by default. |
@@ -52,7 +55,7 @@ The render plan identifies the selected backend and reports missing features bef
 absent. Otherwise an ELK request reports missing `layout-elk`. The original requested configuration
 remains available in the artifact metadata. A host that denies a compiled selection receives a
 typed capability error. Cancellation, resource limits, and solver failures propagate from the
-selected execution. [Rust feature recipes](../../docs/FEATURES.md#svg-without-general-purpose-layout-engines)
+selected execution. [Rust feature recipes](https://github.com/Latias94/merman/blob/main/docs/FEATURES.md#svg-without-general-purpose-layout-engines)
 
 ## Render Environment
 

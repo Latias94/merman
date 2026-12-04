@@ -1,5 +1,7 @@
 # Merman VS Code Extension
 
+[![VS Code >= 1.145.0](https://img.shields.io/badge/VS%20Code-%3E%3D1.145.0-59636e.svg)](https://code.visualstudio.com/) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 Merman for VS Code provides local Mermaid authoring backed by `merman-lsp` and `merman-cli`. It is designed for Tree-sitter-backed syntax highlighting plus parser-backed diagnostics, completion, hover, symbols, rename, references, code actions, preview, and export without login, telemetry, cloud sync, or remote AI.
 
 The planned extension version `0.1.0` prepares the current-source Merman CLI and LSP runtime (Mermaid `12.4.1` baseline, Theme v2, and Shoal preview support) and requires VS Code `1.145.0` or later. It has not yet been published. See the [extension changelog](CHANGELOG.md) and [Mermaid 12.4 migration](../../docs/migrations/mermaid-12-4.md).

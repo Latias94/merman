@@ -412,12 +412,12 @@ capabilities and root ID, then checks each timed SVG against that backend's own 
 override that selects another backend records `layout-backend-mismatch` and skips timing for that
 batch.
 
-Use `--svg-operation svg-data` to time `render_svg_data` at the boundary used in the November 30
-comparison. `--rotate-order` takes one fresh-process sample per backend, operation, and scenario
+Use `--svg-operation svg-data` to time `render_svg_data` at the boundary used in the current
+pre-release comparison. `--rotate-order` takes one fresh-process sample per backend, operation, and scenario
 in each round. The backend order cycles through Dagre/ELK/Shoal, ELK/Shoal/Dagre, and
 Shoal/Dagre/ELK. Choose a multiple of three rounds to give each backend equal time in each
 position. Each measured process runs the requested untimed warmups followed by one timed batch.
-Both schedules are diagnostic. [November 30 comparison](2026-11-30-v0110-to-main.md)
+Both schedules are diagnostic. [Current comparison](2026-12-04-v0110-to-main.md)
 
 ```console
 python3 tools/bench/bench.py layouts --plan target/bench/layouts/comparison-plan.json --operations svg --svg-operation svg-data --resource-profile interactive --rotate-order --warmups 2 --samples 12 --out target/bench/layouts/svg-data.json
@@ -939,9 +939,8 @@ host-SLO claims.
 
 The current policy receipts are the [interactive calibration](interactive_layout_work_calibration_2026-10-01.md)
 for the general library/Web default and the [native calibration](native_layout_work_calibration_2026-10-01.md)
-for CLI/rustdoc. The [2026-08-07 interactive receipt](interactive_layout_work_calibration_2026-08-07.md)
-remains historical for its recorded backend and corpus; it does not establish current Mermaid 12
-coverage at 800,000.
+for CLI/rustdoc (superseding the historical `2026-08-07` interactive receipt retained at tag
+`v0.11.0`, which did not establish current Mermaid 12 coverage at 800,000).
 
 Run the native memory harness only when the owner unit registers that gate:
 

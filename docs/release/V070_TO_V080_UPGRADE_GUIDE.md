@@ -1,6 +1,6 @@
 # Upgrading from 0.7.0 to 0.8.0
 
-This guide compares the stable `v0.7.0` tag, published on 2026-06-09, with `v0.8.0`. The Rust crates and CLI/LSP archives are published; check the [publication snapshot](PUBLISH_ORDER.md#080-publication-snapshot) for other package channels. The [comparison report](V070_TO_V080_RELEASE_REPORT.md) records measured revisions, evidence, and comparison limits. The approximately four-month interval includes breaking API and default changes; upgrading the version alone is insufficient for custom integrations.
+This guide compares the stable `v0.7.0` tag, published on 2026-06-09, with `v0.8.0`. The Rust crates and CLI/LSP archives are published; check the [archived publication snapshot (`v0.11.0`)](https://github.com/Latias94/merman/blob/v0.11.0/docs/release/PUBLISH_ORDER.md#080-publication-snapshot) for other package channels. The [archived comparison report (`v0.8.0`)](https://github.com/Latias94/merman/blob/v0.8.0/docs/release/V070_TO_V080_RELEASE_REPORT.md) records measured revisions, evidence, and comparison limits. The approximately four-month interval includes breaking API and default changes; upgrading the version alone is insufficient for custom integrations.
 
 Release instructions and defaults below describe immutable `v0.8.0` artifacts. Package guides may also describe newer source; use the [0.8.0 source tree](https://github.com/Latias94/merman/tree/v0.8.0) for frozen examples. Later source contracts are separated under [current development](#current-development-unreleased).
 
@@ -22,7 +22,7 @@ The workspace still requires Rust 1.95 and edition 2024, as v0.7.0 did. The comp
 | Implicit local clock, time zone, or randomness | The Rust runtime now defaults to deterministic values. Compile the required `system-*` adapters and explicitly select their runtime policy when host behavior is required. |
 | `viewport_width` / `viewport_height`, struct-literal layout options, or unbranded export SVG | Use `container_width` / `container_height`, start non-exhaustive options from defaults/builders, and retain the typed SVG artifact expected by the exporter. |
 
-Start with the [Rust embedding guide](../rendering/RUST_EMBEDDING.md) for a runnable request recipe, the Zed-style family selection, layout fallback rules, fonts, and output handling. Use [Features](../FEATURES.md) for the full capability matrix and the [alpha.6 symbol reference](UNRELEASED_UPGRADE_GUIDE.md) for exact replacements introduced during the refactor. That historical reference does not supersede later alpha.7 schema changes.
+Start with the [Rust embedding guide](../rendering/RUST_EMBEDDING.md) for a runnable request recipe, the Zed-style family selection, layout fallback rules, fonts, and output handling. Use [Features](../FEATURES.md) for the full capability matrix and the [archived alpha.6 symbol reference (`v0.8.0`)](https://github.com/Latias94/merman/blob/v0.8.0/docs/release/UNRELEASED_UPGRADE_GUIDE.md) for exact replacements introduced during the refactor. That historical reference does not supersede later alpha.7 schema changes.
 
 `layout-cytoscape` and `layout-elk` still imply SVG, but they do not imply diagram families. Use `all-diagrams, svg, layout-cytoscape` to preserve the old broad parser surface of an SVG/Cytoscape embedder. An explicit allowlist can replace `all-diagrams` with its selectors. The complete default includes ELK and math; choosing `all-diagrams, complete-svg` with defaults disabled omits ELK while retaining SVG, Cytoscape, and math. Review the actual resolved graph and include the notices for the artifact being distributed.
 
@@ -65,7 +65,7 @@ The crate split does not itself require changing a facade dependency into multip
 
 ## Presentation and snapshots
 
-`0.8.0` selects Mermaid `12.1.0` at `21f72f07ea22c0af48a3149c550654e80d8e40cb`, compared with `11.15.0` in `0.7.0`; published alpha.7 follows `12.0.0`. The [alpha.7-to-0.8.0 guide](ALPHA7_TO_0_8_0_UPGRADE_GUIDE.md) covers feedback-edge orientation, line hops, Packet/XYChart policies, and direct low-level ELK constructor changes. Mermaid 12 introduces ELK defaults for supported graph families, Redux themes, and Neo appearance. Use top-level layout configuration rather than the removed family `defaultRenderer` settings. To retain Dagre and the earlier theme/look choices, put this frontmatter in the diagram:
+`0.8.0` selects Mermaid `12.1.0` at `21f72f07ea22c0af48a3149c550654e80d8e40cb`, compared with `11.15.0` in `0.7.0`; published alpha.7 follows `12.0.0`. The [archived alpha.7-to-0.8.0 guide (`v0.8.0`)](https://github.com/Latias94/merman/blob/v0.8.0/docs/release/ALPHA7_TO_0_8_0_UPGRADE_GUIDE.md) covers feedback-edge orientation, line hops, Packet/XYChart policies, and direct low-level ELK constructor changes. Mermaid 12 introduces ELK defaults for supported graph families, Redux themes, and Neo appearance. Use top-level layout configuration rather than the removed family `defaultRenderer` settings. To retain Dagre and the earlier theme/look choices, put this frontmatter in the diagram:
 
 ```text
 ---
@@ -86,7 +86,7 @@ Refresh SVG IDs, DOM selectors, viewBox/geometry snapshots, fonts, and CSS or re
 
 Use the owning `render`, `batch`, and compatibility `mmdc` commands for rendering workflows. The `rustdoc` CLI command remains in the `0.8.0` source default and official CLI archive, as in published alpha.7 binaries. Select it explicitly only for a custom build that disables default features. The separate `merman-rustdoc` proc-macro integration is unchanged. Narrow CLI and LSP builds require a family selection: select `all-diagrams, analysis` for a lint CLI, or `all-diagrams, stdio` for the standalone LSP. Complete CLI defaults now include capabilities that a narrow host may not need; compare the exact recipe rather than the facade's defaults when reviewing installed size.
 
-The refactor adds dedicated analysis and editor owners. Hosts retain document storage, revisions, scheduling, and cancellation; pass caller-owned source text into immutable analysis/editor snapshots. Use exact lowercase profile/severity values, the current configuration schema, and matching analysis-fact decoders. Follow the [alpha.3-to-alpha.5](ALPHA3_TO_ALPHA5_UPGRADE_GUIDE.md), [alpha.5-to-alpha.6](ALPHA5_TO_ALPHA6_UPGRADE_GUIDE.md), and [alpha.6-to-alpha.7](ALPHA6_TO_ALPHA7_UPGRADE_GUIDE.md) guides for those versioned boundaries.
+The refactor adds dedicated analysis and editor owners. Hosts retain document storage, revisions, scheduling, and cancellation; pass caller-owned source text into immutable analysis/editor snapshots. Use exact lowercase profile/severity values, the current configuration schema, and matching analysis-fact decoders. Follow the archived `v0.8.0` [alpha.3-to-alpha.5](https://github.com/Latias94/merman/blob/v0.8.0/docs/release/ALPHA3_TO_ALPHA5_UPGRADE_GUIDE.md), [alpha.5-to-alpha.6](https://github.com/Latias94/merman/blob/v0.8.0/docs/release/ALPHA5_TO_ALPHA6_UPGRADE_GUIDE.md), and [alpha.6-to-alpha.7](https://github.com/Latias94/merman/blob/v0.8.0/docs/release/ALPHA6_TO_ALPHA7_UPGRADE_GUIDE.md) guides for those versioned boundaries.
 
 ### Update CLI automation
 
@@ -137,7 +137,7 @@ Query the installed artifact's runtime catalog before enabling optional operatio
 Build the actual dependency declaration outside the Merman workspace, then exercise every host-accepted family with the selected layout and output. Verify explicit rejection of an omitted family, cancellation, resource limits, and unavailable or denied backends. Run the final CSS/font/raster/DOM path and refresh snapshots only after reviewing output changes. Bind performance and size reports to the final reviewed source commit; rerun them if production code, compiler, profile, features, or lockfile changes.
 
 The stable release contains its own theme compatibility and targeted correctness fixes.
-The [comparison report](V070_TO_V080_RELEASE_REPORT.md) keeps product growth, comparable
+The [archived comparison report (`v0.8.0`)](https://github.com/Latias94/merman/blob/v0.8.0/docs/release/V070_TO_V080_RELEASE_REPORT.md) keeps product growth, comparable
 measurements, and unmeasured surfaces distinct.
 
 ## Current development (unreleased)

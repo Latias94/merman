@@ -106,8 +106,9 @@ The native acceptance experiment compares pre-change full, candidate full, and c
 Flowchart + Gantt using the same runtime-fed consumer, toolchain, target, lock resolution, profile,
 LTO, panic, stripping, engines, math, and outputs. Measure final executable or cdylib bytes and
 preserve each artifact before another build. The subset must be smaller than candidate full and
-pass the same exercised corpus. The [measurement report](../performance/diagram_selection_native_2026-09-26.md)
-owns the results; no reduction or completed measurement is asserted by this ADR.
+pass the same exercised corpus. The historical
+[2026-09-26 measurement report](https://github.com/Latias94/merman/blob/v0.8.0/docs/performance/diagram_selection_native_2026-09-26.md)
+recorded the initial acceptance experiment; no reduction or completed measurement is asserted by this ADR.
 
 Shared implementation and additive feature union bound the achievable reduction. The feature
 surface permits explicit embedding tradeoffs while preserving the full default experience.

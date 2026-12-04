@@ -1,5 +1,7 @@
 # merman-doc
 
+[![Crates.io](https://img.shields.io/crates/v/merman-doc.svg)](https://crates.io/crates/merman-doc) [![Documentation](https://docs.rs/merman-doc/badge.svg)](https://docs.rs/merman-doc) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 Shared Markdown scanning and static HTML wrapping for `merman-rustdoc` and the
 `merman rustdoc` command. This crate has no renderer, filesystem, or Rust syntax dependency.
 

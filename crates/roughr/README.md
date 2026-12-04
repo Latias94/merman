@@ -1,6 +1,6 @@
 # roughr-merman
 
-[![Crates.io](https://img.shields.io/crates/v/roughr-merman.svg)](https://crates.io/crates/roughr-merman) [![Documentation](https://docs.rs/roughr-merman/badge.svg)](https://docs.rs/roughr-merman) [![License: MIT](https://img.shields.io/badge/license-MIT-yellow.svg)](LICENSE)
+[![Crates.io](https://img.shields.io/crates/v/roughr-merman.svg)](https://crates.io/crates/roughr-merman) [![Documentation](https://docs.rs/roughr-merman/badge.svg)](https://docs.rs/roughr-merman) [![License](https://img.shields.io/badge/license-MIT-59636e.svg)](https://github.com/Latias94/merman/blob/main/crates/roughr/LICENSE)
 
 `roughr-merman` is Merman's fork of the Rust Rough.js port. It generates the rough drawing operations used by Mermaid-compatible SVG rendering.
 
@@ -25,7 +25,7 @@ This lets one Merman render operation replay Rough.js decisions deterministicall
 
 Version `0.12.3` restores the `OptionsBuilder::seed` and `svgtypes` 0.11 call surface required by Merman 0.7 while retaining the explicit randomness and `svgtypes` 0.16 surface used by current Merman releases. The default `legacy-compat` feature carries the old path type and host-random fallback; current Merman disables default features and therefore keeps the smaller explicit-randomness dependency closure. New direct callers should use `OptionsBuilder::randomness`; the legacy entry points exist so already-published Merman versions remain buildable.
 
-Version `0.12.4`, used by Merman `0.9.0`, upgrades private host-random dependencies to rand 0.10.3 and getrandom 0.4.3 while retaining the public legacy `svgtypes` 0.11 compatibility surface and default compatibility feature. See the [dependency policy](../../docs/DEPENDENCY_POLICY.md).
+Version `0.12.4`, used by Merman `0.9.0`, upgrades private host-random dependencies to rand 0.10.3 and getrandom 0.4.3 while retaining the public legacy `svgtypes` 0.11 compatibility surface and default compatibility feature. See the [dependency policy](https://github.com/Latias94/merman/blob/main/docs/DEPENDENCY_POLICY.md).
 
 Version `0.12.5` normalizes SVG arc angles with JavaScript-compatible decimal rounding before converting arcs to cubic curves. This keeps tiny rounded paths finite and aligns their geometry with Rough.js. Public APIs and default features remain compatible with `0.12.4`.
 
@@ -41,4 +41,4 @@ Patch releases preserve public APIs and defaults; breaking changes required by t
 
 The implementation originated in [`orhanbalci/rough-rs`](https://github.com/orhanbalci/rough-rs), itself a Rust port of [`rough-stuff/rough`](https://github.com/rough-stuff/rough). Merman's parity changes are maintained in this repository.
 
-Licensed under the MIT License. See [LICENSE](LICENSE).
+Licensed under the MIT License. See [LICENSE](https://github.com/Latias94/merman/blob/main/crates/roughr/LICENSE).

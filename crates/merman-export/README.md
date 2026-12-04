@@ -1,15 +1,17 @@
 # merman-export
 
-`merman-export` is the bounded binary-export layer behind Merman's PNG, JPEG, and PDF output. It encodes SVG that has already passed Merman's terminal resvg-compatible finalizer; it does not parse Mermaid source or choose a layout engine.
+[![Crates.io](https://img.shields.io/crates/v/merman-export.svg)](https://crates.io/crates/merman-export) [![Documentation](https://docs.rs/merman-export/badge.svg)](https://docs.rs/merman-export) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
+`merman-export` is the bounded export layer behind Merman's Outlined SVG, PNG, JPEG, and PDF output. It encodes SVG that has already passed Merman's terminal resvg-compatible finalizer; it does not parse Mermaid source or choose a layout engine.
 
 Most applications should depend on [`merman`](https://crates.io/crates/merman) and select its
-typed PNG, JPEG, or PDF target. Use this crate directly only when the application needs to retain a
+typed Outlined SVG, PNG, JPEG, or PDF target. Use this crate directly only when the application needs to retain a
 validated SVG artifact, inspect complete export evidence and allocation plans, or schedule encoding
 separately from Mermaid rendering.
 
-The examples target the published `merman-export 0.11.0`. Select font discovery explicitly or provide a font context. See the changes for the next breaking release under [platform font discovery in development](#platform-font-discovery-in-development).
+The crate targets the current development line (breaking changes since `0.11.0` include `outlined-svg`, platform font discovery updates, and `ExportError::{SvgParse, PngEncode, JpegEncode, PdfConvert}(String)` tuple variants carrying sanitized backend causes). Select font discovery explicitly or provide a font context. See [platform font discovery in development](#platform-font-discovery-in-development).
 
-For `0.9.x` imports and output handoffs, see the [model/source migration](../../docs/migrations/model-source-boundaries.md). For available versions and installation channels, see the [host guide](../../docs/release/PREBUILT_PRODUCTS.md).
+For `0.9.x` imports and output handoffs, see the [model/source migration](https://github.com/Latias94/merman/blob/main/docs/migrations/model-source-boundaries.md). For available versions and installation channels, see the [host guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md).
 
 ## Choose A Feature
 
@@ -17,6 +19,7 @@ The crate has no default features. Enable only the formats the application emits
 
 | Feature | Output | Main API |
 | --- | --- | --- |
+| `outlined-svg` | Standalone SVG with glyphs converted to vector `<path>` outlines (or embedded bitmap strikes for color emoji); enables `native-fonts` | `svg_to_outlined_svg`, `svg_to_outlined_svg_controlled`, `prepare_outlined_svg`, `PreparedOutlinedSvg`, `OutlinedSvgOptions` |
 | `png` | Bounded PNG bitmap | `svg_to_png`, `prepare_raster`, `RasterOptions`, `RasterPlan` |
 | `jpeg` | Bounded JPEG bitmap | `svg_to_jpeg`, `prepare_raster`, `RasterOptions`, `RasterPlan` |
 | `pdf` | Vector PDF with bounded localized raster work | `svg_to_pdf`, `svg_to_pdf_with_options`, `prepare_pdf`, `PdfOptions` |
@@ -52,7 +55,7 @@ discovered symlinks. Metadata discovery reads one font file temporarily
 under the cumulative scan-byte budget; the independent resident-byte budget applies
 when a selected file is snapshotted, so discovery can inspect larger system collections.
 The resident-byte budget does not cap temporary scan buffers or process peak memory.
-See [CLI font coverage and limitations](../../docs/FEATURES.md#optional-cli-fonts).
+See [CLI font coverage and limitations](https://github.com/Latias94/merman/blob/main/docs/FEATURES.md#optional-cli-fonts).
 
 `png` and `jpeg` share private bitmap preparation. `pdf` is a separate vector export capability. Features are additive, but one output does not implicitly expose another output's API. The published `merman-export`, `merman`, and `merman-render` versions must match because the sealed SVG type crosses their crate boundaries.
 
@@ -65,7 +68,9 @@ The development source targets the next breaking release. When upgrading from
 `0.11.0`, add `max_selection_entries` and `max_selection_bytes` to complete
 `NativeFontLimits` struct literals. Literals using `..NativeFontLimits::default()`
 continue to compile. Exhaustive `NativeFontError` matches must also handle
-`PlatformDiscoveryUnavailable { .. }`.
+`PlatformDiscoveryUnavailable { .. }`, and exhaustive `ExportError` matches must update unit
+variants `SvgParse`, `PngEncode`, `JpegEncode`, and `PdfConvert` to tuple variants carrying the
+sanitized cause `String` (e.g., `ExportError::SvgParse(_)`).
 
 With system fonts authorized, `load_platform` uses DirectWrite for family matching
 and glyph fallback on Windows. On macOS it queries Core Text descriptors
@@ -245,7 +250,7 @@ required basic SVG path without Cytoscape, ELK, or math engines:
 
 ```toml
 [dependencies]
-merman = { version = "0.11.0", default-features = false, features = ["diagram-flowchart", "png", "system-fonts"] }
+merman = { version = "0.11.0", default-features = false, features = ["diagram-flowchart", "layout-dagre", "png", "system-fonts"] }
 ```
 
 ```rust

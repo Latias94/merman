@@ -1,5 +1,7 @@
 # merman-bindings-core
 
+[![Crates.io](https://img.shields.io/crates/v/merman-bindings-core.svg)](https://crates.io/crates/merman-bindings-core) [![Documentation](https://docs.rs/merman-bindings-core/badge.svg)](https://docs.rs/merman-bindings-core) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 Safe shared binding facade for Merman native bindings.
 
 `merman-bindings-core` is an implementation crate used by the C ABI and UniFFI binding crates. It keeps the JSON options contract, error mapping, and feature-gated render entry points in one place so platform bindings expose the same behavior. It also owns metadata discovery for Mermaid core themes separately from host/editor theme presets.

@@ -1,5 +1,7 @@
 # Merman For Android
 
+[![GitHub Release](https://img.shields.io/github/v/release/Latias94/merman.svg)](https://github.com/Latias94/merman/releases) [![Android API 23+](https://img.shields.io/badge/Android-API%2023%2B-59636e.svg)](https://developer.android.com/) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 Parse, analyze, lay out, and render Mermaid diagrams in Android apps without a WebView or a JavaScript runtime. The Kotlin API uses a direct JNI transport over Merman's shared binding engine.
 
 The installation examples use the published `0.11.0` AAR, which takes Options JSON schema `3`.

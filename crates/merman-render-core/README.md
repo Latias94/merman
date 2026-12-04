@@ -1,5 +1,7 @@
 # merman-render-core
 
+[![Crates.io](https://img.shields.io/crates/v/merman-render-core.svg)](https://crates.io/crates/merman-render-core) [![Documentation](https://docs.rs/merman-render-core/badge.svg)](https://docs.rs/merman-render-core) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 Shared layout coordinates and SVG edge geometry for `merman-render`. Default builds provide
 layout and route types. `route-paint` enables SVG path construction with marker setback and
 obstacle clearance. `graph-layout` provides geometry for measured and solved graphs.

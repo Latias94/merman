@@ -51,7 +51,7 @@ Records stay in source task order and reflow to the requested viewport, using 80
 a bound. Their completeness does not depend on which labels fit beside the bars.
 They are deliberately more verbose than the previous task summary. For example, the four-task
 admission sample has a 12-row timeline followed by complete records, for 60 rows total at 80
-columns. The [admission comparison](../ASCII_PHASE_GATE_REPORT.md#gantt-timeline-admission)
+columns. The [admission comparison](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_PHASE_GATE_REPORT.md#gantt-timeline-admission)
 records this vertical cost alongside the spatial gain and the local Trident checker discrepancy.
 
 ## Spatial admission and errors
@@ -95,5 +95,5 @@ The report measures the complete output, including records, rather than only the
 The [family adapter](../../../crates/merman-ascii-structured/src/gantt.rs),
 [timeline](../../../crates/merman-ascii-structured/src/gantt/timeline.rs), and
 [record projection](../../../crates/merman-ascii/src/output/gantt.rs) own this contract. The later
-[Gantt admission section](../ASCII_PHASE_GATE_REPORT.md#gantt-timeline-admission) preserves the
+[Gantt admission section](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_PHASE_GATE_REPORT.md#gantt-timeline-admission) preserves the
 distinction from the original StructuredText disposition.

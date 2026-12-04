@@ -1,5 +1,7 @@
 # merman-render-graph
 
+[![Crates.io](https://img.shields.io/crates/v/merman-render-graph.svg)](https://crates.io/crates/merman-render-graph) [![Documentation](https://docs.rs/merman-render-graph/badge.svg)](https://docs.rs/merman-render-graph) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 Rendering for Mermaid graph diagrams. The `diagram-architecture` feature owns Architecture
 preparation and complete SVG emission. `layout-cytoscape` adds the fCoSE adapter. The
 facade selects the backend and supplies the operation context and canonical routes. Both

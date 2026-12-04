@@ -2,9 +2,9 @@
 
 [![Crates.io](https://img.shields.io/crates/v/merman-cli.svg)](https://crates.io/crates/merman-cli) [![Documentation](https://docs.rs/merman-cli/badge.svg)](https://docs.rs/merman-cli) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
 
-Render, inspect, and lint Mermaid without Node.js, Puppeteer, Chromium, or another JavaScript runtime. The source-default binary includes SVG, outlined SVG, PNG, JPEG, vector PDF, ASCII/Unicode, analysis, Markdown batch rendering, Cytoscape layout, local icons, completions, and native runtime adapters. Official release archives additionally select `math` and `network-icons` explicitly. Source defaults omit `math` and `network-icons`; pass `--features math` and/or `--features network-icons` to include them. The source default includes the Rustdoc fragment command and ELK, with its EPL-2.0 notices and source provenance; explicit lean builds can omit it.
+Render, inspect, and lint Mermaid without Node.js, Puppeteer, Chromium, or another JavaScript runtime. The source-default binary includes all diagram families, SVG, outlined SVG (`--svg-outlines`), DrawList v1 JSON (`--format draw-list-json`), PNG, JPEG, vector PDF, ASCII/Unicode, Theme v2, Shoal/Dagre/ELK/Cytoscape layouts, analysis/fixes, Markdown batch rendering, local icons, completions, `platform-system-font-default`, `rustdoc`, and native runtime adapters. Official release archives (`cli-release`) additionally select `math` and `network-icons` explicitly. Source defaults omit `math` and `network-icons`; pass `--features math` and/or `--features network-icons` to include them. Both default and release builds include ELK, with its EPL-2.0 notices and source provenance; explicit lean builds can omit it.
 
-The commands in this guide target the current source checkout. Use `merman-cli --version` and `merman-cli capabilities --json` to check your installed binary. The [changelog](../../CHANGELOG.md) covers upgrades and the [host guide](../../docs/release/PREBUILT_PRODUCTS.md) lists available versions and installation channels.
+The commands in this guide target the current source checkout. Use `merman-cli --version` and `merman-cli capabilities --json` to check your installed binary. The [changelog](https://github.com/Latias94/merman/blob/main/CHANGELOG.md) covers upgrades and the [host guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md) lists available versions and installation channels.
 
 ## Choose an output
 
@@ -12,10 +12,13 @@ The commands in this guide target the current source checkout. Use `merman-cli -
 | --- | --- |
 | Browser SVG with Mermaid HTML labels | `merman-cli render diagram.mmd` |
 | SVG for viewers without the original fonts | `merman-cli render diagram.mmd --svg-outlines` |
-| SVG for resvg/usvg or fixed markup | `merman-cli render diagram.mmd --svg-pipeline resvg-safe`. Use `--svg-pipeline static` for fixed browser markup. |
+| SVG for resvg/usvg or fixed markup | `merman-cli render diagram.mmd --svg-pipeline resvg-safe` (defaults to `Static` generation). Use `--svg-pipeline static` for fixed browser markup. |
+| Renderer-neutral DrawList v1 JSON (`flowchart`, `sequence`, `class`, `state`, `er`) | `merman-cli render diagram.mmd --format draw-list-json` (add `--draw-list-expand-markers` to bake endpoint markers into paths) |
 | PNG, JPEG, or vector PDF | `merman-cli render diagram.mmd --format png`. Use `--format jpg` or `--format pdf` for the other formats. |
 | Mermaid fences in Markdown | `merman-cli batch README.md` or `merman-cli mmdc -i README.md -o rendered.md` for mmdc compatibility |
 | Terminal ASCII, Unicode, or ANSI color | `merman-cli render diagram.mmd --format ascii -o -`. Use `--format unicode --ascii-color ansi16` for colored Unicode. |
+
+Use `--layout shoal` (and optional `--fit-width --width 720`) to select the bundled [Shoal layout engine](https://github.com/Latias94/merman/blob/main/docs/rendering/SHOAL_LAYOUT.md). For native exports (`--svg-outlines`, `resvg-safe`, PNG, JPEG, PDF, or `draw-list-json`) containing unavailable formulas, pass `--native-math-fallback strict|source-text|drop` (defaults to `strict`). See the [DrawList v1 guide](https://github.com/Latias94/merman/blob/main/docs/rendering/DRAW_LIST.md) for schema and compact-admission rules.
 
 Raw SVG input requires a compiled PNG, JPEG, or PDF encoder and one of those output formats.
 In encoder-enabled builds, `render` infers SVG from `.svg` filenames. Use `--input-kind svg` for SVG on stdin or `--input-kind mermaid` to override the filename.
@@ -50,7 +53,7 @@ Windows users can install from Scoop's main bucket:
 scoop install merman-cli
 ```
 
-External package managers update on their own schedule. Check the installed version against the [host guide](../../docs/release/PREBUILT_PRODUCTS.md).
+External package managers update on their own schedule. Check the installed version against the [host guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md).
 
 Starting with `0.8.0-alpha.5`, version-specific [GitHub Releases](https://github.com/Latias94/merman/releases) also provide `merman-cli-installer.sh` and `merman-cli-installer.ps1`. Download an installer from the chosen release rather than a moving URL; it installs only the binary and fails closed if the archive SHA-256 cannot be verified.
 
@@ -70,7 +73,7 @@ The source default includes ELK; alpha.6 source defaults omitted it. Project rel
 | Homebrew formula | Formula source build or Homebrew bottle | Controlled by the selected formula; inspect its support-asset installation | External stable channel; selected formula version governs |
 | Repository Nix package | Built from locked repository source | Bash, Zsh, Fish, PowerShell, Elvish, and man pages installed | First-party source interface, not a registry package |
 | `cargo install` | Built from crates.io, Git, or a checkout | Not installed | Registry or source revision selected by the user |
-| Scoop and WinGet | Verified Windows x86_64 release archive | Not installed | Upstream manifests govern availability; see the [host guide](../../docs/release/PREBUILT_PRODUCTS.md) |
+| Scoop and WinGet | Verified Windows x86_64 release archive | Not installed | Upstream manifests govern availability; see the [host guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md) |
 
 Nix users can run `nix run . -- --version` or `nix profile install .` from a checkout at the exact accepted preflight commit. This source package is separate from the precompiled Linux archive compatibility claim.
 
@@ -88,15 +91,16 @@ merman-cli completion elvish
 
 Release archives beginning with `0.8.0-alpha.5` also include legal notices. Cargo-binstall installs only the executable. The cargo-dist installers likewise omit completion and man files, but may create an environment file and update shell startup configuration to expose their install directory on `PATH`. Direct archive users should verify the adjacent checksum and the GitHub attestation constrained to the release workflow and tag; the [CLI release contract](https://github.com/Latias94/merman/blob/main/docs/release/CLI.md) provides the exact command and trust boundary.
 
-The repository also provides an [Arch source package recipe](../../distribution/arch/README.md),
-a [GitHub Actions setup action](../../distribution/github-action/README.md), and a
-[container build and publishing workflow](../../distribution/container/README.md). AUR, GHCR,
+The repository also provides an [Arch source package recipe](https://github.com/Latias94/merman/blob/main/distribution/arch/README.md),
+a [GitHub Actions setup action](https://github.com/Latias94/merman/blob/main/distribution/github-action/README.md), and a
+[container build and publishing workflow](https://github.com/Latias94/merman/blob/main/distribution/container/README.md). AUR, GHCR,
 and Marketplace availability are separate from these repository integrations. The setup action
 requires an exact CLI version and a separately pinned action commit.
 
-GNU Linux compatibility depends on the selected release: the published `0.9.0` archives require
-GLIBC 2.38. The updated build workflow verifies a GLIBC 2.35 ceiling for subsequent GNU releases;
-it does not replace old archives. See the [Linux release contract](../../docs/release/CLI.md#gnu-linux-compatibility).
+GNU Linux compatibility depends on the selected release: current GNU Linux release archives are
+built and verified on Ubuntu 24.04 against a **GLIBC 2.39** baseline (Ubuntu 24.04+, Debian 13+,
+and modern Linux distributions). Published older archives retain their original baseline (for
+example, `0.9.0` requires GLIBC 2.38). See the [Linux release contract](https://github.com/Latias94/merman/blob/main/docs/release/CLI.md#gnu-linux-compatibility).
 
 The executable is named `merman-cli`; Merman does not install an `mmdc` alias.
 
@@ -158,7 +162,7 @@ merman-cli render diagram.mmd --format unicode --ascii-layout-profile auto --asc
 The caller owns terminal detection, pager actions, caching, and display of returned artifacts. The
 CLI owns command-line I/O and its documented color-auto policy; those behaviors are not implicit
 library behavior. For embedded integrations, use the
-[host integration recipes](../merman/examples/README.md#host-integration-recipes).
+[host integration recipes](https://github.com/Latias94/merman/blob/main/crates/merman/examples/README.md#host-integration-recipes).
 
 `lint` defaults to stable human-readable text. Automation should request `--format json` explicitly; `lint-rules` remains JSON by default, and `--pretty` is valid only with JSON output.
 
@@ -256,9 +260,9 @@ To explicitly use the fonts installed on the current machine instead:
 merman-cli render diagram.mmd --output diagram.svg --font-measurement native
 ```
 
-Release archives and builds with the `platform-system-font-query` feature offer
-`--font-system platform` and `--font-system bounded`. `--font-system on` uses the
-build's default provider. The current release profile selects Platform. On Linux,
+Both default Cargo source builds and official `cli-release` archives enable
+`platform-system-font-default`, offering `--font-system platform` and `--font-system bounded`.
+`--font-system on` uses the build's default provider (Platform). On Linux,
 the default and `on` retry with bounded discovery if the Fontconfig runtime cannot
 load. An explicit `platform` request reports the load error. An available service
 with an empty catalog and font budget failures are reported directly. Platform
@@ -269,7 +273,7 @@ use the same physical face and effective variation coordinates for the cluster.
 Font selection honors SVG `xml:lang`, including inherited tags and `<tspan>`
 overrides. On Windows, DirectWrite's fallback scale applies to both layout and
 painting.
-See [Optional CLI fonts](../../docs/FEATURES.md#optional-cli-fonts).
+See [Optional CLI fonts](https://github.com/Latias94/merman/blob/main/docs/FEATURES.md#optional-cli-fonts).
 
 If bounded discovery reports `native font limit system-cmap-bytes exceeded`, the installed fonts'
 combined character map tables exceeded the bounded scan budget (64 MiB by default). Supply the
@@ -305,7 +309,7 @@ The reported `actual` is the first rejected probe, not the total needed to finis
 `--resource-profile` does not change this font-provider limit. The same option is
 available on `mmdc` and `batch`; each diagram gets its own allowance. It requires
 native Mermaid measurement and does not apply to raw SVG conversion. See the
-[host resource guide](../../docs/integrations/RESOURCE_POLICY.md#native-font-measurement-budget)
+[host resource guide](https://github.com/Latias94/merman/blob/main/docs/integrations/RESOURCE_POLICY.md#native-font-measurement-budget)
 for the corresponding Rust API.
 
 Explicit font files added roughly 2–7 ms per invocation in two small Windows
@@ -313,8 +317,7 @@ Flowchart SVG probes: about 43–46 ms with default measurement and 46–53 ms w
 fixed fonts, using warm filesystem caches. These observations do not predict
 large-diagram or PNG/JPEG/PDF latency. System-font discovery can add much more
 work; supply the fonts used by your document when precise wrapping and node
-bounds matter. The [saved measurements](../../docs/performance/cli_font_runtime_policy_2026-10-12.md)
-record this particular probe.
+bounds matter. See the [native font runtime measurements](https://github.com/Latias94/merman/blob/main/docs/performance/native_font_runtime_2026-11-22.md).
 
 `render` and `batch` accept `--font-family FAMILY` to set Mermaid's site `fontFamily`.
 Diagram frontmatter can override it. This option selects among available faces without
@@ -349,7 +352,7 @@ Native measurement uses the shared text-measurement infrastructure for layout,
 wrapping, SVG bounds, and computed lengths, not just titles. SVG output does not
 embed fonts; viewers need the same fonts. Raw SVG conversion uses supplied fonts
 for painting only and cannot relayout existing geometry. See
-[font support and limitations](../../docs/FEATURES.md#optional-cli-fonts).
+[font support and limitations](https://github.com/Latias94/merman/blob/main/docs/FEATURES.md#optional-cli-fonts).
 
 Deterministic layout can size a fixed HTML label viewport more narrowly than the
 font used by PNG/PDF painting. For example, Mindmap labels can clip even when the
@@ -387,7 +390,7 @@ An invocation whose first argument is an option owned by `mmdc`, such as `-i` or
 
 Bare root inputs and native-only root options exit `2` with a targeted message pointing to `mmdc`, `render`, and `batch`. New scripts should choose an explicit subcommand.
 
-Native `render` and `batch` use `-f/--format`; their former `-e` aliases are removed in 0.9.0. The separate `merman-cli mmdc -e/--outputFormat` interface remains part of the pinned compatibility contract. See the [upgrade guide](../../docs/release/V080_TO_V090_UPGRADE_GUIDE.md) when migrating native scripts from 0.8.x.
+Native `render` and `batch` use `-f/--format`; their former `-e` aliases are removed in 0.9.0. The separate `merman-cli mmdc -e/--outputFormat` interface remains part of the pinned compatibility contract. See the [upgrade guide](https://github.com/Latias94/merman/blob/main/docs/release/V080_TO_V090_UPGRADE_GUIDE.md) when migrating native scripts from 0.8.x.
 
 The `mmdc` subcommand is a release-pinned compatibility snapshot. This release follows the supported command behavior of `@mermaid-js/mermaid-cli@11.16.0`; future changes are tied to an explicit Mermaid baseline update. See the [compatibility register](https://github.com/Latias94/merman/blob/main/docs/alignment/CLI_COMPATIBILITY.md) for exact coverage and deliberate browserless divergences.
 
@@ -705,7 +708,7 @@ to allow a retry after a recoverable Layered error.
 The current source build requires an explicit layout leaf for defaults-off recipes that render
 ordinary graph diagrams. Default and release CLI builds include Dagre, ELK, Cytoscape, and Shoal
 (selected explicitly with `layout: shoal`). Defaults-off builds can omit `layout-shoal` or select it
-explicitly. [Graph layout feature recipes](../../docs/FEATURES.md#svg-without-general-purpose-layout-engines)
+explicitly. [Graph layout feature recipes](https://github.com/Latias94/merman/blob/main/docs/FEATURES.md#svg-without-general-purpose-layout-engines)
 
 Use `merman-cli capabilities --json` as the machine-readable authority for the installed artifact. The document reports `schema_version: 2` and `cli_contract_version: 9`, package and pinned compatibility versions, descriptor digest, compiled commands, `diagram_families`, capabilities, and outputs. `diagram_families` lists the compiled parser families. Use the corresponding output capabilities to determine SVG or ASCII availability. SVG-enabled artifacts expose `theme list --json` for the shared theme catalog.
 
@@ -787,15 +790,16 @@ Viewport fallback is Plain-only; styled/fallback combinations are invalid even i
 failures use ASCII error-report schema 1 on stderr with a stable code, category, terminal-safe message, and typed details; stdout and
 the requested output target remain unpublished.
 
-Graph presentation defaults to `strict`. Flowchart, Swimlane, and State may opt into `adaptive`
-with Plain output to recover an admitted routing/capacity miss as a complete keyed graph document.
+Graph presentation defaults to `strict`. Agentflow, Flowchart, Requirement, Swimlane, and State
+may opt into `adaptive` with Plain output to recover an admitted routing/capacity miss as a
+complete keyed graph document.
 The report records `requested_graph_presentation` and a reason of `routing_search_exhausted` or
 `port_capacity_exceeded`; `primary_overflow` remains the separate width-fallback reason. Adaptive
 Auto may try Compact after a Canonical planning miss, while State remains Canonical-only.
 Width `allow`, `error`, and `fallback` still govern valid candidates independently. Unsupported
 semantics, allocation/resource failure, and cancellation return errors. Unbounded work policy
 does not remove finite algorithmic search allowances; see the
-[graph planning boundary](../merman-ascii/README.md#graph-presentation-boundary).
+[graph planning boundary](https://github.com/Latias94/merman/blob/main/crates/merman-ascii/README.md#graph-presentation-boundary).
 
 ## Runtime Policy
 
@@ -947,7 +951,7 @@ merman-cli completion fish > merman-cli.fish
 merman-cli completion powershell > merman-cli.ps1
 ```
 
-Release archives beginning with `0.8.0-alpha.5` also carry deterministic completion snapshots and manual pages so downstream package definitions can install shell integration without executing a foreign-target binary during packaging. These assets are generated from the same Clap command tree and checked for drift in CI. Homebrew stable integration is monitored by this repository. Scoop's main bucket provides `merman-cli`; see the [host guide](../../docs/release/PREBUILT_PRODUCTS.md) for available package-manager versions. Each external channel follows its own release schedule.
+Release archives beginning with `0.8.0-alpha.5` also carry deterministic completion snapshots and manual pages so downstream package definitions can install shell integration without executing a foreign-target binary during packaging. These assets are generated from the same Clap command tree and checked for drift in CI. Homebrew stable integration is monitored by this repository. Scoop's main bucket provides `merman-cli`; see the [host guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md) for available package-manager versions. Each external channel follows its own release schedule.
 
 The checked-in completion and manual assets represent the canonical `cli-release` complete profile.
 For a custom slim build with `shell-completions`, generate completion from that binary at runtime so

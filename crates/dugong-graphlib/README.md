@@ -1,6 +1,6 @@
 # dugong-graphlib
 
-[![Crates.io](https://img.shields.io/crates/v/dugong-graphlib.svg)](https://crates.io/crates/dugong-graphlib) [![Documentation](https://docs.rs/dugong-graphlib/badge.svg)](https://docs.rs/dugong-graphlib) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](LICENSE-MIT)
+[![Crates.io](https://img.shields.io/crates/v/dugong-graphlib.svg)](https://crates.io/crates/dugong-graphlib) [![Documentation](https://docs.rs/dugong-graphlib/badge.svg)](https://docs.rs/dugong-graphlib) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
 
 Graph container APIs used by `dugong` (port of `@dagrejs/graphlib`).
 
@@ -14,4 +14,4 @@ Run the adapter tests with `cargo nextest run --locked -p dugong-graphlib --feat
 
 The current upstream baseline is [`@dagrejs/graphlib` v2.2.4](https://github.com/dagrejs/graphlib/tree/v2.2.4), pinned to commit `380d5efa1f4ab0904539f046bdba583d14ac2add`. Repository maintainers track the authoritative checkout in [`tools/upstreams/REPOS.lock.json`](https://github.com/Latias94/merman/blob/main/tools/upstreams/REPOS.lock.json).
 
-Licensed under either Apache-2.0 or MIT at your option. Graphlib-derived material is recorded in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+Licensed under either Apache-2.0 or MIT at your option. Graphlib-derived material is recorded in [THIRD_PARTY_NOTICES.md](https://github.com/Latias94/merman/blob/main/crates/dugong-graphlib/THIRD_PARTY_NOTICES.md).

@@ -1,5 +1,7 @@
 # merman-core-sequence
 
+[![Crates.io](https://img.shields.io/crates/v/merman-core-sequence.svg)](https://crates.io/crates/merman-core-sequence) [![Documentation](https://docs.rs/merman-core-sequence/badge.svg)](https://docs.rs/merman-core-sequence) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 Tokenization, grammar actions, and semantic model construction for Mermaid Sequence and ZenUML.
 `diagram-sequence` is enabled by default. `diagram-zenuml` enables the companion grammar and
 its participant and interaction model. The `editor-facts` feature supplies source-relative

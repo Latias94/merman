@@ -1,6 +1,6 @@
 # tree-sitter-mermaid
 
-[![crates.io](https://img.shields.io/crates/v/tree-sitter-mermaid.svg)](https://crates.io/crates/tree-sitter-mermaid) [![npm](https://img.shields.io/npm/v/%40mermanjs%2Ftree-sitter-mermaid.svg)](https://www.npmjs.com/package/@mermanjs/tree-sitter-mermaid) [![MIT license](https://img.shields.io/badge/license-MIT-59636e.svg)](#license-and-provenance)
+[![crates.io](https://img.shields.io/crates/v/tree-sitter-mermaid.svg)](https://crates.io/crates/tree-sitter-mermaid) [![Documentation](https://docs.rs/tree-sitter-mermaid/badge.svg)](https://docs.rs/tree-sitter-mermaid) [![npm](https://img.shields.io/npm/v/%40mermanjs%2Ftree-sitter-mermaid.svg)](https://www.npmjs.com/package/@mermanjs/tree-sitter-mermaid) [![MIT license](https://img.shields.io/badge/license-MIT-59636e.svg)](#license-and-provenance)
 
 A tolerant, incremental [Tree-sitter] grammar for Mermaid source. It provides structured concrete
 syntax trees and editor queries for 37 public diagram families: the original 35-family Mermaid
@@ -40,7 +40,7 @@ shorthand before node metadata. The installation examples below use the publishe
 packages. Check [Publish Order](https://github.com/Latias94/merman/blob/main/docs/release/PUBLISH_ORDER.md)
 for registry availability.
 Portable queries, Mermaid/ZenUML baselines, language ABI 15, runtime versions, and the Rust
-`cc` minimum of `1.10.0` remain unchanged. See [CHANGELOG.md](CHANGELOG.md) for package changes.
+`cc` minimum of `1.10.0` remain unchanged. See [CHANGELOG.md](https://github.com/Latias94/merman/blob/main/distribution/tree-sitter-mermaid/CHANGELOG.md) for package changes.
 Match the examples to the version installed in your project; earlier versions have their own tagged
 documentation. Custom query consumers should review the
 [migration guide](https://github.com/Latias94/merman/blob/main/distribution/tree-sitter-mermaid/docs/query-migration.md).
@@ -160,7 +160,7 @@ int main(void) {
 }
 ```
 
-The grammar pairs with Tree-sitter CLI, Rust, and Web runtime 0.27.1. The Rust language adapter uses compatible `^0.1.9` and the generated language ABI remains 15. See [query migration](docs/query-migration.md) when upgrading queries and the [grammar release guide](../../docs/release/TREE_SITTER_MERMAID.md) when maintaining the package.
+The grammar pairs with Tree-sitter CLI, Rust, and Web runtime 0.27.1. The Rust language adapter uses compatible `^0.1.9` and the generated language ABI remains 15. See [query migration](https://github.com/Latias94/merman/blob/main/distribution/tree-sitter-mermaid/docs/query-migration.md) when upgrading queries and the [grammar release guide](https://github.com/Latias94/merman/blob/main/docs/release/TREE_SITTER_MERMAID.md) when maintaining the package.
 
 ## Compatibility
 

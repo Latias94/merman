@@ -1,5 +1,7 @@
 # @mermanjs/web-editor
 
+[![npm](https://img.shields.io/npm/v/%40mermanjs%2Fweb-editor.svg)](https://www.npmjs.com/package/@mermanjs/web-editor) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 Parser-backed diagnostics, symbols, and editor intelligence for browser-based Mermaid editors. Use
 retained sessions from a dedicated module Worker when the editor benefits from an isolated runtime.
 

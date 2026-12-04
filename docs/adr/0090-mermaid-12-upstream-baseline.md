@@ -4,8 +4,9 @@
 
 Accepted for `0.8.0-alpha.7`; this ADR records the admitted alpha.7 baseline. Supersedes ADR-0001
 for that release line. Mermaid 11 references retained by older ADRs and progress records are
-historical evidence. Current unreleased `0.8.0` development is tracked by
-[ADR-0092](0092-mermaid-12-1-upstream-transition.md).
+historical evidence. Later Mermaid `12.1` transition notes are preserved at tag
+[`v0.8.0`](https://github.com/Latias94/merman/blob/v0.8.0/docs/adr/0092-mermaid-12-1-upstream-transition.md);
+current development targets Mermaid `12.4.1` (see [12.4 migration](../migrations/mermaid-12-4.md)).
 
 ## Date
 

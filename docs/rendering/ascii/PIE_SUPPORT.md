@@ -62,7 +62,7 @@ error bounds and common origins, zero/tiny/extreme values, duplicate order, safe
 metadata, encodings, viewports, resource boundaries, and cancellation. The output module tests
 the raw-envelope record boundary. Facade, CLI, bindings, and generated Playground capability
 tests keep admission and the selected projection consistent.
-The [admission report](../ASCII_PHASE_GATE_REPORT.md#pie-proportion-admission) records complete
+The [admission report](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_PHASE_GATE_REPORT.md#pie-proportion-admission) records complete
 80/100/120-column dimensions and the vertical cost against the record-only baseline.
 
 The pinned Mermaid Pie DB, grammar, and renderer provide semantic evidence. Neither the copied

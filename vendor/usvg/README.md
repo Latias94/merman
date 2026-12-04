@@ -1,9 +1,11 @@
 # merman-usvg
 
+[![Crates.io](https://img.shields.io/crates/v/merman-usvg.svg)](https://crates.io/crates/merman-usvg) [![Documentation](https://docs.rs/merman-usvg/badge.svg)](https://docs.rs/merman-usvg) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/vendor/usvg/LICENSE-MIT)
+
 Merman's fork of usvg 0.50.0 provides contextual cluster fallback, language-aware selection,
 and OpenType instance coordinates for font selection and shaping.
 Merman's rasterizer and SVG-to-PDF adapter share this package's `Tree` and `Options`.
-See [UPSTREAM.md](UPSTREAM.md) for the source revision and local patches.
+See [UPSTREAM.md](https://github.com/Latias94/merman/blob/main/vendor/usvg/UPSTREAM.md) for the source revision and local patches.
 
 ```toml
 [dependencies]
@@ -57,8 +59,8 @@ and can focus just on the rendering part.
 
 Licensed under either of
 
-- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE) or <http://www.apache.org/licenses/LICENSE-2.0>)
-- MIT license ([LICENSE-MIT](LICENSE-MIT) or <http://opensource.org/licenses/MIT>)
+- Apache License, Version 2.0 ([LICENSE-APACHE](https://github.com/Latias94/merman/blob/main/vendor/usvg/LICENSE-APACHE) or <http://www.apache.org/licenses/LICENSE-2.0>)
+- MIT license ([LICENSE-MIT](https://github.com/Latias94/merman/blob/main/vendor/usvg/LICENSE-MIT) or <http://opensource.org/licenses/MIT>)
 
 at your option.
 

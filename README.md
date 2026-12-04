@@ -9,7 +9,8 @@ runtime. Use it as a Rust library, a CLI, or through browser and native bindings
 Merman targets Mermaid **12.4.1** syntax, behavior, and SVG structure. Rendering uses Mermaid's
 themes by default; custom Merman themes are optional.
 
-[![CI status](https://github.com/Latias94/merman/actions/workflows/ci.yml/badge.svg)](https://github.com/Latias94/merman/actions/workflows/ci.yml) [![merman on crates.io](https://img.shields.io/crates/v/merman.svg)](https://crates.io/crates/merman) [![Rust API documentation](https://docs.rs/merman/badge.svg)](https://docs.rs/merman) [![MIT or Apache 2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](#license-and-attribution)
+[![CI status](https://github.com/Latias94/merman/actions/workflows/ci.yml/badge.svg)](https://github.com/Latias94/merman/actions/workflows/ci.yml) [![merman on crates.io](https://img.shields.io/crates/v/merman.svg)](https://crates.io/crates/merman) [![Rust API documentation](https://docs.rs/merman/badge.svg)](https://docs.rs/merman) [![MSRV](https://img.shields.io/crates/msrv/merman.svg)](https://crates.io/crates/merman) [![MIT or Apache 2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](#license-and-attribution)
+[![@mermanjs/web on npm](https://img.shields.io/npm/v/%40mermanjs%2Fweb.svg?label=%40mermanjs%2Fweb)](https://www.npmjs.com/package/@mermanjs/web) [![@mermanjs/node on npm](https://img.shields.io/npm/v/%40mermanjs%2Fnode.svg?label=%40mermanjs%2Fnode)](https://www.npmjs.com/package/@mermanjs/node) [![merman on PyPI](https://img.shields.io/pypi/v/merman.svg?label=PyPI)](https://pypi.org/project/merman/) [![merman on pub.dev](https://img.shields.io/pub/v/merman.svg?label=pub.dev)](https://pub.dev/packages/merman)
 
 [Try the Playground][Playground] · [Quick start](#quick-start) · [Ecosystem](#ecosystem) · [Documentation][documentation index]
 
@@ -78,9 +79,10 @@ available operations; the [host guide] records release availability across chann
 | Editors and language tools | [LSP](https://github.com/Latias94/merman/blob/main/crates/merman-lsp/README.md) · [VS Code](https://github.com/Latias94/merman/blob/main/tools/vscode-extension/README.md) · [Tree-sitter grammar](https://github.com/Latias94/merman/blob/main/distribution/tree-sitter-mermaid/README.md) |
 | Documentation systems | [Rustdoc](https://github.com/Latias94/merman/blob/main/crates/merman-rustdoc/README.md) · [Typst](https://github.com/Latias94/merman/blob/main/distribution/typst/merman/README.md) |
 
-Beyond SVG, Merman offers typed diagram models, diagnostics, editor APIs, image/PDF export,
-and terminal output. Start with the [capability guide] for feature selection or the
-[package surface guide] for the complete product map.
+Beyond SVG, Merman offers typed diagram models, diagnostics, editor APIs, [Shoal layout],
+[Outlined SVG], [DrawList v1], PNG/JPEG/PDF export, and terminal output. Start with the
+[capability guide] for feature selection or the [package surface guide] for the complete product
+map.
 
 ## Optional themes
 
@@ -132,10 +134,13 @@ project or its maintainers.
 [capability guide]: https://github.com/Latias94/merman/blob/main/docs/FEATURES.md
 [package surface guide]: https://github.com/Latias94/merman/blob/main/docs/release/PACKAGE_SURFACES.md
 [theme guide]: https://github.com/Latias94/merman/blob/main/docs/rendering/custom-diagram-themes.md
-[0.10.0 theme gallery]: https://github.com/Latias94/merman/blob/main/docs/rendering/theme-gallery/README.md
-[theme credits]: https://github.com/Latias94/merman/blob/main/docs/rendering/theme-gallery/README.md#design-references-and-license
+[0.10.0 theme gallery]: https://github.com/Latias94/merman/blob/v0.10.0/docs/rendering/theme-gallery/README.md
+[theme credits]: https://github.com/Latias94/merman/blob/main/docs/rendering/custom-diagram-themes.md#design-references-and-license
 [alignment dashboard]: https://github.com/Latias94/merman/blob/main/docs/alignment/STATUS.md
 [SVG output guide]: https://github.com/Latias94/merman/blob/main/docs/rendering/SVG_OUTPUT_PIPELINE.md
+[Outlined SVG]: https://github.com/Latias94/merman/blob/main/docs/rendering/SVG_OUTPUT_PIPELINE.md#outlined-svg
+[DrawList v1]: https://github.com/Latias94/merman/blob/main/docs/rendering/DRAW_LIST.md
+[Shoal layout]: https://github.com/Latias94/merman/blob/main/docs/rendering/SHOAL_LAYOUT.md
 [benchmark guide]: https://github.com/Latias94/merman/blob/main/docs/performance/BENCHMARKING.md
 [renderer benchmark results]: https://github.com/Latias94/merman/blob/main/docs/performance/reports/README.md
 [documentation index]: https://github.com/Latias94/merman/blob/main/docs/README.md

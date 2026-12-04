@@ -1,5 +1,7 @@
 # Merman Unicode Line Breaking
 
+[![Crates.io](https://img.shields.io/crates/v/merman-unicode-linebreak.svg)](https://crates.io/crates/merman-unicode-linebreak) [![Documentation](https://docs.rs/merman-unicode-linebreak/badge.svg)](https://docs.rs/merman-unicode-linebreak) [![License](https://img.shields.io/badge/license-Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/crates/merman-unicode-linebreak/LICENSE)
+
 A support fork of [`unicode-linebreak` 0.1.5](https://github.com/axelf4/unicode-linebreak),
 implementing the default Unicode 15.0 line breaking algorithm under Apache-2.0.
 

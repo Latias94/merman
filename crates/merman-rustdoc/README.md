@@ -6,7 +6,7 @@ Render Mermaid diagrams as inline SVG while `cargo doc` runs. Generated rustdoc 
 
 `merman-rustdoc` rewrites Mermaid fences and `include_mmd!` lines in item documentation. Diagram failures can fail CI before documentation is published, and the resulting SVG remains part of the generated HTML.
 
-> This guide and its dependency examples cover `merman-rustdoc 0.11.0`. See the [host guide](../../docs/release/PREBUILT_PRODUCTS.md) for available versions and installation channels.
+> This guide and its dependency examples cover `merman-rustdoc 0.11.0`. See the [host guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md) for available versions and installation channels.
 
 ## Quick Start
 
@@ -52,7 +52,7 @@ CLI-generated fragments described below.
 
 The source code still contains the original Mermaid fence. Only the rustdoc output is rewritten.
 
-![Rendered Mermaid diagram in rustdoc light theme](resources/rustdoc-light.png)
+![Rendered Mermaid diagram in rustdoc light theme](https://raw.githubusercontent.com/Latias94/merman/main/crates/merman-rustdoc/resources/rustdoc-light.png)
 
 ## Re-exporting The Attribute
 
@@ -80,7 +80,7 @@ documentation remains in source order and is expanded by Rust, including nested 
 
 This macro is the one-step path: `cargo doc` compiles the selected native renderer closure and
 rewrites annotated item documentation during macro expansion. The independent
-[`merman-cli rustdoc`](../merman-cli/README.md#rustdoc-fragments) path moves rendering to an explicit
+[`merman-cli rustdoc`](https://github.com/Latias94/merman/blob/main/crates/merman-cli/README.md#rustdoc-fragments) path moves rendering to an explicit
 authoring/CI step so the documented crate consumes only committed files. Neither integration
 depends on, executes, discovers, or falls back to the other. They share Markdown replacement
 and HTML wrapping through `merman-doc`, and SVG output handling through the renderer. The shared
@@ -168,7 +168,7 @@ merman-rustdoc = { path = "../merman/crates/merman-rustdoc", default-features = 
 
 Use `all-diagrams` to retain the complete parser surface. Output and layout leaves do not
 enable a diagram family when defaults are disabled. See the
-[migration guide](../../docs/FEATURES.md#select-diagram-families).
+[migration guide](https://github.com/Latias94/merman/blob/main/docs/FEATURES.md#select-diagram-families).
 
 ## Include Mermaid Files
 
@@ -482,8 +482,9 @@ cargo doc --features doc-diagrams
 **docs.rs does not render diagrams.** When the dependency is optional, include `features = ["doc-diagrams"]` under `[package.metadata.docs.rs]`.
 
 **A build reports a missing capability.** Math is opt-in in this checkout; add `math` to the
-dependency's features for math labels. Add `layout-cytoscape` when using a base-SVG-only recipe,
-and add `layout-elk` when the selected layout requires ELK.
+dependency's features for math labels. With `default-features = false`, add `layout-dagre` (or
+`layout-shoal`) for graph families, `layout-cytoscape` for Architecture/Mindmap, and `layout-elk`
+when the selected layout requires ELK.
 
 **A re-export has no rendered diagram.** The upstream item's macro must expand while the upstream docs are built; a downstream re-export cannot render source that was never expanded.
 
@@ -491,7 +492,7 @@ and add `layout-elk` when the selected layout requires ELK.
 
 Merman's own code is licensed under either Apache-2.0 or MIT at your option. This checkout's
 default includes `layout-elk` and carries the EPL-2.0 ELK source closure. Disable default features
-and select the required diagram families plus `svg` and `layout-cytoscape` to omit it. Distribute the matching notices and
+and select the required diagram families plus `svg`, `layout-dagre`, and `layout-cytoscape` to omit it. Distribute the matching notices and
 source provenance from [`THIRD_PARTY_NOTICES.md`](https://github.com/Latias94/merman/blob/main/THIRD_PARTY_NOTICES.md)
 with that artifact. Math-enabled builds may also include the OFL-1.1 RaTeX font closure.
 

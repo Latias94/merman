@@ -1,8 +1,10 @@
 # merman
 
+[![Typst Universe](https://img.shields.io/badge/Typst%20Universe-%40preview%2Fmerman-239dad.svg)](https://typst.app/universe/package/merman) [![Typst >= 0.15.0](https://img.shields.io/badge/Typst-%3E%3D0.15.0-59636e.svg)](https://typst.app/) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](#license)
+
 Render Mermaid diagrams directly in your Typst documents. Write a diagram, choose a theme, and use it as an image, a numbered figure, or a Mermaid code block.
 
-This source tree builds the unreleased package **0.7.0** with the Merman **0.11.0** Rust renderer as a WebAssembly plugin, targeting Mermaid **12.4.1** behavior. It requires **Typst 0.15.0 or newer**. Install the source build to run the examples on this page. [Development](#development)
+This source tree builds the unreleased package **0.7.0** against Merman's current Rust renderer (Theme v2, Shoal layout, and Mermaid **12.4.1** behavior) as a WebAssembly plugin. It requires **Typst 0.15.0 or newer**. Install the source build to run the examples on this page. [Development](#development)
 
 ## Quick Start
 
@@ -383,25 +385,26 @@ The 20,000,000-unit override illustrates raising the allowance; it is not a meas
 
 ### Choose a Layout
 
-Both Dagre and ELK are bundled. Since Mermaid 12.0, Flowchart, State, Class, ER, Requirement, Usecase, and Agentflow default to ELK when available. Other families keep their own layout behavior. `flowchart LR` chooses a direction, not an algorithm.
+Dagre, ELK, and Shoal are bundled. Since Mermaid 12.0, Flowchart, State, Class, ER, Requirement, Usecase, and Agentflow default to ELK when available. Other families keep their own layout behavior. `flowchart LR` chooses a direction, not an algorithm.
 
-Select Dagre with Mermaid site configuration, or explicitly select ELK through frontmatter:
+Select Shoal or Dagre with Mermaid site configuration, or explicitly select ELK through frontmatter:
 
 ```typst
 #import "@preview/merman:0.7.0": mermaid, mermaid-profile
 
 #let source = "flowchart LR\n  Source --> Layout\n  Layout --> SVG"
+#mermaid(source, site-config: (layout: "shoal"))
 #mermaid(source, site-config: (layout: "dagre"))
 
-#let diagrams = mermaid-profile(site-config: (layout: "dagre"))
+#let diagrams = mermaid-profile(site-config: (layout: "shoal"))
 #mermaid(source, profile: diagrams)
 
 #mermaid("---\nconfig:\n  layout: elk\n---\n" + source)
 ```
 
-Use the same profile in a raw-block handler for a document-wide Dagre choice. A direct `site-config` replaces the profile's entire dictionary, so include `layout: "dagre"` there to retain it. To request the earlier theme and look too, use `site-config: (layout: "dagre", theme: "default", look: "classic")`; this does not promise identical historical output.
+Use the same profile in a raw-block handler for a document-wide Shoal or Dagre choice. A direct `site-config` replaces the profile's entire dictionary, so include `layout` there to retain it. To request the earlier theme and look too, use `site-config: (layout: "dagre", theme: "default", look: "classic")`; this does not promise identical historical output.
 
-The wrapper's top-level `layout` controls container geometry; use `site-config.layout` to select Dagre or ELK. Runtime Dagre selection requires no custom build and does not remove ELK from the WASM. ELK is an embedded, modified Rust translation of Eclipse ELK with a separate [component license](#license).
+The wrapper's top-level `layout` controls container geometry; use `site-config.layout` to select `"shoal"`, `"dagre"`, or `"elk"`. Runtime layout selection requires no custom build and does not remove ELK from the WASM. ELK is an embedded, modified Rust translation of Eclipse ELK with a separate [component license](#license).
 
 ## Upgrading
 

@@ -63,8 +63,8 @@ Shoal, and ELK layouts on Flowchart, and Dagre, Shoal, ELK, Grid, and Layered la
 State, and ER). A custom painter shapes text using its own font stack; see the runnable zero-SVG
 HTML5 Canvas 2D consumer in [`platforms/web/examples/draw-list-canvas.mjs`](../../../platforms/web/examples/draw-list-canvas.mjs)
 ([interactive page](../../../platforms/web/examples/draw-list-canvas.html)) and
-[DrawList v1](../../../docs/rendering/SVG_OUTPUT_PIPELINE.md#native-drawlist-v1) for replay and
-coordinate rules.
+[DrawList v1](../../../docs/rendering/DRAW_LIST.md) for replay, marker expansion, and coordinate
+rules.
 
 ## Host Integration Recipes
 

@@ -144,7 +144,7 @@ coordinate-quantization epsilon.
 
 Investigate descendant paths, label dimensions, shape intersections, and compound graph inputs
 before changing root sizing. If descendants agree, trace the family's content/title bounds into
-the shared root module. Use the existing [State viewport diagnostic workflow](../rendering/STATE_DEBUG_SVG.md#parity-root-viewport-debugging)
+the shared root module. Use the existing [viewport diagnostic workflow](../rendering/DEBUG_SVG.md#parity-root-viewport-debugging)
 and `debug-svg-bbox`; report-only output is diagnostic evidence, not a passing gate. The
 [root comparator](../../crates/xtask/src/cmd/compare/root_contract.rs),
 [deterministic contracts](../../fixtures/_verification/deterministic-root-contracts.json), and

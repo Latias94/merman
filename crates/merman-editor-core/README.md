@@ -8,7 +8,7 @@ Use [`merman-lsp`](https://crates.io/crates/merman-lsp) when an editor can speak
 
 ## Quick Start
 
-This guide covers `merman-editor-core 0.11.0`. See the [host guide](../../docs/release/PREBUILT_PRODUCTS.md) for available versions and installation channels.
+This guide covers `merman-editor-core 0.11.0`. See the [host guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md) for available versions and installation channels.
 
 Choose `all-diagrams` to retain all parsers or the specific `diagram-*` families your editor accepts:
 
@@ -49,11 +49,11 @@ Use `analyze_document_context_with_shared_text` when the initial analysis payloa
 - Keep exact original-source spans when preprocessing can represent them; omit unrepresentable facts and emit recovery diagnostics.
 - Keep all editor results protocol-neutral so adapters can map them to LSP, browser, or native UI types.
 
-`Unavailable` means no body semantics are projected. Header and template suggestions use the static family catalog only for compiled parsers. The crate does not invent body symbols, references, or rename targets without complete or recovered parser facts. Defaults are empty, and parser availability can be widened by Cargo feature union; see the [migration guide](../../docs/FEATURES.md#select-diagram-families).
+`Unavailable` means no body semantics are projected. Header and template suggestions use the static family catalog only for compiled parsers. The crate does not invent body symbols, references, or rename targets without complete or recovered parser facts. Defaults are empty, and parser availability can be widened by Cargo feature union; see the [migration guide](https://github.com/Latias94/merman/blob/main/docs/FEATURES.md#select-diagram-families).
 
 ## Data Contract
 
-Editor queries operate directly on typed snapshots and shared `AnalysisGeneration` storage; they do not serialize and deserialize an analysis payload internally. Bindings expose the separate `AnalysisFactsPayload` schema 3, including required per-diagram `appearance` evidence tagged `known` or `unknown`, and reject other schema versions at their boundary. See the [source appearance migration](../../docs/release/UNRELEASED_CONTRACT_VERSIONS.md#source-appearance-and-render-evidence-follow-up).
+Editor queries operate directly on typed snapshots and shared `AnalysisGeneration` storage; they do not serialize and deserialize an analysis payload internally. Bindings expose the separate `AnalysisFactsPayload` schema 3, including required per-diagram `appearance` evidence tagged `known` or `unknown`, and reject other schema versions at their boundary. See the [source appearance migration](https://github.com/Latias94/merman/blob/main/docs/release/UNRELEASED_CONTRACT_VERSIONS.md#source-appearance-and-render-evidence-follow-up).
 
 When a host already owns an `Arc<AnalysisGeneration>`, use `DocumentSnapshot::try_from_analysis_generation(version, generation)`. The snapshot derives its URI and `DocumentKind` from the generation's `SourceDescriptor`, so callers cannot pair parser evidence with a different document identity. Generations without a source path return `DocumentSnapshotError::MissingSourcePath` instead of creating an anonymous editor snapshot.
 

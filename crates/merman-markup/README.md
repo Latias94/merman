@@ -1,5 +1,7 @@
 # merman-markup
 
+[![Crates.io](https://img.shields.io/crates/v/merman-markup.svg)](https://crates.io/crates/merman-markup) [![Documentation](https://docs.rs/merman-markup/badge.svg)](https://docs.rs/merman-markup) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 Shared Mermaid markup safety, URL normalization, structural CSS predicates, and
 Khroma-compatible color operations. Source ingestion and SVG output use the same
 implementation while retaining their own admission, resource budgets, and error

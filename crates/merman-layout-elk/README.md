@@ -1,5 +1,7 @@
 # merman-layout-elk
 
+[![Crates.io](https://img.shields.io/crates/v/merman-layout-elk.svg)](https://crates.io/crates/merman-layout-elk) [![Documentation](https://docs.rs/merman-layout-elk/badge.svg)](https://docs.rs/merman-layout-elk) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 `merman-layout-elk` adapts Merman graph models to the source-backed ELK providers.
 
 > **Implementation dependency:** applications should enable `layout-elk` on the [`merman`](https://crates.io/crates/merman) facade. This crate is the internal adapter and does not promise the complete Eclipse ELK API.
@@ -22,7 +24,7 @@ An operation owner that intentionally accepts the sentinel must call `layout_wit
 
 The workspace license is MIT OR Apache-2.0; the translated ELK implementation remains EPL-2.0 in its own crate.
 
-The [Mermaid 12.3 engine handoff](../merman-elk-layered/MERMAID_12_3_DELTA.md) records the
+The [Mermaid 12.3 engine handoff](https://github.com/Latias94/merman/blob/main/crates/merman-elk-layered/MERMAID_12_3_DELTA.md) records the
 elkjs 0.12.1 source delta, provider/phase observations and their verification boundaries.
 It preserves the historical 0.9.3 derivation and measurement identities. Mr. Tree
 now normalizes against graph-level padding after recomputing merged component bounds; the

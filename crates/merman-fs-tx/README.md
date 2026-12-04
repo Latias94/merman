@@ -1,5 +1,7 @@
 # `merman-fs-tx`
 
+[![Crates.io](https://img.shields.io/crates/v/merman-fs-tx.svg)](https://crates.io/crates/merman-fs-tx) [![Documentation](https://docs.rs/merman-fs-tx/badge.svg)](https://docs.rs/merman-fs-tx) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 Internal workspace crate implementing verified directory identity guards,
 atomic file replacement primitives, and crash-recoverable multi-file
 publication transactions with dual-slot journaling for `merman-cli`.

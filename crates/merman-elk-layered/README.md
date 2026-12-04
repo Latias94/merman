@@ -1,5 +1,7 @@
 # merman-elk-layered
 
+[![Crates.io](https://img.shields.io/crates/v/merman-elk-layered.svg)](https://crates.io/crates/merman-elk-layered) [![Documentation](https://docs.rs/merman-elk-layered/badge.svg)](https://docs.rs/merman-elk-layered) [![License](https://img.shields.io/badge/license-EPL--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/crates/merman-elk-layered/LICENSES/EPL-2.0.txt)
+
 `merman-elk-layered` is the source-backed Eclipse ELK layered layout port used by `merman-layout-elk`.
 
 > **Implementation and license boundary:** Mermaid applications should enable `layout-elk` on [`merman`](https://crates.io/crates/merman), not depend on this crate directly. This crate is isolated because its translated Eclipse ELK source is licensed under EPL-2.0.
@@ -12,10 +14,10 @@ Port provenance baselines:
 - elkjs: https://github.com/kieler/elkjs/tree/a8304cf79fde75bc2ab1a89d28320f53f8637436
 - Eclipse ELK: https://github.com/eclipse-elk/elk/tree/62d5909f96fad541bc101ad52dabaece6b7eab7e
 
-These are the translated port's historical derivation points, not the workspace's current Mermaid baseline. The current adapter revision is pinned by [`merman-layout-elk`](../merman-layout-elk/src/lib.rs) and [`REPOS.lock.json`](../../tools/upstreams/REPOS.lock.json).
+These are the translated port's historical derivation points, not the workspace's current Mermaid baseline. The current adapter revision is pinned by [`merman-layout-elk`](https://github.com/Latias94/merman/blob/main/crates/merman-layout-elk/src/lib.rs) and [`REPOS.lock.json`](https://github.com/Latias94/merman/blob/main/tools/upstreams/REPOS.lock.json).
 
 The Mermaid 12.3 engine unit compares the existing supported surface with published elkjs
-0.12.0. [The source delta and verification handoff](MERMAID_12_3_DELTA.md) records actual
+0.12.0. [The source delta and verification handoff](https://github.com/Latias94/merman/blob/main/crates/merman-elk-layered/MERMAID_12_3_DELTA.md) records actual
 behavior changes, additional runtime evidence, the Java-source mapping limit and unclosed
 options. Historical 0.9.3 measurements below retain their original identities.
 
@@ -131,4 +133,4 @@ Eclipse ELK uses `randomSeed = 0` as an unseeded `new Random()` request. This so
 
 `import_graph_with_operation_seed` derives a Java seed from the owning operation seed, stable graph path, and configuration invocation without rewriting the source option. Raw callers use `import_graph`; every public execution entry rejects the sentinel at the configuration boundary. Individual translated phase helpers are crate-private, so no caller can bypass that boundary with a raw graph.
 
-See [LICENSES/EPL-2.0.txt](LICENSES/EPL-2.0.txt) for the governing license text.
+See [LICENSES/EPL-2.0.txt](https://github.com/Latias94/merman/blob/main/crates/merman-elk-layered/LICENSES/EPL-2.0.txt) for the governing license text.

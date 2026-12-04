@@ -65,4 +65,4 @@ Bundles Merman 0.9.0. Existing rendering functions, figures, profiles, and raw-b
 
 ## [0.4.0] - 2026-10-09
 
-Published on Typst Universe, bundling Merman 0.8.0 with Mermaid 12.1 behavior, plugin ABI 2, and minimum Typst 0.15.0. See the [dated publication record](https://github.com/Latias94/merman/blob/main/docs/release/PUBLISH_ORDER.md#typst-040-publication). The immutable 0.4.0 package is not rewritten by later source preparation.
+Published on Typst Universe, bundling Merman 0.8.0 with Mermaid 12.1 behavior, plugin ABI 2, and minimum Typst 0.15.0. See the [dated publication record](https://github.com/Latias94/merman/blob/v0.11.0/docs/release/PUBLISH_ORDER.md#typst-040-publication). The immutable 0.4.0 package is not rewritten by later source preparation.
