@@ -1,5 +1,6 @@
 //! Replays a parsed Flowchart or Swimlane and projects its canonical model.
 
+use super::statement_sink::StatementReplay;
 use super::{
     ClickAction, EdgeAction, FlowchartAst, LinkToken, NodeAction, ShapeData, StatementEvent, Stmt,
     SubgraphBlock, TitleKind, is_ecmascript_trim_char, link, trim_flowdb_label_text,
@@ -25,13 +26,15 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 mod build;
+mod indexed;
 mod model;
 mod semantic;
 mod shape_data;
 mod subgraph;
 
 use build::FlowchartBuildState;
-use model::{Edge, EdgeDefaults, EdgeId, Node};
+pub use indexed::{IndexedFlowchartParseError, parse_indexed_flowchart};
+use model::{Edge, EdgeDefaults, EdgeName, Node};
 use semantic::{FlowchartSemanticContext, apply_semantic_statements};
 use shape_data::{
     ShapeDataDocument, apply_shape_data_value_to_node, prepare_flowchart_shape_data, value_to_bool,
@@ -63,12 +66,12 @@ struct FlowchartSemanticSource<'ast> {
     tooltips: HashMap<String, String>,
     edge_defaults: EdgeDefaults,
     vertex_calls: Vec<usize>,
-    nodes: Vec<Node>,
+    nodes: Vec<Node<'ast>>,
     edges: Vec<Edge<'ast>>,
-    first_edge_indices: IndexMap<Cow<'ast, str>, usize>,
     shared_edge_labels: Vec<(usize, usize)>,
     retained: RetainedMaterialization,
     subgraphs: Vec<FlowSubGraph>,
+    subgraph_declaration_owners: Vec<usize>,
     dropped_subgraph_members: Vec<FlowDroppedSubgraphMember>,
     subgraph_vertex_styles: FlowchartSubgraphStyles,
     #[cfg(feature = "presentation")]
@@ -187,8 +190,8 @@ impl<Text: AsRef<str>> FlowchartAst<Text> {
     }
 }
 
-fn build_flowchart_source<'ast>(
-    ast: &'ast FlowchartAst<impl AsRef<str>>,
+fn build_flowchart_source<'ast, Text: AsRef<str> + 'ast>(
+    ast: &'ast impl StatementReplay<Text>,
     acc_title: Option<String>,
     acc_descr: Option<String>,
     config: &MermaidConfig,
@@ -202,7 +205,8 @@ fn build_flowchart_source<'ast>(
         .get_path(&["flowchart", "inheritDir"])
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
-    let mut builder = SubgraphBuilder::new(inherit_dir, ast.direction.clone());
+    let (keyword, direction, header_span) = ast.header();
+    let mut builder = SubgraphBuilder::new(inherit_dir, direction.map(str::to_owned));
     builder.visit_statements(ast, control)?;
 
     let subgraph_ids: HashSet<String> = builder
@@ -229,7 +233,7 @@ fn build_flowchart_source<'ast>(
     let mut subgraph_vertex_styles = FlowchartSubgraphStyles::default();
     #[cfg(feature = "presentation")]
     let mut collapsed_subgraphs = collect_render_context.then(rustc_hash::FxHashSet::default);
-    let mut vertex_calls = Vec::with_capacity(ast.statements.occurrences.len());
+    let mut vertex_calls = Vec::with_capacity(ast.arena().occurrences.len());
     let mut warning_facts = Vec::new();
     let mut grid_replay = use_grid.then(|| InlineGridReplay::new(collect_render_context));
     let mut tooltips: HashMap<String, String> = HashMap::new();
@@ -276,7 +280,7 @@ fn build_flowchart_source<'ast>(
         Some(replay) => replay.finish(
             |slot| {
                 Ok((
-                    nodes[slot].id.as_str(),
+                    nodes[slot].id.as_ref(),
                     collect_render_context.then_some(GridPlacementOwner::Vertex(slot)),
                 ))
             },
@@ -298,11 +302,11 @@ fn build_flowchart_source<'ast>(
         )?,
         None => InlineGridCoordinates::default(),
     };
-    let direction = ast.direction.clone();
-    warning_facts.extend(flowchart_warning_facts(&direction, ast.header_span));
+    let direction = direction.map(str::to_owned);
+    warning_facts.extend(flowchart_warning_facts(&direction, header_span));
     control.checkpoint()?;
     Ok(Ok(FlowchartSemanticSource {
-        keyword: ast.keyword.clone(),
+        keyword: keyword.to_owned(),
         direction,
         acc_descr,
         acc_title,
@@ -312,10 +316,10 @@ fn build_flowchart_source<'ast>(
         vertex_calls,
         nodes,
         edges,
-        first_edge_indices,
         shared_edge_labels,
         retained,
         subgraphs: builder.subgraphs,
+        subgraph_declaration_owners: builder.declaration_owners,
         dropped_subgraph_members: builder.dropped_subgraph_members,
         subgraph_vertex_styles,
         #[cfg(feature = "presentation")]
@@ -367,10 +371,10 @@ impl FlowchartSemanticSource<'_> {
             vertex_calls,
             mut nodes,
             edges,
-            first_edge_indices,
             shared_edge_labels,
             mut retained,
             subgraphs,
+            subgraph_declaration_owners: _,
             dropped_subgraph_members,
             subgraph_vertex_styles,
             #[cfg(feature = "presentation")]
@@ -401,7 +405,6 @@ impl FlowchartSemanticSource<'_> {
             render_nodes.push(node);
         }
         let mut render_edges = Vec::with_capacity(edges.len());
-        let mut first_edge_ids = first_edge_indices.into_iter();
         let mut shared_edge_labels = shared_edge_labels.into_iter().peekable();
         let mut shared_end = 0;
         let mut projection = EdgeLabelProjection::default();
@@ -436,13 +439,7 @@ impl FlowchartSemanticSource<'_> {
             } else {
                 projection.copy_controlled(&mut copy_budget, control)?
             };
-            render_edges.push(flow_edge_to_model(
-                edge,
-                &mut first_edge_ids,
-                label,
-                index,
-                &mut label_sources,
-            ));
+            render_edges.push(flow_edge_to_model(edge, label, index, &mut label_sources));
         }
         let mut render_subgraphs = Vec::with_capacity(subgraphs.len());
         for (index, subgraph) in subgraphs.into_iter().enumerate() {
@@ -518,7 +515,7 @@ impl FlowchartSemanticSource<'_> {
 }
 
 fn append_missing_subgraph_nodes(
-    nodes: &mut Vec<Node>,
+    nodes: &mut Vec<Node<'_>>,
     subgraphs: &[FlowSubGraph],
     control: &OperationControl,
 ) -> OperationControlResult<()> {
@@ -527,69 +524,43 @@ fn append_missing_subgraph_nodes(
         if index % 128 == 0 {
             control.checkpoint()?;
         }
-        existing_ids.insert(node.id.clone());
+        existing_ids.insert(node.id.as_ref());
     }
+    let mut anchors = Vec::new();
     for (index, subgraph) in subgraphs.iter().enumerate() {
         if index % 128 == 0 {
             control.checkpoint()?;
         }
-        if existing_ids.insert(subgraph.id.clone()) {
-            nodes.push(Node {
-                id: subgraph.id.clone(),
-                seen: false,
-                provenance: FlowNodeProvenance::SubgraphAnchor,
-                label: None,
-                label_type: TitleKind::Text,
-                shape: None,
-                icon: None,
-                form: None,
-                pos: None,
-                img: None,
-                constraint: None,
-                asset_width: None,
-                asset_height: None,
-                styles: Vec::new(),
-                classes: Vec::new(),
-                link: None,
-                link_target: None,
-                have_callback: false,
-            });
+        if existing_ids.insert(subgraph.id.as_str()) {
+            anchors.push(Node::new(
+                Cow::Owned(subgraph.id.clone()),
+                FlowNodeProvenance::SubgraphAnchor,
+            ));
         }
     }
+    nodes.extend(anchors);
     control.checkpoint()
 }
 
 fn flow_node_to_model(
-    n: Node,
+    n: Node<'_>,
     config: &MermaidConfig,
     preserve_svg_text: bool,
     label_sources: &mut FlowchartRenderLabelSources,
     control: &OperationControl,
 ) -> OperationControlResult<FlowNode> {
-    let layout_shape = layout_shape_for_node(&n);
-    let label = sanitized_node_label(&n, config, control)?;
-    let label_raw = n.label.as_deref().unwrap_or(&n.id);
-    if let Some(source) = render_label_source_needs_provenance(label_raw)
-        .then(|| sanitized_node_render_label_source(&n, config, control))
-        .transpose()?
-        .filter(|source| *source != label)
-    {
-        label_sources.insert_node(n.id.clone(), source);
+    let layout_shape = layout_shape_for_node(&n).to_owned();
+    let projection = project_node_label(&n, config, preserve_svg_text, control)?;
+    if let Some(source) = projection.render_source {
+        label_sources.insert_node(n.id.to_string(), source);
     }
-    if preserve_svg_text
-        && n.label_type != TitleKind::Markdown
-        && let Some(source) = flowchart_svg_text_source(
-            strip_label_quotes(label_raw),
-            label_sources.node_source(&n.id).unwrap_or(&label),
-        )
-    {
+    if let Some(source) = projection.svg_source {
         label_sources.insert_svg_text(FlowchartLabelSourceOwner::Node(&n.id), source);
     }
-
     Ok(FlowNode {
-        id: n.id,
+        id: n.id.into_owned(),
         provenance: n.provenance,
-        label: Some(label),
+        label: projection.label,
         label_type: Some(n.label_type.as_str().to_string()),
         layout_shape: Some(layout_shape),
         shape: n.shape,
@@ -605,6 +576,33 @@ fn flow_node_to_model(
         link: n.link,
         link_target: n.link_target,
         have_callback: n.have_callback,
+    })
+}
+
+fn project_node_label(
+    n: &Node<'_>,
+    config: &MermaidConfig,
+    preserve_svg_text: bool,
+    control: &OperationControl,
+) -> OperationControlResult<EdgeLabelProjection> {
+    let label = sanitized_node_label(n, config, control)?;
+    let label_raw = n.label.as_deref().unwrap_or(&n.id);
+    let render_source = render_label_source_needs_provenance(label_raw)
+        .then(|| sanitized_node_render_label_source(n, config, control))
+        .transpose()?
+        .filter(|source| *source != label);
+    let svg_source = if preserve_svg_text && n.label_type != TitleKind::Markdown {
+        flowchart_svg_text_source(
+            strip_label_quotes(label_raw),
+            render_source.as_deref().unwrap_or(&label),
+        )
+    } else {
+        None
+    };
+    Ok(EdgeLabelProjection {
+        label: Some(label),
+        render_source,
+        svg_source,
     })
 }
 
@@ -693,9 +691,8 @@ fn project_edge_label(
     })
 }
 
-fn flow_edge_to_model<'ast>(
-    edge: Edge<'ast>,
-    first_edge_ids: &mut impl Iterator<Item = (Cow<'ast, str>, usize)>,
+fn flow_edge_to_model(
+    edge: Edge<'_>,
     projection: EdgeLabelProjection,
     semantic_index: usize,
     label_sources: &mut FlowchartRenderLabelSources,
@@ -706,21 +703,11 @@ fn flow_edge_to_model<'ast>(
     if let Some(source) = projection.svg_source {
         label_sources.insert_svg_text(FlowchartLabelSourceOwner::Edge(semantic_index), source);
     }
-    let id = match edge.id {
-        EdgeId::FirstInIndex => {
-            let (id, owner) = first_edge_ids
-                .next()
-                .expect("the edge owns the next first occurrence in the index");
-            debug_assert_eq!(owner, semantic_index);
-            id.into_owned()
-        }
-        EdgeId::Duplicate(id) => id,
-    };
     let edge_type = link::compatibility_edge_type(&edge.link).to_owned();
     let stroke = link::compatibility_stroke(&edge.link).to_owned();
 
     FlowEdge {
-        id,
+        id: edge.id.into_string(),
         from: edge.from.to_owned(),
         to: edge.to.to_owned(),
         label: projection.label,
@@ -733,7 +720,7 @@ fn flow_edge_to_model<'ast>(
         arrow: edge.link.end.to_owned(),
         start_marker: edge.link.start_marker,
         end_marker: edge.link.end_marker,
-        is_user_defined_id: edge.is_user_defined_id,
+        is_user_defined_id: matches!(edge.id, EdgeName::Authored(_)),
         stroke: Some(stroke),
         stroke_kind: edge.link.stroke_kind,
         visibility: edge.link.visibility,
@@ -747,29 +734,28 @@ fn flow_edge_to_model<'ast>(
     }
 }
 
-fn layout_shape_for_node(n: &Node) -> String {
+fn layout_shape_for_node<'node>(n: &'node Node<'_>) -> &'node str {
     // Mirrors Mermaid FlowDB `getTypeFromVertex` logic at the pinned Mermaid baseline.
     if n.img.is_some() {
-        return "imageSquare".to_string();
+        return "imageSquare";
     }
     if n.icon.is_some() {
         match n.form.as_deref() {
-            Some("circle") => return "iconCircle".to_string(),
-            Some("square") => return "iconSquare".to_string(),
-            Some("rounded") => return "iconRounded".to_string(),
-            _ => return "icon".to_string(),
+            Some("circle") => return "iconCircle",
+            Some("square") => return "iconSquare",
+            Some("rounded") => return "iconRounded",
+            _ => return "icon",
         }
     }
     match n.shape.as_deref() {
-        Some("square") | None => "squareRect".to_string(),
-        Some("round") => "roundedRect".to_string(),
-        Some("ellipse") => "ellipse".to_string(),
-        Some(other) => other.to_string(),
+        Some("square") | None => "squareRect",
+        Some("round") => "roundedRect",
+        Some(other) => other,
     }
 }
 
 fn sanitized_node_label(
-    n: &Node,
+    n: &Node<'_>,
     config: &MermaidConfig,
     control: &OperationControl,
 ) -> OperationControlResult<String> {
@@ -782,7 +768,7 @@ fn sanitized_node_label(
 }
 
 fn sanitized_node_render_label_source(
-    n: &Node,
+    n: &Node<'_>,
     config: &MermaidConfig,
     control: &OperationControl,
 ) -> OperationControlResult<String> {
@@ -838,24 +824,11 @@ fn flow_subgraph_to_model(
     label_sources: &mut FlowchartRenderLabelSources,
     control: &OperationControl,
 ) -> OperationControlResult<FlowSubgraph> {
-    let sanitized_title = sanitize_text_controlled(&sg.title, config, control)?;
-    let title = decode_mermaid_hash_entities(&sanitized_title).into_owned();
-    let render_title_source = render_label_source_needs_provenance(&sg.title)
-        .then(|| sanitized_render_label_source(&sg.title, config, control))
-        .transpose()?
-        .filter(|source| *source != title);
-    if let Some(source) = render_title_source {
+    let projection = project_subgraph_label(&sg, config, preserve_svg_text, control)?;
+    if let Some(source) = projection.render_source {
         label_sources.insert_subgraph(sg.id.clone(), declaration_ordinal, Some(source));
     }
-    if preserve_svg_text
-        && sg.label_type != "markdown"
-        && let Some(source) = flowchart_svg_text_source(
-            &sg.title,
-            label_sources
-                .subgraph_source(declaration_ordinal, &sg.id)
-                .unwrap_or(&title),
-        )
-    {
+    if let Some(source) = projection.svg_source {
         label_sources.insert_svg_text(
             FlowchartLabelSourceOwner::Subgraph(declaration_ordinal, &sg.id),
             source,
@@ -864,13 +837,37 @@ fn flow_subgraph_to_model(
     Ok(FlowSubgraph {
         id: sg.id,
         nodes: sg.nodes,
-        title,
+        title: projection.label.expect("subgraphs always have a title"),
         classes: sg.classes,
         styles: sg.styles,
         dir: sg.dir,
         has_explicit_dir: sg.has_explicit_dir,
         label_type: Some(sg.label_type),
         metadata: sg.metadata,
+    })
+}
+
+fn project_subgraph_label(
+    sg: &FlowSubGraph,
+    config: &MermaidConfig,
+    preserve_svg_text: bool,
+    control: &OperationControl,
+) -> OperationControlResult<EdgeLabelProjection> {
+    let sanitized_title = sanitize_text_controlled(&sg.title, config, control)?;
+    let title = decode_mermaid_hash_entities(&sanitized_title).into_owned();
+    let render_source = render_label_source_needs_provenance(&sg.title)
+        .then(|| sanitized_render_label_source(&sg.title, config, control))
+        .transpose()?
+        .filter(|source| *source != title);
+    let svg_source = if preserve_svg_text && sg.label_type != "markdown" {
+        flowchart_svg_text_source(&sg.title, render_source.as_deref().unwrap_or(&title))
+    } else {
+        None
+    };
+    Ok(EdgeLabelProjection {
+        label: Some(title),
+        render_source,
+        svg_source,
     })
 }
 

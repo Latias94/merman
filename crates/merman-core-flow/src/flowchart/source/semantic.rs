@@ -6,8 +6,8 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 
 use super::{
-    ClickAction, Edge, EdgeDefaults, FlowNodeProvenance, FlowSubGraph, FlowchartAst, Node,
-    NodeAction, Result, ShapeData, ShapeDataDocument, StatementEvent, Stmt, TitleKind,
+    ClickAction, Edge, EdgeDefaults, EdgeName, FlowNodeProvenance, FlowSubGraph, Node, NodeAction,
+    Result, ShapeData, ShapeDataDocument, StatementEvent, StatementReplay, Stmt,
     apply_shape_data_value_to_node, value_to_bool, value_to_string,
 };
 use super::{FlowSubgraphVertexStyle, FlowchartSubgraphStyles};
@@ -17,10 +17,10 @@ use crate::flowchart::retained::{
 use crate::grid::InlineGridReplay;
 
 pub(super) struct FlowchartSemanticContext<'a, 'ast> {
-    pub(super) nodes: &'a mut Vec<Node>,
+    pub(super) nodes: &'a mut Vec<Node<'ast>>,
     pub(super) node_index: HashMap<&'ast str, usize>,
     pub(super) edges: &'a mut [Edge<'ast>],
-    pub(super) first_edge_indices: &'a IndexMap<Cow<'ast, str>, usize>,
+    pub(super) first_edge_indices: &'a HashMap<EdgeName<'ast>, usize>,
     pub(super) active_edge_count: usize,
     pub(super) retained: &'a mut RetainedMaterialization,
     pub(super) subgraphs: &'a mut Vec<FlowSubGraph>,
@@ -41,17 +41,17 @@ pub(super) struct FlowchartSemanticContext<'a, 'ast> {
     pub(super) control: &'a OperationControl,
 }
 
-pub(super) fn apply_semantic_statements<'ast>(
-    ast: &'ast FlowchartAst<impl AsRef<str>>,
+pub(super) fn apply_semantic_statements<'ast, Text: AsRef<str> + 'ast>(
+    ast: &'ast impl StatementReplay<Text>,
     ctx: &mut FlowchartSemanticContext<'_, 'ast>,
 ) -> OperationControlResult<Result<()>> {
     ctx.apply_statements(ast)
 }
 
 impl<'ast> FlowchartSemanticContext<'_, 'ast> {
-    fn apply_statements(
+    fn apply_statements<Text: AsRef<str> + 'ast>(
         &mut self,
-        ast: &'ast FlowchartAst<impl AsRef<str>>,
+        ast: &'ast impl StatementReplay<Text>,
     ) -> OperationControlResult<Result<()>> {
         let mut active_subgraphs = HashMap::new();
         let mut vertex_css: HashMap<String, Option<FlowSubgraphVertexStyle>> =
@@ -317,8 +317,8 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                     node_groups,
                     edge_segments,
                 } => {
-                    let mut node_groups = ast.node_groups(node_groups.clone());
-                    let edge_segments = ast.edge_segments(edge_segments.clone());
+                    let mut node_groups = ast.arena().node_groups(node_groups.clone());
+                    let edge_segments = ast.arena().edge_segments(edge_segments.clone());
                     let first_group = node_groups.next().expect("chain has a first group");
                     if let Err(error) = self.observe_node_group(
                         ast,
@@ -345,7 +345,7 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                 Stmt::Node(index) => {
                     if let Err(error) = self.observe_node_group(
                         ast,
-                        std::slice::from_ref(ast.node(*index)),
+                        std::slice::from_ref(ast.arena().node(*index)),
                         &active_subgraphs,
                         &mut vertex_css,
                     )? {
@@ -380,9 +380,9 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
         Ok(Ok(()))
     }
 
-    fn observe_node_group<Text: AsRef<str>>(
+    fn observe_node_group<Text: AsRef<str> + 'ast>(
         &mut self,
-        ast: &'ast FlowchartAst<Text>,
+        ast: &'ast impl StatementReplay<Text>,
         nodes: &'ast [NodeAction<Text>],
         active_subgraphs: &HashMap<String, usize>,
         vertex_css: &mut HashMap<String, Option<FlowSubgraphVertexStyle>>,
@@ -393,7 +393,7 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                 self.control.checkpoint()?;
             }
             let id = node.id.as_ref();
-            let attributes = ast.node_attributes(node);
+            let attributes = ast.arena().node_attributes(node);
             if self.active_edge_index(id).is_none() {
                 let idx = self.node_index[id];
                 self.vertex_calls.push(idx);
@@ -405,8 +405,9 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                 target.seen = true;
                 if let Some(attributes) = attributes {
                     if let Some(label) = &attributes.label {
-                        target.label = Some(label.text.clone());
+                        target.label = Some(Cow::Borrowed(&label.text));
                         target.label_type = label.kind.clone();
+                        target.label_span = label.selection;
                     }
                     if attributes.shape.is_some() {
                         target.shape.clone_from(&attributes.shape);
@@ -560,7 +561,7 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
     fn active_edge_index(&self, id: &str) -> Option<usize> {
         // FlowDB finds the first matching raw ID among the edges added so far.
         self.first_edge_indices
-            .get(id)
+            .get(&EdgeName::Authored(id))
             .copied()
             .filter(|&index| index < self.active_edge_count)
     }
@@ -705,26 +706,8 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
             return idx;
         }
         let idx = self.nodes.len();
-        self.nodes.push(Node {
-            id: id.to_string(),
-            seen: false,
-            provenance: FlowNodeProvenance::Authored,
-            label: None,
-            label_type: TitleKind::Text,
-            shape: None,
-            icon: None,
-            form: None,
-            pos: None,
-            img: None,
-            constraint: None,
-            asset_width: None,
-            asset_height: None,
-            styles: Vec::new(),
-            classes: Vec::new(),
-            link: None,
-            link_target: None,
-            have_callback: false,
-        });
+        self.nodes
+            .push(Node::new(Cow::Borrowed(id), FlowNodeProvenance::Authored));
         self.node_index.insert(id, idx);
         idx
     }

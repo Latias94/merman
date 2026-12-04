@@ -1,5 +1,5 @@
 use super::super::ast::SHAPE_DATA_CHECKPOINT_INTERVAL;
-use super::{FlowchartAst, Node, StatementEvent, Stmt, TitleKind};
+use super::{Cow, Node, StatementEvent, StatementReplay, Stmt, TitleKind};
 use merman_core_preprocess::yaml::{
     InlineGridNonfinite, parse_mermaid_inline_yaml_with_root_fields_controlled,
 };
@@ -83,7 +83,7 @@ fn sanitize_shape_label_type(label_type: Option<&str>) -> TitleKind {
 }
 
 pub(super) fn apply_shape_data_value_to_node(
-    node: &mut Node,
+    node: &mut Node<'_>,
     document: &ShapeDataDocument,
 ) -> std::result::Result<(), String> {
     let mut provided_label: Option<String> = None;
@@ -113,7 +113,8 @@ pub(super) fn apply_shape_data_value_to_node(
             "label" => {
                 if let Some(label) = metadata_string(v) {
                     provided_label = Some(label.clone());
-                    node.label = Some(label);
+                    node.label = Some(Cow::Owned(label));
+                    node.label_span = None;
                 }
             }
             "labelType" => {
@@ -174,17 +175,18 @@ pub(super) fn apply_shape_data_value_to_node(
         })
         .unwrap_or(true);
     if provided_visual && label_is_empty_or_missing {
-        let current_text = node.label.as_deref().unwrap_or(node.id.as_str());
+        let current_text = node.label.as_deref().unwrap_or(node.id.as_ref());
         if current_text == node.id {
-            node.label = Some(String::new());
+            node.label = Some(Cow::Borrowed(""));
+            node.label_span = None;
         }
     }
 
     Ok(())
 }
 
-pub(super) fn prepare_flowchart_shape_data(
-    ast: &FlowchartAst<impl AsRef<str>>,
+pub(super) fn prepare_flowchart_shape_data<Text: AsRef<str>>(
+    ast: &impl StatementReplay<Text>,
     use_grid: bool,
     control: &OperationControl,
 ) -> OperationControlResult<HashMap<String, std::result::Result<ShapeDataDocument, String>>> {
@@ -197,6 +199,7 @@ pub(super) fn prepare_flowchart_shape_data(
         return Ok(documents);
     }
 
+    let arena = ast.arena();
     for (visited, event) in ast.walk().enumerate() {
         if visited.is_multiple_of(SHAPE_DATA_CHECKPOINT_INTERVAL) {
             control.checkpoint()?;
@@ -207,11 +210,11 @@ pub(super) fn prepare_flowchart_shape_data(
 
         match statement {
             Stmt::Chain { node_groups, .. } => {
-                for (index, node) in ast.node_groups(node_groups.clone()).flatten().enumerate() {
+                for (index, node) in arena.node_groups(node_groups.clone()).flatten().enumerate() {
                     if index % SHAPE_DATA_CHECKPOINT_INTERVAL == 0 {
                         control.checkpoint()?;
                     }
-                    if let Some(data) = ast
+                    if let Some(data) = arena
                         .node_attributes(node)
                         .and_then(|attributes| attributes.shape_data.as_ref())
                     {
@@ -225,8 +228,8 @@ pub(super) fn prepare_flowchart_shape_data(
                 }
             }
             Stmt::Node(index) => {
-                if let Some(data) = ast
-                    .node_attributes(ast.node(*index))
+                if let Some(data) = arena
+                    .node_attributes(arena.node(*index))
                     .and_then(|attributes| attributes.shape_data.as_ref())
                 {
                     prepare_flowchart_shape_data_document(

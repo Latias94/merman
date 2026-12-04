@@ -3,6 +3,8 @@ use merman_model::config::MermaidConfig;
 use merman_model::text::is_xml_1_0_char;
 use merman_model::{OperationCancelled, OperationControl, OperationControlResult};
 mod fragment;
+mod plain_label;
+pub use plain_label::{PlainLabel, certify_plain_label};
 use std::collections::HashSet;
 
 /// Failure produced by the shared sanitizer pipeline.
@@ -580,16 +582,57 @@ fn dompurify_extract_string_list(
     dompurify_config: Option<&serde_json::Map<String, serde_json::Value>>,
     key: &str,
 ) -> Vec<String> {
+    dompurify_string_list(dompurify_config, key)
+        .into_iter()
+        .flatten()
+        .map(str::to_ascii_lowercase)
+        .collect()
+}
+
+fn dompurify_string_list<'a>(
+    dompurify_config: Option<&'a serde_json::Map<String, serde_json::Value>>,
+    key: &str,
+) -> Option<impl Iterator<Item = &'a str> + use<'a>> {
     dompurify_config
         .and_then(|o| o.get(key))
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|x| x.as_str())
-                .map(|s| s.to_ascii_lowercase())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default()
+        .and_then(serde_json::Value::as_array)
+        .map(|values| values.iter().filter_map(serde_json::Value::as_str))
+}
+
+struct DompurifyTagLists<'a>(Option<&'a serde_json::Map<String, serde_json::Value>>);
+
+impl<'a> DompurifyTagLists<'a> {
+    fn allowed(&self) -> impl Iterator<Item = &'a str> + use<'a> {
+        let configured = dompurify_string_list(self.0, "ALLOWED_TAGS");
+        let default = configured
+            .is_none()
+            .then_some(dompurify_defaults::DEFAULT_ALLOWED_TAGS);
+        configured
+            .into_iter()
+            .flatten()
+            .chain(default.into_iter().flatten().copied())
+            .chain(
+                dompurify_string_list(self.0, "ADD_TAGS")
+                    .into_iter()
+                    .flatten(),
+            )
+    }
+
+    fn forbidden(&self) -> impl Iterator<Item = &'a str> + use<'a> {
+        dompurify_string_list(self.0, "FORBID_TAGS")
+            .into_iter()
+            .flatten()
+    }
+
+    fn allows_paragraph(&self) -> bool {
+        if self.0.is_none() {
+            return dompurify_defaults::DEFAULT_ALLOWED_TAGS
+                .binary_search(&"p")
+                .is_ok();
+        }
+        self.allowed().any(|name| name.eq_ignore_ascii_case("p"))
+            && !self.forbidden().any(|name| name.eq_ignore_ascii_case("p"))
+    }
 }
 
 fn dompurify_effective_config(
@@ -621,24 +664,8 @@ fn dompurify_effective_config(
         .and_then(|v| v.as_bool())
         .unwrap_or(true);
 
-    let mut allowed_tags: HashSet<String> = if dompurify_cfg
-        .and_then(|o| o.get("ALLOWED_TAGS"))
-        .and_then(|v| v.as_array())
-        .is_some()
-    {
-        dompurify_extract_string_list(dompurify_cfg, "ALLOWED_TAGS")
-            .into_iter()
-            .collect()
-    } else {
-        dompurify_defaults::DEFAULT_ALLOWED_TAGS
-            .iter()
-            .map(|s| s.to_string())
-            .collect()
-    };
-
-    for t in dompurify_extract_string_list(dompurify_cfg, "ADD_TAGS") {
-        allowed_tags.insert(t);
-    }
+    let tags = DompurifyTagLists(dompurify_cfg);
+    let mut allowed_tags: HashSet<String> = tags.allowed().map(str::to_ascii_lowercase).collect();
 
     if allowed_tags.contains("table") {
         allowed_tags.insert("tbody".to_string());
@@ -679,10 +706,7 @@ fn dompurify_effective_config(
         data_uri_tags.insert(t);
     }
 
-    let mut forbid_tags: HashSet<String> =
-        dompurify_extract_string_list(dompurify_cfg, "FORBID_TAGS")
-            .into_iter()
-            .collect();
+    let mut forbid_tags: HashSet<String> = tags.forbidden().map(str::to_ascii_lowercase).collect();
 
     // DOMPurify inserts the HTML5 parser's implicit `tbody` whenever tables are
     // allowed and removes `tbody` from FORBID_TAGS at the same time. Keeping the
@@ -895,36 +919,31 @@ fn is_unformatted_paragraph(text: &str, extended: bool) -> bool {
 }
 
 fn sanitizer_preserves_unformatted_paragraph(config: &MermaidConfig) -> bool {
-    if effective_html_labels(config)
-        && !matches!(
-            config.get_str("securityLevel"),
-            Some("antiscript" | "strict" | "sandbox" | "loose")
-        )
-    {
-        return false;
+    !matches!(label_prepass(config, true), LabelPrepass::EscapeHtml)
+        && DompurifyTagLists(dompurify_config_object(config)).allows_paragraph()
+}
+
+#[derive(Clone, Copy)]
+enum LabelPrepass {
+    Identity,
+    RemoveScript,
+    EscapeHtml,
+}
+
+fn label_prepass(config: &MermaidConfig, require_svg_markup_admission: bool) -> LabelPrepass {
+    if !effective_html_labels(config) {
+        return if require_svg_markup_admission {
+            LabelPrepass::RemoveScript
+        } else {
+            LabelPrepass::Identity
+        };
     }
 
-    let dompurify = dompurify_config_object(config);
-    let list_contains = |key: &str, expected: &str| {
-        dompurify
-            .and_then(|object| object.get(key))
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|values| {
-                values
-                    .iter()
-                    .filter_map(serde_json::Value::as_str)
-                    .any(|value| value.eq_ignore_ascii_case(expected))
-            })
-    };
-    let replaces_default_allowed_tags = dompurify
-        .and_then(|object| object.get("ALLOWED_TAGS"))
-        .and_then(serde_json::Value::as_array)
-        .is_some();
-    let paragraph_is_allowed = !replaces_default_allowed_tags
-        || list_contains("ALLOWED_TAGS", "p")
-        || list_contains("ADD_TAGS", "p");
-
-    paragraph_is_allowed && !list_contains("FORBID_TAGS", "p")
+    match config.get_str("securityLevel") {
+        Some("antiscript" | "strict" | "sandbox") => LabelPrepass::RemoveScript,
+        Some("loose") => LabelPrepass::Identity,
+        _ => LabelPrepass::EscapeHtml,
+    }
 }
 
 fn sanitize_more<S: SanitizeOutputSink>(
@@ -933,25 +952,27 @@ fn sanitize_more<S: SanitizeOutputSink>(
     sink: &S,
     require_svg_markup_admission: bool,
 ) -> Result<String, SanitizeFailure<S::Error>> {
-    let html_labels_enabled = effective_html_labels(config);
-    if !html_labels_enabled {
-        return if require_svg_markup_admission {
-            try_remove_script(text, sink)
-        } else {
-            owned_output(text, sink)
-        };
+    match label_prepass(config, require_svg_markup_admission) {
+        LabelPrepass::Identity => owned_output(text, sink),
+        LabelPrepass::RemoveScript => try_remove_script(text, sink),
+        LabelPrepass::EscapeHtml => escape_html_preserving_breaks(text, true, sink),
     }
+}
 
-    let level = config.get_str("securityLevel");
-    if matches!(level, Some("antiscript" | "strict" | "sandbox")) {
-        return try_remove_script(text, sink);
-    }
-
-    if level != Some("loose") {
-        return escape_html_preserving_breaks(text, true, sink);
-    }
-
-    owned_output(text, sink)
+/// Borrows the exact successful output of [`sanitize_text_controlled`] when no rewrite is needed.
+///
+/// This is conservative. A `None` result leaves sanitization to the existing pipeline.
+/// The caller owns cancellation checkpoints and any entity decoding before or after this stage.
+#[doc(hidden)]
+pub fn borrow_unchanged_sanitized_text<'a>(
+    text: &'a str,
+    config: &MermaidConfig,
+) -> Option<&'a str> {
+    let unchanged = match label_prepass(config, false) {
+        LabelPrepass::Identity | LabelPrepass::RemoveScript => !text.contains('<'),
+        LabelPrepass::EscapeHtml => !text.contains(['<', '>', '=']),
+    };
+    unchanged.then_some(text)
 }
 
 pub fn sanitize_text(text: &str, config: &MermaidConfig) -> String {

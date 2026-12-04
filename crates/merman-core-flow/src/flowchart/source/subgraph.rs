@@ -1,5 +1,5 @@
 use super::{
-    FlowSubGraph, FlowchartAst, StatementEvent, Stmt, SubgraphBlock, TitleKind,
+    FlowSubGraph, StatementEvent, StatementReplay, Stmt, SubgraphBlock, TitleKind,
     is_ecmascript_trim_char, trim_flowdb_label_text,
 };
 use merman_model::families::flowchart::FlowDroppedSubgraphMember;
@@ -45,9 +45,9 @@ impl SubgraphBuilder {
         }
     }
 
-    pub(super) fn visit_statements(
+    pub(super) fn visit_statements<Text: AsRef<str>>(
         &mut self,
-        ast: &FlowchartAst<impl AsRef<str>>,
+        ast: &impl StatementReplay<Text>,
         control: &OperationControl,
     ) -> OperationControlResult<()> {
         if let Some(statement_count) = ast.flat_statement_count() {
@@ -255,7 +255,7 @@ impl SubgraphBuilder {
 
 fn push_statement_items<Text: AsRef<str>>(
     out: &mut Vec<StatementItem>,
-    ast: &FlowchartAst<Text>,
+    ast: &impl StatementReplay<Text>,
     stmt: &Stmt<Text>,
     control: &OperationControl,
 ) -> OperationControlResult<()> {
@@ -270,7 +270,7 @@ fn push_statement_items<Text: AsRef<str>>(
             //
             // For node-only group statements (e.g. `A & B`), there are no edges and the list
             // preserves the input order.
-            let groups = ast.node_groups(node_groups.clone());
+            let groups = ast.arena().node_groups(node_groups.clone());
             if edge_segments.is_empty() {
                 for (index, node) in groups.flatten().enumerate() {
                     if index % 128 == 0 {
@@ -287,7 +287,9 @@ fn push_statement_items<Text: AsRef<str>>(
                 }
             }
         }
-        Stmt::Node(index) => out.push(StatementItem::Id(ast.node(*index).id.as_ref().to_owned())),
+        Stmt::Node(index) => out.push(StatementItem::Id(
+            ast.arena().node(*index).id.as_ref().to_owned(),
+        )),
         Stmt::AccessibilityValue(value) => out.push(StatementItem::Id(value.clone())),
         Stmt::Direction(d) => out.push(StatementItem::Dir(d.clone())),
         Stmt::ShapeData { target, .. } => out.push(StatementItem::Id(target.as_ref().to_owned())),

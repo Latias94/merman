@@ -359,6 +359,60 @@ fn parse_flowchart_model_controlled<M: FlowchartMetadata>(
     finish_grid_validation(parsed, meta, control)
 }
 
+#[allow(
+    dead_code,
+    reason = "Indexed render dispatch is adopted separately from semantic parsing."
+)]
+pub(crate) fn parse_indexed_flowchart_controlled(
+    code: std::sync::Arc<str>,
+    meta: &impl FlowchartMetadata,
+    control: &OperationControl,
+) -> OperationControlResult<Result<merman_model::families::flowchart::IndexedFlowchart>> {
+    use merman_core_flow::flowchart::{IndexedFlowchartParseError, parse_indexed_flowchart};
+
+    let parsed = parse_indexed_flowchart(
+        code,
+        meta.diagram_type(),
+        meta.diagram_config(),
+        flowchart_max_edges(meta),
+        control,
+    )?;
+    let (mut graph, coordinates) = match parsed {
+        Ok(graph) => graph,
+        Err(IndexedFlowchartParseError::Semantic(message)) => {
+            return Ok(Err(Error::diagram_parse_fallback(
+                meta.diagram_type(),
+                message,
+            )));
+        }
+        Err(IndexedFlowchartParseError::Syntax(error)) => {
+            let (diagnostic, _) = flowchart_parse_diagnostic(error);
+            return Ok(Err(Error::diagram_parse_diagnostic(
+                meta.diagram_type().to_owned(),
+                diagnostic,
+            )));
+        }
+    };
+    let placements = match super::grid::validate_inline_grid(
+        meta.diagram_config(),
+        meta.diagram_type(),
+        &coordinates,
+        true,
+        control,
+    )? {
+        Ok(placements) => placements,
+        Err(error) => return Ok(Err(error)),
+    };
+    for (index, entry) in placements.entries().iter().enumerate() {
+        if index.is_multiple_of(128) {
+            control.checkpoint()?;
+        }
+        graph.grid_placements.push((entry.owner, entry.placement));
+    }
+    control.checkpoint()?;
+    Ok(Ok(graph))
+}
+
 fn finish_grid_validation<T>(
     parsed: std::result::Result<(T, InlineGridCoordinates), String>,
     meta: &impl FlowchartMetadata,
@@ -1512,6 +1566,302 @@ mod tests {
             config: MermaidConfig::empty_object(),
             semantic_config: MermaidConfig::empty_object(),
             title: None,
+        }
+    }
+
+    fn check_indexed_projection(
+        code: &str,
+        diagram_type: &str,
+        config: Value,
+    ) -> merman_model::families::flowchart::IndexedFlowchart {
+        use merman_model::families::flowchart::{FlowchartGraphView, FlowchartLabelSourceOwner};
+
+        let mut meta = semantic_test_meta(diagram_type);
+        meta.semantic_config = MermaidConfig::from_value(config);
+        let control = OperationControl::new();
+        let legacy = parse_flowchart_model_controlled(code, &meta, &control)
+            .unwrap()
+            .unwrap();
+        let indexed = parse_indexed_flowchart_controlled(code.into(), &meta, &control)
+            .unwrap()
+            .unwrap();
+        let projected = indexed.to_flowchart_model();
+        assert_eq!(
+            serde_json::to_value(&legacy).unwrap(),
+            serde_json::to_value(&projected).unwrap(),
+            "{code}"
+        );
+        assert_eq!(
+            serde_json::to_value(&legacy.label_sources).unwrap(),
+            serde_json::to_value(&projected.label_sources).unwrap(),
+            "{code}"
+        );
+        assert_eq!(
+            serde_json::to_value(&legacy.subgraph_vertex_styles).unwrap(),
+            serde_json::to_value(&projected.subgraph_vertex_styles).unwrap(),
+            "{code}"
+        );
+        let check_svg = |owner| {
+            assert_eq!(
+                legacy.label_sources.svg_text_source(owner),
+                projected.label_sources.svg_text_source(owner),
+                "{code}"
+            );
+        };
+        for node in &legacy.nodes {
+            check_svg(FlowchartLabelSourceOwner::Node(&node.id));
+        }
+        for index in 0..legacy.edges.len() {
+            check_svg(FlowchartLabelSourceOwner::Edge(index));
+        }
+        for (index, subgraph) in legacy.subgraphs.iter().enumerate() {
+            check_svg(FlowchartLabelSourceOwner::Subgraph(index, &subgraph.id));
+        }
+        let legacy_view = FlowchartGraphView::from(&legacy);
+        let indexed_view = FlowchartGraphView::from(&indexed);
+        assert!(legacy_view.vertex_calls().eq(indexed_view.vertex_calls()));
+        assert_eq!(legacy_view.node_count(), indexed_view.node_count());
+        assert_eq!(legacy_view.edge_count(), indexed_view.edge_count());
+        assert_eq!(legacy_view.subgraph_count(), indexed_view.subgraph_count());
+        for index in 0..legacy_view.node_count() {
+            let id = legacy.nodes[index].id.as_str();
+            assert_eq!(
+                legacy
+                    .vertex_calls
+                    .iter()
+                    .position(|call| call == id)
+                    .map(|ordinal| ordinal as u32),
+                indexed_view.node(index).unwrap().first_dom_ordinal(),
+                "DOM ordinal for {id} in {code}"
+            );
+        }
+        indexed
+    }
+
+    #[test]
+    fn indexed_flowchart_keeps_collision_owners_pair_counts_and_default_snapshots() {
+        let graph = check_indexed_projection(
+            concat!(
+                "flowchart LR\n",
+                "L_a_b_c_0[Before]\n",
+                "linkStyle default interpolate basis stroke:gray\n",
+                "a_b --> c\n",
+                "L_a_b_c_0@{ animate: true, step: 3 }\n",
+                "class L_a_b_c_0 hot\n",
+                "linkStyle default interpolate linear\n",
+                "a --> b_c\n",
+                "linkStyle 1 interpolate step stroke:green\n",
+                "x L_a_b_c_0@--> y\n",
+                "a_b ~~~ c\n",
+                "a --> b_c\n",
+                "p q@--> r\n",
+                "q --> z\n",
+            ),
+            "flowchart-v2",
+            json!({}),
+        );
+        let edges = &graph.edges;
+        assert_eq!(
+            edges
+                .iter()
+                .map(|edge| graph.edge_name(edge).to_string())
+                .collect::<Vec<_>>(),
+            [
+                "L_a_b_c_0",
+                "L_a_b_c_0",
+                "L_x_y_0",
+                "L_a_b_c_2",
+                "L_a_b_c_2",
+                "q",
+                "L_q_z_0"
+            ]
+        );
+        for (index, owner) in [0, 0, 2, 3, 3, 5, 6].into_iter().enumerate() {
+            assert_eq!(edges[index].semantic_edge_ordinal.0, index as u32);
+            assert_eq!(edges[index].first_dom_ordinal, owner);
+        }
+        assert_eq!(edges[0].animate, Some(true));
+        assert_eq!(edges[0].step, Some(3.0));
+        assert_eq!(edges[1].animate, None);
+        assert_eq!(graph.text.get(edges[0].interpolate.unwrap()), "basis");
+        assert_eq!(graph.text.get(edges[1].interpolate.unwrap()), "step");
+        assert_eq!(graph.text.get(edges[2].interpolate.unwrap()), "linear");
+        assert_eq!(
+            edges[3].visibility,
+            merman_model::families::flowchart::FlowEdgeVisibility::Invisible
+        );
+        assert_eq!(graph.dangling_endpoints.len(), 1);
+        assert_eq!(graph.node_name(edges[6].from), "q");
+    }
+
+    #[test]
+    fn indexed_flowchart_keeps_group_css_owner_and_grid_facts() {
+        let graph = check_indexed_projection(
+            concat!(
+                "flowchart\n",
+                "accTitle: Accessible graph\n",
+                "accDescr: Describes the graph\n",
+                "entry --> outer\n",
+                "subgraph outer[Outer]\n",
+                "subgraph inner[Inner]\n",
+                "direction LR\n",
+                "grouped@{ shape: hex, label: \"Quoted\", labelType: string, row: -2 }\n",
+                "end\n",
+                "A & B -->|shared| C\n",
+                "end\n",
+                "outer@{ column: 7 }\n",
+                "subgraph conflict[Conflict]\n",
+                "A\n",
+                "end\n",
+                "subgraph outer[Later declaration]\n",
+                "D\n",
+                "end\n",
+                "outer[Vertex]:::hot\n",
+                "style outer stroke:blue\n",
+                "classDef hot fill:red\n",
+                "click outer href \"https://example.com\" \"Tooltip\" _blank\n",
+            ),
+            "flowchart-v2",
+            json!({"layout":"grid","securityLevel":"loose"}),
+        );
+        assert_eq!(
+            graph
+                .subgraph_declaration_owners
+                .iter()
+                .map(|owner| owner.0)
+                .collect::<Vec<_>>(),
+            [0, 1, 2, 1]
+        );
+        assert_eq!(graph.subgraph_vertex_styles[0].0.0, 1);
+        assert_eq!(graph.dropped_subgraph_members.len(), 1);
+        assert!(
+            graph
+                .grid_placements
+                .iter()
+                .any(|(_, placement)| placement.row.is_some_and(|row| row.get() == -2))
+        );
+        assert!(
+            graph
+                .grid_placements
+                .iter()
+                .any(|(_, placement)| placement.column.is_some_and(|column| column.get() == 7))
+        );
+        assert_eq!(graph.edges[1].label, graph.edges[2].label);
+        assert_eq!(graph.tooltips.len(), 1);
+        check_indexed_projection(
+            "flowchart-elk TD\nsubgraph only\nA\nend\n",
+            "flowchart-elk",
+            json!({}),
+        );
+
+        // Adjacent closing statements share an offset in the render sink's statement list.
+        let nested = check_indexed_projection(
+            "flowchart TD\nsubgraph outer\nsubgraph inner\nA\nend\nend\nB --> outer\n",
+            "flowchart-v2",
+            json!({}),
+        );
+        assert_eq!(nested.subgraph_declaration_owners.len(), 2);
+    }
+
+    #[test]
+    fn indexed_flowchart_preserves_entity_spelling_and_authored_breaks() {
+        const SOURCE: &str = concat!(
+            "flowchart LR\n",
+            "a[\"A<br>B\"] -->|C<br>D| b[\"A&lt;br&gt;B\"]\n",
+            "b -->|C&lt;br&gt;D| c[\"雪 &amp; Café\"]\n",
+            "subgraph title[\"A&lt;br&gt;B\"]\n",
+            "c --> d[\"`**bold**`\"]\n",
+            "end\n",
+        );
+        for config in [
+            json!({"htmlLabels": false}),
+            json!({"htmlLabels": true,"securityLevel": "strict"}),
+            json!({"htmlLabels": true,"securityLevel": "loose"}),
+            json!({"htmlLabels": true,"dompurifyConfig": {"FORBID_TAGS":["p","br"]}}),
+        ] {
+            let graph = check_indexed_projection(SOURCE, "flowchart-v2", config);
+            assert_ne!(
+                graph.edges[0]
+                    .label_sources
+                    .svg
+                    .map(|source| graph.text.get(source)),
+                graph.edges[1]
+                    .label_sources
+                    .svg
+                    .map(|source| graph.text.get(source)),
+            );
+        }
+    }
+
+    #[test]
+    fn indexed_flowchart_matches_chain_edge_budget_diagnostics() {
+        let mut meta = semantic_test_meta("flowchart-v2");
+        meta.semantic_config = MermaidConfig::from_value(json!({"maxEdges":0}));
+        for (code, expected) in [
+            (
+                "flowchart TB\na & b --> c & d -->",
+                "unexpected end of input",
+            ),
+            ("flowchart TB\na & b --> c & d", "maxEdges"),
+        ] {
+            let control = OperationControl::new();
+            let legacy = parse_flowchart_model_controlled(code, &meta, &control)
+                .unwrap()
+                .unwrap_err();
+            let indexed = parse_indexed_flowchart_controlled(code.into(), &meta, &control)
+                .unwrap()
+                .unwrap_err();
+            assert_eq!(format!("{legacy:?}"), format!("{indexed:?}"));
+            assert!(indexed.to_string().contains(expected), "{indexed}");
+        }
+    }
+
+    #[test]
+    fn indexed_flowchart_matches_chain_fan_out_and_scc_topologies() {
+        use std::fmt::Write;
+
+        let chain = (0..500)
+            .map(|index| format!("n{index}"))
+            .collect::<Vec<_>>()
+            .join(" --> ");
+        let fan_out = (1..500)
+            .map(|index| format!("n{index}"))
+            .collect::<Vec<_>>()
+            .join(" & ");
+        let mut scc = String::from("flowchart LR\n");
+        for index in 0..100 {
+            writeln!(scc, "n{index} --> n{}", (index + 1) % 100).unwrap();
+        }
+        for index in 100..500 {
+            writeln!(scc, "n{} --> n{index}", index % 100).unwrap();
+        }
+        for (name, code, edges) in [
+            ("chain-500", format!("flowchart LR\n{chain}\n"), 499),
+            (
+                "fan-out-500",
+                format!("flowchart LR\nn0 --> {fan_out}\n"),
+                499,
+            ),
+            ("scc-100", scc, 500),
+        ] {
+            let graph = check_indexed_projection(&code, "flowchart-v2", json!({}));
+            assert_eq!(graph.nodes.len(), 500, "{name}");
+            assert_eq!(graph.edges.len(), edges, "{name}");
+            assert!(graph.dangling_endpoints.is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn indexed_flowchart_observes_cancellation_during_chain_and_replay() {
+        let meta = semantic_test_meta("flowchart-v2");
+        let code: std::sync::Arc<str> = format!("flowchart LR\n{}", "a --> b\n".repeat(500)).into();
+        for budget in [0, 25, 50] {
+            let control = OperationControl::new();
+            control.cancel_after_checkpoints(budget);
+            assert!(
+                parse_indexed_flowchart_controlled(code.clone(), &meta, &control).is_err(),
+                "{budget}"
+            );
         }
     }
 

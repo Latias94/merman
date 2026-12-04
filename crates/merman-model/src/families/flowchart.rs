@@ -5,6 +5,21 @@ pub mod compat;
 
 pub mod shapes;
 
+mod indexed;
+mod view;
+#[doc(hidden)]
+pub use indexed::{
+    EdgeId, FlowLabelKind, IndexedFlowDroppedSubgraphMember, IndexedFlowEdge,
+    IndexedFlowEdgeDefaults, IndexedFlowEdgeName, IndexedFlowLabelSources, IndexedFlowNode,
+    IndexedFlowNodeLink, IndexedFlowSubgraph, IndexedFlowSubgraphVertexStyle,
+    IndexedFlowWarningFact, IndexedFlowchart, NodeId, SubgraphId, TextArena, TextRef,
+};
+#[doc(hidden)]
+pub use view::{
+    FlowchartEdgeName, FlowchartEdgeView, FlowchartGraphView, FlowchartNodeView,
+    FlowchartSubgraphView, FlowchartTextList, FlowchartWarningView,
+};
+
 mod labels;
 #[doc(hidden)]
 pub use labels::FlowchartLabelSourceOwner;

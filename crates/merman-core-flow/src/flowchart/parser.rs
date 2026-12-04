@@ -1,9 +1,9 @@
 //! Predictive grammar shared by Flowchart and Swimlane.
 
-use super::ast::{EdgeSegment, NodeAttributes, StatementArena, StatementListBuilder};
+use super::ast::{EdgeSegment, NodeAttributes, StatementArena};
+use super::statement_sink::{AstSink, FlowchartHeader, StatementSink};
 use super::{
-    FlowchartAst, FlowchartLexicalEvent, LexError, NodeLabelToken, Stmt, SubgraphBlock,
-    SubgraphHeader, Tok,
+    FlowchartAst, FlowchartLexicalEvent, LexError, NodeLabelToken, Stmt, SubgraphHeader, Tok,
 };
 use merman_core_preprocess::scan::TokenStream;
 use merman_model::{OperationCancelled, OperationControl, OperationControlResult, SourceSpan};
@@ -165,6 +165,15 @@ pub fn parse_flowchart<Text: AsRef<str>>(
     max_edges: usize,
     source_len: usize,
 ) -> OperationControlResult<Result<FlowchartAst<Text>, FlowchartSyntaxDiagnostic>> {
+    parse_into::<Text, AstSink>(events, control, max_edges, source_len)
+}
+
+pub(super) fn parse_into<Text: AsRef<str>, Sink: StatementSink<Text>>(
+    events: impl Iterator<Item = FlowchartLexicalEvent<Text>>,
+    control: &OperationControl,
+    max_edges: usize,
+    source_len: usize,
+) -> OperationControlResult<Result<Sink::Output, FlowchartSyntaxDiagnostic>> {
     let outcome = Parser {
         input: TokenStream::new(events, control),
         statements: StatementArena::new(),
@@ -172,7 +181,7 @@ pub fn parse_flowchart<Text: AsRef<str>>(
         remaining_edges: max_edges,
         source_len,
     }
-    .document();
+    .document(Sink::default());
     control.checkpoint()?;
     match outcome {
         Ok(ast) => Ok(Ok(ast)),
@@ -189,15 +198,9 @@ enum BodyPosition {
     AfterStatement,
 }
 
-#[derive(Default)]
-struct Body {
-    statements: StatementListBuilder,
-    position: BodyPosition,
-}
-
-impl Body {
-    fn expected(&self, next: Option<Terminal>, nested: bool) -> Expected {
-        match (self.position, next, nested) {
+impl BodyPosition {
+    fn expected(self, next: Option<Terminal>, nested: bool) -> Expected {
+        match (self, next, nested) {
             // These lookaheads completed the old statement list before failing at its boundary.
             (BodyPosition::AfterSeparator | BodyPosition::AfterStatement, None, true) => {
                 Expected::one(KwEnd)
@@ -214,21 +217,6 @@ impl Body {
             }
         }
     }
-
-    fn push<Text>(
-        &mut self,
-        statement: Stmt<Text>,
-        arena: &mut StatementArena<Text>,
-        control: &OperationControl,
-    ) -> OperationControlResult<()> {
-        self.position = BodyPosition::AfterStatement;
-        self.statements.push(statement, arena, control)
-    }
-}
-
-struct SubgraphFrame {
-    header: SubgraphHeader,
-    outer: Body,
 }
 
 struct Parser<'a, I: Iterator, Text> {
@@ -286,7 +274,7 @@ impl<Text: AsRef<str>, I: Iterator<Item = FlowchartLexicalEvent<Text>>> Parser<'
         })
     }
 
-    fn header(&mut self) -> ParseResult<(String, Option<String>, SourceSpan)> {
+    fn header(&mut self) -> ParseResult<FlowchartHeader> {
         let (start, token, mut end) = loop {
             let token = self.require(HEADERS.union(SEPARATORS))?;
             if HEADERS.contains(Terminal::of(&token.1)) {
@@ -313,59 +301,51 @@ impl<Text: AsRef<str>, I: Iterator<Item = FlowchartLexicalEvent<Text>>> Parser<'
             Some(next) if !BODY.contains(next) => return self.unexpected(BODY.with(Direction)),
             _ => None,
         };
-        Ok((keyword.to_string(), direction, SourceSpan::new(start, end)))
+        Ok(FlowchartHeader {
+            keyword: keyword.to_owned(),
+            direction,
+            span: SourceSpan::new(start, end),
+        })
     }
 
-    fn document(mut self) -> ParseResult<FlowchartAst<Text>> {
-        let (keyword, direction, header_span) = self.header()?;
-        let mut frames = Vec::new();
-        let mut body = Body::default();
+    fn document<Sink: StatementSink<Text>>(mut self, mut sink: Sink) -> ParseResult<Sink::Output> {
+        let header = self.header()?;
+        let mut depth = 0usize;
+        let mut body = BodyPosition::Start;
         loop {
             let next = self.peek()?;
-            let nested = !frames.is_empty();
+            let nested = depth != 0;
             if next.is_none() && !nested {
-                return Ok(FlowchartAst {
-                    keyword,
-                    direction,
-                    header_span,
-                    statements: self.statements,
-                    root: body.statements.finish(),
-                });
+                return Ok(sink.finish(header, self.statements));
             }
             let (start, token, end) = self.require(body.expected(next, nested))?;
             let statement = match token {
                 Tok::Sep => {
-                    body.position = BodyPosition::AfterSeparator;
+                    body = BodyPosition::AfterSeparator;
                     continue;
                 }
                 Tok::AccessibilityValue(value) => {
-                    body.push(
+                    sink.push(
                         Stmt::AccessibilityValue(value),
                         &mut self.statements,
                         self.control,
                     )?;
-                    body.position = BodyPosition::AfterSeparator;
+                    body = BodyPosition::AfterSeparator;
                     continue;
                 }
                 Tok::KwSubgraph => {
                     let header = self.subgraph_header()?;
                     self.statements.mark_subgraph();
-                    frames.push(SubgraphFrame {
-                        header,
-                        outer: std::mem::take(&mut body),
-                    });
+                    sink.open(header);
+                    depth += 1;
+                    body = BodyPosition::Start;
                     continue;
                 }
                 Tok::KwEnd => {
-                    let frame = frames
-                        .pop()
-                        .expect("Flowchart end requires an open subgraph");
-                    let statements = body.statements.finish();
-                    body = frame.outer;
-                    Stmt::Subgraph(SubgraphBlock {
-                        header: frame.header,
-                        statements,
-                    })
+                    sink.close(&mut self.statements, self.control)?;
+                    depth -= 1;
+                    body = BodyPosition::AfterStatement;
+                    continue;
                 }
                 Tok::Id(id) => self.node_statement(id, SourceSpan::new(start, end), nested)?,
                 Tok::DirectionStmt(direction) => Stmt::Direction(direction.direction),
@@ -376,7 +356,8 @@ impl<Text: AsRef<str>, I: Iterator<Item = FlowchartLexicalEvent<Text>>> Parser<'
                 Tok::LinkStyleStmt(style) => Stmt::LinkStyle(style),
                 _ => unreachable!("Flowchart body expects a statement or a separator"),
             };
-            body.push(statement, &mut self.statements, self.control)?;
+            sink.push(statement, &mut self.statements, self.control)?;
+            body = BodyPosition::AfterStatement;
         }
     }
 
@@ -599,6 +580,7 @@ fn flowchart_edge_limit_error(message: impl Into<String>, span: Option<SourceSpa
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::flowchart::statement_sink::StatementReplay;
     use crate::flowchart::{FlowchartLexer, StatementEvent};
 
     fn error(source: &str, max_edges: usize) -> FlowchartSyntaxDiagnostic {
