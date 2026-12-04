@@ -31,6 +31,8 @@ Version `0.12.5` normalizes SVG arc angles with JavaScript-compatible decimal ro
 
 Version `0.12.6` adds bounded work accounting and cancellation to curve/path processing while preserving the existing public entry points and legacy defaults. It also follows Rust 1.99 static-analysis guidance without changing drawing arithmetic or randomness.
 
+Version `0.12.7` hardens arc loops, SVG path commands, filler edge cases, and decimal rounding, and appends line, Bezier, and filler operations directly into destination operation sets to cut allocations while preserving the existing public API and legacy defaults.
+
 ## Scope
 
 The crate produces operation sets for lines, curves, arcs, polygons, ellipses, and SVG paths. It does not choose a canvas, raster backend, or UI framework, and this repository does not ship the old upstream Piet gallery adapter.

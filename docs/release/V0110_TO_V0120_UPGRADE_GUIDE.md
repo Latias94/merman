@@ -168,6 +168,6 @@ layouts or standalone SVG outputs unless explicitly requested:
 
 Consult the [host installation guide](PREBUILT_PRODUCTS.md) and [package surfaces](PACKAGE_SURFACES.md)
 for exact per-channel availability and feature profiles (such as where `layout-shoal`,
-`outlined-svg`, and `draw-list` are bundled vs. opt-in). Typst (`0.7.0`), Tree-sitter (`0.3.5`),
-Roughr (`0.12.6`), and the VS Code extension keep independent version tracks; see
+`outlined-svg`, and `draw-list` are bundled vs. opt-in). Typst (`0.7.0`), Tree-sitter (`0.3.6`),
+Roughr (`0.12.7`), and the VS Code extension keep independent version tracks; see
 [Publish Order](PUBLISH_ORDER.md) for qualification and release status.
