@@ -34,7 +34,7 @@ Use `write_json_pretty` for indented output, or the controlled writers when canc
 | Ishikawa | Resolve the optional root index and child indices through `model.nodes`. |
 | Nested typed-wire serde on these owning models | Use canonical records in Rust, or `compatibility_json()` for Mermaid-shaped JSON. |
 
-Mermaid-compatible field names, nesting, and ordering remain unchanged. Existing source/model limits and operation termination rules retain their meanings. The change also makes cleanup safe for deeply nested successful, malformed, cancelled, and resource-rejected inputs. See the [complete symbol and ownership reference](../migrations/deep-diagram-lifecycle.md) before changing low-level integrations.
+Mermaid-compatible field names, nesting, and ordering remain unchanged. Existing source/model limits and operation termination rules retain their meanings. The change also makes cleanup safe for deeply nested successful, malformed, cancelled, and resource-rejected inputs. See the [archived symbol and ownership reference (`v0.10.0`)](https://github.com/Latias94/merman/blob/v0.10.0/docs/migrations/deep-diagram-lifecycle.md) before changing low-level integrations.
 
 ## SVG backgrounds and snapshots
 
@@ -95,7 +95,7 @@ The SVG-admission description below records this guide's historical release cont
 
 Use the SVG-capable `edge-geometry-json` operation or typed `RenderTarget::EdgeGeometryJson` for clipped points and painted label centers in Flowchart, Swimlane, and Agentflow. `layout-json` still returns pre-paint layout coordinates. Other families return an empty edge list. The operation observes SVG output admission as well as layout-work limits. Web packages with rendering expose `edgeGeometryJson`, `edgeGeometryObject`, and `edgeGeometryJsonWithTextMeasurer`.
 
-For the subsequent removal of SVG generation and migration to an encoded geometry budget, see [Edge geometry resource migration](../migrations/edge-geometry-resources.md).
+For the subsequent removal of SVG generation and migration to an encoded geometry budget, see [Edge geometry resource migration](../migrations/render-reuse-host-integration.md#migrate-edge-geometry-budgets).
 
 ASCII/Unicode routing now preserves loop-back contacts, distinct labels, closed compound frames, sibling gutters, and Sequence label spacing. Padding inside Flowchart/Swimlane/State nodes is separate from graph spacing:
 

@@ -189,7 +189,7 @@ resource error rather than changing projections.
 
 Packet admits only Canonical, both Unicode/CJK width profiles, and the five primary encodings in
 the table above. Width fallback is Plain through the existing bounded record reflow; there is no
-new layout profile, output schema, or dependency. The [Packet admission note](ASCII_PHASE_GATE_REPORT.md#packet-bounded-spatial-admission)
+new layout profile, output schema, or dependency. The [Packet admission note](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_PHASE_GATE_REPORT.md#packet-bounded-spatial-admission)
 records the small/typical/dense 80/100/120-column comparison and the executable verification owner.
 
 ## Structured-Text Outputs
@@ -216,10 +216,10 @@ as its own product policy, but neither is the renderer's complete structured fal
 These families may parse or render to SVG elsewhere in `merman`, but they are not currently exposed
 as ASCII/Unicode render targets. Railroad, Ishikawa, and Quadrant have completed the
 R34 evaluation rather than merely waiting in an unclassified backlog; the tracked
-[Phase 0-3 and admission report](ASCII_PHASE_GATE_REPORT.md) records their representative tasks,
+[Phase 0-3 and admission report](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_PHASE_GATE_REPORT.md) records their representative tasks,
 fixtures, spatial facts, StructuredText comparison, and 80/100/120-column rejection matrices.
 Requirement has since reopened admission with shared-endpoint geometry and complete records;
-the [new evidence](ASCII_PHASE_GATE_REPORT.md#requirement-spatial-admission) supersedes its
+the [new evidence](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_PHASE_GATE_REPORT.md#requirement-spatial-admission) supersedes its
 historical tree-expansion rejection.
 
 | Mermaid family | ASCII status | Notes |
@@ -227,10 +227,10 @@ historical tree-expansion rejection.
 | Cynefin | Unsupported | No terminal projection has been admitted. |
 | Event Modeling | Unsupported | No terminal projection has been admitted. |
 | Info | Unsupported | Not useful as terminal diagram output today. |
-| Ishikawa | Unsupported | [R34 evaluation rejected the current depth-limited prototype](ASCII_PHASE_GATE_REPORT.md#ishikawa-r34); its typical case adds spatial value, but dense recursive ownership is incomplete. |
-| Quadrant | Unsupported | [R34 evaluation rejected the current collision prototype](ASCII_PHASE_GATE_REPORT.md#quadrant-r34); small/typical cases add spatial value, but dense relative order collapses at all required widths. |
+| Ishikawa | Unsupported | [R34 evaluation rejected the current depth-limited prototype](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_PHASE_GATE_REPORT.md#ishikawa-r34); its typical case adds spatial value, but dense recursive ownership is incomplete. |
+| Quadrant | Unsupported | [R34 evaluation rejected the current collision prototype](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_PHASE_GATE_REPORT.md#quadrant-r34); small/typical cases add spatial value, but dense relative order collapses at all required widths. |
 | Radar | Unsupported | No terminal radar approximation yet. |
-| Railroad | Unsupported | [R34 evaluation rejected the current route-expansion prototype](ASCII_PHASE_GATE_REPORT.md#railroad-r34); choice paths are visible, but repetition loops and dense shared prefixes are not. |
+| Railroad | Unsupported | [R34 evaluation rejected the current route-expansion prototype](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_PHASE_GATE_REPORT.md#railroad-r34); choice paths are visible, but repetition loops and dense shared prefixes are not. |
 | Sankey | Unsupported | Flow widths are SVG-specific. |
 | Treemap | Unsupported | Rectangle packing is SVG-specific. |
 | Venn | Unsupported | No terminal set-overlap projection has been admitted. |

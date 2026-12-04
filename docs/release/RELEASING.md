@@ -266,7 +266,7 @@ the exact accepted version and checksum in Publish Order.
 
 The completed three-crate alpha bootstrap workflow and its dedicated tests are retired. Its
 accepted versions, original provenance boundary and configured Trusted Publishers remain in the
-[dated alpha publication record](PUBLISH_ORDER.md#0100-alpha1-publication). Ordinary workspace
+[archived alpha.1 publication record (`v0.11.0`)](https://github.com/Latias94/merman/blob/v0.11.0/docs/release/PUBLISH_ORDER.md#0100-alpha1-publication). Ordinary workspace
 publication owns later versions through OIDC. Local protocol tests do not prove live token
 exchange; verify that boundary on a new-version upload. The dedicated yank credential remains
 separate: Trusted Publishing does not authorize incident yanks.
@@ -1037,8 +1037,8 @@ consumer installs only the root package with optional dependencies enabled, then
 for that matrix. Normal Node releases publish the seven platform packages and
 the WASM package before the root loader and verify the exact package-group integrity and target tags
 before publishing any missing package directly under the selected final tag. Both Node recipes
-include math and keep native-to-WASM fallback explicit. Final Web full/render math-inclusive size
-evidence belongs to [the 2026-11-01 WASM report](../performance/binding_wasm_budget_2026-11-01.md);
+include math and keep native-to-WASM fallback explicit. Historical pre-Shoal Web full/render math-inclusive size evidence is retained at tag
+[`v0.11.0`](https://github.com/Latias94/merman/blob/v0.11.0/docs/performance/binding_wasm_budget_2026-11-01.md);
 older measurements and parity records retain their dated scope.
 
 For local VS Code VSIX validation:

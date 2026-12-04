@@ -736,9 +736,9 @@ lengths, peak RSS, output, and raw report hashes in one summary. Darwin uses `/u
 Linux uses GNU `time -v`.
 Unsupported timing formats fail closed rather than silently omitting RSS.
 
-The [2026-08-07 interactive calibration](../performance/interactive_layout_work_calibration_2026-08-07.md)
-is historical evidence for its recorded backend and corpus. The current interactive decision is
-recorded in the [2026-10-01 interactive calibration](../performance/interactive_layout_work_calibration_2026-10-01.md);
+The current interactive decision is recorded in the
+[2026-10-01 interactive calibration](../performance/interactive_layout_work_calibration_2026-10-01.md)
+(superseding the earlier `2026-08-07` calibration retained in Git history at `v0.11.0`);
 the [native calibration](../performance/native_layout_work_calibration_2026-10-01.md) records the
 separate CLI/rustdoc decision. Neither receipt creates a latency or memory SLO.
 

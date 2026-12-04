@@ -34,10 +34,10 @@ tag `v0.11.0`.
 
 - **Cross-release SVG comparisons (`0.7.0` / `0.8.0-alpha.6` / `0.9.0`):** historical Class,
   XY Chart, Mindmap, ZenUML, and Packet latency signals across earlier theme and parser transitions
-  remain open for fresh calibrated revalidation against current owners. See the
-  [v0.7.0 expanded observation](library_rendering_expanded_2026-10-05.md),
-  [matched Dagre check](library_dagre_v070_to_01cc4562f_2026-10-05.md), and
-  [alpha.3 checkpoint](../release/ALPHA3_TO_ALPHA5_REFACTORING_REPORT.md).
+  remain open for fresh calibrated revalidation against current owners. See the archived `v0.8.0`
+  [v0.7.0 expanded observation](https://github.com/Latias94/merman/blob/v0.8.0/docs/performance/library_rendering_expanded_2026-10-05.md),
+  [matched Dagre check](https://github.com/Latias94/merman/blob/v0.8.0/docs/performance/library_dagre_v070_to_01cc4562f_2026-10-05.md), and
+  [alpha.3 checkpoint](https://github.com/Latias94/merman/blob/v0.8.0/docs/release/ALPHA3_TO_ALPHA5_REFACTORING_REPORT.md).
 - **Large Flowchart allocation:** the [six-scale baseline](https://github.com/Latias94/merman/blob/0de424a568cde744f6ce7ae493edaca31f789288/docs/performance/baselines/runtime-06616dd71.json) at
   `06616dd71` records cumulative-byte slope 2.338849 and 33,701,769,467 B at `100x`, exceeding its
   2.0/8 GiB infrastructure bounds. This identifies a scaling target, not its owning stage or a
@@ -90,7 +90,8 @@ Brotli ceilings. [Web size measurement](../../crates/xtask/src/cmd/wasm_size_mat
 final assembled npm WASM without byte ceilings. `build-typst-package --profile publish --budget-file ...`
 uses xtask's `wasm-host` feature and owns the [Typst package](../../crates/xtask/src/cmd/typst_package.rs)
 and its verified artifact. Retain functional smoke and installed-consumer checks alongside size reporting.
-The [semantic baseline](semantic_wasm_budget_2026-10-25.md),
-[binding refresh](binding_wasm_budget_2026-11-01.md), and
-[Typst theme budget](typst_theme_budget_2026-11-05.md) retain the measured WASM budget baselines;
-restoring math to Web full/render changes capabilities and is not an equal-capability size optimization.
+Historical `v0.11.0` WASM budget reports ([semantic baseline](https://github.com/Latias94/merman/blob/v0.11.0/docs/performance/semantic_wasm_budget_2026-10-25.md),
+[binding refresh](https://github.com/Latias94/merman/blob/v0.11.0/docs/performance/binding_wasm_budget_2026-11-01.md), and
+[Typst theme budget](https://github.com/Latias94/merman/blob/v0.11.0/docs/performance/typst_theme_budget_2026-11-05.md))
+retain the pre-Shoal measured baselines; restoring math to Web full/render changes capabilities
+and is not an equal-capability size optimization.

@@ -217,8 +217,8 @@ features explicitly. The container copies the verified archive and keeps its cap
 selected external Homebrew formula or bottle remains governed by its own version-scoped validation.
 
 Linux ARM64 uses the same generic `pkg-url`, `pkg-fmt`, and `bin-dir` templates as
-the other Unix targets; only Windows keeps an override. The admission record for that target is
-[`docs/release/CLI_TARGET_ADMISSION.md`](../release/CLI_TARGET_ADMISSION.md). A Homebrew ARM64 Linux
+the other Unix targets; only Windows keeps an override. Target retry and admission criteria are
+documented under [Target admission retry conditions](#target-admission-retry-conditions). A Homebrew ARM64 Linux
 bottle belongs to a different build and verification channel.
 
 ## Additional distribution integrations
@@ -300,7 +300,7 @@ publish them to a central registry. Scoop's main bucket already provides `merman
 automated updates can advance the manifest before a manual PR is reviewed. Check the current
 upstream manifest and open PRs before submitting an update. WinGet availability remains subject
 to acceptance of its external submission. Add installation instructions only after checking the
-corresponding registry; the [dated release record](../release/PUBLISH_ORDER.md#090-publication-snapshot)
+corresponding registry; the [archived `0.9.0` release record (`v0.11.0`)](https://github.com/Latias94/merman/blob/v0.11.0/docs/release/PUBLISH_ORDER.md#090-publication-snapshot)
 records verified versions and pending submissions.
 
 The generator consumes the exact Windows x86_64 archive and adjacent checksum from the verified
@@ -418,9 +418,22 @@ gh workflow run homebrew.yml -f expected_version=<VERSION>
 
 The workflow compares every installed completion file with the installed binary's runtime output,
 checks the exact man-page inventory, verifies the complete capability sets, renders SVG, runs
-`brew linkage --test`, and runs the Formula test. Autobump can update a version and checksum, but it
-cannot add the support-asset installation stanza; the `0.8.0` transition therefore requires an
-explicit Homebrew Formula change.
+`brew linkage --test`, and runs the Formula test.
+
+## Target admission retry conditions
+
+Keep `cli-release` and `lsp-stdio-release` target sets identical (`verify-artifact-profiles` and
+cargo-dist enforce parity). When admitting a new target triple (such as Windows ARM64), keep its
+admission status pending until a non-publishing workflow produces all of the following on one source
+commit before merging:
+
+1. CLI and LSP builds for the candidate target triple from a controlled platform and ABI baseline.
+2. Execution of both final cargo-dist archives on the candidate's oldest supported native environment.
+3. The complete CLI runtime contract, including deterministic `network-icons` HTTPS checks with
+   `--allow-network` through the platform trust store and host-system font discovery for native
+   PNG/JPEG/PDF output.
+4. The complete LSP stdio lifecycle and clean termination check.
+5. The exact cargo-dist plan, candidate runner/host routing, archive inventory, and adjacent checksums.
 
 ## Upstream references
 

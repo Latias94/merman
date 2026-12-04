@@ -751,7 +751,7 @@ expected output.
 - Packet spatial admission remains bounded to integer rows of 1..=64 bits. Coordinates outside
   the exact nonnegative integer domain, non-spatial row widths/DB bit counts, overlaps, and out-of-order fields retain complete text;
   this does not justify label-driven width distortion or converting resource errors into success.
-  The [Packet admission note](../ASCII_PHASE_GATE_REPORT.md#packet-bounded-spatial-admission)
+  The [Packet admission note](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_PHASE_GATE_REPORT.md#packet-bounded-spatial-admission)
   owns the verified small/typical/dense width comparison, rather than a reference parity claim.
 - Railroad, Ishikawa, and Quadrant remain breadth candidates only after a new proposal
   supplies the complete spatial and width evidence required by

@@ -132,8 +132,8 @@ project or its maintainers.
 [capability guide]: https://github.com/Latias94/merman/blob/main/docs/FEATURES.md
 [package surface guide]: https://github.com/Latias94/merman/blob/main/docs/release/PACKAGE_SURFACES.md
 [theme guide]: https://github.com/Latias94/merman/blob/main/docs/rendering/custom-diagram-themes.md
-[0.10.0 theme gallery]: https://github.com/Latias94/merman/blob/main/docs/rendering/theme-gallery/README.md
-[theme credits]: https://github.com/Latias94/merman/blob/main/docs/rendering/theme-gallery/README.md#design-references-and-license
+[0.10.0 theme gallery]: https://github.com/Latias94/merman/blob/v0.10.0/docs/rendering/theme-gallery/README.md
+[theme credits]: https://github.com/Latias94/merman/blob/main/docs/rendering/custom-diagram-themes.md#design-references-and-license
 [alignment dashboard]: https://github.com/Latias94/merman/blob/main/docs/alignment/STATUS.md
 [SVG output guide]: https://github.com/Latias94/merman/blob/main/docs/rendering/SVG_OUTPUT_PIPELINE.md
 [benchmark guide]: https://github.com/Latias94/merman/blob/main/docs/performance/BENCHMARKING.md

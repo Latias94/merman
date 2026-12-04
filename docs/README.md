@@ -18,7 +18,7 @@ owners rather than being duplicated across Markdown files.
 | Develop or release the Tree-sitter grammar | [Tree-sitter development guide](development/TREE_SITTER_MERMAID.md) and [release guide](release/TREE_SITTER_MERMAID.md) |
 | Check the selected upstream, diagram coverage, or parity evidence | [Alignment authority map](alignment/README.md) and [dashboard](alignment/STATUS.md) |
 | Embed or export SVG safely, or review security boundaries | [SVG output pipeline](rendering/SVG_OUTPUT_PIPELINE.md), [rendering security](security/RENDERING_SECURITY.md), [threat model](security/THREAT_MODEL.md), and [fuzzing](security/FUZZING.md) |
-| Debug SVG geometry, canonical XML, or Shoal stress cases | [Shoal aesthetic audit](rendering/SHOAL_AESTHETIC_AUDIT.md), [SVG comparison](rendering/COMPARE_ALL_SVGS.md), [canonical XML](rendering/SVG_CANONICAL_XML.md), and [Sequence debug SVG](rendering/SEQUENCE_DEBUG_SVG.md) |
+| Debug SVG geometry, canonical XML, or Shoal stress cases | [Shoal aesthetic audit](rendering/SHOAL_AESTHETIC_AUDIT.md), [SVG comparison](rendering/COMPARE_ALL_SVGS.md), [canonical XML](rendering/SVG_CANONICAL_XML.md), and [debug SVG generation](rendering/DEBUG_SVG.md) |
 | Select or author a native theme | [Theme v2 guide](rendering/custom-diagram-themes.md), [Theme v1 to v2 migration](migrations/theme-v1-to-v2.md), and [family support](rendering/diagram-theme-coverage.md) |
 | Render terminal diagrams or inspect ASCII support and tradeoffs | [ASCII and Unicode rendering](rendering/ascii/README.md) and [support matrix](rendering/ASCII_SUPPORT_MATRIX.md) |
 | Understand current architecture | [Repository context](../CONTEXT.md), [model/source ownership](adr/0099-model-and-source-boundaries.md), [family/operation contract](adr/0073-family-owned-diagram-architecture.md), and [Shoal aesthetic core](adr/0106-shoal-aesthetic-core.md) |
@@ -28,7 +28,7 @@ owners rather than being duplicated across Markdown files.
 | Prepare, operate, or expand a release | [Release operator guide](release/RELEASING.md), [CLI release contract](release/CLI.md), and [adding a surface](release/ADDING_SURFACE.md) |
 | Compare releases or substantiate release claims | [Comparative release reports](release/RELEASE_REPORTS.md) |
 | Upgrade between releases or native/query contracts | [Versioned upgrade index](release/README.md) and [0.9.3 to 0.10.0 guide](release/V093_TO_V0100_UPGRADE_GUIDE.md) |
-| Migrate current-source Rust models, output inputs, or semantic JSON | [Model/source migration](migrations/model-source-boundaries.md) and [deep diagram lifecycle migration](migrations/deep-diagram-lifecycle.md) |
+| Migrate current-source Rust models, output inputs, or semantic JSON | [Model/source migration](migrations/model-source-boundaries.md) and [historical deep diagram lifecycle (`v0.10.0`)](https://github.com/Latias94/merman/blob/v0.10.0/docs/migrations/deep-diagram-lifecycle.md) |
 | Reuse parsed source, migrate geometry budgets, or mount responsive Web diagrams | [Host integration migration](migrations/render-reuse-host-integration.md) |
 | Align to another Mermaid release | [Mermaid upgrade playbook](release/MERMAID_UPGRADE_PLAYBOOK.md) |
 

@@ -2,13 +2,13 @@
 
 ## Status
 
-Accepted; updated 2026-10-02 for the Mermaid 12.1 transition, ADR-0050, ADR-0062, ADR-0086,
-ADR-0090, and ADR-0092. The admitted 12.0 evidence remains historical until the 12.1 gates pass.
+Accepted; updated 2026-10-02 for ADR-0050, ADR-0062, ADR-0086, and ADR-0090 (later upstream
+baseline transitions are tracked in [12.4 migration](../migrations/mermaid-12-4.md)).
 
 ## Context
 
-`merman` is a 1:1 re-implementation of Mermaid with the selected upstream baseline recorded in
-ADR-0090; the current unreleased 12.1 transition is evaluated under ADR-0092.
+`merman` is a 1:1 re-implementation of Mermaid with the selected upstream baseline originally
+recorded in ADR-0090 and updated through each Mermaid transition.
 For publishing a stable crate release, we need a clear, automatable definition of “good enough”
 parity that:
 

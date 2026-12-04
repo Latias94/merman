@@ -57,7 +57,7 @@ artifacts from the same revision. [Theme v2 guide](../rendering/custom-diagram-t
 
 The alpha.2 release requires the independent `roughr-merman 0.12.6` and Tree-sitter Mermaid
 `0.3.3` releases. Both prerequisites were published and independently verified before their
-coupled workspace dependents; the [publication ledger](PUBLISH_ORDER.md#0100-alpha2-publication)
+coupled workspace dependents; the [archived alpha.2 publication ledger (`v0.11.0`)](https://github.com/Latias94/merman/blob/v0.11.0/docs/release/PUBLISH_ORDER.md#0100-alpha2-publication)
 records their Cargo, grammar npm, and standalone grammar delivery identities. Published alpha.1
 retains Roughr `0.12.5` and grammar `0.3.2`. Typst wrappers `0.5.0` and `0.4.0` bundle Merman
 `0.9.0` and `0.8.0`, respectively. See the [dependency policy](../DEPENDENCY_POLICY.md) for
@@ -485,8 +485,8 @@ reuse belongs only to real `typst-package-smoke --skip-wasm-build`, with current
 The producer's raw and optimized files and manifest remain private, and only the final WASM
 enters the package. A schema-3 artifact requires one fresh production pass.
 
-The recorded math-inclusive Web measurements and historical budget rationale belong to
-[the 2026-11-01 binding WASM report](../performance/binding_wasm_budget_2026-11-01.md).
+Historical pre-Shoal math-inclusive Web measurements and budget rationale are retained in Git
+history at tag [`v0.11.0`](https://github.com/Latias94/merman/blob/v0.11.0/docs/performance/binding_wasm_budget_2026-11-01.md).
 Compare final package bytes from the same source and toolchain when investigating size changes.
 
 The following table is historical evidence from the 2026-08-03 complete-SVG admission refresh,

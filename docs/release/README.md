@@ -29,7 +29,7 @@ The [host installation guide](PREBUILT_PRODUCTS.md) owns installable package/ver
 
 ## Merman 0.10.0-alpha.2
 
-The [alpha.2 changelog](../../CHANGELOG.md#0100-alpha2---2026-11-06) records changes since alpha.1. Check the [host installation guide](PREBUILT_PRODUCTS.md#published-versions) for independently verified channel availability and [Publish Order](PUBLISH_ORDER.md#0100-alpha2-preparation) for release qualification and delivery evidence.
+The [alpha.2 changelog](../../CHANGELOG.md#0100-alpha2---2026-11-06) records changes since alpha.1. Check the [host installation guide](PREBUILT_PRODUCTS.md#published-versions) for independently verified channel availability and the [archived Publish Order (`v0.11.0`)](https://github.com/Latias94/merman/blob/v0.11.0/docs/release/PUBLISH_ORDER.md#0100-alpha2-preparation) for release qualification and delivery evidence.
 
 Published alpha.2 selects Mermaid `12.3.0` and the selected ELK `0.12.1` behavior. Start with the [Mermaid 12.3 migration](../migrations/mermaid-12-3.md) for Rust model changes, layout dependencies, Step animation and static output. Custom hosts also need the [binding contract migration](UNRELEASED_CONTRACT_VERSIONS.md#source-appearance-and-render-evidence-follow-up): Web transport API `9`, analysis facts schema `3` and theme execution evidence schema `2` replace alpha.1's `8`, `2` and `1`. Build wrappers and native/WASM artifacts together from the same source revision.
 
@@ -37,7 +37,7 @@ Preview the [15-design theme gallery](../../CHANGELOG.md#theme-design-gallery) f
 
 ## Merman 0.10.0-alpha.1
 
-The [alpha changelog](../../CHANGELOG.md#0100-alpha1---2026-11-02) introduces reusable diagram themes, prepared rendering, lighter Rust model/output packages and updated binding delivery. It consolidates the changes from `0.9.3` and names required Options, Rust, text-measurement and resource-policy migrations. The [public prerelease](https://github.com/Latias94/merman/releases/tag/v0.10.0-alpha.1) and [publication record](PUBLISH_ORDER.md#0100-alpha1-publication) identify the frozen source; each platform's delivery remains independently qualified. Later development migrations do not change those published bytes.
+The [alpha changelog](../../CHANGELOG.md#0100-alpha1---2026-11-02) introduces reusable diagram themes, prepared rendering, lighter Rust model/output packages and updated binding delivery. It consolidates the changes from `0.9.3` and names required Options, Rust, text-measurement and resource-policy migrations. The [public prerelease](https://github.com/Latias94/merman/releases/tag/v0.10.0-alpha.1) and [archived publication record (`v0.11.0`)](https://github.com/Latias94/merman/blob/v0.11.0/docs/release/PUBLISH_ORDER.md#0100-alpha1-publication) identify the frozen source; each platform's delivery remains independently qualified. Later development migrations do not change those published bytes.
 
 The published alpha.1 targets Mermaid `12.2.0`; see [ADR-0094](../adr/0094-mermaid-12-2-upstream-transition.md) for its selected graph and behavior changes. Its [prepared rendering and host integration migration](https://github.com/Latias94/merman/blob/v0.10.0-alpha.1/docs/migrations/render-reuse-host-integration.md) covers Rust borrowing/snapshots, geometry budgets, Web mounts and explicit Kanban width adaptation. Its [model/source migration](https://github.com/Latias94/merman/blob/v0.10.0-alpha.1/docs/migrations/model-source-boundaries.md) covers independent model and output packages, canonical Rust imports, immutable presentation input and requested fixes. Use those versioned guides when integrating published alpha.1 artifacts.
 
@@ -47,13 +47,13 @@ The published alpha.1 targets Mermaid `12.2.0`; see [ADR-0094](../adr/0094-merma
 
 ## Merman 0.9.3
 
-This maintenance patch adds prebuilt native C and WASI SDKs, improves text and formula rendering, restores diagram shadows, and fixes parsing and configuration handling. CLI PNG/JPEG/PDF exports share fonts between layout and painting by default when built with `system-fonts`; review snapshots and the [font/CSS migration notes](../../CHANGELOG.md#093---2026-10-30). See the [0.9.3 SDK guide](https://github.com/Latias94/merman/blob/v0.9.3/distribution/sdk/README.md) for standard, math, and full profiles, and the [publication snapshot](PUBLISH_ORDER.md#093-publication) for verified delivery.
+This maintenance patch adds prebuilt native C and WASI SDKs, improves text and formula rendering, restores diagram shadows, and fixes parsing and configuration handling. CLI PNG/JPEG/PDF exports share fonts between layout and painting by default when built with `system-fonts`; review snapshots and the [font/CSS migration notes](../../CHANGELOG.md#093---2026-10-30). See the [0.9.3 SDK guide](https://github.com/Latias94/merman/blob/v0.9.3/distribution/sdk/README.md) for standard, math, and full profiles, and the [archived publication snapshot (`v0.11.0`)](https://github.com/Latias94/merman/blob/v0.11.0/docs/release/PUBLISH_ORDER.md#093-publication) for verified delivery.
 
 Use immutable `v0.9.3` and matching wrappers/artifacts for the published maintenance source. The `0.10.0-alpha.1` prerelease has the separate migration described above.
 
 ## Merman 0.9.2
 
-This maintenance patch was released from `release/0.9.x`. It fixes native font fallback, C4/Wardley/ZenUML host styling, selected Mermaid palettes, parser recovery, SVG CSS validation, Python wheel construction, and release tooling, and refreshes compatible dependency locks. See the [0.9.2 changelog](../../CHANGELOG.md#092---2026-10-22) for the complete delta and the [publication snapshot](PUBLISH_ORDER.md#092-publication-snapshot) for channel evidence.
+This maintenance patch was released from `release/0.9.x`. It fixes native font fallback, C4/Wardley/ZenUML host styling, selected Mermaid palettes, parser recovery, SVG CSS validation, Python wheel construction, and release tooling, and refreshes compatible dependency locks. See the [0.9.2 changelog](../../CHANGELOG.md#092---2026-10-22) for the complete delta and the [archived publication snapshot (`v0.11.0`)](https://github.com/Latias94/merman/blob/v0.11.0/docs/release/PUBLISH_ORDER.md#092-publication-snapshot) for channel evidence.
 
 Published `0.9.2` retains Mermaid `12.1.0`, the Presentation API, and Options JSON schema `2`. Use immutable `v0.9.2` for that release's source and matching wrappers/artifacts.
 
@@ -63,7 +63,7 @@ This patch was released from `release/0.9.1`, with selected fixes from developme
 `v0.9.0` source. It fixes ER text geometry, font measurement budgets, lexer progress and cancellation,
 HTML label transforms and IDs, and the locked rustls dependency. See the
 [0.9.1 changelog](../../CHANGELOG.md#091---2026-10-18) for the complete delta and the
-[publication snapshot](PUBLISH_ORDER.md#091-publication-snapshot) for channel evidence.
+[archived publication snapshot (`v0.11.0`)](https://github.com/Latias94/merman/blob/v0.11.0/docs/release/PUBLISH_ORDER.md#091-publication-snapshot) for channel evidence.
 
 The theme refactor, Options JSON schema `3`, and Mermaid `12.2.0` alignment belong to the `0.10` line and are absent from published `0.9.1` artifacts. For source builds of the published patch, use `v0.9.1`; match generated wrappers and artifacts to that same tag. Typst wrapper `0.5.0` continues to bundle Merman `0.9.0`.
 
@@ -75,7 +75,7 @@ Typst wrapper 0.5.0 bundles Merman 0.9.0; wrapper 0.4.0 bundles Merman 0.8.0. Ro
 
 ## Reading the 0.8.0 release notes
 
-The [root 0.8.0 changelog](../../CHANGELOG.md#080---2026-10-06) is cumulative from stable 0.7.0: choose your upgrade path, handle the breaking changes, then review new capabilities, fixes, and bounded performance evidence. Published alpha sections remain unchanged for users tracing an intermediate version. A direct stable upgrade starts with [one consolidated migration guide](V070_TO_V080_UPGRADE_GUIDE.md); it does not require applying superseded alpha APIs in sequence. Users already on alpha.7 should instead start with the [remaining delta](ALPHA7_TO_0_8_0_UPGRADE_GUIDE.md).
+The [root 0.8.0 changelog](../../CHANGELOG.md#080---2026-10-06) is cumulative from stable 0.7.0: choose your upgrade path, handle the breaking changes, then review new capabilities, fixes, and bounded performance evidence. Published alpha sections remain unchanged for users tracing an intermediate version. A direct stable upgrade starts with [one consolidated migration guide](V070_TO_V080_UPGRADE_GUIDE.md); it does not require applying superseded alpha APIs in sequence. Users already on alpha.7 should instead start with the [archived remaining delta (`v0.8.0`)](https://github.com/Latias94/merman/blob/v0.8.0/docs/release/ALPHA7_TO_0_8_0_UPGRADE_GUIDE.md).
 
 Package-local changelogs project the release delta onto each SDK's actual APIs, payloads, capabilities, and publication track. Benchmarks retain the exact measured code revision and are not transferred between Rust, CLI, browser, and native binding surfaces.
 
@@ -92,18 +92,18 @@ Package-local changelogs project the release delta onto each SDK's actual APIs, 
 | `0.9.1` | `0.9.2` | [Patch changelog](../../CHANGELOG.md#092---2026-10-22): font, host-theme, parser, CSS, and packaging fixes; retains Mermaid 12.1 and the published binding contracts |
 | `0.9.0` | `0.9.1` | [Patch changelog](../../CHANGELOG.md#091---2026-10-18): selected fixes; retains Mermaid 12.1 and the published binding contracts |
 | `0.8.0` | `0.9.0` | [Stable upgrade guide](V080_TO_V090_UPGRADE_GUIDE.md): managed JSON, canonical model records, transparent SVG, fonts, geometry, and binding callbacks |
-| `0.7.0` | `0.8.0` | [Stable upgrade guide](V070_TO_V080_UPGRADE_GUIDE.md), [Rust embedding guide](../rendering/RUST_EMBEDDING.md), and [comparison report](V070_TO_V080_RELEASE_REPORT.md) |
-| `0.8.0-alpha.3` | `0.8.0-alpha.5` | [Upgrade guide](ALPHA3_TO_ALPHA5_UPGRADE_GUIDE.md): capability selection, Rust APIs, browser packages, and native transports |
+| `0.7.0` | `0.8.0` | [Stable upgrade guide](V070_TO_V080_UPGRADE_GUIDE.md), [Rust embedding guide](../rendering/RUST_EMBEDDING.md), and [archived comparison report (`v0.8.0`)](https://github.com/Latias94/merman/blob/v0.8.0/docs/release/V070_TO_V080_RELEASE_REPORT.md) |
+| `0.8.0-alpha.3` | `0.8.0-alpha.5` | [Archived upgrade guide (`v0.8.0`)](https://github.com/Latias94/merman/blob/v0.8.0/docs/release/ALPHA3_TO_ALPHA5_UPGRADE_GUIDE.md): capability selection, Rust APIs, browser packages, and native transports |
 | `0.8.0-alpha.4` | `0.8.0-alpha.5` | Runtime contracts are unchanged; alpha.5 follows up the incomplete alpha.4 distribution. See the [alpha.5 changelog](../../CHANGELOG.md#080-alpha5---2026-08-09). |
-| `0.8.0-alpha.5` | `0.8.0-alpha.6` | [Upgrade guide](ALPHA5_TO_ALPHA6_UPGRADE_GUIDE.md) and [detailed symbol mapping](UNRELEASED_UPGRADE_GUIDE.md): operation-scoped rendering, analysis/editor, and binding changes |
-| `0.8.0-alpha.6` | `0.8.0-alpha.7` | [Upgrade guide](ALPHA6_TO_ALPHA7_UPGRADE_GUIDE.md): Mermaid 12 defaults, explicit family features, Agentflow/Usecase, and ASCII/native contract changes |
-| `0.8.0-alpha.7` | `0.8.0` | [Upgrade guide](ALPHA7_TO_0_8_0_UPGRADE_GUIDE.md): Mermaid 12.1 semantics, ELK routing/labels, and low-level Rust initializer changes |
+| `0.8.0-alpha.5` | `0.8.0-alpha.6` | [Archived upgrade guide (`v0.8.0`)](https://github.com/Latias94/merman/blob/v0.8.0/docs/release/ALPHA5_TO_ALPHA6_UPGRADE_GUIDE.md) and [detailed symbol mapping (`v0.8.0`)](https://github.com/Latias94/merman/blob/v0.8.0/docs/release/UNRELEASED_UPGRADE_GUIDE.md): operation-scoped rendering, analysis/editor, and binding changes |
+| `0.8.0-alpha.6` | `0.8.0-alpha.7` | [Archived upgrade guide (`v0.8.0`)](https://github.com/Latias94/merman/blob/v0.8.0/docs/release/ALPHA6_TO_ALPHA7_UPGRADE_GUIDE.md): Mermaid 12 defaults, explicit family features, Agentflow/Usecase, and ASCII/native contract changes |
+| `0.8.0-alpha.7` | `0.8.0` | [Archived upgrade guide (`v0.8.0`)](https://github.com/Latias94/merman/blob/v0.8.0/docs/release/ALPHA7_TO_0_8_0_UPGRADE_GUIDE.md): Mermaid 12.1 semantics, ELK routing/labels, and low-level Rust initializer changes |
 
 Use the consolidated stable guide when moving to `0.10.0`. Apply the intervening versioned guides in order when your target is another published prerelease. For example, an alpha.5-to-alpha.7 upgrade needs both the alpha.6 and alpha.7 migrations. Published-version guides are historical release contracts: their examples target that version, not the current branch. The 0.8 stable upgrade guide consolidates consumer actions across its prereleases. For another earlier release without a dedicated guide, start with its [changelog](../../CHANGELOG.md) and the README at the matching Git tag.
 
 Keep coupled Rust dependencies, generated wrappers, and native or WASM artifacts on one release. Inspect the installed artifact's runtime catalog when its capabilities matter. See [package surfaces](PACKAGE_SURFACES.md) for supported environments and their version mappings.
 
-`UNRELEASED_UPGRADE_GUIDE.md` is the fixed alpha.6 detailed reference. Its historical filename remains for existing links; it is not a rolling guide to unshipped changes. Development changes belong in the root changelog's unshipped section; the 0.9.0 migration lives in its own guide. The [alpha.7-to-0.8.0 guide](ALPHA7_TO_0_8_0_UPGRADE_GUIDE.md) records the Mermaid 12.1 migration.
+Historical `0.8.0-alpha.*` upgrade guides and release reports are preserved in immutable Git history at tag `v0.8.0`. Development changes belong in the root changelog's `[Unreleased]` section.
 
 ## Independent versions and native protocols
 
@@ -124,6 +124,6 @@ Keep coupled Rust dependencies, generated wrappers, and native or WASM artifacts
 | Operate the independent grammar release | [Tree-sitter Mermaid release](TREE_SITTER_MERMAID.md) |
 | Change the Mermaid compatibility baseline | [Mermaid upgrade playbook](MERMAID_UPGRADE_PLAYBOOK.md) |
 | Compare releases or justify performance claims | [Comparative release reports](RELEASE_REPORTS.md) |
-| Check CLI/LSP platform evidence | [Target admission](CLI_TARGET_ADMISSION.md) |
+| Check CLI/LSP target admission retry rules | [CLI target admission](CLI.md#target-admission-retry-conditions) |
 
-The [alpha.3-to-alpha.5 refactoring report](ALPHA3_TO_ALPHA5_REFACTORING_REPORT.md) supports published release claims with measurements from named historical commits. It is evidence, not a current upgrade procedure.
+Historical alpha refactoring measurements (`0.8.0-alpha.3` to `0.8.0-alpha.5`) are preserved at tag [`v0.8.0`](https://github.com/Latias94/merman/blob/v0.8.0/docs/release/ALPHA3_TO_ALPHA5_REFACTORING_REPORT.md).

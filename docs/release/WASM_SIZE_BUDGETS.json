@@ -2,7 +2,7 @@
   "schema_version": 2,
   "updated": "2026-12-03",
   "compression_source": "stripped",
-  "notes": "Typst publication checks independent raw, optimized/stripped, gzip and Brotli ceilings. The raw ceiling provides staging headroom. Published-artifact ceilings cover the typst-wasm recipe with layout-shoal enabled and include headroom above current publish measurements (rounded up) to absorb minor cross-host codegen and compression jitter without masking real regressions. Compression uses the final stripped artifact. Web and Playground report sizes without ceilings. See docs/performance/typst_theme_budget_2026-11-05.md for the prior pre-Shoal measurements and docs/performance/binding_wasm_budget_2026-11-01.md for historical Web figures.",
+  "notes": "Typst publication checks independent raw, optimized/stripped, gzip and Brotli ceilings. The raw ceiling provides staging headroom. Published-artifact ceilings cover the typst-wasm recipe with layout-shoal enabled and include headroom above current publish measurements (rounded up) to absorb minor cross-host codegen and compression jitter without masking real regressions. Compression uses the final stripped artifact. Web and Playground report sizes without ceilings. Historical pre-Shoal Typst and Web WASM budget records are retained in Git history at tag v0.11.0.",
   "artifact_profiles": {
     "typst-wasm": {
       "max_raw_bytes": 33000000,

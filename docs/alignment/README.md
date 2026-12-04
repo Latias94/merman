@@ -53,7 +53,5 @@ selected runtime and SVG provenance; an old authoring version does not select cu
 See the [upstream baseline guide](../rendering/UPSTREAM_SVG_BASELINES.md) for regeneration,
 [SVG output contract](../rendering/SVG_OUTPUT_PIPELINE.md) for consumer/export boundaries, and
 [upgrade playbook](../release/MERMAID_UPGRADE_PLAYBOOK.md) for source-release admission.
-Focused geometry inspection is documented by the
-[Class](../rendering/CLASS_DEBUG_SVG.md), [ER](../rendering/ER_DEBUG_SVG.md),
-[Flowchart](../rendering/FLOWCHART_DEBUG_SVG.md), and [State](../rendering/STATE_DEBUG_SVG.md)
-debug SVG guides.
+Focused geometry inspection for Class, ER, Flowchart, Sequence, and State is documented in the
+[debug SVG guide](../rendering/DEBUG_SVG.md).

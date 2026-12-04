@@ -85,8 +85,9 @@ preview and export. Disable only the overlapping surface when another tool owns 
 }
 ```
 
-These settings leave the language server running. See [VS Code coexistence](vscode-coexistence.md)
-for common preview and diagnostics combinations.
+These settings leave the language server running. See the
+[VS Code extension README](../../tools/vscode-extension/README.md) for preview and diagnostics
+combinations.
 
 ## Lint ownership
 
@@ -95,8 +96,8 @@ Merman. Keep repository discovery, ignore rules, CI formatting and exit policy, 
 fallback, and non-Merman style rules in the integrating tool when those are part of its contract.
 
 Merman-owned rules retain their `merman.*` IDs. Do not map unrelated markdownlint, remark,
-textlint, or project-specific rules into that namespace. The [lint interop guide](lint-interop.md)
-describes rule ownership, adapter shape, spans, and fixes.
+textlint, or project-specific rules into that namespace. See the
+[diagnostic protocol](../lsp/DIAGNOSTIC_PROTOCOL.md) for rule IDs, spans, and fixes.
 
 ## Non-goals
 

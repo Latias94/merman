@@ -52,7 +52,7 @@ Cumulative changes since the latest stable Flutter/Dart package, `0.9.3`. See th
 - Migrate Options JSON from schema `2` to `3`: replace `presentation` styling with top-level `theme`, use `raster.matte` and `pdf.page_paint` for custom export backgrounds, and remove retired presentation-profile and host-owned CSS/security fields. Replace `presentationCatalog()` with `themeCatalog()`.
 - Update analysis-facts decoders from schema `2` to `3` for required per-diagram `appearance` declarations with source provenance and UTF-8 byte spans. Render metadata separately uses `theme_execution_evidence.version: 2` with required nullable `materialized_theme`; preserve unknown evidence versions as opaque data. [#277](https://github.com/Latias94/merman/pull/277)
 - Custom text measurers must handle `html-line-height` (operation `22`) with a length result or leave it unhandled for fallback. Text-measurement protocol remains `1`. [#249](https://github.com/Latias94/merman/pull/249)
-- For `edge-geometry-json`, replace operation-local `max_svg_bytes` with `max_geometry_json_bytes` and remove SVG-element/backend overrides. The geometry payload remains schema `1`; see the [resource migration](../../docs/migrations/edge-geometry-resources.md).
+- For `edge-geometry-json`, replace operation-local `max_svg_bytes` with `max_geometry_json_bytes` and remove SVG-element/backend overrides. The geometry payload remains schema `1`; see the [resource migration](../../docs/migrations/render-reuse-host-integration.md#migrate-edge-geometry-budgets).
 - Handle formula rejection under `constrained`, or choose `interactive` or an appropriate trusted policy with host execution and memory limits. Compiled math does not relax resource admission.
 
 ### Added
@@ -100,7 +100,7 @@ Changes below are relative to `0.9.3`. Install the exact prerelease with `flutte
 - Use Flutter `3.47.7+` for Flutter apps; native Dart retains its `3.10+` SDK requirement. Keep the Dart facade and native assets on the same release, and regenerate matching Dart helpers for custom builds.
 - Custom text measurers must handle `html-line-height` (operation `22`) with a length result or leave it unhandled for fallback measurement. Text-measurement protocol `1` is unchanged; see the [callback contract](../../docs/bindings/HOST_TEXT_MEASUREMENT.md#text-measurement-protocol-summary). [#249](https://github.com/Latias94/merman/pull/249)
 - Update saved Options JSON from schema `2` to `3`: replace `presentation` styling inputs with top-level `theme: {preset: ...}` or `theme: {spec: ...}`, and use `raster.matte` and `pdf.page_paint` for export backgrounds. Removed presentation-profile and host-owned CSS/security fields are rejected. Replace `presentationCatalog()` with `themeCatalog()`.
-- For `edge-geometry-json`, replace operation-local `max_svg_bytes` with `max_geometry_json_bytes` and remove SVG-element/backend overrides. The geometry payload remains schema `1`. See the [migration guide](../../docs/migrations/edge-geometry-resources.md).
+- For `edge-geometry-json`, replace operation-local `max_svg_bytes` with `max_geometry_json_bytes` and remove SVG-element/backend overrides. The geometry payload remains schema `1`. See the [migration guide](../../docs/migrations/render-reuse-host-integration.md#migrate-edge-geometry-budgets).
 - Formulas are rejected under `constrained` even when math is installed. Handle that rejection, or select `interactive` or an appropriate trusted policy for permitted workloads with host execution and memory limits.
 
 ### Added

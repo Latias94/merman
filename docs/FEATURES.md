@@ -157,7 +157,7 @@ previews when the CLI advertises frame support. Swimlane supports `FitWidth` alo
 frames while keeping its shared rank grid and lane order; Block uses its natural geometry width. [Width and frame support](rendering/HEADLESS_LAYOUT.md#shoal-width-adaptation-and-preview-frames)
 [Host integration](rendering/HEADLESS_LAYOUT.md#shoal-width-adaptation-and-preview-frames) ·
 [Playground experiment](../platforms/web/README.md#try-shoal-in-playground) ·
-[Layout benchmark](performance/2026-11-24-shoal.md)
+[Layout benchmark](performance/2026-12-04-shoal.md)
 
 Use `layout: tidy-tree` for Mindmap's compact two-sided tree layout. It is available with the
 Mindmap SVG renderer and uses the diagram's measured node sizes and contours.
@@ -459,9 +459,9 @@ not certify renderer or ASCII availability. Runtime capability IDs remain in the
 `feature-surface-v1.json` namespace.
 
 See [ADR-0091](adr/0091-selectable-diagram-families.md) for ownership and compatibility decisions.
-Native size evidence is tracked separately in the
-[controlled measurement report](performance/diagram_selection_native_2026-09-26.md); measurements
-must be completed before claiming a reduction.
+The historical native size experiment is retained at tag
+[`v0.8.0`](https://github.com/Latias94/merman/blob/v0.8.0/docs/performance/diagram_selection_native_2026-09-26.md);
+measurements must be completed on the target toolchain before claiming a reduction.
 
 ## Rust examples
 

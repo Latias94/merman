@@ -53,7 +53,7 @@ the larger upstream example. `output/requirement.rs` owns the complete serialize
 
 The historical R34 prototype duplicated shared nodes and was rejected. The current graph resolves
 that failure; its small/typical/dense reading floor is recorded in the
-[phase admission report](../ASCII_PHASE_GATE_REPORT.md#requirement-spatial-admission).
+[phase admission report](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_PHASE_GATE_REPORT.md#requirement-spatial-admission).
 Dense routing remains best effort, and records add vertical reading cost. This is Partial support,
 not an arbitrary-graph readability guarantee.
 

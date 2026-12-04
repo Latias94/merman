@@ -111,4 +111,4 @@ GitHub Actions use reviewed full version tags. Source identity remains the immut
 
 For each exception, retain the selected and observed newer versions, affected public/generator contract, primary source or manifest evidence, owner verification, and removal condition. Keep the evidence small and use existing owner checks rather than building a second dependency resolver or compiler in release scripts.
 
-Run version projection, dependency and legal checks, independent-crate compatibility, fresh registry consumers, artifact closure, and package smoke through their existing owners. A source edit after immutable preflight invalidates that evidence. See [release preparation](release/PUBLISH_ORDER.md#090-preparation) and [release operations](release/RELEASING.md).
+Run version projection, dependency and legal checks, independent-crate compatibility, fresh registry consumers, artifact closure, and package smoke through their existing owners. A source edit after immutable preflight invalidates that evidence. See [publish order](release/PUBLISH_ORDER.md#publish-order) and [release operations](release/RELEASING.md).

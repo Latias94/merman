@@ -313,8 +313,7 @@ Flowchart SVG probes: about 43–46 ms with default measurement and 46–53 ms w
 fixed fonts, using warm filesystem caches. These observations do not predict
 large-diagram or PNG/JPEG/PDF latency. System-font discovery can add much more
 work; supply the fonts used by your document when precise wrapping and node
-bounds matter. The [saved measurements](../../docs/performance/cli_font_runtime_policy_2026-10-12.md)
-record this particular probe.
+bounds matter. See the [native font runtime measurements](../../docs/performance/native_font_runtime_2026-11-22.md).
 
 `render` and `batch` accept `--font-family FAMILY` to set Mermaid's site `fontFamily`.
 Diagram frontmatter can override it. This option selects among available faces without
