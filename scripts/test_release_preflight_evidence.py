@@ -308,7 +308,7 @@ class PreflightWorkflowTests(unittest.TestCase):
 
     def test_strict_feature_owners_install_cross_transport_targets(self):
         required = {"aarch64-linux-android", "wasm32-unknown-unknown", "wasm32-wasip1"}
-        for name, job_id in (("release-preflight.yml", "versions-and-packages"),
+        for name, job_id in (("release-preflight.yml", "feature-matrix-strict"),
                              ("release-crates.yml", "preflight")):
             with self.subTest(workflow=name):
                 workflow = (ROOT / ".github/workflows" / name).read_text()
@@ -394,8 +394,9 @@ class PreflightWorkflowTests(unittest.TestCase):
         self.assertIn("default: release", inputs)
         self.assertIn("          - release\n          - bindings\n", inputs)
         release_only = {
-            "versions-and-packages", "mermaid-reference-materialized", "cli-and-lsp-archives",
-            "vscode-extension-dry-run", "sdk-archives", "release-preflight-evidence",
+            "versions-and-packages", "feature-matrix-strict", "mermaid-reference-materialized",
+            "cli-and-lsp-archives", "vscode-extension-dry-run", "sdk-archives",
+            "release-preflight-evidence",
         }
         for job_id in evidence.REQUIRED_JOBS | {"release-preflight-evidence"}:
             job = self.job(workflow, job_id)
@@ -467,14 +468,18 @@ class PreflightWorkflowTests(unittest.TestCase):
         self.assertNotIn("input_run_id", owner)
         self.assertNotIn("actions/download-artifact", package)
         self.assertNotIn("continue-on-error", package)
-        self.assertIn("flavor: [standard, math, full]", package)
+        self.assertIn("for flavor in standard math full; do", package)
         stages = ("cargo fetch --locked", "python scripts/sdk_qualify.py", "actions/upload-artifact")
         positions = [package.index(stage) for stage in stages]
         self.assertEqual(positions, sorted(positions))
-        self.assertIn('--profile "$SDK_PROFILE" --target "$SDK_TARGET"', package)
-        self.assertIn('--work-dir "target/sdk-input/$SDK_PROFILE/$SDK_TARGET"', package)
+        self.assertIn('--profile "$profile" --target "$SDK_TARGET"', package)
+        self.assertIn('--work-dir "$work_dir" --output-dir "$output_dir"', package)
         self.assertIn('--source-commit "$SOURCE_SHA"', package)
-        self.assertIn("target/sdk-input/${{ env.SDK_PROFILE }}/${{ env.SDK_TARGET }}/evidence", package)
+        self.assertIn("linux_binary_compatibility.py", package)
+        for flavor in ("standard", "math", "full"):
+            self.assertIn(f"name: sdk-package-sdk-${{{{ env.SDK_KIND }}}}-{flavor}-${{{{ env.SDK_TARGET }}}}", package)
+            self.assertIn(f"name: sdk-smoke-sdk-${{{{ env.SDK_KIND }}}}-{flavor}-${{{{ env.SDK_TARGET }}}}", package)
+            self.assertIn(f"target/sdk-input/sdk-${{{{ env.SDK_KIND }}}}-{flavor}/${{{{ env.SDK_TARGET }}}}/evidence", package)
 
     def test_sdk_producer_matrix_covers_every_descriptor_target_exactly_once(self):
         owner = (ROOT / ".github/workflows/release-sdk.yml").read_text()

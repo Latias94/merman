@@ -235,9 +235,6 @@ jobs:
       - name: Verify artifact dependency boundaries
         run: python3 scripts/verify_artifact_dependency_closures.py
 
-      - name: Verify exhaustive Cargo feature and artifact recipes
-        run: cargo run --locked -p xtask -- verify-feature-matrix --strict
-
       - name: Verify native ABI projections
         run: cargo run --locked -p xtask -- verify-native-abi
 
@@ -307,6 +304,53 @@ jobs:
         with:
           name: crate-package-lists
           path: target/package-lists/*.txt
+
+  feature-matrix-strict:
+    needs: validate-inputs
+    if: ${{ inputs.scope == 'release' }}
+    name: feature-matrix-strict (${{ matrix.shard }}/4)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.validate-inputs.outputs.source_sha }}
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          targets: aarch64-linux-android,wasm32-unknown-unknown,wasm32-wasip1
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-linux-core-dev
+          cache-targets: true
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
+          cache-on-failure: false
+
+      - name: Install Linux linker and font build dependencies
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update --error-on=any
+          sudo apt-get install --no-install-recommends --yes libfontconfig1-dev lld pkg-config
+
+      - name: Verify exhaustive Cargo feature and artifact recipes
+        env:
+          FEATURE_MATRIX_SHARD: ${{ matrix.shard }}
+        run: cargo run --locked -p xtask -- verify-feature-matrix --strict --shard "${FEATURE_MATRIX_SHARD}/4"
 
   mermaid-reference-materialized:
     needs: validate-inputs
@@ -735,6 +779,7 @@ jobs:
     needs: validate-inputs
     name: apple-xcframework
     runs-on: macos-26
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -749,7 +794,7 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.100.0
         with:
-          components: llvm-tools-preview
+          components: rustfmt, clippy, llvm-tools-preview
           targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Rust cache
@@ -773,6 +818,34 @@ jobs:
           swift run --package-path platforms/apple/examples/smoke MermanAppleSmoke
           git diff --exit-code -- platforms/apple/Sources/Merman/Generated
 
+      - name: Boot workflow-owned simulator for both qualification paths
+        id: simulator
+        timeout-minutes: 8
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          devices = json.loads(subprocess.run(
+              ["xcrun", "simctl", "list", "devices", "available", "--json"],
+              check=True, capture_output=True, text=True, timeout=60).stdout)
+          available = [device for runtime, entries in devices["devices"].items() if ".iOS-" in runtime
+                       for device in entries if device.get("isAvailable")]
+          if not available:
+              raise RuntimeError("Apple qualification requires an installed iOS simulator runtime")
+          selected = next((device for device in available if device["state"] == "Booted"), available[0])
+          udid = selected["udid"]
+          owned = selected["state"] != "Booted"
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+              print(f"udid={udid}", file=output)
+              print(f"owned={str(owned).lower()}", file=output)
+          if owned:
+              subprocess.run(["xcrun", "simctl", "boot", udid], check=True, timeout=60)
+          subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True, timeout=300)
+          PY
+
       - name: Qualify installed package, simulator and matched distribution sizes
         env:
           VERSION: ${{ needs.validate-inputs.outputs.version }}
@@ -782,6 +855,7 @@ jobs:
             --work-dir "$RUNNER_TEMP/apple-qualification" --version "$VERSION" --simulator --compare-original
 
       - name: Qualify controlled HTTPS SwiftPM handoff and checksum rejection
+        id: qualify-https
         timeout-minutes: 45
         env:
           VERSION: ${{ needs.validate-inputs.outputs.version }}
@@ -791,8 +865,32 @@ jobs:
             --work-dir "$RUNNER_TEMP/apple-https-qualification" --version "$VERSION" --source-commit "$SOURCE_SHA" \
             --xcframework platforms/apple/Merman.xcframework
 
+      - name: Shut down workflow-owned simulator without replacing qualification failures
+        if: ${{ !cancelled() && steps.simulator.outputs.owned == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          udid = os.environ["SIMULATOR_UDID"]
+          report = {"udid": udid, "status": "stopped"}
+          try:
+              subprocess.run(["xcrun", "simctl", "shutdown", udid], check=True, timeout=60)
+          except (OSError, subprocess.SubprocessError) as error:
+              report.update(status="cleanup-warning", error=str(error))
+              print(f"::warning::Simulator cleanup failed after qualification: {error}")
+          (Path(os.environ["RUNNER_TEMP"]) / "apple-simulator-cleanup.json").write_text(
+              json.dumps(report, indent=2) + "\n")
+          PY
+
       - name: Retain controlled HTTPS resolution and consumer evidence
-        if: ${{ always() }}
+        if: ${{ !cancelled() && (steps.qualify-https.outcome == 'success' || steps.qualify-https.outcome == 'failure') }}
         uses: actions/upload-artifact@v7.0.2
         with:
           name: preflight-apple-https-qualification
@@ -1431,6 +1529,12 @@ jobs:
         working-directory: tools/vscode-extension
         run: npm ci
 
+      - name: Restore VS Code test Electron binary cache
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: tools/vscode-extension/.vscode-test
+          key: vscode-test-electron-${{ runner.os }}-${{ hashFiles('tools/vscode-extension/package-lock.json') }}
+
       - name: Build release runtime binaries
         run: |
           python3 scripts/artifact_profile_recipe.py lsp-stdio-release --build-host --locked
@@ -1444,8 +1548,14 @@ jobs:
         working-directory: tools/vscode-extension
         run: npm run check
 
+      - name: Build extension bundle once
+        working-directory: tools/vscode-extension
+        run: npm run build
+
       - name: Test extension
         working-directory: tools/vscode-extension
+        env:
+          MERMAN_VSCODE_SKIP_BUILD: "1"
         run: npm test
 
       - name: Stage runtime binaries
@@ -1455,11 +1565,15 @@ jobs:
       - name: Smoke extension host
         if: runner.os == 'Linux'
         working-directory: tools/vscode-extension
+        env:
+          MERMAN_VSCODE_SKIP_BUILD: "1"
         run: xvfb-run -a npm run test:extension-host
 
       - name: Smoke extension host
         if: runner.os != 'Linux'
         working-directory: tools/vscode-extension
+        env:
+          MERMAN_VSCODE_SKIP_BUILD: "1"
         run: npm run test:extension-host
 
       - name: Derive VSIX release metadata
@@ -1479,6 +1593,7 @@ jobs:
         working-directory: tools/vscode-extension
         env:
           MERMAN_VSCODE_RELEASE_VERSION: ${{ steps.vsix.outputs.extension_version }}
+          MERMAN_VSCODE_SKIP_BUILD: "1"
         run: npm run package -- --target "${{ matrix.target }}" --out "merman-vscode-${{ matrix.target }}.vsix"
 
       - name: Verify VSIX contents
@@ -1519,9 +1634,7 @@ jobs:
 
   sdk-archives:
     if: ${{ inputs.scope == 'release' }}
-    needs:
-      - validate-inputs
-      - versions-and-packages
+    needs: validate-inputs
     permissions:
       contents: read
       actions: read
@@ -1535,6 +1648,7 @@ jobs:
     needs:
       - validate-inputs
       - versions-and-packages
+      - feature-matrix-strict
       - mermaid-reference-materialized
       - cli-and-lsp-archives
       - python-wheel

@@ -91,17 +91,16 @@ jobs:
           printf 'source_sha=%s\nsource_tree=%s\n' "$source_sha" "$source_tree" >> "$GITHUB_OUTPUT"
 
   package:
-    name: sdk-${{ matrix.platform.kind }}-${{ matrix.flavor }} (${{ matrix.platform.target }})
+    name: sdk-${{ matrix.platform.kind }} (${{ matrix.platform.target }})
     needs: validate-inputs
     runs-on: ${{ matrix.platform.runner }}
-    timeout-minutes: 90
+    timeout-minutes: 150
     permissions:
       contents: read
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 6
       matrix:
-        flavor: [standard, math, full]
         platform:
           - {kind: native, target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04}
           - {kind: native, target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm}
@@ -110,18 +109,27 @@ jobs:
           - {kind: native, target: x86_64-pc-windows-msvc, runner: windows-2025}
           - {kind: wasi, target: wasm32-wasip1, runner: ubuntu-26.04}
     env:
-      SDK_PROFILE: sdk-${{ matrix.platform.kind }}-${{ matrix.flavor }}
+      SDK_KIND: ${{ matrix.platform.kind }}
       SDK_TARGET: ${{ matrix.platform.target }}
       SOURCE_SHA: ${{ needs.validate-inputs.outputs.source_sha }}
       SOURCE_TREE: ${{ needs.validate-inputs.outputs.source_tree }}
       VERSION: ${{ needs.validate-inputs.outputs.version }}
-      CARGO_TARGET_DIR: target/sdk-build/${{ matrix.platform.kind }}-${{ matrix.flavor }}-${{ matrix.platform.target }}
+      CARGO_TARGET_DIR: target/sdk-build/${{ matrix.platform.kind }}-${{ matrix.platform.target }}
       CARGO_BUILD_JOBS: "2"
     steps:
       - name: Check out pinned source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ needs.validate-inputs.outputs.source_sha }}
+          persist-credentials: false
+      - name: Check out GNU compatibility tooling
+        if: matrix.platform.kind == 'native' && contains(matrix.platform.target, 'unknown-linux-gnu')
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .workflow-tools
+          sparse-checkout: scripts/linux_binary_compatibility.py
+          sparse-checkout-cone-mode: false
           persist-credentials: false
       - name: Set up Python
         # Official v7.1.0 ref resolved from actions/setup-python.
@@ -148,14 +156,35 @@ jobs:
           # Install rust-toolchain.toml components up front, before Cargo activates the override.
           components: ${{ matrix.platform.kind == 'native' && !contains(matrix.platform.target, 'windows') && 'rustfmt, clippy, llvm-tools-preview' || 'rustfmt, clippy' }}
           targets: ${{ matrix.platform.target }}
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-targets: false
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
+          cache-on-failure: false
       - name: Install the existing license report tool
         if: matrix.platform.target != 'x86_64-apple-darwin'
         uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
         with:
           tool: cargo-about@0.9.3
-      - name: Build the license CLI where no matching binary is available
+      - name: Restore cached license CLI on Intel macOS
+        id: cargo-about-cache
         if: matrix.platform.target == 'x86_64-apple-darwin'
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-about
+          key: cargo-about-0.9.3-${{ matrix.platform.runner }}-${{ matrix.platform.target }}
+      - name: Build the license CLI where no matching binary is available
+        if: matrix.platform.target == 'x86_64-apple-darwin' && steps.cargo-about-cache.outputs.cache-hit != 'true'
         run: cargo install --locked cargo-about --version 0.9.3 --features cli
+      - name: Save license CLI cache on Intel macOS
+        if: matrix.platform.target == 'x86_64-apple-darwin' && github.ref == 'refs/heads/main' && steps.cargo-about-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ~/.cargo/bin/cargo-about
+          key: cargo-about-0.9.3-${{ matrix.platform.runner }}-${{ matrix.platform.target }}
       - name: Verify license tool installation before building the SDK
         run: cargo about --version
       - name: Install pinned host qualification dependencies
@@ -164,24 +193,59 @@ jobs:
       - name: Fetch locked dependencies
         shell: bash
         run: cargo fetch --locked
-      - name: Build and qualify the exact SDK with the shared local entry point
+      - name: Build and qualify all SDK flavors with the shared local entry point
         shell: bash
         run: |
           set -euo pipefail
-          python scripts/sdk_qualify.py --profile "$SDK_PROFILE" --target "$SDK_TARGET" \
-            --work-dir "target/sdk-input/$SDK_PROFILE/$SDK_TARGET" --output-dir target/sdk-output \
-            --source-commit "$SOURCE_SHA"
-      - name: Upload SDK archive and checksum
+          for flavor in standard math full; do
+            profile="sdk-${SDK_KIND}-${flavor}"
+            work_dir="target/sdk-input/${profile}/${SDK_TARGET}"
+            output_dir="target/sdk-output/${flavor}"
+            python scripts/sdk_qualify.py --profile "$profile" --target "$SDK_TARGET" \
+              --work-dir "$work_dir" --output-dir "$output_dir" \
+              --source-commit "$SOURCE_SHA"
+            if [[ "$SDK_KIND" == "native" && "$SDK_TARGET" == *unknown-linux-gnu ]]; then
+              python3 .workflow-tools/scripts/linux_binary_compatibility.py \
+                "${CARGO_TARGET_DIR}/${SDK_TARGET}/native-sdk/libmerman_ffi.so"
+            fi
+            # Keep evidence/ for upload while reclaiming staged build artifacts between flavors.
+            find "$work_dir" -mindepth 1 -maxdepth 1 ! -name evidence -exec rm -rf {} +
+          done
+      - name: Upload standard SDK archive and checksum
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sdk-package-${{ env.SDK_PROFILE }}-${{ env.SDK_TARGET }}
-          path: target/sdk-output/*
+          name: sdk-package-sdk-${{ env.SDK_KIND }}-standard-${{ env.SDK_TARGET }}
+          path: target/sdk-output/standard/*
           if-no-files-found: error
-      - name: Retain host qualification evidence separately from public SDK payloads
+      - name: Retain standard host qualification evidence
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sdk-smoke-${{ env.SDK_PROFILE }}-${{ env.SDK_TARGET }}
-          path: target/sdk-input/${{ env.SDK_PROFILE }}/${{ env.SDK_TARGET }}/evidence
+          name: sdk-smoke-sdk-${{ env.SDK_KIND }}-standard-${{ env.SDK_TARGET }}
+          path: target/sdk-input/sdk-${{ env.SDK_KIND }}-standard/${{ env.SDK_TARGET }}/evidence
+          if-no-files-found: error
+      - name: Upload math SDK archive and checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdk-package-sdk-${{ env.SDK_KIND }}-math-${{ env.SDK_TARGET }}
+          path: target/sdk-output/math/*
+          if-no-files-found: error
+      - name: Retain math host qualification evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdk-smoke-sdk-${{ env.SDK_KIND }}-math-${{ env.SDK_TARGET }}
+          path: target/sdk-input/sdk-${{ env.SDK_KIND }}-math/${{ env.SDK_TARGET }}/evidence
+          if-no-files-found: error
+      - name: Upload full SDK archive and checksum
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdk-package-sdk-${{ env.SDK_KIND }}-full-${{ env.SDK_TARGET }}
+          path: target/sdk-output/full/*
+          if-no-files-found: error
+      - name: Retain full host qualification evidence
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sdk-smoke-sdk-${{ env.SDK_KIND }}-full-${{ env.SDK_TARGET }}
+          path: target/sdk-input/sdk-${{ env.SDK_KIND }}-full/${{ env.SDK_TARGET }}/evidence
           if-no-files-found: error
 
   cli-reference:

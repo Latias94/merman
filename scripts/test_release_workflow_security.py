@@ -290,8 +290,10 @@ class WorkflowSecurityBoundaries(unittest.TestCase):
         self.assertIn("--paginate --slurp", builder)
         self.assertIn("artifact-ids: ${{ steps.native-producer.outputs.artifact_id }}", builder)
         self.assertIn("scripts/flutter_native_assets.py materialize", builder)
-        for step_name in ("Install Rust toolchain", "Build Android native libraries",
-                          "Build Apple and desktop native libraries", "Freeze target native assets"):
+        for job_name in ("build-android", "build-apple", "build-cross-desktop"):
+            job = workflow_job(builder, job_name)
+            self.assertIn("if: ${{ inputs.native_run_id == '' }}", job)
+        for step_name in ("Download parallel native library slices", "Freeze target native assets"):
             step = builder.split(f"      - name: {step_name}\n", 1)[1].split("\n      - ", 1)[0]
             self.assertIn("if: ${{ inputs.native_run_id == '' }}", step)
 
@@ -478,7 +480,7 @@ class WorkflowSecurityBoundaries(unittest.TestCase):
         self.assertIn("python scripts/sdk_qualify.py", package)
         self.assertIn("if: matrix.platform.target != 'x86_64-apple-darwin'", package)
         self.assertIn(
-            "if: matrix.platform.target == 'x86_64-apple-darwin'\n"
+            "if: matrix.platform.target == 'x86_64-apple-darwin' && steps.cargo-about-cache.outputs.cache-hit != 'true'\n"
             "        run: cargo install --locked cargo-about --version 0.9.3 --features cli",
             package,
         )
