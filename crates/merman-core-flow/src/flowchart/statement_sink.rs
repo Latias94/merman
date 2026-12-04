@@ -157,6 +157,11 @@ pub(super) trait StatementReplay<Text> {
         Text: 'a;
     fn event_count(&self) -> usize;
 
+    /// Whether replay must resolve edge names, including collisions in generated spellings.
+    fn needs_edge_name_index(&self, _control: &OperationControl) -> OperationControlResult<bool> {
+        Ok(true)
+    }
+
     fn flat_statement_count(&self) -> Option<usize> {
         (self.arena().subgraph_count() == 0).then(|| self.event_count())
     }
@@ -188,7 +193,7 @@ impl<Text> StatementReplay<Text> for FlowchartAst<Text> {
     }
 }
 
-impl<Text> StatementReplay<Text> for RenderStatements<Text> {
+impl<Text: AsRef<str>> StatementReplay<Text> for RenderStatements<Text> {
     fn header(&self) -> (&str, Option<&str>, SourceSpan) {
         (
             &self.header.keyword,
@@ -224,5 +229,39 @@ impl<Text> StatementReplay<Text> for RenderStatements<Text> {
 
     fn event_count(&self) -> usize {
         self.statements.len() + self.closes.len()
+    }
+
+    fn needs_edge_name_index(&self, control: &OperationControl) -> OperationControlResult<bool> {
+        if !self.closes.is_empty() {
+            return Ok(true);
+        }
+        // Only vertex calls can look up edge names in this statement subset. With
+        // underscore-free endpoints these calls cannot name a generated edge, and
+        // splitting a generated name at '_' uniquely recovers the pair and counter.
+        for statements in self.statements.chunks(128) {
+            control.checkpoint()?;
+            if statements
+                .iter()
+                .any(|statement| !matches!(statement, Stmt::Node(_) | Stmt::Chain { .. }))
+            {
+                return Ok(true);
+            }
+        }
+        for nodes in self.arena.occurrences.chunks(128) {
+            control.checkpoint()?;
+            if nodes
+                .iter()
+                .any(|node| node.is_explicit() || node.id.as_ref().as_bytes().contains(&b'_'))
+            {
+                return Ok(true);
+            }
+        }
+        for edges in self.arena.segments.chunks(128) {
+            control.checkpoint()?;
+            if edges.iter().any(|edge| edge.id.is_some()) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 }

@@ -81,7 +81,8 @@ impl TextArena {
         if let Some(start) = slice_offset(&self.source, text) {
             return TextRef::new(start, text, false);
         }
-        if let Some(start) = slice_offset(source, text)
+        if !std::ptr::eq(source, self.source.as_ref())
+            && let Some(start) = slice_offset(source, text)
             && self.source.get(start..start + text.len()) == Some(text)
         {
             return TextRef::new(start, text, false);
@@ -424,7 +425,7 @@ impl IndexedFlowchart {
                     &mut label_sources,
                 );
                 FlowEdge {
-                    id: self.edge_name(edge).to_string(),
+                    id: self.edge_name(edge).into_owned(),
                     from: self.node_name(edge.from).to_owned(),
                     to: self.node_name(edge.to).to_owned(),
                     label: text.owned_optional(edge.label),

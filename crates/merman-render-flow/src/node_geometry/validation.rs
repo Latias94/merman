@@ -20,6 +20,11 @@ pub fn validate_flowchart_model_shapes(model: &FlowchartModel) -> Result<()> {
 }
 
 pub fn validate_flowchart_node_asset_dimensions(node: &FlowNode) -> Result<()> {
+    validated_flowchart_node_shape(node).map(|_| ())
+}
+
+#[doc(hidden)]
+pub fn validated_flowchart_node_shape(node: &FlowNode) -> Result<FlowchartShape> {
     let shape = resolve_flowchart_shape(node.layout_shape.as_deref().unwrap_or("squareRect"))?;
     if let Some(message) = asset_dimension_error(
         shape,
@@ -32,7 +37,7 @@ pub fn validate_flowchart_node_asset_dimensions(node: &FlowNode) -> Result<()> {
             message: format!("Flowchart node {} has {message}", node.id),
         });
     }
-    Ok(())
+    Ok(shape)
 }
 
 pub(super) fn asset_dimension_error(

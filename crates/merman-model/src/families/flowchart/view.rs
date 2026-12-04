@@ -51,6 +51,22 @@ pub enum FlowchartEdgeName<'a> {
     },
 }
 
+impl FlowchartEdgeName<'_> {
+    pub(super) fn into_owned(self) -> String {
+        match self {
+            Self::Borrowed(name) => name.to_owned(),
+            Self::Generated { from, to, suffix } => {
+                use std::fmt::Write;
+
+                let digits = suffix.checked_ilog10().unwrap_or(0) as usize + 1;
+                let mut name = String::with_capacity(4 + from.len() + to.len() + digits);
+                write!(name, "L_{from}_{to}_{suffix}").expect("writing to a String cannot fail");
+                name
+            }
+        }
+    }
+}
+
 impl fmt::Display for FlowchartEdgeName<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

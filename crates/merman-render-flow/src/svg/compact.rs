@@ -347,12 +347,15 @@ struct EdgeSpan {
     caption: Option<Rect>,
 }
 
+type EdgeMarkerKey = (Option<[u8; 4]>, bool, FlowchartPointMarkerWidth);
+
 struct EdgeMarkers<'a> {
     mode: (MarkerStyle, bool),
     commands: [Option<&'a [ScenePathCommand]>; 2],
     base_color: SceneColor,
     definitions: Vec<SceneMarker<'a>>,
-    variants: FxHashMap<(Option<[u8; 4]>, bool, FlowchartPointMarkerWidth), SceneMarkerRef>,
+    variants: FxHashMap<EdgeMarkerKey, SceneMarkerRef>,
+    recent: [Option<(EdgeMarkerKey, SceneMarkerRef)>; 2],
 }
 
 impl<'a> EdgeMarkers<'a> {
@@ -367,6 +370,7 @@ impl<'a> EdgeMarkers<'a> {
             base_color,
             definitions: Vec::new(),
             variants: FxHashMap::default(),
+            recent: [None; 2],
         }
     }
 
@@ -382,7 +386,14 @@ impl<'a> EdgeMarkers<'a> {
         }
         let adapted = adapted.filter(|&color| solid_color(color) != self.base_color);
         let key = (adapted.map(|color| color.channels()), start, width);
+        let recent = &mut self.recent[usize::from(start)];
+        if let Some((previous, marker)) = *recent
+            && previous == key
+        {
+            return Ok(Some(marker));
+        }
         if let Some(&marker) = self.variants.get(&key) {
+            *recent = Some((key, marker));
             return Ok(Some(marker));
         }
         let marker = SceneMarkerRef(self.definitions.len());
@@ -398,6 +409,7 @@ impl<'a> EdgeMarkers<'a> {
             self.commands[usize::from(start)],
         ));
         self.variants.insert(key, marker);
+        *recent = Some((key, marker));
         Ok(Some(marker))
     }
 }
@@ -640,7 +652,10 @@ fn render_scene<T>(
         services.work_meter,
     )?;
     let mut node_items = NodeItems::default();
-    reserve(&mut node_items.foreground, node_count)?;
+    reserve(
+        &mut node_items.foreground,
+        node_count.saturating_mul(2).saturating_add(edges.len()),
+    )?;
     if let Some((order, offsets)) = order.as_ref().zip(group_offsets.as_mut()) {
         for &(cluster, world_y) in &order.clusters {
             clusters.push(
@@ -697,6 +712,7 @@ fn render_scene<T>(
         .reduce(|bounds, next| bounds.union(next))
         .ok_or_else(|| unsupported(meter, "flowchart-empty-node-paint"))?;
     let mut commands = Vec::new();
+    reserve(&mut commands, edges.len().saturating_mul(3))?;
     let mut ranges = Vec::new();
     let mut captions = Captions::new(!grouped, text_style, math_policy);
     let mut edge_ink: Option<Rect> = None;
@@ -789,15 +805,11 @@ fn render_scene<T>(
                     Vec2::new(offsets.origin_x - ctx.tx, offsets.origin_y - ctx.ty),
                 )?;
                 tips = geometry.tips;
-                let label = ctx
-                    .layout_edge(edge.key)
-                    .and_then(|edge| edge.label())
-                    .cloned()
-                    .map(|mut label| {
-                        label.x += ctx.tx - offsets.origin_x;
-                        label.y += ctx.ty - offsets.origin_y;
-                        label
-                    });
+                let label = geometry.label.cloned().map(|mut label| {
+                    label.x += ctx.tx - offsets.origin_x;
+                    label.y += ctx.ty - offsets.origin_y;
+                    label
+                });
                 let bounds = geometry.bounds;
                 (
                     Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y),

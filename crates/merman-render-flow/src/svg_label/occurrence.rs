@@ -118,6 +118,14 @@ impl<T> Default for FlowchartSvgLabelRoleSlots<T> {
 
 impl<T> FlowchartSvgLabelRoleSlots<T> {
     fn get(&self, index: usize) -> Option<&T> {
+        let (last_index, last_value) = self.entries.last()?;
+        if index >= *last_index {
+            return (index == *last_index).then_some(last_value);
+        }
+        if *last_index == self.entries.len() - 1 {
+            // These entries are strictly ordered, so a full prefix has no holes.
+            return Some(&self.entries[index].1);
+        }
         self.entries
             .binary_search_by_key(&index, |(entry_index, _)| *entry_index)
             .ok()
@@ -144,6 +152,14 @@ impl<T> FlowchartSvgLabelRoleSlots<T> {
     }
 
     fn remove(&mut self, index: usize) -> Option<T> {
+        let (last_index, _) = self.entries.last()?;
+        if index >= *last_index {
+            return if index == *last_index {
+                self.entries.pop().map(|(_, value)| value)
+            } else {
+                None
+            };
+        }
         self.entries
             .binary_search_by_key(&index, |(entry_index, _)| *entry_index)
             .ok()
@@ -1003,9 +1019,14 @@ impl FlowchartSvgLabelSidecar {
         node_id: &str,
         swimlane: bool,
     ) -> Option<PreparedFlowchartNodeGeometry> {
-        self.node_geometry
-            .get(self.node_owner(node_id, swimlane)?)
-            .copied()
+        self.node_geometry_for_owner(self.node_owner(node_id, swimlane)?)
+    }
+
+    pub(crate) fn node_geometry_for_owner(
+        &self,
+        owner: FlowchartSvgLabelOwner,
+    ) -> Option<PreparedFlowchartNodeGeometry> {
+        self.node_geometry.get(owner).copied()
     }
 
     #[cfg(any(test, feature = "test-support"))]

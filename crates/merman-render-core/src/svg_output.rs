@@ -481,6 +481,21 @@ impl<'a> BoundedSvgOutput<'a> {
         }
     }
 
+    #[cfg(feature = "paint-scene")]
+    #[inline]
+    pub(crate) fn try_write_within_credit(&mut self, value: &str) -> bool {
+        let len = value.len();
+        if len >= self.work_until_observation
+            || len > self.admitted_end - self.out.len()
+            || !matches!(self.state, BoundedSvgOutputState::Active)
+        {
+            return false;
+        }
+        self.work_until_observation -= len;
+        self.out.push_str(value);
+        true
+    }
+
     /// Writes a deferred fragment under the existing document budget and moves it into place.
     pub fn write_deferred_at(
         &mut self,

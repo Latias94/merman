@@ -259,6 +259,20 @@ fn flowchart_marker_variant_metrics(
 }
 
 #[cfg(any(feature = "canonical-edge-paint", test))]
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PointMetrics {
+    key: (
+        bool,
+        crate::markers::FlowchartPointMarkerWidth,
+        merman_theme_contract::v2::MarkerStyle,
+    ),
+    metrics: (
+        merman_render_core::route_types::Marker,
+        merman_render_core::route_types::Marker,
+    ),
+}
+
+#[cfg(any(feature = "canonical-edge-paint", test))]
 impl FlowchartEdgeStylePlan {
     #[doc(hidden)]
     pub fn marker_metrics_for(
@@ -289,12 +303,22 @@ impl FlowchartEdgeStylePlan {
         merman_render_core::route_types::Marker,
         merman_render_core::route_types::Marker,
     )> {
-        Ok(flowchart_marker_variant_metrics(
-            edge,
-            self.marker_uses_margin_for(key, neo)?,
-            self.point_marker_width_for(key, edge, marker_style)?,
-            marker_style,
-        ))
+        let margin = self.marker_uses_margin_for(key, neo)?;
+        let width = self.point_marker_width_for(key, edge, marker_style)?;
+        let point = edge.edge_type.as_deref() == Some("arrow_point");
+        let key = (margin, width, marker_style);
+        if point
+            && let Some(cached) = self.recent_point_metrics.get()
+            && cached.key == key
+        {
+            return Ok(cached.metrics);
+        }
+        let metrics = flowchart_marker_variant_metrics(edge, margin, width, marker_style);
+        if point {
+            self.recent_point_metrics
+                .set(Some(PointMetrics { key, metrics }));
+        }
+        Ok(metrics)
     }
 
     #[cfg(feature = "layout-shoal")]

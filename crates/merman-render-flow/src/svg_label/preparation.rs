@@ -30,8 +30,9 @@ use rustc_hash::FxHashMap;
 use super::{
     FLOWCHART_PREPARED_OWNER_SLOT_BYTES, FLOWCHART_RENDER_ID_RECORD_BYTES,
     FlowchartNodeSourceTypography, FlowchartSvgLabelMeasurementRequest, FlowchartSvgLabelOwner,
-    FlowchartSvgLabelSidecar, FlowchartSvgLabelSourceEntry, FlowchartSvgWrapping,
-    PendingFlowchartSvgLabels, PreparedFlowchartHtmlLabel, PreparedFlowchartMathLabel,
+    FlowchartSvgLabelSidecar, FlowchartSvgLabelSourceEntry, FlowchartSvgTextStyleKey,
+    FlowchartSvgWrapping, PendingFlowchartSvgLabels, PreparedFlowchartHtmlLabel,
+    PreparedFlowchartMathLabel,
 };
 use crate::{
     layout_config::{FlowchartBaseTypographyPlan, FlowchartLayoutSettings},
@@ -53,6 +54,7 @@ use crate::{
 pub struct FlowchartSvgLabelSidecarBuilder {
     pending: RefCell<PendingFlowchartSvgLabels>,
     shared_node_style: std::cell::OnceCell<Arc<FlowchartNodeSourceTypography>>,
+    recent_svg_style: RefCell<Option<Arc<FlowchartSvgTextStyleKey>>>,
     base_typography: Option<FlowchartBaseTypographyPlan>,
     resolved_config: Option<ResolvedFlowConfig>,
     native_density: Option<merman_theme_contract::v2::Density>,
@@ -640,7 +642,7 @@ impl FlowchartSvgLabelSidecarBuilder {
             measurement.measure(source.source(), markdown)
         };
         let metrics = measured.metrics();
-        let prepared = measured.into_prepared(work)?;
+        let prepared = measured.into_prepared(work, &mut self.recent_svg_style.borrow_mut())?;
 
         #[cfg(any(test, feature = "test-support"))]
         if new_source.is_some() {

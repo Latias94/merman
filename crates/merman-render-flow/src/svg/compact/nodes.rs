@@ -10,7 +10,7 @@ use merman_render_core::{
     math::{NativeMathFallbackPolicy, contains_delimited_math},
     mermaid_style::parse_style_declaration,
     paint_scene::{
-        SceneCircle, SceneEllipse, SceneFontFamily, SceneItem, ScenePaint, ScenePath,
+        SceneCircle, SceneColor, SceneEllipse, SceneFontFamily, SceneItem, ScenePaint, ScenePath,
         ScenePathCommand, ScenePolygon, SceneRect, SceneStroke, SceneText, SceneTextAnchor,
         SceneTextBaseline, SceneTextStyle,
     },
@@ -104,6 +104,26 @@ pub(super) struct PreparedNodes<'a> {
     math_policy: NativeMathFallbackPolicy,
     math_work: Arc<OperationWorkMeter>,
     extents: Option<NodeExtents>,
+    fill: Option<(&'a str, SceneColor)>,
+    stroke: Option<(&'a str, SceneColor)>,
+    compatibility_width: Option<f64>,
+}
+
+fn cached_color<'a>(
+    cache: &mut Option<(&'a str, SceneColor)>,
+    text: &'a str,
+    meter: &OperationWorkMeter,
+) -> Result<SceneColor> {
+    if let Some((previous, color)) = *cache
+        && previous == text
+    {
+        admit_token(text, meter)?;
+        meter.checkpoint(OperationPhase::Emit)?;
+        return Ok(color);
+    }
+    let color = resolved_color(text, meter)?;
+    *cache = Some((text, color));
+    Ok(color)
 }
 
 impl<'a> PreparedNodes<'a> {
@@ -174,6 +194,9 @@ impl<'a> PreparedNodes<'a> {
             math_policy,
             math_work: Arc::clone(math_work),
             extents: None,
+            fill: None,
+            stroke: None,
+            compatibility_width: None,
         })
     }
 
@@ -191,7 +214,7 @@ impl<'a> PreparedNodes<'a> {
     {
         let meter = ctx.work_meter;
         meter.checkpoint(OperationPhase::Emit)?;
-        let (shape, shape_name, label, label_type) = admit_node(ctx, id, has_interaction)?;
+        let (shape, shape_name, label, label_type, math) = admit_node(ctx, id, has_interaction)?;
         let geometry_slot = match &self.by_id {
             Some(slots) => *slots
                 .get(id)
@@ -221,7 +244,6 @@ impl<'a> PreparedNodes<'a> {
             return Err(unsupported(meter, "flowchart-node-geometry"));
         }
 
-        let math = contains_delimited_math(label);
         let owner = ctx
             .svg_label_sidecar
             .and_then(|sidecar| sidecar.node_owner(id, false));
@@ -280,12 +302,21 @@ impl<'a> PreparedNodes<'a> {
             return Err(unsupported(meter, "flowchart-literal-label"));
         }
         let compatibility = ctx.compatibility;
-        let fill = resolved_color(terminal.fill_color(compatibility), meter)?;
-        let border = resolved_color(terminal.stroke_color(compatibility), meter)?;
+        let fill = cached_color(&mut self.fill, terminal.fill_color(compatibility), meter)?;
+        let border = cached_color(
+            &mut self.stroke,
+            terminal.stroke_color(compatibility),
+            meter,
+        )?;
         let width = if compatibility.is_native() {
             f64::from(terminal.selection.stroke_width)
+        } else if let Some(width) = self.compatibility_width {
+            admit_token(&compatibility.stroke_width, meter)?;
+            width
         } else {
-            css_width(&compatibility.stroke_width, meter)?
+            let width = css_width(&compatibility.stroke_width, meter)?;
+            self.compatibility_width = Some(width);
+            width
         };
         let outline = SceneStroke::new(border, width);
         let mut surface = ScenePaint {
@@ -680,7 +711,7 @@ fn admit_node<'a>(
     ctx: &FlowchartRenderCtx<'a>,
     id: &str,
     has_interaction: bool,
-) -> Result<(FlowchartShape, &'a str, &'a str, &'a str)> {
+) -> Result<(FlowchartShape, &'a str, &'a str, &'a str, bool)> {
     let meter = ctx.work_meter;
     let rejected = || unsupported(meter, "flowchart-node-shape-style-or-interaction");
     let (shape_name, label, kind, classes, styles): (_, _, _, &[_], &[_]) =
@@ -750,7 +781,7 @@ fn admit_node<'a>(
     {
         return Err(unsupported(meter, "flowchart-literal-label"));
     }
-    Ok((shape, shape_name, label, label_type))
+    Ok((shape, shape_name, label, label_type, math))
 }
 
 #[cfg(feature = "layout-shoal")]

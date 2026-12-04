@@ -22,6 +22,7 @@ pub(super) struct FlowchartBuildState<'ast> {
     pub(super) first_edge_indices: HashMap<EdgeName<'ast>, usize>,
     pub(super) subgraph_ids: HashSet<String>,
     edge_pair_counts: HashMap<[EndpointKey<'ast>; 2], usize>,
+    index_edge_names: bool,
 }
 
 impl<'ast> FlowchartBuildState<'ast> {
@@ -35,6 +36,7 @@ impl<'ast> FlowchartBuildState<'ast> {
             first_edge_indices: HashMap::new(),
             subgraph_ids,
             edge_pair_counts: HashMap::new(),
+            index_edge_names: true,
         }
     }
 
@@ -44,6 +46,18 @@ impl<'ast> FlowchartBuildState<'ast> {
         control: &OperationControl,
     ) -> OperationControlResult<Result<()>> {
         let arena = ast.arena();
+        self.index_edge_names = ast.needs_edge_name_index(control)?;
+        // Occurrences bound ordinary vertex definitions. Grouped edges can expand far
+        // beyond the source, so reserve their lookup tables from the smaller count.
+        let occurrences = arena.occurrences.len();
+        let edge_hint = arena.edge_count.min(occurrences);
+        let _ = self.nodes.try_reserve(occurrences.div_ceil(2));
+        let _ = self.node_index.try_reserve(occurrences.div_ceil(2));
+        if self.index_edge_names {
+            let _ = self.first_edge_indices.try_reserve(edge_hint);
+        }
+        let _ = self.edge_pair_counts.try_reserve(edge_hint);
+        let _ = self.edges.try_reserve(arena.edge_count);
         let mut from_nodes = Vec::new();
         let mut to_nodes = Vec::new();
         for (visited, event) in ast.walk().enumerate() {
@@ -207,7 +221,11 @@ impl<'ast> FlowchartBuildState<'ast> {
                 }
                 _ => {
                     let id = generated();
-                    let first = *self.first_edge_indices.entry(id).or_insert(edge_index);
+                    let first = if self.index_edge_names {
+                        *self.first_edge_indices.entry(id).or_insert(edge_index)
+                    } else {
+                        edge_index
+                    };
                     (id, first)
                 }
             };

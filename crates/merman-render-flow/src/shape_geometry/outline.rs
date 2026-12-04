@@ -98,7 +98,21 @@ impl Boundary {
     pub(crate) fn touches(&self, contact: Point, tolerance: f64) -> bool {
         match self {
             Self::Rect { bounds, rx, ry } => {
-                visit_segments(&rectangle_commands(bounds.rect(), *rx, *ry), |segment| {
+                let rect = bounds.rect();
+                if *rx == 0.0 && *ry == 0.0 {
+                    // Test the nearer horizontal face first using the original segment
+                    // and distance calculation. Corners and side contacts still use
+                    // the full outline when this segment doesn't admit the point.
+                    let face = if (contact.y - rect.y0).abs() < (contact.y - rect.y1).abs() {
+                        Line::new((rect.x0, rect.y0), (rect.x1, rect.y0))
+                    } else {
+                        Line::new((rect.x1, rect.y1), (rect.x0, rect.y1))
+                    };
+                    if Segment::Line(face).touches(contact, tolerance) {
+                        return true;
+                    }
+                }
+                visit_segments(&rectangle_commands(rect, *rx, *ry), |segment| {
                     segment.touches(contact, tolerance)
                 })
             }

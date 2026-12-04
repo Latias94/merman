@@ -632,6 +632,11 @@ struct SvgLineBreak {
     kind: HtmlBreakKind,
 }
 
+pub(super) enum SvgWrappedLine<'a> {
+    Unchanged,
+    Split(Vec<Cow<'a, str>>),
+}
+
 /// Wraps a single decoded SVG row at the same soft opportunities as HTML labels.
 /// The caller projects explicit rows before wrapping. An overwide indivisible segment is
 /// allowed to overflow so punctuation and joined graphemes stay attached.
@@ -640,15 +645,18 @@ pub(super) fn wrap_svg_line_uax14<'a>(
     style: &TextStyle,
     text: &'a str,
     limit: f64,
-) -> Option<Vec<Cow<'a, str>>> {
+) -> Option<SvgWrappedLine<'a>> {
     let mut checkpoint = || (!measurer.cancellation_requested()).then_some(()).ok_or(());
     checkpoint().ok()?;
     let mut probe = ComputedLengthProbe::new(measurer, style);
-    probe.push_visible(text);
-    let natural = probe.width_px();
+    let natural = if let Some(computation) = &probe.builtin {
+        computation.complete_width_px(text)
+    } else {
+        measurer.measure_svg_text_computed_length_px(text, style)
+    };
     checkpoint().ok()?;
     if natural <= limit {
-        return Some(vec![Cow::Borrowed(text)]);
+        return Some(SvgWrappedLine::Unchanged);
     }
 
     let segments = svg_break_segments_with_checkpoints(text, &mut checkpoint).ok()?;
@@ -716,10 +724,13 @@ pub(super) fn wrap_svg_line_uax14<'a>(
         index = chosen + 1;
     }
     checkpoint().ok()?;
-    if rows.is_empty() {
-        rows.push(Cow::Borrowed(text));
-    }
-    Some(rows)
+    Some(
+        if rows.is_empty() || matches!(rows.as_slice(), [line] if line == text) {
+            SvgWrappedLine::Unchanged
+        } else {
+            SvgWrappedLine::Split(rows)
+        },
+    )
 }
 
 #[cfg(test)]
@@ -992,7 +1003,9 @@ mod tests {
                 natural.midpoint(selected),
             )
             .unwrap();
-            assert_eq!(rows, ["inter-", "nationalization"]);
+            assert!(
+                matches!(rows, SvgWrappedLine::Split(rows) if rows == ["inter-", "nationalization"])
+            );
         }
     }
 

@@ -279,6 +279,7 @@ impl OperationControl {
     }
 
     /// Checks cancellation/deadline at an unspecified phase.
+    #[inline]
     pub fn checkpoint(&self) -> Result<(), OperationCancelled> {
         self.checkpoint_at(self.default_phase)
     }
@@ -297,6 +298,7 @@ impl OperationControl {
     /// resource terminals. If a target adapter has already recorded a non-cancellation terminal,
     /// this method does not replace it with a later cancellation. Target adapters use
     /// [`Self::terminal_checkpoint_at`] to replay the complete terminal value.
+    #[inline]
     pub fn checkpoint_at(&self, phase: OperationPhase) -> Result<(), OperationCancelled> {
         if !self.state.attention_required() {
             return Ok(());
@@ -309,6 +311,7 @@ impl OperationControl {
     /// Target adapters call this before formal charges and controlled work. Speculative estimates
     /// that may be discarded may use [`Self::checkpoint_at`], but they must not record a resource
     /// terminal.
+    #[inline]
     pub fn terminal_checkpoint_at(
         &self,
         phase: OperationPhase,
@@ -316,6 +319,11 @@ impl OperationControl {
         if !self.state.attention_required() {
             return Ok(());
         }
+        self.observe_terminal_at(phase)
+    }
+
+    #[cold]
+    fn observe_terminal_at(&self, phase: OperationPhase) -> Result<(), OperationLedgerError> {
         if let Some(error) = self.state.terminal.get() {
             return Err(error.clone());
         }
