@@ -8,8 +8,8 @@ use merman_theme_contract::v2::SCHEMA_VERSION;
 use serde::{Deserialize, Deserializer, Serialize, de};
 
 pub use merman_theme_contract::v2::{
-    Appearance, BuiltinPreset, Category, Color, ContrastGrade, ContrastRow, Paint, ResolvedThemeV2,
-    ThemeCapabilityFlags, ThemeCompiler, ThemeDocumentV2, ThemeError, ThemeNotice,
+    Appearance, BuiltinPreset, Category, Color, ContrastGrade, ContrastRow, Paint, ResolvedTheme,
+    ThemeCapabilityFlags, ThemeCompiler, ThemeDocument, ThemeError, ThemeNotice,
 };
 
 /// Parses a solid CSS color for an SVG canvas or export backdrop.
@@ -179,15 +179,15 @@ enum ThemeInput {
     Document(Arc<DeferredThemeDocument>),
     Compiled {
         preset: Option<BuiltinPreset>,
-        theme: Arc<ResolvedThemeV2>,
+        theme: Arc<ResolvedTheme>,
     },
 }
 
 #[derive(Debug)]
 struct DeferredThemeDocument {
-    document: ThemeDocumentV2,
+    document: ThemeDocument,
     appearance: Option<Appearance>,
-    resolved: OnceLock<Result<Arc<ResolvedThemeV2>, ThemeError>>,
+    resolved: OnceLock<Result<Arc<ResolvedTheme>, ThemeError>>,
 }
 
 impl ThemeSelection {
@@ -218,7 +218,7 @@ impl ThemeSelection {
 
     /// Validates a design and resolves its appearance on first use, after precedence is applied.
     pub fn document(
-        document: ThemeDocumentV2,
+        document: ThemeDocument,
         appearance: Option<Appearance>,
     ) -> Result<Self, ThemeError> {
         ThemeCompiler::new().validate_document(&document)?;
@@ -234,7 +234,7 @@ impl ThemeSelection {
     }
 
     /// Selects a compiled design for reuse across diagrams.
-    pub fn compiled(theme: Arc<ResolvedThemeV2>) -> Self {
+    pub fn compiled(theme: Arc<ResolvedTheme>) -> Self {
         Self {
             input: ThemeInput::Compiled {
                 preset: None,
@@ -266,7 +266,7 @@ impl ThemeSelection {
         &self,
         source_config: &merman_model::MermaidConfig,
         diagram_type: &str,
-    ) -> Result<Option<Arc<ResolvedThemeV2>>, ThemeError> {
+    ) -> Result<Option<Arc<ResolvedTheme>>, ThemeError> {
         if self.prefer_source(source_config, diagram_type) {
             return Ok(None);
         }
@@ -291,7 +291,7 @@ impl ThemeSelection {
             && merman_core::source_declares_theme(source_config, diagram_type)
     }
 
-    pub(crate) fn outcome(&self, resolved: Option<&ResolvedThemeV2>) -> ThemeOutcome {
+    pub(crate) fn outcome(&self, resolved: Option<&ResolvedTheme>) -> ThemeOutcome {
         match resolved {
             Some(resolved) => ThemeOutcome {
                 mode: ThemeMode::MermanNative,

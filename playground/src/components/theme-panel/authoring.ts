@@ -1,5 +1,5 @@
 import type {
-  ResolvedThemeV2, ThemeAppearance, ThemeDocumentV2, ThemePresetCatalogEntry, ThemeTexture,
+  ResolvedTheme, ThemeAppearance, ThemeDocument, ThemePresetCatalogEntry, ThemeTexture,
 } from "@mermanjs/web";
 
 import type { ThemeAppearancePreference } from "../../lib/theme-appearance.ts";
@@ -14,15 +14,15 @@ export function usesClassicDiagramFont(workspace: Pick<WorkspaceSnapshot, "theme
 }
 
 export function effectiveSeed(
-  document: ThemeDocumentV2, base: ThemeDocumentV2 | undefined, appearance: ThemeAppearance,
+  document: ThemeDocument, base: ThemeDocument | undefined, appearance: ThemeAppearance,
 ) {
   return { ...base?.seed, ...base?.appearances?.[appearance]?.seed, ...document.seed, ...document.appearances?.[appearance]?.seed };
 }
 
 export function withThemeColor(
-  document: ThemeDocumentV2, base: ThemeDocumentV2 | undefined, appearance: ThemeAppearance,
+  document: ThemeDocument, base: ThemeDocument | undefined, appearance: ThemeAppearance,
   key: ColorControl, value: string,
-): ThemeDocumentV2 {
+): ThemeDocument {
   const layer = document.appearances?.[appearance];
   const role = key === "canvas" ? "canvas" : key === "surface" ? "surface.node" : null;
   const roleOverrides = [base?.roles, base?.appearances?.[appearance]?.roles, document.roles, layer?.roles];
@@ -33,8 +33,8 @@ export function withThemeColor(
 }
 
 export function withBasePreset(
-  document: ThemeDocumentV2, preset: Pick<ThemePresetCatalogEntry, "id" | "appearances">,
-): ThemeDocumentV2 {
+  document: ThemeDocument, preset: Pick<ThemePresetCatalogEntry, "id" | "appearances">,
+): ThemeDocument {
   const { appearances, default_appearance: defaultAppearance, ...shared } = document;
   const retained = Object.fromEntries(preset.appearances.flatMap((appearance) => {
     const layer = appearances?.[appearance];
@@ -56,8 +56,8 @@ export function compatibleAppearancePreference(
 }
 
 export function withBodyFamily(
-  document: ThemeDocumentV2, family: ResolvedThemeV2["typography"]["body_family"],
-): ThemeDocumentV2 {
+  document: ThemeDocument, family: ResolvedTheme["typography"]["body_family"],
+): ThemeDocument {
   return { ...document, typography: { ...document.typography, body_family: family } };
 }
 

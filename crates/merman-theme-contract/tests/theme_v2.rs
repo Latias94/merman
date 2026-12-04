@@ -1,6 +1,6 @@
 use merman_theme_contract::v2::{
     Appearance, BuiltinPreset, Color, ContrastGrade, Elevation, MAX_FAMILIES_PER_OVERRIDE,
-    MAX_FAMILY_OVERRIDES, Paint, ResolvedThemeV2, THEME_FAMILY_IDS, ThemeCompiler, ThemeNotice,
+    MAX_FAMILY_OVERRIDES, Paint, ResolvedTheme, THEME_FAMILY_IDS, ThemeCompiler, ThemeNotice,
 };
 use serde_json::{Value, json};
 
@@ -1244,7 +1244,7 @@ fn a_solid_and_a_continuous_gradient_can_cross_at_equal_luminance() {
     assert!((ratio - 4.557768).abs() < 0.001, "{ratio}");
 }
 
-fn low_contrast(theme: &ResolvedThemeV2, foreground: &str, background: &str) -> f64 {
+fn low_contrast(theme: &ResolvedTheme, foreground: &str, background: &str) -> f64 {
     theme
         .notices()
         .iter()

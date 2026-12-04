@@ -253,15 +253,15 @@ the same metadata with per-call host text measurement.
 
 ## Edit, validate, and share a theme
 
-The full and render packages export editable `ThemeDocumentV2` objects with `exportThemePreset(id)`.
+The full and render packages export editable `ThemeDocument` objects with `exportThemePreset(id)`.
 Save the document as JSON to keep the preset's authored appearances, or write a small document
 with `extends` to override selected values.
 
 ```ts
-import { exportThemePreset, renderSvg, resolveTheme, type ThemeDocumentV2 } from "@mermanjs/web";
+import { exportThemePreset, renderSvg, resolveTheme, type ThemeDocument } from "@mermanjs/web";
 
 const presetJson = JSON.stringify(exportThemePreset("studio"), null, 2);
-const document: ThemeDocumentV2 = {
+const document: ThemeDocument = {
   schema_version: 2,
   extends: "studio",
   seed: { accent: "#0052CC" },

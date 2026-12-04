@@ -93,7 +93,7 @@ export interface ThemePresetCatalogEntry {
   ];
 }
 
-export interface ThemeDocumentV2 {
+export interface ThemeDocument {
   readonly $schema?: string;
   readonly schema_version: 2;
   readonly id?: string;
@@ -113,7 +113,7 @@ export interface ThemeDocumentV2 {
 /** A preset ID, `none` to clear the selection, or an editable v2 document. */
 export type DiagramThemeSelection =
   | string
-  | (ThemeDocumentV2 & {
+  | (ThemeDocument & {
       readonly preset?: never;
       readonly document?: never;
       readonly appearance?: never;
@@ -125,7 +125,7 @@ export type DiagramThemeSelection =
       readonly precedence?: ThemePrecedence;
     } & (
       | { readonly preset: string; readonly document?: never }
-      | { readonly document: ThemeDocumentV2; readonly preset?: never }
+      | { readonly document: ThemeDocument; readonly preset?: never }
     ));
 
 export type ThemeSeed = Readonly<Partial<Record<
@@ -292,7 +292,7 @@ interface ResolvedFamilyTheme {
   readonly node_ordinal_palette: boolean;
 }
 
-export interface ResolvedThemeV2 extends ResolvedFamilyTheme {
+export interface ResolvedTheme extends ResolvedFamilyTheme {
   readonly id: string | null;
   readonly appearance: ThemeAppearance;
   readonly canvas: ThemeCanvas;
@@ -349,12 +349,12 @@ export interface ThemeResolveError {
 export type ThemeResolution =
   | {
       readonly ok: true;
-      readonly resolved: ResolvedThemeV2;
+      readonly resolved: ResolvedTheme;
       readonly notices: readonly ThemeNotice[];
       readonly contrast_grade?: ThemeContrastGrade;
       readonly contrast_rows?: readonly ThemeContrastRow[];
-      readonly expanded_document?: ThemeDocumentV2;
-      readonly fixed_document?: ThemeDocumentV2;
+      readonly expanded_document?: ThemeDocument;
+      readonly fixed_document?: ThemeDocument;
     }
   | ThemeResolveError;
 // END Theme v2 declarations
@@ -573,10 +573,10 @@ export declare class MermanEngine {
   exportThemePreset(
     presetId: string,
     options?: Pick<RenderSvgOptions, "signal" | "timeoutMs">,
-  ): Promise<ThemeDocumentV2>;
+  ): Promise<ThemeDocument>;
   /** Pass raw JSON text to preserve document-relative syntax and duplicate-key diagnostics. */
   resolveTheme(
-    document: ThemeDocumentV2 | string,
+    document: ThemeDocument | string,
     options?: ThemeResolveOptions,
   ): Promise<ThemeResolution>;
   metadataJson(id: string): string;

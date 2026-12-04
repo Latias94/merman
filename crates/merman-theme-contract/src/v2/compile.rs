@@ -13,9 +13,9 @@ use super::document::{
     FillInk, FormPatch, RoleOverrides, SeedPatch, ThemeDocumentFields,
 };
 use super::{
-    Appearance, Canvas, Color, DataPalette, Elevation, FamilyTheme, Form, Paint, ResolvedThemeV2,
-    Roles, ShadowLayer, ThemeCapabilityFlags as Cap, ThemeDocumentV2, ThemeNotice, Typography,
-    json, validate,
+    Appearance, Canvas, Color, DataPalette, Elevation, FamilyTheme, Form, Paint, ResolvedTheme,
+    Roles, ShadowLayer, ThemeCapabilityFlags as Cap, ThemeDocument, ThemeNotice, Typography, json,
+    validate,
 };
 
 const DEFAULT_MAX_BYTES: usize = 256 * 1024;
@@ -128,7 +128,7 @@ impl ThemeCompiler {
     }
 
     /// Decodes a bounded JSON document and rejects duplicate keys on the input stream.
-    pub fn parse_json(&self, bytes: &[u8]) -> Result<ThemeDocumentV2, ThemeError> {
+    pub fn parse_json(&self, bytes: &[u8]) -> Result<ThemeDocument, ThemeError> {
         if bytes.len() > self.max_bytes {
             return Err(ThemeError::invalid(
                 ".",
@@ -143,16 +143,16 @@ impl ThemeCompiler {
         &self,
         bytes: &[u8],
         appearance: Option<Appearance>,
-    ) -> Result<Arc<ResolvedThemeV2>, ThemeError> {
+    ) -> Result<Arc<ResolvedTheme>, ThemeError> {
         self.compile(&self.parse_json(bytes)?, appearance)
     }
 
     /// Compiles a typed theme document.
     pub fn compile(
         &self,
-        document: &ThemeDocumentV2,
+        document: &ThemeDocument,
         appearance: Option<Appearance>,
-    ) -> Result<Arc<ResolvedThemeV2>, ThemeError> {
+    ) -> Result<Arc<ResolvedTheme>, ThemeError> {
         self.resolve(
             document,
             appearance,
@@ -162,7 +162,7 @@ impl ThemeCompiler {
     }
 
     /// Validates document fields, preset inheritance, and the default appearance.
-    pub fn validate_document(&self, document: &ThemeDocumentV2) -> Result<(), ThemeError> {
+    pub fn validate_document(&self, document: &ThemeDocument) -> Result<(), ThemeError> {
         self.default_appearance(document)?;
         Ok(())
     }
@@ -170,7 +170,7 @@ impl ThemeCompiler {
     /// Returns concrete appearances declared by the document or inherited from its preset.
     pub fn available_appearances(
         &self,
-        document: &ThemeDocumentV2,
+        document: &ThemeDocument,
     ) -> Result<Vec<Appearance>, ThemeError> {
         let inherited = validated_base(document)?;
         Ok(concrete_appearances(
@@ -181,7 +181,7 @@ impl ThemeCompiler {
     /// Returns the declared, inherited, or sole appearance, if there is a default.
     pub fn default_appearance(
         &self,
-        document: &ThemeDocumentV2,
+        document: &ThemeDocument,
     ) -> Result<Option<Appearance>, ThemeError> {
         let inherited = validated_base(document)?;
         let available = concrete_appearances(inherited.into_iter().chain([&document.fields]));
@@ -194,7 +194,7 @@ impl ThemeCompiler {
         &self,
         preset: BuiltinPreset,
         appearance: Option<Appearance>,
-    ) -> Result<Arc<ResolvedThemeV2>, ThemeError> {
+    ) -> Result<Arc<ResolvedTheme>, ThemeError> {
         let appearance = appearance.unwrap_or_else(|| preset.default_appearance());
         if !preset.supported_appearances().contains(&appearance) {
             return Err(unavailable_appearance("appearance", appearance));
@@ -206,11 +206,11 @@ impl ThemeCompiler {
 
     fn resolve(
         &self,
-        document: &ThemeDocumentV2,
+        document: &ThemeDocument,
         requested: Option<Appearance>,
         strict: bool,
         auto_fix: bool,
-    ) -> Result<Arc<ResolvedThemeV2>, ThemeError> {
+    ) -> Result<Arc<ResolvedTheme>, ThemeError> {
         let inherited = validated_base(document)?;
         let document = &document.fields;
         let documents = inherited.into_iter().chain([document]);
@@ -437,7 +437,7 @@ impl ThemeCompiler {
             }
         }
 
-        Ok(Arc::new(ResolvedThemeV2 {
+        Ok(Arc::new(ResolvedTheme {
             id: document.id.clone(),
             appearance,
             base,
@@ -529,7 +529,7 @@ pub(super) fn load_base(id: &str) -> Result<&'static ThemeDocumentFields, ThemeE
 }
 
 fn validated_base(
-    document: &ThemeDocumentV2,
+    document: &ThemeDocument,
 ) -> Result<Option<&'static ThemeDocumentFields>, ThemeError> {
     validate::document(&document.fields)?;
     document.extends().map(load_base).transpose()

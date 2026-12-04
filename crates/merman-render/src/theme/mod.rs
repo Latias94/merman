@@ -11,10 +11,10 @@ pub(crate) use merman_render_core::mermaid_style::font_family_css;
 pub(crate) use merman_render_core::theme_svg::canvas as canvas_svg;
 
 pub use merman_theme_contract::v2::{
-    Appearance, Color, FamilyTheme, ResolvedThemeV2, ThemeCapabilityFlags, ThemeNotice,
+    Appearance, Color, FamilyTheme, ResolvedTheme, ThemeCapabilityFlags, ThemeNotice,
 };
 #[cfg(any(test, feature = "presets"))]
-pub use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler, ThemeDocumentV2, ThemeError};
+pub use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler, ThemeDocument, ThemeError};
 
 /// An operation-local projection of the configuration used by native layout and text admission.
 #[doc(hidden)]
@@ -87,7 +87,7 @@ pub enum ThemePortabilityRequirement {
 /// Immutable native theme and an optional host canvas color.
 #[derive(Clone, Debug)]
 pub struct NativeTheme {
-    resolved: Arc<ResolvedThemeV2>,
+    resolved: Arc<ResolvedTheme>,
     background: Option<Color>,
     render_config: Option<NativeRenderConfig>,
     export_backdrop: Option<Color>,
@@ -95,7 +95,7 @@ pub struct NativeTheme {
 
 impl NativeTheme {
     /// Uses the theme's resolved canvas paint and appearance.
-    pub fn new(resolved: Arc<ResolvedThemeV2>) -> Self {
+    pub fn new(resolved: Arc<ResolvedTheme>) -> Self {
         Self {
             resolved,
             background: None,
@@ -111,7 +111,7 @@ impl NativeTheme {
     }
 
     /// Returns the shared theme data.
-    pub fn resolved(&self) -> &ResolvedThemeV2 {
+    pub fn resolved(&self) -> &ResolvedTheme {
         &self.resolved
     }
 
@@ -452,7 +452,7 @@ pub fn family_capabilities(family: crate::DiagramFamilyId) -> ThemeCapabilityFla
 
 /// Reports explicitly requested visual treatments that the family does not implement.
 pub fn unsupported_features(
-    theme: &ResolvedThemeV2,
+    theme: &ResolvedTheme,
     family: crate::DiagramFamilyId,
 ) -> impl Iterator<Item = &'static str> {
     use crate::DiagramFamilyId;

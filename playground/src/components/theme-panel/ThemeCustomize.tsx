@@ -2,15 +2,15 @@ import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 
 import { withAppearance } from "@/src/themes/authoring";
-import type { ResolvedThemeV2, ThemeCatalog, ThemeDocumentV2 } from "@mermanjs/web";
+import type { ResolvedTheme, ThemeCatalog, ThemeDocument } from "@mermanjs/web";
 import { colorInputValue, effectiveSeed, withBasePreset, withBodyFamily, withThemeColor, workshopTextures } from "./authoring";
 
 export function ThemeCustomize({ catalog, document, base, resolved, onChange }: {
   readonly catalog: ThemeCatalog;
-  readonly document: ThemeDocumentV2;
-  readonly base?: ThemeDocumentV2;
-  readonly resolved: ResolvedThemeV2;
-  onChange(document: ThemeDocumentV2): void;
+  readonly document: ThemeDocument;
+  readonly base?: ThemeDocument;
+  readonly resolved: ResolvedTheme;
+  onChange(document: ThemeDocument): void;
 }) {
   const { t } = useTranslation();
   const { appearance, roles, typography, form, canvas } = resolved;

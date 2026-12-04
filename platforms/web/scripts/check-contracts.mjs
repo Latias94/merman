@@ -215,7 +215,7 @@ const requiredTypeProperties = new Map([
   ["AsciiBindingOptions", ["theme"]],
   ["AnalysisBindingOptions", ["resources"]],
   ["ThemeCatalog", ["schema_version", "presets", "mermaid_themes", "families"]],
-  ["ThemeDocumentV2", ["schema_version", "extends", "seed", "roles", "appearances"]],
+  ["ThemeDocument", ["schema_version", "extends", "seed", "roles", "appearances"]],
   ["ThemeOutcome", ["mode", "preset_id", "appearance", "notices"]],
   ["SvgBindingOptions", ["theme", "background"]],
   ["SvgRenderMetadata", ["theme_outcome"]],
@@ -261,7 +261,7 @@ const requiredTypePropertyTypes = [
   ["AnalysisFactsResult", "version", "3"],
   ["AsciiOutputPlan", "schema_version", "4"],
   ["ThemeCatalog", "schema_version", "2"],
-  ["ThemeDocumentV2", "schema_version", "2"],
+  ["ThemeDocument", "schema_version", "2"],
 ];
 const requiredTypePropertyAnnotations = [
   ["MermaidSiteConfig", "themeCSS", "never"],

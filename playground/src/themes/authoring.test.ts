@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import type { ThemeDocumentV2 } from "@mermanjs/web";
+import type { ThemeDocument } from "@mermanjs/web";
 
 import {
   colorInputValue, compatibleAppearancePreference, effectiveSeed, usesClassicDiagramFont, withBasePreset, withBodyFamily,
@@ -76,7 +76,7 @@ test("dark color edits use compiler seed precedence and leave light unchanged", 
       light: { seed: { accent: "#003377" } },
       dark: { seed: { surface: "#222244" } },
     },
-  } satisfies ThemeDocumentV2;
+  } satisfies ThemeDocument;
   assert.deepEqual(effectiveSeed(document, base, "dark"), {
     ...base.appearances?.dark?.seed, accent: "#888888", surface: "#222244",
   });
@@ -90,7 +90,7 @@ test("dark color edits use compiler seed precedence and leave light unchanged", 
 
 test("editing a color with an inherited role override writes an appearance-specific role", () => {
   const base = { ...themeDocumentFixture, roles: { "surface.node": "#DDDDDD" } };
-  const document = { schema_version: 2, extends: "studio", roles: { canvas: "#151515" } } satisfies ThemeDocumentV2;
+  const document = { schema_version: 2, extends: "studio", roles: { canvas: "#151515" } } satisfies ThemeDocument;
   const canvas = withThemeColor(document, base, "dark", "canvas", "#202020");
   const surface = withThemeColor(canvas, base, "dark", "surface", "#303030");
   assert.deepEqual(surface.appearances?.dark?.roles, { canvas: "#202020", "surface.node": "#303030" });

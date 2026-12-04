@@ -33,7 +33,7 @@ _ThemeDocumentFields = TypedDict(
 )
 
 
-class ThemeDocumentV2(_ThemeDocumentFields):
+class ThemeDocument(_ThemeDocumentFields):
     """Editable document. The native compiler validates nested authoring fields."""
 
     schema_version: Literal[2]
@@ -46,8 +46,8 @@ class ThemeContrastRow(TypedDict):
 
 
 class _ThemeResolutionDocuments(TypedDict, total=False):
-    expanded_document: ThemeDocumentV2
-    fixed_document: ThemeDocumentV2
+    expanded_document: ThemeDocument
+    fixed_document: ThemeDocument
 
 
 class _FamilyTheme(TypedDict):
@@ -63,7 +63,7 @@ class _ThemeOverrides(TypedDict, total=False):
     family_overrides: dict[str, _FamilyTheme]
 
 
-class ResolvedThemeV2(_FamilyTheme, _ThemeOverrides):
+class ResolvedTheme(_FamilyTheme, _ThemeOverrides):
     id: Optional[str]
     appearance: ThemeAppearance
     canvas: dict[str, object]
@@ -97,7 +97,7 @@ ThemeNotice = Union[_LowContrast, _ContrastAdjusted, _AppearancePolarityMismatch
 
 class ThemeResolutionSuccess(_ThemeResolutionDocuments):
     ok: Literal[True]
-    resolved: ResolvedThemeV2
+    resolved: ResolvedTheme
     notices: list[ThemeNotice]
     contrast_grade: ThemeContrastGrade
     contrast_rows: list[ThemeContrastRow]
@@ -146,10 +146,10 @@ def export_theme_preset(
     preset_id: str,
     *,
     control: Optional[MermanOperationControl] = None,
-) -> ThemeDocumentV2:
+) -> ThemeDocument:
     """Return an editable built-in Theme v2 document with all its appearances."""
     return cast(
-        ThemeDocumentV2,
+        ThemeDocument,
         _execute_json(client, "export-theme-preset", preset_id, control=control),
     )
 
@@ -187,11 +187,11 @@ def resolve_theme(
 
 
 __all__ = [
-    "ResolvedThemeV2",
+    "ResolvedTheme",
     "ThemeAppearance",
     "ThemeContrastGrade",
     "ThemeContrastRow",
-    "ThemeDocumentV2",
+    "ThemeDocument",
     "ThemeNotice",
     "ThemeResolution",
     "ThemeResolutionError",

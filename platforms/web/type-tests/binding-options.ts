@@ -34,7 +34,7 @@ import type {
   SvgBindingOptions,
   ThemeAppearance,
   ThemeCatalog,
-  ThemeDocumentV2,
+  ThemeDocument,
   ThemeOutcome,
   ThemePaint,
 } from "../src/public-types.js";
@@ -74,7 +74,7 @@ const gradient: ThemePaint = {
   angle_deg: 135,
   stops: [{ offset: 0, color: "#0F172A" }, { offset: 1, color: "#F8FAFC" }],
 };
-const themeDocument: ThemeDocumentV2 = {
+const themeDocument: ThemeDocument = {
   schema_version: 2,
   extends: preset.id,
   seed: { accent: "#0052CC" },
@@ -84,7 +84,7 @@ const themeDocument: ThemeDocumentV2 = {
   appearances: { dark: { canvas: { textures: [{ kind: "grid", step_px: 16 }] } } },
   overrides: [{ families: ["flowchart"], roles: { "text.primary": "#171717" } }],
 };
-const exportedPreset: ThemeDocumentV2 = exportThemePreset(preset.id);
+const exportedPreset: ThemeDocument = exportThemePreset(preset.id);
 const source = "flowchart LR\nA --> B";
 const documentUri = "file:///diagram.mmd";
 for (const analyzeSource of [analyze, analyzeJson, analysisFacts, detectDiagramFacts, validate]) {

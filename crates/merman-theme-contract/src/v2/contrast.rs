@@ -6,7 +6,7 @@ use super::document::RoleOverrides;
 use super::{Appearance, Color, GradientStop, Paint};
 #[cfg(feature = "compile")]
 use super::{
-    FamilyTheme, PIE_FAMILY_ID, ResolvedThemeV2, Roles, ThemeNotice, family_fill_contrast_context,
+    FamilyTheme, PIE_FAMILY_ID, ResolvedTheme, Roles, ThemeNotice, family_fill_contrast_context,
 };
 
 pub(super) const TEXT_CONTRAST: f64 = 4.5;
@@ -196,7 +196,7 @@ pub(super) fn canvas_polarity_mismatch(paint: &Paint, appearance: Appearance) ->
 }
 
 #[cfg(feature = "compile")]
-impl ResolvedThemeV2 {
+impl ResolvedTheme {
     /// Classifies the resolved theme's overall contrast grade using the same compositor
     /// and gradient lower-bound solver as compilation notices.
     pub fn contrast_grade(&self) -> ContrastGrade {

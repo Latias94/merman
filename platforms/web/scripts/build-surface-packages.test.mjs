@@ -81,7 +81,7 @@ describe("browser package assembly", () => {
     for (const entry of entries) {
       const file = path.join(webRoot, "src", entry);
       const types = contract.exportedTypeNames(file);
-      for (const name of ["ThemeCatalog", "ThemeDocumentV2", "ThemeOutcome", "ThemeResolution"]) {
+      for (const name of ["ThemeCatalog", "ThemeDocument", "ThemeOutcome", "ThemeResolution"]) {
         assert.ok(types.has(name), `${entry}: ${name}`);
       }
       const preset = contract.exportedTypePropertyNames(file, "ThemePresetCatalogEntry");

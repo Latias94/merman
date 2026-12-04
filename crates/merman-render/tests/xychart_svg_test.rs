@@ -13,7 +13,7 @@ use merman_render::resources::{
     RenderResourcePolicy, ResourceLimitCause, ResourceLimitId, ResourceLimitPhase,
 };
 use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
-use merman_render::theme::{NativeTheme, ResolvedThemeV2};
+use merman_render::theme::{NativeTheme, ResolvedTheme};
 use merman_theme_contract::v2::{BuiltinPreset, ThemeCompiler};
 use std::sync::Arc;
 
@@ -45,7 +45,7 @@ fn render_xychart_svg_from_text(text: &str) -> String {
     try_render_xychart_svg_from_text(text).expect("render svg")
 }
 
-fn render_native_xychart_svg(source: &str, theme: Arc<ResolvedThemeV2>) -> String {
+fn render_native_xychart_svg(source: &str, theme: Arc<ResolvedTheme>) -> String {
     let parsed = MermaidEngine::new()
         .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
         .unwrap()

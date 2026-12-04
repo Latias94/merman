@@ -1303,7 +1303,7 @@ fn prism_block_self_loop_stays_inside_its_direct_composite() {
 
 fn assert_clear_bidirectional_loop(
     source: &str,
-    studio: &merman_theme_contract::v2::ResolvedThemeV2,
+    studio: &merman_theme_contract::v2::ResolvedTheme,
 ) {
     for theme in [None, Some(studio.family("block"))] {
         let (model, mut layout, typography, meter) = placed_with_spacing(source, theme, true);

@@ -1,4 +1,4 @@
-import type { ResolvedThemeV2, ThemeCatalog, ThemeDocumentV2, ThemePresetCatalogEntry, ThemeResolution } from "@mermanjs/web";
+import type { ResolvedTheme, ThemeCatalog, ThemeDocument, ThemePresetCatalogEntry, ThemeResolution } from "@mermanjs/web";
 
 export function pairedPresetFixture(): ThemePresetCatalogEntry {
   return {
@@ -17,7 +17,7 @@ export function themeCatalogFixture(): ThemeCatalog {
   };
 }
 
-export const themeDocumentFixture: ThemeDocumentV2 = {
+export const themeDocumentFixture: ThemeDocument = {
   schema_version: 2,
   default_appearance: "light",
   appearances: {
@@ -26,7 +26,7 @@ export const themeDocumentFixture: ThemeDocumentV2 = {
   },
 };
 
-export const resolvedThemeFixture: ResolvedThemeV2 = {
+export const resolvedThemeFixture: ResolvedTheme = {
   id: null,
   appearance: "light",
   roles: {

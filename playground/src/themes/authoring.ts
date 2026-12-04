@@ -1,10 +1,10 @@
-import type { ThemeAppearance, ThemeAppearanceLayer, ThemeContrastGrade, ThemeDocumentV2, ThemeResolution } from "@mermanjs/web";
+import type { ThemeAppearance, ThemeAppearanceLayer, ThemeContrastGrade, ThemeDocument, ThemeResolution } from "@mermanjs/web";
 
 export function withAppearance(
-  document: ThemeDocumentV2,
+  document: ThemeDocument,
   appearance: ThemeAppearance,
   patch: ThemeAppearanceLayer,
-): ThemeDocumentV2 {
+): ThemeDocument {
   return { ...document, appearances: {
     ...document.appearances,
     [appearance]: { ...document.appearances?.[appearance], ...patch },

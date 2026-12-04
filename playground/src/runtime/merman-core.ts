@@ -9,7 +9,7 @@ import type {
   SvgPlanResult,
   SvgRenderMetadata,
   ThemeCatalog,
-  ThemeDocumentV2,
+  ThemeDocument,
   ThemeResolution,
   ThemeResolveOptions,
   ValidationResult,
@@ -79,7 +79,7 @@ export type MermanAsciiResult =
 
 export interface MermanDomainFacade {
   readonly packageVersion: string;
-  exportThemePreset(id: string): ThemeDocumentV2;
+  exportThemePreset(id: string): ThemeDocument;
   resolveTheme(documentJson: string, options?: ThemeResolveOptions): ThemeResolution;
   runtimeCatalog(): RuntimeCatalog;
   themeCatalog(): ThemeCatalog;

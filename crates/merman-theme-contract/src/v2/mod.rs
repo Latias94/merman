@@ -21,14 +21,14 @@ pub use compile::{ThemeCompiler, ThemeError};
 #[cfg(feature = "compile")]
 pub use contrast::{ContrastGrade, ContrastRow};
 #[cfg(feature = "compile")]
-pub use document::ThemeDocumentV2;
+pub use document::ThemeDocument;
 pub use document::{
     Appearance, Category, ChartPolish, Density, EdgeLabelBackground, EdgeStyle, FontRole, Form,
     GradientStop, LinearGradient, MarkerStyle, Paint, Roles, ShadowLayer, Texture, Typography,
 };
 #[cfg(feature = "presets")]
 pub use presets::BuiltinPreset;
-pub use resolved::{Canvas, DataPalette, Elevation, FamilyTheme, ResolvedThemeV2, ThemeNotice};
+pub use resolved::{Canvas, DataPalette, Elevation, FamilyTheme, ResolvedTheme, ThemeNotice};
 #[cfg(feature = "compile")]
 pub use validate::THEME_FAMILY_IDS;
 

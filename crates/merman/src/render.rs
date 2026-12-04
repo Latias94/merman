@@ -977,12 +977,12 @@ impl AsciiRequest {
                 );
                 let background = selection.background();
                 self.options.color_theme = match family {
-                    Some(family) => AsciiColorTheme::from_family_v2_with_background(
+                    Some(family) => AsciiColorTheme::from_family_with_background(
                         theme.family(family.as_str()),
                         theme.appearance(),
                         background,
                     ),
-                    None => AsciiColorTheme::from_resolved_v2_with_background(&theme, background),
+                    None => AsciiColorTheme::from_resolved_with_background(&theme, background),
                 };
                 return Ok(Some(selection.outcome(Some(&theme))));
             }
