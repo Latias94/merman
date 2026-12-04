@@ -11,6 +11,8 @@ use semantic_analysis::{SemanticOperationConfig, SemanticOperationEngine};
 
 use crate::artifact_contract::{ValidatedArtifactContract, default_artifact_contract};
 use crate::operation::{AdmittedArtifactOperation, BindingOperationOutput};
+#[cfg(feature = "svg")]
+use crate::render::svg_options::{SvgOverrides, ValidatedSvgOverrides};
 use crate::{
     BindingEngineServices, BindingError, BindingRuntimePolicy, RuntimePolicyExposure, common,
 };
@@ -37,6 +39,8 @@ pub struct BindingEngine {
     render_config: crate::render::RenderOperationConfig,
     #[cfg(feature = "svg")]
     render: OnceLock<crate::render::CachedRenderEngine>,
+    #[cfg(feature = "svg")]
+    wrapped_overlay_render: OnceLock<Result<Box<crate::render::CachedRenderEngine>, BindingError>>,
     #[cfg(any(feature = "svg", feature = "ascii"))]
     base_theme: Option<merman::theme::ThemeSelection>,
     #[cfg(feature = "ascii")]
@@ -49,7 +53,7 @@ pub struct BindingEngine {
 pub(crate) enum PreparedRequestOverlay {
     Unchanged,
     #[cfg(feature = "svg")]
-    Svg(common::LightSvgOverride),
+    Svg(ValidatedSvgOverrides),
     Override(Box<BindingOperationConfigs>),
 }
 
@@ -219,6 +223,8 @@ impl BindingEngine {
             render_config: configs.render,
             #[cfg(feature = "svg")]
             render: OnceLock::new(),
+            #[cfg(feature = "svg")]
+            wrapped_overlay_render: OnceLock::new(),
             #[cfg(any(feature = "svg", feature = "ascii"))]
             base_theme: options.theme.clone(),
             #[cfg(feature = "ascii")]
@@ -236,6 +242,53 @@ impl BindingEngine {
                 .clone()
                 .materialize(&self.services, &self.artifact_contract)
         })
+    }
+
+    /// Eagerly initializes the SVG renderer and the artifact's available layout defaults.
+    /// No diagram is parsed or rendered and no host measurement callback is invoked.
+    #[cfg(feature = "svg")]
+    pub fn warmup(&self) -> Result<(), BindingError> {
+        self.admit_operation(crate::BindingOperationKind::from_id("svg")?)?;
+        self.render_engine().warmup(&self.artifact_contract);
+        if self.base_options.has_analysis_wrapper() {
+            self.svg_overlay_render_engine()?
+                .warmup(&self.artifact_contract);
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "svg")]
+    fn svg_overlay_render_engine(
+        &self,
+    ) -> Result<&crate::render::CachedRenderEngine, BindingError> {
+        if !self.base_options.has_analysis_wrapper() {
+            return Ok(self.render_engine());
+        }
+        // Legacy constructors decode analysis wrappers differently from overlay merging.
+        // Keep the normalized overlay defaults available without reparsing them per call.
+        self.wrapped_overlay_render
+            .get_or_init(|| {
+                let options = self
+                    .base_options
+                    .normalized_options(&self.artifact_contract)?;
+                let options = common::BindingOptions {
+                    theme: self.base_theme.clone(),
+                    ..options
+                };
+                self.services.validate_options(&options)?;
+                let configs = BindingOperationConfigs::compile(
+                    &options,
+                    self.runtime_policy.clone(),
+                    &self.artifact_contract,
+                )?;
+                Ok(Box::new(
+                    configs
+                        .render
+                        .materialize(&self.services, &self.artifact_contract),
+                ))
+            })
+            .as_deref()
+            .map_err(Clone::clone)
     }
 
     #[cfg(feature = "ascii")]
@@ -269,22 +322,11 @@ impl BindingEngine {
         #[cfg(feature = "svg")]
         let mut overlay = overlay;
         #[cfg(feature = "svg")]
-        if operation.key() == crate::OperationKey::Svg
-            && !self.base_options.has_analysis_wrapper()
-            && let Some(overlay) = overlay.take_light_svg_override()
-        {
-            return Ok(PreparedRequestOverlay::Svg(overlay));
+        if let Some(overlay) = overlay.take_svg_overrides() {
+            return self.prepare_svg_overrides(overlay);
         }
         match overlay {
-            common::BindingRequestOverlay::Unchanged => {
-                self.unchanged_request_validation
-                    .get_or_init(|| {
-                        self.base_options
-                            .validate_unchanged_request(&self.artifact_contract)
-                    })
-                    .clone()?;
-                Ok(PreparedRequestOverlay::Unchanged)
-            }
+            common::BindingRequestOverlay::Unchanged => self.prepare_unchanged_request(),
             overlay @ common::BindingRequestOverlay::Override { .. } => {
                 #[cfg(any(feature = "svg", feature = "ascii"))]
                 let theme = overlay.select_theme(self.base_theme.as_ref());
@@ -309,38 +351,54 @@ impl BindingEngine {
     }
 
     #[cfg(feature = "svg")]
-    pub(crate) fn prepare_svg_diagram_id(
+    pub(crate) fn prepare_direct_svg_request(
         &self,
-        operation: crate::BindingOperationKind,
-        diagram_id: &str,
+        request: crate::DirectSvgRequest<'_>,
     ) -> Result<PreparedRequestOverlay, BindingError> {
-        const OPTIONS_FRAME_BYTES: usize = br#"{"svg":{"diagram_id":""}}"#.len();
-        let max_json_bytes = OPTIONS_FRAME_BYTES.saturating_add(diagram_id.len().saturating_mul(6));
-        if max_json_bytes <= crate::BINDING_OPTIONS_JSON_MAX_BYTES
-            && !self.base_options.has_analysis_wrapper()
-            && self
-                .artifact_contract
-                .exposes_option_group(crate::BindingOptionGroupKey::Svg)
+        request.validate_options_budget()?;
+        if request.layout.is_some() {
+            common::require_option_group(
+                &self.artifact_contract,
+                crate::BindingOptionGroupKey::Layout,
+            )?;
+        }
+        if request.diagram_id.is_some() || request.output_profile.is_some() {
+            common::require_option_group(
+                &self.artifact_contract,
+                crate::BindingOptionGroupKey::Svg,
+            )?;
+        }
+        if request.diagram_id.is_none()
+            && request.layout.is_none()
+            && request.output_profile.is_none()
         {
-            return Ok(PreparedRequestOverlay::Svg(common::LightSvgOverride {
-                diagram_id: Some(diagram_id.to_owned()),
-            }));
+            return self.prepare_unchanged_request();
         }
+        self.prepare_svg_overrides(SvgOverrides {
+            diagram_id: request.diagram_id.map(|id| Some(id.to_owned())),
+            layout: request.layout.map(Some),
+            profile: request.output_profile,
+        })
+    }
 
-        #[derive(serde::Serialize)]
-        struct Options<'a> {
-            svg: Svg<'a>,
-        }
-        #[derive(serde::Serialize)]
-        struct Svg<'a> {
-            diagram_id: &'a str,
-        }
-        let options = Options {
-            svg: Svg { diagram_id },
-        };
-        common::enforce_compact_options_budget(&options)?;
-        let options = serde_json::to_vec(&options).map_err(common::internal_json_error)?;
-        self.prepare_request_overlay(operation, common::BindingRequestOptions::Raw(&options))
+    #[cfg(feature = "svg")]
+    fn prepare_svg_overrides(
+        &self,
+        overrides: SvgOverrides,
+    ) -> Result<PreparedRequestOverlay, BindingError> {
+        overrides
+            .validate(&self.artifact_contract)
+            .map(PreparedRequestOverlay::Svg)
+    }
+
+    fn prepare_unchanged_request(&self) -> Result<PreparedRequestOverlay, BindingError> {
+        self.unchanged_request_validation
+            .get_or_init(|| {
+                self.base_options
+                    .validate_unchanged_request(&self.artifact_contract)
+            })
+            .clone()?;
+        Ok(PreparedRequestOverlay::Unchanged)
     }
 
     pub(crate) fn execute_request_projection(
@@ -590,7 +648,7 @@ impl BindingEngine {
     #[cfg(feature = "svg")]
     pub(crate) fn execute_svg_override(
         &self,
-        overlay: common::LightSvgOverride,
+        overlay: ValidatedSvgOverrides,
         source: &[u8],
         control: OperationControl,
         include_metadata: bool,
@@ -601,7 +659,7 @@ impl BindingEngine {
                 .map_err(BindingError::cancelled)?;
         }
         self.validate_svg_outlines(crate::OperationKey::Svg)?;
-        let output = self.render_engine().render_svg_output(
+        let output = self.svg_overlay_render_engine()?.render_svg_output(
             source,
             control.clone(),
             include_metadata,
@@ -896,7 +954,7 @@ impl BindingOperationConfigs {
         let render = crate::render::RenderOperationConfig::compile(
             options,
             runtime_policy.clone(),
-            artifact_contract.render_capability_policy(),
+            artifact_contract,
             options.theme.clone(),
         )?;
         #[cfg(not(feature = "svg"))]

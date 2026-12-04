@@ -17,10 +17,10 @@ pub use error::{
     binding_error_js_payload_json_bytes, binding_error_payload_json_bytes,
     error_payload_json_bytes,
 };
-#[cfg(feature = "svg")]
-pub(crate) use options::LightSvgOverride;
 #[cfg(test)]
 pub(crate) use options::parse_options;
+#[cfg(feature = "svg")]
+pub(crate) use options::require_option_group;
 pub(crate) use options::{
     BaseBindingOptions, BindingRequestOverlay, parse_base_options_for_artifact,
     parse_request_overlay_for_artifact, validate_one_shot_resource_options,

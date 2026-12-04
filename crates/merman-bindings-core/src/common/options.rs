@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 use crate::artifact_contract::{DEFAULT_ARTIFACT_SNAPSHOT, ValidatedArtifactContract};
 use crate::option_contract::BindingOptionGroupKey;
+#[cfg(feature = "svg")]
+use crate::render::svg_options::SvgOverrides;
 use crate::resource_contract::BindingResourceScope;
 
 use super::options_value::{OptionsValue, OptionsValueRef};
@@ -55,12 +57,9 @@ pub(crate) enum BindingRequestOverlay {
         requested_resources: Option<ResourceOptionsJson>,
         #[cfg(any(feature = "svg", feature = "ascii"))]
         theme: BindingThemeOverlay,
+        #[cfg(feature = "svg")]
+        svg_overrides: Option<SvgOverrides>,
     },
-}
-
-#[cfg(feature = "svg")]
-pub(crate) struct LightSvgOverride {
-    pub(crate) diagram_id: Option<String>,
 }
 
 #[cfg(test)]
@@ -365,6 +364,12 @@ pub(crate) fn parse_request_overlay_for_artifact(
         request_value.view(),
         artifact_contract,
     )?;
+    #[cfg(feature = "svg")]
+    let svg_overrides = if resource_scope == BindingResourceScope::Svg {
+        svg_only_overrides(&request_value.value, &options)
+    } else {
+        None
+    };
     let mut normalized_wire = normalize_analysis_wrapper(request_value);
     #[cfg(any(feature = "svg", feature = "ascii"))]
     let theme = if normalized_wire
@@ -392,36 +397,50 @@ pub(crate) fn parse_request_overlay_for_artifact(
         requested_resources,
         #[cfg(any(feature = "svg", feature = "ascii"))]
         theme,
+        #[cfg(feature = "svg")]
+        svg_overrides,
     })
+}
+
+#[cfg(feature = "svg")]
+fn svg_only_overrides(value: &Value, options: &BindingOptions) -> Option<SvgOverrides> {
+    let mut overrides = SvgOverrides::default();
+    for (key, value) in value.as_object()? {
+        match key.as_str() {
+            "version" => {}
+            "svg" => {
+                let svg = options.svg.as_ref()?;
+                for key in value.as_object()?.keys() {
+                    match key.as_str() {
+                        "diagram_id" => overrides.diagram_id = Some(svg.diagram_id.clone()),
+                        "profile" => overrides.profile = Some(svg.profile.unwrap_or_default()),
+                        _ => return None,
+                    }
+                }
+            }
+            "layout" => {
+                let layout = options.layout.as_ref()?;
+                for key in value.as_object()?.keys() {
+                    match key.as_str() {
+                        "backend" => overrides.layout = Some(layout.backend),
+                        _ => return None,
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(overrides)
 }
 
 #[cfg(any(feature = "svg", feature = "ascii"))]
 impl BindingRequestOverlay {
     #[cfg(feature = "svg")]
-    pub(crate) fn take_light_svg_override(&mut self) -> Option<LightSvgOverride> {
-        let Self::Override {
-            normalized_wire,
-            requested_resources: None,
-            theme: BindingThemeOverlay::Inherit,
-        } = self
-        else {
-            return None;
-        };
-        let options = normalized_wire.value.as_object_mut()?;
-        if options.len() != 1 + usize::from(options.contains_key("version")) {
-            return None;
+    pub(crate) fn take_svg_overrides(&mut self) -> Option<SvgOverrides> {
+        match self {
+            Self::Override { svg_overrides, .. } => svg_overrides.take(),
+            Self::Unchanged => None,
         }
-        let svg = options.get_mut("svg")?.as_object_mut()?;
-        if svg.len() != 1 {
-            return None;
-        }
-        // The typed request was validated before constructing the overlay.
-        let diagram_id = match svg.get_mut("diagram_id")?.take() {
-            Value::String(id) => Some(id),
-            Value::Null => None,
-            _ => unreachable!("validated svg.diagram_id is a string or null"),
-        };
-        Some(LightSvgOverride { diagram_id })
     }
 
     pub(crate) fn select_theme(
@@ -443,6 +462,11 @@ impl BindingRequestOverlay {
             normalized_wire, ..
         } = self
         {
+            if normalized_wire.value.pointer("/layout/backend").is_some() {
+                return Err(BindingError::invalid_options_json(
+                    "prepared output cannot set `layout.backend`. Prepare a new source to change the layout backend",
+                ));
+            }
             let disallowed = normalized_wire.view().entries().find(|(key, _)| {
                 !matches!(
                     *key,
@@ -463,6 +487,14 @@ impl BaseBindingOptions {
     #[cfg(feature = "svg")]
     pub(crate) const fn has_analysis_wrapper(&self) -> bool {
         self.has_analysis_wrapper
+    }
+
+    #[cfg(feature = "svg")]
+    pub(crate) fn normalized_options(
+        &self,
+        artifact: &ValidatedArtifactContract,
+    ) -> Result<BindingOptions, BindingError> {
+        parse_options_value_for_contract(self.normalized_wire.view(), artifact)
     }
 
     #[cfg(feature = "svg")]
@@ -617,18 +649,25 @@ pub(super) fn reject_unavailable_option_groups(
                         .and_then(Value::as_object)
                         .is_some_and(|nested| nested.contains_key(group))
                 }));
-        let available = artifact_contract.exposes_option_group(*key);
-        if present && !available {
-            return Err(BindingError::new(
-                BindingStatus::OptionsJsonError,
-                format!(
-                    "options group `{group}` is not available because it is not exposed by target `{}`",
-                    artifact_contract.target().id()
-                ),
-            ));
+        if present {
+            require_option_group(artifact_contract, *key)?;
         }
     }
     Ok(())
+}
+
+pub(crate) fn require_option_group(
+    artifact: &ValidatedArtifactContract,
+    group: BindingOptionGroupKey,
+) -> Result<(), BindingError> {
+    if artifact.exposes_option_group(group) {
+        return Ok(());
+    }
+    Err(BindingError::invalid_options_json(format!(
+        "options group `{}` is not available because it is not exposed by target `{}`",
+        group.id(),
+        artifact.target().id()
+    )))
 }
 
 pub(super) fn validate_output_options_for_scope(

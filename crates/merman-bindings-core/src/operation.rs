@@ -1439,10 +1439,30 @@ impl BindingEngine {
         diagram_id: &str,
         control: OperationControl,
     ) -> Result<String, BindingError> {
+        self.render_svg_direct_typed(
+            source,
+            crate::DirectSvgRequest {
+                diagram_id: Some(diagram_id),
+                ..Default::default()
+            },
+            control,
+        )
+    }
+
+    /// Renders SVG as owned UTF-8 text using a typed request and this engine's cached defaults.
+    /// A request timeout can shorten the supplied control's deadline.
+    #[cfg(feature = "svg")]
+    pub fn render_svg_direct_typed(
+        &self,
+        source: &[u8],
+        options: crate::DirectSvgRequest<'_>,
+        control: OperationControl,
+    ) -> Result<String, BindingError> {
+        let control = options.control(control)?;
         let request =
             BindingOperationRequest::new(OperationKey::Svg.id(), source).with_control(control);
-        self.execute_request_with_options(request, false, |operation| {
-            self.prepare_svg_diagram_id(operation, diagram_id)
+        self.execute_request_with_options(request, false, |_| {
+            self.prepare_direct_svg_request(options)
         })
         .and_then(BindingOperationExecution::into_svg_text)
     }

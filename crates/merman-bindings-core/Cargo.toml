@@ -132,8 +132,9 @@ analysis = ["dep:merman-analysis"]
 ascii = ["merman/ascii"]
 compat-json = ["merman/compat-json"]
 export-resource-metadata = ["dep:merman-export", "merman-export/resource-metadata"]
-svg = ["dep:quick-xml", "compat-json", "merman/svg"]
-draw-list = ["svg", "merman/draw-list"]
+svg = ["dep:merman-core", "dep:quick-xml", "compat-json", "merman/svg", "merman-core/operation-deadlines"]
+native-compact = ["svg", "merman/native-compact"]
+draw-list = ["native-compact", "merman/draw-list"]
 outlined-svg = ["svg", "native-fonts", "merman/outlined-svg"]
 native-fonts = ["svg", "merman/native-fonts"]
 system-fonts = ["native-fonts", "merman/system-fonts"]
@@ -150,6 +151,7 @@ math = ["svg", "merman/math"]
 
 [dependencies]
 merman-analysis = { workspace = true, optional = true }
+merman-core = { workspace = true, optional = true }
 merman-export = { workspace = true, optional = true }
 merman.workspace = true
 quick-xml = { workspace = true, optional = true }

@@ -162,6 +162,8 @@ pub use render::render_pdf;
 #[cfg(feature = "png")]
 pub use render::render_png;
 #[cfg(feature = "svg")]
+pub use render::svg_options::{DirectSvgRequest, LayoutBackendOption, SvgOutputProfileOption};
+#[cfg(feature = "svg")]
 pub use render::{edge_geometry_json, layout_json, render_svg};
 #[cfg(feature = "svg")]
 pub use text_measurement::{

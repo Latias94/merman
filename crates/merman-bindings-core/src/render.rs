@@ -1,9 +1,11 @@
 mod request;
+pub(crate) mod svg_options;
 
 #[cfg(test)]
 use crate::common::parse_options;
-use crate::common::{BindingError, BindingOptions, LightSvgOverride, source_text};
+use crate::common::{BindingError, BindingOptions, source_text};
 use request::RenderRequestPlan;
+use svg_options::ValidatedSvgOverrides;
 
 #[cfg(test)]
 thread_local! {
@@ -38,6 +40,10 @@ pub(crate) struct RenderOperationConfig {
 }
 
 impl CachedRenderEngine {
+    pub(crate) fn warmup(&self, artifact: &crate::ValidatedArtifactContract) {
+        self.plan.warmup(artifact);
+    }
+
     pub(crate) fn prepare_source(
         &self,
         source: &[u8],
@@ -85,7 +91,7 @@ impl CachedRenderEngine {
         source: &[u8],
         control: merman::OperationControl,
         include_metadata: bool,
-        overlay: Option<LightSvgOverride>,
+        overlay: Option<ValidatedSvgOverrides>,
     ) -> Result<crate::operation::BindingOperationOutput, BindingError> {
         let source = source_text(source)?;
         self.plan.render_svg_output(
@@ -214,14 +220,14 @@ impl RenderOperationConfig {
     pub(crate) fn compile(
         options: &BindingOptions,
         runtime_policy: merman::model::runtime::RuntimePolicy,
-        capability_policy: merman::svg::RenderCapabilityPolicy,
+        artifact: &crate::ValidatedArtifactContract,
         theme: Option<merman::theme::ThemeSelection>,
     ) -> Result<Self, BindingError> {
         Ok(Self {
             plan: request::RenderOperationConfig::compile(
                 options,
                 runtime_policy,
-                capability_policy,
+                artifact,
                 theme,
             )?,
         })
