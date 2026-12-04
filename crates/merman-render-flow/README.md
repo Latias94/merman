@@ -1,10 +1,12 @@
 # merman-render-flow
 
+[![Crates.io](https://img.shields.io/crates/v/merman-render-flow.svg)](https://crates.io/crates/merman-render-flow) [![Documentation](https://docs.rs/merman-render-flow/badge.svg)](https://docs.rs/merman-render-flow) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 The `diagram-flowchart`, `diagram-swimlane`, and `diagram-agentflow` selectors enable the shared
 Flow renderer. It owns config and theme binding, shape and label geometry, source styles,
 native typography admission, and complete Mermaid SVG emission. With `native-compact` and one of
 `layout-dagre`, `layout-elk`, or `layout-shoal`, Flowchart can also emit standalone compact SVG for
-admitted classic diagrams. See the [SVG output guide](../../docs/rendering/SVG_OUTPUT_PIPELINE.md#native-compact-svg)
+admitted classic diagrams. See the [SVG output guide](https://github.com/Latias94/merman/blob/main/docs/rendering/SVG_OUTPUT_PIPELINE.md#native-compact-svg)
 for backend, shape, label, and subgraph support. Edge geometry queries use the same prepared routes
 and label positions as SVG.
 

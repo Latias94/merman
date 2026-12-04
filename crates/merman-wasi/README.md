@@ -1,5 +1,7 @@
 # merman-wasi
 
+[![Crates.io](https://img.shields.io/crates/v/merman-wasi.svg)](https://crates.io/crates/merman-wasi) [![Documentation](https://docs.rs/merman-wasi/badge.svg)](https://docs.rs/merman-wasi) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 A thin `wasm32-wasip1` **cdylib reactor**, independently versioned as
 `merman-wasi` ABI **1**. It executes the shared `merman-bindings-core` engine;
 there is no transport-specific Mermaid parser, JavaScript glue requirement, native C
@@ -196,7 +198,7 @@ Pass a saved document as `options.theme`, or select one of its appearances with
 `theme: {document, appearance}`. Graphical results include `theme_outcome` in the metadata
 segment, with the rendering mode, applicable preset and appearance, and notices. Copy the
 segments you need before calling `merman_wasi_result_free`. See the
-[Theme v2 guide](../../docs/rendering/custom-diagram-themes.md) for authoring and precedence.
+[Theme v2 guide](https://github.com/Latias94/merman/blob/main/docs/rendering/custom-diagram-themes.md) for authoring and precedence.
 
 ## Ownership, lifecycle and limits
 

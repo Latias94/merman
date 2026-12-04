@@ -6,7 +6,7 @@ Render Mermaid diagrams as inline SVG while `cargo doc` runs. Generated rustdoc 
 
 `merman-rustdoc` rewrites Mermaid fences and `include_mmd!` lines in item documentation. Diagram failures can fail CI before documentation is published, and the resulting SVG remains part of the generated HTML.
 
-> This guide and its dependency examples cover `merman-rustdoc 0.11.0`. See the [host guide](../../docs/release/PREBUILT_PRODUCTS.md) for available versions and installation channels.
+> This guide and its dependency examples cover `merman-rustdoc 0.11.0`. See the [host guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md) for available versions and installation channels.
 
 ## Quick Start
 
@@ -52,7 +52,7 @@ CLI-generated fragments described below.
 
 The source code still contains the original Mermaid fence. Only the rustdoc output is rewritten.
 
-![Rendered Mermaid diagram in rustdoc light theme](resources/rustdoc-light.png)
+![Rendered Mermaid diagram in rustdoc light theme](https://raw.githubusercontent.com/Latias94/merman/main/crates/merman-rustdoc/resources/rustdoc-light.png)
 
 ## Re-exporting The Attribute
 
@@ -80,7 +80,7 @@ documentation remains in source order and is expanded by Rust, including nested 
 
 This macro is the one-step path: `cargo doc` compiles the selected native renderer closure and
 rewrites annotated item documentation during macro expansion. The independent
-[`merman-cli rustdoc`](../merman-cli/README.md#rustdoc-fragments) path moves rendering to an explicit
+[`merman-cli rustdoc`](https://github.com/Latias94/merman/blob/main/crates/merman-cli/README.md#rustdoc-fragments) path moves rendering to an explicit
 authoring/CI step so the documented crate consumes only committed files. Neither integration
 depends on, executes, discovers, or falls back to the other. They share Markdown replacement
 and HTML wrapping through `merman-doc`, and SVG output handling through the renderer. The shared
@@ -168,7 +168,7 @@ merman-rustdoc = { path = "../merman/crates/merman-rustdoc", default-features = 
 
 Use `all-diagrams` to retain the complete parser surface. Output and layout leaves do not
 enable a diagram family when defaults are disabled. See the
-[migration guide](../../docs/FEATURES.md#select-diagram-families).
+[migration guide](https://github.com/Latias94/merman/blob/main/docs/FEATURES.md#select-diagram-families).
 
 ## Include Mermaid Files
 

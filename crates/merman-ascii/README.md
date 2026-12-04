@@ -8,7 +8,7 @@ This crate consumes canonical and full data from `merman-model`. Its production 
 
 The host supplies width, charset, color mode, palette, graph presentation, and overflow policy.
 This crate does not probe terminal state or own a pager, cache, viewer, clipboard, or source-display policy. The
-[host integration recipes](../merman/examples/README.md#host-integration-recipes) show facade requests
+[host integration recipes](https://github.com/Latias94/merman/blob/main/crates/merman/examples/README.md#host-integration-recipes) show facade requests
 for terminal text and plain agent/log output without adding a host-policy abstraction.
 
 Display-cell width differs from byte length and Unicode character count. Keep the same width
@@ -37,9 +37,9 @@ required families, or `all-diagrams` for the complete data and terminal-adapter 
 Each selector enables model data and this crate's local handler when one exists. It does not enable
 a source parser or system adapters. Model availability alone does not promise a terminal projection.
 
-The facade shares terminal primitives with [`merman-ascii-core`](../merman-ascii-core) and
-selects the [`graph`](../merman-ascii-graph), [`sequence`](../merman-ascii-sequence), and
-[`structured`](../merman-ascii-structured) backends through its `diagram-*` features. The
+The facade shares terminal primitives with [`merman-ascii-core`](https://github.com/Latias94/merman/tree/main/crates/merman-ascii-core) and
+selects the [`graph`](https://github.com/Latias94/merman/tree/main/crates/merman-ascii-graph), [`sequence`](https://github.com/Latias94/merman/tree/main/crates/merman-ascii-sequence), and
+[`structured`](https://github.com/Latias94/merman/tree/main/crates/merman-ascii-structured) backends through its `diagram-*` features. The
 public Rust API and output reports are available from `merman-ascii`.
 
 > **Implementation crate:** applications that ingest source can select the `ascii` feature on the [`merman`](https://crates.io/crates/merman) facade. Direct model consumers pass a `merman_model::ParsedSemanticDiagram` to `AsciiRenderer::render_parsed` or `render_parsed_report`, or supply a borrowed `AsciiDiagram` with `AsciiSourceContext`. A full `merman_model::presentation::RenderSemanticModel` requires explicit projection into the borrowed inputs.
@@ -50,7 +50,7 @@ host runtime policy, and pass that context together with the caller-owned `Opera
 `AsciiResourcePolicy` to `AsciiRenderer::render_model`. Deterministic and sandboxed applications
 should provide explicit operation values instead of enabling system adapters.
 
-This guide covers `merman-ascii 0.11.0`. When upgrading from `0.9.x`, migrate core model imports to `merman-model` using the [model/source guide](../../docs/migrations/model-source-boundaries.md). See the [host guide](../../docs/release/PREBUILT_PRODUCTS.md) for available versions and installation channels.
+This guide covers `merman-ascii 0.11.0`. When upgrading from `0.9.x`, migrate core model imports to `merman-model` using the [model/source guide](https://github.com/Latias94/merman/blob/main/docs/migrations/model-source-boundaries.md). See the [host guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md) for available versions and installation channels.
 
 ## Quick Start
 
@@ -93,30 +93,30 @@ ASCII support describes the quality of the terminal projection, not whether Merm
 Agentflow uses role-labelled spatial nodes and expanded flow frames for its admitted subset.
 Rich metadata, collapsed views, and ambiguous containment use complete keyed reading records as
 an explicitly reported StructuredText primary. Sequence, headless reference, and failure relationships
-remain distinct. See [Agentflow support](../../docs/rendering/ascii/AGENTFLOW_SUPPORT.md) for the semantic boundary.
+remain distinct. See [Agentflow support](https://github.com/Latias94/merman/blob/main/docs/rendering/ascii/AGENTFLOW_SUPPORT.md) for the semantic boundary.
 
 Requirement combines a shared-endpoint traceability graph with complete keyed node and relation
 records. Contains marks the source; other relation kinds retain dotted target arrows. Ambiguous
 names and unresolved references use explicit StructuredText primaries. See
-[Requirement support](../../docs/rendering/ascii/REQUIREMENT_SUPPORT.md) for the field and presentation boundary.
+[Requirement support](https://github.com/Latias94/merman/blob/main/docs/rendering/ascii/REQUIREMENT_SUPPORT.md) for the field and presentation boundary.
 
 C4 renders all five views with declaration-order rows, role-labelled rectangles, nested frames,
 and short relationship keys linked to complete records. The overview shows shape roles/names and
 boundary keys/names; technology, environment type, descriptions, and browser styles remain in
 records. Invalid detached models use honest StructuredText primaries. Canonical and Strict are
 the admitted profiles; routing failures remain errors, and width fallback is Plain-only. See
-[C4 support](../../docs/rendering/ascii/C4_SUPPORT.md) for identity, arrows, and resource boundaries.
+[C4 support](https://github.com/Latias94/merman/blob/main/docs/rendering/ascii/C4_SUPPORT.md) for identity, arrows, and resource boundaries.
 
 Architecture borrows its canonical services, junctions, groups, edges, and layout hints directly.
 Spatial output preserves declared endpoint sides, arrow ownership, service-anchored group
 contacts, and Row/Column member order. Invalid or conflicting detached geometry uses complete
 StructuredText primaries. Canonical and Strict are admitted; routing and operation failures remain
 errors, and width fallback is Plain-only. See
-[Architecture support](../../docs/rendering/ascii/ARCHITECTURE_SUPPORT.md) for the semantic boundary.
+[Architecture support](https://github.com/Latias94/merman/blob/main/docs/rendering/ascii/ARCHITECTURE_SUPPORT.md) for the semantic boundary.
 
 Pie presents proportions as independent bars on one shared 0–100% scale, with complete keyed
 labels and exact values. Tiny positive categories retain an explicit marker; undefined
-distributions use StructuredText primaries. See [Pie support](../../docs/rendering/ascii/PIE_SUPPORT.md)
+distributions use StructuredText primaries. See [Pie support](https://github.com/Latias94/merman/blob/main/docs/rendering/ascii/PIE_SUPPORT.md)
 for the rounding, numeric, and presentation boundary.
 
 Gantt uses one continuous elapsed-time axis over resolved task facts, with visible-end bars,
@@ -125,7 +125,7 @@ link rows to complete UTC dates, raw endpoints, literal typed dependencies, and 
 The timeline uses a 60–120-cell envelope (naturally 80) with a 26-cell key/status/label column;
 records reflow to the viewport. Non-spatial domains, including compact/unknown display modes,
 have StructuredText primaries. Canonical/Strict and Plain-only complete width fallback retain
-existing limits and errors. See [Gantt support](../../docs/rendering/ascii/GANTT_SUPPORT.md) for
+existing limits and errors. See [Gantt support](https://github.com/Latias94/merman/blob/main/docs/rendering/ascii/GANTT_SUPPORT.md) for
 admission, exact midpoint rounding, and the SVG styling/tick and dependency-arrow limits.
 
 Mindmap puts labels and hierarchy first. Distinct authored IDs, shapes, icons, and custom sections
@@ -145,7 +145,7 @@ crossings. Source-index C and B keys link the overview to complete commit, branc
 records. Cherry-picks disclose their picked source separately from ancestry. Parallel commits,
 ambiguous/non-tip histories, and unsafe overlaps retain StructuredText primaries; Plain width
 fallback uses the same complete records. See
-[GitGraph support](../../docs/rendering/ascii/GITGRAPH_SUPPORT.md) for admission and tradeoffs.
+[GitGraph support](https://github.com/Latias94/merman/blob/main/docs/rendering/ascii/GITGRAPH_SUPPORT.md) for admission and tradeoffs.
 
 Every selected logical model family has one capability record, including unsupported terminal
 projections. These records describe this crate's local adapters even when another dependency selects
@@ -160,7 +160,7 @@ primary output with Strict graph presentation, while structured viewport fallbac
 `AsciiGraphPresentation::Strict` is the default. Adaptive is Plain-only and admitted only for
 Agentflow, Flowchart, Requirement, Swimlane, and State; other supported families expose Strict only. Styled Adaptive requests
 are rejected before routing, even if the input would fit. Other Mermaid families return
-`AsciiError::UnsupportedDiagram` through the typed model path. The tracked [ASCII/Unicode support matrix](https://github.com/Latias94/merman/blob/main/docs/rendering/ASCII_SUPPORT_MATRIX.md) is the user-facing source of truth for exact limits. The [ASCII documentation index](../../docs/rendering/ascii/README.md) links family support notes, design comparisons, and maintained evidence.
+`AsciiError::UnsupportedDiagram` through the typed model path. The tracked [ASCII/Unicode support matrix](https://github.com/Latias94/merman/blob/main/docs/rendering/ASCII_SUPPORT_MATRIX.md) is the user-facing source of truth for exact limits. The [ASCII documentation index](https://github.com/Latias94/merman/blob/main/docs/rendering/ascii/README.md) links family support notes, design comparisons, and maintained evidence.
 
 Packet uses two cells per bit for integer `packet.bitsPerRow` in `1..=64`, with full field records
 after the grid. Source rendering honors `bitsPerRow`, `bitOrder`, and `showBits`; detached models
@@ -192,7 +192,7 @@ are all explicitly null; Rust exposes `primary_extent: None`. A real empty prima
 as `0×0`, with a non-null layout profile and `primary_overflowed: false`. `emitted_overflowed` always
 compares the actual emitted width with the requested bound, so `outcome: fallback` alone does not
 mean width overflow. This replaces schema 3's `overflowed` field; Options JSON uses schema 4 and
-outer binding operation metadata remains version 1. The [migration guide](../../docs/migrations/render-reuse-host-integration.md#ascii-terminal-graph-planning)
+outer binding operation metadata remains version 1. The [migration guide](https://github.com/Latias94/merman/blob/main/docs/migrations/render-reuse-host-integration.md#ascii-terminal-graph-planning)
 describes the source and report changes. CLI report mode is a machine channel: `auto` resolves to Plain there and
 an explicitly styled report request is rejected. Styled Rust and binding results remain supported
 and carry their exact encoding identity. Both projections are derived from the same measured
@@ -231,8 +231,8 @@ compound scopes, preserving direct clear routes, separating branch/merge heads a
 reserving label footprints and reading margins, and rendering transverse Unicode crossings (`╪` vs.
 joined `┼`, or `+` in ASCII/CJK) without altering Dagre ranks. All route searches charge the
 operation's cumulative work ledger and observe cancellation; see the
-[resource audit](../../docs/rendering/ASCII_RESOURCE_AND_PANIC_AUDIT.md#indexed-channel-adjacency)
-for search bounds and the [support matrix](../../docs/rendering/ASCII_SUPPORT_MATRIX.md) for
+[resource audit](https://github.com/Latias94/merman/blob/main/docs/rendering/ASCII_RESOURCE_AND_PANIC_AUDIT.md#indexed-channel-adjacency)
+for search bounds and the [support matrix](https://github.com/Latias94/merman/blob/main/docs/rendering/ASCII_SUPPORT_MATRIX.md) for
 family-specific routing limits.
 
 Auto requires an explicit `AsciiViewportPolicy::with_max_width` and is admitted only for Flowchart,
@@ -295,14 +295,14 @@ Static node, frame, and title protection is compiled into one spatial hierarchy 
 generation and shared by fixed-layout congestion trials. Cell, marker, and label queries prune
 unrelated bounds before applying the same exact protection rules. The hierarchy retains linear
 storage; overlapping bounds can still require visiting every protected region. Work accounting
-includes index preparation and visited hierarchy nodes; the [resource audit](../../docs/rendering/ASCII_RESOURCE_AND_PANIC_AUDIT.md#static-graph-protection)
+includes index preparation and visited hierarchy nodes; the [resource audit](https://github.com/Latias94/merman/blob/main/docs/rendering/ASCII_RESOURCE_AND_PANIC_AUDIT.md#static-graph-protection)
 owns those structural bounds and historical measurements.
-The [presentation corpus](tests/testdata/local-semantic/flowchart/presentation/README.md), generated
+The [presentation corpus](https://github.com/Latias94/merman/blob/main/crates/merman-ascii/tests/testdata/local-semantic/flowchart/presentation/README.md), generated
 small-graph oracle, compound tests, and family tests define finite acceptance cases. Current-source
-recovery checks live in [adaptive_graph.rs](tests/adaptive_graph.rs) and the fixed dense-input owner
-[scene_planning_corpus.rs](tests/scene_planning_corpus.rs); these are separate from the historical
-[reference comparison](../../docs/rendering/ascii/ASCII_REFERENCE_COMPARISON.md).
-The public parsed-report matrix in [graph_family_viewports.rs](tests/graph_family_viewports.rs)
+recovery checks live in [adaptive_graph.rs](https://github.com/Latias94/merman/blob/main/crates/merman-ascii/tests/adaptive_graph.rs) and the fixed dense-input owner
+[scene_planning_corpus.rs](https://github.com/Latias94/merman/blob/main/crates/merman-ascii/tests/scene_planning_corpus.rs); these are separate from the historical
+[reference comparison](https://github.com/Latias94/merman/blob/main/docs/rendering/ascii/ASCII_REFERENCE_COMPARISON.md).
+The public parsed-report matrix in [graph_family_viewports.rs](https://github.com/Latias94/merman/blob/main/crates/merman-ascii/tests/graph_family_viewports.rs)
 also checks State/Swimlane selection, logical identity, complete fields and measured extents across
 60/80/100/120 columns in both character sets and width profiles.
 
@@ -359,7 +359,7 @@ Layout work counts deterministic text, geometry, and search operations, includin
 batch bounds. It is not elapsed time, memory, token count, or a diagram-size limit. The shared
 Interactive profile permits 2,000,000 units; the CLI's Trusted Native profile permits 8,000,000.
 An operation deadline is an independent host control. See the
-[CLI work/deadline guide](../../docs/security/CLI_RESOURCE_POLICY.md#ascii-planning-work-and-operation-deadlines)
+[CLI work/deadline guide](https://github.com/Latias94/merman/blob/main/docs/security/CLI_RESOURCE_POLICY.md#ascii-planning-work-and-operation-deadlines)
 for scoped budget overrides and trusted unbounded commands. The unbounded profile removes all
 policy budgets, while private finite search allowances and hard guards remain.
 
@@ -433,10 +433,10 @@ documents and Mermaid themes unify with terminal palette derivation automaticall
 explicit `AsciiColorTheme` or `ascii.theme` overrides it (explicit `AsciiTerminalPalette` and
 `AsciiColorTheme::with_role` always take precedence). Direct `merman-ascii` callers supply
 `AsciiColorTheme` / `AsciiTerminalPalette` explicitly. See the
-[Theme v2 guide](../../docs/rendering/custom-diagram-themes.md) and the executable
-[terminal palette example](../merman/examples/terminal_palette.rs).
+[Theme v2 guide](https://github.com/Latias94/merman/blob/main/docs/rendering/custom-diagram-themes.md) and the executable
+[terminal palette example](https://github.com/Latias94/merman/blob/main/crates/merman/examples/terminal_palette.rs).
 
-Bindings expose the same shape as `ascii.theme` in [Options JSON](../../docs/bindings/OPTIONS_JSON.md#ascii-options). Color values use the existing CSS color parser for opaque terminal colors; transparent colors are rejected rather than silently falling back.
+Bindings expose the same shape as `ascii.theme` in [Options JSON](https://github.com/Latias94/merman/blob/main/docs/bindings/OPTIONS_JSON.md#ascii-options). Color values use the existing CSS color parser for opaque terminal colors; transparent colors are rejected rather than silently falling back.
 
 ## XYChart ASCII Contract
 

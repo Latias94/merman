@@ -6,7 +6,7 @@ Parser-backed Mermaid diagnostics, lint metadata, and document source mapping wi
 
 Use `merman-analysis` directly when a Rust application needs to validate Mermaid, inspect diagnostics, analyze Markdown/MDX fences, or build editor tooling. Use [`merman`](https://crates.io/crates/merman) for rendering, [`merman-cli`](https://crates.io/crates/merman-cli) for command-line linting, or [`merman-lsp`](https://crates.io/crates/merman-lsp) for an editor protocol.
 
-This guide covers `merman-analysis 0.11.0`, with explicit fix generation and canonical model imports. See the [migration guide](../../docs/migrations/model-source-boundaries.md) when upgrading from `0.9.x` and the [host guide](../../docs/release/PREBUILT_PRODUCTS.md) for available versions and installation channels.
+This guide covers `merman-analysis 0.11.0`, with explicit fix generation and canonical model imports. See the [migration guide](https://github.com/Latias94/merman/blob/main/docs/migrations/model-source-boundaries.md) when upgrading from `0.9.x` and the [host guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md) for available versions and installation channels.
 
 ## Source Feature Selection
 
@@ -14,7 +14,7 @@ In the current checkout, defaults are empty. Select `all-diagrams` or the `diagr
 whose input the host accepts; for example, a direct dependency can use
 `default-features = false, features = ["diagram-flowchart"]`. Parser availability and richness of analysis/editor facts remain distinct;
 a known disabled family retains its original unsupported parse diagnostic.
-See the [migration guide](../../docs/FEATURES.md#select-diagram-families).
+See the [migration guide](https://github.com/Latias94/merman/blob/main/docs/FEATURES.md#select-diagram-families).
 
 ## Quick Start
 
@@ -194,7 +194,7 @@ Direct `serde_json` decoding of `LintOptionsJson`, `LintRuleSeverityOverrideJson
 
 The diagnostics-only `AnalysisPayload` and richer `AnalysisFactsPayload` are independent, versioned JSON contracts. Their current public versions are diagnostics `1` and facts `3`; consumers must validate the version belonging to the payload they decode. Diagnostic tags are optional additive schema-1 metadata: missing `tags` means no tags, while rule-backed diagnostics inherit tags from the canonical rule descriptor. Facts schema `3` contains generic parser/editor facts and required source appearance evidence; the removed Flowchart-only rich graph is not available through this wire contract.
 
-Every diagram has an `appearance` sibling of `syntax`. `{ "state": "unknown" }` means source appearance evidence is unavailable. The `known` state has nullable `theme`, `font`, and `look` declarations. Each declaration carries its string `value`, frontmatter or directive `origin`, and an original diagram-local UTF-8 half-open `construct_span`; it does not certify the rendered palette. See the [source appearance migration](../../docs/release/UNRELEASED_CONTRACT_VERSIONS.md#source-appearance-and-render-evidence-follow-up).
+Every diagram has an `appearance` sibling of `syntax`. `{ "state": "unknown" }` means source appearance evidence is unavailable. The `known` state has nullable `theme`, `font`, and `look` declarations. Each declaration carries its string `value`, frontmatter or directive `origin`, and an original diagram-local UTF-8 half-open `construct_span`; it does not certify the rendered palette. See the [source appearance migration](https://github.com/Latias94/merman/blob/main/docs/release/UNRELEASED_CONTRACT_VERSIONS.md#source-appearance-and-render-evidence-follow-up).
 
 Merman `0.10.0` uses facts schema `3`; published `0.10.0-alpha.1` retains facts schema `2`. Match the payload decoder to the package version; the older release's contract is unchanged.
 

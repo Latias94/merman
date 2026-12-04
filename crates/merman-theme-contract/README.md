@@ -1,5 +1,7 @@
 # merman-theme-contract
 
+[![Crates.io](https://img.shields.io/crates/v/merman-theme-contract.svg)](https://crates.io/crates/merman-theme-contract) [![Documentation](https://docs.rs/merman-theme-contract/badge.svg)](https://docs.rs/merman-theme-contract) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 `merman-theme-contract` provides immutable native theme values shared across diagram families. Enable `compile` to compile standalone Theme v2 JSON. Enable `presets` to compile or extend the built-in designs. Both features are off by default.
 
 ```rust

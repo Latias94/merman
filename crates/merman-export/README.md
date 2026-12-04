@@ -1,5 +1,7 @@
 # merman-export
 
+[![Crates.io](https://img.shields.io/crates/v/merman-export.svg)](https://crates.io/crates/merman-export) [![Documentation](https://docs.rs/merman-export/badge.svg)](https://docs.rs/merman-export) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 `merman-export` is the bounded export layer behind Merman's Outlined SVG, PNG, JPEG, and PDF output. It encodes SVG that has already passed Merman's terminal resvg-compatible finalizer; it does not parse Mermaid source or choose a layout engine.
 
 Most applications should depend on [`merman`](https://crates.io/crates/merman) and select its
@@ -9,7 +11,7 @@ separately from Mermaid rendering.
 
 The crate targets the current development line (breaking changes since `0.11.0` include `outlined-svg`, platform font discovery updates, and `ExportError::{SvgParse, PngEncode, JpegEncode, PdfConvert}(String)` tuple variants carrying sanitized backend causes). Select font discovery explicitly or provide a font context. See [platform font discovery in development](#platform-font-discovery-in-development).
 
-For `0.9.x` imports and output handoffs, see the [model/source migration](../../docs/migrations/model-source-boundaries.md). For available versions and installation channels, see the [host guide](../../docs/release/PREBUILT_PRODUCTS.md).
+For `0.9.x` imports and output handoffs, see the [model/source migration](https://github.com/Latias94/merman/blob/main/docs/migrations/model-source-boundaries.md). For available versions and installation channels, see the [host guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md).
 
 ## Choose A Feature
 
@@ -53,7 +55,7 @@ discovered symlinks. Metadata discovery reads one font file temporarily
 under the cumulative scan-byte budget; the independent resident-byte budget applies
 when a selected file is snapshotted, so discovery can inspect larger system collections.
 The resident-byte budget does not cap temporary scan buffers or process peak memory.
-See [CLI font coverage and limitations](../../docs/FEATURES.md#optional-cli-fonts).
+See [CLI font coverage and limitations](https://github.com/Latias94/merman/blob/main/docs/FEATURES.md#optional-cli-fonts).
 
 `png` and `jpeg` share private bitmap preparation. `pdf` is a separate vector export capability. Features are additive, but one output does not implicitly expose another output's API. The published `merman-export`, `merman`, and `merman-render` versions must match because the sealed SVG type crosses their crate boundaries.
 

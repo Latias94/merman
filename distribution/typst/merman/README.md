@@ -1,8 +1,10 @@
 # merman
 
+[![Typst Universe](https://img.shields.io/badge/Typst%20Universe-%40preview%2Fmerman-239dad.svg)](https://typst.app/universe/package/merman) [![Typst >= 0.15.0](https://img.shields.io/badge/Typst-%3E%3D0.15.0-59636e.svg)](https://typst.app/) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](#license)
+
 Render Mermaid diagrams directly in your Typst documents. Write a diagram, choose a theme, and use it as an image, a numbered figure, or a Mermaid code block.
 
-This source tree builds the unreleased package **0.7.0** with the Merman **0.11.0** Rust renderer as a WebAssembly plugin, targeting Mermaid **12.4.1** behavior. It requires **Typst 0.15.0 or newer**. Install the source build to run the examples on this page. [Development](#development)
+This source tree builds the unreleased package **0.7.0** against Merman's current Rust renderer (Theme v2, Shoal layout, and Mermaid **12.4.1** behavior) as a WebAssembly plugin. It requires **Typst 0.15.0 or newer**. Install the source build to run the examples on this page. [Development](#development)
 
 ## Quick Start
 

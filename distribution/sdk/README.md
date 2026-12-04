@@ -1,5 +1,7 @@
 # Merman SDK archives
 
+[![GitHub Release](https://img.shields.io/github/v/release/Latias94/merman.svg)](https://github.com/Latias94/merman/releases) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 Start with **full** for general Mermaid rendering: `sdk-native-full` for direct native
 C/C++ integration, or `sdk-wasi-full` for a non-JavaScript sandbox host. Both include math
 and ELK. Download the archive for your target and its checksum, then use the included

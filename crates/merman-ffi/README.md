@@ -1,5 +1,7 @@
 # merman-ffi
 
+[![Crates.io](https://img.shields.io/crates/v/merman-ffi.svg)](https://crates.io/crates/merman-ffi) [![Documentation](https://docs.rs/merman-ffi/badge.svg)](https://docs.rs/merman-ffi) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 Embed Merman's headless Mermaid parser, analyzer, layout engine, and render/export backends in a C-compatible host. It does not require a browser or JavaScript runtime.
 
 > This source implements **Native ABI 4**. Rebuild ABI 3 consumers against the matching generated header and native library. An ABI 3 discovery request returns `MERMAN_NATIVE_STATUS_ABI_MISMATCH`.
@@ -19,7 +21,7 @@ Use the C ABI directly when the host needs a language-neutral function table or 
 
 ## Build From Source
 
-`merman-ffi` is published as a source crate. See the [host guide](../../docs/release/PREBUILT_PRODUCTS.md) for verified prebuilt C SDK versions and supported targets. For custom source builds, the canonical native artifact profile defines a reproducible host build.
+`merman-ffi` is published as a source crate. See the [host guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md) for verified prebuilt C SDK versions and supported targets. For custom source builds, the canonical native artifact profile defines a reproducible host build.
 
 From a repository checkout, build the complete native SDK recipe with:
 
@@ -43,7 +45,7 @@ cargo build -p merman-ffi --release --no-default-features --features all-diagram
 cargo build -p merman-ffi --release --no-default-features --features svg,diagram-flowchart,diagram-gantt,layout-dagre
 ```
 
-The crate produces `cdylib`, `staticlib`, and `rlib` artifacts. Include the release-matched [`include/merman.h`](include/merman.h) instead of copying a header from a moving branch.
+The crate produces `cdylib`, `staticlib`, and `rlib` artifacts. Include the release-matched [`include/merman.h`](https://github.com/Latias94/merman/blob/main/crates/merman-ffi/include/merman.h) instead of copying a header from a moving branch.
 
 ## Run The C Example
 
@@ -129,7 +131,7 @@ Engine options select runtime state explicitly. Omitting `runtime_policy` uses M
 
 `MermanNativeOperationRequest.options_json` accepts the same generic options document for one operation. Request objects recursively override the reusable engine baseline, while omitted nested values remain inherited and the baseline itself is not mutated. `runtime_policy` remains constructor-owned and is rejected in request options.
 
-Include [`include/merman_resource_contract.h`](include/merman_resource_contract.h) when constructing resource options in C. It projects the current Options JSON schema version plus stable profile and limit strings, minimum values, and override eligibility; the host still owns JSON serialization.
+Include [`include/merman_resource_contract.h`](https://github.com/Latias94/merman/blob/main/crates/merman-ffi/include/merman_resource_contract.h) when constructing resource options in C. It projects the current Options JSON schema version plus stable profile and limit strings, minimum values, and override eligibility; the host still owns JSON serialization.
 
 `api.runtime_catalog` returns the flat schema-1 catalog with package version, supported options and binding-payload schemas, named metadata IDs, transport-callable capability/operation/output/system-adapter IDs, registry facts, resource-to-operation mappings, and text-measurement providers. The native clock, time-zone, and random adapters appear only as a complete selectable set, and timing instrumentation is never exposed through binding JSON. The catalog is the source of truth for the loaded artifact; do not infer availability from Cargo feature names.
 
@@ -158,8 +160,8 @@ release them with `api.result_free`.
 
 Pass the document in `options_json.theme` to render its default appearance. Use a selector
 with `document` and `appearance` to choose a specific appearance. Graphical result metadata
-reports `theme_outcome`. See the [C example](examples/render_svg.c) for request ownership and
-the [Theme v2 guide](../../docs/rendering/custom-diagram-themes.md) for customization.
+reports `theme_outcome`. See the [C example](https://github.com/Latias94/merman/blob/main/crates/merman-ffi/examples/render_svg.c) for request ownership and
+the [Theme v2 guide](https://github.com/Latias94/merman/blob/main/docs/rendering/custom-diagram-themes.md) for customization.
 
 ## Memory-Only Fonts
 
@@ -238,8 +240,8 @@ The other stable reason is `deadline_exceeded`. Cancellation is distinct from
 `MERMAN_NATIVE_STATUS_RESOURCE_LIMIT_EXCEEDED`: resource budgets bound admitted work, while an
 operation control lets a host stop work that has become obsolete.
 
-[`examples/render_svg.c`](examples/render_svg.c) is the minimal discovery-and-render program.
-[`examples/render_svg_engine.c`](examples/render_svg_engine.c) shows one engine constructed with
+[`examples/render_svg.c`](https://github.com/Latias94/merman/blob/main/crates/merman-ffi/examples/render_svg.c) is the minimal discovery-and-render program.
+[`examples/render_svg_engine.c`](https://github.com/Latias94/merman/blob/main/crates/merman-ffi/examples/render_svg_engine.c) shows one engine constructed with
 both a host text-measurement callback and a borrowed Iconify pack.
 
 ## Ownership And Callbacks
@@ -257,7 +259,7 @@ token and is the point after which the host may release the immutable callback a
 Callback-free engines admit concurrent operations; callback-configured engines reject a competing
 operation with the typed `busy` failure.
 
-Merman provides deterministic, font-agnostic text measurement by default. A preview host can set `MermanNativeEngineConfig.text_measure` to measure with its actual display font stack. The callback is synchronous; return `handled = 0` when a request cannot be answered faithfully and Merman will use the deterministic fallback for that request. A callback must not unwind, throw, propagate SEH, call `longjmp`, or otherwise cross the ABI through a non-local exit; catch host-language failures and return `MERMAN_NATIVE_STATUS_CALLBACK_ERROR`. Cancellation does not preempt a callback: the callback must return normally before the renderer can observe the control at its next checkpoint. The operation/result-kind and request vocabulary contracts are generated in [`include/merman_text_measurement_abi.h`](include/merman_text_measurement_abi.h).
+Merman provides deterministic, font-agnostic text measurement by default. A preview host can set `MermanNativeEngineConfig.text_measure` to measure with its actual display font stack. The callback is synchronous; return `handled = 0` when a request cannot be answered faithfully and Merman will use the deterministic fallback for that request. A callback must not unwind, throw, propagate SEH, call `longjmp`, or otherwise cross the ABI through a non-local exit; catch host-language failures and return `MERMAN_NATIVE_STATUS_CALLBACK_ERROR`. Cancellation does not preempt a callback: the callback must return normally before the renderer can observe the control at its next checkpoint. The operation/result-kind and request vocabulary contracts are generated in [`include/merman_text_measurement_abi.h`](https://github.com/Latias94/merman/blob/main/crates/merman-ffi/include/merman_text_measurement_abi.h).
 
 ## Feature Selection
 

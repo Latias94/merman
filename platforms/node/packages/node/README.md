@@ -1,5 +1,7 @@
 # @mermanjs/node
 
+[![npm](https://img.shields.io/npm/v/%40mermanjs%2Fnode.svg)](https://www.npmjs.com/package/@mermanjs/node) [![Node.js >= 22](https://img.shields.io/badge/node-%3E%3D22-59636e.svg)](https://nodejs.org/) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 Native Mermaid-compatible SVG rendering for Node.js 22+ and static-site build pipelines, without
 Chromium, a browser-WASM fallback, or a postinstall binary download.
 

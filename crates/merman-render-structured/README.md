@@ -1,5 +1,7 @@
 # merman-render-structured
 
+[![Crates.io](https://img.shields.io/crates/v/merman-render-structured.svg)](https://crates.io/crates/merman-render-structured) [![Documentation](https://docs.rs/merman-render-structured/badge.svg)](https://docs.rs/merman-render-structured) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 Layout and SVG emission for structured Mermaid diagrams. The `diagram-info` feature provides typed
 layout, presentation binding, and complete Info SVG emission. `merman-render` supplies the root
 context and applies canvas and terminal output policies.

@@ -1,5 +1,7 @@
 # @mermanjs/web-analysis
 
+[![npm](https://img.shields.io/npm/v/%40mermanjs%2Fweb-analysis.svg)](https://www.npmjs.com/package/@mermanjs/web-analysis) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 Detect, validate, and analyze Mermaid source in a browser without shipping SVG rendering, ASCII
 output, or retained editor sessions.
 

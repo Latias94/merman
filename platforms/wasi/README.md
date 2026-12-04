@@ -1,5 +1,7 @@
 # Real WASI reactor hosts
 
+[![GitHub Release](https://img.shields.io/github/v/release/Latias94/merman.svg)](https://github.com/Latias94/merman/releases) [![WASI Preview 1](https://img.shields.io/badge/WASI-wasm32--wasip1-59636e.svg)](https://github.com/Latias94/merman/releases) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 This directory owns real-runtime qualification of `merman-wasi` scalar ABI v1.
 It does not build Rust, parse Mermaid, discover system fonts, or grant guest
 filesystem access. The parent build lane supplies the **same reactor bytes** to

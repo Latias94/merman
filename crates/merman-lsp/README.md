@@ -11,7 +11,7 @@ code actions, symbols, and folding. Syntax highlighting uses the canonical
 [Merman VS Code extension](https://github.com/Latias94/merman/tree/main/tools/vscode-extension#readme)
 for an integrated editor experience.
 
-This guide covers `merman-lsp 0.11.0`. Match the documentation and generated artifacts to the version installed in your project. See the [host guide](../../docs/release/PREBUILT_PRODUCTS.md) for available versions and installation channels.
+This guide covers `merman-lsp 0.11.0`. Match the documentation and generated artifacts to the version installed in your project. See the [host guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md) for available versions and installation channels.
 
 ## Install The Stdio Server
 

@@ -1,5 +1,7 @@
 # merman-core-preprocess
 
+[![Crates.io](https://img.shields.io/crates/v/merman-core-preprocess.svg)](https://crates.io/crates/merman-core-preprocess) [![Documentation](https://docs.rs/merman-core-preprocess/badge.svg)](https://docs.rs/merman-core-preprocess) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 The source-edit engine used by `merman-core`. It applies ordered UTF-8 edits with cooperative
 cancellation and maps ranges in the rewritten text back to the original byte offsets.
 

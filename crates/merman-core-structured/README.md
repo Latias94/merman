@@ -1,5 +1,7 @@
 # merman-core-structured
 
+[![Crates.io](https://img.shields.io/crates/v/merman-core-structured.svg)](https://crates.io/crates/merman-core-structured) [![Documentation](https://docs.rs/merman-core-structured/badge.svg)](https://docs.rs/merman-core-structured) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
+
 Source parsing and semantic construction for structured Mermaid diagrams. `diagram-block`
 parses grid declarations, expands bounded spaces, and builds the ordered block model.
 `diagram-cynefin` parses domain items and transitions. `diagram-event-modeling` parses events,

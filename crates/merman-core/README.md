@@ -6,7 +6,7 @@
 
 Most applications that want rendered output should use the `merman` facade instead.
 
-This guide covers `0.11.0`. Match source, generated bindings, and dependencies to the same release or source revision. See the [0.10 migration](../../docs/migrations/model-source-boundaries.md) when upgrading from `0.9.x` and the [host guide](../../docs/release/PREBUILT_PRODUCTS.md) for available versions and installation channels.
+This guide covers `0.11.0`. Match source, generated bindings, and dependencies to the same release or source revision. See the [0.10 migration](https://github.com/Latias94/merman/blob/main/docs/migrations/model-source-boundaries.md) when upgrading from `0.9.x` and the [host guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md) for available versions and installation channels.
 
 ## Source Feature Migration
 
@@ -21,7 +21,7 @@ Family-exclusive typed models and enum variants are conditional. The complete
 identity catalog still recognizes disabled families, whose strict parse returns
 `UnsupportedDiagram`. `supported_diagrams()` enumerates compiled parsers;
 `diagram_family_capabilities()` retains complete identities with actual implementation flags.
-See the [feature guide](../../docs/FEATURES.md#select-diagram-families) for custom registries,
+See the [feature guide](https://github.com/Latias94/merman/blob/main/docs/FEATURES.md#select-diagram-families) for custom registries,
 suppression, and Cargo feature-unification rules.
 
 ### Semantic Editor Capture
@@ -188,9 +188,9 @@ configuration admission, security normalization, and family validation.
 The old `Engine` and `ParseMetadata` aliases are removed. Use `MermaidEngine` and
 `PresentationMetadata` for full operations, or `SemanticParser` and `SemanticMetadata` for lean
 operations. Full custom detectors and compatibility adapters remain full-only. See the
-[source migration](../../docs/migrations/render-reuse-host-integration.md).
+[source migration](https://github.com/Latias94/merman/blob/main/docs/migrations/render-reuse-host-integration.md).
 
-Semantic JSON uses `merman_model::ManagedJson`; keep its managed owner for deep clone, equality, destruction, and output. Direct State, Block, Treemap, and Ishikawa model users must migrate to canonical document/child indices. See the [0.8.0 to 0.9.0 migration](../../docs/release/V080_TO_V090_UPGRADE_GUIDE.md#rust-models-and-json) for the original lifecycle change and the [model/source migration](../../docs/migrations/model-source-boundaries.md) for current development imports and output handoffs.
+Semantic JSON uses `merman_model::ManagedJson`; keep its managed owner for deep clone, equality, destruction, and output. Direct State, Block, Treemap, and Ishikawa model users must migrate to canonical document/child indices. See the [0.8.0 to 0.9.0 migration](https://github.com/Latias94/merman/blob/main/docs/release/V080_TO_V090_UPGRADE_GUIDE.md#rust-models-and-json) for the original lifecycle change and the [model/source migration](https://github.com/Latias94/merman/blob/main/docs/migrations/model-source-boundaries.md) for current development imports and output handoffs.
 
 Current `main` targets Mermaid `12.4.1` (published `0.11.0` targets `12.3.0`; `0.9.x` retains `12.1.0`). Use the matching source revision or published release tag for parser behavior. Family parsers are organized across `merman-core-preprocess`, `merman-core-flow`, `merman-core-graph`, `merman-core-sequence`, and `merman-core-structured` behind `merman-core`. The selected pinned upstream behavior graph is the compatibility authority.
 
