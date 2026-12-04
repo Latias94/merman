@@ -27,7 +27,7 @@ Reproducible release build recipes live in [`capabilities/artifact-profiles-v2.j
 | Capability | Meaning | Global semantic implication |
 | --- | --- | --- |
 | `svg` | Mermaid-parity SVG and layout JSON | None (facade forwards `presentation`) |
-| `native-compact` (`draw-list` in CLI/bindings) | Compact native SVG (`SvgOutputProfile::NativeCompact`) and `DrawList v1` (`flowchart`, `sequence`, `class`, `state`, `er`) | Implies `svg` |
+| `draw-list` / `native-compact` | Compact native SVG (`SvgOutputProfile::NativeCompact`) and `DrawList v1` (`flowchart`, `sequence`, `class`, `state`, `er`) | Implies `svg` (`draw-list` implies `native-compact`) |
 | `outlined-svg` | Glyph-to-path standalone SVG export (`--svg-outlines`) | Implies `svg` and `native-fonts` |
 | `png`, `jpeg`, `pdf` | Independent native image and vector PDF exports | Facade forwards `svg`; independent of `system-fonts` |
 | `analysis` | Diagnostics, validation, Markdown/MDX scanning, and semantic analysis | None |

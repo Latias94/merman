@@ -44,7 +44,7 @@ for running the separate consumer.
 ```sh
 cargo run -p merman --features png,system-fonts --example render_png -- diagram.png
 cargo run -p merman --features pdf,bundled-fonts --example render_pdf -- diagram.pdf
-cargo run -p merman --features native-compact --example export_draw_list > draw-list.json
+cargo run -p merman --features draw-list --example export_draw_list > draw-list.json
 cargo run -p merman --features ascii --example render_terminal
 cargo run -p merman --features ascii --example render_terminal -- --ascii
 ```
@@ -58,9 +58,13 @@ cargo run -p merman --features ascii --example render_terminal -- --ascii
 | [`terminal_palette.rs`](terminal_palette.rs) | Explicit palette and color selection |
 | [`render_agent_log.rs`](render_agent_log.rs) | Width-aware plain output and a structured report |
 
-DrawList supports admitted Flowchart, Sequence, Class, State, and ER diagrams. A custom painter
-shapes text using its own font stack. See [DrawList v1](../../../docs/rendering/DRAW_LIST.md)
-for replay, marker expansion, and coordinate rules.
+DrawList supports admitted Flowchart, Sequence, Class, State, and ER diagrams (including Dagre,
+Shoal, and ELK layouts on Flowchart, and Dagre, Shoal, ELK, Grid, and Layered layouts on Class,
+State, and ER). A custom painter shapes text using its own font stack; see the runnable zero-SVG
+HTML5 Canvas 2D consumer in [`platforms/web/examples/draw-list-canvas.mjs`](../../../platforms/web/examples/draw-list-canvas.mjs)
+([interactive page](../../../platforms/web/examples/draw-list-canvas.html)) and
+[DrawList v1](../../../docs/rendering/DRAW_LIST.md) for replay, marker expansion, and coordinate
+rules.
 
 ## Host Integration Recipes
 

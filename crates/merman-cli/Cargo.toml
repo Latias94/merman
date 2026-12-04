@@ -283,7 +283,7 @@ svg = [
     "merman-fs-tx/atomic",
     "merman/svg",
 ]
-draw-list = ["svg", "merman/native-compact"]
+draw-list = ["svg", "merman/draw-list"]
 native-fonts = ["svg", "merman/native-fonts"]
 bundled-fonts = ["native-fonts", "merman/bundled-fonts"]
 system-fonts = ["native-fonts", "merman/system-fonts"]

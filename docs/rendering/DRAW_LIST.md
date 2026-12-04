@@ -28,9 +28,9 @@ how unavailable formulas are handled before layout.
 
 ## Feature flags and availability
 
-- **Rust (`merman` / `merman-render`):** opt in with the `native-compact` feature plus the desired
-  `diagram-*` and `layout-*` features. `native-compact` does not implicitly select diagram families
-  or layout engines.
+- **Rust (`merman` / `merman-render`):** opt in with the `draw-list` feature on `merman` (implies
+  `native-compact` and `svg`) or `native-compact` on `merman-render`, plus the desired `diagram-*`
+  and `layout-*` features. Neither feature implicitly selects diagram families or layout engines.
 - **CLI (`merman-cli`):** enabled by default (`draw-list` feature in both `default` and
   `cli-release`). Select `--format draw-list-json` (alias `draw-list`) on single-diagram `render`.
 - **Web (`@mermanjs/web`, `@mermanjs/web-render`):** bundled; use `drawListJson` /
@@ -91,8 +91,11 @@ renderer.write_draw_list_json(
 Use `render_draw_list_with`, `render_draw_list_json_with`, `Renderer::render` with
 `RenderTarget::DrawListJson`, or `Renderer::render_prepared_draw_list_json` to pass layout
 options, a compiled Theme v2 document, a canvas override, `NativeMathFallbackPolicy`,
-`with_expand_markers(true)`, or explicit resource limits. See the runnable
-[`export_draw_list`](../../crates/merman/examples/export_draw_list.rs) example.
+`with_expand_markers(true)`, or explicit resource limits. See the runnable Rust
+[`export_draw_list`](../../crates/merman/examples/export_draw_list.rs) example and the zero-SVG
+HTML5 Canvas 2D consumer in
+[`platforms/web/examples/draw-list-canvas.mjs`](../../platforms/web/examples/draw-list-canvas.mjs)
+([interactive page](../../platforms/web/examples/draw-list-canvas.html)).
 
 ### CLI
 
