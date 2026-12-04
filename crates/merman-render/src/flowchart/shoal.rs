@@ -448,7 +448,7 @@ fn measure(
         inherit_crossed_group_direction: true,
         nodes: work.try_vec_with_capacity(view.nodes.len())?,
         groups: Vec::new(),
-        edges: Vec::new(),
+        edges: work.try_vec_with_capacity(view.edges.len())?,
     };
     let mut endpoints =
         work.try_hash_map(work.checked_add(view.nodes.len(), view.subgraphs.len())?)?;
@@ -465,7 +465,7 @@ fn measure(
         nodes: work.try_vec_with_capacity(view.nodes.len())?,
         profiles: work.try_vec_with_capacity(view.nodes.len())?,
         groups: groups.declarations,
-        edge_keys: Vec::new(),
+        edge_keys: work.try_vec_with_capacity(view.edges.len())?,
         rank_constraints: Vec::new(),
         flow_relative_nodes: Vec::new(),
         edge_shaft_widths: Vec::new(),
@@ -493,11 +493,9 @@ fn measure(
                 message: format!("Duplicate Shoal Flowchart node `{}`", node.id),
             });
         }
-        super::validate_flowchart_node_asset_dimensions(node)?;
+        let shape = merman_render_flow::node_geometry::validated_flowchart_node_shape(node)?;
         let parent = groups.parents.get(node.id.as_str()).copied();
         let dir = parent.map_or(direction, |group| groups.directions[group as usize]);
-        let shape =
-            super::resolve_flowchart_shape(node.layout_shape.as_deref().unwrap_or("squareRect"))?;
         let measured = measurement.shoal_node(
             node,
             FlowchartSvgLabelOwner::Node(ordinal),
@@ -516,8 +514,9 @@ fn measure(
         let profile = if shape == super::FlowchartShape::Diamond {
             flow_contour::decision(layout_node.width, layout_node.height)
         } else {
-            flow_contour::from_paint_metrics(
+            flow_contour::from_resolved_paint_metrics(
                 node,
+                shape,
                 &layout_node,
                 measurement.settings.node_padding,
                 look_is_neo,
@@ -709,14 +708,36 @@ impl FlowchartBindings {
             return Ok(());
         }
         let spacing = merman_layout_shoal::Spacing::default();
-        let mut pairs = FxHashMap::<[usize; 2], BundleDemand>::default();
         work.charge_adapter(graph.edges.len())?;
-        pairs
-            .try_reserve(graph.edges.len())
-            .map_err(|_| work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
+        let node_count = graph.nodes.len();
+        // A parallel bundle needs at least three edges between the same nodes.
+        // Prove its absence using dense incident counts before building pair demands.
+        if !has_wide_shaft && !faces.iter().flatten().any(|face| face.stadium) {
+            let mut degrees = work.try_filled(node_count, 0_u8)?;
+            let mut may_bundle = false;
+            for (ordinal, edge) in graph.edges.iter().enumerate() {
+                if ordinal.is_multiple_of(128) {
+                    work.charge_adapter(0)?;
+                }
+                if let (Endpoint::Node(a), Endpoint::Node(b)) = (edge.source, edge.target)
+                    && a != b
+                    && graph.nodes[a as usize].parent == graph.nodes[b as usize].parent
+                {
+                    for id in [a, b] {
+                        let degree = &mut degrees[id as usize];
+                        *degree = degree.saturating_add(1);
+                    }
+                    may_bundle |= degrees[a as usize] >= 3 && degrees[b as usize] >= 3;
+                }
+            }
+            if !may_bundle {
+                return Ok(());
+            }
+        }
+        let mut pairs: FxHashMap<[usize; 2], BundleDemand> =
+            work.try_hash_map(graph.edges.len())?;
         let mut has_bundle = false;
         let mut stadium_ports = Vec::new();
-        let node_count = graph.nodes.len();
         let endpoint_index = |endpoint| match endpoint {
             Endpoint::Node(id) => id as usize,
             Endpoint::Group(id) => node_count + id as usize,

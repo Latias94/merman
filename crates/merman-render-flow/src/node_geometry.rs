@@ -26,7 +26,7 @@ pub(crate) use label::{
 pub use label::{flowchart_node_label_min_width, flowchart_node_svg_width_mode};
 pub use validation::{
     resolve_flowchart_shape, validate_flowchart_model_shapes,
-    validate_flowchart_node_asset_dimensions,
+    validate_flowchart_node_asset_dimensions, validated_flowchart_node_shape,
 };
 
 /// The painted bar before Mermaid adds padding to its layout dimensions.

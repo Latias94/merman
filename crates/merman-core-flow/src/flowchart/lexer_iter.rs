@@ -43,6 +43,13 @@ impl<'input> Lexer<'input> {
         if self.pos >= self.input.len() {
             return None;
         }
+        #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+        if self.at_statement_start
+            && !self.allow_header_direction
+            && let Some(token) = self.lex_plain_arrow_statement()
+        {
+            return Some(Ok(token));
+        }
 
         if let Some(token) = self.lex_whole_line_direction() {
             return Some(token);

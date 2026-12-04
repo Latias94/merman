@@ -683,6 +683,12 @@ impl<'a> FlowchartLayoutCascade<'a> {
         mut observe: impl FnMut(&ParsedStyleDeclaration<'_>),
         mut charge: impl FnMut(usize) -> Result<(), E>,
     ) -> Result<(FlowchartTextStyleResolution<'b>, [Option<f64>; 2]), E> {
+        if self.winners.is_empty() {
+            return Ok((
+                FlowchartTextStyleResolution::borrowed(base),
+                self.rectangle_size(),
+            ));
+        }
         let mut resolver = FlowchartTextStyleResolver::new(base);
         for (declaration, provenance) in self.winners.values() {
             charge(1 + declaration.source_value().len().div_ceil(64))?;

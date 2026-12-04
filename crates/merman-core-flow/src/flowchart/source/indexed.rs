@@ -124,6 +124,7 @@ impl FlowchartSemanticSource<'_> {
             source: &source,
             arena: &mut graph.text,
             static_refs: FxHashMap::default(),
+            recent_static_ref: None,
             control,
         };
         graph.direction = Some(text.capture(direction.as_deref().unwrap_or("TB")));
@@ -366,6 +367,7 @@ struct IndexedText<'a> {
     source: &'a str,
     arena: &'a mut TextArena,
     static_refs: FxHashMap<&'static str, TextRef>,
+    recent_static_ref: Option<(&'static str, TextRef)>,
     control: &'a OperationControl,
 }
 
@@ -375,10 +377,17 @@ impl IndexedText<'_> {
     }
 
     fn static_text(&mut self, text: &'static str) -> TextRef {
-        *self
+        if let Some((previous, reference)) = self.recent_static_ref
+            && previous == text
+        {
+            return reference;
+        }
+        let reference = *self
             .static_refs
             .entry(text)
-            .or_insert_with(|| self.arena.push(text))
+            .or_insert_with(|| self.arena.push(text));
+        self.recent_static_ref = Some((text, reference));
+        reference
     }
 
     fn optional(&mut self, text: Option<&str>) -> Option<TextRef> {
@@ -417,11 +426,18 @@ impl IndexedText<'_> {
         config: &MermaidConfig,
         preserve_svg_text: bool,
     ) -> OperationControlResult<IndexedFlowNode> {
+        let id = self.capture(&node.id);
         let raw = node.label.as_deref().unwrap_or(&node.id);
         let authored = authored_text(self.source, raw, node.label_span);
         let (label, label_sources) = if let Some(plain) = unchanged_label(authored, config) {
             (
-                Some(self.capture(strip_label_quotes(plain))),
+                Some(
+                    if node.label.is_none() && strip_label_quotes(plain) == raw {
+                        id
+                    } else {
+                        self.capture(strip_label_quotes(plain))
+                    },
+                ),
                 IndexedFlowLabelSources::default(),
             )
         } else {
@@ -446,7 +462,7 @@ impl IndexedText<'_> {
             shape => self.capture(shape),
         };
         Ok(IndexedFlowNode {
-            id: self.capture(&node.id),
+            id,
             provenance: node.provenance,
             label,
             label_type: Some(flow_kind(&node.label_type)),

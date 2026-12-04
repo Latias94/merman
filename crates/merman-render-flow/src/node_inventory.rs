@@ -573,6 +573,22 @@ impl FlowchartPreparedNodes {
         let mut terminals = FxHashMap::default();
         let mut admitted_nodes = FxHashSet::default();
         let mut shape_geometries = Vec::new();
+        let node_count = input.layout_nodes_by_id.len();
+        let allocation_error = |_| Error::LayoutAllocationFailed {
+            backend: "Flowchart node inventory",
+        };
+        if prepare_paint {
+            terminals
+                .try_reserve(node_count)
+                .map_err(allocation_error)?;
+        } else {
+            admitted_nodes
+                .try_reserve(node_count)
+                .map_err(allocation_error)?;
+        }
+        if shape_measurer.is_some() {
+            crate::shape_geometry::reserve_geometry(&mut shape_geometries, node_count)?;
+        }
         // Any typography missing from the label sidecar still reserves retained bytes.
         // Hold those reservations through cluster admission on both paths.
         let mut layout_typography = Vec::new();
@@ -647,38 +663,37 @@ impl FlowchartPreparedNodes {
             )?;
             let include_default_class = !render_context.is_subgraph_collapsed(id_text);
             let (classes, styles) = source_styles;
-            let source_text_style = match svg_labels
-                .node_owner(id_text, swimlane)
-                .and_then(|owner| svg_labels.node_source_style(owner))
-            {
-                Some(style) => std::borrow::Cow::Borrowed(style),
-                None => {
-                    let parent =
-                        structural.apply_to_parent(std::borrow::Cow::Borrowed(source_base));
-                    let cascade = layout_styles.prepare(
-                        class_defs.source(),
-                        classes,
-                        styles,
-                        include_default_class,
-                        |units| work.charge(units).map_err(Into::into),
-                    )?;
-                    let mut style = cascade
-                        .resolve(
-                            parent.as_ref(),
-                            |_| {},
+            let label_owner = svg_labels.node_owner(id_text, swimlane);
+            let source_text_style =
+                match label_owner.and_then(|owner| svg_labels.node_source_style(owner)) {
+                    Some(style) => std::borrow::Cow::Borrowed(style),
+                    None => {
+                        let parent =
+                            structural.apply_to_parent(std::borrow::Cow::Borrowed(source_base));
+                        let cascade = layout_styles.prepare(
+                            class_defs.source(),
+                            classes,
+                            styles,
+                            include_default_class,
                             |units| work.charge(units).map_err(Into::into),
-                        )?
-                        .0
-                        .style;
-                    structural.apply_to_content(&mut style);
-                    std::borrow::Cow::Owned(std::sync::Arc::new(
-                        FlowchartNodeSourceTypography::prepare(
-                            std::borrow::Cow::Owned(style.into_owned()),
-                            Some(work),
-                        )?,
-                    ))
-                }
-            };
+                        )?;
+                        let mut style = cascade
+                            .resolve(
+                                parent.as_ref(),
+                                |_| {},
+                                |units| work.charge(units).map_err(Into::into),
+                            )?
+                            .0
+                            .style;
+                        structural.apply_to_content(&mut style);
+                        std::borrow::Cow::Owned(std::sync::Arc::new(
+                            FlowchartNodeSourceTypography::prepare(
+                                std::borrow::Cow::Owned(style.into_owned()),
+                                Some(work),
+                            )?,
+                        ))
+                    }
+                };
             let geometry = shape_measurer.and_then(|measurer| {
                 let NodeGeometry::Flowchart(node) = input.layout_nodes_by_id[id_text] else {
                     return None;
@@ -754,12 +769,18 @@ impl FlowchartPreparedNodes {
                 let icon = authored
                     .and_then(|node| node.icon.as_deref())
                     .is_some_and(|name| !name.trim().is_empty());
-                let rectangle = crate::node_geometry::FlowchartRectangleGeometry::from_sidecar(
-                    svg_labels, id_text, false,
-                )
-                .unwrap_or_else(|| {
-                    crate::node_geometry::FlowchartRectangleGeometry::from_layout_node(node)
-                });
+                use crate::node_geometry::{
+                    FlowchartRectangleGeometry, PreparedFlowchartNodeGeometry,
+                };
+                let prepared = if swimlane {
+                    svg_labels.node_geometry(id_text, false)
+                } else {
+                    label_owner.and_then(|owner| svg_labels.node_geometry_for_owner(owner))
+                };
+                let rectangle = match prepared {
+                    Some(PreparedFlowchartNodeGeometry::Rectangle(rectangle)) => rectangle,
+                    _ => FlowchartRectangleGeometry::from_layout_node(node),
+                };
                 let local = LocalShapeInput {
                     shape,
                     node,
@@ -779,9 +800,10 @@ impl FlowchartPreparedNodes {
                     }),
                     asset_present: icon,
                     asset_label_on_top: authored.and_then(|node| node.pos.as_deref()) == Some("t"),
-                    image: crate::node_geometry::flowchart_image_square_geometry(
-                        svg_labels, id_text, false,
-                    ),
+                    image: match prepared {
+                        Some(PreparedFlowchartNodeGeometry::ImageSquare(image)) => Some(image),
+                        _ => None,
+                    },
                     agentflow: model.keyword == "agentflow-beta",
                 };
                 if let Some(geometry) = crate::preparation::prepare_local_shape(local, work)? {

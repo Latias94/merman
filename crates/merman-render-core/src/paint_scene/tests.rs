@@ -989,14 +989,7 @@ fn compact_scene_admits_exact_bytes_and_keeps_the_first_terminal() {
                 .unwrap(),
             control.clone(),
         );
-        let mut writer = SceneSvgWriter {
-            out: BoundedSvgOutput::new(&short_meter),
-            meter: &short_meter,
-            scope: scope(),
-            marker_count: scene.markers.len(),
-            elements: 0,
-            cached_font_families: None,
-        };
+        let mut writer = SceneSvgWriter::new(scope(), &short_meter, scene.markers.len());
         writer.out.observe_operation().unwrap();
         let Err(Error::ResourceLimitExceeded(first)) =
             writer.root(scene, SceneEdgeLayers::default())
@@ -1526,14 +1519,7 @@ fn compact_scene_observes_cancellation_before_validation_and_inside_a_path() {
 
     let control = OperationControl::new();
     let meter = OperationWorkMeter::new_with_control(policy, control.clone());
-    let mut writer = SceneSvgWriter {
-        out: BoundedSvgOutput::new(&meter),
-        meter: &meter,
-        scope: scope(),
-        marker_count: 0,
-        elements: 0,
-        cached_font_families: None,
-    };
+    let mut writer = SceneSvgWriter::new(scope(), &meter, 0);
     writer.emit(format_args!("<svg>")).unwrap();
     let mut commands = [ScenePathCommand::LineTo([1.0, 1.0]); 130];
     commands[0] = ScenePathCommand::MoveTo([0.0, 0.0]);

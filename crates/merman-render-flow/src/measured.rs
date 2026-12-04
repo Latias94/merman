@@ -116,6 +116,8 @@ pub struct FlowchartMeasurement<'a> {
     shoal_svg_node_wrapping: bool,
     #[cfg(feature = "layout-shoal")]
     math_theme_ordinals: std::cell::OnceCell<rustc_hash::FxHashMap<&'a str, usize>>,
+    #[cfg(feature = "layout-shoal")]
+    shoal_label_minimum: std::cell::OnceCell<LabelMinimum>,
     pub settings: Arc<FlowchartLayoutSettings>,
 }
 
@@ -168,6 +170,8 @@ impl<'a> FlowchartMeasurement<'a> {
             shoal_svg_node_wrapping: false,
             #[cfg(feature = "layout-shoal")]
             math_theme_ordinals: Default::default(),
+            #[cfg(feature = "layout-shoal")]
+            shoal_label_minimum: Default::default(),
             settings,
         }
     }
@@ -506,7 +510,10 @@ impl<'a> FlowchartMeasurement<'a> {
         );
         let native = theme.native.is_some();
         let agentflow = self.model.keyword == "agentflow-beta";
-        let minimum = LabelMinimum::shoal_flowchart(self.effective_config, native, agentflow);
+        let minimum = self
+            .shoal_label_minimum
+            .get_or_init(|| LabelMinimum::shoal_flowchart(self.effective_config, true, agentflow))
+            .with_native_decision(native);
         let mut radii = RectangleRadiusSources::default();
         let mut measured = self.node_with_style_observer(
             node,
@@ -536,6 +543,7 @@ impl<'a> FlowchartMeasurement<'a> {
                 measured.label.height,
                 self.settings.node_padding,
             );
+            validate_measured_node_dimensions(&node.id, measured.width, measured.height)?;
         } else if native
             && agentflow
             && shape == FlowchartShape::LeanRight
@@ -549,8 +557,8 @@ impl<'a> FlowchartMeasurement<'a> {
             let extra = self.settings.node_padding.max(0.0);
             measured.width += extra;
             measured.height += extra;
+            validate_measured_node_dimensions(&node.id, measured.width, measured.height)?;
         }
-        validate_measured_node_dimensions(&node.id, measured.width, measured.height)?;
         Ok(ShoalMeasuredNode {
             node: measured,
             rectangle_radii,

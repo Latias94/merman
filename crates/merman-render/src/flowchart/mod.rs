@@ -54,9 +54,7 @@ pub(crate) use merman_render_flow::node_geometry::flowchart_node_label_min_width
 #[cfg(any(feature = "layout-shoal", all(test, feature = "diagram-flowchart")))]
 pub(crate) use merman_render_flow::node_geometry::flowchart_node_render_dimensions;
 #[cfg(feature = "layout-shoal")]
-pub(crate) use merman_render_flow::node_geometry::{
-    resolve_flowchart_shape, validate_flowchart_node_asset_dimensions,
-};
+pub(crate) use merman_render_flow::node_geometry::resolve_flowchart_shape;
 #[cfg(feature = "layout-shoal")]
 pub(crate) use merman_render_flow::shapes::FlowchartShape;
 #[cfg(all(

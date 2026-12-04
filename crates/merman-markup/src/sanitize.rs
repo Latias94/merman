@@ -968,11 +968,18 @@ pub fn borrow_unchanged_sanitized_text<'a>(
     text: &'a str,
     config: &MermaidConfig,
 ) -> Option<&'a str> {
-    let unchanged = match label_prepass(config, false) {
-        LabelPrepass::Identity | LabelPrepass::RemoveScript => !text.contains('<'),
-        LabelPrepass::EscapeHtml => !text.contains(['<', '>', '=']),
-    };
-    unchanged.then_some(text)
+    // Every policy preserves text without these characters. Resolve the policy
+    // only when escaping can differ from the identity or script-removal paths.
+    match text
+        .bytes()
+        .position(|byte| matches!(byte, b'<' | b'>' | b'='))
+    {
+        None => Some(text),
+        Some(index) if text.as_bytes()[index] == b'<' => None,
+        Some(index) => (!matches!(label_prepass(config, false), LabelPrepass::EscapeHtml)
+            && !text.as_bytes()[index + 1..].contains(&b'<'))
+        .then_some(text),
+    }
 }
 
 pub fn sanitize_text(text: &str, config: &MermaidConfig) -> String {

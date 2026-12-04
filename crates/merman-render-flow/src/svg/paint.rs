@@ -389,7 +389,9 @@ pub(super) fn charged_edge_route_request<'a>(
         origin_y: offsets.origin_y,
         trace_enabled: false,
     };
-    if let Some(layout_edge) = ctx.layout_edge(edge.key) {
+    if !ctx.layout.route_contract.is_canonical_axis()
+        && let Some(layout_edge) = ctx.layout_edge(edge.key)
+    {
         charge_route_request_points(
             ctx.layout.route_contract,
             layout_edge.points().len(),

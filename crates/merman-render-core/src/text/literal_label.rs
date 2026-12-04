@@ -69,6 +69,9 @@ fn normalize_flowchart_svg_line_breaks(input: &str) -> Cow<'_, str> {
 /// `<span class="a b">` is therefore one source word, while an entity-authored
 /// `&lt;span class="a b"&gt;` keeps the ordinary whitespace boundaries it had in the source.
 pub fn flowchart_non_markdown_svg_source_word_lines(label: &str) -> Vec<Vec<String>> {
+    if !label.is_empty() && label.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        return vec![vec![label.to_owned()]];
+    }
     let normalized = if label.contains("\r\n") {
         Cow::Owned(label.replace("\r\n", "\n"))
     } else {
@@ -140,7 +143,7 @@ pub enum FlowchartSvgWidthMode {
 #[derive(Debug, Clone)]
 pub struct FlowchartSvgLabelSource {
     source_lines: Vec<Vec<String>>,
-    plain_text: String,
+    plain_text: Option<String>,
 }
 
 /// Heap storage held by the SVG word rows after their producer returns.
@@ -208,7 +211,9 @@ fn authored_entity_len(text: &str) -> Option<usize> {
 impl FlowchartSvgLabelSource {
     pub fn new(source: &str) -> Self {
         let source_lines = flowchart_non_markdown_svg_source_word_lines(source);
-        let plain_text = flowchart_source_plain_projection(&source_lines);
+        let literal_word = matches!(source_lines.as_slice(), [row]
+            if matches!(row.as_slice(), [word] if !word.as_bytes().contains(&b'&')));
+        let plain_text = (!literal_word).then(|| flowchart_source_plain_projection(&source_lines));
         Self {
             source_lines,
             plain_text,
@@ -216,13 +221,15 @@ impl FlowchartSvgLabelSource {
     }
 
     pub fn plain_text(&self) -> &str {
-        &self.plain_text
+        self.plain_text
+            .as_deref()
+            .unwrap_or_else(|| &self.source_lines[0][0])
     }
 
     #[doc(hidden)]
     pub fn retained_heap_bytes(&self) -> usize {
         flowchart_svg_label_rows_heap_bytes(&self.source_lines)
-            .saturating_add(self.plain_text.capacity())
+            .saturating_add(self.plain_text.as_ref().map_or(0, String::capacity))
     }
 
     pub fn wrapped_lines(
@@ -257,27 +264,24 @@ impl FlowchartSvgLabelSource {
             return self.source_lines.clone();
         };
 
+        use super::svg_word_wrap::{SvgWrappedLine, wrap_svg_line_uax14};
         let mut wrapped = Vec::new();
         for row in &self.source_lines {
             if measurer.cancellation_requested() {
                 return Vec::new();
             }
             let visible = flowchart_svg_source_word_lines_plain_text(std::slice::from_ref(row));
-            let Some(lines) =
-                super::svg_word_wrap::wrap_svg_line_uax14(measurer, style, &visible, limit)
-            else {
-                return Vec::new();
-            };
-            if matches!(&lines[..], [line] if line == visible.as_ref()) {
-                wrapped.push(row.clone());
-            } else {
-                // The source-word writer and metrics both decode their payload once. Protect
-                // literal entity spellings when handing them a line of already decoded text.
-                wrapped.extend(
-                    lines
-                        .into_iter()
-                        .map(|line| vec![line.replace('&', "&amp;")]),
-                );
+            match wrap_svg_line_uax14(measurer, style, &visible, limit) {
+                None => return Vec::new(),
+                Some(SvgWrappedLine::Unchanged) => wrapped.push(row.clone()),
+                Some(SvgWrappedLine::Split(lines)) => {
+                    // The source-word writer and metrics both decode once.
+                    wrapped.extend(
+                        lines
+                            .into_iter()
+                            .map(|line| vec![line.replace('&', "&amp;")]),
+                    );
+                }
             }
         }
         if measurer.cancellation_requested() {
@@ -318,7 +322,7 @@ impl FlowchartSvgLabelSource {
                 line_count: 0,
             };
         }
-        if trim_html_collapsible_ascii_whitespace(&self.plain_text).is_empty() {
+        if trim_html_collapsible_ascii_whitespace(self.plain_text()).is_empty() {
             return crate::text::TextMetrics {
                 width: 0.0,
                 height: 0.0,

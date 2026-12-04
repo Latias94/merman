@@ -446,6 +446,19 @@ fn node_render_dimensions(
     padding: f64,
     look_is_neo: bool,
 ) -> (f64, f64) {
+    let shape = layout_shape.unwrap_or("squareRect");
+    let resolved_shape = resolve_flowchart_shape(shape)
+        .unwrap_or_else(|error| panic!("unvalidated Flowchart shape reached layout: {error}"));
+    node_render_dimensions_resolved(shape, resolved_shape, metrics, padding, look_is_neo)
+}
+
+fn node_render_dimensions_resolved(
+    shape: &str,
+    resolved_shape: FlowchartShape,
+    metrics: TextMetrics,
+    padding: f64,
+    look_is_neo: bool,
+) -> (f64, f64) {
     // This function mirrors pinned Mermaid node shape sizing rules at the "rendering-elements"
     // layer, but uses our headless `TextMeasurer` metrics instead of DOM `getBBox()`.
     //
@@ -458,9 +471,13 @@ fn node_render_dimensions(
     let text_h = metrics.height.max(0.0);
     let p = padding.max(0.0);
 
-    let shape = layout_shape.unwrap_or("squareRect");
-    let resolved_shape = resolve_flowchart_shape(shape)
-        .unwrap_or_else(|error| panic!("unvalidated Flowchart shape reached layout: {error}"));
+    if resolved_shape == FlowchartShape::Process {
+        return if look_is_neo {
+            (text_w + 32.0, text_h + 24.0)
+        } else {
+            (text_w + 4.0 * p, text_h + 2.0 * p)
+        };
+    }
     if let FlowchartShape::Bpmn(shape) = resolved_shape {
         let geometry = shape.geometry(
             kurbo::Size::new(metrics.width, metrics.height),
@@ -609,14 +626,6 @@ fn node_render_dimensions(
         // Flowchart v2 anchor ignores its label and uses a fixed 1px source radius.
         "anchor" => (2.0, 2.0),
 
-        // Default flowchart process node.
-        "squareRect" | "rect" | "proc" | "process" | "rectangle" => {
-            if look_is_neo {
-                (text_w + 32.0, text_h + 24.0)
-            } else {
-                (text_w + 4.0 * p, text_h + 2.0 * p)
-            }
-        }
         "data-store" | "datastore" => (text_w + 4.0 * p, text_h + 2.0 * p),
 
         // Mermaid uses a few aliases for the same rounded-rectangle shape across layers.
@@ -1579,7 +1588,8 @@ fn node_layout_dimensions(
         );
     }
 
-    let (render_w, render_h) = node_render_dimensions(Some(shape), metrics, padding, look_is_neo);
+    let (render_w, render_h) =
+        node_render_dimensions_resolved(shape, resolved_shape, metrics, padding, look_is_neo);
 
     // Mermaid flowchart-v2 renders nodes using the "rendering-elements" layer:
     // 1) it generates SVG paths (roughjs-based even for non-handDrawn look),

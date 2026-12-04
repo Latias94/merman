@@ -122,6 +122,10 @@ impl<T> FlowchartSvgLabelRoleSlots<T> {
         if index >= *last_index {
             return (index == *last_index).then_some(last_value);
         }
+        if *last_index == self.entries.len() - 1 {
+            // These entries are strictly ordered, so a full prefix has no holes.
+            return Some(&self.entries[index].1);
+        }
         self.entries
             .binary_search_by_key(&index, |(entry_index, _)| *entry_index)
             .ok()
@@ -1015,9 +1019,14 @@ impl FlowchartSvgLabelSidecar {
         node_id: &str,
         swimlane: bool,
     ) -> Option<PreparedFlowchartNodeGeometry> {
-        self.node_geometry
-            .get(self.node_owner(node_id, swimlane)?)
-            .copied()
+        self.node_geometry_for_owner(self.node_owner(node_id, swimlane)?)
+    }
+
+    pub(crate) fn node_geometry_for_owner(
+        &self,
+        owner: FlowchartSvgLabelOwner,
+    ) -> Option<PreparedFlowchartNodeGeometry> {
+        self.node_geometry.get(owner).copied()
     }
 
     #[cfg(any(test, feature = "test-support"))]

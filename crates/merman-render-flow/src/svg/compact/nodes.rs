@@ -106,6 +106,7 @@ pub(super) struct PreparedNodes<'a> {
     extents: Option<NodeExtents>,
     fill: Option<(&'a str, SceneColor)>,
     stroke: Option<(&'a str, SceneColor)>,
+    compatibility_width: Option<f64>,
 }
 
 fn cached_color<'a>(
@@ -195,6 +196,7 @@ impl<'a> PreparedNodes<'a> {
             extents: None,
             fill: None,
             stroke: None,
+            compatibility_width: None,
         })
     }
 
@@ -212,7 +214,7 @@ impl<'a> PreparedNodes<'a> {
     {
         let meter = ctx.work_meter;
         meter.checkpoint(OperationPhase::Emit)?;
-        let (shape, shape_name, label, label_type) = admit_node(ctx, id, has_interaction)?;
+        let (shape, shape_name, label, label_type, math) = admit_node(ctx, id, has_interaction)?;
         let geometry_slot = match &self.by_id {
             Some(slots) => *slots
                 .get(id)
@@ -242,7 +244,6 @@ impl<'a> PreparedNodes<'a> {
             return Err(unsupported(meter, "flowchart-node-geometry"));
         }
 
-        let math = contains_delimited_math(label);
         let owner = ctx
             .svg_label_sidecar
             .and_then(|sidecar| sidecar.node_owner(id, false));
@@ -309,8 +310,13 @@ impl<'a> PreparedNodes<'a> {
         )?;
         let width = if compatibility.is_native() {
             f64::from(terminal.selection.stroke_width)
+        } else if let Some(width) = self.compatibility_width {
+            admit_token(&compatibility.stroke_width, meter)?;
+            width
         } else {
-            css_width(&compatibility.stroke_width, meter)?
+            let width = css_width(&compatibility.stroke_width, meter)?;
+            self.compatibility_width = Some(width);
+            width
         };
         let outline = SceneStroke::new(border, width);
         let mut surface = ScenePaint {
@@ -705,7 +711,7 @@ fn admit_node<'a>(
     ctx: &FlowchartRenderCtx<'a>,
     id: &str,
     has_interaction: bool,
-) -> Result<(FlowchartShape, &'a str, &'a str, &'a str)> {
+) -> Result<(FlowchartShape, &'a str, &'a str, &'a str, bool)> {
     let meter = ctx.work_meter;
     let rejected = || unsupported(meter, "flowchart-node-shape-style-or-interaction");
     let (shape_name, label, kind, classes, styles): (_, _, _, &[_], &[_]) =
@@ -775,7 +781,7 @@ fn admit_node<'a>(
     {
         return Err(unsupported(meter, "flowchart-literal-label"));
     }
-    Ok((shape, shape_name, label, label_type))
+    Ok((shape, shape_name, label, label_type, math))
 }
 
 #[cfg(feature = "layout-shoal")]
