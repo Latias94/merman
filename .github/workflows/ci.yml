@@ -625,6 +625,18 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.100.0
 
+      - name: Prune non-pinned Rust toolchains for deterministic cache keys
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for tc in $(rustup toolchain list | awk '{print $1}'); do
+            case "$tc" in
+              1.100.0*) ;;
+              *) rustup toolchain uninstall "$tc" ;;
+            esac
+          done
+
       - name: Install cargo-nextest
         uses: taiki-e/install-action@v2.90.13
         with:
@@ -1057,13 +1069,20 @@ jobs:
         run: target/release/xtask compare-all-svgs --check-dom --dom-modes structure,parity,parity-root --dom-decimals 3 --diagnostic-browser-text-layout --report-root
       - name: Install root viewport oracle dependencies
         run: npm ci --prefix playground/tests
-      - name: Cache Playwright Chromium browser
-        uses: actions/cache@v6.1.0
+      - name: Restore Playwright Chromium browser cache
+        id: playwright-cache
+        uses: actions/cache/restore@v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-${{ runner.os }}-${{ hashFiles('playground/tests/package-lock.json') }}
       - name: Install Chromium for root viewport oracle
         run: npm run install:browser:chromium --prefix playground/tests
+      - name: Save Playwright Chromium browser cache on main
+        if: github.ref == 'refs/heads/main' && steps.playwright-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('playground/tests/package-lock.json') }}
       - name: Audit rendered SVG root viewports in Chromium
         run: |
           npm run oracle:root-viewport --prefix playground/tests -- \
@@ -1120,10 +1139,12 @@ jobs:
 
       - name: Rust cache for real Node candidates
         if: matrix.candidate == 'node-wasm'
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: ci-node-wasm
           cache-targets: true
+          cache-workspace-crates: false
+          cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: false
 
@@ -1133,9 +1154,10 @@ jobs:
         with:
           tool: wasm-pack@0.15.1
 
-      - name: Cache Cargo registry for Node N-API container
+      - name: Restore Cargo registry cache for Node N-API container
+        id: node-napi-cargo-cache
         if: matrix.candidate == 'napi'
-        uses: actions/cache@v6.1.0
+        uses: actions/cache/restore@v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -1217,6 +1239,16 @@ jobs:
               npm install --ignore-scripts --no-audit --no-fund "$artifact_dir"/*.tgz >/dev/null
               node /work/platforms/node/scripts/smoke-installed-package.mjs --project "$smoke_root" --version "$version" --target linux-x64-gnu
             '
+
+      - name: Save Cargo registry cache for Node N-API container on main
+        if: matrix.candidate == 'napi' && github.ref == 'refs/heads/main' && steps.node-napi-cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: node-napi-cargo-registry-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
 
   typst-package:
     name: typst-package
@@ -1459,10 +1491,12 @@ jobs:
           targets: aarch64-linux-android
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: ci-platform-bindings
           cache-targets: true
+          cache-workspace-crates: false
+          cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: false
 
@@ -1471,7 +1505,7 @@ jobs:
         with:
           flutter-version: "3.47.9"
           channel: stable
-          cache: true
+          cache: false
 
       - name: Verify platform bindings
         run: python3 scripts/verify-platform-bindings.py

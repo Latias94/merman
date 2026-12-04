@@ -159,7 +159,13 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-targets: false
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
+          cache-on-failure: false
 
       - name: Build wheel
         run: python scripts/build-python-uniffi-wheel.py --expected-target "$WHEEL_TARGET"
@@ -271,7 +277,13 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-targets: false
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
+          cache-on-failure: false
 
       - name: Build wheel at the declared baseline
         run: python scripts/build-python-uniffi-wheel.py --expected-target "$WHEEL_TARGET"
