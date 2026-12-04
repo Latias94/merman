@@ -378,7 +378,11 @@ pub struct LayoutAdaptationObservation {
 impl Eq for LayoutAdaptationObservation {}
 
 impl LayoutAdaptationObservation {
-    #[cfg(any(feature = "diagram-kanban", feature = "layout-shoal"))]
+    #[cfg(any(
+        feature = "diagram-kanban",
+        feature = "layout-shoal",
+        feature = "native-compact"
+    ))]
     #[allow(dead_code, reason = "Only width-adapting families build this.")]
     pub(crate) fn fit_width(requested_width: f64, actual_width: f64) -> Self {
         debug_assert!(requested_width.is_finite() && requested_width > 0.0);
