@@ -678,7 +678,7 @@ fn admit_node<'a>(
     if classes
         .iter()
         .any(|class| !has_interaction || class != "clickable")
-        || !(matches!(label_type, "text" | "markdown") || math && label_type == "string")
+        || !matches!(label_type, "text" | "string" | "markdown")
     {
         return Err(rejected());
     }

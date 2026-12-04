@@ -108,7 +108,11 @@ fn marker_expansion_preserves_default_v1_bytes_and_matches_prepared_source() {
     feature = "diagram-sequence",
     all(
         feature = "diagram-flowchart",
-        any(feature = "layout-dagre", feature = "layout-shoal")
+        any(
+            feature = "layout-dagre",
+            feature = "layout-shoal",
+            feature = "layout-elk"
+        )
     )
 ))]
 mod scene {
@@ -237,6 +241,51 @@ A --> B"#,
                 .flatten()
                 .any(|layer| layer.end_marker.is_some())
         );
+    }
+
+    #[cfg(all(feature = "diagram-flowchart", feature = "layout-elk"))]
+    #[test]
+    fn elk_replays_rounded_edges_and_expanded_markers() {
+        let source = "---\nconfig:\n  layout: elk\n  look: classic\n  htmlLabels: false\n  elk:\n    lineHops: false\n  flowchart:\n    htmlLabels: false\n    curve: rounded\n---\nflowchart LR\nA[Input] -->|Route| B[Output]";
+        let draw = compare_compact(source, "flowchart");
+        assert!(!draw.markers().is_empty());
+
+        let renderer = Renderer::new();
+        let request = DrawListRequest::from(themed()).with_expand_markers(true);
+        let expanded = renderer
+            .render_draw_list_with(source, request, OperationControl::new())
+            .unwrap();
+        assert!(expanded.markers().is_empty());
+        assert!(
+            expanded
+                .groups()
+                .iter()
+                .flat_map(|group| &group.items)
+                .any(|item| match item {
+                    DrawItem::Text(text) => text.text == "Route",
+                    DrawItem::TextRuns(runs) => runs.runs.iter().any(|run| run.text == "Route"),
+                    _ => false,
+                })
+        );
+    }
+
+    #[cfg(all(feature = "diagram-flowchart", feature = "layout-dagre"))]
+    #[test]
+    fn flowchart_admits_double_quoted_string_node_labels() {
+        let source = flowchart(
+            "dagre",
+            "flowchart LR\nA[\"Quoted Start\"] --> B{\"Converged?\"}\nB -->|Yes| C[(\"Store Result\")]",
+        );
+        let draw = compare_compact(&source, "flowchart");
+        for expected in ["Quoted Start", "Converged?", "Store Result"] {
+            assert!(
+                draw.groups()
+                    .iter()
+                    .flat_map(|group| &group.items)
+                    .any(|item| matches!(item, DrawItem::Text(text) if text.text == expected)),
+                "missing quoted node label `{expected}` in DrawList",
+            );
+        }
     }
 
     #[cfg(all(feature = "diagram-flowchart", feature = "layout-dagre"))]

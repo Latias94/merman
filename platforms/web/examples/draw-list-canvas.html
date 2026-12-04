@@ -1,0 +1,346 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Merman DrawList v1 — HTML5 Canvas 2D Consumer Example</title>
+  <style>
+    :root { color-scheme: light; font-family: system-ui, -apple-system, sans-serif; }
+    body { margin: 0; padding: 24px; background: #f8fafc; color: #0f172a; }
+    main { max-width: 1120px; margin: 0 auto; display: grid; gap: 16px; }
+    h1 { margin: 0; font-size: 20px; }
+    p { margin: 0; color: #475569; font-size: 14px; }
+    .controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+    select, button { font: inherit; padding: 6px 10px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; }
+    label { display: inline-flex; align-items: center; gap: 6px; font-size: 14px; }
+    .workspace { display: grid; grid-template-columns: minmax(300px, 1fr) minmax(360px, 1.4fr); gap: 16px; }
+    textarea { width: 100%; min-height: 300px; box-sizing: border-box; font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; padding: 12px; border: 1px solid #cbd5e1; border-radius: 8px; background: #fff; }
+    .stage { background: repeating-conic-gradient(#e2e8f0 0% 25%, #f8fafc 0% 50%) 50% / 16px 16px; border: 1px solid #cbd5e1; border-radius: 8px; padding: 16px; overflow: auto; display: block; min-height: 300px; }
+    canvas { display: block; margin: 0 auto; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12); }
+    .meta { font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; color: #334155; background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 10px 12px; white-space: pre-wrap; }
+    .error { color: #b91c1c; border-color: #fecaca; background: #fef2f2; }
+  </style>
+</head>
+<body>
+  <main>
+    <div>
+      <h1>Merman DrawList v1 &rarr; HTML5 Canvas 2D (Zero SVG)</h1>
+      <p>
+        Renders Flowchart, Sequence, Class, State, and ER diagrams directly onto
+        <code>&lt;canvas&gt;</code> from <code>@mermanjs/web</code> DrawList JSON with
+        <code>expand_markers: true</code> and optional <code>CanvasRenderingContext2D.measureText</code> layout.
+      </p>
+    </div>
+
+    <div class="controls">
+      <label>Preset:
+        <select id="preset">
+          <option value="flowchart-dagre-math">Flowchart (Dagre + RaTeX math)</option>
+          <option value="flowchart-shoal">Flowchart (Shoal orthogonal)</option>
+          <option value="flowchart-elk">Flowchart (ELK rounded)</option>
+          <option value="sequence-math">Sequence (with RaTeX math)</option>
+          <option value="class-dagre">Class (UML markers + namespace)</option>
+          <option value="state-dagre">State (composite + choice)</option>
+          <option value="er-shoal-transparent">ER (Shoal + transparent canvas cutouts)</option>
+        </select>
+      </label>
+      <label>Layout override:
+        <select id="layout">
+          <option value="preset">Use preset frontmatter</option>
+          <option value="dagre">dagre</option>
+          <option value="shoal">shoal</option>
+          <option value="elk">elk</option>
+        </select>
+      </label>
+      <label>Theme:
+        <select id="theme">
+          <option value="preset">Preset default</option>
+          <option value="mermaid">Mermaid classic</option>
+          <option value="prism">prism (Theme v2)</option>
+          <option value="monograph">monograph (Theme v2)</option>
+          <option value="gruvbox">gruvbox (Theme v2)</option>
+          <option value="riso">riso (Theme v2)</option>
+          <option value="high-contrast">high-contrast (Theme v2)</option>
+        </select>
+      </label>
+      <label>
+        <input id="canvas-measure" type="checkbox" checked />
+        Measure text with Canvas 2D
+      </label>
+      <button id="render-btn" type="button">Render</button>
+    </div>
+
+    <div class="workspace">
+      <textarea id="source" spellcheck="false"></textarea>
+      <div class="stage">
+        <canvas id="canvas"></canvas>
+      </div>
+    </div>
+
+    <div id="status" class="meta">Initializing @mermanjs/web WASM runtime...</div>
+  </main>
+
+  <script type="module">
+    import {
+      initMerman,
+      drawListJson,
+      drawListJsonWithTextMeasurer,
+    } from "../packages/full/dist/package-entries/full.js";
+    import {
+      createCanvasTextMeasurer,
+      paintDrawListToCanvas,
+    } from "./draw-list-canvas.mjs";
+
+    const PRESETS = {
+      "flowchart-dagre-math": {
+        background: "#ffffff",
+        theme: "prism",
+        source: `---
+config:
+  layout: dagre
+  look: classic
+  htmlLabels: false
+  flowchart:
+    htmlLabels: false
+    curve: linear
+---
+flowchart LR
+  subgraph Solver["Formula Stage: $$E = mc^2$$"]
+    A["Input $$\\alpha + \\beta$$"] -->|"$$\\frac{1}{\\sqrt{x}}$$"| B{"Converged?"}
+  end
+  B -->|Yes| C[("Store Result")]
+  B -->|No| A`,
+      },
+      "flowchart-shoal": {
+        background: "transparent",
+        theme: "prism",
+        source: `---
+config:
+  layout: shoal
+  look: classic
+  htmlLabels: false
+  flowchart:
+    htmlLabels: false
+    curve: linear
+---
+flowchart LR
+  subgraph Edge["Gateway"]
+    A[Ingress] -->|Validate| B[Router]
+  end
+  B -->|Cache Hit| C[(Redis)]
+  B -->|Cache Miss| D[Worker]
+  D --> C`,
+      },
+      "flowchart-elk": {
+        background: "#ffffff",
+        theme: "monograph",
+        source: `---
+config:
+  layout: elk
+  look: classic
+  htmlLabels: false
+  elk:
+    lineHops: false
+  flowchart:
+    htmlLabels: false
+    curve: rounded
+---
+flowchart LR
+  A[Parse] -->|AST| B[Layout]
+  B -->|PaintScene| C[DrawList v1]
+  C -->|Canvas 2D| D[Pixels]`,
+      },
+      "sequence-math": {
+        background: "#ffffff",
+        source: `---
+config:
+  look: classic
+  theme: default
+---
+sequenceDiagram
+  participant C as Client
+  participant S as Solver
+  C->>+S: Evaluate $$\\sum_{i=1}^{n} x_i$$
+  Note over C,S: Native vector math in DrawList v1
+  S-->>-C: Result $$\\sigma^2$$`,
+      },
+      "class-dagre": {
+        background: "#ffffff",
+        source: `---
+config:
+  layout: dagre
+  look: classic
+  htmlLabels: false
+  class:
+    htmlLabels: false
+---
+classDiagram
+  namespace Geometry {
+    class DrawList {
+      +u32 schemaVersion
+      +DrawViewport viewport
+      +Vec~DrawGroup~ groups
+    }
+    class DrawPath {
+      +Vec~DrawPathCommand~ commands
+      +DrawPaint paint
+    }
+  }
+  DrawList *-- DrawPath : owns
+  note for DrawList "Resolved styles, zero SVG DOM"`,
+      },
+      "state-dagre": {
+        background: "#ffffff",
+        source: `---
+config:
+  layout: dagre
+  look: classic
+  htmlLabels: false
+  state:
+    htmlLabels: false
+---
+stateDiagram-v2
+  [*] --> Idle
+  state Check <<choice>>
+  Idle --> Check : render
+  Check --> Ready : valid
+  Check --> Failed : error
+  state Ready {
+    [*] --> Paint
+    Paint --> Present
+  }
+  Ready --> [*]`,
+      },
+      "er-shoal-transparent": {
+        background: "transparent",
+        source: `---
+config:
+  layout: shoal
+  look: classic
+  htmlLabels: false
+---
+erDiagram
+  DIAGRAM ||--o{ GROUP : contains
+  GROUP ||--|{ ITEM : paints
+  DIAGRAM {
+    int schemaVersion
+    string family
+  }
+  GROUP {
+    string role
+  }
+  ITEM {
+    string kind
+  }`,
+      },
+    };
+
+    const presetEl = document.getElementById("preset");
+    const layoutEl = document.getElementById("layout");
+    const themeEl = document.getElementById("theme");
+    const measureEl = document.getElementById("canvas-measure");
+    const sourceEl = document.getElementById("source");
+    const canvas = document.getElementById("canvas");
+    const statusEl = document.getElementById("status");
+    const renderBtn = document.getElementById("render-btn");
+
+    const ctx = canvas.getContext("2d");
+    const canvasMeasurer = createCanvasTextMeasurer(ctx);
+
+    function applyLayoutOverride(rawSource, layout) {
+      if (layout === "preset") {
+        return rawSource;
+      }
+      let next = rawSource.replace(/^(\s*layout:\s*)\S+/m, `$1${layout}`);
+      if (layout === "elk" && /\bflowchart\b/.test(next)) {
+        next = next.replace(/^(\s*curve:\s*)\S+/m, "$1rounded");
+        if (!/lineHops:/m.test(next)) {
+          next = next.replace(/^(\s*flowchart:)/m, "  elk:\n    lineHops: false\n$1");
+        }
+      } else if (layout === "dagre" && /\bflowchart\b/.test(next)) {
+        next = next.replace(/^(\s*curve:\s*)\S+/m, "$1linear");
+      }
+      return next;
+    }
+
+    function resolveTheme(preset) {
+      if (themeEl.value === "mermaid") {
+        return undefined;
+      }
+      if (themeEl.value !== "preset") {
+        return themeEl.value;
+      }
+      return preset.theme;
+    }
+
+    function renderNow() {
+      const preset = PRESETS[presetEl.value] ?? PRESETS["flowchart-dagre-math"];
+      const source = applyLayoutOverride(sourceEl.value, layoutEl.value);
+      const selectedTheme = resolveTheme(preset);
+      const options = {
+        draw_list: { expand_markers: true },
+        background: preset.background,
+        ...(selectedTheme ? { theme: selectedTheme } : {}),
+      };
+      try {
+        const start = performance.now();
+        const json = measureEl.checked
+          ? drawListJsonWithTextMeasurer(source, canvasMeasurer, options)
+          : drawListJson(source, options);
+        const drawList = JSON.parse(json);
+        const summary = paintDrawListToCanvas(ctx, drawList, {
+          scale: Math.min(window.devicePixelRatio || 1, 2),
+          padding: 16,
+          resizeCanvas: true,
+        });
+        const elapsedMs = (performance.now() - start).toFixed(1);
+        statusEl.className = "meta";
+        statusEl.textContent = JSON.stringify(
+          {
+            ok: true,
+            ...summary,
+            jsonBytes: json.length,
+            canvasTextMeasurer: measureEl.checked,
+            elapsedMs: Number(elapsedMs),
+          },
+          null,
+          2
+        );
+        window.__mermanCanvasLastResult = { ok: true, ...summary, jsonBytes: json.length };
+      } catch (error) {
+        statusEl.className = "meta error";
+        statusEl.textContent = String(error?.stack || error);
+        window.__mermanCanvasLastResult = { ok: false, error: String(error) };
+      }
+    }
+
+    function loadPreset() {
+      const preset = PRESETS[presetEl.value];
+      sourceEl.value = preset.source;
+      renderNow();
+    }
+
+    presetEl.addEventListener("change", loadPreset);
+    layoutEl.addEventListener("change", renderNow);
+    themeEl.addEventListener("change", renderNow);
+    measureEl.addEventListener("change", renderNow);
+    renderBtn.addEventListener("click", renderNow);
+
+    // Expose programmatic helper for automated screenshot / verification harnesses.
+    window.__mermanCanvasExample = {
+      presets: Object.keys(PRESETS),
+      renderPreset(name, layout = "preset", useCanvasMeasurer = true, theme = "preset") {
+        presetEl.value = name;
+        layoutEl.value = layout;
+        themeEl.value = theme;
+        measureEl.checked = useCanvasMeasurer;
+        loadPreset();
+        return window.__mermanCanvasLastResult;
+      },
+    };
+
+    await initMerman();
+    loadPreset();
+  </script>
+</body>
+</html>
