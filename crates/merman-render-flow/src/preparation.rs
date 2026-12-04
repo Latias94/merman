@@ -18,7 +18,7 @@ use merman_theme_contract::v2::{Color, FamilyTheme};
 use crate::{
     class_style::FlowchartClassDefinitions,
     layout_config::{
-        FlowchartBaseTypographyPlan, FlowchartRenderConfig,
+        FlowchartBaseTypographyPlan, FlowchartLayoutSettings, FlowchartRenderConfig,
         prepare_flowchart_render_config_with_root,
     },
     node_inventory::{FlowchartNodeLayoutView, FlowchartPreparedNodes},
@@ -32,6 +32,22 @@ use crate::{
 };
 
 pub(crate) use crate::shape_geometry::prepare_local_shape;
+
+/// Frozen layout configuration shared across attempts within a render request.
+#[derive(Clone)]
+pub(crate) struct ResolvedFlowConfig {
+    pub(crate) root: Arc<ResolvedRootConfig>,
+    pub(crate) settings: Arc<FlowchartLayoutSettings>,
+}
+
+impl std::fmt::Debug for ResolvedFlowConfig {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("ResolvedFlowConfig")
+            .field("root", &self.root)
+            .finish_non_exhaustive()
+    }
+}
 
 /// The admitted environment for one Flow-family layout and paint preparation.
 pub struct FlowchartPreparation<'a> {
@@ -100,9 +116,22 @@ impl FlowchartPreparation<'_> {
             prepare_node_paint,
         } = self;
         let work_meter = Arc::clone(work_meter);
-        let root = ResolvedRootConfig::from_presentation(effective_config);
+        let root = Arc::new(ResolvedRootConfig::from_presentation(effective_config));
         let class_defs = FlowchartClassDefinitions::new(&model.class_defs);
         let label_rect = swimlane || grid;
+        let density = native_theme.map(|theme| theme.form.density);
+        let base_typography = native_theme.map_or_else(
+            || FlowchartBaseTypographyPlan::resolve_with_root(effective_config, &root),
+            |theme| FlowchartBaseTypographyPlan::native(&theme.typography),
+        );
+        let resolved_flow = prepare_svg_labels.then(|| {
+            ResolvedFlowConfig::new(
+                effective_config,
+                Arc::clone(&root),
+                &base_typography,
+                density,
+            )
+        });
         // Each attempt owns its retained labels and typography. A failed attempt releases
         // those leases while leaving its consumed work on the same operation meter.
         let attempt = |fallback| {
@@ -128,14 +157,11 @@ impl FlowchartPreparation<'_> {
             let edge_style_plan = edge_style_plan
                 .with_typography_work_meter(Arc::clone(&work_meter))
                 .with_resolved_stroke_widths(model, &theme.compatibility, work_meter.as_ref())?;
-            let base_typography = native_theme.map_or_else(
-                || FlowchartBaseTypographyPlan::resolve_with_root(effective_config, &root),
-                |theme| FlowchartBaseTypographyPlan::native(&theme.typography),
-            );
-            let labels = prepare_svg_labels.then(|| {
+            let labels = resolved_flow.as_ref().map(|resolved| {
                 FlowchartSvgLabelSidecarBuilder::new_with_work_meter(Arc::clone(&work_meter))
-                    .with_base_typography(base_typography)
-                    .with_native_density(native_theme.map(|theme| theme.form.density))
+                    .with_base_typography(base_typography.clone())
+                    .with_resolved_config(resolved.clone())
+                    .with_native_density(density)
                     .with_prepared_math_backend(math_backend, &theme.compatibility)
                     .with_compact_math(compact_math)
             });

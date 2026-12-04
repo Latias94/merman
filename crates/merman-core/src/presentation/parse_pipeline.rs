@@ -888,6 +888,13 @@ impl<'a> ParsePipeline<'a> {
         }
 
         if let Some(ResolvedRenderParser::BuiltIn(parser)) = render {
+            #[cfg(feature = "diagram-flowchart")]
+            if matches!(
+                meta.diagram_type.as_str(),
+                "flowchart" | "flowchart-v2" | "flowchart-elk"
+            ) {
+                return Self::parse_indexed_flowchart_render(code, meta, control);
+            }
             let parsed = parser(code, meta, control);
             control.checkpoint()?;
             return validate_grid_for_parser(parsed?, config, &meta.diagram_type, true, control);
@@ -910,6 +917,68 @@ impl<'a> ParsePipeline<'a> {
         Ok(Err(Error::UnsupportedDiagram {
             diagram_type: meta.diagram_type.clone(),
         }))
+    }
+
+    #[cfg(feature = "diagram-flowchart")]
+    fn parse_indexed_flowchart_render(
+        code: &str,
+        meta: &SourcePresentationMetadata,
+        control: &OperationControl,
+    ) -> OperationControlResult<Result<RenderSemanticParseOutput>> {
+        use merman_model::{
+            families::flowchart::{FlowchartGraphView, FlowchartRenderContext},
+            grid::{GridInlinePlacement, GridInlinePlacements, GridPlacementOwner},
+        };
+
+        let graph = match crate::diagrams::flowchart::parse_indexed_flowchart_controlled(
+            code.into(),
+            meta,
+            control,
+        )? {
+            Ok(graph) => graph,
+            Err(error) => return Ok(Err(error)),
+        };
+        // PresentationDiagram and the layout providers currently consume the public DTO.
+        let view = FlowchartGraphView::from(&graph);
+        let model = graph.to_flowchart_model();
+        let mut collapsed = Vec::new();
+        for group in &model.subgraphs {
+            control.checkpoint()?;
+            if group
+                .metadata
+                .as_ref()
+                .and_then(|data| data.get("view"))
+                .and_then(serde_json::Value::as_str)
+                == Some("collapsed")
+            {
+                collapsed.push(group.id.clone());
+            }
+        }
+        let mut context = FlowchartRenderContext::new(
+            model.label_sources.clone(),
+            model.subgraph_vertex_styles.clone(),
+            collapsed.into_iter().collect(),
+            &model.subgraphs,
+        );
+        let mut placements = Vec::with_capacity(graph.grid_placements.len());
+        for &(owner, placement) in &graph.grid_placements {
+            control.checkpoint()?;
+            let id = match owner {
+                GridPlacementOwner::Vertex(slot) => view.node(slot).expect("validated vertex").id(),
+                GridPlacementOwner::Subgraph(slot) => {
+                    view.subgraph(slot).expect("validated subgraph").id()
+                }
+                GridPlacementOwner::Connector(_) => unreachable!("Flowchart has no connectors"),
+            };
+            placements.push(GridInlinePlacement {
+                owner,
+                id: id.to_owned(),
+                placement,
+            });
+        }
+        context.set_grid_placements(GridInlinePlacements::from_entries(placements));
+        control.checkpoint()?;
+        Ok(Ok(RenderSemanticParseOutput::flowchart(model, context)))
     }
 
     fn preprocess_for_with_directive_recovery_controlled(

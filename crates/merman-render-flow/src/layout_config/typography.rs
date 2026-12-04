@@ -3,7 +3,40 @@ use merman_render_core::config::{ConfigLookup, FontFamilyPolicy, ResolvedRootCon
 use merman_render_core::mermaid_style::font_family_css;
 use merman_render_core::text::TextStyle;
 
-use super::{FlowchartConfigView, FlowchartLayoutSettings};
+use super::{
+    DEFAULT_NODE_SPACING, DEFAULT_RANK_SPACING, FlowchartConfigView, FlowchartLayoutSettings,
+    density_scales, scale_density_dimension, scale_resolved_node_padding,
+};
+use crate::preparation::ResolvedFlowConfig;
+
+impl ResolvedFlowConfig {
+    pub(crate) fn new(
+        effective_config: &PresentationConfig,
+        root: std::sync::Arc<ResolvedRootConfig>,
+        typography: &FlowchartBaseTypographyPlan,
+        density: Option<merman_theme_contract::v2::Density>,
+    ) -> Self {
+        let config = FlowchartConfigView::with_root(effective_config, &root);
+        let mut settings = config.layout_settings();
+        typography.apply_to_styles(
+            &mut settings.text_style,
+            &mut settings.html_label_text_style,
+        );
+        if let Some(density) = density {
+            let (_, spacing) = density_scales(density);
+            settings.node_padding =
+                scale_resolved_node_padding(config.resolved_node_padding(), density);
+            settings.nodesep = scale_density_dimension(settings.nodesep, spacing)
+                .unwrap_or(DEFAULT_NODE_SPACING * spacing);
+            settings.ranksep = scale_density_dimension(settings.ranksep, spacing)
+                .unwrap_or(DEFAULT_RANK_SPACING * spacing);
+        }
+        Self {
+            root,
+            settings: std::sync::Arc::new(settings),
+        }
+    }
+}
 
 /// Shared family text defaults for layout, HTML measurement and SVG.
 #[derive(Debug, Clone)]
@@ -38,13 +71,10 @@ impl FlowchartBaseTypographyPlan {
             .font_family_css(FontFamilyPolicy::FlowchartGeneratedThemeAware)
             .to_owned();
         let font_size_px = config.render_font_size();
-        let text_style = config.render_text_style(&font_family_css, font_size_px);
         Self {
             font_family_css,
             font_size_px,
-            html_font_size_px: config
-                .html_label_measurement_base_style(&text_style)
-                .font_size,
+            html_font_size_px: font_size_px,
             native_weight: None,
             code_font_family: None,
         }
@@ -92,8 +122,11 @@ impl FlowchartBaseTypographyPlan {
     ) -> FlowchartBaseTypographyStyles {
         let config = FlowchartConfigView::with_root(effective_config, root);
         let mut text_style = config.render_text_style(&self.font_family_css, self.font_size_px);
-        let mut html_label_text_style = config.html_label_measurement_base_style(&text_style);
-        self.apply_to_styles(&mut text_style, &mut html_label_text_style);
+        if let Some(weight) = self.native_weight {
+            text_style.font_weight = Some(weight.to_string());
+        }
+        let mut html_label_text_style = text_style.clone();
+        html_label_text_style.font_size = self.html_font_size_px;
         FlowchartBaseTypographyStyles {
             font_family: self.font_family_css.to_string(),
             font_size: self.font_size_px,
@@ -103,9 +136,13 @@ impl FlowchartBaseTypographyPlan {
     }
 
     fn apply_to_styles(&self, text_style: &mut TextStyle, html_label_text_style: &mut TextStyle) {
-        text_style.font_family = Some(self.font_family_css.to_string());
+        if text_style.font_family.as_deref() != Some(self.font_family_css.as_str()) {
+            text_style.font_family = Some(self.font_family_css.clone());
+        }
         text_style.font_size = self.font_size_px;
-        html_label_text_style.font_family = Some(self.font_family_css.to_string());
+        if html_label_text_style.font_family.as_deref() != Some(self.font_family_css.as_str()) {
+            html_label_text_style.font_family = Some(self.font_family_css.clone());
+        }
         html_label_text_style.font_size = self.html_font_size_px;
         if let Some(weight) = self.native_weight {
             text_style.font_weight = Some(weight.to_string());

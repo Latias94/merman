@@ -8,6 +8,7 @@ use std::{
     sync::Arc,
 };
 
+use merman_markup::sanitize::{PlainLabel as PlainLabelRef, certify_plain_label};
 use merman_model::family::DiagramFamilyId;
 use merman_render_core::{
     html::{HtmlOutputError, HtmlSanitizeSink},
@@ -29,6 +30,7 @@ use merman_render_core::{
         },
         html_label_layout::measure_flowchart_html_label,
         literal_label::{FlowchartSvgLabelSource, FlowchartSvgWidthMode},
+        measurement::{TextMeasurementOperation, measurement_reuse_key},
     },
 };
 use rustc_hash::FxHashMap;
@@ -300,6 +302,8 @@ impl<T> FlowchartSvgLabelSlots<T> {
 #[derive(Debug, Default)]
 pub struct PendingFlowchartSvgLabels {
     pub node_source_typography: FlowchartSvgLabelSlots<Arc<FlowchartNodeSourceTypography>>,
+    pub(super) shared_typography_reservations:
+        FlowchartSvgLabelSlots<PreparedTextRetainedReservation>,
     pub node_geometry: FlowchartSvgLabelSlots<PreparedFlowchartNodeGeometry>,
     pub sources: FlowchartSvgLabelSlots<FlowchartSvgLabelSourceEntry>,
     pub prepared: FlowchartSvgLabelSlots<PreparedFlowchartSvgLabel>,
@@ -366,8 +370,14 @@ impl PendingFlowchartSvgLabels {
 pub struct PreparedFlowchartHtmlLabel {
     source: Box<str>,
     label_type: Box<str>,
-    xhtml: String,
+    content: PreparedFlowchartHtmlContent,
     _retained_reservation: Option<PreparedTextRetainedReservation>,
+}
+
+#[derive(Debug)]
+enum PreparedFlowchartHtmlContent {
+    Plain,
+    Xhtml(String),
 }
 
 impl PreparedFlowchartHtmlLabel {
@@ -399,6 +409,30 @@ impl PreparedFlowchartHtmlLabel {
         };
         work.preflight_prepared_text_retained_bytes(owner_bytes)?;
         work.charge(1usize.saturating_add(request.raw_label.len() / 64))?;
+        if request.wrap_mode == WrapMode::HtmlLike
+            && code_font_family.is_none()
+            && measurement_reuse_key(request.measurer, TextMeasurementOperation::Wrapped).is_some()
+            && resolved_config
+                .get("dompurifyConfig")
+                .is_none_or(|value| !value.is_object())
+            && let Some(PlainLabelRef::HtmlParagraph(text)) =
+                certified_ascii_paragraph(request, &resolved_config)
+        {
+            work.checkpoint(merman_model::OperationPhase::Layout)?;
+            let retained_bytes = owner_bytes
+                .saturating_add(text.len())
+                .saturating_add("<p></p>".len());
+            work.preflight_prepared_text_retained_bytes(retained_bytes)?;
+            let reservation = work_meter
+                .map(|work| work.reserve_prepared_text_retained_bytes(retained_bytes))
+                .transpose()?;
+            return Ok(Self {
+                source: text.into(),
+                label_type: request.label_type.into(),
+                content: PreparedFlowchartHtmlContent::Plain,
+                _retained_reservation: reservation,
+            });
+        }
         let max = work
             .remaining_prepared_text_retained_bytes()
             .map_or(usize::MAX, |remaining| {
@@ -441,7 +475,7 @@ impl PreparedFlowchartHtmlLabel {
         Ok(Self {
             source: request.raw_label.into(),
             label_type: request.label_type.into(),
-            xhtml,
+            content: PreparedFlowchartHtmlContent::Xhtml(xhtml),
             _retained_reservation: reservation,
         })
     }
@@ -451,16 +485,82 @@ impl PreparedFlowchartHtmlLabel {
         request: FlowchartLabelMetricsRequest<'_>,
         geometry: HtmlTextGeometryDeclarations,
     ) -> TextMetrics {
-        measure_flowchart_html_label(request, &self.xhtml, geometry, true)
+        if !matches!(self.content, PreparedFlowchartHtmlContent::Plain) || !geometry.is_empty() {
+            return measure_flowchart_html_label(request, &self.xhtml(), geometry, true);
+        }
+        let text = if self.source.contains("  ") {
+            let mut collapsed = String::with_capacity(self.source.len());
+            for word in self.source.split(' ').filter(|word| !word.is_empty()) {
+                if !collapsed.is_empty() {
+                    collapsed.push(' ');
+                }
+                collapsed.push_str(word);
+            }
+            Cow::Owned(collapsed)
+        } else {
+            Cow::Borrowed(self.source.as_ref())
+        };
+        let mut metrics = request.measurer.measure_wrapped(
+            &text,
+            request.style,
+            request.max_width_px,
+            WrapMode::HtmlLike,
+        );
+        if request.label_type == "markdown" {
+            let max = request
+                .max_width_px
+                .filter(|width| width.is_finite() && *width > 0.0);
+            if let Some(max) = max
+                && request
+                    .measurer
+                    .measure_wrapped(&text, request.style, None, WrapMode::HtmlLike)
+                    .width
+                    > max
+            {
+                metrics.width = metrics.width.max(max);
+            } else {
+                metrics.width = merman_render_core::text::round_to_1_64_px(metrics.width);
+                if let Some(max) = max {
+                    metrics.width = metrics.width.min(max);
+                }
+            }
+        }
+        metrics
     }
 
-    pub fn xhtml(&self) -> &str {
-        &self.xhtml
+    pub fn xhtml(&self) -> Cow<'_, str> {
+        match &self.content {
+            PreparedFlowchartHtmlContent::Plain => Cow::Owned(format!("<p>{}</p>", self.source)),
+            PreparedFlowchartHtmlContent::Xhtml(xhtml) => Cow::Borrowed(xhtml),
+        }
     }
 
     pub fn matches(&self, source: &str, label_type: &str) -> bool {
         self.source.as_ref() == source && self.label_type.as_ref() == label_type
     }
+}
+
+/// Narrows certification to the measured XHTML sink's allocation-only branch. Entity and
+/// Unicode paragraphs retain their existing DOM measurement and parser-work accounting.
+fn certified_ascii_paragraph<'a>(
+    request: &FlowchartLabelMetricsRequest<'a>,
+    config: &merman_model::MermaidConfig,
+) -> Option<PlainLabelRef<'a>> {
+    let raw = request.raw_label;
+    let bytes = raw.as_bytes();
+    if !bytes.first().is_some_and(u8::is_ascii_alphanumeric)
+        || !bytes.last().is_some_and(u8::is_ascii_alphanumeric)
+        || !bytes
+            .iter()
+            .all(|byte| byte.is_ascii_alphanumeric() || *byte == b' ')
+    {
+        return None;
+    }
+    let markdown = request.label_type == "markdown";
+    if markdown && raw.contains("  ") {
+        return None;
+    }
+    certify_plain_label(raw, raw, config, markdown)
 }
 
 fn native_code_font(
@@ -740,6 +840,7 @@ pub enum FlowchartPreparedLabelResolution<'a> {
 #[derive(Debug, Default)]
 pub struct FlowchartSvgLabelSidecar {
     _render_id_reservations: FlowchartSvgLabelSlots<PreparedTextRetainedReservation>,
+    _shared_typography_reservations: FlowchartSvgLabelSlots<PreparedTextRetainedReservation>,
     node_source_typography: FlowchartSvgLabelSlots<Arc<FlowchartNodeSourceTypography>>,
     node_geometry: FlowchartSvgLabelSlots<PreparedFlowchartNodeGeometry>,
     sources: FlowchartSvgLabelSlots<FlowchartSvgLabelSourceEntry>,
@@ -774,6 +875,7 @@ impl FlowchartSvgLabelSidecar {
     ) -> Self {
         let PendingFlowchartSvgLabels {
             node_source_typography,
+            shared_typography_reservations,
             node_geometry,
             sources,
             prepared,
@@ -785,6 +887,7 @@ impl FlowchartSvgLabelSidecar {
         } = pending;
         let mut sidecar = Self {
             _render_id_reservations: render_id_reservations,
+            _shared_typography_reservations: shared_typography_reservations,
             node_source_typography,
             node_geometry,
             sources,

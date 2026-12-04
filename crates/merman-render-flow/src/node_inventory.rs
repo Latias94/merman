@@ -27,9 +27,9 @@ use crate::{
     cluster_shell::{swimlane_terminal_geometry, uses_solved_classic_group_size},
     graph::{FlowchartNodeRootOrder, FlowchartNodeRootSchedule},
     hierarchy::{
-        FlowchartEffectiveParentIndex, flowchart_node_dom_indices, flowchart_physical_parents,
+        FlowchartEffectiveParentIndex, flowchart_inventory_dom_indices, flowchart_physical_parents,
     },
-    layout_config::{FlowchartBaseTypographyPlan, FlowchartConfigView, FlowchartRenderConfig},
+    layout_config::FlowchartRenderConfig,
     projection::{FlowchartEdgeOwners, FlowchartRenderModelRef, flowchart_helper_node_ids},
     shape_geometry::{FlowchartShapeGeometry, LocalShapeInput},
     shapes::FlowchartShape,
@@ -130,7 +130,7 @@ pub(super) struct FlowchartNodeInventoryInput<'a> {
     pub(super) layout_clusters_by_id: FxHashMap<&'a str, ClusterGeometry<'a>>,
     pub(super) dom_node_order_by_root:
         std::borrow::Cow<'a, std::collections::HashMap<String, Vec<String>>>,
-    pub(super) node_dom_index: FxHashMap<&'a str, usize>,
+    node_dom_indices: FxHashMap<&'a str, usize>,
     pub(super) uses_flat_adapter_dom: bool,
     subgraph_ids_with_children: FxHashSet<&'a str>,
     pub(super) work_meter: &'a OperationWorkMeter,
@@ -300,12 +300,15 @@ impl<'a> FlowchartNodeInventoryInput<'a> {
                 )
             }
         };
-        let mut node_dom_index = flowchart_node_dom_indices(model);
-        for node in &model.nodes {
-            if let Some(index) = render_context.node_dom_index(&node.id) {
-                node_dom_index.insert(&node.id, index);
-            }
-        }
+        let node_dom_indices = if dom_node_order_by_root
+            .get("")
+            .is_some_and(|order| !order.is_empty())
+            && (uses_flat_adapter_dom || model.subgraphs.is_empty())
+        {
+            FxHashMap::default()
+        } else {
+            flowchart_inventory_dom_indices(model, render_context)
+        };
         Ok(Self {
             model_nodes: &model.nodes,
             nodes_by_id,
@@ -316,11 +319,15 @@ impl<'a> FlowchartNodeInventoryInput<'a> {
             layout_nodes_by_id,
             layout_clusters_by_id,
             dom_node_order_by_root,
-            node_dom_index,
+            node_dom_indices,
             uses_flat_adapter_dom,
             subgraph_ids_with_children,
             work_meter,
         })
+    }
+
+    pub(super) fn node_dom_index(&self, id: &str) -> Option<usize> {
+        self.node_dom_indices.get(id).copied()
     }
 
     pub(super) fn subgraph_has_children(&self, id: &str) -> bool {
@@ -493,15 +500,10 @@ impl FlowchartPreparedNodes {
         shape_measurer: Option<&dyn TextMeasurer>,
     ) -> Result<Self> {
         let swimlane = layout.is_swimlane();
-        let typography = svg_labels.base_typography().map_or_else(
-            || FlowchartBaseTypographyPlan::resolve(config).render_styles(config),
-            |plan| plan.render_styles(config),
-        );
-        let source_base = if FlowchartConfigView::new(config).node_wrap_mode() == WrapMode::HtmlLike
-        {
-            &typography.html_label_text_style
+        let source_base = if render_config.node_wrap_mode == WrapMode::HtmlLike {
+            &render_config.html_label_text_style
         } else {
-            &typography.text_style
+            &render_config.text_style
         };
         let (owners, use_projected_edges, canonical) = match layout {
             FlowchartNodeLayoutView::Flowchart {
