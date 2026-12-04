@@ -132,10 +132,29 @@ fn with_measured_pair<T>(
     )
 }
 
+fn inherited_attr<'tree>(node: Node<'tree, '_>, name: &str) -> Option<&'tree str> {
+    node.attribute(name).or_else(|| {
+        node.ancestors()
+            .skip(1)
+            .filter(|ancestor| ancestor.has_tag_name("g"))
+            .find_map(|group| group.attribute(name))
+    })
+}
+
+fn assert_path(node: Node<'_, '_>, expected: &str) {
+    assert_eq!(
+        kurbo::BezPath::from_svg(node.attribute("d").unwrap()).unwrap(),
+        kurbo::BezPath::from_svg(expected).unwrap(),
+    );
+}
+
 fn attributes<'tree>(node: Node<'tree, '_>, names: &[&str]) -> Vec<&'tree str> {
     names
         .iter()
-        .map(|&name| node.attribute(name).unwrap())
+        .map(|&name| match name {
+            "text-anchor" => inherited_attr(node, name).unwrap(),
+            _ => node.attribute(name).unwrap(),
+        })
         .collect()
 }
 
@@ -265,7 +284,7 @@ fn compact_native_title_uses_prepared_centered_lines() {
         assert_eq!(lines.len(), prepared.len());
         for (node, line) in lines.into_iter().zip(prepared) {
             assert_eq!(node.text(), Some(line.text.as_str()));
-            assert_eq!(node.attribute("text-anchor"), Some("middle"));
+            assert_eq!(inherited_attr(node, "text-anchor"), Some("middle"));
             for (name, expected) in [("x", line.x), ("y", line.y)] {
                 let actual: f64 = node.attribute(name).unwrap().parse().unwrap();
                 assert!((actual - expected).abs() < 0.000_01);
@@ -394,7 +413,7 @@ fn parity_sequence_preserves_tabs_in_actor_and_paint_attributes() {
         let frame_fills: Vec<_> = doc
             .descendants()
             .filter(|node| node.has_tag_name("rect") && node.attribute("class") == Some("rect"))
-            .filter_map(|node| node.attribute("fill"))
+            .filter_map(|node| inherited_attr(node, "fill"))
             .collect();
         assert_eq!(frame_fills, ["rgb(10\t20 30)", "rgb(40\t50 60)"]);
     });
@@ -481,7 +500,7 @@ fn compact_keeps_prepared_sequence_geometry_and_order() {
                 node.has_tag_name("rect") && node.attribute("data-scene-role") == Some("canvas")
             });
             let fills = canvas
-                .map(|node| node.attribute("fill").unwrap())
+                .map(|node| inherited_attr(node, "fill").unwrap())
                 .collect::<Vec<_>>();
             assert_eq!(fills, ["#F2E4D6"]);
             for (group_index, class) in [(4, "activation0"), (5, "note")] {
@@ -525,7 +544,9 @@ fn compact_keeps_prepared_sequence_geometry_and_order() {
                 .collect::<Vec<_>>();
             let parity_shafts = parity
                 .descendants()
-                .filter(|node| node.has_tag_name("line") && node.attribute("marker-end").is_some())
+                .filter(|node| {
+                    node.has_tag_name("line") && inherited_attr(*node, "marker-end").is_some()
+                })
                 .collect::<Vec<_>>();
             assert_eq!(shafts.len(), 2);
             assert_eq!(parity_shafts.len(), 2);
@@ -546,9 +567,9 @@ fn compact_keeps_prepared_sequence_geometry_and_order() {
                 attributes(compact_marker, &placement),
                 attributes(parity_marker, &placement)
             );
-            assert_eq!(
-                compact_marker.first_element_child().unwrap().attribute("d"),
-                Some("M-1 0 L10 5 L0 10 Z")
+            assert_path(
+                compact_marker.first_element_child().unwrap(),
+                "M-1 0 L10 5 L0 10 Z",
             );
             let marker_id = compact_marker.attribute("id").unwrap();
             assert_eq!(marker_id, "compact-sequence-scene-marker-0");
@@ -559,8 +580,11 @@ fn compact_keeps_prepared_sequence_geometry_and_order() {
                     "M{} {} L{} {}",
                     endpoints[0], endpoints[1], endpoints[2], endpoints[3]
                 );
-                assert_eq!(shaft.attribute("d"), Some(expected.as_str()));
-                assert_eq!(shaft.attribute("marker-end"), Some(end_marker.as_str()));
+                assert_path(*shaft, &expected);
+                assert_eq!(
+                    inherited_attr(*shaft, "marker-end"),
+                    Some(end_marker.as_str())
+                );
             }
             assert_eq!(shafts[0].attribute("stroke-dasharray"), None);
             assert_eq!(shafts[1].attribute("stroke-dasharray"), Some("3 3"));
@@ -793,17 +817,14 @@ fn compact_frames_keep_parity_geometry_paint_and_host_probe_order() {
                 for (index, (path, line)) in paths.iter().zip(lines).enumerate() {
                     let [x1, y1, x2, y2] =
                         ["x1", "y1", "x2", "y2"].map(|name| line.attribute(name).unwrap());
-                    assert_eq!(
-                        path.attribute("d").unwrap(),
-                        format!("M{x1} {y1} L{x2} {y2}")
-                    );
+                    assert_path(*path, &format!("M{x1} {y1} L{x2} {y2}"));
                     assert_eq!(
                         path.attribute("stroke-dasharray"),
                         Some(if index < 4 { "2 2" } else { "3 3" })
                     );
-                    assert_eq!(path.attribute("stroke-width"), Some("2"));
+                    assert_eq!(inherited_attr(*path, "stroke-width"), Some("2"));
                     assert_eq!(
-                        rgba(path.attribute("stroke").unwrap()),
+                        rgba(inherited_attr(*path, "stroke").unwrap()),
                         rgba(&compat.label_box_border)
                     );
                 }
@@ -819,10 +840,10 @@ fn compact_frames_keep_parity_geometry_paint_and_host_probe_order() {
                     .map(|point| point.replace(',', " "))
                     .collect::<Vec<_>>()
                     .join(" L");
-                assert_eq!(keyword_shape.attribute("d").unwrap(), format!("M{path} Z"));
-                assert_eq!(keyword_shape.attribute("stroke-width"), Some("1"));
+                assert_path(*keyword_shape, &format!("M{path} Z"));
+                assert_eq!(inherited_attr(*keyword_shape, "stroke-width"), Some("1"));
                 assert_eq!(
-                    rgba(keyword_shape.attribute("fill").unwrap()),
+                    rgba(inherited_attr(*keyword_shape, "fill").unwrap()),
                     rgba(&compat.label_box_fill)
                 );
 

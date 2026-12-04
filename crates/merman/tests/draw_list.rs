@@ -575,19 +575,107 @@ A --> B"#,
         draw
     }
 
-    fn numbers(text: &str) -> Vec<f64> {
-        text.split(|ch: char| {
-            ch.is_ascii_whitespace() || ch == ',' || matches!(ch, 'M' | 'L' | 'Q' | 'C' | 'A' | 'Z')
+    fn inherited_attr<'tree>(node: Node<'tree, '_>, name: &str) -> Option<&'tree str> {
+        node.attribute(name).or_else(|| {
+            node.ancestors()
+                .skip(1)
+                .filter(|ancestor| ancestor.has_tag_name("g"))
+                .find_map(|group| group.attribute(name))
         })
-        .filter(|part| !part.is_empty())
-        .map(|part| part.parse().unwrap())
-        .collect()
+    }
+
+    // Parse the absolute commands emitted by the SVG profiles, retaining the exact arc operands.
+    fn path_segments(mut data: &str) -> Vec<(char, Vec<f64>)> {
+        let separator = |ch: char| ch == ',' || ch.is_ascii_whitespace();
+        let digits = |ch: char| ch.is_ascii_digit();
+        let mut segments = Vec::new();
+        let (mut pen, mut start) = ([0.0; 2], [0.0; 2]);
+        let mut command = ' ';
+        data = data.trim_start_matches(separator);
+        while let Some(first) = data.chars().next() {
+            if first.is_ascii_alphabetic() {
+                command = first;
+                data = &data[1..];
+            }
+            assert!(!segments.is_empty() || command == 'M', "expected MoveTo");
+            let count = match command {
+                'M' | 'L' => 2,
+                'H' | 'V' => 1,
+                'Q' => 4,
+                'C' => 6,
+                'A' => 7,
+                'Z' => 0,
+                _ => panic!("unexpected SVG command {command:?} near {data:?}"),
+            };
+            let mut args = Vec::with_capacity(count);
+            for index in 0..count {
+                data = data.trim_start_matches(separator);
+                let rest = if command == 'A' && matches!(index, 3 | 4) {
+                    data.strip_prefix(['0', '1']).expect("expected arc flag")
+                } else {
+                    let unsigned = data.strip_prefix(['+', '-']).unwrap_or(data);
+                    let mut rest = unsigned.trim_start_matches(digits);
+                    if let Some(fraction) = rest.strip_prefix('.') {
+                        rest = fraction.trim_start_matches(digits);
+                    }
+                    if let Some(exponent) = rest.strip_prefix(['e', 'E']) {
+                        rest = exponent
+                            .strip_prefix(['+', '-'])
+                            .unwrap_or(exponent)
+                            .trim_start_matches(digits);
+                    }
+                    rest
+                };
+                let (number, tail) = data.split_at(data.len() - rest.len());
+                args.push(
+                    number
+                        .parse()
+                        .unwrap_or_else(|_| panic!("invalid SVG operand near {data:?}")),
+                );
+                data = tail;
+            }
+            match command {
+                'H' => args.push(pen[1]),
+                'V' => args.insert(0, pen[0]),
+                _ => {}
+            }
+            pen = if command == 'Z' {
+                start
+            } else {
+                args[args.len() - 2..].try_into().unwrap()
+            };
+            if command == 'M' {
+                start = pen;
+            }
+            let normalized = if matches!(command, 'H' | 'V') {
+                'L'
+            } else {
+                command
+            };
+            segments.push((normalized, args));
+            command = match command {
+                'M' => 'L',
+                'Z' => ' ',
+                other => other,
+            };
+            data = data.trim_start_matches(separator);
+        }
+        segments
+    }
+
+    fn numbers(text: &str) -> Vec<f64> {
+        text.split(|ch: char| ch.is_ascii_whitespace() || ch == ',')
+            .filter(|part| !part.is_empty())
+            .map(|part| part.parse().unwrap())
+            .collect()
     }
 
     fn assert_attr(node: Node<'_, '_>, name: &str, value: f64) {
-        let raw = node
-            .attribute(name)
-            .unwrap_or_else(|| panic!("missing {name} on {}", node.tag_name().name()));
+        let raw = match name {
+            "font-size" | "stroke-width" => inherited_attr(node, name),
+            _ => node.attribute(name),
+        }
+        .unwrap_or_else(|| panic!("missing {name} on {}", node.tag_name().name()));
         assert_eq!(
             raw.trim_end_matches("px").parse::<f64>().unwrap(),
             value,
@@ -607,7 +695,7 @@ A --> B"#,
     }
 
     fn assert_color(node: Node<'_, '_>, name: &str, color: DrawColor) {
-        let emitted = node.attribute(name).unwrap();
+        let emitted = inherited_attr(node, name).unwrap();
         let rgb = if let Some(hex) = emitted.strip_prefix('#') {
             [0, 2, 4]
                 .map(|offset| f64::from(u8::from_str_radix(&hex[offset..offset + 2], 16).unwrap()))
@@ -633,7 +721,7 @@ A --> B"#,
         if let Some(fill) = paint.fill {
             assert_color(node, "fill", fill);
         } else {
-            assert_eq!(node.attribute("fill"), Some("none"));
+            assert_eq!(inherited_attr(node, "fill"), Some("none"));
         }
         if let Some(stroke) = paint.stroke {
             assert_color(node, "stroke", stroke.color);
@@ -643,7 +731,7 @@ A --> B"#,
                 stroke.dash.map(|dash| dash.to_vec())
             );
         } else {
-            assert!(node.attribute("stroke").is_none());
+            assert!(inherited_attr(node, "stroke").is_none());
         }
     }
 
@@ -729,16 +817,19 @@ A --> B"#,
             ("dominant-baseline", serde_json::to_value(baseline).unwrap()),
             ("font-style", serde_json::to_value(style.style).unwrap()),
         ] {
-            assert_eq!(node.attribute(attribute), expected.as_str());
+            let actual = match attribute {
+                "dominant-baseline" => node.attribute(attribute),
+                _ => inherited_attr(node, attribute),
+            };
+            assert_eq!(actual, expected.as_str());
         }
         assert_attr(node, "font-size", style.size);
         assert_eq!(
-            node.attribute("font-weight")
-                .map(|value| value.parse().unwrap()),
+            inherited_attr(node, "font-weight").map(|value| value.parse().unwrap()),
             style.weight
         );
         assert!(!style.families.is_empty());
-        let font = node.attribute("font-family").unwrap();
+        let font = inherited_attr(node, "font-family").unwrap();
         for family in &style.families {
             let entry = serde_json::to_value(family).unwrap();
             assert!(font.contains(entry["name"].as_str().unwrap()));
@@ -755,60 +846,56 @@ A --> B"#,
 
     fn assert_commands(node: Node<'_, '_>, commands: &[DrawPathCommand]) {
         let path = node.attribute("d").unwrap();
-        let mut ops = String::new();
-        let mut operands = Vec::new();
-        for command in commands {
-            let op = match *command {
-                DrawPathCommand::MoveTo { end } => {
-                    operands.extend(end);
-                    'M'
-                }
-                DrawPathCommand::LineTo { end } => {
-                    operands.extend(end);
-                    'L'
-                }
-                DrawPathCommand::QuadTo { control, end } => {
-                    operands.extend(control);
-                    operands.extend(end);
-                    'Q'
-                }
-                DrawPathCommand::CubicTo {
-                    control1,
-                    control2,
-                    end,
-                } => {
-                    operands.extend(control1);
-                    operands.extend(control2);
-                    operands.extend(end);
-                    'C'
-                }
-                DrawPathCommand::ArcTo {
-                    radii,
-                    x_axis_rotation_deg,
-                    large_arc,
-                    clockwise,
-                    end,
-                } => {
-                    operands.extend(radii);
-                    operands.extend([
+        let expected: Vec<_> = commands
+            .iter()
+            .map(|command| {
+                let mut operands = Vec::new();
+                let op = match *command {
+                    DrawPathCommand::MoveTo { end } => {
+                        operands.extend(end);
+                        'M'
+                    }
+                    DrawPathCommand::LineTo { end } => {
+                        operands.extend(end);
+                        'L'
+                    }
+                    DrawPathCommand::QuadTo { control, end } => {
+                        operands.extend(control);
+                        operands.extend(end);
+                        'Q'
+                    }
+                    DrawPathCommand::CubicTo {
+                        control1,
+                        control2,
+                        end,
+                    } => {
+                        operands.extend(control1);
+                        operands.extend(control2);
+                        operands.extend(end);
+                        'C'
+                    }
+                    DrawPathCommand::ArcTo {
+                        radii,
                         x_axis_rotation_deg,
-                        f64::from(u8::from(large_arc)),
-                        f64::from(u8::from(clockwise)),
-                    ]);
-                    operands.extend(end);
-                    'A'
-                }
-                DrawPathCommand::Close => 'Z',
-            };
-            ops.push(op);
-        }
-        assert_eq!(
-            path.chars()
-                .filter(|ch| matches!(ch, 'M' | 'L' | 'Q' | 'C' | 'A' | 'Z'))
-                .collect::<String>(),
-            ops
-        );
-        assert_eq!(numbers(path), operands);
+                        large_arc,
+                        clockwise,
+                        end,
+                    } => {
+                        operands.extend(radii);
+                        operands.extend([
+                            x_axis_rotation_deg,
+                            f64::from(u8::from(large_arc)),
+                            f64::from(u8::from(clockwise)),
+                        ]);
+                        operands.extend(end);
+                        'A'
+                    }
+                    DrawPathCommand::Close => 'Z',
+                };
+                (op, operands)
+            })
+            .collect();
+        assert_eq!(path_segments(path), expected, "{path}");
     }
 
     fn assert_path(
@@ -840,7 +927,7 @@ A --> B"#,
 
     fn assert_carrier(node: Node<'_, '_>, path: &DrawPath) {
         assert_commands(node, &path.commands);
-        assert_eq!(node.attribute("stroke"), Some("none"));
+        assert_eq!(inherited_attr(node, "stroke"), Some("none"));
         assert_markers(node, path.start_marker, path.end_marker);
     }
 
@@ -848,11 +935,11 @@ A --> B"#,
         for (attr, marker) in [("marker-start", start), ("marker-end", end)] {
             match marker {
                 Some(index) => assert!(
-                    node.attribute(attr)
+                    inherited_attr(node, attr)
                         .unwrap()
                         .ends_with(&format!("-scene-marker-{index})"))
                 ),
-                None => assert!(node.attribute(attr).is_none()),
+                None => assert!(inherited_attr(node, attr).is_none()),
             }
         }
     }

@@ -22,6 +22,12 @@ pub(super) fn endpoint_glyph<'a, 'input>(root: Node<'a, 'input>) -> Node<'a, 'in
         .expect("expected the referenced marker glyph")
 }
 
+fn inherited_attr<'a, 'input>(node: Node<'a, 'input>, name: &str) -> Option<&'a str> {
+    node.ancestors()
+        .filter(Node::is_element)
+        .find_map(|ancestor| ancestor.attribute(name))
+}
+
 pub(super) fn assert_cyberpunk_shadows(root: Node<'_, '_>, surfaces: usize) {
     let depth = root
         .children()
@@ -48,9 +54,9 @@ pub(super) fn assert_cyberpunk_shadows(root: Node<'_, '_>, surfaces: usize) {
     for pair in layers.as_chunks::<2>().0 {
         for (&layer, fill) in pair.iter().zip(["#FF4564", "#29F3EC"]) {
             assert!(layer.has_tag_name("rect"));
-            assert_eq!(layer.attribute("fill"), Some(fill));
+            assert_eq!(inherited_attr(layer, "fill"), Some(fill));
             assert_eq!(layer.attribute("fill-opacity"), Some("0.85"));
-            assert_eq!(layer.attribute("stroke"), None);
+            assert_eq!(inherited_attr(layer, "stroke"), None);
             let [x, y, w, h] = rect_bounds(layer);
             assert!(x >= left - 1e-6 && y >= top - 1e-6);
             assert!(x + w <= left + width + 1e-6 && y + h <= top + height + 1e-6);

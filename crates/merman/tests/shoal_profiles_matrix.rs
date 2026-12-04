@@ -350,6 +350,85 @@ E --> H
 G --> H
 "#;
 
+    // Parse the absolute commands emitted by the SVG profiles, retaining the exact arc operands.
+    fn path_segments(mut data: &str) -> Vec<(char, Vec<f64>)> {
+        let separator = |ch: char| ch == ',' || ch.is_ascii_whitespace();
+        let digits = |ch: char| ch.is_ascii_digit();
+        let mut segments = Vec::new();
+        let (mut pen, mut start) = ([0.0; 2], [0.0; 2]);
+        let mut command = ' ';
+        data = data.trim_start_matches(separator);
+        while let Some(first) = data.chars().next() {
+            if first.is_ascii_alphabetic() {
+                command = first;
+                data = &data[1..];
+            }
+            assert!(!segments.is_empty() || command == 'M', "expected MoveTo");
+            let count = match command {
+                'M' | 'L' => 2,
+                'H' | 'V' => 1,
+                'Q' => 4,
+                'C' => 6,
+                'A' => 7,
+                'Z' => 0,
+                _ => panic!("unexpected SVG command {command:?} near {data:?}"),
+            };
+            let mut args = Vec::with_capacity(count);
+            for index in 0..count {
+                data = data.trim_start_matches(separator);
+                let rest = if command == 'A' && matches!(index, 3 | 4) {
+                    data.strip_prefix(['0', '1']).expect("expected arc flag")
+                } else {
+                    let unsigned = data.strip_prefix(['+', '-']).unwrap_or(data);
+                    let mut rest = unsigned.trim_start_matches(digits);
+                    if let Some(fraction) = rest.strip_prefix('.') {
+                        rest = fraction.trim_start_matches(digits);
+                    }
+                    if let Some(exponent) = rest.strip_prefix(['e', 'E']) {
+                        rest = exponent
+                            .strip_prefix(['+', '-'])
+                            .unwrap_or(exponent)
+                            .trim_start_matches(digits);
+                    }
+                    rest
+                };
+                let (number, tail) = data.split_at(data.len() - rest.len());
+                args.push(
+                    number
+                        .parse()
+                        .unwrap_or_else(|_| panic!("invalid SVG operand near {data:?}")),
+                );
+                data = tail;
+            }
+            match command {
+                'H' => args.push(pen[1]),
+                'V' => args.insert(0, pen[0]),
+                _ => {}
+            }
+            pen = if command == 'Z' {
+                start
+            } else {
+                args[args.len() - 2..].try_into().unwrap()
+            };
+            if command == 'M' {
+                start = pen;
+            }
+            let normalized = if matches!(command, 'H' | 'V') {
+                'L'
+            } else {
+                command
+            };
+            segments.push((normalized, args));
+            command = match command {
+                'M' => 'L',
+                'Z' => ' ',
+                other => other,
+            };
+            data = data.trim_start_matches(separator);
+        }
+        segments
+    }
+
     fn shafts(root: roxmltree::Node<'_, '_>, case: &str) -> Vec<Vec<(char, Vec<f64>)>> {
         root.descendants()
             .filter(|node| {
@@ -362,24 +441,13 @@ G --> H
             })
             .map(|node| {
                 let path = node.attribute("d").unwrap();
-                let command = |character| matches!(character, 'M' | 'L' | 'Q' | 'C' | 'A' | 'Z');
-                let arguments = path.split(command).skip(1).map(|part| {
-                    part.split(|character: char| {
-                        character.is_ascii_whitespace() || character == ','
-                    })
-                    .filter(|part| !part.is_empty())
-                    .map(|number| {
-                        number
-                            .parse::<f64>()
-                            .unwrap_or_else(|err| panic!("{case}: {path}: {err}"))
-                    })
-                    .collect::<Vec<_>>()
-                });
-                assert!(path.starts_with('M'), "{case}: {path}");
-                path.chars()
-                    .filter(|&character| command(character))
-                    .zip(arguments)
-                    .collect()
+                let segments = path_segments(path);
+                assert_eq!(
+                    segments.first().map(|(op, _)| *op),
+                    Some('M'),
+                    "{case}: {path}"
+                );
+                segments
             })
             .collect()
     }
