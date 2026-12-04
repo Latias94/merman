@@ -4,7 +4,7 @@
 
 ### Breaking changes
 
-- Upgrade the Dart package and its native assets together for Native C ABI `4` (including `MERMAN_NATIVE_OPERATION_DRAW_LIST_JSON`, code `20`) and Options JSON schema `4`. Theme v2 replaces schema-1 theme recipes with schema-2 theme documents (21 built-in presets, 31 Light/Dark appearances, `overrides[].data`), updates theme catalog/authoring operations, and reports `theme_outcome` in graphical metadata. [Theme v2 guide](../../docs/rendering/custom-diagram-themes.md), [Binding options](../../docs/bindings/OPTIONS_JSON.md#diagram-theme)
+- Upgrade the Dart package and its native assets together for Native C ABI `4` (including `MERMAN_NATIVE_OPERATION_DRAW_LIST_JSON`, code `20`) and Options JSON schema `4`. Theme v2 replaces schema-1 theme recipes with schema-2 theme documents (21 built-in presets, 31 Light/Dark appearances, `overrides[].data`), updates theme catalog/authoring operations, and reports `theme_outcome` in graphical metadata. [Theme v2 guide](../../docs/rendering/custom-diagram-themes.md), [Theme v1 to v2 migration](../../docs/migrations/theme-v1-to-v2.md), [Binding options](../../docs/bindings/OPTIONS_JSON.md#diagram-theme)
 - Pass `MermanThemeAppearance.light` or `.dark` to `resolveTheme` instead of a string. Successful results expose contrast grade, polarity notices, and rows and can return expanded or contrast-fixed documents. [#474](https://github.com/Latias94/merman/pull/474)
 
 ### Added

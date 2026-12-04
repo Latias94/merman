@@ -17,13 +17,15 @@ Never dump raw git commit logs into a changelog. Start from verified repository 
    ```sh
    git log --first-parent --oneline v<previous>..HEAD
    ```
-2. Read the owning design and measurement sources so you can explain **motivation and evidence**, not just commit titles:
-   - Contract shifts: `docs/release/UNRELEASED_CONTRACT_VERSIONS.md`, `docs/bindings/OPTIONS_JSON.md`, `docs/release/README.md`.
-   - Design motivation ("why we refactored"): relevant accepted ADRs in `docs/adr/` and migration guides in `docs/migrations/`.
+2. Read the owning design, capability, and measurement sources so you can explain **motivation, exact availability, and evidence**, not just commit titles:
+   - Contract shifts: `docs/release/UNRELEASED_CONTRACT_VERSIONS.md`, `docs/bindings/OPTIONS_JSON.md`, `docs/release/README.md`, and `contracts/abi/`. Update `UNRELEASED_CONTRACT_VERSIONS.md` and maintained owner docs (such as `docs/rendering/SVG_OUTPUT_PIPELINE.md`) whenever the changelog reveals contract or default-behavior drift.
+   - Prebuilt availability & scope boundaries: `capabilities/artifact-profiles-v2.json` and `platforms/node/candidate-builds.json` so you state accurately which features ship in prebuilt CLI/Web/Node/SDK packages vs. source-only opt-in builds.
+   - Design motivation & removals: relevant accepted ADRs in `docs/adr/`, migration guides in `docs/migrations/`, and `git ls-tree v<previous>` checks whenever presets, themes, or bundled assets were renamed or removed (ensure a concrete migration guide exists and is linked).
+   - Pre-release version hygiene: scan `v<previous>..HEAD` for brand-new schemas/protocols (confirm they start at `v1`) and transitional `V2+` suffixes left on public Rust/TS types after old versions were removed.
    - Quantitative proof: committed benchmark reports in `docs/performance/reports/` and dated checkpoints in `docs/performance/`.
 3. Separate **user-visible outcomes** from **internal churn**:
-   - Keep: flagship product capabilities, CLI defaults/flags, theme or layout shifts, breaking API/feature/schema/transport changes, bounded performance/memory/size proof, user-visible rendering/parser/editor fixes, security hardening, and MSRV or packaging shifts.
-   - Compress or omit: internal helper renames, test-only refactors, CI/script maintenance, or review-round churn.
+   - Keep: flagship product capabilities, CLI defaults/flags, theme or layout shifts, breaking API/feature/schema/transport changes, silent behavior/snapshot shifts from aggressive refactors, bounded performance/memory/size proof, user-visible rendering/parser/editor fixes, security hardening, and MSRV or packaging shifts.
+   - Compress or omit: internal helper renames, test-only refactors (including test flakiness fixes), CI/script maintenance, or review-round churn. Never paste raw PR titles verbatim when they obscure orthogonal mechanisms (for example, explain that `ResvgSafe` defaulted to `SvgGeneration::Static` rather than saying it was "promoted to static SVG").
 
 ## 2. Write like a mature Rust product + library project
 
@@ -52,18 +54,20 @@ Model major releases on how **Typst**, **Bevy**, **Astral (`uv`/`ruff`)**, **Bio
    - Include images in `CHANGELOG.md` **only** when they prove a concrete visual difference (for example: Default vs. Preset Light vs. Preset Dark vs. Custom `extends` override, Before vs. After, or Engine A vs. Engine B side-by-side).
    - Do **not** embed a lone, unlabelled single-diagram screenshot that cannot demonstrate a difference to a reader. Link interactive Playground comparisons instead.
 8. **Breaking changes & Upgrading (`### Breaking changes and upgrading`):**
-   - Never bury breaking changes inside `### Changed`.
-   - Keep this section focused on **real developer actions**, not sprawling schema-version lookup tables that most readers skip: give Rust API/feature changes a concise 4- to 8-line **Before / After snippet**, and condense multi-surface schema/transport bumps into one tight bullet linking `docs/release/UNRELEASED_CONTRACT_VERSIONS.md`.
-7. **Compact scannable lists (`### Added`, `### Fixed`, `### Security`, `### Contributors`):**
-   - Start bullets with bold surface tags (`**Rendering & geometry:**`, `**CLI & ASCII:**`, `**Bindings:**`, `**LSP & VS Code:**`, `**Web & Playground:**`). Group related PRs into one outcome-focused bullet with PR/issue links.
+   - Never bury breaking changes or silent behavioral shifts inside `### Changed` or top plain-language summary bullets.
+   - For aggressive refactor cycles, split upgrading into two clear subsections when both apply:
+     1. **`#### Behavior and snapshot changes to expect`** — default shifts, snapshot changes, fail-closed security tightening, and fallback/opt-out flags (changes that affect users even when their code still compiles);
+     2. **`#### API, Cargo feature, and contract migrations`** — compile-time Rust/API shifts with concise 4- to 8-line **Before / After snippets**, plus one compact integrator bullet linking `docs/release/UNRELEASED_CONTRACT_VERSIONS.md` and any preset/schema migration guide.
+9. **Compact scannable lists (`### Added`, `### Fixed`, `### Security`, `### Contributors`):**
+   - Start bullets with bold surface tags (`**Rendering & geometry:**`, `**CLI & ASCII:**`, `**Bindings:**`, `**LSP & VS Code:**`, `**Web & Playground:**`). Group related PRs into crisp 2- to 3-line outcome-focused bullets — split overly dense 10-line catch-all bullets by surface or subsystem.
    - Add `### Contributors` only at release freeze.
 
 ## 3. Enforce Merman invariants
 
 - **Plain fenced code blocks for Mermaid examples:** Use plain ```` ``` ```` or ```` ```text ```` (never ```` ```mermaid ````) in changelogs so GitHub displays the source instead of rendering it with GitHub's own Mermaid version.
 - **No release-operations ledger noise:** Do not put upload counts, Actions run IDs, registry reconciliation logs, or publication checklists in `CHANGELOG.md`. Those belong in `docs/release/PUBLISH_ORDER.md`.
-- **Honest scope and maturity:** Clearly label experimental features (such as Shoal or opt-in `NativeCompact`) and distinguish prebuilt archive defaults from source defaults.
-- **Link permanence:** Keep all `[Unreleased]` links pointing to live maintained docs. When auditing historical released sections whose local files were later moved or deleted, point them to their immutable release tag (`https://github.com/Latias94/merman/blob/v<version>/...` or `raw.githubusercontent.com/.../v<version>/...` for images).
+- **Honest scope, maturity, availability, and roadmap:** Clearly label experimental or partial-rollout features (such as Shoal, `NativeCompact`, or `DrawList v1` covering 5 of 34 families today), name concrete fail-closed boundaries and expansion plans, and verify against `capabilities/artifact-profiles-v2.json` which prebuilt archives include the feature vs. source-only opt-in builds.
+- **Link & anchor permanence:** Keep all `[Unreleased]` links **and `#anchor` fragments** resolving cleanly against live maintained docs. When auditing historical released sections whose local files were later moved or deleted, point them to their immutable release tag (`https://github.com/Latias94/merman/blob/v<version>/...` or `raw.githubusercontent.com/.../v<version>/...` for images).
 
 ## 4. Project onto the five governed SDK changelogs
 

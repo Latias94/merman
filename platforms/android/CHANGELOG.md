@@ -8,7 +8,7 @@ The format is based on Keep a Changelog, and this package follows the merman wor
 
 ### Breaking changes
 
-- Upgrade the AAR as a unit and migrate Options JSON from schema `3` to `4` for Theme v2 (21 built-in presets, 31 Light/Dark appearances, `overrides[].data`, unified contrast grading, auto-fix writeback, and polarity notices). Use the updated schema-2 theme document grammar and operations (`export-theme-preset`, `resolve-theme`, `theme-catalog`) and read `theme_outcome` in graphical metadata. Android JNI transport API remains `2`. [Theme v2 guide](../../docs/rendering/custom-diagram-themes.md), [Binding options](../../docs/bindings/OPTIONS_JSON.md#diagram-theme)
+- Upgrade the AAR as a unit and migrate Options JSON from schema `3` to `4` for Theme v2 (21 built-in presets, 31 Light/Dark appearances, `overrides[].data`, unified contrast grading, auto-fix writeback, and polarity notices). Use the updated schema-2 theme document grammar and operations (`export-theme-preset`, `resolve-theme`, `theme-catalog`) and read `theme_outcome` in graphical metadata. Android JNI transport API remains `2`. [Theme v2 guide](../../docs/rendering/custom-diagram-themes.md), [Theme v1 to v2 migration](../../docs/migrations/theme-v1-to-v2.md), [Binding options](../../docs/bindings/OPTIONS_JSON.md#diagram-theme)
 
 ### Added
 

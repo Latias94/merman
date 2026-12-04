@@ -8,7 +8,7 @@ The format is based on Keep a Changelog, and this package follows the merman wor
 
 ### Breaking changes
 
-- Upgrade the wheel and native library together and migrate Options JSON from schema `3` to `4` for Theme v2 (21 built-in presets, 31 Light/Dark appearances, `overrides[].data`). Use `export-theme-preset` and `resolve-theme` through `execute()`, and read `theme_outcome` in graphical operation metadata. UniFFI binding API remains `8`. [Theme v2 guide](../../../docs/rendering/custom-diagram-themes.md), [Binding options](../../../docs/bindings/OPTIONS_JSON.md#diagram-theme)
+- Upgrade the wheel and native library together and migrate Options JSON from schema `3` to `4` for Theme v2 (21 built-in presets, 31 Light/Dark appearances, `overrides[].data`; Python TypedDicts use `ThemeDocument` and `ResolvedTheme`). Use `export-theme-preset` and `resolve-theme` through `execute()`, and read `theme_outcome` in graphical operation metadata. UniFFI binding API remains `8`. [Theme v2 guide](../../../docs/rendering/custom-diagram-themes.md), [Theme v1 to v2 migration](../../../docs/migrations/theme-v1-to-v2.md), [Binding options](../../../docs/bindings/OPTIONS_JSON.md#diagram-theme)
 
 ### Added
 

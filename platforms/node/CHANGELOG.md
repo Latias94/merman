@@ -6,7 +6,7 @@ All notable changes to the `@mermanjs/node` package group will be documented in 
 
 ### Breaking changes
 
-- Upgrade the loader and its native addon or Node-WASM artifact together for Node transport API `3` and Binding Options JSON schema `4`. Theme v2 uses `export-theme-preset` and `resolve-theme` for authoring (21 built-in presets, 31 Light/Dark appearances, `overrides[].data`, unified contrast grading, auto-fix writeback, and polarity notices) and reports `theme_outcome` in SVG operation metadata. [Theme v2 guide](../../docs/rendering/custom-diagram-themes.md), [Binding options](../../docs/bindings/OPTIONS_JSON.md#diagram-theme)
+- Upgrade the loader and its native addon or Node-WASM artifact together for Node transport API `3` and Binding Options JSON schema `4`. Theme v2 uses `export-theme-preset` and `resolve-theme` for authoring (21 built-in presets, 31 Light/Dark appearances, `overrides[].data`, unified contrast grading, auto-fix writeback, and polarity notices; TypeScript types use `ThemeDocument` and `ResolvedTheme`) and reports `theme_outcome` in SVG operation metadata. [Theme v2 guide](../../docs/rendering/custom-diagram-themes.md), [Theme v1 to v2 migration](../../docs/migrations/theme-v1-to-v2.md), [Binding options](../../docs/bindings/OPTIONS_JSON.md#diagram-theme)
 
 ### Added
 
