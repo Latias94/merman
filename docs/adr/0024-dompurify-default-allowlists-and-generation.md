@@ -27,9 +27,8 @@ and a reproducible way to keep them pinned to Mermaid's baseline dependency vers
 ## Decision
 
 - Pin the shared browser, reference-CLI, and Rust generation baseline to the release-contract
-  version (`dompurify@3.4.17` for the Mermaid 12.2.0 reference graph). This security patch retains
-  Mermaid 12.2.0, parser 2.0.1, and reference CLI 12.0.0. The accompanying Puppeteer security
-  update follows the same selected-reference admission contract.
+  version (`dompurify@3.4.18` for the Mermaid 12.4.1 reference graph). This security patch retains
+  Mermaid 12.4.1, parser 2.0.1, reference CLI 12.2.0, and all other selected companions.
 - For a dependency-only sanitizer patch, regenerate every upstream family once and inspect every
   changed SVG before accepting baseline churn. The historical 3.4.13 refresh changed no generated
   allowlist entries; its candidate SVG deltas were limited to generated node IDs, the wall-clock
@@ -53,6 +52,12 @@ and a reproducible way to keep them pinned to Mermaid's baseline dependency vers
   upstream browser suite; do not infer live-DOM API parity from the Rust string-input sanitizer.
   The [Mermaid upgrade playbook](../release/MERMAID_UPGRADE_PLAYBOOK.md) owns companion
   selection, signature verification, reference generation, and admission requirements.
+- DOMPurify 3.4.18 addresses GHSA-qm7q-q8h9-jg8q (`SAFE_FOR_TEMPLATES` template-expression
+  reassembly across nested `<form>` and orphaned end tags) and removes four stray attribute names
+  (`enterkeyhint`, `exportparts`, `inputmode`, `part`) from the SVG tag allowlist. Regenerate
+  `crates/merman-markup/src/generated/dompurify_defaults.rs` from `repo-ref/dompurify` so the
+  Rust sanitizer tracks the cleaned SVG tag allowlist; `merman-markup` already admits `matrix:`
+  URIs and does not expose `SAFE_FOR_TEMPLATES`.
 - Generate a Rust module containing DOMPurify's default allowlists via `xtask`:
   - source: `repo-ref/dompurify/dist/purify.cjs.js`
   - output: `crates/merman-core/src/generated/dompurify_defaults.rs`

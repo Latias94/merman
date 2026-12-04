@@ -563,11 +563,11 @@
     {
       "id": "dompurify",
       "name": "DOMPurify",
-      "version": "3.4.17",
+      "version": "3.4.18",
       "source": {
         "repository": "https://github.com/cure53/DOMPurify.git",
-        "ref": "3.4.17",
-        "commit": "a77a3e78b59f72fa4d1c83f22e121ad9cc7d3575",
+        "ref": "3.4.18",
+        "commit": "37abc335c6a0aad2ac4f9dce6bd256d40c17acc4",
         "path": "."
       },
       "relationships": ["generated", "translated"],
@@ -578,7 +578,7 @@
         {
           "path": "THIRD_PARTY_LICENSES/dompurify/LICENSE",
           "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-          "source_url": "https://raw.githubusercontent.com/Cure53/DOMPurify/a77a3e78b59f72fa4d1c83f22e121ad9cc7d3575/LICENSE",
+          "source_url": "https://raw.githubusercontent.com/Cure53/DOMPurify/37abc335c6a0aad2ac4f9dce6bd256d40c17acc4/LICENSE",
           "source_path": "LICENSE",
           "role": "license"
         }

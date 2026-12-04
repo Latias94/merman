@@ -5,8 +5,8 @@
     "mermaid_cli_version": "12.2.0",
     "mermaid_source_tag": "mermaid@12.4.1",
     "mermaid_source_commit": "9667c1be1b0735890aa3d2663b4bc3a9cd5be613",
-    "package_json_sha256": "48acd5c6263ca16f446dcb7703c44875665f3dd5d1ebcc4fd71745dc56b8cb68",
-    "package_lock_sha256": "b10c84598d5a1de302441c8ae6a117f195c623ef21b659a8eaae18da7e3b93c0",
+    "package_json_sha256": "228259c1d4fb060f5279f3d01fc42b3c05a570a2544c809e8a2d15ccddcbb4fe",
+    "package_lock_sha256": "720a6e03e440458904cb5e321bfdb786982c28f1c0b748d4f59cbc30cd6a58b5",
     "mermaid_config_sha256": "da34e9d1dae1882d3b32a479e6223bad495f31877e6d0a3f0a3e3a157832eacc",
     "renderer_revision": "xtask-upstream-svg-v5"
   },
@@ -30,10 +30,10 @@
       },
       "mermaid_runtime": {
         "mermaid_version": "12.4.1",
-        "dompurify_version": "3.4.17",
+        "dompurify_version": "3.4.18",
         "compiler_version": "0.28.2",
-        "artifact_sha256": "097abdf37ec6964ed3038ca5a6c7ced06765ab637cb35dff919ac63eabb16e2b",
-        "dompurify_package_sha256": "2a67a4d0cb2f51dbde8e63138391edd707e0d4bef608b1ad19c509d162e75bb6",
+        "artifact_sha256": "856c2b2b51618e7dd6122e341934fb3e4cf169941e389b50d8fe234a5b629139",
+        "dompurify_package_sha256": "d715b28abc850d8fb2579f5b4934e962b582214cabfd11d09cf8c3dffca9e814",
         "compiler_package_sha256": "0e4a34c8580ead6721d606c22db93fe468cec72ca21824be4dfe4c770e23100e",
         "mermaid_package_sha256": "a454e1192d940651ab9eabc640f55aef3dd5a7652fb4810a33a73e945ea1072c",
         "mermaid_cli_package_sha256": "7d43b6fab89acc14a4d1164d59675ceccbdcfe5d68944229461597031688ac5d"

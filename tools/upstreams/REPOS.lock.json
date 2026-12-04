@@ -124,8 +124,8 @@
     "dompurify": {
       "path": "repo-ref/dompurify",
       "url": "https://github.com/cure53/DOMPurify.git",
-      "ref": "3.4.17",
-      "commit": "a77a3e78b59f72fa4d1c83f22e121ad9cc7d3575"
+      "ref": "3.4.18",
+      "commit": "37abc335c6a0aad2ac4f9dce6bd256d40c17acc4"
     },
     "sanitize-url": {
       "path": "repo-ref/sanitize-url-7.1.2",
