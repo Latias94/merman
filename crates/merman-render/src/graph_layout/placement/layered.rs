@@ -34,7 +34,8 @@ pub(crate) struct Constraints<'a> {
     pub(crate) viewport_x_outset: f64,
     pub(crate) fit_width_node_outsets: &'a [[f64; 2]],
     pub(crate) group_packing: &'a [GroupPackingHint],
-    /// Family default when the candidate flows vertically and rank spacing is implicit.
+    /// Family default when the candidate flows vertically and rank spacing is implicit;
+    /// preserved across `FitWidth` compact trials so vertical caption/marker runways hold.
     pub(crate) default_vertical_rank_spacing: Option<f64>,
     /// Family-owned compatibility resolution of authored node and rank spacing.
     pub(crate) authored_spacing: Option<[Option<f64>; 2]>,
@@ -333,11 +334,12 @@ fn spacing_for(
         constraints.locked_direction.unwrap_or(graph.direction),
         Direction::Down | Direction::Up
     );
-    let (rank_gap, turned_vertical_rank_spacing) = if vertical {
-        (vertical_default.unwrap_or(rank.value), None)
+    let (vertical_rank, turned_vertical_rank_spacing) = if vertical {
+        (vertical_default, None)
     } else {
-        (rank.value, vertical_default)
+        (None, vertical_default)
     };
+    let rank_gap = vertical_rank.unwrap_or(rank.value);
     let component = match family {
         DiagramFamilyId::FLOWCHART | DiagramFamilyId::AGENTFLOW => node.value,
         DiagramFamilyId::SWIMLANE => graph.component_spacing,
@@ -346,7 +348,7 @@ fn spacing_for(
     Some(LayoutSpacing {
         gaps: (node.value, rank_gap, component),
         preserve_node_spacing: node.explicit,
-        preserve_rank_spacing: rank.explicit,
+        preserve_rank_spacing: rank.explicit || vertical_rank.is_some(),
         preserve_group_padding: config.is_some_and(|config| owns_group_padding(config, family)),
         turned_vertical_rank_spacing,
     })
@@ -841,5 +843,94 @@ mod tests {
             locked.bounds.width,
             adaptive.bounds.width
         );
+    }
+
+    #[test]
+    fn default_vertical_rank_spacing_is_preserved_in_vertical_fit_width() {
+        let session = RenderEnvironment::deterministic().begin_session().unwrap();
+        let options =
+            LayoutOptions::headless_svg_defaults().with_adaptation(LayoutAdaptation::FitWidth);
+        let family = FamilyExecutionView::for_test(
+            &session,
+            DiagramFamilyId::REQUIREMENT,
+            GraphLayoutBackend::Shoal,
+        );
+        let config = crate::test_support::presentation_config(serde_json::json!({}));
+        let execution = LayoutExecution::new(&options, family, Some(&config));
+        let defaults = merman_layout_shoal::Spacing::default();
+
+        let make_graph = |direction| MeasuredGraph {
+            direction,
+            routing: RoutingStyle::Orthogonal,
+            node_spacing: 50.0,
+            rank_spacing: 50.0,
+            component_spacing: 50.0,
+            inherit_crossed_group_direction: false,
+            nodes: Vec::new(),
+            groups: Vec::new(),
+            edges: Vec::new(),
+        };
+
+        // Already vertical: apply default vertical rank spacing and preserve it in compact trials.
+        for direction in [Direction::Down, Direction::Up] {
+            let graph = make_graph(direction);
+            let spacing = spacing_for(
+                &graph,
+                &execution,
+                &Constraints {
+                    default_vertical_rank_spacing: Some(72.0),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(spacing.gaps.1, 72.0);
+            assert!(spacing.preserve_rank_spacing);
+            assert_eq!(spacing.turned_vertical_rank_spacing, None);
+        }
+
+        // Horizontal: allow horizontal rank tightening, but forward the vertical floor for turns.
+        let horizontal = make_graph(Direction::Right);
+        let spacing = spacing_for(
+            &horizontal,
+            &execution,
+            &Constraints {
+                default_vertical_rank_spacing: Some(72.0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(spacing.gaps.1, defaults.rank);
+        assert!(!spacing.preserve_rank_spacing);
+        assert_eq!(spacing.turned_vertical_rank_spacing, Some(72.0));
+
+        // Horizontal locked to vertical: preserve the vertical default just like native Down/Up.
+        let locked = spacing_for(
+            &horizontal,
+            &execution,
+            &Constraints {
+                default_vertical_rank_spacing: Some(72.0),
+                locked_direction: Some(Direction::Down),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(locked.gaps.1, 72.0);
+        assert!(locked.preserve_rank_spacing);
+        assert_eq!(locked.turned_vertical_rank_spacing, None);
+
+        // Explicit authored rankSpacing overrides the implicit vertical default.
+        let authored = spacing_for(
+            &make_graph(Direction::Down),
+            &execution,
+            &Constraints {
+                default_vertical_rank_spacing: Some(72.0),
+                authored_spacing: Some([None, Some(64.0)]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(authored.gaps.1, 64.0);
+        assert!(authored.preserve_rank_spacing);
+        assert_eq!(authored.turned_vertical_rank_spacing, None);
     }
 }
