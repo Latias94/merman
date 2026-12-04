@@ -11,6 +11,9 @@ box in `merman-cli`, `@mermanjs/web`, `@mermanjs/web-render`, `@mermanjs/node`,
 `@mermanjs/node-wasm`, and Typst (`0.7.0`).
 
 Upgrade notes and schema changes relative to published `0.11.0`:
+- [0.11.0 to 0.12.0 upgrade guide](V0110_TO_V0120_UPGRADE_GUIDE.md): consolidated consumer actions
+  for Theme v2, Rust API/feature updates, macOS/Linux CLI OS fonts, `ResvgSafe` static CSS,
+  Mermaid `12.4.1`, and new opt-in capabilities.
 - [Unreleased contract audit](UNRELEASED_CONTRACT_VERSIONS.md): Options JSON schema `4`, CLI
   contract `9`, Web transport `12`, Node transport `3`, Native C / Flutter ABI `4`, Typst ABI `4`,
   and `ExportError::{SvgParse, PngEncode, JpegEncode, PdfConvert}(String)`.
@@ -91,6 +94,7 @@ Package-local changelogs project the release delta onto each SDK's actual APIs, 
 
 | Installed version | Target version | Migration reference |
 | --- | --- | --- |
+| `0.11.0` | `0.12.0` (`main`) | [0.11.0 to 0.12.0 upgrade guide](V0110_TO_V0120_UPGRADE_GUIDE.md): Theme v2, contract schema `4`/CLI `9`/Web `12`/Node `3`/C ABI `4`, Rust API/feature updates, CLI OS fonts, and Mermaid `12.4.1` |
 | `0.10.0` | `0.11.0` | [Layout, ASCII, and binding migrations](../migrations/render-reuse-host-integration.md#refresh-wrappers-and-runtime-artifacts) |
 | `0.9.x` | `0.10.0` | [Consolidated stable upgrade guide](V093_TO_V0100_UPGRADE_GUIDE.md): final Options, Rust, model/layout, font and resource contracts |
 | `0.10.0-alpha.1` or `0.10.0-alpha.2` | `0.10.0` | [Remaining alpha actions](V093_TO_V0100_UPGRADE_GUIDE.md#upgrading-from-an-alpha): paired appearances, current discovery, numeric models and Sequence drawing geometry |
