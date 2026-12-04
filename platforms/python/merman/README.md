@@ -4,16 +4,16 @@
 
 Parse, analyze, lay out, and render Mermaid diagrams from Python without a browser or JavaScript runtime. The package ships Merman's Rust engine and exposes it through UniFFI.
 
-The installation commands below pin Python package version `0.11.0`. The Theme v2 and `render_svg_result` examples target a wheel built from the [current Mermaid `12.4.1` source baseline](https://github.com/Latias94/merman/blob/main/docs/release/PACKAGE_SURFACES.md#release-versions). Check the [host installation guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md#published-versions) for verified versions and channel availability. Use the [stable upgrade guide](https://github.com/Latias94/merman/blob/main/docs/release/V093_TO_V0100_UPGRADE_GUIDE.md) when migrating from `0.9.3` or a `0.10.0` alpha.
+The installation commands below pin Python package version `0.12.0` ([Mermaid `12.4.1` baseline](https://github.com/Latias94/merman/blob/main/docs/release/PACKAGE_SURFACES.md#release-versions)). Check the [host installation guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md#published-versions) for verified versions and channel availability. Use the [0.11.0 to 0.12.0 upgrade guide](https://github.com/Latias94/merman/blob/main/docs/release/V0110_TO_V0120_UPGRADE_GUIDE.md) when migrating from `0.11.0`.
 
-> Current source uses UniFFI binding API `8`, Options JSON schema `4`, facts schema `3`, and ASCII output schema `4`. The published `0.11.0` wheel also uses API `8` but takes Options JSON schema `3`. Install the matching Python wrapper and native library as one wheel.
+> `0.12.0` uses UniFFI binding API `8`, Options JSON schema `4`, facts schema `3`, and ASCII output schema `4`. Published `0.11.0` wheels also use API `8` with Options JSON schema `3`. Install the matching Python wrapper and native library as one wheel.
 
 ## Install
 
 Install the exact version documented here:
 
 ```sh
-python -m pip install --only-binary=:all: 'merman==0.11.0'
+python -m pip install --only-binary=:all: 'merman==0.12.0'
 ```
 
 The package supports Python `>=3.9` through the UniFFI/ctypes transport with five native wheels:
@@ -26,7 +26,7 @@ The package supports Python `>=3.9` through the UniFFI/ctypes transport with fiv
 | `x86_64-unknown-linux-gnu` | `manylinux_2_28_x86_64` |
 | `x86_64-pc-windows-msvc` | `win_amd64` |
 
-Linux wheels build, undergo `auditwheel` repair, and run installed consumers in pinned official manylinux_2_28 images on their native CPU. They require glibc `2.28+`; musl Linux and Windows ARM64 are outside this matrix. Normal wheel installation needs no Rust compiler. There is no qualified source distribution; use the repository's explicit source helper when building from the matching `0.11.0` source revision. Build the wrapper and native library together to preserve the binding contract.
+Linux wheels build, undergo `auditwheel` repair, and run installed consumers in pinned official manylinux_2_28 images on their native CPU. They require glibc `2.28+`; musl Linux and Windows ARM64 are outside this matrix. Normal wheel installation needs no Rust compiler. There is no qualified source distribution; use the repository's explicit source helper when building from the matching `0.12.0` source revision. Build the wrapper and native library together to preserve the binding contract.
 
 For the previous stable `0.9.3` installation, use the [tagged guide](https://github.com/Latias94/merman/blob/v0.9.3/platforms/python/merman/README.md).
 That release uses Options JSON schema `2`, omits math, and has three wheels, including a

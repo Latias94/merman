@@ -5,14 +5,14 @@
 Native Mermaid-compatible SVG rendering for Node.js 22+ and static-site build pipelines, without
 Chromium, a browser-WASM fallback, or a postinstall binary download.
 
-The package remains experimental. The current source targets Mermaid `12.4.1` and uses Node transport API `3` and Options JSON schema `4`. Keep the loader and native platform package at the same exact version and source revision. [Verified versions and installation](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md#published-versions) · [0.11.0 migration](https://github.com/Latias94/merman/blob/main/docs/migrations/render-reuse-host-integration.md#refresh-wrappers-and-runtime-artifacts)
+The package remains experimental. `0.12.0` targets Mermaid `12.4.1`, bundles `layout-shoal` out of the box, and uses Node transport API `3` and Options JSON schema `4`. Keep the loader and native platform package at the same exact version and source revision. [Verified versions and installation](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md#published-versions) · [0.11.0 to 0.12.0 upgrade guide](https://github.com/Latias94/merman/blob/main/docs/release/V0110_TO_V0120_UPGRADE_GUIDE.md)
 
 ## Quick start
 
-Install the published `0.11.0` loader, which selects a matching native package using transport API `2`.
+Install the `0.12.0` loader, which selects a matching native package using transport API `3`.
 
 ```sh
-npm install --save-exact @mermanjs/node@0.11.0
+npm install --save-exact @mermanjs/node@0.12.0
 ```
 
 ```js

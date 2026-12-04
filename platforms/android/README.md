@@ -4,13 +4,13 @@
 
 Parse, analyze, lay out, and render Mermaid diagrams in Android apps without a WebView or a JavaScript runtime. The Kotlin API uses a direct JNI transport over Merman's shared binding engine.
 
-The installation examples use the published `0.11.0` AAR, which takes Options JSON schema `3`.
-The Theme v2 examples require a build from the [current Mermaid `12.4.1` baseline](../../docs/release/PACKAGE_SURFACES.md#release-versions)
-and use Options JSON schema `4`. Both use Android JNI transport API `2`, independent of the C ABI.
-See the [upgrade index](../../docs/release/README.md) for version-specific guidance.
+The installation examples use `0.12.0` ([Mermaid `12.4.1` baseline](../../docs/release/PACKAGE_SURFACES.md#release-versions)),
+which uses Android JNI transport API `2` (independent of the C ABI), Theme v2, and Options JSON
+schema `4`. Published `0.11.0` AARs also use JNI API `2` with Options JSON schema `3`.
+See the [0.11.0 to 0.12.0 upgrade guide](../../docs/release/V0110_TO_V0120_UPGRADE_GUIDE.md) for migration details.
 
 > Use Kotlin classes and `libmerman_android_jni.so` from the same AAR. The download below provides
-> `io.merman:merman-android:0.11.0` through an extracted local Maven repository.
+> `io.merman:merman-android:0.12.0` through an extracted local Maven repository.
 
 ## Requirements
 
@@ -24,8 +24,8 @@ At load time, the wrapper validates the runtime catalog schema, transport API, n
 
 <a id="resolve-a-candidate-maven-publication"></a>
 
-Download [the Maven repository ZIP](https://github.com/Latias94/merman/releases/download/v0.11.0/merman-android-0.11.0-maven.zip)
-and [its SHA-256 sidecar](https://github.com/Latias94/merman/releases/download/v0.11.0/merman-android-0.11.0-maven.zip.sha256),
+Download [the Maven repository ZIP](https://github.com/Latias94/merman/releases/download/v0.12.0/merman-android-0.12.0-maven.zip)
+and [its SHA-256 sidecar](https://github.com/Latias94/merman/releases/download/v0.12.0/merman-android-0.12.0-maven.zip.sha256),
 verify the checksum and extract the ZIP into a local directory.
 The ZIP is a complete Maven repository for exactly this version:
 AAR, POM, Gradle module metadata, sources,
@@ -63,7 +63,7 @@ dependencies {
 ```
 
 Pass `-PmermanRepository=/absolute/path/to/extracted/repository`,
-`-PmermanGroup=io.merman` and `-PmermanVersion=0.11.0` to Gradle. The repository path is
+`-PmermanGroup=io.merman` and `-PmermanVersion=0.12.0` to Gradle. The repository path is
 the extraction root containing `io/merman/merman-android/`.
 
 ASCII schema `4` reports nullable `primaryOverflowed` and required `emittedOverflowed` in `MermanAsciiOutputPlan`. [ASCII report migration](../../docs/migrations/render-reuse-host-integration.md#ascii-output-schema-3-to-4)

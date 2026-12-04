@@ -2,19 +2,20 @@
 
 Use this index to choose an upgrade path by the version you have installed. Stable `0.9.3` retains Mermaid `12.1.0`, the Presentation API, and Options JSON schema `2`. Published prerelease `0.10.0-alpha.1` retains Mermaid `12.2.0` and Options JSON schema `3`. Use the [host installation guide](PREBUILT_PRODUCTS.md) for independently delivered package versions and channels. Typst, Tree-sitter, Roughr, and the VS Code extension use independent version numbers.
 
-## Current source
+## Merman 0.12.0
 
-Current `main` targets Mermaid `12.4.1`, adds **Theme v2** (21 native presets, 31 Light/Dark
-appearances, schema `2`), **DrawList v1** (`flowchart`, `sequence`, `class`, `state`, `er`),
-**Outlined SVG** (`--svg-outlines`), **NativeCompact SVG**, and bundles **Shoal layout** out of the
-box in `merman-cli`, `@mermanjs/web`, `@mermanjs/web-render`, `@mermanjs/node`,
-`@mermanjs/node-wasm`, and Typst (`0.7.0`).
+The [0.12.0 changelog](../../CHANGELOG.md#0120---2026-12-04) targets Mermaid `12.4.1`, adds
+**Theme v2** (21 native presets, 31 Light/Dark appearances, schema `2`), **DrawList v1**
+(`flowchart`, `sequence`, `class`, `state`, `er`), **Outlined SVG** (`--svg-outlines`),
+**NativeCompact SVG**, and bundles **Shoal layout** out of the box in `merman-cli`,
+`@mermanjs/web`, `@mermanjs/web-render`, `@mermanjs/node`, `@mermanjs/node-wasm`, and Typst
+(`0.7.0`).
 
 Upgrade notes and schema changes relative to published `0.11.0`:
 - [0.11.0 to 0.12.0 upgrade guide](V0110_TO_V0120_UPGRADE_GUIDE.md): consolidated consumer actions
   for Theme v2, Rust API/feature updates, macOS/Linux CLI OS fonts, `ResvgSafe` static CSS,
   Mermaid `12.4.1`, and new opt-in capabilities.
-- [Unreleased contract audit](UNRELEASED_CONTRACT_VERSIONS.md): Options JSON schema `4`, CLI
+- [Contract version audit](UNRELEASED_CONTRACT_VERSIONS.md): Options JSON schema `4`, CLI
   contract `9`, Web transport `12`, Node transport `3`, Native C / Flutter ABI `4`, Typst ABI `4`,
   and `ExportError::{SvgParse, PngEncode, JpegEncode, PdfConvert}(String)`.
 - [Theme v1 to v2 migration](../migrations/theme-v1-to-v2.md) and
@@ -22,7 +23,9 @@ Upgrade notes and schema changes relative to published `0.11.0`:
 - [Mermaid 12.4 migration](../migrations/mermaid-12-4.md),
   [Shoal layout guide](../rendering/SHOAL_LAYOUT.md), and
   [DrawList v1 guide](../rendering/DRAW_LIST.md).
-- Build or install wrappers and runtime artifacts from the same revision.
+- Build or install wrappers and runtime artifacts from the same revision. Check the
+  [host installation guide](PREBUILT_PRODUCTS.md#published-versions) and
+  [Publish Order](PUBLISH_ORDER.md) for verified channel availability.
 
 ## Merman 0.11.0
 

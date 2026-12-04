@@ -11,7 +11,7 @@
 
 Direct users own the typed presentation data, render session, text measurement, layout, and SVG postprocessing lifecycle. This package has no production dependency on Mermaid source parsing. See the [model/source migration](https://github.com/Latias94/merman/blob/main/docs/migrations/model-source-boundaries.md) for independent data construction.
 
-This guide covers `merman-render 0.11.0`. Upgrade shared model and renderer packages together. See the [model/source migration](https://github.com/Latias94/merman/blob/main/docs/migrations/model-source-boundaries.md) for changes from `0.9.x` and the [host guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md) for available versions and installation channels.
+This guide covers `merman-render 0.12.0`. Upgrade shared model and renderer packages together. See the [0.11.0 to 0.12.0 upgrade guide](https://github.com/Latias94/merman/blob/main/docs/release/V0110_TO_V0120_UPGRADE_GUIDE.md) for changes from `0.11.0`, the [model/source migration](https://github.com/Latias94/merman/blob/main/docs/migrations/model-source-boundaries.md) from `0.9.x`, and the [host guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md) for available versions and installation channels.
 
 ## What It Provides
 
