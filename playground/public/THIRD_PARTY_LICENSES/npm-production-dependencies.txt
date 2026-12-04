@@ -1,7 +1,7 @@
 Merman npm production dependency licenses
 Package: merman-playground
 Generator: npm ls --omit=dev --parseable --all / Merman license report
-package-lock.json SHA-256: e1b0c2c08ec5e285641e6a44d73118c6242312e587600f5ea3e23839acab0e4e
+package-lock.json SHA-256: 88c495da8a2c565041a3dc99e5a22ce0fa45ab6691890c971eceb4159593ca08
 
 The following npm package may be included in this product:
 
@@ -177,7 +177,7 @@ The following npm packages may be included in this product:
  - @chevrotain/utils@13.2.0
  - baseline-browser-mapping@2.11.35
  - chevrotain@13.2.0
- - dompurify@3.4.18
+ - dompurify@3.5.1
 
 These packages each contain the following license:
 
@@ -5068,7 +5068,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 The following npm package may be included in this product:
 
- - web-tree-sitter@0.27.1
+ - web-tree-sitter@0.27.2
 
 This package contains the following license:
 

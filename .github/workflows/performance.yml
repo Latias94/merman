@@ -399,7 +399,7 @@ jobs:
             head/target/performance/comparison.json
             head/target/performance/summary.md
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         if: github.event_name == 'schedule' && matrix.id == 'regression'
         with:
           node-version: "26.13.0"
@@ -537,7 +537,7 @@ jobs:
             echo 'The selected revision predates the unified Node reference collector.' >> "$GITHUB_STEP_SUMMARY"
           fi
 
-      - uses: actions/setup-node@v7.1.0
+      - uses: actions/setup-node@v7.2.0
         if: steps.project.outputs.available == 'true'
         with:
           node-version: "26.13.0"

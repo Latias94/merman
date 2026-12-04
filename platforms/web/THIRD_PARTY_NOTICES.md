@@ -331,10 +331,10 @@ Dugong is a modified Rust translation of Dagre's directed graph layout pipeline.
 
 Merman selects DOMPurify's Apache-2.0 option for generated sanitizer defaults; the exact upstream Apache-2.0 license file is preserved.
 
-- Version: `3.4.18`
+- Version: `3.5.1`
 - Source: <https://github.com/cure53/DOMPurify.git>
-- Source ref: `3.4.18`
-- Source commit: `37abc335c6a0aad2ac4f9dce6bd256d40c17acc4`
+- Source ref: `3.5.1`
+- Source commit: `64db587148c15e3c7be227f360e0c6d2f139e536`
 - Source path: `.`
 - Relationship: `generated`, `translated`
 - License expression: `(Apache-2.0 OR MPL-2.0)`
@@ -430,10 +430,10 @@ Grok's Apache-2.0 terminal Mermaid module is a behavior and presentation referen
 
 The RaTeX SVG backend embeds twenty KaTeX TrueType fonts; those font bytes are licensed under OFL-1.1 rather than RaTeX's MIT code license.
 
-- Version: `ratex-katex-fonts@0.1.15`
+- Version: `ratex-katex-fonts@0.1.16`
 - Source: <https://github.com/erweixin/RaTeX.git>
-- Source ref: `crates.io:ratex-katex-fonts@0.1.15`
-- Source commit: `7d9f9a39218914bead8ffdf39b79028a01d12c22`
+- Source ref: `crates.io:ratex-katex-fonts@0.1.16`
+- Source commit: `9085bdd60c67d5fa1efeb1f46e9b3dcebebf7e54`
 - Source path: `crates/ratex-katex-fonts/fonts`
 - Relationship: `embedded`
 - License expression: `OFL-1.1`
@@ -625,12 +625,12 @@ The language package modifies selected grammar helpers and Flowchart/Mindmap see
 
 ### RaTeX (`ratex`)
 
-Optional math rendering links the RaTeX 0.1.15 crate family; its separately licensed embedded fonts are recorded as their own component.
+Optional math rendering links the RaTeX 0.1.16 crate family; its separately licensed embedded fonts are recorded as their own component.
 
-- Version: `0.1.15`
+- Version: `0.1.16`
 - Source: <https://github.com/erweixin/RaTeX.git>
-- Source ref: `crates.io:ratex-*@0.1.15`
-- Source commit: `7d9f9a39218914bead8ffdf39b79028a01d12c22`
+- Source ref: `crates.io:ratex-*@0.1.16`
+- Source commit: `9085bdd60c67d5fa1efeb1f46e9b3dcebebf7e54`
 - Source path: `crates`
 - Relationship: `linked`
 - License expression: `MIT`
@@ -774,10 +774,10 @@ The language package retains this implementation as an additional behavior refer
 
 The language package uses the pinned generator and copies its generated support headers.
 
-- Version: `0.27.1`
+- Version: `0.27.2`
 - Source: <https://github.com/tree-sitter/tree-sitter.git>
-- Source ref: `v0.27.1`
-- Source commit: `10eb5ac119eec9cb4267a8e035066473983f5f3a`
+- Source ref: `v0.27.2`
+- Source commit: `3fb7be49145acfb07e33b61ed5689e2b6771b2e9`
 - Source path: `.`
 - Relationship: `copied`, `generated`
 - License expression: `MIT`

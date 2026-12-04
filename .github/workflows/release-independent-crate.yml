@@ -119,7 +119,7 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
       - name: Install cargo-semver-checks
         if: ${{ steps.history.outputs.sha256 == '' }}
-        uses: taiki-e/install-action@v2.90.6
+        uses: taiki-e/install-action@v2.90.13
         with:
           tool: cargo-semver-checks@0.51.0
       - name: Verify independent crate release metadata

@@ -161,7 +161,7 @@ jobs:
           python3 scripts/sync-release-legal-materials.py --check
 
       - name: Setup Node
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: "26.13.0"
           cache: npm
@@ -234,7 +234,7 @@ jobs:
           workspaces: crates/merman-node
 
       - name: Setup Node
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: "26.13.0"
           cache: npm
@@ -270,7 +270,7 @@ jobs:
           npm pack "$package_root/node-wasm" --json --pack-destination "$artifact_dir" > "$RUNNER_TEMP/node-wasm-pack.json"
 
       - name: Setup Node minimum consumer runtime
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: "22.0.0"
           package-manager-cache: false
@@ -481,7 +481,7 @@ jobs:
 
       - name: Setup Node
         if: ${{ !startsWith(matrix.target, 'linux-') }}
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: "26.13.0"
           cache: npm
@@ -528,7 +528,7 @@ jobs:
 
       - name: Setup Node minimum consumer runtime
         if: ${{ !startsWith(matrix.target, 'linux-') }}
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: "22.0.0"
           package-manager-cache: false
@@ -636,7 +636,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node
-        uses: actions/setup-node@v7.1.0
+        uses: actions/setup-node@v7.2.0
         with:
           node-version: "26.13.0"
           registry-url: "https://registry.npmjs.org"

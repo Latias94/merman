@@ -34,10 +34,10 @@ The grammar has its own version line, independent of Merman. Its npm and Cargo a
 grammar version, but their registry names differ: the npm package is scoped under `@mermanjs`, while
 the Rust crate and C library retain the standard `tree-sitter-mermaid` name.
 
-Version `0.3.5` improves highlighting for dot-prefixed node IDs and compact Flowchart-style edges.
-It also accepts both Agentflow headers, mixed quoted and plain Flowchart labels, and class
-shorthand before node metadata. The installation examples below use the published `0.3.4`
-packages. Check [Publish Order](https://github.com/Latias94/merman/blob/main/docs/release/PUBLISH_ORDER.md)
+Version `0.3.6` aligns frontmatter fences and editor queries, updates grammar/query coverage for
+Mermaid 12.4.1 (including both Agentflow headers, mixed quoted/plain Flowchart labels, and class
+shorthand before node metadata), and pairs with Tree-sitter `0.27.2`. The installation examples
+below use the published `0.3.5` packages. Check [Publish Order](https://github.com/Latias94/merman/blob/main/docs/release/PUBLISH_ORDER.md)
 for registry availability.
 Portable queries, Mermaid/ZenUML baselines, language ABI 15, runtime versions, and the Rust
 `cc` minimum of `1.10.0` remain unchanged. See [CHANGELOG.md](https://github.com/Latias94/merman/blob/main/distribution/tree-sitter-mermaid/CHANGELOG.md) for package changes.
@@ -48,7 +48,7 @@ documentation. Custom query consumers should review the
 ## Node.js
 
 ```console
-npm install tree-sitter@0.25.1 @mermanjs/tree-sitter-mermaid@0.3.4
+npm install tree-sitter@0.25.1 @mermanjs/tree-sitter-mermaid@0.3.5
 ```
 
 With npm 12 or later, review and approve the native install scripts, then rebuild:
@@ -85,7 +85,7 @@ import Mermaid from '@mermanjs/tree-sitter-mermaid';
 ## Browser and Workers
 
 ```console
-npm install web-tree-sitter@0.27.1 @mermanjs/tree-sitter-mermaid@0.3.4
+npm install web-tree-sitter@0.27.2 @mermanjs/tree-sitter-mermaid@0.3.5
 ```
 
 The package exports `@mermanjs/tree-sitter-mermaid/tree-sitter-mermaid.wasm`. Copy that asset to a
@@ -106,7 +106,7 @@ A no-build browser prototype can pin the exact grammar version on jsDelivr:
 
 ```js
 const language = await Language.load(
-  'https://cdn.jsdelivr.net/npm/@mermanjs/tree-sitter-mermaid@0.3.4/tree-sitter-mermaid.wasm',
+  'https://cdn.jsdelivr.net/npm/@mermanjs/tree-sitter-mermaid@0.3.5/tree-sitter-mermaid.wasm',
 );
 ```
 
@@ -118,7 +118,7 @@ diagnostics, completion, navigation, and rename.
 ## Rust
 
 ```console
-cargo add tree-sitter@=0.27.1 tree-sitter-mermaid@=0.3.3
+cargo add tree-sitter@=0.27.2 tree-sitter-mermaid@=0.3.5
 ```
 
 ```rust
@@ -160,7 +160,7 @@ int main(void) {
 }
 ```
 
-The grammar pairs with Tree-sitter CLI, Rust, and Web runtime 0.27.1. The Rust language adapter uses compatible `^0.1.9` and the generated language ABI remains 15. See [query migration](https://github.com/Latias94/merman/blob/main/distribution/tree-sitter-mermaid/docs/query-migration.md) when upgrading queries and the [grammar release guide](https://github.com/Latias94/merman/blob/main/docs/release/TREE_SITTER_MERMAID.md) when maintaining the package.
+The grammar pairs with Tree-sitter CLI, Rust, and Web runtime 0.27.2. The Rust language adapter uses compatible `^0.1.9` and the generated language ABI remains 15. See [query migration](https://github.com/Latias94/merman/blob/main/distribution/tree-sitter-mermaid/docs/query-migration.md) when upgrading queries and the [grammar release guide](https://github.com/Latias94/merman/blob/main/docs/release/TREE_SITTER_MERMAID.md) when maintaining the package.
 
 ## Compatibility
 
@@ -170,10 +170,10 @@ The grammar pairs with Tree-sitter CLI, Rust, and Web runtime 0.27.1. The Rust l
 | Agentflow and Usecase syntax | 12.0.0 |
 | ZenUML Core syntax baseline | 3.50.1 |
 | Tree-sitter language ABI | 15 |
-| Generator CLI | 0.27.1 |
+| Generator CLI | 0.27.2 |
 | Rust language crate requirement / audited version | ^0.1.9 / 0.1.9 |
-| Tested Rust runtime | 0.27.1 |
-| Tested Web runtime | 0.27.1 |
+| Tested Rust runtime | 0.27.2 |
+| Tested Web runtime | 0.27.2 |
 | Native Node runtime contract | 0.25.x |
 
 Before 1.0, a minor release may change named nodes, fields, canonical captures, the language ABI, or

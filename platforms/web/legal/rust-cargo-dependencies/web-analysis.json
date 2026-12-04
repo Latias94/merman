@@ -73,13 +73,13 @@
     "version": "0.9.3",
     "command_profile": "artifact-profile-runtime",
     "offline": true,
-    "third_party_cargo_lock_sha256": "5e53276f621f45d33320b20d360491dcdb0412e04f4180b71245d6a354751198",
+    "third_party_cargo_lock_sha256": "63f541a27b7a92142643cc5305c66e33ffd145a1b3e6c4a6a10f5b84be069159",
     "configuration_sha256": "50ee414d81334fe54e34465a8441d8ee5ec237518b06b3759c794056aa3e26a4",
     "artifact_profile_sha256": "6df7e0c7cbf10d0517c21bdb69af517bf6ecdbda75043d1f1ef2e86992b6a15c"
   },
   "dependency_closure": {
     "package_count": 92,
-    "packages_sha256": "21fe37e24d7f9f063748330015e4b9cff50cdd4fff59f119f830edcc2f1d4496"
+    "packages_sha256": "9d7b5afc9fbd3e30ecf7653e4aed3f10a5d84668f75f67c672cd988b48426e46"
   },
   "licenses": [
     {
@@ -110,7 +110,7 @@
         },
         {
           "name": "granit-parser",
-          "version": "2.1.0",
+          "version": "2.2.0",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [
@@ -123,7 +123,7 @@
         },
         {
           "name": "itoa",
-          "version": "1.0.18",
+          "version": "1.0.19",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [
@@ -144,7 +144,7 @@
         },
         {
           "name": "pin-project-lite",
-          "version": "0.2.17",
+          "version": "0.2.19",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "Apache-2.0 OR MIT",
           "authors": [],
@@ -183,7 +183,7 @@
         },
         {
           "name": "ryu-js",
-          "version": "1.0.3",
+          "version": "1.0.4",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "Apache-2.0 OR BSL-1.0",
           "authors": [
@@ -235,7 +235,7 @@
         },
         {
           "name": "syn",
-          "version": "3.0.9",
+          "version": "3.0.10",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [
@@ -349,7 +349,7 @@
       "packages": [
         {
           "name": "bumpalo",
-          "version": "3.20.3",
+          "version": "3.20.4",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [
@@ -397,7 +397,7 @@
         },
         {
           "name": "hashbrown",
-          "version": "0.17.1",
+          "version": "0.17.2",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [],
@@ -523,13 +523,13 @@
         },
         {
           "name": "smallvec",
-          "version": "1.16.4",
+          "version": "1.16.6",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [
             "The Servo Project Developers"
           ],
-          "repository": "https://github.com/servo/rust-smallvec"
+          "repository": "https://github.com/smallvec/smallvec"
         },
         {
           "name": "stable_deref_trait",
@@ -565,7 +565,7 @@
         },
         {
           "name": "ucd-trie",
-          "version": "0.1.7",
+          "version": "0.1.8",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [
@@ -888,7 +888,7 @@
       "packages": [
         {
           "name": "json5",
-          "version": "1.3.7",
+          "version": "1.3.8",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT",
           "authors": [
