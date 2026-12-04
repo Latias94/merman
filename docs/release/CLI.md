@@ -64,11 +64,12 @@ archives do not cover musl/Alpine or NixOS; the Nix integration builds from sour
 ## CLI contract migration
 
 Complete releases governed by the current source contract report capability document schema 2
-and CLI contract 9. Default source builds and the official release profile include `native-fonts`
-and `system-fonts`. Mermaid SVG defaults to deterministic measurement. Mermaid PNG/JPEG/PDF
-use native measurements with the same font context as painting. Archives built from the current
-profile query the platform catalog by default. On Linux the default retries bounded discovery
-when the Fontconfig runtime cannot load. Cargo source defaults use bounded discovery.
+and CLI contract 9. Both default Cargo source builds and the official `cli-release` profile include
+`native-fonts`, `system-fonts`, and `platform-system-font-default`. Mermaid SVG defaults to
+deterministic measurement. Mermaid Outlined SVG, PNG, JPEG, and PDF use native measurements with
+the same font context as painting/outlining and query the platform catalog on demand by default. On
+Linux, automatic selection retries bounded discovery when the Fontconfig runtime cannot load.
+Custom source builds that omit `platform-system-font-default` fall back to bounded discovery.
 Raw SVG uses the same build-specific provider for painting when the finalized SVG contains
 text. Archive verification checks the declared provider and exercises native exports.
 Archives and Cargo packages built from this source use the
@@ -377,9 +378,10 @@ Use this shape when preparing the upstream Formula for the current `cli-release`
 ```ruby
 def install
   features = %w[
-    all-diagrams analysis ascii fixes icons jpeg layout-cytoscape layout-dagre layout-elk markdown math
-    native-fonts network-icons parallel-markdown pdf platform-system-font-default png
-    rustdoc shell-completions svg system-clock system-fonts system-random system-timezone system-timing
+    all-diagrams analysis ascii draw-list fixes icons jpeg layout-cytoscape layout-dagre layout-elk
+    layout-shoal markdown math native-fonts network-icons outlined-svg parallel-markdown pdf
+    platform-system-font-default png rustdoc shell-completions svg system-clock system-fonts
+    system-random system-timezone system-timing
   ]
 
   args = std_cargo_args(path: "crates/merman-cli", features:)

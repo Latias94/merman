@@ -482,8 +482,9 @@ cargo doc --features doc-diagrams
 **docs.rs does not render diagrams.** When the dependency is optional, include `features = ["doc-diagrams"]` under `[package.metadata.docs.rs]`.
 
 **A build reports a missing capability.** Math is opt-in in this checkout; add `math` to the
-dependency's features for math labels. Add `layout-cytoscape` when using a base-SVG-only recipe,
-and add `layout-elk` when the selected layout requires ELK.
+dependency's features for math labels. With `default-features = false`, add `layout-dagre` (or
+`layout-shoal`) for graph families, `layout-cytoscape` for Architecture/Mindmap, and `layout-elk`
+when the selected layout requires ELK.
 
 **A re-export has no rendered diagram.** The upstream item's macro must expand while the upstream docs are built; a downstream re-export cannot render source that was never expanded.
 
@@ -491,7 +492,7 @@ and add `layout-elk` when the selected layout requires ELK.
 
 Merman's own code is licensed under either Apache-2.0 or MIT at your option. This checkout's
 default includes `layout-elk` and carries the EPL-2.0 ELK source closure. Disable default features
-and select the required diagram families plus `svg` and `layout-cytoscape` to omit it. Distribute the matching notices and
+and select the required diagram families plus `svg`, `layout-dagre`, and `layout-cytoscape` to omit it. Distribute the matching notices and
 source provenance from [`THIRD_PARTY_NOTICES.md`](https://github.com/Latias94/merman/blob/main/THIRD_PARTY_NOTICES.md)
 with that artifact. Math-enabled builds may also include the OFL-1.1 RaTeX font closure.
 

@@ -4,14 +4,22 @@ Use this index to choose an upgrade path by the version you have installed. Stab
 
 ## Current source
 
-Current source selects Mermaid `12.4.1`. See the [12.4 migration](../migrations/mermaid-12-4.md)
-for Grid and Layered selection and source-build availability.
+Current `main` targets Mermaid `12.4.1`, adds **Theme v2** (21 native presets, 31 Light/Dark
+appearances, schema `2`), **DrawList v1** (`flowchart`, `sequence`, `class`, `state`, `er`),
+**Outlined SVG** (`--svg-outlines`), **NativeCompact SVG**, and bundles **Shoal layout** out of the
+box in `merman-cli`, `@mermanjs/web`, `@mermanjs/web-render`, `@mermanjs/node`,
+`@mermanjs/node-wasm`, and Typst (`0.7.0`).
 
-Theme v2 changes native theme documents and catalogs to schema `2` and reports
-`theme_outcome` in graphical result metadata. Update binding options to schema `4` and use one of
-the new `theme` forms. Build or install wrappers and runtime artifacts from the same revision.
-Use `merman-cli theme list`, `theme export`, and `theme check` for discovery and authoring.
-[Theme v2 guide](../rendering/custom-diagram-themes.md) · [Binding theme grammar](../bindings/OPTIONS_JSON.md#diagram-theme)
+Upgrade notes and schema changes relative to published `0.11.0`:
+- [Unreleased contract audit](UNRELEASED_CONTRACT_VERSIONS.md): Options JSON schema `4`, CLI
+  contract `9`, Web transport `12`, Node transport `3`, Native C / Flutter ABI `4`, Typst ABI `4`,
+  and `ExportError::{SvgParse, PngEncode, JpegEncode, PdfConvert}(String)`.
+- [Theme v1 to v2 migration](../migrations/theme-v1-to-v2.md) and
+  [Theme v2 guide](../rendering/custom-diagram-themes.md).
+- [Mermaid 12.4 migration](../migrations/mermaid-12-4.md),
+  [Shoal layout guide](../rendering/SHOAL_LAYOUT.md), and
+  [DrawList v1 guide](../rendering/DRAW_LIST.md).
+- Build or install wrappers and runtime artifacts from the same revision.
 
 ## Merman 0.11.0
 

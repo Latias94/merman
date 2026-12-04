@@ -178,11 +178,13 @@ JSON files, and Mermaid names. The `mmdc` dialect accepts literal Mermaid theme 
 Contract 8 returns versioned geometry from native `layout`. Use `layout --snapshot` for the
 full metadata and semantic response provided by `layout` under contract 7.
 
-Mermaid SVG uses deterministic measurement by default. PNG, JPEG, and PDF use native font
-measurement and painting when system font support is compiled. The current release profile
-queries the platform catalog on demand. Default Cargo builds use bounded discovery.
-Explicit font sources enable native measurement with a closed set unless system
-fallback is requested. See the
+Mermaid SVG uses deterministic measurement by default. Outlined SVG (`--svg-outlines`), PNG,
+JPEG, and PDF use native font measurement and painting when system font support is compiled. Both
+default Cargo builds and the official `cli-release` profile select `platform-system-font-default`,
+querying the platform catalog on demand (with bounded discovery fallback on Linux if Fontconfig is
+unavailable). Explicit font sources enable native measurement with a closed set unless system
+fallback is requested. `--native-math-fallback strict|source-text|drop` controls unavailable native
+formula handling on `render`, `batch`, and `mmdc`. See the
 [CLI font guide](../../crates/merman-cli/README.md#explicit-fonts).
 The CLI contract version tracks native command behavior independently from this pinned
 compatibility baseline. Published tags retain their own contract and verifier. An `mmdc` behavior
@@ -203,7 +205,7 @@ Coverage is maintained by:
 
 Executable owners include the [mmdc contract](../../crates/merman-cli/tests/mmdc_contract.rs),
 [process contract](../../crates/merman-cli/tests/process_contract.rs),
-[Markdown scanner](../../crates/merman-cli/tests/markdown_scanner.rs), and
+[Markdown scanner](../../crates/merman-cli/tests/markdown_cli/scanner.rs), and
 [output integrity tests](../../crates/merman-cli/tests/output_integrity.rs).
 
 The implementation target is functional and structural convergence backed by pinned source. Browser font metrics, `getBBox()` floats, `foreignObject`, RoughJS geometry, and Chromium export behavior remain bounded residuals rather than pixel-perfect claims.

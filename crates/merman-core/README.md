@@ -192,7 +192,7 @@ operations. Full custom detectors and compatibility adapters remain full-only. S
 
 Semantic JSON uses `merman_model::ManagedJson`; keep its managed owner for deep clone, equality, destruction, and output. Direct State, Block, Treemap, and Ishikawa model users must migrate to canonical document/child indices. See the [0.8.0 to 0.9.0 migration](../../docs/release/V080_TO_V090_UPGRADE_GUIDE.md#rust-models-and-json) for the original lifecycle change and the [model/source migration](../../docs/migrations/model-source-boundaries.md) for current development imports and output handoffs.
 
-Merman `0.10.0` targets Mermaid `12.3.0`. Published Merman `0.10.0-alpha.1` targets Mermaid `12.2.0`; the `0.9.x` maintenance line retains Mermaid `12.1.0`. Use the matching source revision or published release tag for parser behavior. The selected pinned upstream behavior graph is the compatibility authority.
+Current `main` targets Mermaid `12.4.1` (published `0.11.0` targets `12.3.0`; `0.9.x` retains `12.1.0`). Use the matching source revision or published release tag for parser behavior. Family parsers are organized across `merman-core-preprocess`, `merman-core-flow`, `merman-core-graph`, `merman-core-sequence`, and `merman-core-structured` behind `merman-core`. The selected pinned upstream behavior graph is the compatibility authority.
 
 Compatibility semantic JSON is the public serialized parser projection. It is not a second
 successful grammar or the master built-in render input. Typed render models and editor facts

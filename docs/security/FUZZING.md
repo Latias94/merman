@@ -25,7 +25,7 @@ The repository root stays on stable Rust. Invoke `cargo-fuzz` with the nightly t
 | `parse_mermaid` | `parse` | Semantic JSON, typed render models, editor snapshots, and lenient recovery through detected and known-type entrypoints | `fuzz/seeds/mermaid` | `fuzz/dictionaries/mermaid.dict` |
 | `render_mermaid` | `render` | Strict parse, layout, SVG render, and `resvg-safe` output | `fuzz/seeds/mermaid` | `fuzz/dictionaries/mermaid.dict` |
 | `svg_pipeline` | `svg` | Raw XML SVG through `SvgPipeline::resvg_safe()` | `fuzz/seeds/svg` | `fuzz/dictionaries/svg.dict` |
-| `ffi_api` | `ffi` | ABI 3 discovery, generic collect operations, result ownership, engine/request option paths, reusable engine calls, and host text-measure callbacks | `fuzz/seeds/ffi` | `fuzz/dictionaries/mermaid.dict` |
+| `ffi_api` | `ffi` | ABI 4 discovery, generic collect operations, result ownership, engine/request option paths, reusable engine calls, and host text-measure callbacks | `fuzz/seeds/ffi` | `fuzz/dictionaries/mermaid.dict` |
 | `tree_sitter_mermaid_parse` | `tree-sitter` | Arbitrary-byte Tree-sitter fresh parsing, repeat determinism, and bounded CST spans | `distribution/tree-sitter-mermaid/fuzz/corpus/all-families` | `fuzz/dictionaries/mermaid.dict` |
 | `tree_sitter_mermaid_edits` | `tree-sitter` | Bounded byte edits, tree geometry, and restored CST equivalence after inverse edits | `fuzz/seeds/tree-sitter-edits` | `fuzz/dictionaries/mermaid.dict` |
 | `tree_sitter_mermaid_scanner` | `tree-sitter` | External scanner state canonicalization plus arbitrary valid-symbol masks and row scans | `fuzz/seeds/tree-sitter-scanner` | `fuzz/dictionaries/mermaid.dict` |

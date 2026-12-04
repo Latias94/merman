@@ -70,11 +70,11 @@ merman = { path = "../merman/crates/merman", default-features = false, features 
 
 Depend on `merman-ascii` directly when the application owns a `merman_model::ParsedSemanticDiagram` for `AsciiRenderer::render_parsed` or `render_parsed_report`, or supplies a borrowed `AsciiDiagram` with `AsciiSourceContext`. Explicitly project a full `merman_model::presentation::RenderSemanticModel` into those borrowed inputs before rendering.
 
-With a current-source `merman` executable on PATH, this PowerShell command requests adaptive Plain
+With a current-source `merman-cli` executable on PATH, this PowerShell command requests adaptive Plain
 output at 80 columns and returns the canonical report JSON, including the complete `text`:
 
 ```powershell
-echo 'flowchart LR; A --> B & C; B --> C & D; D --> C' | merman render - --format unicode --ascii-color plain --ascii-graph-presentation adaptive --ascii-layout-profile auto --ascii-max-width 80 --ascii-overflow fallback --ascii-report --output -
+echo 'flowchart LR; A --> B & C; B --> C & D; D --> C' | merman-cli render - --format unicode --ascii-color plain --ascii-graph-presentation adaptive --ascii-layout-profile auto --ascii-max-width 80 --ascii-overflow fallback --ascii-report --output -
 ```
 
 Adaptive keeps a valid fitting diagram. It permits a complete graph document after an admitted
@@ -191,7 +191,7 @@ valid primary scene, `primary_width`, `primary_height`, `layout_profile`, and `p
 are all explicitly null; Rust exposes `primary_extent: None`. A real empty primary remains measured
 as `0×0`, with a non-null layout profile and `primary_overflowed: false`. `emitted_overflowed` always
 compares the actual emitted width with the requested bound, so `outcome: fallback` alone does not
-mean width overflow. This replaces schema 3's `overflowed` field; Options JSON remains version 3 and
+mean width overflow. This replaces schema 3's `overflowed` field; Options JSON uses schema 4 and
 outer binding operation metadata remains version 1. The [migration guide](../../docs/migrations/render-reuse-host-integration.md#ascii-terminal-graph-planning)
 describes the source and report changes. CLI report mode is a machine channel: `auto` resolves to Plain there and
 an explicitly styled report request is rejected. Styled Rust and binding results remain supported
@@ -226,78 +226,14 @@ Complete source spellings remain available in bounded Plain fallback records. Co
 keeps its pinned Mermaid projection; its decoded label strings are not a replacement for these
 source facts.
 
-Graph routing compares deterministic candidates using target-port congestion, marked-source port
-congestion, and combined route length, shared-cell cost and scene growth. Compound Flowchart routes
-with a known common-scope direction prefer forward departure/arrival contacts after endpoint
-congestion, while retaining alternate sides for obstructed routes. Open starts can retain shared outgoing stems;
-visible source markers prefer independent contacts. Clear direct routes stay direct. Ordinary
-candidates retain all cardinal port combinations instead of discarding mixed horizontal/vertical
-choices before scene admission.
-Actual endpoint markers and primary terminal positions remain protected. Unused alternate marker
-positions admit transverse route crossings; later marker allocation rejects any position occupied
-by such a crossing. This keeps alternate choices from sealing an entire branch corridor, including
-covered two-ended-marker fans through fourteen edges at zero preferred graph padding.
-When marked endpoint demand exceeds the shape-valid contacts reachable at the top or left canvas
-boundary, layout reserves an exterior reading margin and a turn cell. It translates the complete
-scene and coarse-grid origin together, preserving node dimensions, ranks, and group containment.
-Endpoints with multiple markers also account for the escape corridors of their unmarked ends.
-Different branches at one endpoint cannot stack marker heads along their pointing axis; parallel
-edges with the same directed node pair retain their independently owned contiguous marker chain.
-Colliding or congested node-to-node edges can additionally use terminal-cell search over every
-non-corner contact accepted by the endpoint shape, including across nested compound frames. This
-separates branch/merge heads and skip-edge lanes without changing Dagre ranks. Coarse-grid and
-terminal-cell searches share frame constraints: routes stay inside common containers, avoid
-unrelated containers, and cross owned frame sides transversely without turning on a border.
-Aligned edges obstructed by another node reserve a bypass lane in their nearest common container;
-group titles retain a horizontal reading gap where space permits. A missing primary route family
-does not prevent alternate candidates or bounded recovery from running. Parent local-direction
-layouts reserve the full span of child contents and move each child as a unit before frame spacing
-is resolved. Optional improvement of an already valid route has a shared expansion cap across
-port pairs. Pairs are generated in usage/distance order with a frontier linear in the source
-perimeter rather than retaining their Cartesian product. Where a globally empty separator exists,
-visible branches reserve a transit cell beyond both endpoint reading margins on the applied local
-rank axis, including at zero preferred padding. Node content bands in other scopes stay intact.
-Required collision recovery remains bounded by the scene extent and operation work
-budget. Container endpoints also use terminal-cell recovery: external edges contact the outside
-of the frame, while ancestor/member edges contact its inside. Only selected frame contacts permit
-terminal crossings; corner contacts are excluded. Container self-loops can recover through two
-distinct exterior contacts, keeping their transit and labels inside a shared parent when nested.
-The immediate parent reserves room to leave a berth before turning and returning to the frame.
-Center-out contour enumeration provides alternatives around titles and member nodes.
-State concurrency separators remain open to transverse routes through intermediate regions;
-their generated Divider identities retain their dedicated endpoint-routing boundary. Empty regions
-remain ordered structural sections rather than visible nodes. Node self-loops can also recover
-through alternate terminal ports when fixed lanes are blocked. Before such a search, earlier
-loop labels are protected and the incumbent route is checked against those reservations again.
-All attempts charge the same work ledger and observe cancellation.
-Recovery rejects sealed straight approaches before opening the path frontier. Label candidates
-retain first-insertion order with operation-local hash-set deduplication, avoiding a repeated
-linear scan for each generated position as the contour search grows.
-The search frontier stores indices into the scene's critical-coordinate axes. Each admitted
-port-pair search resolves its starting coordinate once; adjacent-channel lookup then takes
-constant work without a dense grid or an additional coordinate map. Collision checks and path
-costs still inspect every traversed terminal cell, and only the winning path expands to cell
-coordinates. The [resource audit](../../docs/rendering/ASCII_RESOURCE_AND_PANIC_AUDIT.md#indexed-channel-adjacency)
-defines this adjacency-work bound separately from complete routing cost.
-
-Opposite authored edges retain separate transit paths. Mixed normal/dotted/thick edges can cross
-transversely. Unicode uses `╪` for an independent crossing and `┼` for a joined four-way channel;
-ASCII and CJK structure use `+` for both. Both continuing axes remain visible. The crossing cell
-is neutral to stroke weight; adjacent cells retain each route's solid, dotted, or thick stroke,
-and the crossing keeps the horizontal route's color. Incompatible overlapping segments try
-another lane. Committed routes reserve their label footprints before subsequent
-edges are planned. Parallel node self-loops reserve nested lane space before node projection and
-assign their labels as one route batch before unrelated edges or a searched loop are planned.
-Searched-loop labels are committed immediately. Independent vertical stems and markers keep one
-column of reading clearance from neighboring labels, preventing an ASCII `v` from merging with
-label text or a caption from appearing attached to another relationship.
-A graph with no safe route, label placement, or independent marker berth still returns a structured
-diagnostic rather than a partial drawing. Boundary routes with no vertical transit segment
-retain their labels on an available inline segment. Label candidates respect container ownership
-and the route's planned marker berths: external group labels stay outside the endpoint frame, and internal labels stay
-inside their common container. Coarse placement reserves a separator band and moves complete
-sibling branches together. Axis projection uses a valid separating axis for measured frame
-clearance, keeping external nodes outside their endpoint containers even at zero preferred padding.
+Graph routing uses deterministic multi-candidate port and lane planning across flat and nested
+compound scopes, preserving direct clear routes, separating branch/merge heads and self-loops,
+reserving label footprints and reading margins, and rendering transverse Unicode crossings (`╪` vs.
+joined `┼`, or `+` in ASCII/CJK) without altering Dagre ranks. All route searches charge the
+operation's cumulative work ledger and observe cancellation; see the
+[resource audit](../../docs/rendering/ASCII_RESOURCE_AND_PANIC_AUDIT.md#indexed-channel-adjacency)
+for search bounds and the [support matrix](../../docs/rendering/ASCII_SUPPORT_MATRIX.md) for
+family-specific routing limits.
 
 Auto requires an explicit `AsciiViewportPolicy::with_max_width` and is admitted only for Flowchart,
 Swimlane, and Sequence. It retains a fitting Canonical diagram; if Canonical is wide, it tries
@@ -327,7 +263,7 @@ request tries. Labels and detours contribute to the final measured extent.
 
 ## Graph Presentation Boundary
 
-Flowchart, Swimlane, and State use one private [scene planner](src/graph/planning.rs) to join measured
+Flowchart, Swimlane, and State share one internal graph scene planner (`merman-ascii-graph`) to join measured
 demand, layout generations, compatible channel allocation, routing, and final validation. Required
 feasibility follows the finite channel states under the caller's public work/deadline policy.
 Adaptive adds an early search-work stop to leave room for complete document recovery; replacement
@@ -492,10 +428,12 @@ Named terminal colors and Reset do not guarantee contrast for an arbitrary user-
 terminal palette. Styled output accepts viewport `Allow` or `Error`; `Fallback` is Plain-only
 and an invalid styled/fallback combination is rejected even when the diagram would fit.
 
-SVG compiled diagram themes and terminal `AsciiTerminalPalette` are independent inputs. The host
-can map its own palette into both; selecting an SVG theme does not set terminal colors. SVG
-typography, CSS-oriented family variables, and terminal role encoding remain separate. See the
-[diagram theme guide](../../docs/rendering/custom-diagram-themes.md) and the executable
+When rendering through `merman`, the CLI, or bindings with `TrueColor` or `Ansi256`, Theme v2
+documents and Mermaid themes unify with terminal palette derivation automatically unless an
+explicit `AsciiColorTheme` or `ascii.theme` overrides it (explicit `AsciiTerminalPalette` and
+`AsciiColorTheme::with_role` always take precedence). Direct `merman-ascii` callers supply
+`AsciiColorTheme` / `AsciiTerminalPalette` explicitly. See the
+[Theme v2 guide](../../docs/rendering/custom-diagram-themes.md) and the executable
 [terminal palette example](../merman/examples/terminal_palette.rs).
 
 Bindings expose the same shape as `ascii.theme` in [Options JSON](../../docs/bindings/OPTIONS_JSON.md#ascii-options). Color values use the existing CSS color parser for opaque terminal colors; transparent colors are rejected rather than silently falling back.

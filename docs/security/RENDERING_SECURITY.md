@@ -79,9 +79,11 @@ SVG.
 The SDK performs no filesystem lookup, package resolution, environment lookup, network request, or
 per-render icon acquisition. This is an acquisition-I/O guarantee about Merman, not a guarantee that
 a downstream SVG consumer performs no I/O. A policy-allowed external reference can still be loaded
-by a browser or custom renderer. Parity/readable SVG therefore still requires `SafeInlineSvg` or
-`assertSafeSvgForDom()`, CSP, or sandboxing before browser DOM insertion. The `resvg_safe` terminal
-pipeline closes external rendering resources for Merman's export APIs.
+by a browser or custom renderer. Parity/readable SVG therefore still requires
+`assertSelfContainedSvgForDom()` or `assertNavigableSvgForDom()` paired with the matching
+`prepareSelfContainedSvgForDomMount()` or `prepareNavigableSvgForDomMount()` helper, CSP, or
+sandboxing before browser DOM insertion. The `resvg_safe` terminal pipeline closes external
+rendering resources for Merman's Outlined SVG, PNG, JPEG, and PDF export APIs.
 
 The resvg-safe preset always runs after custom draft postprocessors. It tokenizes CSS, removes
 active SVG/SMIL content and unsafe attributes, and closes non-navigation rendering resources.

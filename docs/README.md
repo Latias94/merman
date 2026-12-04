@@ -9,6 +9,7 @@ owners rather than being duplicated across Markdown files.
 | Task | Start here |
 | --- | --- |
 | Evaluate Merman or run a first example | [Project overview](../README.md) |
+| Embed Merman in a Rust application | [Rust embedding guide](rendering/RUST_EMBEDDING.md) and [Capability guide](FEATURES.md) |
 | Choose Rust families, features, outputs, or artifact profiles | [Capability guide](FEATURES.md) and [family selection ADR](adr/0091-selectable-diagram-families.md) |
 | Choose a registry package or prebuilt product | [Prebuilt host guide](release/PREBUILT_PRODUCTS.md) and [package surfaces](release/PACKAGE_SURFACES.md) |
 | Integrate a browser, Node.js, editor, linter, or Rust host | [Integration guide](integrations/README.md) and [resource policy](integrations/RESOURCE_POLICY.md) |
@@ -17,6 +18,9 @@ owners rather than being duplicated across Markdown files.
 | Embed in Typst or inspect gallery outputs | [Typst package guide](../distribution/typst/merman/README.md) and [Typst gallery](typst/merman-gallery.md) |
 | Develop or release the Tree-sitter grammar | [Tree-sitter development guide](development/TREE_SITTER_MERMAID.md) and [release guide](release/TREE_SITTER_MERMAID.md) |
 | Check the selected upstream, diagram coverage, or parity evidence | [Alignment authority map](alignment/README.md) and [dashboard](alignment/STATUS.md) |
+| Use Shoal layout, width adaptation, or headless layout JSON | [Shoal layout guide](rendering/SHOAL_LAYOUT.md) and [headless layout](rendering/HEADLESS_LAYOUT.md) |
+| Paint native scenes with DrawList v1 or NativeCompact SVG | [Native Compact SVG and DrawList v1](rendering/DRAW_LIST.md) |
+| Export Outlined SVG, PNG, JPEG, or PDF | [SVG, Outlined SVG, PNG, JPEG, and PDF output](rendering/RASTER_OUTPUT.md) |
 | Embed or export SVG safely, or review security boundaries | [SVG output pipeline](rendering/SVG_OUTPUT_PIPELINE.md), [rendering security](security/RENDERING_SECURITY.md), [threat model](security/THREAT_MODEL.md), and [fuzzing](security/FUZZING.md) |
 | Debug SVG geometry, canonical XML, or Shoal stress cases | [Shoal aesthetic audit](rendering/SHOAL_AESTHETIC_AUDIT.md), [SVG comparison](rendering/COMPARE_ALL_SVGS.md), [canonical XML](rendering/SVG_CANONICAL_XML.md), and [debug SVG generation](rendering/DEBUG_SVG.md) |
 | Select or author a native theme | [Theme v2 guide](rendering/custom-diagram-themes.md), [Theme v1 to v2 migration](migrations/theme-v1-to-v2.md), and [family support](rendering/diagram-theme-coverage.md) |
@@ -27,7 +31,7 @@ owners rather than being duplicated across Markdown files.
 | Read renderer benchmarks or investigate performance | [Reader-facing results](performance/reports/README.md), [benchmark contract](performance/BENCHMARKING.md), and [runbook](performance/RUNBOOK.md) |
 | Prepare, operate, or expand a release | [Release operator guide](release/RELEASING.md), [CLI release contract](release/CLI.md), and [adding a surface](release/ADDING_SURFACE.md) |
 | Compare releases or substantiate release claims | [Comparative release reports](release/RELEASE_REPORTS.md) |
-| Upgrade between releases or native/query contracts | [Versioned upgrade index](release/README.md) and [0.9.3 to 0.10.0 guide](release/V093_TO_V0100_UPGRADE_GUIDE.md) |
+| Upgrade between releases or review unreleased contract changes | [Versioned upgrade index](release/README.md) and [unreleased contract audit](release/UNRELEASED_CONTRACT_VERSIONS.md) |
 | Migrate current-source Rust models, output inputs, or semantic JSON | [Model/source migration](migrations/model-source-boundaries.md) and [historical deep diagram lifecycle (`v0.10.0`)](https://github.com/Latias94/merman/blob/v0.10.0/docs/migrations/deep-diagram-lifecycle.md) |
 | Reuse parsed source, migrate geometry budgets, or mount responsive Web diagrams | [Host integration migration](migrations/render-reuse-host-integration.md) |
 | Align to another Mermaid release | [Mermaid upgrade playbook](release/MERMAID_UPGRADE_PLAYBOOK.md) |

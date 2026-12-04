@@ -42,7 +42,10 @@ Optional features add text support, layout backends, and system adapters.
 | `layout-cytoscape` | Architecture FCoSE and non-`tidy-tree` Mindmap COSE-Bilkent layout through `manatee`. |
 | `layout-dagre` | Dagre compatibility adapter and Mermaid 12 loader fallback for the supported graph families. |
 | `layout-elk` | Mermaid’s registered ELK layout algorithms for the supported graph families. |
-| `layout-shoal` | Experimental layered layout and orthogonal edge routing for supported families. |
+| `layout-grid` | Mermaid 12.4 Grid layout for Flowchart, Swimlane, Agentflow, Class, ER, Mindmap, Requirement, State, and Usecase. |
+| `layout-layered` | Mermaid 12.4 Layered layout for Flowchart, Swimlane, Agentflow, Class, ER, Mindmap, Requirement, State, and Usecase. |
+| `layout-shoal` | Pure-Rust layered, swimlane, grid, card-grid, and Block orthogonal layout engine across 11 families. |
+| `native-compact` | Compact native SVG (`SvgOutputProfile::NativeCompact`) and `PaintScene` / `DrawList v1` projection for Flowchart, Sequence, Class, State, and ER. |
 | `markdown-labels` | Shared Markdown label parsing and `text::measure_markdown_with_inline_styles`. Diagram families that use the shared Markdown label path enable it automatically. |
 | `math` | RaTeX parsing, layout, SVG output, and embedded math fonts. |
 | `system-clock`, `system-timezone`, `system-random`, `system-timing` | Explicit host runtime adapters; none are selected by default. |

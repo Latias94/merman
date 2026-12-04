@@ -1,0 +1,149 @@
+# Native Compact SVG and DrawList v1
+
+Merman's compact paint pipeline projects admitted diagrams into a shared, renderer-neutral
+intermediate scene (`PaintScene`) before emitting either **NativeCompact SVG** or an owned
+**DrawList v1** (`schemaVersion: 1`). Hosts that paint diagrams with a native 2D graphics engine
+(Skia, Canvas, Core Graphics, Direct2D, GPUI, Flutter `CustomPainter`, HTML5 Canvas) can consume
+`DrawList` directly without parsing SVG or CSS.
+
+Both outputs share the same solved geometry, resolved paint colors, painter order, and fail-closed
+admission boundary. Unsupported families, looks, HTML/Markdown labels, or unrepresentable effects
+return an explicit error rather than silently downgrading to partial output.
+
+## Supported families and admission rules
+
+| Family | Admitted constructs | Admitted layouts | Explicit rejections (use `MermaidV12Parity`) |
+| --- | --- | --- | --- |
+| `flowchart` | 58 crisp, asset-free shapes (including all 9 glyphless BPMN subkinds, text-only/label-less nodes, open braces, multipart shapes), expanded and collapsed subgraphs, plain wrapped labels, literal edge labels, normal/dotted/thick shafts with no/end/both point arrowheads, Theme v2 arrow styles and hard shadows, click/tooltip metadata, native RaTeX math vectors (`math` feature). | Dagre (`flowchart.curve: linear`), ELK (`rounded`, `elk.lineHops: false`), Shoal (`linear`, `basis`, `rounded`, surface contrast cutouts). | Hand-drawn/Neo looks, `htmlLabels: true` or Markdown labels, external assets, BPMN glyphs, relative CSS corner radii, layout-only Ellipse, empty Dagre subgraphs, authored subgraph styles, route-overlap title halos, blurred elevations, textured canvases, non-solid Theme v2 fills on subgraphs/emphasis shapes. |
+| `sequence` | Classic rectangular participants, plain notes, activation bars, straight and curved/right-angle self-messages (filled, bidirectional, headless), `loop`/`alt`/`else`/`opt`/`par`/`and`/`critical`/`option`/`break` frames, `rect` blocks (`none` or resolved color), plain titles, `autonumber` badges, Theme v2 hard shadows, native RaTeX math vectors (`math` feature). | Sequence layout. | Hand-drawn/Neo looks, non-classic actor shapes, central signal decorations, unsupported endpoints, HTML/Markdown labels, blurred elevations, textured canvases. |
+| `class` | Class boxes (annotations, titles, dividers, attributes, methods, lollipops), namespaces, notes, plain titles, UML relation markers (extension, composition, aggregation, dependency, lollipop), edge and terminal cardinality labels, Theme v2 hard shadows, click/tooltip metadata. | Dagre, ELK, Shoal, Grid, Layered. | Hand-drawn/Neo looks, HTML/Markdown/math labels, authored CSS, blurred elevations, textured canvases. |
+| `state` | Simple and composite states, concurrent region dividers, start/end/fork/join/choice pseudostates, notes, plain titles, transition paths and labels, Theme v2 hard shadows. | Dagre, ELK, Shoal, Grid, Layered. | Hand-drawn/Neo looks, HTML/Markdown/math labels, authored CSS, blurred elevations, textured canvases. |
+| `er` | Entity boxes, 4-column attribute tables, swimlanes/subgraphs, relationship paths and labels, crow's-foot cardinality markers (including compound markers and circular cutouts for zero-cardinality rings on transparent canvases), Theme v2 hard shadows. | Dagre, ELK, Shoal, Grid, Layered. | Hand-drawn/Neo looks, HTML/Markdown/math labels, authored CSS, gradient/textured/blurred materials. |
+
+A fully transparent canvas suppresses Theme v2 canvas textures so the host surface shows through.
+When `math` is enabled, Flowchart and Sequence delimited math expressions project into native
+vector `path` and `rect` items in the same coordinate space (with a group viewport clip when ink
+overflows the formula box). `NativeMathFallbackPolicy` (`strict`, `source-text`, or `drop`) selects
+how unavailable formulas are handled before layout.
+
+## Feature flags and availability
+
+- **Rust (`merman` / `merman-render`):** opt in with the `native-compact` feature plus the desired
+  `diagram-*` and `layout-*` features. `native-compact` does not implicitly select diagram families
+  or layout engines.
+- **CLI (`merman-cli`):** enabled by default (`draw-list` feature in both `default` and
+  `cli-release`). Select `--format draw-list-json` (alias `draw-list`) on single-diagram `render`.
+- **Web (`@mermanjs/web`, `@mermanjs/web-render`):** bundled; use `drawListJson` /
+  `drawListObject` / `drawListJsonWithTextMeasurer` (and prepared-source equivalents).
+- **Node (`@mermanjs/node`, `@mermanjs/node-wasm`):** bundled; use `drawListJson` /
+  `drawListJsonSync` on the engine or prepared source.
+- **Native C / WASI / Flutter / Python / Apple / Android SDKs:** bundled in ABI 4 / UniFFI API 8 /
+  Android JNI API 2 artifacts through the `draw-list-json` operation (or typed wrapper helpers).
+
+Check the installed runtime catalog (`draw-list-json` operation) rather than assuming support on
+narrow custom builds.
+
+## NativeCompact SVG in Rust
+
+Select `SvgOutputProfile::NativeCompact` on a standalone `SvgRequest` to emit compact native SVG
+without Mermaid compatibility stylesheets or `<foreignObject>` labels:
+
+```rust
+use merman::svg::SvgOutputProfile;
+use merman::{OperationControl, Renderer, SvgRequest};
+
+let request = SvgRequest::default().with_output_profile(SvgOutputProfile::NativeCompact);
+let svg = Renderer::new().render_svg_with(
+    "sequenceDiagram\nAlice->>Bob: Ready",
+    request,
+    OperationControl::new(),
+)?;
+```
+
+`NativeCompact` SVG is an independent output profile, not a sealed `ResvgCompatibleSvg` or browser
+DOM-admission receipt. Ordinary SVG requests continue to use `MermaidV12Parity`, including with
+Theme v2.
+
+## DrawList v1 in Rust and CLI
+
+### Rust
+
+```rust
+use merman::{DrawListRequest, OperationControl, Renderer};
+
+let renderer = Renderer::new();
+let source = "---\nconfig:\n  look: classic\n  theme: default\n---\nsequenceDiagram\nAlice->>Bob: Ready";
+
+// Owned Rust DrawList value
+let draw_list = renderer.render_draw_list(source)?;
+
+// Bounded JSON string or streaming writer
+let json = renderer.render_draw_list_json(source)?;
+let mut bytes = Vec::new();
+renderer.write_draw_list_json(
+    source,
+    DrawListRequest::default().with_expand_markers(true),
+    OperationControl::new(),
+    &mut bytes,
+)?;
+```
+
+Use `render_draw_list_with`, `render_draw_list_json_with`, `Renderer::render` with
+`RenderTarget::DrawListJson`, or `Renderer::render_prepared_draw_list_json` to pass layout
+options, a compiled Theme v2 document, a canvas override, `NativeMathFallbackPolicy`,
+`with_expand_markers(true)`, or explicit resource limits. See the runnable
+[`export_draw_list`](../../crates/merman/examples/export_draw_list.rs) example.
+
+### CLI
+
+```sh
+merman-cli render diagram.mmd --format draw-list-json --layout shoal -o diagram.json
+merman-cli render diagram.mmd --format draw-list --draw-list-expand-markers -o -
+```
+
+For Flowchart with Dagre, set `look: classic`, `htmlLabels: false`, and `flowchart.curve: linear`
+in diagram or site configuration to satisfy compact admission. For file inputs, omitting `-o`
+replaces the input suffix with `.json`. `--layout`, `--theme`, `--appearance`, `--background`, and
+`--native-math-fallback` work the same way as SVG rendering.
+
+## Schema v1 painting model
+
+JSON uses `schemaVersion: 1`, canonical family names (`flowchart`, `sequence`, `class`, `state`,
+`er`), and `camelCase` field names (`kind` discriminates drawing items; `op` discriminates path
+commands). All coordinates and font sizes are in diagram units (Y-down).
+
+1. **Viewport and canvas:** read `viewport.viewBox`, `viewport.width`, `viewport.height`, and
+   optional `viewport.canvas` (`red`/`green`/`blue` in `0..=255`, `alpha` in `0..=1`). Paint the
+   canvas over the view box first when present.
+2. **Groups and items:** walk `groups` and each group's `items` in array order. Each group carries
+   a semantic `role` (`depth`, `node`, `edge`, `edge-label`, `cluster`, `note`, `activation`,
+   `annotation`), optional local `id`, optional `effects` (`transform`, `opacity`, local `clip`
+   applied before `transform`), and optional inert `interaction` metadata (`href`, `target`,
+   `tooltip` — hosts decide what links or tooltips to expose).
+3. **Text runs:** `text` items carry positioned runs, baseline offsets, resolved paint, and font
+   properties. When present, `reservedBounds` describes the box reserved by layout (and may be
+   shared across lines of one label) so the host can compare its own shaped metrics against the
+   layout reservation.
+4. **Markers and marker expansion:** stroke styles support optional `lineCap` and `lineJoin`. Path
+   items reference `markers` by zero-based index; compound markers may include `extraParts` and
+   `overflowVisible`, and `DrawMarkerOrient` accepts `"auto"`, `"auto-start-reverse"`, or
+   `{"angle": <finite degrees>}`. Requesting `expand_markers` (`DrawList::into_expanded_markers`,
+   `--draw-list-expand-markers`, or `{"draw_list":{"expand_markers":true}}`) bakes SVG2 endpoint
+   marker placement into group-local `path` items, clears `markers`, and preserves any marker clips.
+   Apply the containing group's `effects` to expanded paths.
+5. **Edge layers and shaft cutouts:** when `edgeLayers.paths` is populated, consume one row per
+   item in each `edge` group and replay its overlays immediately after the base path using the
+   indexed surface clip, stroke color, and marker overrides. A windowed path intersects the frame
+   and subtracts the union of its rectangular (`cutouts`) and circular (`circleCutouts`) cutouts.
+   When `separateMarkers` is set, paint the endpoint markers without the shaft cutout window.
+
+## Resource budgets and cancellation
+
+The JSON serialization helpers enforce `RenderResourcePolicy::max_layout_json_bytes` and check
+cancellation at the Emit phase before publishing any bytes. Once writing to the caller's stream
+begins, only a writer I/O error can interrupt it. Marker expansion also uses `max_layout_json_bytes`
+to bound memory before copying path geometry.
+
+`DRAW_LIST_SCHEMA_VERSION` (`1`) is independent of the workspace crate version. See
+[ADR-0104](../adr/0104-paint-scene-ir-and-dual-output-profiles.md) for the architectural contract
+and [Options JSON](../bindings/OPTIONS_JSON.md) for binding option keys.

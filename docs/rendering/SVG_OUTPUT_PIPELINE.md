@@ -164,165 +164,23 @@ protocol is retired throughout producer and consumer paths. Its former prefix co
 
 ## Native compact SVG
 
-Rust callers can opt in to a separate SVG producer with the `native-compact` feature and select
-`SvgOutputProfile::NativeCompact` on a standalone `SvgRequest`. That feature does not select any
-diagram families or layout engines by itself.
+Rust callers can opt in to the compact native SVG producer (`SvgOutputProfile::NativeCompact`)
+with the `native-compact` feature. It shares the `PaintScene` geometry, paint, and fail-closed
+admission boundary with `DrawList v1` across Flowchart, Sequence, Class, State, and ER, omitting
+Mermaid compatibility stylesheets and `<foreignObject>` labels.
 
-```rust
-use merman::svg::SvgOutputProfile;
-use merman::{OperationControl, Renderer, SvgRequest};
-
-let request = SvgRequest::default().with_output_profile(SvgOutputProfile::NativeCompact);
-let svg = Renderer::new().render_svg_with(
-    "sequenceDiagram\nAlice->>Bob: Ready",
-    request,
-    OperationControl::new(),
-)?;
-```
-
-- With `diagram-sequence`, the producer uses the prepared layout for classic rectangular
-  participants, plain notes, activation bars, straight signals, and curved or right-angle
-  self-messages. Filled, bidirectional, and headless signals are supported. Other endpoints and
-  central decorations still require parity output. With the classic look, it supports `loop`,
-  `alt`/`else`, `opt`, `par`/`and`, `critical`/`option`, and `break` frames with prepared bounds and
-  plain headings in both Mermaid and Theme v2. `rect` blocks keep their background order and
-  accept resolved color or `none` fills. Plain visible titles reuse the prepared title placement.
-  `autonumber` badges share the parity counter and activation-aware anchor. When `math` is enabled,
-  delimited math expressions in participant labels, notes, and messages project as native vector
-  glyph paths through RaTeX (`NativeMathFallbackPolicy` controls strict rejection vs. source-text
-  fallback when a formula cannot be projected as vectors).
-- With `diagram-flowchart`, Stage 1 draws 58 crisp, asset-free shape variants from the prepared
-  node-local geometry. This includes all nine glyphless BPMN subkinds, text-only and label-less
-  nodes, open braces, and multipart shapes such as Browser, Person, and Stacked Document.
-  Expanded subgraphs keep their frames, plain titles, and layout-root paint order. A collapsed
-  subgraph paints as one node, with the separator and indicator dots after its label.
-  Empty Dagre subgraphs, authored subgraph styles, and titles that need a route-overlap halo still
-  require parity output. Use `look: classic` and set `htmlLabels` to `false`. Plain node labels may
-  wrap between whole words. Literal edge labels use the prepared anchor, text rows, and background
-  paint. When `math` is enabled, pure and mixed delimited math labels in nodes, subgraphs, and
-  edges project as native RaTeX vector glyph paths alongside plain text runs. Hand-drawn and Neo
-  looks, HTML and Markdown labels, external assets, BPMN glyphs, relative CSS corner radii, and
-  the layout-only Ellipse are explicitly rejected in Compact.
-  Normal, dotted, and thick shafts support no arrowhead, a point at the end, or a point at each
-  end. Other endpoint styles and authored edge paint still require parity output.
-  Stadiums use a smooth capsule from the family's measured dimensions rather than the parity
-  writer's RoughJS path. With Shoal, the capsule uses the final solved dimensions, including room
-  reserved for crowded ports.
-  - With `layout-dagre`, select `layout: dagre` and set `flowchart.curve: linear` to reuse clipped
-    linear routes, including cross-subgraph routes and their adjusted labels.
-  - With `layout-elk`, select `layout: elk`, keep the default `rounded` curve, and set
-    `elk.lineHops: false`. The producer reuses clipped, straight edges from two-point ELK sections.
-  - With `layout-shoal`, select `layout: shoal` and use `linear`, `basis`, or `rounded` for the
-    curve. The compact writer consumes the canonical shaft commands, including cubic segments,
-    rounded corners, and marker setback. The profiles share the Shoal surface contrast plan for
-    shafts and arrowheads that pass through subgraphs. Both subtract the union of intersecting
-    caption boxes from each shaft and preserve arrowheads at the cutout boundary. On a translucent
-    or transparent Theme v2 canvas, automatic captions use the resolved surface tone at 88% opacity
-    with corner radii up to 10 px. Shoal uses resolved rectangle radii when reserving parallel contacts.
-    Compact verifies that the prepared contact reaches the visible outline or open stroke and
-    rejects mismatches it cannot paint without changing the route.
-- With `diagram-class`, the producer reuses the prepared class-diagram geometry for class boxes
-  (annotations, titles, dividers, attributes, methods, lollipops), namespaces, notes, plain titles,
-  UML relation markers (extension, composition, aggregation, dependency, lollipop), and edge/terminal
-  cardinality labels across Dagre, ELK, Shoal, Grid, and Layered layouts, plus click navigation and
-  tooltip metadata in DrawList. Hand-drawn looks, HTML/Markdown/math labels, authored CSS, and
-  non-flat blurred elevations remain explicitly rejected.
-- With `diagram-state`, the producer reuses the prepared state-diagram geometry for simple and
-  composite states, concurrent region dividers, start/end/fork/join/choice pseudostates, notes,
-  plain titles, and transition paths/labels across Dagre, ELK, Shoal, Grid, and Layered layouts,
-  including Theme v2 hard shadows. Hand-drawn looks, HTML/Markdown/math labels, authored CSS, and
-  blurred/textured materials remain explicitly rejected.
-- With `diagram-er`, the producer reuses the prepared ER geometry for entity boxes, 4-column
-  attribute tables, swimlanes/subgraphs, relationship paths and labels, and crow's-foot cardinality
-  markers (including compound markers and circular cutouts for zero-cardinality rings on transparent
-  canvases) across Dagre, ELK, Shoal, Grid, and Layered layouts. Hand-drawn looks, HTML/Markdown/math
-  labels, authored CSS, and gradient/textured/blurred materials remain explicitly rejected.
-- Supported producers accept Theme v2 arrow styles for their admitted edges and hard shadow layers
-  on rectangular or closed-silhouette nodes. Flowchart Compact uses the prepared closed silhouettes
-  for hard shadows, excluding open strokes, labels, and decorative details. Its viewport includes
-  all visible parts, including offset layers. A fully transparent canvas suppresses theme canvas
-  textures. A visible textured canvas or a blurred elevation still requires the parity producer.
-  Flowchart also rejects non-solid Theme v2 fills for subgraphs and emphasis shapes when those fills
-  would be used.
-
-The compact writer emits native SVG without Mermaid compatibility styles or `<foreignObject>`
-labels. Unsupported families, constructs, or transforms return an explicit error. The profile is
-not a native export or browser-embedding receipt, and is not enabled in the CLI or bindings.
-Ordinary requests still use `MermaidV12Parity`, including with Theme v2.
+See the [Native Compact SVG and DrawList v1 guide](DRAW_LIST.md) for the full family admission
+table, layout requirements, Theme v2 rules, and runnable Rust examples.
 
 ## Native DrawList v1
 
-Enable `native-compact` and the desired diagram and layout features. The Rust facade exports an
-owned [`DrawList`](../../crates/merman-render-core/src/paint_scene/draw_list.rs) for `flowchart`,
-`sequence`, `class`, `state`, and `er` using the same geometry, resolved paint, and painter order
-as NativeCompact SVG. The compact profile's construct and theme admission also applies to DrawList.
-Flowchart and Class click navigation and tooltips can be carried as inert metadata on the
-corresponding drawing group. Hosts decide whether to display tooltips or follow links.
+Enable `native-compact` (Rust) or `draw-list` (CLI, enabled by default) to emit an owned,
+renderer-neutral `DrawList` (`schemaVersion: 1`) for `flowchart`, `sequence`, `class`, `state`,
+and `er` — also available through Web, Node, and ABI 4 native SDKs.
 
-The `draw-list` CLI feature exposes the same JSON through single-diagram `render`.
-For Flowchart with Dagre, set `look: classic`, `htmlLabels: false`, and `flowchart.curve: linear`
-in diagram or site config to satisfy compact rendering admission.
-
-```sh
-merman-cli render diagram.mmd --format draw-list-json --layout dagre -o diagram.json
-merman-cli render diagram.mmd --format draw-list --draw-list-expand-markers -o -
-```
-
-Select the format explicitly. For file input, the default output replaces the input suffix with
-`.json`. Use `--layout` to select the default backend for graph families, `--theme` to select the
-theme, and `--background` to override the canvas color. Diagram layout settings can override the
-default backend. The CLI publishes only after the full JSON fits `max_layout_json_bytes`, which
-you can set with `--resource-limit`.
-
-```rust
-use merman::{OperationControl, Renderer};
-
-let renderer = Renderer::new();
-let source = "---\nconfig:\n  look: classic\n  theme: default\n---\nsequenceDiagram\nAlice->>Bob: Ready";
-let draw_list = renderer.render_draw_list(source)?;
-let json = renderer.render_draw_list_json(source)?;
-let mut bytes = Vec::new();
-renderer.write_draw_list_json(
-    source,
-    renderer.default_draw_list_request(),
-    OperationControl::new(),
-    &mut bytes,
-)?;
-```
-
-Use `render_draw_list_with` or `render_draw_list_json_with` with a `DrawListRequest` to select
-layout options, Theme v2, a canvas override, marker expansion (`with_expand_markers(true)`), or
-render limits. Use `Renderer::render` with `RenderTarget::DrawListJson`, or
-`Renderer::render_prepared_draw_list_json` to reuse a `PreparedSource`. The compact family renderer
-determines viewport bounds and padding. Pass the operation control to the `_with` methods or the
-writer. Scene coordinates and font sizes are in diagram units. Text runs carry positions and
-baseline offsets. When available,
-`reservedBounds` describes the space reserved by layout and can be shared across lines of one label.
-The host shapes text using its own fonts and can compare its measurements with that reservation.
-When `math` is enabled, Flowchart and Sequence delimited math expressions are projected into native
-vector `path` and `rect` items in the same coordinate space, with a group viewport clip when ink
-overflows the formula box. `NativeMathFallbackPolicy` selects how unavailable formulas are handled
-within each label. Set it through `DrawListRequest` or the pipeline on a NativeCompact `SvgRequest`.
-The compact renderer reads the policy before layout and emits the native scene directly.
-
-JSON uses `schemaVersion: 1`, canonical family names, and camel-case fields. `kind` identifies
-drawing items and `op` identifies path commands. Paint the optional canvas first, then walk
-`groups` and their `items` in array order. Marker references are zero-based indices into
-`markers`, and compound markers may carry `extraParts` and `overflowVisible`. `DrawMarkerOrient`
-accepts `"auto"`, `"auto-start-reverse"`, or `{"angle": 30.0}` with any finite angle in degrees. Stroke
-styles may specify optional `lineCap` and `lineJoin` values. Hosts can request `expand_markers` (or
-call `DrawList::into_expanded_markers`) to bake SVG2 endpoint marker placement
-into group-local `path` items with `markers` cleared and optional `clips` preserved. Apply the
-containing group's effects to expanded paths. When `edgeLayers.paths` is populated, consume one row
-per item in each edge group. Replay each row immediately after its base path using the indexed
-surface clip, stroke color, and marker overrides. A windowed path intersects the frame and subtracts
-the union of its rectangular (`cutouts`) and circular (`circleCutouts`) cutouts. If `separateMarkers`
-is set, paint the endpoint markers without the shaft window.
-
-The JSON helpers enforce `RenderResourcePolicy::max_layout_json_bytes` and check cancellation
-at Emit before publishing any bytes. Once publication starts, only a caller writer failure can
-interrupt it. Marker expansion also uses that ceiling to bound allocations before copying
-geometry. The schema version is independent of the crate version.
+See the [Native Compact SVG and DrawList v1 guide](DRAW_LIST.md) for the complete schema v1
+painting model, marker expansion (`--draw-list-expand-markers`), edge layers and shaft cutouts,
+native RaTeX math projection, resource budgets, and Rust/CLI examples.
 
 ## Artifact Evidence Lanes
 
@@ -425,11 +283,11 @@ branches, and retains sibling class selectors, declarations, rule order, and att
 specificity. This also applies after scoped user CSS and ID rebasing. Parity and readable output
 keep the upstream selectors.
 
-Mermaid 11.14 introduced these selectors for diagram-prefixed markers. With usvg 0.47.0 and
-simplecss 0.2.2, an unsupported suffix selector can discard the entire selector list, including
-supported class fallbacks. This makes open ClassDiagram diamonds appear filled and also affects
-suffix-only SequenceDiagram and StateDiagram marker rules. Transparent paint is supported;
-changing the paint value alone does not fix the parser failure. See
+Mermaid 11.14 introduced these selectors for diagram-prefixed markers. In `usvg` / `merman-usvg`
+(`0.50.2`, backed by `simplecss 0.2.2`), an unsupported suffix selector can discard the entire
+selector list, including supported class fallbacks. This makes open ClassDiagram diamonds appear
+filled and also affects suffix-only SequenceDiagram and StateDiagram marker rules. Transparent paint
+is supported; changing the paint value alone does not fix the parser failure. See
 [Merman #181](https://github.com/Latias94/merman/issues/181). Typst's
 [#6595](https://github.com/typst/typst/issues/6595) tracks a related parser limitation with a
 different trigger.
@@ -488,11 +346,13 @@ measured with an unrelated font style.
 Malformed retained markup cannot bypass that check. SVG-only labels and declarations removed by
 the sanitizer do not acquire the same HTML restriction.
 
-Short labels can expose this mismatch too: an ER attribute such as `name` can lose part of its
-first or last glyph when the painting font is wider than the deterministic estimate. Increasing
-character-class estimates may move that particular boundary, but cannot establish a fit for an
-unknown font, fallback face, weight, or shaping engine. Keep the source overflow semantics and
-select measurement for the final consumer instead:
+Short labels in families without `overflow: visible` (or when an explicit clipping viewport is
+authored) can still expose a metric mismatch when the painting font is wider than the deterministic
+estimate (ER, Class, State, and Usecase emit `overflow: visible` on positive-size HTML label
+viewports so fallback glyphs are not hard-clipped, though wider fonts can still visually crowd
+surrounding borders). Increasing character-class estimates may move that particular boundary, but
+cannot establish a fit for an unknown font, fallback face, weight, or shaping engine. Keep the
+source overflow semantics and select measurement for the final consumer instead:
 
 - Native encoded output: reuse one `NativeFontContext` for layout and export. The CLI's PNG,
   JPEG, and PDF defaults already select this route when `system-fonts` is compiled; explicit
@@ -776,7 +636,8 @@ Generated label IDs use the source root's diagram namespace and avoid existing I
 named diagrams can retain distinct local references when embedded together.
 
 Fallback text stays native SVG text. The original foreignObject rectangle is represented by an
-invisible geometry rectangle, and its viewport clips visible overflow by default. Native glyph
+invisible geometry rectangle, and its nested SVG viewport preserves the source `overflow` rule
+(clipping visible overflow by default, or `overflow: visible` where the family emits it). Native glyph
 bounds may still enlarge a group's geometric bounding box, so `objectBoundingBox` clip or mask
 resources can retain a font-dependent residual. This fallback does not replace the native SVG
 consumer's font or bounding-box engine. Resvg-safe admission continues to reject embedded SVG

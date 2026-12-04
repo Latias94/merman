@@ -2,7 +2,7 @@
 
 [![Crates.io](https://img.shields.io/crates/v/merman-cli.svg)](https://crates.io/crates/merman-cli) [![Documentation](https://docs.rs/merman-cli/badge.svg)](https://docs.rs/merman-cli) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](https://github.com/Latias94/merman/blob/main/LICENSE-MIT)
 
-Render, inspect, and lint Mermaid without Node.js, Puppeteer, Chromium, or another JavaScript runtime. The source-default binary includes SVG, outlined SVG, PNG, JPEG, vector PDF, ASCII/Unicode, analysis, Markdown batch rendering, Cytoscape layout, local icons, completions, and native runtime adapters. Official release archives additionally select `math` and `network-icons` explicitly. Source defaults omit `math` and `network-icons`; pass `--features math` and/or `--features network-icons` to include them. The source default includes the Rustdoc fragment command and ELK, with its EPL-2.0 notices and source provenance; explicit lean builds can omit it.
+Render, inspect, and lint Mermaid without Node.js, Puppeteer, Chromium, or another JavaScript runtime. The source-default binary includes all diagram families, SVG, outlined SVG (`--svg-outlines`), DrawList v1 JSON (`--format draw-list-json`), PNG, JPEG, vector PDF, ASCII/Unicode, Theme v2, Shoal/Dagre/ELK/Cytoscape layouts, analysis/fixes, Markdown batch rendering, local icons, completions, `platform-system-font-default`, `rustdoc`, and native runtime adapters. Official release archives (`cli-release`) additionally select `math` and `network-icons` explicitly. Source defaults omit `math` and `network-icons`; pass `--features math` and/or `--features network-icons` to include them. Both default and release builds include ELK, with its EPL-2.0 notices and source provenance; explicit lean builds can omit it.
 
 The commands in this guide target the current source checkout. Use `merman-cli --version` and `merman-cli capabilities --json` to check your installed binary. The [changelog](../../CHANGELOG.md) covers upgrades and the [host guide](../../docs/release/PREBUILT_PRODUCTS.md) lists available versions and installation channels.
 
@@ -12,10 +12,13 @@ The commands in this guide target the current source checkout. Use `merman-cli -
 | --- | --- |
 | Browser SVG with Mermaid HTML labels | `merman-cli render diagram.mmd` |
 | SVG for viewers without the original fonts | `merman-cli render diagram.mmd --svg-outlines` |
-| SVG for resvg/usvg or fixed markup | `merman-cli render diagram.mmd --svg-pipeline resvg-safe`. Use `--svg-pipeline static` for fixed browser markup. |
+| SVG for resvg/usvg or fixed markup | `merman-cli render diagram.mmd --svg-pipeline resvg-safe` (defaults to `Static` generation). Use `--svg-pipeline static` for fixed browser markup. |
+| Renderer-neutral DrawList v1 JSON (`flowchart`, `sequence`, `class`, `state`, `er`) | `merman-cli render diagram.mmd --format draw-list-json` (add `--draw-list-expand-markers` to bake endpoint markers into paths) |
 | PNG, JPEG, or vector PDF | `merman-cli render diagram.mmd --format png`. Use `--format jpg` or `--format pdf` for the other formats. |
 | Mermaid fences in Markdown | `merman-cli batch README.md` or `merman-cli mmdc -i README.md -o rendered.md` for mmdc compatibility |
 | Terminal ASCII, Unicode, or ANSI color | `merman-cli render diagram.mmd --format ascii -o -`. Use `--format unicode --ascii-color ansi16` for colored Unicode. |
+
+Use `--layout shoal` (and optional `--fit-width --width 720`) to select the bundled [Shoal layout engine](../../docs/rendering/SHOAL_LAYOUT.md). For native exports (`--svg-outlines`, `resvg-safe`, PNG, JPEG, PDF, or `draw-list-json`) containing unavailable formulas, pass `--native-math-fallback strict|source-text|drop` (defaults to `strict`). See the [DrawList v1 guide](../../docs/rendering/DRAW_LIST.md) for schema and compact-admission rules.
 
 Raw SVG input requires a compiled PNG, JPEG, or PDF encoder and one of those output formats.
 In encoder-enabled builds, `render` infers SVG from `.svg` filenames. Use `--input-kind svg` for SVG on stdin or `--input-kind mermaid` to override the filename.
@@ -94,9 +97,10 @@ a [GitHub Actions setup action](../../distribution/github-action/README.md), and
 and Marketplace availability are separate from these repository integrations. The setup action
 requires an exact CLI version and a separately pinned action commit.
 
-GNU Linux compatibility depends on the selected release: the published `0.9.0` archives require
-GLIBC 2.38. The updated build workflow verifies a GLIBC 2.35 ceiling for subsequent GNU releases;
-it does not replace old archives. See the [Linux release contract](../../docs/release/CLI.md#gnu-linux-compatibility).
+GNU Linux compatibility depends on the selected release: current GNU Linux release archives are
+built and verified on Ubuntu 24.04 against a **GLIBC 2.39** baseline (Ubuntu 24.04+, Debian 13+,
+and modern Linux distributions). Published older archives retain their original baseline (for
+example, `0.9.0` requires GLIBC 2.38). See the [Linux release contract](../../docs/release/CLI.md#gnu-linux-compatibility).
 
 The executable is named `merman-cli`; Merman does not install an `mmdc` alias.
 
@@ -256,9 +260,9 @@ To explicitly use the fonts installed on the current machine instead:
 merman-cli render diagram.mmd --output diagram.svg --font-measurement native
 ```
 
-Release archives and builds with the `platform-system-font-query` feature offer
-`--font-system platform` and `--font-system bounded`. `--font-system on` uses the
-build's default provider. The current release profile selects Platform. On Linux,
+Both default Cargo source builds and official `cli-release` archives enable
+`platform-system-font-default`, offering `--font-system platform` and `--font-system bounded`.
+`--font-system on` uses the build's default provider (Platform). On Linux,
 the default and `on` retry with bounded discovery if the Fontconfig runtime cannot
 load. An explicit `platform` request reports the load error. An available service
 with an empty catalog and font budget failures are reported directly. Platform
@@ -786,8 +790,9 @@ Viewport fallback is Plain-only; styled/fallback combinations are invalid even i
 failures use ASCII error-report schema 1 on stderr with a stable code, category, terminal-safe message, and typed details; stdout and
 the requested output target remain unpublished.
 
-Graph presentation defaults to `strict`. Flowchart, Swimlane, and State may opt into `adaptive`
-with Plain output to recover an admitted routing/capacity miss as a complete keyed graph document.
+Graph presentation defaults to `strict`. Agentflow, Flowchart, Requirement, Swimlane, and State
+may opt into `adaptive` with Plain output to recover an admitted routing/capacity miss as a
+complete keyed graph document.
 The report records `requested_graph_presentation` and a reason of `routing_search_exhausted` or
 `port_capacity_exceeded`; `primary_overflow` remains the separate width-fallback reason. Adaptive
 Auto may try Compact after a Canonical planning miss, while State remains Canonical-only.

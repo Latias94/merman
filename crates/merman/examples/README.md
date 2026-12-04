@@ -58,9 +58,9 @@ cargo run -p merman --features ascii --example render_terminal -- --ascii
 | [`terminal_palette.rs`](terminal_palette.rs) | Explicit palette and color selection |
 | [`render_agent_log.rs`](render_agent_log.rs) | Width-aware plain output and a structured report |
 
-DrawList supports admitted Flowchart and Sequence diagrams. A custom painter shapes text using
-its own font stack. See [DrawList v1](../../../docs/rendering/SVG_OUTPUT_PIPELINE.md#native-drawlist-v1)
-for replay and coordinate rules.
+DrawList supports admitted Flowchart, Sequence, Class, State, and ER diagrams. A custom painter
+shapes text using its own font stack. See [DrawList v1](../../../docs/rendering/DRAW_LIST.md)
+for replay, marker expansion, and coordinate rules.
 
 ## Host Integration Recipes
 

@@ -1,25 +1,25 @@
 # Merman integrations
 
 Choose a surface by host and workflow, not by Merman's internal crate layout. Browser packages are
-browser-only, the native Node.js package is intentionally narrow, and lint-only hosts should not
-carry rendering or editor-session code by default.
+browser-only, the Node.js packages are scoped to deterministic rendering and geometry, and
+lint-only hosts do not need to carry rendering or editor-session code.
 
 ## Choose by host
 
 | Host or task | Start with | Boundary |
 | --- | --- | --- |
-| Browser SVG rendering | [`@mermanjs/web-render`](../../platforms/web/packages/render/README.md) | Complete SVG capability without analysis, editor, or ASCII workflows |
-| Browser application with several workflows | [`@mermanjs/web`](../../platforms/web/packages/full/README.md) | Rendering, analysis, ASCII, and editor APIs in one browser artifact |
-| Browser or Worker analysis | [`@mermanjs/web-analysis`](../../platforms/web/packages/analysis/README.md) | Detection, validation, facts, and diagnostics without rendering |
-| Native Node.js or static-site rendering | [`@mermanjs/node`](../../platforms/node/packages/node/README.md) | Experimental Node.js 22+ deterministic SVG package |
-| Shell, CI, or a Node.js subprocess | [`merman-cli`](../../crates/merman-cli/README.md) | Native rendering, linting, Markdown batches, export, and JSON output |
-| Generic editor or LSP client | [`merman-lsp`](../../crates/merman-lsp/README.md) | Language intelligence only; preview rendering stays separate |
+| Browser SVG, DrawList, and layout rendering | [`@mermanjs/web-render`](../../platforms/web/packages/render/README.md) | Complete SVG, Shoal/ELK/Dagre/Cytoscape, math, Theme v2, and DrawList v1 without analysis, editor, or ASCII |
+| Browser application with several workflows | [`@mermanjs/web`](../../platforms/web/packages/full/README.md) | Rendering, DrawList v1, analysis, ASCII, and editor APIs in one browser artifact |
+| Browser or Worker analysis | [`@mermanjs/web-analysis`](../../platforms/web/packages/analysis/README.md) | Detection, validation, facts, and diagnostics without rendering or auto-fix edits |
+| Native Node.js or static-site rendering | [`@mermanjs/node`](../../platforms/node/packages/node/README.md) or [`@mermanjs/node-wasm`](../../platforms/node/packages/node-wasm/README.md) | Node.js 22+ deterministic SVG, layout, edge geometry, DrawList v1, Shoal, Theme v2, and math (see [Astro / SSG guide](astro.md)) |
+| Shell, CI, or a subprocess | [`merman-cli`](../../crates/merman-cli/README.md) | Native SVG/outlined-SVG/PNG/JPEG/PDF/ASCII/DrawList rendering, linting/fixes, Markdown batches, and JSON output |
+| Generic editor or LSP client | [`merman-lsp`](../../crates/merman-lsp/README.md) | Language intelligence and fix-backed code actions only; preview rendering stays separate |
 | VS Code | [Merman VS Code extension](../../tools/vscode-extension/README.md) | Local LSP plus optional preview, export, diagnostics, and source actions |
 | Rust application | [`merman`](https://docs.rs/merman), [`merman-analysis`](../../crates/merman-analysis/README.md), or [`merman-editor-core`](../../crates/merman-editor-core/README.md) | In-process typed APIs selected by capability |
 
-The browser and Node.js package groups are published on npm's `alpha` dist-tag. Pin an exact
-version when reproducible installs matter, and check the [package surface guide](../release/PACKAGE_SURFACES.md)
-for the current delivery boundary.
+The stable browser and Node.js package groups are published on npm's `latest` dist-tag. Pin an
+exact version when reproducible installs matter, and check the
+[package surface guide](../release/PACKAGE_SURFACES.md) for current delivery boundaries.
 
 ## Browser analysis
 
@@ -41,9 +41,11 @@ const result = analyzeDocument(
 );
 ```
 
-Diagnostics retain host-document spans, related locations, help text, and fix edits. Use the
-complete `@mermanjs/web` package when the same browser realm also needs several of rendering,
-ASCII, analysis, and editor sessions.
+Diagnostics retain host-document spans, related locations, and help text; `@mermanjs/web-analysis`
+does not include auto-fix generation (use `merman-lsp`, `merman-cli lint --fix`, or Rust
+`merman-analysis` with the `fixes` feature when fix edits are required). Use the complete
+`@mermanjs/web` package when the same browser realm also needs rendering, DrawList, ASCII,
+analysis, and editor sessions.
 
 Browser packages require a browser main thread or Web Worker. Do not load them from Node.js, SSR,
 or a Node-based lint runner through a compatibility shim.
@@ -60,15 +62,20 @@ merman-cli lint --markdown --format json README.md
 
 ## Native Node.js and SSG
 
-`@mermanjs/node` provides in-process deterministic SVG for supported Node.js hosts. Install only
-the root loader package; it selects an exact-version native platform package. The package has no
-browser fallback, postinstall download, math, binary export, analysis, or ASCII surface.
+`@mermanjs/node` provides in-process deterministic SVG, layout JSON, edge geometry JSON, DrawList v1
+JSON, Shoal layout, Theme v2, and math formulas for supported Node.js 22+ hosts. Install only the
+root loader package; it selects an exact-version native platform package. Deployments that cannot
+load a native N-API addon can install [`@mermanjs/node-wasm`](../../platforms/node/packages/node-wasm/README.md)
+explicitly. Neither package has a browser fallback, postinstall download, binary PNG/JPEG/PDF
+export, analysis, or ASCII surface.
 
 See the [Node.js package guide](../../platforms/node/packages/node/README.md) for lifecycle,
-concurrency, supported platforms, and capability boundaries. Use the [CLI guide](../../crates/merman-cli/README.md)
-when a subprocess integration is a better fit.
+concurrency, supported platforms, and capability boundaries, and the
+[Astro integration guide](astro.md) for static-site rendering. Use the
+[CLI guide](../../crates/merman-cli/README.md) when a subprocess integration or image/PDF export
+is a better fit.
 
-## Editors
+## Editors and VS Code coexistence
 
 Use [`merman-lsp`](../../crates/merman-lsp/README.md) for completion, hover, document symbols,
 navigation, rename, selection and folding ranges, Tree-sitter syntax highlighting, diagnostics, and
@@ -76,28 +83,36 @@ fix-backed code actions. The LSP does not render previews; let the editor's Mark
 another Mermaid preview extension, or `merman-cli` own rendering.
 
 The [VS Code extension](../../tools/vscode-extension/README.md) combines the local LSP with optional
-preview and export. Disable only the overlapping surface when another tool owns it:
+preview and export. To coexist with another Mermaid preview or lint extension, disable only the
+overlapping surface while leaving the rest active:
 
 ```json
 {
+  "merman.preview.enabled": false,
   "merman.sourceActions.enabled": false,
   "merman.diagnostics.enabled": false
 }
 ```
 
-These settings leave the language server running. See the
-[VS Code extension README](../../tools/vscode-extension/README.md) for preview and diagnostics
-combinations.
+Disabling diagnostics or source actions leaves the language server running for navigation, hover,
+completion, and rename. See the [VS Code extension README](../../tools/vscode-extension/README.md)
+for the full setting list.
 
-## Lint ownership
+## Lint ownership and interop
 
 External tools can use Merman diagnostics as evidence without transferring all lint policy to
 Merman. Keep repository discovery, ignore rules, CI formatting and exit policy, Mermaid.js
 fallback, and non-Merman style rules in the integrating tool when those are part of its contract.
 
-Merman-owned rules retain their `merman.*` IDs. Do not map unrelated markdownlint, remark,
-textlint, or project-specific rules into that namespace. See the
-[diagnostic protocol](../lsp/DIAGNOSTIC_PROTOCOL.md) for rule IDs, spans, and fixes.
+- Merman-owned rules retain their `merman.*` IDs. Do not map unrelated markdownlint, remark,
+  textlint, or project-specific rules into that namespace.
+- Preserve host-document byte/UTF-16 spans and related locations from Merman's structured output
+  instead of re-scanning Mermaid fences heuristically.
+- Apply fixes only when the host explicitly requested fix generation and verified the document
+  revision has not changed.
+
+See the [diagnostic protocol](../lsp/DIAGNOSTIC_PROTOCOL.md) for canonical rule IDs, spans, and
+fix structures, and [resource policy](RESOURCE_POLICY.md) for bounded host execution.
 
 ## Non-goals
 

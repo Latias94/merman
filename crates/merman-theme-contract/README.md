@@ -29,7 +29,7 @@ win. Colors accept `#RGB`, `#RGBA`, `#RRGGBB`, and `#RRGGBBAA`. A canvas seed al
 accepts `"transparent"`. Family overrides use logical IDs such as `flowchart`,
 `sequence`, and `requirement`, not source headers or parser aliases.
 
-`merman theme check` checks every declared or inherited appearance. Use
+`merman-cli theme check` checks every declared or inherited appearance. Use
 `--appearance light` or `--appearance dark` to check one. The JSON report keeps
 `resolved`, the 13-row `contrast` summary, and `notices` for the selected or
 default appearance (the first checked appearance if no default is declared).
