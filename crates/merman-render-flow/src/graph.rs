@@ -6,10 +6,10 @@ mod emit;
 mod plan;
 mod step_badges;
 
-#[cfg(feature = "layout-shoal")]
-pub use axis_routes::FlowchartSvgEdgeGeometry;
 #[cfg(feature = "canonical-edge-paint")]
 pub use axis_routes::{AxisRoutes, RouteTopology};
+#[cfg(feature = "layout-shoal")]
+pub use axis_routes::{FlowchartRouteArena, FlowchartSvgEdgeGeometry, FlowchartSvgEdges};
 pub(crate) use emit::{FlowchartClusterPass, FlowchartGraph, FlowchartGraphTimings};
 pub use plan::{
     FlowchartHierarchyInputs, FlowchartHierarchyPlan, FlowchartNodeRootOrder,

@@ -42,11 +42,11 @@ pub(in crate::svg) fn missing_section_points(
 pub(in crate::svg) fn missing_section_label_position(
     ctx: &FlowchartRenderCtx<'_>,
     key: crate::projection::FlowchartEdgeKey,
-    points: &[merman_render_core::LayoutPoint],
+    point_count: usize,
     origin_x: f64,
     origin_y: f64,
 ) -> Option<merman_render_core::LayoutPoint> {
-    if !ctx.uses_elk_adapter_dom || !points.is_empty() {
+    if !ctx.uses_elk_adapter_dom || point_count != 0 {
         return None;
     }
     let source = ctx.edge_slots.render_edge(key, &ctx.edge_order)?;

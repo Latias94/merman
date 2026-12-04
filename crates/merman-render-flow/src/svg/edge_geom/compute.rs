@@ -28,7 +28,7 @@ pub(in crate::svg) fn prepare_edge_route(
         let points = missing_section_points(ctx, edge, origin_x, origin_y)?;
         if let Some(label) = label.as_mut()
             && let Some(midpoint) =
-                missing_section_label_position(ctx, key, &le.points, origin_x, origin_y)
+                missing_section_label_position(ctx, key, le.points.len(), origin_x, origin_y)
         {
             label.x = midpoint.x;
             label.y = midpoint.y;

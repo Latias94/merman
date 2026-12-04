@@ -2,6 +2,7 @@
 
 use std::borrow::Cow;
 use std::fmt::Write as _;
+use std::sync::Arc;
 
 use indexmap::IndexMap;
 use merman_model::{
@@ -338,7 +339,7 @@ impl<'a> FlowchartNodeInventoryInput<'a> {
 #[derive(Debug)]
 pub struct FlowchartPreparedNodes {
     schedule: FlowchartNodeRootSchedule,
-    terminals: FxHashMap<String, PreparedNodeTerminal>,
+    terminals: FxHashMap<Arc<str>, PreparedNodeTerminal>,
     cluster_ids: Vec<String>,
     clusters: FxHashMap<String, FlowchartPreparedCluster>,
     pub(super) shape_geometries: Vec<FlowchartShapeGeometry>,
@@ -580,19 +581,21 @@ impl FlowchartPreparedNodes {
             .iter()
             .chain(schedule.nested().iter().flat_map(|(_, order)| order.iter()))
         {
+            let id_text = id.as_ref();
             work.checkpoint(OperationPhase::Layout)?;
             work.charge(1)?;
-            if !input.layout_nodes_by_id.contains_key(id.as_str()) {
+            if !input.layout_nodes_by_id.contains_key(id_text) {
                 continue;
             }
             let (source_styles, terminal_shape, label_source) = if let Some(subgraph) =
-                input.subgraphs_by_id.get(id.as_str())
-                && (render_context.is_subgraph_collapsed(id) || !input.subgraph_has_children(id))
+                input.subgraphs_by_id.get(id_text)
+                && (render_context.is_subgraph_collapsed(id_text)
+                    || !input.subgraph_has_children(id))
             {
-                let Some(index) = input.subgraph_indices_by_id.get(id.as_str()).copied() else {
+                let Some(index) = input.subgraph_indices_by_id.get(id_text).copied() else {
                     continue;
                 };
-                let shape = if render_context.is_subgraph_collapsed(id) {
+                let shape = if render_context.is_subgraph_collapsed(id_text) {
                     "collapsedGroup"
                 } else {
                     "squareRect"
@@ -605,7 +608,7 @@ impl FlowchartPreparedNodes {
                         subgraph.label_type.as_deref().unwrap_or("text"),
                     ),
                 )
-            } else if let Some(node) = input.nodes_by_id.get(id.as_str()) {
+            } else if let Some(node) = input.nodes_by_id.get(id_text) {
                 (
                     node.map_or((&[][..], &[][..]), |node| {
                         (node.classes.as_slice(), node.styles.as_slice())
@@ -614,7 +617,7 @@ impl FlowchartPreparedNodes {
                         // Match resolve_node_render_info, including the direct-model fallback.
                         node.layout_shape.as_deref().unwrap_or("squareRect")
                     }),
-                    node.map_or((id.as_str(), "text"), |node| {
+                    node.map_or((id_text, "text"), |node| {
                         (
                             render_model
                                 .node_label_for_render(node)
@@ -642,10 +645,10 @@ impl FlowchartPreparedNodes {
                 label_dom.1,
                 |units| work.charge(units).map_err(Into::into),
             )?;
-            let include_default_class = !render_context.is_subgraph_collapsed(id);
+            let include_default_class = !render_context.is_subgraph_collapsed(id_text);
             let (classes, styles) = source_styles;
             let source_text_style = match svg_labels
-                .node_owner(id, swimlane)
+                .node_owner(id_text, swimlane)
                 .and_then(|owner| svg_labels.node_source_style(owner))
             {
                 Some(style) => std::borrow::Cow::Borrowed(style),
@@ -677,18 +680,18 @@ impl FlowchartPreparedNodes {
                 }
             };
             let geometry = shape_measurer.and_then(|measurer| {
-                let NodeGeometry::Flowchart(node) = input.layout_nodes_by_id[id.as_str()] else {
+                let NodeGeometry::Flowchart(node) = input.layout_nodes_by_id[id_text] else {
                     return None;
                 };
-                if input.layout_clusters_by_id.contains_key(id.as_str())
+                if input.layout_clusters_by_id.contains_key(id_text)
                     || render_context.collapsed_replacement(id).is_some()
                 {
                     return None;
                 }
-                let authored = input.nodes_by_id.get(id.as_str()).copied().flatten();
+                let authored = input.nodes_by_id.get(id_text).copied().flatten();
                 let shape = FlowchartShape::resolve(terminal_shape?)?;
                 if authored.is_some_and(|node| node.is_subgraph_anchor())
-                    && !input.subgraphs_by_id.contains_key(id.as_str())
+                    && !input.subgraphs_by_id.contains_key(id_text)
                 {
                     return None;
                 }
@@ -714,12 +717,13 @@ impl FlowchartPreparedNodes {
                 }
                 None
             };
-            let occurrence_inputs =
-                if model.keyword == "agentflow-beta" && render_context.is_subgraph_collapsed(id) {
-                    selection_inputs.for_collapsed_agentflow()
-                } else {
-                    selection_inputs
-                };
+            let occurrence_inputs = if model.keyword == "agentflow-beta"
+                && render_context.is_subgraph_collapsed(id_text)
+            {
+                selection_inputs.for_collapsed_agentflow()
+            } else {
+                selection_inputs
+            };
             let prepare_radii = geometry.is_some_and(|(_, _, shape, _)| {
                 matches!(
                     shape,
@@ -735,7 +739,7 @@ impl FlowchartPreparedNodes {
                 (source_text_style, prepare_radii),
                 ordinals
                     .as_ref()
-                    .and_then(|ordinals| ordinals.get(id.as_str()).copied()),
+                    .and_then(|ordinals| ordinals.get(id_text).copied()),
                 &occurrence_inputs,
                 work,
             )?;
@@ -751,7 +755,7 @@ impl FlowchartPreparedNodes {
                     .and_then(|node| node.icon.as_deref())
                     .is_some_and(|name| !name.trim().is_empty());
                 let rectangle = crate::node_geometry::FlowchartRectangleGeometry::from_sidecar(
-                    svg_labels, id, false,
+                    svg_labels, id_text, false,
                 )
                 .unwrap_or_else(|| {
                     crate::node_geometry::FlowchartRectangleGeometry::from_layout_node(node)
@@ -776,7 +780,7 @@ impl FlowchartPreparedNodes {
                     asset_present: icon,
                     asset_label_on_top: authored.and_then(|node| node.pos.as_deref()) == Some("t"),
                     image: crate::node_geometry::flowchart_image_square_geometry(
-                        svg_labels, id, false,
+                        svg_labels, id_text, false,
                     ),
                     agentflow: model.keyword == "agentflow-beta",
                 };
@@ -788,9 +792,9 @@ impl FlowchartPreparedNodes {
             let duplicate = if let Some(terminal) = terminal {
                 #[cfg(all(feature = "test-support", feature = "diagram-flowchart"))]
                 PAINT_TABLE_ENTRIES_BUILT.set(PAINT_TABLE_ENTRIES_BUILT.get() + 1);
-                terminals.insert(id.clone(), terminal).is_some()
+                terminals.insert(Arc::clone(id), terminal).is_some()
             } else {
-                !admitted_nodes.insert(id.as_str())
+                !admitted_nodes.insert(id_text)
             };
             if duplicate {
                 return Err(Error::InvalidModel {

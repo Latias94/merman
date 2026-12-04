@@ -20,14 +20,18 @@ pub enum FlowchartLayoutEdgeRef<'a> {
         route: &'a merman_render_core::graph_layout::SolvedEdge,
     },
     #[cfg(feature = "layout-shoal")]
-    Projected(&'a crate::graph::FlowchartSvgEdgeGeometry),
+    Projected {
+        points: &'a [merman_render_core::route_types::RoutePoint],
+        label: Option<&'a merman_render_core::LayoutLabel>,
+    },
 }
 
 impl<'a> FlowchartLayoutEdgeRef<'a> {
     fn from_layout_slot(layout: FlowchartSvgLayout<'a>, index: usize) -> Self {
         #[cfg(feature = "layout-shoal")]
         if let Some(edges) = layout.route_contract.flowchart_svg_edges() {
-            return Self::Projected(&edges[index]);
+            let (points, label) = edges.edge(index);
+            return Self::Projected { points, label };
         }
         #[cfg(feature = "layout-layered")]
         if let FlowchartSvgRoute::Layered(layered) = layout.route_contract {
@@ -50,13 +54,37 @@ impl<'a> FlowchartLayoutEdgeRef<'a> {
             .map(move |(index, key)| (key, Self::from_layout_slot(layout, index)))
     }
 
-    pub fn points(self) -> &'a [merman_render_core::LayoutPoint] {
-        match self {
-            Self::Materialized(edge) => &edge.points,
+    pub fn points(
+        self,
+    ) -> impl ExactSizeIterator<Item = merman_render_core::LayoutPoint> + DoubleEndedIterator + 'a
+    {
+        let len = match self {
+            Self::Materialized(edge) => edge.points.len(),
             #[cfg(feature = "layout-layered")]
-            Self::Layered { edge, .. } => &edge.points,
+            Self::Layered { edge, .. } => edge.points.len(),
             #[cfg(feature = "layout-shoal")]
-            Self::Projected(edge) => &edge.points,
+            Self::Projected { points, .. } => points.len(),
+        };
+        (0..len).map(move |index| match self {
+            Self::Materialized(edge) => edge.points[index].clone(),
+            #[cfg(feature = "layout-layered")]
+            Self::Layered { edge, .. } => edge.points[index].clone(),
+            #[cfg(feature = "layout-shoal")]
+            Self::Projected { points, .. } => {
+                let point = points[index];
+                merman_render_core::LayoutPoint {
+                    x: point.x,
+                    y: point.y,
+                }
+            }
+        })
+    }
+
+    #[cfg(feature = "layout-shoal")]
+    pub(super) fn route_points(self) -> Option<&'a [merman_render_core::route_types::RoutePoint]> {
+        match self {
+            Self::Projected { points, .. } => Some(points),
+            _ => None,
         }
     }
 
@@ -66,7 +94,7 @@ impl<'a> FlowchartLayoutEdgeRef<'a> {
             #[cfg(feature = "layout-layered")]
             Self::Layered { edge, .. } => edge.label.as_ref(),
             #[cfg(feature = "layout-shoal")]
-            Self::Projected(edge) => edge.label.as_ref(),
+            Self::Projected { label, .. } => label,
         }
     }
 
@@ -76,7 +104,7 @@ impl<'a> FlowchartLayoutEdgeRef<'a> {
             #[cfg(feature = "layout-layered")]
             Self::Layered { edge, .. } => Some(edge),
             #[cfg(feature = "layout-shoal")]
-            Self::Projected(_) => None,
+            Self::Projected { .. } => None,
         }
     }
 }

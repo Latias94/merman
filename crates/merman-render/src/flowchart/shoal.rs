@@ -14,7 +14,9 @@ use crate::graph_layout::ir::{
     Axis, Direction, Endpoint, MeasuredEdge, MeasuredGraph, MeasuredNode, Side, Size, SolvedGraph,
 };
 use crate::graph_layout::placement::layered as placement;
-use crate::graph_layout::{AxisRoutes, FlowchartSvgEdgeGeometry, RouteContract, RouteTopology};
+use crate::graph_layout::{
+    AxisRoutes, FlowchartSvgEdgeGeometry, FlowchartSvgEdges, RouteContract, RouteTopology,
+};
 use crate::layout_frame::GraphPlacement;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::{Bounds, FlowchartLayout, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint};
@@ -357,6 +359,20 @@ struct FlowchartBindings {
 }
 
 type SolvedRoutes = (merman_layout_shoal::RouteArena, Vec<std::ops::Range<usize>>);
+
+// Keep the solver allocation behind the renderer's arena interface. The SVG family crate can
+// consume RoutePoint through render-core without depending on the solver crate directly.
+#[derive(Debug)]
+struct ShoalRouteArena(merman_layout_shoal::RouteArena);
+
+impl merman_render_flow::graph::FlowchartRouteArena for ShoalRouteArena {
+    fn get(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> Option<&[merman_render_core::route_types::RoutePoint]> {
+        self.0.get(range)
+    }
+}
 
 fn direction(value: &str) -> Result<Direction> {
     match value.trim().to_ascii_uppercase().as_str() {
@@ -984,42 +1000,54 @@ impl FlowchartBindings {
         let mut svg_edges = prepare_for_svg
             .then(|| work.try_vec_with_capacity(edge_count))
             .transpose()?;
+        let mut svg_points = Vec::new();
         let mut edges = work.try_vec_with_capacity(if prepare_for_svg { 0 } else { edge_count })?;
         for (slot, (&key, route)) in self.edge_keys.iter().zip(solved.edges).enumerate() {
-            let solved_points = arena
-                .as_ref()
-                .map_or(route.points.as_slice(), |(arena, ranges)| {
-                    arena.get(ranges[slot].clone()).expect("solver route range")
-                });
+            let arena_range = arena.as_ref().map(|(_, ranges)| ranges[slot].clone());
+            let solved_points = match (&arena, &arena_range) {
+                (Some((arena, _)), Some(range)) => {
+                    arena.get(range.clone()).expect("solver route range")
+                }
+                _ => route.points.as_slice(),
+            };
             work.charge_adapter(solved_points.len())?;
-            let mut points = work.try_vec_with_capacity(solved_points.len())?;
-            let mut knots = work.try_vec_with_capacity(solved_points.len())?;
-            for point in solved_points {
-                points.push(LayoutPoint {
-                    x: point.x,
-                    y: point.y,
-                });
-                knots.push((point.axis, point.kind));
-            }
-            let index = key.semantic_index();
-            routes[index] = Some(RouteTopology {
-                endpoints: (route.source, route.target),
-                ports: route.ports,
-                knots,
-                corridor_clearance: route.corridor_clearance,
-            });
-            if let Some(svg_edges) = &mut svg_edges {
+            let knots = if let Some(svg_edges) = &mut svg_edges {
+                let range = if let Some(range) = arena_range {
+                    range
+                } else {
+                    let start = svg_points.len();
+                    work.try_reserve_vec(&mut svg_points, solved_points.len())?;
+                    svg_points.extend_from_slice(solved_points);
+                    start..svg_points.len()
+                };
                 svg_edges.push(FlowchartSvgEdgeGeometry {
-                    points,
+                    range,
                     label: route.label,
                 });
+                Vec::new()
             } else {
+                let mut points = work.try_vec_with_capacity(solved_points.len())?;
+                let mut knots = work.try_vec_with_capacity(solved_points.len())?;
+                for point in solved_points {
+                    points.push(LayoutPoint {
+                        x: point.x,
+                        y: point.y,
+                    });
+                    knots.push((point.axis, point.kind));
+                }
                 edges.push(layout_edge(
                     project_owned_edge(model, key)?,
                     points,
                     route.label,
                 ));
-            }
+                knots
+            };
+            routes[key.semantic_index()] = Some(RouteTopology {
+                endpoints: (route.source, route.target),
+                ports: route.ports,
+                knots,
+                corridor_clearance: route.corridor_clearance,
+            });
         }
         let bounds = (!self.nodes.is_empty() || !clusters.is_empty()).then_some(Bounds {
             min_x: 0.0,
@@ -1062,7 +1090,13 @@ impl FlowchartBindings {
                     border_stitches,
                     clearance: AxisClearance::default(),
                     routes,
-                    svg_edges,
+                    svg_edges: svg_edges.map(|edges| FlowchartSvgEdges {
+                        arena: match arena {
+                            Some((arena, _)) => Box::new(ShoalRouteArena(arena)),
+                            None => Box::new(svg_points),
+                        },
+                        edges,
+                    }),
                 }
                 .into(),
             ),
@@ -1109,16 +1143,16 @@ fn project_owned_edge(
 pub(crate) struct BorrowedLayoutEdges<'a> {
     model: FlowchartRenderModelRef<'a>,
     owners: &'a FlowchartEdgeOwners,
-    geometry: &'a [FlowchartSvgEdgeGeometry],
+    geometry: &'a FlowchartSvgEdges,
 }
 
 impl<'a> BorrowedLayoutEdges<'a> {
     pub(crate) fn new(
         model: FlowchartRenderModelRef<'a>,
         owners: &'a FlowchartEdgeOwners,
-        geometry: &'a [FlowchartSvgEdgeGeometry],
+        geometry: &'a FlowchartSvgEdges,
     ) -> Result<Self> {
-        owners.validate_projected(geometry.len(), &model.edges)?;
+        owners.validate_projected(geometry.edges.len(), &model.edges)?;
         for key in owners.iter() {
             project_owned_edge(model, key)?;
         }
@@ -1137,7 +1171,7 @@ struct BorrowedLayoutEdge<'a> {
     to: &'a str,
     from_cluster: Option<&'a str>,
     to_cluster: Option<&'a str>,
-    points: &'a [LayoutPoint],
+    points: BorrowedRoutePoints<'a>,
     label: Option<&'a LayoutLabel>,
     start_label_left: Option<&'a LayoutLabel>,
     start_label_right: Option<&'a LayoutLabel>,
@@ -1148,10 +1182,22 @@ struct BorrowedLayoutEdge<'a> {
     stroke_dasharray: Option<&'a str>,
 }
 
+struct BorrowedRoutePoints<'a>(&'a [merman_render_core::route_types::RoutePoint]);
+
+impl Serialize for BorrowedRoutePoints<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(|point| LayoutPoint {
+            x: point.x,
+            y: point.y,
+        }))
+    }
+}
+
 impl Serialize for BorrowedLayoutEdges<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        let mut sequence = serializer.serialize_seq(Some(self.geometry.len()))?;
-        for (key, geometry) in self.owners.iter().zip(self.geometry) {
+        let mut sequence = serializer.serialize_seq(Some(self.geometry.edges.len()))?;
+        for (slot, key) in self.owners.iter().enumerate() {
+            let (points, label) = self.geometry.edge(slot);
             let edge = project_owned_edge(self.model, key).map_err(serde::ser::Error::custom)?;
             sequence.serialize_element(&BorrowedLayoutEdge {
                 id: &edge.semantic.id,
@@ -1159,8 +1205,8 @@ impl Serialize for BorrowedLayoutEdges<'_> {
                 to: edge.to,
                 from_cluster: None,
                 to_cluster: None,
-                points: &geometry.points,
-                label: geometry.label.as_ref(),
+                points: BorrowedRoutePoints(points),
+                label,
                 start_label_left: None,
                 start_label_right: None,
                 end_label_left: None,

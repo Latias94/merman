@@ -941,25 +941,7 @@ impl<'a> ParsePipeline<'a> {
         // PresentationDiagram and the layout providers currently consume the public DTO.
         let view = FlowchartGraphView::from(&graph);
         let model = graph.to_flowchart_model();
-        let mut collapsed = Vec::new();
-        for group in &model.subgraphs {
-            control.checkpoint()?;
-            if group
-                .metadata
-                .as_ref()
-                .and_then(|data| data.get("view"))
-                .and_then(serde_json::Value::as_str)
-                == Some("collapsed")
-            {
-                collapsed.push(group.id.clone());
-            }
-        }
-        let mut context = FlowchartRenderContext::new(
-            model.label_sources.clone(),
-            model.subgraph_vertex_styles.clone(),
-            collapsed.into_iter().collect(),
-            &model.subgraphs,
-        );
+        let mut context = FlowchartRenderContext::from_source_model_controlled(&model, control)?;
         let mut placements = Vec::with_capacity(graph.grid_placements.len());
         for &(owner, placement) in &graph.grid_placements {
             control.checkpoint()?;

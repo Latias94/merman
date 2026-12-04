@@ -45,14 +45,26 @@ impl FlowchartRenderContext {
     ) -> OperationControlResult<Result<(), &'static str>> {
         control.checkpoint()?;
         let mut node_ids = FxHashSet::default();
-        for node in &model.nodes {
-            control.checkpoint()?;
-            node_ids.insert(node.id.as_str());
+        if model.label_sources.has_node_sources()
+            || self.labels.has_node_sources()
+            || !self.collapsed_replacements.is_empty()
+            || !self.node_dom_indices.is_empty()
+        {
+            for node in &model.nodes {
+                control.checkpoint()?;
+                node_ids.insert(node.id.as_str());
+            }
         }
         let mut subgraph_ids = FxHashSet::default();
-        for subgraph in &model.subgraphs {
-            control.checkpoint()?;
-            subgraph_ids.insert(subgraph.id.as_str());
+        if !self.collapsed_subgraphs.is_empty()
+            || !self.collapsed_replacements.is_empty()
+            || !self.subgraph_color_ordinals.is_empty()
+            || !self.node_dom_indices.is_empty()
+        {
+            for subgraph in &model.subgraphs {
+                control.checkpoint()?;
+                subgraph_ids.insert(subgraph.id.as_str());
+            }
         }
 
         if let Err(message) = model
@@ -160,6 +172,33 @@ impl FlowchartRenderContext {
         }
         control.checkpoint()?;
         Ok(Ok(()))
+    }
+
+    /// Freezes source-authored collapse facts alongside the model's shared label and CSS tables.
+    #[doc(hidden)]
+    pub fn from_source_model_controlled(
+        model: &FlowchartModel,
+        control: &OperationControl,
+    ) -> OperationControlResult<Self> {
+        let mut collapsed = FxHashSet::default();
+        for group in &model.subgraphs {
+            control.checkpoint()?;
+            if group
+                .metadata
+                .as_ref()
+                .and_then(|data| data.get("view"))
+                .and_then(serde_json::Value::as_str)
+                == Some("collapsed")
+            {
+                collapsed.insert(group.id.clone());
+            }
+        }
+        Ok(Self::new(
+            model.label_sources.clone(),
+            model.subgraph_vertex_styles.clone(),
+            collapsed,
+            &model.subgraphs,
+        ))
     }
 
     /// Freezes label, CSS, and collapse facts for the supplied canonical subgraph order.
@@ -384,6 +423,9 @@ fn build_collapsed_replacements(
     collapsed_subgraphs: &FxHashSet<String>,
     subgraphs: &[FlowSubgraph],
 ) -> FxHashMap<String, String> {
+    if collapsed_subgraphs.is_empty() {
+        return FxHashMap::default();
+    }
     let subgraph_ids: FxHashSet<&str> = subgraphs.iter().map(|sg| sg.id.as_str()).collect();
     let mut forest = crate::ContainmentForest::new();
     for subgraph in subgraphs.iter().rev() {
