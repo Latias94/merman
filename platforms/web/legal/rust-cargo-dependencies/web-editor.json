@@ -74,13 +74,13 @@
     "version": "0.9.3",
     "command_profile": "artifact-profile-runtime",
     "offline": true,
-    "third_party_cargo_lock_sha256": "63f541a27b7a92142643cc5305c66e33ffd145a1b3e6c4a6a10f5b84be069159",
+    "third_party_cargo_lock_sha256": "1f570c95e39c6a3437b21130b90788c37be5f3b8811d02884aa568d710c08977",
     "configuration_sha256": "50ee414d81334fe54e34465a8441d8ee5ec237518b06b3759c794056aa3e26a4",
     "artifact_profile_sha256": "36f1b9220fa6203f2b6bc0927c0aca211ca9bec221aa724ffac9071570f00fd7"
   },
   "dependency_closure": {
-    "package_count": 99,
-    "packages_sha256": "8a3490ae7d7afd86096fda2013b1ca8f13d6e85c6e0e7709eb2b8949d8f2b12a"
+    "package_count": 100,
+    "packages_sha256": "1714edbd31951e093915df3837878ed5879fba9304cc39f4d58690fa79ceecab"
   },
   "licenses": [
     {
@@ -233,6 +233,16 @@
           "license_expression": "MIT OR Apache-2.0",
           "authors": [],
           "repository": "https://github.com/serde-rs/json"
+        },
+        {
+          "name": "syn",
+          "version": "2.0.119",
+          "source": "registry+https://github.com/rust-lang/crates.io-index",
+          "license_expression": "MIT OR Apache-2.0",
+          "authors": [
+            "David Tolnay <dtolnay@gmail.com>"
+          ],
+          "repository": "https://github.com/dtolnay/syn"
         },
         {
           "name": "syn",

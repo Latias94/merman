@@ -98,7 +98,7 @@
     "version": "0.9.3",
     "command_profile": "artifact-profile-target",
     "offline": true,
-    "third_party_cargo_lock_sha256": "63f541a27b7a92142643cc5305c66e33ffd145a1b3e6c4a6a10f5b84be069159",
+    "third_party_cargo_lock_sha256": "1f570c95e39c6a3437b21130b90788c37be5f3b8811d02884aa568d710c08977",
     "configuration_sha256": "50ee414d81334fe54e34465a8441d8ee5ec237518b06b3759c794056aa3e26a4",
     "artifact_bundle_sha256": "43b060cc1d5604c2cd8c8c41185c664783fcdb7987476b9e0a1136cdedff8dc2"
   },

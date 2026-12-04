@@ -62,13 +62,13 @@
     "version": "0.9.3",
     "command_profile": "artifact-profile-runtime",
     "offline": true,
-    "third_party_cargo_lock_sha256": "63f541a27b7a92142643cc5305c66e33ffd145a1b3e6c4a6a10f5b84be069159",
+    "third_party_cargo_lock_sha256": "1f570c95e39c6a3437b21130b90788c37be5f3b8811d02884aa568d710c08977",
     "configuration_sha256": "50ee414d81334fe54e34465a8441d8ee5ec237518b06b3759c794056aa3e26a4",
     "artifact_profile_sha256": "d5639f1d481b64bd8341b887df73524868adf04574c8313f3fc28bf501bebd8c"
   },
   "dependency_closure": {
-    "package_count": 96,
-    "packages_sha256": "ba5a59f330be59849258afd3c21b8617d6e8337eea8653812cb350044c69a292"
+    "package_count": 97,
+    "packages_sha256": "8058667b771b550e06f0c1170e85a7df2fbf5a4fd0e5e9207b1da31fdcc62879"
   },
   "licenses": [
     {
@@ -231,6 +231,16 @@
             "David Tolnay <dtolnay@gmail.com>"
           ],
           "repository": "https://github.com/dtolnay/path-to-error"
+        },
+        {
+          "name": "syn",
+          "version": "2.0.119",
+          "source": "registry+https://github.com/rust-lang/crates.io-index",
+          "license_expression": "MIT OR Apache-2.0",
+          "authors": [
+            "David Tolnay <dtolnay@gmail.com>"
+          ],
+          "repository": "https://github.com/dtolnay/syn"
         },
         {
           "name": "syn",
