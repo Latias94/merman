@@ -728,6 +728,11 @@ pub(crate) fn render_native_compact_family_artifact(
             Ok((svg, width))
         },
     )?;
+    // `SceneSvgWriter` emits closed-vocabulary typed XML, enforces `BoundedSvgOutput` byte
+    // ceilings, and checks every emitted element against `preflight_svg_element_count`.
+    // Keep the full `quick_xml` round-trip cross-check in debug/test builds while matching
+    // `MermaidV12Parity`'s identity pipeline in release builds.
+    #[cfg(debug_assertions)]
     super::pipeline::validate_native_compact_svg(&svg, session)?;
     Ok((svg, viewport_width))
 }

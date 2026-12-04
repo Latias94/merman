@@ -1404,7 +1404,7 @@ impl SvgPipeline {
     }
 }
 
-#[cfg(feature = "native-compact")]
+#[cfg(all(feature = "native-compact", debug_assertions))]
 pub(super) fn validate_native_compact_svg(svg: &str, session: &RenderSession) -> Result<()> {
     SvgPostprocessExecution::new(session)
         .validation()

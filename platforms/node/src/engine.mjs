@@ -113,6 +113,7 @@ const THEME_RESULT_LIMITS = Object.freeze({
 const MAX_OPERATION_TIMEOUT_MS = 0xffff_ffff;
 const OPERATION_REQUEST_FIELDS = new Set(["operationId", "source", "uri", "options", "optionsJson"]);
 const SVG_REQUEST_FRAME_BYTES = '{"operation_id":"svg","source":"","uri":null,"include_metadata":false}'.length;
+const DRAW_LIST_REQUEST_FRAME_BYTES = '{"operation_id":"draw-list-json","source":"","uri":null,"include_metadata":false}'.length;
 const SVG_OPTIONS_FRAME_BYTES = ',"options_json":""'.length;
 const SVG_TIMEOUT_FRAME_BYTES = ',"operation_control":{"timeout_ms":}'.length;
 const SVG_ID_OPTIONS_BYTES = '{"svg":{"diagram_id":""}}'.length;
@@ -123,10 +124,11 @@ const ICON_PACK_ENVELOPE_ARRAY_FRAME_BYTES = "[]".length;
 const ICON_PACK_ENVELOPE_OVERHEAD_PER_PACK = '{"json":"","registrationName":""},'.length;
 export const ICON_PACK_MAX_ENVELOPE_PACKS = 1024;
 export const ICON_PACK_MAX_ENVELOPE_BYTES = deriveIconPackMaxEnvelopeBytes();
-// Reserve the largest timeout and six escaped bytes per admitted options byte.
+// Reserve the largest direct frame, timeout, and six escaped bytes per admitted options byte.
 const DIRECT_SVG_SOURCE_UNIT_BOUND = Math.floor(Math.min(
   NODE_TRANSPORT_FIELD_LIMITS.source_utf8_bytes / 3,
-  (NODE_TRANSPORT_LIMITS.request.max_utf8_bytes - directSvgFrameBytes(0, MAX_OPERATION_TIMEOUT_MS) -
+  (NODE_TRANSPORT_LIMITS.request.max_utf8_bytes -
+    directOperationFrameBytes(Math.max(SVG_REQUEST_FRAME_BYTES, DRAW_LIST_REQUEST_FRAME_BYTES), 0, MAX_OPERATION_TIMEOUT_MS) -
     SVG_OPTIONS_FRAME_BYTES - 6 * NODE_TRANSPORT_FIELD_LIMITS.options_json_utf8_bytes) / 6,
 ));
 const MERMAN_ENGINE_CONSTRUCTION_TOKEN = Symbol("MermanEngine construction");
@@ -521,7 +523,9 @@ export class MermanEngine {
       this.#executor.assertOpen();
       const signal = normalizeOperationSignal(options.signal);
       const directSvg = this.#usesDirectSvg(request, includeMetadata);
-      const prepared = prepareOperationRequest(request, { timeoutMs, directSvg });
+      const directDrawList = this.#usesDirectDrawList(request, includeMetadata, false);
+      const directData = directSvg || directDrawList;
+      const prepared = prepareOperationRequest(request, { timeoutMs, directSvg: directData });
       const { expectation } = prepared;
       if (signal?.aborted) return Promise.reject(abortError());
       const useTypedId = diagramId !== undefined && prepareSvgDiagramId(
@@ -531,9 +535,13 @@ export class MermanEngine {
       if (useTypedId) {
         execute = (forwarded) => this.#transport.executeSvgWithId(request.source, diagramId, forwarded, timeoutMs);
       } else if (directSvg) {
-        const optionsJson = prepareDirectSvgOptions(prepared, timeoutMs);
+        const optionsJson = prepareDirectOperationOptions(prepared, timeoutMs, SVG_REQUEST_FRAME_BYTES);
         const { source } = prepared.request;
         execute = (forwarded) => this.#transport.executeSvg(source, optionsJson, forwarded, timeoutMs);
+      } else if (directDrawList) {
+        const optionsJson = prepareDirectOperationOptions(prepared, timeoutMs, DRAW_LIST_REQUEST_FRAME_BYTES);
+        const { source } = prepared.request;
+        execute = (forwarded) => this.#transport.executeDrawList(source, optionsJson, forwarded, timeoutMs);
       } else {
         const requestJson = operationRequestJson(prepared, includeMetadata);
         execute = (forwarded) => this.#transport.execute(requestJson, forwarded, timeoutMs);
@@ -551,7 +559,7 @@ export class MermanEngine {
           }
           return this.#decodeOperationResponse(response, expectation, {
             includeMetadata,
-            directSvgResponse: directSvg,
+            directSvgResponse: directData,
             signal,
             timeoutMs,
           });
@@ -570,13 +578,19 @@ export class MermanEngine {
 
   #executeSync(request, { timeoutMs } = {}, includeMetadata, diagramId, syncMethod = "executeOperationSync") {
     const directSvg = this.#usesDirectSvg(request, includeMetadata);
-    const prepared = prepareOperationRequest(request, { timeoutMs, directSvg });
+    const directDrawList = this.#usesDirectDrawList(request, includeMetadata, true);
+    const directData = directSvg || directDrawList;
+    const prepared = prepareOperationRequest(request, { timeoutMs, directSvg: directData });
     const useTypedId = diagramId !== undefined && prepareSvgDiagramId(
       prepared, diagramId, timeoutMs, directSvg && !!this.#transport.executeSvgWithIdSync,
     );
     let payload = diagramId;
     if (!useTypedId) {
-      payload = directSvg ? prepareDirectSvgOptions(prepared, timeoutMs) : operationRequestJson(prepared, includeMetadata);
+      payload = directSvg
+        ? prepareDirectOperationOptions(prepared, timeoutMs, SVG_REQUEST_FRAME_BYTES)
+        : directDrawList
+          ? prepareDirectOperationOptions(prepared, timeoutMs, DRAW_LIST_REQUEST_FRAME_BYTES)
+          : operationRequestJson(prepared, includeMetadata);
     }
     this.#executor.assertSyncAvailable(syncMethod);
     const wasmSvgResponse = this.#executeWasmSvgResponseSync !== undefined &&
@@ -587,6 +601,8 @@ export class MermanEngine {
         response = useTypedId
           ? this.#transport.executeSvgWithIdSync(request.source, payload, timeoutMs)
           : this.#transport.executeSvgSync(request.source, payload, timeoutMs);
+      } else if (directDrawList) {
+        response = this.#transport.executeDrawListSync(request.source, payload, timeoutMs);
       } else if (wasmSvgResponse) {
         response = this.#executeWasmSvgResponseSync(payload, timeoutMs);
       } else {
@@ -597,7 +613,7 @@ export class MermanEngine {
     }
     return this.#decodeOperationResponse(response, prepared.expectation, {
       includeMetadata,
-      directSvgResponse: directSvg || wasmSvgResponse,
+      directSvgResponse: directData || wasmSvgResponse,
       timeoutMs,
     });
   }
@@ -606,11 +622,19 @@ export class MermanEngine {
     return this.#directSvg && !includeMetadata && request.operationId === "svg";
   }
 
+  #usesDirectDrawList(request, includeMetadata, sync) {
+    return this.#directSvg &&
+      !includeMetadata &&
+      request.operationId === "draw-list-json" &&
+      Boolean(sync ? this.#transport.executeDrawListSync : this.#transport.executeDrawList);
+  }
+
   #decodeOperationResponse(response, expectation, { includeMetadata, directSvgResponse, signal, timeoutMs }) {
     if (directSvgResponse) {
       if (typeof response === "string") return response;
       if (response === null || typeof response !== "object" || !Object.hasOwn(response, "errorJson")) {
-        throw new MermanInvalidTransportError("The direct SVG operation returned an invalid result.");
+        const label = expectation.operation_id === "svg" ? "SVG" : "DrawList";
+        throw new MermanInvalidTransportError(`The direct ${label} operation returned an invalid result.`);
       }
       response = response.errorJson;
     }
@@ -755,9 +779,13 @@ function operationRequestJson({ request, value, diagramIdOptionsJson }, includeM
   return encodeTransportJson(request, "operation request", NODE_TRANSPORT_LIMITS.request);
 }
 
-function prepareDirectSvgOptions({ value, sourceByteBound, diagramIdOptionsJson }, timeoutMs) {
+function prepareDirectOperationOptions(
+  { value, sourceByteBound, diagramIdOptionsJson },
+  timeoutMs,
+  baseFrameBytes,
+) {
   // Match the former fixed request's byte budget without building or scanning the document.
-  let requestByteBound = directSvgFrameBytes(sourceByteBound, timeoutMs);
+  let requestByteBound = directOperationFrameBytes(baseFrameBytes, sourceByteBound, timeoutMs);
   const optionsJson = diagramIdOptionsJson ?? value.optionsJson;
   if (optionsJson !== undefined) {
     const optionsBytes = operationOptionsJsonBytes(optionsJson, diagramIdOptionsJson !== undefined, true);
@@ -772,9 +800,13 @@ function prepareDirectSvgOptions({ value, sourceByteBound, diagramIdOptionsJson 
   return optionsJson;
 }
 
-function directSvgFrameBytes(sourceByteBound, timeoutMs) {
+function directOperationFrameBytes(baseFrameBytes, sourceByteBound, timeoutMs) {
   const timeoutBytes = timeoutMs === undefined ? 0 : SVG_TIMEOUT_FRAME_BYTES + String(timeoutMs).length;
-  return SVG_REQUEST_FRAME_BYTES + sourceByteBound + timeoutBytes;
+  return baseFrameBytes + sourceByteBound + timeoutBytes;
+}
+
+function directSvgFrameBytes(sourceByteBound, timeoutMs) {
+  return directOperationFrameBytes(SVG_REQUEST_FRAME_BYTES, sourceByteBound, timeoutMs);
 }
 
 function prepareSvgDiagramId(prepared, diagramId, timeoutMs, typedTransport) {

@@ -66,12 +66,18 @@ export function wrapCandidateEngine(
       executeSvg.call(currentEngine(), source, optionsJson, signal, timeoutMs);
     transport.executeSvgSync = (source, optionsJson, timeoutMs) =>
       executeSvgSync.call(currentEngine(), source, optionsJson, timeoutMs);
-    const { executeSvgWithId, executeSvgWithIdSync } = engine;
+    const { executeSvgWithId, executeSvgWithIdSync, executeDrawList, executeDrawListSync } = engine;
     if (typeof executeSvgWithId === "function" && typeof executeSvgWithIdSync === "function") {
       transport.executeSvgWithId = (source, diagramId, signal, timeoutMs) =>
         executeSvgWithId.call(currentEngine(), source, diagramId, signal, timeoutMs);
       transport.executeSvgWithIdSync = (source, diagramId, timeoutMs) =>
         executeSvgWithIdSync.call(currentEngine(), source, diagramId, timeoutMs);
+    }
+    if (typeof executeDrawList === "function" && typeof executeDrawListSync === "function") {
+      transport.executeDrawList = (source, optionsJson, signal, timeoutMs) =>
+        executeDrawList.call(currentEngine(), source, optionsJson, signal, timeoutMs);
+      transport.executeDrawListSync = (source, optionsJson, timeoutMs) =>
+        executeDrawListSync.call(currentEngine(), source, optionsJson, timeoutMs);
     }
   }
   return transport;

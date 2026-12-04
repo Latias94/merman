@@ -995,6 +995,7 @@ fn compact_scene_admits_exact_bytes_and_keeps_the_first_terminal() {
             scope: scope(),
             marker_count: scene.markers.len(),
             elements: 0,
+            cached_font_families: None,
         };
         writer.out.observe_operation().unwrap();
         let Err(Error::ResourceLimitExceeded(first)) =
@@ -1531,6 +1532,7 @@ fn compact_scene_observes_cancellation_before_validation_and_inside_a_path() {
         scope: scope(),
         marker_count: 0,
         elements: 0,
+        cached_font_families: None,
     };
     writer.emit(format_args!("<svg>")).unwrap();
     let mut commands = [ScenePathCommand::LineTo([1.0, 1.0]); 130];

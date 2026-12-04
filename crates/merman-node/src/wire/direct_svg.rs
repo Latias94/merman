@@ -1,12 +1,15 @@
 //! Direct N-API SVG execution and its equivalent JSON wire limits.
 
-use merman_bindings_core::{BindingEngine, BindingError, OperationControl, OperationPhase};
+use merman_bindings_core::{
+    BindingEngine, BindingError, BindingOperationRequest, OperationControl, OperationKey,
+    OperationPhase,
+};
 use serde::Serialize;
 
 use super::{
     JsonByteCount, OPERATION_OPTIONS_JSON_LABEL, binding_boundary, caller_options_error,
-    decode_operation_request_options, direct_svg_response, ensure_field, ensure_field_bytes,
-    node_wire_contract, validate_document_bytes,
+    decode_operation_request_options, direct_draw_list_response, direct_svg_response, ensure_field,
+    ensure_field_bytes, node_wire_contract, response_data_utf8_error, validate_document_bytes,
 };
 
 #[derive(Clone, Copy)]
@@ -65,22 +68,64 @@ pub(crate) fn execute_svg_with_admitted_control(
     })
 }
 
+pub(crate) fn execute_draw_list_with_admitted_control(
+    engine: &BindingEngine,
+    source: &str,
+    options_json: Option<&str>,
+    control: OperationControl,
+    admitted_timeout_ms: Option<u32>,
+) -> Result<String, BindingError> {
+    binding_boundary(|| {
+        validate_direct_operation_framing(
+            DRAW_LIST_FRAME_BYTES,
+            source,
+            options_json,
+            admitted_timeout_ms,
+        )?;
+        control
+            .checkpoint_at(OperationPhase::Admission)
+            .map_err(BindingError::cancelled)?;
+        let decoded = decode_operation_request_options(options_json)?;
+        control
+            .checkpoint_at(OperationPhase::Admission)
+            .map_err(BindingError::cancelled)?;
+        let request =
+            BindingOperationRequest::new(OperationKey::DrawListJson.id(), source.as_bytes())
+                .with_control(control);
+        let data = engine.execute_data_text_with_decoded_options(request, decoded, |error| {
+            response_data_utf8_error(OperationKey::DrawListJson, error)
+        })?;
+        direct_draw_list_response(data)
+    })
+}
+
 pub(crate) fn direct_svg_field_limits() -> (usize, usize) {
     let fields = node_wire_contract().fields;
     (fields.source_utf8_bytes, fields.options_json_utf8_bytes)
 }
 
-fn direct_svg_frame_bytes(has_options: bool, timeout_ms: Option<u32>) -> usize {
-    const FRAME_BYTES: usize =
-        r#"{"operation_id":"svg","source":"","uri":null,"include_metadata":false}"#.len();
+const SVG_FRAME_BYTES: usize =
+    r#"{"operation_id":"svg","source":"","uri":null,"include_metadata":false}"#.len();
+const DRAW_LIST_FRAME_BYTES: usize =
+    r#"{"operation_id":"draw-list-json","source":"","uri":null,"include_metadata":false}"#.len();
+
+fn direct_operation_frame_bytes(
+    base_frame_bytes: usize,
+    has_options: bool,
+    timeout_ms: Option<u32>,
+) -> usize {
     const OPTIONS_FRAME_BYTES: usize = r#","options_json":"""#.len();
     const TIMEOUT_FRAME_BYTES: usize = r#","operation_control":{"timeout_ms":}"#.len();
 
-    FRAME_BYTES
+    base_frame_bytes
         + usize::from(has_options) * OPTIONS_FRAME_BYTES
         + timeout_ms.map_or(0, |timeout| {
             TIMEOUT_FRAME_BYTES + timeout.checked_ilog10().unwrap_or(0) as usize + 1
         })
+}
+
+fn direct_svg_frame_bytes(has_options: bool, timeout_ms: Option<u32>) -> usize {
+    direct_operation_frame_bytes(SVG_FRAME_BYTES, has_options, timeout_ms)
 }
 
 pub(super) fn direct_svg_id_fits(source: &str, id: &str, timeout_ms: Option<u32>) -> bool {
@@ -159,9 +204,28 @@ pub(super) fn validate_direct_svg_framing(
     options_json: Option<&str>,
     timeout_ms: Option<u32>,
 ) -> Result<(), BindingError> {
+    validate_direct_operation_framing(SVG_FRAME_BYTES, source, options_json, timeout_ms)
+}
+
+#[cfg(test)]
+pub(super) fn validate_direct_draw_list_framing(
+    source: &str,
+    options_json: Option<&str>,
+    timeout_ms: Option<u32>,
+) -> Result<(), BindingError> {
+    validate_direct_operation_framing(DRAW_LIST_FRAME_BYTES, source, options_json, timeout_ms)
+}
+
+fn validate_direct_operation_framing(
+    base_frame_bytes: usize,
+    source: &str,
+    options_json: Option<&str>,
+    timeout_ms: Option<u32>,
+) -> Result<(), BindingError> {
     let contract = node_wire_contract();
     validate_direct_svg_source(source, contract.fields.source_utf8_bytes)?;
-    let frame_bytes = direct_svg_frame_bytes(options_json.is_some(), timeout_ms);
+    let frame_bytes =
+        direct_operation_frame_bytes(base_frame_bytes, options_json.is_some(), timeout_ms);
     let text_bytes = source
         .len()
         .saturating_add(options_json.map_or(0, str::len));
