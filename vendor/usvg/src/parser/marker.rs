@@ -72,7 +72,8 @@ enum MarkerKind {
     End,
 }
 
-enum MarkerOrientation {
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum MarkerOrientation {
     Auto,
     AutoStartReverse,
     Angle(f32),
@@ -155,6 +156,102 @@ fn resolve_guarded(
         None
     };
 
+    let segments = marker_segments(path);
+
+    let draw_marker = |p: tiny_skia_path::Point, idx: usize| {
+        if cache.conversion_aborted() || !cache.charge_work(1) {
+            return;
+        }
+        let ts = marker_transform(
+            &segments,
+            p,
+            idx,
+            convert_orientation(marker_node),
+            view_box_ts,
+            stroke_scale,
+            [r.x(), r.y()],
+        );
+
+        // TODO: do not create a group when no clipPath
+        let mut g = Group {
+            transform: ts,
+            abs_transform: parent.abs_transform.pre_concat(ts),
+            clip_path: clip_path.clone(),
+            ..Group::empty()
+        };
+
+        let mut marker_state = state.clone();
+        marker_state.inside_marker = true;
+        converter::convert_children(marker_node, &marker_state, cache, &mut g);
+
+        if g.has_children() {
+            parent.children.push(Node::Group(Box::new(g)));
+        } else {
+            parent.text_font_omissions.merge(&g.text_font_omissions);
+        }
+    };
+
+    draw_markers(&segments, marker_kind, draw_marker);
+
+    Some(())
+}
+
+// The typed builder shares SVG marker geometry with the parser.
+pub(crate) fn endpoint_transform(
+    path: &tiny_skia_path::Path,
+    start: bool,
+    orient: MarkerOrientation,
+    view_box: Transform,
+    scale: f32,
+    reference: [f32; 2],
+) -> Option<Transform> {
+    let segments = marker_segments(path);
+    let mut transform = None;
+    draw_markers(
+        &segments,
+        if start {
+            MarkerKind::Start
+        } else {
+            MarkerKind::End
+        },
+        |point, index| {
+            transform = Some(marker_transform(
+                &segments, point, index, orient, view_box, scale, reference,
+            ));
+        },
+    );
+    transform
+}
+
+fn marker_transform(
+    segments: &[Segment],
+    point: Point,
+    index: usize,
+    orient: MarkerOrientation,
+    view_box: Transform,
+    scale: f32,
+    reference: [f32; 2],
+) -> Transform {
+    let angle = match orient {
+        MarkerOrientation::AutoStartReverse if index == 0 => {
+            (calc_vertex_angle(segments, index) + 180.0) % 360.0
+        }
+        MarkerOrientation::Auto | MarkerOrientation::AutoStartReverse => {
+            calc_vertex_angle(segments, index)
+        }
+        MarkerOrientation::Angle(angle) => angle,
+    };
+    let mut transform = Transform::from_translate(point.x, point.y);
+    if !angle.approx_zero_ulps(4) {
+        transform = transform.pre_rotate(angle);
+    }
+    let (sx, sy) = view_box.get_scale();
+    transform
+        .pre_scale(sx * scale, sy * scale)
+        .pre_translate(-reference[0], -reference[1])
+}
+
+fn marker_segments(path: &tiny_skia_path::Path) -> Vec<Segment> {
     // TODO: avoid allocation
     let mut segments: Vec<Segment> = Vec::with_capacity(path.len());
     let mut prev = Point::zero();
@@ -185,53 +282,7 @@ fn resolve_guarded(
             }
         }
     }
-
-    let draw_marker = |p: tiny_skia_path::Point, idx: usize| {
-        if cache.conversion_aborted() || !cache.charge_work(1) {
-            return;
-        }
-        let mut ts = Transform::from_translate(p.x, p.y);
-
-        let angle = match convert_orientation(marker_node) {
-            MarkerOrientation::AutoStartReverse if idx == 0 => {
-                (calc_vertex_angle(&segments, idx) + 180.0) % 360.0
-            }
-            MarkerOrientation::Auto | MarkerOrientation::AutoStartReverse => {
-                calc_vertex_angle(&segments, idx)
-            }
-            MarkerOrientation::Angle(angle) => angle,
-        };
-
-        if !angle.approx_zero_ulps(4) {
-            ts = ts.pre_rotate(angle);
-        }
-
-        let (sx, sy) = view_box_ts.get_scale();
-        ts = ts.pre_scale(sx * stroke_scale, sy * stroke_scale);
-        ts = ts.pre_translate(-r.x(), -r.y());
-
-        // TODO: do not create a group when no clipPath
-        let mut g = Group {
-            transform: ts,
-            abs_transform: parent.abs_transform.pre_concat(ts),
-            clip_path: clip_path.clone(),
-            ..Group::empty()
-        };
-
-        let mut marker_state = state.clone();
-        marker_state.inside_marker = true;
-        converter::convert_children(marker_node, &marker_state, cache, &mut g);
-
-        if g.has_children() {
-            parent.children.push(Node::Group(Box::new(g)));
-        } else {
-            parent.text_font_omissions.merge(&g.text_font_omissions);
-        }
-    };
-
-    draw_markers(&segments, marker_kind, draw_marker);
-
-    Some(())
+    segments
 }
 
 fn stroke_scale(

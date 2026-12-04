@@ -225,7 +225,7 @@ fn exporter_backend_ignores_local_image_even_before_svg_sanitization() {
         &source,
         options,
         &usvg::ParseLimits::default(),
-        SvgExportFonts::Retained(&svg),
+        SvgExportFonts::Retained(svg.font_catalog(), svg.font_source_policy()),
         SvgConversionLimits::default(),
         &OperationControl::new(),
     )
