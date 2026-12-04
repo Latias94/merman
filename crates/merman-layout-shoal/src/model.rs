@@ -931,9 +931,9 @@ pub struct Graph {
 /// Solved route knots, port faces, and label centers for one input edge.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
-pub struct EdgeGeometry {
+pub struct EdgeGeometry<P = Vec<RoutePoint>> {
     /// In semantic source-to-target order, including both box-boundary contacts.
-    pub points: Vec<RoutePoint>,
+    pub points: P,
     /// Physical source and target attachment faces `(source_side, target_side)`.
     pub ports: (Side, Side),
     /// Solved center of the middle edge label, if [`EdgeSpec::label`] was supplied.
@@ -1029,7 +1029,7 @@ pub struct LayoutOutput {
 /// Geometry in input order, with the same coordinate origin as [`LayoutOutput`].
 #[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct LayoutGeometry {
+pub struct LayoutGeometry<P = Vec<RoutePoint>> {
     /// Solved outer rectangles indexed by [`NodeId`].
     pub nodes: Vec<Rect>,
     /// Local ranks in node input order when [`crate::Options::capture_node_ranks`] is enabled.
@@ -1039,7 +1039,7 @@ pub struct LayoutGeometry {
     /// Solved compound container geometry indexed by [`GroupId`].
     pub groups: Vec<GroupGeometry>,
     /// Solved edge routes and label centers indexed by [`EdgeId`].
-    pub edges: Vec<EdgeGeometry>,
+    pub edges: Vec<EdgeGeometry<P>>,
     /// Edges truncated at ancestor borders under the border-port cap.
     pub truncated_routes: Vec<TruncatedRoute>,
     /// Intermediate group-border crossings recorded along routed edges.
@@ -1048,6 +1048,121 @@ pub struct LayoutGeometry {
     pub direction: Direction,
     /// Total bounding dimensions of the normalized drawing starting at `(0, 0)`.
     pub bounds: Size,
+}
+
+/// Per-solve route points in contiguous storage. Ranges are indexed in input edge order
+/// through the corresponding [`EdgeGeometry::points`] field.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RouteArena(Vec<RoutePoint>);
+
+impl RouteArena {
+    /// Borrows the knots of a route in semantic source-to-target order.
+    pub fn get(&self, range: std::ops::Range<usize>) -> Option<&[RoutePoint]> {
+        self.0.get(range)
+    }
+}
+
+/// Solved geometry whose edge records index a single immutable knot buffer.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ArenaLayoutGeometry {
+    /// Node, group, and route metadata in input order.
+    pub geometry: LayoutGeometry<std::ops::Range<usize>>,
+    /// Coordinate and tangent data owned by this solve.
+    pub routes: RouteArena,
+}
+
+impl<P> EdgeGeometry<P> {
+    pub(crate) fn map_points<Q>(self, points: Q) -> EdgeGeometry<Q> {
+        EdgeGeometry {
+            points,
+            ports: self.ports,
+            label_center: self.label_center,
+            start_label_center: self.start_label_center,
+            end_label_center: self.end_label_center,
+            corridor_clearance: self.corridor_clearance,
+            shared_bus: self.shared_bus,
+            reversed_for_ranking: self.reversed_for_ranking,
+        }
+    }
+}
+
+impl<P> LayoutGeometry<P> {
+    pub(crate) fn map_edges<Q>(
+        self,
+        map: impl FnOnce(Vec<EdgeGeometry<P>>) -> crate::work::LayoutResult<Vec<EdgeGeometry<Q>>>,
+    ) -> crate::work::LayoutResult<LayoutGeometry<Q>> {
+        Ok(LayoutGeometry {
+            nodes: self.nodes,
+            node_ranks: self.node_ranks,
+            groups: self.groups,
+            edges: map(self.edges)?,
+            truncated_routes: self.truncated_routes,
+            border_stitches: self.border_stitches,
+            direction: self.direction,
+            bounds: self.bounds,
+        })
+    }
+}
+
+impl ArenaLayoutGeometry {
+    pub(crate) fn new(
+        geometry: LayoutGeometry<std::ops::Range<usize>>,
+        points: Vec<RoutePoint>,
+    ) -> Self {
+        Self {
+            geometry,
+            routes: RouteArena(points),
+        }
+    }
+
+    pub(crate) fn from_owned(
+        geometry: LayoutGeometry,
+        work: &mut crate::work::Work<'_>,
+    ) -> crate::work::LayoutResult<Self> {
+        use crate::work::reserved;
+        work.charge(geometry.edges.len())?;
+        let count = geometry.edges.iter().try_fold(0usize, |count, route| {
+            count
+                .checked_add(route.points.len())
+                .ok_or(crate::WorkError::ArithmeticOverflow)
+        })?;
+        work.charge(count)?;
+        let mut points = reserved(count)?;
+        let geometry = geometry.map_edges(|edges| {
+            let mut rows = reserved(edges.len())?;
+            for edge in edges {
+                work.visit(1)?;
+                let start = points.len();
+                for chunk in edge.points.chunks(512) {
+                    work.check()?;
+                    points.extend_from_slice(chunk);
+                }
+                let end = points.len();
+                rows.push(edge.map_points(start..end));
+            }
+            Ok(rows)
+        })?;
+        Ok(Self::new(geometry, points))
+    }
+
+    #[cfg(test)]
+    pub(crate) fn into_owned(
+        self,
+        work: &mut crate::work::Work<'_>,
+    ) -> crate::work::LayoutResult<LayoutGeometry> {
+        self.geometry.map_edges(|edges| {
+            work.charge(edges.len())?;
+            let mut rows = crate::work::reserved(edges.len())?;
+            for edge in edges {
+                let knots = &self.routes.0[edge.points.clone()];
+                work.visit(knots.len())?;
+                let mut points = crate::work::reserved(knots.len())?;
+                points.extend_from_slice(knots);
+                rows.push(edge.map_points(points));
+            }
+            Ok(rows)
+        })
+    }
 }
 
 impl From<LayoutOutput> for LayoutGeometry {

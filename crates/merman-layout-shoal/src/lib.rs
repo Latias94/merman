@@ -78,7 +78,15 @@ pub fn layout_with_control(
     scratch: &mut LayoutScratch,
     control: &mut impl WorkControl,
 ) -> Result<LayoutOutput, LayoutError> {
-    layout_impl(graph, options, scratch, control, LayoutDetail::Full)
+    layout_impl(
+        graph,
+        options,
+        scratch,
+        control,
+        LayoutDetail::Full,
+        false,
+        |solved, _| Ok(solved.into_general()),
+    )
 }
 
 /// Lays out a graph in input order and returns its geometry without statistics.
@@ -91,7 +99,69 @@ pub fn layout_geometry_with_control(
     scratch: &mut LayoutScratch,
     control: &mut impl WorkControl,
 ) -> Result<LayoutGeometry, LayoutError> {
-    layout_impl(graph, options, scratch, control, LayoutDetail::Geometry).map(LayoutGeometry::from)
+    layout_impl(
+        graph,
+        options,
+        scratch,
+        control,
+        LayoutDetail::Geometry,
+        false,
+        |solved, _| Ok(solved.into_general()),
+    )
+    .map(LayoutGeometry::from)
+}
+
+/// Lays out a graph with one immutable route point arena owned by the returned geometry.
+pub fn layout_geometry_arena_with_control(
+    graph: &Graph,
+    options: &Options,
+    scratch: &mut LayoutScratch,
+    control: &mut impl WorkControl,
+) -> Result<ArenaLayoutGeometry, LayoutError> {
+    layout_impl(
+        graph,
+        options,
+        scratch,
+        control,
+        LayoutDetail::Geometry,
+        true,
+        |solved, work| match solved {
+            LayoutSolution::Simple(geometry) => Ok(geometry),
+            LayoutSolution::General(output) => {
+                ArenaLayoutGeometry::from_owned(output.geometry, work)
+            }
+        },
+    )
+}
+
+enum LayoutSolution {
+    Simple(ArenaLayoutGeometry),
+    General(LayoutOutput),
+}
+
+trait SolvedNodes {
+    fn nodes(&self) -> &[Rect];
+}
+
+impl SolvedNodes for LayoutOutput {
+    fn nodes(&self) -> &[Rect] {
+        &self.nodes
+    }
+}
+
+impl SolvedNodes for ArenaLayoutGeometry {
+    fn nodes(&self) -> &[Rect] {
+        &self.geometry.nodes
+    }
+}
+
+impl LayoutSolution {
+    fn into_general(self) -> LayoutOutput {
+        match self {
+            Self::Simple(_) => unreachable!("legacy solve always uses the general kernel"),
+            Self::General(output) => output,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -153,13 +223,15 @@ impl Solved {
     }
 }
 
-fn layout_impl(
+fn layout_impl<T: SolvedNodes>(
     graph: &Graph,
     options: &Options,
     scratch: &mut LayoutScratch,
     control: &mut impl WorkControl,
     detail: LayoutDetail,
-) -> Result<LayoutOutput, LayoutError> {
+    allow_simple: bool,
+    project: impl FnOnce(LayoutSolution, &mut work::Work<'_>) -> work::LayoutResult<T>,
+) -> Result<T, LayoutError> {
     let mut frame = scratch.frame();
     let mut work = work::Work::new(control);
     work.charge(1)?;
@@ -173,6 +245,21 @@ fn layout_impl(
         frame.begin_components();
     }
     let (mut solved, width_trial, effective_graph) = match options.width_policy {
+        WidthPolicy::Natural if allow_simple && flat::simple::may_run(graph, options) => {
+            let solved = match flat::simple::run(graph, options, frame.expanded, detail, &mut work)?
+            {
+                LayoutSolution::Simple(geometry) => {
+                    let output = project(LayoutSolution::Simple(geometry), &mut work)?;
+                    work.finish()?;
+                    return Ok(output);
+                }
+                LayoutSolution::General(output) => {
+                    Solved::flat_with_crossings(output, detail == LayoutDetail::Full)
+                }
+            };
+            (solved, None, std::borrow::Cow::Borrowed(graph))
+        }
+
         WidthPolicy::Natural => (
             solve(graph, options, frame.expanded, detail, &mut work)?,
             None,
@@ -212,11 +299,12 @@ fn layout_impl(
         // Reporting a statistic must not change which optional geometry trials are admitted.
         solved.measure_crossings(&effective_graph, effective_options.routing, &mut work)?;
     }
+    let output = project(LayoutSolution::General(solved.output), &mut work)?;
     work.finish()?;
     if keep_components {
-        frame.commit_components(&solved.output);
+        frame.commit_components(output.nodes());
     }
-    Ok(solved.output)
+    Ok(output)
 }
 
 fn improves_crossings(candidate: &LayoutStats, current: &LayoutStats) -> bool {

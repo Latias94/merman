@@ -218,7 +218,7 @@ fn stitch(
         .ok_or(LayoutError::InvalidInput("missing compound route"))?;
     let first = &frames.get(first_level).expect("solved level").legs[first_leg];
     let mut output = EdgeGeometry {
-        points: Vec::new(),
+        points: Vec::<crate::RoutePoint>::new(),
         ports: first.ports,
         label_center: None,
         start_label_center: None,

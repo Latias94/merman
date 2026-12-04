@@ -45,11 +45,65 @@ pub(crate) struct GroupDirectionHint {
 )]
 pub(crate) fn solve(
     measured: &MeasuredGraph,
-    mut placement: Placement<'_>,
+    placement: Placement<'_>,
     hints: ScopeHints<'_>,
     scratch: &mut shoal::LayoutScratch,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<super::ir::SolvedGraph> {
+    solve_with(
+        measured,
+        placement,
+        hints,
+        scratch,
+        work,
+        |measured, graph, options, scratch, work| {
+            let solved = crate::layout_work::measure_layout_solve!(
+                shoal::layout_geometry_with_control(graph, options, scratch, work)
+            )
+            .map_err(|error| work.map_shoal_error(error))?;
+            project_output(measured, solved, work)
+        },
+    )
+}
+
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-agentflow"))]
+pub(crate) fn solve_arena(
+    measured: &MeasuredGraph,
+    placement: Placement<'_>,
+    hints: ScopeHints<'_>,
+    scratch: &mut shoal::LayoutScratch,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<merman_render_core::graph_layout::shoal::ArenaSolvedGraph> {
+    solve_with(
+        measured,
+        placement,
+        hints,
+        scratch,
+        work,
+        |measured, graph, options, scratch, work| {
+            let solved = crate::layout_work::measure_layout_solve!(
+                shoal::layout_geometry_arena_with_control(graph, options, scratch, work)
+            )
+            .map_err(|error| work.map_shoal_error(error))?;
+            merman_render_core::graph_layout::shoal::project_arena_output(measured, solved, work)
+        },
+    )
+}
+
+fn solve_with<T>(
+    measured: &MeasuredGraph,
+    mut placement: Placement<'_>,
+    hints: ScopeHints<'_>,
+    scratch: &mut shoal::LayoutScratch,
+    work: &mut OperationLayoutWorkControl,
+    project: impl FnOnce(
+        &MeasuredGraph,
+        &shoal::Graph,
+        &shoal::Options,
+        &mut shoal::LayoutScratch,
+        &mut OperationLayoutWorkControl,
+    ) -> Result<T>,
+) -> Result<T> {
     let mut options = placement.options_for(measured);
     options.group_policy.adaptive_centered_titles = hints.adaptive_centered_titles;
     options.strict_lane_routing = hints.strict_lane_routing;
@@ -112,9 +166,5 @@ pub(crate) fn solve(
         feature = "layout-elk"
     ))]
     kernel_bench::capture(measured, options);
-    let solved = crate::layout_work::measure_layout_solve!(shoal::layout_geometry_with_control(
-        &graph, &options, scratch, work
-    ))
-    .map_err(|error| work.map_shoal_error(error))?;
-    project_output(measured, solved, work)
+    project(measured, &graph, &options, scratch, work)
 }

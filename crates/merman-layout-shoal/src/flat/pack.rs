@@ -732,10 +732,19 @@ pub(super) fn assemble(
 
 /// Perform the final face sum in the same coordinate frame as the returned rectangle.
 fn snap_to_faces(edge: &mut EdgeGeometry, source: Rect, target: Rect) -> LayoutResult<()> {
-    let [first, .., last] = edge.points.as_mut_slice() else {
+    snap_points_to_faces(&mut edge.points, edge.ports, source, target)
+}
+
+pub(super) fn snap_points_to_faces(
+    points: &mut [crate::RoutePoint],
+    ports: (Side, Side),
+    source: Rect,
+    target: Rect,
+) -> LayoutResult<()> {
+    let [first, .., last] = points else {
         return Err(LayoutError::InvalidInput("missing route endpoints"));
     };
-    for (p, side, r) in [(first, edge.ports.0, source), (last, edge.ports.1, target)] {
+    for (p, side, r) in [(first, ports.0, source), (last, ports.1, target)] {
         match side {
             Side::Top | Side::Bottom => {
                 p.x = p.x.clamp(r.x, r.x + r.width);

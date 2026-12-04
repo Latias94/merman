@@ -1,4 +1,3 @@
-use crate::LayoutOutput;
 use crate::flat::Expanded;
 use crate::work::{LayoutError, LayoutResult};
 
@@ -121,8 +120,8 @@ impl Frame<'_> {
         self.expanded.component_cache.pause();
     }
 
-    pub(crate) fn commit_components(&mut self, output: &LayoutOutput) {
-        self.expanded.component_cache.commit(output);
+    pub(crate) fn commit_components(&mut self, nodes: &[crate::Rect]) {
+        self.expanded.component_cache.commit(nodes);
     }
 }
 
