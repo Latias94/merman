@@ -1,14 +1,16 @@
 # @mermanjs/web-render
 
-Render Mermaid diagrams to SVG in a browser with Cytoscape and ELK layouts,
-without shipping the analysis, editor, or ASCII workflows from the complete SDK.
+Render Mermaid diagrams to SVG and `DrawList v1` JSON in a browser with Dagre, Cytoscape, ELK, and
+experimental Shoal layouts, without shipping the analysis, editor, or ASCII workflows from the
+complete SDK.
 
 The current source uses Web transport API `12`, Theme v2 and Options JSON schema `4`. Keep the facade, generated glue, and WASM at the same exact version and source revision. Check the [host installation guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md#published-versions) for verified versions and channel availability.
 
 Published `0.10.0-alpha.2` retains Web transport API `9`. Version `0.10.0-alpha.1` retains Web transport API `8`, theme execution evidence schema `1`, and Options JSON schema `3`. Upgrade all package assets together and update evidence consumers for the [render-evidence changes](https://github.com/Latias94/merman/blob/main/docs/release/UNRELEASED_CONTRACT_VERSIONS.md#source-appearance-and-render-evidence-follow-up).
 
-This prebuilt renderer includes math, Cytoscape and ELK. It stays focused by omitting the complete SDK's
-analysis, editor and ASCII operations.
+This prebuilt renderer includes math, Dagre, Cytoscape, ELK, experimental Shoal (`layout: shoal`),
+and `DrawList v1` JSON (`drawListJson()` / `drawListJsonWithTextMeasurer()`). It stays focused by
+omitting the complete SDK's analysis, editor, and ASCII operations.
 
 ## Quick start
 
@@ -29,8 +31,8 @@ renderSvgToElement(target, `flowchart TD
 ```
 
 Use `renderSvg()` when the host needs the serialized SVG string instead of a mounted element.
-Use `prepareSource()` for repeated SVG, layout and geometry outputs from frozen parse facts.
-Dispose the returned snapshot when finished; see the
+Use `prepareSource()` for repeated SVG, layout, edge geometry, and DrawList JSON outputs from
+frozen parse facts. Dispose the returned snapshot when finished; see the
 [prepared-source guide](https://github.com/Latias94/merman/blob/main/platforms/web/README.md#reuse-a-parsed-source).
 
 For retained DOM updates and explicit Kanban width adaptation, use

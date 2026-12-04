@@ -100,7 +100,7 @@ let diagnostics = try engine.analyzeJson(source: source, optionsJson: nil)
 
 The generic `execute` operation is the authoritative dispatch path. Its stable `operationId`
 values, returned media type, and metadata are owned by Merman's capability descriptor. Named
-methods such as `renderSvg`, `renderPng`, `renderJpeg`, and `renderPdf` are generated convenience
+methods such as `renderSvg`, `drawListJson`, `renderPng`, `renderJpeg`, and `renderPdf` are generated convenience
 methods over that path. One-shot request options may select `runtime_policy`; reusable request
 options deeply merge over the construction baseline but cannot replace its constructor-owned
 runtime policy.
@@ -126,7 +126,7 @@ Cancellation is cooperative. Parser, layout, SVG/ASCII emission, and export chec
 the shared control, but an opaque callback or encoder call may return before the next checkpoint.
 Use worker or process isolation when the host requires hard preemption.
 
-The prebuilt XCFramework recipe supports SVG with math, Dagre, ELK, and Cytoscape, plus ASCII,
+The prebuilt XCFramework recipe supports SVG with math, `DrawList v1` JSON (`draw-list`), Dagre, ELK, and Cytoscape, plus ASCII,
 semantic/layout operations, analysis, fixes, validation, and document analysis. Shoal is available
 only in custom source builds. The default artifact
 still omits the PNG, JPEG, and PDF exporters. The generated export helpers remain valid for custom

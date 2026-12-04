@@ -4,7 +4,7 @@ The Typst package has its own version axis; its bundled Merman version is record
 
 ## [Unreleased]
 
-The `0.7.0` source package bundles Merman `0.11.0` with Mermaid `12.4.1` behavior and the Cytoscape, Dagre, and ELK layout engines. The minimum compiler is Typst `0.15.0`.
+The `0.7.0` source package bundles Merman `0.11.0` with Mermaid `12.4.1` behavior and the Cytoscape, Dagre, ELK, and experimental Shoal layout engines. The minimum compiler is Typst `0.15.0`.
 
 ### Breaking changes
 

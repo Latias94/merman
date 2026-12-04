@@ -14,7 +14,7 @@ See the [host guide](../../docs/release/PREBUILT_PRODUCTS.md) for available vers
 
 ## Transport Contract
 
-The generated transport exposes generic operation dispatch plus stable convenience functions for the capabilities compiled into its artifact profile. It can project SVG, semantic JSON, layout JSON, ASCII/Unicode, validation, diagnostics, document facts, metadata, and editor operations.
+The generated transport exposes generic operation dispatch plus stable convenience functions for the capabilities compiled into its artifact profile. It can project SVG, DrawList JSON (`drawListJson` / `drawListJsonWithTextMeasurer`), semantic JSON, layout JSON, ASCII/Unicode, validation, diagnostics, document facts, metadata, and editor operations.
 
 Current source builds report the contracts below. Published `0.11.0` uses transport API `11` and ASCII output schema `4`. Published `0.10.0` uses transport API `10` and ASCII output schema `3`. Upgrade the facade, glue, and WASM together from one revision.
 
@@ -120,16 +120,16 @@ npm run build:wasm:full --prefix platforms/web
 - `editor` implies `analysis` and adds protocol-neutral editor sessions.
 - `ascii` adds supported terminal output.
 - `svg` adds browser SVG operations and JavaScript interop.
-- `layout-cytoscape`, `layout-elk`, `layout-shoal`, and `math` imply `svg`.
+- `draw-list`, `layout-cytoscape`, `layout-dagre`, `layout-elk`, `layout-shoal`, and `math` imply `svg`.
 
 The complete `@mermanjs/web` package uses the `web-full` profile. Other public packages map to their
 own descriptor-owned profiles and contain exactly one matching WASM artifact. Profiles that list
 `layout-elk` intentionally carry the EPL-2.0 ELK closure; the profile-specific notice bundle is
 part of the package contract.
 
-The ordinary `web-full` and `web-render` recipes explicitly include `math`, Cytoscape, and ELK.
-Custom Rust source builds select the positive `math` feature independently. Local experimental
-WASM builds can enable `layout-shoal` with the desired diagram features to use Shoal SVG previews.
+The ordinary `web-full` and `web-render` recipes explicitly include `draw-list`, `layout-shoal`,
+`math`, Dagre, Cytoscape, and ELK (`layout: shoal` remains opt-in per diagram or site config).
+Custom Rust source builds select positive layout and `math` features independently.
 
 ## License And Notices
 

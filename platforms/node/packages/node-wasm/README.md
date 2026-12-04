@@ -49,14 +49,16 @@ illustrations to omit unused generated palette rules. `readable` is a text overl
 consumers that ignore HTML labels; browsers can display both copies and show overlapping text.
 Use `parity` for browser display, with a host-owned DOM-admission policy when embedding SVG into
 HTML. Pipeline selection alone does not establish browser DOM safety. The `resvg-safe` pipeline
-does not provide browser `Document` or owner-document admission APIs; use `@mermanjs/web*` for
-browser DOM mounting.
+defaults to static palette generation and does not provide browser `Document` or owner-document
+admission APIs; use `@mermanjs/web*` for browser DOM mounting.
 
 The native package is the recommended choice when a supported platform binary is available. Use
 this package when a deployment target cannot load the native package or when a single portable
 Node artifact is more useful than native startup and throughput.
 
-The package includes math, Cytoscape and ELK layouts, matching the native SVG recipe.
+The package includes math, Dagre, Cytoscape, ELK, and experimental Shoal layouts (select Shoal
+explicitly with `layout: shoal` or `site_config.layout`), plus versioned `DrawList v1` JSON
+(`drawListJson()` and `drawListJsonSync()`), matching the native SVG recipe.
 `engine.renderSvg('flowchart LR\nA["$$x^2$$"]')` renders outlined formula geometry and the runtime
 catalog advertises `math`. The default `interactive` resource profile admits formulas; an
 explicitly `constrained` profile rejects them even when math is compiled. For untrusted input,

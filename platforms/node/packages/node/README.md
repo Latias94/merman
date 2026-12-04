@@ -95,7 +95,8 @@ so it is not a lossless replacement for `readable`. HTML embedding still require
 admission policy; selecting a pipeline alone does not establish browser DOM safety.
 
 The `resvg-safe` pipeline removes browser-only content such as active elements and `foreignObject`
-labels. It does not
+labels and defaults to static palette generation (omitting unused Flowchart/Agentflow/Swimlane
+container palette CSS rules). It does not
 provide browser `Document` or owner-document admission APIs; use `@mermanjs/web*` for browser DOM
 mounting.
 
@@ -117,8 +118,11 @@ transports.
 
 ## Capability boundary
 
-The package provides deterministic static SVG with math, Cytoscape and ELK layouts, metadata,
-layout plans, runtime-catalog inspection, and generic admitted operations. GNU Linux targets retain
+The package provides deterministic static SVG with math, Dagre, Cytoscape, ELK, and experimental
+Shoal layouts (select Shoal explicitly with Mermaid frontmatter `layout: shoal` or Options JSON
+`site_config.layout`), versioned `DrawList v1` JSON (`drawListJson()` and `drawListJsonSync()`, with
+optional `draw_list.expand_markers`), metadata, layout plans, runtime-catalog inspection, and
+generic admitted operations. GNU Linux targets retain
 glibc 2.31 as their compatibility floor. Binary export, analysis, ASCII, text-measurement callbacks,
 browser fallback, and runtime downloads are outside this package surface. Requests for unavailable
 optional capabilities return Merman's typed missing-capability error.

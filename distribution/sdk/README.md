@@ -14,6 +14,9 @@ The capability descriptor owns the six exact recipes: `sdk-native-standard`,
 All six recipes select Dagre and Cytoscape. Standard omits math and ELK, math adds
 formula rendering without ELK, and full includes ELK. None selects Shoal. Custom C and
 WASI builds can opt into Shoal with `layout-shoal` and the corresponding diagram features.
+The three `sdk-native-*` archives also include `draw-list` (`MERMAN_NATIVE_OPERATION_DRAW_LIST_JSON`,
+code `20`) and `outlined-svg` (`svg.outlines: true` using caller-supplied or bundled memory fonts);
+the `sdk-wasi-*` archives omit both.
 Native and WASI have different descriptor-owned output surfaces. The loaded artifact's
 runtime catalog is authoritative.
 

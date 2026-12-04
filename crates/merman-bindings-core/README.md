@@ -22,17 +22,19 @@ closure. Feature names describe compile-time inputs; the generated runtime catal
 recipe, and bundled notices describe the resulting artifact.
 
 - `svg` enables SVG rendering through the main Merman facade.
+- `draw-list` enables versioned `DrawList v1` JSON (`draw-list-json`, implies `svg`).
+- `outlined-svg` enables font-independent outlined SVG emission (`svg.outlines`, implies `svg` and `native-fonts`).
 - `native-fonts` enables the Rust-only, constructor-owned native font context. It does not
   enable ambient system-font discovery or add font paths to binding JSON.
 - `analysis` enables diagnostics analysis, validation JSON, document facts, and lint rule catalog helpers.
 - `ascii` enables ASCII/Unicode text rendering.
-- `layout-cytoscape` and `layout-elk` enable their named SVG layout engines.
+- `layout-cytoscape`, `layout-dagre`, `layout-elk`, `layout-grid`, `layout-layered`, and `layout-shoal` enable their named SVG layout engines.
 - `math` enables the RaTeX math label backend.
 - `native-runtime` enables the complete native clock, time-zone, and random adapter set for
   transport-owned runtime selection. It is atomic on binding crates; partial native-runtime
   combinations are not exposed there.
 
-The ABI 3 operation catalog exposes real `png`, `jpeg`, and `pdf` byte outputs when their corresponding capabilities are compiled. A build that omits one returns the same structured missing-capability error as every other unavailable operation; it does not advertise a phantom backend.
+The ABI 4 operation catalog exposes `draw-list-json`, `png`, `jpeg`, and `pdf` outputs when their corresponding capabilities are compiled. A build that omits one returns the same structured missing-capability error as every other unavailable operation; it does not advertise a phantom backend.
 
 ## Runtime Policy
 
@@ -62,7 +64,7 @@ let request = BindingOperationRequest::new("document-analysis-json", source)
     .with_options_json(options_json);
 ```
 
-Operation results expose typed schema-1 metadata and retain the exact original metadata JSON. Known raster and PDF plans are typed, while future output-plan kinds decode as an open `Unknown` variant without discarding their JSON. `operation_metadata_contract()` and `binding_operation_expectations()` are the stable generator inputs for language projections and the descriptor-derived 14-operation test matrix. `xtask gen-binding-contract` materializes both the Node projection and the language-neutral fixture under `fixtures/bindings/generated/`; transports consume those generated values instead of maintaining parallel operation or metadata vocabularies.
+Operation results expose typed schema-1 metadata and retain the exact original metadata JSON. Known raster and PDF plans are typed, while future output-plan kinds decode as an open `Unknown` variant without discarding their JSON. `operation_metadata_contract()` and `binding_operation_expectations()` are the stable generator inputs for language projections and the descriptor-derived 17-operation test matrix. `xtask gen-binding-contract` materializes both the Node projection and the language-neutral fixture under `fixtures/bindings/generated/`; transports consume those generated values instead of maintaining parallel operation or metadata vocabularies.
 
 When `ascii` is enabled, the ASCII output plan is adapted from `merman-ascii::AsciiOutput::metadata()`.
 The CLI's report JSON is the same metadata payload plus the exact text projection from

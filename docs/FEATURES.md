@@ -723,8 +723,8 @@ svg = engine.render_svg("flowchart TD\n  A --> B", None)
 ```
 
 Main's Android, Apple, Python, and Flutter native products select
-`all-diagrams,analysis,ascii,fixes,layout-cytoscape,layout-dagre,layout-elk,math,svg` in the artifact descriptor.
-They include mathematical SVG, Dagre, ELK, Cytoscape, ASCII, analysis, fixes, validation, and
+`all-diagrams,analysis,ascii,draw-list,fixes,layout-cytoscape,layout-dagre,layout-elk,math,svg` in the artifact descriptor.
+They include mathematical SVG, DrawList v1 JSON, Dagre, ELK, Cytoscape, ASCII, analysis, fixes, validation, and
 document analysis. They omit PNG, JPEG, PDF, ambient native runtime adapters, and the C/WASI
 memory-font service. Math availability does not override constrained-policy rejection of opaque
 math rendering.
