@@ -26,7 +26,7 @@
 //! | Render PNG from Rust | `png` | `Renderer::render_png` |
 //! | Render JPEG from Rust | `jpeg` | `Renderer::render_jpeg` |
 //! | Render a vector PDF from Rust | `pdf` | `Renderer::render_pdf` |
-//! | Paint a Flowchart or Sequence diagram in a custom canvas | `native-compact` | `Renderer::render_draw_list` or `Renderer::render_draw_list_json` |
+//! | Paint a Flowchart, Sequence, Class, State, or ER diagram in a custom canvas | `draw-list` | `Renderer::render_draw_list` or `Renderer::render_draw_list_json` |
 //!
 //! 1. **One-shot defaults.** Start with `Renderer::new().render_svg(source)`, or use
 //!    `render_outlined_svg`, `render_png`, `render_jpeg`, `render_pdf`, or `render_ascii`.
@@ -61,6 +61,9 @@
 //! - `editor`: parser-backed editor snapshots and queries through `merman::editor`; this implies
 //!   `analysis`.
 //! - `svg`: layout plus SVG rendering through `merman::svg`.
+//! - `draw-list`: opt-in renderer-neutral `DrawList` v1 output (`Renderer::render_draw_list`,
+//!   `Renderer::render_draw_list_json`, and `merman::draw_list`) for Flowchart, Sequence, Class,
+//!   State, and ER diagrams. Implies `native-compact` and `svg`; omitted from defaults.
 //! - `outlined-svg`: SVG export with glyph outlines for font-independent viewing. Implies `svg`.
 //! - `ascii`: ASCII/Unicode text rendering through `merman::ascii`.
 //! - `png`, `jpeg`, and `pdf`: bounded binary export through `merman::svg::export`; each
