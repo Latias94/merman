@@ -19,6 +19,7 @@ render-parity = [
     "merman-bindings-core/layout-cytoscape",
     "merman-bindings-core/layout-dagre",
     "merman-bindings-core/layout-elk",
+    "merman-bindings-core/layout-shoal",
     "merman-bindings-core/math",
     "merman-bindings-core/svg",
 ]

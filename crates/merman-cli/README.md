@@ -703,8 +703,9 @@ Enable `layout-layered` and the same diagram features for `layout: layered`. Add
 to allow a retry after a recoverable Layered error.
 
 The current source build requires an explicit layout leaf for defaults-off recipes that render
-ordinary graph diagrams. Default CLI builds include Dagre, ELK, and Cytoscape. An explicit Shoal
-request needs a build with `layout-shoal`. [Graph layout feature recipes](../../docs/FEATURES.md#svg-without-general-purpose-layout-engines)
+ordinary graph diagrams. Default and release CLI builds include Dagre, ELK, Cytoscape, and Shoal
+(selected explicitly with `layout: shoal`). Defaults-off builds can omit `layout-shoal` or select it
+explicitly. [Graph layout feature recipes](../../docs/FEATURES.md#svg-without-general-purpose-layout-engines)
 
 Use `merman-cli capabilities --json` as the machine-readable authority for the installed artifact. The document reports `schema_version: 2` and `cli_contract_version: 9`, package and pinned compatibility versions, descriptor digest, compiled commands, `diagram_families`, capabilities, and outputs. `diagram_families` lists the compiled parser families. Use the corresponding output capabilities to determine SVG or ASCII availability. SVG-enabled artifacts expose `theme list --json` for the shared theme catalog.
 

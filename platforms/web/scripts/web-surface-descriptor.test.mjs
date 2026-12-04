@@ -31,9 +31,9 @@ test("checked-in Web descriptor owns complete SVG and independent task packages"
   );
   assertPackageContract("full", {
     runtimeProfile: "full",
-    features: ["all-diagrams", "analysis", "ascii", "draw-list", "editor", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"],
-    capabilities: ["analysis", "ascii", "draw-list", "editor", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"],
-    runtimeIds: ["analysis", "ascii", "draw-list", "editor", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"],
+    features: ["all-diagrams", "analysis", "ascii", "draw-list", "editor", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
+    capabilities: ["analysis", "ascii", "draw-list", "editor", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
+    runtimeIds: ["analysis", "ascii", "draw-list", "editor", "fixes", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
     outputs: ["ascii", "draw-list-json", "svg"],
   });
   assertPackageContract("editor", {
@@ -45,9 +45,9 @@ test("checked-in Web descriptor owns complete SVG and independent task packages"
   });
   assertPackageContract("render", {
     runtimeProfile: "render",
-    features: ["all-diagrams", "draw-list", "layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"],
-    capabilities: ["draw-list", "layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"],
-    runtimeIds: ["draw-list", "layout-cytoscape", "layout-dagre", "layout-elk", "math", "svg"],
+    features: ["all-diagrams", "draw-list", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
+    capabilities: ["draw-list", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
+    runtimeIds: ["draw-list", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
     outputs: ["draw-list-json", "svg"],
   });
   assertPackageContract("analysis", {

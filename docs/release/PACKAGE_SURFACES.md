@@ -70,7 +70,7 @@ compatible version requirements and intentional upgrade exceptions.
 | Parsing and typed models without rendering | `merman-core` | crates.io |
 | Diagnostics, linting, Markdown/MDX scanning, and editor facts | `merman-analysis` | crates.io |
 | Complete Rust rendering facade | `merman` | crates.io |
-| Experimental layout of measured directed graphs with cycles and groups | `merman-layout-shoal` | Publishable workspace source crate. Integrated Rust and CLI builds opt in with `layout-shoal`. |
+| Experimental layout of measured directed graphs with cycles and groups | `merman-layout-shoal` | Publishable workspace source crate. Bundled in default/release `merman-cli`, `@mermanjs/web`, `@mermanjs/web-render`, `@mermanjs/node`, `@mermanjs/node-wasm`, and Typst; Rust library `merman` opts in with `layout-shoal`. |
 | A command-line renderer, linter, and exporter | `merman-cli` | GitHub Release archive or crates.io |
 | A ready-to-run language server | `merman-lsp` | GitHub Release archive or crates.io |
 | Raw Mermaid CST, incremental parsing, and syntax queries | `tree-sitter-mermaid` on crates.io or `@mermanjs/tree-sitter-mermaid` on npm | Independent grammar release |
@@ -399,7 +399,7 @@ differ:
 | Android, Python, Flutter | analysis, ASCII, SVG, math, Dagre, ELK, Cytoscape | Main-line complete SVG products; published maintenance packages retain their own capabilities. |
 | Apple on main | analysis, ASCII, SVG, math, Dagre, ELK, Cytoscape | Complete local SwiftPM package and thin remote delivery handoff; published v0.9.x remains math-free. |
 | Typst | analysis, SVG, Dagre, ELK, Cytoscape, Shoal | Exposes `theme-catalog`, `export-theme-preset`, and `resolve-theme` through the seven-function Typst ABI. |
-| Node alpha package group | SVG, math, Dagre, ELK, Cytoscape | Matches the complete deterministic static-SVG interface; codecs and ambient services remain out of the prebuilt download. |
+| Node alpha package group | SVG, math, Dagre, ELK, Cytoscape, Shoal | Matches the complete deterministic static-SVG interface; codecs and ambient services remain out of the prebuilt download. |
 
 Source builds of the C, UniFFI, Android JNI, WASI, and Web bindings can opt into Mermaid Grid or
 Layered with `layout-grid` or `layout-layered` and a supported diagram feature. The runtime catalog
@@ -410,7 +410,7 @@ The C, UniFFI, Android JNI, and WASI crates also expose the experimental `layout
 which implies `svg`. The native language packages and native C/WASI SDK archive recipes do not
 select it. Use the [artifact profile descriptor](../../capabilities/artifact-profiles-v2.json)
 for the exact prebuilt feature sets.
-| Browser packages | package-specific | `web-full` and `web-render` include math; dedicated packages own analysis, editor, and ASCII workflows. |
+| Browser packages | package-specific | `web-full` and `web-render` include math and Shoal; dedicated packages own analysis, editor, and ASCII workflows. |
 | C ABI source reference | complete | Exercises every ABI/output path for custom embedders without defining a default binary download. |
 
 Do not add another prebuilt matrix solely because another source closure compiles. A proposed SKU

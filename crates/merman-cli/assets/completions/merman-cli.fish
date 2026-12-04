@@ -132,6 +132,8 @@ complete -c merman-cli -n "__fish_merman_cli_using_subcommand parse" -l system-t
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand parse" -s h -l help -d 'Print help (see more with \'--help\')'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand parse" -s V -l version -d 'Print version'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -s o -l output -d 'Output file. Use `-` for stdout' -r -F
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l preview-frame-in -d 'Replay an optional Shoal preview layout frame from a JSON file' -r -F
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l preview-frame-out -d 'Write a captured Shoal preview layout frame to a new JSON file when available' -r -F
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l input-kind -d 'Interpret the input as Mermaid source or an existing SVG document for PNG, JPEG, or PDF output' -r -f -a "mermaid\t''
 svg\t''"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -s f -l format -d 'Output format. Defaults to the first compiled output format' -r -f -a "svg\t''
@@ -142,7 +144,8 @@ jpg\t''
 pdf\t''
 draw-list-json\t''"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l layout -d 'Set the default layout backend for DrawList JSON output' -r -f -a "dagre\t''
-elk\t''"
+elk\t''
+shoal\t''"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l svg-pipeline -d 'SVG consumer: parity (default), static for fixed markup, or resvg-safe for resvg/usvg' -r -f -a "parity\t'Default for browsers and Webviews; preserves Mermaid HTML labels and styles'
 static\t'Generates SVG for fixed markup, emitting only the container palette slots it uses'
 readable\t'Advanced text fallback for consumers that ignore HTML labels; browsers may show duplicates'

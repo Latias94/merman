@@ -117,7 +117,10 @@ test("each local layout recipe adds one feature and keeps its transport and prof
       const local = resolveCandidateRecipe(candidate, target, { localLayout });
       const localBuild = candidateBuildInvocation(local, "/tmp/merman-node-candidate");
       assert.equal(local.cargoProfile, baseline.cargoProfile);
-      assert.deepEqual(local.cargoFeatures, [...baseline.cargoFeatures, `layout-${localLayout}`].sort());
+      assert.deepEqual(
+        local.cargoFeatures,
+        [...new Set([...baseline.cargoFeatures, `layout-${localLayout}`])].sort(),
+      );
       const expectedArgs = [...baselineBuild.args];
       expectedArgs[expectedArgs.indexOf("--features") + 1] = local.cargoFeatures.join(",");
       assert.deepEqual(localBuild, { ...baselineBuild, args: expectedArgs });
@@ -274,24 +277,25 @@ test("workspace dependency evidence follows the selected tree and rejects transp
   const closure = (recipe, ...ids) => candidateDependencyClosure(metadata, tree(...ids), recipe);
   const napi = resolveCandidateRecipe("napi", "darwin-arm64");
   const wasm = resolveCandidateRecipe("node-wasm", null);
-  const napiTree = ["root", "bindings", "napi", "napi-build", "napi-derive"];
-  const wasmTree = ["root", "bindings", "wasm-bindgen"];
+  const napiTree = ["root", "bindings", "napi", "napi-build", "napi-derive", "shoal"];
+  const wasmTree = ["root", "bindings", "wasm-bindgen", "shoal"];
   const baseline = closure(napi, ...napiTree, "bindings");
   assert.deepEqual(baseline.packages.map((item) => item.name), [
-    "merman-bindings-core", "merman-node-candidate", "napi", "napi-build", "napi-derive",
+    "merman-bindings-core", "merman-layout-shoal", "merman-node-candidate", "napi", "napi-build", "napi-derive",
   ]);
   assert.ok(collectLocalInputEntries(baseline).some(({ path }) => path === "crates/merman-node/src/wire.rs"));
   assert.deepEqual(closure(wasm, ...wasmTree).packages.map((item) => item.name), [
-    "merman-bindings-core", "merman-node-candidate", "wasm-bindgen",
+    "merman-bindings-core", "merman-layout-shoal", "merman-node-candidate", "wasm-bindgen",
   ]);
   for (const [recipe, baselineTree] of [[napi, napiTree], [wasm, wasmTree]]) {
     const local = resolveCandidateRecipe(recipe.candidate, recipe.targetId, { localLayout: "shoal" });
-    assert.ok(closure(local, ...baselineTree, "shoal").packages.some((item) => item.name === "merman-layout-shoal"));
-    assert.throws(() => closure(recipe, ...baselineTree, "shoal"), /contain Shoal only/);
-    assert.throws(() => closure(local, ...baselineTree), /contain Shoal only/);
+    assert.ok(closure(local, ...baselineTree).packages.some((item) => item.name === "merman-layout-shoal"));
+    const withoutShoal = baselineTree.filter((id) => id !== "shoal");
+    assert.throws(() => closure(recipe, ...withoutShoal), /merman-layout-shoal/);
+    assert.throws(() => closure(local, ...withoutShoal), /merman-layout-shoal/);
   }
   assert.throws(() => closure(wasm, ...wasmTree, "napi-build"), /napi-build.*wasm/i);
-  assert.throws(() => closure(napi, "root", "bindings", "napi", "napi-derive"), /napi-build.*napi/i);
+  assert.throws(() => closure(napi, "root", "bindings", "napi", "napi-derive", "shoal"), /napi-build.*napi/i);
   assert.throws(() => closure(napi, "unrelated", ...napiTree), /tree must start at merman-node-candidate/i);
 });
 

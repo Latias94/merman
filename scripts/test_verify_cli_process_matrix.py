@@ -124,7 +124,6 @@ class CliProcessMatrixTests(unittest.TestCase):
             "experimental-system-font-query",
             "layout-grid",
             "layout-layered",
-            "layout-shoal",
             "platform-system-font-query",
             "math",
             "network-icons",
@@ -137,6 +136,7 @@ class CliProcessMatrixTests(unittest.TestCase):
         )
         self.assertIn("layout-dagre", features["default"])
         self.assertIn("layout-elk", features["default"])
+        self.assertIn("layout-shoal", features["default"])
         self.assertIn("native-fonts", features["default"])
         self.assertIn("system-fonts", features["default"])
         self.assertIn("platform-system-font-default", features["default"])
@@ -146,6 +146,7 @@ class CliProcessMatrixTests(unittest.TestCase):
         self.assertNotIn("layout-dagre", {edge.rsplit("/", 1)[-1] for edge in features["rustdoc"]})
         self.assertNotIn("math", features["default"])
         self.assertIn("layout-dagre", CLI_RELEASE_FEATURES)
+        self.assertIn("layout-shoal", CLI_RELEASE_FEATURES)
         self.assertNotIn("layout-grid", CLI_RELEASE_FEATURES)
         self.assertNotIn("layout-layered", CLI_RELEASE_FEATURES)
         self.assertIn("math", CLI_RELEASE_FEATURES)

@@ -327,7 +327,8 @@ class VerificationCaseTests(unittest.TestCase):
                 self.assertIn("math", current.recipe.features)
                 closure = parse_fixture_metadata(
                     metadata_document(current.recipe.package, {
-                        current.recipe.package: (), "ratex-svg": (), "ratex-katex-fonts": (),
+                        current.recipe.package: (), "merman-layout-shoal": (),
+                        "ratex-svg": (), "ratex-katex-fonts": (),
                         **DAGRE_SVG_FIXTURE_PACKAGES,
                     }), root_package=current.recipe.package,
                 )
@@ -1071,7 +1072,7 @@ class ClaimTests(unittest.TestCase):
                         baseline = dict.fromkeys(names, ())
                         if not normal_build and "layout-dagre" in current.recipe.features:
                             baseline.update(DAGRE_SVG_FIXTURE_PACKAGES)
-                        if not normal_build and profile_id == "typst-wasm":
+                        if not normal_build and "layout-shoal" in current.recipe.features:
                             baseline["merman-layout-shoal"] = ()
                         document = metadata_document(current.recipe.package, baseline)
                         closure = parse_fixture_metadata(document, root_package=current.recipe.package)

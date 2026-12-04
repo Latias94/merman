@@ -168,7 +168,7 @@ before timing and hashes the returned string afterward.
 
 The N-API build uses the root workspace's `native-sdk` profile. Node-WASM uses the workspace
 `wasm-size` profile. Both default builds select
-`all-diagrams,layout-cytoscape,layout-dagre,layout-elk,math,svg`
+`all-diagrams,layout-cytoscape,layout-dagre,layout-elk,layout-shoal,math,svg`
 and their own transport with Cargo defaults disabled. The build receipt records the selected
 Cargo profile, features, and the digest of the root `Cargo.lock`.
 On Windows x64 MSVC, `transport-napi` selects mimalloc for Rust allocations in the addon.
@@ -198,7 +198,10 @@ contract.
 
 ### Local Shoal comparison
 
-Build and assemble a private pair on the matching native target. The example uses Windows x64.
+Default `@mermanjs/node` and `@mermanjs/node-wasm` builds include `layout-shoal` out of the box
+(select it with Mermaid frontmatter `layout: shoal` or Options JSON `site_config.layout`). To stage
+an isolated comparison build under `target/bench/node-shoal/`, build and assemble a private pair on
+the matching native target. The example uses Windows x64.
 
 ```text
 node platforms/node/scripts/build-candidate.mjs --candidate napi --target win32-x64-msvc --local-shoal

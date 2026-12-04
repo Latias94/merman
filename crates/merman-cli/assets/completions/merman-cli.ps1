@@ -174,6 +174,8 @@ Register-ArgumentCompleter -Native -CommandName 'merman-cli' -ScriptBlock {
         'merman-cli;render' {
             [CompletionResult]::new('-o', '-o', [CompletionResultType]::ParameterName, 'Output file. Use `-` for stdout')
             [CompletionResult]::new('--output', '--output', [CompletionResultType]::ParameterName, 'Output file. Use `-` for stdout')
+            [CompletionResult]::new('--preview-frame-in', '--preview-frame-in', [CompletionResultType]::ParameterName, 'Replay an optional Shoal preview layout frame from a JSON file')
+            [CompletionResult]::new('--preview-frame-out', '--preview-frame-out', [CompletionResultType]::ParameterName, 'Write a captured Shoal preview layout frame to a new JSON file when available')
             [CompletionResult]::new('--input-kind', '--input-kind', [CompletionResultType]::ParameterName, 'Interpret the input as Mermaid source or an existing SVG document for PNG, JPEG, or PDF output')
             [CompletionResult]::new('-f', '-f', [CompletionResultType]::ParameterName, 'Output format. Defaults to the first compiled output format')
             [CompletionResult]::new('--format', '--format', [CompletionResultType]::ParameterName, 'Output format. Defaults to the first compiled output format')

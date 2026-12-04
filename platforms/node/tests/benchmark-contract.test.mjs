@@ -1133,6 +1133,7 @@ test("a build receipt is bound to the exact measured artifact", (context) => {
         "layout-cytoscape",
         "layout-dagre",
         "layout-elk",
+        "layout-shoal",
         "math",
         "svg",
         "transport-napi",
@@ -1150,6 +1151,11 @@ test("a build receipt is bound to the exact measured artifact", (context) => {
           source: "path:crates/merman-bindings-core",
         },
         {
+          name: "merman-layout-shoal",
+          version: PACKAGE_VERSION,
+          source: "path:crates/merman-layout-shoal",
+        },
+        {
           name: "merman-node-candidate",
           version: PACKAGE_VERSION,
           source: "path:crates/merman-node",
@@ -1163,6 +1169,11 @@ test("a build receipt is bound to the exact measured artifact", (context) => {
           name: "merman-bindings-core",
           version: PACKAGE_VERSION,
           source: "path:crates/merman-bindings-core",
+        },
+        {
+          name: "merman-layout-shoal",
+          version: PACKAGE_VERSION,
+          source: "path:crates/merman-layout-shoal",
         },
         {
           name: "merman-node-candidate",
@@ -1263,18 +1274,15 @@ test("a build receipt is bound to the exact measured artifact", (context) => {
   writeFileSync(path.join(root, "build-receipt.json"), JSON.stringify(receipt));
 
   for (const localLayout of ["shoal", "grid", "layered"]) {
-    assert.throws(() => readBuildReceipt(artifact, { localLayout }), /capability recipe.*canonical/i);
+    if (localLayout !== "shoal") {
+      assert.throws(() => readBuildReceipt(artifact, { localLayout }), /capability recipe.*canonical/i);
+    }
     const localReceipt = structuredClone(receipt);
     const localRuntime = resolveCandidateRuntimeContract({ localLayout });
     localReceipt.config.capability_recipe = localRuntime.capabilityRecipe;
-    localReceipt.config.features = [...receipt.config.features, `layout-${localLayout}`].sort();
+    localReceipt.config.features = [...new Set([...receipt.config.features, `layout-${localLayout}`])].sort();
     localReceipt.runtime.catalog.capabilities.capability_ids = localRuntime.capabilityIds;
     localReceipt.runtime.catalog_digest = digestJson(localReceipt.runtime.catalog);
-    if (localLayout === "shoal") {
-      localReceipt.dependency_closure.packages.splice(1, 0, {
-        name: "merman-layout-shoal", version: PACKAGE_VERSION, source: "path:crates/merman-layout-shoal",
-      });
-    }
     localReceipt.dependency_closure.digest = digestJson(localReceipt.dependency_closure.packages);
     localReceipt.input_digest = digestJson({
       cargo_lock_digest: localReceipt.cargo_lock_digest,
@@ -1284,7 +1292,9 @@ test("a build receipt is bound to the exact measured artifact", (context) => {
       tools: localReceipt.tools,
     });
     writeFileSync(path.join(root, "build-receipt.json"), JSON.stringify(localReceipt));
-    assert.throws(() => readReceipt(), /capability recipe.*canonical/i);
+    if (localLayout !== "shoal") {
+      assert.throws(() => readReceipt(), /capability recipe.*canonical/i);
+    }
     const wrongLayout = localLayout === "grid" ? "layered" : "grid";
     assert.throws(() => readBuildReceipt(artifact, { localLayout: wrongLayout }), /capability recipe.*canonical/i);
     assert.equal(readBuildReceipt(artifact, {

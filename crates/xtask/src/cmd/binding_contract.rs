@@ -42,6 +42,7 @@ const NODE_STATIC_SVG_SUPPLEMENTAL_CAPABILITIES: &[CapabilityKey] = &[
     CapabilityKey::LayoutCytoscape,
     CapabilityKey::LayoutDagre,
     CapabilityKey::LayoutElk,
+    CapabilityKey::LayoutShoal,
     CapabilityKey::Math,
 ];
 const DEFAULT_NATIVE_PREBUILT_OPERATIONS: &[OperationKey] = &[

@@ -159,6 +159,8 @@ set edit:completion:arg-completer[merman-cli] = {|@words|
         &'merman-cli;render'= {
             cand -o 'Output file. Use `-` for stdout'
             cand --output 'Output file. Use `-` for stdout'
+            cand --preview-frame-in 'Replay an optional Shoal preview layout frame from a JSON file'
+            cand --preview-frame-out 'Write a captured Shoal preview layout frame to a new JSON file when available'
             cand --input-kind 'Interpret the input as Mermaid source or an existing SVG document for PNG, JPEG, or PDF output'
             cand -f 'Output format. Defaults to the first compiled output format'
             cand --format 'Output format. Defaults to the first compiled output format'

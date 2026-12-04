@@ -87,6 +87,12 @@ static NODE_WIRE_CONTRACT: LazyLock<NodeWireContract> = LazyLock::new(|| {
             .option_group_ids
             .retain(|id| id != BindingOptionGroupKey::DrawList.id());
     }
+    if !cfg!(feature = "layout-shoal") {
+        contract
+            .artifact
+            .capability_ids
+            .retain(|id| id != CapabilityKey::LayoutShoal.id());
+    }
     let ids = &mut contract.artifact.capability_ids;
     let canonical_len = ids.len();
     ids.extend(
@@ -97,7 +103,6 @@ static NODE_WIRE_CONTRACT: LazyLock<NodeWireContract> = LazyLock::new(|| {
                     key,
                     CapabilityKey::LayoutGrid
                         | CapabilityKey::LayoutLayered
-                        | CapabilityKey::LayoutShoal
                         | CapabilityKey::OutlinedSvg
                 )
             })
