@@ -257,6 +257,13 @@ pub struct RuleCatalogEntry {
 }
 
 impl ValidatedArtifactContract {
+    #[cfg(feature = "svg")]
+    pub(crate) fn supports_native_compact_svg(&self) -> bool {
+        cfg!(feature = "native-compact")
+            && self.exposes_operation(crate::OperationKey::Svg)
+            && self.exposes_option_group(crate::BindingOptionGroupKey::Svg)
+    }
+
     /// Produces the exact open-string capability DTO advertised by this transport.
     #[must_use]
     pub fn runtime_capabilities(&self) -> RuntimeCapabilities {
@@ -275,8 +282,22 @@ impl ValidatedArtifactContract {
             None
         };
 
+        let capability_ids = stable_ids(self.capability_keys(), crate::CapabilityKey::id);
+        #[cfg(feature = "svg")]
+        let capability_ids = {
+            let mut ids = capability_ids;
+            if self.supports_native_compact_svg() {
+                let id = crate::render::svg_options::NATIVE_COMPACT_CAPABILITY_ID;
+                let index = ids
+                    .binary_search(&id)
+                    .expect_err("distinct SVG capability ID");
+                ids.insert(index, id);
+            }
+            ids
+        };
+
         RuntimeCapabilities {
-            capability_ids: stable_ids(self.capability_keys(), crate::CapabilityKey::id),
+            capability_ids,
             output_ids: stable_ids(self.output_keys(), crate::OutputKey::id),
             operation_ids: stable_ids(self.operation_keys(), crate::OperationKey::id),
             system_adapter_ids: stable_ids(self.system_adapter_keys(), crate::CapabilityKey::id),
@@ -949,6 +970,10 @@ mod tests {
         let capabilities = full_native_contract().runtime_capabilities();
 
         assert_eq!(capabilities.has_capability("svg"), cfg!(feature = "svg"));
+        assert_eq!(
+            capabilities.has_capability("native-compact"),
+            cfg!(feature = "native-compact")
+        );
         assert_eq!(
             capabilities.has_capability("native-fonts"),
             cfg!(feature = "native-fonts")
