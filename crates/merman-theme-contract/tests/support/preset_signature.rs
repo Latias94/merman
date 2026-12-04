@@ -1,4 +1,4 @@
-use merman_theme_contract::v2::{Color, DataPalette, ResolvedThemeV2};
+use merman_theme_contract::v2::{Color, DataPalette, ResolvedTheme};
 
 pub const MIN_PERCEPTUAL_OKLAB_DELTA: f64 = 0.035;
 
@@ -11,7 +11,7 @@ pub struct PaletteSignature {
 }
 
 impl PaletteSignature {
-    pub fn new(theme: &ResolvedThemeV2, accent: Color) -> Self {
+    pub fn new(theme: &ResolvedTheme, accent: Color) -> Self {
         Self {
             canvas: theme.roles().canvas.first_color(),
             node: theme.roles().surface_node,

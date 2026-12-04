@@ -7,8 +7,8 @@ use super::document::{
     RoleOverrides, SeedPatch, ThemeDocumentFields, TypographyPatch, merge_patch,
 };
 use super::{
-    Appearance, Color, DataPalette, MAX_FAMILIES_PER_OVERRIDE, MAX_FAMILY_OVERRIDES,
-    ResolvedThemeV2, Roles, ThemeCompiler, ThemeDocumentV2, ThemeError, validate,
+    Appearance, Color, DataPalette, MAX_FAMILIES_PER_OVERRIDE, MAX_FAMILY_OVERRIDES, ResolvedTheme,
+    Roles, ThemeCompiler, ThemeDocument, ThemeError, validate,
 };
 #[cfg(feature = "presets")]
 use super::{BuiltinPreset, SCHEMA_VERSION};
@@ -18,8 +18,8 @@ impl BuiltinPreset {
     /// Creates an editable template with empty seed, typography, and form patches.
     ///
     /// The template inherits its colors and visual settings from this preset.
-    pub fn minimal_document(self) -> ThemeDocumentV2 {
-        ThemeDocumentV2 {
+    pub fn minimal_document(self) -> ThemeDocument {
+        ThemeDocument {
             fields: ThemeDocumentFields {
                 schema: Some("https://merman.dev/schemas/theme-v2.schema.json".to_owned()),
                 schema_version: SCHEMA_VERSION,
@@ -33,7 +33,7 @@ impl BuiltinPreset {
     }
 }
 
-impl ThemeDocumentV2 {
+impl ThemeDocument {
     /// Inlines this document's built-in preset into a standalone authoring document.
     ///
     /// The expanded document keeps authored values and family override order. Both the
@@ -56,8 +56,8 @@ impl ThemeDocumentV2 {
     /// requiring a different explicit label color for each categorical fill).
     pub fn apply_contrast_fix(
         &self,
-        before: &ResolvedThemeV2,
-        after: &ResolvedThemeV2,
+        before: &ResolvedTheme,
+        after: &ResolvedTheme,
     ) -> Result<Option<Self>, ThemeError> {
         validate::document(&self.fields)?;
         let base = self.fields.extends.as_deref().map(load_base).transpose()?;
@@ -154,7 +154,7 @@ fn authored_fill_ink(palette: &DataPalette) -> Option<FillInk> {
         .then_some(FillInk::Color(first))
 }
 
-fn fixed_document_matches_preview(recompiled: &ResolvedThemeV2, preview: &ResolvedThemeV2) -> bool {
+fn fixed_document_matches_preview(recompiled: &ResolvedTheme, preview: &ResolvedTheme) -> bool {
     if recompiled.data().ink != preview.data().ink
         || !fill_ink_matches(recompiled.data(), preview.data())
     {
@@ -218,8 +218,8 @@ fn ensure_layer_mut(
 
 fn fix_family_overrides(
     authored: &[FamilyOverride],
-    with_shared_fixes: &ResolvedThemeV2,
-    after: &ResolvedThemeV2,
+    with_shared_fixes: &ResolvedTheme,
+    after: &ResolvedTheme,
     only_appearance: bool,
 ) -> Option<Vec<FamilyOverride>> {
     let appearance = after.appearance();

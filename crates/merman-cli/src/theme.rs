@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use crate::invocation::{ResolvedDestination, ResolvedThemeCheck};
 use crate::runtime::{RunContext, SharedWriter};
-use merman::theme::{Category, ContrastRow, ResolvedThemeV2, ThemeNotice};
+use merman::theme::{Category, ContrastRow, ResolvedTheme, ThemeNotice};
 #[cfg(feature = "svg")]
 use merman::theme::{Color, ThemeOutcome, ThemeOutcomeNotice};
 use serde::Serialize;
@@ -295,7 +295,7 @@ pub(crate) fn check(args: ResolvedThemeCheck, context: &mut RunContext) -> Resul
     };
     #[derive(Serialize)]
     struct AppearanceDetails<'a> {
-        resolved: &'a ResolvedThemeV2,
+        resolved: &'a ResolvedTheme,
         contrast: [ContrastRow; 13],
         notices: &'a [ThemeNotice],
         detailed_contrast: Vec<ContrastRow>,

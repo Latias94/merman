@@ -1,6 +1,6 @@
 # Theme v2
 
-Merman native themes share a canvas, semantic paints, categorical colors, typography, and form across diagram families. Start from a preset to edit a few settings or export the full design. [Schema](../../schemas/theme-v2.schema.json)
+Merman native themes share a canvas, semantic paints, categorical colors, typography, and form across diagram families. Start from a preset to edit a few settings or export the full design. [Schema](../../schemas/theme-v2.schema.json) | [Migrating from Theme v1](../migrations/theme-v1-to-v2.md)
 
 ## Select and customize a theme
 

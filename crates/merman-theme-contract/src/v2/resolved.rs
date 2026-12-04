@@ -179,7 +179,7 @@ impl FamilyTheme {
 
 /// An immutable theme compiled for one appearance, normally shared through `Arc`.
 #[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct ResolvedThemeV2 {
+pub struct ResolvedTheme {
     pub(super) id: Option<String>,
     pub(super) appearance: Appearance,
     #[serde(flatten)]
@@ -191,7 +191,7 @@ pub struct ResolvedThemeV2 {
     pub(super) notices: Vec<ThemeNotice>,
 }
 
-impl ResolvedThemeV2 {
+impl ResolvedTheme {
     /// The identifier supplied in the theme document.
     pub fn id(&self) -> Option<&str> {
         self.id.as_deref()

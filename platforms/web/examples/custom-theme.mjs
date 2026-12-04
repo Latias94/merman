@@ -1,10 +1,10 @@
 /**
  * Set canvas and node colors for one declared appearance of an exported preset.
  *
- * @param {import('../src/public-types.js').ThemeDocumentV2} document
+ * @param {import('../src/public-types.js').ThemeDocument} document
  * @param {import('../src/public-types.js').ThemeAppearance} appearance
  * @param {{ background: string, nodeBorder: string, nodeFill: string }} colors
- * @returns {import('../src/public-types.js').ThemeDocumentV2}
+ * @returns {import('../src/public-types.js').ThemeDocument}
  */
 export function customizeNodeColors(document, appearance, colors) {
   const layer = document.appearances?.[appearance];

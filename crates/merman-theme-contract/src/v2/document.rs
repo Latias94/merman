@@ -189,7 +189,7 @@ deserialize_string_enum!(Category {
 #[cfg(feature = "compile")]
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(transparent)]
-pub struct ThemeDocumentV2 {
+pub struct ThemeDocument {
     #[serde(deserialize_with = "object")]
     pub(super) fields: ThemeDocumentFields,
 }
@@ -281,7 +281,7 @@ pub(super) struct ThemeDocumentFields {
 }
 
 #[cfg(feature = "compile")]
-impl ThemeDocumentV2 {
+impl ThemeDocument {
     /// The document's own identifier, when supplied.
     pub fn id(&self) -> Option<&str> {
         self.fields.id.as_deref()

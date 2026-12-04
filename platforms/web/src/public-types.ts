@@ -34,7 +34,7 @@ import type {
 import type {
   DiagramThemeSelection,
   ThemeCatalog,
-  ThemeDocumentV2,
+  ThemeDocument,
   ThemeOutcome,
   ThemeResolution,
 } from "./theme-types.js";
@@ -1304,7 +1304,7 @@ export interface MermanWasmModule extends MermanWasmModuleBase {
   asciiCapabilities: () => AsciiCapability[];
   runtimeCatalog: () => RuntimeCatalog;
   themeCatalog: () => ThemeCatalog;
-  exportThemePreset?: (presetId: string) => ThemeDocumentV2;
+  exportThemePreset?: (presetId: string) => ThemeDocument;
   resolveTheme?: (requestJson: string) => ThemeResolution;
   diagramFamilyCapabilities: () => DiagramFamilyCapability[];
   lintRuleCatalog?: () => LintRuleCatalogResponse;

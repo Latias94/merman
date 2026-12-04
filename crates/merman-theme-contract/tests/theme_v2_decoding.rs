@@ -1,5 +1,5 @@
 use merman_theme_contract::v2::{
-    Appearance, Color, THEME_FAMILY_IDS, ThemeCompiler, ThemeDocumentV2,
+    Appearance, Color, THEME_FAMILY_IDS, ThemeCompiler, ThemeDocument,
 };
 use serde_json::json;
 
@@ -63,7 +63,7 @@ fn reordered_fields_keep_the_same_theme_and_wire_shape() {
     assert_eq!(document, compiler.parse_json(reordered).unwrap());
     assert_eq!(
         document,
-        serde_json::from_slice::<ThemeDocumentV2>(ordered).unwrap()
+        serde_json::from_slice::<ThemeDocument>(ordered).unwrap()
     );
     let encoded = serde_json::to_vec(&document).unwrap();
     assert_eq!(document, compiler.parse_json(&encoded).unwrap());
@@ -371,7 +371,7 @@ fn document_fields_require_json_objects_at_the_schema_paths() {
     ] {
         let encoded = input.to_string();
         assert!(
-            serde_json::from_str::<ThemeDocumentV2>(&encoded).is_err(),
+            serde_json::from_str::<ThemeDocument>(&encoded).is_err(),
             "{input}"
         );
         let error = compiler.parse_json(encoded.as_bytes()).unwrap_err();
@@ -445,13 +445,13 @@ fn document_enums_require_strings_at_the_schema_paths() {
         let valid = document(&json!(spelling).to_string());
         assert_eq!(
             compiler.parse_json(valid.as_bytes()).unwrap(),
-            serde_json::from_str::<ThemeDocumentV2>(&valid).unwrap()
+            serde_json::from_str::<ThemeDocument>(&valid).unwrap()
         );
 
         let invalid = document(&json!({(spelling): null}).to_string());
-        assert!(serde_json::from_str::<ThemeDocumentV2>(&invalid).is_err());
+        assert!(serde_json::from_str::<ThemeDocument>(&invalid).is_err());
         assert!(
-            serde_json::from_value::<ThemeDocumentV2>(serde_json::from_str(&invalid).unwrap())
+            serde_json::from_value::<ThemeDocument>(serde_json::from_str(&invalid).unwrap())
                 .is_err()
         );
         let error = compiler.parse_json(invalid.as_bytes()).unwrap_err();
@@ -571,7 +571,7 @@ fn tagged_object_kinds_accept_strings_and_reject_integer_tags() {
         let document = compiler.parse_json(input.as_bytes()).unwrap();
         assert_eq!(
             document,
-            serde_json::from_str::<ThemeDocumentV2>(&input).unwrap()
+            serde_json::from_str::<ThemeDocument>(&input).unwrap()
         );
         let encoded = serde_json::to_vec(&document).unwrap();
         assert_eq!(document, compiler.parse_json(&encoded).unwrap());
@@ -585,7 +585,7 @@ fn tagged_object_kinds_accept_strings_and_reject_integer_tags() {
         let document = compiler.parse_json(input.as_bytes()).unwrap();
         assert_eq!(
             document,
-            serde_json::from_str::<ThemeDocumentV2>(&input).unwrap()
+            serde_json::from_str::<ThemeDocument>(&input).unwrap()
         );
         let encoded = serde_json::to_vec(&document).unwrap();
         assert_eq!(document, compiler.parse_json(&encoded).unwrap());
@@ -626,12 +626,11 @@ fn tagged_object_kinds_accept_strings_and_reject_integer_tags() {
         ),
     ] {
         assert!(
-            serde_json::from_str::<ThemeDocumentV2>(input).is_err(),
+            serde_json::from_str::<ThemeDocument>(input).is_err(),
             "{input}"
         );
         assert!(
-            serde_json::from_value::<ThemeDocumentV2>(serde_json::from_str(input).unwrap())
-                .is_err(),
+            serde_json::from_value::<ThemeDocument>(serde_json::from_str(input).unwrap()).is_err(),
             "{input}"
         );
         let error = compiler.parse_json(input.as_bytes()).unwrap_err();

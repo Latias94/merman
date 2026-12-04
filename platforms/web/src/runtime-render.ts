@@ -22,7 +22,7 @@ import type {
   SvgBindingOptions,
   SvgPlanResult,
   SvgRenderResult,
-  ThemeDocumentV2,
+  ThemeDocument,
   ThemeResolution,
   ThemeResolveOptions,
 } from "./public-types.js";
@@ -141,7 +141,7 @@ export function svgPlanJson(
 }
 
 /** Return an editable document for a built-in Merman preset. */
-export function exportThemePreset(presetId: string): ThemeDocumentV2 {
+export function exportThemePreset(presetId: string): ThemeDocument {
   const wasm = getMerman();
   const binding = wasm.exportThemePreset;
   if (!binding) {
@@ -152,7 +152,7 @@ export function exportThemePreset(presetId: string): ThemeDocumentV2 {
 
 /** Resolve theme settings and report diagnostics against the original JSON text. */
 export function resolveTheme(
-  document: ThemeDocumentV2 | string,
+  document: ThemeDocument | string,
   options?: ThemeResolveOptions,
 ): ThemeResolution {
   const wasm = getMerman();

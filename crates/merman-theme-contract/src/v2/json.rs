@@ -2,9 +2,9 @@ use std::{fmt, marker::PhantomData};
 
 use serde::de::{Deserialize, Deserializer, MapAccess, Visitor, value::MapAccessDeserializer};
 
-use super::{ThemeDocumentV2, ThemeError};
+use super::{ThemeDocument, ThemeError};
 
-pub(super) fn parse(bytes: &[u8]) -> Result<ThemeDocumentV2, ThemeError> {
+pub(super) fn parse(bytes: &[u8]) -> Result<ThemeDocument, ThemeError> {
     let mut decoder = serde_json::Deserializer::from_slice(bytes);
     let document = serde_path_to_error::deserialize(&mut decoder).map_err(|error| {
         let path = error.path().to_string();

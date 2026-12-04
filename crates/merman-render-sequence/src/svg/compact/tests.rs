@@ -12,7 +12,7 @@ use merman_render_core::{
     svg_css::SvgDiagramIdProjection,
     text::{DeterministicTextMeasurer, GenericFontFamily, TextMetrics, TextStyle},
 };
-use merman_theme_contract::v2::{BuiltinPreset, ResolvedThemeV2, ThemeCompiler};
+use merman_theme_contract::v2::{BuiltinPreset, ResolvedTheme, ThemeCompiler};
 use roxmltree::{Document, Node};
 
 const FIXTURE: &str = r#"---
@@ -65,7 +65,7 @@ sequenceDiagram
 fn with_pair<T>(
     source: &str,
     work_meter: Arc<OperationWorkMeter>,
-    native: Option<&ResolvedThemeV2>,
+    native: Option<&ResolvedTheme>,
     canvas_background: Option<Color>,
     run: impl FnOnce(SequenceSvgRequest<'_>, SequenceCompactPolicy<'_>) -> T,
 ) -> T {
@@ -82,7 +82,7 @@ fn with_pair<T>(
 fn with_measured_pair<T>(
     source: &str,
     work_meter: Arc<OperationWorkMeter>,
-    native: Option<&ResolvedThemeV2>,
+    native: Option<&ResolvedTheme>,
     canvas_background: Option<Color>,
     measurer: &dyn TextMeasurer,
     run: impl FnOnce(SequenceSvgRequest<'_>, SequenceCompactPolicy<'_>) -> T,

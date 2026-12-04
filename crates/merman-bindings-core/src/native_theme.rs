@@ -1,7 +1,7 @@
 use std::borrow::Cow;
 
 use merman::theme::{
-    Appearance, BuiltinPreset, ThemeCompiler, ThemeDocumentV2, ThemeError, ThemePrecedence,
+    Appearance, BuiltinPreset, ThemeCompiler, ThemeDocument, ThemeError, ThemePrecedence,
     ThemeSelection,
 };
 use serde::{Deserialize, Serialize};
@@ -402,7 +402,7 @@ impl From<ThemeError> for DocumentDiagnostic {
 fn parse_document(
     compiler: &ThemeCompiler,
     bytes: &[u8],
-) -> Result<ThemeDocumentV2, DocumentDiagnostic> {
+) -> Result<ThemeDocument, DocumentDiagnostic> {
     let document = compiler.parse_json(bytes)?;
     if let Some(id) = document.extends() {
         let id = validate_preset_id(id.as_bytes()).map_err(DocumentDiagnostic::extends)?;
@@ -448,14 +448,14 @@ fn resolve_document(document: &[u8], options: ResolveOptions) -> Result<Vec<u8>,
             #[derive(Serialize)]
             struct Resolution<'a> {
                 ok: bool,
-                resolved: &'a merman::theme::ResolvedThemeV2,
+                resolved: &'a merman::theme::ResolvedTheme,
                 notices: &'a [merman::theme::ThemeNotice],
                 contrast_grade: merman::theme::ContrastGrade,
                 contrast_rows: [merman::theme::ContrastRow; 13],
                 #[serde(skip_serializing_if = "Option::is_none")]
-                expanded_document: Option<merman::theme::ThemeDocumentV2>,
+                expanded_document: Option<merman::theme::ThemeDocument>,
                 #[serde(skip_serializing_if = "Option::is_none")]
-                fixed_document: Option<merman::theme::ThemeDocumentV2>,
+                fixed_document: Option<merman::theme::ThemeDocument>,
             }
             serde_json::to_vec(&Resolution {
                 ok: true,

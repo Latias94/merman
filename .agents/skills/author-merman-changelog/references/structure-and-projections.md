@@ -84,8 +84,10 @@ Independently versioned products (`distribution/typst/merman`, `tools/vscode-ext
 - [ ] Benchmark tables report exact before/after measurements with host, font inventory, and workload context — no universal `Nx faster` hype claims on machine-dependent I/O.
 - [ ] Zero internal iteration numbers or development codenames and zero self-comparisons of brand-new unreleased features against their own earlier drafts.
 - [ ] Every embedded image proves a visual comparison (Before/After, Light/Dark/Custom override, or Engine A vs. B); zero lone decorative screenshots.
-- [ ] Breaking changes focus on real developer actions (short Before/After snippets + 1 compact integrator bullet linking `UNRELEASED_CONTRACT_VERSIONS.md`).
-- [ ] No raw commit dumps, internal helper refactors, or release-ops run IDs.
+- [ ] Breaking changes separate silent behavior/snapshot shifts from compile-time/contract migrations, with opt-out flags, short Before/After snippets, and links to `UNRELEASED_CONTRACT_VERSIONS.md` and any preset/asset migration guide.
+- [ ] Partial-rollout or experimental features state exact supported families, fail-closed boundaries, prebuilt vs. source availability (verified against `capabilities/artifact-profiles-v2.json`), and forward roadmap.
+- [ ] No raw commit dumps, misleading verbatim PR titles, internal helper or test-only refactors, or release-ops run IDs; bullets in `Added`/`Fixed`/`Security` stay concise and scannable.
+- [ ] New schemas/protocols start at `v1` and transitional `V2+` public type suffixes have been audited before freeze.
 - [ ] All Mermaid examples use plain fenced code blocks (not ```` ```mermaid ````).
-- [ ] Zero broken relative links or `<img>` paths across all six changelogs; retired paths in older releases point to immutable `v<version>` tags.
+- [ ] Zero broken relative links, `#anchor` fragments (in `[Unreleased]`), or `<img>` paths across all six changelogs; retired paths in older releases point to immutable `v<version>` tags.
 - [ ] `python scripts/verify_release_changelog.py --version <version> --require-date` passes with zero remaining `## [Unreleased]` headings.

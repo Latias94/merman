@@ -3,7 +3,7 @@ use std::sync::{Arc, OnceLock};
 
 use serde::Serialize;
 
-use super::{Appearance, ResolvedThemeV2, ThemeDocumentV2, ThemeError, json};
+use super::{Appearance, ResolvedTheme, ThemeDocument, ThemeError, json};
 
 const LIGHT: &[Appearance] = &[Appearance::Light];
 const DARK: &[Appearance] = &[Appearance::Dark];
@@ -113,9 +113,9 @@ impl BuiltinPreset {
     }
 
     /// Returns the decoded editable document supplied by the registry.
-    pub fn document(self) -> Result<&'static ThemeDocumentV2, ThemeError> {
-        static DOCUMENTS: [OnceLock<Result<ThemeDocumentV2, ThemeError>>;
-            BuiltinPreset::ALL.len()] = [const { OnceLock::new() }; BuiltinPreset::ALL.len()];
+    pub fn document(self) -> Result<&'static ThemeDocument, ThemeError> {
+        static DOCUMENTS: [OnceLock<Result<ThemeDocument, ThemeError>>; BuiltinPreset::ALL.len()] =
+            [const { OnceLock::new() }; BuiltinPreset::ALL.len()];
         DOCUMENTS[self as usize]
             .get_or_init(|| json::parse(self.json().as_bytes()))
             .as_ref()
@@ -125,9 +125,9 @@ impl BuiltinPreset {
     pub(super) fn resolved(
         self,
         appearance: Appearance,
-        compile: impl FnOnce() -> Result<Arc<ResolvedThemeV2>, ThemeError>,
-    ) -> Result<Arc<ResolvedThemeV2>, ThemeError> {
-        type Slot = OnceLock<Result<Arc<ResolvedThemeV2>, ThemeError>>;
+        compile: impl FnOnce() -> Result<Arc<ResolvedTheme>, ThemeError>,
+    ) -> Result<Arc<ResolvedTheme>, ThemeError> {
+        type Slot = OnceLock<Result<Arc<ResolvedTheme>, ThemeError>>;
         static THEMES: [[Slot; 2]; BuiltinPreset::ALL.len()] =
             [const { [const { OnceLock::new() }; 2] }; BuiltinPreset::ALL.len()];
         let index = match appearance {

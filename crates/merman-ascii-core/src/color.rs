@@ -164,30 +164,30 @@ impl Default for AsciiColorTheme {
 
 impl AsciiColorTheme {
     /// Projects a native theme's semantic colors into the terminal palette.
-    pub fn from_resolved_v2(theme: &merman_theme_contract::v2::ResolvedThemeV2) -> Self {
-        Self::from_resolved_v2_with_background(theme, None)
+    pub fn from_resolved(theme: &merman_theme_contract::v2::ResolvedTheme) -> Self {
+        Self::from_resolved_with_background(theme, None)
     }
 
     /// Projects a native theme's semantic colors into the terminal palette using an optional host
     /// background override for alpha compositing.
-    pub fn from_resolved_v2_with_background(
-        theme: &merman_theme_contract::v2::ResolvedThemeV2,
+    pub fn from_resolved_with_background(
+        theme: &merman_theme_contract::v2::ResolvedTheme,
         background: Option<merman_theme_contract::v2::Color>,
     ) -> Self {
         Self::from_v2_colors(theme.roles(), theme.data(), theme.appearance(), background)
     }
 
     /// Projects the effective colors for a specific diagram family.
-    pub fn from_family_v2(
+    pub fn from_family(
         theme: &merman_theme_contract::v2::FamilyTheme,
         appearance: merman_theme_contract::v2::Appearance,
     ) -> Self {
-        Self::from_family_v2_with_background(theme, appearance, None)
+        Self::from_family_with_background(theme, appearance, None)
     }
 
     /// Projects the effective colors for a specific diagram family using an optional host
     /// background override for alpha compositing.
-    pub fn from_family_v2_with_background(
+    pub fn from_family_with_background(
         theme: &merman_theme_contract::v2::FamilyTheme,
         appearance: merman_theme_contract::v2::Appearance,
         background: Option<merman_theme_contract::v2::Color>,
@@ -648,7 +648,7 @@ mod tests {
         let theme = ThemeCompiler::new()
             .compile_preset(BuiltinPreset::Cyberpunk, None)
             .unwrap();
-        let terminal = AsciiColorTheme::from_resolved_v2(&theme);
+        let terminal = AsciiColorTheme::from_resolved(&theme);
         assert_eq!(
             terminal.color_for(AsciiColorRole::Text),
             AsciiRgb::from_hex24(0xeaf4f0)
@@ -830,7 +830,7 @@ mod tests {
         let theme = ThemeCompiler::new()
             .compile_preset(BuiltinPreset::Studio, None)
             .unwrap();
-        let terminal = AsciiColorTheme::from_resolved_v2(&theme);
+        let terminal = AsciiColorTheme::from_resolved(&theme);
         assert_ne!(
             terminal.color_for(AsciiColorRole::EdgeArrow),
             terminal.color_for(AsciiColorRole::EdgeLine)
