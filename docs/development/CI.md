@@ -122,7 +122,7 @@ manifests, lockfiles, or build inputs change, and also runs daily and on manual 
 | `ci-linux-core-dev` | Linux `build-test`, CLI, feature, Shoal, theme contracts, and `release-preflight` `feature-matrix-strict` | Workspace library tests and the Shoal CLI build |
 | `ci-linux-core-release` | Linux `svg-parity` | Release `xtask` with `render-parity` |
 | `ci-linux-native-sdk` | Linux C ABI example and Python wheel | C ABI, Linux wheel library, and the Python binding generator |
-| `ci-typst-wasm` | Typst package, compatibility, and `release-crates` `typst-owner-preflight` | The published Typst plugin recipe in `target/wasm-build` |
+| `ci-typst-wasm` | Typst package and compatibility | The published Typst plugin recipe in `target/wasm-build` |
 | `ci-build-test-host` | macOS and Windows `build-test` | Workspace checks plus `cargo test --no-run` for host-tested crates (caching compiled `.rlib`s), with a separate cache per OS and architecture |
 
 Before restoring or saving `ci-build-test-host`, macOS and Windows runners prune any preinstalled

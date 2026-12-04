@@ -290,17 +290,6 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
-      - name: Rust cache
-        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: ci-typst-wasm
-          workspaces: . -> target/wasm-build
-          cache-targets: true
-          cache-workspace-crates: false
-          cache-bin: false
-          save-if: false
-          cache-on-failure: false
-
       - name: Install wasm-tools
         uses: taiki-e/install-action@v2.90.13
         with:
