@@ -418,44 +418,70 @@ impl<Text> StatementArena<Text> {
 }
 
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+impl<Text> StatementArena<Text> {
+    pub(super) fn node(&self, index: usize) -> &NodeAction<Text> {
+        &self.occurrences[index]
+    }
+
+    pub(super) fn node_attributes(&self, node: &NodeAction<Text>) -> Option<&NodeAttributes> {
+        node.attributes
+            .map(|index| &self.node_attributes[index.get() - 1])
+    }
+
+    pub(super) fn node_groups(
+        &self,
+        groups: Range<usize>,
+    ) -> impl DoubleEndedIterator<Item = &[NodeAction<Text>]> + ExactSizeIterator + '_ {
+        self.groups[groups]
+            .iter()
+            .map(|range| &self.occurrences[range.clone()])
+    }
+
+    pub(super) fn edge_segments(&self, segments: Range<usize>) -> &[EdgeSegment<Text>] {
+        &self.segments[segments]
+    }
+
+    pub(super) fn subgraph_count(&self) -> usize {
+        self.subgraph_count
+    }
+
+    pub(super) fn shape_data_free_checkpoint_count(&self, events: usize) -> Option<usize> {
+        if self.has_shape_data {
+            return None;
+        }
+        let event_checkpoints = events.div_ceil(SHAPE_DATA_CHECKPOINT_INTERVAL);
+        Some(event_checkpoints + self.shape_data_chain_checkpoints + 1)
+    }
+
+    pub(super) fn ast_event_count(&self) -> usize {
+        self.records.len() + self.subgraph_count
+    }
+}
+
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 impl<Text> FlowchartAst<Text> {
     pub fn node(&self, index: usize) -> &NodeAction<Text> {
-        &self.statements.occurrences[index]
+        self.statements.node(index)
     }
 
     pub fn node_attributes(&self, node: &NodeAction<Text>) -> Option<&NodeAttributes> {
-        node.attributes
-            .map(|index| &self.statements.node_attributes[index.get() - 1])
+        self.statements.node_attributes(node)
     }
 
     pub fn node_groups(
         &self,
         groups: Range<usize>,
     ) -> impl DoubleEndedIterator<Item = &[NodeAction<Text>]> + ExactSizeIterator + '_ {
-        self.statements.groups[groups]
-            .iter()
-            .map(|range| &self.statements.occurrences[range.clone()])
+        self.statements.node_groups(groups)
     }
 
     pub fn edge_segments(&self, segments: Range<usize>) -> &[EdgeSegment<Text>] {
-        &self.statements.segments[segments]
+        self.statements.edge_segments(segments)
     }
 
+    #[cfg(test)]
     pub(super) fn flat_statement_count(&self) -> Option<usize> {
-        // A failed push aborts parsing and EOF publishes only when every frame is closed.
-        // With no nested bodies, every arena record was linked into this root.
-        (self.statements.subgraph_count == 0).then_some(self.statements.records.len())
-    }
-
-    pub(super) fn shape_data_free_checkpoint_count(&self) -> Option<usize> {
-        if self.statements.has_shape_data {
-            return None;
-        }
-        // Each linked record yields an Enter and each completed subgraph also yields an Exit.
-        // Chain node polls restart for each chain. The collector has one final checkpoint.
-        let events = self.statements.records.len() + self.statements.subgraph_count;
-        let event_checkpoints = events.div_ceil(SHAPE_DATA_CHECKPOINT_INTERVAL);
-        Some(event_checkpoints + self.statements.shape_data_chain_checkpoints + 1)
+        (self.statements.subgraph_count() == 0).then(|| self.statements.ast_event_count())
     }
 
     pub fn walk(&self) -> impl Iterator<Item = StatementEvent<'_, Text>> + '_ {
