@@ -35,7 +35,7 @@ env:
 jobs:
   validate-inputs:
     name: validate-inputs
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       source_sha: ${{ steps.source.outputs.source_sha }}
       source_tree: ${{ steps.source.outputs.source_tree }}
@@ -141,7 +141,7 @@ jobs:
     needs: validate-inputs
     if: ${{ needs.validate-inputs.outputs.recovery_run_id == '' }}
     name: loader package
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -202,7 +202,7 @@ jobs:
     needs: validate-inputs
     if: ${{ needs.validate-inputs.outputs.recovery_run_id == '' }}
     name: Node WASM package
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     defaults:
       run:
         shell: bash
@@ -312,31 +312,31 @@ jobs:
       matrix:
         include:
           - target: darwin-arm64
-            runner: macos-15
+            runner: macos-26
             rust_target: aarch64-apple-darwin
           - target: darwin-x64
-            runner: macos-15-intel
+            runner: macos-26-intel
             rust_target: x86_64-apple-darwin
           - target: linux-x64-gnu
-            runner: ubuntu-24.04
+            runner: ubuntu-26.04
             rust_target: x86_64-unknown-linux-gnu
             docker_platform: linux/amd64
             libc: glibc
             consumer_image: node:22.0.0-bullseye
           - target: linux-x64-musl
-            runner: ubuntu-24.04
+            runner: ubuntu-26.04
             rust_target: x86_64-unknown-linux-musl
             docker_platform: linux/amd64
             libc: musl
             consumer_image: node:22.0.0-alpine3.19
           - target: linux-arm64-gnu
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
             rust_target: aarch64-unknown-linux-gnu
             docker_platform: linux/arm64
             libc: glibc
             consumer_image: node:22.0.0-bullseye
           - target: linux-arm64-musl
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
             rust_target: aarch64-unknown-linux-musl
             docker_platform: linux/arm64
             libc: musl
@@ -566,7 +566,7 @@ jobs:
       - platform
     if: ${{ needs.validate-inputs.outputs.recovery_run_id == '' }}
     name: verified package group
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -614,7 +614,7 @@ jobs:
       - package-group
     if: ${{ always() && inputs.publish_to_npm && (needs.package-group.result == 'success' || needs.validate-inputs.outputs.recovery_run_id != '') }}
     name: publish npm package group
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: npm
     permissions:
       actions: read

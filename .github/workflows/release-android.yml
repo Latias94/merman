@@ -35,7 +35,7 @@ concurrency:
 jobs:
   validate-inputs:
     name: validate-inputs
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       source_ref: ${{ steps.release.outputs.source_ref }}
       source_sha: ${{ steps.source.outputs.source_sha }}
@@ -123,7 +123,7 @@ jobs:
 
   build:
     needs: validate-inputs
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
@@ -274,7 +274,7 @@ jobs:
   central-bundle:
     if: ${{ inputs.prepare_central_bundle }}
     needs: [validate-inputs, build]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: maven-central
     permissions:
       contents: read
@@ -365,7 +365,7 @@ jobs:
   upload-release:
     if: ${{ !cancelled() && inputs.publish && needs.validate-inputs.result == 'success' && needs.build.result == 'success' && ((!inputs.prepare_central_bundle && needs.central-bundle.result == 'skipped') || (inputs.prepare_central_bundle && needs.central-bundle.result == 'success')) }}
     needs: [validate-inputs, build, central-bundle]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: github-release
     permissions:
       contents: write

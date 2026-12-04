@@ -26,7 +26,7 @@ permissions:
 jobs:
   validate-inputs:
     name: validate-inputs
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       source_ref: ${{ steps.release.outputs.source_ref }}
       source_sha: ${{ steps.source.outputs.source_sha }}
@@ -131,7 +131,7 @@ jobs:
       - build
     # Publication stays in this dispatch owner; the reusable builder is read-only.
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish && github.workflow_ref == format('{0}/.github/workflows/release-python.yml@{1}', github.repository, github.ref) }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: github-release
     permissions:
       contents: write
@@ -194,7 +194,7 @@ jobs:
       - build
       - github-release
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish && inputs.publish_to_pypi && github.workflow_ref == format('{0}/.github/workflows/release-python.yml@{1}', github.repository, github.ref) }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: pypi
     permissions:
       contents: read

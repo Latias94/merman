@@ -1118,8 +1118,8 @@ jobs:
         for target, runner in (
             ("x86_64-unknown-linux-gnu", "ubuntu-24.04"),
             ("aarch64-unknown-linux-gnu", "ubuntu-24.04-arm"),
-            ("x86_64-apple-darwin", "macos-15-intel"),
-            ("aarch64-apple-darwin", "macos-15"),
+            ("x86_64-apple-darwin", "macos-26-intel"),
+            ("aarch64-apple-darwin", "macos-26"),
         ):
             self.assertIn(f"- target: {target}\n            runner: {runner}", native)
         self.assertIn("runs-on: ${{ matrix.runner }}", native)
@@ -1786,8 +1786,8 @@ jobs:
                     r"target: (linux-arm64-(?:gnu|musl))\n            runner: (\S+)", build,
                 )
                 self.assertEqual(sorted(arm), [
-                    ("linux-arm64-gnu", "ubuntu-24.04-arm"),
-                    ("linux-arm64-musl", "ubuntu-24.04-arm"),
+                    ("linux-arm64-gnu", "ubuntu-26.04-arm"),
+                    ("linux-arm64-musl", "ubuntu-26.04-arm"),
                 ])
                 self.assertIn('--platform "$DOCKER_PLATFORM"', build)
                 self.assertIn("/source/platforms/node/scripts/install-root-package.py", build)

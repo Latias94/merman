@@ -802,6 +802,8 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
     def test_no_deprecated_runner_labels_remain_in_workflows(self) -> None:
         deprecated = (
             "macos-14",
+            "macos-15",
+            "macos-15-intel",
             "ubuntu-22.04",
             "ubuntu-22.04-arm",
             "windows-2025-vs2026",
@@ -813,7 +815,7 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
                 with self.subTest(workflow=path.name, label=label):
                     self.assertNotIn(label, text)
         actionlint_cfg = (ROOT / ".github/actionlint.yaml").read_text(encoding="utf-8")
-        for label in ("macos-26", "ubuntu-26.04", "ubuntu-26.04-arm"):
+        for label in ("macos-26", "macos-26-intel", "ubuntu-26.04", "ubuntu-26.04-arm"):
             self.assertIn(f"- {label}", actionlint_cfg)
 
 

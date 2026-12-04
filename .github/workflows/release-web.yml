@@ -31,7 +31,7 @@ env:
 jobs:
   validate-inputs:
     name: validate-inputs
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       source_ref: ${{ steps.release.outputs.source_ref }}
       release_tag: ${{ steps.release.outputs.release_tag }}
@@ -102,7 +102,7 @@ jobs:
   build:
     needs: validate-inputs
     if: ${{ needs.validate-inputs.outputs.recovery_run_id == '' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       source_sha: ${{ steps.source.outputs.source_sha }}
     permissions:
@@ -218,7 +218,7 @@ jobs:
       - validate-inputs
       - build
     if: ${{ always() && inputs.publish_to_npm && (needs.build.result == 'success' || needs.validate-inputs.outputs.recovery_run_id != '') }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: npm
     permissions:
       actions: read

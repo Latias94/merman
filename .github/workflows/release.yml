@@ -58,7 +58,7 @@ on:
 
 jobs:
   validate-inputs:
-    runs-on: "ubuntu-24.04"
+    runs-on: "ubuntu-26.04"
     outputs:
       recovery_sha: ${{ steps.release.outputs.recovery_sha }}
       release_source: ${{ steps.release.outputs.release_source }}
@@ -118,7 +118,7 @@ jobs:
   # Run 'dist plan' (or host) to determine what tasks we need to do
   plan:
     needs: validate-inputs
-    runs-on: "ubuntu-24.04"
+    runs-on: "ubuntu-26.04"
     outputs:
       val: ${{ steps.plan.outputs.manifest }}
       tag: ${{ needs.validate-inputs.outputs.release_tag }}
@@ -330,7 +330,7 @@ jobs:
     needs:
       - plan
       - build-local-artifacts
-    runs-on: "ubuntu-24.04"
+    runs-on: "ubuntu-26.04"
     permissions:
       contents: read
     env:
@@ -455,19 +455,19 @@ jobs:
           - package: merman-cli
             verifier: scripts/verify_cli_release_archive.py
             target: aarch64-apple-darwin
-            runner: macos-15
+            runner: macos-26
           - package: merman-lsp
             verifier: scripts/verify_lsp_release_archive.py
             target: aarch64-apple-darwin
-            runner: macos-15
+            runner: macos-26
           - package: merman-cli
             verifier: scripts/verify_cli_release_archive.py
             target: x86_64-apple-darwin
-            runner: macos-15-intel
+            runner: macos-26-intel
           - package: merman-lsp
             verifier: scripts/verify_lsp_release_archive.py
             target: x86_64-apple-darwin
-            runner: macos-15-intel
+            runner: macos-26-intel
           - package: merman-cli
             verifier: scripts/verify_cli_release_archive.py
             target: aarch64-unknown-linux-gnu
@@ -542,7 +542,7 @@ jobs:
       - verify-release-archives
       - verify-release-archives-native
     if: ${{ always() }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
@@ -582,7 +582,7 @@ jobs:
       - plan
       - release-verification-gate
     if: ${{ always() && needs.plan.result == 'success' && needs.release-verification-gate.result == 'success' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: github-release
     permissions:
       contents: read
@@ -640,7 +640,7 @@ jobs:
     environment: github-release
     permissions:
       contents: write
-    runs-on: "ubuntu-24.04"
+    runs-on: "ubuntu-26.04"
     steps:
       - name: Checkout verified release source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

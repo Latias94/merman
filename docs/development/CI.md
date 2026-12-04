@@ -4,16 +4,18 @@ Merman separates pull-request feedback, scheduled maintenance, and release evide
 in the earliest layer that can justify its cost, but it should not be repeated in every later job
 unless that job produces an independently releasable artifact.
 
-Ordinary Linux CI uses the explicit `ubuntu-26.04` and `ubuntu-26.04-arm` labels, which
-[became generally available in September 2026](https://github.com/actions/runner-images/issues/14747),
-ordinary Windows CI uses `windows-2025` (following the December 2026 deprecation of
-`windows-2025-vs2026`), and ordinary macOS Apple Silicon CI uses `macos-26`.
-Pinning explicit OS versions keeps runner upgrades intentional. Native GNU artifact builders retain
-their declared compatibility baseline (`ubuntu-24.04` and `ubuntu-24.04-arm`, glibc 2.39, after the
-Ubuntu 22.04 runner deprecation). Release and performance workflows keep their existing qualified
-environments; their macOS migration is separate from ordinary CI.
-Actionlint's native label configuration admits `macos-26`, `ubuntu-26.04`, and `ubuntu-26.04-arm`
-until its built-in runner list includes them.
+Ordinary Linux CI and non-glibc-bound release orchestrators, validators, WASM, Android, and
+containerized builds use the explicit `ubuntu-26.04` and `ubuntu-26.04-arm` labels, which
+[became generally available in September 2026](https://github.com/actions/runner-images/issues/14747).
+Windows CI and release jobs use `windows-2025` (following the December 2026 deprecation of
+`windows-2025-vs2026`), macOS Apple Silicon CI and release jobs use `macos-26`, and Intel macOS
+native-execution jobs use `macos-26-intel`.
+Pinning explicit OS versions keeps runner upgrades intentional. Native GNU Linux artifact builders
+retain their declared compatibility baseline (`ubuntu-24.04` and `ubuntu-24.04-arm`, glibc 2.39,
+after the Ubuntu 22.04 runner deprecation), and `performance.yml` retains `ubuntu-24.04` for
+benchmark baseline continuity.
+Actionlint's native label configuration admits `macos-26`, `macos-26-intel`, `ubuntu-26.04`, and
+`ubuntu-26.04-arm` until its built-in runner list includes them.
 
 ## Rust Toolchains
 

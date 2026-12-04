@@ -34,7 +34,7 @@ concurrency:
 jobs:
   validate-inputs:
     name: validate-inputs
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       source_ref: ${{ steps.release.outputs.source_ref }}
       source_sha: ${{ steps.source.outputs.source_sha }}
@@ -119,7 +119,7 @@ jobs:
 
   build:
     needs: validate-inputs
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 180
     permissions:
       contents: read
@@ -322,7 +322,7 @@ jobs:
   qualify-remote:
     if: ${{ !cancelled() && needs.build.result == 'success' && (!inputs.publish || needs.upload-release.result == 'success') && (inputs.remote_package_url != '' || inputs.remote_package_revision != '') }}
     needs: [validate-inputs, build, upload-release]
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 45
     permissions:
       contents: read
@@ -361,7 +361,7 @@ jobs:
   upload-release:
     if: ${{ inputs.publish }}
     needs: [validate-inputs, build]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: github-release
     permissions:
       contents: write

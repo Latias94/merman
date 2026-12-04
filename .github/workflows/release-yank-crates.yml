@@ -24,7 +24,7 @@ env:
 
 jobs:
   validate-inputs:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       packages: ${{ steps.packages.outputs.packages }}
       source_sha: ${{ steps.source.outputs.source_sha }}
@@ -106,7 +106,7 @@ jobs:
 
   yank:
     needs: validate-inputs
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: crates.io
     steps:
       - uses: actions/checkout@v7.0.1

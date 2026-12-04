@@ -34,7 +34,7 @@ env:
 
 jobs:
   validate-inputs:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     outputs:
@@ -105,10 +105,10 @@ jobs:
         platform:
           - {kind: native, target: x86_64-unknown-linux-gnu, runner: ubuntu-24.04}
           - {kind: native, target: aarch64-unknown-linux-gnu, runner: ubuntu-24.04-arm}
-          - {kind: native, target: aarch64-apple-darwin, runner: macos-15}
-          - {kind: native, target: x86_64-apple-darwin, runner: macos-15-intel}
+          - {kind: native, target: aarch64-apple-darwin, runner: macos-26}
+          - {kind: native, target: x86_64-apple-darwin, runner: macos-26-intel}
           - {kind: native, target: x86_64-pc-windows-msvc, runner: windows-2025}
-          - {kind: wasi, target: wasm32-wasip1, runner: ubuntu-24.04}
+          - {kind: wasi, target: wasm32-wasip1, runner: ubuntu-26.04}
     env:
       SDK_PROFILE: sdk-${{ matrix.platform.kind }}-${{ matrix.flavor }}
       SDK_TARGET: ${{ matrix.platform.target }}
@@ -187,7 +187,7 @@ jobs:
   cli-reference:
     name: Build the existing release CLI for SDK comparison
     needs: validate-inputs
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     permissions:
       contents: read
@@ -228,7 +228,7 @@ jobs:
   native-wasi-parity:
     name: native/WASI/CLI output parity (${{ matrix.flavor }})
     needs: [validate-inputs, package, cli-reference]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     permissions:
       contents: read

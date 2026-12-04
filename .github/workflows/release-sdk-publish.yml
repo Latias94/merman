@@ -20,7 +20,7 @@ env:
 
 jobs:
   validate-inputs:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
       actions: read
@@ -72,7 +72,7 @@ jobs:
 
   publish:
     needs: validate-inputs
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: github-release
     permissions:
       contents: write

@@ -29,7 +29,7 @@ env:
 jobs:
   validate-inputs:
     name: validate-inputs
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       source_ref: ${{ steps.release.outputs.source_ref }}
       release_tag: ${{ steps.release.outputs.release_tag }}
@@ -91,7 +91,7 @@ jobs:
 
   preflight:
     needs: validate-inputs
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       actions: read
       contents: read
@@ -202,7 +202,7 @@ jobs:
   web-owner-preflight:
     name: web-owner-preflight
     needs: preflight
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     steps:
@@ -261,7 +261,7 @@ jobs:
   typst-owner-preflight:
     name: typst-owner-preflight
     needs: preflight
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     permissions:
       contents: read
     env:
@@ -334,7 +334,7 @@ jobs:
 
   publish:
     needs: [validate-inputs, preflight, web-owner-preflight, typst-owner-preflight]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: crates.io
     permissions:
       actions: read

@@ -28,7 +28,7 @@ permissions:
 
 jobs:
   validate-inputs:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     outputs:
       npm_dist_tag: ${{ steps.release.outputs.npm_dist_tag }}
       release_tag: ${{ steps.release.outputs.release_tag }}
@@ -122,7 +122,7 @@ jobs:
 
   verify:
     needs: validate-inputs
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7.0.1
@@ -256,9 +256,9 @@ jobs:
       matrix:
         include:
           - target: darwin-arm64
-            runner: macos-15
+            runner: macos-26
           - target: darwin-x64
-            runner: macos-15-intel
+            runner: macos-26-intel
           - target: linux-x64
             runner: ubuntu-24.04
           - target: win32-x64
@@ -300,7 +300,7 @@ jobs:
 
   assemble:
     needs: [validate-inputs, verify, prebuild]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -372,7 +372,7 @@ jobs:
 
   attest:
     needs: [validate-inputs, assemble]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: github-release
     permissions:
       contents: read
@@ -393,7 +393,7 @@ jobs:
   publish-crates:
     needs: [validate-inputs, assemble, attest]
     if: ${{ inputs.publish }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: crates.io
     permissions:
       contents: read
@@ -536,7 +536,7 @@ jobs:
   publish-npm:
     needs: [validate-inputs, assemble, attest]
     if: ${{ inputs.publish }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: npm
     permissions:
       contents: read
@@ -656,7 +656,7 @@ jobs:
   publish-github:
     needs: [validate-inputs, assemble, attest, publish-crates, publish-npm]
     if: ${{ inputs.publish && inputs.publish_github_release }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     environment: github-release
     permissions:
       contents: write
