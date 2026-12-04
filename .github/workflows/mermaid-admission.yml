@@ -51,7 +51,9 @@ jobs:
           tool: wasm-tools@1.263.0
 
       - name: Install wasm-pack
-        run: cargo install wasm-pack --version 0.15.1 --locked
+        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        with:
+          tool: wasm-pack@0.15.1
 
       - name: Install admission dependencies without lifecycle scripts
         run: |
