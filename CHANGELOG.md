@@ -45,13 +45,13 @@ Use `merman-cli theme list`, `theme export`, and `theme check` (extensionless th
 
 **Why this changed.** In `0.11.0`, official Windows archives switched to DirectWrite on-demand font lookup, while macOS and Linux archives still defaulted to `bounded` discovery. On every CLI run, `bounded` scanned and hashed candidate font directories across the machine — cost grew with the number of installed fonts, and large system font libraries or multi-face CJK `.ttc` collections could exhaust the font-data budget.
 
-**How it works now.** Official macOS and Linux archives — and default `cargo install merman-cli` builds — now default to **Core Text** and **Fontconfig** for native PNG, JPEG, and PDF exports, completing on-demand desktop font support alongside Windows. Instead of scanning the entire font directory, Merman asks the OS only for the font faces a diagram requests and extracts only the selected face rather than copying whole `.ttc` collections (repairing mixed Latin/CJK/rare-Han exports under the unchanged 64 MiB limit). On Linux, automatic selection falls back to `bounded` if `libfontconfig.so.1` is absent, while respecting an intentionally empty Fontconfig configuration, and native font error messages and hints are unified across providers. Pass `--font-system bounded` for the previous provider or `--font-file` to pin exact fonts for reproducible CI builds. Native text measurement and PNG/JPEG/PDF export also share Merman's unified `usvg`/`resvg 0.50` pipeline, carrying platform-selected faces, variation axes, and Thai/Lao shaping decompositions end-to-end.
+**How it works now.** Official macOS and Linux archives — and default `cargo install merman-cli` builds — now default to **Core Text** and **Fontconfig** for native PNG, JPEG, and PDF exports, completing on-demand desktop font support alongside Windows. Instead of scanning the entire font directory, Merman asks the OS only for the font faces a diagram requests and extracts only the selected face rather than copying whole `.ttc` collections (repairing mixed Latin/CJK/rare-Han exports under the unchanged 64 MiB limit). On Linux, automatic selection falls back to `bounded` if `libfontconfig.so.1` is absent, while respecting an intentionally empty Fontconfig configuration, and native font error messages and hints are unified across providers. Pass `--font-system bounded` for the previous provider or `--font-file` to pin exact fonts for reproducible CI builds. Native text measurement and PNG/JPEG/PDF export — including `--font-measurement deterministic` painting and Rust exports without an explicit `NativeFontContext` when `experimental-system-font-query` is enabled — also share Merman's unified `usvg`/`resvg 0.50` pipeline, carrying platform-selected faces, variation axes, and Thai/Lao shaping decompositions end-to-end.
 
 Observed host behavior against the previous `bounded` path (exact figures depend on each machine's installed font library):
-- **macOS (Apple M4, full system font library):** exporting a tiny Flowchart PNG dropped from `397.74 ms` to `17.83 ms` (byte-identical PNG), and peak process memory on the Latin PNG diagnostic dropped from `456.83 MiB` to `32.45 MiB` RSS. [Native-font checkpoint](docs/performance/native_font_runtime_2026-11-22.md)
+- **macOS (Apple M4 Pro, full system font library):** see [CLI exports and font modes](#3-comparing-cli-exports-and-font-modes-with-mmdc) below for the full same-host `0.11.0` vs. `0.12.0` vs. `mmdc` PNG/SVG latency and peak RSS matrix across Latin and CJK diagrams ([full CLI/font report](docs/performance/2026-12-04-cli-exports-and-fonts.md)).
 - **Linux (Ubuntu 22.04 ARM64, 11 installed font files, Fontconfig 2.13.1):** rendering a generic `sans-serif` PNG opened `2` unique font files instead of `9` (`10.6 ms` fresh CLI PNG), and unassigned-character fallback (`U+0378`) read `757 KB` instead of `32.05 MB` by skipping non-covering fallback font snapshots. [Platform font checkpoint](docs/performance/platform_font_query_2026-11-22.md#linux-file-access)
 
-[CLI font guide](crates/merman-cli/README.md#explicit-fonts), [#347](https://github.com/Latias94/merman/pull/347), [#350](https://github.com/Latias94/merman/pull/350), [#351](https://github.com/Latias94/merman/pull/351), [#357](https://github.com/Latias94/merman/pull/357), [#364](https://github.com/Latias94/merman/pull/364), [#463](https://github.com/Latias94/merman/pull/463), [#470](https://github.com/Latias94/merman/pull/470)
+[CLI font guide](crates/merman-cli/README.md#explicit-fonts), [#347](https://github.com/Latias94/merman/pull/347), [#350](https://github.com/Latias94/merman/pull/350), [#351](https://github.com/Latias94/merman/pull/351), [#357](https://github.com/Latias94/merman/pull/357), [#364](https://github.com/Latias94/merman/pull/364), [#463](https://github.com/Latias94/merman/pull/463), [#470](https://github.com/Latias94/merman/pull/470), [#551](https://github.com/Latias94/merman/pull/551)
 
 ### Mermaid 12.4.1 alignment and opt-in Grid / Layered layouts
 
@@ -70,7 +70,7 @@ Merman advances its upstream compatibility baseline from Mermaid `12.3.0` to **M
 **What changed.**
 - **Font-independent outlined SVGs & HTML label overflow:** `--svg-outlines` (across CLI `render`, `batch`, and `mmdc`), `svg.outlines: true` (in native artifacts compiled with `outlined-svg`), and `Renderer::render_outlined_svg` convert vector glyphs into `<path>` outlines and color emoji into embedded bitmap data URLs so diagrams render identically without installed fonts — trading text selectability for portability. Included in official `merman-cli` releases and native C SDK archives (`sdk-native-*`, using system/explicit or memory fonts at render time); prebuilt browser WASM, Node, Flutter, Python, Android, Apple, and WASI packages omit `outlined-svg` by default. ER, Class, State, and Usecase HTML labels also allow clean overflow across every layout backend to avoid clipped fallback glyphs. [#533](https://github.com/Latias94/merman/pull/533), [#521](https://github.com/Latias94/merman/issues/521)
 - **Versioned `DrawList v1` scene export (5 families today, expanding progressively):** Export structured, owned draw lists (`schemaVersion: 1`, with optional marker expansion via `--draw-list-expand-markers` / `draw_list.expand_markers`) out of the box in official CLI releases, native C SDK archives (`sdk-native-*`, C ABI v4 op `20`), and all six platform SDKs (Web, Node, Flutter, Python, Android, Apple), plus opt-in Rust (`draw-list` feature: `render_draw_list` / `render_draw_list_json`) and a runnable zero-SVG HTML5 Canvas 2D consumer example (`platforms/web/examples/draw-list-canvas.mjs`); WASI SDK archives omit `draw-list`.
-  - *Current coverage:* **Flowchart** (58 crisp shapes, including double-quoted string labels; classic look, `htmlLabels: false`, and Dagre/ELK/Shoal backends), **Sequence** (classic look, `theme: default`, frames, notes, and `autonumber`), **Class**, **State**, and **ER**, with native math vectors currently supported in Flowchart and Sequence.
+  - *Current coverage:* **Flowchart** (58 crisp shapes, including double-quoted string labels; classic look, `htmlLabels: false`, and supported curves on Dagre `linear`, Shoal `linear`/`basis`/`rounded`, and ELK `rounded` with `elk.lineHops: false`), **Sequence** (classic look, `theme: default`, frames, notes, and `autonumber`), **Class**, **State**, and **ER**, with native math vectors currently supported in Flowchart and Sequence.
   - *Boundaries and roadmap:* Unsupported diagram families, hand-drawn/Neo looks, HTML/Markdown labels, authored CSS, blurred elevations, and textured canvases fail closed with an explicit error rather than silently dropping visuals; support will expand incrementally to additional diagram families and richer constructs in future releases on the `schemaVersion: 1` foundation. [#479](https://github.com/Latias94/merman/pull/479), [#484](https://github.com/Latias94/merman/pull/484), [#539](https://github.com/Latias94/merman/pull/539), [#540](https://github.com/Latias94/merman/pull/540), [#546](https://github.com/Latias94/merman/pull/546)
 - **Prepared-math preservation & opt-in native fallback:** Custom SVG postprocessors are checked after every mutating pass with pinpoint diagnostics if math markup is damaged; when a formula cannot be projected natively, the default remains `strict` (fail closed), or hosts can opt into `--native-math-fallback` / `svg.native_math_fallback` (`source-text` to render readable text, or `drop` to omit unavailable formulas). [#534](https://github.com/Latias94/merman/pull/534), [#485](https://github.com/Latias94/merman/issues/485)
 
@@ -84,7 +84,7 @@ merman-cli render math.mmd -f png --native-math-fallback source-text -o math.png
 
 ### Benchmarks and performance
 
-This cycle adds Merman's public cross-renderer benchmark suite ([Renderer benchmark results](docs/performance/reports/README.md), [#352](https://github.com/Latias94/merman/pull/352), [#360](https://github.com/Latias94/merman/pull/360), [#363](https://github.com/Latias94/merman/pull/363), [#401](https://github.com/Latias94/merman/pull/401), [#536](https://github.com/Latias94/merman/pull/536)). Every table below states the exact host, build, and workload rather than universal multipliers.
+This cycle adds Merman's public cross-renderer benchmark suite ([Renderer benchmark results](docs/performance/reports/README.md), [#352](https://github.com/Latias94/merman/pull/352), [#360](https://github.com/Latias94/merman/pull/360), [#363](https://github.com/Latias94/merman/pull/363), [#401](https://github.com/Latias94/merman/pull/401), [#536](https://github.com/Latias94/merman/pull/536), [#551](https://github.com/Latias94/merman/pull/551)). Every table below states the exact host, build, and workload rather than universal multipliers.
 
 #### 1. `0.11.0` (Dagre / ELK) vs. `0.12.0` (Dagre / ELK / Shoal)
 
@@ -104,31 +104,44 @@ Six of seven Dagre Flowcharts and all four previously completing ELK Flowcharts 
 
 #### 2. Comparing with Mermaid v13 and Pele
 
-The Apple M4 Pro Flowchart SVG medians below come from the paired [2026-12-04 report](docs/performance/2026-12-04-shoal.md#node-reference-renders-pele1130-and-mermaid1300-alpha3). Merman ran in native Rust (12 rotating fresh-process rounds, 2 warmups), and the reference workers ran Pele `1.13.0` and Mermaid `13.0.0-alpha.3` in Node `v26.11.0` (12 warm calls per worker):
+**Same-runtime Node-to-Node comparison (`Node v26.11.0`, Apple M4 Pro).** Published `@mermanjs/node 0.11.0`, `0.12.0` `@mermanjs/node` (Dagre, ELK, and Shoal via the production `directSvg` N-API fast path), Pele `1.13.0`, and Mermaid `13.0.0-alpha.3` all ran inside identical rotating Node worker processes (8 workers per product, 2 warmups + 12 measured calls per scenario; [full report](docs/performance/2026-12-04-parity-and-node-comparison.md#same-runtime-node-to-node-comparison-node-v26110)):
 
-| Flowchart | Merman Shoal (native Rust) | Pele `1.13.0` (Node) | Mermaid `v13` (Node) |
-| --- | ---: | ---: | ---: |
-| Two nodes (`small-svg`) | **`0.110 ms`** | `0.166 ms` | `0.250 ms` |
-| 12 nodes in 6 nested groups | **`0.451 ms`** | `0.973 ms` | `1.119 ms` |
-| 75 nodes with cycles | **`1.163 ms`** | `2.177 ms` | `2.647 ms` |
-| 100 nodes with cycles | **`1.551 ms`** | `2.343 ms` | `2.934 ms` |
-| 500-node chain | **`2.985 ms`** | `3.731 ms` | `4.486 ms` |
-| 500 nodes, fan-in | **`3.983 ms`** | `4.000 ms` | `6.509 ms` |
-| 500 nodes, fan-out | `4.023 ms` | **`3.612 ms`** | `6.251 ms` |
+| Workload (`Node v26.11.0`) | `@mermanjs/node 0.11.0` (ELK) | `0.12.0` Dagre | `0.12.0` ELK | `0.12.0` Shoal | Pele `1.13.0` | Mermaid `v13` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Two nodes (`small-svg`) | `0.095 ms` | **`0.077 ms`** | `0.084 ms` | `0.081 ms` | `0.145 ms` | `0.226 ms` |
+| 12 nodes, 6 nested groups | `0.676 ms` | `0.625 ms` | `0.513 ms` | **`0.365 ms`** | `1.026 ms` | `1.005 ms` |
+| 75 nodes with cycles (`scc-75`) | `11.197 ms` | `1.935 ms` | `3.190 ms` | **`1.127 ms`** | `1.689 ms` | `1.857 ms` |
+| 100 nodes with cycles (`scc-100`) | Budget limit | `2.546 ms` | `4.323 ms` | **`1.451 ms`** | `1.642 ms` | `2.074 ms` |
+| 500-node chain (`chain-500`) | `6.499 ms` | `3.594 ms` | `3.809 ms` | `3.008 ms` | **`2.401 ms`** | `3.941 ms` |
+| 500 nodes, fan-in (`fan-in-500`) | Budget limit | `3.829 ms` | `7.185 ms` | `3.847 ms` | **`2.083 ms`** | `4.488 ms` |
+| 500 nodes, fan-out (`fan-out-500`) | Budget limit | `3.812 ms` | `7.175 ms` | `3.832 ms` | **`1.873 ms`** | `4.172 ms` |
+| Sequence (`family-sequence`) | `0.049 ms` | `0.048 ms` | **`0.047 ms`** | `0.048 ms` | `0.054 ms` | `0.096 ms` |
 
-- **Node cold start (`init -> first SVG`) & memory** (Windows x64, released `0.11.0`, [full report](docs/performance/reports/2026-11-23-windows-x64.md#node-startup-and-peak-memory)): Merman N-API reached first SVG in `40.79 ms` vs. Mermaid v13's `280.75 ms` and Pele's `44.10 ms`, with lower worker peak RSS on cyclic `scc-75` (`68.53 MiB` vs. Pele `87.22 MiB` and Mermaid v13 `94.73 MiB`).
-- *Scope note:* The table above compares native Rust execution against Node workers on the same host; in warm Node-to-Node short-batch runs on `0.11.0`, Pele and Mermaid v13 remain faster on several scenarios — documented transparently in the [Windows x64 report](docs/performance/reports/2026-11-23-windows-x64.md).
+- **Node cold start (`init -> first SVG`) & peak RSS (Apple M4 Pro):** `0.12.0` `@mermanjs/node` Shoal reached first SVG in **`10.91 ms`** (`88.9 MiB` peak RSS) vs. Pele's `17.20 ms` (`163.5 MiB`) and Mermaid v13's `36.84 ms` (`171.7 MiB`). `0.12.0` Shoal beats Mermaid `v13` on **all 8** table scenarios (8 of 9 including `scc-100-edges-reverse`) and beats Pele on **5 of 8** (`small-svg`, `flowchart-nested-layout`, `scc-75`, `scc-100`, `family-sequence`) while cutting `0.11.0`'s `scc-75` time by `9.9x`. (For the earlier Windows x64 `0.11.0` Node/browser baseline, see the [2026-11-23 Windows report](docs/performance/reports/2026-11-23-windows-x64.md).)
+- **Why Mermaid v12 parity affects large-graph SVG speed & size:** Neither Pele `1.13.0` nor Mermaid `v13` emits Mermaid v12 `<foreignObject>` HTML label wrappers or Base64 `data-points` edge payloads, and Pele omits parts of Mermaid's config/theme surface. Merman's default `MermaidV12Parity` SVG preserves full v12 DOM parity and therefore writes **3.2x-21.3x more SVG bytes** (`32.4 KB` vs. Pele `1.5 KB` on `small-svg`; `820 KB` vs. Pele `248 KB` on `fan-out-500`), with stage attribution showing `svg_emit` accounts for `41%-57%` of 500-node render time while frontmatter/directive/config `preprocess` takes only `0.3%-2.6%` (`2.5-12.7 us`).
+- **Lean non-parity output in native Rust (`NativeCompact` & `DrawList`):** Opting into `SvgOutputProfile::NativeCompact` removes v12 `<foreignObject>`, Base64 `data-points`, and full Mermaid CSS, shrinking SVG size by **63%-96%** (`1,367 B` / `0.089 ms` on `small-svg`, `12,970 B` on `flowchart-nested-layout`, `246.8 KB` on `chain-500`, `303.3 KB` on `fan-out-500` — smaller than Mermaid `v13` on 6 of 8 Flowcharts). Stopping at `DrawList` (no XML serialization) completes in **`0.081 ms`** (`small-svg`), **`0.381 ms`** (`flowchart-nested-layout`), **`1.064 ms`** (`scc-100`), **`2.250 ms`** (`chain-500`), and **`2.862 ms`** (`fan-out-500`). [Parity vs. compact breakdown](docs/performance/2026-12-04-parity-and-node-comparison.md#mermaid-v12-parity-overhead-vs-nativecompact-and-drawlist) | [Native Shoal report](docs/performance/2026-12-04-shoal.md)
 
-#### 3. Comparing CLI exports with `mmdc`
+#### 3. Comparing CLI exports and font modes with `mmdc`
 
-One fresh CLI process per diagram on Windows x64 (`merman-cli 0.11.0` vs. `mmdc 12.2.0`, 3 sequential batches; [full report](docs/performance/reports/2026-11-23-windows-x64.md#command-line-exports)). Because `merman-cli` compiles to a native binary and renders directly without launching headless Chromium, single-file exports finish in tens of milliseconds instead of seconds:
+One fresh CLI process per diagram on Apple M4 Pro (macOS `27.2.1`, full system font library, 9 alternating rounds with rotating mode order, 2 warmups; comparing official `merman-cli 0.11.0`, `0.12.0` `merman-cli` `dist` build, and `mmdc 12.2.0`; [full report](docs/performance/2026-12-04-cli-exports-and-fonts.md)). Comparing `0.11.0`'s macOS/Linux default (`bounded` directory scan) and `--font-measurement deterministic` alongside `0.12.0` `platform` Core Text shows both the on-demand font speedup and the gap against headless Chromium `mmdc`:
 
-| Export task | Merman CLI (`0.11.0`) | `mmdc` (`12.2.0`) |
-| --- | ---: | ---: |
-| Flowchart -> SVG | `77.77 ms` | `2,347.97 ms` |
-| Sequence -> SVG | `72.86 ms` | `1,934.28 ms` |
-| Flowchart -> PNG | `99.97 ms` | `2,457.30 ms` |
-| Sequence -> PNG | `87.89 ms` | `1,815.25 ms` |
+**PNG exports** (wall median / peak RSS):
+
+| Export task | `0.11.0` default (`bounded` + native) | `0.11.0` `--font-measurement deterministic` | `0.12.0` `--font-system bounded` | `0.12.0` default (`platform` + native) | `0.12.0` `--font-measurement deterministic` | `mmdc 12.2.0` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Flowchart -> PNG | `397.27 ms` / `458.8 MiB` | `45.68 ms` / `27.2 MiB` | `391.17 ms` / `456.1 MiB` | **`23.84 ms`** / `30.6 MiB` | **`23.68 ms`** / `30.4 MiB` | `572.52 ms` / `173.8 MiB` |
+| Sequence -> PNG | `406.69 ms` / `453.8 MiB` | `42.89 ms` / `23.4 MiB` | `400.47 ms` / `451.5 MiB` | **`22.05 ms`** / `27.6 MiB` | **`21.57 ms`** / `26.4 MiB` | `419.90 ms` / `130.2 MiB` |
+| CJK Flowchart -> PNG | Budget limit (`412.30 ms`) | `63.11 ms` / `33.6 MiB` | `470.35 ms` / `455.7 MiB` | **`68.46 ms`** / `62.7 MiB` | **`65.73 ms`** / `62.3 MiB` | `607.48 ms` / `189.0 MiB` |
+
+**SVG exports** (wall median / peak RSS):
+
+| Export task | `0.11.0` default (`deterministic`) | `0.11.0` `--font-measurement native` (`bounded`) | `0.12.0` default (`deterministic`) | `0.12.0` `--font-measurement native` (`platform`) | `0.12.0` `--svg-outlines` (`platform`) | `mmdc 12.2.0` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Flowchart -> SVG | `13.36 ms` / `20.9 MiB` | `390.87 ms` / `454.0 MiB` | **`11.58 ms`** / `18.4 MiB` | `17.02 ms` / `27.0 MiB` | `19.74 ms` / `28.8 MiB` | `537.29 ms` / `181.5 MiB` |
+| Sequence -> SVG | `12.91 ms` / `17.7 MiB` | `399.60 ms` / `450.8 MiB` | **`11.67 ms`** / `15.2 MiB` | `17.94 ms` / `24.9 MiB` | `18.68 ms` / `26.3 MiB` | `387.95 ms` / `139.3 MiB` |
+| CJK Flowchart -> SVG | `13.87 ms` / `22.7 MiB` | Budget limit (`407.72 ms`) | **`12.78 ms`** / `19.9 MiB` | `30.14 ms` / `57.0 MiB` | `35.84 ms` / `58.6 MiB` | `565.94 ms` / `191.2 MiB` |
+
+- On macOS, switching default PNG discovery from `bounded` to Core Text `platform` cut Flowchart and Sequence PNG exports by **`16.7x-18.4x`** (`397-407 ms` -> `22.1-23.8 ms`) and peak memory by **`15x-16x`** (`454-459 MiB` -> `27.6-30.6 MiB`), making native-measured PNG **nearly 2x faster than `0.11.0 --font-measurement deterministic`** and **`19x-24x` faster than `mmdc`** while recovering mixed Latin/CJK PNG and native-SVG exports that failed `0.11.0`'s bounded font budget. (For the earlier Windows x64 `0.11.0` DirectWrite vs. `mmdc` baseline — `72.9-100.0 ms` vs. `1,815-2,457 ms` — see the [2026-11-23 Windows report](docs/performance/reports/2026-11-23-windows-x64.md#command-line-exports).)
 
 Key structural optimizations behind these numbers (all verified for byte-identical SVG output across the regression corpus):
 
