@@ -400,6 +400,12 @@ pub(super) fn sweep_curve(
     contour_departure: bool,
     scale: f64,
 ) -> CubicBez {
+    #[cfg(feature = "layout-shoal")]
+    if !contour_departure {
+        let [a, b, c, d] =
+            merman_layout_shoal::sweep_controls(shoal_point(from), end, scale).map(kurbo_point);
+        return CubicBez::new(a, b, c, d);
+    }
     let to = position(end);
     let delta = to - from;
     let (run, across) = match end.axis {
@@ -419,6 +425,33 @@ pub(super) fn sweep_curve(
         Axis::Horizontal => (Vec2::new(length, across_handle), Vec2::new(length, 0.0)),
     };
     CubicBez::new(from, from + departure, to - arrival, to)
+}
+
+#[cfg(feature = "layout-shoal")]
+fn shoal_point(point: Point) -> merman_layout_shoal::Point {
+    merman_layout_shoal::Point {
+        x: point.x,
+        y: point.y,
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+fn kurbo_point(point: merman_layout_shoal::Point) -> Point {
+    Point::new(point.x, point.y)
+}
+
+#[cfg(feature = "layout-shoal")]
+fn crossbar_turns(crossbar: &merman_layout_shoal::RoundedCrossbar, scale: f64) -> [CubicBez; 2] {
+    crossbar.corners(scale).map(|curve| {
+        let [a, b, c, d] = curve.map(kurbo_point);
+        CubicBez::new(a, b, c, d)
+    })
+}
+
+#[cfg(feature = "layout-shoal")]
+pub(super) fn centered_crossbar(from: Point, end: RoutePoint) -> Option<[CubicBez; 2]> {
+    let crossbar = merman_layout_shoal::RoundedCrossbar::new(shoal_point(from), end, 0.5)?;
+    Some(crossbar_turns(&crossbar, 1.0))
 }
 
 fn corner_curve(
@@ -448,10 +481,8 @@ pub(super) fn steep_offset(from: Point, end: RoutePoint) -> Option<(f64, f64)> {
         .then_some((run, across))
 }
 
-/// A cubic corridor certificate cannot cover an alternate crossbar. Layout bridges use this
-/// inexpensive preflight to retain obstacle queries when one could be substituted.
 #[cfg(any(test, feature = "resources"))]
-pub(super) fn may_use_rounded_crossbar(
+fn prepare_sweep_body(
     points: &[RoutePoint],
     sides: (Side, Side),
     markers: (Marker, Marker),
@@ -474,10 +505,59 @@ pub(super) fn may_use_rounded_crossbar(
         return Ok(false);
     }
     prepare_body(route, &mut scratch.body, (Some(&start), Some(&end)), work)?;
+    Ok(true)
+}
+
+#[cfg(any(test, feature = "resources"))]
+pub(super) fn may_use_rounded_crossbar(
+    points: &[RoutePoint],
+    sides: (Side, Side),
+    markers: (Marker, Marker),
+    scratch: &mut RoutePaintScratch,
+    work: RoutePaintWork<'_>,
+) -> Result<bool, RoutePaintError> {
+    if !prepare_sweep_body(points, sides, markers, scratch, work)? {
+        return Ok(false);
+    }
     Ok(scratch.body.windows(2).any(|pair| {
         pair[0].kind != KnotKind::ContourDeparture
             && steep_offset(position(pair[0]), pair[1]).is_some()
     }))
+}
+
+#[cfg(all(feature = "layout-shoal", feature = "resources"))]
+pub(super) fn centered_crossbar_is_certified(
+    points: &[RoutePoint],
+    sides: (Side, Side),
+    scratch: &RoutePaintScratch,
+    roundoff: f64,
+    work: RoutePaintWork<'_>,
+) -> Result<bool, RoutePaintError> {
+    use merman_layout_shoal::adjacent_sweep_leg;
+
+    work.debit(points.len())?;
+    work.debit(scratch.body.len())?;
+    let Some(Some([from, to])) = adjacent_sweep_leg(&scratch.body) else {
+        return Ok(false);
+    };
+    let normal = outward(sides.0);
+    let forward = position(to) - position(from);
+    if sides.0.axis() != to.axis
+        || normal != -outward(sides.1)
+        || forward.dot(normal) <= 0.0
+        || !matches!(adjacent_sweep_leg(points), Some(Some(_)))
+    {
+        return Ok(false);
+    }
+    let Some((run, across)) = steep_offset(position(from), to) else {
+        return Ok(false);
+    };
+    let across = across.abs();
+    let run = run.abs();
+    Ok(across - 48.0 > roundoff
+        && 960.0 - across > roundoff
+        && run - 2.0 * MIN_CROSSBAR_ARM > roundoff
+        && steep_sweep_run_limit(across) - run > roundoff)
 }
 
 pub(super) fn steep_crossbar(
@@ -490,6 +570,9 @@ pub(super) fn steep_crossbar(
     let Some((run, span)) = steep_offset(from, end) else {
         return Ok(None);
     };
+    #[cfg(feature = "layout-shoal")]
+    let _ = (run, span);
+    #[cfg(not(feature = "layout-shoal"))]
     let (u, v) = match end.axis {
         Axis::Vertical => (Vec2::new(0.0, run.signum()), Vec2::new(span.signum(), 0.0)),
         Axis::Horizontal => (Vec2::new(run.signum(), 0.0), Vec2::new(0.0, span.signum())),
@@ -503,9 +586,19 @@ pub(super) fn steep_crossbar(
         .filter(|label| label.is_finite() && label.width() > 0.0 && label.height() > 0.0)
         .filter(|&label| cubic_meets_label(sweep_curve(from, end, false, 1.0), label));
     for fraction in [0.5_f64, 0.35, 0.65] {
+        #[cfg(feature = "layout-shoal")]
+        let Some(crossbar) =
+            merman_layout_shoal::RoundedCrossbar::new(shoal_point(from), end, fraction)
+        else {
+            continue;
+        };
+        #[cfg(feature = "layout-shoal")]
+        let (arm, [first, last]) = (crossbar.arm, crossbar.apices.map(kurbo_point));
+        #[cfg(not(feature = "layout-shoal"))]
         let arm = (run.abs() * fraction.min(1.0 - fraction))
             .min(span.abs() / 2.0)
             .min(MAX_CORNER_ARM);
+        #[cfg(not(feature = "layout-shoal"))]
         let [first, last] = match end.axis {
             Axis::Vertical => [from, to].map(|p| Point::new(p.x, from.y + run * fraction)),
             Axis::Horizontal => [from, to].map(|p| Point::new(from.x + run * fraction, p.y)),
@@ -514,11 +607,16 @@ pub(super) fn steep_crossbar(
             continue;
         }
         let turns = |scale| {
-            let arm = arm * scale;
-            [
-                corner_curve(first, u, v, arm, arm, QUARTER_CIRCLE_HANDLE),
-                corner_curve(last, v, u, arm, arm, QUARTER_CIRCLE_HANDLE),
-            ]
+            #[cfg(feature = "layout-shoal")]
+            return crossbar_turns(&crossbar, scale);
+            #[cfg(not(feature = "layout-shoal"))]
+            {
+                let arm = arm * scale;
+                [
+                    corner_curve(first, u, v, arm, arm, QUARTER_CIRCLE_HANDLE),
+                    corner_curve(last, v, u, arm, arm, QUARTER_CIRCLE_HANDLE),
+                ]
+            }
         };
         let [full_a, full_b] = turns(1.0);
         guard.collect_candidates_multi(

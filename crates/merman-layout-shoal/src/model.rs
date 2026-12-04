@@ -196,6 +196,37 @@ pub fn sweep_handle_fraction(across: f64, along: f64) -> f64 {
     (4.0 / (1.15 * ratio + 6.4)).clamp(0.25, 0.46)
 }
 
+/// Control points of the ordinary axis-tangent sweep, in source-to-target order.
+#[doc(hidden)]
+pub fn sweep_controls(from: Point, to: RoutePoint, scale: f64) -> [Point; 4] {
+    let end = Point { x: to.x, y: to.y };
+    let delta = Point {
+        x: end.x - from.x,
+        y: end.y - from.y,
+    };
+    let (run, span) = match to.axis {
+        Axis::Vertical => (delta.y, delta.x),
+        Axis::Horizontal => (delta.x, delta.y),
+    };
+    let handle = run * sweep_handle_fraction(span, run) * scale;
+    let (x, y) = match to.axis {
+        Axis::Vertical => (0.0, handle),
+        Axis::Horizontal => (handle, 0.0),
+    };
+    [
+        from,
+        Point {
+            x: from.x + x,
+            y: from.y + y,
+        },
+        Point {
+            x: end.x - x,
+            y: end.y - y,
+        },
+        end,
+    ]
+}
+
 /// Minimum arm of either turn on a rounded crossbar.
 #[doc(hidden)]
 pub const MIN_CROSSBAR_ARM: f64 = 8.0;
@@ -209,6 +240,148 @@ pub fn steep_sweep_run_limit(across: f64) -> f64 {
         across / 1.6
     } else {
         0.0
+    }
+}
+
+/// Normal-mode marker ownership ignores the side, but not the endpoint or contact position.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub struct PortContact<E> {
+    /// Node or group owning the contact.
+    pub endpoint: E,
+    /// Exact coordinates with either sign of zero normalized.
+    pub coordinates: [u64; 2],
+}
+
+impl<E> PortContact<E> {
+    /// Key a contact in the obstacle inventory's coordinate space.
+    pub fn new(endpoint: E, x: f64, y: f64) -> Self {
+        Self {
+            endpoint,
+            coordinates: [x, y].map(|value| if value == 0.0 { 0 } else { value.to_bits() }),
+        }
+    }
+}
+
+/// Find the offset leg in a monotone rank corridor with straight approaches, if any.
+#[doc(hidden)]
+pub fn adjacent_sweep_leg(points: &[RoutePoint]) -> Option<Option<[RoutePoint; 2]>> {
+    let [first, .., last] = points else {
+        return None;
+    };
+    let axis = first.axis;
+    let axes = |point: RoutePoint| match axis {
+        Axis::Vertical => (point.y, point.x),
+        Axis::Horizontal => (point.x, point.y),
+    };
+    let direction = (axes(*last).0 - axes(*first).0).signum();
+    let mut offset = None;
+    for pair in points.windows(2) {
+        let [from, to] = [pair[0], pair[1]];
+        let ((a, x), (b, y)) = (axes(from), axes(to));
+        if from.axis != axis
+            || to.axis != axis
+            || from.kind == KnotKind::ContourDeparture
+            || to.kind == KnotKind::ContourDeparture
+            || ![a, b, x, y].into_iter().all(f64::is_finite)
+            || (b - a) * direction <= 0.0
+        {
+            return None;
+        }
+        if x != y && offset.replace([from, to]).is_some() {
+            return None;
+        }
+    }
+    Some(offset)
+}
+
+/// Rounded crossbar candidate for one marker-trimmed offset leg.
+#[doc(hidden)]
+pub struct RoundedCrossbar {
+    /// The two unrounded apices used to admit a candidate before smoothing.
+    pub apices: [Point; 2],
+    /// Maximum arm length at both turns.
+    pub arm: f64,
+    along: Point,
+    across: Point,
+}
+
+impl RoundedCrossbar {
+    /// Produce one of the painter's crossbar candidates, in its search order.
+    pub fn new(from: Point, to: RoutePoint, fraction: f64) -> Option<Self> {
+        let (run, span) = match to.axis {
+            Axis::Vertical => (to.y - from.y, to.x - from.x),
+            Axis::Horizontal => (to.x - from.x, to.y - from.y),
+        };
+        if run.abs() < 2.0 * MIN_CROSSBAR_ARM || run.abs() >= steep_sweep_run_limit(span) {
+            return None;
+        }
+        let arm = (run.abs() * fraction.min(1.0 - fraction))
+            .min(span.abs() / 2.0)
+            .min(24.0);
+        if arm < MIN_CROSSBAR_ARM {
+            return None;
+        }
+        let (apices, along, across) = match to.axis {
+            Axis::Vertical => (
+                [from.x, to.x].map(|x| Point {
+                    x,
+                    y: from.y + run * fraction,
+                }),
+                Point {
+                    x: 0.0,
+                    y: run.signum(),
+                },
+                Point {
+                    x: span.signum(),
+                    y: 0.0,
+                },
+            ),
+            Axis::Horizontal => (
+                [from.y, to.y].map(|y| Point {
+                    x: from.x + run * fraction,
+                    y,
+                }),
+                Point {
+                    x: run.signum(),
+                    y: 0.0,
+                },
+                Point {
+                    x: 0.0,
+                    y: span.signum(),
+                },
+            ),
+        };
+        Some(Self {
+            apices,
+            arm,
+            along,
+            across,
+        })
+    }
+
+    /// Controls of the two quarter-circle approximations, before SVG snapping.
+    pub fn corners(&self, scale: f64) -> [[Point; 4]; 2] {
+        let [first, last] = self.apices;
+        let arm = self.arm * scale;
+        let handle = 0.552_284_749_830_793_6 * arm;
+        let turn = |corner: Point, incoming: Point, outgoing: Point| {
+            let axis = |at, before, after| {
+                let start = at - before * arm;
+                let end = at + after * arm;
+                [start, start + before * handle, end - after * handle, end]
+            };
+            let xs = axis(corner.x, incoming.x, outgoing.x);
+            let ys = axis(corner.y, incoming.y, outgoing.y);
+            std::array::from_fn(|index| Point {
+                x: xs[index],
+                y: ys[index],
+            })
+        };
+        [
+            turn(first, self.along, self.across),
+            turn(last, self.across, self.along),
+        ]
     }
 }
 
@@ -769,8 +942,8 @@ pub struct EdgeGeometry {
     pub start_label_center: Option<Point>,
     /// Solved center of the target-end label, if [`EdgeSpec::end_label`] was supplied.
     pub end_label_center: Option<Point>,
-    /// Stroke radius certified clear for the canonical cubic in a flat rank corridor.
-    /// Zero asks the painter to check obstacles. Applies to unchanged box contacts.
+    /// Stroke radius certified clear for the solved sweep and its eligible centered crossbar.
+    /// Zero asks the painter to check obstacles. Applies to unchanged box contacts and runways.
     pub corridor_clearance: f64,
     pub(crate) shared_bus: bool,
     /// Whether this edge was temporarily reversed during acyclic ranking (knots remain in semantic order).

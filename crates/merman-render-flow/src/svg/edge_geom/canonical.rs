@@ -101,6 +101,71 @@ fn terminal_contacts(
     Some([(contacts[0], source_lead), (contacts[1], target_lead)])
 }
 
+fn unchanged_box_contact(
+    ctx: &FlowchartRenderCtx<'_>,
+    axis: &AxisRoutes,
+    endpoint: Endpoint,
+    side: Side,
+    solved: &merman_render_core::LayoutPoint,
+    contact: RoutePoint,
+) -> bool {
+    if (solved.x, solved.y) == (contact.x, contact.y) {
+        return true;
+    }
+    let Endpoint::Node(index) = endpoint else {
+        return false;
+    };
+    let Some((node, profile)) = ctx
+        .layout
+        .nodes
+        .get(index as usize)
+        .zip(axis.nodes.get(index as usize))
+    else {
+        return false;
+    };
+    let &contour::Outline::Box {
+        cx: 0.0,
+        cy: 0.0,
+        hw,
+        hh,
+        rx,
+        ry,
+    } = profile.outline()
+    else {
+        return false;
+    };
+    if hw != node.width / 2.0 || hh != node.height / 2.0 {
+        return false;
+    }
+    let (before, after, center, depth, lateral, half, corner) = match side {
+        Side::Top | Side::Bottom => (
+            solved.y,
+            contact.y,
+            node.y,
+            hh,
+            (solved.x - node.x).abs(),
+            hw,
+            rx,
+        ),
+        Side::Left | Side::Right => (
+            solved.x,
+            contact.x,
+            node.x,
+            hw,
+            (solved.y - node.y).abs(),
+            hh,
+            ry,
+        ),
+    };
+    let rounding = 8.0 * f64::EPSILON * center.abs().max(depth).max(1.0);
+    let flat = if rx == 0.0 || ry == 0.0 {
+        half
+    } else {
+        half - corner
+    };
+    lateral <= flat && (before - after).abs() <= rounding
+}
+
 fn native_label_footprint(ctx: &FlowchartRenderCtx<'_>, bounds: kurbo::Rect) -> kurbo::Rect {
     ctx.native.map_or(bounds, |native| {
         backplate_footprint(bounds, native.edge_label_backing_mode())
@@ -290,6 +355,7 @@ fn obstacles(
 struct CanonicalEdgePaint<'a> {
     route: route_paint::RoutePaintRequest<'a>,
     solved: FlowchartLayoutEdgeRef<'a>,
+    mode: RoutePaintMode,
 }
 
 fn prepare<'a>(
@@ -343,7 +409,6 @@ fn prepare<'a>(
         ..point
     };
     let last = points.len() - 1;
-    let box_contacts = (points[0], points[last]);
     let [(source, source_lead), (target, target_lead)] =
         terminal_contacts(ctx, axis, route, solved_points).ok_or_else(invalid)?;
     (points[0], points[last]) = (translate(source), translate(target));
@@ -371,15 +436,53 @@ fn prepare<'a>(
     let stroke_outset = ctx.edge_style_plan.stroke_outset_for(key)?;
     let sides = (source_lead, target_lead);
     let markers = ctx.marker_metrics(key, edge)?;
-    let clearance = if style == route_paint::RouteStyle::Curved
-        && let Some(outset) = stroke_outset
-        && route.corridor_clearance > outset
-        && (points[0], points[last]) == box_contacts
+    let projection_scale = [
+        ctx.tx, ctx.ty, origin_x, origin_y, source.x, source.y, target.x, target.y,
+    ]
+    .into_iter()
+    .map(f64::abs)
+    .fold(1.0, f64::max);
+    let roundoff = 1.01e-6 + 128.0 * f64::EPSILON * projection_scale;
+    let mut certified = None;
+    if style == route_paint::RouteStyle::Curved
+        && let Some(outset) = stroke_outset.filter(|outset| outset.is_finite() && *outset >= 0.0)
+        && outset >= 0.0
+        && route.corridor_clearance > outset + roundoff
+        && unchanged_box_contact(
+            ctx,
+            axis,
+            route.endpoints.0,
+            route.ports.0,
+            &solved_points[0],
+            source,
+        )
+        && unchanged_box_contact(
+            ctx,
+            axis,
+            route.endpoints.1,
+            route.ports.1,
+            &solved_points[last],
+            target,
+        )
         && stitches.is_empty()
         && route.corridor_clearance
-            > outset + painted_obstacle_bounds(ctx, work)?.clearance_outset(occurrence)
-        && !work.may_use_rounded_crossbar(points, sides, markers, scratch)?
+            > outset + roundoff + painted_obstacle_bounds(ctx, work)?.clearance_outset(occurrence)
     {
+        let crossbar = work.may_use_rounded_crossbar(points, sides, markers, scratch)?;
+        if !crossbar {
+            certified = Some(RoutePaintMode::CertifiedSweep);
+        }
+        #[cfg(feature = "layout-shoal")]
+        if crossbar
+            && ctx.layout.clusters.is_empty()
+            && ctx.swimlane_direction.is_none()
+            && solved.label().is_none()
+            && work.centered_crossbar_is_certified(points, sides, scratch, roundoff)?
+        {
+            certified = Some(RoutePaintMode::CertifiedCenteredCrossbar);
+        }
+    }
+    let clearance = if certified.is_some() {
         None
     } else {
         let contacts = if ctx.swimlane_direction.is_some() {
@@ -431,6 +534,7 @@ fn prepare<'a>(
             clearance,
         },
         solved,
+        mode: certified.unwrap_or(RoutePaintMode::Solved),
     }))
 }
 
@@ -479,7 +583,11 @@ fn paint_into_inner(
         request.ctx.work_meter,
         super::super::paint::edge_paint_phase(request.ctx),
     );
-    let Some(CanonicalEdgePaint { route, solved }) = prepare(
+    let Some(CanonicalEdgePaint {
+        route,
+        solved,
+        mode,
+    }) = prepare(
         request,
         axis,
         &mut scratch.canonical_points,
@@ -508,7 +616,7 @@ fn paint_into_inner(
     let bounds = route
         .paint_commands(
             &mut scratch.canonical_paint,
-            RoutePaintMode::Solved,
+            mode,
             &mut scratch.canonical_commands,
             |command, commands| {
                 paint.try_reserve(commands, 1)?;
@@ -710,7 +818,7 @@ pub(in crate::svg) fn paint_commands<T>(
         .route
         .paint_commands(
             &mut scratch.canonical_paint,
-            RoutePaintMode::Solved,
+            prepared.mode,
             commands,
             write,
             paint,
