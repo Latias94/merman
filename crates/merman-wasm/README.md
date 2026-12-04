@@ -51,6 +51,21 @@ callable rendering, analysis, ASCII, editor, or layout capabilities. Custom sour
 select `diagram-*` families independently; their family capability catalog reports actual parser
 availability, which does not imply local SVG or ASCII support.
 
+## Slim SVG source builds and render sessions
+
+For a Flowchart artifact, select `diagram-flowchart,native-compact,layout-shoal-flat` with
+`--no-default-features`. This recipe defaults to the flat Shoal backend for ungrouped graphs
+with natural width.
+Grouped graphs, swimlanes, grid solvers, and width fitting require the corresponding full Shoal
+features. For a Sequence artifact, select `diagram-sequence,native-compact`. Both recipes enable
+`svg-slim`, which leaves semantic JSON export opt-in. The `svg` feature includes semantic JSON.
+
+`new RenderSession(iconPacksJson?)` retains a binding engine and its default renderer. Call
+`warmup()` to initialize that renderer and its compiled layout defaults before the first request.
+`renderSvgCompact(source, diagramId?, layout?)` selects the compact SVG profile through typed
+options. The optional `layout` is a backend ID such as `shoal`. Unsupported profiles or backends
+return the standard structured binding error.
+
 ## Theme Presets And Editable JSON
 
 Call `themeCatalog()` to discover preset IDs, supported appearances, and swatches. SVG-capable

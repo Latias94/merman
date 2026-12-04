@@ -167,7 +167,7 @@ fn non_export_resource_limit_descriptors() -> Vec<BindingResourceLimitDescriptor
         .collect::<Vec<_>>();
     limits.push(BINDING_OPTIONS_JSON_LIMIT_DESCRIPTOR);
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     limits.extend(
         merman::svg::resource_limit_descriptors()
             .iter()
@@ -231,7 +231,7 @@ pub(crate) fn resource_profile_value(
         return Some(merman::model::resources::InputResourcePolicy::for_profile(profile).value(id));
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     if let Some(id @ merman::svg::ResourceLimitId::Render(_)) =
         merman::svg::ResourceLimitId::from_stable_id(stable_id)
     {
@@ -272,14 +272,14 @@ pub(crate) fn resource_profile_value_for_target(
 ) -> Option<Option<usize>> {
     let value = resource_profile_value(profile, stable_id)?;
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     if matches!(target, crate::TargetKey::Web)
         && stable_id == merman::svg::SVG_BACKEND_TREE_DEPTH_HARD_CAP_ID
     {
         return Some(Some(merman::svg::WASM_RESVG_TREE_DEPTH_HARD_CAP));
     }
 
-    #[cfg(not(feature = "svg"))]
+    #[cfg(not(feature = "svg-slim"))]
     let _ = target;
 
     Some(value)
@@ -311,7 +311,7 @@ pub(crate) fn resource_limit_owner(stable_id: &str) -> BindingResourceOwner {
         return BindingResourceOwner::Capability("ascii");
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     if matches!(
         merman::svg::ResourceLimitId::from_stable_id(stable_id),
         Some(merman::svg::ResourceLimitId::Render(_))
@@ -464,14 +464,14 @@ fn is_ascii_limit(stable_id: &str) -> bool {
 }
 
 fn is_render_limit(stable_id: &str) -> bool {
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     {
         matches!(
             merman::svg::ResourceLimitId::from_stable_id(stable_id),
             Some(merman::svg::ResourceLimitId::Render(_))
         )
     }
-    #[cfg(not(feature = "svg"))]
+    #[cfg(not(feature = "svg-slim"))]
     {
         let _ = stable_id;
         false
@@ -535,7 +535,7 @@ fn projected_export_metadata_does_not_expand_runtime_limits() {
     }
 }
 
-#[cfg(all(test, feature = "svg"))]
+#[cfg(all(test, feature = "svg-slim"))]
 mod theme_tests {
     use super::*;
 

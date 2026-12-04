@@ -67,7 +67,7 @@ pub(crate) fn binding_ascii_resource_policy(
     Ok(policy)
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 pub(crate) fn binding_resource_policy(
     resources: Option<&ResourceOptionsJson>,
 ) -> Result<merman::svg::RenderResourcePolicy, BindingError> {
@@ -392,7 +392,7 @@ pub(crate) fn parse_one_shot_options_with_resource_ceiling(
     }
     let transport_options = parse_options_value(&transport)?;
     options.runtime_policy = transport_options.runtime_policy;
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     {
         options.environment = transport_options.environment;
         options.text_measurement_selector_explicit =

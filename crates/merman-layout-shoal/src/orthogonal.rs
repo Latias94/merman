@@ -113,7 +113,7 @@ fn measured_refinement(
     };
     work.charge(changes.len())?;
     swap(drawing, &mut changes);
-    let after = crate::compound::count_crossings(
+    let after = crate::scoped_crossings(
         graph,
         drawing,
         options.routing,

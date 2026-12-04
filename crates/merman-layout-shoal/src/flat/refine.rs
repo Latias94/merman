@@ -82,7 +82,7 @@ impl GeometryScratch {
         &self,
         g: &Expanded,
         x: &[f64],
-        columns: Option<super::lanes::Columns<'_>>,
+        columns: Option<super::Columns<'_>>,
         envelope: Interval,
         v: usize,
         same: impl Fn(usize) -> bool,
@@ -140,7 +140,7 @@ impl GeometryScratch {
 
 struct Geometry<'a> {
     g: &'a Expanded,
-    columns: Option<super::lanes::Columns<'a>>,
+    columns: Option<super::Columns<'a>>,
     data: &'a mut GeometryScratch,
     envelope: Interval,
     min_boundary_pitch: f64,
@@ -2116,7 +2116,7 @@ pub(super) fn refine_in_columns(
     graph: &Graph,
     options: &Options,
     x: &mut [f64],
-    columns: Option<super::lanes::Columns<'_>>,
+    columns: Option<super::Columns<'_>>,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
     work.charge(1)?;
@@ -2159,7 +2159,7 @@ fn refine_with_scratch(
     graph: &Graph,
     options: &Options,
     x: &[f64],
-    columns: Option<super::lanes::Columns<'_>>,
+    columns: Option<super::Columns<'_>>,
     scratch: &mut RefineScratch,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
@@ -2219,7 +2219,7 @@ pub(super) fn follow_final_ports(
     g: &Expanded,
     options: &Options,
     x: &mut [f64],
-    columns: Option<super::lanes::Columns<'_>>,
+    columns: Option<super::Columns<'_>>,
     old_offsets: &[[f64; 2]],
     docked: impl Fn(usize) -> bool,
     work: &mut Work<'_>,

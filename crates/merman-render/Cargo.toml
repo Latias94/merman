@@ -24,6 +24,7 @@ fixed-capabilities = ["svg"]
 [features]
 # Diagram selection is independent of output formats and optional layout engines.
 all-diagrams = [
+    "shoal-all-solvers",
     "diagram-agentflow",
     "diagram-architecture",
     "diagram-block",
@@ -107,7 +108,10 @@ layout-dagre = ["dep:dugong", "merman-render-core/layout-dagre", "merman-render-
 layout-elk = ["dep:merman-layout-elk", "merman-render-core/layout-elk", "merman-render-flow?/layout-elk", "merman-render-graph?/layout-elk"]
 layout-grid = ["merman-render-flow?/layout-grid", "merman-render-graph?/layout-grid"]
 layout-layered = ["merman-render-flow?/layout-layered", "merman-render-graph?/layout-layered"]
-layout-shoal = ["dep:kurbo", "dep:merman-layout-shoal", "merman-render-core/shoal-bridge", "merman-render-flow?/layout-shoal", "merman-render-graph?/layout-shoal", "merman-render-structured?/layout-shoal"]
+layout-shoal = ["dep:kurbo", "dep:merman-layout-shoal", "merman-render-core/shoal-bridge", "merman-render-flow?/layout-shoal-flat", "merman-render-graph?/layout-shoal", "merman-render-structured?/layout-shoal"]
+layout-shoal-flat = ["layout-shoal", "merman-layout-shoal/flat"]
+layout-shoal-full = ["layout-shoal-flat", "shoal-all-solvers"]
+shoal-all-solvers = ["merman-layout-shoal?/default"]
 math = [
     "merman-render-core/math",
     "merman-render-core/prepared-math-svg",
@@ -127,7 +131,7 @@ indexmap = { workspace = true, features = ["serde"], optional = true }
 kurbo = { workspace = true, optional = true }
 manatee = { workspace = true, optional = true }
 merman-layout-elk = { workspace = true, optional = true }
-merman-layout-shoal = { workspace = true, optional = true }
+merman-layout-shoal = { path = "../merman-layout-shoal", version = "0.12.0", default-features = false, optional = true }
 merman-theme-contract.workspace = true
 rustc-hash = { workspace = true, optional = true }
 serde.workspace = true

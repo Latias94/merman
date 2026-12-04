@@ -52,7 +52,7 @@ macro_rules! mermaid_layout_capabilities {
     };
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 const fn compiled_mermaid_layout_capability_bits() -> u64 {
     let selected: &[CapabilityKey] = crate::mermaid_layout_capabilities![];
     let mut bits = 0;
@@ -72,7 +72,7 @@ const fn compiled_mermaid_layout_capability_bits() -> u64 {
     bits
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 const COMPILED_SVG_CAPABILITY_BITS: u64 = CapabilityKey::Svg.compact_bit()
     | compiled_mermaid_layout_capability_bits()
     | if merman::svg::layout_cytoscape_available() {
@@ -101,7 +101,7 @@ const COMPILED_SVG_CAPABILITY_BITS: u64 = CapabilityKey::Svg.compact_bit()
         0
     };
 
-#[cfg(not(feature = "svg"))]
+#[cfg(not(feature = "svg-slim"))]
 const COMPILED_SVG_CAPABILITY_BITS: u64 = 0;
 
 #[cfg(feature = "outlined-svg")]
@@ -192,7 +192,7 @@ impl TransportCompiledExtensionKey {
 
 #[cfg(all(
     test,
-    feature = "svg",
+    feature = "svg-slim",
     feature = "layout-cytoscape",
     feature = "layout-dagre",
     feature = "layout-elk",

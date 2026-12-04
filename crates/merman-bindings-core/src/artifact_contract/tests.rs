@@ -215,9 +215,9 @@ fn constructor_resource_limit_admission_matches_the_runtime_catalog() {
         }
     }
 
-    #[cfg(any(feature = "svg", feature = "ascii"))]
+    #[cfg(any(feature = "svg-slim", feature = "ascii"))]
     let semantic_catalog = STATIC_SEMANTIC_CONTRACT.runtime_catalog(1);
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     assert!(
         semantic_catalog
             .resources
@@ -293,7 +293,7 @@ fn full_default_snapshot_matches_the_feature_owned_declaration() {
         DEFAULT_ARTIFACT_SNAPSHOT
             .constructor_service_keys()
             .collect::<Vec<_>>(),
-        if cfg!(feature = "svg") {
+        if cfg!(feature = "svg-slim") {
             vec![
                 ConstructorServiceKey::HostTextMeasurement,
                 ConstructorServiceKey::IconRegistry,
@@ -678,7 +678,7 @@ fn native_runtime_selection_is_atomic_and_excludes_system_timing() {
     );
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn named_helpers_cannot_bypass_contract_admission() {
     let engine = STATIC_SEMANTIC_CONTRACT.create_engine(b"").unwrap();
@@ -690,7 +690,7 @@ fn named_helpers_cannot_bypass_contract_admission() {
     assert_eq!(error.capability_id(), Some("svg"));
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn unadvertised_constructor_service_is_rejected() {
     struct NoopHostTextMeasurer;
@@ -715,7 +715,7 @@ fn unadvertised_constructor_service_is_rejected() {
     assert!(error.message().contains("is not exposed"));
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn operations_and_services_derive_text_measurement_providers() {
     const DETERMINISTIC_ONLY: ValidatedArtifactContract =

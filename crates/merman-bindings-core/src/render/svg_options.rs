@@ -63,6 +63,19 @@ impl LayoutBackendOption {
         Self::Layered,
     ];
 
+    /// Parses a layout backend ID from the binding options vocabulary.
+    pub fn from_id(id: &str) -> Result<Self, BindingError> {
+        if id == "cytoscape" {
+            return Ok(Self::Cytoscape);
+        }
+        Self::ALL
+            .into_iter()
+            .find(|backend| backend.config_value() == id)
+            .ok_or_else(|| {
+                BindingError::invalid_options_json(format!("unknown layout backend `{id}`"))
+            })
+    }
+
     pub(super) const fn config_value(self) -> &'static str {
         match self {
             Self::Dagre => "dagre",
@@ -143,31 +156,33 @@ impl DirectSvgRequest<'_> {
             return Ok(());
         }
 
-        #[derive(Serialize)]
-        struct Options<'a> {
-            #[serde(skip_serializing_if = "Option::is_none")]
-            svg: Option<Svg<'a>>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            layout: Option<Layout>,
+        // Count the exact size of the equivalent compact options without serializing a document.
+        let mut len = r#"{"svg":{}}"#.len();
+        if let Some(id) = self.diagram_id {
+            len += r#""diagram_id":"""#.len();
+            for byte in id.bytes() {
+                let escaped_len = match byte {
+                    b'"' | b'\\' | b'\x08' | b'\x0c' | b'\n' | b'\r' | b'\t' => 2,
+                    0..=31 => 6,
+                    _ => 1,
+                };
+                len = len.saturating_add(escaped_len);
+            }
         }
-        #[derive(Serialize)]
-        struct Svg<'a> {
-            #[serde(skip_serializing_if = "Option::is_none")]
-            diagram_id: Option<&'a str>,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            profile: Option<SvgOutputProfileOption>,
+        if let Some(profile) = self.output_profile {
+            let id = match profile {
+                SvgOutputProfileOption::Parity => "parity",
+                SvgOutputProfileOption::Compact => "compact",
+            };
+            len = len.saturating_add(
+                usize::from(self.diagram_id.is_some()) + r#""profile":"""#.len() + id.len(),
+            );
         }
-        #[derive(Serialize)]
-        struct Layout {
-            backend: LayoutBackendOption,
+        if let Some(backend) = self.layout {
+            len = len
+                .saturating_add(r#","layout":{"backend":""}"#.len() + backend.config_value().len());
         }
-        crate::common::enforce_compact_options_budget(&Options {
-            svg: Some(Svg {
-                diagram_id: self.diagram_id,
-                profile: self.output_profile,
-            }),
-            layout: self.layout.map(|backend| Layout { backend }),
-        })
+        crate::common::enforce_options_json_byte_len(len)
     }
 }
 

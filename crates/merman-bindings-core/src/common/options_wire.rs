@@ -4,11 +4,11 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 use serde_json::value::RawValue;
 
 use super::BindingRuntimePolicy;
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 use crate::{LayoutBackendOption, SvgOutputProfileOption};
 
 #[derive(Debug, Default, Deserialize)]
@@ -19,12 +19,12 @@ pub(crate) struct BindingOptions {
     #[serde(flatten)]
     pub(crate) analysis: BindingAnalysisOptionsJson,
     pub(crate) parse: Option<ParseOptionsJson>,
-    #[cfg(any(feature = "svg", feature = "ascii"))]
+    #[cfg(any(feature = "svg-slim", feature = "ascii"))]
     #[serde(skip)]
     pub(crate) theme: Option<merman::theme::ThemeSelection>,
     #[cfg(feature = "ascii")]
     pub(crate) ascii: Option<AsciiOptionsJson>,
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     #[serde(
         default,
         deserialize_with = "crate::native_theme::deserialize_background"
@@ -36,14 +36,14 @@ pub(crate) struct BindingOptions {
         deserialize_with = "crate::native_theme::deserialize_export_matte"
     )]
     pub(crate) export_matte: Option<merman::theme::Color>,
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     pub(crate) layout: Option<LayoutOptionsJson>,
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     pub(crate) environment: Option<RenderEnvironmentOptionsJson>,
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     #[serde(skip)]
     pub(crate) text_measurement_selector_explicit: bool,
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     pub(crate) svg: Option<SvgOptionsJson>,
     #[cfg(feature = "draw-list")]
     pub(crate) draw_list: Option<DrawListOptionsJson>,
@@ -177,7 +177,7 @@ pub(crate) struct AsciiThemeOptionsJson {
     pub(crate) border: Option<String>,
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LayoutOptionsJson {
@@ -191,7 +191,7 @@ pub(crate) struct LayoutOptionsJson {
     pub(crate) previous_shoal_frame: Option<Box<RawValue>>,
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct RenderEnvironmentOptionsJson {
@@ -199,7 +199,7 @@ pub(crate) struct RenderEnvironmentOptionsJson {
     pub(crate) math_renderer: Option<String>,
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SvgOptionsJson {
@@ -223,7 +223,7 @@ pub(crate) struct DrawListOptionsJson {
     pub(crate) expand_markers: bool,
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[derive(Debug, Clone, Copy, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub(crate) enum NativeMathFallbackJson {
