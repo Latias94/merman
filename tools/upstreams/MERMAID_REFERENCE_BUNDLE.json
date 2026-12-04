@@ -3,7 +3,7 @@
   "projectionSchemaVersion": 3,
   "selectionDecision": {
     "path": "tools/upstreams/MERMAID_SELECTION_DECISION.json",
-    "sha256": "f679d316fd99ada2b34987c5bd08f04690222c2459a12926232e4b3796f4dd79"
+    "sha256": "c1bb0860ea9e550cc52ce542f6cd7b6ae77cad0dbea1e0b1678ce4e39e935f81"
   },
   "release": {
     "id": "mermaid",
@@ -57,15 +57,15 @@
     "id": "dompurify",
     "role": "sanitizer",
     "package": "dompurify",
-    "version": "3.4.17",
-    "declaredRange": "3.4.17",
-    "integrity": "sha512-B/pSlYVHQ58kqISD/yDjuJ1yfzI34m1gF4lAod2bwSRhiN4K5Cl3H8Af7hqB2PmTL911tdEudnnXn5FnhRoz0w==",
-    "tarballUrl": "https://registry.npmjs.org/dompurify/-/dompurify-3.4.17.tgz",
-    "installedContentSha256": "2a67a4d0cb2f51dbde8e63138391edd707e0d4bef608b1ad19c509d162e75bb6",
+    "version": "3.4.18",
+    "declaredRange": "3.4.18",
+    "integrity": "sha512-ofe3wI/uNm68HInABYFJYqQxRw1EaKAjNdrFVKqjUY+UZurvNd2L/HuQe097s/4RivWiZyP6tT7aoT8atjfhwg==",
+    "tarballUrl": "https://registry.npmjs.org/dompurify/-/dompurify-3.4.18.tgz",
+    "installedContentSha256": "d715b28abc850d8fb2579f5b4934e962b582214cabfd11d09cf8c3dffca9e814",
     "source": {
       "repository": "https://github.com/cure53/DOMPurify.git",
-      "reference": "3.4.17",
-      "commit": "a77a3e78b59f72fa4d1c83f22e121ad9cc7d3575",
+      "reference": "3.4.18",
+      "commit": "37abc335c6a0aad2ac4f9dce6bd256d40c17acc4",
       "checkoutPath": "repo-ref/dompurify",
       "packagePath": "."
     },
@@ -257,8 +257,8 @@
       ]
     },
     "workspace": "tools/mermaid-cli",
-    "packageJsonSha256": "48acd5c6263ca16f446dcb7703c44875665f3dd5d1ebcc4fd71745dc56b8cb68",
-    "packageLockSha256": "b10c84598d5a1de302441c8ae6a117f195c623ef21b659a8eaae18da7e3b93c0",
+    "packageJsonSha256": "228259c1d4fb060f5279f3d01fc42b3c05a570a2544c809e8a2d15ccddcbb4fe",
+    "packageLockSha256": "720a6e03e440458904cb5e321bfdb786982c28f1c0b748d4f59cbc30cd6a58b5",
     "configSha256": "da34e9d1dae1882d3b32a479e6223bad495f31877e6d0a3f0a3e3a157832eacc"
   },
   "rendererTools": [

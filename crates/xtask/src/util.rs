@@ -42,7 +42,7 @@ pub(crate) fn extract_add_to_set_string_array(
     ident: &str,
 ) -> Result<Vec<String>, XtaskError> {
     let needle = format!("const {ident} = addToSet({{}}, [");
-    extract_dompurify_array_definition(src, ident, &needle)
+    extract_dompurify_array_definition(src, ident, &needle, ");")
 }
 
 pub(crate) fn extract_frozen_string_array(
@@ -50,13 +50,22 @@ pub(crate) fn extract_frozen_string_array(
     ident: &str,
 ) -> Result<Vec<String>, XtaskError> {
     let needle = format!("const {ident} = freeze([");
-    extract_dompurify_array_definition(src, ident, &needle)
+    extract_dompurify_array_definition(src, ident, &needle, ");")
+}
+
+pub(crate) fn extract_frozen_add_to_set_string_array(
+    src: &str,
+    ident: &str,
+) -> Result<Vec<String>, XtaskError> {
+    let needle = format!("const {ident} = freeze(addToSet({{}}, [");
+    extract_dompurify_array_definition(src, ident, &needle, "));")
 }
 
 fn extract_dompurify_array_definition(
     src: &str,
     ident: &str,
     needle: &str,
+    closing: &str,
 ) -> Result<Vec<String>, XtaskError> {
     let mut definitions = src.match_indices(needle);
     let (start, _) = definitions
@@ -68,7 +77,7 @@ fn extract_dompurify_array_definition(
         )));
     }
     let (values, remaining) = parse_literal_string_array(src, start + needle.len() - 1)?;
-    if !remaining.trim_start().starts_with(");") {
+    if !remaining.trim_start().starts_with(closing) {
         return Err(XtaskError::ParseDompurify(format!(
             "unsupported {ident} initializer after its literal array"
         )));
@@ -153,8 +162,8 @@ fn parse_literal_string_array(
 #[cfg(test)]
 mod tests {
     use super::{
-        extract_add_to_set_string_array, extract_frozen_string_array, parse_literal_string_array,
-        sha256_hex,
+        extract_add_to_set_string_array, extract_frozen_add_to_set_string_array,
+        extract_frozen_string_array, parse_literal_string_array, sha256_hex,
     };
 
     #[test]
@@ -194,6 +203,16 @@ mod tests {
                     "DEFAULT_DATA_URI_TAGS",
                 )
                 .expect("addToSet literal list"),
+                ["a", "svg", "feBlend"],
+            );
+            assert_eq!(
+                extract_frozen_add_to_set_string_array(
+                    &format!(
+                        "const DEFAULT_HTML_INTEGRATION_POINTS = freeze(addToSet({{}}, {array}));"
+                    ),
+                    "DEFAULT_HTML_INTEGRATION_POINTS",
+                )
+                .expect("frozen addToSet literal list"),
                 ["a", "svg", "feBlend"],
             );
         }
@@ -270,5 +289,16 @@ mod tests {
             )
             .is_err()
         );
+        for source in [
+            "const PTS = freeze(addToSet({}, ['a'])); const PTS = freeze(addToSet({}, ['b']));",
+            "const PTS = freeze(addToSet({}, ['a']);",
+            "const PTS = freeze(addToSet({}, ['a'], extra));",
+            "const PTS = freeze(['a']);",
+        ] {
+            assert!(
+                extract_frozen_add_to_set_string_array(source, "PTS").is_err(),
+                "accepted {source:?}"
+            );
+        }
     }
 }

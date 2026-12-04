@@ -4,7 +4,10 @@ use crate::cmd::{
     upstream_svg_package_tree_sha256, wait_with_bounded_output, wait_with_timeout,
 };
 use crate::svgdom;
-use crate::util::{extract_add_to_set_string_array, extract_frozen_string_array};
+use crate::util::{
+    extract_add_to_set_string_array, extract_frozen_add_to_set_string_array,
+    extract_frozen_string_array,
+};
 use merman_fixture_render_context::{FixtureRenderContext, SecurityLevel};
 use serde::Deserialize;
 use serde_json::Value as JsonValue;
@@ -3235,14 +3238,15 @@ pub(crate) fn gen_dompurify_defaults(args: Vec<String>) -> Result<(), XtaskError
         &src_text,
         "COMMON_SVG_AND_HTML_ELEMENTS",
     )?);
-    let html_integration_points = unique_sorted_lowercase(extract_frozen_string_array(
+    let html_integration_points = unique_sorted_lowercase(extract_frozen_add_to_set_string_array(
         &src_text,
         "DEFAULT_HTML_INTEGRATION_POINTS",
     )?);
-    let mathml_text_integration_points = unique_sorted_lowercase(extract_frozen_string_array(
-        &src_text,
-        "DEFAULT_MATHML_TEXT_INTEGRATION_POINTS",
-    )?);
+    let mathml_text_integration_points =
+        unique_sorted_lowercase(extract_frozen_add_to_set_string_array(
+            &src_text,
+            "DEFAULT_MATHML_TEXT_INTEGRATION_POINTS",
+        )?);
 
     // Namespace validation needs the complete vocabulary, including tags removed by policy.
     let all_svg_tags = unique_sorted_lowercase(
@@ -3542,51 +3546,61 @@ mod tests {
 
     fn dompurify_literal_array_fixture(quote: char) -> String {
         [
-            ("html$1", "freeze(", &["DIV", "a"][..]),
-            ("svg$1", "freeze(", &["svg"]),
-            ("svgFilters", "freeze(", &["feBlend"]),
-            ("svgDisallowed", "freeze(", &["discard"]),
-            ("mathMl$1", "freeze(", &["math"]),
-            ("mathMlDisallowed", "freeze(", &["annotation-xml"]),
-            ("html", "freeze(", &["href"]),
-            ("svg", "freeze(", &["viewBox"]),
-            ("mathMl", "freeze(", &["mathvariant"]),
-            ("xml", "freeze(", &["xml:lang"]),
-            ("DEFAULT_DATA_URI_TAGS", "addToSet({}, ", &["audio", "img"]),
+            ("html$1", "freeze(", ");", &["DIV", "a"][..]),
+            ("svg$1", "freeze(", ");", &["svg"]),
+            ("svgFilters", "freeze(", ");", &["feBlend"]),
+            ("svgDisallowed", "freeze(", ");", &["discard"]),
+            ("mathMl$1", "freeze(", ");", &["math"]),
+            ("mathMlDisallowed", "freeze(", ");", &["annotation-xml"]),
+            ("html", "freeze(", ");", &["href"]),
+            ("svg", "freeze(", ");", &["viewBox"]),
+            ("mathMl", "freeze(", ");", &["mathvariant"]),
+            ("xml", "freeze(", ");", &["xml:lang"]),
+            (
+                "DEFAULT_DATA_URI_TAGS",
+                "addToSet({}, ",
+                ");",
+                &["audio", "img"],
+            ),
             (
                 "DEFAULT_URI_SAFE_ATTRIBUTES",
                 "addToSet({}, ",
+                ");",
                 &["alt", "title"],
             ),
             (
                 "DEFAULT_FORBID_CONTENTS",
                 "addToSet({}, ",
+                ");",
                 &["script", "xmp"],
             ),
             (
                 "COMMON_SVG_AND_HTML_ELEMENTS",
                 "addToSet({}, ",
+                ");",
                 &["title", "a"],
             ),
             (
                 "DEFAULT_HTML_INTEGRATION_POINTS",
-                "freeze(",
-                &["annotation-xml"],
+                "freeze(addToSet({}, ",
+                "));",
+                &["annotation-xml"][..],
             ),
             (
                 "DEFAULT_MATHML_TEXT_INTEGRATION_POINTS",
-                "freeze(",
+                "freeze(addToSet({}, ",
+                "));",
                 &["mi", "mtext"],
             ),
         ]
         .into_iter()
-        .map(|(ident, call, values)| {
+        .map(|(ident, call, close, values)| {
             let elements = values
                 .iter()
                 .map(|value| format!("{quote}{value}{quote}"))
                 .collect::<Vec<_>>()
                 .join(",\n\t");
-            format!("const {ident} = {call}[\n\t{elements}\n]);\n")
+            format!("const {ident} = {call}[\n\t{elements}\n]{close}\n")
         })
         .collect()
     }

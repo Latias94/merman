@@ -331,10 +331,10 @@ Dugong is a modified Rust translation of Dagre's directed graph layout pipeline.
 
 Merman selects DOMPurify's Apache-2.0 option for generated sanitizer defaults; the exact upstream Apache-2.0 license file is preserved.
 
-- Version: `3.4.17`
+- Version: `3.4.18`
 - Source: <https://github.com/cure53/DOMPurify.git>
-- Source ref: `3.4.17`
-- Source commit: `a77a3e78b59f72fa4d1c83f22e121ad9cc7d3575`
+- Source ref: `3.4.18`
+- Source commit: `37abc335c6a0aad2ac4f9dce6bd256d40c17acc4`
 - Source path: `.`
 - Relationship: `generated`, `translated`
 - License expression: `(Apache-2.0 OR MPL-2.0)`
