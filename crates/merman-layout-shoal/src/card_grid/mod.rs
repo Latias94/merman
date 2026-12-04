@@ -9,19 +9,12 @@ use crate::grid::{Hierarchy, Metrics, Projection, rect, reserve_batch, route};
 use crate::validate;
 use crate::work::{LayoutResult, Work, count_u32, filled, push};
 use crate::{
-    Axis, ComponentPacking, Endpoint, Graph, LayoutError, LayoutGeometry, LayoutOutput, NodeId,
-    NodeSpec, Options, Point, PortSideHint, Rect, Side, Size, WidthPolicy, WorkControl, WorkError,
+    Axis, ComponentPacking, Endpoint, Graph, LayoutError, LayoutOutput, NodeId, NodeSpec, Options,
+    Point, PortSideHint, Rect, Side, Size, WidthPolicy, WorkControl, WorkError,
 };
 use std::num::NonZeroU32;
 
-pub(crate) const TITLE_INSET: f64 = 10.0;
-
-/// Radius for painting native card-grid routes requested with [`crate::RoutingStyle::Curved`].
-pub const CURVED_CORNER_RADIUS: f64 = 5.0;
-
-pub(crate) fn track_spacing(options: &Options) -> f64 {
-    options.spacing.min_port_pitch.max(8.0)
-}
+pub use crate::card_grid_api::*;
 
 fn fit_width_target(options: &Options) -> f64 {
     match options.width_policy {
@@ -93,87 +86,8 @@ fn painted_width(
     }
 }
 
-/// Geometry used for the card grid and its border connections.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum CardGridGeometryProfile {
-    /// Keep the geometry of the Classic Mermaid adapter.
-    Classic,
-    /// Use Merman's native card-grid geometry and clearance rules.
-    #[default]
-    Native,
-    /// Reserve extra space for the painted sketch centerline.
-    NativeHandDrawn,
-}
-
-impl CardGridGeometryProfile {
-    pub(crate) fn is_native(self) -> bool {
-        self != Self::Classic
-    }
-
-    pub(crate) fn boundary_turn(self, separation: f64) -> f64 {
-        if self.is_native() {
-            separation.min(crate::MIN_MARKER_LEAD)
-        } else {
-            separation
-        }
-    }
-
-    /// Maximum displacement of the sketched centerline from its guarded route.
-    pub fn sketch_clearance(self) -> f64 {
-        if self == Self::NativeHandDrawn {
-            1.5
-        } else {
-            0.0
-        }
-    }
-
-    /// Required clearance from any nonterminal card before painting the shaft.
-    pub fn node_clearance(self, separation: f64) -> f64 {
-        if self.is_native() {
-            4.0 + self.sketch_clearance()
-        } else {
-            separation / 2.0
-        }
-    }
-}
-
-/// Optional column limits and packing preferences for cards and child boundaries.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[non_exhaustive]
-pub struct CardGridOptions {
-    /// Maximum number of card columns per scope, when constrained.
-    pub card_columns: Option<NonZeroU32>,
-    /// Maximum number of child boundary columns per scope, when constrained.
-    pub boundary_columns: Option<NonZeroU32>,
-    preferred: [bool; 2],
-    compact_mixed_scopes: bool,
-    profile: CardGridGeometryProfile,
-    check_port_spans: bool,
-}
-
 impl CardGridOptions {
-    /// Creates [`CardGridOptions`] with optional explicit card and boundary column limits.
-    pub fn with_column_limits(
-        card_columns: Option<NonZeroU32>,
-        boundary_columns: Option<NonZeroU32>,
-    ) -> Self {
-        Self {
-            card_columns,
-            boundary_columns,
-            ..Self::default()
-        }
-    }
-
-    /// Treats selected counts as row targets, subject to the available width.
-    pub fn prefer_columns(mut self, cards: bool, boundaries: bool) -> Self {
-        self.preferred = [
-            cards && self.card_columns.is_some(),
-            boundaries && self.boundary_columns.is_some(),
-        ];
-        self
-    }
-
-    fn column_preferences(self) -> [bool; 2] {
+    pub(super) fn column_preferences(self) -> [bool; 2] {
         let [cards, boundaries] = self.preferred;
         [
             cards && self.card_columns.is_some(),
@@ -181,56 +95,12 @@ impl CardGridOptions {
         ]
     }
 
-    fn limit_columns(&mut self, limit: usize) -> LayoutResult<()> {
+    pub(super) fn limit_columns(&mut self, limit: usize) -> LayoutResult<()> {
         let limit = NonZeroU32::new(count_u32(limit)?).expect("positive column limit");
         self.card_columns = Some(self.card_columns.unwrap_or(limit).min(limit));
         self.boundary_columns = Some(self.boundary_columns.unwrap_or(limit).min(limit));
         Ok(())
     }
-
-    /// Allows automatic natural rows to flank a single leaf boundary when it saves space.
-    pub fn compact_mixed_scopes(mut self, compact: bool) -> Self {
-        self.compact_mixed_scopes = compact;
-        self
-    }
-
-    /// Opt into the geometry contract of the renderer's selected paint profile.
-    pub fn with_geometry_profile(mut self, profile: CardGridGeometryProfile) -> Self {
-        self.profile = profile;
-        self
-    }
-
-    /// Reports insufficient port spans so the caller can remeasure cards before routing.
-    pub fn with_port_span_checks(mut self, check: bool) -> Self {
-        self.check_port_spans = check;
-        self
-    }
-}
-
-/// Solved card-grid candidate geometry together with its estimated painted width.
-#[derive(Debug)]
-pub struct CardGridCandidate {
-    /// Solved node, boundary, and edge geometry in drawing coordinates.
-    pub geometry: LayoutGeometry,
-    /// Estimated painted width including marker and shaft outsets.
-    pub painted_width: f64,
-}
-
-/// Result of laying out renderer-owned card contours.
-#[derive(Debug)]
-pub enum CardGridLayout {
-    /// Placement and routing succeeded with the returned candidate.
-    Placed(CardGridCandidate),
-    /// The owner must remeasure these cards before routing. Width is the usable top/bottom
-    /// port span, and height is the usable left/right port span.
-    NeedsPortSpan {
-        /// Cards whose faces need wider usable port spans, paired with required `(width, height)`.
-        spans: Vec<(NodeId, Size)>,
-        /// Adjusted [`CardGridOptions`] to pass on the next layout attempt after remeasuring.
-        retry: CardGridOptions,
-        /// Optional fallback candidate at a wider column count when available.
-        wider: Option<CardGridCandidate>,
-    },
 }
 
 /// Places cards in authored order and child boundaries in their own rows. A width budget

@@ -3,16 +3,26 @@
 #[cfg(target_arch = "wasm32")]
 use crate::{HostTextMeasureCallback, validate_host_text_measure_callback};
 use crate::{
-    binding_error_to_js, execute_wasm_operation_result_with_services,
-    execute_wasm_operation_with_services, options_bytes, string_result, text_operation_result,
+    binding_error_to_js, options_bytes, string_result, text_operation_result,
+    wasm_artifact_contract, wasm_operation_control, wasm_options,
 };
-use merman_bindings_core::{BindingEngineServices, build_icon_registry_from_json};
+use merman_bindings_core::{
+    BindingEngine, BindingEngineServices, BindingError, BindingOperationRequest,
+    BindingOperationResult, DirectSvgRequest, LayoutBackendOption, SvgOutputProfileOption,
+    build_icon_registry_from_json,
+};
 use std::cell::Cell;
+#[cfg(target_arch = "wasm32")]
+use std::cell::OnceCell;
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen(js_name = RenderSession)]
 pub struct WasmRenderSession {
+    engine: BindingEngine,
+    #[cfg(target_arch = "wasm32")]
     services: BindingEngineServices,
+    #[cfg(target_arch = "wasm32")]
+    callback_engine: OnceCell<Result<BindingEngine, BindingError>>,
     active: Cell<bool>,
 }
 
@@ -23,8 +33,16 @@ impl WasmRenderSession {
         let registry =
             build_icon_registry_from_json(icon_packs_json.as_deref().unwrap_or("[]").as_bytes())
                 .map_err(binding_error_to_js)?;
+        let services = BindingEngineServices::new().with_icon_registry(registry);
+        let engine = wasm_artifact_contract()
+            .create_engine_with_services(b"", services.clone())
+            .map_err(binding_error_to_js)?;
         Ok(Self {
-            services: BindingEngineServices::new().with_icon_registry(registry),
+            engine,
+            #[cfg(target_arch = "wasm32")]
+            services,
+            #[cfg(target_arch = "wasm32")]
+            callback_engine: OnceCell::new(),
             active: Cell::new(false),
         })
     }
@@ -35,7 +53,24 @@ impl WasmRenderSession {
         source: &str,
         options_json: Option<String>,
     ) -> Result<String, JsValue> {
-        self.with_operation(|| self.output("svg", source, options_json, self.services.clone()))
+        self.with_operation(|| self.output("svg", source, options_json, &self.engine))
+    }
+
+    #[wasm_bindgen(js_name = renderSvgCompact)]
+    pub fn render_svg_compact(
+        &self,
+        source: &str,
+        diagram_id: Option<String>,
+        layout: Option<String>,
+    ) -> Result<String, JsValue> {
+        self.with_operation(|| {
+            self.render_compact(source, diagram_id.as_deref(), layout.as_deref())
+                .map_err(binding_error_to_js)
+        })
+    }
+
+    pub fn warmup(&self) -> Result<(), JsValue> {
+        self.with_operation(|| self.engine.warmup().map_err(binding_error_to_js))
     }
 
     #[wasm_bindgen(js_name = renderSvgResult)]
@@ -44,7 +79,7 @@ impl WasmRenderSession {
         source: &str,
         options_json: Option<String>,
     ) -> Result<JsValue, JsValue> {
-        self.with_operation(|| self.svg_result(source, options_json, self.services.clone()))
+        self.with_operation(|| self.svg_result(source, options_json, &self.engine))
     }
 
     #[wasm_bindgen(js_name = layoutJson)]
@@ -53,9 +88,7 @@ impl WasmRenderSession {
         source: &str,
         options_json: Option<String>,
     ) -> Result<String, JsValue> {
-        self.with_operation(|| {
-            self.output("layout-json", source, options_json, self.services.clone())
-        })
+        self.with_operation(|| self.output("layout-json", source, options_json, &self.engine))
     }
 
     #[cfg(feature = "draw-list")]
@@ -65,14 +98,7 @@ impl WasmRenderSession {
         source: &str,
         options_json: Option<String>,
     ) -> Result<String, JsValue> {
-        self.with_operation(|| {
-            self.output(
-                "draw-list-json",
-                source,
-                options_json,
-                self.services.clone(),
-            )
-        })
+        self.with_operation(|| self.output("draw-list-json", source, options_json, &self.engine))
     }
 
     #[wasm_bindgen(js_name = edgeGeometryJson)]
@@ -82,12 +108,7 @@ impl WasmRenderSession {
         options_json: Option<String>,
     ) -> Result<String, JsValue> {
         self.with_operation(|| {
-            self.output(
-                "edge-geometry-json",
-                source,
-                options_json,
-                self.services.clone(),
-            )
+            self.output("edge-geometry-json", source, options_json, &self.engine)
         })
     }
 
@@ -101,8 +122,8 @@ impl WasmRenderSession {
     ) -> Result<String, JsValue> {
         let callback = validate_host_text_measure_callback(callback)?;
         self.with_operation(|| {
-            self.with_measurer(callback, |services| {
-                self.output("svg", source, options_json, services)
+            self.with_measurer(callback, |engine| {
+                self.output("svg", source, options_json, engine)
             })
         })
     }
@@ -117,8 +138,8 @@ impl WasmRenderSession {
     ) -> Result<JsValue, JsValue> {
         let callback = validate_host_text_measure_callback(callback)?;
         self.with_operation(|| {
-            self.with_measurer(callback, |services| {
-                self.svg_result(source, options_json, services)
+            self.with_measurer(callback, |engine| {
+                self.svg_result(source, options_json, engine)
             })
         })
     }
@@ -133,8 +154,8 @@ impl WasmRenderSession {
     ) -> Result<String, JsValue> {
         let callback = validate_host_text_measure_callback(callback)?;
         self.with_operation(|| {
-            self.with_measurer(callback, |services| {
-                self.output("layout-json", source, options_json, services)
+            self.with_measurer(callback, |engine| {
+                self.output("layout-json", source, options_json, engine)
             })
         })
     }
@@ -149,8 +170,8 @@ impl WasmRenderSession {
     ) -> Result<String, JsValue> {
         let callback = validate_host_text_measure_callback(callback)?;
         self.with_operation(|| {
-            self.with_measurer(callback, |services| {
-                self.output("draw-list-json", source, options_json, services)
+            self.with_measurer(callback, |engine| {
+                self.output("draw-list-json", source, options_json, engine)
             })
         })
     }
@@ -165,26 +186,44 @@ impl WasmRenderSession {
     ) -> Result<String, JsValue> {
         let callback = validate_host_text_measure_callback(callback)?;
         self.with_operation(|| {
-            self.with_measurer(callback, |services| {
-                self.output("edge-geometry-json", source, options_json, services)
+            self.with_measurer(callback, |engine| {
+                self.output("edge-geometry-json", source, options_json, engine)
             })
         })
     }
 }
 
 impl WasmRenderSession {
+    pub(super) fn render_compact(
+        &self,
+        source: &str,
+        diagram_id: Option<&str>,
+        layout: Option<&str>,
+    ) -> Result<String, BindingError> {
+        self.engine.render_svg_direct_typed(
+            source.as_bytes(),
+            DirectSvgRequest {
+                diagram_id,
+                layout: layout.map(LayoutBackendOption::from_id).transpose()?,
+                output_profile: Some(SvgOutputProfileOption::Compact),
+                ..DirectSvgRequest::default()
+            },
+            wasm_operation_control(None),
+        )
+    }
+
     fn output(
         &self,
         operation: &'static str,
         source: &str,
         options_json: Option<String>,
-        services: BindingEngineServices,
+        engine: &BindingEngine,
     ) -> Result<String, JsValue> {
-        string_result(execute_wasm_operation_with_services(
+        string_result(Self::request(
             operation,
-            source.as_bytes(),
-            options_bytes(options_json.as_deref()),
-            services,
+            source,
+            options_json.as_deref(),
+            |request| engine.execute_session_render_data(request),
         ))
     }
 
@@ -192,17 +231,39 @@ impl WasmRenderSession {
         &self,
         source: &str,
         options_json: Option<String>,
-        services: BindingEngineServices,
+        engine: &BindingEngine,
     ) -> Result<JsValue, JsValue> {
         text_operation_result(
-            execute_wasm_operation_result_with_services(
-                "svg",
-                source.as_bytes(),
-                options_bytes(options_json.as_deref()),
-                services,
-            ),
+            Self::svg_operation_result(source, options_json.as_deref(), engine),
             "svg",
         )
+    }
+
+    pub(super) fn svg_operation_result(
+        source: &str,
+        options_json: Option<&str>,
+        engine: &BindingEngine,
+    ) -> Result<BindingOperationResult, BindingError> {
+        Self::request("svg", source, options_json, |request| {
+            engine.execute_session_render_result(request)
+        })
+    }
+
+    fn request<T>(
+        operation: &'static str,
+        source: &str,
+        options_json: Option<&str>,
+        run: impl FnOnce(BindingOperationRequest<'_>) -> Result<T, BindingError>,
+    ) -> Result<T, BindingError> {
+        let (options, timeout) = wasm_options(options_bytes(options_json))?;
+        run(BindingOperationRequest::new(operation, source.as_bytes())
+            .with_options_json(&options)
+            .with_control(wasm_operation_control(timeout)))
+    }
+
+    #[cfg(test)]
+    pub(super) fn binding_engine(&self) -> &BindingEngine {
+        &self.engine
     }
 
     fn with_operation<T>(&self, run: impl FnOnce() -> Result<T, JsValue>) -> Result<T, JsValue> {
@@ -217,13 +278,20 @@ impl WasmRenderSession {
     fn with_measurer<T>(
         &self,
         callback: HostTextMeasureCallback,
-        run: impl FnOnce(BindingEngineServices) -> T,
-    ) -> T {
-        crate::with_host_text_measure_callback(callback, || {
-            run(self
+        run: impl FnOnce(&BindingEngine) -> Result<T, JsValue>,
+    ) -> Result<T, JsValue> {
+        // The callback environment has its own immutable renderer services. Keep its defaults
+        // cached too, and only install the actual JS callback for this operation's scope.
+        let engine = self.callback_engine.get_or_init(|| {
+            let services = self
                 .services
                 .clone()
-                .with_host_text_measurer(std::sync::Arc::new(crate::WasmHostTextMeasurer)))
-        })
+                .with_host_text_measurer(std::sync::Arc::new(crate::WasmHostTextMeasurer));
+            wasm_artifact_contract().create_engine_with_services(b"", services)
+        });
+        let engine = engine
+            .as_ref()
+            .map_err(|error| binding_error_to_js(error.clone()))?;
+        crate::with_host_text_measure_callback(callback, || run(engine))
     }
 }

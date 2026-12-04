@@ -129,7 +129,7 @@ impl ConstructorServiceKey {
     /// features never add a native font context constructor to another transport.
     #[must_use]
     pub const fn is_compiled(self) -> bool {
-        self.spec().is_available(cfg!(feature = "svg"))
+        self.spec().is_available(cfg!(feature = "svg-slim"))
     }
 
     #[must_use]

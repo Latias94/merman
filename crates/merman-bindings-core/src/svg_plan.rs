@@ -1,5 +1,5 @@
 use crate::BindingError;
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 use crate::BindingStatus;
 use serde::Serialize;
 
@@ -59,7 +59,7 @@ impl SvgPlanPayload {
     }
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 impl SvgPlanPayload {
     pub(crate) fn from_render_plan(
         plan: &merman::svg::RenderCapabilityPlan,
@@ -118,7 +118,7 @@ pub fn svg_plan_json(source: &[u8], options_json: &[u8]) -> Result<Vec<u8>, Bind
     crate::execute_once_data("svg-plan-json", source, None, options_json)
 }
 
-#[cfg(all(test, feature = "svg"))]
+#[cfg(all(test, feature = "svg-slim"))]
 pub(crate) fn expected_elk_request() -> (&'static str, bool) {
     if !merman::svg::layout_elk_available() && merman::svg::layout_dagre_available() {
         ("layout-dagre", cfg!(feature = "layout-dagre"))
@@ -131,12 +131,12 @@ pub(crate) fn expected_elk_request() -> (&'static str, bool) {
 mod tests {
     use super::*;
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     fn plan(source: &str, options_json: &[u8]) -> serde_json::Value {
         serde_json::from_slice(&svg_plan_json(source.as_bytes(), options_json).unwrap()).unwrap()
     }
 
-    #[cfg(not(feature = "svg"))]
+    #[cfg(not(feature = "svg-slim"))]
     #[test]
     fn unavailable_svg_plan_is_a_typed_capability_error() {
         let error = svg_plan_json(b"flowchart TD\nA --> B", b"").unwrap_err();
@@ -146,7 +146,7 @@ mod tests {
         assert_eq!(error.capability_id(), Some("svg"));
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     #[test]
     fn basic_flowchart_plan_resolves_the_default_registered_backend() {
         let (required, ready) = expected_elk_request();
@@ -164,7 +164,7 @@ mod tests {
         );
     }
 
-    #[cfg(all(feature = "svg", feature = "diagram-flowchart"))]
+    #[cfg(all(feature = "svg-slim", feature = "diagram-flowchart"))]
     #[test]
     fn dagre_plan_and_execution_follow_the_binding_owner_feature() {
         let source = "---\nconfig:\n  layout: dagre\n---\nflowchart TD\nA --> B";
@@ -197,7 +197,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "svg", feature = "diagram-flowchart"))]
+    #[cfg(all(feature = "svg-slim", feature = "diagram-flowchart"))]
     #[test]
     fn shoal_plan_and_execution_follow_the_binding_owner_feature() {
         let source = "---\nconfig:\n  layout: shoal\n---\nflowchart LR\nA --> B\nB --> A";
@@ -224,7 +224,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     #[test]
     fn elk_flowchart_plan_follows_the_artifact_owner_feature() {
         let value = plan(
@@ -241,7 +241,7 @@ mod tests {
         assert_eq!(value["ready"], ready);
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     #[test]
     fn capability_ids_are_sorted_unique_and_missing_is_a_required_subset() {
         let value = plan(
@@ -269,7 +269,7 @@ mod tests {
     }
 
     #[cfg(all(
-        feature = "svg",
+        feature = "svg-slim",
         feature = "layout-cytoscape",
         feature = "layout-elk",
         feature = "math"
@@ -289,7 +289,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "svg", feature = "math"))]
+    #[cfg(all(feature = "svg-slim", feature = "math"))]
     #[test]
     fn request_environment_policy_can_make_compiled_math_unavailable() {
         let value = plan(

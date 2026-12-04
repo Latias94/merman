@@ -265,7 +265,7 @@ pub(super) fn route_with_label_gaps(
     graph: &Graph,
     options: &Options,
     x: &mut [f64],
-    columns: Option<super::lanes::Columns<'_>>,
+    columns: Option<super::Columns<'_>>,
     work: &mut Work<'_>,
 ) -> LayoutResult<(Drawing, Vec<[f64; 2]>)> {
     let ports = seat_ports(g, c, orientation, graph, options, x, columns, work)?;

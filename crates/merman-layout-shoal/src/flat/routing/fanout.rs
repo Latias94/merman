@@ -1,6 +1,6 @@
 //! Seat terminal contacts and group crowded faces onto outgoing trunks.
 
-use super::super::lanes::Columns;
+use super::super::Columns;
 pub(super) use super::super::ports::ParallelFan;
 use super::super::ports::{SidePort, attach_side_ports, balance_parallel_ports, face_port_span};
 use super::super::{

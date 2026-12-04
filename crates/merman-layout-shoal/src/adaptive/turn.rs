@@ -1,9 +1,10 @@
 //! Stage and validate direction changes before publishing them to callers.
 
 use crate::compound;
+use crate::copy_graph;
 use crate::flat;
 use crate::validate;
-use crate::work::{LayoutResult, Work, reserved};
+use crate::work::{LayoutResult, Work};
 use crate::{
     Axis, Direction, Endpoint, Graph, GroupId, Insets, LayoutError, Options, PortSideHint,
 };
@@ -36,31 +37,6 @@ pub(super) fn validate_original_edges(graph: &Graph, work: &mut Work<'_>) -> Lay
         }
     }
     Ok(fixed_group_ports)
-}
-
-pub(crate) fn copy_graph(graph: &Graph, work: &mut Work<'_>) -> LayoutResult<Graph> {
-    fn copy<T: Copy>(items: &[T], work: &mut Work<'_>) -> LayoutResult<Vec<T>> {
-        work.charge(items.len())?;
-        let mut result = reserved(items.len())?;
-        for chunk in items.chunks(128) {
-            work.check()?;
-            result.extend_from_slice(chunk);
-        }
-        Ok(result)
-    }
-    Ok(Graph {
-        direction: graph.direction,
-        nodes: copy(&graph.nodes, work)?,
-        groups: copy(&graph.groups, work)?,
-        edges: copy(&graph.edges, work)?,
-        rank_constraints: if graph.rank_constraints.is_empty() {
-            Vec::new()
-        } else {
-            copy(&graph.rank_constraints, work)?
-        },
-        lane_order: copy(&graph.lane_order, work)?,
-        fit_width_node_outsets: copy(&graph.fit_width_node_outsets, work)?,
-    })
 }
 
 fn opposite_direction(direction: Direction) -> Direction {

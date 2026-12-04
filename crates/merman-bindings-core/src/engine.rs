@@ -1,9 +1,9 @@
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 mod prepared_source;
 mod semantic_analysis;
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 pub use prepared_source::BindingPreparedSource;
-#[cfg(all(test, feature = "svg", feature = "diagram-flowchart"))]
+#[cfg(all(test, feature = "svg-slim", feature = "diagram-flowchart"))]
 use semantic_analysis::SEMANTIC_ENGINE_MATERIALIZATIONS;
 #[cfg(all(test, feature = "fixes", feature = "diagram-flowchart"))]
 use semantic_analysis::analysis_projection_options;
@@ -11,7 +11,7 @@ use semantic_analysis::{SemanticOperationConfig, SemanticOperationEngine};
 
 use crate::artifact_contract::{ValidatedArtifactContract, default_artifact_contract};
 use crate::operation::{AdmittedArtifactOperation, BindingOperationOutput};
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 use crate::render::svg_options::{SvgOverrides, ValidatedSvgOverrides};
 use crate::{
     BindingEngineServices, BindingError, BindingRuntimePolicy, RuntimePolicyExposure, common,
@@ -35,13 +35,13 @@ pub struct BindingEngine {
     semantic: OnceLock<SemanticOperationEngine>,
     #[cfg(feature = "analysis")]
     analyzer: Analyzer,
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     render_config: crate::render::RenderOperationConfig,
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     render: OnceLock<crate::render::CachedRenderEngine>,
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     wrapped_overlay_render: OnceLock<Result<Box<crate::render::CachedRenderEngine>, BindingError>>,
-    #[cfg(any(feature = "svg", feature = "ascii"))]
+    #[cfg(any(feature = "svg-slim", feature = "ascii"))]
     base_theme: Option<merman::theme::ThemeSelection>,
     #[cfg(feature = "ascii")]
     ascii_config: crate::ascii::AsciiOperationConfig,
@@ -52,7 +52,7 @@ pub struct BindingEngine {
 
 pub(crate) enum PreparedRequestOverlay {
     Unchanged,
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     Svg(ValidatedSvgOverrides),
     Override(Box<BindingOperationConfigs>),
 }
@@ -219,13 +219,13 @@ impl BindingEngine {
             semantic: OnceLock::new(),
             #[cfg(feature = "analysis")]
             analyzer: Analyzer::with_options(configs.analysis),
-            #[cfg(feature = "svg")]
+            #[cfg(feature = "svg-slim")]
             render_config: configs.render,
-            #[cfg(feature = "svg")]
+            #[cfg(feature = "svg-slim")]
             render: OnceLock::new(),
-            #[cfg(feature = "svg")]
+            #[cfg(feature = "svg-slim")]
             wrapped_overlay_render: OnceLock::new(),
-            #[cfg(any(feature = "svg", feature = "ascii"))]
+            #[cfg(any(feature = "svg-slim", feature = "ascii"))]
             base_theme: options.theme.clone(),
             #[cfg(feature = "ascii")]
             ascii_config: configs.ascii,
@@ -235,8 +235,8 @@ impl BindingEngine {
         })
     }
 
-    #[cfg(feature = "svg")]
-    fn render_engine(&self) -> &crate::render::CachedRenderEngine {
+    #[cfg(feature = "svg-slim")]
+    pub(crate) fn render_engine(&self) -> &crate::render::CachedRenderEngine {
         self.render.get_or_init(|| {
             self.render_config
                 .clone()
@@ -244,9 +244,35 @@ impl BindingEngine {
         })
     }
 
+    #[cfg(feature = "svg-slim")]
+    pub(crate) fn session_render_config(
+        &self,
+        options_json: &[u8],
+    ) -> Result<crate::render::RenderOperationConfig, BindingError> {
+        // Session JSON uses the one-shot constructor's options, including its wrapper semantics.
+        let (options, _) =
+            common::parse_base_options_for_artifact(options_json, &self.artifact_contract)?;
+        self.services.validate_options(&options)?;
+        validate_runtime_policy_exposure(&self.artifact_contract, &options)?;
+        let (_, runtime_policy) = common::selected_runtime_policy(&options)?;
+        let configs =
+            BindingOperationConfigs::compile(&options, runtime_policy, &self.artifact_contract)?;
+        Ok(configs.render)
+    }
+
+    #[cfg(feature = "svg-slim")]
+    pub(crate) fn materialize_session_render(
+        &self,
+        config: crate::render::RenderOperationConfig,
+        operation: crate::OperationKey,
+    ) -> Result<crate::render::CachedRenderEngine, BindingError> {
+        config.validate_svg_outlines(operation, &self.artifact_contract)?;
+        Ok(config.materialize(&self.services, &self.artifact_contract))
+    }
+
     /// Eagerly initializes the SVG renderer and the artifact's available layout defaults.
     /// No diagram is parsed or rendered and no host measurement callback is invoked.
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     pub fn warmup(&self) -> Result<(), BindingError> {
         self.admit_operation(crate::BindingOperationKind::from_id("svg")?)?;
         self.render_engine().warmup(&self.artifact_contract);
@@ -257,7 +283,7 @@ impl BindingEngine {
         Ok(())
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     fn svg_overlay_render_engine(
         &self,
     ) -> Result<&crate::render::CachedRenderEngine, BindingError> {
@@ -298,11 +324,11 @@ impl BindingEngine {
     }
 
     fn base_svg_outlines(&self) -> bool {
-        #[cfg(feature = "svg")]
+        #[cfg(feature = "svg-slim")]
         {
             self.render_config.outlines()
         }
-        #[cfg(not(feature = "svg"))]
+        #[cfg(not(feature = "svg-slim"))]
         {
             false
         }
@@ -319,21 +345,21 @@ impl BindingEngine {
             &self.artifact_contract,
             operation.key() == crate::OperationKey::Svg && self.base_svg_outlines(),
         )?;
-        #[cfg(feature = "svg")]
+        #[cfg(feature = "svg-slim")]
         let mut overlay = overlay;
-        #[cfg(feature = "svg")]
+        #[cfg(feature = "svg-slim")]
         if let Some(overlay) = overlay.take_svg_overrides() {
             return self.prepare_svg_overrides(overlay);
         }
         match overlay {
             common::BindingRequestOverlay::Unchanged => self.prepare_unchanged_request(),
             overlay @ common::BindingRequestOverlay::Override { .. } => {
-                #[cfg(any(feature = "svg", feature = "ascii"))]
+                #[cfg(any(feature = "svg-slim", feature = "ascii"))]
                 let theme = overlay.select_theme(self.base_theme.as_ref());
                 let options = self
                     .base_options
                     .apply_overlay(overlay, &self.artifact_contract)?;
-                #[cfg(any(feature = "svg", feature = "ascii"))]
+                #[cfg(any(feature = "svg-slim", feature = "ascii"))]
                 let options = common::BindingOptions { theme, ..options };
                 self.services.validate_options(&options)?;
                 let configs = BindingOperationConfigs::compile(
@@ -341,7 +367,7 @@ impl BindingEngine {
                     self.runtime_policy.clone(),
                     &self.artifact_contract,
                 )?;
-                #[cfg(feature = "svg")]
+                #[cfg(feature = "svg-slim")]
                 configs
                     .render
                     .validate_svg_outlines(operation.key(), &self.artifact_contract)?;
@@ -350,7 +376,7 @@ impl BindingEngine {
         }
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     pub(crate) fn prepare_direct_svg_request(
         &self,
         request: crate::DirectSvgRequest<'_>,
@@ -381,7 +407,7 @@ impl BindingEngine {
         })
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     fn prepare_svg_overrides(
         &self,
         overrides: SvgOverrides,
@@ -410,7 +436,7 @@ impl BindingEngine {
         control: OperationControl,
         include_metadata: bool,
     ) -> Result<BindingOperationOutput, BindingError> {
-        #[cfg(not(any(feature = "ascii", feature = "svg")))]
+        #[cfg(not(any(feature = "ascii", feature = "svg-slim")))]
         let _ = include_metadata;
         control
             .checkpoint_at(OperationPhase::Admission)
@@ -476,7 +502,7 @@ impl BindingEngine {
             | crate::OperationKey::LayoutJson
             | crate::OperationKey::DrawListJson
             | crate::OperationKey::EdgeGeometryJson => {
-                #[cfg(feature = "svg")]
+                #[cfg(feature = "svg-slim")]
                 {
                     control
                         .checkpoint_at(OperationPhase::Layout)
@@ -543,7 +569,7 @@ impl BindingEngine {
                         .map_err(BindingError::cancelled)?;
                     Ok(output)
                 }
-                #[cfg(not(feature = "svg"))]
+                #[cfg(not(feature = "svg-slim"))]
                 {
                     let _ = configs;
                     match operation.key() {
@@ -585,7 +611,7 @@ impl BindingEngine {
         self.runtime_policy_id
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     pub(crate) fn validate_svg_outlines(
         &self,
         operation: crate::OperationKey,
@@ -632,20 +658,20 @@ impl BindingEngine {
         control: OperationControl,
         include_metadata: bool,
     ) -> Result<BindingOperationOutput, BindingError> {
-        #[cfg(feature = "svg")]
+        #[cfg(feature = "svg-slim")]
         {
             self.render_engine()
                 .render_svg_output(source, control, include_metadata, None)
         }
 
-        #[cfg(not(feature = "svg"))]
+        #[cfg(not(feature = "svg-slim"))]
         {
             let _ = (source, control, include_metadata);
             Err(common::feature_required_error("SVG rendering", "svg"))
         }
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     pub(crate) fn execute_svg_override(
         &self,
         overlay: ValidatedSvgOverrides,
@@ -817,12 +843,12 @@ impl BindingEngine {
         source: &[u8],
         control: OperationControl,
     ) -> Result<Vec<u8>, BindingError> {
-        #[cfg(feature = "svg")]
+        #[cfg(feature = "svg-slim")]
         {
             self.render_engine().layout_json(source, control)
         }
 
-        #[cfg(not(feature = "svg"))]
+        #[cfg(not(feature = "svg-slim"))]
         {
             let _ = (source, control);
             Err(common::feature_required_error("layout_json", "svg"))
@@ -834,12 +860,12 @@ impl BindingEngine {
         source: &[u8],
         control: OperationControl,
     ) -> Result<Vec<u8>, BindingError> {
-        #[cfg(feature = "svg")]
+        #[cfg(feature = "svg-slim")]
         {
             self.render_engine().draw_list_json(source, control)
         }
 
-        #[cfg(not(feature = "svg"))]
+        #[cfg(not(feature = "svg-slim"))]
         {
             let _ = (source, control);
             Err(common::feature_required_error(
@@ -854,12 +880,12 @@ impl BindingEngine {
         source: &[u8],
         control: OperationControl,
     ) -> Result<Vec<u8>, BindingError> {
-        #[cfg(feature = "svg")]
+        #[cfg(feature = "svg-slim")]
         {
             self.render_engine().edge_geometry_json(source, control)
         }
 
-        #[cfg(not(feature = "svg"))]
+        #[cfg(not(feature = "svg-slim"))]
         {
             let _ = (source, control);
             Err(common::feature_required_error("edge_geometry_json", "svg"))
@@ -875,12 +901,12 @@ impl BindingEngine {
         source: &[u8],
         control: OperationControl,
     ) -> Result<Vec<u8>, BindingError> {
-        #[cfg(feature = "svg")]
+        #[cfg(feature = "svg-slim")]
         {
             self.render_engine().svg_plan_json(source, control)
         }
 
-        #[cfg(not(feature = "svg"))]
+        #[cfg(not(feature = "svg-slim"))]
         {
             let _ = (source, control);
             Err(common::feature_required_error(
@@ -931,7 +957,7 @@ pub(crate) struct BindingOperationConfigs {
     semantic_resources: InputResourcePolicy,
     #[cfg(feature = "analysis")]
     analysis: merman_analysis::AnalysisOptions,
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     render: crate::render::RenderOperationConfig,
     #[cfg(feature = "ascii")]
     ascii: crate::ascii::AsciiOperationConfig,
@@ -950,14 +976,14 @@ impl BindingOperationConfigs {
         #[cfg(feature = "analysis")]
         let analysis =
             common::artifact_analysis_options(options)?.with_runtime_policy(runtime_policy.clone());
-        #[cfg(feature = "svg")]
+        #[cfg(feature = "svg-slim")]
         let render = crate::render::RenderOperationConfig::compile(
             options,
             runtime_policy.clone(),
             artifact_contract,
             options.theme.clone(),
         )?;
-        #[cfg(not(feature = "svg"))]
+        #[cfg(not(feature = "svg-slim"))]
         let _ = artifact_contract;
         #[cfg(feature = "ascii")]
         let ascii = crate::ascii::AsciiOperationConfig::compile(options, runtime_policy)?;
@@ -967,7 +993,7 @@ impl BindingOperationConfigs {
             semantic_resources,
             #[cfg(feature = "analysis")]
             analysis,
-            #[cfg(feature = "svg")]
+            #[cfg(feature = "svg-slim")]
             render,
             #[cfg(feature = "ascii")]
             ascii,

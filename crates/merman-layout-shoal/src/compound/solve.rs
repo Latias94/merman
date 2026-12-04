@@ -722,6 +722,7 @@ pub(super) fn body_width(
     body.map(|w| finite(p.left + w + p.right)).transpose()
 }
 
+#[cfg(feature = "lanes")]
 pub(super) fn lane_root(
     ctx: &Pass<'_>,
     frames: FrameView<'_>,
@@ -922,6 +923,7 @@ pub(super) fn level(
     }
 }
 
+#[cfg(feature = "lanes")]
 pub(super) fn finish_pending_lane_root(
     pending: super::lanes::PendingLanes,
     ctx: &Pass<'_>,

@@ -4,25 +4,33 @@ mod assemble;
 mod clearance;
 mod crossings;
 mod hierarchy;
+#[cfg(feature = "lanes")]
 mod lanes;
 mod sides;
 mod solve;
 
 pub(crate) use crossings::count_crossings;
+#[cfg(feature = "adaptive")]
 pub(super) use hierarchy::{authored_directions, validate_lane_order};
+#[cfg(feature = "adaptive")]
 pub(super) use lanes::NO_LANE_EXIT;
+#[cfg(feature = "adaptive")]
 pub(crate) use lanes::longitudinal_width_floor as swimlane_longitudinal_width_floor;
 #[cfg(test)]
 mod tests;
 
-use crate::flat::{self, Expanded, FlatOrder, LevelOrder, lanes::OrderCache};
+#[cfg(feature = "lanes")]
+use crate::flat::lanes::OrderCache;
+use crate::flat::{self, Expanded, FlatOrder, LevelOrder};
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
     Axis, Endpoint, Graph, GroupId, LayoutError, LayoutOutput, NodeId, NodeSpec, Options,
     PortSideHint, RankConstraint, RankPolicy, RoutingStyle, Side, Solved, WidthPolicy, WorkError,
 };
 use hierarchy::{Hierarchy, Terminal};
-use solve::{FrameArena, FrameId, LevelMemo};
+#[cfg(feature = "lanes")]
+use solve::FrameArena;
+use solve::{FrameId, LevelMemo};
 use std::cell::RefCell;
 
 const IN_LINE: f64 = 0.5;
@@ -57,6 +65,7 @@ struct Pass<'a> {
     items: &'a [Option<f64>],
     ports: &'a [Option<f64>],
     ordered_by_editor: bool,
+    #[cfg(feature = "lanes")]
     lane_order_cache: Option<&'a RefCell<OrderCache>>,
     leaf_orders: Option<&'a RefCell<LeafOrders>>,
     memo: Option<&'a RefCell<LevelMemo>>,
@@ -81,6 +90,7 @@ pub(super) enum CandidateWidth {
 #[allow(clippy::large_enum_variant)]
 enum PreparedState {
     Completed(Drawing),
+    #[cfg(feature = "lanes")]
     PendingLanes {
         pending: lanes::PendingBox,
         frames: LaneFrames,
@@ -93,6 +103,7 @@ impl PreparedState {
     fn completed(&self) -> &Drawing {
         match self {
             Self::Completed(drawing) => drawing,
+            #[cfg(feature = "lanes")]
             Self::PendingLanes { .. } => panic!("expected completed compound drawing"),
         }
     }
@@ -111,6 +122,7 @@ struct Frames {
     levels: Vec<Option<FrameId>>,
 }
 
+#[cfg(feature = "lanes")]
 struct LaneFrames {
     arena: FrameArena,
     levels: Vec<Option<FrameId>>,
@@ -168,6 +180,7 @@ impl Frames {
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<PreparedState>> {
         let mut remaining = ctx.options.caps.max_dummies;
+        #[cfg(feature = "lanes")]
         let root_id = ctx.graph.groups.len();
         let (mut editor_choice, mut changed) = (ctx.ordered_by_editor, false);
         for &id in ctx.hierarchy.order.iter().rev() {
@@ -186,6 +199,7 @@ impl Frames {
                 options: &options,
                 ..*ctx
             };
+            #[cfg(feature = "lanes")]
             let frame = if id == root_id && ctx.hierarchy.lanes.is_some() {
                 match solve::lane_root(&pass, memo.arena.view(next), expanded, work)? {
                     lanes::LaneRoot::Completed(frame) => memo.arena.insert(frame, work)?,
@@ -205,6 +219,8 @@ impl Frames {
             } else {
                 solve::level(id, &pass, next, memo, expanded, work)?
             };
+            #[cfg(not(feature = "lanes"))]
+            let frame = solve::level(id, &pass, next, memo, expanded, work)?;
             changed |= ctx.memo.is_none() || self.levels[id] != Some(frame);
             next[id] = Some(frame);
             let frame = memo.arena.get(frame);
@@ -222,7 +238,7 @@ impl Frames {
         let width = if ctx.options.width_policy == WidthPolicy::Natural {
             output.bounds.width
         } else {
-            crate::adaptive::painted_width(ctx.graph, &output, work)?
+            crate::painted_width(ctx.graph, &output, work)?
         };
         if let Some((limit, _)) = scoring.filter(|&(_, w)| width <= w) {
             output.stats.routed_crossings =
@@ -998,6 +1014,7 @@ pub(super) struct Topology {
     hierarchy: Hierarchy,
     sides: Vec<Side>,
     root_returns: Option<Vec<bool>>,
+    #[cfg(feature = "lanes")]
     lane_order_cache: RefCell<OrderCache>,
     leaf_orders: RefCell<LeafOrders>,
     flat_order: RefCell<Option<(Options, OrderedHints)>>,
@@ -1014,6 +1031,7 @@ impl Topology {
             hierarchy,
             sides,
             root_returns,
+            #[cfg(feature = "lanes")]
             lane_order_cache: RefCell::default(),
             leaf_orders: RefCell::new(LeafOrders::new(levels)?),
             flat_order: RefCell::new(None),
@@ -1091,6 +1109,7 @@ impl InitialOrder {
             items: &self.no_keys,
             ports: &self.no_hints,
             ordered_by_editor: false,
+            #[cfg(feature = "lanes")]
             lane_order_cache: Some(&topology.lane_order_cache),
             leaf_orders: no_lanes.then_some(&topology.leaf_orders),
             memo: no_lanes.then_some(&topology.memo),
@@ -1419,12 +1438,14 @@ impl Prepared {
     pub(super) fn width(&self) -> CandidateWidth {
         match &self.state {
             PreparedState::Completed(drawing) => CandidateWidth::Actual(drawing.width),
+            #[cfg(feature = "lanes")]
             PreparedState::PendingLanes { pending, .. } => {
                 CandidateWidth::LowerBound(pending.width_floor)
             }
         }
     }
 
+    #[cfg(feature = "lanes")]
     pub(super) fn resolve_lanes(
         self,
         graph: &Graph,
@@ -1441,6 +1462,7 @@ impl Prepared {
         } = self;
         let drawing = match state {
             PreparedState::Completed(drawing) => drawing,
+            #[cfg(feature = "lanes")]
             PreparedState::PendingLanes {
                 pending,
                 frames: mut lane_frames,
@@ -1462,7 +1484,7 @@ impl Prepared {
                 let width = if options.width_policy == WidthPolicy::Natural {
                     output.bounds.width
                 } else {
-                    crate::adaptive::painted_width(graph, &output, work)?
+                    crate::painted_width(graph, &output, work)?
                 };
                 Drawing {
                     width,
@@ -1492,12 +1514,16 @@ impl Prepared {
             WidthPolicy::Natural => f64::INFINITY,
             WidthPolicy::FitWidth(crate::FitWidthOptions { max_width, .. }) => max_width,
         };
+        #[cfg(feature = "lanes")]
+        let resolved = self.resolve_lanes(graph, options, topology, expanded, work)?;
+        #[cfg(not(feature = "lanes"))]
+        let resolved = self;
         let Self {
             state,
             mut frames,
             order,
             solve_work,
-        } = self.resolve_lanes(graph, options, topology, expanded, work)?;
+        } = resolved;
         let PreparedState::Completed(mut drawing) = state else {
             unreachable!("resolve_lanes produces a completed drawing")
         };

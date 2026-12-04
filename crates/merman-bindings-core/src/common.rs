@@ -19,7 +19,7 @@ pub use error::{
 };
 #[cfg(test)]
 pub(crate) use options::parse_options;
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 pub(crate) use options::require_option_group;
 pub(crate) use options::{
     BaseBindingOptions, BindingRequestOverlay, parse_base_options_for_artifact,
@@ -29,7 +29,7 @@ use options_value::OptionsValue;
 #[cfg(feature = "ascii")]
 pub(crate) use options_wire::AsciiOptionsJson;
 pub(crate) use options_wire::BindingOptions;
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 pub(crate) use options_wire::NativeMathFallbackJson;
 #[cfg(feature = "pdf")]
 pub(crate) use options_wire::PdfPageOptionsJson;
@@ -46,12 +46,10 @@ pub(crate) use resources::binding_ascii_resource_policy;
     feature = "outlined-svg"
 ))]
 pub(crate) use resources::binding_export_resource_options;
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 pub(crate) use resources::binding_resource_policy;
 #[cfg(feature = "analysis")]
 use resources::effective_resource_limits;
-#[cfg(feature = "svg")]
-pub(crate) use resources::enforce_compact_options_budget;
 #[cfg(feature = "analysis")]
 pub use resources::{
     analysis_options_with_resource_ceiling, analysis_options_with_resource_ceiling_and_profile,
@@ -101,7 +99,10 @@ impl BindingRuntimePolicy {
     }
 }
 
-#[cfg_attr(not(any(feature = "svg", feature = "compat-json")), allow(dead_code))]
+#[cfg_attr(
+    not(any(feature = "svg-slim", feature = "compat-json")),
+    allow(dead_code)
+)]
 pub(crate) fn parse_error(error: impl Into<merman::TerminalDiagnostic>) -> BindingError {
     let error = error.into();
     let message = error.terminal_safe_message();
@@ -148,7 +149,10 @@ pub(crate) fn binding_diagnostic_details(
     }
 }
 
-#[cfg_attr(not(any(feature = "svg", feature = "compat-json")), allow(dead_code))]
+#[cfg_attr(
+    not(any(feature = "svg-slim", feature = "compat-json")),
+    allow(dead_code)
+)]
 pub(crate) fn input_resource_limit_error(
     error: merman::model::resources::InputResourceLimitExceeded,
 ) -> BindingError {
@@ -163,7 +167,10 @@ pub(crate) fn input_resource_limit_error(
     )
 }
 
-#[cfg_attr(not(any(feature = "svg", feature = "compat-json")), allow(dead_code))]
+#[cfg_attr(
+    not(any(feature = "svg-slim", feature = "compat-json")),
+    allow(dead_code)
+)]
 pub(crate) fn core_error(
     error: merman::Error,
     profile: merman::model::resources::ResourceProfile,
@@ -204,7 +211,7 @@ pub(crate) fn core_error(
             }
         }
         merman::Error::RuntimePolicy(error) => runtime_policy_error(error),
-        #[cfg(any(feature = "svg", feature = "compat-json"))]
+        #[cfg(any(feature = "svg-slim", feature = "compat-json"))]
         merman::Error::ThemeEvaluationLimit(error) => {
             BindingError::new(BindingStatus::ResourceLimitExceeded, error.to_string())
         }
@@ -212,7 +219,7 @@ pub(crate) fn core_error(
     }
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 pub(crate) fn icon_registry_error_status(
     kind: merman::svg::IconRegistryBuildErrorKind,
 ) -> BindingStatus {
@@ -340,7 +347,7 @@ fn legacy_validation_fallback_status(
     not(any(
         feature = "analysis",
         feature = "ascii",
-        feature = "svg",
+        feature = "svg-slim",
         feature = "compat-json"
     )),
     allow(dead_code)
@@ -361,7 +368,7 @@ pub(crate) fn source_descriptor_for_uri(uri: &str) -> merman_analysis::SourceDes
 }
 
 #[cfg_attr(
-    not(any(feature = "ascii", feature = "svg", feature = "compat-json")),
+    not(any(feature = "ascii", feature = "svg-slim", feature = "compat-json")),
     allow(dead_code)
 )]
 pub(crate) fn source_text(bytes: &[u8]) -> Result<&str, BindingError> {
@@ -544,7 +551,7 @@ pub(crate) fn artifact_analysis_options(
 }
 
 #[cfg_attr(
-    not(any(feature = "ascii", feature = "svg", feature = "compat-json")),
+    not(any(feature = "ascii", feature = "svg-slim", feature = "compat-json")),
     allow(dead_code)
 )]
 pub(crate) fn no_diagram_error() -> BindingError {
@@ -558,7 +565,7 @@ pub(crate) fn internal_json_error(err: serde_json::Error) -> BindingError {
     )
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 pub(crate) fn finite_positive(value: f64, name: &'static str) -> Result<f64, BindingError> {
     if value.is_finite() && value > 0.0 {
         Ok(value)
@@ -570,12 +577,12 @@ pub(crate) fn finite_positive(value: f64, name: &'static str) -> Result<f64, Bin
     }
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 pub(crate) fn normalize_option(value: &str) -> String {
     value.trim().to_ascii_lowercase()
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 pub(crate) fn css_declaration_value(value: &str, name: &str) -> Result<String, BindingError> {
     let trimmed = value.trim();
     if trimmed.is_empty() {

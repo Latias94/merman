@@ -554,7 +554,7 @@ mod tests {
         assert!(!svg.contains("NaN"));
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     #[test]
     fn render_svg_flowchart_elk_does_not_follow_ambient_dependency_features() {
         if cfg!(feature = "layout-elk") {
@@ -580,7 +580,7 @@ mod tests {
         assert_eq!(fallback, dagre);
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     #[test]
     fn render_svg_architecture_does_not_follow_ambient_cytoscape_features() {
         if cfg!(feature = "layout-cytoscape") {
@@ -593,7 +593,7 @@ mod tests {
         assert_eq!(err.capability_id(), Some("layout-cytoscape"));
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     #[test]
     fn binding_math_renderer_follows_the_artifact_owner_feature() {
         let source = b"flowchart TD\nA[\"$$x^2$$\"] --> B[Done]";
@@ -650,7 +650,7 @@ mod tests {
         assert!(compact_style.len() < full_style.len());
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     fn assert_missing_math(error: BindingError) {
         assert_eq!(error.status(), BindingStatus::UnsupportedOperation);
         assert_eq!(error.kind(), crate::BindingErrorKind::MissingCapability);

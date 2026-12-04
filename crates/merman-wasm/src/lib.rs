@@ -6,7 +6,7 @@
 //! are delegated to `merman-bindings-core`. It only extracts browser-transport fields such as the
 //! optional operation deadline before dispatch.
 
-#[cfg(any(feature = "svg", feature = "ascii", test))]
+#[cfg(any(feature = "svg-slim", feature = "ascii", test))]
 use merman_bindings_core::BindingOperationResult;
 use merman_bindings_core::{
     ArtifactContractSpec, BindingError, BindingTransportKey, CapabilityKey, ConstructorServiceKey,
@@ -14,7 +14,7 @@ use merman_bindings_core::{
     ValidatedArtifactContract, WEB_TRANSPORT_API_VERSION,
 };
 #[cfg(any(
-    feature = "svg",
+    feature = "svg-slim",
     feature = "ascii",
     feature = "analysis",
     feature = "compat-json",
@@ -22,7 +22,7 @@ use merman_bindings_core::{
 ))]
 use merman_bindings_core::{BindingOperationRequest, OperationControl};
 #[cfg(any(
-    feature = "svg",
+    feature = "svg-slim",
     feature = "ascii",
     feature = "analysis",
     feature = "compat-json",
@@ -31,7 +31,7 @@ use merman_bindings_core::{BindingOperationRequest, OperationControl};
 use serde::Deserialize;
 use serde::Serialize;
 #[cfg(any(
-    feature = "svg",
+    feature = "svg-slim",
     feature = "ascii",
     feature = "analysis",
     feature = "compat-json",
@@ -40,20 +40,20 @@ use serde::Serialize;
 use std::time::Duration;
 use wasm_bindgen::prelude::*;
 
-#[cfg(all(feature = "svg", target_arch = "wasm32"))]
+#[cfg(all(feature = "svg-slim", target_arch = "wasm32"))]
 use std::{cell::RefCell, sync::Arc};
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 mod render_operation;
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 mod render_session;
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 pub use render_session::WasmRenderSession;
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 mod render_source;
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 pub use render_source::WasmPreparedSource;
 
 #[cfg(feature = "editor")]
@@ -67,7 +67,7 @@ pub use editor_language::{
     editor_search_document_symbols,
 };
 
-#[cfg(all(feature = "svg", any(target_arch = "wasm32", test)))]
+#[cfg(all(feature = "svg-slim", any(target_arch = "wasm32", test)))]
 use merman_bindings_core::WrapMode;
 
 /// Breaking API version for the wasm-bindgen transport.
@@ -76,7 +76,7 @@ use merman_bindings_core::WrapMode;
 /// JavaScript/WASM export or runtime-contract wire shape becomes incompatible.
 pub const WASM_TRANSPORT_API_VERSION: u32 = WEB_TRANSPORT_API_VERSION;
 #[cfg(any(
-    feature = "svg",
+    feature = "svg-slim",
     feature = "ascii",
     feature = "analysis",
     feature = "compat-json",
@@ -96,18 +96,19 @@ const WASM_OPERATIONS: &[OperationKey] = &[
     OperationKey::DocumentAnalysisJson,
     #[cfg(feature = "draw-list")]
     OperationKey::DrawListJson,
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     OperationKey::EdgeGeometryJson,
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     OperationKey::ExportThemePreset,
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     OperationKey::LayoutJson,
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     OperationKey::ResolveTheme,
+    #[cfg(any(feature = "compat-json", not(feature = "svg-slim")))]
     OperationKey::SemanticJson,
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     OperationKey::Svg,
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     OperationKey::SvgPlanJson,
     #[cfg(feature = "analysis")]
     OperationKey::ValidationJson,
@@ -121,7 +122,7 @@ const WASM_SUPPLEMENTAL_CAPABILITIES: &[CapabilityKey] = merman_bindings_core::m
     CapabilityKey::LayoutDagre,
     #[cfg(feature = "layout-elk")]
     CapabilityKey::LayoutElk,
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(any(feature = "layout-shoal", feature = "layout-shoal-flat"))]
     CapabilityKey::LayoutShoal,
     #[cfg(feature = "math")]
     CapabilityKey::Math,
@@ -131,9 +132,9 @@ const WASM_TRANSPORT_EXTENSIONS: &[TransportCompiledExtensionKey] = &[
     TransportCompiledExtensionKey::Editor,
 ];
 const WASM_CONSTRUCTOR_SERVICES: &[ConstructorServiceKey] = &[
-    #[cfg(all(feature = "svg", target_arch = "wasm32"))]
+    #[cfg(all(feature = "svg-slim", target_arch = "wasm32"))]
     ConstructorServiceKey::HostTextMeasurement,
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     ConstructorServiceKey::IconRegistry,
 ];
 
@@ -171,7 +172,7 @@ pub fn package_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[wasm_bindgen(js_name = renderSvg)]
 pub fn render_svg(source: &str, options_json: Option<String>) -> Result<String, JsValue> {
     string_result(execute_wasm_operation(
@@ -183,7 +184,7 @@ pub fn render_svg(source: &str, options_json: Option<String>) -> Result<String, 
 }
 
 /// Renders once and retains the execution metadata for the returned SVG.
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[wasm_bindgen(js_name = renderSvgResult)]
 pub fn render_svg_result(source: &str, options_json: Option<String>) -> Result<JsValue, JsValue> {
     text_operation_result(
@@ -197,7 +198,7 @@ pub fn render_svg_result(source: &str, options_json: Option<String>) -> Result<J
     )
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[wasm_bindgen(js_name = svgPlanJson)]
 pub fn svg_plan_json(source: &str, options_json: Option<String>) -> Result<JsValue, JsValue> {
     json_value_result(execute_wasm_operation(
@@ -208,7 +209,7 @@ pub fn svg_plan_json(source: &str, options_json: Option<String>) -> Result<JsVal
     ))
 }
 
-#[cfg(all(feature = "svg", target_arch = "wasm32"))]
+#[cfg(all(feature = "svg-slim", target_arch = "wasm32"))]
 #[wasm_bindgen(js_name = renderSvgWithTextMeasurer)]
 pub fn render_svg_with_text_measurer(
     source: &str,
@@ -228,7 +229,7 @@ pub fn render_svg_with_text_measurer(
     })
 }
 
-#[cfg(all(feature = "svg", target_arch = "wasm32"))]
+#[cfg(all(feature = "svg-slim", target_arch = "wasm32"))]
 #[wasm_bindgen(js_name = renderSvgResultWithTextMeasurer)]
 pub fn render_svg_result_with_text_measurer(
     source: &str,
@@ -251,7 +252,7 @@ pub fn render_svg_result_with_text_measurer(
     })
 }
 
-#[cfg(all(feature = "svg", target_arch = "wasm32"))]
+#[cfg(all(feature = "svg-slim", target_arch = "wasm32"))]
 #[wasm_bindgen(js_name = layoutJsonWithTextMeasurer)]
 pub fn layout_json_with_text_measurer(
     source: &str,
@@ -291,7 +292,7 @@ pub fn draw_list_json_with_text_measurer(
     })
 }
 
-#[cfg(all(feature = "svg", target_arch = "wasm32"))]
+#[cfg(all(feature = "svg-slim", target_arch = "wasm32"))]
 #[wasm_bindgen(js_name = edgeGeometryJsonWithTextMeasurer)]
 pub fn edge_geometry_json_with_text_measurer(
     source: &str,
@@ -322,7 +323,7 @@ pub fn parse_json(source: &str, options_json: Option<String>) -> Result<String, 
     ))
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[wasm_bindgen(js_name = layoutJson)]
 pub fn layout_json(source: &str, options_json: Option<String>) -> Result<String, JsValue> {
     string_result(execute_wasm_operation(
@@ -344,7 +345,7 @@ pub fn draw_list_json(source: &str, options_json: Option<String>) -> Result<Stri
     ))
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[wasm_bindgen(js_name = edgeGeometryJson)]
 pub fn edge_geometry_json(source: &str, options_json: Option<String>) -> Result<String, JsValue> {
     string_result(execute_wasm_operation(
@@ -483,7 +484,7 @@ pub fn theme_catalog() -> Result<JsValue, JsValue> {
     json_value_result(wasm_artifact_contract().metadata_json("theme-catalog"))
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[wasm_bindgen(js_name = exportThemePreset)]
 pub fn export_theme_preset(preset_id: &str) -> Result<JsValue, JsValue> {
     json_value_result(execute_wasm_operation(
@@ -494,7 +495,7 @@ pub fn export_theme_preset(preset_id: &str) -> Result<JsValue, JsValue> {
     ))
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[wasm_bindgen(js_name = resolveTheme)]
 pub fn resolve_theme(request_json: &str) -> Result<JsValue, JsValue> {
     json_value_result(execute_wasm_operation(
@@ -531,7 +532,7 @@ fn wasm_ascii_supported_diagrams() -> &'static [&'static str] {
 }
 
 #[cfg(any(
-    feature = "svg",
+    feature = "svg-slim",
     feature = "ascii",
     feature = "analysis",
     feature = "compat-json",
@@ -549,7 +550,7 @@ fn options_bytes(options_json: Option<&str>) -> &[u8] {
 /// `OperationControl` deadline. Invalid JSON and invalid UTF-8 remain untouched so the binding
 /// layer preserves its established error classification and precedence.
 #[cfg(any(
-    feature = "svg",
+    feature = "svg-slim",
     feature = "ascii",
     feature = "analysis",
     feature = "compat-json",
@@ -594,7 +595,7 @@ fn wasm_options(options_json: &[u8]) -> Result<(Vec<u8>, Option<Duration>), Bind
 // Preserve member order, duplicate keys, and nested raw values for shared admission.
 // A Value or Map round trip would erase duplicate theme fields before they can be rejected.
 #[cfg(any(
-    feature = "svg",
+    feature = "svg-slim",
     feature = "ascii",
     feature = "analysis",
     feature = "compat-json",
@@ -603,7 +604,7 @@ fn wasm_options(options_json: &[u8]) -> Result<(Vec<u8>, Option<Duration>), Bind
 struct WasmOptionsFields<'a>(Vec<(String, &'a serde_json::value::RawValue)>);
 
 #[cfg(any(
-    feature = "svg",
+    feature = "svg-slim",
     feature = "ascii",
     feature = "analysis",
     feature = "compat-json",
@@ -637,7 +638,7 @@ impl<'de> Deserialize<'de> for WasmOptionsFields<'de> {
 }
 
 #[cfg(any(
-    feature = "svg",
+    feature = "svg-slim",
     feature = "ascii",
     feature = "analysis",
     feature = "compat-json",
@@ -656,7 +657,7 @@ impl Serialize for WasmOptionsFields<'_> {
 }
 
 #[cfg(any(
-    feature = "svg",
+    feature = "svg-slim",
     feature = "ascii",
     feature = "analysis",
     feature = "compat-json",
@@ -669,7 +670,7 @@ fn invalid_wasm_timeout() -> BindingError {
 }
 
 #[cfg(any(
-    feature = "svg",
+    feature = "svg-slim",
     feature = "ascii",
     feature = "analysis",
     feature = "compat-json",
@@ -683,7 +684,7 @@ fn wasm_operation_control(timeout: Option<Duration>) -> OperationControl {
 }
 
 #[cfg(any(
-    feature = "svg",
+    feature = "svg-slim",
     feature = "ascii",
     feature = "analysis",
     feature = "compat-json",
@@ -705,7 +706,7 @@ fn execute_wasm_operation(
     )
 }
 
-#[cfg(any(feature = "svg", feature = "ascii", test))]
+#[cfg(any(feature = "svg-slim", feature = "ascii", test))]
 #[cfg_attr(test, allow(dead_code))]
 fn execute_wasm_operation_result(
     operation_id: &'static str,
@@ -722,7 +723,7 @@ fn execute_wasm_operation_result(
     )
 }
 
-#[cfg(feature = "svg")]
+#[cfg(all(feature = "svg-slim", target_arch = "wasm32"))]
 fn execute_wasm_operation_with_services(
     operation_id: &'static str,
     source: &[u8],
@@ -738,7 +739,7 @@ fn execute_wasm_operation_with_services(
     )
 }
 
-#[cfg(feature = "svg")]
+#[cfg(all(feature = "svg-slim", target_arch = "wasm32"))]
 fn execute_wasm_operation_result_with_services(
     operation_id: &'static str,
     source: &[u8],
@@ -754,7 +755,7 @@ fn execute_wasm_operation_result_with_services(
     )
 }
 
-#[cfg(any(feature = "svg", feature = "ascii"))]
+#[cfg(any(feature = "svg-slim", feature = "ascii"))]
 fn text_operation_result(
     result: Result<BindingOperationResult, BindingError>,
     text_field: &str,
@@ -768,7 +769,7 @@ fn text_operation_result(
     js_sys::JSON::parse(&json)
 }
 
-#[cfg(any(feature = "svg", feature = "ascii"))]
+#[cfg(any(feature = "svg-slim", feature = "ascii"))]
 fn text_operation_json(
     text_field: &str,
     text: String,
@@ -778,7 +779,7 @@ fn text_operation_json(
     serde_json::to_string(&serde_json::json!({ (text_field): text, "metadata": metadata }))
 }
 
-#[cfg(any(feature = "svg", feature = "ascii", feature = "compat-json"))]
+#[cfg(any(feature = "svg-slim", feature = "ascii", feature = "compat-json"))]
 fn string_result(result: Result<Vec<u8>, BindingError>) -> Result<String, JsValue> {
     let bytes = result.map_err(binding_error_to_js)?;
     String::from_utf8(bytes).map_err(|err| JsValue::from_str(&err.to_string()))
@@ -810,12 +811,12 @@ fn binding_error_payload_value(err: &BindingError) -> Result<serde_json::Value, 
     .map_err(|err| err.to_string())
 }
 
-#[cfg(all(feature = "svg", target_arch = "wasm32"))]
+#[cfg(all(feature = "svg-slim", target_arch = "wasm32"))]
 thread_local! {
     static HOST_TEXT_MEASURE_CALLBACK: RefCell<Option<js_sys::Function>> = const { RefCell::new(None) };
 }
 
-#[cfg(all(feature = "svg", any(target_arch = "wasm32", test)))]
+#[cfg(all(feature = "svg-slim", any(target_arch = "wasm32", test)))]
 #[derive(Debug, Serialize)]
 struct WasmHostTextMeasureRequest<'a> {
     operation: &'static str,
@@ -835,7 +836,7 @@ struct WasmHostTextMeasureRequest<'a> {
     white_space: &'static str,
 }
 
-#[cfg(all(feature = "svg", any(target_arch = "wasm32", test)))]
+#[cfg(all(feature = "svg-slim", any(target_arch = "wasm32", test)))]
 fn wasm_host_text_measure_request(
     request: merman_bindings_core::HostTextMeasurementRequest<'_>,
 ) -> Result<WasmHostTextMeasureRequest<'_>, merman_bindings_core::HostTextMeasurementError> {
@@ -871,7 +872,7 @@ fn wasm_host_text_measure_request(
     })
 }
 
-#[cfg(all(feature = "svg", any(target_arch = "wasm32", test)))]
+#[cfg(all(feature = "svg-slim", any(target_arch = "wasm32", test)))]
 #[derive(Debug, Deserialize)]
 struct WasmHostTextMeasureResult {
     kind: Option<String>,
@@ -884,7 +885,7 @@ struct WasmHostTextMeasureResult {
     raw_width: Option<f64>,
 }
 
-#[cfg(all(feature = "svg", any(target_arch = "wasm32", test)))]
+#[cfg(all(feature = "svg-slim", any(target_arch = "wasm32", test)))]
 fn decode_wasm_host_text_measurement(
     request: merman_bindings_core::HostTextMeasurementRequest<'_>,
     result: WasmHostTextMeasureResult,
@@ -908,10 +909,10 @@ fn decode_wasm_host_text_measurement(
     )
 }
 
-#[cfg(all(feature = "svg", target_arch = "wasm32"))]
+#[cfg(all(feature = "svg-slim", target_arch = "wasm32"))]
 struct WasmHostTextMeasurer;
 
-#[cfg(all(feature = "svg", target_arch = "wasm32"))]
+#[cfg(all(feature = "svg-slim", target_arch = "wasm32"))]
 fn wasm_host_text_measurement_handled(
     value: &JsValue,
 ) -> Result<Option<bool>, merman_bindings_core::HostTextMeasurementError> {
@@ -923,7 +924,7 @@ fn wasm_host_text_measurement_handled(
     })
 }
 
-#[cfg(all(feature = "svg", target_arch = "wasm32"))]
+#[cfg(all(feature = "svg-slim", target_arch = "wasm32"))]
 impl WasmHostTextMeasurer {
     fn call_host(
         &self,
@@ -959,7 +960,7 @@ impl WasmHostTextMeasurer {
     }
 }
 
-#[cfg(all(feature = "svg", target_arch = "wasm32"))]
+#[cfg(all(feature = "svg-slim", target_arch = "wasm32"))]
 impl merman_bindings_core::HostTextMeasurer for WasmHostTextMeasurer {
     fn measure(
         &self,
@@ -969,12 +970,12 @@ impl merman_bindings_core::HostTextMeasurer for WasmHostTextMeasurer {
     }
 }
 
-#[cfg(all(feature = "svg", target_arch = "wasm32"))]
+#[cfg(all(feature = "svg-slim", target_arch = "wasm32"))]
 struct HostTextMeasureCallbackGuard {
     previous_callback: Option<js_sys::Function>,
 }
 
-#[cfg(all(feature = "svg", target_arch = "wasm32"))]
+#[cfg(all(feature = "svg-slim", target_arch = "wasm32"))]
 impl Drop for HostTextMeasureCallbackGuard {
     fn drop(&mut self) {
         HOST_TEXT_MEASURE_CALLBACK.with(|slot| {
@@ -983,10 +984,10 @@ impl Drop for HostTextMeasureCallbackGuard {
     }
 }
 
-#[cfg(all(feature = "svg", target_arch = "wasm32"))]
+#[cfg(all(feature = "svg-slim", target_arch = "wasm32"))]
 struct HostTextMeasureCallback(js_sys::Function);
 
-#[cfg(all(feature = "svg", target_arch = "wasm32"))]
+#[cfg(all(feature = "svg-slim", target_arch = "wasm32"))]
 fn validate_host_text_measure_callback(
     callback: js_sys::Function,
 ) -> Result<HostTextMeasureCallback, JsValue> {
@@ -996,7 +997,7 @@ fn validate_host_text_measure_callback(
     Ok(HostTextMeasureCallback(callback))
 }
 
-#[cfg(all(feature = "svg", target_arch = "wasm32"))]
+#[cfg(all(feature = "svg-slim", target_arch = "wasm32"))]
 fn serialize_error(error: BindingError) -> JsValue {
     use wasm_bindgen::JsCast;
 
@@ -1025,7 +1026,7 @@ fn serialize_error(error: BindingError) -> JsValue {
     })
 }
 
-#[cfg(all(feature = "svg", target_arch = "wasm32"))]
+#[cfg(all(feature = "svg-slim", target_arch = "wasm32"))]
 fn with_host_text_measure_callback<T>(
     callback: HostTextMeasureCallback,
     run: impl FnOnce() -> T,
@@ -1035,18 +1036,18 @@ fn with_host_text_measure_callback<T>(
     run()
 }
 
-#[cfg(all(feature = "svg", any(target_arch = "wasm32", test)))]
+#[cfg(all(feature = "svg-slim", any(target_arch = "wasm32", test)))]
 fn invalid_host_text_measure_callback() -> BindingError {
     BindingError::invalid_argument("host text measurer callback must be a function")
 }
 
-#[cfg(all(feature = "svg", target_arch = "wasm32"))]
+#[cfg(all(feature = "svg-slim", target_arch = "wasm32"))]
 fn js_error_message(err: &JsValue) -> String {
     err.as_string()
         .unwrap_or_else(|| "host text measurer callback failed".to_string())
 }
 
-#[cfg(all(feature = "svg", any(target_arch = "wasm32", test)))]
+#[cfg(all(feature = "svg-slim", any(target_arch = "wasm32", test)))]
 fn wasm_measurement_phase(phase: merman_bindings_core::TextMeasurementPhase) -> &'static str {
     match phase {
         merman_bindings_core::TextMeasurementPhase::Layout => "layout",
@@ -1056,7 +1057,7 @@ fn wasm_measurement_phase(phase: merman_bindings_core::TextMeasurementPhase) -> 
     }
 }
 
-#[cfg(all(feature = "svg", any(target_arch = "wasm32", test)))]
+#[cfg(all(feature = "svg-slim", any(target_arch = "wasm32", test)))]
 fn wasm_wrap_mode(wrap_mode: WrapMode) -> &'static str {
     match wrap_mode {
         WrapMode::SvgLike => "svg-like",
@@ -1068,7 +1069,7 @@ fn wasm_wrap_mode(wrap_mode: WrapMode) -> &'static str {
 #[cfg(test)]
 mod tests;
 
-#[cfg(all(test, feature = "svg"))]
+#[cfg(all(test, feature = "svg-slim"))]
 mod host_text_measure_callback_tests {
     use super::*;
 

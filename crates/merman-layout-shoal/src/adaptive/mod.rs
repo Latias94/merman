@@ -9,21 +9,11 @@ pub(crate) use self::candidates::WidthTrial;
 use self::candidates::candidates;
 pub(crate) use self::evaluate::editor_reference;
 use self::evaluate::{TrialInputs, WidthDrawing, WidthSolution};
-pub(crate) use self::turn::copy_graph;
 pub(crate) use self::turn::stage_turn;
-use self::widths::painted_width as measure_painted_width;
 use crate::flat::Expanded;
 use crate::work::{LayoutResult, Work};
-use crate::{Graph, LayoutOutput, Options, Solved};
+use crate::{Graph, Options, Solved};
 use std::borrow::Cow;
-
-pub(crate) fn painted_width(
-    graph: &Graph,
-    drawing: &LayoutOutput,
-    work: &mut Work<'_>,
-) -> LayoutResult<f64> {
-    measure_painted_width(graph, drawing, work).map(widths::PaintedWidth::get)
-}
 
 pub(crate) fn run<'a>(
     graph: &'a Graph,

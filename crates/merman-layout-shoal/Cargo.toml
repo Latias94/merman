@@ -11,3 +11,12 @@ documentation = "https://docs.rs/merman-layout-shoal"
 readme = "README.md"
 keywords = ["mermaid", "graph", "layout", "diagrams"]
 categories = ["algorithms", "visualization"]
+
+[features]
+default = ["flat", "compound", "lanes", "grid", "card-grid", "adaptive"]
+flat = []
+compound = ["flat"]
+lanes = ["compound"]
+grid = ["flat"]
+card-grid = ["grid"]
+adaptive = ["lanes"]

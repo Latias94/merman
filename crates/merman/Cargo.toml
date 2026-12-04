@@ -55,6 +55,7 @@ artifact-profile-required = true
 fixes = ["analysis", "merman-analysis/fixes", "merman-editor-core?/fixes"]
 # Diagram selection is independent of output formats and optional layout engines.
 all-diagrams = [
+    "merman-render?/shoal-all-solvers",
     "diagram-agentflow",
     "diagram-architecture",
     "diagram-block",
@@ -426,7 +427,9 @@ layout-dagre = ["svg", "merman-render/layout-dagre"]
 layout-elk = ["svg", "merman-render/layout-elk"]
 layout-grid = ["svg", "merman-render/layout-grid"]
 layout-layered = ["svg", "merman-render/layout-layered"]
-layout-shoal = ["svg", "merman-render/layout-shoal"]
+layout-shoal = ["svg", "merman-render/layout-shoal-flat"]
+layout-shoal-flat = ["layout-shoal"]
+layout-shoal-full = ["layout-shoal", "merman-render/layout-shoal-full"]
 layout-mermaid-legacy = ["layout-cytoscape", "layout-dagre", "layout-elk"]
 math = ["svg", "merman-render/math"]
 # Convenience output/layout bundles; mathematical labels require explicit `math`.

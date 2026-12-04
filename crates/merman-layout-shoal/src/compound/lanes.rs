@@ -5,7 +5,6 @@ mod bypass;
 mod compact;
 mod route;
 mod scene;
-pub(super) use scene::marker_envelope;
 #[cfg(test)]
 mod tests;
 

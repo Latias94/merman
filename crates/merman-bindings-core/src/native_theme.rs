@@ -88,7 +88,7 @@ pub(crate) fn binding_theme(
     Ok(Some(theme.with_precedence(selection.precedence)))
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 pub(crate) fn deserialize_background<'de, D>(
     deserializer: D,
 ) -> Result<Option<merman::theme::Color>, D::Error>
@@ -211,7 +211,7 @@ pub fn export_theme_preset_json(preset_id: &[u8]) -> Result<Vec<u8>, BindingErro
     Ok(preset_from_id(preset_id)?.json().as_bytes().to_vec())
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 impl crate::ValidatedArtifactContract {
     /// Renders SVG with theme-outcome metadata and a transport pipeline default applied after
     /// option admission. A caller-supplied pipeline takes precedence over the default.
@@ -524,7 +524,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     #[test]
     fn accepts_solid_css_colors_as_canvas_backgrounds() {
         for (input, expected) in [

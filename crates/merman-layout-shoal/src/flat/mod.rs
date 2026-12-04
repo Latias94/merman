@@ -10,7 +10,14 @@ mod expand;
 mod extras;
 mod fan;
 mod hub;
+#[cfg(feature = "lanes")]
 pub(crate) mod lanes;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Columns<'a> {
+    pub(crate) owners: &'a [usize],
+    pub(crate) content: &'a [[f64; 2]],
+}
 pub(crate) mod simple;
 pub(crate) use corridor::route_corridor as corridor;
 pub(crate) use extras::BoundaryRoutes;

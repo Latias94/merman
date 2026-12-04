@@ -688,7 +688,22 @@ impl RenderOperationConfig {
             .and_then(|parse| parse.suppress_errors)
             .unwrap_or(false);
         let mut output = merman::svg::SvgOutputPolicy::default();
-        let site_config = binding_site_config(options)?;
+        let mut site_config = binding_site_config(options)?;
+        if cfg!(feature = "layout-shoal-flat")
+            && artifact.target() == crate::TargetKey::Web
+            && LayoutBackendOption::Shoal.is_available(artifact)
+            && !LayoutBackendOption::Dagre.is_available(artifact)
+            && !LayoutBackendOption::Elk.is_available(artifact)
+            && site_config
+                .as_ref()
+                .is_none_or(|config| config.get("layout").is_none())
+        {
+            // The Shoal-only Web profile needs a usable site default. Source directives and
+            // explicit request backends still go through the normal backend admission path.
+            site_config
+                .get_or_insert_with(merman::MermaidConfig::empty_object)
+                .set_value("layout", LayoutBackendOption::Shoal.config_value().into());
+        }
         let layout_backend = options
             .layout
             .as_ref()
@@ -1529,7 +1544,7 @@ mod tests {
         assert_eq!(config.pdf_options.filter_scale, 2.5);
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     #[test]
     fn svg_viewbox_padding_compiles_through_the_public_json_shape() {
         let options = crate::common::parse_options(
@@ -1546,7 +1561,7 @@ mod tests {
         assert_eq!(config.svg.viewbox_padding, 12.5);
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     #[test]
     fn svg_viewbox_padding_rejects_negative_or_unrepresentable_values() {
         let error = crate::common::parse_options(br#"{"svg":{"viewbox_padding":-1}}"#)
