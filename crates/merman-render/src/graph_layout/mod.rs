@@ -61,15 +61,6 @@ pub(crate) use ir::Marker;
     all(test, feature = "diagram-flowchart", feature = "layout-dagre")
 ))]
 pub(crate) use merman_render_core::route_paint;
-#[cfg(all(
-    feature = "layout-shoal",
-    any(
-        feature = "diagram-flowchart",
-        feature = "diagram-swimlane",
-        feature = "diagram-agentflow"
-    )
-))]
-pub(crate) use merman_render_flow::graph::FlowchartSvgEdgeGeometry;
 #[cfg(any(
     all(test, feature = "diagram-flowchart", feature = "layout-dagre"),
     all(
@@ -82,6 +73,15 @@ pub(crate) use merman_render_flow::graph::FlowchartSvgEdgeGeometry;
     ),
 ))]
 pub(crate) use merman_render_flow::graph::{AxisRoutes, RouteTopology};
+#[cfg(all(
+    feature = "layout-shoal",
+    any(
+        feature = "diagram-flowchart",
+        feature = "diagram-swimlane",
+        feature = "diagram-agentflow"
+    )
+))]
+pub(crate) use merman_render_flow::graph::{FlowchartSvgEdgeGeometry, FlowchartSvgEdges};
 
 #[derive(Clone, Debug, Default)]
 #[cfg(any(
@@ -165,9 +165,9 @@ impl RouteContract {
             feature = "diagram-agentflow"
         )
     ))]
-    pub(crate) fn flowchart_svg_edges(&self) -> Option<&[FlowchartSvgEdgeGeometry]> {
+    pub(crate) fn flowchart_svg_edges(&self) -> Option<&FlowchartSvgEdges> {
         match self {
-            Self::CanonicalAxis(axis) => axis.svg_edges.as_deref(),
+            Self::CanonicalAxis(axis) => axis.svg_edges.as_ref(),
             _ => None,
         }
     }

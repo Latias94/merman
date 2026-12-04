@@ -146,9 +146,9 @@ impl<'a> FlowchartSvgRoute<'a> {
     }
 
     #[cfg(feature = "layout-shoal")]
-    pub fn flowchart_svg_edges(self) -> Option<&'a [crate::graph::FlowchartSvgEdgeGeometry]> {
+    pub fn flowchart_svg_edges(self) -> Option<&'a crate::graph::FlowchartSvgEdges> {
         match self {
-            Self::CanonicalAxis(routes) => routes.svg_edges.as_deref(),
+            Self::CanonicalAxis(routes) => routes.svg_edges.as_ref(),
             _ => None,
         }
     }

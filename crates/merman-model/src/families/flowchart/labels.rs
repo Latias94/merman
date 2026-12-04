@@ -227,6 +227,13 @@ impl FlowchartRenderLabelSources {
         )
     }
 
+    pub(super) fn has_node_sources(&self) -> bool {
+        [&self.sources, &self.svg_text]
+            .into_iter()
+            .flatten()
+            .any(|sources| !sources.nodes.is_empty())
+    }
+
     /// Checks node identities, edge semantic ordinals, and subgraph declaration owners.
     pub fn validate_for_model_controlled(
         &self,
@@ -238,9 +245,11 @@ impl FlowchartRenderLabelSources {
             return Ok(Ok(()));
         }
         let mut node_ids = FxHashSet::default();
-        for node in &model.nodes {
-            control.checkpoint()?;
-            node_ids.insert(node.id.as_str());
+        if self.has_node_sources() {
+            for node in &model.nodes {
+                control.checkpoint()?;
+                node_ids.insert(node.id.as_str());
+            }
         }
         self.validate_with_node_ids(model, &node_ids, control)
     }

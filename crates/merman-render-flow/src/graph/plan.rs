@@ -1,5 +1,7 @@
 //! Root-local frames retaining the traversal order prepared for SVG emission.
 
+use std::sync::Arc;
+
 use merman_model::{OperationPhase, families::flowchart::FlowSubgraph};
 use merman_render_core::{
     Error, LayoutCluster, Result, SwimlaneLaneLayout, resources::OperationWorkMeter,
@@ -12,14 +14,14 @@ use crate::projection::{FlowchartEdgeKey, FlowchartRenderEdgeRef};
 /// A checked DOM order for the layout's flat or extracted roots.
 #[derive(Debug)]
 pub struct FlowchartNodeRootOrder {
-    top: Vec<String>,
-    nested: Vec<(String, Vec<String>)>,
+    top: Vec<Arc<str>>,
+    nested: Vec<(String, Vec<Arc<str>>)>,
 }
 
 impl FlowchartNodeRootOrder {
     pub fn flat(top: Vec<&str>) -> Self {
         Self {
-            top: top.into_iter().map(str::to_owned).collect(),
+            top: top.into_iter().map(Arc::from).collect(),
             nested: Vec::new(),
         }
     }
@@ -70,10 +72,10 @@ impl FlowchartNodeRootOrder {
             }
             let order = dom_order_for_root(Some(root_id))?;
             push_roots(&order, &mut pending);
-            nested.push((root, order.into_iter().map(str::to_owned).collect()));
+            nested.push((root, order.into_iter().map(Arc::from).collect()));
         }
         Ok(Self {
-            top: top.into_iter().map(str::to_owned).collect(),
+            top: top.into_iter().map(Arc::from).collect(),
             nested,
         })
     }
@@ -97,11 +99,11 @@ impl FlowchartNodeRootSchedule {
         }
     }
 
-    pub fn top(&self) -> &[String] {
+    pub fn top(&self) -> &[Arc<str>] {
         &self.order.top
     }
 
-    pub fn nested(&self) -> &[(String, Vec<String>)] {
+    pub fn nested(&self) -> &[(String, Vec<Arc<str>>)] {
         &self.order.nested
     }
 
@@ -450,7 +452,7 @@ impl<'a> FlowchartHierarchyPlan<'a> {
                 .node_schedule
                 .top()
                 .iter()
-                .map(String::as_str)
+                .map(Arc::as_ref)
                 .collect::<Vec<_>>();
             let mut cluster_buckets =
                 FlowchartRenderedClusterBuckets::prepare_flat(&ctx, cluster_ids)?;
@@ -509,7 +511,7 @@ impl<'a> FlowchartHierarchyPlan<'a> {
             .node_schedule
             .top()
             .iter()
-            .map(String::as_str)
+            .map(Arc::as_ref)
             .collect::<Vec<_>>();
         let top_clusters = cluster_buckets.take(None);
         let top_retained_refs = top_edges
@@ -529,10 +531,7 @@ impl<'a> FlowchartHierarchyPlan<'a> {
         for (cluster_id, scheduled_order) in ctx.node_schedule.nested() {
             let cluster_id = cluster_id.as_str();
             let edges = edges_by_nested_root.remove(cluster_id).unwrap_or_default();
-            let dom_order = scheduled_order
-                .iter()
-                .map(String::as_str)
-                .collect::<Vec<_>>();
+            let dom_order = scheduled_order.iter().map(Arc::as_ref).collect::<Vec<_>>();
             let clusters = cluster_buckets.take(Some(cluster_id));
             let retained_refs = edges
                 .len()

@@ -154,8 +154,13 @@ pub(in crate::svg) fn prepare_flowchart_rendered_bounds<'data>(
         let materialized = edge.materialized();
         let root = hierarchy_plan.edge_root(key)?;
         let y_off = y_offset_for_root(root);
-        let missing_section_label =
-            edge_geom::missing_section_label_position(ctx, key, edge.points(), ctx.tx, ctx.ty);
+        let missing_section_label = edge_geom::missing_section_label_position(
+            ctx,
+            key,
+            edge.points().len(),
+            ctx.tx,
+            ctx.ty,
+        );
         for (label_index, lbl) in [
             edge.label(),
             materialized.and_then(|edge| edge.start_label_left.as_ref()),

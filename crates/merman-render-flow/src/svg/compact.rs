@@ -67,7 +67,7 @@ mod text;
 use captions::Captions;
 use clusters::Clusters;
 use layers::{GroupOffsets, LayerItems, scene_group};
-use nodes::PreparedNodes;
+use nodes::{NodeItems, PreparedNodes};
 use order::ProjectionOrder;
 
 const MAX_TOKEN_BYTES: usize = 8 * 1024;
@@ -633,7 +633,14 @@ fn render_scene<T>(
     let start_viewport = compact_point_viewport(true, marker_mode, Default::default());
 
     let mut clusters = Clusters::new(cluster_count, text_style, math_policy)?;
-    let mut prepared_nodes = PreparedNodes::new(ctx, node_count, math_policy, services.work_meter)?;
+    let mut prepared_nodes = PreparedNodes::new(
+        ctx,
+        (node_count, (!grouped).then_some(root.dom_order())),
+        math_policy,
+        services.work_meter,
+    )?;
+    let mut node_items = NodeItems::default();
+    reserve(&mut node_items.foreground, node_count)?;
     if let Some((order, offsets)) = order.as_ref().zip(group_offsets.as_mut()) {
         for &(cluster, world_y) in &order.clusters {
             clusters.push(
@@ -646,48 +653,41 @@ fn render_scene<T>(
             )?;
             offsets.titles.push(clusters.title_count());
         }
-        for &(id, world_y) in &order.nodes {
-            prepared_nodes.push(
+        for (slot, &(id, world_y)) in order.nodes.iter().enumerate() {
+            offsets.nodes.push(prepared_nodes.push(
                 ctx,
-                (id, world_y),
+                (slot, id, world_y),
                 text_style,
                 shadows,
-                &mut element_count,
+                (&mut element_count, &mut node_items),
                 interactions.contains_key(id),
-            )?;
+            )?);
         }
     } else {
-        for &id in root.dom_order() {
-            prepared_nodes.push(
+        for (slot, &id) in root.dom_order().iter().enumerate() {
+            let ends = prepared_nodes.push(
                 ctx,
-                (id, 0.0),
+                (slot, id, 0.0),
                 text_style,
                 shadows,
-                &mut element_count,
+                (&mut element_count, &mut node_items),
                 interactions.contains_key(id),
             )?;
+            if let Some(offsets) = &mut group_offsets {
+                offsets.nodes.push(ends);
+            }
         }
     }
-    let shadow_count = prepared_nodes.shadow_count();
+    let shadow_count = node_items.depth.len();
     if shadow_count != 0 && !grouped {
         element_count = element_count
             .checked_add(1)
             .ok_or_else(|| meter.arithmetic_overflow())?;
         meter.preflight_svg_element_count(element_count, OperationPhase::Emit)?;
     }
-    let mut items = Vec::new();
-    let foreground_count = prepared_nodes
-        .foreground_count()
-        .checked_add(edges.len())
-        .ok_or_else(|| meter.arithmetic_overflow())?;
-    reserve(&mut items, foreground_count)?;
-    let mut depth_items = Vec::new();
-    reserve(&mut depth_items, shadow_count)?;
-    prepared_nodes.append_to(&mut items, &mut depth_items, meter, |ends| {
-        if let Some(offsets) = &mut group_offsets {
-            offsets.nodes.push(ends);
-        }
-    })?;
+    node_items.bind(&prepared_nodes, meter)?;
+    let mut items = node_items.foreground;
+    let depth_items = node_items.depth;
     let node_bounds = prepared_nodes.extents();
     let edge_layer_start = items.len();
     let mut bounds = clusters

@@ -71,7 +71,7 @@ pub(super) fn with_flowchart_paint_context_in_phase<T>(
     let owner_occurrences = match svg_edges {
         Some(edges) => layout
             .edge_owners
-            .validate_projected(edges.len(), &model.edges)?,
+            .validate_projected(edges.edges.len(), &model.edges)?,
         None => validate_layout_edges()?,
     };
     #[cfg(not(feature = "layout-shoal"))]
@@ -897,12 +897,11 @@ impl FlowchartEdgeLabels {
 
 fn fallback_label_position(
     ctx: &FlowchartRenderCtx<'_>,
-    points: &[merman_render_core::LayoutPoint],
+    points: impl Iterator<Item = merman_render_core::LayoutPoint>,
     origin_x: f64,
     origin_y: f64,
 ) -> merman_render_core::LayoutPoint {
     let points: Vec<_> = points
-        .iter()
         .map(|point| merman_render_core::LayoutPoint {
             x: point.x + ctx.tx - origin_x,
             y: point.y + ctx.ty - origin_y,
