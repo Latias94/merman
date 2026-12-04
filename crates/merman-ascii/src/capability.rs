@@ -52,6 +52,7 @@ pub(crate) fn local_handler_available(diagram_type: &str) -> bool {
     }
 }
 
+/// Returns the diagram type names compiled with ASCII rendering support in this build.
 pub fn ascii_supported_diagram_types() -> &'static [&'static str] {
     static SUPPORTED: OnceLock<Vec<&'static str>> = OnceLock::new();
     SUPPORTED
@@ -65,6 +66,7 @@ pub fn ascii_supported_diagram_types() -> &'static [&'static str] {
         .as_slice()
 }
 
+/// Returns the supported diagram type names whose primary projection is 2D diagrammatic output.
 pub fn ascii_diagrammatic_diagram_types() -> &'static [&'static str] {
     static DIAGRAMMATIC: OnceLock<Vec<&'static str>> = OnceLock::new();
     DIAGRAMMATIC

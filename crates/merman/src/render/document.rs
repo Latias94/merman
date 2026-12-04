@@ -197,6 +197,7 @@ impl PreparedPdfExport<'_> {
     }
 }
 
+/// Outlined SVG export prepared from one completed document but not yet serialized.
 #[cfg(feature = "outlined-svg")]
 pub struct PreparedOutlinedSvgExport<'a> {
     document: &'a RenderedDocument,
@@ -212,10 +213,17 @@ impl PreparedOutlinedSvgExport<'_> {
         self
     }
 
+    /// Returns the frozen font, conversion, and embedded-image report for this prepared export.
     pub const fn export_report(&self) -> merman_export::OutlinedSvgExportReport {
         self.export.report()
     }
 
+    /// Serializes the outlined SVG and enforces target portability admission.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RenderError`] if serialization, font validation, cancellation, byte budgets, or
+    /// portability admission fails.
     pub fn encode(self) -> Result<OutlinedSvgOutput, RenderError> {
         let (svg, export_report) = self.export.encode_with_report().map_err(map_export_error)?;
         let document = self.document;
@@ -334,6 +342,7 @@ impl RenderedDocument {
         }
     }
 
+    /// Returns the rendered SVG markup string.
     pub fn svg(&self) -> &str {
         self.svg.as_str()
     }
@@ -343,6 +352,7 @@ impl RenderedDocument {
         &self.svg
     }
 
+    /// Returns the immutable render evidence captured when this document completed.
     pub fn evidence(&self) -> &RenderEvidence {
         &self.evidence
     }
@@ -352,6 +362,7 @@ impl RenderedDocument {
         &self.theme_outcome
     }
 
+    /// Returns the document-level portability observations shared across export projections.
     pub const fn portability(&self) -> &DocumentPortabilityReport {
         &self.portability
     }
@@ -678,6 +689,7 @@ impl SvgOutput {
     }
 }
 
+/// Encoded PNG or JPEG bytes together with render, export, and portability evidence.
 #[cfg(any(feature = "png", feature = "jpeg"))]
 #[derive(Debug, Clone)]
 pub struct RasterOutput {
@@ -733,6 +745,7 @@ impl RasterOutput {
     }
 }
 
+/// Encoded vector PDF bytes together with render, export, and portability evidence.
 #[cfg(feature = "pdf")]
 #[derive(Debug, Clone)]
 pub struct PdfOutput {

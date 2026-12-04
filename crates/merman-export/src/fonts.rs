@@ -127,11 +127,13 @@ pub struct NativeFontOptions {
 }
 
 impl NativeFontOptions {
+    /// Adds an explicit font file (`.ttf`, `.otf`, `.ttc`, `.otc`) in priority order.
     pub fn with_font_file(mut self, path: impl Into<PathBuf>) -> Self {
         self.sources.push(FontSource::File(path.into()));
         self
     }
 
+    /// Adds a directory to scan in stable path order for font files (symlinks are skipped).
     pub fn with_font_dir(mut self, path: impl Into<PathBuf>) -> Self {
         self.sources.push(FontSource::Directory(path.into()));
         self
@@ -145,11 +147,19 @@ impl NativeFontOptions {
         self
     }
 
+    /// Replaces the acquisition, residency, and shaping quotas applied by [`Self::load`].
     pub fn with_limits(mut self, limits: NativeFontLimits) -> Self {
         self.limits = limits;
         self
     }
 
+    /// Loads explicit font sources and optionally indexes bounded system fonts under `control`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NativeFontError`] if system discovery is unavailable, explicit sources cannot be
+    /// read or contain no valid faces, any [`NativeFontLimits`] quota is exceeded, or `control` is
+    /// cancelled.
     pub fn load(self, control: &OperationControl) -> Result<NativeFontContext, NativeFontError> {
         self.load_inner(control, false)
     }

@@ -26,10 +26,15 @@ use crate::{NativeFontContext, NativeFontError};
 pub struct OutlinedSvgOptions {
     /// Optional CSS solid color painted behind the SVG content.
     pub matte: Option<String>,
+    /// Decimal precision (`0..=12`) for serialized path and geometry coordinates.
     pub coordinates_precision: u8,
+    /// Decimal precision (`0..=12`) for serialized SVG transform matrices.
     pub transforms_precision: u8,
+    /// Resource limits for embedded raster images inside the SVG.
     pub embedded_image_limit: EmbeddedImageLimit,
+    /// Structural limits checked on the parsed `usvg` tree before glyph outlining.
     pub conversion_limits: SvgConversionLimits,
+    /// Optional reusable native font context for glyph outlining.
     #[cfg(feature = "native-fonts")]
     pub font_context: Option<NativeFontContext>,
 }
@@ -49,6 +54,7 @@ impl Default for OutlinedSvgOptions {
 }
 
 impl OutlinedSvgOptions {
+    /// Attaches a reusable [`NativeFontContext`] for resolving text glyphs to paths.
     #[cfg(feature = "native-fonts")]
     pub fn with_font_context(mut self, font_context: NativeFontContext) -> Self {
         self.font_context = Some(font_context);
@@ -59,9 +65,13 @@ impl OutlinedSvgOptions {
 /// Font resolution and conversion evidence frozen before serialization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OutlinedSvgExportReport {
+    /// Font sources consulted and selected during glyph outlining.
     pub fonts: ExportFontPlan,
+    /// Structural SVG conversion counts recorded on the parsed tree.
     pub conversion: SvgConversionPlan,
+    /// Embedded raster image counts and byte/pixel totals admitted for export.
     pub embedded_images: EmbeddedImagePlan,
+    /// Whether converted HTML label styles retain native CSS fallback residuals.
     pub fallback_css_residual: bool,
 }
 
@@ -87,14 +97,27 @@ impl PreparedOutlinedSvg {
         self
     }
 
+    /// Returns the frozen font, conversion, and embedded-image evidence for this export.
     pub const fn report(&self) -> OutlinedSvgExportReport {
         self.report
     }
 
+    /// Serializes the outlined SVG tree to a UTF-8 string.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExportError`] if serialization exceeds the configured byte limit, is cancelled,
+    /// or observes a sticky font-context error.
     pub fn encode(self) -> Result<String> {
         self.encode_with_report().map(|(svg, _)| svg)
     }
 
+    /// Serializes the outlined SVG tree and returns both the SVG string and its frozen report.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ExportError`] if serialization exceeds the configured byte limit, is cancelled,
+    /// or observes a sticky font-context error.
     pub fn encode_with_report(self) -> Result<(String, OutlinedSvgExportReport)> {
         let control = self.control.clone();
         run_recursive_svg_backend(&control, move |control| {

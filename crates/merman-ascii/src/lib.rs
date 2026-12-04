@@ -1,4 +1,5 @@
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 //! Terminal-friendly ASCII and Unicode rendering for Mermaid typed models.
 //!
 //! `merman-ascii` consumes canonical or full data from `merman-model`. Callers can construct that
@@ -56,6 +57,7 @@ use merman_model::runtime::OperationContext;
 use merman_model::{ParsedSemanticDiagram, SemanticDiagramModel};
 use output::dispatch;
 
+/// Stateless terminal renderer that projects Mermaid models to ASCII or Unicode text.
 #[derive(Debug, Clone, Default)]
 pub struct AsciiRenderer {
     options: AsciiRenderOptions,
@@ -90,11 +92,17 @@ impl<'a> AsciiRenderRequest<'a> {
 }
 
 impl AsciiRenderer {
+    /// Creates an [`AsciiRenderer`] after validating `options`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if `options` fails validation.
     pub fn new(options: AsciiRenderOptions) -> Result<Self> {
         options.validate()?;
         Ok(Self { options })
     }
 
+    /// Returns the validated render options used by this renderer.
     pub fn options(&self) -> &AsciiRenderOptions {
         &self.options
     }

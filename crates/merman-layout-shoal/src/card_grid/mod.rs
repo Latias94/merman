@@ -98,6 +98,7 @@ fn painted_width(
 pub enum CardGridGeometryProfile {
     /// Keep the geometry of the Classic Mermaid adapter.
     Classic,
+    /// Use Merman's native card-grid geometry and clearance rules.
     #[default]
     Native,
     /// Reserve extra space for the painted sketch centerline.
@@ -140,7 +141,9 @@ impl CardGridGeometryProfile {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct CardGridOptions {
+    /// Maximum number of card columns per scope, when constrained.
     pub card_columns: Option<NonZeroU32>,
+    /// Maximum number of child boundary columns per scope, when constrained.
     pub boundary_columns: Option<NonZeroU32>,
     preferred: [bool; 2],
     compact_mixed_scopes: bool,
@@ -149,6 +152,7 @@ pub struct CardGridOptions {
 }
 
 impl CardGridOptions {
+    /// Creates [`CardGridOptions`] with optional explicit card and boundary column limits.
     pub fn with_column_limits(
         card_columns: Option<NonZeroU32>,
         boundary_columns: Option<NonZeroU32>,
@@ -203,21 +207,28 @@ impl CardGridOptions {
     }
 }
 
+/// Solved card-grid candidate geometry together with its estimated painted width.
 #[derive(Debug)]
 pub struct CardGridCandidate {
+    /// Solved node, boundary, and edge geometry in drawing coordinates.
     pub geometry: LayoutGeometry,
+    /// Estimated painted width including marker and shaft outsets.
     pub painted_width: f64,
 }
 
 /// Result of laying out renderer-owned card contours.
 #[derive(Debug)]
 pub enum CardGridLayout {
+    /// Placement and routing succeeded with the returned candidate.
     Placed(CardGridCandidate),
     /// The owner must remeasure these cards before routing. Width is the usable top/bottom
     /// port span, and height is the usable left/right port span.
     NeedsPortSpan {
+        /// Cards whose faces need wider usable port spans, paired with required `(width, height)`.
         spans: Vec<(NodeId, Size)>,
+        /// Adjusted [`CardGridOptions`] to pass on the next layout attempt after remeasuring.
         retry: CardGridOptions,
+        /// Optional fallback candidate at a wider column count when available.
         wider: Option<CardGridCandidate>,
     },
 }
@@ -245,6 +256,7 @@ pub struct CardGridSession<'a> {
 }
 
 impl<'a> CardGridSession<'a> {
+    /// Creates a reusable card-grid layout session borrowing `graph` and cloning `options`.
     pub fn new(graph: &'a mut Graph, options: &Options) -> Self {
         Self {
             graph,
@@ -282,6 +294,12 @@ impl<'a> CardGridSession<'a> {
         Ok(())
     }
 
+    /// Runs (or retries) card-grid placement and routing using the retained prepared hierarchy.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`LayoutError`] if the graph or options are invalid, swimlanes are present,
+    /// allocation fails, or `control` interrupts execution.
     pub fn layout(
         &mut self,
         hints: CardGridOptions,

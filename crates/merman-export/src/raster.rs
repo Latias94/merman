@@ -23,16 +23,24 @@ use crate::{
 #[cfg(feature = "native-fonts")]
 use crate::{NativeFontContext, NativeFontError};
 
+/// Scaling, compositing, quality, font, and resource policy for PNG/JPEG rasterization.
 #[derive(Debug, Clone)]
 pub struct RasterOptions {
+    /// Positive scale factor applied to intrinsic SVG dimensions before size-limit clamping.
     pub scale: f32,
     /// Optional solid color composited behind SVG pixels. This is not the diagram theme canvas.
     pub matte: Option<String>,
+    /// JPEG encoder quality (`1..=100`, default `90`). Ignored for PNG output.
     pub jpeg_quality: u8,
+    /// Optional target fit-box constraint overriding direct `scale`.
     pub fit_to: Option<RasterFitBox>,
+    /// Maximum output dimensions and aggregate pixel count allowed for rasterization.
     pub size_limit: RasterSizeLimit,
+    /// Resource limits for embedded raster images inside the SVG.
     pub embedded_image_limit: EmbeddedImageLimit,
+    /// Structural limits checked on the parsed `usvg` tree before rasterization.
     pub conversion_limits: SvgConversionLimits,
+    /// Optional reusable native font context for painting SVG text.
     #[cfg(feature = "native-fonts")]
     pub font_context: Option<NativeFontContext>,
 }
@@ -57,56 +65,72 @@ impl RasterOptions {
     /// The opaque matte used for JPEG when the caller supplies no matte.
     pub const DEFAULT_JPEG_MATTE: ExportRgbaColor = ExportRgbaColor::WHITE;
 
+    /// Attaches a reusable [`NativeFontContext`] for painting SVG text.
     #[cfg(feature = "native-fonts")]
     pub fn with_font_context(mut self, font_context: NativeFontContext) -> Self {
         self.font_context = Some(font_context);
         self
     }
 
+    /// Sets the requested raster scale factor (must be finite and positive).
     pub fn with_scale(mut self, scale: f32) -> Self {
         self.scale = scale;
         self
     }
 
+    /// Sets the solid CSS matte color composited behind the SVG pixels.
     pub fn with_matte(mut self, matte: impl Into<String>) -> Self {
         self.matte = Some(matte.into());
         self
     }
 
+    /// Constrains the raster output dimensions to fit inside `fit_to`.
     pub fn with_fit_to(mut self, fit_to: RasterFitBox) -> Self {
         self.fit_to = Some(fit_to);
         self
     }
 
+    /// Sets explicit maximum width, height, and pixel ceilings for raster allocation.
     pub fn with_size_limit(mut self, size_limit: RasterSizeLimit) -> Self {
         self.size_limit = size_limit;
         self
     }
 
+    /// Disables default raster dimension and pixel caps for trusted inputs.
     pub fn with_unbounded_size(mut self) -> Self {
         self.size_limit = RasterSizeLimit::unbounded();
         self
     }
 
+    /// Sets embedded raster image byte and pixel budgets.
     pub fn with_embedded_image_limit(mut self, embedded_image_limit: EmbeddedImageLimit) -> Self {
         self.embedded_image_limit = embedded_image_limit;
         self
     }
 
+    /// Sets structural SVG conversion limits checked before rasterizing.
     pub fn with_conversion_limits(mut self, conversion_limits: SvgConversionLimits) -> Self {
         self.conversion_limits = conversion_limits;
         self
     }
 }
 
+/// Planned raster pixel dimensions and effective scale computed before pixmap allocation.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RasterPlan {
+    /// Requested unclamped width in pixels.
     pub requested_width_px: f64,
+    /// Requested unclamped height in pixels.
     pub requested_height_px: f64,
+    /// Final integer pixmap width in pixels after clamping to size limits.
     pub width_px: u32,
+    /// Final integer pixmap height in pixels after clamping to size limits.
     pub height_px: u32,
+    /// Requested scale factor before clamping.
     pub requested_scale: f64,
+    /// Effective scale factor actually applied to the SVG viewport.
     pub effective_scale: f64,
+    /// Whether `size_limit` reduced the requested dimensions.
     pub limited: bool,
 }
 
@@ -114,7 +138,9 @@ pub struct RasterPlan {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum RasterOutputKind {
+    /// Lossless PNG encoding (supports transparency).
     Png,
+    /// Lossy JPEG encoding (requires an opaque matte).
     Jpeg,
 }
 

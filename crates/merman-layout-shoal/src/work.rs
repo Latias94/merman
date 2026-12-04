@@ -1,8 +1,11 @@
 use std::{cmp::Ordering, error::Error, fmt};
 
+/// Error returned by a [`WorkControl`] implementation when layout work cannot continue.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WorkError {
+    /// The caller cancelled the operation or exhausted its work/deadline budget.
     Interrupted,
+    /// A work-unit counter or graph size exceeded representable bounds.
     ArithmeticOverflow,
 }
 
@@ -19,9 +22,18 @@ impl Error for WorkError {}
 
 /// One control per operation. `check` polls cancellation without consuming units.
 pub trait WorkControl {
+    /// Polls cancellation and deadline state without charging any work units.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkError::Interrupted`] if the operation has been cancelled or timed out.
     fn check(&mut self) -> Result<(), WorkError>;
 
     /// Polls cancellation and admits the requested work.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`WorkError`] if the operation is cancelled, exceeds its work budget, or overflows.
     fn charge(&mut self, units: u64) -> Result<(), WorkError>;
 
     /// Attempts to charge optional work while leaving `headroom` units for required work.
@@ -36,6 +48,7 @@ pub trait WorkControl {
     }
 }
 
+/// Unlimited, non-cancellable [`WorkControl`] for tests and unbounded local runs.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoopWorkControl;
 
@@ -48,16 +61,21 @@ impl WorkControl for NoopWorkControl {
     }
 }
 
+/// Failure returned by Shoal layout and routing entrypoints.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum LayoutError {
+    /// Caller-supplied graph, options, or geometry violated an API invariant.
     InvalidInput(&'static str),
     /// Finite input or intermediate geometry cannot be represented at the required spacing.
     Precision(&'static str),
     /// The current placement or routing constraints admit no usable route.
     Unroutable(&'static str),
+    /// The input uses a graph construct not supported by the selected solver mode.
     Unsupported(&'static str),
+    /// Internal vector or workspace allocation failed under fallible reservation.
     AllocationLimit,
+    /// Cooperative cancellation, work budget exhaustion, or arithmetic overflow from [`WorkControl`].
     Work(WorkError),
 }
 

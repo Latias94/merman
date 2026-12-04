@@ -76,6 +76,7 @@ impl Default for LayoutScratch {
     }
 }
 impl LayoutScratch {
+    /// Creates a reusable scratch workspace whose retained allocations are capped at `max_retained_bytes`.
     pub fn with_max_retained_bytes(max_retained_bytes: usize) -> Self {
         Self {
             retention: Retention::Workspace(max_retained_bytes),

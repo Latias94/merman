@@ -65,16 +65,22 @@ pub(crate) mod zenuml;
 pub(crate) use model::prepare_model;
 use record::SemanticRecordWriter;
 
+/// High-level outcome of an ASCII/Unicode render pass under the requested viewport policy.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AsciiOutputOutcome {
+    /// Emitted the primary projection within the requested width bound (or without a bound).
     Primary,
+    /// Emitted the primary projection even though it exceeded `max_width` (`allow` overflow policy).
     WideAllowed,
+    /// Fell back to structured text after the primary projection overflowed or could not be laid out.
     Fallback,
+    /// Emitted an empty output because the diagram contained no renderable content.
     Empty,
 }
 
 impl AsciiOutputOutcome {
+    /// Returns the stable wire identifier (`"primary"`, `"wide_allowed"`, `"fallback"`, `"empty"`).
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Primary => "primary",
@@ -85,14 +91,18 @@ impl AsciiOutputOutcome {
     }
 }
 
+/// Whether structured-text fallback is supported for the rendered diagram and color encoding.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AsciiFallbackCapability {
+    /// No structured-text fallback is available for this diagram or encoding.
     Unsupported,
+    /// Structured-text fallback is available when primary rendering overflows or fails planning.
     Available,
 }
 
 impl AsciiFallbackCapability {
+    /// Returns the stable wire identifier (`"unsupported"` or `"available"`).
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Unsupported => "unsupported",
@@ -101,10 +111,14 @@ impl AsciiFallbackCapability {
     }
 }
 
+/// Metadata describing whether structured-text fallback was available, attempted, and why.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FallbackMetadata {
+    /// Whether structured-text fallback is supported for this render configuration.
     pub capability: AsciiFallbackCapability,
+    /// Whether fallback rendering was actually executed.
     pub attempted: bool,
+    /// Reason that triggered fallback rendering, if any.
     pub reason: Option<AsciiFallbackReason>,
 }
 
@@ -118,9 +132,11 @@ impl Default for FallbackMetadata {
     }
 }
 
+/// Degree of information loss introduced when emitting the ASCII projection.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Lossiness {
+    /// No layout or semantic fidelity was lost relative to the diagram's primary projection.
     #[default]
     None,
     /// The fallback retains authored semantic fields but not the primary diagrammatic layout.
@@ -128,6 +144,7 @@ pub enum Lossiness {
 }
 
 impl Lossiness {
+    /// Returns the stable wire identifier (`"none"` or `"presentation_only"`).
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::None => "none",
@@ -136,28 +153,46 @@ impl Lossiness {
     }
 }
 
-/// ASCII 输出的机器可读报告；`text` 仍是完整的兼容文本投影。
+/// Machine-readable report for an ASCII/Unicode render; `text` remains the complete rendered output.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AsciiOutput {
+    /// ASCII report schema version (matches [`crate::ASCII_OUTPUT_SCHEMA_VERSION`]).
     pub schema_version: u16,
+    /// Canonical diagram family identifier.
     pub family: String,
+    /// Projection actually emitted (diagrammatic or structured text).
     pub projection: AsciiProjection,
+    /// Output encoding (plain text or ANSI color escapes).
     pub encoding: AsciiOutputEncoding,
+    /// Rendered terminal text payload.
     pub text: String,
     /// Measured primary geometry, absent when graph planning did not produce a valid scene.
     pub primary_extent: Option<AsciiExtent>,
+    /// Measured extent (columns and rows) of the emitted `text`.
     pub emitted_extent: AsciiExtent,
+    /// Terminal cell-width measurement profile used during layout and trimming.
     pub width_profile: TerminalWidthProfile,
+    /// Effective graph layout profile used for rendering, when applicable.
     pub layout_profile: Option<crate::options::AsciiLayoutProfile>,
+    /// Layout profile originally requested by the caller.
     pub requested_layout_profile: crate::options::AsciiLayoutProfile,
+    /// Graph presentation mode originally requested by the caller.
     pub requested_graph_presentation: crate::options::AsciiGraphPresentation,
+    /// Whether compact graph layout was attempted to satisfy `requested_max_width`.
     pub compact_attempted: bool,
+    /// Maximum column width requested by the viewport policy, if any.
     pub requested_max_width: Option<usize>,
+    /// Whether the primary projection exceeded `requested_max_width`, if primary layout ran.
     pub primary_overflowed: Option<bool>,
+    /// Whether the emitted `text` still exceeds `requested_max_width`.
     pub emitted_overflowed: bool,
+    /// High-level render outcome.
     pub outcome: AsciiOutputOutcome,
+    /// Structured-text fallback availability and trigger metadata.
     pub fallback: FallbackMetadata,
+    /// Whether lines or columns were trimmed according to the viewport trim policy.
     pub trimmed: bool,
+    /// Degree of presentation loss relative to the primary projection.
     pub lossiness: Lossiness,
 }
 
@@ -174,27 +209,49 @@ pub(crate) struct OutputBuildContext<'a> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
 pub struct AsciiOutputMetadata {
+    /// ASCII report schema version.
     pub schema_version: u16,
+    /// Canonical diagram family identifier.
     pub family: String,
+    /// Wire identifier for the emitted projection.
     pub projection: String,
+    /// Wire identifier for the output encoding (`"plain"` or ANSI mode).
     pub encoding: String,
+    /// Measured column width of the primary projection, if produced.
     pub primary_width: Option<u64>,
+    /// Measured line height of the primary projection, if produced.
     pub primary_height: Option<u64>,
+    /// Measured column width of the emitted text.
     pub emitted_width: u64,
+    /// Measured line height of the emitted text.
     pub emitted_height: u64,
+    /// Wire identifier for the terminal width measurement profile.
     pub width_profile: String,
+    /// Wire identifier for the effective layout profile, when applicable.
     pub layout_profile: Option<String>,
+    /// Wire identifier for the caller-requested layout profile.
     pub requested_layout_profile: String,
+    /// Wire identifier for the caller-requested graph presentation mode.
     pub requested_graph_presentation: String,
+    /// Whether compact graph layout was attempted to fit within `requested_max_width`.
     pub compact_attempted: bool,
+    /// Maximum column width requested by the viewport policy, if any.
     pub requested_max_width: Option<u64>,
+    /// Whether the primary projection exceeded `requested_max_width`, if primary layout ran.
     pub primary_overflowed: Option<bool>,
+    /// Whether the emitted text still exceeds `requested_max_width`.
     pub emitted_overflowed: bool,
+    /// Wire identifier for [`AsciiOutputOutcome`].
     pub outcome: String,
+    /// Wire identifier for [`AsciiFallbackCapability`].
     pub fallback_capability: String,
+    /// Whether structured-text fallback was attempted.
     pub fallback_attempted: bool,
+    /// Wire identifier for the fallback trigger reason, if any.
     pub fallback_reason: Option<String>,
+    /// Whether output trimming was applied.
     pub trimmed: bool,
+    /// Wire identifier for [`Lossiness`].
     pub lossiness: String,
 }
 
@@ -202,26 +259,33 @@ pub struct AsciiOutputMetadata {
 /// operation bytes already carry the exact text projection.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct AsciiOutputReport<'a> {
+    /// Report discriminator (always `"ascii"`).
     #[serde(rename = "kind")]
     pub kind: &'static str,
+    /// Flattened canonical render metadata.
     #[serde(flatten)]
     pub metadata: AsciiOutputMetadata,
+    /// Exact rendered terminal text projection.
     pub text: &'a str,
 }
 
 impl AsciiOutput {
+    /// Returns the ASCII report schema version.
     pub const fn schema_version(&self) -> u16 {
         self.schema_version
     }
 
+    /// Consumes this report and returns the rendered text payload.
     pub fn into_text(self) -> String {
         self.text
     }
 
+    /// Consumes this report and returns the rendered text as UTF-8 bytes.
     pub fn into_bytes(self) -> Vec<u8> {
         self.text.into_bytes()
     }
 
+    /// Borrows the rendered text payload.
     pub fn as_text(&self) -> &str {
         &self.text
     }

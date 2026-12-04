@@ -13,9 +13,12 @@ pub struct GroupId(pub u32);
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct EdgeId(pub u32);
 
+/// Edge endpoint referencing either a concrete node or a compound group border.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Endpoint {
+    /// Concrete node endpoint.
     Node(NodeId),
+    /// Compound container border endpoint.
     Group(GroupId),
 }
 
@@ -31,12 +34,17 @@ impl From<GroupId> for Endpoint {
     }
 }
 
+/// Primary layout flow direction in drawing coordinates.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Direction {
+    /// Top-to-bottom (`TB` / `TD`).
     #[default]
     Down,
+    /// Bottom-to-top (`BT`).
     Up,
+    /// Left-to-right (`LR`).
     Right,
+    /// Right-to-left (`RL`).
     Left,
 }
 
@@ -49,17 +57,25 @@ impl Direction {
     }
 }
 
+/// Physical face of an axis-aligned node or group rectangle.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Side {
+    /// Top face (minimum `y`).
     Top,
+    /// Right face (maximum `x`).
     Right,
+    /// Bottom face (maximum `y`).
     Bottom,
+    /// Left face (minimum `x`).
     Left,
 }
 
+/// Principal coordinate axis in drawing space.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Axis {
+    /// Vertical (`y`) axis.
     Vertical,
+    /// Horizontal (`x`) axis.
     Horizontal,
 }
 
@@ -73,28 +89,39 @@ impl Side {
     }
 }
 
+/// Two-dimensional width and height in drawing units.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Size {
+    /// Horizontal extent in drawing units.
     pub width: f64,
+    /// Vertical extent in drawing units.
     pub height: f64,
 }
 
+/// Two-dimensional point in drawing coordinates.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Point {
+    /// Horizontal coordinate.
     pub x: f64,
+    /// Vertical coordinate.
     pub y: f64,
 }
 
 /// Top-left corner and outer dimensions in the final drawing axes.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Rect {
+    /// Left edge `x` coordinate.
     pub x: f64,
+    /// Top edge `y` coordinate.
     pub y: f64,
+    /// Horizontal extent in drawing units.
     pub width: f64,
+    /// Vertical extent in drawing units.
     pub height: f64,
 }
 
 impl Rect {
+    /// Returns the geometric center point of this rectangle.
     pub fn center(self) -> Point {
         Point {
             x: self.x + self.width * 0.5,
@@ -103,16 +130,23 @@ impl Rect {
     }
 }
 
+/// Per-side padding insets in drawing units.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Insets {
+    /// Top inset.
     pub top: f64,
+    /// Right inset.
     pub right: f64,
+    /// Bottom inset.
     pub bottom: f64,
+    /// Left inset.
     pub left: f64,
 }
 
+/// Hint attached to a [`RoutePoint`] describing painter curve-tangent constraints.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum KnotKind {
+    /// Unconstrained waypoint.
     #[default]
     Free,
     /// A curve turning onto a track must stay inside this end of the available gap.
@@ -126,13 +160,18 @@ pub enum KnotKind {
 /// Group contacts are recorded separately by `BorderStitch`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RoutePoint {
+    /// Horizontal coordinate in drawing units.
     pub x: f64,
+    /// Vertical coordinate in drawing units.
     pub y: f64,
+    /// Travel axis of the incoming leg (or departing leg for the first knot).
     pub axis: Axis,
+    /// Curve-tangent constraint kind for this waypoint.
     pub kind: KnotKind,
 }
 
 impl RoutePoint {
+    /// Creates a [`KnotKind::Free`] route point at `(x, y)` with travel `axis`.
     pub const fn new(x: f64, y: f64, axis: Axis) -> Self {
         Self {
             x,
@@ -142,6 +181,7 @@ impl RoutePoint {
         }
     }
 
+    /// Creates a [`KnotKind::GapBoundary`] route point at `(x, y)` with travel `axis`.
     pub const fn gap_boundary(x: f64, y: f64, axis: Axis) -> Self {
         Self {
             kind: KnotKind::GapBoundary,
@@ -172,9 +212,12 @@ pub fn steep_sweep_run_limit(across: f64) -> f64 {
     }
 }
 
+/// Previous-frame rank and cross-axis tie-break hint for incremental editor stability.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct OrderHint {
+    /// Local rank from the previous accepted layout frame.
     pub rank: i32,
+    /// Cross-axis sort key within the rank from the previous accepted layout frame.
     pub cross_key: f64,
 }
 
@@ -184,15 +227,18 @@ pub struct PositionHint {
     /// Center in physical drawing axes, relative to the minimum of the previous component's real
     /// node boxes. Supply it only when the component coordinate frame is still applicable.
     pub center: Point,
+    /// Node dimensions in the previous accepted frame.
     pub size: Size,
     /// Stable signature of its incident edge occurrences, using the caller's persistent identities.
     pub incident_signature: Option<u64>,
 }
 
+/// Footprint of an endpoint marker (arrowhead, crow's foot, diamond) used for port and runway spacing.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct MarkerMetrics {
     /// Distance from the contour contact to the back of the marker along its port normal.
     pub length: f64,
+    /// Maximum lateral width of the marker perpendicular to its port normal.
     pub width: f64,
 }
 
@@ -211,19 +257,28 @@ impl MarkerMetrics {
 /// Analytic outline centered in a measured node box.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum ShapeContourHint {
+    /// Axis-aligned rectangle filling the entire node box.
     #[default]
     Rectangle,
+    /// Axis-aligned rounded rectangle with corner radii `(rx, ry)`.
     Rounded {
+        /// Horizontal corner radius.
         rx: f64,
+        /// Vertical corner radius.
         ry: f64,
     },
+    /// Pill/stadium shape with semicircular caps along the shorter side.
     Stadium,
+    /// Centered diamond inscribed in the node box.
     Diamond,
     /// The center of a translated diamond in box-local coordinates.
     OffsetDiamond {
+        /// Horizontal diamond-center offset from the box center.
         x: f64,
+        /// Vertical diamond-center offset from the box center.
         y: f64,
     },
+    /// Ellipse inscribed in the node box.
     Ellipse,
 }
 
@@ -291,34 +346,50 @@ impl ShapeContourHint {
     }
 }
 
+/// Port attachment constraint on a node or group endpoint.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum PortSideHint {
+    /// Choose the best physical face automatically from flow direction and geometry.
     #[default]
     Auto,
+    /// Constrain the port to a specific physical face while letting Shoal choose its offset.
     Side(Side),
     /// Offset from the physical face center, positive toward the right or bottom.
     FixedOffset {
+        /// Physical face on which the port is anchored.
         side: Side,
+        /// Signed offset from the face center in drawing units.
         offset: f64,
     },
 }
 
+/// Placement anchor for a compound container's title box.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum TitlePosition {
+    /// Place along the top edge and allow automatic horizontal shifting away from stitches.
     TopAuto,
+    /// Top-left corner of the group container.
     TopLeft,
+    /// Centered along the top edge of the group container.
     #[default]
     TopCenter,
+    /// Top-right corner of the group container.
     TopRight,
+    /// Bottom-left corner of the group container.
     BottomLeft,
+    /// Centered along the bottom edge of the group container.
     BottomCenter,
+    /// Bottom-right corner of the group container.
     BottomRight,
 }
 
+/// Input specification for a measured node in [`Graph::nodes`].
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug)]
 pub struct NodeSpec {
+    /// Measured outer width and height of the node box.
     pub size: Size,
+    /// Enclosing compound container, or `None` for a root-level node.
     pub parent: Option<GroupId>,
     /// Outline geometry used for route and label placement inside the measured box.
     pub contour: ShapeContourHint,
@@ -335,7 +406,9 @@ pub struct NodeSpec {
     /// Flow axis for which this rotatable box and its centered faces were measured.
     /// Responsive trials can transpose the box and its face spans for another local axis.
     pub flow_relative_axis: Option<Axis>,
+    /// Authored sequence number used for deterministic tie-breaking.
     pub seq: u32,
+    /// Optional previous-frame rank and cross-axis order hint.
     pub order_hint: Option<OrderHint>,
     /// Local flow direction of the previous frame, if known.
     pub order_hint_direction: Option<Direction>,
@@ -373,6 +446,7 @@ impl PartialEq for NodeSpec {
 }
 
 impl NodeSpec {
+    /// Creates a rectangular root-level [`NodeSpec`] with measured `size` and authored sequence `seq`.
     pub fn new(size: Size, seq: u32) -> Self {
         Self {
             size,
@@ -495,10 +569,13 @@ impl NodeSpec {
     }
 }
 
+/// Input specification for a compound container (subgraph, cluster, boundary, or swimlane) in [`Graph::groups`].
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GroupSpec {
+    /// Enclosing parent group, or `None` for a top-level group.
     pub parent: Option<GroupId>,
+    /// Optional local flow direction overriding the enclosing scope.
     pub direction: Option<Direction>,
     /// Component packing for this scope under [`crate::WidthPolicy::Natural`].
     /// Defaults to [`crate::Options::packing`].
@@ -508,12 +585,17 @@ pub struct GroupSpec {
     /// Align flow-relative child shapes to the enclosing scope while routing in this scope.
     #[doc(hidden)]
     pub flow_relative_children_follow_parent: bool,
+    /// Minimum interior padding insets between the group border and its child content.
     pub padding: Insets,
     /// Keep this group's measured insets in compact FitWidth candidates.
     pub preserve_padding_in_fit_width: bool,
+    /// Measured bounding size of the group's title label, if present.
     pub title: Option<Size>,
+    /// Placement anchor for the group title.
     pub title_position: TitlePosition,
+    /// Minimum outer dimensions enforced for the group rectangle.
     pub min_size: Size,
+    /// Authored sequence number used for deterministic tie-breaking.
     pub seq: u32,
     /// On the swimlane grid, retain this root group's edge contacts at a zero-width boundary.
     /// A boundary-only lane must be untitled and have no items.
@@ -521,6 +603,7 @@ pub struct GroupSpec {
 }
 
 impl GroupSpec {
+    /// Creates a default top-level [`GroupSpec`] with authored sequence `seq`.
     pub fn new(seq: u32) -> Self {
         Self {
             seq,
@@ -529,26 +612,39 @@ impl GroupSpec {
     }
 }
 
+/// Input specification for a directed edge occurrence in [`Graph::edges`].
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EdgeSpec {
+    /// Source node or group endpoint.
     pub source: Endpoint,
+    /// Target node or group endpoint.
     pub target: Endpoint,
+    /// Minimum rank separation between `source` and `target` along the flow axis.
     pub min_rank_span: u32,
+    /// Priority weight for keeping this edge short and straight during ordering and placement.
     pub weight: f32,
+    /// Measured bounding size of the middle edge label, if present.
     pub label: Option<Size>,
+    /// Measured bounding size of the source-end label, if present.
     pub start_label: Option<Size>,
+    /// Measured bounding size of the target-end label, if present.
     pub end_label: Option<Size>,
+    /// Source-end marker footprint used for port clearance and straight lead runways.
     pub start_marker: MarkerMetrics,
+    /// Target-end marker footprint used for port clearance and straight lead runways.
     pub end_marker: MarkerMetrics,
     /// Lateral shaft footprint for port spacing. Zero uses the marker footprints alone.
     pub shaft_width: f64,
+    /// Port attachment hint on the source endpoint.
     pub source_port: PortSideHint,
+    /// Port attachment hint on the target endpoint.
     pub target_port: PortSideHint,
     marker_runways: [f64; 2],
 }
 
 impl EdgeSpec {
+    /// Creates an unlabelled unit-weight [`EdgeSpec`] from `source` to `target`.
     pub fn new(source: Endpoint, target: Endpoint) -> Self {
         Self {
             source,
@@ -611,12 +707,16 @@ impl EdgeSpec {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RankConstraint {
+    /// Upstream endpoint constrained to appear before `target`.
     pub source: Endpoint,
+    /// Downstream endpoint constrained to appear at least `min_rank_span` ranks after `source`.
     pub target: Endpoint,
+    /// Minimum rank delta between `source` and `target`.
     pub min_rank_span: u32,
 }
 
 impl RankConstraint {
+    /// Creates a [`RankConstraint`] enforcing `rank(target) - rank(source) >= min_rank_span`.
     pub fn new(source: Endpoint, target: Endpoint, min_rank_span: u32) -> Self {
         Self {
             source,
@@ -630,9 +730,13 @@ impl RankConstraint {
 #[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Graph {
+    /// Root layout flow direction.
     pub direction: Direction,
+    /// Measured nodes indexed by [`NodeId`].
     pub nodes: Vec<NodeSpec>,
+    /// Compound containers indexed by [`GroupId`].
     pub groups: Vec<GroupSpec>,
+    /// Directed edge occurrences indexed by [`EdgeId`].
     pub edges: Vec<EdgeSpec>,
     /// Participate in layered rank and initial order. They have no `EdgeId` or output geometry.
     pub rank_constraints: Vec<RankConstraint>,
@@ -651,39 +755,51 @@ pub struct Graph {
     pub fit_width_node_outsets: Vec<[f64; 2]>,
 }
 
+/// Solved route knots, port faces, and label centers for one input edge.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub struct EdgeGeometry {
     /// In semantic source-to-target order, including both box-boundary contacts.
     pub points: Vec<RoutePoint>,
+    /// Physical source and target attachment faces `(source_side, target_side)`.
     pub ports: (Side, Side),
+    /// Solved center of the middle edge label, if [`EdgeSpec::label`] was supplied.
     pub label_center: Option<Point>,
+    /// Solved center of the source-end label, if [`EdgeSpec::start_label`] was supplied.
     pub start_label_center: Option<Point>,
+    /// Solved center of the target-end label, if [`EdgeSpec::end_label`] was supplied.
     pub end_label_center: Option<Point>,
     /// Stroke radius certified clear for the canonical cubic in a flat rank corridor.
     /// Zero asks the painter to check obstacles. Applies to unchanged box contacts.
     pub corridor_clearance: f64,
     pub(crate) shared_bus: bool,
+    /// Whether this edge was temporarily reversed during acyclic ranking (knots remain in semantic order).
     pub reversed_for_ranking: bool,
 }
 
+/// Solved rectangle, title placement, and effective flow direction for one compound group.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq)]
 pub struct GroupGeometry {
     /// Enclosing group after parent-cycle repair.
     pub parent: Option<GroupId>,
+    /// Outer bounding box of the container in drawing coordinates.
     pub rect: Rect,
     /// Physical insets of the selected layout, after width adaptation or a lane turn.
     pub effective_padding: Insets,
+    /// Solved center of the container title box, if [`GroupSpec::title`] was supplied.
     pub title_center: Option<Point>,
     /// A route still passes through the title's footprint after automatic placement.
     pub title_struck: bool,
+    /// Effective flow direction used to lay out this group's direct contents.
     pub effective_direction: Direction,
 }
 
+/// Record of an edge whose cross-boundary routing stopped at an ancestor group under the border-port budget.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TruncatedRoute {
+    /// Input edge whose route was truncated.
     pub edge: EdgeId,
     /// Resolved source contact after applying the border-port budget.
     pub source: Endpoint,
@@ -691,13 +807,17 @@ pub struct TruncatedRoute {
     pub target: Endpoint,
 }
 
+/// Record of an edge route knot that crosses an intermediate compound group's border.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BorderStitch {
+    /// Input edge crossing the group border.
     pub edge: EdgeId,
     /// Index into the edge's [`EdgeGeometry::points`] in semantic source-to-target order.
     pub point: u32,
+    /// Compound container whose border is crossed at `point`.
     pub group: GroupId,
+    /// Physical face of `group` crossed by the route.
     pub side: Side,
 }
 
@@ -705,13 +825,21 @@ pub struct BorderStitch {
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct LayoutStats {
+    /// Number of disconnected components solved.
     pub components: u32,
+    /// Number of strongly connected components containing at least one cycle.
     pub scc_cyclic_count: u32,
+    /// Number of edges reversed during feedback-arc breaking for acyclic ranking.
     pub reversed_edges: u32,
+    /// Number of long-edge dummy nodes inserted across intermediate ranks.
     pub dummy_nodes: u32,
+    /// Number of edges routed with a direct fallback instead of full layered/orthogonal refinement.
     pub direct_fallback_edges: u32,
+    /// Number of pairwise edge crossings counted in the topological rank ordering.
     pub topological_crossings: u64,
+    /// Number of geometric crossings counted on the routed edge paths.
     pub routed_crossings: u64,
+    /// Number of intermediate border ports omitted due to the border-port budget cap.
     pub truncated_border_ports: u32,
 }
 
@@ -719,7 +847,9 @@ pub struct LayoutStats {
 #[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LayoutOutput {
+    /// Solved node, group, and edge geometry.
     pub geometry: LayoutGeometry,
+    /// Diagnostic counts and crossing statistics for the selected solve.
     pub stats: LayoutStats,
 }
 
@@ -727,16 +857,23 @@ pub struct LayoutOutput {
 #[non_exhaustive]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LayoutGeometry {
+    /// Solved outer rectangles indexed by [`NodeId`].
     pub nodes: Vec<Rect>,
     /// Local ranks in node input order when [`crate::Options::capture_node_ranks`] is enabled.
     /// Disconnected components and compound containers have their own rank origins.
     /// Direct contents of swimlanes share a rank origin even across disconnected components.
     pub node_ranks: Vec<u32>,
+    /// Solved compound container geometry indexed by [`GroupId`].
     pub groups: Vec<GroupGeometry>,
+    /// Solved edge routes and label centers indexed by [`EdgeId`].
     pub edges: Vec<EdgeGeometry>,
+    /// Edges truncated at ancestor borders under the border-port cap.
     pub truncated_routes: Vec<TruncatedRoute>,
+    /// Intermediate group-border crossings recorded along routed edges.
     pub border_stitches: Vec<BorderStitch>,
+    /// Effective root flow direction of the solved layout (may differ from input after a FitWidth turn).
     pub direction: Direction,
+    /// Total bounding dimensions of the normalized drawing starting at `(0, 0)`.
     pub bounds: Size,
 }
 

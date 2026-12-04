@@ -91,6 +91,7 @@ impl RenderEvidence {
         self.native_font_diagnostics.as_ref()
     }
 
+    /// Returns the facade execution path that produced this artifact.
     pub const fn execution_path(&self) -> super::OperationExecutionPath {
         self.execution_path
     }
@@ -105,42 +106,52 @@ impl RenderEvidence {
         self.session().portability_requirement()
     }
 
+    /// Returns the active text-measurement route selected for each measurement phase.
     pub fn measurement_routes(&self) -> &[merman_render::environment::TextMeasurementRoute; 4] {
         self.session().measurement_routes()
     }
 
+    /// Returns aggregate text-measurement provenance and fallback statistics for this operation.
     pub fn measurement(&self) -> &merman_render::environment::TextMeasurementReport {
         self.session().measurement()
     }
 
+    /// Returns the captured deterministic or host operation context (clock, timezone, seed).
     pub fn operation_context(&self) -> &merman_model::runtime::OperationContext {
         self.session().operation_context()
     }
 
+    /// Returns the operation timestamp in Unix milliseconds captured before layout.
     pub const fn unix_millis(&self) -> i64 {
         self.session().unix_millis()
     }
 
+    /// Returns the local calendar date resolved for date-sensitive diagrams (such as Gantt).
     pub const fn local_date(&self) -> merman_model::time::CivilDate {
         self.session().local_date()
     }
 
+    /// Returns the provenance of the local time zone used to compute [`Self::local_date`].
     pub fn local_time_zone(&self) -> &merman_model::time::LocalTimeZoneProvenance {
         self.session().local_time_zone()
     }
 
+    /// Returns the non-zero deterministic seed used for randomized/hand-drawn layout steps.
     pub fn render_seed(&self) -> std::num::NonZeroU64 {
         self.session().render_seed()
     }
 
+    /// Returns the total layout work units charged during this render operation.
     pub const fn layout_work_units(&self) -> usize {
         self.session().layout_work_units()
     }
 
+    /// Returns the canonical diagram family identifier for the rendered diagram.
     pub const fn family_id(&self) -> merman_model::family::DiagramFamilyId {
         self.family_id
     }
 
+    /// Returns the fingerprint of the font catalog active during text measurement.
     pub const fn font_catalog_fingerprint(&self) -> merman_render::text::FontCatalogFingerprint {
         self.session().font_catalog_fingerprint()
     }

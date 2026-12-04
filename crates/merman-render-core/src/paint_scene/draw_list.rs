@@ -11,10 +11,13 @@ mod expand_markers;
 
 pub use super::{SceneLineCap as DrawLineCap, SceneLineJoin as DrawLineJoin};
 
+/// Current JSON schema version emitted by [`DrawList`].
 pub const DRAW_LIST_SCHEMA_VERSION: u32 = 1;
 
+/// Projection options controlling [`DrawList`] construction from a compact paint scene.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DrawListOptions {
+    /// Bake SVG2 endpoint markers into group-local path items and clear [`DrawList::markers`].
     pub expand_markers: bool,
 }
 
@@ -36,51 +39,74 @@ struct DrawListData {
     edge_layers: DrawEdgeLayers,
 }
 
+/// Axis-aligned rectangle in Y-down diagram coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct DrawBox {
+    /// Left coordinate.
     pub x: f64,
+    /// Top coordinate.
     pub y: f64,
+    /// Non-negative width.
     pub width: f64,
+    /// Non-negative height.
     pub height: f64,
 }
 
-/// RGB channels are in `0..=255`. Alpha is in `0..=1`.
+/// RGBA color value. RGB channels are in `0..=255`; alpha is in `0..=1`.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct DrawColor {
+    /// Red channel in `0..=255`.
     pub red: f64,
+    /// Green channel in `0..=255`.
     pub green: f64,
+    /// Blue channel in `0..=255`.
     pub blue: f64,
+    /// Opacity channel in `0..=1`.
     pub alpha: f64,
 }
 
+/// Root drawing viewport and optional canvas background color.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DrawViewport {
+    /// Diagram coordinate bounds covered by the drawing.
     pub view_box: DrawBox,
+    /// Intrinsic viewport width in diagram units.
     pub width: f64,
+    /// Intrinsic viewport height in diagram units.
     pub height: f64,
     /// Paint the view box with this color before painting the groups.
     pub canvas: Option<DrawColor>,
 }
 
+/// Accessibility metadata attached to a [`DrawList`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DrawMetadata {
+    /// Optional accessible title authored on the diagram.
     pub title: Option<String>,
+    /// Optional accessible description authored on the diagram.
     pub description: Option<String>,
 }
 
+/// Coordinate scaling mode for a [`DrawMarker`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DrawMarkerUnits {
+    /// Marker coordinates are already in diagram user space.
     UserSpaceOnUse,
+    /// Marker coordinates scale with the referencing path's stroke width.
     StrokeWidth,
 }
 
+/// Orientation rule for placing a [`DrawMarker`] on a path endpoint.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DrawMarkerOrient {
+    /// Align with the path tangent at the endpoint.
     Auto,
+    /// Align with the path tangent, reversing the orientation at the start endpoint.
     AutoStartReverse,
+    /// Rotate by a fixed finite angle in degrees.
     Angle(#[serde(deserialize_with = "deserialize_finite_angle")] f64),
 }
 
@@ -92,122 +118,189 @@ fn deserialize_finite_angle<'de, D: Deserializer<'de>>(
     Ok(degrees)
 }
 
+/// Reusable path-endpoint marker definition indexed by [`DrawPath::start_marker`] and [`DrawPath::end_marker`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DrawMarker {
+    /// Optional local view box mapped into `(width, height)`.
     pub view_box: Option<DrawBox>,
+    /// Reference point `[x, y]` anchored to the path endpoint.
     pub reference: [f64; 2],
+    /// Marker viewport width.
     pub width: f64,
+    /// Marker viewport height.
     pub height: f64,
+    /// Coordinate scaling convention.
     pub units: DrawMarkerUnits,
+    /// Orientation rule along the referencing path.
     pub orient: DrawMarkerOrient,
     /// Use round stroke caps and joins, and allow overflow by default.
     pub round_stroke: bool,
+    /// Primary marker contour commands.
     pub commands: Vec<DrawPathCommand>,
+    /// Primary fill and stroke paint.
     pub paint: DrawPaint,
+    /// Additional sub-paths painted in order for compound markers (for example ER cardinalities).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub extra_parts: Vec<DrawMarkerPart>,
+    /// Explicit SVG marker overflow override (`Some(true)` disables clipping to the marker viewport).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overflow_visible: Option<bool>,
 }
 
+/// Secondary path and paint entry inside a compound [`DrawMarker`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DrawMarkerPart {
+    /// Sub-path contour commands in marker coordinates.
     pub commands: Vec<DrawPathCommand>,
+    /// Fill and stroke paint for this part.
     pub paint: DrawPaint,
 }
 
+/// Semantic role of a [`DrawGroup`] in painter order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DrawRole {
+    /// Drop-shadow or depth backdrop layer.
     Depth,
+    /// Diagram node, actor, entity, class, or state shape.
     Node,
+    /// Connector or relationship path.
     Edge,
+    /// Label painted over or beside an edge.
     EdgeLabel,
+    /// Subgraph, namespace, frame, or composite container.
     Cluster,
+    /// Diagram note box.
     Note,
+    /// Sequence activation bar.
     Activation,
+    /// Diagram title, caption, or non-node annotation.
     Annotation,
 }
 
+/// Ordered group of drawing primitives sharing role, effects, and optional interaction metadata.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DrawGroup {
     /// Optional local identity, without an SVG scope or group ordinal.
     pub id: Option<String>,
+    /// Semantic role of the items in this group.
     pub role: DrawRole,
+    /// Optional transform, opacity, and local clip applied to the group.
     pub effects: Option<DrawGroupEffects>,
+    /// Optional inert hyperlink or tooltip metadata for this group.
     pub interaction: Option<DrawInteraction>,
+    /// Drawing primitives painted in array order.
     pub items: Vec<DrawItem>,
 }
 
+/// Affine transform, group opacity, and pre-transform clip attached to a [`DrawGroup`].
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct DrawGroupEffects {
+    /// Optional 2D affine transform applied to the group.
     pub transform: Option<DrawGroupTransform>,
+    /// Optional group-level opacity multiplier in `0..=1`.
     pub opacity: Option<f64>,
     /// A clip in the group's local coordinates, before applying its transform.
     pub clip: Option<DrawBox>,
 }
 
+/// 2D affine transform represented by column basis vectors and a translation offset.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct DrawGroupTransform {
     /// The images of the unit X and Y vectors, in that order.
     pub columns: [[f64; 2]; 2],
+    /// Translation vector `[tx, ty]` in diagram coordinates.
     pub translation: [f64; 2],
 }
 
 /// Inert navigation metadata from the diagram. Hosts decide what links they allow or open.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DrawInteraction {
+    /// Optional link destination URL.
     pub href: Option<String>,
+    /// Optional link target hint (for example `_blank`).
     pub target: Option<String>,
+    /// Optional tooltip text.
     pub tooltip: Option<String>,
 }
 
+/// Single primitive emitted inside a [`DrawGroup`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum DrawItem {
+    /// Axis-aligned rectangle with optional uniform corner radius.
     Rect {
+        /// Bounding rectangle.
         bounds: DrawBox,
+        /// Corner radius (`0.0` for sharp corners).
         radius: f64,
+        /// Fill and stroke paint.
         paint: DrawPaint,
     },
+    /// Circle defined by center and radius.
     Circle {
+        /// Center point `[cx, cy]`.
         center: [f64; 2],
+        /// Circle radius.
         radius: f64,
+        /// Fill and stroke paint.
         paint: DrawPaint,
     },
+    /// Axis-aligned ellipse defined by center and X/Y radii.
     Ellipse {
+        /// Center point `[cx, cy]`.
         center: [f64; 2],
+        /// Horizontal and vertical radii `[rx, ry]`.
         radii: [f64; 2],
+        /// Fill and stroke paint.
         paint: DrawPaint,
     },
+    /// Closed polygon defined by ordered vertices.
     Polygon {
+        /// Ordered vertex list `[x, y]`.
         points: Vec<[f64; 2]>,
+        /// Fill and stroke paint.
         paint: DrawPaint,
     },
+    /// Vector path with optional endpoint markers and local clips.
     Path(DrawPath),
+    /// Vector path clipped to a frame minus rectangular and circular cutouts.
     WindowedPath {
+        /// Underlying edge or shape path.
         path: DrawPath,
+        /// Clipping frame and cutout regions.
         window: DrawClipWindow,
     },
+    /// Single-run text primitive.
     Text(DrawText),
+    /// Multi-run text block sharing anchor, baseline, and typography.
     TextRuns(DrawTextRuns),
 }
 
+/// Fill and stroke styling for a vector primitive.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct DrawPaint {
+    /// Optional fill color.
     pub fill: Option<DrawColor>,
+    /// Optional stroke style.
     pub stroke: Option<DrawStroke>,
 }
 
+/// Stroke color, width, dash pattern, and join/cap style.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DrawStroke {
+    /// Stroke color.
     pub color: DrawColor,
+    /// Stroke width in diagram units.
     pub width: f64,
+    /// Optional repeating `[dash, gap]` pattern.
     pub dash: Option<[f64; 2]>,
+    /// Stroke endpoint cap style (defaults to [`DrawLineCap::Butt`]).
     #[serde(default, skip_serializing_if = "is_butt")]
     pub line_cap: DrawLineCap,
+    /// Stroke corner join style (defaults to [`DrawLineJoin::Miter`]).
     #[serde(default, skip_serializing_if = "is_miter")]
     pub line_join: DrawLineJoin,
 }
@@ -220,58 +313,87 @@ fn is_miter(join: &DrawLineJoin) -> bool {
     *join == DrawLineJoin::Miter
 }
 
+/// Vector path contour with paint, optional endpoint markers, and group-local clips.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DrawPath {
+    /// Ordered drawing commands defining the path contour.
     pub commands: Vec<DrawPathCommand>,
+    /// Fill and stroke paint.
     pub paint: DrawPaint,
-    /// Zero-based indices into the DrawList marker table.
+    /// Zero-based index into [`DrawList::markers`] for the path start endpoint.
     pub start_marker: Option<usize>,
+    /// Zero-based index into [`DrawList::markers`] for the path end endpoint.
     pub end_marker: Option<usize>,
     /// Intersect these clips in group-local coordinates before applying group effects.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clips: Vec<DrawLocalClip>,
 }
 
+/// Group-local clip region attached to a [`DrawPath`].
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum DrawLocalClip {
+    /// Axis-aligned rounded rectangle clip in group-local coordinates.
     Rect {
+        /// Clip rectangle bounds.
         bounds: DrawBox,
+        /// Uniform corner radius (`0.0` for sharp corners).
         radius: f64,
     },
+    /// Rectangle clip placed by an affine transform in group-local coordinates.
     TransformedRect {
+        /// Clip rectangle bounds in the transform's local coordinates.
         bounds: DrawBox,
+        /// Affine transform mapping `bounds` into group-local coordinates.
         transform: DrawGroupTransform,
     },
 }
 
+/// Single vector contour command in Y-down diagram or marker coordinates.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum DrawPathCommand {
+    /// Start a new subpath at `end`.
     MoveTo {
+        /// Target point `[x, y]`.
         end: [f64; 2],
     },
+    /// Straight line segment from the current point to `end`.
     LineTo {
+        /// Segment endpoint `[x, y]`.
         end: [f64; 2],
     },
+    /// Quadratic Bezier curve from the current point to `end`.
     QuadTo {
+        /// Control point `[cx, cy]`.
         control: [f64; 2],
+        /// Curve endpoint `[x, y]`.
         end: [f64; 2],
     },
+    /// Cubic Bezier curve from the current point to `end`.
     CubicTo {
+        /// First control point `[c1x, c1y]`.
         control1: [f64; 2],
+        /// Second control point `[c2x, c2y]`.
         control2: [f64; 2],
+        /// Curve endpoint `[x, y]`.
         end: [f64; 2],
     },
     /// Elliptical arc with x-axis rotation in degrees, using the SVG endpoint convention.
     ArcTo {
+        /// Ellipse radii `[rx, ry]`.
         radii: [f64; 2],
+        /// Rotation of the ellipse's x-axis in degrees.
         x_axis_rotation_deg: f64,
+        /// Whether to choose the arc sweep greater than 180 degrees.
         large_arc: bool,
+        /// Whether the arc sweeps clockwise in Y-down coordinates.
         clockwise: bool,
+        /// Arc endpoint `[x, y]`.
         end: [f64; 2],
     },
+    /// Close the current subpath back to its initial point.
     Close,
 }
 
@@ -279,111 +401,164 @@ pub enum DrawPathCommand {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DrawClipWindow {
+    /// Outer clipping frame containing the path.
     pub frame: DrawClipRect,
+    /// Rectangular cutout regions subtracted from the shaft (for example caption boxes).
     pub cutouts: Vec<DrawClipRect>,
     /// Paint endpoint markers without the shaft window when this is true.
     pub separate_markers: bool,
+    /// Circular cutout regions subtracted from the shaft (for example hollow ER zero rings).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub circle_cutouts: Vec<DrawClipCircle>,
 }
 
+/// Circular region subtracted from a [`DrawClipWindow`].
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct DrawClipCircle {
+    /// Circle center `[cx, cy]`.
     pub center: [f64; 2],
+    /// Circle radius.
     pub radius: f64,
 }
 
 /// Clip contour coordinates, in endpoint form to preserve the emitted edges of the rectangle.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct DrawClipRect {
+    /// Top-left corner `[min_x, min_y]`.
     pub min: [f64; 2],
+    /// Bottom-right corner `[max_x, max_y]`.
     pub max: [f64; 2],
 }
 
+/// Horizontal text alignment relative to the text anchor point.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DrawTextAnchor {
+    /// Align the start edge of the text at the anchor x coordinate.
     Start,
+    /// Center the text horizontally around the anchor x coordinate.
     Middle,
+    /// Align the end edge of the text at the anchor x coordinate.
     End,
 }
 
+/// Vertical baseline reference used to position a text primitive.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DrawTextBaseline {
+    /// Standard alphabetic baseline.
     Alphabetic,
+    /// Ideographic/central midline baseline.
     Central,
+    /// Halfway baseline matching SVG `dominant-baseline="middle"`.
     Middle,
 }
 
+/// Single-run text primitive in diagram coordinates.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DrawText {
+    /// UTF-8 text content to shape and paint.
     pub text: String,
+    /// Anchor position `[x, y]` before applying `dy`.
     pub position: [f64; 2],
+    /// Additional vertical offset added to `position[1]`.
     pub dy: f64,
+    /// Horizontal text alignment.
     pub anchor: DrawTextAnchor,
+    /// Vertical baseline reference.
     pub baseline: DrawTextBaseline,
+    /// Font and fill styling.
     pub style: DrawTextStyle,
     /// Layout reservation for the label, which can be shared by several lines.
     pub reserved_bounds: Option<DrawBox>,
 }
 
+/// Multi-run text block sharing alignment, baseline, typography, and optional target length.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DrawTextRuns {
+    /// Positioned text runs painted in order.
     pub runs: Vec<DrawTextRun>,
+    /// Shared horizontal alignment.
     pub anchor: DrawTextAnchor,
+    /// Shared vertical baseline reference.
     pub baseline: DrawTextBaseline,
+    /// Shared font and fill styling.
     pub style: DrawTextStyle,
     /// When present, fit both glyphs and spacing to this length.
     pub text_length: Option<f64>,
+    /// Optional layout reservation shared across the runs.
     pub reserved_bounds: Option<DrawBox>,
 }
 
+/// One positioned text run inside a [`DrawTextRuns`] block.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DrawTextRun {
+    /// UTF-8 text content for this run.
     pub text: String,
+    /// Anchor position `[x, y]` before applying `dy`.
     pub position: [f64; 2],
+    /// Additional vertical offset added to `position[1]`.
     pub dy: f64,
 }
 
+/// Typography and fill specification for [`DrawText`] and [`DrawTextRuns`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DrawTextStyle {
+    /// Ordered fallback font-family stack.
     pub families: Vec<DrawFontFamily>,
+    /// Font size in diagram units.
     pub size: f64,
-    /// An omitted weight uses normal (400).
+    /// CSS numeric font weight (`100..=900`). An omitted weight uses normal (`400`).
     pub weight: Option<u16>,
+    /// Font slant style.
     pub style: DrawFontStyle,
+    /// Text fill color.
     pub fill: DrawColor,
 }
 
+/// Entry in a [`DrawTextStyle::families`] font stack.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "name", rename_all = "camelCase")]
 pub enum DrawFontFamily {
+    /// Named font family (for example `"Inter"` or `"Fira Code"`).
     Named(String),
+    /// Generic CSS font family keyword.
     Generic(DrawGenericFontFamily),
 }
 
+/// Generic CSS font family keywords admitted in [`DrawFontFamily::Generic`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum DrawGenericFontFamily {
+    /// Generic `serif` family.
     Serif,
+    /// Generic `sans-serif` family.
     SansSerif,
+    /// Generic `monospace` family.
     Monospace,
+    /// Generic `cursive` family.
     Cursive,
+    /// Generic `fantasy` family.
     Fantasy,
+    /// Generic `system-ui` family.
     SystemUi,
 }
 
+/// Font slant style for text primitives.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum DrawFontStyle {
+    /// Upright normal style.
     Normal,
+    /// True italic style.
     Italic,
+    /// Slanted oblique style.
     Oblique,
 }
 
+/// Surface-contrast overlay table replayed on top of edge paths that cross container backgrounds.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DrawEdgeLayers {
     /// Reusable surface clips, indexed by layer references. Empty slots are not referenceable.
@@ -393,18 +568,26 @@ pub struct DrawEdgeLayers {
     pub paths: Vec<Vec<DrawEdgeLayer>>,
 }
 
+/// Single clipped surface-contrast override entry replayed after an edge's base path.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DrawEdgeLayer {
+    /// Zero-based index into [`DrawEdgeLayers::clips`].
     pub clip: usize,
+    /// Replacement stroke color inside the clipped surface.
     pub color: DrawColor,
+    /// Optional replacement start marker index into [`DrawList::markers`].
     pub start_marker: Option<usize>,
+    /// Optional replacement end marker index into [`DrawList::markers`].
     pub end_marker: Option<usize>,
 }
 
+/// Rounded rectangular surface clip referenced by [`DrawEdgeLayer::clip`].
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct DrawSurfaceClip {
+    /// Surface bounds in diagram coordinates.
     pub bounds: DrawBox,
+    /// Uniform corner radius (`0.0` for sharp corners).
     pub radius: f64,
 }
 
@@ -430,10 +613,23 @@ impl<'de> Deserialize<'de> for DrawList {
 
 impl DrawList {
     /// Reloads a JSON drawing after validating its schema, geometry, and resource references.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the JSON syntax is invalid, `schemaVersion` does not equal
+    /// [`DRAW_LIST_SCHEMA_VERSION`], or any geometry, color, or marker/clip reference fails
+    /// validation.
     pub fn from_json(json: &str) -> Result<Self> {
         Ok(serde_json::from_str(json)?)
     }
 
+    /// Projects a [`PaintScene`] and optional surface-contrast edge layers into a validated
+    /// [`DrawList`] using default [`DrawListOptions`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if projection fails geometry/reference validation or if `meter` reports
+    /// cancellation or a resource-limit violation.
     pub fn from_paint_scene(
         family: &str,
         scene: &PaintScene<'_>,
@@ -449,6 +645,16 @@ impl DrawList {
         )
     }
 
+    /// Projects a [`PaintScene`] and optional surface-contrast edge layers into a validated
+    /// [`DrawList`] with explicit projection `options`.
+    ///
+    /// When [`DrawListOptions::expand_markers`] is `true`, endpoint markers and surface-contrast
+    /// edge overlays are baked into plain paths via [`DrawList::into_expanded_markers`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if projection or optional marker expansion fails validation or if `meter`
+    /// reports cancellation or a resource-limit violation.
     pub fn from_paint_scene_with_options(
         family: &str,
         scene: &PaintScene<'_>,
@@ -546,42 +752,61 @@ impl DrawList {
         }
     }
 
+    /// Returns the DrawList wire schema version (currently [`DRAW_LIST_SCHEMA_VERSION`]).
     pub const fn schema_version(&self) -> u32 {
         self.0.schema_version
     }
 
+    /// Returns the diagram family identifier (for example `"flowchart"` or `"sequence"`).
     pub fn family(&self) -> &str {
         &self.0.family
     }
 
+    /// Returns the diagram viewport (`viewBox`, intrinsic dimensions, and optional canvas color).
     pub const fn viewport(&self) -> &DrawViewport {
         &self.0.viewport
     }
 
+    /// Returns optional accessibility title and description metadata.
     pub const fn metadata(&self) -> &DrawMetadata {
         &self.0.metadata
     }
 
+    /// Returns the reusable marker definition table referenced by path endpoints and edge overlays.
     pub fn markers(&self) -> &[DrawMarker] {
         &self.0.markers
     }
 
+    /// Returns the top-level paint groups in painter order (back to front).
     pub fn groups(&self) -> &[DrawGroup] {
         &self.0.groups
     }
 
+    /// Returns the surface-contrast edge overlay table aligned with [`DrawRole::Edge`] items.
     pub const fn edge_layers(&self) -> &DrawEdgeLayers {
         &self.0.edge_layers
     }
 
     /// Encodes compact JSON under the operation's `max_layout_json_bytes` limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if serialization fails, the serialized output exceeds the configured byte
+    /// budget, or `meter` reports cancellation.
     pub fn to_json_bounded(&self, meter: &OperationWorkMeter) -> Result<String> {
         let bytes = buffer_layout_json(meter, |out| Ok(serde_json::to_writer(out, self)?))?;
         String::from_utf8(bytes).map_err(|_| invalid("JSON serialization produced invalid UTF-8"))
     }
 
+    /// Writes compact JSON to `writer` under the operation's `max_layout_json_bytes` limit.
+    ///
     /// Cancellation and byte admission precede publication. Only a writer error can interrupt
     /// publication once it starts. The writer is not flushed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if serialization fails, the output exceeds the configured byte budget,
+    /// `meter` reports cancellation, or writing to `writer` fails.
     pub fn write_draw_list_json(
         &self,
         writer: impl Write,
