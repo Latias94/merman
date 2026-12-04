@@ -125,6 +125,20 @@ impl<'a> RoutePaintWork<'a> {
             .map_err(|error| self.map_error(error, None))
     }
 
+    /// After crossbar preflight, admit only a stable single offset with unchanged approaches.
+    #[doc(hidden)]
+    #[cfg(all(feature = "resources", feature = "layout-shoal"))]
+    pub fn centered_crossbar_is_certified(
+        self,
+        points: &[RoutePoint],
+        sides: (Side, Side),
+        scratch: &RoutePaintScratch,
+        roundoff: f64,
+    ) -> Result<bool> {
+        super::step::centered_crossbar_is_certified(points, sides, scratch, roundoff, self)
+            .map_err(|error| self.map_error(error, None))
+    }
+
     #[cfg(feature = "resources")]
     pub fn map_error(self, error: RoutePaintError, edge_id: Option<&str>) -> Error {
         if let Some((meter, phase)) = self.operation
@@ -188,6 +202,7 @@ pub(super) struct DetourBudget<'a> {
     remaining: Option<usize>,
     shortcuts: usize,
     pub(super) work: RoutePaintWork<'a>,
+    pub(super) certified_crossbar: bool,
 }
 
 impl<'a> DetourBudget<'a> {
@@ -196,6 +211,7 @@ impl<'a> DetourBudget<'a> {
             remaining: (!work.has_meter()).then_some(UNMETERED_DETOUR_LIMIT),
             shortcuts: if allow_shortcuts { SHORTCUT_LIMIT } else { 0 },
             work,
+            certified_crossbar: false,
         }
     }
 

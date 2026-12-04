@@ -524,13 +524,18 @@ pub(super) fn emit_routes(
             } else {
                 f64::INFINITY
             };
-            sweep_clearance_margin(
-                &points,
-                separation,
-                [upper.bottom, lower.top],
-                spec.marker_runways(),
-            )
-            .min(0.99 * above.min(below).min(retained))
+            let faces = [upper.bottom, lower.top];
+            let runways = spec.marker_runways();
+            let radius = sweep_clearance_margin(&points, separation, faces, runways)
+                .min(0.99 * above.min(below).min(retained));
+            match (radius > 0.0)
+                .then(|| super::super::route_scene::ShaftEnvelope::new(&points, runways, work))
+                .transpose()?
+                .flatten()
+            {
+                Some(shaft) => shaft.limit_crossbar_at_ranks(faces, separation, radius, work)?,
+                None => 0.0,
+            }
         } else {
             0.0
         };

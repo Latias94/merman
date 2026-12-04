@@ -1,12 +1,16 @@
 //! Shared obstacle, contact, marker, label, and BVH clearance scene for flat post-routing passes.
 
+mod certificate;
+
 use super::{Component, Drawing, canonical_size, contour_inset, diamond_offset};
 use crate::geom::{Bounds, BoundsIndex, Bvh, BvhEntry};
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
     Axis, Direction, EdgeGeometry, EdgeSpec, Graph, LayoutError, MarkerMetrics, NodeSpec, Options,
-    Point, Rect, RoutePoint, RoutingStyle, ShapeContourHint, Side, Size, WorkError,
+    Point, PortContact, Rect, RoutePoint, RoutingStyle, ShapeContourHint, Side, Size, WorkError,
 };
+pub(super) use certificate::ShaftEnvelope;
+use std::collections::HashSet;
 use std::ops::ControlFlow::{self, Break, Continue};
 use std::ops::Range;
 
@@ -1006,6 +1010,26 @@ pub(super) fn marker_footprints<'a>(
     ]
 }
 
+#[derive(Clone, Copy)]
+enum CertificateOwner {
+    Label,
+    Marker(u32, PortContact<usize>),
+}
+
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct CertificateStats {
+    revoked_by_marker: usize,
+    revoked_by_label: usize,
+}
+
+#[cfg(test)]
+thread_local! {
+    static REVOKED: std::cell::Cell<CertificateStats> = const {
+        std::cell::Cell::new(CertificateStats { revoked_by_marker: 0, revoked_by_label: 0 })
+    };
+}
+
 /// Restrict node-only corridor certificates to the final label and marker scene.
 pub(super) fn certify_final_clearance(
     drawing: &mut Drawing,
@@ -1022,20 +1046,43 @@ pub(super) fn certify_final_clearance(
         return Ok(());
     }
     let mut obstacles = Vec::new();
+    let mut marker_keys = HashSet::new();
     for (index, (id, route)) in drawing.edges.iter().enumerate() {
         work.visit(1)?;
         let spec = &graph.edges[*id as usize];
-        let labels_fit = visit_edge_labels(route, spec, graph.direction, |b| {
-            push(&mut obstacles, (b, None))
+        let labels_fit = visit_edge_labels(route, spec, graph.direction, |bounds| {
+            push(&mut obstacles, (bounds, CertificateOwner::Label))
         })?;
         let mut markers_fit = true;
+        let nodes = edge_nodes(component, index);
         let markers = marker_footprints(route, spec, graph.direction, |end| {
-            let node = edge_nodes(component, index)[end];
+            let node = nodes[end];
             (drawing.nodes[node], &component.nodes[node])
         });
-        for bounds in markers.into_iter().flatten() {
+        let [first, .., last] = route.points.as_slice() else {
+            continue;
+        };
+        for (end, bounds) in markers
+            .into_iter()
+            .enumerate()
+            .filter_map(|(end, bounds)| Some((end, bounds?)))
+        {
+            work.visit(1)?;
             markers_fit &= bounds.finite();
-            push(&mut obstacles, (bounds, Some(*id)))?;
+            let node = nodes[end];
+            let (knot, side) = [(*first, route.ports.0), (*last, route.ports.1)][end];
+            let (contact, _) =
+                contour_contact(drawing, component, graph.direction, node, side, knot);
+            let key = PortContact::new(node, contact.x, contact.y);
+            if marker_keys.len() == marker_keys.capacity() {
+                work.visit(marker_keys.len().max(1))?;
+                marker_keys
+                    .try_reserve(1)
+                    .map_err(|_| LayoutError::AllocationLimit)?;
+            }
+            if marker_keys.insert((key, bounds.x.map(f64::to_bits), bounds.y.map(f64::to_bits))) {
+                push(&mut obstacles, (bounds, CertificateOwner::Marker(*id, key)))?;
+            }
         }
         if !labels_fit || !markers_fit {
             work.visit(drawing.edges.len())?;
@@ -1048,45 +1095,65 @@ pub(super) fn certify_final_clearance(
     if obstacles.is_empty() {
         return Ok(());
     }
-    let sep = |a: Bounds, b: Bounds| {
-        let gap = |[a0, a1]: [f64; 2], [b0, b1]: [f64; 2]| (a0 - b1).max(b0 - a1);
-        gap(a.x, b.x).max(gap(a.y, b.y)).max(0.0) * 0.99
-    };
     let tree = (obstacles.len() > 1)
         .then(|| Bvh::build_with_work(std::mem::take(&mut obstacles), |item| item.0, work))
         .transpose()?;
-    for (id, route) in &mut drawing.edges {
+    for (index, (id, route)) in drawing.edges.iter_mut().enumerate() {
         work.visit(1)?;
         let margin = &mut route.corridor_clearance;
         if *margin <= 0.0 {
             continue;
         }
-        let [first, .., last] = route.points.as_slice() else {
+        let spec = &graph.edges[*id as usize];
+        let (Some(shaft), [first, .., last]) = (
+            ShaftEnvelope::new(&route.points, spec.marker_runways(), work)?,
+            route.points.as_slice(),
+        ) else {
             *margin = 0.0;
             continue;
         };
-        let hull = Bounds::between(point(*first), point(*last));
+        let [source, target] = edge_nodes(component, index);
+        let contacts = [
+            PortContact::new(source, first.x, first.y),
+            PortContact::new(target, last.x, last.y),
+        ];
+        let limit = |bounds, owner, margin: &mut f64, work: &mut Work<'_>| {
+            if !matches!(owner, CertificateOwner::Marker(edge, key)
+                if edge == *id || contacts.contains(&key))
+            {
+                *margin = shaft.limit(bounds, *margin, work)?;
+                #[cfg(test)]
+                if *margin == 0.0 {
+                    REVOKED.with(|counts| {
+                        let mut totals = counts.get();
+                        match owner {
+                            CertificateOwner::Label => totals.revoked_by_label += 1,
+                            CertificateOwner::Marker(..) => totals.revoked_by_marker += 1,
+                        }
+                        counts.set(totals);
+                    });
+                }
+            }
+            Ok::<_, LayoutError>(())
+        };
         if let Some(tree) = &tree {
             let _ = tree.visit(|entry| -> LayoutResult<_> {
                 work.visit(1)?;
                 Ok(match entry {
-                    BvhEntry::Node(envelope) => Continue(sep(hull, envelope) < *margin),
-                    BvhEntry::Item(&(bounds, owner)) if owner != Some(*id) => {
-                        *margin = margin.min(sep(hull, bounds));
+                    BvhEntry::Node(envelope) => Continue(shaft.may_limit(envelope, *margin, work)?),
+                    BvhEntry::Item(&(bounds, owner)) => {
+                        limit(bounds, owner, margin, work)?;
                         if *margin == 0.0 {
                             Break(())
                         } else {
                             Continue(true)
                         }
                     }
-                    BvhEntry::Item(_) => Continue(true),
                 })
             })?;
         } else {
             let (bounds, owner) = obstacles[0];
-            if owner != Some(*id) {
-                *margin = margin.min(sep(hull, bounds));
-            }
+            limit(bounds, owner, margin, work)?;
         }
     }
     Ok(())
@@ -1099,6 +1166,7 @@ mod tests {
 
     #[test]
     fn foreign_markers_limit_clearance_at_box_and_contour_contacts() {
+        REVOKED.with(std::cell::Cell::take);
         let mut control = NoopWorkControl;
         let mut work = Work::new(&mut control);
         let rect = |x, y, width, height| Rect {
@@ -1178,6 +1246,69 @@ mod tests {
         drawing.edges[0].1.corridor_clearance = 2.0;
         certify_final_clearance(&mut drawing, &graph, &component, &mut work).unwrap();
         assert_eq!(drawing.edges[0].1.corridor_clearance, 0.0);
+        assert_eq!(REVOKED.with(std::cell::Cell::take).revoked_by_marker, 1);
+    }
+
+    #[test]
+    fn a_label_that_only_hits_the_centered_crossbar_corner_revokes_the_certificate() {
+        REVOKED.with(std::cell::Cell::take);
+        let mut graph = Graph {
+            nodes: (0..3)
+                .map(|id| {
+                    NodeSpec::new(
+                        Size {
+                            width: 20.0,
+                            height: 20.0,
+                        },
+                        id,
+                    )
+                })
+                .collect(),
+            edges: vec![
+                EdgeSpec::new(NodeId(0).into(), NodeId(1).into()),
+                EdgeSpec::new(NodeId(0).into(), NodeId(2).into()),
+            ],
+            ..Graph::default()
+        };
+        let mut control = NoopWorkControl;
+        let mut work = Work::new(&mut control);
+        let component =
+            super::super::validate::collect(&graph, &Options::default(), true, &mut work)
+                .unwrap()
+                .pop()
+                .unwrap();
+        let route = |x, margin| EdgeGeometry {
+            points: vec![
+                RoutePoint::new(0.0, 0.0, Axis::Vertical),
+                RoutePoint::new(x, 80.0, Axis::Vertical),
+            ],
+            ports: (Side::Bottom, Side::Top),
+            label_center: None,
+            start_label_center: None,
+            end_label_center: None,
+            shared_bus: false,
+            corridor_clearance: margin,
+            reversed_for_ranking: false,
+        };
+        let mut drawing = Drawing {
+            nodes: [(-10.0, -20.0), (190.0, 80.0), (10.0, 80.0)]
+                .map(|(x, y)| Rect {
+                    x,
+                    y,
+                    width: 20.0,
+                    height: 20.0,
+                })
+                .to_vec(),
+            edges: vec![(0, route(200.0, 4.0)), (1, route(20.0, 0.0))],
+        };
+        graph.edges[1].label = Some(Size {
+            width: 3.0,
+            height: 2.0,
+        });
+        drawing.edges[1].1.label_center = Some(Point { x: 7.5, y: 33.0 });
+        certify_final_clearance(&mut drawing, &graph, &component, &mut work).unwrap();
+        assert_eq!(drawing.edges[0].1.corridor_clearance, 0.0);
+        assert_eq!(REVOKED.with(std::cell::Cell::take).revoked_by_label, 1);
     }
 
     #[test]

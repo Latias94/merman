@@ -1,6 +1,8 @@
 use super::clearance::{self, BATCH_LEGS, EdgeClearance, MAX_CANDIDATE_BOXES, MAX_SECTION_BOXES};
 use super::operation::DetourBudget;
 use super::pen::{Pen, RouteOutput, circular_arc, svg_cubic, svg_point, svg_quarter};
+#[cfg(feature = "layout-shoal")]
+use super::step::centered_crossbar;
 use super::step::{
     ALIGN_EPS, RightAngle, StepCrossbar, Terminal, aligned, at, caption_crossbar, has_offset_leg,
     move_step, position, prepare_body, push_knot, shrink_smoothing_scale, steep_crossbar, steps,
@@ -42,6 +44,7 @@ impl<'a> RoutePaintRequest<'a> {
             && matches!(request.curve_terminals, CurveTerminals::Smooth);
         let shortcuts = mode == RoutePaintMode::Solved && cfg!(feature = "layout-shoal") && smooth;
         let mut budget = DetourBudget::new(work, shortcuts);
+        budget.certified_crossbar = mode == RoutePaintMode::CertifiedCenteredCrossbar;
         let mut attempt = |route| {
             scratch.measure_length = measure_length;
             scratch.record_segments = record_segments;
@@ -57,6 +60,16 @@ impl<'a> RoutePaintRequest<'a> {
         };
         let result = result.and_then(|bounds| {
             work.debit(0)?;
+            #[cfg(all(feature = "layout-shoal", any(test, feature = "test-support")))]
+            match mode {
+                RoutePaintMode::CertifiedSweep => {
+                    super::ClearanceStats::update(|counts| counts.certified_direct += 1);
+                }
+                RoutePaintMode::CertifiedCenteredCrossbar => {
+                    super::ClearanceStats::update(|counts| counts.certified_crossbar += 1);
+                }
+                _ => {}
+            }
             Ok(bounds)
         });
         if result.is_err() {
@@ -790,10 +803,24 @@ impl<E> SectionPainter<'_, '_, '_, E> {
         crossbar_candidates: &mut Vec<Rect>,
     ) -> Result<(), RouteCommandError<E>> {
         let contour_departure = start.kind == KnotKind::ContourDeparture;
-        if !contour_departure
+        #[cfg(feature = "layout-shoal")]
+        let certified =
+            if self.budget.certified_crossbar && self.clearance.is_none() && !contour_departure {
+                centered_crossbar(self.pen.at, end)
+            } else {
+                None
+            };
+        #[cfg(not(feature = "layout-shoal"))]
+        let certified: Option<[CubicBez; 2]> = None;
+        let turns = if certified.is_none()
+            && !contour_departure
             && let Some(guard) = self.clearance
-            && let Some(turns) = steep_crossbar(self.pen.at, end, guard, crossbar_candidates)?
         {
+            steep_crossbar(self.pen.at, end, guard, crossbar_candidates)?
+        } else {
+            certified
+        };
+        if let Some(turns) = turns {
             for turn in turns {
                 self.pen.line(turn.p0)?;
                 self.pen.cubic(turn.p1, turn.p2, turn.p3)?;

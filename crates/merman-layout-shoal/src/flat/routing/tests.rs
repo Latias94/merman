@@ -1635,7 +1635,7 @@ fn labels_in_the_previous_gap_leave_an_unlabelled_sweep_certified() {
 }
 
 #[test]
-fn a_direct_fallback_box_can_reduce_the_clearance_of_an_earlier_gap() {
+fn a_direct_fallback_label_outside_the_sweep_keeps_its_certificate() {
     let mut graph = Graph {
         nodes: (0..6)
             .map(|seq| {
@@ -1680,7 +1680,7 @@ fn a_direct_fallback_box_can_reduce_the_clearance_of_an_earlier_gap() {
     assert_eq!(margin, 2.0);
     assert!(start.x.min(end.x) < label.x + size.width * 0.5);
     assert!(label.x - size.width * 0.5 < start.x.max(end.x));
-    assert!(route.corridor_clearance > 0.0 && route.corridor_clearance < margin);
+    assert_eq!(route.corridor_clearance, before.edges[0].corridor_clearance);
 }
 
 #[test]
