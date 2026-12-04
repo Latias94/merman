@@ -599,7 +599,6 @@ impl<T: Copy + PartialEq> AttributeVote<T> {
         let matches = self.candidate == Some(value);
         if VERIFY {
             self.matches += usize::from(matches);
-            self.total += 1;
         } else if self.balance == 0 {
             self.candidate = Some(value);
             self.balance = 1;
@@ -608,6 +607,17 @@ impl<T: Copy + PartialEq> AttributeVote<T> {
         } else {
             self.balance -= 1;
         }
+        if !VERIFY {
+            self.total += 1;
+        }
+    }
+
+    fn unanimous(&self) -> bool {
+        self.balance == self.total
+    }
+
+    fn finish_unanimous(&mut self) {
+        self.matches = self.total;
     }
 
     fn shared(&self) -> Option<T> {
@@ -661,8 +671,39 @@ impl<'a> GroupAttributes<'a> {
         }
         // Find majority candidates using constant storage, then verify their frequencies.
         attributes.scan::<false>(items, allow_paint, meter)?;
-        attributes.scan::<true>(items, allow_paint, meter)?;
+        if attributes.unanimous() {
+            // The balance reaches the total only if every observation matches the first.
+            // Unobserved attributes and single observations cannot produce a shared value.
+            for _ in (0..items.len()).step_by(64) {
+                meter.checkpoint(OperationPhase::Emit)?;
+            }
+            attributes.finish_unanimous();
+        } else {
+            attributes.scan::<true>(items, allow_paint, meter)?;
+        }
         Ok(attributes)
+    }
+
+    fn unanimous(&self) -> bool {
+        self.fill.unanimous()
+            && self.stroke.unanimous()
+            && self.width.unanimous()
+            && self.families.unanimous()
+            && self.size.unanimous()
+            && self.style.unanimous()
+            && self.weight.unanimous()
+            && self.anchor.unanimous()
+    }
+
+    fn finish_unanimous(&mut self) {
+        self.fill.finish_unanimous();
+        self.stroke.finish_unanimous();
+        self.width.finish_unanimous();
+        self.families.finish_unanimous();
+        self.size.finish_unanimous();
+        self.style.finish_unanimous();
+        self.weight.finish_unanimous();
+        self.anchor.finish_unanimous();
     }
 
     fn scan<const VERIFY: bool>(

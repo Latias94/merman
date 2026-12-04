@@ -10,7 +10,7 @@ use merman_render_core::{
     math::{NativeMathFallbackPolicy, contains_delimited_math},
     mermaid_style::parse_style_declaration,
     paint_scene::{
-        SceneCircle, SceneEllipse, SceneFontFamily, SceneItem, ScenePaint, ScenePath,
+        SceneCircle, SceneColor, SceneEllipse, SceneFontFamily, SceneItem, ScenePaint, ScenePath,
         ScenePathCommand, ScenePolygon, SceneRect, SceneStroke, SceneText, SceneTextAnchor,
         SceneTextBaseline, SceneTextStyle,
     },
@@ -104,6 +104,25 @@ pub(super) struct PreparedNodes<'a> {
     math_policy: NativeMathFallbackPolicy,
     math_work: Arc<OperationWorkMeter>,
     extents: Option<NodeExtents>,
+    fill: Option<(&'a str, SceneColor)>,
+    stroke: Option<(&'a str, SceneColor)>,
+}
+
+fn cached_color<'a>(
+    cache: &mut Option<(&'a str, SceneColor)>,
+    text: &'a str,
+    meter: &OperationWorkMeter,
+) -> Result<SceneColor> {
+    if let Some((previous, color)) = *cache
+        && previous == text
+    {
+        admit_token(text, meter)?;
+        meter.checkpoint(OperationPhase::Emit)?;
+        return Ok(color);
+    }
+    let color = resolved_color(text, meter)?;
+    *cache = Some((text, color));
+    Ok(color)
 }
 
 impl<'a> PreparedNodes<'a> {
@@ -174,6 +193,8 @@ impl<'a> PreparedNodes<'a> {
             math_policy,
             math_work: Arc::clone(math_work),
             extents: None,
+            fill: None,
+            stroke: None,
         })
     }
 
@@ -280,8 +301,12 @@ impl<'a> PreparedNodes<'a> {
             return Err(unsupported(meter, "flowchart-literal-label"));
         }
         let compatibility = ctx.compatibility;
-        let fill = resolved_color(terminal.fill_color(compatibility), meter)?;
-        let border = resolved_color(terminal.stroke_color(compatibility), meter)?;
+        let fill = cached_color(&mut self.fill, terminal.fill_color(compatibility), meter)?;
+        let border = cached_color(
+            &mut self.stroke,
+            terminal.stroke_color(compatibility),
+            meter,
+        )?;
         let width = if compatibility.is_native() {
             f64::from(terminal.selection.stroke_width)
         } else {

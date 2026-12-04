@@ -16,6 +16,7 @@ use merman_model::families::flowchart::{
     IndexedFlowWarningFact, IndexedFlowchart, NodeId, SubgraphId, TextArena, TextRef,
 };
 use merman_model::{OperationControl, OperationControlResult, SourceSpan, config::MermaidConfig};
+use rustc_hash::FxHashMap;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -122,7 +123,7 @@ impl FlowchartSemanticSource<'_> {
         let mut text = IndexedText {
             source: &source,
             arena: &mut graph.text,
-            static_refs: HashMap::new(),
+            static_refs: FxHashMap::default(),
             control,
         };
         graph.direction = Some(text.capture(direction.as_deref().unwrap_or("TB")));
@@ -364,7 +365,7 @@ fn unchanged_label<'text>(raw: &'text str, config: &MermaidConfig) -> Option<&'t
 struct IndexedText<'a> {
     source: &'a str,
     arena: &'a mut TextArena,
-    static_refs: HashMap<&'static str, TextRef>,
+    static_refs: FxHashMap<&'static str, TextRef>,
     control: &'a OperationControl,
 }
 

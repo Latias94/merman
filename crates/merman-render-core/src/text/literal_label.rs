@@ -6,7 +6,10 @@ use super::{
 };
 use std::borrow::Cow;
 
-fn normalize_flowchart_svg_line_breaks(input: &str) -> String {
+fn normalize_flowchart_svg_line_breaks(input: &str) -> Cow<'_, str> {
+    if !input.contains(['\\', '<']) {
+        return Cow::Borrowed(input);
+    }
     let mut out = String::with_capacity(input.len());
     let mut pos = 0usize;
     while pos < input.len() {
@@ -57,7 +60,7 @@ fn normalize_flowchart_svg_line_breaks(input: &str) -> String {
         out.push(ch);
         pos += ch.len_utf8();
     }
-    out
+    Cow::Owned(out)
 }
 
 /// Preserves Mermaid `nonMarkdownToLines()` word provenance for SVG labels.
@@ -66,7 +69,11 @@ fn normalize_flowchart_svg_line_breaks(input: &str) -> String {
 /// `<span class="a b">` is therefore one source word, while an entity-authored
 /// `&lt;span class="a b"&gt;` keeps the ordinary whitespace boundaries it had in the source.
 pub fn flowchart_non_markdown_svg_source_word_lines(label: &str) -> Vec<Vec<String>> {
-    let normalized = label.replace("\r\n", "\n");
+    let normalized = if label.contains("\r\n") {
+        Cow::Owned(label.replace("\r\n", "\n"))
+    } else {
+        Cow::Borrowed(label)
+    };
     let normalized = flowchart_decode_label_escapes(&normalized);
     let normalized = normalize_flowchart_svg_line_breaks(&normalized);
 
@@ -80,7 +87,12 @@ pub fn flowchart_non_markdown_svg_source_word_lines(label: &str) -> Vec<Vec<Stri
         .collect()
 }
 
-fn flowchart_svg_source_word_lines_plain_text(lines: &[Vec<String>]) -> String {
+fn flowchart_svg_source_word_lines_plain_text(lines: &[Vec<String>]) -> Cow<'_, str> {
+    if let [row] = lines
+        && let [word] = row.as_slice()
+    {
+        return crate::entities::decode_svg_text_content_entities(word);
+    }
     let capacity = lines
         .iter()
         .flatten()
@@ -106,12 +118,12 @@ fn flowchart_svg_source_word_lines_plain_text(lines: &[Vec<String>]) -> String {
             out.push_str(visible.as_ref());
         }
     }
-    out
+    Cow::Owned(out)
 }
 
 pub fn flowchart_non_markdown_svg_plain_text(label: &str) -> String {
     let word_lines = flowchart_non_markdown_svg_source_word_lines(label);
-    flowchart_svg_source_word_lines_plain_text(&word_lines)
+    flowchart_svg_source_word_lines_plain_text(&word_lines).into_owned()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -256,7 +268,7 @@ impl FlowchartSvgLabelSource {
             else {
                 return Vec::new();
             };
-            if matches!(&lines[..], [line] if line == visible.as_str()) {
+            if matches!(&lines[..], [line] if line == visible.as_ref()) {
                 wrapped.push(row.clone());
             } else {
                 // The source-word writer and metrics both decode their payload once. Protect

@@ -44,6 +44,9 @@ impl<'ast> FlowchartBuildState<'ast> {
         control: &OperationControl,
     ) -> OperationControlResult<Result<()>> {
         let arena = ast.arena();
+        // The parser has already admitted the full expanded edge count. Reserve it once
+        // instead of growing the replay buffer for each edge group.
+        let _ = self.edges.try_reserve(arena.edge_count);
         let mut from_nodes = Vec::new();
         let mut to_nodes = Vec::new();
         for (visited, event) in ast.walk().enumerate() {

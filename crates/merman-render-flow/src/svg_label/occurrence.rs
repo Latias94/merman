@@ -118,6 +118,10 @@ impl<T> Default for FlowchartSvgLabelRoleSlots<T> {
 
 impl<T> FlowchartSvgLabelRoleSlots<T> {
     fn get(&self, index: usize) -> Option<&T> {
+        let (last_index, last_value) = self.entries.last()?;
+        if index >= *last_index {
+            return (index == *last_index).then_some(last_value);
+        }
         self.entries
             .binary_search_by_key(&index, |(entry_index, _)| *entry_index)
             .ok()
@@ -144,6 +148,14 @@ impl<T> FlowchartSvgLabelRoleSlots<T> {
     }
 
     fn remove(&mut self, index: usize) -> Option<T> {
+        let (last_index, _) = self.entries.last()?;
+        if index >= *last_index {
+            return if index == *last_index {
+                self.entries.pop().map(|(_, value)| value)
+            } else {
+                None
+            };
+        }
         self.entries
             .binary_search_by_key(&index, |(entry_index, _)| *entry_index)
             .ok()

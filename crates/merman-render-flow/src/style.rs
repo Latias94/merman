@@ -530,6 +530,16 @@ impl<'a> FlowchartLayoutClassStyles<'a> {
         'a: 's,
     {
         let mut cascade = FlowchartLayoutCascade::default();
+        if source.is_empty() && inline.is_empty() {
+            for _ in IMPLICIT_NODE_CLASSES
+                .into_iter()
+                .filter(|_| include_default)
+                .chain(classes.iter().map(String::as_str))
+            {
+                charge(1)?;
+            }
+            return Ok(cascade);
+        }
         for name in IMPLICIT_NODE_CLASSES
             .into_iter()
             .filter(|_| include_default)
