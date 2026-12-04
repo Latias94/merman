@@ -16,34 +16,54 @@ pub(super) const MAX_SYSTEM_FILES: usize = 4096;
 pub(super) const MAX_SYSTEM_SCAN_BYTES: usize = 2 * 1024 * 1024 * 1024;
 pub(super) const MAX_SYSTEM_FACES: usize = 16_384;
 
+/// Error returned while discovering, loading, or shaping native font assets.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum NativeFontError {
+    /// Bounded system font discovery was requested in a build or target where it is unavailable.
     #[error(
         "bounded system font discovery is unavailable; provide font bytes or supported explicit files"
     )]
     #[cfg(feature = "native-fonts")]
     SystemDiscoveryUnavailable,
+    /// Platform-managed system font query service could not be initialized.
     #[error(
         "platform system font service {service} is unavailable; select bounded discovery or provide explicit fonts"
     )]
     #[cfg(feature = "native-fonts")]
-    PlatformDiscoveryUnavailable { service: &'static str },
+    PlatformDiscoveryUnavailable {
+        /// Platform font service identifier.
+        service: &'static str,
+    },
+    /// Selected explicit or system font sources contained zero loadable font faces.
     #[error("selected font sources contain no usable font faces")]
     #[cfg(feature = "native-fonts")]
     EmptyFontSet,
+    /// Reading or decoding an explicit font file or directory failed.
     #[error("font source {path}: {message}")]
-    Source { path: PathBuf, message: String },
+    Source {
+        /// Font file or directory path.
+        path: PathBuf,
+        /// Sanitized failure message.
+        message: String,
+    },
+    /// A [`crate::NativeFontLimits`] acquisition, residency, or shaping quota was exceeded.
     #[error("native font limit {resource} exceeded: {actual} > {limit}")]
     Limit {
+        /// Quota resource identifier (for example `"font-bytes"` or `"measurements"`).
         resource: &'static str,
+        /// Observed consumption.
         actual: usize,
+        /// Configured ceiling.
         limit: usize,
     },
+    /// The enclosing operation was cancelled or reached a terminal ledger limit.
     #[error(transparent)]
     Operation(#[from] OperationLedgerError),
+    /// Native text measurement failed due to an invalid configuration or backend conflict.
     #[error("native font measurement: {0}")]
     #[cfg(feature = "native-fonts")]
     Measurement(String),
+    /// None of the loaded font faces cover the glyphs required to shape the label.
     #[error("the selected fonts cannot shape this label")]
     #[cfg(feature = "native-fonts")]
     MissingGlyphCoverage,
@@ -54,12 +74,19 @@ pub enum NativeFontError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum NativeFontErrorKind {
+    /// Resident or scanned font byte budget exceeded.
     ByteBudget,
+    /// Non-byte discovery ceiling (files, faces, directory depth/entries, selections) exceeded.
     DiscoveryLimit,
+    /// No usable font faces were loaded.
     EmptyFontSet,
+    /// System or platform font discovery is unavailable on this build/target.
     PlatformUnavailable,
+    /// Filesystem I/O or font-file parsing error on an explicit source.
     SourceIo,
+    /// Text shaping, glyph coverage, or measurement-limit error.
     Measurement,
+    /// Operation cancellation or terminal operation-ledger error.
     Operation,
 }
 

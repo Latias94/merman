@@ -42,9 +42,13 @@ use std::sync::Arc;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum LayoutBackend {
+    /// Mermaid's classic Dagre layered layout.
     Dagre,
+    /// Eclipse Layout Kernel (`elk`) hierarchical layout (requires `layout-elk`).
     Elk,
+    /// Cytoscape CoSE-Bilkent force-directed layout (requires `layout-cytoscape`).
     Cytoscape,
+    /// Merman's native Shoal layered/orthogonal/grid layout (requires `layout-shoal`).
     Shoal,
     /// Mermaid Grid for supported graph families with `layout-grid` enabled.
     Grid,
@@ -239,7 +243,7 @@ impl RendererBuilder {
 
     /// Selects the profile used by [`Renderer::render_svg`] and its default request.
     ///
-    /// The one-argument PNG, JPEG, and PDF helpers keep the Mermaid parity profile.
+    /// The one-argument Outlined SVG, PNG, JPEG, and PDF helpers keep the Mermaid parity profile.
     #[cfg(feature = "svg")]
     pub fn with_output_profile(mut self, profile: SvgOutputProfile) -> Self {
         self.svg_output_profile = profile;

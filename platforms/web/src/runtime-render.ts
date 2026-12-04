@@ -217,6 +217,10 @@ export function layoutJsonWithTextMeasurer(
   return callWasm(() => layoutWithMeasurer(source, encodeOptions(options), measurer));
 }
 
+/**
+ * Emits DrawList v1 JSON for an admitted compact diagram (`flowchart`, `sequence`, `class`,
+ * `state`, or `er`) using a caller-supplied host text-measurement callback.
+ */
 export function drawListJsonWithTextMeasurer(
   source: string,
   measurer: HostTextMeasurer,
@@ -821,7 +825,7 @@ function setHtmlProbeText(probe: HTMLDivElement, text: string): void {
     return;
   }
 
-  // Mermaid 11.16 measures the sanitized HTML produced by `createText.ts:addHtmlSpan`, where
+  // Upstream Mermaid measures the sanitized HTML produced by `createText.ts:addHtmlSpan`, where
   // explicit line breaks are real `<br>` elements. Assigning the normalized `\n` carrier to
   // `textContent` under `white-space: nowrap` would collapse it before the natural-size check.
   const children: Node[] = [];
@@ -1017,6 +1021,10 @@ export function layoutJson(source: string, options?: SvgBindingOptions | string)
   return callWasm(() => getMerman().layoutJson(source, encodeOptions(options)));
 }
 
+/**
+ * Emits DrawList v1 JSON for an admitted compact diagram (`flowchart`, `sequence`, `class`,
+ * `state`, or `er`).
+ */
 export function drawListJson(source: string, options?: DrawListBindingOptions | string): string {
   return callWasm(() => getMerman().drawListJson(source, encodeDrawListOptions(options)));
 }

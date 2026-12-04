@@ -2,7 +2,9 @@
 
 use merman_model::resources::ResourceProfile;
 
+/// Default maximum width or height in pixels for raster PNG/JPEG output (`4096`).
 pub const DEFAULT_MAX_RASTER_SIDE_LENGTH: u32 = 4096;
+/// Default maximum aggregate pixel count for raster PNG/JPEG output (`4096 * 4096`).
 pub const DEFAULT_MAX_RASTER_PIXELS: u64 =
     (DEFAULT_MAX_RASTER_SIDE_LENGTH as u64) * (DEFAULT_MAX_RASTER_SIDE_LENGTH as u64);
 /// Aggregate pixels retained as localized PDF filter images before sampling is reduced.
@@ -15,30 +17,48 @@ pub const DEFAULT_MAX_TOTAL_DECODED_IMAGE_PIXELS: u64 = 32 * 1024 * 1024;
 pub const DEFAULT_MAX_EMBEDDED_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 /// Maximum aggregate decoded data-URL bytes accepted before usvg parsing.
 pub const DEFAULT_MAX_TOTAL_EMBEDDED_IMAGE_BYTES: u64 = 32 * 1024 * 1024;
+/// Default maximum nesting depth of isolated SVG groups during export conversion (`8`).
 pub const DEFAULT_MAX_SVG_ISOLATION_DEPTH: usize = 8;
+/// Default maximum filter primitives admitted in a single SVG filter (`10`).
 // Two sRGB shadows lower to at most ten standard SVG primitives. Keep this finite backend cap
 // aligned with that bounded composition; the separate total-primitive ceiling still applies.
 pub const DEFAULT_MAX_FILTER_PRIMITIVES_PER_FILTER: usize = 10;
+/// Default maximum aggregate filter primitives admitted across an SVG document (`128`).
 pub const DEFAULT_MAX_TOTAL_FILTER_PRIMITIVES: usize = 128;
+/// Default maximum nested SVG subroots admitted during conversion (`4096`).
 pub const DEFAULT_MAX_SVG_SUBROOTS: usize = 4096;
+/// Default maximum nested `<image>` SVG documents admitted during conversion (`64`).
 pub const DEFAULT_MAX_NESTED_SVG_IMAGES: usize = 64;
 
+/// Stable resource limit ID for maximum raster width in pixels.
 pub const MAX_RASTER_WIDTH_RESOURCE_LIMIT_ID: &str = "max_raster_width";
+/// Stable resource limit ID for maximum raster height in pixels.
 pub const MAX_RASTER_HEIGHT_RESOURCE_LIMIT_ID: &str = "max_raster_height";
+/// Stable resource limit ID for maximum aggregate raster pixel count.
 pub const MAX_RASTER_PIXELS_RESOURCE_LIMIT_ID: &str = "max_raster_pixels";
+/// Stable resource limit ID for decoded byte size of one embedded image.
 pub const MAX_EMBEDDED_IMAGE_BYTES_RESOURCE_LIMIT_ID: &str = "max_embedded_image_bytes";
+/// Stable resource limit ID for aggregate decoded byte size across embedded images.
 pub const MAX_TOTAL_EMBEDDED_IMAGE_BYTES_RESOURCE_LIMIT_ID: &str = "max_total_embedded_image_bytes";
+/// Stable resource limit ID for decoded pixel count of one embedded image.
 pub const MAX_EMBEDDED_IMAGE_PIXELS_RESOURCE_LIMIT_ID: &str = "max_embedded_image_pixels";
+/// Stable resource limit ID for aggregate decoded pixel count across embedded images.
 pub const MAX_TOTAL_EMBEDDED_IMAGE_PIXELS_RESOURCE_LIMIT_ID: &str =
     "max_total_embedded_image_pixels";
+/// Stable resource limit ID for SVG isolated-group nesting depth during conversion.
 pub const MAX_SVG_CONVERSION_ISOLATION_DEPTH_RESOURCE_LIMIT_ID: &str =
     "max_svg_conversion_isolation_depth";
+/// Stable resource limit ID for primitives per SVG filter during conversion.
 pub const MAX_SVG_CONVERSION_FILTER_PRIMITIVES_PER_FILTER_RESOURCE_LIMIT_ID: &str =
     "max_svg_conversion_filter_primitives_per_filter";
+/// Stable resource limit ID for aggregate SVG filter primitives during conversion.
 pub const MAX_TOTAL_SVG_CONVERSION_FILTER_PRIMITIVES_RESOURCE_LIMIT_ID: &str =
     "max_total_svg_conversion_filter_primitives";
+/// Stable resource limit ID for nested SVG subroots during conversion.
 pub const MAX_SVG_CONVERSION_SUBROOTS_RESOURCE_LIMIT_ID: &str = "max_svg_conversion_subroots";
+/// Stable resource limit ID for nested SVG `<image>` documents during conversion.
 pub const MAX_NESTED_SVG_IMAGES_RESOURCE_LIMIT_ID: &str = "max_nested_svg_images";
+/// Stable resource limit ID for aggregate localized PDF filter image pixels.
 pub const MAX_PDF_FILTER_IMAGE_PIXELS_RESOURCE_LIMIT_ID: &str = "max_pdf_filter_image_pixels";
 
 /// Stable binding metadata for native export limits owned by this crate.

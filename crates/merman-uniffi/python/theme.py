@@ -40,6 +40,8 @@ class ThemeDocument(_ThemeDocumentFields):
 
 
 class ThemeContrastRow(TypedDict):
+    """Measured WCAG contrast ratio for one semantic foreground/background pair."""
+
     foreground: str
     background: str
     ratio: float
@@ -64,6 +66,8 @@ class _ThemeOverrides(TypedDict, total=False):
 
 
 class ResolvedTheme(_FamilyTheme, _ThemeOverrides):
+    """Fully compiled Theme v2 token set for one concrete appearance, including family overrides."""
+
     id: Optional[str]
     appearance: ThemeAppearance
     canvas: dict[str, object]
@@ -96,6 +100,8 @@ ThemeNotice = Union[_LowContrast, _ContrastAdjusted, _AppearancePolarityMismatch
 
 
 class ThemeResolutionSuccess(_ThemeResolutionDocuments):
+    """Successful Theme v2 compilation payload containing resolved tokens, notices, and contrast audit."""
+
     ok: Literal[True]
     resolved: ResolvedTheme
     notices: list[ThemeNotice]
@@ -104,6 +110,8 @@ class ThemeResolutionSuccess(_ThemeResolutionDocuments):
 
 
 class ThemeResolutionError(TypedDict):
+    """Structured syntax or validation failure returned when Theme v2 compilation rejects a document."""
+
     ok: Literal[False]
     path: Optional[str]
     line: Optional[int]

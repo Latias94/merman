@@ -7,6 +7,7 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 description = "Independent scalar WASI reactor transport for headless Merman."
+documentation = "https://docs.rs/merman-wasi"
 readme = "README.md"
 keywords = ["mermaid", "diagrams", "wasi", "svg", "headless"]
 categories = ["api-bindings", "visualization", "wasm"]

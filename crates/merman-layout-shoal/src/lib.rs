@@ -13,6 +13,7 @@
 //! | P6 | Compaction and packing | Use available space without reducing clearance. |
 
 #![forbid(unsafe_code)]
+#![warn(missing_docs)]
 
 mod adaptive;
 pub mod card_grid;

@@ -20,42 +20,60 @@ use crate::{
     MAX_TOTAL_SVG_CONVERSION_FILTER_PRIMITIVES_RESOURCE_LIMIT_ID,
 };
 
+/// Error returned by native SVG export backends (Outlined SVG, PNG, JPEG, and PDF).
 #[derive(Debug, thiserror::Error)]
 pub enum ExportError {
+    /// Native font loading, discovery, or shaping failure.
     #[cfg(feature = "native-fonts")]
     #[error(transparent)]
     NativeFont(#[from] NativeFontError),
+    /// The operation was cancelled or exceeded its deadline.
     #[error(transparent)]
     Cancelled(#[from] OperationCancelled),
+    /// Parsing the validated SVG into a `usvg` tree failed (sanitized backend cause).
     #[error("failed to parse SVG: {0}")]
     SvgParse(String),
+    /// Computing the root SVG document dimensions from the parsed tree failed.
     #[error("failed to set SVG Document size from tree")]
     SvgDocSize,
+    /// Allocating the target raster pixmap buffer failed.
     #[error("failed to allocate pixmap for raster rendering")]
     PixmapAlloc,
+    /// Requested raster scale was non-finite or not strictly positive.
     #[error("invalid raster scale; expected a finite positive number")]
     InvalidScale,
+    /// Export sizing, precision, or viewport option violated an API constraint.
     #[error("invalid SVG export sizing option: {0}")]
     InvalidSizing(&'static str),
+    /// PNG encoding failed (sanitized backend cause).
     #[error("failed to encode PNG: {0}")]
     PngEncode(String),
+    /// Requested raster matte background color could not be parsed as a CSS color.
     #[error("invalid raster background color")]
     InvalidRasterMatte,
+    /// JPEG export requires an opaque matte color because JPEG has no alpha channel.
     #[error("JPG rendering requires an opaque background color (e.g. white)")]
     JpegOpaqueMatteRequired,
+    /// JPEG encoding failed (sanitized backend cause).
     #[error("failed to encode JPG: {0}")]
     JpegEncode(String),
+    /// Raster dimensions exceeded the 65,535-pixel JPEG encoder limit.
     #[error("JPG dimensions exceed the 65535-pixel encoder limit")]
     JpegDimensionLimit,
+    /// PDF conversion or encoding failed (sanitized backend cause).
     #[error("failed to convert SVG to PDF: {0}")]
     PdfConvert(String),
+    /// Requested PDF page background paint could not be parsed as a CSS color.
     #[error("invalid PDF page paint color")]
     InvalidPdfPagePaint,
+    /// Requested outlined-SVG matte color could not be parsed as a CSS color.
     #[cfg(feature = "outlined-svg")]
     #[error("invalid outlined SVG matte background color")]
     InvalidOutlinedSvgMatte,
+    /// Neither the retained font catalog nor host font policy provided a usable font source.
     #[error("retained font catalog and host font-source policy have no usable source")]
     FontSourceUnavailable,
+    /// Process-global system font discovery failed.
     #[cfg(all(
         feature = "system-fonts",
         not(feature = "native-fonts"),
@@ -63,46 +81,72 @@ pub enum ExportError {
     ))]
     #[error("system font discovery failed: {0}")]
     SystemFontDiscovery(String),
+    /// An embedded image exceeded its decoded byte or pixel budget.
     #[error("embedded image resource limit exceeded: {limit_name} is {actual}, maximum is {max}")]
     EmbeddedImageLimit {
+        /// Internal embedded-image limit field name.
         limit_name: &'static str,
+        /// Observed byte or pixel count.
         actual: u64,
+        /// Configured ceiling.
         max: u64,
     },
+    /// Structural SVG conversion limits (filter primitives, isolation depth, subroots) were exceeded.
     #[error("SVG conversion resource limit exceeded: {limit_name} is {actual}, maximum is {max}")]
     SvgConversionLimit {
+        /// Internal conversion limit identifier.
         limit_name: &'static str,
+        /// Observed structural count or depth.
         actual: u64,
+        /// Configured ceiling.
         max: u64,
     },
+    /// Aggregate localized PDF filter image pixels exceeded the configured limit.
     #[cfg(feature = "pdf")]
     #[error(
         "PDF filter image resource limit exceeded: requested pixels are {actual}, maximum is {max}"
     )]
-    PdfFilterImageLimit { actual: u64, max: u64 },
+    PdfFilterImageLimit {
+        /// Requested aggregate filter pixels.
+        actual: u64,
+        /// Configured ceiling.
+        max: u64,
+    },
+    /// An operation-level export resource ceiling (such as encoded output bytes) was exceeded.
     #[error(
         "operation resource limit `{limit_id}` exceeded during {phase}: actual={actual} maximum={max}"
     )]
     ResourceLimitTerminal {
+        /// Stable resource limit identifier.
         limit_id: &'static str,
+        /// Export phase where the ceiling was reached.
         phase: &'static str,
+        /// Observed resource consumption.
         actual: u64,
+        /// Configured ceiling.
         max: u64,
     },
+    /// Resource accounting overflowed representable integer bounds during export.
     #[error(
         "operation resource `{limit_id}` arithmetic overflow during {phase}: actual={actual} maximum={max}"
     )]
     ResourceArithmeticOverflow {
+        /// Stable resource limit identifier.
         limit_id: &'static str,
+        /// Export phase where overflow occurred.
         phase: &'static str,
+        /// Observed value before saturation.
         actual: u64,
+        /// Configured ceiling.
         max: u64,
     },
     #[doc(hidden)]
     #[error(transparent)]
     OperationResourceTerminal(OperationLedgerError),
+    /// Spawning the dedicated large-stack recursive SVG backend worker thread failed.
     #[error("failed to start the recursive SVG backend worker")]
     BackendWorkerSpawn,
+    /// The recursive SVG backend worker thread panicked during execution.
     #[error("the recursive SVG backend worker panicked")]
     BackendWorkerPanic,
 }
@@ -111,10 +155,15 @@ pub enum ExportError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct ExportResourceLimitDetails {
+    /// Stable resource limit identifier (for example `"max_raster_pixels"`).
     pub limit_id: &'static str,
+    /// Export phase in which the resource check tripped.
     pub phase: &'static str,
+    /// Observed resource consumption.
     pub actual: u64,
+    /// Configured resource ceiling.
     pub max: u64,
+    /// Whether the failure hit a configured ceiling or overflowed accounting arithmetic.
     pub cause: ExportResourceLimitCause,
     #[doc(hidden)]
     pub detail_resource: Option<&'static str>,
@@ -124,7 +173,9 @@ pub struct ExportResourceLimitDetails {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum ExportResourceLimitCause {
+    /// Observed consumption exceeded the configured ceiling.
     Ceiling,
+    /// Resource accounting overflowed integer bounds.
     ArithmeticOverflow,
 }
 
@@ -422,8 +473,10 @@ fn operation_resource_limit_details(
     }
 }
 
+/// Convenience result alias for [`ExportError`].
 pub type Result<T> = std::result::Result<T, ExportError>;
 
+/// Stable resource limit identifier for the maximum encoded export byte length.
 pub const MAX_ENCODED_OUTPUT_BYTES_RESOURCE_LIMIT_ID: &str = "max_encoded_output_bytes";
 
 pub(super) fn check_encoded_output_len(actual: u64, max: Option<u64>) -> Result<()> {

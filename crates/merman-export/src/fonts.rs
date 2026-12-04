@@ -127,11 +127,13 @@ pub struct NativeFontOptions {
 }
 
 impl NativeFontOptions {
+    /// Adds an explicit font file (`.ttf`, `.otf`, `.ttc`, `.otc`) in priority order.
     pub fn with_font_file(mut self, path: impl Into<PathBuf>) -> Self {
         self.sources.push(FontSource::File(path.into()));
         self
     }
 
+    /// Adds a directory to scan in stable path order for font files (symlinks are skipped).
     pub fn with_font_dir(mut self, path: impl Into<PathBuf>) -> Self {
         self.sources.push(FontSource::Directory(path.into()));
         self
@@ -145,11 +147,19 @@ impl NativeFontOptions {
         self
     }
 
+    /// Replaces the acquisition, residency, and shaping quotas applied by [`Self::load`].
     pub fn with_limits(mut self, limits: NativeFontLimits) -> Self {
         self.limits = limits;
         self
     }
 
+    /// Loads explicit font sources and optionally indexes bounded system fonts under `control`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`NativeFontError`] if system discovery is unavailable, explicit sources cannot be
+    /// read or contain no valid faces, any [`NativeFontLimits`] quota is exceeded, or `control` is
+    /// cancelled.
     pub fn load(self, control: &OperationControl) -> Result<NativeFontContext, NativeFontError> {
         self.load_inner(control, false)
     }
@@ -455,8 +465,8 @@ impl NativeFontContext {
     /// Starts an independent operation scope with the selected glyph coverage policy.
     ///
     /// Strict contexts return an error instead of declining unsupported shaping requests.
-    /// Native export with registry usvg 0.47 conservatively rejects resolver misses because
-    /// that parser cannot distinguish fully omitted glyphs from speculative lookups.
+    /// Native export (`merman-usvg 0.50.2`) checks visible positioned glyphs and omitted text
+    /// under strict coverage rather than silently painting missing glyphs.
     /// Font bytes and selection order are shared; caches, counters, and failures are reset.
     /// Both [`Self::for_operation`] and [`Self::for_export`] preserve this policy.
     #[must_use]

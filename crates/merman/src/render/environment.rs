@@ -173,6 +173,7 @@ impl SvgEnvironment {
         }
     }
 
+    /// Replaces the active text measurement policy, clearing any previously attached native font context.
     pub fn with_text_measurement_policy(mut self, policy: TextMeasurementPolicy) -> Self {
         #[cfg(feature = "native-fonts")]
         {

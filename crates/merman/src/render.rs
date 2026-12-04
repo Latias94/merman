@@ -773,13 +773,19 @@ fn normalize_binary_font_context(
     Ok(())
 }
 
+/// Target-local configuration for SVG, layout, and SVG-backed export operations.
 #[cfg(feature = "svg")]
 #[derive(Debug, Clone)]
 pub struct SvgRequest {
+    /// Host services (theme, fonts, text measurement, capability/resource policy).
     pub environment: SvgEnvironment,
+    /// Layout algorithm, spacing, viewport, and responsive adaptation options.
     pub layout: LayoutOptions,
+    /// SVG output styling, accessibility metadata, and markup options.
     pub options: SvgRenderOptions,
+    /// Optional SVG debug overlay instrumentation.
     pub debug: SvgDebugOptions,
+    /// Optional explicit SVG postprocessing pipeline (for example resvg-safe finalization).
     pub pipeline: Option<SvgPipeline>,
     /// Selects the standalone SVG producer independently of any postprocessing pipeline.
     pub output_profile: SvgOutputProfile,
@@ -857,7 +863,9 @@ impl SvgRequest {
 #[cfg(feature = "native-compact")]
 #[derive(Debug, Clone)]
 pub struct DrawListRequest {
+    /// Host services, theme selection, DrawList options, and resource limits.
     pub environment: SvgEnvironment,
+    /// Layout algorithm, spacing, and viewport options.
     pub layout: LayoutOptions,
 }
 
@@ -896,6 +904,7 @@ impl DrawListRequest {
         self
     }
 
+    /// Returns whether endpoint markers and edge overlays will be expanded into plain paths.
     pub const fn expand_markers(&self) -> bool {
         self.environment.draw_list_options.expand_markers
     }
@@ -909,6 +918,7 @@ impl DrawListRequest {
         self
     }
 
+    /// Returns the configured fallback policy for native math labels.
     pub const fn native_math_fallback(&self) -> crate::svg::NativeMathFallbackPolicy {
         self.environment.draw_list_math_fallback
     }
@@ -1003,10 +1013,13 @@ impl AsciiRequest {
     }
 }
 
+/// Combined SVG render and raster encoding request for PNG output.
 #[cfg(feature = "png")]
 #[derive(Debug, Clone, Default)]
 pub struct PngRequest {
+    /// Upstream SVG generation and layout settings.
     pub svg: SvgRequest,
+    /// Raster scaling, matte, font, and size-limit options.
     pub options: merman_export::RasterOptions,
 }
 
@@ -1025,10 +1038,13 @@ impl PngRequest {
     }
 }
 
+/// Combined SVG render and raster encoding request for JPEG output.
 #[cfg(feature = "jpeg")]
 #[derive(Debug, Clone, Default)]
 pub struct JpegRequest {
+    /// Upstream SVG generation and layout settings.
     pub svg: SvgRequest,
+    /// Raster scaling, opaque matte, JPEG quality, font, and size-limit options.
     pub options: merman_export::RasterOptions,
 }
 
@@ -1047,10 +1063,13 @@ impl JpegRequest {
     }
 }
 
+/// Combined SVG render and vector PDF export request.
 #[cfg(feature = "pdf")]
 #[derive(Debug, Clone, Default)]
 pub struct PdfRequest {
+    /// Upstream SVG generation and layout settings.
     pub svg: SvgRequest,
+    /// Page sizing, page paint, filter scaling, font, and conversion limits.
     pub options: merman_export::PdfOptions,
 }
 
@@ -1069,10 +1088,13 @@ impl PdfRequest {
     }
 }
 
+/// Combined SVG render and glyph-outlined SVG serialization request.
 #[cfg(feature = "outlined-svg")]
 #[derive(Debug, Clone, Default)]
 pub struct OutlinedSvgRequest {
+    /// Upstream SVG generation and layout settings.
     pub svg: SvgRequest,
+    /// Precision, matte, font, and conversion limits for outlined SVG serialization.
     pub options: merman_export::OutlinedSvgOptions,
 }
 
@@ -1313,6 +1335,7 @@ impl Default for Renderer {
 }
 
 impl Renderer {
+    /// Creates a new [`Renderer`] with deterministic default parser, runtime, and resource policies.
     pub fn new() -> Self {
         Self::default()
     }
@@ -1403,6 +1426,11 @@ impl Renderer {
     /// Input admission uses the request's explicit policy, then the renderer's explicit policy,
     /// then the graphical target's SVG environment policy. Semantic and ASCII targets use the
     /// renderer's input defaults when neither the request nor the renderer overrides them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RenderError`] on parse failure, unsupported diagram or target, resource limit
+    /// rejection, cancellation, runtime-policy mismatch, portability rejection, or export failure.
     pub fn render(&self, request: RenderRequest<'_>) -> Result<RenderOutput, RenderError> {
         match &request.target {
             RenderTarget::Semantic => {
@@ -1476,7 +1504,12 @@ impl Renderer {
         render_svg_data_target(semantic, request).map(Some)
     }
 
-    /// Renders an owned DrawList for an admitted Flowchart or Sequence diagram.
+    /// Renders an owned DrawList for an admitted Flowchart, Sequence, Class, State, or ER diagram.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RenderError::NoDiagram`] when no Mermaid diagram is detected, or a typed parse,
+    /// layout, capability, resource, cancellation, or compact-admission error.
     #[cfg(feature = "native-compact")]
     pub fn render_draw_list(&self, source: &str) -> Result<DrawList, RenderError> {
         self.render_draw_list_with(
@@ -1507,6 +1540,12 @@ impl Renderer {
         )
     }
 
+    /// Renders compact DrawList JSON with explicit layout, theme, resources, and cancellation.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RenderError::NoDiagram`] when no Mermaid diagram is detected, or a typed parse,
+    /// layout, capability, resource, cancellation, or compact-admission error.
     #[cfg(feature = "native-compact")]
     pub fn render_draw_list_json_with(
         &self,

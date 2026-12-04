@@ -58,8 +58,10 @@ impl<'de> Deserialize<'de> for ThemePrecedence {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemeMode {
+    /// Rendered using upstream Mermaid theme variables and parity styling.
     #[default]
     MermaidParity,
+    /// Rendered using Merman's compiled Theme v2 native token system.
     MermanNative,
 }
 
@@ -67,38 +69,54 @@ pub enum ThemeMode {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum ThemeOutcomeNotice {
+    /// Structured notice emitted while compiling the Theme v2 document (for example contrast warnings).
     Compilation(ThemeNotice),
+    /// Diagnostic notice recorded when applying theme precedence or fallback during rendering.
     Rendering(&'static str),
 }
 
 /// Visual defaults used for a render and any notices relevant to the caller.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct ThemeOutcome {
+    /// Effective rendering mode (`MermaidParity` or `MermanNative`).
     pub mode: ThemeMode,
+    /// Built-in preset identifier when a built-in preset was selected.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preset_id: Option<BuiltinPreset>,
+    /// Resolved Light or Dark appearance when native theming ran.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub appearance: Option<Appearance>,
+    /// Compilation and rendering notices produced while resolving the theme.
     pub notices: Vec<ThemeOutcomeNotice>,
 }
 
 /// Theme choices available to editors, bindings, and CLI callers.
 #[derive(Debug, Serialize)]
 pub struct ThemeCatalog {
+    /// Theme contract schema version (currently `2`).
     pub schema_version: u32,
+    /// All built-in Theme v2 presets with metadata and preview swatches.
     pub presets: Vec<ThemePresetEntry>,
+    /// Supported upstream Mermaid theme names (`default`, `neutral`, `dark`, `forest`, `base`).
     pub mermaid_themes: &'static [&'static str],
+    /// Per-diagram-family native theme capability flags compiled into this build.
     pub families: Vec<FamilyThemeEntry>,
 }
 
 /// An editable built-in preset and its default appearance's six-color swatch.
 #[derive(Debug, Serialize)]
 pub struct ThemePresetEntry {
+    /// Stable preset identifier.
     pub id: BuiltinPreset,
+    /// Human-readable preset display name.
     pub name: String,
+    /// Short summary of the preset's visual character.
     pub description: String,
+    /// Grouping category for theme pickers.
     pub category: Category,
+    /// Appearances supported by this preset (`Light`, `Dark`, or both).
     pub appearances: Vec<Appearance>,
+    /// Appearance selected when the caller omits an explicit appearance.
     pub default_appearance: Appearance,
     /// Canvas, node, container, title, primary text, and the first data fill.
     pub swatches: [Color; 6],
@@ -107,7 +125,9 @@ pub struct ThemePresetEntry {
 /// Native visual capabilities of a logical diagram family.
 #[derive(Debug, Serialize)]
 pub struct FamilyThemeEntry {
+    /// Canonical logical diagram family identifier.
     pub id: DiagramFamilyId,
+    /// Native theme feature flags supported by this family's renderer.
     pub capabilities: ThemeCapabilityFlags,
 }
 

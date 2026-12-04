@@ -17,8 +17,11 @@ use crate::{
 /// Two nodes in a declared row (horizontal) or column (vertical), in authored order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Alignment {
+    /// Leading node in the aligned pair.
     pub first: NodeId,
+    /// Following node in the aligned pair.
     pub next: NodeId,
+    /// Axis along which `first` and `next` are aligned.
     pub axis: Axis,
 }
 
@@ -26,6 +29,7 @@ pub struct Alignment {
 #[derive(Clone, Copy)]
 #[non_exhaustive]
 pub struct GridOptions<'a> {
+    /// Explicit pairwise row/column alignments that take precedence over edge placement hints.
     pub alignments: &'a [Alignment],
     /// Junction links are processed after declared alignments and spine links.
     pub junctions: &'a [NodeId],
@@ -55,7 +59,9 @@ impl Default for GridOptions<'_> {
 /// The authored child behind a group endpoint. A junction also keeps its interior wire.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum GroupPortAnchor {
+    /// A regular service node inside the group that anchors the border port.
     Service(NodeId),
+    /// A junction node inside the group that retains its interior wire to the border port.
     Junction(NodeId),
 }
 
@@ -70,12 +76,16 @@ impl GroupPortAnchor {
 /// An edge's interior junction wires in source-to-target order. An absent wire is empty.
 #[derive(Debug)]
 pub struct JunctionWires {
+    /// Input edge identifier owning these interior wires.
     pub edge: crate::EdgeId,
+    /// Source-side (`[0]`) and target-side (`[1]`) interior junction polylines.
     pub points: [Vec<crate::RoutePoint>; 2],
 }
 
+/// Solved grid geometry together with interior wires for junction-anchored group ports.
 #[derive(Debug)]
 pub struct GroupPortLayout {
+    /// Solved node, group, and edge geometry in drawing coordinates.
     pub geometry: LayoutGeometry,
     /// Only edges with an interior junction wire, in input order and in the geometry's coordinates.
     pub junction_wires: Vec<JunctionWires>,

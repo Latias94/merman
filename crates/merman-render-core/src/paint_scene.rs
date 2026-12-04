@@ -258,21 +258,29 @@ impl SceneStroke {
     }
 }
 
+/// Stroke endpoint cap style used by compact scenes and `DrawList`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SceneLineCap {
+    /// Flat cap flush with the stroke endpoint.
     #[default]
     Butt,
+    /// Semicircular cap extending past the stroke endpoint.
     Round,
+    /// Square cap extending past the stroke endpoint by half the stroke width.
     Square,
 }
 
+/// Stroke corner join style used by compact scenes and `DrawList`.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SceneLineJoin {
+    /// Sharp corner join.
     #[default]
     Miter,
+    /// Rounded corner join.
     Round,
+    /// Flat beveled corner join.
     Bevel,
 }
 

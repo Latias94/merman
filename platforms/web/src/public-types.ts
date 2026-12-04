@@ -58,7 +58,11 @@ export interface ParseOptions {
 export type ShoalLayoutFrame = Readonly<Record<string, unknown>>;
 
 export interface LayoutOptions {
-  /** Explicit width fitting for Kanban or a Flowchart/Agentflow using Shoal. */
+  /**
+   * Explicit width-fitting adaptation for Kanban and Shoal-backed families
+   * (`flowchart`, `agentflow`, `swimlane`, `class`, `state`, `er`, `requirement`,
+   * `usecase`, `architecture`, and `c4`).
+   */
   adaptation?: "none" | "fit-width";
   container_width?: number;
   container_height?: number;
@@ -197,6 +201,11 @@ export interface SvgOptions {
   pipeline?: "parity" | "static" | "readable" | "resvg-safe";
   root_background_color?: string;
   drop_native_duplicate_fallbacks?: boolean;
+  /**
+   * Policy for math expressions when native math rendering is unavailable:
+   * `"strict"` rejects the render, `"source-text"` keeps the raw math text, and
+   * `"drop"` omits the unavailable math payload.
+   */
   native_math_fallback?: "strict" | "source-text" | "drop";
   viewbox_padding?: number;
   viewBoxPadding?: number;
@@ -412,10 +421,26 @@ interface SvgBindingFields {
 export type SvgBindingOptions = CommonBindingOptions & SvgBindingFields;
 
 type DrawListOptionFields =
-  | { draw_list?: { expand_markers?: boolean }; drawList?: never }
-  | { drawList?: { expandMarkers?: boolean }; draw_list?: never };
+  | {
+      /** DrawList v1 projection options (snake_case wire form). */
+      draw_list?: {
+        /** Bake endpoint markers and surface-contrast edge overlays into plain paths. */
+        expand_markers?: boolean;
+      };
+      drawList?: never;
+    }
+  | {
+      /** DrawList v1 projection options (camelCase convenience form). */
+      drawList?: {
+        /** Bake endpoint markers and surface-contrast edge overlays into plain paths. */
+        expandMarkers?: boolean;
+      };
+      draw_list?: never;
+    };
 
+/** Binding options accepted by `drawListJson()` for DrawList v1 JSON output. */
 export type DrawListBindingOptions = SvgBindingOptions & DrawListOptionFields;
+/** Binding options accepted by `drawListJsonWithTextMeasurer()`. */
 export type HostTextMeasurerDrawListBindingOptions = HostTextMeasurerSvgBindingOptions & DrawListOptionFields;
 
 /** Already loaded Iconify JSON; acquisition and credentials belong to the host. */
@@ -433,11 +458,13 @@ export interface BrowserRenderSession {
   renderSvg(source: string, options?: SvgBindingOptions | string): string;
   renderSvgResult(source: string, options?: SvgBindingOptions | string): SvgRenderResult;
   layoutJson(source: string, options?: SvgBindingOptions | string): string;
+  /** Emits DrawList v1 JSON for admitted compact diagrams (`flowchart`, `sequence`, `class`, `state`, `er`). */
   drawListJson(source: string, options?: DrawListBindingOptions | string): string;
   edgeGeometryJson(source: string, options?: SvgBindingOptions | string): string;
   renderSvgWithTextMeasurer(source: string, measurer: HostTextMeasurer, options?: HostTextMeasurerSvgBindingOptions | string): string;
   renderSvgResultWithTextMeasurer(source: string, measurer: HostTextMeasurer, options?: HostTextMeasurerSvgBindingOptions | string): SvgRenderResult;
   layoutJsonWithTextMeasurer(source: string, measurer: HostTextMeasurer, options?: HostTextMeasurerSvgBindingOptions | string): string;
+  /** Emits DrawList v1 JSON using a host text-measurement callback. */
   drawListJsonWithTextMeasurer(source: string, measurer: HostTextMeasurer, options?: HostTextMeasurerDrawListBindingOptions | string): string;
   edgeGeometryJsonWithTextMeasurer(source: string, measurer: HostTextMeasurer, options?: HostTextMeasurerSvgBindingOptions | string): string;
   dispose(): void;

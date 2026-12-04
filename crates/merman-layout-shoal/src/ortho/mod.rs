@@ -36,7 +36,9 @@ pub enum SpanRouteMode<'a> {
     Grid,
     /// Prefer padded grid channels, using the hard clearance when padding causes a detour.
     SoftClearance {
+        /// Padded guide obstacles that seed preferred channels.
         obstacles: &'a [Rect],
+        /// Padded clearance-only obstacles that block soft-clearance channels.
         blockers: &'a [Rect],
     },
 }
@@ -45,6 +47,7 @@ pub enum SpanRouteMode<'a> {
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub struct SpanRouteRequest<'a> {
+    /// Guide obstacles that block routes and seed visibility/grid search lines.
     pub obstacles: &'a [Rect],
     /// Clearance-only obstacles. Both sets block routes, while guides seed the initial search.
     pub blockers: &'a [Rect],
@@ -52,16 +55,20 @@ pub struct SpanRouteRequest<'a> {
     pub bounds: Option<Rect>,
     /// Separation between edges. Obstacles are padded by half this distance.
     pub edge_separation: f64,
+    /// Target routing geometry style (`Orthogonal`, `Polyline`, or `Curved`).
     pub routing: RoutingStyle,
     /// Desired separation between parallel runs. Wall and terminal clearance take precedence.
     pub parallel_spacing: f64,
     /// Existing paths that participate in crossing and spacing costs from the first span.
     pub trails: &'a [&'a [RoutePoint]],
+    /// Ordered spans to route against the shared obstacle scene.
     pub spans: &'a [OrthogonalSpan],
+    /// Visibility/grid search strategy applied to all spans in this batch.
     pub mode: SpanRouteMode<'a>,
 }
 
 impl<'a> SpanRouteRequest<'a> {
+    /// Creates a default orthogonal [`SpanRouteRequest`] over `obstacles` and `spans`.
     pub fn new(obstacles: &'a [Rect], spans: &'a [OrthogonalSpan], edge_separation: f64) -> Self {
         Self {
             obstacles,

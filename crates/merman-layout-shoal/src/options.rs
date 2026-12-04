@@ -1,16 +1,28 @@
+/// Spacing distances in drawing units used by Shoal placement and routing.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spacing {
+    /// Minimum separation between neighboring nodes within the same rank.
     pub node: f64,
+    /// Minimum separation between consecutive ranks along the flow axis.
     pub rank: f64,
+    /// Minimum separation between parallel routed edges and obstacle clearances.
     pub edge: f64,
+    /// Separation between disconnected components packed in the same scope.
     pub component: f64,
+    /// Default separation between distinct edge ports along a face when unconstrained.
     pub port_sep: f64,
+    /// Preferred center-to-center pitch between adjacent ports on a node or group face.
     pub port_pitch: f64,
+    /// Minimum allowed center-to-center pitch when many ports share one face.
     pub min_port_pitch: f64,
+    /// Minimum clearance kept between outer ports and box corners.
     pub corner_clearance: f64,
+    /// Offset distance between stacked self-loop routes on the same node.
     pub loop_gap: f64,
+    /// Offset along the edge direction between an endpoint contact and its start/end label.
     pub end_label_along: f64,
+    /// Lateral offset across the edge direction for start/end endpoint labels.
     pub end_label_across: f64,
 }
 
@@ -32,12 +44,15 @@ impl Default for Spacing {
     }
 }
 
+/// Geometric style of edge paths produced by Shoal.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum RoutingStyle {
+    /// Smooth cubic/channel curves between ranked ports.
     #[default]
     Curved,
     /// Use obstacle-aware global refinement when the layered routes can be improved.
     Orthogonal,
+    /// Straight polyline segments through corridor knots without orthogonal refinement.
     Polyline,
 }
 
@@ -60,10 +75,13 @@ pub(crate) enum RankPolicy {
     BoundedNetworkSimplex { max_pivots: u32 },
 }
 
+/// Policies controlling compound container direction inheritance and title placement.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GroupPolicy {
+    /// Inherit the enclosing scope's flow direction when edges cross a group without an explicit direction.
     pub inherit_crossed_direction: bool,
+    /// Shift or expand container title clearance when crossing stitches approach the title box.
     pub adaptive_title_clearance: bool,
     /// Let centered top titles move when at least two stitches cross a layered group's top border.
     /// Requires `adaptive_title_clearance`.
@@ -83,9 +101,12 @@ impl Default for GroupPolicy {
     }
 }
 
+/// Strategy for arranging disconnected components within a scope.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum PackingPolicy {
+    /// Pack disconnected components into rows targeting a `width / height` aspect ratio.
     AspectTargeted {
+        /// Desired `width / height` ratio for the packed bounding box.
         target_ratio: f64,
     },
     /// Place disconnected components in one strip across the flow axis.
@@ -110,10 +131,13 @@ pub(crate) enum ComponentPacking {
     },
 }
 
+/// Policy controlling whether layout keeps natural dimensions or adapts to a width budget.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum WidthPolicy {
+    /// Preserve natural authored direction and spacing without width-driven folding.
     #[default]
     Natural,
+    /// Adapt component packing, spacing, rank folding, or flow direction to fit a target width.
     FitWidth(FitWidthOptions),
 }
 
@@ -125,8 +149,11 @@ pub struct FitWidthOptions {
     pub host_width: f64,
     /// Width available to the painted drawing after deducting viewport margins.
     pub max_width: f64,
+    /// Allow horizontal graphs (`LR`/`RL`) to turn vertical (`TB`) when narrower than `turn_breakpoint`.
     pub allow_turn: bool,
+    /// Host width threshold below which horizontal graphs may turn vertical when `allow_turn` is set.
     pub turn_breakpoint: f64,
+    /// Allow wide ranks to fold into stacked sub-rows when needed to fit `max_width`.
     pub fold_wide_ranks: bool,
     /// Keep the caller's node spacing in every trial.
     pub preserve_node_spacing: bool,
@@ -154,6 +181,7 @@ impl FitWidthOptions {
         }
     }
 
+    /// Sets the host container width used to evaluate `turn_breakpoint` before deducting margins.
     pub fn with_host_width(mut self, host_width: f64) -> Self {
         self.host_width = host_width;
         self
@@ -166,6 +194,7 @@ impl FitWidthOptions {
         self
     }
 
+    /// Enables or disables rank folding during width-adaptation trials.
     pub fn with_rank_folding(mut self, fold_wide_ranks: bool) -> Self {
         self.fold_wide_ranks = fold_wide_ranks;
         self
@@ -202,10 +231,13 @@ impl Default for BudgetCaps {
     }
 }
 
+/// Top-level solver options controlling spacing, routing, group behavior, packing, and width adaptation.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Options {
+    /// Spacing distances in drawing units.
     pub spacing: Spacing,
+    /// Preferred geometric style for routed edges.
     pub routing: RoutingStyle,
     /// Allow unlabelled orthogonal fans of consistently styled edges to share a trunk.
     pub bus_routing: bool,
@@ -219,9 +251,12 @@ pub struct Options {
     pub reuse_unchanged_components: bool,
     pub(crate) cycle_policy: CyclePolicy,
     pub(crate) rank_policy: RankPolicy,
+    /// Compound container direction and title clearance policies.
     pub group_policy: GroupPolicy,
+    /// Disconnected-component packing strategy.
     pub packing: PackingPolicy,
     pub(crate) packing_override: Option<ComponentPacking>,
+    /// Natural vs. width-adaptive fitting policy.
     pub width_policy: WidthPolicy,
     pub(crate) caps: BudgetCaps,
     /// Include each node's local layered rank in the result for editor sessions.

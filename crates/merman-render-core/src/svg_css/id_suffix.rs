@@ -1,7 +1,7 @@
 //! Native SVG compatibility for Mermaid marker selectors.
 //!
-//! Mermaid 11.14 introduced ID suffix selectors. usvg 0.47.0 uses
-//! simplecss 0.2.2, which rejects these and loses class fallbacks in the
+//! Mermaid 11.14 introduced ID suffix selectors. `usvg` / `merman-usvg` (`0.50.2`, backed by
+//! `simplecss 0.2.2`) rejects these and loses class fallbacks in the
 //! same selector list. The upstream change is Mermaid commit
 //! 107edad02d0efbb4aa504a9afe3911399f173bb0 (class/styles.js).
 //! Transparent paint is supported; the lost rule is

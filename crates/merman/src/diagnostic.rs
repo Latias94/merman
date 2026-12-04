@@ -15,14 +15,23 @@ pub use merman_model::text::terminal::{normalize_terminal_diagnostic, normalize_
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TerminalDiagnosticDetails {
+    /// Stable namespaced diagnostic code (for example `"merman.parse.syntax"`).
     pub code: String,
+    /// Optional byte span in the source document pointing to the failing construct.
     pub span: Option<merman_model::SourceSpan>,
+    /// Semantic kind of `span` when available (token, directive, frontmatter, etc.).
     pub span_kind: Option<merman_core::ParseDiagnosticSpanKind>,
+    /// Sanitized configuration or directive field name associated with the error, if any.
     pub field: Option<String>,
+    /// Canonical diagram type identifier detected before failure, if any.
     pub diagram_type: Option<String>,
+    /// Requested maximum terminal column width for ASCII overflow diagnostics.
     pub requested_max_width: Option<usize>,
+    /// Measured terminal column width that exceeded `requested_max_width`.
     pub actual_width: Option<usize>,
+    /// Terminal cell-width measurement profile active during an ASCII overflow diagnostic.
     pub width_profile: Option<String>,
+    /// Reason structured-text fallback was triggered or rejected, if applicable.
     pub fallback_reason: Option<String>,
 }
 
@@ -30,10 +39,15 @@ pub struct TerminalDiagnosticDetails {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TerminalDiagnosticClass {
+    /// Syntax, frontmatter, directive, or diagram-detection failure.
     Parse,
+    /// Input, theme-evaluation, or operation resource budget rejection.
     ResourceLimit,
+    /// Unexpected internal invariant violation.
     Internal,
+    /// Cooperative cancellation or deadline expiry.
     Cancelled,
+    /// Missing or disallowed runtime capability (clock, timezone, randomness).
     RuntimePolicy,
 }
 
@@ -56,6 +70,7 @@ pub struct TerminalRuntimePolicyError {
 }
 
 impl TerminalDiagnostic {
+    /// Returns the coarse machine-readable classification for this diagnostic.
     #[must_use]
     pub const fn class(&self) -> TerminalDiagnosticClass {
         match &self.error {
@@ -80,11 +95,13 @@ impl TerminalDiagnostic {
         }
     }
 
+    /// Returns a bounded, control-character-sanitized message safe to print to a terminal.
     #[must_use]
     pub fn terminal_safe_message(&self) -> String {
         safe_parse_error(&self.error)
     }
 
+    /// Returns structured, bounded diagnostic metadata without parsing the display string.
     #[must_use]
     pub fn terminal_diagnostic_details(&self) -> TerminalDiagnosticDetails {
         safe_parse_details(&self.error)

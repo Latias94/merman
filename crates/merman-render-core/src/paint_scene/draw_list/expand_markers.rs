@@ -26,6 +26,14 @@ fn corrected_tiny_arc_supplies_marker_tangents() {
 
 impl DrawList {
     /// Bakes endpoint markers and edge overlays into ordinary paths in group paint order.
+    ///
+    /// On success, [`DrawList::markers`] and [`DrawList::edge_layers`] are emptied because all
+    /// marker shapes and surface-contrast overlays have been materialized inline as clipped paths.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if edge-layer invariants fail, expanded geometry exceeds memory or layout
+    /// JSON byte budgets, post-expansion validation fails, or `meter` reports cancellation.
     pub fn into_expanded_markers(mut self, meter: &OperationWorkMeter) -> Result<Self> {
         meter.checkpoint(OperationPhase::Emit)?;
         let DrawEdgeLayers { paths, clips } = mem::take(&mut self.0.edge_layers);

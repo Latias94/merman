@@ -79,7 +79,7 @@ pub struct PdfOptions {
     pub filter_image_limit: PdfFilterImageLimit,
     /// Header-derived pixel budget for embedded PNG/JPEG/GIF/WebP images.
     pub embedded_image_limit: EmbeddedImageLimit,
-    /// Structural budget shared with PNG/JPEG conversion.
+    /// Structural budget shared with Outlined SVG, PNG, and JPEG conversion.
     pub conversion_limits: SvgConversionLimits,
     #[cfg(feature = "native-fonts")]
     pub font_context: Option<NativeFontContext>,
@@ -101,42 +101,50 @@ impl Default for PdfOptions {
 }
 
 impl PdfOptions {
+    /// Attaches a reusable [`NativeFontContext`] for embedding or outlining PDF text.
     #[cfg(feature = "native-fonts")]
     pub fn with_font_context(mut self, font_context: NativeFontContext) -> Self {
         self.font_context = Some(font_context);
         self
     }
 
+    /// Sets how the SVG viewport is sized and placed on the PDF page.
     pub fn with_page_policy(mut self, page_policy: PdfPagePolicy) -> Self {
         self.page_policy = page_policy;
         self
     }
 
+    /// Sets the solid CSS background color painted across the PDF page.
     pub fn with_page_paint(mut self, page_paint: impl Into<String>) -> Self {
         self.page_paint = Some(page_paint.into());
         self
     }
 
+    /// Sets the sampling scale applied to rasterized SVG filter subtrees in the PDF.
     pub fn with_filter_scale(mut self, filter_scale: f32) -> Self {
         self.filter_scale = filter_scale;
         self
     }
 
+    /// Sets the aggregate pixel limit for localized SVG filter images retained in the PDF.
     pub fn with_filter_image_limit(mut self, filter_image_limit: PdfFilterImageLimit) -> Self {
         self.filter_image_limit = filter_image_limit;
         self
     }
 
+    /// Disables the default localized PDF filter pixel cap for trusted inputs.
     pub fn with_unbounded_filter_images(mut self) -> Self {
         self.filter_image_limit = PdfFilterImageLimit::unbounded();
         self
     }
 
+    /// Sets decoded byte and pixel budgets for embedded raster images inside the SVG.
     pub fn with_embedded_image_limit(mut self, embedded_image_limit: EmbeddedImageLimit) -> Self {
         self.embedded_image_limit = embedded_image_limit;
         self
     }
 
+    /// Sets structural SVG conversion limits checked before PDF encoding.
     pub fn with_conversion_limits(mut self, conversion_limits: SvgConversionLimits) -> Self {
         self.conversion_limits = conversion_limits;
         self
