@@ -44,6 +44,7 @@ jobs:
     name: validate-inputs
     if: ${{ inputs.source_sha == '' }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     outputs:
       source_sha: ${{ steps.pin-source.outputs.source_sha }}
     steps:

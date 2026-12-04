@@ -29,6 +29,7 @@ permissions:
 jobs:
   validate-inputs:
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     outputs:
       npm_dist_tag: ${{ steps.release.outputs.npm_dist_tag }}
       release_tag: ${{ steps.release.outputs.release_tag }}
@@ -248,6 +249,7 @@ jobs:
     needs: validate-inputs
     name: prebuild (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -301,6 +303,7 @@ jobs:
   assemble:
     needs: [validate-inputs, verify, prebuild]
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -373,6 +376,7 @@ jobs:
   attest:
     needs: [validate-inputs, assemble]
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     environment: github-release
     permissions:
       contents: read
@@ -394,6 +398,7 @@ jobs:
     needs: [validate-inputs, assemble, attest]
     if: ${{ inputs.publish }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     environment: crates.io
     permissions:
       contents: read
@@ -537,6 +542,7 @@ jobs:
     needs: [validate-inputs, assemble, attest]
     if: ${{ inputs.publish }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     environment: npm
     permissions:
       contents: read
@@ -554,6 +560,7 @@ jobs:
         with:
           node-version: "26.13.0"
           registry-url: https://registry.npmjs.org
+          package-manager-cache: false
 
       - name: Install pinned npm
         run: npm install --global --ignore-scripts --registry=https://registry.npmjs.org/ npm@12.2.2
@@ -657,6 +664,7 @@ jobs:
     needs: [validate-inputs, assemble, attest, publish-crates, publish-npm]
     if: ${{ inputs.publish && inputs.publish_github_release }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 20
     environment: github-release
     permissions:
       contents: write
@@ -675,6 +683,7 @@ jobs:
         run: |
           set -euo pipefail
           release_dir="$RUNNER_TEMP/tree-sitter-mermaid-release"
+          (cd "$release_dir" && sha256sum -c SHA256SUMS)
           verify_existing_release() {
             local existing="$RUNNER_TEMP/tree-sitter-mermaid-existing-release"
             test "$(gh release view "$RELEASE_TAG" --json tagName --jq .tagName)" = "$RELEASE_TAG" || \

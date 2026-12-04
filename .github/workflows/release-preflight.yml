@@ -36,6 +36,7 @@ jobs:
   validate-inputs:
     name: validate-inputs
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     outputs:
       source_ref: ${{ steps.release.outputs.source_ref }}
       source_sha: ${{ steps.pin-source.outputs.source_sha }}
@@ -137,6 +138,7 @@ jobs:
     if: ${{ inputs.scope == 'release' }}
     name: versions-and-packages
     runs-on: ubuntu-26.04
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -357,6 +359,7 @@ jobs:
     if: ${{ inputs.scope == 'release' }}
     name: mermaid-reference-materialized
     runs-on: ubuntu-26.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -763,10 +766,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p target/release-assets
-          group_path="${MAVEN_GROUP//./\/}"
+          group_path="${MAVEN_GROUP//.//}"
           staged_aar="platforms/android/build/repo/${group_path}/merman-android/${VERSION}/merman-android-${VERSION}.aar"
           test -f "$staged_aar"
-          cp "$staged_aar" "target/release-assets/merman-android-${RELEASE_TAG}.aar"
+          release_aar="target/release-assets/merman-android-${RELEASE_TAG}.aar"
+          cp "$staged_aar" "$release_aar"
+          sha256sum "$release_aar" | cut -d ' ' -f 1 > "$release_aar.sha256"
 
       - name: Retain candidate Maven publication and AAR
         uses: actions/upload-artifact@v7.0.2
@@ -906,6 +911,7 @@ jobs:
     needs: validate-inputs
     name: web-npm-dry-run
     runs-on: ubuntu-26.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -1013,6 +1019,7 @@ jobs:
     needs: validate-inputs
     name: node-loader-package
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -1060,6 +1067,7 @@ jobs:
     needs: validate-inputs
     name: node-wasm-package
     runs-on: ubuntu-26.04
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -1147,6 +1155,7 @@ jobs:
     needs: validate-inputs
     name: node-platform-package (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -1414,6 +1423,7 @@ jobs:
       - node-platform-package
     name: node-npm-dry-run
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -1663,6 +1673,7 @@ jobs:
       - flutter-dry-run
       - sdk-archives
     runs-on: ubuntu-26.04
+    timeout-minutes: 20
     steps:
       - name: Check out trusted preflight evidence tooling
         uses: actions/checkout@v7.0.1

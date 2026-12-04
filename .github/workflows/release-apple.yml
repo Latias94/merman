@@ -35,6 +35,7 @@ jobs:
   validate-inputs:
     name: validate-inputs
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     outputs:
       source_ref: ${{ steps.release.outputs.source_ref }}
       source_sha: ${{ steps.source.outputs.source_sha }}
@@ -369,6 +370,7 @@ jobs:
     if: ${{ inputs.publish }}
     needs: [validate-inputs, build]
     runs-on: ubuntu-26.04
+    timeout-minutes: 20
     environment: github-release
     permissions:
       contents: write

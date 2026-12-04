@@ -30,6 +30,7 @@ jobs:
   validate-inputs:
     name: validate-inputs
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     outputs:
       source_ref: ${{ steps.release.outputs.source_ref }}
       release_tag: ${{ steps.release.outputs.release_tag }}
@@ -92,6 +93,7 @@ jobs:
   preflight:
     needs: validate-inputs
     runs-on: ubuntu-26.04
+    timeout-minutes: 45
     permissions:
       actions: read
       contents: read
@@ -203,6 +205,7 @@ jobs:
     name: web-owner-preflight
     needs: preflight
     runs-on: ubuntu-26.04
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
@@ -264,6 +267,7 @@ jobs:
     name: typst-owner-preflight
     needs: preflight
     runs-on: ubuntu-26.04
+    timeout-minutes: 45
     permissions:
       contents: read
     env:
@@ -286,6 +290,17 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
 
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-typst-wasm
+          workspaces: . -> target/wasm-build
+          cache-targets: true
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
+          cache-on-failure: false
+
       - name: Install wasm-tools
         uses: taiki-e/install-action@v2.90.13
         with:
@@ -300,6 +315,8 @@ jobs:
 
       - name: Download Typst
         shell: bash
+        env:
+          TYPST_CLI_SHA256: "a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c"
         run: |
           set -euo pipefail
           typst_asset="typst-x86_64-unknown-linux-musl.tar.xz"
@@ -308,6 +325,7 @@ jobs:
           curl -fsSL --retry 3 --retry-connrefused --retry-delay 2 \
             -o "${download_dir}/${typst_asset}" \
             "https://github.com/typst/typst/releases/download/v${TYPST_CLI_VERSION}/${typst_asset}"
+          printf '%s  %s\n' "${TYPST_CLI_SHA256}" "${download_dir}/${typst_asset}" | sha256sum -c -
           tar -xJf "${download_dir}/${typst_asset}" -C "${download_dir}"
           mkdir -p "${typst_root}"
           install -m 0755 "${download_dir}/typst-x86_64-unknown-linux-musl/typst" "${typst_root}/typst"
@@ -337,6 +355,7 @@ jobs:
   publish:
     needs: [validate-inputs, preflight, web-owner-preflight, typst-owner-preflight]
     runs-on: ubuntu-26.04
+    timeout-minutes: 180
     environment: crates.io
     permissions:
       actions: read

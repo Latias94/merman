@@ -32,6 +32,7 @@ env:
 jobs:
   validate-inputs:
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     outputs:
       package: ${{ steps.release.outputs.package }}
       version: ${{ steps.release.outputs.version }}
@@ -71,6 +72,7 @@ jobs:
   preflight:
     needs: validate-inputs
     runs-on: ubuntu-26.04
+    timeout-minutes: 45
     permissions:
       contents: read
       deployments: write
@@ -218,6 +220,7 @@ jobs:
     needs: [validate-inputs, preflight]
     if: ${{ needs.preflight.outputs.publish == 'true' && needs.preflight.outputs.attempt == github.run_attempt }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     environment: crates.io
     permissions:
       contents: read
@@ -261,6 +264,7 @@ jobs:
     needs: [validate-inputs, preflight, publish]
     if: ${{ !cancelled() && needs.preflight.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped') }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 20
     permissions:
       contents: read
       deployments: write

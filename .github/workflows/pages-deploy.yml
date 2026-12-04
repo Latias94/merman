@@ -46,6 +46,7 @@ jobs:
     name: Deploy playground
     needs: build
     runs-on: ubuntu-26.04
+    timeout-minutes: 20
     permissions:
       contents: read
       pages: write

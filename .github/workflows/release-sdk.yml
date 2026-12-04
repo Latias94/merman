@@ -35,6 +35,7 @@ env:
 jobs:
   validate-inputs:
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     permissions:
       contents: read
     outputs:

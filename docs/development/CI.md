@@ -69,9 +69,9 @@ The core, native Node, and SVG/browser owners publish separate same-run results 
   Linux exercises automatic CLI selection with both provider defaults, an empty Fontconfig
   configuration, and an unloadable Fontconfig library. The GNU archive and container jobs
   exercise raw SVG conversion on the archived CLI, including the empty and missing Fontconfig cases.
-- `feature-contracts` (gated on `feature_matrix`) owns Linux representative feature builds,
-  isolated consumers, compile-fail examples, Rustdoc subsets/math, feature unification, runtime
-  adapters, and FFI and ASCII contracts;
+- `feature-contracts` (gated on `feature_matrix`) runs across 4 parallel Linux shards and owns
+  representative feature builds, isolated consumers, compile-fail examples, Rustdoc subsets/math,
+  feature unification, runtime adapters, and FFI and ASCII contracts;
 - `shoal-stress` (gated on `shoal_stress`) runs in parallel with `build-test` and
   `feature-contracts` to execute the CLI replay of the Shoal stress corpus;
 - The exact CLI process matrix exercises Grid and Layered in separate defaults-off profiles. It
@@ -115,17 +115,21 @@ check.
 ### Rust dependency caches
 
 `Update Rust Caches` is the only writer for five shared pools. It runs on `main` when Cargo
-manifests, lockfiles, or build inputs change, and also runs weekly and on manual dispatch:
+manifests, lockfiles, or build inputs change, and also runs daily and on manual dispatch:
 
 | Pool | Consumers | Warm recipe |
 | --- | --- | --- |
-| `ci-linux-core-dev` | Linux `build-test`, CLI, feature, Shoal, and theme contracts | Workspace library tests and the Shoal CLI build |
+| `ci-linux-core-dev` | Linux `build-test`, CLI, feature, Shoal, theme contracts, and `release-preflight` `feature-matrix-strict` | Workspace library tests and the Shoal CLI build |
 | `ci-linux-core-release` | Linux `svg-parity` | Release `xtask` with `render-parity` |
 | `ci-linux-native-sdk` | Linux C ABI example and Python wheel | C ABI, Linux wheel library, and the Python binding generator |
-| `ci-typst-wasm` | Typst package and compatibility | The published Typst plugin recipe in `target/wasm-build` |
-| `ci-build-test-host` | macOS and Windows `build-test` | Workspace and all-target checks, with a separate cache per OS and architecture |
+| `ci-typst-wasm` | Typst package, compatibility, and `release-crates` `typst-owner-preflight` | The published Typst plugin recipe in `target/wasm-build` |
+| `ci-build-test-host` | macOS and Windows `build-test` | Workspace checks plus `cargo test --no-run` for host-tested crates (caching compiled `.rlib`s), with a separate cache per OS and architecture |
 
-The six Linux core jobs install `lld` and use the same host-target linker flag as their cache
+Before restoring or saving `ci-build-test-host`, macOS and Windows runners prune any preinstalled
+non-pinned Rust toolchains so runner image patch updates do not fragment `Swatinem/rust-cache`
+environment hashes.
+
+The Linux core jobs install `lld` and use the same host-target linker flag as their cache
 warmer. WASM and Android cross targets, macOS, Windows, and release workflows keep their original
 linker configuration. Shared consumers only restore caches so a narrower job cannot publish an
 incomplete entry before the warmer. The pinned `Swatinem/rust-cache` action keeps Rust dependency
@@ -133,12 +137,14 @@ artifacts, not workspace crates, executable tools, or delivery artifacts, in the
 
 Specialized jobs keep separate caches when the compiler, target, or build profile differs.
 This includes GNU baseline archives, Apple slices, Android NDK builds, and nightly fuzz compile
-checks. Specialized saves only happen from
-`main` after successful checks. The Nix store cache also allows saves only on `main`.
-The security audit mostly reuses Cargo registry data because its
-policy checks do not compile the workspace. There is no `sccache` step, and these changes do not
-alter release or preflight cache policy. Check real cache sizes, hit rates, and eviction after
-the first main warm run before treating the repository's cache budget as verified.
+checks. Specialized saves only happen from `main` after successful checks. Playwright Chromium
+(`svg-parity`), Node N-API Cargo registries (`node-contracts`), and the Nix store cache likewise
+save only on `main`. Release and preflight workflows restore caches read-only (`save-if: false`,
+reusing warm daily pools where aligned) and Flutter jobs disable the ~2 GiB Flutter SDK cache
+(`cache: false`), keeping total repository cache usage safely below GitHub's 10 GiB eviction
+threshold. The security audit mostly reuses Cargo registry data because its policy checks do not
+compile the workspace. There is no `sccache` step. Check real cache sizes, hit rates, and eviction
+after the first main warm run before treating the repository's cache budget as verified.
 
 On macOS safety-net runs, the full workspace suite completes before
 `cargo clean --workspace --profile dev` reclaims its workspace artifacts. The subsequent
@@ -190,10 +196,13 @@ does not raise the package's declared Swift or OS requirements.
 ## Flutter Binding Checks
 
 Flutter preflight and publication call the same read-only `build-flutter.yml` candidate owner.
-It freezes the thin package and target assets, checks the source binding, and runs the external
-relocated macOS app consumer before retaining artifacts. A facade repair may explicitly reuse
-an original native-asset run; the same candidate checks then exercise the repaired facade against
-those unchanged libraries. Upload and OIDC permissions remain in `release-flutter.yml` only.
+When building native assets from source, it fans out `build-android` (`ubuntu-26.04`),
+`build-apple` (`macos-26`), and `build-cross-desktop` (`ubuntu-26.04` with Zig and checksum-verified
+`cargo-zigbuild`) in parallel before the final `build` job on `macos-26` freezes the thin package
+and target assets, checks the source binding, and runs the external relocated macOS app consumer
+before retaining artifacts. A facade repair may explicitly reuse an original native-asset run; the
+same candidate checks then exercise the repaired facade against those unchanged libraries. Upload
+and OIDC permissions remain in `release-flutter.yml` only.
 
 ## Windows Checkout Paths
 
@@ -567,10 +576,13 @@ publish their artifacts and job summaries in the same run.
 Release preflight runs against an immutable source revision and owns exhaustive or artifact-exact
 evidence:
 
-- the strict Cargo feature and artifact-recipe matrix;
+- the strict Cargo feature and artifact-recipe matrix (sharded across 4 parallel `feature-matrix-strict`
+  Linux runners using `lld` and the read-only `ci-linux-core-dev` cache);
 - target-scoped dependency closures and legal reports;
 - exact package contents, checksums, symbols, provenance, and installation smoke;
-- full SDK and registry package assembly;
+- full SDK (`sdk-archives`, running in parallel with `versions-and-packages` across 6 per-platform
+  jobs that batch `standard`, `math`, and `full` in one shared `CARGO_TARGET_DIR` and verify Linux
+  GNU `<= 2.39` glibc compatibility) and registry package assembly;
 - release version and documentation projections.
 
 The `cli-and-lsp-archives` job owns final CLI/LSP archive evidence on native x86_64 and ARM64
@@ -646,9 +658,11 @@ For local workflow checks, make ShellCheck available on `PATH` or pass its execu
 that the Linux CI runner enforces.
 
 Workflow syntax and expression semantics are checked with actionlint 1.7.12. High-severity workflow
-security findings are checked with zizmor 1.32.0. CI verifies the downloaded actionlint archive and
-the selected zizmor wheel by SHA-256 before execution, and prints both tool versions. Repository
-tests cover only Merman-specific boundaries: the same-run fail-closed gate, read-only PR owner
+security findings are checked with zizmor 1.32.0. CI verifies the downloaded actionlint archive,
+Typst CLI archives, `cargo-zigbuild` archive, and the selected zizmor wheel by SHA-256 before
+execution, and prints tool versions. Every host job across all workflows declares an explicit
+`timeout-minutes` upper bound (enforced by `scripts/test_ci_workflows.py`). Repository tests cover
+only Merman-specific boundaries: the same-run fail-closed gate, read-only PR owner
 closure, trusted deployment separation, maintained action release tags, checkout credential
 isolation, and npm provenance policy. GitHub Actions use current stable release tags, while actions
 whose ref is part of their public interface retain readable tool or toolchain refs. The zizmor

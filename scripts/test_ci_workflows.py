@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -817,6 +818,55 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         actionlint_cfg = (ROOT / ".github/actionlint.yaml").read_text(encoding="utf-8")
         for label in ("macos-26", "macos-26-intel", "ubuntu-26.04", "ubuntu-26.04-arm"):
             self.assertIn(f"- {label}", actionlint_cfg)
+
+    def test_all_host_jobs_declare_explicit_timeout_minutes(self) -> None:
+        missing: list[str] = []
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            lines = path.read_text(encoding="utf-8").splitlines()
+            in_jobs = False
+            current_job: str | None = None
+            has_runs_on = False
+            has_timeout = False
+
+            def flush() -> None:
+                if current_job and has_runs_on and not has_timeout:
+                    missing.append(f"{path.name}:{current_job}")
+
+            for line in lines:
+                if re.match(r"^jobs:\s*$", line):
+                    in_jobs = True
+                    continue
+                if in_jobs and re.match(r"^\S", line):
+                    flush()
+                    in_jobs = False
+                    current_job = None
+                    continue
+                if not in_jobs:
+                    continue
+                match = re.match(r"^  ([A-Za-z0-9_-]+):\s*$", line)
+                if match:
+                    flush()
+                    current_job = match.group(1)
+                    has_runs_on = False
+                    has_timeout = False
+                elif current_job:
+                    if re.match(r"^    runs-on:", line):
+                        has_runs_on = True
+                    elif re.match(r"^    timeout-minutes:", line):
+                        has_timeout = True
+            flush()
+        self.assertEqual(missing, [], f"Host jobs missing explicit timeout-minutes: {missing}")
+
+    def test_typst_downloads_verify_sha256_before_extraction(self) -> None:
+        for workflow_name, job_name in (
+            ("ci.yml", "typst-package"),
+            ("ci.yml", "typst-package-compat"),
+            ("release-crates.yml", "typst-owner-preflight"),
+        ):
+            with self.subTest(workflow=workflow_name, job=job_name):
+                job = workflow_job((ROOT / ".github/workflows" / workflow_name).read_text(encoding="utf-8"), job_name)
+                self.assertIn("sha256sum -c -", job)
+                self.assertLess(job.index("sha256sum -c -"), job.index("tar -xJf"))
 
 
 if __name__ == "__main__":

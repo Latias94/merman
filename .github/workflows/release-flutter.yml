@@ -36,6 +36,7 @@ concurrency:
 jobs:
   validate-inputs:
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     outputs:
       source_sha: ${{ steps.source.outputs.source_sha }}
       source_tree: ${{ steps.source.outputs.source_tree }}
@@ -147,6 +148,7 @@ jobs:
     needs: [validate-inputs, build]
     if: ${{ needs.validate-inputs.outputs.publish == 'true' }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     outputs:
       exists: ${{ steps.pubdev.outputs.exists }}
     steps:
@@ -180,6 +182,7 @@ jobs:
     needs: [validate-inputs, build, pubdev_version]
     if: ${{ needs.validate-inputs.outputs.publish == 'true' }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     environment: github-release
     permissions:
       contents: write
@@ -274,6 +277,7 @@ jobs:
     needs: [validate-inputs, build, pubdev_version, publish-native-assets]
     if: ${{ needs.validate-inputs.outputs.publish == 'true' && needs.pubdev_version.outputs.exists != 'true' && needs.publish-native-assets.outputs.public_verified == 'true' }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     environment: pub.dev
     permissions:
       contents: read

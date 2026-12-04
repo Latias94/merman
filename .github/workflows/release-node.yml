@@ -36,6 +36,7 @@ jobs:
   validate-inputs:
     name: validate-inputs
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     outputs:
       source_sha: ${{ steps.source.outputs.source_sha }}
       source_tree: ${{ steps.source.outputs.source_tree }}
@@ -142,6 +143,7 @@ jobs:
     if: ${{ needs.validate-inputs.outputs.recovery_run_id == '' }}
     name: loader package
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -203,6 +205,7 @@ jobs:
     if: ${{ needs.validate-inputs.outputs.recovery_run_id == '' }}
     name: Node WASM package
     runs-on: ubuntu-26.04
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -312,6 +315,7 @@ jobs:
     if: ${{ needs.validate-inputs.outputs.recovery_run_id == '' }}
     name: platform (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -580,6 +584,7 @@ jobs:
     if: ${{ needs.validate-inputs.outputs.recovery_run_id == '' }}
     name: verified package group
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -628,6 +633,7 @@ jobs:
     if: ${{ always() && inputs.publish_to_npm && (needs.package-group.result == 'success' || needs.validate-inputs.outputs.recovery_run_id != '') }}
     name: publish npm package group
     runs-on: ubuntu-26.04
+    timeout-minutes: 45
     environment: npm
     permissions:
       actions: read

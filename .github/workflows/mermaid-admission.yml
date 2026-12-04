@@ -19,6 +19,7 @@ jobs:
   zenuml:
     name: ZenUML candidate and browser admission
     runs-on: ubuntu-26.04
+    timeout-minutes: 60
     permissions:
       contents: read
     steps:

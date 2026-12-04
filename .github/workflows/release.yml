@@ -59,6 +59,7 @@ on:
 jobs:
   validate-inputs:
     runs-on: "ubuntu-26.04"
+    timeout-minutes: 15
     outputs:
       recovery_sha: ${{ steps.release.outputs.recovery_sha }}
       release_source: ${{ steps.release.outputs.release_source }}
@@ -119,6 +120,7 @@ jobs:
   plan:
     needs: validate-inputs
     runs-on: "ubuntu-26.04"
+    timeout-minutes: 20
     outputs:
       val: ${{ steps.plan.outputs.manifest }}
       tag: ${{ needs.validate-inputs.outputs.release_tag }}
@@ -217,6 +219,7 @@ jobs:
       # - N "local" tasks that build each platform's binaries and platform-specific installers
       matrix: ${{ fromJson(needs.plan.outputs.val).ci.github.artifacts_matrix }}
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     # cargo-dist owns this reviewed matrix and emits digest-pinned container identities.
     container: ${{ matrix.container && matrix.container.image || null }} # zizmor: ignore[unpinned-images]
     env:
@@ -224,6 +227,7 @@ jobs:
       RELEASE_TAG: ${{ needs.plan.outputs.tag }}
     steps:
       - name: enable windows longpaths
+        if: runner.os == 'Windows'
         run: |
           git config --global core.longpaths true
       - uses: actions/checkout@v7.0.1
@@ -236,6 +240,9 @@ jobs:
         uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.15.2'
+      - name: Install Rust toolchain
+        if: ${{ !matrix.container }}
+        uses: dtolnay/rust-toolchain@1.100.0
       - name: Install Rust non-interactively if not already installed
         if: ${{ matrix.container }}
         run: |
@@ -331,6 +338,7 @@ jobs:
       - plan
       - build-local-artifacts
     runs-on: "ubuntu-26.04"
+    timeout-minutes: 30
     permissions:
       contents: read
     env:
@@ -493,6 +501,7 @@ jobs:
             target: x86_64-pc-windows-msvc
             runner: windows-2025
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
     permissions:
       contents: read
     env:
@@ -543,6 +552,7 @@ jobs:
       - verify-release-archives-native
     if: ${{ always() }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -583,6 +593,7 @@ jobs:
       - release-verification-gate
     if: ${{ always() && needs.plan.result == 'success' && needs.release-verification-gate.result == 'success' }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 20
     environment: github-release
     permissions:
       contents: read
@@ -641,6 +652,7 @@ jobs:
     permissions:
       contents: write
     runs-on: "ubuntu-26.04"
+    timeout-minutes: 30
     steps:
       - name: Checkout verified release source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

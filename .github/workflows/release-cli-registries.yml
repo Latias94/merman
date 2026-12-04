@@ -51,7 +51,9 @@ jobs:
             --pattern 'merman-cli-*' --pattern 'merman-lsp-*' \
             --pattern 'sha256.sum' --pattern 'release-verification.json'
           gh attestation verify release-assets/release-verification.json \
-            --repo "$GH_REPO" --signer-workflow "$GH_REPO/.github/workflows/release.yml"
+            --repo "$GH_REPO" \
+            --signer-workflow "$GH_REPO/.github/workflows/release.yml" \
+            --source-ref "refs/tags/$RELEASE_TAG"
           {
             printf 'version=%s\n' "${RELEASE_TAG#v}"
             printf 'source_sha=%s\n' "$source_sha"
