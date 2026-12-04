@@ -19,8 +19,8 @@ use std::time::Duration;
 use merman_bindings_core::transport_boundary::catch_transport_unwind;
 use merman_bindings_core::{
     BINDING_OPERATION_SCHEMA_VERSION, BindingEngine, BindingEngineServices, BindingError,
-    BindingErrorBody, BindingErrorKind, BindingStatus, OperationControl, OperationKey,
-    OperationPhase, RUNTIME_CATALOG_MAX_SAFE_INTEGER, build_icon_registry_from_json,
+    BindingErrorBody, BindingErrorKind, BindingPreparedSource, BindingStatus, OperationControl,
+    OperationKey, OperationPhase, RUNTIME_CATALOG_MAX_SAFE_INTEGER, build_icon_registry_from_json,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -35,7 +35,7 @@ pub(crate) use contract::{NodeTransportKind, runtime_catalog_wire, transport_ide
 #[cfg(feature = "transport-napi")]
 pub(crate) use direct_svg::{
     DirectSvgOptions, direct_svg_field_limits, execute_draw_list_with_admitted_control,
-    execute_svg_with_admitted_control,
+    execute_svg_typed, execute_svg_with_admitted_control,
 };
 #[cfg(feature = "transport-napi")]
 use json::OPERATION_OPTIONS_JSON_LABEL;
@@ -89,13 +89,13 @@ struct ErrorEnvelope<'a> {
 
 #[cfg(test)]
 pub(crate) fn create_engine(options_json: &str) -> Result<BindingEngine, BindingError> {
-    create_engine_with_icon_packs(options_json, None)
+    create_engine_with_icon_packs(options_json, None).map(|(engine, _)| engine)
 }
 
 pub(crate) fn create_engine_with_icon_packs(
     options_json: &str,
     icon_packs_json: Option<&str>,
-) -> Result<BindingEngine, BindingError> {
+) -> Result<(BindingEngine, BindingEngineServices), BindingError> {
     binding_boundary(|| {
         validate_binding_options(options_json)?;
         let mut services = BindingEngineServices::new();
@@ -103,8 +103,136 @@ pub(crate) fn create_engine_with_icon_packs(
             services =
                 services.with_icon_registry(build_icon_registry_from_json(packs.as_bytes())?);
         }
-        node_artifact_contract().create_engine_with_services(options_json.as_bytes(), services)
+        let engine = node_artifact_contract()
+            .create_engine_with_services(options_json.as_bytes(), services.clone())?;
+        Ok((engine, services))
     })
+}
+
+pub(crate) fn warmup(engine: &BindingEngine) -> Result<(), BindingError> {
+    binding_boundary(|| engine.warmup())
+}
+
+pub(crate) fn prepare_source(
+    engine: &BindingEngine,
+    source: &str,
+) -> Result<BindingPreparedSource, BindingError> {
+    binding_boundary(|| {
+        ensure_field(
+            source,
+            "operation request source",
+            node_wire_contract().fields.source_utf8_bytes,
+        )
+        .map_err(json::caller_options_error)?;
+        engine.prepare_source(source.as_bytes(), OperationControl::new())
+    })
+}
+
+pub(crate) fn render_prepared_svg(
+    prepared: &BindingPreparedSource,
+    services: &BindingEngineServices,
+    options_json: Option<&str>,
+    timeout_ms: Option<u32>,
+) -> Result<String, BindingError> {
+    let control = admitted_operation_control(timeout_ms);
+    binding_boundary(|| {
+        let options = options_json.unwrap_or_default();
+        if options_json.is_some() {
+            let label = "operation request options_json";
+            let contract = node_wire_contract();
+            ensure_field(options, label, contract.fields.options_json_utf8_bytes)
+                .map_err(json::caller_options_error)?;
+            validate_bounded_json_text(options, label, contract.documents.binding_options)
+                .map_err(json::caller_options_error)?;
+        }
+        let bytes = prepared.render_svg(options.as_bytes(), control, services)?;
+        let data = String::from_utf8(bytes)
+            .map_err(|error| response_data_utf8_error(OperationKey::Svg, error.utf8_error()))?;
+        direct_svg_response(data)
+    })
+}
+
+pub(crate) const MAX_BATCH_ITEMS: u32 = 64;
+
+pub(crate) fn batch_input_limit() -> usize {
+    node_wire_contract().documents.request.max_utf8_bytes
+}
+
+pub(crate) fn validate_batch_count(count: usize) -> Result<(), BindingError> {
+    if count > MAX_BATCH_ITEMS as usize {
+        return Err(json::caller_options_error(format!(
+            "SVG batch exceeds the {MAX_BATCH_ITEMS}-item limit"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn add_batch_input_bytes(used: &mut usize, bytes: usize) -> Result<(), BindingError> {
+    *used = used.saturating_add(bytes);
+    let limit = batch_input_limit();
+    if *used > limit {
+        return Err(json::caller_options_error(format!(
+            "SVG batch exceeds the {limit}-byte aggregate request limit"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn execute_batch(
+    engine: &BindingEngine,
+    requests: &[String],
+    control: OperationControl,
+) -> Result<Vec<Result<String, BindingError>>, BindingError> {
+    validate_batch_count(requests.len())?;
+    let mut input_bytes = 0;
+    for request in requests {
+        add_batch_input_bytes(&mut input_bytes, request.len())?;
+    }
+    let mut output_bytes: usize = 0;
+    Ok(requests
+        .iter()
+        .map(|request| {
+            binding_boundary(|| {
+                control
+                    .checkpoint_at(OperationPhase::Admission)
+                    .map_err(BindingError::cancelled)?;
+                let request = parse_operation_request_framing(request)?;
+                let timeout = request.timeout_ms();
+                let item_control = match timeout {
+                    Some(timeout) => control
+                        .child()
+                        .with_deadline(Duration::from_millis(u64::from(timeout))),
+                    None => control.child(),
+                };
+                let svg = execute_framed_request(
+                    engine,
+                    request,
+                    item_control,
+                    timeout,
+                    SuccessResponse::Svg,
+                )?;
+                add_batch_svg_bytes(&mut output_bytes, svg.len())?;
+                Ok(svg)
+            })
+        })
+        .collect())
+}
+
+fn add_batch_svg_bytes(used: &mut usize, bytes: usize) -> Result<(), BindingError> {
+    let total = used.saturating_add(bytes);
+    let limit = node_wire_contract().fields.data_utf8_bytes;
+    if total > limit {
+        return Err(BindingError::resource_limit(
+            "postprocess",
+            "max_batch_svg_bytes",
+            total as u64,
+            limit as u64,
+            "node-batch",
+            format!("SVG batch exceeds the {limit}-byte aggregate output limit"),
+        ));
+    }
+    *used = total;
+    Ok(())
 }
 
 pub(crate) fn disposed_error() -> BindingError {
@@ -198,7 +326,6 @@ pub(crate) fn admitted_operation_control(timeout_ms: Option<u32>) -> OperationCo
 
 enum SuccessResponse {
     Envelope,
-    #[cfg(any(feature = "transport-wasm", test))]
     Svg,
 }
 
@@ -210,6 +337,22 @@ fn execute_wire_inner(
     success_response: SuccessResponse,
 ) -> Result<String, BindingError> {
     let request = parse_operation_request_framing(request_json)?;
+    execute_framed_request(
+        engine,
+        request,
+        control,
+        admitted_timeout_ms,
+        success_response,
+    )
+}
+
+fn execute_framed_request(
+    engine: &BindingEngine,
+    request: NodeOperationRequest,
+    control: OperationControl,
+    admitted_timeout_ms: Option<u32>,
+    success_response: SuccessResponse,
+) -> Result<String, BindingError> {
     let operation_request = request.binding_request();
     let operation = operation_request.resolve_operation()?;
     validate_wire_control(&request, &control, admitted_timeout_ms)?;
@@ -217,7 +360,6 @@ fn execute_wire_inner(
     control
         .checkpoint_at(OperationPhase::Admission)
         .map_err(BindingError::cancelled)?;
-    #[cfg(any(feature = "transport-wasm", test))]
     if matches!(success_response, SuccessResponse::Svg)
         && (request.include_metadata || operation.key() != OperationKey::Svg)
     {
@@ -236,7 +378,6 @@ fn execute_wire_inner(
         })?;
     match success_response {
         SuccessResponse::Envelope => success_data_envelope(key, &data, None),
-        #[cfg(any(feature = "transport-wasm", test))]
         SuccessResponse::Svg => direct_svg_response(data),
     }
 }

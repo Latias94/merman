@@ -1,8 +1,8 @@
 //! Direct N-API SVG execution and its equivalent JSON wire limits.
 
 use merman_bindings_core::{
-    BindingEngine, BindingError, BindingOperationRequest, OperationControl, OperationKey,
-    OperationPhase,
+    BindingEngine, BindingError, BindingOperationRequest, DirectSvgRequest, LayoutBackendOption,
+    OperationControl, OperationKey, OperationPhase, SvgOutputProfileOption,
 };
 use serde::Serialize;
 
@@ -66,6 +66,96 @@ pub(crate) fn execute_svg_with_admitted_control(
         };
         direct_svg_response(data)
     })
+}
+
+pub(crate) fn execute_svg_typed(
+    engine: &BindingEngine,
+    source: &str,
+    options: DirectSvgRequest<'_>,
+    control: OperationControl,
+) -> Result<String, BindingError> {
+    binding_boundary(|| {
+        validate_typed_svg_framing(source, options)?;
+        direct_svg_response(engine.render_svg_direct_typed(source.as_bytes(), options, control)?)
+    })
+}
+
+fn validate_typed_svg_framing(
+    source: &str,
+    options: DirectSvgRequest<'_>,
+) -> Result<(), BindingError> {
+    #[derive(Serialize)]
+    struct Options<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        svg: Option<Svg<'a>>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        layout: Option<Layout>,
+    }
+
+    #[derive(Serialize)]
+    struct Svg<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        diagram_id: Option<&'a str>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        profile: Option<SvgOutputProfileOption>,
+    }
+
+    #[derive(Serialize)]
+    struct Layout {
+        backend: LayoutBackendOption,
+    }
+
+    let contract = node_wire_contract();
+    validate_direct_svg_source(source, contract.fields.source_utf8_bytes)?;
+    let timeout = options
+        .timeout_ms
+        .map(u32::try_from)
+        .transpose()
+        .map_err(|_| caller_options_error("invalid SVG timeout".to_owned()))?;
+    let has_svg = options.diagram_id.is_some() || options.output_profile.is_some();
+    let has_options = has_svg || options.layout.is_some();
+    let frame_bytes = direct_svg_frame_bytes(has_options, timeout);
+    let options_bound = if has_options {
+        128 + options
+            .diagram_id
+            .map_or(0, |id| id.len().saturating_mul(6))
+    } else {
+        0
+    };
+    let max = contract.documents.request.max_utf8_bytes;
+    if options_bound <= contract.fields.options_json_utf8_bytes
+        && frame_bytes
+            .saturating_add(options_bound.saturating_mul(2))
+            .saturating_add(source.len().saturating_mul(6))
+            <= max
+    {
+        return Ok(());
+    }
+    let mut count = CompactJsonByteCount::default();
+    if has_options {
+        serde_json::to_writer(
+            &mut count,
+            &Options {
+                svg: has_svg.then_some(Svg {
+                    diagram_id: options.diagram_id,
+                    profile: options.output_profile,
+                }),
+                layout: options.layout.map(|backend| Layout { backend }),
+            },
+        )
+        .map_err(direct_svg_size_error)?;
+    }
+    let mut request_bytes =
+        JsonByteCount(frame_bytes - 2 + count.json_bytes + count.outer_escape_bytes);
+    serde_json::to_writer(&mut request_bytes, source).map_err(direct_svg_size_error)?;
+    validate_document_bytes(request_bytes.0, "operation request", max)
+        .map_err(caller_options_error)?;
+    ensure_field_bytes(
+        count.json_bytes,
+        OPERATION_OPTIONS_JSON_LABEL,
+        contract.fields.options_json_utf8_bytes,
+    )
+    .map_err(caller_options_error)
 }
 
 pub(crate) fn execute_draw_list_with_admitted_control(

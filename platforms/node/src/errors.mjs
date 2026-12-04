@@ -486,6 +486,10 @@ export function jsonStringFieldBytes(value, label, maxUtf8Bytes) {
   return measureUtf8Field(value, label, maxUtf8Bytes, true);
 }
 
+export function nestedJsonStringFieldBytes(value, label, maxUtf8Bytes) {
+  return measureUtf8Field(value, label, maxUtf8Bytes, "nested");
+}
+
 export function parseRuntimeCatalogJsonText(value, label = "runtime catalog") {
   const parsed = parseTransportJsonText(
     value,
@@ -609,11 +613,18 @@ function measureUtf8Field(value, label, maxUtf8Bytes, countJsonEscapes, maxDocum
   }
   let bytes = 0;
   let escapeBytes = 0;
+  let nestedEscapeBytes = 0;
   for (let index = 0; index < value.length; index += 1) {
     const codeUnit = value.charCodeAt(index);
     if (codeUnit <= 0x7f) {
       bytes += 1;
-      if (countJsonEscapes) escapeBytes += jsonAsciiByteLength(codeUnit) - 1;
+      if (countJsonEscapes) {
+        const extra = jsonAsciiByteLength(codeUnit) - 1;
+        escapeBytes += extra;
+        if (countJsonEscapes === "nested" && extra !== 0) {
+          nestedEscapeBytes += codeUnit === 0x22 || codeUnit === 0x5c ? 2 : 1;
+        }
+      }
     } else if (codeUnit <= 0x7ff) {
       bytes += 2;
     } else if (codeUnit >= 0xd800 && codeUnit <= 0xdbff) {
@@ -631,7 +642,10 @@ function measureUtf8Field(value, label, maxUtf8Bytes, countJsonEscapes, maxDocum
   }
   const error = utf8LimitError(label, bytes, maxUtf8Bytes, maxDocumentUtf8Bytes);
   if (error) throw error;
-  return bytes + escapeBytes;
+  const escaped = bytes + escapeBytes;
+  return countJsonEscapes === "nested"
+    ? { escaped, nested: escaped + nestedEscapeBytes }
+    : escaped;
 }
 
 function jsonAsciiByteLength(codeUnit) {

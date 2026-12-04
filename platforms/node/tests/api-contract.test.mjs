@@ -21,6 +21,7 @@ import {
 import { BoundedExecutor } from "../src/bounded-executor.mjs";
 import { loadNativeTransport } from "../src/candidates/native.mjs";
 import { loadNodeWasmTransport } from "../src/candidates/wasm.mjs";
+import { wrapCandidateEngine } from "../src/candidates/wrap-engine.mjs";
 import * as publicApi from "../src/index.mjs";
 import {
   MermanDisposedError,
@@ -3505,4 +3506,71 @@ test("async operations validate signal upfront with TypeError before transport e
     engine.renderSvg("flowchart TD\nH", { signal: {} }),
     MermanDisposedError,
   );
+});
+
+test("SVG profile and layout shorthand preserve Options JSON v4 on the wire", async () => {
+  const factory = transportFactory();
+  const engine = await createNodeEngine({}, { loadTransport: factory.loadTransport });
+  const source = "flowchart LR\nA[你好] --> B";
+  const compact = { svg: { profile: "compact" }, layout: { backend: "shoal" }, diagramId: "preview" };
+  try {
+    assert.equal(engine.renderSvgSync(source, compact), "<svg />");
+    assert.deepEqual(JSON.parse(factory.calls.at(-1).options_json), {
+      svg: { diagram_id: "preview", profile: "compact" }, layout: { backend: "shoal" },
+    });
+    assert.deepEqual(engine.renderSvgBufferSync(source, compact), Buffer.from("<svg />"));
+    assert.throws(() => engine.renderSvgSync(source, { svg: { profile: "unknown" } }), TypeError);
+    const optionsJson = '{ "version": 4, "svg": { "profile": "parity" } }';
+    assert.equal(await engine.renderSvg(source, { optionsJson }), "<svg />");
+    assert.equal(factory.calls.at(-1).options_json, optionsJson);
+  } finally {
+    await engine.dispose();
+  }
+});
+
+test("native typed SVG shortcuts don't encode or scan options JSON", async (context) => {
+  const source = "flowchart LR\nA[你好] --> B";
+  const options = { svg: { profile: "compact" }, layout: { backend: "shoal" }, diagramId: "preview", timeoutMs: 42 };
+  const expected = [source, "preview", 42, "shoal", "compact"];
+  const svg = '<svg id="preview">你好</svg>';
+  const factory = transportFactory({
+    execute() { assert.fail("typed SVG fell back to a wire request"); },
+    executeSync() { assert.fail("typed SVG fell back to a wire request"); },
+  });
+  const transport = wrapCandidateEngine({
+    ...factory.transport,
+    executeSvgTypedSync(...args) {
+      assert.deepEqual(args, expected);
+      return svg;
+    },
+    executeSvgTyped(...args) {
+      assert.deepEqual(args.slice(0, -1), expected);
+      assert.ok(args.at(-1) instanceof AbortSignal);
+      return svg;
+    },
+    executeSvgBufferTypedSync(...args) {
+      assert.deepEqual(args, expected);
+      return Buffer.from(svg);
+    },
+  }, "test native candidate", { forwardsAbortSignal: true });
+  const engine = await createNodeEngine({}, { loadTransport: async () => transport });
+  context.after(() => engine.dispose());
+  const rejectJson = () => assert.fail("typed SVG called JSON");
+  const stringify = context.mock.method(JSON, "stringify", rejectJson);
+  const parse = context.mock.method(JSON, "parse", rejectJson);
+  try {
+    assert.equal(engine.renderSvgSync(source, options), svg);
+    assert.deepEqual(engine.renderSvgBufferSync(source, options), Buffer.from(svg));
+    const controller = new AbortController();
+    assert.equal(await engine.renderSvg(source, { ...options, signal: controller.signal }), svg);
+    assert.deepEqual(getEventListeners(controller.signal, "abort"), []);
+    const nearLimit = "\0".repeat(Math.ceil(NODE_TRANSPORT_FIELD_LIMITS.options_json_utf8_bytes / 6));
+    assert.throws(
+      () => engine.renderSvgSync(source, { diagramId: nearLimit }),
+      { code: "MERMAN_INVALID_TRANSPORT", message: /diagramId exceeds.*wire limit/ },
+    );
+  } finally {
+    stringify.mock.restore();
+    parse.mock.restore();
+  }
 });

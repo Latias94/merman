@@ -1,9 +1,12 @@
-use merman_bindings_core::{BindingEngine, BindingError, OperationControl};
+use merman_bindings_core::{
+    BindingEngine, BindingEngineServices, BindingError, BindingPreparedSource, DirectSvgRequest,
+    LayoutBackendOption, OperationControl, SvgOutputProfileOption,
+};
 use napi::{
     Env, JsString, JsValue, Property, Status, Task, ValueType,
     bindgen_prelude::{
-        Either, FnArgs, FromNapiValue, Function, FunctionRef, JsObjectValue, Object, PromiseRaw,
-        ToNapiValue, TypeName, Unknown, ValidateNapiValue,
+        Array, Buffer, Either, FnArgs, FromNapiValue, Function, FunctionRef, JsObjectValue, Object,
+        PromiseRaw, ToNapiValue, TypeName, Unknown, ValidateNapiValue,
     },
 };
 use napi_derive::napi;
@@ -18,6 +21,7 @@ static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[napi(js_name = "NativeEngine")]
 pub struct NativeEngine {
     engine: Option<Arc<BindingEngine>>,
+    services: Option<BindingEngineServices>,
 }
 
 #[napi(object, object_from_js = false)]
@@ -29,8 +33,9 @@ pub struct SvgOperationFailure {
 impl NativeEngine {
     fn from_wire_options(options_json: &str, icon_packs_json: Option<&str>) -> napi::Result<Self> {
         wire::create_engine_with_icon_packs(options_json, icon_packs_json)
-            .map(|engine| Self {
+            .map(|(engine, services)| Self {
                 engine: Some(Arc::new(engine)),
+                services: Some(services),
             })
             .map_err(napi_binding_error)
     }
@@ -291,9 +296,332 @@ impl NativeEngine {
         ))
     }
 
+    #[napi(js_name = "executeSvgTypedSync")]
+    pub fn execute_svg_typed_sync(
+        &self,
+        source: JsString<'_>,
+        diagram_id: Option<JsString<'_>>,
+        timeout_ms: Option<f64>,
+        layout: Option<JsString<'_>>,
+        profile: Option<JsString<'_>>,
+    ) -> napi::Result<SvgResult<String>> {
+        let engine = self.engine()?;
+        let timeout_ms = read_typed_timeout(timeout_ms)?;
+        let input = TypedSvgInput::read(source, diagram_id, timeout_ms, layout, profile)?;
+        Ok(svg_result(input.render(
+            engine,
+            wire::admitted_operation_control(timeout_ms),
+        )))
+    }
+
+    #[napi(js_name = "executeSvgTyped")]
+    #[allow(clippy::too_many_arguments)]
+    pub fn execute_svg_typed(
+        &self,
+        env: Env,
+        source: JsString<'_>,
+        diagram_id: Option<JsString<'_>>,
+        timeout_ms: Option<f64>,
+        layout: Option<JsString<'_>>,
+        profile: Option<JsString<'_>>,
+        signal: Option<Object<'_>>,
+    ) -> napi::Result<PromiseRaw<'_, SvgResult<String>>> {
+        self.engine()?;
+        let timeout_ms = read_typed_timeout(timeout_ms)?;
+        let input = TypedSvgInput::read(source, diagram_id, timeout_ms, layout, profile)?;
+        let task = self.admit_task(
+            &env,
+            signal,
+            timeout_ms,
+            move |engine: &BindingEngine, control| svg_result(input.render(engine, control)),
+        )?;
+        spawn_task(&env, task)
+    }
+
+    #[napi(js_name = "executeSvgBufferTypedSync")]
+    pub fn execute_svg_buffer_typed_sync(
+        &self,
+        source: JsString<'_>,
+        diagram_id: Option<JsString<'_>>,
+        timeout_ms: Option<f64>,
+        layout: Option<JsString<'_>>,
+        profile: Option<JsString<'_>>,
+    ) -> napi::Result<SvgResult<Buffer>> {
+        let engine = self.engine()?;
+        let timeout_ms = read_typed_timeout(timeout_ms)?;
+        let input = TypedSvgInput::read(source, diagram_id, timeout_ms, layout, profile)?;
+        Ok(svg_buffer(input.render(
+            engine,
+            wire::admitted_operation_control(timeout_ms),
+        )))
+    }
+
+    #[napi(js_name = "executeSvgBufferSync")]
+    pub fn execute_svg_buffer_sync(
+        &self,
+        source: JsString<'_>,
+        options_json: Option<JsString<'_>>,
+        timeout_ms: Option<u32>,
+    ) -> napi::Result<SvgResult<Buffer>> {
+        let engine = self.engine()?;
+        let (source, options_json) = read_svg_input(source, options_json)?;
+        Ok(svg_buffer(wire::execute_svg_with_admitted_control(
+            engine,
+            &source,
+            wire::DirectSvgOptions::Json(options_json.as_deref()),
+            wire::admitted_operation_control(timeout_ms),
+            timeout_ms,
+        )))
+    }
+
+    #[napi(js_name = "warmupEngine")]
+    pub fn warmup_engine(&self) -> napi::Result<()> {
+        wire::warmup(self.engine()?).map_err(napi_binding_error)
+    }
+
+    #[napi(js_name = "prepareSource")]
+    pub fn prepare_source(&self, source: JsString<'_>) -> napi::Result<NativePreparedSource> {
+        let engine = self.engine()?;
+        let source = read_svg_source(source)?;
+        let prepared = wire::prepare_source(engine, &source).map_err(napi_binding_error)?;
+        let services = self
+            .services
+            .as_ref()
+            .expect("open engine services")
+            .clone();
+        Ok(NativePreparedSource {
+            prepared: Some((prepared, services)),
+        })
+    }
+
+    #[napi(js_name = "executeBatchSync")]
+    pub fn execute_batch_sync(&self, requests: Array<'_>) -> napi::Result<BatchResult> {
+        let engine = self.engine()?;
+        let requests = read_batch_requests(requests)?;
+        Ok(batch_result(engine, &requests, OperationControl::new()))
+    }
+
+    #[napi(js_name = "executeBatch")]
+    pub fn execute_batch(
+        &self,
+        env: Env,
+        requests: Array<'_>,
+        signal: Option<Object<'_>>,
+    ) -> napi::Result<PromiseRaw<'_, BatchResult>> {
+        self.engine()?;
+        let requests = read_batch_requests(requests)?;
+        let task = self.admit_task(
+            &env,
+            signal,
+            None,
+            move |engine: &BindingEngine, control| batch_result(engine, &requests, control),
+        )?;
+        spawn_task(&env, task)
+    }
+
     #[napi]
     pub fn dispose(&mut self) {
         self.engine.take();
+        self.services.take();
+    }
+}
+
+type SvgResult<T> = Either<T, SvgOperationFailure>;
+type BatchResult = SvgResult<Vec<SvgResult<String>>>;
+
+fn svg_result<T>(result: Result<T, BindingError>) -> SvgResult<T> {
+    match result {
+        Ok(data) => Either::A(data),
+        Err(error) => Either::B(SvgOperationFailure {
+            error_json: wire::error_envelope(&error),
+        }),
+    }
+}
+
+fn svg_buffer(result: Result<String, BindingError>) -> SvgResult<Buffer> {
+    svg_result(result.map(|svg| Buffer::from(svg.into_bytes())))
+}
+
+fn batch_result(
+    engine: &BindingEngine,
+    requests: &[String],
+    control: OperationControl,
+) -> BatchResult {
+    svg_result(
+        wire::execute_batch(engine, requests, control)
+            .map(|items| items.into_iter().map(svg_result).collect()),
+    )
+}
+
+fn read_batch_requests(requests: Array<'_>) -> napi::Result<Vec<String>> {
+    wire::validate_batch_count(requests.len() as usize).map_err(napi_binding_error)?;
+    let mut input_bytes = 0;
+    let mut admitted = Vec::with_capacity(requests.len() as usize);
+    for index in 0..requests.len() {
+        let request = requests
+            .get::<JsString<'_>>(index)?
+            .expect("index is within the batch");
+        let remaining = wire::batch_input_limit() - input_bytes;
+        let request = match read_bounded_js_string(request, remaining)? {
+            Ok(request) => request,
+            Err(BoundedStringRejection::LimitExceeded { bytes, .. }) => {
+                return Err(napi_binding_error(
+                    wire::add_batch_input_bytes(&mut input_bytes, bytes).unwrap_err(),
+                ));
+            }
+            Err(rejection) => {
+                return Err(napi_binding_error(map_field_options_rejection(
+                    "SVG batch request",
+                    rejection,
+                )));
+            }
+        };
+        input_bytes += request.len();
+        admitted.push(request);
+    }
+    Ok(admitted)
+}
+
+struct TypedSvgInput {
+    source: String,
+    diagram_id: Option<String>,
+    timeout_ms: Option<u32>,
+    layout: Option<LayoutBackendOption>,
+    profile: Option<SvgOutputProfileOption>,
+}
+
+impl TypedSvgInput {
+    fn read(
+        source: JsString<'_>,
+        diagram_id: Option<JsString<'_>>,
+        timeout_ms: Option<u32>,
+        layout: Option<JsString<'_>>,
+        profile: Option<JsString<'_>>,
+    ) -> napi::Result<Self> {
+        let source = read_svg_source(source)?;
+        let (_, options_limit) = wire::direct_svg_field_limits();
+        let diagram_id = diagram_id
+            .map(|value| read_svg_text(value, "operation request diagramId", options_limit))
+            .transpose()?;
+        let layout = read_svg_enum(layout, "layout.backend", |value| match value {
+            "dagre" => Some(LayoutBackendOption::Dagre),
+            "elk" => Some(LayoutBackendOption::Elk),
+            "cose-bilkent" | "cytoscape" => Some(LayoutBackendOption::Cytoscape),
+            "shoal" => Some(LayoutBackendOption::Shoal),
+            "grid" => Some(LayoutBackendOption::Grid),
+            "layered" => Some(LayoutBackendOption::Layered),
+            _ => None,
+        })?;
+        let profile = read_svg_enum(profile, "svg.profile", |value| match value {
+            "parity" => Some(SvgOutputProfileOption::Parity),
+            "compact" => Some(SvgOutputProfileOption::Compact),
+            _ => None,
+        })?;
+        Ok(Self {
+            source,
+            diagram_id,
+            timeout_ms,
+            layout,
+            profile,
+        })
+    }
+
+    fn render(
+        &self,
+        engine: &BindingEngine,
+        control: OperationControl,
+    ) -> Result<String, BindingError> {
+        wire::execute_svg_typed(
+            engine,
+            &self.source,
+            DirectSvgRequest {
+                diagram_id: self.diagram_id.as_deref(),
+                timeout_ms: self.timeout_ms.map(u64::from),
+                layout: self.layout,
+                output_profile: self.profile,
+            },
+            control,
+        )
+    }
+}
+
+fn read_svg_enum<T>(
+    value: Option<JsString<'_>>,
+    field: &str,
+    parse: impl FnOnce(&str) -> Option<T>,
+) -> napi::Result<Option<T>> {
+    value
+        .map(|value| {
+            let value = read_svg_text(value, field, "cose-bilkent".len())?;
+            parse(&value).ok_or_else(|| {
+                napi_binding_error(wire::caller_options_error(format!("invalid {field}")))
+            })
+        })
+        .transpose()
+}
+
+fn read_typed_timeout(timeout: Option<f64>) -> napi::Result<Option<u32>> {
+    timeout
+        .map(|value| {
+            if (0.0..=f64::from(u32::MAX)).contains(&value) && value.fract() == 0.0 {
+                Ok(value as u32)
+            } else {
+                Err(napi_binding_error(wire::caller_options_error(
+                    "timeoutMs must be an integer from 0 through 4294967295".to_owned(),
+                )))
+            }
+        })
+        .transpose()
+}
+
+#[napi]
+pub struct NativePreparedSource {
+    prepared: Option<(BindingPreparedSource, BindingEngineServices)>,
+}
+
+impl NativePreparedSource {
+    fn render(
+        &self,
+        options_json: Option<JsString<'_>>,
+        timeout_ms: Option<u32>,
+    ) -> napi::Result<Result<String, BindingError>> {
+        let (prepared, services) = self
+            .prepared
+            .as_ref()
+            .ok_or_else(|| napi_binding_error(wire::disposed_error()))?;
+        let options_json = read_svg_options(options_json)?;
+        Ok(wire::render_prepared_svg(
+            prepared,
+            services,
+            options_json.as_deref(),
+            timeout_ms,
+        ))
+    }
+}
+
+#[napi]
+impl NativePreparedSource {
+    #[napi(js_name = "renderSvgSync")]
+    pub fn render_svg_sync(
+        &self,
+        options_json: Option<JsString<'_>>,
+        timeout_ms: Option<u32>,
+    ) -> napi::Result<SvgResult<String>> {
+        Ok(svg_result(self.render(options_json, timeout_ms)?))
+    }
+
+    #[napi(js_name = "renderSvgBufferSync")]
+    pub fn render_svg_buffer_sync(
+        &self,
+        options_json: Option<JsString<'_>>,
+        timeout_ms: Option<u32>,
+    ) -> napi::Result<SvgResult<Buffer>> {
+        Ok(svg_buffer(self.render(options_json, timeout_ms)?))
+    }
+
+    #[napi]
+    pub fn dispose(&mut self) {
+        self.prepared.take();
     }
 }
 
@@ -629,12 +957,22 @@ fn read_svg_input(
     source: JsString<'_>,
     options_json: Option<JsString<'_>>,
 ) -> napi::Result<(String, Option<String>)> {
-    let (source_limit, options_limit) = wire::direct_svg_field_limits();
-    let source = read_svg_text(source, "operation request source", source_limit)?;
-    let options_json = options_json
+    Ok((read_svg_source(source)?, read_svg_options(options_json)?))
+}
+
+fn read_svg_source(source: JsString<'_>) -> napi::Result<String> {
+    read_svg_text(
+        source,
+        "operation request source",
+        wire::direct_svg_field_limits().0,
+    )
+}
+
+fn read_svg_options(options_json: Option<JsString<'_>>) -> napi::Result<Option<String>> {
+    let (_, options_limit) = wire::direct_svg_field_limits();
+    options_json
         .map(|value| read_svg_text(value, "operation request options_json", options_limit))
-        .transpose()?;
-    Ok((source, options_json))
+        .transpose()
 }
 
 fn read_svg_id_input(
@@ -720,6 +1058,87 @@ mod tests {
     #[cfg(feature = "diagram-flowchart")]
     use napi::Task;
     use std::sync::Arc;
+
+    #[cfg(all(
+        feature = "diagram-flowchart",
+        feature = "native-compact",
+        feature = "layout-shoal"
+    ))]
+    #[test]
+    fn typed_svg_matches_v4_and_buffers_preserve_utf8_bytes() {
+        use super::{
+            Either, LayoutBackendOption, OperationControl, SvgOutputProfileOption, TypedSvgInput,
+        };
+        let engine = wire::create_engine("{}").unwrap();
+        let source = "---\nconfig:\n  look: classic\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n    curve: linear\n---\nflowchart LR\nA[你好] --> B";
+        let render = |profile, profile_id| {
+            let input = TypedSvgInput {
+                source: source.to_owned(),
+                diagram_id: Some("preview".into()),
+                timeout_ms: None,
+                layout: Some(LayoutBackendOption::Shoal),
+                profile: Some(profile),
+            };
+            let svg = input.render(&engine, OperationControl::new()).unwrap();
+            let v4 = serde_json::json!({
+                "version": 4, "svg": { "diagram_id": "preview", "profile": profile_id },
+                "layout": { "backend": "shoal" }
+            })
+            .to_string();
+            let legacy = wire::execute_svg_with_admitted_control(
+                &engine,
+                source,
+                wire::DirectSvgOptions::Json(Some(&v4)),
+                OperationControl::new(),
+                None,
+            )
+            .unwrap();
+            assert_eq!(svg, legacy);
+            let Either::A(buffer) =
+                super::svg_buffer(input.render(&engine, OperationControl::new()))
+            else {
+                panic!("expected an SVG buffer");
+            };
+            assert_eq!(buffer.as_ref(), svg.as_bytes());
+            svg
+        };
+        let parity = render(SvgOutputProfileOption::Parity, "parity");
+        let compact = render(SvgOutputProfileOption::Compact, "compact");
+        assert!(compact.contains("你好"));
+        assert!(compact.len() < parity.len());
+    }
+
+    #[cfg(all(feature = "diagram-gantt", feature = "native-compact"))]
+    #[test]
+    fn typed_compact_rejects_unsupported_families_without_falling_back() {
+        use super::{DirectSvgRequest, OperationControl, SvgOutputProfileOption};
+        let engine = wire::create_engine("{}").unwrap();
+        let source = "gantt\ndateFormat YYYY-MM-DD\nsection Work\nFirst :a, 2026-01-01, 1d";
+        assert!(
+            wire::execute_svg_typed(
+                &engine,
+                source,
+                DirectSvgRequest::default(),
+                OperationControl::new()
+            )
+            .is_ok()
+        );
+        let error = wire::execute_svg_typed(
+            &engine,
+            source,
+            DirectSvgRequest {
+                output_profile: Some(SvgOutputProfileOption::Compact),
+                ..Default::default()
+            },
+            OperationControl::new(),
+        )
+        .unwrap_err();
+        assert_eq!(error.status(), BindingStatus::UnsupportedOperation);
+        assert_eq!(
+            error.diagnostic_details().unwrap().code,
+            "merman.render.unsupported_svg_output_profile"
+        );
+    }
 
     #[test]
     fn async_tasks_share_the_retained_engine_until_their_final_release() {

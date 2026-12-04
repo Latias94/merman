@@ -6,6 +6,9 @@ export type MermanResourceProfile =
   | "trusted-native"
   | "unbounded-for-trusted-input";
 
+export type MermanSvgProfile = "parity" | "compact";
+export type MermanLayoutBackend = "dagre" | "elk" | "cose-bilkent" | "cytoscape" | "shoal" | "grid" | "layered";
+
 export interface MermanBindingOptions {
   version?: 4;
   runtime_policy?: "deterministic";
@@ -35,6 +38,8 @@ export interface MermanBindingOptions {
   };
   /** Layout viewport, responsive adaptation, and incremental Shoal frame options. */
   layout?: {
+    /** Site layout default. Mermaid source configuration can still select the effective backend. */
+    backend?: MermanLayoutBackend;
     /**
      * Explicit width-fitting adaptation for Kanban and Shoal-backed families
      * (`flowchart`, `agentflow`, `swimlane`, `class`, `state`, `er`, `requirement`,
@@ -65,6 +70,8 @@ export interface MermanBindingOptions {
   background?: string;
   svg?: {
     diagram_id?: string;
+    /** Defaults to parity. Compact requires native-compact support and an admitted diagram. */
+    profile?: MermanSvgProfile;
     /** Outline SVG text for font-independent display. Requires the native outlined-svg capability. */
     outlines?: boolean;
     pipeline?: "parity" | "static" | "readable" | "resvg-safe";
@@ -401,14 +408,16 @@ export interface CreateNodeEngineOptions {
   iconPacks?: readonly MermanIconPack[];
   concurrency?: number;
   maxQueue?: number;
+  /** Initialize the renderer and available layout defaults before the factory resolves. */
+  eagerInit?: boolean;
 }
 
 export interface RenderSvgOptions {
   /**
    * Cancels queued work immediately and requests cooperative cancellation after Rust work starts.
-   * A queued request rejects with AbortError; a started request rejects with MermanOperationError
-   * carrying canonical cancellation details once transport admission or a renderer checkpoint
-   * observes the request.
+   * A queued request rejects with AbortError. On N-API, admitted work rejects with a
+   * MermanOperationError if a Rust checkpoint observes cancellation. Node-WASM runs on the
+   * calling thread and cannot observe a JavaScript abort while executing.
    */
   signal?: AbortSignal | null;
   /**
@@ -418,13 +427,42 @@ export interface RenderSvgOptions {
   timeoutMs?: number;
   /** Request-local SVG ID. When supplying request options, set `svg.diagram_id` there. */
   diagramId?: string;
+  /** SVG producer override. Use `options.svg.profile` instead when passing v4 options. */
+  svg?: { profile?: MermanSvgProfile };
+  /** Site layout default override. Use `options.layout.backend` instead when passing v4 options. */
+  layout?: { backend?: MermanLayoutBackend };
   /** Per-request options merged over the engine baseline. Supply either `options` or `optionsJson`. */
   options?: MermanBindingOptions;
   /** Raw per-request Options JSON. Supply either `optionsJson` or `options`. */
   optionsJson?: string;
 }
 
-type DiagramOperationOptions = Omit<RenderSvgOptions, "diagramId"> & { diagramId?: never };
+type DiagramOperationOptions = Omit<RenderSvgOptions, "diagramId" | "svg" | "layout"> & { diagramId?: never };
+
+/** A Node Buffer. Uses a structural fallback when Node ambient types are not installed. */
+export type MermanSvgBuffer = typeof globalThis extends {
+  Buffer: { from(value: string): infer NodeBuffer };
+} ? NodeBuffer : Uint8Array & { toString(encoding?: string, start?: number, end?: number): string };
+
+/**
+ * Retains a parsed diagram and its output defaults independently of its parent engine.
+ * Source and parse-time settings, including `layout.backend`, are fixed at preparation.
+ */
+export interface MermanPreparedSource {
+  renderSvgSync(options?: Omit<RenderSvgOptions, "signal" | "layout">): string;
+  renderSvgBufferSync(options?: Omit<RenderSvgOptions, "signal" | "layout">): MermanSvgBuffer;
+  dispose(): void;
+  [Symbol.dispose](): void;
+}
+
+export interface MermanSvgBatchRequest {
+  source: string;
+  options?: Omit<RenderSvgOptions, "signal">;
+}
+
+export type MermanSvgBatchResult =
+  | { ok: true; svg: string }
+  | { ok: false; error: Error };
 
 export interface MermanOperationRequest {
   operationId: string;
@@ -585,17 +623,34 @@ export interface MermanQueueState {
   readonly state: "open" | "disposing" | "disposed";
 }
 
-/** Managed Node.js native rendering engine with bounded concurrency and cooperative cancellation. */
+/** Managed Node.js rendering engine with a bounded queue. */
 export declare class MermanEngine {
   private constructor();
   /** Snapshot of active, queued, and lifecycle state for this engine's worker queue. */
   readonly queueState: MermanQueueState;
   /** Immutable capability, output, registry, and resource catalog exposed by the loaded native addon. */
   readonly runtimeCatalog: MermanRuntimeCatalog;
-  /** Renders Mermaid source to SVG asynchronously on the engine worker pool. */
+  /** Renders Mermaid source to SVG through the engine queue. N-API uses a native worker. */
   renderSvg(source: string, options?: RenderSvgOptions): Promise<string>;
   /** Synchronous rendering is intended only for explicit SSG build paths. */
   renderSvgSync(source: string, options?: Omit<RenderSvgOptions, "signal">): string;
+  /** Returns UTF-8 bytes as a Node Buffer without decoding the result to a JS string on N-API. */
+  renderSvgBufferSync(source: string, options?: Omit<RenderSvgOptions, "signal">): MermanSvgBuffer;
+  /** Parses once for repeated synchronous output. Dispose the returned handle when finished. */
+  prepare(source: string): MermanPreparedSource;
+  /** Initializes cached SVG rendering and layout. Like other synchronous methods, requires an idle engine. */
+  warmup(): void;
+  /** Renders up to 64 requests in input order, with a 10 MiB aggregate wire input and 16 MiB SVG output budget. */
+  renderBatchSync(requests: readonly MermanSvgBatchRequest[]): MermanSvgBatchResult[];
+  /**
+   * Queues one batch. An abort before execution rejects with AbortError. On N-API, after
+   * admission, completed items remain available and interrupted items report MERMAN_CANCELLED.
+   * Node-WASM cannot observe cancellation while a synchronous WASM call is running.
+   */
+  renderBatch(
+    requests: readonly MermanSvgBatchRequest[],
+    options?: Pick<RenderSvgOptions, "signal">,
+  ): Promise<MermanSvgBatchResult[]>;
   /** Computes the SVG capability plan JSON asynchronously without rendering. */
   svgPlanJson(source: string, options?: DiagramOperationOptions): Promise<string>;
   /** Computes the SVG capability plan JSON synchronously. */

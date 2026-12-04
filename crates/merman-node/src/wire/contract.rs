@@ -416,16 +416,18 @@ fn cached_runtime_catalog() -> Result<&'static str, BindingError> {
 }
 
 fn runtime_catalog_wire_inner() -> Result<String, BindingError> {
-    let bytes = node_artifact_contract().runtime_catalog_json(NODE_TRANSPORT_API_VERSION)?;
-    let text = String::from_utf8(bytes).map_err(|error| {
-        BindingError::internal(format!("Node runtime catalog was not UTF-8: {error}"))
-    })?;
-    let catalog = deserialize_bounded_json::<Value>(
-        &text,
-        "runtime catalog",
-        node_wire_contract().documents.runtime_catalog,
-    )
-    .map_err(producer_error)?;
+    let mut catalog = node_artifact_contract().runtime_catalog(NODE_TRANSPORT_API_VERSION);
+    // Node receipts attest descriptor-owned capabilities. The SVG producer is an option of
+    // the existing SVG operation, not a feature-surface recipe entry.
+    catalog
+        .capabilities
+        .capability_ids
+        .retain(|id| *id != "native-compact");
+    let limits = node_wire_contract().documents.runtime_catalog;
+    let text =
+        serialize_bounded_json(&catalog, "runtime catalog", limits).map_err(producer_error)?;
+    let catalog = deserialize_bounded_json::<Value>(&text, "runtime catalog", limits)
+        .map_err(producer_error)?;
     validate_runtime_catalog(&catalog).map_err(producer_error)?;
     Ok(text)
 }
