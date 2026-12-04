@@ -478,7 +478,7 @@ export function probeCandidateRuntime(stage, recipe) {
       source: "---\nconfig:\n  layout: shoal\n---\nflowchart LR\nA --> B\nB --> A",
     };
     const shoal = parseWireResponse(engine.executeSync(JSON.stringify(shoalRequest)));
-    if (recipe.capabilities.includes("layout-shoal")) {
+    if (recipe.capabilityFeatures.includes("layout-shoal")) {
       if (
         shoal.ok !== true || shoal.result?.media_type !== "image/svg+xml" ||
         typeof shoal.result.data !== "string" ||

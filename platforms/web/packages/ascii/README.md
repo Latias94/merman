@@ -13,7 +13,7 @@ Published `0.10.0-alpha.2` retains Web transport API `9`. Version `0.10.0-alpha.
 ## Quick start
 
 ```sh
-npm install --save-exact @mermanjs/web-ascii@0.11.0
+npm install --save-exact @mermanjs/web-ascii@0.12.0
 ```
 
 ```ts

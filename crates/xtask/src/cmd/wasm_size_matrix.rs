@@ -945,6 +945,7 @@ mod tests {
                 "layout-cytoscape",
                 "layout-dagre",
                 "layout-elk",
+                "layout-shoal",
                 "math",
                 "svg"
             ]
@@ -1049,6 +1050,7 @@ mod tests {
                 "layout-cytoscape",
                 "layout-dagre",
                 "layout-elk",
+                "layout-shoal",
                 "math",
                 "svg"
             ]
@@ -1062,6 +1064,7 @@ mod tests {
             "layout-cytoscape",
             "layout-dagre",
             "layout-elk",
+            "layout-shoal",
             "math",
             "svg",
         ];
@@ -1082,6 +1085,7 @@ mod tests {
             "layout-cytoscape",
             "layout-dagre",
             "layout-elk",
+            "layout-shoal",
             "math",
             "svg",
         ];
@@ -1090,6 +1094,7 @@ mod tests {
             "layout-cytoscape",
             "layout-dagre",
             "layout-elk",
+            "layout-shoal",
             "math",
             "svg",
         ];

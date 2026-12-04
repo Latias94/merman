@@ -26,7 +26,7 @@ uses ABI `1`, Typst plugin uses ABI `4`, Web uses transport API `12`, Node uses 
 and CLI uses contract `9`. Build wrappers and runtime artifacts from the same revision.
 [Theme v2 guide](../rendering/custom-diagram-themes.md)
 
-Independently versioned prerequisites (`roughr-merman 0.12.6`, `tree-sitter-mermaid 0.3.5`, and
+Independently versioned prerequisites (`roughr-merman 0.12.7`, `tree-sitter-mermaid 0.3.6`, and
 Typst wrapper `@preview/merman`) follow their own release tracks; see the
 [dependency policy](../DEPENDENCY_POLICY.md) and [Publish Order](PUBLISH_ORDER.md).
 

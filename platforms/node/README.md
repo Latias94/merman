@@ -6,16 +6,16 @@
 Node.js 22+ and static-site builds. A small loader selects one exact-version native package for the
 current host; it has no browser-WASM fallback or postinstall downloader.
 
-The quick start uses the published `0.11.0` package with Node transport API `2`. [Host installation guide](../../docs/release/PREBUILT_PRODUCTS.md#published-versions) · [Node changelog](CHANGELOG.md) · [0.11.0 migration guide](../../docs/migrations/render-reuse-host-integration.md#refresh-wrappers-and-runtime-artifacts)
+The quick start uses `0.12.0` with Node transport API `3` and Options JSON schema `4`. [Host installation guide](../../docs/release/PREBUILT_PRODUCTS.md#published-versions) · [Node changelog](CHANGELOG.md) · [0.11.0 to 0.12.0 upgrade guide](../../docs/release/V0110_TO_V0120_UPGRADE_GUIDE.md)
 
 Application developers should start with the [`@mermanjs/node` package guide](packages/node/README.md).
 
 ## Quick start
 
-The nine-package group contains the loader, seven native platform packages, and explicit `@mermanjs/node-wasm` transport. Keep wrappers and native/WASM artifacts at the same exact version and source revision. The current source targets Mermaid `12.4.1` and uses Node transport API `3` and Options JSON schema `4`. ESM `import` supports Node.js 22.0+, and flagless CommonJS `require("@mermanjs/node")` requires Node.js 22.12+ (where `require(esm)` is enabled by default). [Options JSON](../../docs/bindings/OPTIONS_JSON.md) · [Mermaid 12.4 migration](../../docs/migrations/mermaid-12-4.md)
+The nine-package group contains the loader, seven native platform packages, and explicit `@mermanjs/node-wasm` transport. Keep wrappers and native/WASM artifacts at the same exact version and source revision. `0.12.0` targets Mermaid `12.4.1`, bundles `layout-shoal` out of the box, and uses Node transport API `3` and Options JSON schema `4`. ESM `import` supports Node.js 22.0+, and flagless CommonJS `require("@mermanjs/node")` requires Node.js 22.12+ (where `require(esm)` is enabled by default). [Options JSON](../../docs/bindings/OPTIONS_JSON.md) · [Mermaid 12.4 migration](../../docs/migrations/mermaid-12-4.md)
 
 ```sh
-npm install --save-exact @mermanjs/node@0.11.0
+npm install --save-exact @mermanjs/node@0.12.0
 ```
 
 ```js

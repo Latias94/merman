@@ -20,7 +20,7 @@ runtime.
 ## Quick start
 
 ```sh
-npm install --save-exact @mermanjs/web@0.11.0
+npm install --save-exact @mermanjs/web@0.12.0
 ```
 
 ```ts

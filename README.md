@@ -26,16 +26,16 @@ Rendered by Merman with Mermaid's default theme on a white canvas.
 
 ## Quick start
 
-The Rust example uses the current source checkout. Find releases and prebuilt downloads in the
+The examples below use `0.12.0`. For release selection and prebuilt downloads, start with the
 [host installation guide][host guide].
 
 ### Rust
 
-With Rust 1.95 or later, add a dependency on your Merman checkout in `Cargo.toml`.
+With Rust 1.95 or later, add Merman to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-merman = { path = "../merman/crates/merman" }
+merman = "0.12.0"
 ```
 
 Use this in a function that returns `Result`.
@@ -53,7 +53,7 @@ Choose formats and pipelines in the [Rust embedding guide] and [CLI guide].
 Install from Cargo and render a first diagram:
 
 ```sh
-cargo install merman-cli --version 0.11.0 --locked
+cargo install merman-cli --version 0.12.0 --locked
 printf 'flowchart LR\n  Source --> Merman --> SVG\n' | merman-cli render - --output diagram.svg
 ```
 
@@ -86,7 +86,7 @@ map.
 
 ## Optional themes
 
-Theme v2 (on `main`; published `0.11.0` uses Theme v1) offers 21 native presets and 31 appearances
+Theme v2 offers 21 native presets and 31 appearances
 across all 34 SVG diagram families, including Studio, Paper Cut, and Pop Art. Use
 `merman-cli theme list` to inspect presets and appearances, or export an editable JSON document
 with `merman-cli theme export studio -o studio.theme.json`. [Theme guide][theme guide]

@@ -1,13 +1,33 @@
 # Publish Order
 
 Status: maintained workspace publish order, with explicitly dated historical channel snapshots.
-Last updated: 2026-11-22 (Asia/Shanghai)
+Last updated: 2026-12-04 (Asia/Shanghai)
 
 Use the [versioned upgrade index](README.md#workspace-upgrades) for consumer migrations and [Releasing](RELEASING.md) for current publication and recovery procedures. Snapshot sections below preserve the versions and observations from their stated dates; they are not instructions to repeat those uploads.
 
 ## Version Decision
 
-The latest main-line workspace release is `0.11.0`. See the [host guide](PREBUILT_PRODUCTS.md#published-versions) for versions by channel and the dated records below for earlier publication evidence.
+The latest published main-line workspace release is `0.11.0`; stable `0.12.0` is prepared on `2026-12-04` (Asia/Shanghai). See the [host guide](PREBUILT_PRODUCTS.md#published-versions) for verified published versions by channel and the dated records below for preparation prerequisites and earlier publication evidence.
+
+## 0.12.0 preparation
+
+On 2026-12-04 (Asia/Shanghai), the maintainer selected stable `0.12.0` with intended tag date `2026-12-04`. Workspace manifests and locks are projected through `scripts/release-version.py` from `[workspace.package].version = "0.12.0"` with pinned `npm@12.2.2`, and the root changelog and five governed SDK changelogs are stamped `0.12.0 - 2026-12-04`. The candidate targets Mermaid `12.4.1`, Theme v2 (schema `2`), Options JSON schema `4`, CLI contract `9`, Web transport `12`, Node transport `3`, Native C / Flutter ABI `4`, UniFFI API `8`, Android JNI `2`, and ASCII output schema `4`. [0.11.0 to 0.12.0 upgrade guide](V0110_TO_V0120_UPGRADE_GUIDE.md)
+
+Carrying forward the previously published `0.11.0` delivery inventory:
+
+| Delivery surface | Planned `0.12.0` scope | Prerequisite / observed status (2026-12-04) |
+| --- | --- | --- |
+| Independent renderer forks (`merman-usvg 0.50.2`, `merman-resvg 0.50.0`, `merman-krilla 0.8.2`, `merman-krilla-svg 0.8.1`) | Selected prerequisite for `merman-export 0.12.0` | **Prepared; new crate names (HTTP 404 on crates.io).** Require initial maintainer-token bootstrap in dependency order (`merman-usvg` & `merman-krilla` -> `merman-resvg` -> `merman-krilla-svg`) and Trusted Publisher registration on `release-independent-crate.yml` before workspace crate publication. |
+| Independent `roughr-merman 0.12.7` | Selected prerequisite for `merman-render 0.12.0` | **Prepared.** Existing crate (`0.12.6` latest on crates.io); publish via `release-independent-crate.yml` OIDC before workspace crates. |
+| Independent `tree-sitter-mermaid 0.3.6` | Selected prerequisite for `merman-lsp 0.12.0` | **Prepared.** Existing crate/npm package (`0.3.5` latest on crates.io/npm); publish via `release-tree-sitter-mermaid.yml` (`tree-sitter-mermaid-v0.3.6`) before workspace crates. |
+| Cargo workspace (44 coupled crates at `0.12.0`) | Selected | **Prepared.** 26 existing crates already have Trusted Publishers on `release-crates.yml`; **18 new vertical-split crate names** (`merman-fs-tx`, `merman-layout-shoal`, `merman-ascii-core`, `merman-core-preprocess`, `merman-icon-fetch`, `merman-core-flow`, `merman-core-graph`, `merman-core-sequence`, `merman-core-structured`, `merman-ascii-graph`, `merman-ascii-sequence`, `merman-ascii-structured`, `merman-render-core`, `merman-render-charts`, `merman-render-flow`, `merman-render-graph`, `merman-render-sequence`, `merman-render-structured`) returned HTTP 404 on crates.io and require initial maintainer-token bootstrap in topological order plus Trusted Publisher registration before `release-crates.yml` OIDC publication. |
+| CLI and standalone LSP | Selected (`v0.12.0` tag -> `release.yml`) | **Prepared.** Pending immutable `release-preflight.yml` (`scope=release`) pass on final merged `main` SHA. |
+| Web npm (5 packages at `0.12.0` under `latest`) | Selected (`release-web.yml`) | **Prepared.** All 5 package names already exist on npm with `0.11.0`. |
+| Node npm (9 packages at `0.12.0` under `latest`) | Selected (`release-node.yml`) | **Prepared.** All 9 package names already exist on npm with `0.11.0`. |
+| Native C / WASI SDK (18 archives + 18 sidecars) | Selected (`release-sdk-publish.yml` reusing source-matched `release-preflight.yml` run) | **Prepared.** Pending source-matched preflight run and primary `v0.12.0` GitHub Release. |
+| Swift (`release-apple.yml`), Android (`release-android.yml`), Python / PyPI (`release-python.yml`) | Selected (manual dispatch with `publish=true` after primary Release exists) | **Prepared.** Pending primary `v0.12.0` Release. |
+| Flutter / pub.dev (`flutter-v0.12.0` tag -> `release-flutter.yml`) | Selected (push authentication tag after primary Release exists) | **Prepared.** Pending primary `v0.12.0` Release. |
+| Typst (`0.7.0`), VSIX, CLI container, Pages, external package managers | Separately scoped / deferred until workspace `v0.12.0` is available | Existing `0.11.0` / `0.6.0` channels remain the published references until updated. |
 
 ## 0.11.0 publication
 
