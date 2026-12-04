@@ -1,3 +1,5 @@
+#[cfg(any(test, all(feature = "system-fonts", not(target_family = "wasm"))))]
+use super::ExportError;
 #[cfg(any(
     all(
         feature = "system-fonts",
@@ -7,7 +9,7 @@
     test
 ))]
 use super::font_selection::FontSelectionPolicy;
-use super::{ExportError, OperationControl, Result, export_checkpoint};
+use super::{OperationControl, Result, export_checkpoint};
 #[cfg(any(all(feature = "system-fonts", not(target_family = "wasm")), test))]
 use merman_render::text::{FontCatalog, FontSource, FontSourcePolicy};
 use std::collections::{BTreeSet, HashSet};

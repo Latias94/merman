@@ -79,6 +79,18 @@ pub(crate) fn compact_family_unavailable() -> Error {
     }
 }
 
+/// Borrowed paint vocabulary for terminal exporters of admitted compact scenes.
+#[cfg(feature = "native-compact")]
+#[doc(hidden)]
+pub mod compact_paint {
+    pub use merman_render_core::number_format::canonicalize_number;
+    pub use merman_render_core::paint_scene::*;
+}
+
+#[cfg(feature = "native-compact")]
+#[doc(hidden)]
+pub type CompactExportCompletion<T> = FamilyRenderCompletion<(T, Vec<RenderCapability>)>;
+
 /// Stable identity for a built-in typed render family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum RenderFamilyKind {
@@ -2510,6 +2522,72 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
                 )
             },
         )
+    }
+
+    /// Projects terminal paint from the same artifact used for the legacy SVG fallback.
+    #[cfg(feature = "native-compact")]
+    #[doc(hidden)]
+    pub fn with_compact_export_scene<T>(
+        &self,
+        options: &SvgRenderOptions,
+        debug: &SvgDebugOptions,
+        visit: impl FnOnce(
+            &compact_paint::PaintScene<'_>,
+            compact_paint::SceneEdgeLayers<'_>,
+            &str,
+            &RenderSession,
+        ) -> Result<Option<T>>,
+    ) -> Result<Option<CompactExportCompletion<T>>> {
+        let session = self.context.session();
+        session.checkpoint(OperationPhase::Emit)?;
+        // Prepared math still requires the legacy terminal occurrence proof.
+        if !self.family.prepared_math_evidence().is_empty() {
+            return Ok(None);
+        }
+        let result = validate_svg_output_profile(
+            SvgOutputProfile::NativeCompact,
+            Some(self.family_id()),
+            None,
+        )
+        .and_then(|()| {
+            let options = crate::svg::normalize_svg_render_options(options, session)?;
+            crate::svg::with_native_compact_family_scene(
+                &self.family,
+                self.paint_metadata(),
+                self.context.execution(),
+                &options,
+                debug,
+                false,
+                |scene, layers, id| {
+                    visit(scene, layers, id.semantic_str(), session)
+                        .map(|output| output.map(|output| (output, scene.viewport.view_box.width)))
+                },
+            )
+        });
+        let (output, width) = match result {
+            Ok(Some(output)) => output,
+            Ok(None) | Err(Error::UnsupportedSvgOutputProfile { .. }) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let layout_adaptation = self.layout_adaptation().map(|observation| {
+            crate::LayoutAdaptationObservation::fit_width(
+                observation.requested_width(),
+                compact_paint::canonicalize_number(width),
+            )
+        });
+        let shoal_layout_frame = self
+            .graph_placement()
+            .and_then(|layout| layout.frame.clone());
+        Ok(Some(FamilyRenderCompletion {
+            layout_adaptation,
+            shoal_layout_frame,
+            output: (output, self.required_capabilities.clone()),
+            report: FamilyRenderReport {
+                family_id: self.family_id(),
+                session: session.report(),
+                output_mutated: false,
+            },
+        }))
     }
 
     pub fn render_svg(

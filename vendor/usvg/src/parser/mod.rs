@@ -8,7 +8,7 @@ mod clippath;
 pub(crate) mod converter;
 mod filter;
 mod image;
-mod marker;
+pub(crate) mod marker;
 mod mask;
 mod options;
 mod paint_server;

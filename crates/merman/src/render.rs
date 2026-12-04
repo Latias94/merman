@@ -39,7 +39,30 @@ mod ergonomic;
 #[cfg(feature = "svg")]
 mod evidence;
 #[cfg(feature = "svg")]
-mod target_admission;
+mod target_admission {
+    #[cfg(all(
+        feature = "native-compact",
+        any(
+            feature = "png",
+            feature = "jpeg",
+            feature = "pdf",
+            feature = "outlined-svg"
+        )
+    ))]
+    pub(super) fn compact_export_portability(
+        evidence: &RenderEvidence,
+    ) -> DocumentPortabilityReport {
+        // Compact export has a closed typed vocabulary. The scene seam excludes prepared math
+        // requiring an SVG occurrence receipt, and successful encoding validates native resources.
+        portability_report(
+            evidence,
+            None,
+            merman_render::svg::StandaloneSvgTerminalStatus::Compatible,
+        )
+    }
+
+    include!("render/target_admission/mod.rs");
+}
 
 #[cfg(feature = "jpeg")]
 pub use document::PreparedJpegExport;
@@ -787,7 +810,7 @@ pub struct SvgRequest {
     pub debug: SvgDebugOptions,
     /// Optional explicit SVG postprocessing pipeline (for example resvg-safe finalization).
     pub pipeline: Option<SvgPipeline>,
-    /// Selects the standalone SVG producer independently of any postprocessing pipeline.
+    /// Selects the standalone SVG producer or the preferred terminal export projection.
     pub output_profile: SvgOutputProfile,
 }
 
@@ -835,10 +858,11 @@ impl SvgRequest {
         self
     }
 
-    /// Selects the producer for standalone SVG. Layout-only targets do not emit SVG.
+    /// Selects the graphical output profile. Layout-only targets ignore this setting.
     ///
-    /// The native compact profile requires an enabled renderer for the diagram. It does not
-    /// fall back to Mermaid SVG when that renderer or a requested diagram construct is unsupported.
+    /// Standalone SVG requires the selected producer to support the diagram. Terminal PNG, JPEG,
+    /// PDF and outlined SVG requests prefer direct compact paint when the scene can be represented
+    /// by the native exporter, and use the parity SVG pipeline otherwise.
     pub fn with_output_profile(mut self, profile: SvgOutputProfile) -> Self {
         self.output_profile = profile;
         self
@@ -1983,21 +2007,13 @@ impl PresentationArtifact {
                 return Ok(());
             }
             RenderTarget::Document(request) => request,
-            #[cfg(feature = "png")]
-            RenderTarget::Png(request) => &request.svg,
-            #[cfg(feature = "jpeg")]
-            RenderTarget::Jpeg(request) => &request.svg,
-            #[cfg(feature = "pdf")]
-            RenderTarget::Pdf(request) => &request.svg,
-            #[cfg(feature = "outlined-svg")]
-            RenderTarget::OutlinedSvg(request) => &request.svg,
             _ => return Ok(()),
         };
         if request.output_profile == SvgOutputProfile::NativeCompact {
             crate::operation_runner::checkpoint(self.control(), OperationPhase::Export)?;
             return Err(merman_render::Error::UnsupportedSvgOutputProfile {
                 profile: request.output_profile,
-                reason: "the compact profile is available only for standalone SVG",
+                reason: "a retained document requires the parity SVG profile",
             }
             .into());
         }
@@ -2069,17 +2085,29 @@ impl PresentationArtifact {
                 render_presentation_ascii_target(self, request).map(RenderOutput::Ascii)
             }
             #[cfg(feature = "png")]
-            RenderTarget::Png(request) => render_png_target(self, request).map(RenderOutput::Png),
+            RenderTarget::Png(request) => render_encoded_target(
+                self,
+                request.svg,
+                document::EncodedTarget::Png(&request.options),
+            ),
             #[cfg(feature = "jpeg")]
-            RenderTarget::Jpeg(request) => {
-                render_jpeg_target(self, request).map(RenderOutput::Jpeg)
-            }
+            RenderTarget::Jpeg(request) => render_encoded_target(
+                self,
+                request.svg,
+                document::EncodedTarget::Jpeg(&request.options),
+            ),
             #[cfg(feature = "pdf")]
-            RenderTarget::Pdf(request) => render_pdf_target(self, request).map(RenderOutput::Pdf),
+            RenderTarget::Pdf(request) => render_encoded_target(
+                self,
+                request.svg,
+                document::EncodedTarget::Pdf(&request.options),
+            ),
             #[cfg(feature = "outlined-svg")]
-            RenderTarget::OutlinedSvg(request) => {
-                render_outlined_svg_target(self, request).map(RenderOutput::OutlinedSvg)
-            }
+            RenderTarget::OutlinedSvg(request) => render_encoded_target(
+                self,
+                request.svg,
+                document::EncodedTarget::OutlinedSvg(&request.options),
+            ),
         }
     }
 }
@@ -2377,6 +2405,35 @@ fn prepare_document_target(
     let theme_matte = mermaid_theme_matte(semantic.metadata(), &request.environment);
     let (rendered, operation, theme_outcome) =
         prepare_rendered_family_svg(semantic, &request, default_generation, true)?;
+    finish_document_target(
+        request,
+        rendered,
+        operation,
+        theme_outcome,
+        #[cfg(any(
+            feature = "png",
+            feature = "jpeg",
+            feature = "pdf",
+            feature = "outlined-svg"
+        ))]
+        theme_matte,
+    )
+}
+
+#[cfg(feature = "svg")]
+fn finish_document_target(
+    request: SvgRequest,
+    rendered: merman_render::family::RenderedFamilySvg,
+    operation: OperationExecution,
+    theme_outcome: ThemeOutcome,
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    ))]
+    theme_matte: Option<crate::theme::Color>,
+) -> Result<(RenderedDocument, OperationExecution), RenderError> {
     let required_capabilities = rendered.required_capabilities().to_vec();
     let pipeline = request
         .pipeline
@@ -2476,6 +2533,35 @@ fn prepare_rendered_family_svg(
     ),
     RenderError,
 > {
+    with_prepared_family(
+        semantic,
+        request,
+        include_theme_outcome,
+        |artifact, _operation, _| {
+            artifact
+                .render_svg_for_target(
+                    &request.options,
+                    &request.debug,
+                    request.pipeline.as_ref(),
+                    default_generation,
+                    request.output_profile,
+                )
+                .map_err(RenderError::from)
+        },
+    )
+}
+
+#[cfg(feature = "svg")]
+fn with_prepared_family<T>(
+    semantic: PresentationArtifact,
+    request: &SvgRequest,
+    include_theme_outcome: bool,
+    visit: impl FnOnce(
+        merman_render::family::FamilyRenderArtifact<'_>,
+        &OperationExecution,
+        &ThemeOutcome,
+    ) -> Result<T, RenderError>,
+) -> Result<(T, OperationExecution, ThemeOutcome), RenderError> {
     let (parsed, operation) = semantic.into_parts();
     let session = request.environment.begin_session_in_context(
         parsed.metadata(),
@@ -2519,15 +2605,7 @@ fn prepare_rendered_family_svg(
         .map_err(RenderError::from);
     #[cfg(feature = "native-fonts")]
     request.environment.check_native_font_discovery()?;
-    let rendered = artifact?
-        .render_svg_for_target(
-            &request.options,
-            &request.debug,
-            request.pipeline.as_ref(),
-            default_generation,
-            request.output_profile,
-        )
-        .map_err(RenderError::from);
+    let rendered = visit(artifact?, &operation, &theme_outcome);
     #[cfg(feature = "native-fonts")]
     request.environment.check_native_font_discovery()?;
     Ok((rendered?, operation, theme_outcome))
@@ -2643,71 +2721,61 @@ fn render_presentation_ascii_target(
     .map(|(output, _)| Some(output))
 }
 
-#[cfg(feature = "png")]
-fn render_png_target(
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
+fn render_encoded_target(
     semantic: PresentationArtifact,
-    mut request: PngRequest,
-) -> Result<Option<RasterOutput>, RenderError> {
-    request.svg.layout = request.svg.layout.with_shoal_frame_capture(false);
-    request
-        .svg
-        .environment
-        .set_export_backdrop(request.options.matte.as_deref(), None);
+    mut request: SvgRequest,
+    target: document::EncodedTarget<'_>,
+) -> Result<RenderOutput, RenderError> {
+    #[cfg(feature = "native-fonts")]
+    request.environment.check_native_fonts()?;
+    target.configure(&mut request);
+    let matte = mermaid_theme_matte(semantic.metadata(), &request.environment);
+    #[cfg(feature = "native-compact")]
+    let try_direct = request.output_profile == SvgOutputProfile::NativeCompact;
+    // Terminal fallback uses the regular static parity draft and its original pipeline.
+    request.output_profile = SvgOutputProfile::MermaidV12Parity;
+    #[cfg(feature = "native-compact")]
+    type Direct = document::CompletedPaint;
+    #[cfg(not(feature = "native-compact"))]
+    type Direct = std::convert::Infallible;
+    let (outcome, operation, theme_outcome) =
+        with_prepared_family(semantic, &request, true, |artifact, _operation, _theme| {
+            #[cfg(feature = "native-compact")]
+            if try_direct {
+                let matte = matte.filter(|_| _theme.mode == crate::theme::ThemeMode::MermaidParity);
+                if let Some(completion) =
+                    target.try_direct(&artifact, &request, &_operation.control, matte)?
+                {
+                    return Ok(Ok(completion));
+                }
+            }
+            artifact
+                .render_svg_for_target(
+                    &request.options,
+                    &request.debug,
+                    request.pipeline.as_ref(),
+                    crate::svg::SvgGeneration::Static,
+                    SvgOutputProfile::MermaidV12Parity,
+                )
+                .map(Err::<Direct, _>)
+                .map_err(RenderError::from)
+        })?;
+    let rendered = match outcome {
+        #[cfg(feature = "native-compact")]
+        Ok(completion) => return completion.finish(&request.environment, theme_outcome),
+        #[cfg(not(feature = "native-compact"))]
+        Ok(never) => match never {},
+        Err(rendered) => rendered,
+    };
     let (document, operation) =
-        prepare_document_target(semantic, request.svg, crate::svg::SvgGeneration::Static)?;
-    document
-        .export_png(&request.options, operation.control)
-        .map(Some)
-}
-
-#[cfg(feature = "jpeg")]
-fn render_jpeg_target(
-    semantic: PresentationArtifact,
-    mut request: JpegRequest,
-) -> Result<Option<RasterOutput>, RenderError> {
-    request.svg.layout = request.svg.layout.with_shoal_frame_capture(false);
-    request.svg.environment.set_export_backdrop(
-        request.options.matte.as_deref(),
-        Some(merman_export::RasterOptions::DEFAULT_JPEG_MATTE),
-    );
-    let (document, operation) =
-        prepare_document_target(semantic, request.svg, crate::svg::SvgGeneration::Static)?;
-    document
-        .export_jpeg(&request.options, operation.control)
-        .map(Some)
-}
-
-#[cfg(feature = "pdf")]
-fn render_pdf_target(
-    semantic: PresentationArtifact,
-    mut request: PdfRequest,
-) -> Result<Option<PdfOutput>, RenderError> {
-    request.svg.layout = request.svg.layout.with_shoal_frame_capture(false);
-    request
-        .svg
-        .environment
-        .set_export_backdrop(request.options.page_paint.as_deref(), None);
-    let (document, operation) =
-        prepare_document_target(semantic, request.svg, crate::svg::SvgGeneration::Static)?;
-    document
-        .export_pdf(&request.options, operation.control)
-        .map(Some)
-}
-
-#[cfg(feature = "outlined-svg")]
-fn render_outlined_svg_target(
-    semantic: PresentationArtifact,
-    mut request: OutlinedSvgRequest,
-) -> Result<Option<OutlinedSvgOutput>, RenderError> {
-    request
-        .svg
-        .environment
-        .set_export_backdrop(request.options.matte.as_deref(), None);
-    let (document, operation) =
-        prepare_document_target(semantic, request.svg, crate::svg::SvgGeneration::Static)?;
-    document
-        .export_outlined_svg(&request.options, operation.control)
-        .map(Some)
+        finish_document_target(request, rendered, operation, theme_outcome, matte)?;
+    target.export(&document, operation.control)
 }
 
 #[cfg(all(test, feature = "svg"))]

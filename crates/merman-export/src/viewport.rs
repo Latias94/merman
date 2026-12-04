@@ -106,7 +106,7 @@ pub(super) struct RootSvgMetadata {
     pub(super) has_view_box: bool,
     pub(super) has_explicit_size: bool,
     pub(super) root_id: Option<String>,
-    max_width_px: Option<f32>,
+    pub(super) max_width_px: Option<f32>,
 }
 
 pub(super) fn parse_root_svg_metadata(

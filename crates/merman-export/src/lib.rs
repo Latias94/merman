@@ -126,6 +126,39 @@ mod conversion;
     feature = "pdf",
     feature = "outlined-svg"
 ))]
+mod direct;
+#[cfg(all(
+    test,
+    feature = "png",
+    feature = "pdf",
+    feature = "outlined-svg",
+    feature = "native-fonts"
+))]
+#[path = "tests/direct_export.rs"]
+mod direct_export_tests;
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
+pub use direct::{DirectPaintScene, ExportTreeSource};
+#[cfg(feature = "outlined-svg")]
+#[doc(hidden)]
+pub use outlined_svg::prepare_direct_outlined_svg_controlled;
+#[cfg(feature = "pdf")]
+#[doc(hidden)]
+pub use pdf::prepare_direct_pdf_controlled;
+#[cfg(any(feature = "png", feature = "jpeg"))]
+#[doc(hidden)]
+pub use raster::prepare_direct_raster_controlled;
+
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 pub use conversion::{EmbeddedDataPlan, plan_embedded_data_controlled};
 #[cfg(any(
     feature = "png",
@@ -626,7 +659,10 @@ type ExportFontLoader<'a> = Box<
     feature = "outlined-svg"
 ))]
 enum SvgExportFonts<'a> {
-    Retained(&'a ResvgCompatibleSvg),
+    Retained(
+        &'a merman_render::text::FontCatalog,
+        &'a merman_render::text::FontSourcePolicy,
+    ),
     #[cfg(feature = "native-fonts")]
     Context(&'a NativeFontContext),
     #[cfg(feature = "native-fonts")]
@@ -660,7 +696,18 @@ impl<'a> SvgExportFonts<'a> {
         if let Some(context) = context {
             return Self::Context(context);
         }
-        Self::Retained(svg)
+        Self::Retained(svg.font_catalog(), svg.font_source_policy())
+    }
+
+    fn from_direct(
+        scene: &'a DirectPaintScene<'_>,
+        #[cfg(feature = "native-fonts")] context: Option<&'a NativeFontContext>,
+    ) -> Self {
+        #[cfg(feature = "native-fonts")]
+        if let Some(context) = context {
+            return Self::Context(context);
+        }
+        Self::Retained(scene.font_catalog, scene.font_source_policy)
     }
 
     fn configure(
@@ -671,8 +718,8 @@ impl<'a> SvgExportFonts<'a> {
     ) -> Result<ConfiguredExportFonts> {
         export_checkpoint(control)?;
         let plan = match self {
-            Self::Retained(svg) if needs_fonts => {
-                return ConfiguredExportFonts::from_retained(svg, options, control);
+            Self::Retained(catalog, policy) if needs_fonts => {
+                return ConfiguredExportFonts::from_retained(catalog, policy, options, control);
             }
             #[cfg(feature = "native-fonts")]
             Self::Context(context) => {
@@ -696,7 +743,7 @@ impl<'a> SvgExportFonts<'a> {
                 None if needs_fonts => return Err(ExportError::FontSourceUnavailable),
                 None => ExportFontPlanSeed::fontless(options),
             },
-            Self::Retained(_) => ExportFontPlanSeed::fontless(options),
+            Self::Retained(..) => ExportFontPlanSeed::fontless(options),
         };
         Ok(ConfiguredExportFonts {
             plan,
@@ -714,13 +761,14 @@ impl<'a> SvgExportFonts<'a> {
 ))]
 impl ConfiguredExportFonts {
     fn from_retained(
-        svg: &ResvgCompatibleSvg,
+        catalog: &merman_render::text::FontCatalog,
+        policy: &merman_render::text::FontSourcePolicy,
         options: &mut usvg::Options<'_>,
         control: &OperationControl,
     ) -> Result<Self> {
         #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
         {
-            font_environment::require_system_fonts(svg.font_catalog(), svg.font_source_policy())?;
+            font_environment::require_system_fonts(catalog, policy)?;
             #[cfg(feature = "native-fonts")]
             {
                 let context = font_environment::retained_system_context(control)?;
@@ -734,7 +782,7 @@ impl ConfiguredExportFonts {
         }
         #[cfg(not(all(feature = "system-fonts", not(target_family = "wasm"))))]
         {
-            let _ = (svg, options, control);
+            let _ = (catalog, policy, options, control);
             Err(ExportError::FontSourceUnavailable)
         }
     }
@@ -829,6 +877,21 @@ fn parse_svg_tree(
             .ok_or_else(|| ExportError::svg_parse("font setup did not complete"))?
             .configure(false, &mut options, control)?,
     };
+    finish_export_tree(tree, configured, conversion_limits, control)
+}
+
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
+fn finish_export_tree(
+    tree: usvg::Tree,
+    configured: ConfiguredExportFonts,
+    conversion_limits: SvgConversionLimits,
+    control: &OperationControl,
+) -> Result<ParsedExportSvg> {
     let conversion_plan = conversion::plan_svg_conversion(&tree, conversion_limits, control)?;
     let font_plan = configured.plan.finish_with_tree(&tree, control)?;
     #[cfg(feature = "native-fonts")]

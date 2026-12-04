@@ -2,21 +2,20 @@
 
 use std::fmt::Write as _;
 
+use crate::direct::{ExportInput, PaintCallback};
+use crate::{DirectPaintScene, ExportTreeSource};
 use merman_model::OperationControl;
-use merman_render::svg::{ResvgCompatibleSvg, extract_svg_root_metadata};
+use merman_render::svg::ResvgCompatibleSvg;
 
-use crate::conversion::{
-    plan_embedded_data_resource_bytes, plan_embedded_images, validate_embedded_image_limit,
-};
+use crate::conversion::{plan_embedded_images, validate_embedded_image_limit};
 use crate::operation::{
     MAX_ENCODED_OUTPUT_BYTES_RESOURCE_LIMIT_ID, check_encoded_output_len, export_checkpoint,
     run_recursive_svg_backend,
 };
-use crate::viewport::{parse_root_svg_metadata, svg_usvg_limits, svg_usvg_options};
+use crate::viewport::svg_usvg_limits;
 use crate::{
     EmbeddedImageLimit, EmbeddedImagePlan, ExportError, ExportFontPlan, ExportRgbaColor,
     ParsedExportSvg, Result, SvgConversionLimits, SvgConversionPlan, SvgExportFonts,
-    parse_svg_tree,
 };
 #[cfg(feature = "native-fonts")]
 use crate::{NativeFontContext, NativeFontError};
@@ -65,6 +64,8 @@ impl OutlinedSvgOptions {
 /// Font resolution and conversion evidence frozen before serialization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OutlinedSvgExportReport {
+    /// Source used to construct the export tree.
+    pub tree_source: ExportTreeSource,
     /// Font sources consulted and selected during glyph outlining.
     pub fonts: ExportFontPlan,
     /// Structural SVG conversion counts recorded on the parsed tree.
@@ -205,7 +206,7 @@ pub fn prepare_outlined_svg_with_output_limit_controlled(
         #[cfg(feature = "native-fonts")]
         options.font_context.as_ref(),
     );
-    prepare_with_fonts(svg, options, max_bytes, control, fonts)
+    prepare_with_fonts(ExportInput::Svg(svg), options, max_bytes, control, fonts)
 }
 
 /// Prepares a sealed SVG using a deferred font policy driven by actual text demand.
@@ -221,7 +222,7 @@ pub fn prepare_outlined_svg_with_font_loader_controlled(
     + Send,
 ) -> Result<PreparedOutlinedSvg> {
     prepare_with_fonts(
-        svg,
+        ExportInput::Svg(svg),
         options,
         None,
         control,
@@ -229,8 +230,35 @@ pub fn prepare_outlined_svg_with_font_loader_controlled(
     )
 }
 
+/// Prepares outlined svg export directly from admitted compact paint.
+pub fn prepare_direct_outlined_svg_controlled<'a>(
+    scene: &'a DirectPaintScene<'a>,
+    options: &OutlinedSvgOptions,
+    max_bytes: Option<u64>,
+    control: OperationControl,
+    paint: impl FnOnce(
+        &mut usvg::merman_builder::Builder<'_>,
+    ) -> std::result::Result<(), usvg::merman_builder::BuildError>
+    + Send
+    + 'a,
+) -> Result<PreparedOutlinedSvg> {
+    let fonts = SvgExportFonts::from_direct(
+        scene,
+        #[cfg(feature = "native-fonts")]
+        options.font_context.as_ref(),
+    );
+    let paint: PaintCallback<'a> = Box::new(paint);
+    prepare_with_fonts(
+        ExportInput::Direct(scene, paint),
+        options,
+        max_bytes,
+        control,
+        fonts,
+    )
+}
+
 fn prepare_with_fonts(
-    svg: &ResvgCompatibleSvg,
+    input: ExportInput<'_>,
     options: &OutlinedSvgOptions,
     max_bytes: Option<u64>,
     control: OperationControl,
@@ -248,13 +276,8 @@ fn prepare_with_fonts(
             .as_deref()
             .map(|text| ExportRgbaColor::parse(text).ok_or(ExportError::InvalidOutlinedSvgMatte))
             .transpose()?;
-        let data_plan = plan_embedded_data_resource_bytes(
-            svg.inline_raster_sources(),
-            options.embedded_image_limit,
-            backend_control,
-        )?;
-        let source = svg.as_str();
-        let metadata = parse_root_svg_metadata(source, backend_control)?;
+        let data_plan = input.data_plan(options.embedded_image_limit, backend_control)?;
+        let metadata = input.root_metadata(backend_control)?;
         // A serialized point consumes at least one byte. Also bound the in-memory work when the
         // byte ceiling is disabled or much larger than the practical path expansion budget.
         const MAX_GLYPH_OUTLINE_UNITS: u64 = 2_000_000;
@@ -262,15 +285,17 @@ fn prepare_with_fonts(
         limits.max_glyph_outline_units = Some(max_bytes.map_or(MAX_GLYPH_OUTLINE_UNITS, |max| {
             max.min(MAX_GLYPH_OUTLINE_UNITS)
         }) as usize);
+        let tree_source = input.source();
+        let fallback_css_residual = input.fallback_css_residual();
+        let labels = input.labels();
         let ParsedExportSvg {
             tree,
             conversion_plan,
             font_plan,
             #[cfg(feature = "native-fonts")]
             font_context,
-        } = parse_svg_tree(
-            source,
-            svg_usvg_options(&metadata),
+        } = input.into_tree(
+            &metadata,
             &limits,
             fonts,
             options.conversion_limits,
@@ -282,7 +307,7 @@ fn prepare_with_fonts(
             data_plan,
             backend_control,
         )?;
-        let (title, desc) = extract_svg_root_metadata(source);
+        let (title, desc) = labels();
         let mut root_options = usvg::SvgRootOptions::default();
         root_options.id = metadata.root_id;
         root_options.write_view_box = true;
@@ -300,10 +325,11 @@ fn prepare_with_fonts(
             title,
             desc,
             report: OutlinedSvgExportReport {
+                tree_source,
                 fonts: font_plan,
                 conversion: conversion_plan,
                 embedded_images,
-                fallback_css_residual: svg.finalization_report().fallback_css_residual(),
+                fallback_css_residual,
             },
             control: control.clone(),
             encoded_output_limit: max_bytes,
@@ -354,7 +380,7 @@ mod tests {
             output.contains(r##"<rect width="10" height="20" fill="#123456" fill-opacity="0.501"##)
         );
         assert_eq!(
-            extract_svg_root_metadata(&output),
+            merman_render::svg::extract_svg_root_metadata(&output),
             (Some("A & B".to_owned()), Some("<label>".to_owned()))
         );
         assert!(usvg::Tree::from_str(&output, &usvg::Options::default()).is_ok());
