@@ -48,21 +48,18 @@ describe("WASM artifact freshness CLI", () => {
     assert.throws(() => parseVerificationTargets(["--preset", "browser-full"]), /Unknown argument/);
   });
 
-  it("selects one isolated full WASM with the exact extra Shoal feature", () => {
+  it("keeps --local-shoal compatible with the Shoal-enabled full WASM profile", () => {
     const [standard] = parseVerificationTargets(["--package", "full", "--assembled"]);
     const [local] = parseVerificationTargets(["--package", "full", "--local-shoal", "--assembled"]);
     assert.equal(standard.outputDir.relative, path.join("pkg", "full"));
     assert.equal(local.outputDir.relative, path.join("pkg", "full-local-shoal"));
-    assert.deepEqual(local.profile, {
-      ...standard.profile,
-      features: [...standard.profile.features, "layout-shoal"].sort(),
-      runtime_capability_ids: [...standard.profile.runtime_capability_ids, "layout-shoal"].sort(),
-    });
+    assert.equal(standard.profile.features.includes("layout-shoal"), true);
+    assert.equal(standard.profile.runtime_capability_ids.includes("layout-shoal"), true);
+    assert.deepEqual(local.profile, standard.profile);
     const artifact = wasmArtifactProfileManifest(local.descriptor, local.profile);
     assert.deepEqual(artifact.features, local.profile.features);
     assert.deepEqual(artifact.runtime_capability_ids, local.profile.runtime_capability_ids);
     assert.equal(artifact.artifact_profile, "web-full");
-    assert.equal(standard.profile.features.includes("layout-shoal"), false);
   });
 
   it("rejects Shoal requests for slim packages or the release group before building", () => {
@@ -132,7 +129,8 @@ describe("WASM artifact freshness CLI", () => {
   it("selects the assembled full target by exact profile and catalog IDs", () => {
     const targets = [[], ["--local-shoal"], ["--local-layout", "grid"], ["--local-layout", "layered"]]
       .map((args) => parseVerificationTargets(args)[0]);
-    for (const target of targets) {
+    const [standard, shoal, grid, layered] = targets;
+    for (const target of [standard, grid, layered]) {
       const provenance = {
         artifact_profile: target.profile.name,
         runtime_capability_ids: target.profile.runtime_capability_ids,
@@ -140,7 +138,11 @@ describe("WASM artifact freshness CLI", () => {
       };
       assert.deepEqual(fullWasmTargetForProvenance(provenance), target);
     }
-    const [, , grid, layered] = targets;
+    assert.deepEqual(fullWasmTargetForProvenance({
+      artifact_profile: shoal.profile.name,
+      runtime_capability_ids: shoal.profile.runtime_capability_ids,
+      outputs: shoal.profile.runtime_output_ids,
+    }), standard);
     assert.throws(() => fullWasmTargetForProvenance({
       artifact_profile: grid.profile.name,
       runtime_capability_ids: layered.profile.runtime_capability_ids,
@@ -149,7 +151,7 @@ describe("WASM artifact freshness CLI", () => {
   });
 
   it("checks both manifests and rejects assembled bytes from a different build", (context) => {
-    const workspace = mkdtempSync(path.join(os.tmpdir(), "merman-web-shoal-"));
+    const workspace = mkdtempSync(path.join(os.tmpdir(), "merman-web-grid-"));
     context.after(() => rmSync(workspace, { recursive: true, force: true }));
     const raw = path.join(workspace, "raw");
     const assembled = path.join(workspace, "artifacts");
@@ -161,7 +163,7 @@ describe("WASM artifact freshness CLI", () => {
       writeFileSync(path.join(runtime, file), file);
     }
     const [standard] = parseVerificationTargets([]);
-    const [local] = parseVerificationTargets(["--local-shoal"]);
+    const [local] = parseVerificationTargets(["--local-layout", "grid"]);
     const { descriptor, profile } = local;
     const profileFile = path.join(raw, WASM_ARTIFACT_PROFILE_NAME);
     writeFileSync(path.join(raw, "package.json"), "{}");
@@ -173,13 +175,13 @@ describe("WASM artifact freshness CLI", () => {
       artifacts: collectArtifactEntries(raw),
     };
     writeFileSync(path.join(assembled, "provenance.json"), JSON.stringify({
-      artifact_profile: "web-full",
+      artifact_profile: profile.name,
       runtime_capability_ids: localArtifact.runtime_capability_ids,
       outputs: localArtifact.runtime_output_ids,
       wasm: { input_digest: input.input_digest },
     }));
 
-    const outputDir = { absolute: raw, relative: "pkg/full-local-shoal" };
+    const outputDir = { absolute: raw, relative: "pkg/full-local-grid" };
     assert.doesNotThrow(() => assertWasmTargetEvidence({ ...local, outputDir }, input));
     assert.throws(
       () => assertWasmTargetEvidence({ ...standard, outputDir }, input),

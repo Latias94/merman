@@ -1411,6 +1411,7 @@ fn compiled_capabilities_match_the_full_test_artifact() {
         "layout-cytoscape",
         "layout-dagre",
         "layout-elk",
+        "layout-shoal",
         "markdown",
         "parallel-markdown",
         "pdf",

@@ -382,6 +382,7 @@ test("runtime catalog accepts additive fields within schema 1", async () => {
     "layout-cytoscape",
     "layout-dagre",
     "layout-elk",
+    "layout-shoal",
     "math",
     "svg",
   ]);
@@ -397,8 +398,9 @@ for (const layout of ["shoal", "grid", "layered"]) {
     const wasm = path.join(root, "merman_node_bg.wasm");
     const loader = path.join(root, "merman_node.js");
     const catalog = runtimeCatalog();
-    catalog.capabilities.capability_ids.push(`layout-${layout}`);
-    catalog.capabilities.capability_ids.sort();
+    catalog.capabilities.capability_ids = [
+      ...new Set([...catalog.capabilities.capability_ids, `layout-${layout}`]),
+    ].sort();
     const wire = structuredClone(NODE_WIRE_CONTRACT);
     wire.artifact.capability_ids = catalog.capabilities.capability_ids;
     const identity = {
@@ -439,7 +441,7 @@ for (const layout of ["shoal", "grid", "layered"]) {
       const { createNodeEngine: createPackagedEngine } = await import(
         pathToFileURL(path.join(packageRoot, "node-wasm", "dist", "index.mjs")).href
       );
-      if (localLayout === layout) {
+      if (localLayout === layout || (layout === "shoal" && localLayout === null)) {
         const engine = await createPackagedEngine();
         try {
           assert.deepEqual(engine.runtimeCatalog.capabilities.capability_ids, wire.artifact.capability_ids);
@@ -584,8 +586,9 @@ test("assembled Node WASM raw SVG responses preserve the generic request and con
 test("Node catalogs require the selected local layout and reject other known layouts", async () => {
   for (const layout of ["grid", "layered"]) {
     const catalog = runtimeCatalog();
-    catalog.capabilities.capability_ids.push(`layout-${layout}`);
-    catalog.capabilities.capability_ids.sort();
+    catalog.capabilities.capability_ids = [
+      ...new Set([...catalog.capabilities.capability_ids, `layout-${layout}`]),
+    ].sort();
     const factory = transportFactory({ runtimeCatalogJson: () => JSON.stringify(catalog) });
     const other = layout === "grid" ? "layered" : "grid";
     for (const localLayout of [null, other]) {
@@ -1946,7 +1949,7 @@ test("candidate construction decodes the runtime catalog once", async (context) 
       reply = JSON.stringify(runtimeCatalog({
         capabilities: {
           ...catalog.capabilities,
-          capability_ids: [...catalog.capabilities.capability_ids, "layout-shoal"].sort(),
+          capability_ids: [...catalog.capabilities.capability_ids, "layout-grid"].sort(),
         },
       }));
       await assert.rejects(

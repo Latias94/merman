@@ -28,7 +28,7 @@ export function nodeWireContract(localLayout = null, transport = null, advertise
     ...NODE_WIRE_CONTRACT,
     artifact: {
       ...NODE_WIRE_CONTRACT.artifact,
-      capability_ids: [...NODE_WIRE_CONTRACT.artifact.capability_ids, ...capabilities].sort(),
+      capability_ids: [...new Set([...NODE_WIRE_CONTRACT.artifact.capability_ids, ...capabilities])].sort(),
     },
   });
 }

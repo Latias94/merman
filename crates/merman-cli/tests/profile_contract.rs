@@ -51,6 +51,7 @@ const DEFAULT_CAPABILITIES: &[&str] = &[
     "layout-cytoscape",
     "layout-dagre",
     "layout-elk",
+    "layout-shoal",
     "markdown",
     "native-fonts",
     "outlined-svg",

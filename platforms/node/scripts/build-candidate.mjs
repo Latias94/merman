@@ -478,7 +478,7 @@ export function probeCandidateRuntime(stage, recipe) {
       source: "---\nconfig:\n  layout: shoal\n---\nflowchart LR\nA --> B\nB --> A",
     };
     const shoal = parseWireResponse(engine.executeSync(JSON.stringify(shoalRequest)));
-    if (recipe.localLayout === "shoal") {
+    if (recipe.capabilities.includes("layout-shoal")) {
       if (
         shoal.ok !== true || shoal.result?.media_type !== "image/svg+xml" ||
         typeof shoal.result.data !== "string" ||
@@ -486,7 +486,7 @@ export function probeCandidateRuntime(stage, recipe) {
         (recipe.candidate === "napi" &&
           engine.executeSvgSync(shoalRequest.source, shoalRequest.options_json) !== shoal.result.data)
       ) {
-        throw new Error("The local Node candidate could not render the explicit Shoal layout.");
+        throw new Error("The Node candidate could not render the explicit Shoal layout.");
       }
     } else if (
       shoal.ok !== false || shoal.error?.kind !== "missing-capability" ||
@@ -1094,11 +1094,8 @@ export function validateCandidateDependencyPackages(packages, { candidate, local
     }
   }
   const shoal = packages.filter((item) => item.name === "merman-layout-shoal");
-  if (localLayout === "shoal"
-    ? shoal.length !== 1 || shoal[0].source !== "path:crates/merman-layout-shoal"
-    : shoal.length !== 0
-  ) {
-    throw new Error("The Node dependency closure must contain Shoal only for the local Shoal candidate.");
+  if (shoal.length !== 1 || shoal[0].source !== "path:crates/merman-layout-shoal") {
+    throw new Error("The Node dependency closure must contain the local merman-layout-shoal package.");
   }
   if (candidate === "node-wasm") {
     for (const forbidden of ["napi", "napi-build", "napi-derive"]) {

@@ -9,6 +9,7 @@
       "layout-cytoscape",
       "layout-dagre",
       "layout-elk",
+      "layout-shoal",
       "math",
       "svg"
     ]

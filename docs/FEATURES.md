@@ -126,7 +126,7 @@ Mermaid-compatible SVG as the default and plans a separate opt-in compact profil
 
 ### Try the experimental Shoal layout
 
-The hosted Playground includes Shoal for the Merman SVG preview. Enable `layout-shoal` on the Rust `merman` dependency or build the CLI with `cargo build --locked -p merman-cli --features layout-shoal`. Check `merman-cli capabilities` for `layout-shoal`, then select the engine in the diagram's Mermaid frontmatter.
+The hosted Playground, default and release `merman-cli` builds, `@mermanjs/web`, `@mermanjs/web-render`, `@mermanjs/node`, and `@mermanjs/node-wasm` include Shoal out of the box (selected explicitly per diagram or site config). For the Rust library crate `merman`, opt in with the `layout-shoal` Cargo feature. Check `merman-cli capabilities` for `layout-shoal`, then select the engine in the diagram's Mermaid frontmatter.
 
 ```text
 ---
@@ -150,8 +150,8 @@ Use a `swimlane-beta` header with `layout: shoal` to align work across lanes. Ro
 A build without Shoal reports the missing capability when one of these diagrams requests it. Rust callers can also pass measured graphs directly to the standalone crate. [Shoal crate](../crates/merman-layout-shoal/README.md)
 
 For supported diagrams, request a width with `merman-cli render diagram.mmd --fit-width --width 640 -o diagram.svg`.
-In the Merman SVG preview, use **Tools → Fit preview width** when the diagram selects Shoal. In VS Code, select a
-Shoal-enabled CLI with `merman.cli.path` and set `merman.preview.fitWidth` to the desired width in
+In the Merman SVG preview, use **Tools → Fit preview width** when the diagram selects Shoal. In VS Code, standard
+`merman-cli` builds include Shoal out of the box (or point `merman.cli.path` at a custom build) and set `merman.preview.fitWidth` to the desired width in
 CSS pixels. Use `0` for natural placement. The extension reuses hints across successive SVG
 previews when the CLI advertises frame support. Swimlane supports `FitWidth` alongside placement
 frames while keeping its shared rank grid and lane order; Block uses its natural geometry width. [Width and frame support](rendering/HEADLESS_LAYOUT.md#shoal-width-adaptation-and-preview-frames)

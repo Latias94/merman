@@ -187,8 +187,8 @@ mutation of the supplied objects does not alter a queued redraw. The mount owns 
 and assigns each mount a unique namespace, including across package instances.
 
 Fit-width is explicit. Resize notifications use the target's content width. Kanban preserves whole
-columns, and Flowchart or Agentflow can fit when the diagram explicitly selects Shoal in an artifact
-built with the `layout-shoal` Cargo feature. Set `layout.fold_wide_ranks` to `true` to let Shoal fold
+columns, and Flowchart or Agentflow can fit when the diagram explicitly selects Shoal (`@mermanjs/web`
+and `@mermanjs/web-render` include `layout-shoal` out of the box). Set `layout.fold_wide_ranks` to `true` to let Shoal fold
 eligible wide leaf ranks. Inspect `result.metadata.layout_adaptation` for actual width and overflow.
 A disconnected, zero-width or CSS-hidden target defers preparation and rendering while retaining
 the newest request. Reconnecting requires a size notification or explicit `refresh()`.
@@ -464,7 +464,8 @@ Use the [layout feature table](../../docs/FEATURES.md#the-short-version) to chec
 
 ### Try Shoal in Playground
 
-The hosted Playground includes experimental Shoal for its Merman SVG preview. Set `layout: shoal`
+The hosted Playground, `@mermanjs/web`, and `@mermanjs/web-render` include experimental Shoal out of
+the box (still opt-in per diagram or site config). Set `layout: shoal`
 in a diagram's frontmatter, or set `{"layout":"shoal"}` in **Config** for the workspace.
 A `layout` value in **Config** takes precedence over frontmatter. [Open Playground](https://frankorz.com/merman/)
 
@@ -480,8 +481,8 @@ npm --prefix playground run dev:shoal
 When the preview uses Shoal, choose **Tools → Fit preview width** to fit the SVG layout to a
 width in CSS pixels. Turn the setting off to return to the solver's natural width.
 
-The Playground build adds `layout-shoal` to `web-full` and writes the raw build to
-`platforms/web/pkg/full-local-shoal`. Assembly sets the existing `@mermanjs/web` package to use
+Standard `web-full` and `web-render` builds already include `layout-shoal`; `--local-shoal` remains
+supported to write an isolated Playground build to `platforms/web/pkg/full-local-shoal`. Assembly sets the existing `@mermanjs/web` package to use
 that build for the Playground's file dependency after checking its wasm-bindgen declarations.
 `dev:shoal` and `build:shoal` verify the exact
 feature preset, current inputs, assembly provenance, and runtime file hashes before starting Vite.
