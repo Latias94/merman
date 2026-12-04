@@ -34,7 +34,8 @@ use contract::{NODE_BINDING_RESULT_PAYLOAD_VERSION, node_artifact_contract, node
 pub(crate) use contract::{NodeTransportKind, runtime_catalog_wire, transport_identity_wire};
 #[cfg(feature = "transport-napi")]
 pub(crate) use direct_svg::{
-    DirectSvgOptions, direct_svg_field_limits, execute_svg_with_admitted_control,
+    DirectSvgOptions, direct_svg_field_limits, execute_draw_list_with_admitted_control,
+    execute_svg_with_admitted_control,
 };
 #[cfg(feature = "transport-napi")]
 use json::OPERATION_OPTIONS_JSON_LABEL;
@@ -366,7 +367,6 @@ fn validate_response_data_field(data: &str) -> Result<(), BindingError> {
 }
 
 fn direct_svg_response(data: String) -> Result<String, BindingError> {
-    validate_response_data_field(&data)?;
     static EMPTY_ENVELOPE: LazyLock<(usize, Result<(), String>)> = LazyLock::new(|| {
         let envelope = serde_json::to_string(&SuccessEnvelope::new(OperationKey::Svg, "", None))
             .expect("the fixed SVG response envelope is serializable");
@@ -377,7 +377,32 @@ fn direct_svg_response(data: String) -> Result<String, BindingError> {
         );
         (envelope.len(), shape)
     });
-    let (envelope_bytes, shape) = &*EMPTY_ENVELOPE;
+    direct_operation_response(OperationKey::Svg, &EMPTY_ENVELOPE, data)
+}
+
+#[cfg(feature = "transport-napi")]
+fn direct_draw_list_response(data: String) -> Result<String, BindingError> {
+    static EMPTY_ENVELOPE: LazyLock<(usize, Result<(), String>)> = LazyLock::new(|| {
+        let envelope =
+            serde_json::to_string(&SuccessEnvelope::new(OperationKey::DrawListJson, "", None))
+                .expect("the fixed DrawList response envelope is serializable");
+        let shape = scan_bounded_json_text(
+            &envelope,
+            "response",
+            node_wire_contract().documents.response,
+        );
+        (envelope.len(), shape)
+    });
+    direct_operation_response(OperationKey::DrawListJson, &EMPTY_ENVELOPE, data)
+}
+
+fn direct_operation_response(
+    operation: OperationKey,
+    empty_envelope: &(usize, Result<(), String>),
+    data: String,
+) -> Result<String, BindingError> {
+    validate_response_data_field(&data)?;
+    let (envelope_bytes, shape) = empty_envelope;
     let limits = node_wire_contract().documents.response;
     // serde_json emits at most six bytes per UTF-8 byte (an ASCII control becomes \u00XX).
     // The raw data field already fits the decoded-string ceiling, and its escaped content
@@ -387,11 +412,9 @@ fn direct_svg_response(data: String) -> Result<String, BindingError> {
         > limits.max_utf8_bytes
     {
         let mut count = JsonByteCount(0);
-        serde_json::to_writer(
-            &mut count,
-            &SuccessEnvelope::new(OperationKey::Svg, &data, None),
-        )
-        .map_err(|error| producer_error(format!("failed to serialize Node response: {error}")))?;
+        serde_json::to_writer(&mut count, &SuccessEnvelope::new(operation, &data, None)).map_err(
+            |error| producer_error(format!("failed to serialize Node response: {error}")),
+        )?;
         validate_document_bytes(count.0, "response", limits.max_utf8_bytes)
             .map_err(producer_error)?;
     }

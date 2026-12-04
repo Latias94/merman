@@ -293,6 +293,8 @@ test("the native loader accepts and caches an exact-version runtime catalog", as
     executeSync() {}
     executeSvg() { assert.fail("the injected binding must use the wire transport"); }
     executeSvgSync() { assert.fail("the injected binding must use the wire transport"); }
+    executeDrawList() { assert.fail("the injected binding must use the wire transport"); }
+    executeDrawListSync() { assert.fail("the injected binding must use the wire transport"); }
     metadataJson(id) {
       return JSON.stringify({ id });
     }
@@ -316,6 +318,8 @@ test("the native loader accepts and caches an exact-version runtime catalog", as
   assert.equal(catalogReads, 1);
   assert.equal(transport.executeSvg, undefined);
   assert.equal(transport.executeSvgSync, undefined);
+  assert.equal(transport.executeDrawList, undefined);
+  assert.equal(transport.executeDrawListSync, undefined);
   assert.equal(supportsDirectNativeSvg(transport), false);
   await transport.dispose();
 });
@@ -352,6 +356,49 @@ test("the native SVG transport forwards source, options, and controls separately
     wrapNativeBinding({ ...binding, NativeEngine: IncompleteEngine }, "{}", undefined, { directSvgAddon: true }),
     (error) => error instanceof MermanInvalidTransportError && /direct SVG contract/.test(error.message),
   );
+});
+
+test("the native DrawList transport forwards source, options, and controls separately when present", async () => {
+  const source = 'flowchart TD\r\nA["你好 🧪"]\r\n%% "\\\t\0';
+  const optionsJson = '{"draw_list":{"expand_markers":true}}';
+  const signal = new AbortController().signal;
+  class BaseNativeEngine {
+    execute() { assert.fail("expected direct input"); }
+    executeSync() { assert.fail("expected direct input"); }
+    runtimeCatalogJson() { return JSON.stringify({ package_version: nodeLoaderPackageVersion() }); }
+    metadataJson() {}
+    async executeSvg() { return "<svg />"; }
+    executeSvgSync() { return "<svg />"; }
+  }
+  class DrawListNativeEngine extends BaseNativeEngine {
+    async executeDrawList(...args) {
+      assert.deepEqual(args, [source, optionsJson, signal, 1]);
+      return '{"schema_version":1}';
+    }
+    executeDrawListSync(...args) {
+      assert.deepEqual(args, [source, undefined, 0]);
+      return '{"schema_version":1}';
+    }
+  }
+  const binding = {
+    NativeEngine: DrawListNativeEngine,
+    transportIdentityJson: () => transportIdentityJson("napi"),
+  };
+  const transport = await wrapNativeBinding(binding, "{}", undefined, { directSvgAddon: true });
+  assert.equal(await transport.executeDrawList(source, optionsJson, signal, 1), '{"schema_version":1}');
+  assert.equal(transport.executeDrawListSync(source, undefined, 0), '{"schema_version":1}');
+  await transport.dispose();
+  assert.throws(() => transport.executeDrawListSync(source), MermanDisposedError);
+
+  const svgOnlyTransport = await wrapNativeBinding(
+    { ...binding, NativeEngine: BaseNativeEngine },
+    "{}",
+    undefined,
+    { directSvgAddon: true },
+  );
+  assert.equal(svgOnlyTransport.executeDrawList, undefined);
+  assert.equal(svgOnlyTransport.executeDrawListSync, undefined);
+  await svgOnlyTransport.dispose();
 });
 
 test("candidate version preflight accepts bounded catalog text only", async () => {

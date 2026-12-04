@@ -177,6 +177,34 @@ impl NativeEngine {
         spawn_task(&env, task)
     }
 
+    #[napi(js_name = "executeDrawList")]
+    pub fn execute_draw_list(
+        &self,
+        env: Env,
+        source: JsString<'_>,
+        options_json: Option<JsString<'_>>,
+        signal: Option<Object<'_>>,
+        timeout_ms: Option<u32>,
+    ) -> napi::Result<PromiseRaw<'_, Either<String, SvgOperationFailure>>> {
+        self.engine()?;
+        let (source, options_json) = read_svg_input(source, options_json)?;
+        let task = self.admit_task(
+            &env,
+            signal,
+            timeout_ms,
+            move |engine: &BindingEngine, control| {
+                execute_direct_draw_list(
+                    engine,
+                    &source,
+                    options_json.as_deref(),
+                    control,
+                    timeout_ms,
+                )
+            },
+        )?;
+        spawn_task(&env, task)
+    }
+
     #[napi(js_name = "runtimeCatalogJson")]
     pub fn runtime_catalog_json(&self) -> napi::Result<String> {
         self.engine()?;
@@ -240,6 +268,24 @@ impl NativeEngine {
             engine.as_ref(),
             &source,
             wire::DirectSvgOptions::DiagramId(&diagram_id),
+            wire::admitted_operation_control(timeout_ms),
+            timeout_ms,
+        ))
+    }
+
+    #[napi(js_name = "executeDrawListSync")]
+    pub fn execute_draw_list_sync(
+        &self,
+        source: JsString<'_>,
+        options_json: Option<JsString<'_>>,
+        timeout_ms: Option<u32>,
+    ) -> napi::Result<Either<String, SvgOperationFailure>> {
+        let engine = self.engine()?;
+        let (source, options_json) = read_svg_input(source, options_json)?;
+        Ok(execute_direct_draw_list(
+            engine.as_ref(),
+            &source,
+            options_json.as_deref(),
             wire::admitted_operation_control(timeout_ms),
             timeout_ms,
         ))
@@ -626,6 +672,27 @@ fn execute_direct_svg(
         admitted_timeout_ms,
     ) {
         Ok(svg) => Either::A(svg),
+        Err(error) => Either::B(SvgOperationFailure {
+            error_json: wire::error_envelope(&error),
+        }),
+    }
+}
+
+fn execute_direct_draw_list(
+    engine: &BindingEngine,
+    source: &str,
+    options_json: Option<&str>,
+    control: OperationControl,
+    admitted_timeout_ms: Option<u32>,
+) -> Either<String, SvgOperationFailure> {
+    match wire::execute_draw_list_with_admitted_control(
+        engine,
+        source,
+        options_json,
+        control,
+        admitted_timeout_ms,
+    ) {
+        Ok(json) => Either::A(json),
         Err(error) => Either::B(SvgOperationFailure {
             error_json: wire::error_envelope(&error),
         }),
