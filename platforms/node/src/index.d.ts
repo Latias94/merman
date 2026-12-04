@@ -28,14 +28,27 @@ export interface MermanBindingOptions {
     max_text_size?: never;
   };
   parse?: { suppress_errors?: boolean };
-  draw_list?: { expand_markers?: boolean };
+  /** DrawList v1 projection options. */
+  draw_list?: {
+    /** Bake endpoint markers and surface-contrast edge overlays into plain paths. */
+    expand_markers?: boolean;
+  };
+  /** Layout viewport, responsive adaptation, and incremental Shoal frame options. */
   layout?: {
+    /**
+     * Explicit width-fitting adaptation for Kanban and Shoal-backed families
+     * (`flowchart`, `agentflow`, `swimlane`, `class`, `state`, `er`, `requirement`,
+     * `usecase`, `architecture`, and `c4`).
+     */
     adaptation?: "none" | "fit-width";
     container_width?: number;
     container_height?: number;
     screen_available_width?: number;
+    /** Allow Shoal fit-width to fold wide leaf ranks. Defaults to `false`. */
     fold_wide_ranks?: boolean;
+    /** Include a `shoal_layout_frame` snapshot in render metadata when rendering with Shoal. */
     capture_shoal_frame?: boolean;
+    /** Replay the previous successful Shoal frame for this document and capture a new one. */
     previous_shoal_frame?: Readonly<Record<string, unknown>>;
   };
   environment?: {
@@ -57,6 +70,11 @@ export interface MermanBindingOptions {
     pipeline?: "parity" | "static" | "readable" | "resvg-safe";
     root_background_color?: string;
     drop_native_duplicate_fallbacks?: boolean;
+    /**
+     * Policy for math expressions when native math rendering is unavailable:
+     * `"strict"` rejects the render, `"source-text"` keeps raw math text, and
+     * `"drop"` omits the unavailable math payload.
+     */
     native_math_fallback?: "strict" | "source-text" | "drop";
     viewbox_padding?: number;
     viewBoxPadding?: number;
@@ -68,9 +86,12 @@ export interface MermanBindingOptions {
 
 /** A concrete appearance selected by the host. */
 export type ThemeAppearance = "light" | "dark";
+/** High-level grouping category used by theme pickers and catalogs. */
 export type ThemeCategory = "reading" | "editor" | "art" | "custom";
+/** Precedence policy when both the host and Mermaid source declare a theme. */
 export type ThemePrecedence = "host" | "source";
 
+/** Complete built-in theme catalog and per-family native capability bitmasks. */
 export interface ThemeCatalog {
   readonly schema_version: 2;
   readonly presets: readonly ThemePresetCatalogEntry[];
@@ -79,6 +100,7 @@ export interface ThemeCatalog {
   readonly families: readonly { id: string; capabilities: number }[];
 }
 
+/** Metadata, supported appearances, and preview swatch for one built-in Theme v2 preset. */
 export interface ThemePresetCatalogEntry {
   readonly id: string;
   readonly name: string;
@@ -93,6 +115,7 @@ export interface ThemePresetCatalogEntry {
   ];
 }
 
+/** Authorable Theme v2 document (schema version `2`) supporting `extends`, seeds, roles, typography, form, appearances, and per-family overrides. */
 export interface ThemeDocument {
   readonly $schema?: string;
   readonly schema_version: 2;
@@ -292,6 +315,7 @@ interface ResolvedFamilyTheme {
   readonly node_ordinal_palette: boolean;
 }
 
+/** Fully compiled Theme v2 token set for one concrete appearance, including resolved family overrides. */
 export interface ResolvedTheme extends ResolvedFamilyTheme {
   readonly id: string | null;
   readonly appearance: ThemeAppearance;
@@ -299,6 +323,7 @@ export interface ResolvedTheme extends ResolvedFamilyTheme {
   readonly family_overrides?: Readonly<Record<string, ResolvedFamilyTheme>>;
 }
 
+/** Structured diagnostic notice emitted while compiling or contrast-checking a Theme v2 document. */
 export type ThemeNotice =
   | {
       readonly kind: "low_contrast";
@@ -314,6 +339,7 @@ export type ThemeNotice =
       readonly family?: string;
     };
 
+/** Effective rendering theme mode, resolved preset/appearance, and notices recorded for a render operation. */
 export interface ThemeOutcome {
   readonly mode: "mermaid_parity" | "merman_native";
   readonly preset_id?: string;
@@ -321,14 +347,17 @@ export interface ThemeOutcome {
   readonly notices: readonly (ThemeNotice | string)[];
 }
 
+/** Aggregate WCAG contrast grade across checked foreground/background role pairs. */
 export type ThemeContrastGrade = "warning" | "AA" | "AAA";
 
+/** Measured WCAG contrast ratio for one semantic foreground/background pair. */
 export interface ThemeContrastRow {
   readonly foreground: string;
   readonly background: string;
   readonly ratio: number;
 }
 
+/** Options controlling `resolveTheme()` appearance selection, contrast auto-fix, and `extends` expansion. */
 export interface ThemeResolveOptions extends Pick<RenderSvgOptions, "signal" | "timeoutMs"> {
   readonly appearance?: ThemeAppearance;
   /** Adjust foreground colors in the resolved preview and emit `fixed_document` when it fits. */
@@ -337,6 +366,7 @@ export interface ThemeResolveOptions extends Pick<RenderSvgOptions, "signal" | "
   readonly expand?: boolean;
 }
 
+/** Structured syntax or validation failure returned when `resolveTheme()` rejects a document. */
 export interface ThemeResolveError {
   readonly ok: false;
   /** One-based coordinates in the input document, when known. */
@@ -346,6 +376,7 @@ export interface ThemeResolveError {
   readonly message: string;
 }
 
+/** Result of compiling and validating a Theme v2 document via `resolveTheme()`. */
 export type ThemeResolution =
   | {
       readonly ok: true;
@@ -554,20 +585,29 @@ export interface MermanQueueState {
   readonly state: "open" | "disposing" | "disposed";
 }
 
+/** Managed Node.js native rendering engine with bounded concurrency and cooperative cancellation. */
 export declare class MermanEngine {
   private constructor();
+  /** Snapshot of active, queued, and lifecycle state for this engine's worker queue. */
   readonly queueState: MermanQueueState;
+  /** Immutable capability, output, registry, and resource catalog exposed by the loaded native addon. */
   readonly runtimeCatalog: MermanRuntimeCatalog;
+  /** Renders Mermaid source to SVG asynchronously on the engine worker pool. */
   renderSvg(source: string, options?: RenderSvgOptions): Promise<string>;
   /** Synchronous rendering is intended only for explicit SSG build paths. */
   renderSvgSync(source: string, options?: Omit<RenderSvgOptions, "signal">): string;
+  /** Computes the SVG capability plan JSON asynchronously without rendering. */
   svgPlanJson(source: string, options?: DiagramOperationOptions): Promise<string>;
+  /** Computes the SVG capability plan JSON synchronously. */
   svgPlanJsonSync(
     source: string,
     options?: Omit<DiagramOperationOptions, "signal">,
   ): string;
+  /** Emits DrawList v1 JSON asynchronously for admitted compact diagrams (`flowchart`, `sequence`, `class`, `state`, `er`). */
   drawListJson(source: string, options?: DiagramOperationOptions): Promise<string>;
+  /** Emits DrawList v1 JSON synchronously for admitted compact diagrams (`flowchart`, `sequence`, `class`, `state`, `er`). */
   drawListJsonSync(source: string, options?: Omit<DiagramOperationOptions, "signal">): string;
+  /** Returns the compiled Theme v2 built-in preset and family capability catalog. */
   themeCatalog(): ThemeCatalog;
   /** Exports the editable v2 document, including every declared appearance. */
   exportThemePreset(
@@ -579,21 +619,27 @@ export declare class MermanEngine {
     document: ThemeDocument | string,
     options?: ThemeResolveOptions,
   ): Promise<ThemeResolution>;
+  /** Returns static JSON metadata for the requested contract metadata identifier. */
   metadataJson(id: string): string;
+  /** Executes a generic binding operation asynchronously (for example `svg`, `png`, `pdf`, `ascii`, `draw-list`). */
   executeOperation(
     request: MermanOperationRequest,
     options?: Pick<RenderSvgOptions, "signal" | "timeoutMs">,
   ): Promise<MermanOperationResult>;
+  /** Executes a generic binding operation synchronously. */
   executeOperationSync(
     request: MermanOperationRequest,
     options?: Pick<RenderSvgOptions, "timeoutMs">,
   ): MermanOperationResult;
+  /** Drains in-flight operations and releases native resources. Idempotent. */
   dispose(): Promise<void>;
   /** Starts disposal immediately. Use async disposal to await in-flight operations and cleanup. */
   [Symbol.dispose](): void;
+  /** Awaits in-flight operations and releases native resources (`await using engine = ...`). */
   [Symbol.asyncDispose](): Promise<void>;
 }
 
+/** Creates and initializes a managed native {@link MermanEngine} for Node.js. */
 export declare function createNodeEngine(
   options?: CreateNodeEngineOptions,
 ): Promise<MermanEngine>;

@@ -80,6 +80,8 @@ NativeMathFallbackPolicy = _Literal["strict", "source-text", "drop"]
 
 
 class NativeMathFallbackObservation(_TypedDict):
+    """Observation recorded when native finalization applies a non-strict math fallback policy."""
+
     policy: _Literal["source-text", "drop"]
     fallback_count: int
 

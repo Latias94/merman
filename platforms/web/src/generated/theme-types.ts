@@ -4,9 +4,12 @@ import type { ThemeName } from "../public-catalog.js";
 
 /** A concrete appearance selected by the host. */
 export type ThemeAppearance = "light" | "dark";
+/** High-level grouping category used by theme pickers and catalogs. */
 export type ThemeCategory = "reading" | "editor" | "art" | "custom";
+/** Precedence policy when both the host and Mermaid source declare a theme. */
 export type ThemePrecedence = "host" | "source";
 
+/** Complete built-in theme catalog and per-family native capability bitmasks. */
 export interface ThemeCatalog {
   readonly schema_version: 2;
   readonly presets: readonly ThemePresetCatalogEntry[];
@@ -15,6 +18,7 @@ export interface ThemeCatalog {
   readonly families: readonly { id: string; capabilities: number }[];
 }
 
+/** Metadata, supported appearances, and preview swatch for one built-in Theme v2 preset. */
 export interface ThemePresetCatalogEntry {
   readonly id: string;
   readonly name: string;
@@ -29,6 +33,7 @@ export interface ThemePresetCatalogEntry {
   ];
 }
 
+/** Authorable Theme v2 document (schema version `2`) supporting `extends`, seeds, roles, typography, form, appearances, and per-family overrides. */
 export interface ThemeDocument {
   readonly $schema?: string;
   readonly schema_version: 2;
@@ -228,6 +233,7 @@ interface ResolvedFamilyTheme {
   readonly node_ordinal_palette: boolean;
 }
 
+/** Fully compiled Theme v2 token set for one concrete appearance, including resolved family overrides. */
 export interface ResolvedTheme extends ResolvedFamilyTheme {
   readonly id: string | null;
   readonly appearance: ThemeAppearance;
@@ -235,6 +241,7 @@ export interface ResolvedTheme extends ResolvedFamilyTheme {
   readonly family_overrides?: Readonly<Record<string, ResolvedFamilyTheme>>;
 }
 
+/** Structured diagnostic notice emitted while compiling or contrast-checking a Theme v2 document. */
 export type ThemeNotice =
   | {
       readonly kind: "low_contrast";
@@ -250,6 +257,7 @@ export type ThemeNotice =
       readonly family?: string;
     };
 
+/** Effective rendering theme mode, resolved preset/appearance, and notices recorded for a render operation. */
 export interface ThemeOutcome {
   readonly mode: "mermaid_parity" | "merman_native";
   readonly preset_id?: string;
@@ -257,14 +265,17 @@ export interface ThemeOutcome {
   readonly notices: readonly (ThemeNotice | string)[];
 }
 
+/** Aggregate WCAG contrast grade across checked foreground/background role pairs. */
 export type ThemeContrastGrade = "warning" | "AA" | "AAA";
 
+/** Measured WCAG contrast ratio for one semantic foreground/background pair. */
 export interface ThemeContrastRow {
   readonly foreground: string;
   readonly background: string;
   readonly ratio: number;
 }
 
+/** Options controlling `resolveTheme()` appearance selection, contrast auto-fix, and `extends` expansion. */
 export interface ThemeResolveOptions {
   readonly appearance?: ThemeAppearance;
   /** Adjust foreground colors in the resolved preview and emit `fixed_document` when it fits. */
@@ -273,6 +284,7 @@ export interface ThemeResolveOptions {
   readonly expand?: boolean;
 }
 
+/** Structured syntax or validation failure returned when `resolveTheme()` rejects a document. */
 export interface ThemeResolveError {
   readonly ok: false;
   /** One-based coordinates in the input document, when known. */
@@ -282,6 +294,7 @@ export interface ThemeResolveError {
   readonly message: string;
 }
 
+/** Result of compiling and validating a Theme v2 document via `resolveTheme()`. */
 export type ThemeResolution =
   | {
       readonly ok: true;
