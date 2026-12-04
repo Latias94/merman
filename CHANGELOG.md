@@ -144,6 +144,8 @@ Key structural optimizations behind these numbers (all verified for byte-identic
 
 ### Breaking changes and upgrading
 
+For a consolidated step-by-step migration checklist covering bindings, Theme v2, Rust API/Cargo features, CLI OS font defaults, and opt-in capabilities, see the [0.11.0 to 0.12.0 upgrade guide](docs/release/V0110_TO_V0120_UPGRADE_GUIDE.md).
+
 #### Behavior and snapshot changes to expect
 
 Even if your code or scripts compile without changes, review these default shifts when upgrading from `0.11.0`:

@@ -31,7 +31,7 @@ owners rather than being duplicated across Markdown files.
 | Read renderer benchmarks or investigate performance | [Reader-facing results](performance/reports/README.md), [benchmark contract](performance/BENCHMARKING.md), and [runbook](performance/RUNBOOK.md) |
 | Prepare, operate, or expand a release | [Release operator guide](release/RELEASING.md), [CLI release contract](release/CLI.md), and [adding a surface](release/ADDING_SURFACE.md) |
 | Compare releases or substantiate release claims | [Comparative release reports](release/RELEASE_REPORTS.md) |
-| Upgrade between releases or review unreleased contract changes | [Versioned upgrade index](release/README.md) and [unreleased contract audit](release/UNRELEASED_CONTRACT_VERSIONS.md) |
+| Upgrade between releases or review unreleased contract changes | [Versioned upgrade index](release/README.md), [0.11.0 to 0.12.0 upgrade guide](release/V0110_TO_V0120_UPGRADE_GUIDE.md), and [unreleased contract audit](release/UNRELEASED_CONTRACT_VERSIONS.md) |
 | Migrate current-source Rust models, output inputs, or semantic JSON | [Model/source migration](migrations/model-source-boundaries.md) and [historical deep diagram lifecycle (`v0.10.0`)](https://github.com/Latias94/merman/blob/v0.10.0/docs/migrations/deep-diagram-lifecycle.md) |
 | Reuse parsed source, migrate geometry budgets, or mount responsive Web diagrams | [Host integration migration](migrations/render-reuse-host-integration.md) |
 | Align to another Mermaid release | [Mermaid upgrade playbook](release/MERMAID_UPGRADE_PLAYBOOK.md) |
