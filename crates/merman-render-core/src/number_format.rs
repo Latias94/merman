@@ -55,10 +55,31 @@ impl std::fmt::Display for CanonicalNumber {
             return formatter.write_str(ryu_js::Buffer::new().format(value));
         }
         if value.fract() == 0.0 && value.abs() <= MAX_SAFE_INTEGER_F64 {
-            return write!(formatter, "{}", value as i64);
+            return write_i64_decimal(formatter, value as i64);
         }
         write!(formatter, "{value}")
     }
+}
+
+fn write_i64_decimal(formatter: &mut std::fmt::Formatter<'_>, value: i64) -> std::fmt::Result {
+    if value == 0 {
+        return formatter.write_str("0");
+    }
+    let mut buf = [0u8; 20];
+    let mut pos = buf.len();
+    let negative = value < 0;
+    let mut abs = value.unsigned_abs();
+    while abs > 0 {
+        pos -= 1;
+        buf[pos] = b'0' + (abs % 10) as u8;
+        abs /= 10;
+    }
+    if negative {
+        pos -= 1;
+        buf[pos] = b'-';
+    }
+    let text = std::str::from_utf8(&buf[pos..]).expect("decimal digits are valid UTF-8");
+    formatter.write_str(text)
 }
 
 #[cfg(test)]

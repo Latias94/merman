@@ -20,313 +20,313 @@
     "flowcharts": {
       "small-svg": {
         "shoal-parity-default": {
-          "median_ms": 0.111,
-          "p25_ms": 0.104,
-          "p75_ms": 0.114,
+          "median_ms": 0.09,
+          "p25_ms": 0.089,
+          "p75_ms": 0.09,
           "output_bytes": 32381
         },
         "shoal-parity-no-html": {
-          "median_ms": 0.111,
-          "p25_ms": 0.104,
-          "p75_ms": 0.122,
+          "median_ms": 0.093,
+          "p25_ms": 0.089,
+          "p75_ms": 0.099,
           "output_bytes": 32217
         },
         "shoal-native-compact": {
-          "median_ms": 0.089,
-          "p25_ms": 0.084,
-          "p75_ms": 0.095,
+          "median_ms": 0.067,
+          "p25_ms": 0.061,
+          "p75_ms": 0.079,
           "output_bytes": 1367
         },
         "shoal-draw-list": {
-          "median_ms": 0.081,
-          "p25_ms": 0.075,
-          "p75_ms": 0.13,
+          "median_ms": 0.067,
+          "p25_ms": 0.064,
+          "p75_ms": 0.07,
           "items": 5,
           "json_bytes": 2401
         },
         "dagre-parity-default": {
-          "median_ms": 0.103,
-          "p25_ms": 0.095,
-          "p75_ms": 0.108,
+          "median_ms": 0.083,
+          "p25_ms": 0.081,
+          "p75_ms": 0.086,
           "output_bytes": 32530
         },
         "dagre-native-compact": {
-          "median_ms": 0.079,
-          "p25_ms": 0.066,
-          "p75_ms": 0.084,
+          "median_ms": 0.061,
+          "p25_ms": 0.057,
+          "p75_ms": 0.069,
           "output_bytes": 1375
         }
       },
       "flowchart-nested-layout": {
         "shoal-parity-default": {
-          "median_ms": 0.433,
-          "p25_ms": 0.399,
-          "p75_ms": 0.458,
+          "median_ms": 0.397,
+          "p25_ms": 0.382,
+          "p75_ms": 0.413,
           "output_bytes": 66466
         },
         "shoal-parity-no-html": {
-          "median_ms": 0.434,
-          "p25_ms": 0.395,
-          "p75_ms": 0.464,
+          "median_ms": 0.375,
+          "p25_ms": 0.365,
+          "p75_ms": 0.41,
           "output_bytes": 65266
         },
         "shoal-native-compact": {
-          "median_ms": 0.448,
-          "p25_ms": 0.427,
-          "p75_ms": 0.466,
+          "median_ms": 0.324,
+          "p25_ms": 0.313,
+          "p75_ms": 0.346,
           "output_bytes": 12970
         },
         "shoal-draw-list": {
-          "median_ms": 0.381,
-          "p25_ms": 0.371,
-          "p75_ms": 0.469,
+          "median_ms": 0.321,
+          "p25_ms": 0.312,
+          "p75_ms": 0.34,
           "items": 57,
           "json_bytes": 22048
         },
         "dagre-parity-default": {
-          "median_ms": 0.651,
-          "p25_ms": 0.629,
-          "p75_ms": 0.667,
+          "median_ms": 0.598,
+          "p25_ms": 0.59,
+          "p75_ms": 0.62,
           "output_bytes": 65317
         },
         "dagre-native-compact": {
-          "median_ms": 0.649,
-          "p25_ms": 0.616,
-          "p75_ms": 0.742,
+          "median_ms": 0.543,
+          "p25_ms": 0.51,
+          "p75_ms": 0.611,
           "output_bytes": 11545
         }
       },
       "chain-500": {
         "shoal-parity-default": {
-          "median_ms": 2.809,
-          "p25_ms": 2.771,
-          "p75_ms": 2.921,
+          "median_ms": 2.687,
+          "p25_ms": 2.602,
+          "p75_ms": 2.741,
           "output_bytes": 726392
         },
         "shoal-parity-no-html": {
-          "median_ms": 2.801,
-          "p25_ms": 2.731,
-          "p75_ms": 2.849,
+          "median_ms": 2.668,
+          "p25_ms": 2.587,
+          "p75_ms": 2.753,
           "output_bytes": 667946
         },
         "shoal-native-compact": {
-          "median_ms": 3.666,
-          "p25_ms": 3.545,
-          "p75_ms": 3.765,
+          "median_ms": 2.133,
+          "p25_ms": 2.078,
+          "p75_ms": 2.184,
           "output_bytes": 246815
         },
         "shoal-draw-list": {
-          "median_ms": 2.25,
-          "p25_ms": 2.202,
-          "p75_ms": 2.281,
+          "median_ms": 2.073,
+          "p25_ms": 1.995,
+          "p75_ms": 2.169,
           "items": 1499,
           "json_bytes": 456402
         },
         "dagre-parity-default": {
-          "median_ms": 3.594,
-          "p25_ms": 3.524,
-          "p75_ms": 3.637,
+          "median_ms": 3.35,
+          "p25_ms": 3.174,
+          "p75_ms": 3.42,
           "output_bytes": 800520
         },
         "dagre-native-compact": {
-          "median_ms": 4.232,
-          "p25_ms": 4.147,
-          "p75_ms": 4.249,
+          "median_ms": 2.74,
+          "p25_ms": 2.672,
+          "p75_ms": 2.797,
           "output_bytes": 251701
         }
       },
       "scc-75": {
         "shoal-parity-default": {
-          "median_ms": 1.161,
-          "p25_ms": 1.14,
-          "p75_ms": 1.179,
+          "median_ms": 1.047,
+          "p25_ms": 1.0,
+          "p75_ms": 1.063,
           "output_bytes": 242343
         },
         "shoal-parity-no-html": {
-          "median_ms": 1.16,
-          "p25_ms": 1.146,
-          "p75_ms": 1.262,
+          "median_ms": 1.051,
+          "p25_ms": 1.013,
+          "p75_ms": 1.113,
           "output_bytes": 228628
         },
         "shoal-native-compact": {
-          "median_ms": 1.254,
-          "p25_ms": 1.228,
-          "p75_ms": 1.297,
+          "median_ms": 0.83,
+          "p25_ms": 0.814,
+          "p75_ms": 0.849,
           "output_bytes": 64173
         },
         "shoal-draw-list": {
-          "median_ms": 0.828,
-          "p25_ms": 0.806,
-          "p75_ms": 0.879,
+          "median_ms": 0.728,
+          "p25_ms": 0.719,
+          "p75_ms": 0.75,
           "items": 295,
           "json_bytes": 117819
         },
         "dagre-parity-default": {
-          "median_ms": 2.287,
-          "p25_ms": 2.128,
-          "p75_ms": 2.376,
+          "median_ms": 2.027,
+          "p25_ms": 1.913,
+          "p75_ms": 2.126,
           "output_bytes": 268638
         },
         "dagre-native-compact": {
-          "median_ms": 2.07,
-          "p25_ms": 1.946,
-          "p75_ms": 2.129,
+          "median_ms": 1.593,
+          "p25_ms": 1.573,
+          "p75_ms": 1.695,
           "output_bytes": 57831
         }
       },
       "scc-100": {
         "shoal-parity-default": {
-          "median_ms": 1.471,
-          "p25_ms": 1.457,
-          "p75_ms": 1.522,
+          "median_ms": 1.387,
+          "p25_ms": 1.351,
+          "p75_ms": 1.452,
           "output_bytes": 320224
         },
         "shoal-parity-no-html": {
-          "median_ms": 1.464,
-          "p25_ms": 1.457,
-          "p75_ms": 1.496,
+          "median_ms": 1.396,
+          "p25_ms": 1.355,
+          "p75_ms": 1.477,
           "output_bytes": 301839
         },
         "shoal-native-compact": {
-          "median_ms": 1.628,
-          "p25_ms": 1.579,
-          "p75_ms": 1.714,
+          "median_ms": 1.133,
+          "p25_ms": 1.104,
+          "p75_ms": 1.195,
           "output_bytes": 91030
         },
         "shoal-draw-list": {
-          "median_ms": 1.064,
-          "p25_ms": 1.05,
-          "p75_ms": 1.174,
+          "median_ms": 0.979,
+          "p25_ms": 0.957,
+          "p75_ms": 1.094,
           "items": 395,
           "json_bytes": 163826
         },
         "dagre-parity-default": {
-          "median_ms": 2.675,
-          "p25_ms": 2.659,
-          "p75_ms": 2.837,
+          "median_ms": 2.526,
+          "p25_ms": 2.464,
+          "p75_ms": 2.717,
           "output_bytes": 352645
         },
         "dagre-native-compact": {
-          "median_ms": 2.609,
-          "p25_ms": 2.567,
-          "p75_ms": 2.763,
+          "median_ms": 2.144,
+          "p25_ms": 2.058,
+          "p75_ms": 2.272,
           "output_bytes": 77785
         }
       },
       "scc-100-edges-reverse": {
         "shoal-parity-default": {
-          "median_ms": 1.545,
-          "p25_ms": 1.484,
-          "p75_ms": 1.622,
+          "median_ms": 1.409,
+          "p25_ms": 1.358,
+          "p75_ms": 1.44,
           "output_bytes": 331074
         },
         "shoal-parity-no-html": {
-          "median_ms": 1.511,
-          "p25_ms": 1.474,
-          "p75_ms": 1.621,
+          "median_ms": 1.408,
+          "p25_ms": 1.377,
+          "p75_ms": 1.554,
           "output_bytes": 312689
         },
         "shoal-native-compact": {
-          "median_ms": 1.569,
-          "p25_ms": 1.549,
-          "p75_ms": 1.583,
+          "median_ms": 1.135,
+          "p25_ms": 1.108,
+          "p75_ms": 1.21,
           "output_bytes": 93788
         },
         "shoal-draw-list": {
-          "median_ms": 1.047,
-          "p25_ms": 1.038,
-          "p75_ms": 1.071,
+          "median_ms": 0.955,
+          "p25_ms": 0.948,
+          "p75_ms": 0.972,
           "items": 395,
           "json_bytes": 163826
         },
         "dagre-parity-default": {
-          "median_ms": 1.866,
-          "p25_ms": 1.843,
-          "p75_ms": 1.888,
+          "median_ms": 1.749,
+          "p25_ms": 1.739,
+          "p75_ms": 1.777,
           "output_bytes": 307533
         },
         "dagre-native-compact": {
-          "median_ms": 1.906,
-          "p25_ms": 1.878,
-          "p75_ms": 2.012,
+          "median_ms": 1.474,
+          "p25_ms": 1.445,
+          "p75_ms": 1.491,
           "output_bytes": 70022
         }
       },
       "fan-in-500": {
         "shoal-parity-default": {
-          "median_ms": 3.731,
-          "p25_ms": 3.69,
-          "p75_ms": 3.766,
+          "median_ms": 3.584,
+          "p25_ms": 3.468,
+          "p75_ms": 3.618,
           "output_bytes": 811739
         },
         "shoal-parity-no-html": {
-          "median_ms": 3.742,
-          "p25_ms": 3.692,
-          "p75_ms": 3.774,
+          "median_ms": 3.512,
+          "p25_ms": 3.437,
+          "p75_ms": 3.8,
           "output_bytes": 752627
         },
         "shoal-native-compact": {
-          "median_ms": 4.219,
-          "p25_ms": 4.156,
-          "p75_ms": 4.257,
+          "median_ms": 2.623,
+          "p25_ms": 2.587,
+          "p75_ms": 2.694,
           "output_bytes": 292827
         },
         "shoal-draw-list": {
-          "median_ms": 2.802,
-          "p25_ms": 2.742,
-          "p75_ms": 2.886,
+          "median_ms": 2.46,
+          "p25_ms": 2.39,
+          "p75_ms": 2.564,
           "items": 1499,
           "json_bytes": 541981
         },
         "dagre-parity-default": {
-          "median_ms": 3.886,
-          "p25_ms": 3.843,
-          "p75_ms": 3.909,
+          "median_ms": 3.628,
+          "p25_ms": 3.471,
+          "p75_ms": 3.731,
           "output_bytes": 831449
         },
         "dagre-native-compact": {
-          "median_ms": 4.384,
-          "p25_ms": 4.342,
-          "p75_ms": 4.46,
+          "median_ms": 2.962,
+          "p25_ms": 2.832,
+          "p75_ms": 3.096,
           "output_bytes": 255371
         }
       },
       "fan-out-500": {
         "shoal-parity-default": {
-          "median_ms": 3.825,
-          "p25_ms": 3.803,
-          "p75_ms": 3.864,
+          "median_ms": 3.601,
+          "p25_ms": 3.561,
+          "p75_ms": 3.681,
           "output_bytes": 820494
         },
         "shoal-parity-no-html": {
-          "median_ms": 3.783,
-          "p25_ms": 3.715,
-          "p75_ms": 3.862,
+          "median_ms": 3.551,
+          "p25_ms": 3.457,
+          "p75_ms": 3.762,
           "output_bytes": 761382
         },
         "shoal-native-compact": {
-          "median_ms": 4.268,
-          "p25_ms": 4.231,
-          "p75_ms": 4.293,
+          "median_ms": 2.673,
+          "p25_ms": 2.65,
+          "p75_ms": 2.795,
           "output_bytes": 303288
         },
         "shoal-draw-list": {
-          "median_ms": 2.862,
-          "p25_ms": 2.813,
-          "p75_ms": 2.921,
+          "median_ms": 2.44,
+          "p25_ms": 2.397,
+          "p75_ms": 2.606,
           "items": 1499,
           "json_bytes": 550447
         },
         "dagre-parity-default": {
-          "median_ms": 3.858,
-          "p25_ms": 3.844,
-          "p75_ms": 3.895,
+          "median_ms": 3.636,
+          "p25_ms": 3.496,
+          "p75_ms": 3.71,
           "output_bytes": 827056
         },
         "dagre-native-compact": {
-          "median_ms": 4.445,
-          "p25_ms": 4.378,
-          "p75_ms": 4.509,
+          "median_ms": 3.015,
+          "p25_ms": 2.96,
+          "p75_ms": 3.115,
           "output_bytes": 257276
         }
       }
@@ -528,278 +528,278 @@
         }
       },
       "merman-curr-dagre": {
-        "init_ms": 9.9,
-        "first_ms": 1.09,
-        "init_to_first_ms": 11.01,
-        "peak_rss_mib": 88.8,
+        "init_ms": 9.17,
+        "first_ms": 1.03,
+        "init_to_first_ms": 10.2,
+        "peak_rss_mib": 86.34,
         "scenarios": {
           "small-svg": {
             "ok": true,
-            "median_ms": 0.077,
-            "p25_ms": 0.074,
-            "p75_ms": 0.078,
-            "bytes": 32530
+            "median_ms": 0.069,
+            "p25_ms": 0.068,
+            "p75_ms": 0.07,
+            "bytes": 30218
           },
           "flowchart-nested-layout": {
             "ok": true,
-            "median_ms": 0.625,
-            "p25_ms": 0.592,
-            "p75_ms": 0.683,
-            "bytes": 65317
+            "median_ms": 0.582,
+            "p25_ms": 0.559,
+            "p75_ms": 0.606,
+            "bytes": 57991
           },
           "chain-500": {
             "ok": true,
-            "median_ms": 3.594,
-            "p25_ms": 3.566,
-            "p75_ms": 3.76,
-            "bytes": 800520
+            "median_ms": 3.356,
+            "p25_ms": 3.326,
+            "p75_ms": 3.389,
+            "bytes": 786256
           },
           "scc-75": {
             "ok": true,
-            "median_ms": 1.935,
-            "p25_ms": 1.914,
-            "p75_ms": 1.981,
-            "bytes": 268638
+            "median_ms": 1.855,
+            "p25_ms": 1.84,
+            "p75_ms": 1.868,
+            "bytes": 265388
           },
           "scc-100": {
             "ok": true,
-            "median_ms": 2.546,
-            "p25_ms": 2.484,
-            "p75_ms": 2.599,
-            "bytes": 352645
+            "median_ms": 2.411,
+            "p25_ms": 2.403,
+            "p75_ms": 2.436,
+            "bytes": 347995
           },
           "scc-100-edges-reverse": {
             "ok": true,
-            "median_ms": 1.788,
-            "p25_ms": 1.754,
-            "p75_ms": 1.823,
-            "bytes": 307533
+            "median_ms": 1.702,
+            "p25_ms": 1.686,
+            "p75_ms": 1.737,
+            "bytes": 292033
           },
           "fan-in-500": {
             "ok": true,
-            "median_ms": 3.829,
-            "p25_ms": 3.718,
-            "p75_ms": 3.849,
-            "bytes": 831449
+            "median_ms": 3.669,
+            "p25_ms": 3.613,
+            "p75_ms": 3.685,
+            "bytes": 815402
           },
           "fan-out-500": {
             "ok": true,
-            "median_ms": 3.812,
-            "p25_ms": 3.718,
-            "p75_ms": 3.863,
-            "bytes": 827056
+            "median_ms": 3.638,
+            "p25_ms": 3.598,
+            "p75_ms": 3.674,
+            "bytes": 809226
           },
           "family-sequence": {
             "ok": true,
-            "median_ms": 0.048,
-            "p25_ms": 0.047,
+            "median_ms": 0.046,
+            "p25_ms": 0.046,
             "p75_ms": 0.05,
-            "bytes": 23624
+            "bytes": 22350
           }
         }
       },
       "merman-curr-elk": {
-        "init_ms": 9.36,
-        "first_ms": 1.09,
-        "init_to_first_ms": 10.47,
-        "peak_rss_mib": 87.69,
+        "init_ms": 9.4,
+        "first_ms": 1.11,
+        "init_to_first_ms": 10.49,
+        "peak_rss_mib": 84.35,
         "scenarios": {
           "small-svg": {
             "ok": true,
-            "median_ms": 0.084,
-            "p25_ms": 0.082,
-            "p75_ms": 0.086,
-            "bytes": 32082
+            "median_ms": 0.082,
+            "p25_ms": 0.08,
+            "p75_ms": 0.083,
+            "bytes": 29770
           },
           "flowchart-nested-layout": {
             "ok": true,
-            "median_ms": 0.513,
-            "p25_ms": 0.498,
-            "p75_ms": 0.53,
-            "bytes": 62631
+            "median_ms": 0.512,
+            "p25_ms": 0.5,
+            "p75_ms": 0.548,
+            "bytes": 55305
           },
           "chain-500": {
             "ok": true,
-            "median_ms": 3.809,
-            "p25_ms": 3.766,
-            "p75_ms": 3.899,
-            "bytes": 572387
+            "median_ms": 3.697,
+            "p25_ms": 3.627,
+            "p75_ms": 3.745,
+            "bytes": 558123
           },
           "scc-75": {
             "ok": true,
-            "median_ms": 3.19,
-            "p25_ms": 3.161,
-            "p75_ms": 3.328,
-            "bytes": 177248
+            "median_ms": 3.164,
+            "p25_ms": 3.107,
+            "p75_ms": 3.23,
+            "bytes": 173998
           },
           "scc-100": {
             "ok": true,
-            "median_ms": 4.323,
-            "p25_ms": 4.222,
-            "p75_ms": 4.553,
-            "bytes": 232651
+            "median_ms": 4.146,
+            "p25_ms": 4.131,
+            "p75_ms": 4.313,
+            "bytes": 228001
           },
           "scc-100-edges-reverse": {
             "ok": true,
-            "median_ms": 2.595,
-            "p25_ms": 2.544,
-            "p75_ms": 2.61,
-            "bytes": 218125
+            "median_ms": 2.45,
+            "p25_ms": 2.44,
+            "p75_ms": 2.478,
+            "bytes": 202625
           },
           "fan-in-500": {
             "ok": true,
-            "median_ms": 7.185,
-            "p25_ms": 7.081,
-            "p75_ms": 7.426,
-            "bytes": 671681
+            "median_ms": 6.99,
+            "p25_ms": 6.966,
+            "p75_ms": 7.046,
+            "bytes": 655634
           },
           "fan-out-500": {
             "ok": true,
-            "median_ms": 7.175,
-            "p25_ms": 7.074,
-            "p75_ms": 7.429,
-            "bytes": 665042
+            "median_ms": 6.929,
+            "p25_ms": 6.832,
+            "p75_ms": 6.998,
+            "bytes": 647212
           },
           "family-sequence": {
             "ok": true,
-            "median_ms": 0.047,
-            "p25_ms": 0.045,
-            "p75_ms": 0.049,
-            "bytes": 23624
+            "median_ms": 0.045,
+            "p25_ms": 0.044,
+            "p75_ms": 0.046,
+            "bytes": 22350
           }
         }
       },
       "merman-curr-shoal": {
-        "init_ms": 9.61,
-        "first_ms": 1.14,
-        "init_to_first_ms": 10.91,
-        "peak_rss_mib": 88.88,
+        "init_ms": 9.24,
+        "first_ms": 1.11,
+        "init_to_first_ms": 10.42,
+        "peak_rss_mib": 87.51,
         "scenarios": {
           "small-svg": {
             "ok": true,
-            "median_ms": 0.081,
-            "p25_ms": 0.077,
-            "p75_ms": 0.082,
-            "bytes": 32381
+            "median_ms": 0.077,
+            "p25_ms": 0.075,
+            "p75_ms": 0.078,
+            "bytes": 30069
           },
           "flowchart-nested-layout": {
             "ok": true,
-            "median_ms": 0.365,
-            "p25_ms": 0.347,
-            "p75_ms": 0.391,
-            "bytes": 66466
+            "median_ms": 0.343,
+            "p25_ms": 0.338,
+            "p75_ms": 0.35,
+            "bytes": 59140
           },
           "chain-500": {
             "ok": true,
-            "median_ms": 3.008,
-            "p25_ms": 2.875,
-            "p75_ms": 3.047,
-            "bytes": 726392
+            "median_ms": 2.731,
+            "p25_ms": 2.711,
+            "p75_ms": 2.742,
+            "bytes": 712128
           },
           "scc-75": {
             "ok": true,
-            "median_ms": 1.127,
-            "p25_ms": 1.088,
-            "p75_ms": 1.147,
-            "bytes": 242343
+            "median_ms": 1.05,
+            "p25_ms": 1.039,
+            "p75_ms": 1.059,
+            "bytes": 239093
           },
           "scc-100": {
             "ok": true,
-            "median_ms": 1.451,
-            "p25_ms": 1.431,
-            "p75_ms": 1.479,
-            "bytes": 320224
+            "median_ms": 1.408,
+            "p25_ms": 1.393,
+            "p75_ms": 1.426,
+            "bytes": 315574
           },
           "scc-100-edges-reverse": {
             "ok": true,
-            "median_ms": 1.481,
-            "p25_ms": 1.453,
-            "p75_ms": 1.516,
-            "bytes": 331074
+            "median_ms": 1.381,
+            "p25_ms": 1.374,
+            "p75_ms": 1.384,
+            "bytes": 315574
           },
           "fan-in-500": {
             "ok": true,
-            "median_ms": 3.847,
-            "p25_ms": 3.74,
-            "p75_ms": 3.948,
-            "bytes": 811739
+            "median_ms": 3.655,
+            "p25_ms": 3.624,
+            "p75_ms": 3.686,
+            "bytes": 795692
           },
           "fan-out-500": {
             "ok": true,
-            "median_ms": 3.832,
-            "p25_ms": 3.761,
-            "p75_ms": 3.967,
-            "bytes": 820494
+            "median_ms": 3.671,
+            "p25_ms": 3.661,
+            "p75_ms": 3.711,
+            "bytes": 802664
           },
           "family-sequence": {
             "ok": true,
-            "median_ms": 0.048,
-            "p25_ms": 0.047,
-            "p75_ms": 0.049,
-            "bytes": 23624
+            "median_ms": 0.046,
+            "p25_ms": 0.046,
+            "p75_ms": 0.047,
+            "bytes": 22350
           }
         }
       },
       "merman-curr-shoal-drawlist": {
-        "init_ms": 9.58,
-        "first_ms": 1.41,
-        "init_to_first_ms": 10.93,
-        "peak_rss_mib": 96.03,
+        "init_ms": 9.15,
+        "first_ms": 1.05,
+        "init_to_first_ms": 10.18,
+        "peak_rss_mib": 76.44,
         "scenarios": {
           "small-svg": {
             "ok": true,
-            "median_ms": 0.099,
-            "p25_ms": 0.098,
-            "p75_ms": 0.109,
+            "median_ms": 0.057,
+            "p25_ms": 0.056,
+            "p75_ms": 0.061,
             "bytes": 2401
           },
           "flowchart-nested-layout": {
             "ok": true,
-            "median_ms": 0.518,
-            "p25_ms": 0.505,
-            "p75_ms": 0.531,
+            "median_ms": 0.317,
+            "p25_ms": 0.313,
+            "p75_ms": 0.321,
             "bytes": 22048
           },
           "chain-500": {
             "ok": true,
-            "median_ms": 7.162,
-            "p25_ms": 6.987,
-            "p75_ms": 7.34,
+            "median_ms": 3.517,
+            "p25_ms": 3.493,
+            "p75_ms": 3.528,
             "bytes": 456402
           },
           "scc-75": {
             "ok": true,
-            "median_ms": 2.034,
-            "p25_ms": 2.006,
-            "p75_ms": 2.117,
+            "median_ms": 1.065,
+            "p25_ms": 1.057,
+            "p75_ms": 1.069,
             "bytes": 117819
           },
           "scc-100": {
             "ok": true,
-            "median_ms": 2.73,
-            "p25_ms": 2.694,
-            "p75_ms": 2.742,
+            "median_ms": 1.416,
+            "p25_ms": 1.408,
+            "p75_ms": 1.421,
             "bytes": 163826
           },
           "scc-100-edges-reverse": {
             "ok": true,
-            "median_ms": 2.682,
-            "p25_ms": 2.65,
-            "p75_ms": 2.736,
+            "median_ms": 1.423,
+            "p25_ms": 1.416,
+            "p75_ms": 1.431,
             "bytes": 163826
           },
           "fan-in-500": {
             "ok": true,
-            "median_ms": 8.179,
-            "p25_ms": 8.106,
-            "p75_ms": 8.314,
+            "median_ms": 4.132,
+            "p25_ms": 4.11,
+            "p75_ms": 4.151,
             "bytes": 541981
           },
           "fan-out-500": {
             "ok": true,
-            "median_ms": 8.304,
-            "p25_ms": 8.141,
-            "p75_ms": 8.418,
+            "median_ms": 4.083,
+            "p25_ms": 4.081,
+            "p75_ms": 4.109,
             "bytes": 550447
           },
           "family-sequence": {

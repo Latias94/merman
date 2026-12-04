@@ -654,14 +654,14 @@ function scanBoundedJsonText(source, label, limits) {
   let members = 0;
   let tokens = 0;
   const stack = [];
-  for (let index = 0; index < source.length;) {
+  const length = source.length;
+  for (let index = 0; index < length;) {
     const codeUnit = source.charCodeAt(index);
     if (isJsonWhitespaceCodeUnit(codeUnit)) {
       index += 1;
       continue;
     }
-    const character = source[index];
-    if (character === '"') {
+    if (codeUnit === 0x22) {
       const scanned = scanJsonStringToken(source, index, label);
       if (scanned.utf8Bytes > limits.max_string_utf8_bytes) {
         throw new MermanInvalidTransportError(
@@ -670,8 +670,8 @@ function scanBoundedJsonText(source, label, limits) {
       }
       tokens += 1;
       index = scanned.end;
-    } else if (character === "{" || character === "[") {
-      stack.push(character);
+    } else if (codeUnit === 0x7b || codeUnit === 0x5b) {
+      stack.push(codeUnit);
       depth += 1;
       tokens += 1;
       if (depth > limits.max_depth) {
@@ -680,16 +680,16 @@ function scanBoundedJsonText(source, label, limits) {
         );
       }
       index += 1;
-    } else if (character === "}" || character === "]") {
-      const expected = character === "}" ? "{" : "[";
+    } else if (codeUnit === 0x7d || codeUnit === 0x5d) {
+      const expected = codeUnit === 0x7d ? 0x7b : 0x5b;
       if (stack.at(-1) !== expected) break;
       stack.pop();
       depth -= 1;
       index += 1;
-    } else if (character === ":") {
+    } else if (codeUnit === 0x3a) {
       members += 1;
       index += 1;
-    } else if (character === "-" || (character >= "0" && character <= "9")) {
+    } else if (codeUnit === 0x2d || (codeUnit >= 0x30 && codeUnit <= 0x39)) {
       JSON_NUMBER_TOKEN.lastIndex = index;
       const match = JSON_NUMBER_TOKEN.exec(source);
       if (match === null) break;
@@ -700,13 +700,13 @@ function scanBoundedJsonText(source, label, limits) {
       }
       tokens += 1;
       index = JSON_NUMBER_TOKEN.lastIndex;
-    } else if (source.startsWith("true", index)) {
+    } else if (codeUnit === 0x74 && source.startsWith("true", index)) {
       tokens += 1;
       index += 4;
-    } else if (source.startsWith("false", index)) {
+    } else if (codeUnit === 0x66 && source.startsWith("false", index)) {
       tokens += 1;
       index += 5;
-    } else if (source.startsWith("null", index)) {
+    } else if (codeUnit === 0x6e && source.startsWith("null", index)) {
       tokens += 1;
       index += 4;
     } else {
@@ -727,15 +727,26 @@ function scanBoundedJsonText(source, label, limits) {
 
 function scanJsonStringToken(source, start, label) {
   let utf8Bytes = 0;
-  for (let index = start + 1; index < source.length; index += 1) {
-    const codeUnit = source.charCodeAt(index);
+  const length = source.length;
+  let index = start + 1;
+  while (index < length) {
+    // Fast-scan plain ASCII runs without per-character string allocations.
+    const runStart = index;
+    let codeUnit = 0;
+    while (index < length) {
+      codeUnit = source.charCodeAt(index);
+      if (codeUnit === 0x22 || codeUnit === 0x5c || codeUnit > 0x7f) break;
+      index += 1;
+    }
+    utf8Bytes += index - runStart;
+    if (index >= length) break;
     if (codeUnit === 0x22) return { end: index + 1, utf8Bytes };
     if (codeUnit === 0x5c) {
-      const escaped = source[index + 1];
-      if (escaped === "u") {
+      const escaped = source.charCodeAt(index + 1);
+      if (escaped === 0x75) {
         const first = parseJsonUnicodeEscape(source, index, label);
         if (first >= 0xd800 && first <= 0xdbff) {
-          if (source[index + 6] !== "\\" || source[index + 7] !== "u") {
+          if (source.charCodeAt(index + 6) !== 0x5c || source.charCodeAt(index + 7) !== 0x75) {
             throw new MermanInvalidTransportError(
               `Merman transport ${label} contains an isolated JSON surrogate escape.`,
             );
@@ -747,7 +758,7 @@ function scanJsonStringToken(source, start, label) {
             );
           }
           utf8Bytes += 4;
-          index += 11;
+          index += 12;
           continue;
         }
         if (first >= 0xdc00 && first <= 0xdfff) {
@@ -756,17 +767,16 @@ function scanJsonStringToken(source, start, label) {
           );
         }
         utf8Bytes += utf8LengthOfCodeUnit(first);
-        index += 5;
+        index += 6;
         continue;
       }
       utf8Bytes += 1;
-      index += 1;
+      index += 2;
       continue;
     }
-    if (codeUnit <= 0x7f) {
-      utf8Bytes += 1;
-    } else if (codeUnit <= 0x7ff) {
+    if (codeUnit <= 0x7ff) {
       utf8Bytes += 2;
+      index += 1;
     } else if (codeUnit >= 0xd800 && codeUnit <= 0xdbff) {
       const low = source.charCodeAt(index + 1);
       if (!(low >= 0xdc00 && low <= 0xdfff)) {
@@ -775,16 +785,17 @@ function scanJsonStringToken(source, start, label) {
         );
       }
       utf8Bytes += 4;
-      index += 1;
+      index += 2;
     } else if (codeUnit >= 0xdc00 && codeUnit <= 0xdfff) {
       throw new MermanInvalidTransportError(
         `Merman transport ${label} contains an isolated UTF-16 surrogate.`,
       );
     } else {
       utf8Bytes += 3;
+      index += 1;
     }
   }
-  return { end: source.length, utf8Bytes };
+  return { end: length, utf8Bytes };
 }
 
 function parseJsonUnicodeEscape(source, slashIndex, label) {
@@ -941,16 +952,21 @@ function skipJsonWhitespace(source, index) {
 }
 
 function skipJsonString(value, index) {
-  while (index < value.length) {
-    if (value[index] === "\\") {
-      index += 2;
-    } else if (value[index] === '"') {
-      return index + 1;
-    } else {
-      index += 1;
+  const length = value.length;
+  while (index < length) {
+    const quote = value.indexOf('"', index);
+    if (quote === -1) return length;
+    // Count consecutive backslashes immediately preceding the quote; even means unescaped end.
+    let slashes = 0;
+    let cursor = quote - 1;
+    while (cursor >= index && value.charCodeAt(cursor) === 0x5c) {
+      slashes += 1;
+      cursor -= 1;
     }
+    if ((slashes & 1) === 0) return quote + 1;
+    index = quote + 1;
   }
-  return index;
+  return length;
 }
 
 function isExactSafeIntegerJsonToken(token, sourceLength) {

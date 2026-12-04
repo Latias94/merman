@@ -1,9 +1,13 @@
 #[cfg(feature = "transport-napi")]
 use super::direct_svg::{
-    direct_svg_id_fits, prepare_direct_svg_id_fallback, validate_direct_svg_framing,
+    direct_svg_id_fits, prepare_direct_svg_id_fallback, validate_direct_draw_list_framing,
+    validate_direct_svg_framing,
 };
 #[cfg(feature = "transport-napi")]
-use super::{DirectSvgOptions, execute_svg_with_admitted_control, parse_operation_request_framing};
+use super::{
+    DirectSvgOptions, direct_draw_list_response, execute_draw_list_with_admitted_control,
+    execute_svg_with_admitted_control, parse_operation_request_framing,
+};
 use super::{
     SuccessEnvelope, admitted_operation_control, create_engine, create_engine_with_icon_packs,
     direct_svg_response, error_envelope, execute_svg_response_with_admitted_control, execute_wire,
@@ -850,6 +854,167 @@ fn direct_svg_deadline_precedes_nested_option_validation() {
     assert_eq!(error_envelope(&direct), legacy);
     assert_eq!(
         direct.status(),
+        merman_bindings_core::BindingStatus::Cancelled
+    );
+}
+
+#[cfg(feature = "transport-napi")]
+#[test]
+fn direct_draw_list_input_and_response_match_wire_limits() {
+    use merman_bindings_core::OperationKey;
+
+    let options = r#"{"draw_list":{"expand_markers":true}}"#;
+    let prefix = "\"\\\t\n\r\u{8}\u{c}\u{1f}é🧪\u{2028}\u{2029}/";
+    let mut request = serde_json::json!({
+        "operation_id": "draw-list-json",
+        "source": prefix,
+        "uri": null,
+        "include_metadata": false,
+        "options_json": options,
+        "operation_control": {"timeout_ms": u32::MAX},
+    });
+    let contract = node_wire_contract();
+    let max_req = contract.documents.request.max_utf8_bytes;
+    let remaining_req = max_req - request.to_string().len();
+    let mut source = format!(
+        "{prefix}{}{}",
+        "\0".repeat(remaining_req / 6),
+        "x".repeat(remaining_req % 6)
+    );
+    request["source"] = serde_json::json!(source);
+    let exact_req = request.to_string();
+    assert_eq!(exact_req.len(), max_req);
+    assert!(parse_operation_request_framing(&exact_req).is_ok());
+    assert!(validate_direct_draw_list_framing(&source, Some(options), Some(u32::MAX)).is_ok());
+
+    source.push('x');
+    request["source"] = serde_json::json!(source);
+    let legacy = parse_operation_request_framing(&request.to_string()).unwrap_err();
+    let direct =
+        validate_direct_draw_list_framing(&source, Some(options), Some(u32::MAX)).unwrap_err();
+    assert_eq!(direct.status(), legacy.status());
+    assert_eq!(direct.message(), legacy.message());
+    assert!(direct.message().contains("wire limit"));
+
+    let operation = OperationKey::DrawListJson;
+    let mut escaped = String::from(prefix);
+    let initial_wire =
+        serde_json::to_string(&SuccessEnvelope::new(operation, &escaped, None)).unwrap();
+    assert_eq!(direct_draw_list_response(escaped.clone()).unwrap(), escaped);
+    let max_resp = contract.documents.response.max_utf8_bytes;
+    let remaining_resp = max_resp - initial_wire.len();
+    escaped.push_str(&"\0".repeat(remaining_resp / 6));
+    escaped.push_str(&"x".repeat(remaining_resp % 6));
+    assert_eq!(direct_draw_list_response(escaped.clone()).unwrap(), escaped);
+    assert_eq!(
+        success_data_envelope(operation, &escaped, None)
+            .unwrap()
+            .len(),
+        max_resp
+    );
+
+    let max_field_bytes = contract.fields.data_utf8_bytes;
+    escaped.push('x');
+    for (data, expected) in [
+        (escaped, "wire limit"),
+        ("\0".repeat(max_field_bytes + 1), "field limit"),
+    ] {
+        let direct = direct_draw_list_response(data.clone()).unwrap_err();
+        let wire = success_data_envelope(operation, &data, None).unwrap_err();
+        assert_eq!(direct.status(), wire.status());
+        assert_eq!(direct.message(), wire.message());
+        assert!(direct.message().contains(expected), "{direct:?}");
+    }
+}
+
+#[cfg(all(
+    feature = "transport-napi",
+    feature = "draw-list",
+    feature = "diagram-flowchart",
+    feature = "layout-dagre"
+))]
+#[test]
+fn direct_draw_list_matches_wire_output_and_deadlines() {
+    let engine = create_engine("").unwrap();
+    let source = include_str!("../../../../fixtures/bindings/draw-list-flowchart.mmd");
+    for options in [None, Some(r#"{"draw_list":{"expand_markers":true}}"#)] {
+        let request = match options {
+            Some(options_json) => serde_json::json!({
+                "operation_id": "draw-list-json",
+                "source": source,
+                "uri": null,
+                "include_metadata": false,
+                "options_json": options_json,
+            }),
+            None => serde_json::json!({
+                "operation_id": "draw-list-json",
+                "source": source,
+                "uri": null,
+                "include_metadata": false,
+            }),
+        };
+        let wire_envelope: serde_json::Value =
+            serde_json::from_str(&execute_wire_with_admitted_control(
+                &engine,
+                &request.to_string(),
+                admitted_operation_control(None),
+                None,
+            ))
+            .unwrap();
+        assert_eq!(wire_envelope["ok"], true, "{wire_envelope}");
+        let wire_data = wire_envelope["result"]["data"].as_str().unwrap();
+        let direct_data = execute_draw_list_with_admitted_control(
+            &engine,
+            source,
+            options,
+            admitted_operation_control(None),
+            None,
+        )
+        .unwrap();
+        assert_eq!(direct_data, wire_data);
+    }
+
+    let html_source = "flowchart LR\nA[Hello] --> B[World]";
+    let html_request = serde_json::json!({
+        "operation_id": "draw-list-json",
+        "source": html_source,
+        "uri": null,
+        "include_metadata": false,
+    });
+    let legacy_html_err = execute_wire_with_admitted_control(
+        &engine,
+        &html_request.to_string(),
+        admitted_operation_control(None),
+        None,
+    );
+    let direct_html_err = execute_draw_list_with_admitted_control(
+        &engine,
+        html_source,
+        None,
+        admitted_operation_control(None),
+        None,
+    )
+    .unwrap_err();
+    assert_eq!(error_envelope(&direct_html_err), legacy_html_err);
+
+    let deadline_request = r#"{"operation_id":"draw-list-json","source":"flowchart LR\nA[Hello] --> B[World]","uri":null,"include_metadata":false,"options_json":"{","operation_control":{"timeout_ms":0}}"#;
+    let legacy_err = execute_wire_with_admitted_control(
+        &engine,
+        deadline_request,
+        admitted_operation_control(Some(0)),
+        Some(0),
+    );
+    let direct_err = execute_draw_list_with_admitted_control(
+        &engine,
+        html_source,
+        Some("{"),
+        admitted_operation_control(Some(0)),
+        Some(0),
+    )
+    .unwrap_err();
+    assert_eq!(error_envelope(&direct_err), legacy_err);
+    assert_eq!(
+        direct_err.status(),
         merman_bindings_core::BindingStatus::Cancelled
     );
 }

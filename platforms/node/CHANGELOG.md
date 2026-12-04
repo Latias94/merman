@@ -17,7 +17,7 @@ All notable changes to the `@mermanjs/node` package group will be documented in 
 
 ### Performance
 
-- Use `mimalloc` for Windows x64 N-API builds, bound direct SVG source admission before payload allocation, and share zero-override configuration/theme sections alongside faster Dagre, ELK, Shoal, and Swimlane layout solvers. [#406](https://github.com/Latias94/merman/pull/406), [#445](https://github.com/Latias94/merman/pull/445), [#456](https://github.com/Latias94/merman/pull/456), [#541](https://github.com/Latias94/merman/pull/541)
+- Use `mimalloc` for Windows x64 N-API builds, bound direct SVG source admission before payload allocation, add a direct N-API string fast path for `drawListJson()` and `drawListJsonSync()` alongside faster JS bounded JSON scanning, and share zero-override configuration/theme sections alongside faster Dagre, ELK, Shoal, and Swimlane layout solvers. [#406](https://github.com/Latias94/merman/pull/406), [#445](https://github.com/Latias94/merman/pull/445), [#456](https://github.com/Latias94/merman/pull/456), [#541](https://github.com/Latias94/merman/pull/541)
 
 ### Changed and fixed
 

@@ -1757,6 +1757,8 @@ test("custom adapters cannot opt out of SVG envelope validation", async () => {
     executeSvgSync() { assert.fail("custom adapter SVG sync method was called"); },
     async executeSvgWithId() { assert.fail("custom adapter typed SVG method was called"); },
     executeSvgWithIdSync() { assert.fail("custom adapter typed SVG sync method was called"); },
+    async executeDrawList() { assert.fail("custom adapter DrawList method was called"); },
+    executeDrawListSync() { assert.fail("custom adapter DrawList sync method was called"); },
   });
   const engine = await createNodeEngine({}, { loadTransport: factory.loadTransport });
   try {
@@ -1765,6 +1767,8 @@ test("custom adapters cannot opt out of SVG envelope validation", async () => {
     assert.throws(() => engine.renderSvgSync(source), MermanInvalidTransportError);
     await assert.rejects(engine.renderSvg(source, { diagramId: "unsafe-bypass" }), MermanInvalidTransportError);
     assert.throws(() => engine.renderSvgSync(source, { diagramId: "unsafe-bypass" }), MermanInvalidTransportError);
+    await assert.rejects(engine.drawListJson(source), MermanInvalidTransportError);
+    assert.throws(() => engine.drawListJsonSync(source), MermanInvalidTransportError);
   } finally {
     await engine.dispose();
   }

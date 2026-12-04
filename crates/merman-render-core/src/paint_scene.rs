@@ -501,16 +501,63 @@ pub fn write_svg_with_edge_layers(
     meter: &OperationWorkMeter,
     layers: SceneEdgeLayers<'_>,
 ) -> Result<String> {
+    let estimated_items: usize = scene
+        .groups
+        .iter()
+        .map(|group| group.items.len())
+        .sum::<usize>()
+        .saturating_add(scene.markers.len());
+    let mut out = BoundedSvgOutput::new(meter);
+    out.hint_additional_capacity(estimated_items.saturating_mul(200).saturating_add(512));
     let mut writer = SceneSvgWriter {
-        out: BoundedSvgOutput::new(meter),
+        out,
         meter,
         scope: diagram_id,
         marker_count: scene.markers.len(),
         elements: 0,
+        cached_font_families: None,
     };
     writer.out.observe_operation()?;
     writer.root(scene, layers)?;
     writer.out.finish()
+}
+
+enum CachedFontFamily {
+    Generic(GenericFontFamily),
+    Named(String),
+}
+
+impl CachedFontFamily {
+    fn matches(&self, other: SceneFontFamily<'_>) -> bool {
+        match (self, other) {
+            (Self::Generic(left), SceneFontFamily::Generic(right)) => *left == right,
+            (Self::Named(left), SceneFontFamily::Named(right)) => left == right,
+            _ => false,
+        }
+    }
+
+    fn from_scene(family: SceneFontFamily<'_>) -> Self {
+        match family {
+            SceneFontFamily::Generic(generic) => Self::Generic(generic),
+            SceneFontFamily::Named(name) => Self::Named(name.to_owned()),
+        }
+    }
+}
+
+struct CachedFontFamilies {
+    families: Vec<CachedFontFamily>,
+    escaped_attr: String,
+}
+
+impl CachedFontFamilies {
+    fn matches(&self, families: &[SceneFontFamily<'_>]) -> bool {
+        self.families.len() == families.len()
+            && self
+                .families
+                .iter()
+                .zip(families.iter())
+                .all(|(cached, candidate)| cached.matches(*candidate))
+    }
 }
 
 struct SceneSvgWriter<'a, 'id> {
@@ -519,6 +566,7 @@ struct SceneSvgWriter<'a, 'id> {
     scope: SvgId<'id>,
     marker_count: usize,
     elements: usize,
+    cached_font_families: Option<CachedFontFamilies>,
 }
 
 #[derive(Clone, Copy)]
@@ -534,6 +582,11 @@ impl SceneSvgWriter<'_, '_> {
             .checkpoint()
             .err()
             .unwrap_or_else(|| invalid("formatting failed"))
+    }
+
+    #[inline]
+    fn write_str(&mut self, text: &str) -> Result<()> {
+        self.out.write_str(text).map_err(|_| self.output_error())
     }
 
     fn emit(&mut self, arguments: fmt::Arguments<'_>) -> Result<()> {
@@ -555,6 +608,13 @@ impl SceneSvgWriter<'_, '_> {
 
     fn text_content(&mut self, text: &str) -> Result<()> {
         self.meter.charge_emit_work(text.len().div_ceil(64))?;
+        if text
+            .as_bytes()
+            .iter()
+            .all(|&byte| (b' '..=b'~').contains(&byte) && !matches!(byte, b'&' | b'<' | b']'))
+        {
+            return self.write_str(text);
+        }
         let written = XmlTextOutput::new(&mut self.out).write_str(text);
         written.map_err(|_| self.output_error())
     }
@@ -1015,7 +1075,7 @@ impl SceneSvgWriter<'_, '_> {
         if !matches!(commands.first(), Some(ScenePathCommand::MoveTo(_))) {
             return Err(invalid("path must start with MoveTo"));
         }
-        self.emit(format_args!(r#"<path d=""#))?;
+        self.write_str(r#"<path d=""#)?;
         for (index, command) in commands.iter().enumerate() {
             if index.is_multiple_of(64) {
                 self.out.observe_operation()?;
@@ -1062,17 +1122,19 @@ impl SceneSvgWriter<'_, '_> {
                         "{separator}A{rx} {ry} {rotation} {large_arc} {sweep} {end_x} {end_y}"
                     ))?;
                 }
-                ScenePathCommand::Close => self.emit(format_args!("{separator}Z"))?,
+                ScenePathCommand::Close => {
+                    self.write_str(if index == 0 { "Z" } else { " Z" })?;
+                }
             }
         }
-        self.emit(format_args!(r#"""#))
+        self.write_str(r#"""#)
     }
 
     fn paint(&mut self, paint: ScenePaint) -> Result<()> {
         if let Some(fill) = paint.fill {
             self.color("fill", checked_color(fill)?)?;
         } else {
-            self.emit(format_args!(r#" fill="none""#))?;
+            self.write_str(r#" fill="none""#)?;
         }
         if let Some(stroke) = paint.stroke {
             nonnegative(stroke.width)?;
@@ -1087,29 +1149,42 @@ impl SceneSvgWriter<'_, '_> {
             }
             if let Some(cap) = match stroke.line_cap {
                 SceneLineCap::Butt => None,
-                SceneLineCap::Round => Some("round"),
-                SceneLineCap::Square => Some("square"),
+                SceneLineCap::Round => Some(r#" stroke-linecap="round""#),
+                SceneLineCap::Square => Some(r#" stroke-linecap="square""#),
             } {
-                self.emit(format_args!(r#" stroke-linecap="{cap}""#))?;
+                self.write_str(cap)?;
             }
             if let Some(join) = match stroke.line_join {
                 SceneLineJoin::Miter => None,
-                SceneLineJoin::Round => Some("round"),
-                SceneLineJoin::Bevel => Some("bevel"),
+                SceneLineJoin::Round => Some(r#" stroke-linejoin="round""#),
+                SceneLineJoin::Bevel => Some(r#" stroke-linejoin="bevel""#),
             } {
-                self.emit(format_args!(r#" stroke-linejoin="{join}""#))?;
+                self.write_str(join)?;
             }
         }
         Ok(())
     }
 
     fn color(&mut self, attribute: &'static str, color: SceneColor) -> Result<()> {
+        const HEX: &[u8; 16] = b"0123456789ABCDEF";
         let rgb = [color.red, color.green, color.blue];
         if rgb.iter().all(|channel| channel.fract() == 0.0) {
             let [red, green, blue] = rgb.map(|channel| channel as u8);
-            self.emit(format_args!(
-                r##" {attribute}="#{red:02X}{green:02X}{blue:02X}""##
-            ))?;
+            let hex = [
+                b'#',
+                HEX[(red >> 4) as usize],
+                HEX[(red & 0x0f) as usize],
+                HEX[(green >> 4) as usize],
+                HEX[(green & 0x0f) as usize],
+                HEX[(blue >> 4) as usize],
+                HEX[(blue & 0x0f) as usize],
+            ];
+            let hex = std::str::from_utf8(&hex).expect("hex color is valid UTF-8");
+            self.write_str(" ")?;
+            self.write_str(attribute)?;
+            self.write_str(r#"=""#)?;
+            self.write_str(hex)?;
+            self.write_str(r#"""#)?;
         } else {
             let [red, green, blue] = rgb.map(canonical_number);
             self.emit(format_args!(r#" {attribute}="rgb({red},{green},{blue})""#))?;
@@ -1125,7 +1200,7 @@ impl SceneSvgWriter<'_, '_> {
         let position = TextPosition(Some((point(text.position)?, finite(text.dy)?)));
         self.open_text(position, text.anchor, text.baseline, text.style, None)?;
         self.text_content(text.text)?;
-        self.emit(format_args!("</text>"))
+        self.write_str("</text>")
     }
 
     fn text_runs(&mut self, text: SceneTextRuns<'_>) -> Result<()> {
@@ -1145,9 +1220,9 @@ impl SceneSvgWriter<'_, '_> {
             let dy = finite(run.dy)?;
             self.emit(format_args!(r#"<tspan x="{left}" y="{top}" dy="{dy}">"#))?;
             self.text_content(run.text)?;
-            self.emit(format_args!("</tspan>"))?;
+            self.write_str("</tspan>")?;
         }
-        self.emit(format_args!("</text>"))
+        self.write_str("</text>")
     }
 
     fn open_text(
@@ -1160,8 +1235,6 @@ impl SceneSvgWriter<'_, '_> {
     ) -> Result<()> {
         let size = positive(text_style.size)?;
         let text_length = text_length.map(positive).transpose()?;
-        let families = FontFamilies::new(text_style.families)?;
-        let families = escape_attr_display(families);
         let anchor = match anchor {
             SceneTextAnchor::Start => "start",
             SceneTextAnchor::Middle => "middle",
@@ -1174,7 +1247,15 @@ impl SceneSvgWriter<'_, '_> {
         };
         let style = text_style.style.id();
         self.emit(format_args!(
-            r#"<text{position} text-anchor="{anchor}" dominant-baseline="{baseline}" alignment-baseline="{baseline}" font-family="{families}" font-size="{size}px" font-style="{style}""#
+            r#"<text{position} text-anchor="{anchor}" dominant-baseline="{baseline}" alignment-baseline="{baseline}" font-family=""#
+        ))?;
+        let families =
+            cached_font_families_attr(&mut self.cached_font_families, text_style.families)?;
+        if self.out.write_str(families).is_err() {
+            return Err(self.output_error());
+        }
+        self.emit(format_args!(
+            r#"" font-size="{size}px" font-style="{style}""#
         ))?;
         if let Some(weight) = text_style.weight {
             if !(1..=1000).contains(&weight) {
@@ -1188,8 +1269,36 @@ impl SceneSvgWriter<'_, '_> {
             ))?;
         }
         self.color("fill", checked_color(text_style.fill)?)?;
-        self.emit(format_args!(">"))
+        self.write_str(">")
     }
+}
+
+fn cached_font_families_attr<'c>(
+    cache: &'c mut Option<CachedFontFamilies>,
+    families: &[SceneFontFamily<'_>],
+) -> Result<&'c str> {
+    let hit = cache
+        .as_ref()
+        .is_some_and(|cached| cached.matches(families));
+    if !hit {
+        let validated = FontFamilies::new(families)?;
+        let mut escaped_attr = String::new();
+        write!(&mut escaped_attr, "{}", escape_attr_display(validated))
+            .map_err(|_| invalid("formatting font stack failed"))?;
+        *cache = Some(CachedFontFamilies {
+            families: families
+                .iter()
+                .copied()
+                .map(CachedFontFamily::from_scene)
+                .collect(),
+            escaped_attr,
+        });
+    }
+    Ok(cache
+        .as_ref()
+        .expect("font family cache populated")
+        .escaped_attr
+        .as_str())
 }
 
 struct TextPosition(Option<([CanonicalNumber; 2], CanonicalNumber)>);
