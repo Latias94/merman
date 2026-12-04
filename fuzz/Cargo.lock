@@ -286,7 +286,7 @@ dependencies = [
 
 [[package]]
 name = "dugong"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "dugong-graphlib",
  "rustc-hash",
@@ -294,7 +294,7 @@ dependencies = [
 
 [[package]]
 name = "dugong-graphlib"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "hashbrown",
  "rustc-hash",
@@ -842,7 +842,7 @@ checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
 name = "manatee"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "indexmap",
  "libm",
@@ -878,7 +878,7 @@ dependencies = [
 
 [[package]]
 name = "merman"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "merman-analysis",
  "merman-ascii",
@@ -896,7 +896,7 @@ dependencies = [
 
 [[package]]
 name = "merman-analysis"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "merman-core",
  "merman-model",
@@ -908,7 +908,7 @@ dependencies = [
 
 [[package]]
 name = "merman-ascii"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "merman-ascii-core",
  "merman-ascii-graph",
@@ -923,7 +923,7 @@ dependencies = [
 
 [[package]]
 name = "merman-ascii-core"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "merman-model",
  "merman-theme-contract",
@@ -935,7 +935,7 @@ dependencies = [
 
 [[package]]
 name = "merman-ascii-graph"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "dugong",
  "merman-ascii-core",
@@ -948,7 +948,7 @@ dependencies = [
 
 [[package]]
 name = "merman-ascii-sequence"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "merman-ascii-core",
  "merman-model",
@@ -956,7 +956,7 @@ dependencies = [
 
 [[package]]
 name = "merman-ascii-structured"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "merman-ascii-core",
  "merman-model",
@@ -965,7 +965,7 @@ dependencies = [
 
 [[package]]
 name = "merman-bindings-core"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "merman",
  "merman-analysis",
@@ -976,7 +976,7 @@ dependencies = [
 
 [[package]]
 name = "merman-core"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "cssparser",
  "merman-core-flow",
@@ -994,7 +994,7 @@ dependencies = [
 
 [[package]]
 name = "merman-core-flow"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "indexmap",
  "merman-core-preprocess",
@@ -1007,7 +1007,7 @@ dependencies = [
 
 [[package]]
 name = "merman-core-graph"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "indexmap",
  "merman-core-preprocess",
@@ -1019,7 +1019,7 @@ dependencies = [
 
 [[package]]
 name = "merman-core-preprocess"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "granit-parser",
  "json5",
@@ -1030,7 +1030,7 @@ dependencies = [
 
 [[package]]
 name = "merman-core-sequence"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "cssparser",
  "indexmap",
@@ -1044,7 +1044,7 @@ dependencies = [
 
 [[package]]
 name = "merman-core-structured"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "indexmap",
  "merman-core-preprocess",
@@ -1056,7 +1056,7 @@ dependencies = [
 
 [[package]]
 name = "merman-editor-core"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "merman-analysis",
  "merman-core",
@@ -1066,14 +1066,14 @@ dependencies = [
 
 [[package]]
 name = "merman-elk-layered"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "thiserror 2.0.21",
 ]
 
 [[package]]
 name = "merman-export"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "cssparser",
  "data-url",
@@ -1095,7 +1095,7 @@ dependencies = [
 
 [[package]]
 name = "merman-ffi"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "merman",
  "merman-bindings-core",
@@ -1156,7 +1156,7 @@ dependencies = [
 
 [[package]]
 name = "merman-layout-elk"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "merman-elk-layered",
  "thiserror 2.0.21",
@@ -1164,7 +1164,7 @@ dependencies = [
 
 [[package]]
 name = "merman-markup"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "html5ever",
  "htmlize",
@@ -1176,7 +1176,7 @@ dependencies = [
 
 [[package]]
 name = "merman-model"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "getrandom",
  "htmlize",
@@ -1193,7 +1193,7 @@ dependencies = [
 
 [[package]]
 name = "merman-render"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "dugong",
  "indexmap",
@@ -1216,7 +1216,7 @@ dependencies = [
 
 [[package]]
 name = "merman-render-charts"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "cssparser",
  "indexmap",
@@ -1237,7 +1237,7 @@ dependencies = [
 
 [[package]]
 name = "merman-render-core"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "cssparser",
  "data-url",
@@ -1274,7 +1274,7 @@ dependencies = [
 
 [[package]]
 name = "merman-render-flow"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "base64 0.23.1",
  "cssparser",
@@ -1299,7 +1299,7 @@ dependencies = [
 
 [[package]]
 name = "merman-render-graph"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "base64 0.23.1",
  "cssparser",
@@ -1324,7 +1324,7 @@ dependencies = [
 
 [[package]]
 name = "merman-render-sequence"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "cssparser",
  "kurbo",
@@ -1341,7 +1341,7 @@ dependencies = [
 
 [[package]]
 name = "merman-render-structured"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "base64 0.23.1",
  "cssparser",
@@ -1374,7 +1374,7 @@ dependencies = [
 
 [[package]]
 name = "merman-theme-contract"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -1384,7 +1384,7 @@ dependencies = [
 
 [[package]]
 name = "merman-unicode-linebreak"
-version = "0.11.0"
+version = "0.12.0"
 
 [[package]]
 name = "merman-usvg"
