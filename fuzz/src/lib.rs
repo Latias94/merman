@@ -441,8 +441,12 @@ mod tests {
             .expect("the well-formed CI crash seed must be sanitizable");
         let sanitized = sanitized.as_ref();
         assert_resvg_safe_svg(sanitized);
-        assert!(sanitized.contains(".node{}"), "{sanitized}");
+        // Hardened CSS boundary validation drops the malformed rule preceded by a stray `}`.
+        assert!(sanitized.contains("<style></style>"), "{sanitized}");
         assert!(!sanitized.contains("animatiw:"), "{sanitized}");
+        let again = merman_render::svg::finalize_resvg_svg(sanitized, &session)
+            .expect("sanitized SVG must remain idempotent");
+        assert_eq!(again.as_ref(), sanitized);
     }
 
     #[cfg(feature = "svg")]

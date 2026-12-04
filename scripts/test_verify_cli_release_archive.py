@@ -208,6 +208,7 @@ def valid_capabilities_payload(
     repo_root: Path = PROJECT_ROOT,
     *,
     version: str = VERSION,
+    target: str | None = None,
 ) -> dict[str, object]:
     profiles = read_json(repo_root, "capabilities/artifact-profiles-v2.json")
     profile = next(
@@ -288,6 +289,17 @@ def valid_capabilities_payload(
         "capabilities": capabilities,
         "outputs": outputs,
         "layout_fit_width": True,
+        **(
+            {
+                "preview_layout_frame": {
+                    "protocol_version": 1,
+                    "max_bytes": 4 * 1024 * 1024,
+                    "private_output": target is None or "windows" not in target,
+                }
+            }
+            if "layout-shoal" in runtime_ids
+            else {}
+        ),
         "outlined_svg": "outlined-svg" in profile["cargo"]["features"],
         "native_fonts": {
             "default_policy_scope": "mermaid-svg-input",
@@ -1396,6 +1408,31 @@ class RuntimeContractTests(unittest.TestCase):
         ):
             verifier._validate_runtime_capabilities(payload, expected)
 
+    def test_release_requires_exact_preview_layout_frame_capability(self) -> None:
+        for target, expected_private in (
+            (LINUX_TARGET, True),
+            (WINDOWS_TARGET, False),
+        ):
+            with self.subTest(target=target):
+                expected = verifier._release_capabilities_contract(
+                    PROJECT_ROOT, version=VERSION, target=target
+                )
+                payload = valid_capabilities_payload(target=target)
+                self.assertIs(payload["preview_layout_frame"]["private_output"], expected_private)
+                verifier._validate_runtime_capabilities(payload, expected)
+
+                payload["preview_layout_frame"]["private_output"] = not expected_private
+                with self.assertRaisesRegex(
+                    verifier.ArchiveVerificationError, r"\.preview_layout_frame\.private_output"
+                ):
+                    verifier._validate_runtime_capabilities(payload, expected)
+
+                del payload["preview_layout_frame"]
+                with self.assertRaisesRegex(
+                    verifier.ArchiveVerificationError, "missing fields preview_layout_frame"
+                ):
+                    verifier._validate_runtime_capabilities(payload, expected)
+
     def test_runtime_rejects_equal_valued_output_resources_with_wrong_json_types(self) -> None:
         expected = verifier._release_capabilities_contract(PROJECT_ROOT, version=VERSION)
         for mutation in ("font_boolean", "image_boolean", "integer_as_float"):
@@ -1445,7 +1482,7 @@ class RuntimeContractTests(unittest.TestCase):
                 expected = verifier._release_capabilities_contract(
                     PROJECT_ROOT, version=VERSION, target=target
                 )
-                payload = valid_capabilities_payload()
+                payload = valid_capabilities_payload(target=target)
                 verifier._validate_runtime_capabilities(payload, expected)
                 native = payload["native_fonts"]
                 native["encoded_output_defaults"] = {
