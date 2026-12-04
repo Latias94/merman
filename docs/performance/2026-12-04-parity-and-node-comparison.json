@@ -1,0 +1,955 @@
+{
+  "date": "2026-12-04",
+  "host": {
+    "cpu": "Apple M4 Pro",
+    "arch": "arm64",
+    "macos_version": "27.2.1",
+    "macos_build": "26B131"
+  },
+  "toolchains": {
+    "rust": "1.100.0",
+    "node": "v26.11.0"
+  },
+  "native_rust_parity_vs_compact": {
+    "schedule": {
+      "warmups": 2,
+      "rounds": 12,
+      "rotating_order": true,
+      "resource_profile": "interactive"
+    },
+    "flowcharts": {
+      "small-svg": {
+        "shoal-parity-default": {
+          "median_ms": 0.111,
+          "p25_ms": 0.104,
+          "p75_ms": 0.114,
+          "output_bytes": 32381
+        },
+        "shoal-parity-no-html": {
+          "median_ms": 0.111,
+          "p25_ms": 0.104,
+          "p75_ms": 0.122,
+          "output_bytes": 32217
+        },
+        "shoal-native-compact": {
+          "median_ms": 0.089,
+          "p25_ms": 0.084,
+          "p75_ms": 0.095,
+          "output_bytes": 1367
+        },
+        "shoal-draw-list": {
+          "median_ms": 0.081,
+          "p25_ms": 0.075,
+          "p75_ms": 0.13,
+          "items": 5,
+          "json_bytes": 2401
+        },
+        "dagre-parity-default": {
+          "median_ms": 0.103,
+          "p25_ms": 0.095,
+          "p75_ms": 0.108,
+          "output_bytes": 32530
+        },
+        "dagre-native-compact": {
+          "median_ms": 0.079,
+          "p25_ms": 0.066,
+          "p75_ms": 0.084,
+          "output_bytes": 1375
+        }
+      },
+      "flowchart-nested-layout": {
+        "shoal-parity-default": {
+          "median_ms": 0.433,
+          "p25_ms": 0.399,
+          "p75_ms": 0.458,
+          "output_bytes": 66466
+        },
+        "shoal-parity-no-html": {
+          "median_ms": 0.434,
+          "p25_ms": 0.395,
+          "p75_ms": 0.464,
+          "output_bytes": 65266
+        },
+        "shoal-native-compact": {
+          "median_ms": 0.448,
+          "p25_ms": 0.427,
+          "p75_ms": 0.466,
+          "output_bytes": 12970
+        },
+        "shoal-draw-list": {
+          "median_ms": 0.381,
+          "p25_ms": 0.371,
+          "p75_ms": 0.469,
+          "items": 57,
+          "json_bytes": 22048
+        },
+        "dagre-parity-default": {
+          "median_ms": 0.651,
+          "p25_ms": 0.629,
+          "p75_ms": 0.667,
+          "output_bytes": 65317
+        },
+        "dagre-native-compact": {
+          "median_ms": 0.649,
+          "p25_ms": 0.616,
+          "p75_ms": 0.742,
+          "output_bytes": 11545
+        }
+      },
+      "chain-500": {
+        "shoal-parity-default": {
+          "median_ms": 2.809,
+          "p25_ms": 2.771,
+          "p75_ms": 2.921,
+          "output_bytes": 726392
+        },
+        "shoal-parity-no-html": {
+          "median_ms": 2.801,
+          "p25_ms": 2.731,
+          "p75_ms": 2.849,
+          "output_bytes": 667946
+        },
+        "shoal-native-compact": {
+          "median_ms": 3.666,
+          "p25_ms": 3.545,
+          "p75_ms": 3.765,
+          "output_bytes": 246815
+        },
+        "shoal-draw-list": {
+          "median_ms": 2.25,
+          "p25_ms": 2.202,
+          "p75_ms": 2.281,
+          "items": 1499,
+          "json_bytes": 456402
+        },
+        "dagre-parity-default": {
+          "median_ms": 3.594,
+          "p25_ms": 3.524,
+          "p75_ms": 3.637,
+          "output_bytes": 800520
+        },
+        "dagre-native-compact": {
+          "median_ms": 4.232,
+          "p25_ms": 4.147,
+          "p75_ms": 4.249,
+          "output_bytes": 251701
+        }
+      },
+      "scc-75": {
+        "shoal-parity-default": {
+          "median_ms": 1.161,
+          "p25_ms": 1.14,
+          "p75_ms": 1.179,
+          "output_bytes": 242343
+        },
+        "shoal-parity-no-html": {
+          "median_ms": 1.16,
+          "p25_ms": 1.146,
+          "p75_ms": 1.262,
+          "output_bytes": 228628
+        },
+        "shoal-native-compact": {
+          "median_ms": 1.254,
+          "p25_ms": 1.228,
+          "p75_ms": 1.297,
+          "output_bytes": 64173
+        },
+        "shoal-draw-list": {
+          "median_ms": 0.828,
+          "p25_ms": 0.806,
+          "p75_ms": 0.879,
+          "items": 295,
+          "json_bytes": 117819
+        },
+        "dagre-parity-default": {
+          "median_ms": 2.287,
+          "p25_ms": 2.128,
+          "p75_ms": 2.376,
+          "output_bytes": 268638
+        },
+        "dagre-native-compact": {
+          "median_ms": 2.07,
+          "p25_ms": 1.946,
+          "p75_ms": 2.129,
+          "output_bytes": 57831
+        }
+      },
+      "scc-100": {
+        "shoal-parity-default": {
+          "median_ms": 1.471,
+          "p25_ms": 1.457,
+          "p75_ms": 1.522,
+          "output_bytes": 320224
+        },
+        "shoal-parity-no-html": {
+          "median_ms": 1.464,
+          "p25_ms": 1.457,
+          "p75_ms": 1.496,
+          "output_bytes": 301839
+        },
+        "shoal-native-compact": {
+          "median_ms": 1.628,
+          "p25_ms": 1.579,
+          "p75_ms": 1.714,
+          "output_bytes": 91030
+        },
+        "shoal-draw-list": {
+          "median_ms": 1.064,
+          "p25_ms": 1.05,
+          "p75_ms": 1.174,
+          "items": 395,
+          "json_bytes": 163826
+        },
+        "dagre-parity-default": {
+          "median_ms": 2.675,
+          "p25_ms": 2.659,
+          "p75_ms": 2.837,
+          "output_bytes": 352645
+        },
+        "dagre-native-compact": {
+          "median_ms": 2.609,
+          "p25_ms": 2.567,
+          "p75_ms": 2.763,
+          "output_bytes": 77785
+        }
+      },
+      "scc-100-edges-reverse": {
+        "shoal-parity-default": {
+          "median_ms": 1.545,
+          "p25_ms": 1.484,
+          "p75_ms": 1.622,
+          "output_bytes": 331074
+        },
+        "shoal-parity-no-html": {
+          "median_ms": 1.511,
+          "p25_ms": 1.474,
+          "p75_ms": 1.621,
+          "output_bytes": 312689
+        },
+        "shoal-native-compact": {
+          "median_ms": 1.569,
+          "p25_ms": 1.549,
+          "p75_ms": 1.583,
+          "output_bytes": 93788
+        },
+        "shoal-draw-list": {
+          "median_ms": 1.047,
+          "p25_ms": 1.038,
+          "p75_ms": 1.071,
+          "items": 395,
+          "json_bytes": 163826
+        },
+        "dagre-parity-default": {
+          "median_ms": 1.866,
+          "p25_ms": 1.843,
+          "p75_ms": 1.888,
+          "output_bytes": 307533
+        },
+        "dagre-native-compact": {
+          "median_ms": 1.906,
+          "p25_ms": 1.878,
+          "p75_ms": 2.012,
+          "output_bytes": 70022
+        }
+      },
+      "fan-in-500": {
+        "shoal-parity-default": {
+          "median_ms": 3.731,
+          "p25_ms": 3.69,
+          "p75_ms": 3.766,
+          "output_bytes": 811739
+        },
+        "shoal-parity-no-html": {
+          "median_ms": 3.742,
+          "p25_ms": 3.692,
+          "p75_ms": 3.774,
+          "output_bytes": 752627
+        },
+        "shoal-native-compact": {
+          "median_ms": 4.219,
+          "p25_ms": 4.156,
+          "p75_ms": 4.257,
+          "output_bytes": 292827
+        },
+        "shoal-draw-list": {
+          "median_ms": 2.802,
+          "p25_ms": 2.742,
+          "p75_ms": 2.886,
+          "items": 1499,
+          "json_bytes": 541981
+        },
+        "dagre-parity-default": {
+          "median_ms": 3.886,
+          "p25_ms": 3.843,
+          "p75_ms": 3.909,
+          "output_bytes": 831449
+        },
+        "dagre-native-compact": {
+          "median_ms": 4.384,
+          "p25_ms": 4.342,
+          "p75_ms": 4.46,
+          "output_bytes": 255371
+        }
+      },
+      "fan-out-500": {
+        "shoal-parity-default": {
+          "median_ms": 3.825,
+          "p25_ms": 3.803,
+          "p75_ms": 3.864,
+          "output_bytes": 820494
+        },
+        "shoal-parity-no-html": {
+          "median_ms": 3.783,
+          "p25_ms": 3.715,
+          "p75_ms": 3.862,
+          "output_bytes": 761382
+        },
+        "shoal-native-compact": {
+          "median_ms": 4.268,
+          "p25_ms": 4.231,
+          "p75_ms": 4.293,
+          "output_bytes": 303288
+        },
+        "shoal-draw-list": {
+          "median_ms": 2.862,
+          "p25_ms": 2.813,
+          "p75_ms": 2.921,
+          "items": 1499,
+          "json_bytes": 550447
+        },
+        "dagre-parity-default": {
+          "median_ms": 3.858,
+          "p25_ms": 3.844,
+          "p75_ms": 3.895,
+          "output_bytes": 827056
+        },
+        "dagre-native-compact": {
+          "median_ms": 4.445,
+          "p25_ms": 4.378,
+          "p75_ms": 4.509,
+          "output_bytes": 257276
+        }
+      }
+    },
+    "stages_shoal_parity_ms": {
+      "small-svg": {
+        "css_emit": 0.0195,
+        "end_to_end": 0.096,
+        "layout_prepare": 0.0243,
+        "layout_solve": 0.0087,
+        "measure": 0.0004,
+        "parse": 0.0051,
+        "postprocess": 0.0002,
+        "preprocess": 0.0025,
+        "svg_emit": 0.0209,
+        "theme_prepare": 0.0022
+      },
+      "flowchart-nested-layout": {
+        "css_emit": 0.0223,
+        "end_to_end": 0.4056,
+        "layout_prepare": 0.0667,
+        "layout_solve": 0.1349,
+        "measure": 0.0025,
+        "parse": 0.048,
+        "postprocess": 0.0003,
+        "preprocess": 0.004,
+        "svg_emit": 0.113,
+        "theme_prepare": 0.0028
+      },
+      "chain-500": {
+        "css_emit": 0.0285,
+        "end_to_end": 2.9394,
+        "layout_prepare": 0.605,
+        "layout_solve": 0.2881,
+        "measure": 0.059,
+        "parse": 0.4798,
+        "postprocess": 0.0008,
+        "preprocess": 0.0116,
+        "svg_emit": 1.2077,
+        "theme_prepare": 0.0029
+      },
+      "scc-100": {
+        "css_emit": 0.0257,
+        "end_to_end": 1.4997,
+        "layout_prepare": 0.1639,
+        "layout_solve": 0.2247,
+        "measure": 0.0122,
+        "parse": 0.2126,
+        "postprocess": 0.0003,
+        "preprocess": 0.0075,
+        "svg_emit": 0.791,
+        "theme_prepare": 0.003
+      },
+      "fan-out-500": {
+        "css_emit": 0.0306,
+        "end_to_end": 3.9045,
+        "layout_prepare": 0.6165,
+        "layout_solve": 0.3287,
+        "measure": 0.062,
+        "parse": 0.4874,
+        "postprocess": 0.0005,
+        "preprocess": 0.0127,
+        "svg_emit": 2.2376,
+        "theme_prepare": 0.0036
+      }
+    },
+    "reference_svg_sizes": {
+      "small-svg": {
+        "pele_bytes": 1518,
+        "mermaid_v13_bytes": 1932,
+        "pele_has_foreign_object": false,
+        "v13_has_foreign_object": false,
+        "pele_has_base64_points": false,
+        "v13_has_base64_points": false
+      },
+      "flowchart-nested-layout": {
+        "pele_bytes": 9866,
+        "mermaid_v13_bytes": 12582,
+        "pele_has_foreign_object": false,
+        "v13_has_foreign_object": false,
+        "pele_has_base64_points": false,
+        "v13_has_base64_points": false
+      },
+      "chain-500": {
+        "pele_bytes": 227506,
+        "mermaid_v13_bytes": 276858,
+        "pele_has_foreign_object": false,
+        "v13_has_foreign_object": false,
+        "pele_has_base64_points": false,
+        "v13_has_base64_points": false
+      },
+      "scc-75": {
+        "pele_bytes": 53004,
+        "mermaid_v13_bytes": 68939,
+        "pele_has_foreign_object": false,
+        "v13_has_foreign_object": false,
+        "pele_has_base64_points": false,
+        "v13_has_base64_points": false
+      },
+      "scc-100": {
+        "pele_bytes": 69251,
+        "mermaid_v13_bytes": 89611,
+        "pele_has_foreign_object": false,
+        "v13_has_foreign_object": false,
+        "pele_has_base64_points": false,
+        "v13_has_base64_points": false
+      },
+      "scc-100-edges-reverse": {
+        "pele_bytes": 74450,
+        "mermaid_v13_bytes": 94467,
+        "pele_has_foreign_object": false,
+        "v13_has_foreign_object": false,
+        "pele_has_base64_points": false,
+        "v13_has_base64_points": false
+      },
+      "fan-in-500": {
+        "pele_bytes": 248354,
+        "mermaid_v13_bytes": 307984,
+        "pele_has_foreign_object": false,
+        "v13_has_foreign_object": false,
+        "pele_has_base64_points": false,
+        "v13_has_base64_points": false
+      },
+      "fan-out-500": {
+        "pele_bytes": 248373,
+        "mermaid_v13_bytes": 308326,
+        "pele_has_foreign_object": false,
+        "v13_has_foreign_object": false,
+        "pele_has_base64_points": false,
+        "v13_has_base64_points": false
+      }
+    }
+  },
+  "node_to_node": {
+    "node_version": "v26.11.0",
+    "rounds": 8,
+    "measured_calls_per_worker": 12,
+    "products": {
+      "merman-0.11.0": {
+        "init_ms": 9.59,
+        "first_ms": 1.44,
+        "init_to_first_ms": 11.03,
+        "peak_rss_mib": 89.41,
+        "scenarios": {
+          "small-svg": {
+            "ok": true,
+            "median_ms": 0.095,
+            "p25_ms": 0.089,
+            "p75_ms": 0.097,
+            "bytes": 29770
+          },
+          "flowchart-nested-layout": {
+            "ok": true,
+            "median_ms": 0.676,
+            "p25_ms": 0.665,
+            "p75_ms": 0.727,
+            "bytes": 55305
+          },
+          "chain-500": {
+            "ok": true,
+            "median_ms": 6.499,
+            "p25_ms": 6.248,
+            "p75_ms": 6.593,
+            "bytes": 558123
+          },
+          "scc-75": {
+            "ok": true,
+            "median_ms": 11.197,
+            "p25_ms": 11.105,
+            "p75_ms": 11.274,
+            "bytes": 173998
+          },
+          "scc-100": {
+            "ok": false,
+            "error": "resource limit `max_layout_work_units` exceeded during layout_model: actual=14284435 maximum=14100000 cause=ceiling"
+          },
+          "scc-100-edges-reverse": {
+            "ok": true,
+            "median_ms": 6.004,
+            "p25_ms": 5.956,
+            "p75_ms": 6.049,
+            "bytes": 202625
+          },
+          "fan-in-500": {
+            "ok": false,
+            "error": "resource limit `max_layout_work_units` exceeded during layout_model: actual=14100041 maximum=14100000 cause=ceiling"
+          },
+          "fan-out-500": {
+            "ok": false,
+            "error": "resource limit `max_layout_work_units` exceeded during layout_model: actual=14101103 maximum=14100000 cause=ceiling"
+          },
+          "family-sequence": {
+            "ok": true,
+            "median_ms": 0.049,
+            "p25_ms": 0.048,
+            "p75_ms": 0.05,
+            "bytes": 22322
+          }
+        }
+      },
+      "merman-curr-dagre": {
+        "init_ms": 9.9,
+        "first_ms": 1.09,
+        "init_to_first_ms": 11.01,
+        "peak_rss_mib": 88.8,
+        "scenarios": {
+          "small-svg": {
+            "ok": true,
+            "median_ms": 0.077,
+            "p25_ms": 0.074,
+            "p75_ms": 0.078,
+            "bytes": 32530
+          },
+          "flowchart-nested-layout": {
+            "ok": true,
+            "median_ms": 0.625,
+            "p25_ms": 0.592,
+            "p75_ms": 0.683,
+            "bytes": 65317
+          },
+          "chain-500": {
+            "ok": true,
+            "median_ms": 3.594,
+            "p25_ms": 3.566,
+            "p75_ms": 3.76,
+            "bytes": 800520
+          },
+          "scc-75": {
+            "ok": true,
+            "median_ms": 1.935,
+            "p25_ms": 1.914,
+            "p75_ms": 1.981,
+            "bytes": 268638
+          },
+          "scc-100": {
+            "ok": true,
+            "median_ms": 2.546,
+            "p25_ms": 2.484,
+            "p75_ms": 2.599,
+            "bytes": 352645
+          },
+          "scc-100-edges-reverse": {
+            "ok": true,
+            "median_ms": 1.788,
+            "p25_ms": 1.754,
+            "p75_ms": 1.823,
+            "bytes": 307533
+          },
+          "fan-in-500": {
+            "ok": true,
+            "median_ms": 3.829,
+            "p25_ms": 3.718,
+            "p75_ms": 3.849,
+            "bytes": 831449
+          },
+          "fan-out-500": {
+            "ok": true,
+            "median_ms": 3.812,
+            "p25_ms": 3.718,
+            "p75_ms": 3.863,
+            "bytes": 827056
+          },
+          "family-sequence": {
+            "ok": true,
+            "median_ms": 0.048,
+            "p25_ms": 0.047,
+            "p75_ms": 0.05,
+            "bytes": 23624
+          }
+        }
+      },
+      "merman-curr-elk": {
+        "init_ms": 9.36,
+        "first_ms": 1.09,
+        "init_to_first_ms": 10.47,
+        "peak_rss_mib": 87.69,
+        "scenarios": {
+          "small-svg": {
+            "ok": true,
+            "median_ms": 0.084,
+            "p25_ms": 0.082,
+            "p75_ms": 0.086,
+            "bytes": 32082
+          },
+          "flowchart-nested-layout": {
+            "ok": true,
+            "median_ms": 0.513,
+            "p25_ms": 0.498,
+            "p75_ms": 0.53,
+            "bytes": 62631
+          },
+          "chain-500": {
+            "ok": true,
+            "median_ms": 3.809,
+            "p25_ms": 3.766,
+            "p75_ms": 3.899,
+            "bytes": 572387
+          },
+          "scc-75": {
+            "ok": true,
+            "median_ms": 3.19,
+            "p25_ms": 3.161,
+            "p75_ms": 3.328,
+            "bytes": 177248
+          },
+          "scc-100": {
+            "ok": true,
+            "median_ms": 4.323,
+            "p25_ms": 4.222,
+            "p75_ms": 4.553,
+            "bytes": 232651
+          },
+          "scc-100-edges-reverse": {
+            "ok": true,
+            "median_ms": 2.595,
+            "p25_ms": 2.544,
+            "p75_ms": 2.61,
+            "bytes": 218125
+          },
+          "fan-in-500": {
+            "ok": true,
+            "median_ms": 7.185,
+            "p25_ms": 7.081,
+            "p75_ms": 7.426,
+            "bytes": 671681
+          },
+          "fan-out-500": {
+            "ok": true,
+            "median_ms": 7.175,
+            "p25_ms": 7.074,
+            "p75_ms": 7.429,
+            "bytes": 665042
+          },
+          "family-sequence": {
+            "ok": true,
+            "median_ms": 0.047,
+            "p25_ms": 0.045,
+            "p75_ms": 0.049,
+            "bytes": 23624
+          }
+        }
+      },
+      "merman-curr-shoal": {
+        "init_ms": 9.61,
+        "first_ms": 1.14,
+        "init_to_first_ms": 10.91,
+        "peak_rss_mib": 88.88,
+        "scenarios": {
+          "small-svg": {
+            "ok": true,
+            "median_ms": 0.081,
+            "p25_ms": 0.077,
+            "p75_ms": 0.082,
+            "bytes": 32381
+          },
+          "flowchart-nested-layout": {
+            "ok": true,
+            "median_ms": 0.365,
+            "p25_ms": 0.347,
+            "p75_ms": 0.391,
+            "bytes": 66466
+          },
+          "chain-500": {
+            "ok": true,
+            "median_ms": 3.008,
+            "p25_ms": 2.875,
+            "p75_ms": 3.047,
+            "bytes": 726392
+          },
+          "scc-75": {
+            "ok": true,
+            "median_ms": 1.127,
+            "p25_ms": 1.088,
+            "p75_ms": 1.147,
+            "bytes": 242343
+          },
+          "scc-100": {
+            "ok": true,
+            "median_ms": 1.451,
+            "p25_ms": 1.431,
+            "p75_ms": 1.479,
+            "bytes": 320224
+          },
+          "scc-100-edges-reverse": {
+            "ok": true,
+            "median_ms": 1.481,
+            "p25_ms": 1.453,
+            "p75_ms": 1.516,
+            "bytes": 331074
+          },
+          "fan-in-500": {
+            "ok": true,
+            "median_ms": 3.847,
+            "p25_ms": 3.74,
+            "p75_ms": 3.948,
+            "bytes": 811739
+          },
+          "fan-out-500": {
+            "ok": true,
+            "median_ms": 3.832,
+            "p25_ms": 3.761,
+            "p75_ms": 3.967,
+            "bytes": 820494
+          },
+          "family-sequence": {
+            "ok": true,
+            "median_ms": 0.048,
+            "p25_ms": 0.047,
+            "p75_ms": 0.049,
+            "bytes": 23624
+          }
+        }
+      },
+      "merman-curr-shoal-drawlist": {
+        "init_ms": 9.58,
+        "first_ms": 1.41,
+        "init_to_first_ms": 10.93,
+        "peak_rss_mib": 96.03,
+        "scenarios": {
+          "small-svg": {
+            "ok": true,
+            "median_ms": 0.099,
+            "p25_ms": 0.098,
+            "p75_ms": 0.109,
+            "bytes": 2401
+          },
+          "flowchart-nested-layout": {
+            "ok": true,
+            "median_ms": 0.518,
+            "p25_ms": 0.505,
+            "p75_ms": 0.531,
+            "bytes": 22048
+          },
+          "chain-500": {
+            "ok": true,
+            "median_ms": 7.162,
+            "p25_ms": 6.987,
+            "p75_ms": 7.34,
+            "bytes": 456402
+          },
+          "scc-75": {
+            "ok": true,
+            "median_ms": 2.034,
+            "p25_ms": 2.006,
+            "p75_ms": 2.117,
+            "bytes": 117819
+          },
+          "scc-100": {
+            "ok": true,
+            "median_ms": 2.73,
+            "p25_ms": 2.694,
+            "p75_ms": 2.742,
+            "bytes": 163826
+          },
+          "scc-100-edges-reverse": {
+            "ok": true,
+            "median_ms": 2.682,
+            "p25_ms": 2.65,
+            "p75_ms": 2.736,
+            "bytes": 163826
+          },
+          "fan-in-500": {
+            "ok": true,
+            "median_ms": 8.179,
+            "p25_ms": 8.106,
+            "p75_ms": 8.314,
+            "bytes": 541981
+          },
+          "fan-out-500": {
+            "ok": true,
+            "median_ms": 8.304,
+            "p25_ms": 8.141,
+            "p75_ms": 8.418,
+            "bytes": 550447
+          },
+          "family-sequence": {
+            "ok": false,
+            "error": "SVG output profile `native-compact` is unsupported: sequence-look-or-palette"
+          }
+        }
+      },
+      "pele-1.13.0": {
+        "init_ms": 12.86,
+        "first_ms": 4.43,
+        "init_to_first_ms": 17.2,
+        "peak_rss_mib": 163.51,
+        "scenarios": {
+          "small-svg": {
+            "ok": true,
+            "median_ms": 0.145,
+            "p25_ms": 0.14,
+            "p75_ms": 0.16,
+            "bytes": 1518
+          },
+          "flowchart-nested-layout": {
+            "ok": true,
+            "median_ms": 1.026,
+            "p25_ms": 0.977,
+            "p75_ms": 1.078,
+            "bytes": 9866
+          },
+          "chain-500": {
+            "ok": true,
+            "median_ms": 2.401,
+            "p25_ms": 2.228,
+            "p75_ms": 2.54,
+            "bytes": 227506
+          },
+          "scc-75": {
+            "ok": true,
+            "median_ms": 1.689,
+            "p25_ms": 1.673,
+            "p75_ms": 1.771,
+            "bytes": 53004
+          },
+          "scc-100": {
+            "ok": true,
+            "median_ms": 1.642,
+            "p25_ms": 1.579,
+            "p75_ms": 1.682,
+            "bytes": 69251
+          },
+          "scc-100-edges-reverse": {
+            "ok": true,
+            "median_ms": 1.213,
+            "p25_ms": 1.152,
+            "p75_ms": 1.234,
+            "bytes": 74450
+          },
+          "fan-in-500": {
+            "ok": true,
+            "median_ms": 2.083,
+            "p25_ms": 1.992,
+            "p75_ms": 2.159,
+            "bytes": 248354
+          },
+          "fan-out-500": {
+            "ok": true,
+            "median_ms": 1.873,
+            "p25_ms": 1.86,
+            "p75_ms": 1.927,
+            "bytes": 248373
+          },
+          "family-sequence": {
+            "ok": true,
+            "median_ms": 0.054,
+            "p25_ms": 0.053,
+            "p75_ms": 0.056,
+            "bytes": 2621
+          }
+        }
+      },
+      "mermaid-v13": {
+        "init_ms": 19.63,
+        "first_ms": 16.95,
+        "init_to_first_ms": 36.84,
+        "peak_rss_mib": 171.74,
+        "scenarios": {
+          "small-svg": {
+            "ok": true,
+            "median_ms": 0.226,
+            "p25_ms": 0.21,
+            "p75_ms": 0.239,
+            "bytes": 1932
+          },
+          "flowchart-nested-layout": {
+            "ok": true,
+            "median_ms": 1.005,
+            "p25_ms": 0.927,
+            "p75_ms": 1.072,
+            "bytes": 12582
+          },
+          "chain-500": {
+            "ok": true,
+            "median_ms": 3.941,
+            "p25_ms": 3.875,
+            "p75_ms": 4.059,
+            "bytes": 276858
+          },
+          "scc-75": {
+            "ok": true,
+            "median_ms": 1.857,
+            "p25_ms": 1.815,
+            "p75_ms": 1.897,
+            "bytes": 68939
+          },
+          "scc-100": {
+            "ok": true,
+            "median_ms": 2.074,
+            "p25_ms": 2.042,
+            "p75_ms": 2.108,
+            "bytes": 89611
+          },
+          "scc-100-edges-reverse": {
+            "ok": true,
+            "median_ms": 1.366,
+            "p25_ms": 1.348,
+            "p75_ms": 1.387,
+            "bytes": 94467
+          },
+          "fan-in-500": {
+            "ok": true,
+            "median_ms": 4.488,
+            "p25_ms": 4.464,
+            "p75_ms": 4.576,
+            "bytes": 307984
+          },
+          "fan-out-500": {
+            "ok": true,
+            "median_ms": 4.172,
+            "p25_ms": 4.144,
+            "p75_ms": 4.196,
+            "bytes": 308326
+          },
+          "family-sequence": {
+            "ok": true,
+            "median_ms": 0.096,
+            "p25_ms": 0.094,
+            "p75_ms": 0.127,
+            "bytes": 3537
+          }
+        }
+      }
+    }
+  }
+}

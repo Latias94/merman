@@ -700,18 +700,40 @@ pub(crate) fn require_system_fonts(catalog: &FontCatalog, policy: &FontSourcePol
     feature = "native-fonts",
     not(target_family = "wasm")
 ))]
+fn load_retained_system_fonts(
+    options: crate::NativeFontOptions,
+    control: &OperationControl,
+) -> std::result::Result<crate::NativeFontContext, crate::NativeFontError> {
+    #[cfg(feature = "experimental-system-font-query")]
+    {
+        match options.clone().load_platform(control) {
+            Err(crate::NativeFontError::PlatformDiscoveryUnavailable { .. }) => {
+                options.load(control)
+            }
+            result => result,
+        }
+    }
+    #[cfg(not(feature = "experimental-system-font-query"))]
+    {
+        options.load(control)
+    }
+}
+
+#[cfg(all(
+    feature = "system-fonts",
+    feature = "native-fonts",
+    not(target_family = "wasm")
+))]
 pub(crate) fn retained_system_context(
     control: &OperationControl,
 ) -> Result<crate::NativeFontContext> {
     static FONTS: OnceLock<crate::NativeFontContext> = OnceLock::new();
     let fonts = published_system_fonts(&FONTS, control, || {
-        let fonts = crate::NativeFontOptions::default()
-            .with_system_fonts(true)
-            .load(control)
-            .map_err(|error| match error {
-                crate::NativeFontError::EmptyFontSet => ExportError::FontSourceUnavailable,
-                error => ExportError::from(error),
-            })?;
+        let options = crate::NativeFontOptions::default().with_system_fonts(true);
+        let fonts = load_retained_system_fonts(options, control).map_err(|error| match error {
+            crate::NativeFontError::EmptyFontSet => ExportError::FontSourceUnavailable,
+            error => ExportError::from(error),
+        })?;
         Ok(fonts.for_operation(&OperationControl::new()))
     })?;
     Ok(fonts.for_operation(control))
@@ -1489,5 +1511,26 @@ mod tests {
         assert!(!plan.used_system_fonts());
         assert_eq!(plan.unclassified_face_count(), 0);
         assert!(plan.is_host_dependent());
+    }
+
+    #[cfg(all(
+        feature = "experimental-system-font-query",
+        not(target_family = "wasm")
+    ))]
+    #[test]
+    fn retained_system_context_prefers_platform_discovery_when_available() {
+        let control = OperationControl::new();
+        let platform_available = crate::NativeFontOptions::default()
+            .with_system_fonts(true)
+            .load_platform(&control)
+            .is_ok();
+        if !platform_available {
+            return;
+        }
+        let context = retained_system_context(&control).expect("retained system context loads");
+        assert!(
+            context.uses_platform_discovery(),
+            "retained system painting fonts should prefer platform discovery over bounded directory scanning when available"
+        );
     }
 }

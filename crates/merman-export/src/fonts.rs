@@ -482,6 +482,18 @@ impl NativeFontContext {
         self.0.strict_glyph_coverage
     }
 
+    #[cfg(all(
+        test,
+        feature = "experimental-system-font-query",
+        not(target_family = "wasm")
+    ))]
+    pub(crate) fn uses_platform_discovery(&self) -> bool {
+        matches!(
+            self.0.discovery,
+            Some(resolver::DiscoveryProvider::Platform { .. })
+        )
+    }
+
     /// Names and indices within admitted font data selected by successful shaping probes.
     /// A standalone representation of a system collection face has data index zero.
     /// This does not describe deterministic fallback or other painting operations.
