@@ -13,7 +13,7 @@ The extension has not yet been published. These entries remain `Unreleased` for 
 
 ### Compatibility
 
-- The first release targets the Mermaid `12.3.0` parser-backed language stack and requires VS Code `1.145.0` or later. Use `merman.diagnostics.enabled` to control Problems without disabling language intelligence.
-- Prepared runtime binaries follow the Merman `0.10.0-alpha.2` candidate. The extension keeps its independent `0.1.0` version. Native CLI preview and export use deterministic text measurement. The canvas setting overrides the theme background when set explicitly.
+- The first release targets the Mermaid `12.4.1` parser-backed language stack and requires VS Code `1.145.0` or later. Use `merman.diagnostics.enabled` to control Problems without disabling language intelligence.
+- Prepared runtime binaries follow the current Merman CLI and LSP release profile (including Theme v2 and Shoal preview `--fit-width` support). The extension keeps its independent `0.1.0` version. Native CLI preview and export use deterministic text measurement. The canvas setting overrides the theme background when set explicitly.
 - Custom `merman-lsp` binaries must provide the standard LSP capabilities used by the extension and the compatible Merman analysis-config contract.
 - Packaged VSIX artifacts now include the project license, source-provenance notice, and exact third-party license texts; preview SVG follows the shared DOM safety policy.

@@ -304,7 +304,7 @@ See [host text measurement](HOST_TEXT_MEASUREMENT.md#flutter--dart-ffi) for cach
 
 Flutter uses owner-specific C ABI recipes. `flutter-android-native`, `flutter-ios-native`, and
 `flutter-desktop-native` package `merman-ffi` directly under the `native-distribution` Cargo
-profile. They include math, Dagre, ELK, and Cytoscape for ordinary SVG rendering. Shoal, PNG,
+profile. They include math, `DrawList v1` JSON (`draw-list`), Dagre, ELK, and Cytoscape for ordinary SVG rendering. Shoal, PNG,
 JPEG, PDF, and native runtime adapters are absent. For a custom artifact, select `layout-shoal`
 in the C ABI crate to add Shoal without changing the ABI. The Kotlin AAR and Python wheels
 use independent JNI and UniFFI transports.

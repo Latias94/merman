@@ -10,8 +10,10 @@ Use `renderAsciiResult()` to read ASCII schema `4` output metadata. Update repor
 
 Published `0.10.0-alpha.2` retains Web transport API `9`. Version `0.10.0-alpha.1` retains Web transport API `8`, facts schema `2`, theme execution evidence schema `1`, and Options JSON schema `3`. Upgrade all package assets together and update JSON consumers for the [source appearance and render-evidence changes](https://github.com/Latias94/merman/blob/main/docs/release/UNRELEASED_CONTRACT_VERSIONS.md#source-appearance-and-render-evidence-follow-up).
 
-The prebuilt package includes math, Cytoscape and ELK for SVG rendering. Its analysis, editor and ASCII
-operations share one initialized runtime.
+The prebuilt package includes math, Dagre, Cytoscape, ELK, experimental Shoal (selected explicitly
+via `layout: shoal` or site config), and versioned `DrawList v1` JSON (`drawListJson()` and
+`drawListJsonWithTextMeasurer()`). Its analysis, editor, and ASCII operations share one initialized
+runtime.
 
 ## Quick start
 
@@ -49,8 +51,8 @@ const svg = renderSvg(source, {
 This preserves time of day. The date-only `fixed_today` option instead selects local midnight;
 only one of those clock selectors may be non-null. The offset above is a fixed snapshot rather
 than a complete daylight-saving rule set. See the [shared options reference](https://github.com/Latias94/merman/blob/main/docs/bindings/OPTIONS_JSON.md#fixed-time-options).
-Use `prepareSource()` for repeated SVG, layout and geometry outputs from frozen parse facts.
-Dispose the returned snapshot when finished; see the
+Use `prepareSource()` for repeated SVG, layout, edge geometry, and DrawList JSON outputs from
+frozen parse facts. Dispose the returned snapshot when finished; see the
 [prepared-source guide](https://github.com/Latias94/merman/blob/main/platforms/web/README.md#reuse-a-parsed-source).
 
 For retained DOM updates and explicit Kanban width adaptation, use

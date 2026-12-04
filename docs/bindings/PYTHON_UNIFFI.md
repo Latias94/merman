@@ -91,6 +91,7 @@ assert ascii_plan.requested_graph_presentation == "adaptive"
 ascii_text = bytes(ascii_result.data).decode("utf-8")
 semantic_json = api.parse_json("flowchart TD\nA[Hello] --> B[World]", None)
 layout_json = api.layout_json("flowchart TD\nA[Hello] --> B[World]", None)
+draw_list_json = api.draw_list_json("flowchart TD\nA[Hello] --> B[World]", None)
 document_json = api.analyze_document_json(
     "```mermaid\nflowchart TD\nA[Hello] --> B[World]\n```",
     "file:///tmp/example.md",

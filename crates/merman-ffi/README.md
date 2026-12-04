@@ -115,7 +115,7 @@ without being overwritten. `MERMAN_NATIVE_OPERATION_NONE` is a defined metadata/
 and is not executable: `execute_collect` returns invalid argument with the generic error kind.
 Unknown numeric operation codes return unsupported operation with `unknown-operation`, including
 the reserved codes `15` through `17`. Theme v2 uses `18` for `resolve-theme` and `19` for
-`export-theme-preset`.
+`export-theme-preset`, and `20` is `MERMAN_NATIVE_OPERATION_DRAW_LIST_JSON` (`draw-list-json`).
 
 `api.engine_new_with_services` embeds the existing `MermanNativeEngineConfig` in a
 `MermanNativeEngineServicesConfig` and optionally accepts a contiguous array of
@@ -133,7 +133,7 @@ Include [`include/merman_resource_contract.h`](include/merman_resource_contract.
 
 `api.runtime_catalog` returns the flat schema-1 catalog with package version, supported options and binding-payload schemas, named metadata IDs, transport-callable capability/operation/output/system-adapter IDs, registry facts, resource-to-operation mappings, and text-measurement providers. The native clock, time-zone, and random adapters appear only as a complete selectable set, and timing instrumentation is never exposed through binding JSON. The catalog is the source of truth for the loaded artifact; do not infer availability from Cargo feature names.
 
-The generic operation enums cover SVG, PNG, JPEG, PDF, ASCII, semantic JSON, layout JSON, analysis, validation, and URI-requiring document analysis. An unavailable operation returns the typed `MERMAN_NATIVE_STATUS_UNSUPPORTED_OPERATION` result rather than exposing a separate phantom API. Failure JSON schema `1` distinguishes `unknown-operation`, `missing-capability`, `reentrant-call`, and `busy` from `generic`; only `missing-capability` carries a non-null descriptor `capability_id`. Parser and ASCII failures may carry additive `details.diagnostic` fields (`code`, bounded byte `span`, `field`, and `diagram_type`) without embedding complete source text.
+The generic operation enums cover SVG, DrawList JSON (`draw-list-json`), PNG, JPEG, PDF, ASCII, semantic JSON, layout JSON, analysis, validation, and URI-requiring document analysis. An unavailable operation returns the typed `MERMAN_NATIVE_STATUS_UNSUPPORTED_OPERATION` result rather than exposing a separate phantom API. Failure JSON schema `1` distinguishes `unknown-operation`, `missing-capability`, `reentrant-call`, and `busy` from `generic`; only `missing-capability` carries a non-null descriptor `capability_id`. Parser and ASCII failures may carry additive `details.diagnostic` fields (`code`, bounded byte `span`, `field`, and `diagram_type`) without embedding complete source text.
 
 ## Theme Presets And Editable JSON
 
@@ -270,8 +270,11 @@ the library you distribute.
 The public feature names describe callable capabilities:
 
 - `svg`, `analysis`, and `ascii` enable their corresponding operation families.
+- `draw-list` enables `MERMAN_NATIVE_OPERATION_DRAW_LIST_JSON` (`draw-list-json`); `outlined-svg`
+  enables `svg.outlines: true` (implies `svg` and `native-fonts`). Both are included in `c-abi-native`
+  and all three `sdk-native-*` archive recipes.
 - `png`, `jpeg`, and `pdf` add real binary output operations.
-- `layout-cytoscape`, `layout-dagre`, `layout-elk`, and `math` add their rendering capabilities.
+- `layout-cytoscape`, `layout-dagre`, `layout-elk`, `layout-grid`, `layout-layered`, and `math` add their rendering capabilities.
 - Custom source builds can enable `layout-shoal` with the required diagram families. It implies
   `svg` and does not change ABI `4`. The C reference build, native SDK archives and Flutter
   native assets do not select Shoal.

@@ -123,9 +123,9 @@ print(output.metadata.rawJson); // Includes additive fields from newer producers
 print(output.metadata.nativeMathFallback?.fallbackCount);
 ```
 
-Convenience methods use `execute` to expose operations such as `analysisFactsJson`, `svgPlanJson`, and Theme v2 authoring. `renderPng`, `renderJpeg`, `renderPdf`, and `renderAscii` retain their simple byte- or text-returning forms; the matching `renderPngResult`, `renderJpegResult`, `renderPdfResult`, and `renderAsciiResult` methods expose metadata and effective resource-limited output plans. Known raster, PDF, and ASCII plans have typed classes, while a future plan kind becomes `MermanUnknownOutputPlan` with preserved JSON.
+Convenience methods use `execute` to expose operations such as `analysisFactsJson`, `svgPlanJson`, `drawListJson` (versioned `DrawList v1` JSON; see [Draw List Options](https://github.com/Latias94/merman/blob/main/docs/bindings/OPTIONS_JSON.md#draw-list-options)), and Theme v2 authoring. `renderPng`, `renderJpeg`, `renderPdf`, and `renderAscii` retain their simple byte- or text-returning forms; the matching `renderPngResult`, `renderJpegResult`, `renderPdfResult`, and `renderAsciiResult` methods expose metadata and effective resource-limited output plans. Known raster, PDF, and ASCII plans have typed classes, while a future plan kind becomes `MermanUnknownOutputPlan` with preserved JSON.
 
-The target assets provide SVG including math, semantic and layout JSON, Cytoscape and ELK layout,
+The target assets provide SVG including math, `DrawList v1` JSON (`draw-list`), semantic and layout JSON, Cytoscape and ELK layout,
 ASCII, analysis, validation, and document analysis. PNG, JPEG, PDF and native runtime adapters
 remain absent. The corresponding Dart methods remain part of the generated ABI facade
 for a current-contract custom library loaded with `Merman.openPath(...)` or

@@ -374,8 +374,8 @@ Current source semantics are intentionally explicit:
 ## Native Prebuilt SKU Policy
 
 Python, Android, and Flutter main-line products use their surface-owned transports with explicit
-`analysis`, `ascii`, `fixes`, `layout-cytoscape`, `layout-dagre`, `layout-elk`, `math`, `svg` and diagram selection.
-Their outputs remain ASCII and SVG. Binary export and native runtime adapters remain separate.
+`analysis`, `ascii`, `draw-list`, `fixes`, `layout-cytoscape`, `layout-dagre`, `layout-elk`, `math`, `svg` and diagram selection.
+Their outputs are ASCII, DrawList JSON, and SVG. Binary export and native runtime adapters remain separate.
 The generated wrappers expose the complete operation vocabulary, while runtime discovery and
 typed missing-capability errors describe the loaded artifact precisely.
 
@@ -396,10 +396,12 @@ differ:
 
 | Surface | Compiled capabilities | Product rationale |
 | --- | --- | --- |
-| Android, Python, Flutter | analysis, ASCII, SVG, math, Dagre, ELK, Cytoscape | Main-line complete SVG products; published maintenance packages retain their own capabilities. |
-| Apple on main | analysis, ASCII, SVG, math, Dagre, ELK, Cytoscape | Complete local SwiftPM package and thin remote delivery handoff; published v0.9.x remains math-free. |
+| Android, Python, Flutter | analysis, ASCII, DrawList, SVG, math, Dagre, ELK, Cytoscape | Main-line complete SVG products; published maintenance packages retain their own capabilities. |
+| Apple on main | analysis, ASCII, DrawList, SVG, math, Dagre, ELK, Cytoscape | Complete local SwiftPM package and thin remote delivery handoff; published v0.9.x remains math-free. |
 | Typst | analysis, SVG, Dagre, ELK, Cytoscape, Shoal | Exposes `theme-catalog`, `export-theme-preset`, and `resolve-theme` through the seven-function Typst ABI. |
-| Node alpha package group | SVG, math, Dagre, ELK, Cytoscape, Shoal | Matches the complete deterministic static-SVG interface; codecs and ambient services remain out of the prebuilt download. |
+| Node alpha package group | DrawList, SVG, math, Dagre, ELK, Cytoscape, Shoal | Matches the complete deterministic static-SVG interface; codecs and ambient services remain out of the prebuilt download. |
+| Browser packages | package-specific | `web-full` and `web-render` include DrawList, math, and Shoal; dedicated packages own analysis, editor, and ASCII workflows. |
+| C ABI source reference | complete | Exercises every ABI/output path (`draw-list`, `outlined-svg`, codecs, and native adapters) for custom embedders without defining a default binary download. |
 
 Source builds of the C, UniFFI, Android JNI, WASI, and Web bindings can opt into Mermaid Grid or
 Layered with `layout-grid` or `layout-layered` and a supported diagram feature. The runtime catalog
@@ -410,8 +412,6 @@ The C, UniFFI, Android JNI, and WASI crates also expose the experimental `layout
 which implies `svg`. The native language packages and native C/WASI SDK archive recipes do not
 select it. Use the [artifact profile descriptor](../../capabilities/artifact-profiles-v2.json)
 for the exact prebuilt feature sets.
-| Browser packages | package-specific | `web-full` and `web-render` include math and Shoal; dedicated packages own analysis, editor, and ASCII workflows. |
-| C ABI source reference | complete | Exercises every ABI/output path for custom embedders without defining a default binary download. |
 
 Do not add another prebuilt matrix solely because another source closure compiles. A proposed SKU
 must identify a distinct consumer workflow and compare final artifacts from the same revision,

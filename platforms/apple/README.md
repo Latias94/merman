@@ -223,7 +223,7 @@ precondition(svg.hasPrefix("<svg"))
 
 `resourceOptionsJson` emits Options JSON schema `4`. Pass `nil` as the profile for a reusable request overlay that must inherit its constructor ceiling; generated override records accept only `MermanResourceOverrideId` values.
 
-Use `renderSvgResult(source:optionsJson:)` instead of `renderSvg` to read the SVG bytes and operation metadata together. Both `Merman` and `MermanEngine` provide the helper, and `optionsJson` defaults to `nil`.
+Use `renderSvgResult(source:optionsJson:)` instead of `renderSvg` to read the SVG bytes and operation metadata together, and `drawListJson(source:optionsJson:)` to export versioned `DrawList v1` JSON (`draw_list.expand_markers` optional; see [Draw List Options](../../docs/bindings/OPTIONS_JSON.md#draw-list-options)). Both `Merman` and `MermanEngine` provide these helpers, and `optionsJson` defaults to `nil`.
 
 Use `MermanOperationRequestV4` and `client.execute(request:)` when the selected output is dynamic; put its options in the request's `optionsJson` field and pass `control: nil` when cancellation is not needed. The generated `MermanOperationResult` carries binary-safe bytes, media type, and typed operation metadata. For repeated work, construct `try MermanEngine(optionsJson:services:)` directly with baseline options and an optional immutable `MermanEngineServices` bundle. Per-operation options deep-merge over that baseline but cannot change the constructor-owned runtime policy. Call `close()` deterministically when an engine may retain foreign services; close is idempotent and retryable after busy or reentrant failures.
 

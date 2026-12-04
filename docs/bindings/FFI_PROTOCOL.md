@@ -272,7 +272,8 @@ status = api.execute_collect(engine, &request, &result);
 
 The [ABI descriptor](../../contracts/abi/merman-v4.json) defines the generated operation enums.
 `MERMAN_NATIVE_OPERATION_RESOLVE_THEME` (`18`) and `MERMAN_NATIVE_OPERATION_EXPORT_THEME_PRESET`
-(`19`) are the Theme v2 operations. `MERMAN_NATIVE_OPERATION_*_REQUIRES_URI_*` identifies the two
+(`19`) are the Theme v2 operations, and `MERMAN_NATIVE_OPERATION_DRAW_LIST_JSON` (`20`) exports
+versioned `DrawList v1` JSON (`draw-list-json`). `MERMAN_NATIVE_OPERATION_*_REQUIRES_URI_*` identifies the two
 document analysis operations that require a URI. Pass an empty URI for all other operations. When
 a requested operation is unavailable in the artifact, the result has
 `MERMAN_NATIVE_STATUS_UNSUPPORTED_OPERATION` with `missing-capability`.

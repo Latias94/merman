@@ -43,9 +43,10 @@ val svg = result.data.toString(Charsets.UTF_8)
 ```
 
 `MermanOperationResult` contains `operationId`, `mediaType`, `data`, and typed operation metadata
-that retains its original JSON. `Merman` also exposes convenience methods for SVG, ASCII, PNG,
+that retains its original JSON. `Merman` also exposes convenience methods for SVG, `DrawList v1`
+JSON (`drawListJson`), ASCII, PNG,
 JPEG, PDF, semantic JSON, layout JSON, analysis facts, SVG planning, document analysis, and
-validation. The default AAR supports SVG, ASCII, semantic/layout operations, analysis, validation,
+validation. The default AAR supports SVG, `DrawList v1` JSON (`draw-list`), ASCII, semantic/layout operations, analysis, validation,
 and document analysis. Binary methods remain in the generated API for custom artifacts and return
 typed missing-capability errors against the default AAR.
 
