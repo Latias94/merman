@@ -150,8 +150,14 @@ or transport-admission checkpoint and reports Merman's typed cancellation detail
 In JavaScript or TypeScript with explicit resource management,
 `await using engine = await createNodeEngine()` disposes the engine when its scope exits.
 
-Use `renderSvgSync()` only for an explicitly synchronous static-site build path. It refuses to run
-while asynchronous operations are active or queued.
+Use `renderSvgSync()` or `drawListJsonSync()` only for an explicitly synchronous static-site build
+path. Synchronous helpers refuse to run while asynchronous operations are active or queued.
+
+## Performance best practices
+
+- **Reuse one `MermanEngine` instance:** Construct the engine once per build or worker process and reuse it across diagrams to amortize native addon loading and setup (~9-10 ms), then dispose it on teardown (`await engine.dispose()` or `await using`).
+- **Prefer typed helpers when metadata is not needed:** Installed native addons route `renderSvg()`, `renderSvgSync()`, `drawListJson()`, and `drawListJsonSync()` over direct N-API string fast paths without JSON-envelope wrapping or JS-side response scanning. Use `executeOperation()` / `executeOperationSync()` when you need `metadata_json` (such as `theme_outcome`).
+- **Choose layout and output mode for the workload:** Use `site_config: { layout: "shoal" }` (or frontmatter `layout: shoal`) for large, cyclic, or compound Flowcharts, `svg: { pipeline: "static" }` for fixed SVG illustrations, and `drawListJson()` / `drawListJsonSync()` (with `htmlLabels: false` and `look: "classic"`, plus `curve: "linear"` when using Dagre) for canvas or GPU renderers.
 
 ## Loaded icon packs
 

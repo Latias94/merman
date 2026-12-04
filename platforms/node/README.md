@@ -112,6 +112,13 @@ The host owns semantic theme selection, caching, scheduling, persistence, and vi
 actions. SVG presentation values remain separate from the terminal palette used by ASCII-capable
 artifacts.
 
+## Performance best practices
+
+- **Reuse one `MermanEngine` instance:** Construct the engine once per worker or build run and reuse it across diagrams to amortize addon loading and engine setup (~9-10 ms), then call `await engine.dispose()` (or use `await using`) during teardown.
+- **Use typed convenience helpers when metadata is not needed:** On installed native addons, `renderSvg()`, `renderSvgSync()`, `drawListJson()`, and `drawListJsonSync()` use direct N-API string fast paths that avoid JSON-envelope wrapping, parsing, and JS-side response scanning. Reserve `executeOperation()` / `executeOperationSync()` for calls that need `metadata_json` (such as `theme_outcome`).
+- **Match sync vs. async to your host:** Use `renderSvgSync()` or `drawListJsonSync()` only in strictly synchronous static-site builds; use the async Promise methods for concurrent servers and queued workers.
+- **Choose the layout and output profile for the workload:** Pass `site_config: { layout: "shoal" }` (or diagram frontmatter `layout: shoal`) for large, cyclic, or compound Flowcharts, `svg: { pipeline: "static" }` for fixed SVG illustrations, and `drawListJson()` / `drawListJsonSync()` (with `htmlLabels: false` and `look: "classic"`, plus `curve: "linear"` when using Dagre) when feeding a native canvas or GPU renderer directly.
+
 ## Loaded icon packs
 
 Both Node packages accept `createNodeEngine({ iconPacks: [{ json, registrationName? }] })`.
@@ -159,7 +166,8 @@ The GNU lanes build and execute at glibc 2.31; ARM64 uses native ARM64 runners.
 
 For Node transport API `3`, rebuild the loader, native addon and explicit Node-WASM artifact from
 the same revision. The loader rejects API `2` artifacts during discovery. The installed native
-`renderSvg()` and `renderSvgSync()` helpers send source text and optional Options JSON separately.
+`renderSvg()`, `renderSvgSync()`, `drawListJson()`, and `drawListJsonSync()` helpers send source
+text and optional Options JSON separately and return raw result text directly.
 The source, options, and equivalent escaped request ceilings are 8, 1, and 10 MiB, respectively.
 The engine's selected resource profile may impose tighter limits.
 
