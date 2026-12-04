@@ -97,7 +97,7 @@ Package-local changelogs project the release delta onto each SDK's actual APIs, 
 
 | Installed version | Target version | Migration reference |
 | --- | --- | --- |
-| `0.11.0` | `0.12.0` (`main`) | [0.11.0 to 0.12.0 upgrade guide](V0110_TO_V0120_UPGRADE_GUIDE.md): Theme v2, contract schema `4`/CLI `9`/Web `12`/Node `3`/C ABI `4`, Rust API/feature updates, CLI OS fonts, and Mermaid `12.4.1` |
+| `0.11.0` | `0.12.0` | [0.11.0 to 0.12.0 upgrade guide](V0110_TO_V0120_UPGRADE_GUIDE.md): Theme v2, contract schema `4`/CLI `9`/Web `12`/Node `3`/C ABI `4`, Rust API/feature updates, CLI OS fonts, and Mermaid `12.4.1` |
 | `0.10.0` | `0.11.0` | [Layout, ASCII, and binding migrations](../migrations/render-reuse-host-integration.md#refresh-wrappers-and-runtime-artifacts) |
 | `0.9.x` | `0.10.0` | [Consolidated stable upgrade guide](V093_TO_V0100_UPGRADE_GUIDE.md): final Options, Rust, model/layout, font and resource contracts |
 | `0.10.0-alpha.1` or `0.10.0-alpha.2` | `0.10.0` | [Remaining alpha actions](V093_TO_V0100_UPGRADE_GUIDE.md#upgrading-from-an-alpha): paired appearances, current discovery, numeric models and Sequence drawing geometry |
@@ -124,7 +124,7 @@ Historical `0.8.0-alpha.*` upgrade guides and release reports are preserved in i
 
 | Contract | Reference | Version boundary |
 | --- | --- | --- |
-| Tree-sitter grammar and queries | [Query migration](../../distribution/tree-sitter-mermaid/docs/query-migration.md) and [owner release guide](TREE_SITTER_MERMAID.md) | Cargo and npm serve `0.3.5` for Merman LSP `0.11.0`. The grammar version and language ABI have their own release cycle. |
+| Tree-sitter grammar and queries | [Query migration](../../distribution/tree-sitter-mermaid/docs/query-migration.md) and [owner release guide](TREE_SITTER_MERMAID.md) | Cargo and npm serve `0.3.6` for Merman LSP `0.12.0`. The grammar version and language ABI have their own release cycle. |
 | C and Flutter native integration | [FFI protocol and contract evolution](../bindings/FFI_PROTOCOL.md) | Rolling source protocol; use generated headers and documentation from the same Merman release |
 | Typst package | [Package README](../../distribution/typst/merman/README.md) | Wrapper `0.6.0` bundles Merman `0.10.0`; published wrapper `0.5.0` retains Merman `0.9.0`. The wrapper version is independent of the workspace version |
 | VS Code extension | [Extension README](../../tools/vscode-extension/README.md) | Independent extension version and artifact channel |
