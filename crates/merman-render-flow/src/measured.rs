@@ -1,5 +1,7 @@
 //! Measured leaf shapes and edge labels shared by Flowchart graph adapters.
 
+use std::sync::Arc;
+
 #[cfg(any(
     feature = "layout-grid",
     feature = "layout-layered",
@@ -100,7 +102,7 @@ pub struct FlowchartMeasurement<'a> {
     model: FlowchartRenderModelRef<'a>,
     class_defs: &'a FlowchartClassDefinitions<'a>,
     effective_config: &'a PresentationConfig,
-    root: ResolvedRootConfig,
+    root: Arc<ResolvedRootConfig>,
     min_node_width: f64,
     measurer: &'a dyn TextMeasurer,
     math_renderer: Option<&'a (dyn MathRenderer + Send + Sync)>,
@@ -114,7 +116,7 @@ pub struct FlowchartMeasurement<'a> {
     shoal_svg_node_wrapping: bool,
     #[cfg(feature = "layout-shoal")]
     math_theme_ordinals: std::cell::OnceCell<rustc_hash::FxHashMap<&'a str, usize>>,
-    pub settings: FlowchartLayoutSettings,
+    pub settings: Arc<FlowchartLayoutSettings>,
 }
 
 impl<'a> FlowchartMeasurement<'a> {
@@ -127,12 +129,23 @@ impl<'a> FlowchartMeasurement<'a> {
         svg_label_sidecar: Option<&'a FlowchartSvgLabelSidecarBuilder>,
         edge_style_plan: &'a FlowchartEdgeStylePlan,
     ) -> Self {
-        let root = ResolvedRootConfig::from_presentation(effective_config);
         let min_node_width = configured_min_node_width(effective_config);
-        let settings = svg_label_sidecar.map_or_else(
-            || FlowchartConfigView::with_root(effective_config, &root).layout_settings(),
-            |sidecar| sidecar.layout_settings(effective_config),
-        );
+        let (root, settings) = svg_label_sidecar
+            .and_then(FlowchartSvgLabelSidecarBuilder::resolved_config)
+            .map_or_else(
+                || {
+                    let root = Arc::new(ResolvedRootConfig::from_presentation(effective_config));
+                    let settings = svg_label_sidecar.map_or_else(
+                        || {
+                            FlowchartConfigView::with_root(effective_config, &root)
+                                .layout_settings()
+                        },
+                        |sidecar| sidecar.layout_settings(effective_config),
+                    );
+                    (root, Arc::new(settings))
+                },
+                |resolved| (Arc::clone(&resolved.root), Arc::clone(&resolved.settings)),
+            );
         Self {
             model,
             class_defs,

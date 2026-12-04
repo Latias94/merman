@@ -1065,19 +1065,6 @@ pub(super) fn prepare_non_class_render<'parsed>(
 ) -> Result<FamilyRenderArtifact<'parsed>> {
     let meta = context.render_metadata(parsed.metadata());
     let model = parsed.model();
-    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-    let flowchart_render_context = parsed
-        .render_context()
-        .flowchart_render_context()
-        .map(std::borrow::Cow::Borrowed)
-        .unwrap_or_else(|| {
-            std::borrow::Cow::Owned(match model {
-                RenderSemanticModel::Flowchart(model) => {
-                    diagrams::flowchart::FlowchartRenderContext::from_model(model)
-                }
-                _ => Default::default(),
-            })
-        });
     let diagram_type = meta.diagram_type.as_str();
     let execution =
         LayoutExecution::new(options, context.execution(), Some(&meta.effective_config));
@@ -1113,7 +1100,7 @@ pub(super) fn prepare_non_class_render<'parsed>(
         #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
         RenderSemanticModel::Flowchart(model) => prepare_flowchart_family(
             model,
-            flowchart_render_context,
+            crate::flowchart::presentation_context(parsed, model),
             meta,
             &execution,
             preparation,

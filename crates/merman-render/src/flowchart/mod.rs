@@ -81,6 +81,22 @@ pub(crate) use merman_render_flow::svg_label::FlowchartSvgLabelRenderPlan;
 pub(crate) use merman_render_flow::svg_label::FlowchartSvgLabelSidecar;
 pub(crate) use merman_render_flow::svg_label::FlowchartSvgLabelSidecarBuilder;
 
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+pub(crate) fn presentation_context<'a>(
+    parsed: &'a merman_model::presentation::PresentationDiagram,
+    model: &merman_model::families::flowchart::FlowchartModel,
+) -> std::borrow::Cow<'a, merman_model::families::flowchart::FlowchartRenderContext> {
+    parsed
+        .render_context()
+        .flowchart_render_context()
+        .map(std::borrow::Cow::Borrowed)
+        .unwrap_or_else(|| {
+            std::borrow::Cow::Owned(
+                merman_model::families::flowchart::FlowchartRenderContext::from_model(model),
+            )
+        })
+}
+
 #[cfg(feature = "layout-grid")]
 pub(crate) fn grid_layout(
     model: &FlowchartModel,

@@ -155,7 +155,7 @@ fn flowchart_node_order_key<'a>(
         explicit_dom_index: explicit_dom_indices
             .and_then(|indices| indices.get(id).copied())
             .unwrap_or(usize::MAX),
-        node_dom_index: ctx.node_dom_index.get(id).copied().unwrap_or(usize::MAX),
+        node_dom_index: ctx.node_dom_index(id).unwrap_or(usize::MAX),
         x,
         y,
         nesting_depth,
@@ -245,13 +245,11 @@ fn flowchart_has_complete_model_node_order(
 
     let mut previous = None;
     ctx.model_nodes.iter().all(|node| {
-        ctx.node_dom_index
-            .get(node.id.as_str())
-            .is_some_and(|&ordinal| {
-                previous
-                    .replace(ordinal)
-                    .is_none_or(|previous| previous < ordinal)
-            })
+        ctx.node_dom_index(&node.id).is_some_and(|ordinal| {
+            previous
+                .replace(ordinal)
+                .is_none_or(|previous| previous < ordinal)
+        })
     })
 }
 

@@ -36,6 +36,7 @@ use super::{
 use crate::{
     layout_config::{FlowchartBaseTypographyPlan, FlowchartLayoutSettings},
     node_geometry::PreparedFlowchartNodeGeometry,
+    preparation::ResolvedFlowConfig,
     style::{
         FlowchartTerminalForeground, FlowchartTerminalForegroundProvenance,
         FlowchartTextStyleResolution,
@@ -51,8 +52,9 @@ use crate::{
 #[derive(Debug, Default)]
 pub struct FlowchartSvgLabelSidecarBuilder {
     pending: RefCell<PendingFlowchartSvgLabels>,
-    shared_node_style: std::cell::OnceCell<Arc<TextStyle>>,
+    shared_node_style: std::cell::OnceCell<Arc<FlowchartNodeSourceTypography>>,
     base_typography: Option<FlowchartBaseTypographyPlan>,
+    resolved_config: Option<ResolvedFlowConfig>,
     native_density: Option<merman_theme_contract::v2::Density>,
     math_backend: Option<ConfiguredMathBackend>,
     compact_math: Option<merman_render_core::math::NativeMathFallbackPolicy>,
@@ -177,6 +179,21 @@ impl FlowchartSvgLabelSidecarBuilder {
 
     pub const fn native_density(&self) -> Option<merman_theme_contract::v2::Density> {
         self.native_density
+    }
+
+    pub(crate) fn with_resolved_config(mut self, config: ResolvedFlowConfig) -> Self {
+        self.resolved_config = Some(config);
+        self
+    }
+
+    #[cfg(any(
+        feature = "layout-elk",
+        feature = "layout-grid",
+        feature = "layout-layered",
+        feature = "layout-shoal"
+    ))]
+    pub(crate) fn resolved_config(&self) -> Option<&ResolvedFlowConfig> {
+        self.resolved_config.as_ref()
     }
 
     pub fn layout_settings(
@@ -324,23 +341,35 @@ impl FlowchartSvgLabelSidecarBuilder {
         if !self.record_render_id(owner, render_id) {
             return false;
         }
-        let typography = match FlowchartNodeSourceTypography::prepare_with_shared(
-            Cow::Borrowed(style),
-            self.work_meter.as_ref(),
-            self.shared_node_style.get(),
-        ) {
-            Ok(typography) => typography,
+        let shared = self
+            .shared_node_style
+            .get()
+            .filter(|shared| shared.matches(style));
+        let retained = match shared {
+            Some(shared) => FlowchartNodeSourceTypography::reserve(style, self.work_meter.as_ref())
+                .map(|reservation| (Arc::clone(shared), reservation)),
+            None => FlowchartNodeSourceTypography::prepare(
+                Cow::Borrowed(style),
+                self.work_meter.as_ref(),
+            )
+            .map(|typography| (Arc::new(typography), None)),
+        };
+        let (typography, reservation) = match retained {
+            Ok(retained) => retained,
             Err(error) => {
                 self.record_prepared_resource_error(error);
                 return false;
             }
         };
         self.shared_node_style
-            .get_or_init(|| Arc::clone(&typography.style));
-        self.pending
-            .borrow_mut()
-            .node_source_typography
-            .insert(owner, Arc::new(typography));
+            .get_or_init(|| Arc::clone(&typography));
+        let mut pending = self.pending.borrow_mut();
+        if let Some(reservation) = reservation {
+            pending
+                .shared_typography_reservations
+                .insert(owner, reservation);
+        }
+        pending.node_source_typography.insert(owner, typography);
         true
     }
 
@@ -1015,6 +1044,68 @@ mod tests {
 
         fn text_measurer(&self, phase: TextMeasurementPhase) -> RoutedTextMeasurer<'_> {
             self.measurement.routed(&self.work, phase, None)
+        }
+    }
+
+    #[test]
+    fn plain_html_replays_reference_metrics_and_defers_xhtml() {
+        let session = TestMeasurementSession::deterministic();
+        let routed = session.text_measurer(TextMeasurementPhase::Layout);
+        let opaque = DeterministicTextMeasurer::default()
+            .with_width_callback(|text, style| text.len() as f64 * style.font_size);
+        let style = TextStyle::default();
+        for (source, kind, wrapper, plain) in [
+            ("Alpha beta", "text", serde_json::json!({}), true),
+            ("Alpha  beta", "text", serde_json::json!({}), true),
+            ("Alpha beta", "markdown", serde_json::json!({}), true),
+            ("A<br>B", "text", serde_json::json!({}), false),
+            ("A&lt;br&gt;B", "text", serde_json::json!({}), false),
+            ("**Bold**", "markdown", serde_json::json!({}), false),
+            (
+                "Alpha beta",
+                "text",
+                serde_json::json!({"dompurifyConfig": {"FORBID_TAGS": ["p"]}}),
+                false,
+            ),
+            (
+                "Alpha beta",
+                "text",
+                serde_json::json!({"htmlLabels": false, "flowchart": {"htmlLabels": true}}),
+                false,
+            ),
+        ] {
+            let config = presentation_config(wrapper);
+            for max_width_px in [None, Some(200.0), Some(15.0)] {
+                let request = || FlowchartLabelMetricsRequest {
+                    measurer: &routed,
+                    raw_label: source,
+                    label_type: kind,
+                    style: &style,
+                    max_width_px,
+                    wrap_mode: WrapMode::HtmlLike,
+                    config: &config,
+                    math_renderer: None,
+                };
+                let label = PreparedFlowchartHtmlLabel::prepare(&request(), None).unwrap();
+                let full = PreparedFlowchartHtmlLabel::prepare(
+                    &FlowchartLabelMetricsRequest {
+                        measurer: opaque.as_ref(),
+                        ..request()
+                    },
+                    None,
+                )
+                .unwrap();
+                assert_eq!(matches!(label.xhtml(), Cow::Owned(_)), plain, "{source}");
+                assert!(matches!(full.xhtml(), Cow::Borrowed(_)), "{source}");
+                assert_eq!(label.xhtml(), full.xhtml(), "{source}");
+                let actual = label.layout_metrics(request(), Default::default());
+                let expected = full.layout_metrics(request(), Default::default());
+                assert_eq!(
+                    (actual.width, actual.height, actual.line_count),
+                    (expected.width, expected.height, expected.line_count),
+                    "{source}"
+                );
+            }
         }
     }
 

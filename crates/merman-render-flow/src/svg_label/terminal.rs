@@ -110,11 +110,11 @@ pub fn flowchart_label_html_with_prepared_label<'a>(
         FlowchartPreparedLabelResolution::PreparedMath(prepared) => {
             Cow::Borrowed(prepared.browser_xhtml())
         }
-        FlowchartPreparedLabelResolution::PreparedHtml(prepared) => Cow::Borrowed(prepared.xhtml()),
+        FlowchartPreparedLabelResolution::PreparedHtml(prepared) => prepared.xhtml(),
         FlowchartPreparedLabelResolution::PreparedHtmlWithDeclinedMath {
             html,
             occurrence_id,
-        } => Cow::Owned(annotate_declined_math_html(html.xhtml(), occurrence_id)),
+        } => Cow::Owned(annotate_declined_math_html(&html.xhtml(), occurrence_id)),
         FlowchartPreparedLabelResolution::Unavailable(_reason) => {
             Cow::Owned(flowchart_label_html_impl(label, label_type, config, None))
         }
