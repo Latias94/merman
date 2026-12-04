@@ -15,7 +15,7 @@ use crate::{
     RoutingStyle, ShapeContourHint, Side, WorkError,
 };
 
-fn knot(points: &mut Vec<RoutePoint>, point: RoutePoint) {
+pub(super) fn knot(points: &mut Vec<RoutePoint>, point: RoutePoint) {
     if let Some(previous) = points.last_mut()
         && previous.x == point.x
         && previous.y == point.y

@@ -257,35 +257,57 @@ pub(crate) fn layout_with_title(
         } else {
             0.0
         };
-        let solve = |graph: &MeasuredGraph, work: &mut OperationLayoutWorkControl| {
-            placement::solve(
-                graph,
-                bindings.nodes.iter().map(|node| node.id.as_str()),
-                bindings
-                    .groups
-                    .iter()
-                    .map(|&i| view.semantic.subgraphs[i].id.as_str()),
-                Some(execution),
-                placement::Constraints {
-                    flow_relative_nodes: &bindings.flow_relative_nodes,
-                    rank_constraints: &bindings.rank_constraints,
-                    edge_shaft_widths: &bindings.edge_shaft_widths,
-                    allow_turn: true,
-                    viewport_x_outset,
-                    fit_width_node_outsets: &bindings.node_stroke_outsets,
-                    resolved_spacing: Some(resolved_spacing),
-                    ..Default::default()
-                },
-                work,
-            )
+        let node_ids = || bindings.nodes.iter().map(|node| node.id.as_str());
+        let group_ids = || {
+            bindings
+                .groups
+                .iter()
+                .map(|&i| view.semantic.subgraphs[i].id.as_str())
         };
-        let (mut solved, mut placement) = solve(&graph, work)?;
-        if view.keyword == "agentflow-beta"
-            && let Some(candidate) =
-                groups::protect_agentflow_titles(&mut graph, &solved, solve, work)?
-        {
-            (solved, placement) = candidate;
-        }
+        let constraints = || placement::Constraints {
+            flow_relative_nodes: &bindings.flow_relative_nodes,
+            rank_constraints: &bindings.rank_constraints,
+            edge_shaft_widths: &bindings.edge_shaft_widths,
+            allow_turn: true,
+            viewport_x_outset,
+            fit_width_node_outsets: &bindings.node_stroke_outsets,
+            resolved_spacing: Some(resolved_spacing),
+            ..Default::default()
+        };
+        let is_agentflow = view.keyword == "agentflow-beta";
+        let editor_solve =
+            execution.capture_shoal_frame || execution.previous_shoal_frame.is_some();
+        let ((solved, arena), mut placement) = if is_agentflow || editor_solve {
+            let solve = |graph: &MeasuredGraph, work: &mut OperationLayoutWorkControl| {
+                placement::solve(
+                    graph,
+                    node_ids(),
+                    group_ids(),
+                    Some(execution),
+                    constraints(),
+                    work,
+                )
+            };
+            let (mut solved, mut placement) = solve(&graph, work)?;
+            if is_agentflow
+                && let Some(candidate) =
+                    groups::protect_agentflow_titles(&mut graph, &solved, solve, work)?
+            {
+                (solved, placement) = candidate;
+            }
+            ((solved, None), placement)
+        } else {
+            let (solved, placement) = placement::solve_arena(
+                &graph,
+                node_ids(),
+                group_ids(),
+                execution,
+                constraints(),
+                work,
+            )?;
+            let (graph, arena, ranges) = solved.into_parts();
+            ((graph, Some((arena, ranges))), placement)
+        };
         if let (Some(observation), Some(title)) = (
             placement.adaptation,
             diagram_title
@@ -313,7 +335,7 @@ pub(crate) fn layout_with_title(
             view,
             &measurement,
             graph.nodes,
-            (solved, placement),
+            ((solved, arena), placement),
             prepare_for_svg,
             work,
         )
@@ -333,6 +355,8 @@ struct FlowchartBindings {
     edge_stroke_outset: f64,
     node_stroke_outsets: Vec<[f64; 2]>,
 }
+
+type SolvedRoutes = (merman_layout_shoal::RouteArena, Vec<std::ops::Range<usize>>);
 
 fn direction(value: &str) -> Result<Direction> {
     match value.trim().to_ascii_uppercase().as_str() {
@@ -920,7 +944,7 @@ impl FlowchartBindings {
         model: FlowchartRenderModelRef<'_>,
         measurement: &FlowchartMeasurement<'_>,
         measured_nodes: Vec<MeasuredNode>,
-        (solved, placement): (SolvedGraph, GraphPlacement),
+        ((solved, arena), placement): ((SolvedGraph, Option<SolvedRoutes>), GraphPlacement),
         prepare_for_svg: bool,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<FlowchartLayout> {
@@ -961,11 +985,16 @@ impl FlowchartBindings {
             .then(|| work.try_vec_with_capacity(edge_count))
             .transpose()?;
         let mut edges = work.try_vec_with_capacity(if prepare_for_svg { 0 } else { edge_count })?;
-        for (&key, route) in self.edge_keys.iter().zip(solved.edges) {
-            work.charge_adapter(route.points.len())?;
-            let mut points = work.try_vec_with_capacity(route.points.len())?;
-            let mut knots = work.try_vec_with_capacity(route.points.len())?;
-            for point in route.points {
+        for (slot, (&key, route)) in self.edge_keys.iter().zip(solved.edges).enumerate() {
+            let solved_points = arena
+                .as_ref()
+                .map_or(route.points.as_slice(), |(arena, ranges)| {
+                    arena.get(ranges[slot].clone()).expect("solver route range")
+                });
+            work.charge_adapter(solved_points.len())?;
+            let mut points = work.try_vec_with_capacity(solved_points.len())?;
+            let mut knots = work.try_vec_with_capacity(solved_points.len())?;
+            for point in solved_points {
                 points.push(LayoutPoint {
                     x: point.x,
                     y: point.y,

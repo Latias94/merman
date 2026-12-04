@@ -235,7 +235,7 @@ impl ShaftEnvelope {
         }))
     }
 
-    pub(super) fn may_limit(
+    pub(in crate::flat) fn may_limit(
         &self,
         wall: Bounds,
         radius: f64,
@@ -263,7 +263,7 @@ impl ShaftEnvelope {
         Ok(false)
     }
 
-    pub(super) fn limit(
+    pub(in crate::flat) fn limit(
         &self,
         wall: Bounds,
         mut radius: f64,
