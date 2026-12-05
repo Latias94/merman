@@ -114,6 +114,9 @@ pub(crate) fn verify(args: Vec<String>) -> Result<(), XtaskError> {
     println!("\n== cargo fmt ==");
     cmd::run_format_checks(&workspace_root, "cargo", &mut run_checked)?;
 
+    println!("\n== architecture contracts ==");
+    cmd::architecture::verify_architecture(Vec::new())?;
+
     if !options.strict {
         println!("\n== editor language contract ==");
         cmd::verify_editor_language_contract(Vec::new())?;

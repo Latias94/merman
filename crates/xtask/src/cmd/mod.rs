@@ -1,4 +1,5 @@
 pub(crate) mod admission;
+pub(crate) mod architecture;
 pub(crate) mod artifact_profiles;
 pub(crate) mod audit;
 #[cfg(feature = "render-parity")]

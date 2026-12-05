@@ -143,6 +143,7 @@ class PlannerTests(unittest.TestCase):
             "scripts/apple_package.py": {"hygiene", "platform"},
             "scripts/test_apple_package.py": {"hygiene", "platform"},
             "scripts/apple_qualify.py": {"hygiene", "platform"},
+            "scripts/apple_simulator.py": {"hygiene", "platform"},
             "scripts/test_apple_qualify.py": {"hygiene", "platform"},
             "scripts/native_static_archive.py": {"hygiene", "platform", "security"},
             "scripts/test_native_static_archive.py": {"hygiene", "platform", "security"},
