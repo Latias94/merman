@@ -360,7 +360,7 @@ export function Preview({ active = true, className }: PreviewProps) {
     error: failedMessage(visibleBatch?.merman ?? null),
     errorDetail: failedDetail(visibleBatch?.merman ?? null),
     errorStage: failedStage(visibleBatch?.merman ?? null),
-    renderTime: visibleMerman?.renderTimeMs ?? null,
+    renderTime: visibleMerman?.telemetry.renderMs ?? null,
     loading: renderingCurrent,
     loadingLabel: renderingCurrent ? t("preview.renderingCurrent") : null,
     unavailableLabel: mermanSvgUnavailableLabel,

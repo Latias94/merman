@@ -4,7 +4,7 @@ import { Toaster } from "sonner";
 import { ToolbarControls } from "@/src/components/ToolbarControls";
 import { ToolbarFeatureLaunchers } from "@/src/components/ToolbarFeatureLaunchers";
 
-export function Toolbar() {
+export function Toolbar({ isWideLayout }: { isWideLayout: boolean }) {
   const { t } = useTranslation();
 
   return (
@@ -32,7 +32,7 @@ export function Toolbar() {
           <ToolbarFeatureLaunchers />
         </div>
 
-        <ToolbarControls />
+        <ToolbarControls isWideLayout={isWideLayout} />
       </header>
     </>
   );

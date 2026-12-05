@@ -1,17 +1,19 @@
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { useShallow } from "zustand/react/shallow";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { BuildIdentity } from "@/src/components/BuildIdentity";
 import { useAppStore } from "@/src/store";
 import {
   selectCurrentDetectionValidity,
   selectCurrentDiagramType,
   selectCurrentMermanRenderFailure,
-  selectCurrentMermanRenderTime,
   selectCurrentMermaidRenderFailure,
+  selectVisibleMermanRenderTelemetry,
   useRenderCoordinator,
 } from "@/src/runtime/use-render-coordinator";
 import { cn } from "@/lib/utils";
+import type { MermanSvgTelemetry } from "@/src/runtime/merman-core";
 import {
   selectMermanFacade,
   selectMermanFailure,
@@ -48,7 +50,7 @@ export function StatusBar() {
   const detectionValidity = useRenderCoordinator(
     selectCurrentDetectionValidity,
   );
-  const lastRenderTime = useRenderCoordinator(selectCurrentMermanRenderTime);
+  const telemetry = useRenderCoordinator(selectVisibleMermanRenderTelemetry);
   const mermanRenderFailure = useRenderCoordinator(
     selectCurrentMermanRenderFailure,
   );
@@ -111,6 +113,7 @@ export function StatusBar() {
         tabIndex={0}
         className="scrollbar-thin flex min-w-0 items-center gap-3 overflow-x-auto rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring sm:gap-4"
       >
+        {telemetry && <SvgTelemetryPill telemetry={telemetry} />}
         <span className="shrink-0 whitespace-nowrap" aria-live="polite">
           {t("status.wasm")}: {runtimeLabel}
         </span>
@@ -146,11 +149,6 @@ export function StatusBar() {
               : t("status.disabled")}
           </span>
         )}
-        {lastRenderTime > 0 && (
-          <span className="hidden shrink-0 whitespace-nowrap sm:inline">
-            {t("status.renderTime")}: {lastRenderTime.toFixed(1)}ms
-          </span>
-        )}
         <span className="hidden shrink-0 lg:inline" data-testid="status-appearance">
           {t("status.theme")}: {themeDocumentJson
             ? themeDocumentLabel?.name ?? t("themeWorkshop.custom")
@@ -172,4 +170,28 @@ export function StatusBar() {
       </div>
     </footer>
   );
+}
+
+function SvgTelemetryPill({ telemetry }: { telemetry: MermanSvgTelemetry }) {
+  const { t } = useTranslation();
+  const { effectiveSvgProfile, requestedSvgProfile, svgBytes, renderMs } = telemetry;
+  const fellBack = requestedSvgProfile === "auto" && effectiveSvgProfile === "parity";
+  const pill = (
+    <span data-testid="svg-telemetry" tabIndex={fellBack ? 0 : undefined}
+      className="shrink-0 whitespace-nowrap rounded-full border bg-muted px-2 py-0.5 font-medium text-foreground tabular-nums focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-ring">
+      {t("status.svgTelemetry", {
+        profile: t(`svgProfiles.${effectiveSvgProfile}`),
+        size: (svgBytes / 1000).toFixed(1),
+        time: renderMs.toFixed(1),
+      })}
+    </span>
+  );
+  return fellBack ? (
+    <Tooltip>
+      <TooltipTrigger asChild>{pill}</TooltipTrigger>
+      <TooltipContent side="top" sideOffset={6} className="max-w-64">
+        {t("status.svgProfileFallback")}
+      </TooltipContent>
+    </Tooltip>
+  ) : pill;
 }

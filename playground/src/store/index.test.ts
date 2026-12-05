@@ -9,6 +9,19 @@ import {
 } from "./index.ts";
 import type { StartupShareHydration } from "../lib/share-view.ts";
 
+test("defaults to Parity and changes the SVG producer independently of the pipeline", () => {
+  const store = useAppStore.getState();
+  assert.equal(useAppStore.getInitialState().svgProfile, "parity");
+  store.setSvgPipeline("readable");
+  store.setSvgProfile("auto");
+  assert.equal(selectWorkspaceSnapshot(useAppStore.getState()).svgProfile, "auto");
+  assert.equal(useAppStore.getState().svgPipeline, "readable");
+  store.setSvgPipeline("resvg-safe");
+  assert.equal(useAppStore.getState().svgProfile, "auto");
+  store.applyWorkspaceSnapshot(DEFAULT_WORKSPACE_SNAPSHOT);
+  assert.equal(useAppStore.getState().svgProfile, "parity");
+});
+
 test("native theme selection clears its legacy host base", () => {
   useAppStore.setState({
     diagramTheme: "forest",
@@ -46,6 +59,7 @@ test("applies one complete workspace snapshot with one coherent notification", (
     themePresetId: "future-theme",
     themeDocumentJson: null,
     svgPipeline: "readable",
+    svgProfile: "auto",
     textMeasurementMode: "headless",
     diagramFont: "arial",
   };
@@ -109,6 +123,7 @@ test("applies startup workspace, view preferences, and warning in one store tran
       themePresetId: "future-theme",
       themeDocumentJson: null,
       svgPipeline: "readable",
+      svgProfile: "auto",
       textMeasurementMode: "headless",
     },
     view: {

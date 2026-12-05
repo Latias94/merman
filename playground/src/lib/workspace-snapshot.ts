@@ -5,6 +5,7 @@ import type { DiagramFont } from "./diagram-font.ts";
 import { DEFAULT_MERMAID_CONFIG } from "./mermaid-config.ts";
 import type {
   MermanSvgPipeline,
+  MermanSvgProfile,
   MermanTextMeasurementMode,
 } from "../runtime/merman-core.ts";
 
@@ -24,6 +25,7 @@ export interface WorkspaceSnapshot {
   readonly themeDocumentLabel?: ThemeDocumentLabel | null;
   readonly themeAppearance?: ThemeAppearancePreference;
   readonly svgPipeline: MermanSvgPipeline;
+  readonly svgProfile: MermanSvgProfile;
   readonly textMeasurementMode: MermanTextMeasurementMode;
   readonly diagramFont: DiagramFont;
 }
@@ -40,6 +42,7 @@ export const DEFAULT_WORKSPACE_SNAPSHOT: Readonly<WorkspaceSnapshot> =
     themePresetId: null,
     themeDocumentJson: null,
     svgPipeline: "parity",
+    svgProfile: "parity",
     textMeasurementMode: "browser",
     diagramFont: "inherit",
   });

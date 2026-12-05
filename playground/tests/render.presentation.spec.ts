@@ -68,6 +68,35 @@ if (!ZENUML_INTERACTION_EXAMPLE) {
   throw new Error("Missing the ZenUML interaction Playground example.");
 }
 
+test("switches the SVG producer and reports the effective result and fallback", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const errors = monitorBrowserErrors(page);
+  await openPlayground(page);
+  await renderSource(page, "flowchart LR\nA[Plan] --> B[Ship]");
+
+  const producer = page.getByRole("group", { name: "SVG producer", exact: true });
+  const parity = producer.getByRole("button", { name: "Parity", exact: true });
+  const auto = producer.getByRole("button", { name: "Compact (Auto)", exact: true });
+  const pill = page.getByTestId("svg-telemetry");
+  await expect(parity).toHaveAttribute("aria-pressed", "true");
+  await expect(pill).toHaveText(/^Parity · \d+\.\d KB · \d+\.\d ms$/u);
+  const paritySize = Number((await pill.innerText()).split(" · ")[1].split(" ")[0]);
+
+  await auto.focus();
+  await page.keyboard.press("Enter");
+  await expect(auto).toHaveAttribute("aria-pressed", "true");
+  await expect(pill).toHaveText(/^Compact · \d+\.\d KB · \d+\.\d ms$/u);
+  const compactSize = Number((await pill.innerText()).split(" · ")[1].split(" ")[0]);
+  expect(compactSize).toBeLessThan(paritySize);
+
+  await renderSource(page, "mindmap\n  root((Plan))\n    Ship");
+  await expect(auto).toHaveAttribute("aria-pressed", "true");
+  await expect(pill).toHaveText(/^Parity · \d+\.\d KB · \d+\.\d ms$/u);
+  await pill.focus();
+  await expect(page.getByRole("tooltip")).toContainText("fell back to Mermaid v12 Parity");
+  errors.assertNone();
+});
+
 test("SVG mount failures stay inside the preview pane", async ({ page }) => {
   const errors = monitorBrowserErrors(page);
   await openPlayground(page);

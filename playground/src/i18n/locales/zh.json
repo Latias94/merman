@@ -32,6 +32,7 @@
     "mermaidTheme": "Mermaid 兼容主题",
     "themePreset": "Merman 视觉预设",
     "svgOutput": "SVG 输出",
+    "svgProducer": "SVG 生成方式",
     "renderSettings": "渲染设置",
     "textMeasurement": "文本测量",
     "font": "字体",
@@ -382,7 +383,8 @@
     "chars": "字符",
     "wasm": "WASM",
     "editorLanguage": "编辑能力",
-    "renderTime": "渲染",
+    "svgTelemetry": "{{profile}} · {{size}} KB · {{time}} ms",
+    "svgProfileFallback": "为保留此图表的渲染功能，Compact（自动）已回退到 Mermaid v12 Parity。",
     "theme": "主题",
     "themePreset": "Merman 主题",
     "svgOutput": "SVG",
@@ -410,6 +412,15 @@
     "redux-color": "Redux 彩色",
     "redux-dark-color": "Redux 深色彩色",
     "system": "跟随系统"
+  },
+  "svgProfiles": {
+    "parity": "Parity",
+    "auto": "Compact（自动）",
+    "compact": "Compact"
+  },
+  "svgProfileDescriptions": {
+    "parity": "使用兼容 Mermaid v12 的 SVG 生成方式。",
+    "auto": "支持时生成 Compact SVG，需要时回退到 Mermaid v12 Parity。"
   },
   "svgPipelines": {
     "static": "静态 SVG",

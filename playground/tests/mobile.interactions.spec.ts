@@ -261,6 +261,32 @@ test("mid-width layouts retain every toolbar action through compact controls", a
   errors.assertNone();
 });
 
+test("320px Export menu switches the live SVG producer", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  const errors = monitorBrowserErrors(page);
+  await openPlayground(page);
+  await replaceEditorSource(page, "flowchart LR\nA[Plan] --> B[Ship]");
+  await page.getByRole("tab", { name: "Preview", exact: true }).click();
+  await waitForPreviewSvg(page);
+  await expect.poll(() => previewSvgText(page)).toContain("Ship");
+  const pill = page.getByTestId("svg-telemetry");
+  await expect(pill).toHaveText(/^Parity · /u);
+  await expect(page.getByRole("group", { name: "SVG producer", exact: true })).toHaveCount(0);
+  const trigger = page.getByRole("button", { name: "Export", exact: true });
+  await trigger.tap();
+  const producer = page.getByRole("group", { name: "SVG producer", exact: true });
+  const parity = producer.getByRole("menuitemradio", { name: "Parity", exact: true });
+  const auto = producer.getByRole("menuitemradio", { name: "Compact (Auto)", exact: true });
+  await expect(parity).toHaveAttribute("aria-checked", "true");
+  await expectInsideViewport(page, auto);
+  await auto.tap();
+  await expect(trigger).toBeFocused();
+  await expect(pill).toHaveText(/^Compact · /u);
+  await expectInsideViewport(page, pill);
+  await expectNoDocumentOverflow(page);
+  errors.assertNone();
+});
+
 test("landscape issue sharing keeps presentation, Bounds, and link actions reachable", async ({
   page,
 }) => {

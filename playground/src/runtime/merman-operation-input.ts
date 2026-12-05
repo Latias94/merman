@@ -25,6 +25,8 @@ export const MERMAN_SVG_PIPELINES = [
   "resvg-safe",
 ] as const;
 export type MermanSvgPipeline = (typeof MERMAN_SVG_PIPELINES)[number];
+export const MERMAN_SVG_PROFILES = ["parity", "auto"] as const;
+export type MermanSvgProfile = (typeof MERMAN_SVG_PROFILES)[number];
 export type MermanTextMeasurementMode = "browser" | "headless";
 
 export interface MermanLayoutEnvironment {
@@ -46,6 +48,7 @@ export interface MermanOperationOptions {
   readonly themeDocumentJson?: string | null;
   readonly themeAppearance?: ThemeAppearance | null;
   readonly svgPipeline?: MermanSvgPipeline;
+  readonly svgProfile?: MermanSvgProfile;
   readonly textMeasurementMode?: MermanTextMeasurementMode;
 }
 
@@ -58,12 +61,23 @@ export function isMermanSvgPipeline(
   );
 }
 
+export function isMermanSvgProfile(value: unknown): value is MermanSvgProfile {
+  return MERMAN_SVG_PROFILES.some((profile) => profile === value);
+}
+
+type PlaygroundSvgBindingOptions = HostTextMeasurerSvgBindingOptions & {
+  readonly svg: Readonly<NonNullable<HostTextMeasurerSvgBindingOptions["svg"]> & {
+    profile: MermanSvgProfile;
+  }>;
+};
+
 export interface ConfiguredMermanOperationInput {
-  readonly bindingOptions: Readonly<HostTextMeasurerSvgBindingOptions>;
+  readonly bindingOptions: Readonly<PlaygroundSvgBindingOptions>;
   readonly bindingOptionsJson: string;
   readonly configurationError: ErrorProjection | null;
   readonly pendingSitePaletteIssue: string | null;
   readonly source: string;
+  readonly svgProfile: MermanSvgProfile;
   readonly textMeasurementMode: MermanTextMeasurementMode;
   readonly themeDocumentJson: string | null;
 }
@@ -122,6 +136,7 @@ export function configuredMermanOperationInput(
     themeDocumentJson: options?.themeDocumentJson ?? null,
     themeAppearance: options?.themeAppearance ?? null,
     svgPipeline: options?.svgPipeline ?? DEFAULT_WORKSPACE_SNAPSHOT.svgPipeline,
+    svgProfile: options?.svgProfile ?? DEFAULT_WORKSPACE_SNAPSHOT.svgProfile,
     textMeasurementMode:
       options?.textMeasurementMode ??
       DEFAULT_WORKSPACE_SNAPSHOT.textMeasurementMode,
@@ -157,6 +172,7 @@ export function freezeRenderOperation({
       themeDocumentJson: workspace.themeDocumentJson,
       themeAppearance: selection.preference !== "default" ? selection.appearance : null,
       svgPipeline: workspace.svgPipeline,
+      svgProfile: workspace.svgProfile,
       textMeasurementMode: workspace.textMeasurementMode,
     },
   );
@@ -190,12 +206,13 @@ export function renderOperationWithSvgPipeline(
   svgPipeline: MermanSvgPipeline,
 ): FrozenRenderOperation {
   if (operation.svgPipeline === svgPipeline) return operation;
-  const { svg: _svg, ...bindingOptions } = operation.bindingOptions;
+  const { pipeline: _pipeline, ...svg } = operation.bindingOptions.svg;
   const nextOptions = Object.freeze({
-    ...bindingOptions,
-    ...(svgPipeline === "parity"
-      ? {}
-      : { svg: Object.freeze({ pipeline: svgPipeline }) }),
+    ...operation.bindingOptions,
+    svg: Object.freeze({
+      ...svg,
+      ...(svgPipeline === "parity" ? {} : { pipeline: svgPipeline }),
+    }),
   });
   return Object.freeze({
     ...operation,
@@ -272,6 +289,7 @@ export function sameRenderOperation(
     (left.layoutEnvironment.screenAvailableWidth ?? null) ===
       (right.layoutEnvironment.screenAvailableWidth ?? null) &&
     left.svgPipeline === right.svgPipeline &&
+    left.svgProfile === right.svgProfile &&
     left.asciiEnabled === right.asciiEnabled &&
     left.compareEnabled === right.compareEnabled &&
     left.diagnosticsEnabled === right.diagnosticsEnabled &&
@@ -290,6 +308,7 @@ interface NormalizedMermanOptions {
   readonly themeDocumentJson: string | null;
   readonly themeAppearance: ThemeAppearance | null;
   readonly svgPipeline: MermanSvgPipeline;
+  readonly svgProfile: MermanSvgProfile;
   readonly textMeasurementMode: MermanTextMeasurementMode;
 }
 
@@ -315,7 +334,7 @@ function freezeConfiguredInput(
   } catch (error) {
     configurationError = projectError(error);
   }
-  let bindingOptions: Readonly<HostTextMeasurerSvgBindingOptions>;
+  let bindingOptions: Readonly<PlaygroundSvgBindingOptions>;
   let bindingOptionsJson: string;
   let pendingSitePaletteIssue: string | null = null;
   try {
@@ -337,6 +356,7 @@ function freezeConfiguredInput(
     configurationError,
     pendingSitePaletteIssue,
     source,
+    svgProfile: options.svgProfile,
     textMeasurementMode: options.textMeasurementMode,
     themeDocumentJson: options.themeDocumentJson,
   });
@@ -346,11 +366,11 @@ function bindingOptionsForRender(
   options: NormalizedMermanOptions,
   siteConfig: Readonly<MermaidConfigObject> | undefined,
   theme: HostTextMeasurerSvgBindingOptions["theme"],
-): Readonly<HostTextMeasurerSvgBindingOptions> {
-  const svg =
-    options.svgPipeline === "parity"
-      ? undefined
-      : Object.freeze({ pipeline: options.svgPipeline });
+): Readonly<PlaygroundSvgBindingOptions> {
+  const svg = Object.freeze({
+    profile: options.svgProfile,
+    ...(options.svgPipeline === "parity" ? {} : { pipeline: options.svgPipeline }),
+  });
   const layout = options.layoutEnvironment
     ? Object.freeze({
         container_width: options.layoutEnvironment.containerWidth,
@@ -371,7 +391,7 @@ function bindingOptionsForRender(
     } : {}),
     ...(theme ? { theme } : {}),
     ...(siteConfig && Object.keys(siteConfig).length > 0 ? { site_config: siteConfig } : {}),
-    ...(svg ? { svg } : {}),
+    svg,
     ...(layout ? { layout } : {}),
   });
 }
@@ -431,5 +451,6 @@ export function matchesWorkspaceRender(
     operation.theme === workspace.diagramTheme && operation.diagramFont === workspace.diagramFont &&
     operation.themePresetId === workspace.themePresetId && operation.themeDocumentJson === workspace.themeDocumentJson &&
     operation.textMeasurementMode === workspace.textMeasurementMode && operation.svgPipeline === workspace.svgPipeline &&
+    operation.svgProfile === workspace.svgProfile &&
     matchesWorkspaceAppearance(operation, workspace, hostAppearance);
 }

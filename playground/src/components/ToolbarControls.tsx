@@ -15,6 +15,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { languages, changeLanguage, getCurrentLanguage } from "@/src/i18n";
+import { MERMAN_SVG_PROFILES } from "@/src/runtime/merman-core";
 import { useAppStore } from "@/src/store";
 import { ProjectUseLauncher } from "./ProjectUseLauncher";
 import { ToolbarArtifactActions, useToolbarArtifactActions } from "./ToolbarArtifactActions";
@@ -26,7 +27,7 @@ const UI_THEME_ICONS = {
   system: Monitor,
 };
 
-export function ToolbarControls() {
+export function ToolbarControls({ isWideLayout }: { isWideLayout: boolean }) {
   const { t } = useTranslation();
   const themePanelOpen = useAppStore((state) => state.themePanelOpen);
   const artifactActions = useToolbarArtifactActions();
@@ -42,6 +43,24 @@ export function ToolbarControls() {
 
   return (
     <div className="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1 xl:gap-2">
+      {isWideLayout && (
+        <div role="group" aria-label={t("toolbar.svgProducer")}
+          className="inline-flex h-8 items-center gap-0.5 rounded-md border bg-muted p-0.5">
+          {MERMAN_SVG_PROFILES.map((profile) => (
+            <Tooltip key={profile}>
+              <TooltipTrigger asChild>
+                <Button type="button" variant="ghost" size="sm"
+                  className="h-full px-2 text-xs text-muted-foreground aria-pressed:bg-background aria-pressed:text-foreground aria-pressed:shadow-xs"
+                  aria-pressed={artifactActions.svgProfile === profile}
+                  onClick={() => useAppStore.getState().setSvgProfile(profile)}>
+                  {t(`svgProfiles.${profile}`)}
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent className="max-w-64">{t(`svgProfileDescriptions.${profile}`)}</TooltipContent>
+            </Tooltip>
+          ))}
+        </div>
+      )}
       <Tooltip>
         <TooltipTrigger asChild>
           <Button
@@ -61,7 +80,7 @@ export function ToolbarControls() {
         <TooltipContent>{t("workbench.appearance")}</TooltipContent>
       </Tooltip>
 
-      <ToolbarArtifactActions compact={false} owner={artifactActions}>
+      <ToolbarArtifactActions compact={!isWideLayout} owner={artifactActions}>
         <div className="max-xl:[&>button]:w-8 max-xl:[&>button]:px-0 max-xl:[&>button>span]:hidden">
           <ProjectUseLauncher compact={false} />
         </div>
