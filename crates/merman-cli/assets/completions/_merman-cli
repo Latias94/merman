@@ -219,6 +219,7 @@ _arguments "${_arguments_options[@]}" : \
 static\:"Generates SVG for fixed markup, emitting only the container palette slots it uses"
 readable\:"Advanced text fallback for consumers that ignore HTML labels; browsers may show duplicates"
 resvg-safe\:"Converts HTML labels and cleans SVG for resvg/usvg consumers"))' \
+'--svg-profile=[SVG producer and native export preference. Auto supplies compatible defaults]:SVG_PROFILE:(parity compact auto)' \
 '--native-math-fallback=[Use strict (default) to reject unavailable math, source-text to show its source, or drop to omit it]:NATIVE_MATH_FALLBACK:(strict source-text drop)' \
 '-C+[CSS file injected into SVG output before export]:CSS_FILE:_files' \
 '--css-file=[CSS file injected into SVG output before export]:CSS_FILE:_files' \
@@ -299,6 +300,7 @@ unbounded-for-trusted-input\:"Explicitly disable policy budgets while retaining 
 '--fit-width[Fit Shoal or Kanban placement toward --width in CSS pixels when supported (experimental)]' \
 '--draw-list-expand-markers[Bake endpoint markers and edge overlays into DrawList paths]' \
 '--svg-outlines[Convert SVG text to vector paths for font-independent display in <img>, Confluence, and wikis]' \
+'--fast[Prefer the auto SVG profile and Shoal layout when available]' \
 '-q[Suppress non-error log output]' \
 '--quiet[Suppress non-error log output]' \
 '(--raster-max-width --raster-max-height --raster-max-pixels)--raster-unbounded[Disable raster size limits. Use only for trusted oversized exports]' \
@@ -335,6 +337,7 @@ _arguments "${_arguments_options[@]}" : \
 static\:"Generates SVG for fixed markup, emitting only the container palette slots it uses"
 readable\:"Advanced text fallback for consumers that ignore HTML labels; browsers may show duplicates"
 resvg-safe\:"Converts HTML labels and cleans SVG for resvg/usvg consumers"))' \
+'--svg-profile=[SVG producer and native export preference. Auto supplies compatible defaults]:SVG_PROFILE:(parity compact auto)' \
 '--native-math-fallback=[Use strict (default) to reject unavailable math, source-text to show its source, or drop to omit it]:NATIVE_MATH_FALLBACK:(strict source-text drop)' \
 '-C+[CSS file injected into SVG output before export]:CSS_FILE:_files' \
 '--css-file=[CSS file injected into SVG output before export]:CSS_FILE:_files' \
@@ -392,6 +395,7 @@ unbounded-for-trusted-input\:"Explicitly disable policy budgets while retaining 
 '*--resource-limit=[Override a resource budget as STABLE_ID=POSITIVE_U64. Can be repeated]:STABLE_ID=POSITIVE_U64:_default' \
 '--operation-timeout-ms=[Cancel the complete command operation after this many milliseconds]:MILLISECONDS:_default' \
 '--svg-outlines[Convert SVG text to vector paths for font-independent display in <img>, Confluence, and wikis]' \
+'--fast[Prefer the auto SVG profile and Shoal layout when available]' \
 '-q[Suppress non-error log output]' \
 '--quiet[Suppress non-error log output]' \
 '(--raster-max-width --raster-max-height --raster-max-pixels)--raster-unbounded[Disable raster size limits. Use only for trusted oversized exports]' \
@@ -544,6 +548,7 @@ _arguments "${_arguments_options[@]}" : \
 static\:"Generates SVG for fixed markup, emitting only the container palette slots it uses"
 readable\:"Advanced text fallback for consumers that ignore HTML labels; browsers may show duplicates"
 resvg-safe\:"Converts HTML labels and cleans SVG for resvg/usvg consumers"))' \
+'--svg-profile=[SVG producer and native export preference. Auto supplies compatible defaults]:SVG_PROFILE:(parity compact auto)' \
 '--native-math-fallback=[Use strict (default) to reject unavailable math, source-text to show its source, or drop to omit it]:NATIVE_MATH_FALLBACK:(strict source-text drop)' \
 '-b+[Background color for the selected rendered output. \`mmdc\` defaults to white]:BACKGROUND_COLOR:_default' \
 '--backgroundColor=[Background color for the selected rendered output. \`mmdc\` defaults to white]:BACKGROUND_COLOR:_default' \
@@ -599,6 +604,7 @@ unbounded-for-trusted-input\:"Explicitly disable policy budgets while retaining 
 '*--resource-limit=[Override a resource budget as STABLE_ID=POSITIVE_U64. Can be repeated]:STABLE_ID=POSITIVE_U64:_default' \
 '--operation-timeout-ms=[Cancel the complete command operation after this many milliseconds]:MILLISECONDS:_default' \
 '--svg-outlines[Convert SVG text to vector paths for font-independent display in <img>, Confluence, and wikis]' \
+'--fast[Prefer the auto SVG profile and Shoal layout when available]' \
 '-f[Scale PDF to fit chart. Accepted for mmdc compatibility]' \
 '--pdfFit[Scale PDF to fit chart. Accepted for mmdc compatibility]' \
 '-q[Suppress non-error log output]' \

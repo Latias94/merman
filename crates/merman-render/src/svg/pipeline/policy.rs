@@ -62,9 +62,7 @@ impl SvgOutputPolicy {
             .as_deref()
             .filter(|color| !color.trim().is_empty())
         {
-            pipeline.push_postprocessor_preserving_prepared_math(RootBackgroundPostprocessor::new(
-                color.trim(),
-            ));
+            pipeline.push_root_background(RootBackgroundPostprocessor::new(color.trim()));
         }
 
         if let Some(css) = self

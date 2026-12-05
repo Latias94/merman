@@ -9,7 +9,7 @@ use serde_json::value::RawValue;
 
 use super::BindingRuntimePolicy;
 #[cfg(any(feature = "svg-slim", feature = "lean-compact-svg"))]
-use crate::{LayoutBackendOption, SvgOutputProfileOption};
+use crate::{LayoutBackendOption, svg_options::SvgOutputProfileSelection};
 
 #[derive(Debug, Default, Deserialize)]
 pub(crate) struct BindingOptions {
@@ -182,6 +182,7 @@ pub(crate) struct AsciiThemeOptionsJson {
 #[serde(deny_unknown_fields)]
 pub(crate) struct LayoutOptionsJson {
     pub(crate) backend: Option<LayoutBackendOption>,
+    pub(crate) prefer_shoal: Option<bool>,
     pub(crate) adaptation: Option<String>,
     pub(crate) container_width: Option<f64>,
     pub(crate) container_height: Option<f64>,
@@ -206,7 +207,7 @@ pub(crate) struct SvgOptionsJson {
     pub(crate) outlines: Option<bool>,
     pub(crate) diagram_id: Option<String>,
     #[serde(default)]
-    pub(crate) profile: Option<SvgOutputProfileOption>,
+    pub(crate) profile: Option<SvgOutputProfileSelection>,
     #[serde(default, alias = "viewBoxPadding")]
     pub(crate) viewbox_padding: Option<f64>,
     pub(crate) pipeline: Option<String>,

@@ -7,6 +7,7 @@ use merman_render::{
 };
 
 use super::RenderError;
+use super::profile::SvgOutputProfileSelection;
 
 #[cfg(all(
     feature = "native-fonts",
@@ -70,6 +71,14 @@ pub(super) fn resolve_native_font_context(
 pub struct SvgEnvironment {
     backend: BackendRenderEnvironment,
     #[cfg(feature = "svg")]
+    pub(super) output_profile_selection: SvgOutputProfileSelection,
+    #[cfg(feature = "svg")]
+    pub(super) prefer_shoal_layout: bool,
+    #[cfg(feature = "svg")]
+    pub(super) export_pipeline_is_default: bool,
+    #[cfg(feature = "svg")]
+    pub(super) projected_config: Option<merman_model::presentation::PresentationConfig>,
+    #[cfg(feature = "svg")]
     pub(super) native_theme: Option<crate::theme::ThemeSelection>,
     pub(super) background: Option<merman_render::theme::Color>,
     #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
@@ -112,6 +121,14 @@ impl SvgEnvironment {
     /// Creates the deterministic default SVG service set.
     pub fn deterministic() -> Self {
         Self {
+            #[cfg(feature = "svg")]
+            output_profile_selection: SvgOutputProfileSelection::Parity,
+            #[cfg(feature = "svg")]
+            prefer_shoal_layout: false,
+            #[cfg(feature = "svg")]
+            export_pipeline_is_default: false,
+            #[cfg(feature = "svg")]
+            projected_config: None,
             #[cfg(feature = "svg")]
             native_theme: None,
             background: None,

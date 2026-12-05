@@ -1,6 +1,6 @@
 use merman_bindings_core::{
     BindingEngine, BindingEngineServices, BindingError, BindingPreparedSource, DirectSvgRequest,
-    LayoutBackendOption, OperationControl, SvgOutputProfileOption,
+    LayoutBackendOption, OperationControl,
 };
 use napi::{
     Env, JsString, JsValue, Property, Status, Task, ValueType,
@@ -487,7 +487,7 @@ struct TypedSvgInput {
     diagram_id: Option<String>,
     timeout_ms: Option<u32>,
     layout: Option<LayoutBackendOption>,
-    profile: Option<SvgOutputProfileOption>,
+    profile: Option<&'static str>,
 }
 
 impl TypedSvgInput {
@@ -513,8 +513,9 @@ impl TypedSvgInput {
             _ => None,
         })?;
         let profile = read_svg_enum(profile, "svg.profile", |value| match value {
-            "parity" => Some(SvgOutputProfileOption::Parity),
-            "compact" => Some(SvgOutputProfileOption::Compact),
+            "parity" => Some("parity"),
+            "compact" => Some("compact"),
+            "auto" => Some("auto"),
             _ => None,
         })?;
         Ok(Self {
@@ -538,8 +539,9 @@ impl TypedSvgInput {
                 diagram_id: self.diagram_id.as_deref(),
                 timeout_ms: self.timeout_ms.map(u64::from),
                 layout: self.layout,
-                output_profile: self.profile,
+                output_profile: None,
             },
+            self.profile,
             control,
         )
     }
@@ -1066,12 +1068,10 @@ mod tests {
     ))]
     #[test]
     fn typed_svg_matches_v4_and_buffers_preserve_utf8_bytes() {
-        use super::{
-            Either, LayoutBackendOption, OperationControl, SvgOutputProfileOption, TypedSvgInput,
-        };
+        use super::{Either, LayoutBackendOption, OperationControl, TypedSvgInput};
         let engine = wire::create_engine("{}").unwrap();
-        let source = "---\nconfig:\n  look: classic\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n    curve: linear\n---\nflowchart LR\nA[你好] --> B";
-        let render = |profile, profile_id| {
+        let source = "---\nconfig:\n  theme: default\n  look: classic\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n    curve: linear\n---\nflowchart LR\nA[你好] --> B";
+        let render = |profile| {
             let input = TypedSvgInput {
                 source: source.to_owned(),
                 diagram_id: Some("preview".into()),
@@ -1081,7 +1081,7 @@ mod tests {
             };
             let svg = input.render(&engine, OperationControl::new()).unwrap();
             let v4 = serde_json::json!({
-                "version": 4, "svg": { "diagram_id": "preview", "profile": profile_id },
+                "version": 4, "svg": { "diagram_id": "preview", "profile": profile },
                 "layout": { "backend": "shoal" }
             })
             .to_string();
@@ -1102,8 +1102,10 @@ mod tests {
             assert_eq!(buffer.as_ref(), svg.as_bytes());
             svg
         };
-        let parity = render(SvgOutputProfileOption::Parity, "parity");
-        let compact = render(SvgOutputProfileOption::Compact, "compact");
+        let parity = render("parity");
+        let compact = render("compact");
+        let auto = render("auto");
+        assert_eq!(auto, compact);
         assert!(compact.contains("你好"));
         assert!(compact.len() < parity.len());
     }
@@ -1111,7 +1113,8 @@ mod tests {
     #[cfg(all(feature = "all-diagrams", feature = "native-compact"))]
     #[test]
     fn typed_compact_rejects_unsupported_families_without_falling_back() {
-        use super::{DirectSvgRequest, OperationControl, SvgOutputProfileOption};
+        use super::{DirectSvgRequest, OperationControl};
+        use merman_bindings_core::SvgOutputProfileOption;
         let engine = wire::create_engine("{}").unwrap();
         let source = "gantt\ndateFormat YYYY-MM-DD\nsection Work\nFirst :a, 2026-01-01, 1d";
         assert!(
@@ -1119,6 +1122,7 @@ mod tests {
                 &engine,
                 source,
                 DirectSvgRequest::default(),
+                None,
                 OperationControl::new()
             )
             .is_ok()
@@ -1130,6 +1134,7 @@ mod tests {
                 output_profile: Some(SvgOutputProfileOption::Compact),
                 ..Default::default()
             },
+            None,
             OperationControl::new(),
         )
         .unwrap_err();

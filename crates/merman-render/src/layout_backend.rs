@@ -111,27 +111,17 @@ pub(crate) fn resolve(
         };
     }
     if requested == "shoal" {
-        match family {
-            DiagramFamilyId::ARCHITECTURE
-            | DiagramFamilyId::BLOCK
-            | DiagramFamilyId::C4
-            | DiagramFamilyId::AGENTFLOW
-            | DiagramFamilyId::CLASS
-            | DiagramFamilyId::ER
-            | DiagramFamilyId::REQUIREMENT
-            | DiagramFamilyId::STATE
-            | DiagramFamilyId::SWIMLANE
-            | DiagramFamilyId::USECASE => return Ok(Backend::Shoal),
-            DiagramFamilyId::FLOWCHART if matches!(diagram_type, "flowchart" | "flowchart-v2") => {
-                return Ok(Backend::Shoal);
-            }
-            DiagramFamilyId::FLOWCHART | DiagramFamilyId::MINDMAP => {
-                return Err(Error::UnsupportedLayoutBackend {
-                    backend: "shoal",
-                    diagram_type: diagram_type.to_owned(),
-                });
-            }
-            _ => {}
+        if supports_shoal(family, diagram_type) {
+            return Ok(Backend::Shoal);
+        }
+        if matches!(
+            family,
+            DiagramFamilyId::FLOWCHART | DiagramFamilyId::MINDMAP
+        ) {
+            return Err(Error::UnsupportedLayoutBackend {
+                backend: "shoal",
+                diagram_type: diagram_type.to_owned(),
+            });
         }
     }
 
@@ -172,6 +162,23 @@ pub(crate) fn resolve(
         },
         _ => Backend::Native,
     })
+}
+
+pub(crate) fn supports_shoal(family: DiagramFamilyId, diagram_type: &str) -> bool {
+    matches!(
+        family,
+        DiagramFamilyId::ARCHITECTURE
+            | DiagramFamilyId::BLOCK
+            | DiagramFamilyId::C4
+            | DiagramFamilyId::AGENTFLOW
+            | DiagramFamilyId::CLASS
+            | DiagramFamilyId::ER
+            | DiagramFamilyId::REQUIREMENT
+            | DiagramFamilyId::STATE
+            | DiagramFamilyId::SWIMLANE
+            | DiagramFamilyId::USECASE
+    ) || (family == DiagramFamilyId::FLOWCHART
+        && matches!(diagram_type, "flowchart" | "flowchart-v2"))
 }
 
 #[cfg(test)]

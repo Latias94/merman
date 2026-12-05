@@ -214,6 +214,9 @@ pub(crate) struct MmdcArgs {
     )]
     pub(crate) svg_pipeline: Option<SvgPipelineKind>,
 
+    #[command(flatten)]
+    pub(crate) profile: super::SvgProfileCliArgs,
+
     /// Use strict (default) to reject unavailable math, source-text to show its source, or drop to omit it.
     #[arg(
         long,

@@ -123,7 +123,7 @@ const SVG_TIMEOUT_FRAME_BYTES = ',"operation_control":{"timeout_ms":}'.length;
 const SVG_ID_OPTIONS_BYTES = '{"svg":{"diagram_id":""}}'.length;
 const MAX_SVG_BATCH_ITEMS = 64;
 const SVG_LAYOUT_BACKENDS = new Set(["dagre", "elk", "cose-bilkent", "cytoscape", "shoal", "grid", "layered"]);
-const SVG_PROFILES = new Set(["parity", "compact"]);
+const SVG_PROFILES = new Set(["parity", "compact", "auto"]);
 const SVG_TYPED_REQUEST_FIELDS = new Set(["diagramId", "timeoutMs", "svg", "layout", "signal", "options", "optionsJson"]);
 const SVG_EXPECTATION = OPERATION_EXPECTATION_BY_ID.get("svg");
 const ICON_PACK_ENTRY_JSON_FRAME_BYTES = '{"json":}'.length;
@@ -145,6 +145,7 @@ const MERMAN_ENGINE_CONSTRUCTION_TOKEN = Symbol("MermanEngine construction");
 export async function createNodeEngine(
   {
     bindingOptions = {},
+    preset,
     iconPacks,
     concurrency = 1,
     maxQueue = 64,
@@ -157,6 +158,22 @@ export async function createNodeEngine(
   }
   if (typeof eagerInit !== "boolean") throw new TypeError("eagerInit must be a boolean.");
   const normalizedOptions = normalizeBindingOptions(bindingOptions);
+  if (preset !== undefined && preset !== "fast") {
+    throw new RangeError("Unknown Node engine preset.");
+  }
+  if (preset === "fast") {
+    normalizedOptions.svg ??= Object.create(null);
+    if (isPlainObject(normalizedOptions.svg) && !Object.hasOwn(normalizedOptions.svg, "profile")) {
+      normalizedOptions.svg.profile = "auto";
+    }
+    normalizedOptions.layout ??= Object.create(null);
+    if (isPlainObject(normalizedOptions.layout) && !Object.hasOwn(normalizedOptions.layout, "backend") &&
+        !Object.hasOwn(normalizedOptions.layout, "prefer_shoal")) {
+      // The renderer admits this default per family and compiled artifact, including reduced
+      // artifacts and families with a fixed or incompatible layout backend.
+      normalizedOptions.layout.prefer_shoal = true;
+    }
+  }
   const optionsJson = encodeTransportJson(
     normalizedOptions,
     "binding options",

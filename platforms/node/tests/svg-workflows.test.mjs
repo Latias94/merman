@@ -58,6 +58,56 @@ for (const [candidate, bindingPath] of [
       assert.deepEqual(native.executeSvgBufferTypedSync(source, "preview", undefined, "shoal", "compact"), Buffer.from(rendered));
     }
 
+    const bare = "flowchart LR\nA[Build] --> B[Check] & C[Review]\nB & C --> D[Ship]";
+    const auto = { svg: { profile: "auto" }, layout: { backend: "shoal" } };
+    const autoJson = { version: 4, ...auto };
+    const automatic = engine.renderSvgSync(bare, auto);
+    assert.doesNotMatch(automatic, /foreignObject|data-points/);
+    assert.equal(engine.renderSvgSync(bare, { options: autoJson }), automatic);
+    assert.equal(await engine.renderSvg(bare, auto), automatic);
+    assert.equal(await engine.renderSvg(bare, { optionsJson: JSON.stringify(autoJson) }), automatic);
+    assert.deepEqual(engine.renderSvgBufferSync(bare, auto), Buffer.from(automatic));
+    assert.deepEqual(engine.renderSvgBufferSync(bare, { options: autoJson }), Buffer.from(automatic));
+
+    const fast = await createNodeEngine({ preset: "fast" }, { loadTransport, candidate });
+    context.after(() => fast.dispose());
+    assert.equal(fast.renderSvgSync(bare), automatic);
+    const byDagre = engine.renderSvgSync(bare, { svg: auto.svg, layout: { backend: "dagre" } });
+    assert.notEqual(byDagre, automatic);
+    assert.equal(fast.renderSvgSync(bare, { layout: { backend: "dagre" } }), byDagre);
+
+    const bindingOptions = { layout: { backend: "dagre" }, svg: { profile: "parity" } };
+    const configured = await createNodeEngine({ preset: "fast", bindingOptions }, { loadTransport, candidate });
+    context.after(() => configured.dispose());
+    assert.match(configured.renderSvgSync(bare), /data-points/);
+    assert.equal(configured.renderSvgSync(bare, { svg: auto.svg }), byDagre);
+    assert.deepEqual(bindingOptions, { layout: { backend: "dagre" }, svg: { profile: "parity" } });
+
+    const configuredAuto = await createNodeEngine({ bindingOptions: auto }, { loadTransport, candidate });
+    context.after(() => configuredAuto.dispose());
+    assert.equal(configuredAuto.renderSvgSync(bare), automatic);
+    assert.match(fast.renderSvgSync(bare, { svg: { profile: "parity" } }), /data-points/);
+    for (const [source, profile] of [[bare, "compact"], [unsupported, "parity"]]) {
+      const result = fast.executeOperationSync({ operationId: "svg", source });
+      assert.equal(JSON.parse(result.metadata_json).svg_profile, profile);
+    }
+
+    const retained = fast.prepare(bare);
+    context.after(() => retained.dispose());
+    assert.equal(retained.renderSvgSync(), automatic);
+    assert.equal(retained.renderSvgSync({ svg: auto.svg }), automatic);
+    assert.deepEqual(retained.renderSvgBufferSync({ options: { version: 4, svg: auto.svg } }), Buffer.from(automatic));
+    assert.match(retained.renderSvgSync({ svg: { profile: "parity" } }), /data-points/);
+
+    const autoBatch = [
+      { source: bare, options: auto },
+      { source: bare, options: { options: autoJson } },
+      { source: unsupported, options: { svg: auto.svg } },
+    ];
+    const expectedBatch = [automatic, automatic, engine.renderSvgSync(unsupported)].map((svg) => ({ ok: true, svg }));
+    assert.deepEqual(engine.renderBatchSync(autoBatch), expectedBatch);
+    assert.deepEqual(await engine.renderBatch(autoBatch), expectedBatch);
+
     const shoalSource = source.replace("config:\n", "config:\n  layout: shoal\n");
     const preparedOptions = { diagramId: compact.diagramId, svg: compact.svg };
     const prepared = engine.prepare(shoalSource);
