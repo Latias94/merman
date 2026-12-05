@@ -32,7 +32,7 @@ render = [
     "merman/layout-elk",
     "merman/math",
 ]
-svg = ["dep:merman-render", "dep:roxmltree"]
+svg = ["dep:merman-render", "merman-render/parity-svg", "dep:roxmltree"]
 ffi = ["dep:merman-ffi"]
 tree-sitter = ["dep:tree-sitter", "dep:tree-sitter-mermaid"]
 
