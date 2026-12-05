@@ -211,17 +211,19 @@ fn execute_graphical_with_pipeline(
             ))]
             if prepared.output.encoded_image_limit().is_some() {
                 let output = execute_encoded_mermaid(
-                    prepared,
+                    EncodedMermaidExecution {
+                        prepared,
+                        pipeline,
+                        layout_weight,
+                        control,
+                        stderr,
+                        chart,
+                        #[cfg(feature = "markdown")]
+                        writes_document,
+                    },
                     parsed,
                     target,
-                    pipeline,
-                    layout_weight,
                     &mut permit,
-                    control,
-                    stderr,
-                    chart,
-                    #[cfg(feature = "markdown")]
-                    writes_document,
                 )?;
                 return finish_graphical_output(output, permit);
             }
@@ -393,19 +395,40 @@ enum EncodedInputWeight {
     feature = "pdf",
     feature = "outlined-svg"
 ))]
+struct EncodedMermaidExecution<'a> {
+    prepared: &'a PreparedGraphicalRender,
+    pipeline: &'a merman::svg::SvgPipeline,
+    layout_weight: u64,
+    control: &'a merman::OperationControl,
+    stderr: &'a SharedWriter,
+    chart: Option<u64>,
+    #[cfg(feature = "markdown")]
+    writes_document: bool,
+}
+
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 fn execute_encoded_mermaid(
-    prepared: &PreparedGraphicalRender,
+    context: EncodedMermaidExecution<'_>,
     parsed: merman::PresentationArtifact,
     target: merman::RenderTarget,
-    pipeline: &merman::svg::SvgPipeline,
-    layout_weight: u64,
     permit: &mut super::admission::BackendPermit,
-    control: &merman::OperationControl,
-    stderr: &SharedWriter,
-    chart: Option<u64>,
-    #[cfg(feature = "markdown")] writes_document: bool,
 ) -> Result<MaterializedArtifact, CliError> {
     use merman::ExportPreparationStage;
+    let EncodedMermaidExecution {
+        prepared,
+        pipeline,
+        layout_weight,
+        control,
+        stderr,
+        chart,
+        #[cfg(feature = "markdown")]
+        writes_document,
+    } = context;
     let mut retained = None;
     #[cfg(feature = "markdown")]
     let mut metadata = (None, None);
