@@ -1,6 +1,6 @@
 //! Renderer-side backend admission and Requirement provider bridges.
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use crate::graph_layout::canonical::CanonicalRoutes;
 use crate::layout_backend::GraphLayoutBackend;
 #[cfg(test)]
@@ -16,13 +16,13 @@ pub(crate) use graph::RequirementPaintThemePlan;
 
 #[cfg(all(test, feature = "layout-dagre"))]
 mod native_theme;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 mod shoal;
 
 #[derive(Debug)]
 pub(crate) struct RequirementPreparedArtifact {
     pub(crate) prepared: graph::RequirementPreparedArtifact,
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     canonical_routes: Option<Box<CanonicalRoutes>>,
 }
 
@@ -31,7 +31,7 @@ impl RequirementPreparedArtifact {
         self.prepared.layout()
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     pub(crate) fn canonical_routes(&self) -> Option<&CanonicalRoutes> {
         self.canonical_routes.as_deref()
     }
@@ -76,7 +76,7 @@ pub(crate) fn layout_requirement_diagram_typed_with_work_meter_and_typography(
     work_meter
         .policy()
         .check_model_complexity(ModelComplexity::from_requirement(model))?;
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     if backend == GraphLayoutBackend::Shoal {
         return shoal::layout(
             model,
@@ -100,7 +100,7 @@ pub(crate) fn layout_requirement_diagram_typed_with_work_meter_and_typography(
     };
     Ok(RequirementPreparedArtifact {
         prepared: graph::prepare_layout(backend, request)?,
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         canonical_routes: None,
     })
 }

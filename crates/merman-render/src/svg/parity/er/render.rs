@@ -3,21 +3,21 @@
 use crate::{DiagramFamilyId, Result, er::ErRoutes, model::ErDiagramLayout};
 use merman_model::{families::er::ErDiagramModel, presentation::PresentationConfig};
 use merman_render_core::{root_svg::RootedSvg, text::TextMeasurer};
-#[cfg(not(feature = "layout-shoal"))]
+#[cfg(not(feature = "layout-shoal-flat"))]
 use merman_render_graph::er::render_er_diagram_svg_model as write_er_svg;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use merman_render_graph::er::render_er_diagram_svg_model_with_title_cutouts as write_er_svg;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use merman_render_graph::er::{ErCanonicalEdge, ErCssBinding};
 use merman_render_graph::er::{ErEntityThemePlan, ErSvgContext, ErSvgRoute};
 use merman_theme_contract::v2::{Paint, Texture};
 
 use super::super::SvgExecution;
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 mod canonical;
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 fn er_canonical_edge_painter<'a>(
     routes: &'a crate::graph_layout::canonical::CanonicalRoutes,
     binding: &'a ErCssBinding,
@@ -70,15 +70,15 @@ pub(crate) fn render_er_diagram_svg_model(
             diagram_title,
             measurer,
             context,
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             _title_cutouts,
         )
     })
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 type ErTitleCutouts<'a> = &'a [kurbo::Rect];
-#[cfg(not(feature = "layout-shoal"))]
+#[cfg(not(feature = "layout-shoal-flat"))]
 type ErTitleCutouts<'a> = ();
 
 fn with_er_svg_context<T>(
@@ -90,21 +90,21 @@ fn with_er_svg_context<T>(
     let diagram_id = options.diagram_id_or("merman");
     let binding = entity_theme.css_binding();
     let work_meter = options.work_meter();
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let canonical_painter;
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let title_cutouts: ErTitleCutouts<'_>;
-    #[cfg(not(feature = "layout-shoal"))]
+    #[cfg(not(feature = "layout-shoal-flat"))]
     let title_cutouts: ErTitleCutouts<'_> = ();
     let route = match routes {
         ErRoutes::Prepared(plan) => {
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             {
                 title_cutouts = &[];
             }
             ErSvgRoute::Prepared(plan)
         }
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         ErRoutes::Canonical(routes) => {
             canonical_painter = er_canonical_edge_painter(routes, binding, work_meter);
             title_cutouts = &routes.title_cutouts;
@@ -183,7 +183,7 @@ pub(in crate::svg::parity) fn with_native_compact_scene<T>(
                     native_theme: execution.native_family_theme(),
                     standard_debug,
                     trusted_theme_css: execution.family.session().allows_trusted_theme_css(),
-                    #[cfg(feature = "layout-shoal")]
+                    #[cfg(feature = "layout-shoal-flat")]
                     title_cutouts: _title_cutouts,
                 },
                 execution.text_measurer(),

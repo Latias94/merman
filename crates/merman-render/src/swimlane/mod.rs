@@ -1,15 +1,15 @@
 #[cfg(all(
-    feature = "layout-shoal",
+    feature = "layout-shoal-flat",
     any(feature = "diagram-flowchart", feature = "diagram-swimlane")
 ))]
 mod prepare;
 #[cfg(all(
-    feature = "layout-shoal",
+    feature = "layout-shoal-flat",
     any(feature = "diagram-flowchart", feature = "diagram-swimlane")
 ))]
 mod shoal;
 #[cfg(all(
-    feature = "layout-shoal",
+    feature = "layout-shoal-flat",
     any(feature = "diagram-flowchart", feature = "diagram-swimlane")
 ))]
 pub(crate) use shoal::SwimlaneShoal;
@@ -21,7 +21,7 @@ use crate::{Result, model::SwimlaneLayout};
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 use merman_model::families::flowchart::{FlowchartModel, FlowchartRenderContext};
 #[cfg(all(
-    feature = "layout-shoal",
+    feature = "layout-shoal-flat",
     any(feature = "diagram-flowchart", feature = "diagram-swimlane")
 ))]
 use merman_render_flow::swimlane::working;
@@ -42,12 +42,12 @@ pub(crate) fn layout_swimlane_typed_with_work_meter_and_svg_label_sidecar(
     execution: &LayoutExecution<'_>,
     svg_label_sidecar: Option<&crate::flowchart::FlowchartSvgLabelSidecarBuilder>,
     edge_style_plan: &crate::svg::FlowchartEdgeStylePlan,
-    #[cfg(feature = "layout-shoal")] shoal_context: (
+    #[cfg(feature = "layout-shoal-flat")] shoal_context: (
         &merman_render_flow::theme::FlowchartPreparedTheme,
         Option<&str>,
     ),
 ) -> Result<SwimlaneLayout> {
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let (theme, diagram_title) = shoal_context;
     let request = FlowSwimlaneLayoutRequest {
         model,
@@ -59,7 +59,7 @@ pub(crate) fn layout_swimlane_typed_with_work_meter_and_svg_label_sidecar(
         svg_label_sidecar,
         edge_style_plan,
     };
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let (projected, shoal) = if execution.layout_backend()
         == crate::layout_backend::GraphLayoutBackend::Shoal
     {
@@ -85,12 +85,12 @@ pub(crate) fn layout_swimlane_typed_with_work_meter_and_svg_label_sidecar(
     } else {
         (layout_flow_swimlane(request)?, None)
     };
-    #[cfg(not(feature = "layout-shoal"))]
+    #[cfg(not(feature = "layout-shoal-flat"))]
     let projected = layout_flow_swimlane(request)?;
 
     let mut layout = assemble_layout(projected.parts);
     layout.edge_owners = projected.edge_owners;
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     {
         layout.shoal = shoal;
     }
@@ -113,7 +113,7 @@ fn assemble_layout(
         ))]
         edge_owners: crate::flowchart::FlowchartEdgeOwners::default(),
         #[cfg(all(
-            feature = "layout-shoal",
+            feature = "layout-shoal-flat",
             any(feature = "diagram-flowchart", feature = "diagram-swimlane")
         ))]
         shoal: None,

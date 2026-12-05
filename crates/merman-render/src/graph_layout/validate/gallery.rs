@@ -2,7 +2,7 @@
 //! The 19 visual fixtures run by default. `MERMAN_SHOAL_GALLERY` selects the archived sources.
 //! The ignored stress replay reads `MERMAN_SHOAL_STRESS_PLAN` or the archive's `stress.json`.
 
-#![cfg(all(feature = "diagram-flowchart", feature = "layout-shoal"))]
+#![cfg(all(feature = "diagram-flowchart", feature = "layout-shoal-flat"))]
 
 #[cfg(feature = "diagram-agentflow")]
 mod aesthetic_witnesses;

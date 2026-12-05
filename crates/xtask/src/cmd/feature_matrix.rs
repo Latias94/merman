@@ -205,7 +205,7 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
             "markdown-labels",
             "native-compact",
             "presets",
-            "shoal-all-solvers",
+            "layout-shoal-flat",
         ],
     ),
     ("merman-rustdoc", &["complete-svg", "complete-svg-elk"]),

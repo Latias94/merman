@@ -2,12 +2,12 @@
 
 use super::{StateDiagramModel, StateLabelSidecar, StateStylePlan};
 use crate::Result;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use crate::graph_layout::canonical::CanonicalRoutes;
 use crate::layout_backend::rootless_layout_providers;
 use crate::model::StateDiagramLayout;
 use merman_model::presentation::PresentationConfig;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use merman_render_core::layout_backend::GraphLayoutBackend;
 use merman_render_graph::state;
 
@@ -21,11 +21,11 @@ type PreparedState = (
 #[derive(Debug)]
 pub(crate) enum StateRoutes {
     Prepared(state::StateRoutePlan),
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     Canonical(Box<CanonicalRoutes>),
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 impl StateRoutes {
     pub(crate) fn placement(&self) -> Option<&crate::layout_frame::GraphPlacement> {
         match self {
@@ -50,7 +50,7 @@ pub(crate) fn prepare_state_diagram(
         measurer: execution.text_measurer(),
         work_meter: session.work_meter(),
     };
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     if backend == GraphLayoutBackend::Shoal {
         return preparation.prepare_canonical(|style, labels, work| {
             super::shoal::layout_state_diagram_shoal(

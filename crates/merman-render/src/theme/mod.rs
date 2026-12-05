@@ -193,7 +193,7 @@ pub fn family_capabilities(family: crate::DiagramFamilyId) -> ThemeCapabilityFla
         crate::DiagramFamilyId::AGENTFLOW => FLOWCHART_BASE_CAPABILITIES.union(Cap::EDGE_STYLE),
         #[cfg(feature = "diagram-swimlane")]
         crate::DiagramFamilyId::SWIMLANE => {
-            if cfg!(feature = "layout-shoal") {
+            if cfg!(feature = "layout-shoal-flat") {
                 FLOWCHART_BASE_CAPABILITIES.union(Cap::EDGE_STYLE)
             } else {
                 FLOWCHART_BASE_CAPABILITIES
@@ -349,7 +349,7 @@ pub fn family_capabilities(family: crate::DiagramFamilyId) -> ThemeCapabilityFla
         ),
         #[cfg(all(
             feature = "diagram-architecture",
-            any(feature = "layout-cytoscape", feature = "layout-shoal")
+            any(feature = "layout-cytoscape", feature = "layout-shoal-flat")
         ))]
         crate::DiagramFamilyId::ARCHITECTURE => caps!(
             CANVAS

@@ -17,7 +17,7 @@ pub(crate) use merman_render_core::resources::OperationWorkError;
 pub(crate) use merman_render_core::resources::OperationWorkMeter;
 #[cfg(feature = "native-compact")]
 pub use merman_render_core::resources::OperationWorkMeter;
-#[cfg(all(feature = "diagram-architecture", feature = "layout-shoal"))]
+#[cfg(all(feature = "diagram-architecture", feature = "layout-shoal-flat"))]
 pub(crate) use merman_render_core::resources::PreparedTextRetainedReservation;
 
 #[cfg(feature = "diagram-class")]

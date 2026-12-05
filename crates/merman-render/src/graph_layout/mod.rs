@@ -3,7 +3,7 @@
 #[cfg(any(
     all(test, feature = "diagram-flowchart", feature = "layout-dagre"),
     all(
-        feature = "layout-shoal",
+        feature = "layout-shoal-flat",
         any(
             feature = "diagram-flowchart",
             feature = "diagram-swimlane",
@@ -13,7 +13,7 @@
 ))]
 pub(crate) use merman_render_core::graph_layout::axis_clearance;
 #[cfg(all(
-    feature = "layout-shoal",
+    feature = "layout-shoal-flat",
     any(
         feature = "diagram-architecture",
         feature = "diagram-c4",
@@ -26,24 +26,24 @@ pub(crate) use merman_render_core::graph_layout::axis_clearance;
 ))]
 pub(crate) mod canonical;
 #[cfg(any(
-    feature = "layout-shoal",
+    feature = "layout-shoal-flat",
     all(test, feature = "diagram-flowchart", feature = "layout-dagre")
 ))]
 pub(crate) mod contour;
 #[cfg(any(
-    feature = "layout-shoal",
+    feature = "layout-shoal-flat",
     all(test, feature = "diagram-flowchart", feature = "layout-dagre")
 ))]
 pub(crate) use merman_render_core::graph_layout as ir;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 pub(crate) mod placement;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 pub(crate) mod shoal_bridge;
 #[cfg(test)]
 pub(crate) mod validate;
 
 #[cfg(all(
-    feature = "layout-shoal",
+    feature = "layout-shoal-flat",
     any(
         feature = "diagram-architecture",
         feature = "diagram-block",
@@ -57,14 +57,14 @@ pub(crate) mod validate;
 ))]
 pub(crate) use ir::Marker;
 #[cfg(any(
-    feature = "layout-shoal",
+    feature = "layout-shoal-flat",
     all(test, feature = "diagram-flowchart", feature = "layout-dagre")
 ))]
 pub(crate) use merman_render_core::route_paint;
 #[cfg(any(
     all(test, feature = "diagram-flowchart", feature = "layout-dagre"),
     all(
-        feature = "layout-shoal",
+        feature = "layout-shoal-flat",
         any(
             feature = "diagram-flowchart",
             feature = "diagram-swimlane",
@@ -74,7 +74,7 @@ pub(crate) use merman_render_core::route_paint;
 ))]
 pub(crate) use merman_render_flow::graph::{AxisRoutes, RouteTopology};
 #[cfg(all(
-    feature = "layout-shoal",
+    feature = "layout-shoal-flat",
     any(
         feature = "diagram-flowchart",
         feature = "diagram-swimlane",
@@ -133,7 +133,7 @@ pub(crate) enum RouteContract {
     Swimlane,
     /// Axes indexed by semantic occurrence, including holes for hidden edges.
     #[cfg(any(
-        feature = "layout-shoal",
+        feature = "layout-shoal-flat",
         all(test, feature = "diagram-flowchart", feature = "layout-dagre")
     ))]
     CanonicalAxis(std::sync::Arc<AxisRoutes>),
@@ -158,7 +158,7 @@ impl RouteContract {
     }
 
     #[cfg(all(
-        feature = "layout-shoal",
+        feature = "layout-shoal-flat",
         any(
             feature = "diagram-flowchart",
             feature = "diagram-swimlane",
@@ -179,7 +179,7 @@ impl RouteContract {
     ))]
     pub(crate) fn group_parents(&self) -> Option<&[Option<u32>]> {
         #[cfg(any(
-            feature = "layout-shoal",
+            feature = "layout-shoal-flat",
             all(test, feature = "diagram-flowchart", feature = "layout-dagre")
         ))]
         if let Self::CanonicalAxis(routes) = self {
@@ -203,7 +203,7 @@ impl RouteContract {
             #[cfg(feature = "layout-layered")]
             Self::Layered(_) => true,
             #[cfg(any(
-                feature = "layout-shoal",
+                feature = "layout-shoal-flat",
                 all(test, feature = "diagram-flowchart", feature = "layout-dagre")
             ))]
             Self::CanonicalAxis(_) => true,

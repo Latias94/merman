@@ -11,7 +11,7 @@ use merman_render_core::svg_css::{SvgDiagramIdProjection, SvgId};
 
 #[cfg(all(
     feature = "diagram-architecture",
-    any(feature = "layout-cytoscape", feature = "layout-shoal")
+    any(feature = "layout-cytoscape", feature = "layout-shoal-flat")
 ))]
 mod architecture;
 #[cfg(feature = "diagram-block")]
@@ -20,7 +20,7 @@ mod block;
 mod c4;
 #[cfg(feature = "diagram-class")]
 mod class;
-#[cfg(all(feature = "diagram-class", feature = "layout-shoal"))]
+#[cfg(all(feature = "diagram-class", feature = "layout-shoal-flat"))]
 pub(crate) use class::class_canonical_marker;
 #[cfg(all(test, feature = "all-diagrams"))]
 mod css;
@@ -28,7 +28,7 @@ mod css;
 mod cynefin;
 #[cfg(feature = "diagram-er")]
 mod er;
-#[cfg(all(feature = "diagram-er", feature = "layout-shoal"))]
+#[cfg(all(feature = "diagram-er", feature = "layout-shoal-flat"))]
 pub(crate) use er::er_canonical_marker;
 #[cfg(any(
     feature = "diagram-flowchart",
@@ -77,7 +77,7 @@ mod roughjs_common;
 mod sequence;
 #[cfg(feature = "diagram-state")]
 mod state;
-#[cfg(all(feature = "diagram-state", feature = "layout-shoal"))]
+#[cfg(all(feature = "diagram-state", feature = "layout-shoal-flat"))]
 pub(crate) use state::state_canonical_marker;
 #[cfg_attr(
     not(feature = "all-diagrams"),
@@ -602,7 +602,7 @@ impl<'a> SvgExecution<'a> {
     ///
     /// Family emitters call this at bounded loop boundaries so an early SVG-byte rejection or
     /// cancellation stops the tail of a high-fanout render instead of waiting for finalization.
-    #[cfg(any(test, all(feature = "diagram-usecase", feature = "layout-shoal")))]
+    #[cfg(any(test, all(feature = "diagram-usecase", feature = "layout-shoal-flat")))]
     pub(crate) fn checkpoint_emit(&self) -> Result<()> {
         self.work_meter()
             .checkpoint(OperationPhase::Emit)
@@ -624,7 +624,7 @@ impl std::ops::Deref for SvgExecution<'_> {
         all(feature = "diagram-state", feature = "layout-elk"),
         all(
             feature = "diagram-requirement",
-            any(feature = "layout-dagre", feature = "layout-shoal")
+            any(feature = "layout-dagre", feature = "layout-shoal-flat")
         ),
     )
 ))]
@@ -778,7 +778,7 @@ pub(crate) fn with_native_compact_family_scene<T>(
             any(
                 feature = "layout-dagre",
                 feature = "layout-elk",
-                feature = "layout-shoal"
+                feature = "layout-shoal-flat"
             )
         ))]
         crate::family::BuiltinFamilyArtifact::Flowchart(artifact) => {
@@ -795,7 +795,7 @@ pub(crate) fn with_native_compact_family_scene<T>(
             any(
                 feature = "layout-dagre",
                 feature = "layout-elk",
-                feature = "layout-shoal",
+                feature = "layout-shoal-flat",
                 feature = "layout-grid",
                 feature = "layout-layered"
             )
@@ -812,7 +812,7 @@ pub(crate) fn with_native_compact_family_scene<T>(
             any(
                 feature = "layout-dagre",
                 feature = "layout-elk",
-                feature = "layout-shoal",
+                feature = "layout-shoal-flat",
                 feature = "layout-grid",
                 feature = "layout-layered"
             )
@@ -840,7 +840,7 @@ pub(crate) fn with_native_compact_family_scene<T>(
 
 #[cfg(all(
     feature = "diagram-architecture",
-    any(feature = "layout-cytoscape", feature = "layout-shoal")
+    any(feature = "layout-cytoscape", feature = "layout-shoal-flat")
 ))]
 #[inline(never)]
 pub(crate) fn render_architecture_family_artifact(
@@ -954,7 +954,7 @@ fn render_builtin_family_artifact_raw(
         }
         #[cfg(all(
             feature = "diagram-architecture",
-            any(feature = "layout-cytoscape", feature = "layout-shoal")
+            any(feature = "layout-cytoscape", feature = "layout-shoal-flat")
         ))]
         BuiltinFamilyArtifact::Architecture(artifact) => {
             architecture::render(artifact, metadata, options)

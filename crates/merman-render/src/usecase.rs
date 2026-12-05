@@ -1,32 +1,32 @@
 //! Selects a Usecase backend and pairs prepared graph data with its terminal routes.
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use crate::graph_layout::canonical::CanonicalRoutes;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use crate::layout_backend::GraphLayoutBackend;
 use crate::{LayoutExecution, Result};
 use merman_model::{families::usecase::UsecaseDiagramModel, presentation::PresentationConfig};
 use merman_render_graph::usecase::{UsecasePreparation, UsecasePrepared};
 
 pub use merman_render_graph::usecase::UsecaseDiagramLayout;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 pub(crate) use merman_render_graph::usecase::actor;
 pub(crate) use merman_render_graph::usecase::requires_math;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use merman_render_graph::usecase::{UsecaseCanonicalSvg, UsecaseEdgePainter};
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 mod shoal;
 
 #[derive(Debug)]
 pub(crate) struct UsecasePreparedArtifact {
     pub(crate) prepared: UsecasePrepared,
     pub(crate) math_evidence: crate::math::PreparedMathEvidenceLease,
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     canonical: Option<UsecaseCanonicalArtifact>,
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 #[derive(Debug)]
 struct UsecaseCanonicalArtifact {
     routes: Box<CanonicalRoutes>,
@@ -38,14 +38,14 @@ impl UsecasePreparedArtifact {
         self.prepared.layout()
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     pub(crate) fn canonical_routes(&self) -> Option<&CanonicalRoutes> {
         self.canonical
             .as_ref()
             .map(|canonical| canonical.routes.as_ref())
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     pub(crate) fn canonical_svg<'a>(
         &'a self,
         paint_edges: &'a UsecaseEdgePainter<'a>,
@@ -77,7 +77,7 @@ pub(crate) fn prepare_usecase_diagram(
         math_renderer: execution.math_renderer(),
         work_meter: execution.work_meter(),
     };
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     if backend == GraphLayoutBackend::Shoal {
         let (prepared, labels, routes) =
             preparation.prepare_canonical(|model, config, measured, work| {
@@ -103,7 +103,7 @@ pub(crate) fn prepare_usecase_diagram(
     Ok(UsecasePreparedArtifact {
         prepared,
         math_evidence,
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         canonical: None,
     })
 }

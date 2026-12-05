@@ -1,8 +1,8 @@
 //! Connects Class preparation to the render session and the Shoal bridge.
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use crate::graph_layout::canonical::CanonicalRoutes;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use crate::layout_backend::GraphLayoutBackend;
 use crate::{
     LayoutExecution, Result, layout_backend::rootless_layout_providers, model::ClassDiagramLayout,
@@ -15,14 +15,14 @@ pub(crate) use merman_render_graph::class::class_requires_math;
 use merman_render_graph::class::{
     ClassDiagramModel, ClassPreparation, ClassRenderPlan, ClassRoutePlan,
 };
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use merman_render_graph::class::{ClassPreparedLabels, ClassRenderConfig, class_namespace_label};
 
 #[cfg(feature = "layout-dagre")]
 mod dagre;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 mod measured;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 mod shoal;
 
 // Mermaid measures the interface rect after its shared label helper configures loaded images.
@@ -35,11 +35,11 @@ pub use dagre::debug_build_class_diagram_dagre_graph;
 #[derive(Debug)]
 pub(crate) enum ClassRoutes {
     Prepared(ClassRoutePlan),
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     Canonical(Box<CanonicalRoutes>),
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 impl ClassRoutes {
     pub(crate) fn placement(&self) -> Option<&crate::layout_frame::GraphPlacement> {
         match self {
@@ -66,7 +66,7 @@ pub(crate) fn prepare_class_diagram(
         interface_text_layout: INTERFACE_TEXT_LAYOUT,
         work_meter: session.work_meter(),
     };
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     if backend == GraphLayoutBackend::Shoal {
         return preparation
             .prepare_canonical(|render, visual, work| {

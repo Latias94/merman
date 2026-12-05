@@ -4,20 +4,20 @@ use super::SvgExecution;
 use crate::{DiagramFamilyId, Result, class::ClassRoutes, family::ClassFamilyArtifact};
 use merman_model::presentation::PresentationConfig;
 use merman_render_core::{root_svg::RootedSvg, text::TextMeasurer};
-#[cfg(not(feature = "layout-shoal"))]
+#[cfg(not(feature = "layout-shoal-flat"))]
 use merman_render_graph::class::render_class_diagram_svg_model_with_config as write_class_svg;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use merman_render_graph::class::render_class_diagram_svg_with_title_cutouts as write_class_svg;
 use merman_render_graph::class::{ClassSvgContext, ClassSvgRoute};
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 pub(crate) use merman_render_graph::class::class_canonical_marker;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use merman_render_graph::class::{ClassCanonicalEdge, ClassCanonicalRoutes};
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 type ClassTitleCutouts<'a> = &'a [kurbo::Rect];
-#[cfg(not(feature = "layout-shoal"))]
+#[cfg(not(feature = "layout-shoal-flat"))]
 type ClassTitleCutouts<'a> = ();
 
 pub(super) fn render(
@@ -28,7 +28,7 @@ pub(super) fn render(
     options: &SvgExecution<'_>,
 ) -> Result<RootedSvg> {
     with_class_svg_context(artifact, options, |context, title_cutouts| {
-        #[cfg(not(feature = "layout-shoal"))]
+        #[cfg(not(feature = "layout-shoal-flat"))]
         let _ = title_cutouts;
         write_class_svg(
             artifact.pair().layout(),
@@ -38,7 +38,7 @@ pub(super) fn render(
             diagram_title,
             measurer,
             context,
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             title_cutouts,
         )
     })
@@ -51,21 +51,21 @@ fn with_class_svg_context<T>(
 ) -> Result<T> {
     let diagram_id = options.diagram_id_or("merman");
     let work_meter = options.work_meter();
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let paint;
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let canonical;
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let title_cutouts: ClassTitleCutouts<'_>;
     let route = match artifact.routes() {
         ClassRoutes::Prepared(plan) => {
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             {
                 title_cutouts = &[];
             }
             ClassSvgRoute::Prepared(plan)
         }
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         ClassRoutes::Canonical(routes) => {
             paint = |edge: &merman_render_core::LayoutEdge,
                      translation,
@@ -112,9 +112,9 @@ fn with_class_svg_context<T>(
     };
     visit(
         context,
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         title_cutouts,
-        #[cfg(not(feature = "layout-shoal"))]
+        #[cfg(not(feature = "layout-shoal-flat"))]
         (),
     )
 }
@@ -124,7 +124,7 @@ fn with_class_svg_context<T>(
     any(
         feature = "layout-dagre",
         feature = "layout-elk",
-        feature = "layout-shoal",
+        feature = "layout-shoal-flat",
         feature = "layout-grid",
         feature = "layout-layered"
     )
@@ -159,7 +159,7 @@ pub(super) fn with_native_compact_scene<T>(
         include_interactions,
     };
     with_class_svg_context(artifact, execution, |context, title_cutouts| {
-        #[cfg(not(feature = "layout-shoal"))]
+        #[cfg(not(feature = "layout-shoal-flat"))]
         let _ = title_cutouts;
         merman_render_graph::class::with_native_compact_scene(
             artifact.pair().layout(),
@@ -170,7 +170,7 @@ pub(super) fn with_native_compact_scene<T>(
             execution.text_measurer(),
             &context,
             options,
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             title_cutouts,
             visit,
         )

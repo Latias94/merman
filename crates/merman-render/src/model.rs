@@ -257,7 +257,7 @@ pub struct SwimlaneLayout {
     #[serde(skip)]
     pub(crate) edge_owners: crate::flowchart::FlowchartEdgeOwners,
     #[cfg(all(
-        feature = "layout-shoal",
+        feature = "layout-shoal-flat",
         any(feature = "diagram-flowchart", feature = "diagram-swimlane")
     ))]
     #[serde(skip)]
@@ -268,9 +268,9 @@ pub struct SwimlaneLayout {
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 impl SwimlaneLayout {
     pub(crate) const fn has_canonical_routes(&self) -> bool {
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         return self.shoal.is_some();
-        #[cfg(not(feature = "layout-shoal"))]
+        #[cfg(not(feature = "layout-shoal-flat"))]
         false
     }
 }

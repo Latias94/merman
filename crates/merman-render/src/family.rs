@@ -50,13 +50,13 @@ pub fn validate_svg_output_profile(
         any(
             feature = "layout-dagre",
             feature = "layout-elk",
-            feature = "layout-shoal"
+            feature = "layout-shoal-flat"
         )
     )) && family == Some(DiagramFamilyId::FLOWCHART);
     let graph_layout = cfg!(any(
         feature = "layout-dagre",
         feature = "layout-elk",
-        feature = "layout-shoal",
+        feature = "layout-shoal-flat",
         feature = "layout-grid",
         feature = "layout-layered"
     ));
@@ -453,7 +453,7 @@ pub(crate) struct C4FamilyArtifact<'parsed> {
         &'parsed diagrams::c4::C4DiagramModel,
         merman_render_graph::c4::C4PreparedArtifact,
     >,
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     shoal: Option<crate::c4::C4ShoalGeometry>,
 }
 
@@ -468,7 +468,7 @@ impl<'parsed> C4FamilyArtifact<'parsed> {
         &self.pair
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     pub(crate) fn shoal(&self) -> Option<&crate::c4::C4ShoalGeometry> {
         self.shoal.as_ref()
     }
@@ -950,7 +950,7 @@ pub(crate) type MindmapFamilyArtifact<'parsed> = FamilyPair<
 #[cfg(feature = "diagram-er")]
 pub(crate) struct ErFamilyArtifact<'parsed> {
     pair: FamilyPair<&'parsed diagrams::er::ErDiagramModel, ErDiagramLayout>,
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     render_model: Option<diagrams::er::ErDiagramModel>,
     entity_theme: crate::er::ErEntityThemePlan,
     routes: crate::er::ErRoutes,
@@ -973,7 +973,7 @@ impl<'parsed> ErFamilyArtifact<'parsed> {
     }
 
     pub(crate) fn render_model(&self) -> &diagrams::er::ErDiagramModel {
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         if let Some(model) = &self.render_model {
             return model;
         }
@@ -1068,7 +1068,7 @@ impl<'parsed> StateFamilyArtifact<'parsed> {
     }
 }
 
-#[cfg(any(feature = "layout-cytoscape", feature = "layout-shoal"))]
+#[cfg(any(feature = "layout-cytoscape", feature = "layout-shoal-flat"))]
 #[derive(Debug)]
 #[cfg(feature = "diagram-architecture")]
 pub(crate) struct ArchitectureFamilyArtifact<'parsed> {
@@ -1076,11 +1076,11 @@ pub(crate) struct ArchitectureFamilyArtifact<'parsed> {
         &'parsed diagrams::architecture::ArchitectureDiagramModel,
         merman_render_graph::architecture::ArchitecturePreparedArtifact,
     >,
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     shoal: Option<crate::architecture::ArchitectureShoalGeometry>,
 }
 
-#[cfg(any(feature = "layout-cytoscape", feature = "layout-shoal"))]
+#[cfg(any(feature = "layout-cytoscape", feature = "layout-shoal-flat"))]
 #[cfg(feature = "diagram-architecture")]
 impl<'parsed> ArchitectureFamilyArtifact<'parsed> {
     pub(crate) const fn pair(
@@ -1092,7 +1092,7 @@ impl<'parsed> ArchitectureFamilyArtifact<'parsed> {
         &self.pair
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     pub(crate) fn shoal(&self) -> Option<&crate::architecture::ArchitectureShoalGeometry> {
         self.shoal.as_ref()
     }
@@ -1131,7 +1131,7 @@ pub(crate) enum BuiltinFamilyArtifact<'parsed> {
         any(feature = "layout-grid", feature = "layout-layered")
     ))]
     SwimlaneFlowchart(Box<FlowchartFamilyArtifact<'parsed, FlowchartLayout>>),
-    #[cfg(any(feature = "layout-cytoscape", feature = "layout-shoal"))]
+    #[cfg(any(feature = "layout-cytoscape", feature = "layout-shoal-flat"))]
     #[cfg(feature = "diagram-architecture")]
     Architecture(Box<ArchitectureFamilyArtifact<'parsed>>),
     #[cfg(feature = "diagram-class")]
@@ -1223,7 +1223,7 @@ struct LayoutGeometryProjection<'a> {
 #[serde(untagged)]
 enum FlowchartLayoutProjection<'a> {
     Materialized(&'a FlowchartLayout),
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     Projected {
         nodes: &'a [LayoutNode],
         #[serde(rename = "shapeGeometries", skip_serializing_if = "<[_]>::is_empty")]
@@ -1243,7 +1243,7 @@ fn project_flowchart_layout<'a>(
     artifact: &'a FlowchartFamilyArtifact<'_, FlowchartLayout>,
 ) -> Result<FlowchartLayoutProjection<'a>> {
     let layout = artifact.pair.layout();
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     if let Some(geometry) = layout.route_contract.flowchart_svg_edges() {
         let model = crate::flowchart::FlowchartRenderModelRef::new(
             artifact.pair.semantic(),
@@ -1272,7 +1272,7 @@ enum LayoutProjection<'a> {
     BlockDiagram(&'a BlockDiagramLayout),
     #[cfg(feature = "diagram-requirement")]
     RequirementDiagram(&'a RequirementDiagramLayout),
-    #[cfg(any(feature = "layout-cytoscape", feature = "layout-shoal"))]
+    #[cfg(any(feature = "layout-cytoscape", feature = "layout-shoal-flat"))]
     #[cfg(feature = "diagram-architecture")]
     ArchitectureDiagram(&'a ArchitectureDiagramLayout),
     #[cfg(feature = "diagram-mindmap")]
@@ -1362,7 +1362,7 @@ impl BuiltinFamilyArtifact<'_> {
                 any(feature = "layout-grid", feature = "layout-layered")
             ))]
             Self::SwimlaneFlowchart(_) => DiagramFamilyId::SWIMLANE,
-            #[cfg(any(feature = "layout-cytoscape", feature = "layout-shoal"))]
+            #[cfg(any(feature = "layout-cytoscape", feature = "layout-shoal-flat"))]
             #[cfg(feature = "diagram-architecture")]
             Self::Architecture(_) => DiagramFamilyId::ARCHITECTURE,
             #[cfg(feature = "diagram-class")]
@@ -1504,7 +1504,7 @@ impl BuiltinFamilyArtifact<'_> {
                     .pair
                     .compatibility_json(metadata, output_context, &control)
             }
-            #[cfg(any(feature = "layout-cytoscape", feature = "layout-shoal"))]
+            #[cfg(any(feature = "layout-cytoscape", feature = "layout-shoal-flat"))]
             #[cfg(feature = "diagram-architecture")]
             Self::Architecture(artifact) => {
                 artifact
@@ -1690,7 +1690,7 @@ impl BuiltinFamilyArtifact<'_> {
             Self::SwimlaneFlowchart(artifact) => {
                 LayoutProjection::Flowchart(project_flowchart_layout(artifact)?)
             }
-            #[cfg(any(feature = "layout-cytoscape", feature = "layout-shoal"))]
+            #[cfg(any(feature = "layout-cytoscape", feature = "layout-shoal-flat"))]
             #[cfg(feature = "diagram-architecture")]
             Self::Architecture(artifact) => {
                 LayoutProjection::ArchitectureDiagram(artifact.pair.layout().layout())
@@ -2228,7 +2228,7 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
             #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
             BuiltinFamilyArtifact::Flowchart(flow) => Some(&flow.pair.layout().placement),
             #[cfg(all(
-                feature = "layout-shoal",
+                feature = "layout-shoal-flat",
                 any(feature = "diagram-flowchart", feature = "diagram-swimlane")
             ))]
             BuiltinFamilyArtifact::Swimlane(flow) => flow
@@ -2244,27 +2244,27 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
             BuiltinFamilyArtifact::SwimlaneFlowchart(flow) => Some(&flow.pair.layout().placement),
             #[cfg(feature = "diagram-agentflow")]
             BuiltinFamilyArtifact::Agentflow { flow, .. } => Some(&flow.pair.layout().placement),
-            #[cfg(all(feature = "layout-shoal", feature = "diagram-architecture"))]
+            #[cfg(all(feature = "layout-shoal-flat", feature = "diagram-architecture"))]
             BuiltinFamilyArtifact::Architecture(artifact) => {
                 artifact.shoal().map(|geometry| geometry.placement())
             }
-            #[cfg(all(feature = "layout-shoal", feature = "diagram-c4"))]
+            #[cfg(all(feature = "layout-shoal-flat", feature = "diagram-c4"))]
             BuiltinFamilyArtifact::C4(artifact) => {
                 artifact.shoal().map(|geometry| geometry.placement())
             }
-            #[cfg(all(feature = "layout-shoal", feature = "diagram-class"))]
+            #[cfg(all(feature = "layout-shoal-flat", feature = "diagram-class"))]
             BuiltinFamilyArtifact::Class(artifact) => artifact.routes().placement(),
-            #[cfg(all(feature = "layout-shoal", feature = "diagram-state"))]
+            #[cfg(all(feature = "layout-shoal-flat", feature = "diagram-state"))]
             BuiltinFamilyArtifact::State(artifact) => artifact.routes().placement(),
-            #[cfg(all(feature = "layout-shoal", feature = "diagram-er"))]
+            #[cfg(all(feature = "layout-shoal-flat", feature = "diagram-er"))]
             BuiltinFamilyArtifact::Er(artifact) => artifact.routes().placement(),
-            #[cfg(all(feature = "layout-shoal", feature = "diagram-requirement"))]
+            #[cfg(all(feature = "layout-shoal-flat", feature = "diagram-requirement"))]
             BuiltinFamilyArtifact::Requirement(artifact) => artifact
                 .pair
                 .layout()
                 .canonical_routes()
                 .map(|routes| &routes.placement),
-            #[cfg(all(feature = "layout-shoal", feature = "diagram-usecase"))]
+            #[cfg(all(feature = "layout-shoal-flat", feature = "diagram-usecase"))]
             BuiltinFamilyArtifact::Usecase(pair) => pair
                 .layout()
                 .canonical_routes()
@@ -2646,7 +2646,7 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
             render_family_artifact_svg(&self, options, render_debug, generation, output_profile)?;
         admit_rendered_svg_output(self.context.session(), &svg)?;
         let layout_adaptation = self.layout_adaptation();
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         let layout_adaptation = match (self.family_id(), layout_adaptation, _viewport_width) {
             (
                 DiagramFamilyId::CLASS
@@ -2732,7 +2732,7 @@ fn render_family_artifact_svg(
     }
     #[cfg(all(
         feature = "diagram-architecture",
-        any(feature = "layout-cytoscape", feature = "layout-shoal")
+        any(feature = "layout-cytoscape", feature = "layout-shoal-flat")
     ))]
     if let BuiltinFamilyArtifact::Architecture(architecture) = &artifact.family {
         return crate::svg::render_architecture_family_artifact(
@@ -2863,7 +2863,7 @@ fn prepare_for<'parsed>(
     let mut context = FamilyRenderContext::resolve(session, expected_family, plan.backend());
     context.fit_width =
         (adaptation == crate::LayoutAdaptation::FitWidth).then_some(options.container_width);
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     if plan.backend() == GraphLayoutBackend::Shoal
         && matches!(
             expected_family,
@@ -2896,7 +2896,7 @@ fn prepare_for<'parsed>(
         DiagramFamilyId::CLASS => preparation::prepare_class_render(parsed, options, context),
         #[cfg(all(
             feature = "diagram-architecture",
-            any(feature = "layout-cytoscape", feature = "layout-shoal")
+            any(feature = "layout-cytoscape", feature = "layout-shoal-flat")
         ))]
         DiagramFamilyId::ARCHITECTURE => {
             preparation::prepare_architecture_render(parsed, options, context)
@@ -2917,7 +2917,7 @@ fn prepare_for<'parsed>(
     any(
         feature = "layout-dagre",
         feature = "layout-elk",
-        feature = "layout-shoal"
+        feature = "layout-shoal-flat"
     )
 ))]
 mod flowchart_layout_tests;

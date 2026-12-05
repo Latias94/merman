@@ -1,24 +1,24 @@
 use crate::Result;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use crate::graph_layout::canonical::CanonicalRoutes;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use crate::layout_backend::GraphLayoutBackend;
 use crate::layout_backend::rootless_layout_providers;
 use crate::model::ErDiagramLayout;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use merman_model::families::er::ErSubgraph;
 use merman_model::{families::er::ErDiagramModel, presentation::PresentationConfig};
 use merman_render_graph::er::{ErPreparation, ErRoutePlan};
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 mod shoal;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 pub(crate) mod topology;
 
-#[cfg(any(all(test, feature = "all-diagrams"), feature = "layout-shoal"))]
+#[cfg(any(all(test, feature = "all-diagrams"), feature = "layout-shoal-flat"))]
 pub(crate) use merman_render_graph::er::ErCssBinding;
 pub(crate) use merman_render_graph::er::ErEntityThemePlan;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use merman_render_graph::er::{
     ErLayoutSettings, ErPreparedLabels, ErPreparedRelationshipLabel, er_marker_id,
     er_subgraph_title_metrics,
@@ -27,11 +27,11 @@ use merman_render_graph::er::{
 #[derive(Debug)]
 pub(crate) enum ErRoutes {
     Prepared(ErRoutePlan),
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     Canonical(Box<CanonicalRoutes>),
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 impl ErRoutes {
     pub(crate) fn placement(&self) -> Option<&crate::layout_frame::GraphPlacement> {
         match self {
@@ -57,7 +57,7 @@ pub(crate) fn prepare_er_diagram(
         measurer,
         work_meter: session.work_meter(),
     };
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     if backend == GraphLayoutBackend::Shoal {
         return preparation.prepare_canonical(|settings, labels, work| {
             shoal::layout(

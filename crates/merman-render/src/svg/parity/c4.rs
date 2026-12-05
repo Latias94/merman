@@ -16,7 +16,7 @@ pub(super) fn render(
 ) -> Result<RootedSvg> {
     let diagram_id = options.diagram_id_or("merman");
     let canvas_background = options.family.session().canvas_background();
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let canvas_background = canvas_background.or_else(|| {
         artifact.shoal()?;
         match &options.native_family_theme()?.roles.canvas {
@@ -32,7 +32,7 @@ pub(super) fn render(
         options.family.session().operation_context(),
     )
     .with_legacy_boundary_measurer(options.text_measurer());
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let context = {
         let text_measurer = options.text_measurer();
         match artifact.shoal() {

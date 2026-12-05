@@ -436,19 +436,72 @@ fn state_dagre_compact_arrow_follows_the_vertical_edge_in_resvg() {
         .find(|node| node.has_tag_name("path") && node.attribute("marker-end").is_some())
         .unwrap();
     let data = path.attribute("d").unwrap();
-    let mut endpoints = data.rsplit(['A', 'C', 'L', 'M', 'Q']).map(|segment| {
-        let mut coordinates = segment.split_ascii_whitespace().rev();
-        let y = coordinates
-            .next()
-            .and_then(|value| value.parse::<f64>().ok());
-        let x = coordinates
-            .next()
-            .and_then(|value| value.parse::<f64>().ok());
-        x.zip(y)
-            .unwrap_or_else(|| panic!("invalid endpoint {segment:?} in {data}"))
-    });
-    let (tip_x, tip_y) = endpoints.next().unwrap();
-    let (previous_x, previous_y) = endpoints.next().unwrap();
+    let mut points = Vec::new();
+    let mut cur_x = 0.0_f64;
+    let mut cur_y = 0.0_f64;
+    let bytes = data.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let cmd = bytes[i] as char;
+        i += 1;
+        let start = i;
+        while i < bytes.len() && !(bytes[i] as char).is_ascii_alphabetic() {
+            i += 1;
+        }
+        let nums: Vec<f64> = data[start..i]
+            .split(|c: char| c.is_ascii_whitespace() || c == ',')
+            .filter(|s| !s.is_empty())
+            .map(|s| {
+                s.parse::<f64>()
+                    .unwrap_or_else(|_| panic!("invalid number {s:?} in {data}"))
+            })
+            .collect();
+        match cmd {
+            'M' | 'L' => {
+                for pair in nums.chunks_exact(2) {
+                    cur_x = pair[0];
+                    cur_y = pair[1];
+                    points.push((cur_x, cur_y));
+                }
+            }
+            'H' => {
+                for &x in &nums {
+                    cur_x = x;
+                    points.push((cur_x, cur_y));
+                }
+            }
+            'V' => {
+                for &y in &nums {
+                    cur_y = y;
+                    points.push((cur_x, cur_y));
+                }
+            }
+            'C' => {
+                for chunk in nums.chunks_exact(6) {
+                    cur_x = chunk[4];
+                    cur_y = chunk[5];
+                    points.push((cur_x, cur_y));
+                }
+            }
+            'Q' => {
+                for chunk in nums.chunks_exact(4) {
+                    cur_x = chunk[2];
+                    cur_y = chunk[3];
+                    points.push((cur_x, cur_y));
+                }
+            }
+            'A' => {
+                for chunk in nums.chunks_exact(7) {
+                    cur_x = chunk[5];
+                    cur_y = chunk[6];
+                    points.push((cur_x, cur_y));
+                }
+            }
+            other => panic!("unexpected path command {other:?} in {data}"),
+        }
+    }
+    let (tip_x, tip_y) = *points.last().unwrap();
+    let (previous_x, previous_y) = points[points.len() - 2];
     assert_eq!(tip_x, previous_x, "{data}");
     assert!(tip_y > previous_y, "{data}");
     let marker_ref = path.attribute("marker-end").unwrap();

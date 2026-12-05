@@ -25,10 +25,10 @@ pub use merman_render_core::text::measurement::{
 use std::fmt;
 use std::num::NonZeroU64;
 use std::sync::Arc;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use std::sync::Weak;
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 #[cfg_attr(
     not(feature = "all-diagrams"),
     allow(
@@ -37,7 +37,7 @@ use std::sync::Weak;
     )
 )]
 mod shoal_scratch;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use shoal_scratch::ShoalScratchPool;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -68,7 +68,7 @@ pub struct RenderEnvironment {
     icon_registry: Option<IconRegistry>,
     runtime_policy: RuntimePolicy,
     resource_policy: RenderResourcePolicy,
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     shoal_scratch: Option<Arc<ShoalScratchPool>>,
     font_catalog: FontCatalog,
     font_source_policy: FontSourcePolicy,
@@ -112,7 +112,7 @@ impl RenderEnvironment {
             icon_registry: None,
             runtime_policy: RuntimePolicy::deterministic(),
             resource_policy: RenderResourcePolicy::interactive(),
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             shoal_scratch: None,
             font_catalog: FontCatalog::system_fonts(),
             font_source_policy: FontSourcePolicy::default(),
@@ -214,7 +214,7 @@ impl RenderEnvironment {
     /// Keep an environment alive across operations to reuse it. Each operation still owns its
     /// session and resource accounting, and preview frames keep their own storage. Constrained
     /// operations and operations with an equally low layout-work limit bypass this slot.
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     pub fn with_shoal_scratch_reuse(mut self) -> Self {
         self.shoal_scratch.get_or_insert_with(Arc::default);
         self
@@ -318,7 +318,7 @@ impl RenderEnvironment {
                 self.resource_policy,
                 control,
             )),
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             shoal_scratch: self
                 .shoal_scratch
                 .as_ref()
@@ -353,7 +353,7 @@ pub struct RenderSession {
     resource_policy: RenderResourcePolicy,
     work_meter: Arc<OperationWorkMeter>,
     // A prepared artifact can outlive its operation's environment without retaining the pool.
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     #[allow(
         dead_code,
         reason = "Only the shared layered Shoal solver reads the session pool."
@@ -408,7 +408,7 @@ impl RenderSession {
         self.native_math_fallback
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     pub(crate) fn use_shoal_text_widths(&mut self) {
         self.text_measurement.use_shoal_text_widths();
     }
@@ -574,7 +574,7 @@ impl RenderSession {
         &self.work_meter
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     #[allow(
         dead_code,
         reason = "Only the shared layered Shoal solver reads the session pool."
@@ -587,7 +587,7 @@ impl RenderSession {
         }
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     pub(crate) fn allows_shoal_scratch_retention(&self) -> bool {
         shoal_scratch::allows_retention(self.resource_policy())
     }
@@ -727,7 +727,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     #[test]
     fn shoal_calibrates_builtin_widths_and_keeps_explicit_measurement_profiles() {
         let custom = TextMeasurementProfile::new(

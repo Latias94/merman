@@ -25,7 +25,7 @@ pub(super) fn render(
         options.timing(),
     )
     .with_diagram_title(metadata.title.as_deref());
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let context = match artifact.shoal() {
         Some(geometry) => {
             let session = options.family.session();
@@ -45,7 +45,7 @@ pub(super) fn render(
     )
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 mod canonical {
     use crate::{
         Result,

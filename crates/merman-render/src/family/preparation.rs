@@ -148,7 +148,7 @@ fn prepare_projected_flowchart<'parsed>(
         preparation,
         crate::model::FlowchartLayout::node_layout_view,
         |inputs, _dagre_fallback| {
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             if execution.layout_backend() == GraphLayoutBackend::Shoal {
                 return crate::flowchart::shoal::layout_with_title(
                     inputs.model,
@@ -201,7 +201,7 @@ fn prepare_projected_flowchart<'parsed>(
                 execution,
                 inputs.labels,
                 inputs.edge_style_plan,
-                #[cfg(feature = "layout-shoal")]
+                #[cfg(feature = "layout-shoal-flat")]
                 inputs.theme,
                 preparation != FamilyPreparation::Layout,
             )
@@ -259,7 +259,7 @@ fn prepare_block_family<'parsed>(
         .map(|theme| (theme, execution.family.session().canvas_background()));
     let work_meter = execution.work_meter();
     let prepare_grid = || {
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         if execution.layout_backend() == GraphLayoutBackend::Shoal {
             return crate::block::prepare_shoal_block_layout(
                 model,
@@ -283,7 +283,7 @@ fn prepare_block_family<'parsed>(
         model,
         &mut layout,
         &typography_theme,
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         execution.layout_backend(),
         &work_meter,
     )?;
@@ -470,7 +470,7 @@ fn prepare_flowchart_family<'parsed>(
                         execution,
                         inputs.labels,
                         inputs.edge_style_plan,
-                        #[cfg(feature = "layout-shoal")]
+                        #[cfg(feature = "layout-shoal-flat")]
                         (inputs.theme, meta.title.as_deref()),
                     )
                     .map_err(FlowchartLayoutFailure::Render)
@@ -488,7 +488,7 @@ fn prepare_flowchart_family<'parsed>(
     }
 }
 
-#[cfg(any(feature = "layout-cytoscape", feature = "layout-shoal"))]
+#[cfg(any(feature = "layout-cytoscape", feature = "layout-shoal-flat"))]
 #[inline(never)]
 #[cfg(feature = "diagram-architecture")]
 fn prepare_architecture_family<'parsed>(
@@ -501,7 +501,7 @@ fn prepare_architecture_family<'parsed>(
     let config = &meta.effective_config;
     let native = execution.native_family_theme();
     let backend = execution.layout_backend();
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     if backend == GraphLayoutBackend::Shoal {
         let (prepared, geometry) =
             ArchitecturePreparedArtifact::prepare_canonical(config, native, |theme| {
@@ -527,7 +527,7 @@ fn prepare_architecture_family<'parsed>(
         return Ok(BuiltinFamilyArtifact::Architecture(Box::new(
             ArchitectureFamilyArtifact {
                 pair: FamilyPair::new(model, prepared),
-                #[cfg(feature = "layout-shoal")]
+                #[cfg(feature = "layout-shoal-flat")]
                 shoal: None,
             },
         )));
@@ -539,7 +539,7 @@ fn prepare_architecture_family<'parsed>(
 #[cfg(feature = "diagram-c4")]
 fn prepare_c4_family<'parsed>(
     model: &'parsed diagrams::c4::C4DiagramModel,
-    #[cfg(feature = "layout-shoal")] authored_rows: Option<
+    #[cfg(feature = "layout-shoal-flat")] authored_rows: Option<
         merman_model::families::c4::C4RowPreferences,
     >,
     meta: &PresentationMetadata,
@@ -554,7 +554,7 @@ fn prepare_c4_family<'parsed>(
         screen_available_width: execution.screen_available_width,
         work_meter: execution.work_meter_ref(),
     };
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let (prepared, shoal) = if execution.layout_backend() == GraphLayoutBackend::Shoal {
         let (prepared, geometry) =
             preparation.prepare_canonical(|config, typography, cluster| {
@@ -571,11 +571,11 @@ fn prepare_c4_family<'parsed>(
     } else {
         (preparation.prepare_grid()?, None)
     };
-    #[cfg(not(feature = "layout-shoal"))]
+    #[cfg(not(feature = "layout-shoal-flat"))]
     let prepared = preparation.prepare_grid()?;
     Ok(BuiltinFamilyArtifact::C4(Box::new(C4FamilyArtifact {
         pair: FamilyPair::new(model, prepared),
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         shoal,
     })))
 }
@@ -731,11 +731,11 @@ fn prepare_treemap_family<'parsed>(
 #[cfg(feature = "diagram-er")]
 fn prepare_er_family<'parsed>(
     model: &'parsed diagrams::er::ErDiagramModel,
-    #[cfg(feature = "layout-shoal")] topology: Option<&diagrams::er::ErRenderTopology>,
+    #[cfg(feature = "layout-shoal-flat")] topology: Option<&diagrams::er::ErRenderTopology>,
     meta: &PresentationMetadata,
     execution: &LayoutExecution<'_>,
 ) -> Result<BuiltinFamilyArtifact<'parsed>> {
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let render_model = if execution.layout_backend() == GraphLayoutBackend::Shoal {
         crate::layout_work::OperationLayoutWorkControl::scope(execution.work_meter(), |work| {
             crate::er::topology::project(model, topology, work)
@@ -743,15 +743,15 @@ fn prepare_er_family<'parsed>(
     } else {
         None
     };
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let input = render_model.as_ref().unwrap_or(model);
-    #[cfg(not(feature = "layout-shoal"))]
+    #[cfg(not(feature = "layout-shoal-flat"))]
     let input = model;
     let (layout, routes, entity_theme) =
         crate::er::prepare_er_diagram(input, &meta.effective_config, execution)?;
     Ok(BuiltinFamilyArtifact::Er(Box::new(ErFamilyArtifact {
         pair: FamilyPair::new(model, layout),
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         render_model,
         entity_theme,
         routes,
@@ -1034,7 +1034,7 @@ pub(super) fn prepare_class_render<'parsed>(
 #[inline(never)]
 #[cfg(all(
     feature = "diagram-architecture",
-    any(feature = "layout-cytoscape", feature = "layout-shoal")
+    any(feature = "layout-cytoscape", feature = "layout-shoal-flat")
 ))]
 pub(super) fn prepare_architecture_render<'parsed>(
     parsed: &'parsed PresentationDiagram,
@@ -1105,12 +1105,12 @@ pub(super) fn prepare_non_class_render<'parsed>(
             &execution,
             preparation,
         )?,
-        #[cfg(any(feature = "layout-cytoscape", feature = "layout-shoal"))]
+        #[cfg(any(feature = "layout-cytoscape", feature = "layout-shoal-flat"))]
         #[cfg(feature = "diagram-architecture")]
         RenderSemanticModel::Architecture(_) => {
             unreachable!("Architecture models use the stack-bounded family dispatch path")
         }
-        #[cfg(not(any(feature = "layout-cytoscape", feature = "layout-shoal")))]
+        #[cfg(not(any(feature = "layout-cytoscape", feature = "layout-shoal-flat")))]
         #[cfg(feature = "diagram-architecture")]
         RenderSemanticModel::Architecture(_) => {
             return Err(Error::MissingCapability {
@@ -1125,7 +1125,7 @@ pub(super) fn prepare_non_class_render<'parsed>(
         #[cfg(feature = "diagram-c4")]
         RenderSemanticModel::C4(model) => prepare_c4_family(
             model,
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             parsed.render_context().c4_row_preferences(),
             meta,
             &execution,
@@ -1180,7 +1180,7 @@ pub(super) fn prepare_non_class_render<'parsed>(
         #[cfg(feature = "diagram-er")]
         RenderSemanticModel::Er(model) => prepare_er_family(
             model,
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             parsed.render_context().er_render_topology(),
             meta,
             &execution,

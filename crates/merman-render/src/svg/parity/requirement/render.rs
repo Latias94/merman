@@ -3,7 +3,7 @@
 use super::super::SvgExecution;
 use crate::{DiagramFamilyId, Result};
 use merman_model::families::requirement::RequirementDiagramModel;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use merman_render_core::{
     Bounds,
     rough_svg::{constrained_rough_edge_path, element_randomness},
@@ -13,7 +13,7 @@ use merman_render_core::{
 use merman_render_core::{root_svg, text::TextMeasurer};
 use merman_render_graph::requirement as graph;
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 fn paint_canonical_edge(
     routes: &crate::graph_layout::canonical::CanonicalRoutes,
     edge: &crate::model::LayoutEdge,
@@ -110,7 +110,7 @@ fn paint_canonical_edge(
     ))
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 struct RequirementRoutePaint {
     stroke_outset: f64,
     edge_style: Option<merman_theme_contract::v2::EdgeStyle>,
@@ -130,7 +130,7 @@ pub(crate) fn render_requirement_diagram_svg_model(
     let work_meter = options.work_meter();
     let configured_seed = graph::RequirementConfigView::new(sanitize_config).hand_drawn_seed();
     let randomness = options.rough_randomness(configured_seed, "render.requirement.roughjs");
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let canonical_routes = prepared.canonical_routes().map(|routes| {
         let randomness = &randomness;
         let markers = paint_theme.css().native_relation_markers();
@@ -161,7 +161,7 @@ pub(crate) fn render_requirement_diagram_svg_model(
         work_meter,
         &randomness,
     );
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let context = if let Some(painter) = &canonical_routes {
         context.with_canonical_sketch_routes(painter)
     } else {
@@ -183,21 +183,21 @@ mod tests {
     use super::*;
     #[cfg(feature = "layout-dagre")]
     use crate::environment::{RenderEnvironment, TextMeasurementPhase};
-    #[cfg(any(feature = "layout-dagre", feature = "layout-shoal"))]
+    #[cfg(any(feature = "layout-dagre", feature = "layout-shoal-flat"))]
     use crate::resources::RenderResourcePolicy;
     #[cfg(feature = "layout-dagre")]
     use crate::resources::{ResourceLimitCause, ResourceLimitId, ResourceLimitPhase};
     #[cfg(feature = "layout-dagre")]
     use crate::svg::{SvgDebugOptions, SvgExecution};
-    #[cfg(any(feature = "layout-dagre", feature = "layout-shoal"))]
+    #[cfg(any(feature = "layout-dagre", feature = "layout-shoal-flat"))]
     use crate::svg::{SvgRenderOptions, with_test_svg_execution};
-    #[cfg(any(feature = "layout-dagre", feature = "layout-shoal"))]
+    #[cfg(any(feature = "layout-dagre", feature = "layout-shoal-flat"))]
     use crate::text::{DeterministicTextMeasurer, TextMeasurer};
     #[cfg(feature = "layout-dagre")]
     use crate::text::{TextMetrics, TextStyle, WrapMode};
     #[cfg(feature = "layout-dagre")]
     use merman_model::families::requirement::RequirementElement;
-    #[cfg(any(feature = "layout-dagre", feature = "layout-shoal"))]
+    #[cfg(any(feature = "layout-dagre", feature = "layout-shoal-flat"))]
     use merman_model::families::requirement::{
         RequirementDiagramModel, RequirementNode, RequirementRelationship,
     };
@@ -205,7 +205,7 @@ mod tests {
     use merman_render_graph::requirement::RequirementEdgeIdentity;
     #[cfg(feature = "layout-dagre")]
     use std::cell::Cell;
-    #[cfg(any(feature = "layout-dagre", feature = "layout-shoal"))]
+    #[cfg(any(feature = "layout-dagre", feature = "layout-shoal-flat"))]
     use std::collections::BTreeMap;
 
     #[cfg(feature = "layout-dagre")]
@@ -256,7 +256,7 @@ mod tests {
         }
     }
 
-    #[cfg(any(feature = "layout-dagre", feature = "layout-shoal"))]
+    #[cfg(any(feature = "layout-dagre", feature = "layout-shoal-flat"))]
     fn empty_requirement_model() -> RequirementDiagramModel {
         RequirementDiagramModel {
             acc_title: None,
@@ -298,7 +298,7 @@ mod tests {
         }
     }
 
-    #[cfg(any(feature = "layout-dagre", feature = "layout-shoal"))]
+    #[cfg(any(feature = "layout-dagre", feature = "layout-shoal-flat"))]
     fn requirement_node(name: &str) -> RequirementNode {
         RequirementNode {
             name: name.to_string(),
@@ -418,7 +418,7 @@ mod tests {
         )
     }
 
-    #[cfg(any(feature = "layout-dagre", feature = "layout-shoal"))]
+    #[cfg(any(feature = "layout-dagre", feature = "layout-shoal-flat"))]
     fn render_prepared_requirement_for_test(
         prepared: &crate::requirement::RequirementPreparedArtifact,
         model: &RequirementDiagramModel,
@@ -1107,7 +1107,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     #[test]
     fn requirement_shoal_keeps_both_native_loop_markers_and_svg_label_anchors() {
         use kurbo::{BezPath, ParamCurve, Point};
