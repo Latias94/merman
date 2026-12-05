@@ -153,7 +153,7 @@ _RENDER_CRATE = {
 _FONT_CONTRACT_LANES = frozenset({"feature_matrix", "host_matrix"})
 
 _CRATE_SPECS: tuple[_CrateSpec, ...] = (
-    _CrateSpec("crates/fonttide/", _CORE_OWNERS, lanes=_FONT_CONTRACT_LANES),
+    _CrateSpec("crates/fonttide/", _CORE_OWNERS | {"cli"}, lanes=_FONT_CONTRACT_LANES),
     _CrateSpec("crates/merman-android-jni/", frozenset({"core", "hygiene", "platform"})),
     _CrateSpec(
         "crates/merman-ascii-test-contracts/",

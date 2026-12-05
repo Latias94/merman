@@ -318,6 +318,35 @@ class VerificationCaseTests(unittest.TestCase):
                             {**baseline, "font-derive": ()}, proc_macros=("font-derive",),
                         )))
 
+    def test_fonttide_core_requires_exact_direct_normal_dependencies(self) -> None:
+        current = next(
+            current for current in load_verification_cases()
+            if current.recipe.profile_id == "rust-fonttide-core"
+        )
+        expected = ("sha2", "ttf-parser", "unicase")
+        for direct, transitive in (
+            (expected, ("digest",)),
+            ((*expected, "tiny-skia"), ("digest",)),
+            (("sha2", "ttf-parser"), ("digest", "unicase")),
+        ):
+            with self.subTest(direct=direct):
+                packages = dict.fromkeys(("fonttide", *direct, *transitive, "build-helper"), ())
+                document = metadata_document(
+                    "fonttide",
+                    packages,
+                    edges={"fonttide": (*direct, "build-helper"), "sha2": transitive},
+                )
+                document["resolve"]["nodes"][0]["deps"][-1]["dep_kinds"][0]["kind"] = "build"
+                closure = parse_fixture_metadata(document, root_package="fonttide")
+                failures, _ = check_case(current, closure, normal_build=True)
+                if direct == expected:
+                    self.assertEqual(failures, [])
+                else:
+                    self.assertEqual(failures, [
+                        f"package 'fonttide' must have exactly {list(expected)!r} "
+                        f"as direct normal dependencies, found {sorted(direct)!r}"
+                    ])
+
     def test_normal_build_claims_cover_data_output_and_diagnostics_boundaries(self) -> None:
         cases = {current.recipe.profile_id: current for current in load_verification_cases()}
         claims = {current.profile_id: current for current in NORMAL_BUILD_CLAIMS}

@@ -15,6 +15,7 @@ on:
       - "docs/performance/**"
       - "tools/bench/**"
       - "tools/mermaid-cli/**"
+      - "crates/fonttide/**"
       - "crates/merman/**"
       - "crates/merman-ascii/**"
       - "crates/merman-ascii-core/**"

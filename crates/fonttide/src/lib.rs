@@ -14,6 +14,7 @@ pub mod coverage;
 pub mod error;
 pub mod face;
 #[cfg(feature = "platform-query")]
+#[cfg_attr(target_family = "wasm", path = "platform/unavailable.rs")]
 pub mod platform;
 pub mod query;
 pub mod registry;

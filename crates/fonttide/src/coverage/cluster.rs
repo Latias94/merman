@@ -126,6 +126,7 @@ fn has_candidate_mapping(text: &str, rtl: bool, mut maps: impl FnMut(char) -> bo
     test,
     all(
         feature = "platform-query",
+        not(target_family = "wasm"),
         any(target_os = "linux", target_os = "freebsd")
     )
 ))]
@@ -143,6 +144,7 @@ pub(crate) fn has_advertised_coverage(
     test,
     all(
         feature = "platform-query",
+        not(target_family = "wasm"),
         any(target_os = "linux", target_os = "freebsd")
     )
 ))]
@@ -156,6 +158,7 @@ pub(crate) struct UnadvertisedVariationCoverage {
     test,
     all(
         feature = "platform-query",
+        not(target_family = "wasm"),
         any(target_os = "linux", target_os = "freebsd")
     )
 ))]

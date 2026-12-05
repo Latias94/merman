@@ -16,8 +16,8 @@ use crate::error::Error;
 use crate::face::{
     FontStretch as Stretch, FontStyle as Style, FontWeight as Weight, ResolvedFace, Variation,
 };
-use crate::platform::{AcceptFont, FontCandidate, FontSelection, PlatformFace};
-use crate::query::{FamilyName, FontMatch, FontQuery, GenericFamily, GlyphFallback, best_explicit};
+use crate::platform::{AcceptFont, ExplicitFaces, FontCandidate, FontSelection, PlatformFace};
+use crate::query::{FamilyName, FontMatch, FontQuery, GenericFamily, GlyphFallback};
 
 mod config;
 mod ffi;
@@ -68,10 +68,16 @@ pub(super) struct Query<'a> {
 }
 
 enum MatchScope<'a> {
-    Named(&'a [ResolvedFace]),
-    SystemUi(&'a [ResolvedFace]),
+    Named(CallerFaces<'a>),
+    SystemUi(CallerFaces<'a>),
     Generic,
     Fallback,
+}
+
+#[derive(Clone, Copy)]
+struct CallerFaces<'a> {
+    explicit: ExplicitFaces<'a>,
+    font: Option<&'a FontQuery>,
 }
 
 #[derive(Clone, Copy)]
@@ -140,17 +146,22 @@ impl Query<'_> {
         }
     }
 
-    fn explicit_face<'a>(
-        &self,
-        explicit: &'a [ResolvedFace],
-        name: &str,
-    ) -> Option<&'a ResolvedFace> {
+    fn explicit_face<'a>(&self, callers: CallerFaces<'a>, name: &str) -> Option<&'a ResolvedFace> {
+        let explicit = callers.explicit.faces;
         let names = || {
             explicit
                 .iter()
                 .flat_map(|face| &face.metadata().families)
                 .map(|family| family.name.as_str())
         };
+        if let (Some(policy), Some(font)) = (callers.explicit.policy, callers.font) {
+            let face = |name: &str| {
+                policy
+                    .explicit_face(&FamilyName::from(name), font)
+                    .and_then(|index| explicit.get(index))
+            };
+            return face(name).or_else(|| face(names().find(|family| eq_family(family, name))?));
+        }
         let canonical = names()
             .find(|&family| family == name)
             .or_else(|| names().find(|&family| unicase::eq(family, name)))
@@ -203,11 +214,11 @@ impl Query<'_> {
 
     fn explicit_faces<'a>(
         &self,
-        explicit: &'a [ResolvedFace],
+        callers: CallerFaces<'a>,
         preferred: &[(&str, bool)],
     ) -> Vec<(usize, &'a ResolvedFace)> {
         let mut faces = Vec::new();
-        if explicit.is_empty() {
+        if callers.explicit.faces.is_empty() {
             return faces;
         }
         let mut next_strong = preferred.len();
@@ -218,7 +229,7 @@ impl Query<'_> {
             {
                 next_strong = rank;
             }
-            if let Some(face) = self.explicit_face(explicit, name) {
+            if let Some(face) = self.explicit_face(callers, name) {
                 faces.push((next_strong, face));
             }
         }
@@ -279,7 +290,7 @@ impl Catalog {
     pub(super) fn select(
         &self,
         font: &FontQuery,
-        explicit: &[ResolvedFace],
+        explicit: ExplicitFaces<'_>,
         fallback: Option<GlyphFallback<'_>>,
         control: &dyn Checkpoint,
         accept: &mut AcceptFont<'_>,
@@ -325,6 +336,10 @@ impl Catalog {
             .family_fallback
             .filter(|_| fallback.is_none())
             .map(FamilyName::Generic);
+        let callers = CallerFaces {
+            explicit,
+            font: Some(font),
+        };
         let mut named = Vec::new();
         for (family, family_fallback_used) in font
             .families
@@ -333,49 +348,54 @@ impl Catalog {
             .chain(family_fallback.as_ref().map(|family| (family, true)))
         {
             control.check(stage)?;
-            let generic = match family {
+            let (generic, system_ui_alias) = match family {
                 FamilyName::Named(name) => {
                     if !name.is_empty() {
                         named.push(name.as_str());
                     }
                     continue;
                 }
-                FamilyName::Generic(generic) => generic,
+                FamilyName::SystemUiAlias(alias) => (GenericFamily::SystemUi, Some(alias.as_str())),
+                FamilyName::Generic(generic) => (*generic, None),
             };
             if !named.is_empty() {
                 if let Some(selected) =
-                    query(&named, false, MatchScope::Named(explicit), &mut accept)?
+                    query(&named, false, MatchScope::Named(callers), &mut accept)?
                 {
                     return Ok(Some(selected));
                 }
                 named.clear();
             }
-            let generic = if *generic == GenericFamily::SystemUi {
+            let generic = if generic == GenericFamily::SystemUi {
+                let alias = system_ui_alias.unwrap_or("system-ui");
+                let names = [alias, "system-ui"];
+                let count = if alias.eq_ignore_ascii_case("system-ui") {
+                    1
+                } else {
+                    2
+                };
                 if let Some(selected) = query(
-                    &["system-ui"],
+                    &names[..count],
                     family_fallback_used,
-                    MatchScope::SystemUi(explicit),
+                    MatchScope::SystemUi(callers),
                     &mut accept,
                 )? {
                     return Ok(Some(selected));
                 }
                 GenericFamily::SansSerif
             } else {
-                *generic
+                generic
             };
-            if let Some(face) = best_explicit(
-                explicit,
-                &FamilyName::Generic(generic),
-                font,
-                control,
-                stage,
-            )? && let Some(selected) = accept(
-                FontSelection {
-                    candidate: FontCandidate::Loaded(face),
-                    family_fallback_used,
-                },
-                true,
-            )? {
+            if let Some(face) =
+                explicit.best(&FamilyName::Generic(generic), font, control, stage)?
+                && let Some(selected) = accept(
+                    FontSelection {
+                        candidate: FontCandidate::Loaded(face),
+                        family_fallback_used,
+                    },
+                    true,
+                )?
+            {
                 return Ok(Some(selected));
             }
             let name = match generic {
@@ -395,7 +415,7 @@ impl Catalog {
             }
         }
         if !named.is_empty()
-            && let Some(selected) = query(&named, false, MatchScope::Named(explicit), &mut accept)?
+            && let Some(selected) = query(&named, false, MatchScope::Named(callers), &mut accept)?
         {
             return Ok(Some(selected));
         }
@@ -416,7 +436,10 @@ impl Catalog {
         accept: impl FnMut(FontCandidate, bool) -> Result<Option<T>, Error>,
     ) -> Result<Option<T>, Error> {
         let scope = match named_sources {
-            Some(explicit) => MatchScope::Named(explicit),
+            Some(explicit) => MatchScope::Named(CallerFaces {
+                explicit: ExplicitFaces::new(explicit, None),
+                font: None,
+            }),
             None if query.text.is_some() => MatchScope::Fallback,
             None => MatchScope::Generic,
         };
@@ -437,7 +460,7 @@ impl Catalog {
         let preferred = matches!(scope, MatchScope::Named(_) | MatchScope::SystemUi(_))
             .then(|| pattern.preferred_families());
         let names = preferred.as_deref().unwrap_or_default();
-        let mut callers = match scope {
+        let mut callers = lock.outside(|| match scope {
             MatchScope::Named(explicit) => query.explicit_faces(explicit, names),
             MatchScope::SystemUi(explicit) => names
                 .iter()
@@ -450,7 +473,7 @@ impl Catalog {
                 })
                 .collect(),
             _ => Vec::new(),
-        };
+        });
         callers.sort_by_key(|(rank, _)| *rank);
         let weak_callers = if matches!(scope, MatchScope::SystemUi(_)) {
             let first_weak = callers.partition_point(|(rank, _)| *rank < names.len());

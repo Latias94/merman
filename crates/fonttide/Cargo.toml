@@ -48,7 +48,7 @@ unicode-bidi-mirroring = { version = "0.4.0", optional = true }
 unicode-general-category = { workspace = true, optional = true }
 unicode-normalization = { workspace = true, optional = true }
 
-[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
+[target.'cfg(all(not(target_family = "wasm"), any(target_os = "linux", target_os = "freebsd")))'.dependencies]
 libloading = { version = "0.8.9", optional = true }
 
 [target.'cfg(windows)'.dependencies]

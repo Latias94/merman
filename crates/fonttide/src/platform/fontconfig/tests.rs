@@ -14,7 +14,7 @@ use crate::error::{Error, io_error, source_changed, source_error};
 use crate::face::{
     FontStretch as Stretch, FontStyle as Style, FontWeight as Weight, ResolvedFace, Variation,
 };
-use crate::platform::{FontCandidate, FontSelection, PlatformCatalog, PlatformFace};
+use crate::platform::{ExplicitFaces, FontCandidate, FontSelection, PlatformCatalog, PlatformFace};
 use crate::query::{ClusterQuery, FontMatch, FontQuery, GenericFamily, GlyphFallback, MatchSource};
 use crate::registry::FontRegistry;
 use crate::source::FontSource;
@@ -120,9 +120,35 @@ fn admit(selection: FontSelection, _: bool) -> Result<Option<FontMatch>, Error> 
 
 fn selected(catalog: &Catalog, request: &FontQuery, explicit: &[ResolvedFace]) -> FontMatch {
     catalog
-        .select(request, explicit, None, &NoopCheckpoint, &mut admit)
+        .select(
+            request,
+            ExplicitFaces::new(explicit, None),
+            None,
+            &NoopCheckpoint,
+            &mut admit,
+        )
         .unwrap()
         .unwrap()
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "requires the host Fontconfig catalog and its installed Han fonts"]
+fn default_cluster_query_uses_the_host_fontconfig_cascade() {
+    let platform = PlatformCatalog::open(&NoopCheckpoint).unwrap();
+    let registry = FontRegistry::new(
+        CatalogBuilder::new()
+            .with_platform(platform)
+            .build(&NoopCheckpoint)
+            .unwrap(),
+    );
+    let query = ClusterQuery::new("中");
+    let selected = registry
+        .resolve_fallback(&query, &NoopCheckpoint)
+        .unwrap()
+        .unwrap();
+    assert_eq!(selected.source, MatchSource::Platform);
+    assert!(crate::coverage::may_shape_cluster(&selected.face, &query));
 }
 
 #[test]
@@ -210,10 +236,11 @@ fn explicit_generics_precede_native_generics_and_recover_from_deleted_files() {
             );
             let caller = resolved(font("Explicit Body", 400, &[('A', 1)]), 0);
             let explicit = std::slice::from_ref(&caller);
+            let candidates = ExplicitFaces::new(explicit, None);
             for request in [FontQuery::default(), FontQuery::new([""])] {
                 assert!(
                     catalog
-                        .select(&request, explicit, None, &NoopCheckpoint, &mut admit)
+                        .select(&request, candidates, None, &NoopCheckpoint, &mut admit)
                         .unwrap()
                         .is_none()
                 );
@@ -226,7 +253,7 @@ fn explicit_generics_precede_native_generics_and_recover_from_deleted_files() {
             }
             let mut request = FontQuery::new(["Deleted Body"]);
             assert!(matches!(
-                catalog.select(&request, explicit, None, &NoopCheckpoint, &mut admit),
+                catalog.select(&request, candidates, None, &NoopCheckpoint, &mut admit),
                 Err(Error::Io { .. })
             ));
             request.family_fallback = Some(GenericFamily::SansSerif);
@@ -237,7 +264,7 @@ fn explicit_generics_precede_native_generics_and_recover_from_deleted_files() {
                 catalog
                     .select(
                         &request,
-                        explicit,
+                        candidates,
                         Some(GlyphFallback::from("A")),
                         &NoopCheckpoint,
                         &mut admit,
@@ -259,6 +286,11 @@ fn refreshed_config_preserves_the_previous_generation() {
         },
         |root| {
             let pinned = Arc::new(Catalog::new().unwrap());
+            let platform = PlatformCatalog::open(&NoopCheckpoint).unwrap();
+            let indexed = CatalogBuilder::new()
+                .with_platform(platform)
+                .build(&NoopCheckpoint)
+                .unwrap();
             assert!(Arc::ptr_eq(&pinned, &pinned.refreshed().unwrap()));
             let config = root.join("fonts.conf");
             let previous = config.metadata().unwrap();
@@ -279,6 +311,14 @@ fn refreshed_config_preserves_the_previous_generation() {
             let request = FontQuery::new(["Body"]);
             for (catalog, family) in [(&pinned, "Draft"), (&current, "Final")] {
                 let matched = selected(catalog, &request, &[]);
+                assert_eq!(matched.face.metadata().family(), Some(family));
+            }
+            let initial = FontRegistry::new(indexed);
+            for (registry, family) in [(&initial, "Draft"), (&initial.for_operation(), "Final")] {
+                let matched = registry
+                    .resolve(&request, &NoopCheckpoint)
+                    .unwrap()
+                    .unwrap();
                 assert_eq!(matched.face.metadata().family(), Some(family));
             }
         },

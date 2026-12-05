@@ -156,6 +156,6 @@ pub(crate) fn io_error(path: &std::path::Path, source: io::Error) -> Error {
 pub(crate) fn source_changed(path: &std::path::Path, error: impl fmt::Display) -> Error {
     Error::SourceChanged {
         path: path.to_owned(),
-        message: error.to_string(),
+        message: format!("{error}; retry the operation"),
     }
 }

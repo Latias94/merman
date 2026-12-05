@@ -7,6 +7,7 @@ use crate::face::{
     FaceMetadata, FontStretch as Stretch, FontStyle as Style, FontWeight as Weight,
     Variation as FontVariation,
 };
+use crate::names::Records;
 use crate::platform::{
     AcceptFallback, DwriteFileIdentity, FamilyFace, FamilyQuery, MAX_FVAR_TABLE_BYTES,
     PlatformFace, css_width, ranked_axis_faces,
@@ -22,7 +23,7 @@ use std::{
     ptr,
     sync::OnceLock,
 };
-use ttf_parser::{cmap, fvar, maxp, name, name_id};
+use ttf_parser::{cmap, fvar, maxp, name_id};
 use windows::Win32::Foundation::{
     DWRITE_E_FILEFORMAT, DWRITE_E_NOFONT, DWRITE_E_UNSUPPORTEDOPERATION, E_NOINTERFACE, E_NOTIMPL,
     E_POINTER,
@@ -282,7 +283,7 @@ impl Catalog {
     pub(super) fn fallback(
         &self,
         request: GlyphFallback<'_>,
-        base: &FaceMetadata,
+        base: Option<&FaceMetadata>,
         control: &dyn Checkpoint,
         accept: &mut AcceptFallback<'_>,
     ) -> Result<Option<FontMatch>, FontError> {
@@ -304,7 +305,7 @@ impl Catalog {
         }
         .into();
         let family = base
-            .family()
+            .and_then(FaceMetadata::family)
             .filter(|name| !name.is_empty() && !name.contains('\0'))
             .map(|name| name.encode_utf16().chain([0]).collect::<Vec<_>>());
         let base_family = family.as_ref().map(|name| PCWSTR::from_raw(name.as_ptr()));
@@ -728,9 +729,10 @@ fn file_face(
     // A simulated match still references a real file member. Names and variation axes
     // come from that physical face. The renderer never receives synthetic style flags.
     let names = FontTable::read(face, b"name")?;
-    let names = name::Table::parse(names.bytes())?;
-    let family = physical_name(names, name_id::TYPOGRAPHIC_FAMILY)
-        .or_else(|| physical_name(names, name_id::FAMILY))?;
+    let names = Records::parse(names.bytes())?;
+    let physical_name = |id| names.find_name(id, true, |_| true);
+    let family =
+        physical_name(name_id::TYPOGRAPHIC_FAMILY).or_else(|| physical_name(name_id::FAMILY))?;
     // SAFETY: The face is live and GetIndex identifies its member of the local file.
     let index = unsafe { face.GetIndex() };
     let hmtx = FontTable::read(face, b"hmtx")?;
@@ -761,7 +763,7 @@ fn file_face(
         PlatformFace {
             index,
             family,
-            post_script_name: physical_name(names, name_id::POST_SCRIPT_NAME),
+            post_script_name: physical_name(name_id::POST_SCRIPT_NAME),
             other_families: Vec::new(),
             variations,
             fallback_scale,
@@ -769,31 +771,6 @@ fn file_face(
             fvar_digest,
         },
     ))
-}
-
-fn physical_name(table: name::Table<'_>, id: u16) -> Option<String> {
-    let find = |english: bool| {
-        table
-            .names
-            .into_iter()
-            .filter(|entry| {
-                entry.name_id == id
-                    && (!english || entry.language() == ttf_parser::Language::English_UnitedStates)
-            })
-            .find_map(|entry| {
-                let text = entry.to_string().or_else(|| {
-                    if entry.platform_id == ttf_parser::PlatformId::Macintosh
-                        && entry.encoding_id == 0
-                        && entry.name.is_ascii()
-                    {
-                        return std::str::from_utf8(entry.name).ok().map(str::to_owned);
-                    }
-                    None
-                })?;
-                (!text.is_empty()).then_some(text)
-            })
-    };
-    find(true).or_else(|| find(false))
 }
 
 fn local_file_reference(face: &IDWriteFontFace) -> Option<(PathBuf, u64)> {

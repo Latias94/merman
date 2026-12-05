@@ -362,6 +362,10 @@ struct FontContextInner {
     selection: Arc<FontSelectionPolicy>,
     registry: FontRegistry,
     #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+    selection_gate: Mutex<()>,
+    #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+    installations: Mutex<face::Installations>,
+    #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
     system_selection: Option<Arc<system::SystemSelection>>,
     default_family: String,
     language: Option<String>,
@@ -572,6 +576,10 @@ impl NativeFontContext {
             selection: Arc::clone(&self.0.selection),
             registry: self.0.registry.for_operation(),
             #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+            selection_gate: Mutex::new(()),
+            #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+            installations: Mutex::default(),
+            #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
             system_selection: self.0.system_selection.clone(),
             default_family: self.0.default_family.clone(),
             language: self.0.language.clone(),
@@ -594,6 +602,8 @@ impl NativeFontContext {
     /// not poison the source context. Existing fatal font errors are replayed before forking.
     pub fn for_export(&self, control: &OperationControl) -> Result<Self, NativeFontError> {
         control.terminal_checkpoint_at(OperationPhase::Export)?;
+        #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+        let _selection = self.lock_selection()?;
         let check_source = fonttide::CheckpointFn::new(|_| {
             if let Some(error) = self.0.fatal.get() {
                 return Err(fonttide::Abort::Host(Box::new(Self::replay_failure(
@@ -610,6 +620,16 @@ impl NativeFontContext {
             selection: Arc::clone(&self.0.selection),
             registry,
             #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+            selection_gate: Mutex::new(()),
+            #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+            installations: Mutex::new(
+                self.0
+                    .installations
+                    .lock()
+                    .map_err(|_| face::poisoned())?
+                    .clone(),
+            ),
+            #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
             system_selection: self.0.system_selection.clone(),
             default_family: self.0.default_family.clone(),
             language: self.0.language.clone(),
@@ -622,6 +642,13 @@ impl NativeFontContext {
         }));
         control.terminal_checkpoint_at(OperationPhase::Export)?;
         Ok(context)
+    }
+
+    #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+    fn lock_selection(&self) -> Result<std::sync::MutexGuard<'_, ()>, NativeFontError> {
+        self.0.selection_gate.lock().map_err(|_| {
+            NativeFontError::Measurement("font selection state is poisoned".to_owned())
+        })
     }
 
     /// Whether the explicitly authorized font set includes host-system discovery.
@@ -787,7 +814,7 @@ fn finish_catalog(
     let default_family = match (default_family, catalog.platform()) {
         (None, Some(platform)) => {
             let family = platform
-                .default_family(&checkpoint(control, OperationPhase::Layout))?
+                .default_family(&admission)?
                 .ok_or(NativeFontError::EmptyFontSet)?;
             hash.update(b"platform-default-family\0");
             hash.update(family.as_bytes());
@@ -818,6 +845,10 @@ fn finish_catalog(
         database,
         selection: Arc::new(selection),
         registry: FontRegistry::new(catalog),
+        #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+        selection_gate: Mutex::new(()),
+        #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+        installations: Mutex::default(),
         #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
         system_selection: system_selection.map(Arc::new),
         default_family,

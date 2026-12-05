@@ -568,6 +568,12 @@ jobs:
       - name: Test platform font host contracts on every host
         run: cargo nextest run --locked -p merman-export --no-default-features --features experimental-system-font-query,png,jpeg,pdf --test platform_font_context ${{ runner.os == 'macOS' && '--lib --test fallback_shaping' || runner.os == 'Windows' && '--lib' || '' }} --run-ignored only --no-fail-fast --cargo-quiet
 
+      - name: Test Fonttide library on every host
+        run: cargo nextest run --locked -p fonttide --all-features --lib --cargo-quiet
+
+      - name: Test ignored Fonttide host contracts on every host
+        run: cargo nextest run --locked -p fonttide --all-features --lib --run-ignored only --no-fail-fast --cargo-quiet
+
       - name: Test release platform font CLI policy on every host
         run: cargo nextest run --locked -p merman-cli --no-default-features --features diagram-flowchart,layout-dagre,png,platform-system-font-default --test native_fonts_contract --cargo-quiet
 

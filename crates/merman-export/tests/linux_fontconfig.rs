@@ -346,6 +346,41 @@ fn system_ui_weak_caller_alias_preserves_native_language_order() {
     );
 }
 
+#[cfg(feature = "png")]
+#[test]
+fn export_reports_the_system_alias_even_when_its_bytes_match_an_explicit_file() {
+    use merman_export::{RasterOptions, svg_raster_plan};
+    use merman_render::{RenderEnvironment, SvgPipeline};
+
+    with_catalog(
+        &["Cousine-Regular.ttf"],
+        r#"<match target="scan"><test name="family"><string>Cousine</string></test>
+        <edit name="family" mode="prepend" binding="strong"><string>Tide System Copy</string></edit></match>"#,
+        |_| {
+            let options =
+                RasterOptions::default().with_font_context(catalog(Some("Cousine-Regular.ttf")));
+            let session = RenderEnvironment::deterministic().begin_session().unwrap();
+            let pipeline = SvgPipeline::resvg_safe();
+            for (extra, expected) in [
+                ("", false),
+                (
+                    r#"<text x="5" y="45" font-family="Tide System Copy">AVA</text>"#,
+                    true,
+                ),
+            ] {
+                let svg = format!(
+                    r#"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="64"><text x="5" y="20" font-family="Cousine">AVA</text>{extra}</svg>"#
+                );
+                let sealed = pipeline.process_resvg_compatible(&svg, &session).unwrap();
+                let fonts = svg_raster_plan(&sealed, &options).unwrap().fonts();
+                assert_eq!(fonts.used_system_fonts(), expected);
+                assert_eq!(fonts.unclassified_face_count(), 0);
+                assert!(!fonts.unresolved_font_request());
+            }
+        },
+    );
+}
+
 #[test]
 fn scan_charsets_require_a_complete_normalized_cluster() {
     with_catalog(
@@ -721,8 +756,9 @@ fn legacy_arabic_symbol_font() -> Vec<u8> {
 fn a_nominal_sara_am_candidate_does_not_spend_the_snapshot_budget() {
     with_catalog(&[], "", |root| {
         let incomplete = fs::read(fixture("Cousine-Regular.ttf")).unwrap();
+        let nominal = root.join("fonts/Nominal.ttf");
         fs::write(
-            root.join("fonts/Nominal.ttf"),
+            &nominal,
             replace_table(incomplete, b"cmap", &coverage_cmap(&['\u{0e33}'], None)),
         )
         .unwrap();
@@ -732,7 +768,8 @@ fn a_nominal_sara_am_candidate_does_not_spend_the_snapshot_budget() {
             b"cmap",
             &coverage_cmap(&['\u{0e32}', '\u{0e4d}'], None),
         );
-        fs::write(root.join("fonts/Complete.ttf"), &complete).unwrap();
+        let complete_path = root.join("fonts/Complete.ttf");
+        fs::write(&complete_path, &complete).unwrap();
         let primary = fixture("MermanProbeBase.ttf");
         let context = NativeFontOptions::default()
             .with_system_fonts(true)
@@ -740,11 +777,22 @@ fn a_nominal_sara_am_candidate_does_not_spend_the_snapshot_budget() {
                 max_bytes: primary.metadata().unwrap().len() as usize + complete.len(),
                 ..NativeFontLimits::default()
             })
-            .with_font_file(primary)
+            .with_font_file(&primary)
             .load_platform(&OperationControl::new())
             .unwrap();
         assert_eq!(
             selected(&context, "MermanProbeBase, Cousine", "\u{0e33}", "th"),
+            ["MermanProbeFull", "MermanProbeFull"]
+        );
+        let bounded = NativeFontOptions::default()
+            .with_system_fonts(true)
+            .with_font_file(&primary)
+            .with_font_file(&nominal)
+            .with_font_file(&complete_path)
+            .load(&OperationControl::new())
+            .unwrap();
+        assert_eq!(
+            selected(&bounded, "MermanProbeBase", "\u{0e33}", "th"),
             ["MermanProbeFull", "MermanProbeFull"]
         );
     });

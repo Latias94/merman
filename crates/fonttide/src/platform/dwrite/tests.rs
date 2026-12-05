@@ -406,7 +406,7 @@ fn family_lookup_ranks_collection_members_and_bounds_cmap_copies() {
     catalog
         .fallback(
             "A".into(),
-            &base_metadata(FontWeight::BOLD),
+            Some(&base_metadata(FontWeight::BOLD)),
             &NoopCheckpoint,
             &mut |candidate| {
                 let (file, face) = physical_file(candidate);
@@ -457,7 +457,7 @@ fn modern_and_classic_fallback_probe_the_suffix_after_a_partial_utf16_mapping() 
         }
         let mut attempts = Vec::new();
         catalog
-            .fallback(request, &base, &NoopCheckpoint, &mut |candidate| {
+            .fallback(request, Some(&base), &NoopCheckpoint, &mut |candidate| {
                 let (path, face) = physical_file(candidate);
                 let bytes = fs::read(path).unwrap();
                 let parsed = Face::parse(&bytes, face.index).unwrap();
@@ -486,7 +486,7 @@ fn modern_and_classic_fallback_probe_the_suffix_after_a_partial_utf16_mapping() 
         _ => panic!("unexpected fallback stage: {stage:?}"),
     });
     assert!(matches!(
-        catalog.fallback(request, &base, &stop, &mut |_| panic!(
+        catalog.fallback(request, Some(&base), &stop, &mut |_| panic!(
             "cancelled admission"
         )),
         Err(Error::Aborted(Abort::Cancelled)),
@@ -657,7 +657,7 @@ fn modern_and_classic_selections_bind_the_native_variable_resource() {
         });
         let mut attempts = 0;
         catalog
-            .fallback("A".into(), &base, &NoopCheckpoint, &mut |candidate| {
+            .fallback("A".into(), Some(&base), &NoopCheckpoint, &mut |candidate| {
                 let face = check(candidate);
                 assert_eq!(face.fallback_scale, 1.125);
                 if classic {
@@ -688,10 +688,15 @@ fn native_fallback_orders_text_and_emoji_presentation() {
     ] {
         let mut attempts = Vec::new();
         catalog
-            .fallback(text.into(), &base, &NoopCheckpoint, &mut |candidate| {
-                attempts.push(physical_file(candidate).1.family);
-                Ok(None)
-            })
+            .fallback(
+                text.into(),
+                Some(&base),
+                &NoopCheckpoint,
+                &mut |candidate| {
+                    attempts.push(physical_file(candidate).1.family);
+                    Ok(None)
+                },
+            )
             .unwrap();
         assert_eq!(attempts, families, "{text:?}");
     }

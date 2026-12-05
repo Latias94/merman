@@ -22,6 +22,11 @@ use {
     usvg::fontdb::{FaceInfo, Source},
 };
 
+#[cfg(feature = "experimental-system-font-query")]
+mod policy;
+#[cfg(feature = "experimental-system-font-query")]
+use policy::PlatformPolicy;
+
 pub(super) fn install_resolver(
     options: &mut usvg::Options<'_>,
     context: NativeFontContext,
@@ -45,8 +50,13 @@ pub(super) fn install_resolver(
                     &select_control,
                     select_observer.as_ref(),
                     |check| {
-                        let selected = select_context.0.registry.resolve(&query, check)?;
+                        let selected = select_context.0.registry.resolve_with_policy(
+                            &query,
+                            check,
+                            &PlatformPolicy(&select_context),
+                        )?;
                         install_instance(
+                            &select_context,
                             selected,
                             database,
                             &selected_faces,
@@ -69,7 +79,7 @@ pub(super) fn install_resolver(
                             .iter()
                             .map(|face| face.instance_key().clone())
                             .collect();
-                        let selected = context.0.registry.resolve_fallback(
+                        let selected = context.0.registry.resolve_fallback_with_policy(
                             &ClusterQuery {
                                 text,
                                 font: Some(&query),
@@ -83,8 +93,17 @@ pub(super) fn install_resolver(
                                 },
                             },
                             check,
+                            &PlatformPolicy(&context),
                         )?;
-                        install_instance(selected, database, &faces, observer.as_ref(), true, check)
+                        install_instance(
+                            &context,
+                            selected,
+                            database,
+                            &faces,
+                            observer.as_ref(),
+                            true,
+                            check,
+                        )
                     })
                 },
             )),
@@ -119,7 +138,15 @@ pub(super) fn install_resolver(
                         source,
                         family_fallback_used: family_fallback,
                     };
-                    install(&selected, database, select_observer.as_ref(), false, check).map(Some)
+                    install(
+                        &select_context,
+                        &selected,
+                        database,
+                        select_observer.as_ref(),
+                        false,
+                        check,
+                    )
+                    .map(Some)
                 },
             )
         }),
@@ -137,22 +164,44 @@ pub(super) fn install_resolver(
                     check
                         .check(fonttide::Stage::Fallback)
                         .map_err(fonttide::Error::from)?;
-                    if !system::accepts_fallback(candidate, base, &tried)
-                        || !candidate.covers_scalar(character)
-                    {
+                    if !system::accepts_fallback(candidate, base, &tried) {
                         continue;
                     }
-                    let source = if candidate.initial_face().is_some() {
-                        MatchSource::Explicit
-                    } else {
-                        MatchSource::SystemScan
+                    #[cfg(feature = "experimental-system-font-query")]
+                    let selected = {
+                        let mut text = [0; 4];
+                        let query = ClusterQuery::new(character.encode_utf8(&mut text));
+                        let Some(selected) =
+                            registry.admit_for_cluster(candidate, &query, check)?
+                        else {
+                            continue;
+                        };
+                        selected
                     };
-                    let selected = FontMatch {
-                        face: registry.admit(candidate, check)?,
-                        source,
-                        family_fallback_used: false,
+                    #[cfg(not(feature = "experimental-system-font-query"))]
+                    let selected = {
+                        if !candidate.covers_scalar(character) {
+                            continue;
+                        }
+                        FontMatch {
+                            face: registry.admit(candidate, check)?,
+                            source: if candidate.initial_face().is_some() {
+                                MatchSource::Explicit
+                            } else {
+                                MatchSource::SystemScan
+                            },
+                            family_fallback_used: false,
+                        }
                     };
-                    return install(&selected, database, observer.as_ref(), true, check).map(Some);
+                    return install(
+                        &context,
+                        &selected,
+                        database,
+                        observer.as_ref(),
+                        true,
+                        check,
+                    )
+                    .map(Some);
                 }
                 Ok(None)
             })
@@ -161,13 +210,14 @@ pub(super) fn install_resolver(
 }
 
 fn install(
+    context: &NativeFontContext,
     selected: &FontMatch,
     database: &mut Arc<Database>,
     observer: Option<&NativeExportFontObserver>,
     glyph_fallback: bool,
     check: &dyn fonttide::Checkpoint,
 ) -> Result<ID, NativeFontError> {
-    let id = face::install(&selected.face, database, check)?;
+    let id = face::install(context, selected, database, check)?;
     if let Some(observer) = observer {
         let source = if selected.source == MatchSource::Explicit {
             NativeExportFontSource::Caller
@@ -184,12 +234,19 @@ fn install(
     Ok(id)
 }
 
-fn resolve<T>(
+pub(super) fn resolve<T>(
     context: &NativeFontContext,
     control: &OperationControl,
     observer: Option<&NativeExportFontObserver>,
     query: impl FnOnce(&dyn fonttide::Checkpoint) -> Result<Option<T>, NativeFontError>,
 ) -> Option<T> {
+    let _selection = match context.lock_selection() {
+        Ok(gate) => gate,
+        Err(error) => {
+            context.record_failure(control, observer.is_some(), error);
+            return None;
+        }
+    };
     let result = context
         .checkpoint(control)
         .and_then(|()| query(&checkpoint(control, OperationPhase::Layout)));
@@ -209,7 +266,7 @@ fn font_query(font: &usvg::Font) -> FontQuery {
                 .iter()
                 .any(|alias| name.eq_ignore_ascii_case(alias)) =>
         {
-            Generic::SystemUi.into()
+            FamilyName::SystemUiAlias(name.clone())
         }
         usvg::FontFamily::Named(name) => FamilyName::Named(name.clone()),
         usvg::FontFamily::Serif => Generic::Serif.into(),
@@ -280,6 +337,7 @@ impl InstalledFaces {
 
 #[cfg(feature = "experimental-system-font-query")]
 fn install_instance(
+    context: &NativeFontContext,
     selected: Option<FontMatch>,
     database: &mut Arc<Database>,
     installed: &InstalledFaces,
@@ -290,7 +348,14 @@ fn install_instance(
     let Some(selected) = selected else {
         return Ok(None);
     };
-    let id = install(&selected, database, observer, glyph_fallback, check)?;
+    let id = install(
+        context,
+        &selected,
+        database,
+        observer,
+        glyph_fallback,
+        check,
+    )?;
     let variations = selected
         .face
         .variations()

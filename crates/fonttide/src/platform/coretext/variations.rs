@@ -12,6 +12,7 @@ use super::{FVAR, checkpoint, read_table, table_bytes};
 
 const OPSZ: [u8; 4] = *b"opsz";
 const WDTH: [u8; 4] = *b"wdth";
+const WGHT: [u8; 4] = *b"wght";
 // Bound the number of native dictionary probes and the size of the axis vector.
 const MAX_VARIATION_AXES: u16 = 256;
 
@@ -80,7 +81,7 @@ impl MatchingAxes {
 pub(super) fn read(
     font: &CTFont,
     selection_descriptor: Option<&CTFontDescriptor>,
-    css_width: Option<f32>,
+    css_axes: MatchingAxes,
     control: Option<&dyn Checkpoint>,
     stage: Stage,
 ) -> Result<Option<Vec<FontVariation>>, Error> {
@@ -89,7 +90,10 @@ pub(super) fn read(
     let selected = unsafe { font.variation() }.map(typed_axis_values);
     let requested = descriptor_axis_values(selection_descriptor);
     let has_selected = selected.as_ref().is_some_and(|axes| !axes.is_empty());
-    if css_width.is_none() && !has_selected && requested.as_ref().is_none_or(|axes| axes.is_empty())
+    if css_axes.weight.is_none()
+        && css_axes.width.is_none()
+        && !has_selected
+        && requested.as_ref().is_none_or(|axes| axes.is_empty())
     {
         return Ok(Some(Vec::new()));
     }
@@ -116,7 +120,7 @@ pub(super) fn read(
         fvar,
         selected.as_deref(),
         requested.as_deref(),
-        css_width,
+        css_axes,
         point_size,
         explicit_optical_size,
     ))
@@ -126,7 +130,7 @@ fn physical_variations(
     fvar: fvar::Table<'_>,
     selected: Option<&AxisValues>,
     requested: Option<&AxisValues>,
-    css_width: Option<f32>,
+    css_axes: MatchingAxes,
     point_size: f32,
     explicit_optical_size: bool,
 ) -> Option<Vec<FontVariation>> {
@@ -155,11 +159,12 @@ fn physical_variations(
         } else {
             None
         };
-        // Family matching ranks movable widths at their reachable CSS position.
-        // Carry that position into the portable instance coordinates.
-        let css = css_width
-            .filter(|_| tag == WDTH)
-            .map(|width| css_axis_position(axis, selected, requested, width));
+        let css = match tag {
+            WGHT => css_axes.weight,
+            WDTH => css_axes.width,
+            _ => None,
+        }
+        .map(|value| css_axis_position(axis, selected, requested, value));
         let Some(value) = css
             .filter(|value| *value != axis.def_value)
             .or(selected)
@@ -235,7 +240,7 @@ mod tests {
 
     use super::super::tests::fvar_table;
     use super::{
-        AxisValues, MAX_VARIATION_AXES, MatchingAxes, OPSZ, WDTH, descriptor_axis_values,
+        AxisValues, MAX_VARIATION_AXES, MatchingAxes, OPSZ, WDTH, WGHT, descriptor_axis_values,
         physical_variations,
     };
 
@@ -254,7 +259,7 @@ mod tests {
         // SAFETY: These retained objects supply metadata for an immutable descriptor.
         let descriptor = unsafe { CTFontDescriptor::with_name_and_size(&name, 0.0) };
         assert!(
-            physical_variations(table, None, None, None, 12.0, false)
+            physical_variations(table, None, None, MatchingAxes::default(), 12.0, false)
                 .unwrap()
                 .is_empty()
         );
@@ -262,14 +267,30 @@ mod tests {
         let explicit = unsafe { descriptor.copy_with_variation(&weight, 100.0) };
         let requested = descriptor_axis_values(Some(&explicit)).unwrap();
         assert_eq!(
-            physical_variations(table, None, Some(&requested), None, 12.0, false).unwrap(),
+            physical_variations(
+                table,
+                None,
+                Some(&requested),
+                MatchingAxes::default(),
+                12.0,
+                false
+            )
+            .unwrap(),
             [FontVariation {
                 tag: *b"wght",
                 value: 100.0
             }]
         );
         assert_eq!(
-            physical_variations(table, Some(&requested), None, None, 12.0, false).unwrap(),
+            physical_variations(
+                table,
+                Some(&requested),
+                None,
+                MatchingAxes::default(),
+                12.0,
+                false
+            )
+            .unwrap(),
             [FontVariation {
                 tag: *b"wght",
                 value: 100.0
@@ -277,17 +298,31 @@ mod tests {
         );
         let selected = values(*b"wght", 700.0);
         assert_eq!(
-            physical_variations(table, Some(&selected), Some(&requested), None, 12.0, false)
-                .unwrap(),
+            physical_variations(
+                table,
+                Some(&selected),
+                Some(&requested),
+                MatchingAxes::default(),
+                12.0,
+                false
+            )
+            .unwrap(),
             [FontVariation {
                 tag: *b"wght",
                 value: 700.0
             }]
         );
         assert!(
-            physical_variations(table, None, Some(&selected), None, 12.0, false)
-                .unwrap()
-                .is_empty()
+            physical_variations(
+                table,
+                None,
+                Some(&selected),
+                MatchingAxes::default(),
+                12.0,
+                false
+            )
+            .unwrap()
+            .is_empty()
         );
     }
 
@@ -310,7 +345,7 @@ mod tests {
                 table,
                 native.as_deref(),
                 descriptor.as_deref(),
-                Some(width),
+                ranked,
                 12.0,
                 false,
             );
@@ -325,6 +360,27 @@ mod tests {
     }
 
     #[test]
+    fn coretext_transports_reachable_weight_and_width_together() {
+        let data = fvar_table(&[(WGHT, [100, 400, 800]), (WDTH, [75, 100, 125])]);
+        let table = fvar::Table::parse(&data).unwrap();
+        let ranked = MatchingAxes::from_fvar(table, 900.0, 90.0, |_| (None, None));
+        let variations = physical_variations(table, None, None, ranked, 12.0, false).unwrap();
+        assert_eq!(
+            variations,
+            [
+                FontVariation {
+                    tag: WDTH,
+                    value: 90.0
+                },
+                FontVariation {
+                    tag: WGHT,
+                    value: 800.0
+                },
+            ]
+        );
+    }
+
+    #[test]
     fn coretext_preserves_explicit_optical_size_and_omits_the_provisional_size() {
         let data = fvar_table(&[(OPSZ, [8, 12, 200])]);
         let table = fvar::Table::parse(&data).unwrap();
@@ -334,12 +390,27 @@ mod tests {
             value: 150.0,
         }];
         assert!(
-            physical_variations(table, Some(&optical_size), None, None, 150.0, false)
-                .unwrap()
-                .is_empty()
+            physical_variations(
+                table,
+                Some(&optical_size),
+                None,
+                MatchingAxes::default(),
+                150.0,
+                false
+            )
+            .unwrap()
+            .is_empty()
         );
         assert_eq!(
-            physical_variations(table, Some(&optical_size), None, None, 150.0, true).unwrap(),
+            physical_variations(
+                table,
+                Some(&optical_size),
+                None,
+                MatchingAxes::default(),
+                150.0,
+                true
+            )
+            .unwrap(),
             expected
         );
         assert_eq!(
@@ -347,7 +418,7 @@ mod tests {
                 table,
                 Some(&optical_size),
                 Some(&optical_size),
-                None,
+                MatchingAxes::default(),
                 150.0,
                 false
             )
@@ -355,7 +426,15 @@ mod tests {
             expected
         );
         assert_eq!(
-            physical_variations(table, Some(&optical_size), None, None, 200.0, false).unwrap(),
+            physical_variations(
+                table,
+                Some(&optical_size),
+                None,
+                MatchingAxes::default(),
+                200.0,
+                false
+            )
+            .unwrap(),
             expected
         );
     }
@@ -372,7 +451,15 @@ mod tests {
             let data = fvar_table(&axes[..usize::from(count)]);
             let table = fvar::Table::parse(&data).unwrap();
             assert_eq!(
-                physical_variations(table, Some(&selected), None, None, 12.0, false).unwrap(),
+                physical_variations(
+                    table,
+                    Some(&selected),
+                    None,
+                    MatchingAxes::default(),
+                    12.0,
+                    false
+                )
+                .unwrap(),
                 [FontVariation {
                     tag: *b"wght",
                     value: 700.0
@@ -381,7 +468,17 @@ mod tests {
         }
         let data = fvar_table(&axes);
         let table = fvar::Table::parse(&data).unwrap();
-        assert!(physical_variations(table, Some(&selected), None, None, 12.0, false).is_none());
+        assert!(
+            physical_variations(
+                table,
+                Some(&selected),
+                None,
+                MatchingAxes::default(),
+                12.0,
+                false
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -390,7 +487,17 @@ mod tests {
         let table = fvar::Table::parse(&data).unwrap();
         for (tag, value) in [(WDTH, 150.0), (*b"wght", 1000.0), (*b"wght", f64::NAN)] {
             let selected = values(tag, value);
-            assert!(physical_variations(table, Some(&selected), None, None, 12.0, false).is_none());
+            assert!(
+                physical_variations(
+                    table,
+                    Some(&selected),
+                    None,
+                    MatchingAxes::default(),
+                    12.0,
+                    false
+                )
+                .is_none()
+            );
         }
     }
 }

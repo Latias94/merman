@@ -1,58 +1,64 @@
 //! Localized names from the OpenType name table, including its format 1 language tags.
 
+use std::char::DecodeUtf16Error;
+
 use crate::budget::{ResourceKind, check_limit};
 use crate::control::{Checkpoint, Stage};
 use crate::error::Error;
 use crate::face::{FamilyNameKind, LocalizedFamilyName};
 use ttf_parser::name_id;
-use ttf_parser::{Language, PlatformId, name::Name};
 
 mod language_tags;
+#[cfg(test)]
+mod tests;
 
-fn mac_roman_name(name: &Name<'_>) -> bool {
-    name.platform_id == PlatformId::Macintosh && name.encoding_id == 0
-}
+const ENGLISH_US: &str = "en-US";
 
 /// Reads the primary family group and the first supported PostScript record.
-pub(crate) type PrimaryNames<'a> = (Vec<(Name<'a>, String)>, String);
+pub(crate) type PrimaryNames = (Vec<LocalizedFamilyName>, String);
 
-pub(crate) fn primary<'a>(
-    raw: &ttf_parser::RawFace<'a>,
+pub(crate) fn primary(
+    table: &[u8],
+    mut used: usize,
+    limit: usize,
     control: &dyn Checkpoint,
     stage: Stage,
-) -> Result<Option<PrimaryNames<'a>>, Error> {
-    let Some(table) = raw
-        .table(ttf_parser::Tag::from_bytes(b"name"))
-        .and_then(ttf_parser::name::Table::parse)
-    else {
+) -> Result<Option<PrimaryNames>, Error> {
+    let Some(records) = Records::parse(table) else {
         return Ok(None);
     };
     let mut families = Vec::new();
-    for id in [name_id::TYPOGRAPHIC_FAMILY, name_id::FAMILY] {
+    for (id, kind) in [
+        (name_id::TYPOGRAPHIC_FAMILY, FamilyNameKind::Typographic),
+        (name_id::FAMILY, FamilyNameKind::Legacy),
+    ] {
         let mut roman = None;
-        for (index, name) in table.names.into_iter().enumerate() {
+        for (index, record) in records.names.iter().enumerate() {
             if index % 64 == 0 {
                 control.check(stage)?;
             }
-            if name.name_id != id {
+            if be_u16(&record[6..]) != id {
                 continue;
             }
-            if let Some(value) = name.to_string() {
-                families.push((name, value));
-            } else if roman.is_none() && mac_roman_name(&name) {
-                roman = Some(name);
+            let Some(text) = records.text(record) else {
+                continue;
+            };
+            if matches!(text, Text::MacRoman(_)) {
+                roman.get_or_insert((record, text));
+            } else if let Some(family) = records.family(record, kind, text, &mut used, limit)? {
+                families.push(family);
             }
         }
-        let english = families
-            .iter()
-            .position(|(name, _)| name.language() == Language::English_UnitedStates);
-        if let Some(index) = english {
+        if let Some(index) = families.iter().position(is_english_us) {
             families.swap(0, index);
-        } else if let Some(name) = roman {
-            families.push((name, primary_mac_roman(name.name)));
-            if name.language() == Language::English_UnitedStates {
-                let last = families.len() - 1;
-                families.swap(0, last);
+        } else if let Some((record, text)) = roman
+            && let Some(family) = records.family(record, kind, text, &mut used, limit)?
+        {
+            let english = is_english_us(&family);
+            let index = families.len();
+            families.push(family);
+            if english {
+                families.swap(0, index);
             }
         }
         if !families.is_empty() {
@@ -62,47 +68,35 @@ pub(crate) fn primary<'a>(
     if families.is_empty() {
         return Ok(None);
     }
-    for (index, name) in table.names.into_iter().enumerate() {
+    for (index, record) in records.names.iter().enumerate() {
         if index % 64 == 0 {
             control.check(stage)?;
         }
-        if name.name_id == name_id::POST_SCRIPT_NAME {
-            if name.is_unicode() {
-                return Ok(name.to_string().map(|value| (families, value)));
-            }
-            if mac_roman_name(&name) {
-                return Ok(Some((families, primary_mac_roman(name.name))));
-            }
+        if be_u16(&record[6..]) == name_id::POST_SCRIPT_NAME
+            && let Some(text) = records.text(record)
+        {
+            return Ok(text
+                .decode_bounded(&mut used, limit)?
+                .map(|name| (families, name)));
         }
     }
     Ok(None)
 }
 
-pub(crate) fn primary_family(record: Name<'_>, name: String) -> LocalizedFamilyName {
-    let platform = match record.platform_id {
-        PlatformId::Macintosh => 1,
-        PlatformId::Windows => 3,
-        _ => 0,
-    };
-    LocalizedFamilyName {
-        name,
-        language: language_tags::legacy_tag(platform, record.language_id).map(str::to_owned),
-        kind: if record.name_id == name_id::TYPOGRAPHIC_FAMILY {
-            FamilyNameKind::Typographic
-        } else {
-            FamilyNameKind::Legacy
-        },
+fn family_kind(id: u16) -> Option<FamilyNameKind> {
+    match id {
+        name_id::TYPOGRAPHIC_FAMILY => Some(FamilyNameKind::Typographic),
+        name_id::FAMILY => Some(FamilyNameKind::Legacy),
+        name_id::WWS_FAMILY => Some(FamilyNameKind::WeightStretchStyle),
+        _ => None,
     }
 }
 
-fn primary_mac_roman(data: &[u8]) -> String {
-    data.iter()
-        .map(|&byte| match byte {
-            0x11..=0x14 => ['⌘', '⇧', '⌥', '⌃'][usize::from(byte) - 0x11],
-            byte if byte.is_ascii() => char::from(byte),
-            byte => MAC_ROMAN[usize::from(byte) - 128],
-        })
-        .collect()
+fn is_english_us(family: &LocalizedFamilyName) -> bool {
+    family
+        .language
+        .as_deref()
+        .is_some_and(|tag| tag.eq_ignore_ascii_case(ENGLISH_US))
 }
 
 pub(crate) fn read(
@@ -117,46 +111,24 @@ pub(crate) fn read(
     };
     let mut families = Vec::new();
     let mut post_script_name = None;
-    for (index, record) in records.names.as_chunks::<12>().0.iter().enumerate() {
+    for (index, record) in records.names.iter().enumerate() {
         if index % 64 == 0 {
             control.check(stage)?;
         }
         let id = be_u16(&record[6..]);
-        let kind = match id {
-            name_id::TYPOGRAPHIC_FAMILY => Some(FamilyNameKind::Typographic),
-            name_id::FAMILY => Some(FamilyNameKind::Legacy),
-            name_id::WWS_FAMILY => Some(FamilyNameKind::WeightStretchStyle),
-            name_id::POST_SCRIPT_NAME if post_script_name.is_none() => None,
-            _ => continue,
-        };
-        let platform = be_u16(record);
-        let encoding = be_u16(&record[2..]);
-        let Some(data) = records.string(&record[8..]) else {
+        let kind = family_kind(id);
+        if kind.is_none() && (id != name_id::POST_SCRIPT_NAME || post_script_name.is_some()) {
+            continue;
+        }
+        let Some(text) = records.text(record) else {
             continue;
         };
-        let name = match (platform, encoding) {
-            (0, _) | (3, 0 | 1 | 10) => utf16(data),
-            (1, 0) => Some(mac_roman(data)),
-            _ => None,
-        };
-        let Some(name) = name.filter(|name| !name.is_empty()) else {
-            continue;
-        };
-        used = used.saturating_add(name.len());
         if let Some(kind) = kind {
-            let language = records.language(platform, be_u16(&record[4..]));
-            used = used
-                .saturating_add(size_of::<LocalizedFamilyName>())
-                .saturating_add(language.as_ref().map_or(0, String::len));
-            check_limit(ResourceKind::MetadataBytes, used, limit)?;
-            families.push(LocalizedFamilyName {
-                name,
-                language,
-                kind,
-            });
+            if let Some(family) = records.family(record, kind, text, &mut used, limit)? {
+                families.push(family);
+            }
         } else {
-            check_limit(ResourceKind::MetadataBytes, used, limit)?;
-            post_script_name = Some(name);
+            post_script_name = text.decode_bounded(&mut used, limit)?;
         }
     }
     families.sort_by_key(|family| {
@@ -165,19 +137,19 @@ pub(crate) fn read(
             FamilyNameKind::Legacy => 1,
             FamilyNameKind::WeightStretchStyle => 2,
         };
-        (rank, family.language.as_deref() != Some("en-US"))
+        (rank, !is_english_us(family))
     });
     Ok((families, post_script_name))
 }
 
-struct Records<'a> {
-    names: &'a [u8],
+pub(crate) struct Records<'a> {
+    names: &'a [[u8; 12]],
     tags: &'a [[u8; 4]],
     storage: &'a [u8],
 }
 
 impl<'a> Records<'a> {
-    fn parse(table: &'a [u8]) -> Option<Self> {
+    pub(crate) fn parse(table: &'a [u8]) -> Option<Self> {
         let (header, tail) = table.split_at_checked(6)?;
         let format = be_u16(header);
         let names_len = usize::from(be_u16(&header[2..])) * 12;
@@ -196,24 +168,198 @@ impl<'a> Records<'a> {
             return None;
         }
         Some(Self {
-            names,
+            names: names.as_chunks::<12>().0,
             tags,
             storage: table.get(storage_offset..)?,
         })
     }
 
-    fn string(&self, range: &[u8]) -> Option<&[u8]> {
+    fn string(&self, range: &[u8]) -> Option<&'a [u8]> {
         let length = usize::from(be_u16(range));
         let offset = usize::from(be_u16(&range[2..]));
         self.storage.get(offset..offset + length)
     }
 
-    fn language(&self, platform: u16, id: u16) -> Option<String> {
+    fn text(&self, record: &[u8; 12]) -> Option<Text<'a>> {
+        let data = self.string(&record[8..])?;
+        match (be_u16(record), be_u16(&record[2..])) {
+            (0, _) | (3, 0 | 1 | 10) => Text::utf16(data),
+            (1, 0) if !data.is_empty() => Some(Text::MacRoman(data)),
+            _ => None,
+        }
+    }
+
+    fn language(&self, record: &[u8; 12]) -> Option<Text<'a>> {
+        let id = be_u16(&record[4..]);
         if id >= 0x8000 {
             let bytes = self.string(self.tags.get(usize::from(id - 0x8000))?)?;
-            return utf16(bytes).filter(|tag| !tag.is_empty());
+            return Text::utf16(bytes);
         }
-        language_tags::legacy_tag(platform, id).map(str::to_owned)
+        language_tags::legacy_tag(be_u16(record), id).map(Text::Utf8)
+    }
+
+    fn family(
+        &self,
+        record: &[u8; 12],
+        kind: FamilyNameKind,
+        text: Text<'_>,
+        used: &mut usize,
+        limit: usize,
+    ) -> Result<Option<LocalizedFamilyName>, Error> {
+        let mut family_bytes = used.saturating_add(size_of::<LocalizedFamilyName>());
+        let Some(name) = text.decode_bounded(&mut family_bytes, limit)? else {
+            return Ok(None);
+        };
+        let language = self
+            .language(record)
+            .map(|tag| tag.decode_bounded(&mut family_bytes, limit))
+            .transpose()?
+            .flatten();
+        *used = family_bytes;
+        Ok(Some(LocalizedFamilyName {
+            name,
+            language,
+            kind,
+        }))
+    }
+
+    #[cfg(any(
+        test,
+        all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            any(windows, target_os = "macos")
+        )
+    ))]
+    pub(crate) fn find_name(
+        &self,
+        id: u16,
+        prefer_english: bool,
+        accept: impl Fn(&str) -> bool,
+    ) -> Option<String> {
+        let find = |english_only: bool| {
+            self.names
+                .iter()
+                .filter(|record| {
+                    be_u16(&record[6..]) == id
+                        && (!english_only || self.language(record).is_some_and(Text::is_english_us))
+                })
+                .filter_map(|record| {
+                    let text = self.text(record)?;
+                    text.decode(text.min_len())
+                })
+                .find(|name| accept(name))
+        };
+        if prefer_english && let Some(name) = find(true) {
+            return Some(name);
+        }
+        find(false)
+    }
+
+    #[cfg(all(
+        feature = "platform-query",
+        not(target_family = "wasm"),
+        any(
+            windows,
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "freebsd"
+        )
+    ))]
+    pub(crate) fn has_family_name(&self, expected: &str) -> bool {
+        self.names.iter().any(|record| {
+            family_kind(be_u16(&record[6..])).is_some()
+                && self.text(record).is_some_and(|text| {
+                    text.decode(text.min_len())
+                        .is_some_and(|name| unicase::eq(name.as_str(), expected))
+                })
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Text<'a> {
+    Utf16(&'a [[u8; 2]]),
+    MacRoman(&'a [u8]),
+    Utf8(&'a str),
+}
+
+impl<'a> Text<'a> {
+    fn utf16(bytes: &'a [u8]) -> Option<Self> {
+        let (units, remainder) = bytes.as_chunks::<2>();
+        (!units.is_empty() && remainder.is_empty()).then_some(Self::Utf16(units))
+    }
+
+    fn min_len(self) -> usize {
+        match self {
+            Self::Utf16(units) => units.len(),
+            Self::MacRoman(bytes) => bytes.len(),
+            Self::Utf8(text) => text.len(),
+        }
+    }
+
+    fn decode(self, capacity: usize) -> Option<String> {
+        let mut value = String::with_capacity(capacity);
+        match self {
+            Self::Utf16(units) => {
+                for ch in utf16_chars(units) {
+                    value.push(ch.ok()?);
+                }
+            }
+            Self::MacRoman(bytes) => value.extend(bytes.iter().copied().map(mac_roman_char)),
+            Self::Utf8(text) => value.push_str(text),
+        }
+        Some(value)
+    }
+
+    fn decode_bounded(self, used: &mut usize, limit: usize) -> Result<Option<String>, Error> {
+        check_limit(
+            ResourceKind::MetadataBytes,
+            used.saturating_add(self.min_len()),
+            limit,
+        )?;
+        let len = match self {
+            Self::Utf16(units) => {
+                let Ok(len) =
+                    utf16_chars(units).try_fold(0, |len, ch| ch.map(|ch| len + ch.len_utf8()))
+                else {
+                    return Ok(None);
+                };
+                len
+            }
+            Self::MacRoman(bytes) => bytes
+                .iter()
+                .copied()
+                .map(|byte| mac_roman_char(byte).len_utf8())
+                .sum(),
+            Self::Utf8(text) => text.len(),
+        };
+        let actual = used.saturating_add(len);
+        check_limit(ResourceKind::MetadataBytes, actual, limit)?;
+        *used = actual;
+        Ok(self.decode(len))
+    }
+
+    #[cfg(any(
+        test,
+        all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            any(windows, target_os = "macos")
+        )
+    ))]
+    fn is_english_us(self) -> bool {
+        match self {
+            Self::Utf16(units) => {
+                units.len() == ENGLISH_US.len()
+                    && units
+                        .iter()
+                        .zip(ENGLISH_US.as_bytes())
+                        .all(|(&[hi, lo], letter)| hi == 0 && lo.eq_ignore_ascii_case(letter))
+            }
+            Self::MacRoman(_) => false,
+            Self::Utf8(text) => text.eq_ignore_ascii_case(ENGLISH_US),
+        }
     }
 }
 
@@ -221,30 +367,35 @@ fn be_u16(bytes: &[u8]) -> u16 {
     u16::from_be_bytes([bytes[0], bytes[1]])
 }
 
-fn utf16(bytes: &[u8]) -> Option<String> {
-    let (units, remainder) = bytes.as_chunks::<2>();
-    if !remainder.is_empty() {
-        return None;
-    }
+fn utf16_chars(units: &[[u8; 2]]) -> impl Iterator<Item = Result<char, DecodeUtf16Error>> {
     char::decode_utf16(units.iter().copied().map(u16::from_be_bytes))
-        .collect::<Result<String, _>>()
-        .ok()
 }
 
-fn mac_roman(data: &[u8]) -> String {
-    data.iter()
-        .map(|&byte| {
-            if byte.is_ascii() {
-                char::from(byte)
-            } else {
-                MAC_ROMAN[usize::from(byte) - 128]
-            }
-        })
-        .collect()
+fn mac_roman_char(byte: u8) -> char {
+    match byte {
+        0x11..=0x14 => ['⌘', '⇧', '⌥', '⌃'][usize::from(byte) - 0x11],
+        byte if byte.is_ascii() => char::from(byte),
+        byte => MAC_ROMAN[usize::from(byte) - 128],
+    }
 }
 
 #[cfg(all(
     feature = "platform-query",
+    not(target_family = "wasm"),
+    any(
+        windows,
+        target_os = "macos",
+        target_os = "linux",
+        target_os = "freebsd"
+    )
+))]
+pub(crate) fn has_family_name(table: &[u8], expected: &str) -> bool {
+    Records::parse(table).is_some_and(|records| records.has_family_name(expected))
+}
+
+#[cfg(all(
+    feature = "platform-query",
+    not(target_family = "wasm"),
     any(
         windows,
         target_os = "macos",
@@ -254,25 +405,22 @@ fn mac_roman(data: &[u8]) -> String {
 ))]
 pub(crate) fn has_post_script_name(table: &[u8], expected: &str) -> bool {
     Records::parse(table).is_some_and(|records| {
-        records.names.as_chunks::<12>().0.iter().any(|record| {
+        records.names.iter().any(|record| {
             if be_u16(&record[6..]) != name_id::POST_SCRIPT_NAME {
                 return false;
             }
-            let Some(data) = records.string(&record[8..]) else {
-                return false;
-            };
-            match (be_u16(record), be_u16(&record[2..])) {
-                (0, _) | (3, 0 | 1 | 10) => {
-                    let (units, remainder) = data.as_chunks::<2>();
-                    remainder.is_empty()
-                        && units
-                            .iter()
-                            .copied()
-                            .map(u16::from_be_bytes)
-                            .eq(expected.encode_utf16())
-                }
-                (1, 0) => data == expected.as_bytes(),
-                _ => false,
+            match records.text(record) {
+                Some(Text::Utf16(units)) => units
+                    .iter()
+                    .copied()
+                    .map(u16::from_be_bytes)
+                    .eq(expected.encode_utf16()),
+                Some(Text::MacRoman(bytes)) => bytes
+                    .iter()
+                    .copied()
+                    .map(mac_roman_char)
+                    .eq(expected.chars()),
+                Some(Text::Utf8(_)) | None => false,
             }
         })
     })

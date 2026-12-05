@@ -18,6 +18,8 @@ pub enum GenericFamily {
 pub enum FamilyName {
     Named(String),
     Generic(GenericFamily),
+    /// A host UI request carrying the original spelling for native alias substitution.
+    SystemUiAlias(String),
 }
 
 impl From<&str> for FamilyName {
@@ -65,7 +67,7 @@ impl FontQuery {
             |sum, family| {
                 sum.saturating_add(size_of::<FamilyName>())
                     .saturating_add(match family {
-                        FamilyName::Named(name) => name.len(),
+                        FamilyName::Named(name) | FamilyName::SystemUiAlias(name) => name.len(),
                         FamilyName::Generic(_) => 0,
                     })
             },
@@ -112,6 +114,7 @@ impl<'a> ClusterQuery<'a> {
         GlyphFallback {
             #[cfg(all(
                 feature = "platform-query",
+                not(target_family = "wasm"),
                 any(
                     windows,
                     target_os = "macos",
@@ -134,6 +137,7 @@ impl<'a> ClusterQuery<'a> {
 pub(crate) struct GlyphFallback<'a> {
     #[cfg(all(
         feature = "platform-query",
+        not(target_family = "wasm"),
         any(
             windows,
             target_os = "macos",
@@ -164,6 +168,7 @@ impl GlyphFallback<'_> {
 
     #[cfg(all(
         feature = "platform-query",
+        not(target_family = "wasm"),
         any(
             windows,
             target_os = "macos",
@@ -171,11 +176,18 @@ impl GlyphFallback<'_> {
             target_os = "freebsd"
         )
     ))]
-    pub(crate) fn style(self, base: &FaceMetadata) -> (FontWeight, FontStretch, FontStyle) {
-        self.font
-            .map_or((base.weight, base.stretch, base.style), |font| {
-                (font.weight, font.stretch, font.style)
-            })
+    pub(crate) fn style(self, base: Option<&FaceMetadata>) -> (FontWeight, FontStretch, FontStyle) {
+        if let Some(font) = self.font {
+            (font.weight, font.stretch, font.style)
+        } else if let Some(base) = base {
+            (base.weight, base.stretch, base.style)
+        } else {
+            (
+                FontWeight::default(),
+                FontStretch::default(),
+                FontStyle::default(),
+            )
+        }
     }
 }
 
@@ -283,32 +295,6 @@ pub(crate) fn generic_rank(generic: GenericFamily, metadata: &FaceMetadata) -> O
     Some(rank)
 }
 
-#[cfg(all(
-    feature = "platform-query",
-    any(
-        windows,
-        target_os = "macos",
-        target_os = "linux",
-        target_os = "freebsd"
-    )
-))]
-pub(crate) fn best_explicit(
-    explicit: &[ResolvedFace],
-    family: &FamilyName,
-    query: &FontQuery,
-    control: &dyn crate::control::Checkpoint,
-    stage: crate::control::Stage,
-) -> Result<Option<ResolvedFace>, crate::Error> {
-    choose_family(
-        explicit.iter().map(ResolvedFace::metadata),
-        family,
-        query,
-        control,
-        stage,
-    )
-    .map(|index| index.map(|index| explicit[index].clone()))
-}
-
 pub(crate) fn choose_family<'a>(
     metadata: impl Iterator<Item = &'a FaceMetadata> + Clone,
     family: &FamilyName,
@@ -316,8 +302,26 @@ pub(crate) fn choose_family<'a>(
     control: &dyn crate::control::Checkpoint,
     stage: crate::control::Stage,
 ) -> Result<Option<usize>, crate::Error> {
+    let mut best = None;
+    visit_family(metadata, family, control, stage, |index, face| {
+        let rank = ranked_style(query, face);
+        if best.is_none_or(|(_, current)| rank < current) {
+            best = Some((index, rank));
+        }
+    })?;
+    Ok(best.map(|(index, _)| index))
+}
+
+pub(crate) fn visit_family<'a>(
+    metadata: impl Iterator<Item = &'a FaceMetadata> + Clone,
+    family: &FamilyName,
+    control: &dyn crate::control::Checkpoint,
+    stage: crate::control::Stage,
+    mut visit: impl FnMut(usize, &'a FaceMetadata),
+) -> Result<(), crate::Error> {
     let (name, implicit) = match family {
         FamilyName::Named(name) => (name.as_str(), false),
+        FamilyName::SystemUiAlias(name) => (name.as_str(), true),
         FamilyName::Generic(generic) => {
             let mut best = None;
             for face in metadata.clone() {
@@ -332,20 +336,16 @@ pub(crate) fn choose_family<'a>(
                 }
             }
             let Some((_, face)) = best else {
-                return Ok(None);
+                return Ok(());
             };
             (face.family().unwrap_or_default(), true)
         }
     };
-    let mut best = None;
     for (index, face) in metadata.enumerate() {
         control.check(stage)?;
         if face.matches_family(name) && (!implicit || face.classification.allows_implicit_text()) {
-            let rank = ranked_style(query, face);
-            if best.is_none_or(|(_, current)| rank < current) {
-                best = Some((index, rank));
-            }
+            visit(index, face);
         }
     }
-    Ok(best.map(|(index, _)| index))
+    Ok(())
 }

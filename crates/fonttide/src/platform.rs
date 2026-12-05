@@ -2,6 +2,8 @@
 
 use crate::control::{Checkpoint, Stage};
 use crate::error::Error;
+#[cfg(any(windows, target_os = "linux", target_os = "freebsd"))]
+use crate::face::FaceMetadata;
 #[cfg(any(
     windows,
     target_os = "macos",
@@ -15,13 +17,20 @@ use crate::face::ResolvedFace;
     target_os = "linux",
     target_os = "freebsd"
 ))]
-use crate::query::{FontMatch, FontQuery, GlyphFallback};
+use crate::query::{FamilyName, FontMatch, FontQuery, GlyphFallback, choose_family};
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "freebsd"
+))]
+use crate::registry::HostSelectionPolicy;
 #[cfg(any(windows, target_os = "linux", target_os = "freebsd"))]
 use crate::{error::source_changed, face::Variation};
 #[cfg(any(windows, target_os = "macos"))]
 use crate::{
     face::{FontStretch as Stretch, FontStyle as Style, FontWeight as Weight},
-    query::{FamilyName, GenericFamily, best_explicit, style_rank},
+    query::{GenericFamily, style_rank},
 };
 #[cfg(any(windows, target_os = "macos"))]
 use std::collections::HashMap;
@@ -36,8 +45,6 @@ use std::sync::OnceLock;
     target_os = "freebsd"
 ))]
 use std::sync::{Arc, Mutex};
-#[cfg(target_os = "macos")]
-use ttf_parser::{name, name_id};
 
 #[cfg(target_os = "macos")]
 pub(crate) mod coretext;
@@ -197,7 +204,7 @@ impl PlatformCatalog {
     pub(crate) fn select(
         &self,
         font: &FontQuery,
-        explicit: &[ResolvedFace],
+        explicit: ExplicitFaces<'_>,
         fallback: Option<GlyphFallback<'_>>,
         control: &dyn Checkpoint,
         accept: &mut AcceptFont<'_>,
@@ -219,19 +226,17 @@ impl PlatformCatalog {
     pub(crate) fn fallback(
         &self,
         request: GlyphFallback<'_>,
-        base: &ResolvedFace,
+        base: Option<&FaceMetadata>,
         control: &dyn Checkpoint,
         accept: &mut AcceptFallback<'_>,
     ) -> Result<Option<FontMatch>, Error> {
         control.check(Stage::Fallback)?;
         #[cfg(windows)]
-        return self
-            .dwrite
-            .fallback(request, base.metadata(), control, accept);
+        return self.dwrite.fallback(request, base, control, accept);
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         {
-            let (weight, stretch, style) = request.style(base.metadata());
-            let family = base.metadata().family();
+            let (weight, stretch, style) = request.style(base);
+            let family = base.and_then(FaceMetadata::family);
             let mut first_missing = None;
             let result = self.config()?.candidates(
                 fontconfig::Query {
@@ -256,6 +261,57 @@ impl PlatformCatalog {
                 (selected, _) => Ok(selected),
             }
         }
+    }
+}
+
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "freebsd"
+))]
+#[derive(Clone, Copy)]
+pub(crate) struct ExplicitFaces<'a> {
+    faces: &'a [ResolvedFace],
+    policy: Option<&'a dyn HostSelectionPolicy>,
+}
+
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "freebsd"
+))]
+impl<'a> ExplicitFaces<'a> {
+    pub(crate) fn new(
+        faces: &'a [ResolvedFace],
+        policy: Option<&'a dyn HostSelectionPolicy>,
+    ) -> Self {
+        Self { faces, policy }
+    }
+
+    fn best(
+        self,
+        family: &FamilyName,
+        query: &FontQuery,
+        control: &dyn Checkpoint,
+        stage: Stage,
+    ) -> Result<Option<ResolvedFace>, Error> {
+        if let Some(policy) = self.policy {
+            control.check(stage)?;
+            return Ok(policy
+                .explicit_face(family, query)
+                .and_then(|index| self.faces.get(index))
+                .cloned());
+        }
+        let position = choose_family(
+            self.faces.iter().map(ResolvedFace::metadata),
+            family,
+            query,
+            control,
+            stage,
+        )?;
+        Ok(position.map(|position| self.faces[position].clone()))
     }
 }
 
@@ -399,15 +455,15 @@ impl PlatformFace {
                 .post_script_name
                 .as_deref()
                 .is_none_or(|name| matches_post_script_name(face, name))
-            || !(face.metadata().matches_family(&self.family)
+            || !(matches_family(face, &self.family)
                 || self
                     .other_families
                     .iter()
-                    .any(|name| face.metadata().matches_family(name)))
+                    .any(|name| matches_family(face, name)))
         {
             return Err(source_changed(
                 path,
-                "font identity changed after platform lookup; retry the operation",
+                "font identity changed after platform lookup",
             ));
         }
         Ok(())
@@ -418,6 +474,8 @@ impl PlatformFace {
 #[derive(PartialEq, Eq, Hash)]
 struct FamilyQuery {
     name: String,
+    #[cfg(target_os = "macos")]
+    system_ui: bool,
     weight: Weight,
     stretch: Stretch,
     style: Style,
@@ -429,6 +487,8 @@ impl FamilyQuery {
     fn new(name: &str, font: &FontQuery, language: Option<&str>) -> Self {
         Self {
             name: name.to_owned(),
+            #[cfg(target_os = "macos")]
+            system_ui: false,
             weight: font.weight,
             stretch: font.stretch,
             style: font.style,
@@ -478,7 +538,7 @@ impl PlatformCatalog {
     fn select_families(
         &self,
         font: &FontQuery,
-        explicit: &[ResolvedFace],
+        explicit: ExplicitFaces<'_>,
         fallback: Option<GlyphFallback<'_>>,
         control: &dyn Checkpoint,
         accept: &mut AcceptFont<'_>,
@@ -498,7 +558,7 @@ impl PlatformCatalog {
         for (index, family) in font.families.iter().chain(generic.as_ref()).enumerate() {
             control.check(stage)?;
             let family_fallback_used = index == font.families.len();
-            let implicit = matches!(family, FamilyName::Generic(_));
+            let implicit = !matches!(family, FamilyName::Named(_));
             let mut try_candidate = |candidate| {
                 accept(
                     FontSelection {
@@ -508,15 +568,24 @@ impl PlatformCatalog {
                     implicit,
                 )
             };
-            if let Some(face) = best_explicit(explicit, family, font, control, stage)?
+            if let Some(face) = explicit.best(family, font, control, stage)?
                 && let Some(selected) = try_candidate(FontCandidate::Loaded(face))?
             {
                 return Ok(Some(selected));
             }
-            for name in family_names(family) {
-                for face in
-                    &*self.family_candidates(FamilyQuery::new(name, font, language), control)?
-                {
+            let native_family = match family {
+                FamilyName::SystemUiAlias(_) => &FamilyName::Generic(GenericFamily::SystemUi),
+                family => family,
+            };
+            for name in family_names(native_family) {
+                let query = FamilyQuery::new(name, font, language);
+                #[cfg(target_os = "macos")]
+                let query = FamilyQuery {
+                    system_ui: name == "system-ui"
+                        && matches!(native_family, FamilyName::Generic(GenericFamily::SystemUi)),
+                    ..query
+                };
+                for face in &*self.family_candidates(query, control)? {
                     control.check(stage)?;
                     #[cfg(windows)]
                     if let Some(fallback) = fallback
@@ -566,7 +635,7 @@ impl PlatformCatalog {
             .into();
         #[cfg(target_os = "macos")]
         let candidates: Arc<[FamilyFace]> = {
-            let faces = if query.name == "system-ui" {
+            let faces = if query.system_ui {
                 coretext::system_ui(
                     query.weight,
                     query.stretch,
@@ -643,6 +712,7 @@ fn candidate_metadata_bytes(candidate: &FontCandidate) -> usize {
 fn family_names(family: &FamilyName) -> Vec<&str> {
     let generic = match family {
         FamilyName::Named(name) => return vec![name],
+        FamilyName::SystemUiAlias(_) => unreachable!("UI alias is resolved before host lookup"),
         FamilyName::Generic(generic) => generic,
     };
     use GenericFamily::{Cursive, Fantasy, Monospace, SansSerif, Serif, SystemUi};
@@ -725,32 +795,52 @@ fn matches_post_script_name(face: &ResolvedFace, expected: &str) -> bool {
             .is_some_and(|table| crate::names::has_post_script_name(table, expected))
 }
 
-#[cfg(target_os = "macos")]
-fn post_script_name_matches(table: name::Table<'_>, expected: &str) -> bool {
-    table.names.into_iter().any(|record| {
-        record.name_id == name_id::POST_SCRIPT_NAME
-            && (record.to_string().is_some_and(|name| name == expected)
-                // PostScript names are ASCII, including Macintosh Roman name records.
-                || (record.platform_id == ttf_parser::PlatformId::Macintosh
-                    && record.encoding_id == 0
-                    && record.name.is_ascii()
-                    && record.name == expected.as_bytes()))
-    })
-}
-
-#[cfg(target_os = "macos")]
+#[cfg(any(
+    windows,
+    target_os = "macos",
+    target_os = "linux",
+    target_os = "freebsd"
+))]
 fn matches_family(face: &ResolvedFace, expected: &str) -> bool {
-    face.metadata().matches_family(expected)
+    ttf_parser::RawFace::parse(face.bytes(), face.face_index())
+        .ok()
+        .and_then(|raw| raw.table(ttf_parser::Tag::from_bytes(b"name")))
+        .is_some_and(|table| crate::names::has_family_name(table, expected))
 }
 
-#[cfg(target_os = "macos")]
-fn family_names_match(table: name::Table<'_>, expected: &str) -> bool {
-    table.names.into_iter().any(|record| {
-        matches!(
-            record.name_id,
-            name_id::FAMILY | name_id::TYPOGRAPHIC_FAMILY | name_id::WWS_FAMILY
-        ) && record
-            .to_string()
-            .is_some_and(|family| unicase::eq(family.as_str(), expected))
-    })
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn literal_system_ui_does_not_reuse_the_core_text_ui_query() {
+    use crate::NoopCheckpoint;
+
+    let catalog = PlatformCatalog::open(&NoopCheckpoint).unwrap();
+    for (family, system_ui) in [
+        (FamilyName::from("system-ui"), false),
+        (FamilyName::Generic(GenericFamily::SystemUi), true),
+    ] {
+        catalog
+            .select(
+                &FontQuery::new([family]),
+                ExplicitFaces::new(&[], None),
+                None,
+                &NoopCheckpoint,
+                &mut |_, _| Ok(None),
+            )
+            .unwrap();
+        let cache = catalog.family_cache.lock().unwrap();
+        assert_eq!(
+            cache
+                .entries
+                .keys()
+                .filter(|key| key.name == "system-ui")
+                .count(),
+            usize::from(system_ui) + 1
+        );
+        assert!(
+            cache
+                .entries
+                .keys()
+                .any(|key| key.name == "system-ui" && key.system_ui == system_ui)
+        );
+    }
 }

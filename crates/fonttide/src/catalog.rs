@@ -53,7 +53,16 @@ pub struct Catalog(pub(crate) Arc<CatalogInner>);
 
 pub(crate) struct CatalogInner {
     pub(crate) limits: FontLimits,
-    #[cfg(feature = "platform-query")]
+    #[cfg(all(
+        feature = "platform-query",
+        not(target_family = "wasm"),
+        any(
+            windows,
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "freebsd"
+        )
+    ))]
     pub(crate) primary_names: bool,
     pub(crate) initial: Vec<ResolvedFace>,
     pub(crate) blobs: HashMap<ContentDigest, FontData>,
@@ -61,6 +70,7 @@ pub(crate) struct CatalogInner {
         all(feature = "system-scan", not(target_family = "wasm")),
         all(
             feature = "platform-query",
+            not(target_family = "wasm"),
             any(
                 windows,
                 target_os = "macos",
@@ -72,6 +82,7 @@ pub(crate) struct CatalogInner {
     pub(crate) files: HashMap<PathBuf, FontData>,
     #[cfg(all(
         feature = "platform-query",
+        not(target_family = "wasm"),
         any(
             windows,
             target_os = "macos",
@@ -347,7 +358,16 @@ impl CatalogBuilder {
         }
         control.check(Stage::Admission)?;
         let catalog = CatalogInner {
-            #[cfg(feature = "platform-query")]
+            #[cfg(all(
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                any(
+                    windows,
+                    target_os = "macos",
+                    target_os = "linux",
+                    target_os = "freebsd"
+                )
+            ))]
             primary_names: loaded.primary_names,
             initial: loaded.faces,
             blobs: loaded.blobs,
@@ -355,6 +375,7 @@ impl CatalogBuilder {
                 all(feature = "system-scan", not(target_family = "wasm")),
                 all(
                     feature = "platform-query",
+                    not(target_family = "wasm"),
                     any(
                         windows,
                         target_os = "macos",
@@ -366,6 +387,7 @@ impl CatalogBuilder {
             files: loaded.files,
             #[cfg(all(
                 feature = "platform-query",
+                not(target_family = "wasm"),
                 any(
                     windows,
                     target_os = "macos",
@@ -373,7 +395,11 @@ impl CatalogBuilder {
                     target_os = "freebsd"
                 )
             ))]
-            aliases: loaded.aliases,
+            aliases: if loaded.reuse_paths {
+                loaded.aliases
+            } else {
+                HashMap::new()
+            },
             #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
             scanned,
             stats: loaded.stats,
@@ -393,6 +419,7 @@ pub(crate) struct Loader<'a> {
     pub(crate) stats: CatalogStats,
     pub(crate) descriptors: HashSet<Descriptor>,
     pub(crate) blobs: HashMap<ContentDigest, FontData>,
+    seen: HashSet<ContentDigest>,
     pub(crate) primary_names: bool,
     skip_explicit_cmap_preflight: bool,
     retain_memory_sources: bool,
@@ -400,13 +427,23 @@ pub(crate) struct Loader<'a> {
     fingerprint: Sha256,
     faces: Vec<ResolvedFace>,
     #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    reuse_paths: bool,
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
     files: HashMap<PathBuf, FontData>,
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    file_digests: HashMap<PathBuf, ContentDigest>,
     #[cfg(all(feature = "fs", not(target_family = "wasm")))]
     aliases: HashMap<PathBuf, PathBuf>,
 }
 
 impl<'a> Loader<'a> {
     fn new(builder: &'a CatalogBuilder, control: &'a dyn Checkpoint) -> Self {
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+        let reuse_paths = builder.retain_memory_sources;
+        #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+        let reuse_paths = reuse_paths || builder.scanner.is_some();
+        #[cfg(all(feature = "platform-query", not(target_family = "wasm")))]
+        let reuse_paths = reuse_paths || builder.platform.is_some();
         Self {
             limits: &builder.limits,
             control,
@@ -416,10 +453,15 @@ impl<'a> Loader<'a> {
             stats: CatalogStats::default(),
             descriptors: HashSet::new(),
             blobs: HashMap::new(),
+            seen: HashSet::new(),
             fingerprint: Sha256::new(),
             faces: Vec::new(),
             #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            reuse_paths,
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
             files: HashMap::new(),
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            file_digests: HashMap::new(),
             #[cfg(all(feature = "fs", not(target_family = "wasm")))]
             aliases: HashMap::new(),
         }
@@ -443,7 +485,7 @@ impl<'a> Loader<'a> {
         } else {
             let metadata = fs::symlink_metadata(path).map_err(|error| io_error(path, error))?;
             if !metadata.is_file() {
-                return Err(source_error(path, "expected a regular font file"));
+                return Err(source_error(path, "expected a regular file, not a symlink"));
             }
         }
         self.begin_source()?;
@@ -462,29 +504,38 @@ impl<'a> Loader<'a> {
             Stage::Admission,
             &mut bytes,
         )?;
-        let data = self.bytes(bytes, FaceProvenance::File(path.to_owned()))?;
+        let hash = self.bytes(bytes, FaceProvenance::File(path.to_owned()))?;
         let key = fs::canonicalize(path).map_err(|error| io_error(path, error))?;
         if self.aliases.get(path).is_some_and(|first| first != &key)
             || self
-                .files
+                .file_digests
                 .get(&key)
-                .is_some_and(|first| first.content_digest() != data.content_digest())
+                .is_some_and(|first| first != &hash)
         {
             return Err(source_changed(path, "explicit font changed between reads"));
         }
         self.aliases.insert(path.to_owned(), key.clone());
-        self.files.insert(key, data);
+        self.file_digests.insert(key.clone(), hash);
+        if self.reuse_paths
+            && let Some(data) = self.blobs.get(&hash)
+        {
+            self.files.insert(key, data.clone());
+        }
         Ok(())
     }
 
-    fn bytes(&mut self, bytes: Vec<u8>, provenance: FaceProvenance) -> Result<FontData, Error> {
+    fn bytes(
+        &mut self,
+        bytes: Vec<u8>,
+        provenance: FaceProvenance,
+    ) -> Result<ContentDigest, Error> {
         self.control.check(Stage::Admission)?;
         let total = self.stats.input_bytes.saturating_add(bytes.len());
         check_limit(ResourceKind::FontBytes, total, self.limits.max_bytes)?;
         self.stats.input_bytes = total;
         let hash = digest(&bytes, self.control, Stage::Admission)?;
-        if let Some(previous) = self.blobs.get(&hash) {
-            return Ok(previous.clone());
+        if !self.seen.insert(hash) {
+            return Ok(hash);
         }
         let count = face_count(&bytes);
         check_limit(
@@ -506,8 +557,10 @@ impl<'a> Loader<'a> {
             ));
         }
         let initial_count = self.faces.len();
+        let retain_source = self.retain_memory_sources;
+        #[cfg(all(feature = "fs", not(target_family = "wasm")))]
         let retain_source =
-            self.retain_memory_sources || matches!(provenance, FaceProvenance::File(_));
+            retain_source || (self.reuse_paths && matches!(provenance, FaceProvenance::File(_)));
         let data = FontData::new(bytes, hash);
         let mut usable = false;
         for index in 0..count {
@@ -547,9 +600,9 @@ impl<'a> Loader<'a> {
         self.stats.initial_faces = self.faces.len();
         if retain_source || self.faces.len() != initial_count {
             self.stats.initial_resident_bytes += data.as_bytes().len();
-            self.blobs.insert(hash, data.clone());
+            self.blobs.insert(hash, data);
         }
-        Ok(data)
+        Ok(hash)
     }
 
     pub(crate) fn metadata(

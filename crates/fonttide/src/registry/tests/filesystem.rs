@@ -125,19 +125,32 @@ fn repeated_file_is_rejected_if_replaced_between_reads() {
     let directory = TempDir::new();
     let path = directory.path().join("font.ttf");
     fs::write(&path, font("First", 400, &[])).unwrap();
-    let calls = Cell::new(0);
-    let control = CheckpointFn::new(|_| {
-        calls.set(calls.get() + 1);
-        if calls.get() == 15 {
+    let paths = (0..2).map(|index| {
+        if index == 1 {
             fs::write(&path, font("Replacement", 400, &[])).unwrap();
         }
-        Ok(())
+        FontSource::File(path.clone())
     });
-    let result = Catalog::builder()
-        .with_source(FontSource::File(path.clone()))
-        .with_source(FontSource::File(path.clone()))
-        .build(&control);
+    let result = Catalog::builder().build_with_sources(paths, &NoopCheckpoint);
     assert_eq!(result.unwrap_err().kind(), ErrorKind::SourceChanged);
+}
+
+#[test]
+fn unused_explicit_file_is_not_retained_without_snapshot_reuse() {
+    let directory = TempDir::new();
+    let path = directory.path().join("shadowed.ttf");
+    let initial = font("Tide", 400, &[('a', 1)]);
+    let shadowed = font("Tide", 400, &[('b', 1)]);
+    fs::write(&path, &shadowed).unwrap();
+    let resident = initial.len();
+    let catalog = Catalog::builder()
+        .with_source(initial)
+        .with_source(FontSource::File(path))
+        .build(&NoopCheckpoint)
+        .unwrap();
+    assert_eq!(catalog.stats().initial_resident_bytes, resident);
+    assert_eq!(catalog.stats().input_bytes, resident + shadowed.len());
+    assert_eq!(catalog.0.blobs.len(), 1);
 }
 
 #[cfg(unix)]

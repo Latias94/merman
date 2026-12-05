@@ -158,6 +158,7 @@ impl<'a> PlatformCmap<'a> {
         test,
         all(
             feature = "platform-query",
+            not(target_family = "wasm"),
             any(target_os = "linux", target_os = "freebsd")
         )
     ))]

@@ -339,6 +339,7 @@ impl SystemDirectoryWalk<'_> {
 #[cfg(test)]
 #[test]
 fn system_font_walk_stops_before_visiting_the_next_file_at_deadline() {
+    use merman_model::OperationLedgerError;
     use std::sync::{
         Arc,
         atomic::{AtomicBool, Ordering},

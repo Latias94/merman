@@ -2,23 +2,23 @@ use std::path::Path;
 
 use ttf_parser::{RawFace, Tag};
 
-use crate::budget::FontByteBudget;
+use crate::budget::{FontByteBudget, FontLimits, ResourceKind};
 use crate::control::{Checkpoint, Stage};
-use crate::error::Error;
+use crate::error::{Error, io_error};
 use crate::platform::coretext::NativeFace;
-use crate::registry::platform_file::OpenPlatformFont;
-use crate::source::read_bounded_file;
+use crate::registry::platform_file::{OpenPlatformFont, Probe, be_u32};
 
 /// Keeps a verified collection when two copies of its shared outline would cost more.
 pub(super) fn shared_collection(
     candidate: &NativeFace,
     path: &Path,
     budget: FontByteBudget,
-    max_faces: usize,
+    limits: &FontLimits,
+    preflight_bytes: &mut usize,
     control: &dyn Checkpoint,
 ) -> Result<Option<(Vec<u8>, u32)>, Error> {
     control.check(Stage::Load)?;
-    if max_faces < 2
+    if limits.max_faces < 2
         || !path
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("ttc") || ext.eq_ignore_ascii_case("otc"))
@@ -40,21 +40,29 @@ pub(super) fn shared_collection(
         return Ok(None);
     }
 
-    let mut data = Vec::new();
-    read_bounded_file(
-        path,
-        &mut source.file,
-        source.len,
-        budget,
-        control,
-        Stage::Load,
-        &mut data,
-    )?;
+    let size = source.len as usize;
+    let mut probe = Probe::new(&mut source, limits, preflight_bytes);
+    let data = match probe_collection(&mut probe, size, limits.max_faces, tag, length) {
+        Ok(Some(data)) => data,
+        Ok(None) | Err(Error::Source { .. }) => return Ok(None),
+        Err(Error::Limit(limit)) if limit.resource == ResourceKind::SystemDiscoveryBytes => {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
     control.check(Stage::Load)?;
+    if source
+        .file
+        .metadata()
+        .map_err(|error| io_error(path, error))?
+        .len()
+        != source.len
+    {
+        return Ok(None);
+    }
     let count = ttf_parser::fonts_in_collection(&data).unwrap_or(0);
     if count < 2
-        || count as usize > max_faces
-        || length <= data.len() / 2
+        || count as usize > limits.max_faces
         || !all_faces_share_outline(&data, count, tag, length, control)?
     {
         return Ok(None);
@@ -62,10 +70,56 @@ pub(super) fn shared_collection(
 
     for index in 0..count {
         if candidate.matches_data(&data, index, control)? {
-            return Ok(Some((data.into_boxed_slice().into_vec(), index)));
+            return Ok(Some((data, index)));
         }
     }
     Ok(None)
+}
+
+fn probe_collection(
+    probe: &mut Probe<'_, '_>,
+    size: usize,
+    max_faces: usize,
+    tag: Tag,
+    length: usize,
+) -> Result<Option<Vec<u8>>, Error> {
+    let mut header = [0; 12];
+    if !probe.contains(0, header.len()) {
+        return Ok(None);
+    }
+    probe.read(0, &mut header)?;
+    if &header[..4] != b"ttcf" {
+        return Ok(None);
+    }
+    let count = be_u32(&header[8..]);
+    let directory_start = 12 + 4 * u64::from(count);
+    if count < 2 || count as usize > max_faces || directory_start > size as u64 {
+        return Ok(None);
+    }
+    let mut first = None;
+    for index in 0..count {
+        let mut offset = [0; 4];
+        probe.read(12 + 4 * u64::from(index), &mut offset)?;
+        let offset = u64::from(be_u32(&offset));
+        if offset < directory_start {
+            return Ok(None);
+        }
+        probe.read(offset, &mut header)?;
+        let Some(directory) = probe.directory_from_header(offset, &header)? else {
+            return Ok(None);
+        };
+        let Some((offset, len)) = directory.entry(&tag.to_bytes()) else {
+            return Ok(None);
+        };
+        if len != length
+            || !probe.contains(offset, len)
+            || first.is_some_and(|first| first != offset)
+        {
+            return Ok(None);
+        }
+        first = Some(offset);
+    }
+    probe.read_vec(0, size).map(Some)
 }
 
 fn all_faces_share_outline(
@@ -96,13 +150,20 @@ mod tests {
 
     use ttf_parser::{Face, RawFace, Tag};
 
-    use crate::budget::{FontByteBudget, ResourceKind};
+    use crate::budget::{FontByteBudget, FontLimits, ResourceKind};
     use crate::control::{NoopCheckpoint, Stage};
     use crate::face::{FaceMetadata, FaceProvenance, FontData, ResolvedFace, digest};
     use crate::platform::coretext::registered_base;
-    use crate::test_font::{collection, sfnt};
+    use crate::test_font::{TempDir, collection, put_u32, sfnt};
+    #[cfg(feature = "system-scan")]
+    use crate::{
+        Catalog, SystemScanner,
+        registry::{CandidateRequest, FontRegistry},
+    };
 
-    use super::{all_faces_share_outline, shared_collection};
+    use super::{
+        OpenPlatformFont, Probe, all_faces_share_outline, probe_collection, shared_collection,
+    };
 
     #[test]
     fn identical_outlines_must_refer_to_the_same_file_range() {
@@ -124,6 +185,53 @@ mod tests {
         data[offset_field..offset_field + 4].copy_from_slice(&(first as u32).to_be_bytes());
         assert!(all_faces_share_outline(&data, 2, tag, 4, &NoopCheckpoint).unwrap());
         assert!(!all_faces_share_outline(&data, 2, tag, 3, &NoopCheckpoint).unwrap());
+    }
+
+    #[test]
+    fn collection_preflight_bounds_whole_reads_and_skips_unshared_ranges() {
+        let directory = TempDir::new();
+        let path = directory.path().join("font.ttc");
+        let tag = Tag::from_bytes(b"glyf");
+        let length = 512;
+        let mut bytes = collection(&[
+            sfnt(&[(*b"glyf", vec![1; length])]),
+            sfnt(&[(*b"glyf", vec![2; length])]),
+        ]);
+        let probe = |bytes: &[u8], limit| {
+            std::fs::write(&path, bytes).unwrap();
+            let mut source = OpenPlatformFont::new(&path, &NoopCheckpoint).unwrap();
+            let mut charged = 0;
+            let limits = FontLimits {
+                max_system_scan_bytes: limit,
+                ..FontLimits::default()
+            };
+            let result = probe_collection(
+                &mut Probe::new(&mut source, &limits, &mut charged),
+                bytes.len(),
+                limits.max_faces,
+                tag,
+                length,
+            );
+            (result, charged)
+        };
+        let (result, directories) = probe(&bytes, usize::MAX);
+        assert!(result.unwrap().is_none());
+        assert_eq!(directories, 12 + 2 * (4 + 12 + 16));
+        let first = u32::from_be_bytes(bytes[40..44].try_into().unwrap());
+        let second = u32::from_be_bytes(bytes[16..20].try_into().unwrap()) as usize;
+        put_u32(&mut bytes, second + 20, first);
+
+        let exact = directories + bytes.len();
+        let (result, charged) = probe(&bytes, exact - 1);
+        let error = result.unwrap_err();
+        assert_eq!(
+            error.resource_limit().unwrap().resource,
+            ResourceKind::SystemDiscoveryBytes
+        );
+        assert_eq!(charged, directories);
+        let (result, charged) = probe(&bytes, exact);
+        assert_eq!(result.unwrap().unwrap(), bytes);
+        assert_eq!(charged, exact);
     }
 
     #[test]
@@ -151,21 +259,138 @@ mod tests {
         let candidate = registered_base(&base, &NoopCheckpoint).unwrap().unwrap();
         let size = base.bytes().len();
         let budget = |maximum| FontByteBudget::new(ResourceKind::ResidentBytes, 0, maximum);
-        let (admitted, index) =
-            shared_collection(&candidate, path, budget(size), 4, &NoopCheckpoint)
-                .unwrap()
-                .unwrap();
+        let limits = FontLimits {
+            max_faces: 4,
+            ..FontLimits::default()
+        };
+        let mut preflight = 0;
+        let (admitted, index) = shared_collection(
+            &candidate,
+            path,
+            budget(size),
+            &limits,
+            &mut preflight,
+            &NoopCheckpoint,
+        )
+        .unwrap()
+        .unwrap();
         assert_eq!(index, base.face_index());
         assert_eq!(admitted, base.bytes());
+        assert!(preflight > size);
         assert!(
-            shared_collection(&candidate, path, budget(size - 1), 4, &NoopCheckpoint)
-                .unwrap()
-                .is_none()
+            shared_collection(
+                &candidate,
+                path,
+                budget(size - 1),
+                &limits,
+                &mut 0,
+                &NoopCheckpoint
+            )
+            .unwrap()
+            .is_none()
         );
         assert!(
-            shared_collection(&candidate, path, budget(size), 3, &NoopCheckpoint)
-                .unwrap()
-                .is_none()
+            shared_collection(
+                &candidate,
+                path,
+                budget(size),
+                &FontLimits {
+                    max_faces: 3,
+                    ..limits
+                },
+                &mut 0,
+                &NoopCheckpoint,
+            )
+            .unwrap()
+            .is_none()
         );
+
+        let directory = TempDir::new();
+        let changed = directory.path().join("changed.ttc");
+        let mut bytes = admitted;
+        let offset = RawFace::parse(&bytes, index)
+            .unwrap()
+            .table(Tag::from_bytes(b"name"))
+            .unwrap()
+            .as_ptr() as usize
+            - bytes.as_ptr() as usize;
+        bytes[offset] ^= 1;
+        std::fs::write(&changed, &bytes).unwrap();
+        let mut discarded = 0;
+        assert!(
+            shared_collection(
+                &candidate,
+                &changed,
+                budget(size),
+                &limits,
+                &mut discarded,
+                &NoopCheckpoint
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert_eq!(discarded, preflight);
+    }
+
+    #[test]
+    #[cfg(feature = "system-scan")]
+    #[ignore = "requires the macOS Hiragino Sans W3 collection"]
+    fn shared_native_collection_and_scan_reuse_the_same_physical_face() {
+        let path = Path::new("/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc");
+        let bytes = std::fs::read(path).unwrap();
+        let source = Catalog::builder()
+            .with_source(bytes.clone())
+            .build(&NoopCheckpoint)
+            .unwrap();
+        let base = source
+            .initial_faces()
+            .iter()
+            .find(|face| face.face_index() == 2)
+            .unwrap();
+        let mut candidate = registered_base(base, &NoopCheckpoint).unwrap().unwrap();
+        let directory = TempDir::new();
+        let copied = directory.path().join("font.ttc");
+        std::fs::write(&copied, &bytes).unwrap();
+        candidate.path = Some(copied.canonicalize().unwrap());
+        let catalog = Catalog::builder()
+            .with_system_scanner(SystemScanner::from_roots([directory.path()]))
+            .build(&NoopCheckpoint)
+            .unwrap();
+        let indexed = catalog
+            .faces()
+            .find(|face| face.face_key() == base.face_key())
+            .unwrap();
+        let registry = FontRegistry::new(catalog.clone());
+        let native = registry
+            .with_state(|state| {
+                let pending = state
+                    .prepare_native(
+                        &catalog,
+                        crate::platform::FontCandidate::Native(candidate),
+                        &CandidateRequest::new(None, false),
+                        false,
+                        &NoopCheckpoint,
+                    )?
+                    .unwrap();
+                Ok(state.publish(pending).selected)
+            })
+            .unwrap();
+        let stats = registry.stats();
+        assert_eq!(native.face.face_key(), indexed.face_key());
+        assert_eq!(stats.snapshot_files, 1);
+        assert_eq!(stats.admitted_faces, 1);
+        assert!(stats.preflight_bytes < bytes.len());
+        assert_eq!(stats.resident_font_bytes, bytes.len());
+        let scanned = registry.admit(indexed, &NoopCheckpoint).unwrap();
+        assert_eq!(scanned.face_key(), native.face.face_key());
+        assert!(matches!(
+            scanned.provenance(),
+            FaceProvenance::SystemScan(_)
+        ));
+        assert!(Arc::ptr_eq(
+            &scanned.data().shared_bytes(),
+            &native.face.data().shared_bytes()
+        ));
+        assert_eq!(registry.stats(), stats);
     }
 }

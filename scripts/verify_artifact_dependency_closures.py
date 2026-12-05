@@ -85,6 +85,7 @@ FONTTIDE_PROFILE_SELECTORS = {
     "rust-fonttide-platform-query": ("platform-query",),
     "rust-fonttide-system-scan": ("system-scan",),
 }
+FONTTIDE_CORE_DEPENDENCIES = frozenset({"sha2", "ttf-parser", "unicase"})
 FONTTIDE_FS = frozenset({"fs"})
 FONTTIDE_SCAN = FONTTIDE_FS | {"system-scan"}
 FONTTIDE_PLATFORM = FONTTIDE_FS | {"cluster-fallback", "platform-query"}
@@ -152,6 +153,7 @@ class DependencyClosure:
         tuple[str, str, str], frozenset[str]
     ]
     proc_macro_packages: frozenset[str]
+    direct_normal_packages: frozenset[str]
 
     @property
     def packages(self) -> frozenset[str]:
@@ -312,7 +314,7 @@ FONTTIDE_CLAIMS = tuple(
     ClosureClaim(
         claim_id=f"{profile_id}-standalone-font-boundary",
         profile_id=profile_id,
-        required_packages=("fonttide", "sha2", "ttf-parser", "unicase"),
+        required_packages=("fonttide", *sorted(FONTTIDE_CORE_DEPENDENCIES)),
         forbidden_packages=("merman", "fontdb", "rustybuzz", *TREE_SITTER_FORBIDDEN_PACKAGES),
         forbidden_package_prefixes=("merman-",),
     )
@@ -1077,8 +1079,8 @@ def parse_cargo_metadata(
     """Enrich Cargo's selected dependency tree with unambiguous metadata identities.
 
     Metadata resolve edges can include inactive optional dependencies referenced by
-    weak feature forwarding. Cargo tree owns dependency and feature selection;
-    metadata supplies full source identities without parsing human source displays.
+    weak feature forwarding. Cargo tree owns closure and feature selection.
+    Metadata supplies source identities and root dependency kinds.
     """
     if isinstance(document, str):
         try:
@@ -1121,6 +1123,18 @@ def parse_cargo_metadata(
     if not isinstance(tree_output, str):
         raise ClosureVerificationError("cargo tree stdout must be text")
 
+    try:
+        root_node = next(node for node in resolve["nodes"] if node["id"] == root_id)
+        direct_normal_packages = frozenset(
+            packages[dependency["pkg"]]["name"]
+            for dependency in root_node["deps"]
+            if any(kind["kind"] is None for kind in dependency["dep_kinds"])
+        )
+    except (KeyError, StopIteration, TypeError) as error:
+        raise ClosureVerificationError(
+            f"cargo metadata lacks resolved direct dependencies for {root_package!r}"
+        ) from error
+
     identity_features: dict[tuple[str, str, str], set[str]] = {}
     proc_macro_packages: set[str] = set()
     for index, line in enumerate(tree_output.splitlines()):
@@ -1160,6 +1174,7 @@ def parse_cargo_metadata(
             for package_id, package_features in sorted(identity_features.items())
         },
         proc_macro_packages=frozenset(proc_macro_packages),
+        direct_normal_packages=direct_normal_packages,
     )
 
 
@@ -1211,8 +1226,14 @@ def check_case(
             optional_packages = FONTTIDE_CLUSTER_PACKAGES | FONTTIDE_PLATFORM_PACKAGES[case.target]
         required.update(optional_packages)
         forbidden.update(FONTTIDE_OPTIONAL_PACKAGES - optional_packages)
-    if profile_id == "rust-fonttide-core" and normal_build and closure.proc_macro_packages:
-        failures.append("forbidden proc-macro packages present: " + ", ".join(sorted(closure.proc_macro_packages)))
+    if profile_id == "rust-fonttide-core":
+        if closure.direct_normal_packages != FONTTIDE_CORE_DEPENDENCIES:
+            failures.append(
+                f"package 'fonttide' must have exactly {sorted(FONTTIDE_CORE_DEPENDENCIES)!r} "
+                f"as direct normal dependencies, found {sorted(closure.direct_normal_packages)!r}"
+            )
+        if normal_build and closure.proc_macro_packages:
+            failures.append("forbidden proc-macro packages present: " + ", ".join(sorted(closure.proc_macro_packages)))
 
     explicit_dagre = not normal_build and "layout-dagre" in recipe_features
     if explicit_dagre:

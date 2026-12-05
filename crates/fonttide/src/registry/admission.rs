@@ -9,16 +9,7 @@ use std::{
 use super::{CandidateRequest, Pending, RegistryStats, State};
 #[cfg(all(
     feature = "platform-query",
-    any(
-        windows,
-        target_os = "linux",
-        target_os = "freebsd",
-        target_os = "macos"
-    )
-))]
-use crate::face::FaceProvenance;
-#[cfg(all(
-    feature = "platform-query",
+    not(target_family = "wasm"),
     any(
         windows,
         target_os = "linux",
@@ -32,11 +23,12 @@ use crate::{
     catalog::{Catalog, cmap_table, face_count},
     control::{Checkpoint, Stage},
     error::{Error, source_changed},
-    face::{ContentDigest, FaceMetadata, FontData, ResolvedFace, digest},
+    face::{ContentDigest, FaceKey, FaceMetadata, FaceProvenance, FontData, ResolvedFace, digest},
     query::MatchSource,
 };
 #[cfg(all(
     feature = "platform-query",
+    not(target_family = "wasm"),
     any(windows, target_os = "linux", target_os = "freebsd")
 ))]
 use crate::{
@@ -45,9 +37,12 @@ use crate::{
     platform::PlatformFace,
     registry::platform_file::{self, OpenPlatformFont},
 };
-#[cfg(all(feature = "platform-query", target_os = "macos"))]
+#[cfg(all(
+    feature = "platform-query",
+    not(target_family = "wasm"),
+    target_os = "macos"
+))]
 use crate::{
-    face::FaceKey,
     platform::coretext::{self, NativeFace},
     query::FontQuery,
     registry::SelectionKey,
@@ -63,18 +58,55 @@ pub(super) struct Sources {
     blobs: HashMap<ContentDigest, FontData>,
     aliases: HashMap<PathBuf, PathBuf>,
     files: HashMap<PathBuf, FileSnapshot>,
-    path_faces: HashMap<(PathBuf, u32), ResolvedFace>,
-    #[cfg(all(feature = "platform-query", target_os = "macos"))]
-    native_faces: HashMap<NativeFace, (Option<PathBuf>, ResolvedFace)>,
-    #[cfg(all(feature = "platform-query", target_os = "macos"))]
+    path_faces: HashMap<(PathBuf, u32), PhysicalFace>,
+    #[cfg(all(
+        feature = "platform-query",
+        not(target_family = "wasm"),
+        target_os = "macos"
+    ))]
+    native_faces: HashMap<(Option<PathBuf>, NativeFace), ResolvedFace>,
+    #[cfg(all(
+        feature = "platform-query",
+        not(target_family = "wasm"),
+        target_os = "macos"
+    ))]
     registered: HashMap<FaceKey, Option<NativeFace>>,
 }
 
 #[derive(Clone)]
 enum FileSnapshot {
     Whole(FontData),
-    #[cfg(all(feature = "platform-query", target_os = "macos"))]
+    #[cfg(all(
+        feature = "platform-query",
+        not(target_family = "wasm"),
+        target_os = "macos"
+    ))]
     Repackaged,
+}
+
+#[derive(Clone)]
+struct PhysicalFace {
+    data: FontData,
+    index: u32,
+    metadata: Arc<FaceMetadata>,
+}
+
+impl PhysicalFace {
+    fn key(&self) -> FaceKey {
+        FaceKey {
+            content_digest: self.data.content_digest(),
+            face_index: self.index,
+        }
+    }
+
+    fn resolve(&self, provenance: FaceProvenance) -> ResolvedFace {
+        ResolvedFace::new(
+            self.data.clone(),
+            self.index,
+            Arc::clone(&self.metadata),
+            provenance,
+        )
+    }
 }
 
 #[derive(Default)]
@@ -82,19 +114,26 @@ pub(super) struct Admission {
     alias: Option<(PathBuf, PathBuf)>,
     new_file: Option<(PathBuf, FileSnapshot)>,
     new_blob: Option<FontData>,
-    physical: Option<ResolvedFace>,
-    #[cfg(any(
-        all(feature = "system-scan", not(target_family = "wasm")),
-        all(
-            feature = "platform-query",
-            any(windows, target_os = "linux", target_os = "freebsd")
-        )
-    ))]
+    physical: Option<PhysicalFace>,
     physical_path: Option<(PathBuf, u32)>,
-    #[cfg(all(feature = "platform-query", target_os = "macos"))]
-    native: Option<(NativeFace, Option<PathBuf>, ResolvedFace)>,
-    #[cfg(all(feature = "platform-query", target_os = "macos"))]
+    #[cfg(all(
+        feature = "platform-query",
+        not(target_family = "wasm"),
+        target_os = "macos"
+    ))]
+    native: Option<((Option<PathBuf>, NativeFace), ResolvedFace)>,
+    #[cfg(all(
+        feature = "platform-query",
+        not(target_family = "wasm"),
+        target_os = "macos"
+    ))]
     anonymous: bool,
+    #[cfg(all(
+        feature = "platform-query",
+        not(target_family = "wasm"),
+        target_os = "macos"
+    ))]
+    retained_probe_bytes: usize,
     charged_bytes: usize,
     cmap_bytes: usize,
     metadata_bytes: usize,
@@ -105,11 +144,16 @@ impl Sources {
         if let Some((alias, source)) = admission.alias {
             self.aliases.insert(alias, source);
         }
-        if let Some((path, snapshot)) = admission.new_file {
-            self.files.insert(path, snapshot);
+        if let Some((path, snapshot)) = admission.new_file
+            && self.files.insert(path, snapshot).is_none()
+        {
             stats.snapshot_files += 1;
         }
-        #[cfg(all(feature = "platform-query", target_os = "macos"))]
+        #[cfg(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            target_os = "macos"
+        ))]
         if admission.anonymous {
             stats.snapshot_files += 1;
         }
@@ -118,35 +162,50 @@ impl Sources {
             self.blobs.insert(data.content_digest(), data);
         }
         if let Some(face) = admission.physical {
-            #[cfg(any(
-                all(feature = "system-scan", not(target_family = "wasm")),
-                all(
-                    feature = "platform-query",
-                    any(windows, target_os = "linux", target_os = "freebsd")
-                )
-            ))]
             if let Some(key) = admission.physical_path {
                 self.path_faces.insert(key, face);
             }
-            #[cfg(all(
-                feature = "platform-query",
-                target_os = "macos",
-                not(feature = "system-scan")
-            ))]
-            let _ = face;
             stats.admitted_faces += 1;
             stats.snapshot_cmap_bytes = admission.cmap_bytes;
             stats.snapshot_metadata_bytes += admission.metadata_bytes;
         }
-        #[cfg(all(feature = "platform-query", target_os = "macos"))]
-        if let Some((origin, key, face)) = admission.native {
-            self.native_faces.insert(origin, (key, face));
+        #[cfg(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            target_os = "macos"
+        ))]
+        if let Some((key, face)) = admission.native {
+            self.native_faces.insert(key, face);
+        }
+        #[cfg(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            target_os = "macos"
+        ))]
+        {
+            stats.preflight_bytes -= admission.retained_probe_bytes;
         }
         stats.resident_font_bytes += admission.charged_bytes;
     }
 
+    fn path_face(
+        &self,
+        path_key: &(PathBuf, u32),
+        expected: FaceKey,
+    ) -> Result<Option<&PhysicalFace>, Error> {
+        let face = self.path_faces.get(path_key);
+        if face.is_some_and(|face| face.key() != expected) {
+            return Err(source_changed(
+                &path_key.0,
+                "admitted face differs from the selected source",
+            ));
+        }
+        Ok(face)
+    }
+
     #[cfg(all(
         feature = "platform-query",
+        not(target_family = "wasm"),
         any(
             windows,
             target_os = "linux",
@@ -194,7 +253,11 @@ fn view_snapshot<'a>(
 ) -> Option<&'a FontData> {
     catalog.0.files.get(key).or_else(|| match files.get(key)? {
         FileSnapshot::Whole(data) => Some(data),
-        #[cfg(all(feature = "platform-query", target_os = "macos"))]
+        #[cfg(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            target_os = "macos"
+        ))]
         FileSnapshot::Repackaged => None,
     })
 }
@@ -231,6 +294,7 @@ impl State {
 
     #[cfg(all(
         feature = "platform-query",
+        not(target_family = "wasm"),
         any(
             windows,
             target_os = "linux",
@@ -267,12 +331,17 @@ impl State {
         &self,
         catalog: &Catalog,
         parsed: &ttf_parser::Face<'_>,
-        face: &ResolvedFace,
+        face: PhysicalFace,
         admission: &mut Admission,
         control: &dyn Checkpoint,
     ) -> Result<(), Error> {
-        self.check_face_limit(catalog)?;
         let limits = catalog.limits();
+        check_limit(
+            ResourceKind::CollectionFaces,
+            face_count(face.data.as_bytes()) as usize,
+            limits.max_faces,
+        )?;
+        self.check_face_limit(catalog)?;
         admission.cmap_bytes = checked_cmap_bytes(
             cmap_table(parsed),
             control,
@@ -281,7 +350,7 @@ impl State {
             limits,
         )?;
         admission.metadata_bytes =
-            size_of::<FaceMetadata>().saturating_add(face.metadata().heap_bytes());
+            size_of::<FaceMetadata>().saturating_add(face.metadata.heap_bytes());
         check_limit(
             ResourceKind::MetadataBytes,
             self.stats
@@ -289,7 +358,7 @@ impl State {
                 .saturating_add(admission.metadata_bytes),
             limits.max_metadata_bytes,
         )?;
-        admission.physical = Some(face.clone());
+        admission.physical = Some(face);
         Ok(())
     }
 
@@ -306,6 +375,13 @@ impl State {
             .provenance
             .path()
             .expect("scanned faces always have a path");
+        let classification = record.metadata.classification;
+        if request.implicit
+            && (classification == crate::FontClassification::LastResort
+                || (!cfg!(feature = "cluster-fallback") && !classification.allows_implicit_text()))
+        {
+            return Ok(None);
+        }
         if let Some(query) = request.cluster {
             let key = record.key;
             if query
@@ -329,19 +405,27 @@ impl State {
                 .chars()
                 .next()
                 .is_some_and(|ch| record.covers_scalar(ch));
-            if !covered
-                || (request.implicit && !record.metadata.classification.allows_implicit_text())
-            {
+            if !covered {
                 return Ok(None);
             }
         }
         control.check(Stage::Load)?;
         let key = (path.to_owned(), record.key.face_index);
-        if let Some(face) = self.sources.path_faces.get(&key) {
-            let pending =
-                Pending::matched(face.clone(), MatchSource::SystemScan, family_fallback_used);
-            return Ok(if request.supports(face) {
-                pending.eligible(request)
+        let explicit = catalog.0.files.contains_key(path);
+        let (provenance, source) = if explicit {
+            (FaceProvenance::File(path.to_owned()), MatchSource::Explicit)
+        } else {
+            (record.provenance.clone(), MatchSource::SystemScan)
+        };
+        let matched = |face| Pending::matched(face, source, family_fallback_used).eligible(request);
+        let known = self
+            .sources
+            .path_face(&key, record.key)?
+            .map(|face| face.resolve(provenance.clone()))
+            .or_else(|| initial_face(catalog, path, record.key).cloned());
+        if let Some(face) = known {
+            return Ok(if request.supports(&face) {
+                matched(face)
             } else {
                 None
             });
@@ -387,33 +471,30 @@ impl State {
                 "admitted bytes differ from the metadata index",
             ));
         }
-        let index = record.key.face_index;
-        check_limit(
-            ResourceKind::CollectionFaces,
-            face_count(data.as_bytes()) as usize,
-            catalog.limits().max_faces,
-        )?;
-        let face = ResolvedFace::new(
+        let physical = PhysicalFace {
             data,
-            index,
-            Arc::clone(&record.metadata),
-            record.provenance.clone(),
-        );
+            index: record.key.face_index,
+            metadata: Arc::clone(&record.metadata),
+        };
+        let face = physical.resolve(provenance);
         let parsed = face
             .parser_face()
             .ok_or_else(|| source_changed(path, "indexed face is missing in snapshot"))?;
-        if !request.supports_parsed(&face.metadata().classification, || Some(parsed.clone())) {
+        if !request.supports_parsed(&classification, || Some(parsed.clone())) {
             return Ok(None);
         }
-        self.set_new_face(catalog, &parsed, &face, &mut admission, control)?;
+        let Some(mut pending) = matched(face.clone()) else {
+            return Ok(None);
+        };
+        self.set_new_face(catalog, &parsed, physical, &mut admission, control)?;
         admission.physical_path = Some(key);
-        let mut pending = Pending::matched(face, MatchSource::SystemScan, family_fallback_used);
         pending.admission = Some(admission);
-        Ok(pending.eligible(request))
+        Ok(Some(pending))
     }
 
     #[cfg(all(
         feature = "platform-query",
+        not(target_family = "wasm"),
         any(
             windows,
             target_os = "linux",
@@ -443,6 +524,7 @@ impl State {
             }
             #[cfg(all(
                 feature = "platform-query",
+                not(target_family = "wasm"),
                 any(windows, target_os = "linux", target_os = "freebsd")
             ))]
             FontCandidate::File {
@@ -466,6 +548,7 @@ impl State {
 
     #[cfg(all(
         feature = "platform-query",
+        not(target_family = "wasm"),
         any(windows, target_os = "linux", target_os = "freebsd")
     ))]
     fn prepare_platform_file(
@@ -521,7 +604,7 @@ impl State {
         };
         let parsed = ttf_parser::Face::parse(data.as_bytes(), index)
             .map_err(|error| source_changed(path, error))?;
-        let axes = file_axes(expected, &parsed).map_err(|reason| source_changed(path, reason))?;
+        let axes = file_axes(expected, &parsed, path, control)?;
         if preflight.is_some_and(|preflight| preflight != axes) {
             return Err(source_changed(
                 path,
@@ -536,55 +619,73 @@ impl State {
         if !platform_file::matches_fontconfig_coverage(expected, &parsed, request) {
             return Ok(None);
         }
+        let explicit = catalog.0.files.contains_key(&key);
+        let source = if explicit {
+            MatchSource::Explicit
+        } else {
+            MatchSource::Platform
+        };
+        let face_key = FaceKey {
+            content_digest: data.content_digest(),
+            face_index: index,
+        };
         let path_key = (key.clone(), index);
-        let initial = catalog
-            .0
-            .files
-            .contains_key(&key)
-            .then(|| initial_face(catalog, &data, index))
-            .flatten();
-        let face = if let Some(known) = initial.or_else(|| self.sources.path_faces.get(&path_key)) {
+        let mut physical = None;
+        let face = if let Some(known) = initial_face(catalog, &key, face_key) {
             known.clone()
         } else {
-            check_limit(
-                ResourceKind::CollectionFaces,
-                face_count(data.as_bytes()) as usize,
-                catalog.limits().max_faces,
-            )?;
-            self.check_face_limit(catalog)?;
-            let metadata = self.read_metadata(catalog, path, &parsed, control)?;
-            let face = ResolvedFace::new(
-                data.clone(),
-                index,
-                metadata,
+            let provenance = if explicit {
+                FaceProvenance::File(key.clone())
+            } else {
                 FaceProvenance::Platform {
                     service: catalog
                         .platform()
                         .expect("platform candidate has a service")
                         .service(),
                     path: Some(key.clone()),
-                },
-            );
-            self.set_new_face(catalog, &parsed, &face, &mut admission, control)?;
-            admission.physical_path = Some(path_key);
-            face
+                }
+            };
+            if let Some(known) = self.sources.path_face(&path_key, face_key)? {
+                known.resolve(provenance)
+            } else {
+                let new = PhysicalFace {
+                    data: data.clone(),
+                    index,
+                    metadata: self.read_metadata(catalog, path, &parsed, control)?,
+                };
+                let face = new.resolve(provenance);
+                physical = Some(new);
+                face
+            }
         };
         expected.validate(&face, path)?;
-        if !request.supports_parsed(&face.metadata().classification, || Some(parsed)) {
+        if !request.supports_parsed(&face.metadata().classification, || Some(parsed.clone())) {
             return Ok(None);
         }
         let face = face
             .with_instance(&axes, expected.fallback_scale)
             .map_err(|error| source_changed(path, error))?;
-        let mut pending = Pending::matched(face, MatchSource::Platform, family_fallback_used);
+        let Some(mut pending) =
+            Pending::matched(face, source, family_fallback_used).eligible(request)
+        else {
+            return Ok(None);
+        };
+        if let Some(physical) = physical {
+            self.set_new_face(catalog, &parsed, physical, &mut admission, control)?;
+            admission.physical_path = Some(path_key);
+        }
         if path != key {
             admission.alias = Some((path.to_owned(), key));
         }
         pending.admission = Some(admission);
-        Ok(pending.eligible(request))
+        Ok(Some(pending))
     }
 
-    #[cfg(all(feature = "platform-query", target_os = "macos"))]
+    #[cfg(all(
+        feature = "platform-query",
+        not(target_family = "wasm"),
+        target_os = "macos"
+    ))]
     fn prepare_coretext(
         &mut self,
         catalog: &Catalog,
@@ -593,15 +694,27 @@ impl State {
         family_fallback_used: bool,
         control: &dyn Checkpoint,
     ) -> Result<Option<Pending>, Error> {
+        let key = candidate.path.as_ref().map(|path| {
+            self.sources
+                .source_key(catalog, path)
+                .unwrap_or_else(|_| path.clone())
+        });
+        let cache_key = (key, candidate);
+        let (key, candidate) = &cache_key;
         let matched = |face: &ResolvedFace| -> Result<Pending, Error> {
             let face = face
                 .with_instance(&candidate.variations, 1.0)
                 .map_err(|error| source_changed(candidate.diagnostic_path(), error))?;
-            let mut pending = Pending::matched(face, MatchSource::Platform, family_fallback_used);
+            let source = match face.provenance() {
+                FaceProvenance::File(_) | FaceProvenance::Memory => MatchSource::Explicit,
+                _ => MatchSource::Platform,
+            };
+            let mut pending = Pending::matched(face, source, family_fallback_used);
             pending.record.origin = Some(candidate.clone());
             Ok(pending)
         };
-        if let Some((_, face)) = self.sources.native_faces.get(&candidate) {
+        let path = candidate.diagnostic_path();
+        if let Some(face) = self.sources.native_faces.get(&cache_key) {
             return Ok(if request.supports(face) {
                 matched(face)?.eligible(request)
             } else {
@@ -611,18 +724,13 @@ impl State {
         if !candidate.check_eligibility(request.fallback, request.implicit, control)? {
             return Ok(None);
         }
-        let path = candidate.diagnostic_path();
-        let key = candidate.path.as_ref().map(|path| {
-            self.sources
-                .source_key(catalog, path)
-                .unwrap_or_else(|_| path.clone())
-        });
         let limits = catalog.limits();
         let mut admission = Admission::default();
+        let mut physical = None;
         let mut cached = None;
-        for (origin, (source, face)) in &self.sources.native_faces {
+        for ((source, origin), face) in &self.sources.native_faces {
             control.check(Stage::Load)?;
-            if source == &key
+            if source == key
                 && origin.post_script_name == candidate.post_script_name
                 && candidate.matches_data(face.bytes(), face.face_index(), control)?
             {
@@ -633,18 +741,12 @@ impl State {
         let face = if let Some(face) = cached {
             face
         } else {
-            let (data, index) = if let Some(data) = key
+            let (data, index, whole) = if let Some(data) = key
                 .as_ref()
                 .and_then(|key| self.sources.known_data(catalog, key))
             {
-                let count = face_count(data.as_bytes());
-                check_limit(
-                    ResourceKind::CollectionFaces,
-                    count as usize,
-                    limits.max_faces,
-                )?;
                 let mut found = None;
-                for index in 0..count {
+                for index in 0..face_count(data.as_bytes()) {
                     if candidate.matches_data(data.as_bytes(), index, control)? {
                         found = Some(index);
                         break;
@@ -653,20 +755,20 @@ impl State {
                 let index = found.ok_or_else(|| {
                     source_changed(path, "native selection differs from admitted bytes")
                 })?;
-                (data, index)
+                (data, index, true)
             } else {
                 let new_source = key
                     .as_ref()
                     .is_none_or(|key| !self.sources.files.contains_key(key));
                 self.check_file_limit(catalog, new_source)?;
-                self.check_face_limit(catalog)?;
                 let budget = self.resident_budget(catalog);
                 let shared = if let Some(key) = key.as_ref().filter(|_| new_source) {
                     super::shared_collection::shared_collection(
-                        &candidate,
+                        candidate,
                         key,
                         budget,
-                        limits.max_faces,
+                        limits,
+                        &mut self.stats.preflight_bytes,
                         control,
                     )?
                 } else {
@@ -674,7 +776,10 @@ impl State {
                 };
                 let is_collection = shared.is_some();
                 let (bytes, index) = match shared {
-                    Some(collection) => collection,
+                    Some((bytes, index)) => {
+                        admission.retained_probe_bytes = bytes.len();
+                        (bytes, index)
+                    }
                     None => (candidate.snapshot(budget, control)?, 0),
                 };
                 let hash = digest(&bytes, control, Stage::Load)?;
@@ -690,34 +795,52 @@ impl State {
                     };
                     admission.new_file = Some((key.clone(), snapshot));
                 }
-                (data, index)
+                (data, index, is_collection)
             };
-            if let Some(face) = key
+            let face_key = FaceKey {
+                content_digest: data.content_digest(),
+                face_index: index,
+            };
+            let path_key = key
                 .as_ref()
-                .filter(|key| catalog.0.files.contains_key(*key))
-                .and_then(|_| initial_face(catalog, &data, index))
-                .or_else(|| {
-                    key.as_ref()
-                        .and_then(|key| self.sources.path_faces.get(&(key.clone(), index)))
-                        .filter(|face| face.content_digest() == data.content_digest())
-                })
+                .filter(|_| whole)
+                .map(|key| (key.clone(), index));
+            if let Some(face) = path_key
+                .as_ref()
+                .and_then(|(path, _)| initial_face(catalog, path, face_key))
             {
                 face.clone()
             } else {
-                let parsed = ttf_parser::Face::parse(data.as_bytes(), index)
-                    .map_err(|error| source_changed(path, error))?;
-                let metadata = self.read_metadata(catalog, path, &parsed, control)?;
-                let face = ResolvedFace::new(
-                    data.clone(),
-                    index,
-                    metadata,
-                    FaceProvenance::Platform {
+                let provenance = match key
+                    .as_ref()
+                    .filter(|key| catalog.0.files.contains_key(*key))
+                {
+                    Some(explicit) => FaceProvenance::File(explicit.clone()),
+                    None => FaceProvenance::Platform {
                         service: "Core Text",
                         path: key.clone(),
                     },
-                );
-                self.set_new_face(catalog, &parsed, &face, &mut admission, control)?;
-                face
+                };
+                let known = match &path_key {
+                    Some(key) => self.sources.path_face(key, face_key)?,
+                    None => None,
+                };
+                if let Some(known) = known {
+                    known.resolve(provenance)
+                } else {
+                    let parsed = ttf_parser::Face::parse(data.as_bytes(), index)
+                        .map_err(|error| source_changed(path, error))?;
+                    let metadata = self.read_metadata(catalog, path, &parsed, control)?;
+                    let new = PhysicalFace {
+                        data,
+                        index,
+                        metadata,
+                    };
+                    let face = new.resolve(provenance);
+                    physical = Some(new);
+                    admission.physical_path = path_key;
+                    face
+                }
             }
         };
         candidate.validate(&face)?;
@@ -727,6 +850,12 @@ impl State {
         let Some(mut pending) = matched(&face)?.eligible(request) else {
             return Ok(None);
         };
+        if let Some(physical) = physical {
+            let parsed = face
+                .parser_face()
+                .ok_or_else(|| source_changed(path, "selected face is missing in snapshot"))?;
+            self.set_new_face(catalog, &parsed, physical, &mut admission, control)?;
+        }
         if let Some((alias, canonical)) = candidate
             .path
             .as_ref()
@@ -738,13 +867,17 @@ impl State {
         if admission.physical.is_some()
             || self.sources.native_faces.len() < limits.max_faces.saturating_mul(2)
         {
-            admission.native = Some((candidate, key, face));
+            admission.native = Some((cache_key, face));
         }
         pending.admission = Some(admission);
         Ok(Some(pending))
     }
 
-    #[cfg(all(feature = "platform-query", target_os = "macos"))]
+    #[cfg(all(
+        feature = "platform-query",
+        not(target_family = "wasm"),
+        target_os = "macos"
+    ))]
     pub(super) fn native_origin(
         &mut self,
         font: Option<&FontQuery>,
@@ -772,33 +905,67 @@ impl State {
     }
 }
 
-#[cfg(all(
-    feature = "platform-query",
-    any(
-        windows,
-        target_os = "linux",
-        target_os = "freebsd",
-        target_os = "macos"
-    )
-))]
-fn initial_face<'a>(catalog: &'a Catalog, data: &FontData, index: u32) -> Option<&'a ResolvedFace> {
+fn initial_face<'a>(catalog: &'a Catalog, path: &Path, key: FaceKey) -> Option<&'a ResolvedFace> {
+    if catalog.0.files.get(path)?.content_digest() != key.content_digest {
+        return None;
+    }
     catalog
         .initial_faces()
         .iter()
-        .find(|face| face.face_index() == index && face.content_digest() == data.content_digest())
+        .find(|face| face.face_key() == key)
 }
 
 #[cfg(all(
     feature = "platform-query",
+    not(target_family = "wasm"),
     any(windows, target_os = "linux", target_os = "freebsd")
 ))]
 fn file_axes(
     expected: &PlatformFace,
     face: &ttf_parser::Face<'_>,
-) -> Result<Vec<Variation>, &'static str> {
+    path: &Path,
+    control: &dyn Checkpoint,
+) -> Result<Vec<Variation>, Error> {
     let table = expected
         .has_variations()
         .then(|| face.raw_face().table(ttf_parser::Tag::from_bytes(b"fvar")))
         .flatten();
-    platform_file::axes(expected, table)
+    platform_file::axes(expected, table, path, control)
+}
+
+#[cfg(all(
+    test,
+    feature = "platform-query",
+    not(target_family = "wasm"),
+    target_os = "macos"
+))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whole_snapshot_replaces_repackaged_file_without_counting_another_key() {
+        let mut sources = Sources::default();
+        let mut stats = RegistryStats::default();
+        let path = PathBuf::from("font.ttc");
+        sources.commit(
+            Admission {
+                new_file: Some((path.clone(), FileSnapshot::Repackaged)),
+                ..Admission::default()
+            },
+            &mut stats,
+        );
+        let data = FontData::new(vec![1, 2, 3], [42; 32]);
+        sources.commit(
+            Admission {
+                new_file: Some((path.clone(), FileSnapshot::Whole(data.clone()))),
+                ..Admission::default()
+            },
+            &mut stats,
+        );
+        assert_eq!(stats.snapshot_files, 1);
+        assert!(matches!(
+            sources.files.get(&path),
+            Some(FileSnapshot::Whole(stored)) if stored.content_digest() == data.content_digest()
+        ));
+    }
 }

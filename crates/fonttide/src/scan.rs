@@ -222,7 +222,14 @@ fn standard_roots() -> Vec<PathBuf> {
         }
         roots
     }
-    #[cfg(all(unix, not(target_os = "macos"), not(target_family = "wasm")))]
+    #[cfg(target_os = "android")]
+    {
+        vec![PathBuf::from("/system/fonts")]
+    }
+    #[cfg(all(
+        unix,
+        not(any(target_os = "macos", target_os = "android", target_family = "wasm"))
+    ))]
     {
         // Custom fontconfig search paths are not interpreted; use explicit font directories.
         let mut roots = vec![
@@ -243,4 +250,13 @@ fn standard_roots() -> Vec<PathBuf> {
     {
         Vec::new()
     }
+}
+
+#[cfg(all(test, target_os = "android"))]
+#[test]
+fn android_scans_the_system_font_directory() {
+    assert_eq!(
+        SystemScanner::standard_roots().roots(),
+        [PathBuf::from("/system/fonts")]
+    );
 }

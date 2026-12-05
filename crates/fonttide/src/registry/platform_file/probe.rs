@@ -2,17 +2,21 @@
 
 #[cfg(windows)]
 use sha2::{Digest, Sha256};
-use std::io::{Read, Seek, SeekFrom};
+use std::io::Seek;
+use std::path::Path;
 #[cfg(windows)]
-use std::{os::windows::fs::MetadataExt, path::Path};
+use std::{
+    io::{Read, SeekFrom},
+    os::windows::fs::MetadataExt,
+};
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 use ttf_parser::Tag;
 use ttf_parser::{Face, RawFaceTables, fvar};
 
-use super::OpenPlatformFont;
+use super::{Directory, OpenPlatformFont, Probe, be_u16, be_u32};
 use crate::{
-    budget::{FontLimits, ResourceKind, check_limit, checked_cmap_bytes},
-    control::Stage,
+    budget::{FontLimits, ResourceKind, check_limit},
+    control::{Checkpoint, Stage},
     coverage::cluster,
     error::{Error, io_error, source_changed, source_error},
     face::Variation,
@@ -43,7 +47,7 @@ impl OpenPlatformFont<'_> {
             {
                 return Err(source_changed(
                     self.path,
-                    "font file metadata changed after DirectWrite lookup; retry the operation",
+                    "font file metadata changed after DirectWrite lookup",
                 ));
             }
         }
@@ -60,11 +64,7 @@ impl OpenPlatformFont<'_> {
     ) -> Result<Option<Vec<Variation>>, Error> {
         #[cfg(windows)]
         self.validate_dwrite_file_identity(expected)?;
-        let mut probe = Probe {
-            source: self,
-            limits,
-            scan_bytes,
-        };
+        let mut probe = Probe::new(self, limits, scan_bytes);
         let Some(directory) = probe.directory(index)? else {
             return Ok(None);
         };
@@ -96,11 +96,10 @@ impl OpenPlatformFont<'_> {
         };
         // A named bitmap or unsupported format can fall through to the next family.
         // Actual bounds errors after discovery are reported separately as source errors.
-        let Some(cmap) = probe.table(&directory, b"cmap", limits.max_system_cmap_table_bytes)?
-        else {
+        let Some((offset, len)) = directory.entry(b"cmap") else {
             return Ok(None);
         };
-        checked_cmap_bytes(&cmap, probe.source.control, Stage::Load, 0, limits)?;
+        let cmap = probe.read_vec(offset, len)?;
         let glyph_count = headers.number_of_glyphs();
         if !required_variation_matches(expected, Some(&cmap), glyph_count, request.fallback) {
             return Ok(None);
@@ -189,9 +188,13 @@ impl OpenPlatformFont<'_> {
         } else {
             None
         };
-        axes(expected, fvar.as_deref())
-            .map(Some)
-            .map_err(|reason| source_changed(probe.source.path, reason))
+        axes(
+            expected,
+            fvar.as_deref(),
+            probe.source.path,
+            probe.source.control,
+        )
+        .map(Some)
     }
 }
 
@@ -219,7 +222,7 @@ pub(in crate::registry) fn validate_dwrite_metrics(
 fn dwrite_metrics_changed(path: &Path) -> Error {
     source_changed(
         path,
-        "font horizontal metrics changed after DirectWrite lookup; retry the operation",
+        "font horizontal metrics changed after DirectWrite lookup",
     )
 }
 
@@ -278,88 +281,7 @@ fn required_variation_matches(
     true
 }
 
-struct Probe<'a, 'file> {
-    source: &'a mut OpenPlatformFont<'file>,
-    limits: &'a FontLimits,
-    scan_bytes: &'a mut usize,
-}
-
-struct Directory(Vec<u8>);
-
-impl Directory {
-    fn entry(&self, tag: &[u8; 4]) -> Option<(u64, usize)> {
-        self.0
-            .as_chunks::<16>()
-            .0
-            .iter()
-            .find(|entry| &entry[..4] == tag)
-            .map(|entry| {
-                (
-                    u64::from(be_u32(&entry[8..12])),
-                    be_u32(&entry[12..16]) as usize,
-                )
-            })
-    }
-}
-
 impl Probe<'_, '_> {
-    fn contains(&self, offset: u64, len: usize) -> bool {
-        self.source
-            .len
-            .checked_sub(offset)
-            .is_some_and(|remaining| remaining >= len as u64)
-    }
-
-    fn check_range(&self, offset: u64, len: usize) -> Result<(), Error> {
-        if !self.contains(offset, len) {
-            return Err(source_error(
-                self.source.path,
-                "font table extends beyond the source",
-            ));
-        }
-        Ok(())
-    }
-
-    fn reserve_read(&mut self, offset: u64, len: usize) -> Result<(), Error> {
-        self.source.control.check(Stage::Load)?;
-        self.check_range(offset, len)?;
-        let total = self.scan_bytes.saturating_add(len);
-        check_limit(
-            ResourceKind::SystemDiscoveryBytes,
-            total,
-            self.limits.max_system_scan_bytes,
-        )?;
-        *self.scan_bytes = total;
-        Ok(())
-    }
-
-    fn read(&mut self, offset: u64, data: &mut [u8]) -> Result<(), Error> {
-        self.reserve_read(offset, data.len())?;
-        self.read_reserved(offset, data)
-    }
-
-    fn read_vec(&mut self, offset: u64, len: usize) -> Result<Vec<u8>, Error> {
-        self.reserve_read(offset, len)?;
-        let mut data = vec![0; len];
-        self.read_reserved(offset, &mut data)?;
-        Ok(data)
-    }
-
-    fn read_reserved(&mut self, offset: u64, data: &mut [u8]) -> Result<(), Error> {
-        self.source
-            .file
-            .seek(SeekFrom::Start(offset))
-            .map_err(|error| io_error(self.source.path, error))?;
-        for chunk in data.chunks_mut(64 * 1024) {
-            self.source.control.check(Stage::Load)?;
-            self.source
-                .file
-                .read_exact(chunk)
-                .map_err(|error| io_error(self.source.path, error))?;
-        }
-        Ok(())
-    }
-
     #[cfg(windows)]
     fn hash_table(&mut self, offset: u64, len: usize, digest: &mut Sha256) -> Result<(), Error> {
         self.reserve_read(offset, len)?;
@@ -387,20 +309,28 @@ impl Probe<'_, '_> {
         self.read(0, &mut header)?;
         let offset = if &header[..4] == b"ttcf" {
             let count = be_u32(&header[8..]);
-            check_limit(
-                ResourceKind::CollectionFaces,
-                count as usize,
-                self.limits.max_faces,
-            )?;
             if index >= count {
                 return Err(source_error(
                     self.source.path,
                     "selected collection face is missing",
                 ));
             }
+            let directory_start = 12 + 4 * u64::from(count);
+            if directory_start > self.source.len {
+                return Err(source_error(
+                    self.source.path,
+                    "invalid collection offset table",
+                ));
+            }
             let mut offset = [0; 4];
             self.read(12 + 4 * u64::from(index), &mut offset)?;
             let offset = u64::from(be_u32(&offset));
+            if offset < directory_start {
+                return Err(source_error(
+                    self.source.path,
+                    "invalid collection face offset",
+                ));
+            }
             self.read(offset, &mut header)?;
             offset
         } else if index == 0 {
@@ -411,13 +341,7 @@ impl Probe<'_, '_> {
                 "selected collection face is missing",
             ));
         };
-        if !matches!(&header[..4], b"\0\x01\0\0" | b"OTTO" | b"true") {
-            return Ok(None);
-        }
-        let entries = usize::from(be_u16(&header[4..6]));
-        self.read_vec(offset + 12, entries * 16)
-            .map(Directory)
-            .map(Some)
+        self.directory_from_header(offset, &header)
     }
 
     fn prefix(
@@ -457,11 +381,6 @@ impl Probe<'_, '_> {
         if header[..2] != [0, 0] || 4 + count * 8 > len {
             return Ok(false);
         }
-        check_limit(
-            ResourceKind::SystemCmapSubtables,
-            count,
-            self.limits.max_system_cmap_subtables,
-        )?;
         let records = self.read_vec(offset + 4, count * 8)?;
         let mut selected = None;
         for record in records.as_chunks::<8>().0.iter().rev() {
@@ -607,19 +526,7 @@ impl Probe<'_, '_> {
         let Some((offset, len)) = directory.entry(tag) else {
             return Ok(None);
         };
-        let resource = if tag == b"cmap" {
-            ResourceKind::SystemCmapTableBytes
-        } else {
-            ResourceKind::SystemTableBytes
-        };
-        check_limit(resource, len, max)?;
-        if tag == b"cmap" {
-            check_limit(
-                ResourceKind::SystemCmapBytes,
-                len,
-                self.limits.max_system_cmap_bytes,
-            )?;
-        }
+        check_limit(ResourceKind::SystemTableBytes, len, max)?;
         self.read_vec(offset, len).map(Some)
     }
 }
@@ -640,12 +547,17 @@ fn be_u24(bytes: &[u8]) -> u32 {
 pub(in crate::registry) fn axes(
     expected: &platform::PlatformFace,
     table: Option<&[u8]>,
-) -> Result<Vec<Variation>, &'static str> {
+    path: &Path,
+    control: &dyn Checkpoint,
+) -> Result<Vec<Variation>, Error> {
+    let changed = |reason| source_changed(path, reason);
     #[cfg(windows)]
     if let Some(digest) = expected.fvar_digest
         && table.is_none_or(|data| <[u8; 32]>::from(Sha256::digest(data)) != digest)
     {
-        return Err("font no longer has the variation axes selected by the platform");
+        return Err(changed(
+            "font no longer has the variation axes selected by the platform",
+        ));
     }
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     let named = expected.named_instance;
@@ -656,9 +568,11 @@ pub(in crate::registry) fn axes(
     }
     let Some((data, table)) = table.and_then(|data| Some((data, fvar::Table::parse(data)?))) else {
         return if named.is_some() {
-            Err("font has no valid named instance")
+            Err(changed("font has no valid named instance"))
         } else if cfg!(windows) {
-            Err("font no longer has the variation axes selected by the platform")
+            Err(changed(
+                "font no longer has the variation axes selected by the platform",
+            ))
         } else {
             // Fontconfig render rules can supply axis hints for a static face.
             Ok(Vec::new())
@@ -667,32 +581,50 @@ pub(in crate::registry) fn axes(
     let coordinates = match named {
         Some(index) => Some(
             instance_coordinates(data, index, table.axes.len())
-                .ok_or("selected named instance is missing")?,
+                .ok_or_else(|| changed("selected named instance is missing"))?,
         ),
         None => None,
     };
-    if table.axes.len() > 256 {
-        return Err("font has more than 256 variation axes");
+    let axes = selected_axes(table, &expected.variations, coordinates, path, control)?;
+    if cfg!(windows) && axes != expected.variations {
+        return Err(changed(
+            "font no longer has the variation axes selected by the platform",
+        ));
     }
+    Ok(axes)
+}
+
+fn selected_axes(
+    table: fvar::Table<'_>,
+    overrides: &[Variation],
+    coordinates: Option<&[u8]>,
+    path: &Path,
+    control: &dyn Checkpoint,
+) -> Result<Vec<Variation>, Error> {
     let mut axes = Vec::new();
     for (index, axis) in table.axes.into_iter().enumerate() {
+        if index % 64 == 0 {
+            control.check(Stage::Load)?;
+        }
         let tag = axis.tag.to_bytes();
-        let value = expected
-            .variations
+        let value = overrides
             .iter()
             .rev()
             .find(|value| value.tag == tag && value.value.is_finite())
             .map(|value| value.value)
             .or_else(|| coordinates.map(|data| fixed(&data[index * 4..][..4])));
         if let Some(value) = value {
+            if axes.len() == 256 {
+                return Err(source_changed(
+                    path,
+                    "font instance has more than 256 coordinates",
+                ));
+            }
             let value = value.clamp(axis.min_value, axis.max_value);
             axes.push(Variation::new(tag, value + 0.0));
         }
     }
     axes.sort_by_key(|axis| axis.tag);
-    if cfg!(windows) && axes != expected.variations {
-        return Err("font no longer has the variation axes selected by the platform");
-    }
     Ok(axes)
 }
 
@@ -716,14 +648,71 @@ fn instance_coordinates(data: &[u8], index: u16, axis_count: u16) -> Option<&[u8
     data.get(offset..offset.checked_add(coords_size)?)
 }
 
-fn be_u16(bytes: &[u8]) -> u16 {
-    u16::from_be_bytes(bytes.try_into().expect("two-byte SFNT field"))
-}
-
-fn be_u32(bytes: &[u8]) -> u32 {
-    u32::from_be_bytes(bytes.try_into().expect("four-byte SFNT field"))
-}
-
 fn fixed(bytes: &[u8]) -> f32 {
     i32::from_be_bytes(bytes.try_into().expect("four-byte SFNT coordinate")) as f32 / 65536.0
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "freebsd")))]
+mod tests {
+    use std::{cell::Cell, path::Path};
+
+    use super::{Variation, fvar, selected_axes};
+    use crate::{Abort, CheckpointFn, ErrorKind, NoopCheckpoint, Stage};
+
+    #[test]
+    fn axis_limit_applies_only_to_coordinates_returned() {
+        let count = 257_u16;
+        let mut table = vec![0, 1, 0, 0, 0, 16, 0, 2];
+        table.extend(count.to_be_bytes());
+        table.extend([0, 20, 0, 0, 0, 0]);
+        for index in 0..count {
+            table.extend([
+                b'a',
+                b'x',
+                b'a' + (index / 26) as u8,
+                b'a' + (index % 26) as u8,
+            ]);
+            table.extend([0; 8]);
+            table.extend(0x0001_0000_i32.to_be_bytes());
+            table.extend([0, 0, 1, 0]);
+        }
+        let path = Path::new("many-axes.ttf");
+        let selected = [Variation::new(*b"axjw", 0.5)];
+        let axes = |control: &dyn crate::Checkpoint| {
+            selected_axes(
+                fvar::Table::parse(&table).unwrap(),
+                &selected,
+                None,
+                path,
+                control,
+            )
+        };
+        assert_eq!(axes(&NoopCheckpoint).unwrap(), selected);
+        let all_coordinates = vec![0; usize::from(count) * 4];
+        assert_eq!(
+            selected_axes(
+                fvar::Table::parse(&table).unwrap(),
+                &selected,
+                Some(&all_coordinates),
+                path,
+                &NoopCheckpoint,
+            )
+            .unwrap_err()
+            .kind(),
+            ErrorKind::SourceChanged
+        );
+        let checkpoints = Cell::new(0);
+        let control = CheckpointFn::new(|stage| {
+            assert_eq!(stage, Stage::Load);
+            checkpoints.set(checkpoints.get() + 1);
+            if checkpoints.get() == 2 {
+                return Err(Abort::DeadlineExceeded);
+            }
+            Ok(())
+        });
+        assert_eq!(
+            axes(&control).unwrap_err().kind(),
+            ErrorKind::DeadlineExceeded
+        );
+    }
 }

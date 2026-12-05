@@ -2194,7 +2194,7 @@ jobs:
         self.assertEqual(dict(re.findall(r"(?m)^      ([a-z-]+): ([a-z]+)$", permissions[1])), {
             "contents": "read", "deployments": "write",
         })
-        self.assertIn("scripts/crates_io_release.py independent-history", preflight)
+        history = step_body(preflight, "scripts/crates_io_release.py independent-history")
         self.assertIn("          - fonttide\n", workflow)
         self.assertIn("fonttide|merman-krilla|merman-krilla-svg|merman-resvg|merman-usvg|roughr-merman)", workflow)
         first_fonttide = "!(needs.validate-inputs.outputs.package == 'fonttide' && needs.validate-inputs.outputs.version == '0.1.0')"
@@ -2218,6 +2218,11 @@ jobs:
         positions = [publish.index(step) for step in steps]
         self.assertEqual(positions, sorted(positions))
         upload = step_body(publish, steps[2])
+        token_env = "\n          GH_TOKEN: ${{ github.token }}\n"
+        token_references = re.findall(r"\$\{\{\s*(?:github\.token|secrets\.GITHUB_TOKEN)\s*\}\}", workflow, re.I)
+        self.assertEqual(len(token_references), 4)
+        self.assertIn(token_env, history)
+        self.assertIn(token_env, upload)
         self.assertIn("SHA256: ${{ needs.preflight.outputs.sha256 }}", upload)
         self.assertIn("RECEIPT_SHA256: ${{ needs.preflight.outputs.receipt_sha256 }}", upload)
         self.assertEqual(workflow.count("CARGO_REGISTRY_TOKEN:"), 1)
@@ -2234,6 +2239,7 @@ jobs:
                     self.assertIn("needs.publish.result == 'skipped'", job)
                     self.assertIn("ref: ${{ needs.preflight.outputs.source_sha }}", job)
                 step = step_body(job, marker)
+                self.assertIn(token_env, step)
                 if job_name == "preflight":
                     self.assertIn("if: ${{ steps.history.outputs.sha256 == '' }}", step)
                 else:

@@ -15,6 +15,7 @@ use crate::face::{
     FontWeight as Weight, ResolvedFace, digest,
 };
 
+use super::variations::MatchingAxes;
 use super::{
     CascadeAttempt, DSIG, HEAD, LOCAL_FONT_OPTIONS, NativeFace, fallback_candidates, named,
     named_candidates, registered_base, registered_base_font, table_matches_snapshot,
@@ -103,9 +104,13 @@ fn native_queries_and_fallback_can_abort_before_entering_core_text() {
         Err(Abort::DeadlineExceeded)
     });
     assert!(matches!(
-        fallback_candidates::<()>("✓".into(), base.metadata(), None, &fallback, &mut |_| {
-            panic!("an aborted cascade must not offer a candidate")
-        }),
+        fallback_candidates::<()>(
+            "✓".into(),
+            Some(base.metadata()),
+            None,
+            &fallback,
+            &mut |_| { panic!("an aborted cascade must not offer a candidate") }
+        ),
         Err(Error::Aborted(Abort::DeadlineExceeded))
     ));
 }
@@ -219,7 +224,7 @@ fn fallback_offers_a_covering_check_mark_face_and_rejects_last_resort() {
         let request = text.into();
         fallback_candidates(
             request,
-            base.metadata(),
+            Some(base.metadata()),
             Some(&native),
             &NoopCheckpoint,
             &mut |face| {
@@ -249,10 +254,10 @@ fn distinct_coretext_handles_can_refer_to_one_physical_face() {
     let small =
         unsafe { CTFont::with_name_and_options(&name, 12.0, ptr::null(), LOCAL_FONT_OPTIONS) };
     let large = unsafe { small.copy_with_attributes(24.0, ptr::null(), None) };
-    let small = NativeFace::from_font(small, None, None, None, Stage::Query)
+    let small = NativeFace::from_font(small, None, MatchingAxes::default(), None, Stage::Query)
         .unwrap()
         .unwrap();
-    let large = NativeFace::from_font(large, None, None, None, Stage::Query)
+    let large = NativeFace::from_font(large, None, MatchingAxes::default(), None, Stage::Query)
         .unwrap()
         .unwrap();
     assert_eq!(small.post_script_name, "ArialMT");

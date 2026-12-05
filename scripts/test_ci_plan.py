@@ -250,16 +250,17 @@ class PlannerTests(unittest.TestCase):
                     for name in LANE_NAMES
                 })
 
-    def test_fonttide_changes_route_to_core_and_host_feature_contracts(self) -> None:
-        for path in ("crates/fonttide/src/platform.rs", "crates/fonttide/Cargo.toml"):
+    def test_fonttide_source_changes_select_cli_and_font_contracts(self) -> None:
+        fixtures = {
+            "crates/fonttide/src/platform.rs": {"cli", "core", "hygiene"},
+            "crates/fonttide/Cargo.toml": {"core", "hygiene", "security"},
+        }
+        for path, owners in fixtures.items():
             with self.subTest(path=path):
                 plan = _validate_plan(plan_changes(
                     parse_name_status_z(f"M\0{path}\0".encode()), base="a" * 40, head="b" * 40,
                 ))
                 self.assertFalse(plan["fallback"])
-                owners = {"core", "hygiene"}
-                if path.endswith("Cargo.toml"):
-                    owners.add("security")
                 self.assertEqual({name for name, selected in plan["owners"].items() if selected}, owners)
                 self.assertEqual(
                     {name for name, selected in plan["lanes"].items() if selected},

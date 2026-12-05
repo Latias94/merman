@@ -993,11 +993,19 @@ def _verify_fonttide_consumer(
 ) -> None:
     """Exercise the standalone API against a packaged or confirmed registry version."""
     toolchain = tomllib.loads((repo_root / "rust-toolchain.toml").read_text(encoding="utf-8"))
+    # Build scripts and the smoke binary inherit Cargo's environment.
+    allowed_environment = (
+        "PATH", "HOME", "CARGO_HOME", "RUSTUP_HOME",
+        "USERPROFILE", "SYSTEMROOT",
+        "TMPDIR", "TMP", "TEMP",
+    )
     environment = {
-        **os.environ,
-        "RUSTUP_TOOLCHAIN": toolchain["toolchain"]["channel"],
-        "CARGO_TARGET_DIR": str(target_directory.resolve()),
+        name: os.environ[name] for name in allowed_environment if name in os.environ
     }
+    environment.update(
+        RUSTUP_TOOLCHAIN=toolchain["toolchain"]["channel"],
+        CARGO_TARGET_DIR=str(target_directory.resolve()),
+    )
     label = archive.name if archive is not None else f"fonttide {version} from crates.io"
     with tempfile.TemporaryDirectory(prefix="fonttide-consumer-") as temporary:
         root = Path(temporary)

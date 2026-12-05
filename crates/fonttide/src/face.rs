@@ -200,7 +200,13 @@ impl FaceMetadata {
         control: &dyn Checkpoint,
         stage: Stage,
     ) -> Result<Option<Self>, Error> {
-        let Some((names, post_script_name)) = crate::names::primary(raw, control, stage)? else {
+        let Some(names) = raw.table(ttf_parser::Tag::from_bytes(b"name")) else {
+            return Ok(None);
+        };
+        let used = metadata_bytes.saturating_add(size_of::<Self>());
+        let Some((families, post_script_name)) =
+            crate::names::primary(names, used, limit, control, stage)?
+        else {
             return Ok(None);
         };
         let os2 = raw.table(ttf_parser::Tag::from_bytes(b"OS/2"));
@@ -210,11 +216,8 @@ impl FaceMetadata {
         if style == FontStyle::Normal && post.is_some_and(|data| data.get(4..8) != Some(&[0; 4])) {
             style = FontStyle::Italic;
         }
-        let metadata = Self {
-            families: names
-                .into_iter()
-                .map(|(record, name)| crate::names::primary_family(record, name))
-                .collect(),
+        Ok(Some(Self {
+            families,
             post_script_name: Some(post_script_name),
             weight: os2.map_or(FontWeight::NORMAL, |table| {
                 FontWeight(table.weight().to_number())
@@ -223,9 +226,7 @@ impl FaceMetadata {
             style,
             monospaced: post.is_some_and(|data| data.get(12..16) != Some(&[0; 4])),
             classification: parsed.map(coverage::classify).unwrap_or_default(),
-        };
-        metadata.check_size(metadata_bytes, limit)?;
-        Ok(Some(metadata))
+        }))
     }
 
     fn check_size(&self, used: usize, limit: usize) -> Result<(), Error> {
@@ -271,7 +272,7 @@ pub struct FontData {
 impl FontData {
     pub(crate) fn new(bytes: Vec<u8>, digest: ContentDigest) -> Self {
         Self {
-            bytes: Arc::new(bytes),
+            bytes: Arc::new(bytes.into_boxed_slice().into_vec()),
             digest,
         }
     }
@@ -503,5 +504,24 @@ impl ResolvedFace {
 
     pub(crate) fn parser_face(&self) -> Option<ttf_parser::Face<'_>> {
         ttf_parser::Face::parse(self.bytes(), self.face_index()).ok()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::FontData;
+
+    #[test]
+    fn font_data_drops_spare_capacity_and_shares_the_bytes() {
+        let mut bytes = Vec::with_capacity(4096);
+        bytes.extend_from_slice(b"font payload");
+        let data = FontData::new(bytes, [42; 32]);
+        let shared: Arc<Vec<u8>> = data.shared_bytes();
+        assert_eq!(shared.as_slice(), b"font payload");
+        assert_eq!(shared.capacity(), shared.len());
+        assert!(Arc::ptr_eq(&shared, &data.clone().shared_bytes()));
+        assert_eq!(data.content_digest(), [42; 32]);
     }
 }

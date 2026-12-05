@@ -1,19 +1,21 @@
 //! Operation-local lazy admission and atomic selection snapshots.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex};
 
 use crate::budget::{ResourceKind, check_limit};
 use crate::catalog::{Catalog, CatalogFace};
 use crate::control::{Checkpoint, NoopCheckpoint, Stage};
 use crate::error::Error;
-use crate::face::{InstanceKey, ResolvedFace};
+use crate::face::{FaceKey, InstanceKey, ResolvedFace};
 use crate::query::{
     ClusterQuery, FamilyName, FontMatch, FontQuery, MatchSource, TextDirection, choose_family,
+    ranked_style, visit_family,
 };
 
 #[cfg(all(
     feature = "platform-query",
+    not(target_family = "wasm"),
     any(
         windows,
         target_os = "linux",
@@ -29,6 +31,7 @@ use crate::platform::{FontCandidate, coretext};
     all(feature = "system-scan", not(target_family = "wasm")),
     all(
         feature = "platform-query",
+        not(target_family = "wasm"),
         any(
             windows,
             target_os = "linux",
@@ -40,6 +43,7 @@ use crate::platform::{FontCandidate, coretext};
 mod admission;
 #[cfg(all(
     feature = "platform-query",
+    not(target_family = "wasm"),
     any(
         windows,
         target_os = "linux",
@@ -71,15 +75,40 @@ pub struct RegistryStats {
     pub cached_miss_bytes: usize,
 }
 
+/// Adapts native selection to a host's explicit database and pin accounting.
+/// Use the same policy for every selection in an operation and its snapshot forks.
+pub trait HostSelectionPolicy {
+    /// Returns a position in [`Catalog::initial_faces`].
+    fn explicit_face(&self, family: &FamilyName, query: &FontQuery) -> Option<usize>;
+
+    fn selection_bytes(
+        &self,
+        charge: SelectionCharge<'_>,
+        control: &dyn Checkpoint,
+    ) -> Result<usize, Error>;
+}
+
+/// The data added by a successful selection record, before the pin is published.
+pub struct SelectionCharge<'a> {
+    pub selected: &'a FontMatch,
+    pub new_font: Option<&'a FontQuery>,
+    pub new_face: bool,
+    pub fallback_bytes: usize,
+    pub excluded_instances: usize,
+    pub native_origin_bytes: usize,
+}
+
 /// An operation-local resolver. Cold selection, admission, and pinning are serialized.
 ///
-/// Checkpoints may collect host accounting and return typed errors. They must
-/// not call back into the same registry, which can be locked at a checkpoint.
+/// Checkpoints can read the last published counters. They must not start another
+/// selection, admission, or snapshot fork on the same registry.
 pub struct FontRegistry {
     catalog: Catalog,
-    state: Mutex<State>,
+    operation: Mutex<()>,
+    state: Mutex<PublishedState>,
     #[cfg(all(
         feature = "platform-query",
+        not(target_family = "wasm"),
         any(
             windows,
             target_os = "linux",
@@ -90,16 +119,18 @@ pub struct FontRegistry {
     platform: Option<PlatformCatalog>,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 struct State {
     stats: RegistryStats,
     selections: HashMap<SelectionKey, SelectionRecord>,
     misses: HashSet<SelectionKey>,
     authored_stacks: HashSet<Arc<FontQuery>>,
+    charged_faces: HashSet<(FaceKey, bool)>,
     #[cfg(any(
         all(feature = "system-scan", not(target_family = "wasm")),
         all(
             feature = "platform-query",
+            not(target_family = "wasm"),
             any(
                 windows,
                 target_os = "linux",
@@ -111,11 +142,64 @@ struct State {
     sources: admission::Sources,
 }
 
+struct PublishedState {
+    stats: RegistryStats,
+    state: State,
+}
+
+impl PublishedState {
+    fn new(state: State) -> Mutex<Self> {
+        Mutex::new(Self {
+            stats: state.stats,
+            state,
+        })
+    }
+}
+
+struct ActiveState<'a> {
+    published: &'a Mutex<PublishedState>,
+    state: State,
+}
+
+impl Drop for ActiveState<'_> {
+    fn drop(&mut self) {
+        let mut published = self
+            .published
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        published.stats = self.state.stats;
+        published.state = std::mem::take(&mut self.state);
+    }
+}
+
 #[derive(Clone)]
 struct SelectionRecord {
     selected: FontMatch,
     #[cfg(all(feature = "platform-query", target_os = "macos"))]
     origin: Option<coretext::NativeFace>,
+}
+
+impl SelectionRecord {
+    fn native_origin_bytes(&self) -> usize {
+        #[cfg(all(feature = "platform-query", target_os = "macos"))]
+        if let Some(origin) = &self.origin {
+            return origin
+                .diagnostic_path()
+                .as_os_str()
+                .len()
+                .saturating_add(origin.family.len())
+                .saturating_add(origin.post_script_name.len())
+                .saturating_add(std::mem::size_of_val(origin.variations.as_slice()));
+        }
+        0
+    }
+
+    fn native_origin_size() -> usize {
+        #[cfg(all(feature = "platform-query", target_os = "macos"))]
+        return size_of::<Option<coretext::NativeFace>>();
+        #[cfg(not(all(feature = "platform-query", target_os = "macos")))]
+        0
+    }
 }
 
 struct Pending {
@@ -124,6 +208,7 @@ struct Pending {
         all(feature = "system-scan", not(target_family = "wasm")),
         all(
             feature = "platform-query",
+            not(target_family = "wasm"),
             any(
                 windows,
                 target_os = "linux",
@@ -151,6 +236,7 @@ impl Pending {
                 all(feature = "system-scan", not(target_family = "wasm")),
                 all(
                     feature = "platform-query",
+                    not(target_family = "wasm"),
                     any(
                         windows,
                         target_os = "linux",
@@ -241,6 +327,7 @@ impl FontRegistry {
         Self {
             #[cfg(all(
                 feature = "platform-query",
+                not(target_family = "wasm"),
                 any(
                     windows,
                     target_os = "linux",
@@ -248,9 +335,10 @@ impl FontRegistry {
                     target_os = "macos"
                 )
             ))]
-            platform: catalog.platform().map(PlatformCatalog::for_operation),
+            platform: catalog.platform().cloned(),
             catalog,
-            state: Mutex::new(State {
+            operation: Mutex::new(()),
+            state: PublishedState::new(State {
                 stats: RegistryStats {
                     input_files: stats.input_files,
                     input_bytes: stats.input_bytes,
@@ -259,22 +347,7 @@ impl FontRegistry {
                     unique_resident_font_bytes: stats.initial_resident_bytes,
                     ..RegistryStats::default()
                 },
-                selections: HashMap::new(),
-                misses: HashSet::new(),
-                authored_stacks: HashSet::new(),
-                #[cfg(any(
-                    all(feature = "system-scan", not(target_family = "wasm")),
-                    all(
-                        feature = "platform-query",
-                        any(
-                            windows,
-                            target_os = "linux",
-                            target_os = "freebsd",
-                            target_os = "macos"
-                        )
-                    )
-                ))]
-                sources: admission::Sources::default(),
+                ..State::default()
             }),
         }
     }
@@ -300,7 +373,22 @@ impl FontRegistry {
 
     /// Starts an independent operation with the same catalog and no lazy admissions.
     pub fn for_operation(&self) -> Self {
-        Self::new(self.catalog.clone())
+        let registry = Self::new(self.catalog.clone());
+        #[cfg(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            any(
+                windows,
+                target_os = "linux",
+                target_os = "freebsd",
+                target_os = "macos"
+            )
+        ))]
+        let registry = Self {
+            platform: self.platform.as_ref().map(PlatformCatalog::for_operation),
+            ..registry
+        };
+        registry
     }
 
     /// Copies this operation's admissions and selections, sharing their immutable bytes.
@@ -312,21 +400,24 @@ impl FontRegistry {
     /// Checks the active host policy under the same gate as selection and admission.
     pub fn fork_snapshot_with(&self, control: &dyn Checkpoint) -> Result<Self, Error> {
         control.check(Stage::Load)?;
-        let state = self.lock()?;
-        control.check(Stage::Load)?;
-        Ok(Self {
-            catalog: self.catalog.clone(),
-            state: Mutex::new(state.clone()),
-            #[cfg(all(
-                feature = "platform-query",
-                any(
-                    windows,
-                    target_os = "linux",
-                    target_os = "freebsd",
-                    target_os = "macos"
-                )
-            ))]
-            platform: self.platform.clone(),
+        self.with_state(|state| {
+            control.check(Stage::Load)?;
+            Ok(Self {
+                catalog: self.catalog.clone(),
+                operation: Mutex::new(()),
+                state: PublishedState::new(state.clone()),
+                #[cfg(all(
+                    feature = "platform-query",
+                    not(target_family = "wasm"),
+                    any(
+                        windows,
+                        target_os = "linux",
+                        target_os = "freebsd",
+                        target_os = "macos"
+                    )
+                ))]
+                platform: self.platform.clone(),
+            })
         })
     }
 
@@ -336,13 +427,34 @@ impl FontRegistry {
         query: &FontQuery,
         control: &dyn Checkpoint,
     ) -> Result<Option<FontMatch>, Error> {
+        self.resolve_primary(query, control, None)
+    }
+
+    /// Resolves using an adapter's explicit matching and selection byte accounting.
+    /// A face admitted during selection remains resident if the host pin exceeds its quota.
+    pub fn resolve_with_policy(
+        &self,
+        query: &FontQuery,
+        control: &dyn Checkpoint,
+        policy: &dyn HostSelectionPolicy,
+    ) -> Result<Option<FontMatch>, Error> {
+        self.resolve_primary(query, control, Some(policy))
+    }
+
+    fn resolve_primary(
+        &self,
+        query: &FontQuery,
+        control: &dyn Checkpoint,
+        policy: Option<&dyn HostSelectionPolicy>,
+    ) -> Result<Option<FontMatch>, Error> {
         control.check(Stage::Query)?;
         self.check_query(query.heap_bytes())?;
         self.select(
             SelectionKey::Primary(Arc::new(query.clone())),
             Stage::Query,
             control,
-            |state| self.primary(state, query, control),
+            policy,
+            |state| self.primary(state, query, control, policy),
         )
     }
 
@@ -352,6 +464,25 @@ impl FontRegistry {
         &self,
         query: &ClusterQuery<'_>,
         control: &dyn Checkpoint,
+    ) -> Result<Option<FontMatch>, Error> {
+        self.resolve_cluster(query, control, None)
+    }
+
+    /// Resolves fallback using the same adapter policy as [`Self::resolve_with_policy`].
+    pub fn resolve_fallback_with_policy(
+        &self,
+        query: &ClusterQuery<'_>,
+        control: &dyn Checkpoint,
+        policy: &dyn HostSelectionPolicy,
+    ) -> Result<Option<FontMatch>, Error> {
+        self.resolve_cluster(query, control, Some(policy))
+    }
+
+    fn resolve_cluster(
+        &self,
+        query: &ClusterQuery<'_>,
+        control: &dyn Checkpoint,
+        policy: Option<&dyn HostSelectionPolicy>,
     ) -> Result<Option<FontMatch>, Error> {
         control.check(Stage::Fallback)?;
         if query.text.is_empty() {
@@ -363,6 +494,110 @@ impl FontRegistry {
                 "enable cluster-fallback to resolve multi-scalar clusters",
             ));
         }
+        self.check_cluster_size(query)?;
+        let key = SelectionKey::Fallback {
+            font: query.font.map(|font| Arc::new(font.clone())),
+            text: query.text.into(),
+            language: query.language.map(Into::into),
+            direction: query.direction,
+            base: query.base.map(|face| face.instance_key().clone()),
+            excluded: query.excluded.to_vec(),
+        };
+        self.select(key, Stage::Fallback, control, policy, |state| {
+            self.fallback(state, *query, control, policy)
+        })
+    }
+
+    /// Admits this catalog candidate exactly, bypassing family ranking. Hosts can use
+    /// this with [`Catalog::faces`] to apply their own policy. Exact admission does not
+    /// create a query selection record, but it shares the same source and byte budgets.
+    pub fn admit(
+        &self,
+        candidate: CatalogFace<'_>,
+        control: &dyn Checkpoint,
+    ) -> Result<ResolvedFace, Error> {
+        self.admit_candidate(
+            candidate,
+            &CandidateRequest::new(None, false),
+            Stage::Load,
+            control,
+        )?
+        .map(|selected| selected.face)
+        .ok_or(Error::State("catalog candidate could not be admitted"))
+    }
+
+    /// Admits a candidate only if it is eligible for implicit fallback of this cluster.
+    /// Like [`Self::admit`], this bypasses ranking and does not pin a query selection.
+    #[cfg(feature = "cluster-fallback")]
+    pub fn admit_for_cluster(
+        &self,
+        candidate: CatalogFace<'_>,
+        query: &ClusterQuery<'_>,
+        control: &dyn Checkpoint,
+    ) -> Result<Option<FontMatch>, Error> {
+        control.check(Stage::Fallback)?;
+        self.check_cluster_size(query)?;
+        if query.text.is_empty() {
+            return Ok(None);
+        }
+        self.admit_candidate(
+            candidate,
+            &CandidateRequest::new(Some(*query), true),
+            Stage::Fallback,
+            control,
+        )
+    }
+
+    fn admit_candidate(
+        &self,
+        candidate: CatalogFace<'_>,
+        request: &CandidateRequest<'_>,
+        stage: Stage,
+        control: &dyn Checkpoint,
+    ) -> Result<Option<FontMatch>, Error> {
+        control.check(stage)?;
+        if !Arc::ptr_eq(&self.catalog.0, &candidate.catalog.0) {
+            return Err(Error::InvalidQuery(
+                "font candidate belongs to another catalog",
+            ));
+        }
+        self.with_state(|state| {
+            let selected = self.prepare_static(state, candidate, request, false, control)?;
+            control.check(stage)?;
+            Ok(selected.map(|selected| state.publish(selected).selected))
+        })
+    }
+
+    fn with_state<T>(&self, run: impl FnOnce(&mut State) -> Result<T, Error>) -> Result<T, Error> {
+        let _operation = self
+            .operation
+            .lock()
+            .map_err(|_| Error::State("font registry operation is poisoned"))?;
+        // The operation owns the mutable state until publication. Keep the counters available
+        // to readers while file and platform work calls the host's checkpoints.
+        let state = std::mem::take(
+            &mut self
+                .state
+                .lock()
+                .map_err(|_| Error::State("font registry state is poisoned"))?
+                .state,
+        );
+        let mut active = ActiveState {
+            published: &self.state,
+            state,
+        };
+        run(&mut active.state)
+    }
+
+    fn check_query(&self, bytes: usize) -> Result<(), Error> {
+        check_limit(
+            ResourceKind::QueryBytes,
+            bytes,
+            self.catalog.limits().max_query_bytes,
+        )
+    }
+
+    fn check_cluster_size(&self, query: &ClusterQuery<'_>) -> Result<(), Error> {
         let mut bytes = query
             .text
             .len()
@@ -376,142 +611,114 @@ impl FontRegistry {
         if let Some(base) = query.base {
             bytes = bytes.saturating_add(base.instance_key().heap_bytes());
         }
-        self.check_query(bytes)?;
-        let key = SelectionKey::Fallback {
-            font: query.font.map(|font| Arc::new(font.clone())),
-            text: query.text.into(),
-            language: query.language.map(Into::into),
-            direction: query.direction,
-            base: query.base.map(|face| face.instance_key().clone()),
-            excluded: query.excluded.to_vec(),
-        };
-        self.select(key, Stage::Fallback, control, |state| {
-            self.fallback(state, *query, control)
-        })
-    }
-
-    /// Admits this catalog candidate exactly, bypassing family ranking. Hosts can use
-    /// this with [`Catalog::faces`] to apply their own policy. Exact admission does not
-    /// create a query selection record, but it shares the same source and byte budgets.
-    pub fn admit(
-        &self,
-        candidate: CatalogFace<'_>,
-        control: &dyn Checkpoint,
-    ) -> Result<ResolvedFace, Error> {
-        control.check(Stage::Load)?;
-        if !Arc::ptr_eq(&self.catalog.0, &candidate.catalog.0) {
-            return Err(Error::InvalidQuery(
-                "font candidate belongs to another catalog",
-            ));
-        }
-        let mut state = self.lock()?;
-        let selected = self
-            .prepare_static(
-                &mut state,
-                candidate,
-                &CandidateRequest::new(None, false),
-                false,
-                control,
-            )?
-            .ok_or(Error::State("catalog candidate could not be admitted"))?;
-        control.check(Stage::Load)?;
-        Ok(state.publish(selected).selected.face)
-    }
-
-    fn lock(&self) -> Result<MutexGuard<'_, State>, Error> {
-        self.state
-            .lock()
-            .map_err(|_| Error::State("font registry state is poisoned"))
-    }
-
-    fn check_query(&self, bytes: usize) -> Result<(), Error> {
-        check_limit(
-            ResourceKind::QueryBytes,
-            bytes,
-            self.catalog.limits().max_query_bytes,
-        )
+        self.check_query(bytes)
     }
 
     fn select(
         &self,
-        mut key: SelectionKey,
+        key: SelectionKey,
         stage: Stage,
         control: &dyn Checkpoint,
+        policy: Option<&dyn HostSelectionPolicy>,
         prepare: impl FnOnce(&mut State) -> Result<Option<Pending>, Error>,
     ) -> Result<Option<FontMatch>, Error> {
-        let mut state = self.lock()?;
-        control.check(stage)?;
-        if let Some(record) = state.selections.get(&key) {
-            return Ok(Some(record.selected.clone()));
-        }
-        if state.misses.contains(&key) {
-            return Ok(None);
-        }
-        let outcome = prepare(&mut state);
-        if !matches!(outcome, Err(Error::Aborted(_))) {
+        let mut key = key;
+        self.with_state(|state| {
             control.check(stage)?;
-        }
-        let pending = outcome?;
-        let limits = self.catalog.limits();
-        let mut bytes = key.heap_bytes();
-        let mut new_stack = None;
-        if let Some(font) = key.font() {
-            if let Some(interned) = state.authored_stacks.get(font) {
-                *font = Arc::clone(interned);
+            if let Some(record) = state.selections.get(&key) {
+                return Ok(Some(record.selected.clone()));
+            }
+            if state.misses.contains(&key) {
+                return Ok(None);
+            }
+            let outcome = prepare(state);
+            if !matches!(outcome, Err(Error::Aborted(_))) {
+                control.check(stage)?;
+            }
+            let pending = outcome?;
+            let limits = self.catalog.limits();
+            let mut bytes = key.heap_bytes();
+            let mut new_stack = None;
+            if let Some(font) = key.font() {
+                if let Some(interned) = state.authored_stacks.get(font) {
+                    *font = Arc::clone(interned);
+                } else {
+                    bytes = bytes
+                        .saturating_add(size_of::<FontQuery>())
+                        .saturating_add(font.heap_bytes());
+                    new_stack = Some(Arc::clone(font));
+                }
+            }
+            let Some(mut pending) = pending else {
+                let total = state
+                    .stats
+                    .cached_miss_bytes
+                    .saturating_add(bytes)
+                    .saturating_add(size_of::<SelectionKey>());
+                if state.misses.len() < limits.max_cache_entries && total <= limits.max_cache_bytes
+                {
+                    state.stats.cached_miss_bytes = total;
+                    state.misses.insert(key);
+                    state.stats.cached_misses = state.misses.len();
+                    state.authored_stacks.extend(new_stack);
+                }
+                return Ok(None);
+            };
+            // The host adapter retains a materialized face even if pinning it exceeds a quota.
+            // For the standalone registry, admission and pinning are an atomic transaction.
+            if policy.is_some() {
+                state.commit_admission(&mut pending);
+            }
+            let entries = state.selections.len().saturating_add(1);
+            check_limit(
+                ResourceKind::SelectionEntries,
+                entries,
+                limits.max_selection_entries,
+            )?;
+            let selected = &pending.record.selected;
+            let native_origin_bytes = pending.record.native_origin_bytes();
+            let charge_key = (
+                selected.face.face_key(),
+                selected.source == MatchSource::Explicit,
+            );
+            bytes = if let Some(policy) = policy {
+                let (fallback_bytes, excluded_instances) = key.fallback_charge();
+                policy.selection_bytes(
+                    SelectionCharge {
+                        selected,
+                        new_font: new_stack.as_deref(),
+                        new_face: !state.charged_faces.contains(&charge_key),
+                        fallback_bytes,
+                        excluded_instances,
+                        native_origin_bytes: native_origin_bytes
+                            + SelectionRecord::native_origin_size(),
+                    },
+                    control,
+                )?
             } else {
-                bytes = bytes
-                    .saturating_add(size_of::<FontQuery>())
-                    .saturating_add(font.heap_bytes());
-                new_stack = Some(Arc::clone(font));
+                bytes
+                    .saturating_add(size_of::<(SelectionKey, SelectionRecord)>())
+                    .saturating_add(selected.face.instance_key().heap_bytes())
+                    .saturating_add(std::mem::size_of_val(selected.face.variations()))
+                    .saturating_add(native_origin_bytes)
+            };
+            let total = state.stats.pinned_selection_bytes.saturating_add(bytes);
+            check_limit(
+                ResourceKind::SelectionBytes,
+                total,
+                limits.max_selection_bytes,
+            )?;
+            let record = state.publish(pending);
+            let selected = record.selected.clone();
+            state.selections.insert(key, record);
+            state.authored_stacks.extend(new_stack);
+            if policy.is_some() {
+                state.charged_faces.insert(charge_key);
             }
-        }
-        let Some(pending) = pending else {
-            let total = state
-                .stats
-                .cached_miss_bytes
-                .saturating_add(bytes)
-                .saturating_add(size_of::<SelectionKey>());
-            if state.misses.len() < limits.max_cache_entries && total <= limits.max_cache_bytes {
-                state.stats.cached_miss_bytes = total;
-                state.misses.insert(key);
-                state.stats.cached_misses = state.misses.len();
-                state.authored_stacks.extend(new_stack);
-            }
-            return Ok(None);
-        };
-        let entries = state.selections.len().saturating_add(1);
-        check_limit(
-            ResourceKind::SelectionEntries,
-            entries,
-            limits.max_selection_entries,
-        )?;
-        bytes = bytes
-            .saturating_add(size_of::<(SelectionKey, SelectionRecord)>())
-            .saturating_add(pending.record.selected.face.instance_key().heap_bytes())
-            .saturating_add(std::mem::size_of_val(
-                pending.record.selected.face.variations(),
-            ));
-        #[cfg(all(feature = "platform-query", target_os = "macos"))]
-        if let Some(origin) = &pending.record.origin {
-            bytes = bytes
-                .saturating_add(origin.diagnostic_path().as_os_str().len())
-                .saturating_add(origin.family.len())
-                .saturating_add(origin.post_script_name.len())
-                .saturating_add(std::mem::size_of_val(origin.variations.as_slice()));
-        }
-        let total = state.stats.pinned_selection_bytes.saturating_add(bytes);
-        check_limit(
-            ResourceKind::SelectionBytes,
-            total,
-            limits.max_selection_bytes,
-        )?;
-        let record = state.publish(pending);
-        let selected = record.selected.clone();
-        state.selections.insert(key, record);
-        state.authored_stacks.extend(new_stack);
-        state.stats.pinned_selections = entries;
-        state.stats.pinned_selection_bytes = total;
-        Ok(Some(selected))
+            state.stats.pinned_selections = entries;
+            state.stats.pinned_selection_bytes = total;
+            Ok(Some(selected))
+        })
     }
 
     fn primary(
@@ -519,9 +726,124 @@ impl FontRegistry {
         state: &mut State,
         query: &FontQuery,
         control: &dyn Checkpoint,
+        policy: Option<&dyn HostSelectionPolicy>,
+    ) -> Result<Option<Pending>, Error> {
+        self.match_stack(
+            state,
+            query,
+            &CandidateRequest::new(None, false),
+            &mut HashSet::new(),
+            control,
+            policy,
+        )
+    }
+
+    fn match_stack(
+        &self,
+        state: &mut State,
+        font: &FontQuery,
+        request: &CandidateRequest<'_>,
+        attempted: &mut HashSet<usize>,
+        control: &dyn Checkpoint,
+        policy: Option<&dyn HostSelectionPolicy>,
+    ) -> Result<Option<Pending>, Error> {
+        // With no scanned faces the native service ranks the complete pattern, including
+        // aliases and language preferences. When a caller adds scan roots, exhaust each
+        // authored family across the catalog and service before moving down the stack.
+        let platform = self.has_native_queries();
+        if platform && self.catalog.stats().scanned_faces == 0 {
+            return self.match_platform(state, font, request, false, control, policy);
+        }
+        let stage = if request.cluster.is_some() {
+            Stage::Fallback
+        } else {
+            Stage::Query
+        };
+        let generic = font
+            .family_fallback
+            .filter(|_| request.cluster.is_none())
+            .map(FamilyName::Generic);
+        let metadata = self.catalog.faces().map(|face| face.metadata());
+        for (index, family) in font.families.iter().chain(generic.as_ref()).enumerate() {
+            let family_fallback_used = index == font.families.len();
+            let candidate_request =
+                CandidateRequest::new(request.cluster, !matches!(family, FamilyName::Named(_)));
+            if request.cluster.is_some() {
+                let mut matches = Vec::new();
+                visit_family(
+                    metadata.clone(),
+                    family,
+                    control,
+                    stage,
+                    |position, face| {
+                        matches.push((ranked_style(font, face), position));
+                    },
+                )?;
+                matches.sort_unstable();
+                for (_, position) in matches {
+                    if attempted.insert(position)
+                        && let Some(pending) = self.prepare_static(
+                            state,
+                            CatalogFace {
+                                catalog: &self.catalog,
+                                position,
+                            },
+                            &candidate_request,
+                            false,
+                            control,
+                        )?
+                    {
+                        return Ok(Some(pending));
+                    }
+                }
+            } else if let Some(position) =
+                choose_family(metadata.clone(), family, font, control, stage)?
+                && let Some(pending) = self.prepare_static(
+                    state,
+                    CatalogFace {
+                        catalog: &self.catalog,
+                        position,
+                    },
+                    &candidate_request,
+                    family_fallback_used,
+                    control,
+                )?
+            {
+                return Ok(Some(pending));
+            }
+            if platform {
+                let single = FontQuery {
+                    families: vec![family.clone()],
+                    family_fallback: None,
+                    ..font.clone()
+                };
+                if let Some(pending) = self.match_platform(
+                    state,
+                    &single,
+                    request,
+                    family_fallback_used,
+                    control,
+                    policy,
+                )? {
+                    return Ok(Some(pending));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn match_platform(
+        &self,
+        _state: &mut State,
+        _font: &FontQuery,
+        _request: &CandidateRequest<'_>,
+        _family_fallback_used: bool,
+        _control: &dyn Checkpoint,
+        _policy: Option<&dyn HostSelectionPolicy>,
     ) -> Result<Option<Pending>, Error> {
         #[cfg(all(
             feature = "platform-query",
+            not(target_family = "wasm"),
             any(
                 windows,
                 target_os = "linux",
@@ -532,56 +854,24 @@ impl FontRegistry {
         if let Some(platform) = &self.platform {
             let mut pending = None;
             platform.select(
-                query,
-                self.catalog.initial_faces(),
-                None,
-                control,
+                _font,
+                crate::platform::ExplicitFaces::new(self.catalog.initial_faces(), _policy),
+                _request.fallback,
+                _control,
                 &mut |selection, implicit| {
                     offer(
                         &mut pending,
-                        state.prepare_native(
+                        _state.prepare_native(
                             &self.catalog,
                             selection.candidate,
-                            &CandidateRequest::new(None, implicit),
-                            selection.family_fallback_used,
-                            control,
+                            &CandidateRequest::new(_request.cluster, implicit),
+                            _family_fallback_used || selection.family_fallback_used,
+                            _control,
                         )?,
                     )
                 },
             )?;
-            if pending.is_some() {
-                return Ok(pending);
-            }
-            if self.catalog.stats().scanned_faces == 0 {
-                return Ok(None);
-            }
-        }
-        let generic = query.family_fallback.map(FamilyName::Generic);
-        for (index, family) in query.families.iter().chain(generic.as_ref()).enumerate() {
-            let Some(position) = choose_family(
-                self.catalog.faces().map(|face| face.metadata()),
-                family,
-                query,
-                control,
-                Stage::Query,
-            )?
-            else {
-                continue;
-            };
-            let candidate = CatalogFace {
-                catalog: &self.catalog,
-                position,
-            };
-            let family_fallback_used = index == query.families.len();
-            if let Some(pending) = self.prepare_static(
-                state,
-                candidate,
-                &CandidateRequest::new(None, false),
-                family_fallback_used,
-                control,
-            )? {
-                return Ok(Some(pending));
-            }
+            return Ok(pending);
         }
         Ok(None)
     }
@@ -591,45 +881,21 @@ impl FontRegistry {
         state: &mut State,
         query: ClusterQuery<'_>,
         control: &dyn Checkpoint,
+        policy: Option<&dyn HostSelectionPolicy>,
     ) -> Result<Option<Pending>, Error> {
         let request = CandidateRequest::new(Some(query), true);
-        #[cfg(all(
-            feature = "platform-query",
-            any(
-                windows,
-                target_os = "linux",
-                target_os = "freebsd",
-                target_os = "macos"
-            )
-        ))]
-        if let Some(platform) = &self.platform
-            && let Some(font) = query.font
+        let mut attempted = HashSet::new();
+        if let Some(font) = query.font
+            && let Some(pending) =
+                self.match_stack(state, font, &request, &mut attempted, control, policy)?
         {
-            let mut pending = None;
-            platform.select(
-                font,
-                self.catalog.initial_faces(),
-                request.fallback,
-                control,
-                &mut |selection, implicit| {
-                    offer(
-                        &mut pending,
-                        state.prepare_native(
-                            &self.catalog,
-                            selection.candidate,
-                            &CandidateRequest::new(Some(query), implicit),
-                            selection.family_fallback_used,
-                            control,
-                        )?,
-                    )
-                },
-            )?;
-            if pending.is_some() {
-                return Ok(pending);
-            }
+            return Ok(Some(pending));
         }
-        for candidate in self.catalog.faces() {
+        for (position, candidate) in self.catalog.faces().enumerate() {
             control.check(Stage::Fallback)?;
+            if attempted.contains(&position) {
+                continue;
+            }
             let metadata = candidate.metadata();
             if !self.has_native_queries()
                 && query.base.is_some_and(|base| {
@@ -647,6 +913,7 @@ impl FontRegistry {
         }
         #[cfg(all(
             feature = "platform-query",
+            not(target_family = "wasm"),
             any(
                 windows,
                 target_os = "linux",
@@ -654,12 +921,14 @@ impl FontRegistry {
                 target_os = "macos"
             )
         ))]
-        if let (Some(_platform), Some(base), Some(fallback)) =
-            (&self.platform, query.base, request.fallback)
-        {
+        if let (Some(_platform), Some(fallback)) = (&self.platform, request.fallback) {
             let mut pending = None;
+            let base = query.base.map(ResolvedFace::metadata);
             #[cfg(target_os = "macos")]
-            let origin = state.native_origin(query.font, base, control)?;
+            let origin = match query.base {
+                Some(base) => state.native_origin(query.font, base, control)?,
+                None => None,
+            };
             let mut accept = |candidate| {
                 offer(
                     &mut pending,
@@ -667,13 +936,9 @@ impl FontRegistry {
                 )
             };
             #[cfg(target_os = "macos")]
-            coretext::fallback_candidates(
-                fallback,
-                base.metadata(),
-                origin.as_ref(),
-                control,
-                &mut |face| accept(FontCandidate::Native(face)),
-            )?;
+            coretext::fallback_candidates(fallback, base, origin.as_ref(), control, &mut |face| {
+                accept(FontCandidate::Native(face))
+            })?;
             #[cfg(not(target_os = "macos"))]
             _platform.fallback(fallback, base, control, &mut accept)?;
             return Ok(pending);
@@ -684,6 +949,7 @@ impl FontRegistry {
     fn has_native_queries(&self) -> bool {
         #[cfg(all(
             feature = "platform-query",
+            not(target_family = "wasm"),
             any(
                 windows,
                 target_os = "linux",
@@ -694,6 +960,7 @@ impl FontRegistry {
         return self.platform.is_some();
         #[cfg(not(all(
             feature = "platform-query",
+            not(target_family = "wasm"),
             any(
                 windows,
                 target_os = "linux",
@@ -741,6 +1008,7 @@ impl FontRegistry {
 
 #[cfg(all(
     feature = "platform-query",
+    not(target_family = "wasm"),
     any(
         windows,
         target_os = "linux",
@@ -757,11 +1025,17 @@ fn offer(slot: &mut Option<Pending>, pending: Option<Pending>) -> Result<Option<
 }
 
 impl State {
-    fn publish(&mut self, pending: Pending) -> SelectionRecord {
+    fn publish(&mut self, mut pending: Pending) -> SelectionRecord {
+        self.commit_admission(&mut pending);
+        pending.record
+    }
+
+    fn commit_admission(&mut self, _pending: &mut Pending) {
         #[cfg(any(
             all(feature = "system-scan", not(target_family = "wasm")),
             all(
                 feature = "platform-query",
+                not(target_family = "wasm"),
                 any(
                     windows,
                     target_os = "linux",
@@ -770,10 +1044,9 @@ impl State {
                 )
             )
         ))]
-        if let Some(admission) = pending.admission {
+        if let Some(admission) = _pending.admission.take() {
             self.sources.commit(admission, &mut self.stats);
         }
-        pending.record
     }
 }
 
@@ -791,6 +1064,24 @@ enum SelectionKey {
 }
 
 impl SelectionKey {
+    fn fallback_charge(&self) -> (usize, usize) {
+        let Self::Fallback {
+            text,
+            language,
+            excluded,
+            ..
+        } = self
+        else {
+            return (0, 0);
+        };
+        let bytes = excluded.iter().fold(
+            text.len()
+                .saturating_add(language.as_deref().map_or(0, str::len)),
+            |bytes, key| bytes.saturating_add(key.heap_bytes()),
+        );
+        (bytes, excluded.len())
+    }
+
     fn font(&mut self) -> Option<&mut Arc<FontQuery>> {
         match self {
             Self::Primary(font) => Some(font),

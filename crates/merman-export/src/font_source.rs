@@ -180,9 +180,7 @@ impl From<fonttide::Error> for NativeFontError {
             Error::FilesystemUnavailable => Self::SystemDiscoveryUnavailable,
             Error::Io { path, source } => source_error(&path, source),
             Error::Source { path, message } => Self::Source { path, message },
-            Error::SourceChanged { path, message } => {
-                source_error(&path, format!("{message}; retry the operation"))
-            }
+            Error::SourceChanged { path, message } => Self::Source { path, message },
             Error::InvalidFont { path, message } => Self::Source {
                 path: path.unwrap_or_else(|| "<memory-font-1>".into()),
                 message,

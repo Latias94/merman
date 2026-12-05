@@ -15,17 +15,17 @@ use objc2_core_text::{
     CTFont, CTFontDescriptor, CTFontOptions, CTFontTableOptions, kCTFontURLAttribute,
 };
 
-use crate::budget::FontByteBudget;
+use crate::budget::{FontByteBudget, ResourceKind, check_limit};
 use crate::control::{Checkpoint, Stage};
 use crate::error::{Error, source_changed, source_error};
 use crate::face::{
     FaceMetadata, FontStretch as Stretch, FontStyle as Style, FontWeight as Weight, ResolvedFace,
     Variation as FontVariation,
 };
-use crate::platform::{
-    family_names_match, matches_family, matches_post_script_name, post_script_name_matches, sfnt,
-};
+use crate::names::{Records, has_post_script_name};
+use crate::platform::{matches_family, matches_post_script_name, sfnt};
 use crate::query::GlyphFallback;
+use variations::MatchingAxes;
 
 mod coverage;
 mod query;
@@ -159,7 +159,7 @@ impl NativeFace {
     fn from_font(
         font: CFRetained<CTFont>,
         selection_descriptor: Option<&CTFontDescriptor>,
-        css_width: Option<f32>,
+        css_axes: MatchingAxes,
         control: Option<&dyn Checkpoint>,
         stage: Stage,
     ) -> Result<Option<Self>, Error> {
@@ -192,29 +192,30 @@ impl NativeFace {
         }
 
         let name = read_table(&font, NAME, control, stage)?;
-        let Some(names) = name
-            .as_deref()
-            .map(table_bytes)
-            .and_then(ttf_parser::name::Table::parse)
-        else {
+        let Some(names) = name.as_deref().map(table_bytes).and_then(Records::parse) else {
             return Ok(None);
         };
+        let find_name = |id| names.find_name(id, false, |name| !is_last_resort(name));
         // A named variable instance can report its resolved name. Use a stable
         // PostScript name from the physical face for snapshots and comparisons.
-        let Some(post_script_name) = sfnt_name(names, ttf_parser::name_id::POST_SCRIPT_NAME) else {
+        let Some(post_script_name) = find_name(ttf_parser::name_id::POST_SCRIPT_NAME) else {
             return Ok(None);
         };
-        let family = if family_names_match(names, &family) {
+        let family = if names.has_family_name(&family) {
             family
         } else {
             // Some UI handles report a family alias that exists only in Core Text.
-            sfnt_name(names, ttf_parser::name_id::TYPOGRAPHIC_FAMILY)
-                .or_else(|| sfnt_name(names, ttf_parser::name_id::FAMILY))
+            find_name(ttf_parser::name_id::TYPOGRAPHIC_FAMILY)
+                .or_else(|| find_name(ttf_parser::name_id::FAMILY))
                 .unwrap_or(family)
         };
-        let css_width = css_width.filter(|_| tags.contains(&FVAR));
+        let css_axes = if tags.contains(&FVAR) {
+            css_axes
+        } else {
+            MatchingAxes::default()
+        };
         let Some(variations) =
-            variations::read(&font, selection_descriptor, css_width, control, stage)?
+            variations::read(&font, selection_descriptor, css_axes, control, stage)?
         else {
             return Ok(None);
         };
@@ -327,10 +328,10 @@ impl NativeFace {
         let Ok(source) = ttf_parser::RawFace::parse(data, index) else {
             return Ok(false);
         };
-        let names = source
+        if !source
             .table(ttf_parser::Tag(NAME))
-            .and_then(ttf_parser::name::Table::parse);
-        if !names.is_some_and(|names| post_script_name_matches(names, &self.post_script_name)) {
+            .is_some_and(|table| has_post_script_name(table, &self.post_script_name))
+        {
             return Ok(false);
         }
         let source_count = source
@@ -367,7 +368,7 @@ impl NativeFace {
         {
             return Err(source_changed(
                 self.diagnostic_path(),
-                "font properties changed after Core Text lookup; retry the operation",
+                "font properties changed after Core Text lookup",
             ));
         }
         Ok(())
@@ -381,7 +382,7 @@ impl NativeFace {
 /// cascade and are returned unchanged. No system font directory is enumerated.
 pub(crate) fn fallback_candidates<T>(
     request: GlyphFallback<'_>,
-    base: &FaceMetadata,
+    base: Option<&FaceMetadata>,
     origin: Option<&NativeFace>,
     control: &dyn Checkpoint,
     accept: &mut dyn FnMut(NativeFace) -> Result<Option<T>, Error>,
@@ -417,7 +418,8 @@ pub(crate) fn fallback_candidates<T>(
     };
     checkpoint(control, stage)?;
     let font = fallback_from_font(base_font, request.text, language.as_deref());
-    let direct = NativeFace::from_font(font.clone(), None, None, control, stage)?;
+    let direct =
+        NativeFace::from_font(font.clone(), None, MatchingAxes::default(), control, stage)?;
     // Refine a static native result within its actual family when CSS calls for
     // another style. Keep the native result as an alternative, including when
     // it is the only covering face or Core Text selected a variable instance.
@@ -460,7 +462,13 @@ pub(crate) fn fallback_candidates<T>(
         let Some(font) = query::font_from_descriptor(&descriptor, control, stage)? else {
             continue;
         };
-        let Some(candidate) = NativeFace::from_font(font, Some(&descriptor), None, control, stage)?
+        let Some(candidate) = NativeFace::from_font(
+            font,
+            Some(&descriptor),
+            MatchingAxes::default(),
+            control,
+            stage,
+        )?
         else {
             continue;
         };
@@ -509,7 +517,9 @@ pub(crate) fn registered_base(
     else {
         return Ok(None);
     };
-    let Some(candidate) = NativeFace::from_font(font, None, None, Some(control), stage)? else {
+    let Some(candidate) =
+        NativeFace::from_font(font, None, MatchingAxes::default(), Some(control), stage)?
+    else {
         return Ok(None);
     };
     // A caller's subset or replacement may share the registered PostScript name.
@@ -551,26 +561,6 @@ fn font_path(font: &CTFont) -> Option<PathBuf> {
         .filter(|path| path.is_absolute())
 }
 
-fn sfnt_name(names: ttf_parser::name::Table<'_>, id: u16) -> Option<String> {
-    names
-        .names
-        .into_iter()
-        .filter(|record| record.name_id == id)
-        .find_map(|record| {
-            let name = record.to_string().or_else(|| {
-                if record.platform_id == ttf_parser::PlatformId::Macintosh
-                    && record.encoding_id == 0
-                    && record.name.is_ascii()
-                {
-                    Some(String::from_utf8_lossy(record.name).into_owned())
-                } else {
-                    None
-                }
-            });
-            name.filter(|name| !name.is_empty() && !is_last_resort(name))
-        })
-}
-
 fn table_matches_snapshot(tag: u32, native: &[u8], source: &[u8]) -> bool {
     native == source
         || (tag == HEAD
@@ -579,6 +569,12 @@ fn table_matches_snapshot(tag: u32, native: &[u8], source: &[u8]) -> bool {
             // Only head.checkSumAdjustment changes when repackaging an SFNT.
             && native[..8] == source[..8]
             && native[12..] == source[12..])
+}
+
+fn snapshot_table_count(tags: &[u32]) -> Result<usize, Error> {
+    let count = tags.iter().filter(|&&tag| tag != DSIG).count();
+    check_limit(ResourceKind::FontTables, count, sfnt::MAX_TABLES)?;
+    Ok(count)
 }
 
 /// Bounds retained table payloads before serialization.
@@ -597,14 +593,7 @@ fn collect_tables(
     if tags.contains(&HVGL) {
         return Err(source_error(path, "selected Core Text face exposes hvgl"));
     }
-    let count = tags.iter().filter(|&&tag| tag != DSIG).count();
-    // The serialized SFNT search fields cannot cover a directory larger than u16.
-    if count > sfnt::MAX_TABLES {
-        return Err(source_error(
-            path,
-            "SFNT directory search fields exceed u16",
-        ));
-    }
+    let count = snapshot_table_count(&tags)?;
     let mut total = sfnt::HEADER_LEN + count * sfnt::TABLE_RECORD_LEN;
     budget.check(total as u64)?;
     let mut tables = Vec::with_capacity(count);
@@ -641,10 +630,13 @@ fn table_tags(
     let Some(tags) = tags else {
         return Ok(None);
     };
-    if u16::try_from(tags.count()).is_err() {
-        return Err(Error::Platform("Core Text table count exceeds u16".into()));
-    }
-    Ok((0..tags.count())
+    let count = tags.count();
+    check_limit(
+        ResourceKind::FontTables,
+        count as usize,
+        usize::from(u16::MAX),
+    )?;
+    Ok((0..count)
         .map(|index| {
             // SAFETY: The index is in bounds. The integer slot is never dereferenced.
             u32::try_from(unsafe { tags.value_at_index(index) } as usize).ok()
@@ -701,4 +693,23 @@ fn fallback_from_font(
 fn is_last_resort(name: &str) -> bool {
     let name = name.trim_start_matches('.');
     name.eq_ignore_ascii_case("LastResort") || name.eq_ignore_ascii_case("Last Resort")
+}
+
+#[test]
+fn snapshot_table_count_excludes_dsig_and_reports_the_limit() {
+    use crate::budget::LimitExceeded;
+
+    let limit = 4095;
+    let mut tags: Vec<_> = (0..limit as u32).chain([DSIG]).collect();
+    assert_eq!(snapshot_table_count(&tags).unwrap(), limit);
+    tags.push(HEAD);
+    let actual = limit + 1;
+    assert_eq!(
+        snapshot_table_count(&tags).unwrap_err().resource_limit(),
+        Some(&LimitExceeded {
+            resource: ResourceKind::FontTables,
+            actual,
+            limit,
+        })
+    );
 }

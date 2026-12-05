@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::{fs, io::Read, path::Path};
 
 /// A caller-provided OpenType source.
+#[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FontSource {
     /// A complete TTF, OTF, TTC, or OTC file in memory.

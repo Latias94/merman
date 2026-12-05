@@ -13,6 +13,152 @@ mod filesystem;
 mod scan;
 
 #[test]
+fn checkpoints_can_read_registry_counters_during_selection_and_fork() {
+    use std::cell::Cell;
+
+    let bytes = font("Tide", 400, &[('a', 1)]);
+    let len = bytes.len();
+    let registry = FontRegistry::new(
+        Catalog::builder()
+            .with_source(bytes)
+            .build(&NoopCheckpoint)
+            .unwrap(),
+    );
+    let checks = Cell::new(0);
+    let inspect = CheckpointFn::new(|_| {
+        assert_eq!(registry.stats().admitted_faces, 1);
+        assert_eq!(registry.resident_font_bytes(), len);
+        checks.set(checks.get() + 1);
+        Ok(())
+    });
+    assert!(
+        registry
+            .resolve(&FontQuery::new(["Tide"]), &inspect)
+            .unwrap()
+            .is_some()
+    );
+    assert!(checks.get() > 1);
+    let fork = registry.fork_snapshot_with(&inspect).unwrap();
+    assert_eq!(fork.stats(), registry.stats());
+    assert_eq!(fork.stats().pinned_selections, 1);
+}
+
+#[cfg(feature = "cluster-fallback")]
+#[test]
+fn static_fallback_tries_the_authored_stack_and_style_before_other_faces() {
+    let registry = FontRegistry::new(
+        Catalog::builder()
+            .with_source(font("First", 400, &[('a', 1)]))
+            .with_source(font("Preferred", 400, &[('a', 1)]))
+            .with_source(font("Preferred", 700, &[('a', 1)]))
+            .build(&NoopCheckpoint)
+            .unwrap(),
+    );
+    let mut font = FontQuery::new(["Preferred", "First"]);
+    font.weight = FontWeight(700);
+    let query = ClusterQuery {
+        font: Some(&font),
+        ..ClusterQuery::new("a")
+    };
+    let selected = registry
+        .resolve_fallback(&query, &NoopCheckpoint)
+        .unwrap()
+        .unwrap();
+    assert_eq!(selected.face.metadata().family(), Some("Preferred"));
+    assert_eq!(selected.face.metadata().weight, FontWeight(700));
+}
+
+#[cfg(all(feature = "platform-query", target_os = "macos"))]
+#[test]
+#[ignore = "requires the macOS system Han fallback"]
+fn default_cluster_query_uses_platform_without_an_authored_family_or_base() {
+    let platform = crate::PlatformCatalog::open(&NoopCheckpoint).unwrap();
+    let registry = FontRegistry::new(
+        Catalog::builder()
+            .with_platform(platform)
+            .build(&NoopCheckpoint)
+            .unwrap(),
+    );
+    let query = ClusterQuery::new("中");
+    let selected = registry
+        .resolve_fallback(&query, &NoopCheckpoint)
+        .unwrap()
+        .unwrap();
+    assert_eq!(selected.source, MatchSource::Platform);
+    assert!(crate::coverage::may_shape_cluster(&selected.face, &query));
+}
+
+#[cfg(all(
+    feature = "platform-query",
+    feature = "system-scan",
+    target_os = "macos"
+))]
+#[test]
+#[ignore = "requires the macOS Helvetica family"]
+fn mixed_sources_follow_author_order_before_source_priority() {
+    let root = crate::test_font::TempDir::new();
+    std::fs::write(
+        root.path().join("scan.ttf"),
+        font("Tide Scan", 400, &[('A', 1)]),
+    )
+    .unwrap();
+    let platform = crate::PlatformCatalog::open(&NoopCheckpoint).unwrap();
+    let registry = FontRegistry::new(
+        Catalog::builder()
+            .with_source(font("Tide Caller", 400, &[('A', 1)]))
+            .with_system_scanner(crate::SystemScanner::from_roots([root.path()]))
+            .with_platform(platform)
+            .build(&NoopCheckpoint)
+            .unwrap(),
+    );
+    for (families, expected) in [
+        (
+            ["Tide Scan", "Tide Caller", "Helvetica"],
+            MatchSource::SystemScan,
+        ),
+        (
+            ["Helvetica", "Tide Scan", "Tide Caller"],
+            MatchSource::Platform,
+        ),
+        (
+            ["Tide Caller", "Helvetica", "Tide Scan"],
+            MatchSource::Explicit,
+        ),
+    ] {
+        let selected = registry
+            .resolve(&FontQuery::new(families), &NoopCheckpoint)
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.source, expected);
+    }
+}
+
+#[test]
+fn shadowed_memory_digest_is_seen_without_retaining_its_blob() {
+    let first = font("Tide", 400, &[('a', 1)]);
+    let shadowed = font("Tide", 400, &[('b', 1)]);
+    let distinct = font("Tide", 700, &[('b', 1)]);
+    let resident = first.len() + distinct.len();
+    let total = resident + 2 * shadowed.len();
+    let catalog = Catalog::builder()
+        .with_limits(FontLimits {
+            max_faces: 2,
+            ..Default::default()
+        })
+        .build_with_sources(
+            [first, shadowed.clone(), distinct, shadowed],
+            &NoopCheckpoint,
+        )
+        .unwrap();
+    let stats = catalog.stats();
+    assert_eq!(stats.input_files, 4);
+    assert_eq!(stats.input_bytes, total);
+    assert_eq!(stats.initial_faces, 2);
+    assert_eq!(stats.initial_resident_bytes, resident);
+    assert_eq!(catalog.0.blobs.len(), 2);
+}
+
+#[test]
 fn input_byte_and_source_limits_count_duplicates_before_deduplication() {
     let bytes = font("Tide", 400, &[('a', 1)]);
     let attempts = || {
@@ -454,6 +600,7 @@ fn primary_requests_keep_distinct_core_text_origins_in_the_fork() {
                 SelectionKey::Primary(Arc::new(font.clone())),
                 Stage::Query,
                 &NoopCheckpoint,
+                None,
                 |_| {
                     let mut pending = Pending::matched(base.clone(), MatchSource::Platform, false);
                     pending.record.origin = Some(origin.clone());
@@ -464,13 +611,14 @@ fn primary_requests_keep_distinct_core_text_origins_in_the_fork() {
             .unwrap();
     }
     let fork = registry.fork_snapshot().unwrap();
-    let mut state = fork.lock().unwrap();
-    for (font, origin) in origins {
-        assert_eq!(
-            state
-                .native_origin(Some(&font), &base, &NoopCheckpoint)
-                .unwrap(),
-            Some(origin)
-        );
-    }
+    fork.with_state(|state| {
+        for (font, origin) in origins {
+            assert_eq!(
+                state.native_origin(Some(&font), &base, &NoopCheckpoint)?,
+                Some(origin)
+            );
+        }
+        Ok(())
+    })
+    .unwrap();
 }

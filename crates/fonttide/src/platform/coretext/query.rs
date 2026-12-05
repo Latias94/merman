@@ -16,7 +16,8 @@ use objc2_core_text::{
 use crate::control::{Checkpoint, Stage};
 use crate::error::Error;
 use crate::face::{FontStretch as Stretch, FontStyle as Style, FontWeight as Weight};
-use crate::platform::{css_width, post_script_name_matches, ranked_axis_faces, ranked_faces};
+use crate::names::has_post_script_name;
+use crate::platform::{css_width, ranked_axis_faces, ranked_faces};
 
 use super::variations::MatchingAxes;
 use super::{
@@ -66,19 +67,22 @@ pub(super) fn match_family<T>(
     }
     let (weight, stretch, _) = style;
     let width = css_width(stretch);
-    if candidates.len() > 1 {
-        for ((font, descriptor), attributes) in &mut candidates {
-            attributes.axes =
-                MatchingAxes::for_font(font, descriptor, weight.0.into(), width, control, stage)?;
-        }
+    for ((font, descriptor), attributes) in &mut candidates {
+        attributes.axes =
+            MatchingAxes::for_font(font, descriptor, weight.0.into(), width, control, stage)?;
     }
     rank_family(
-        candidates,
+        candidates
+            .into_iter()
+            .map(|((font, descriptor), attributes)| {
+                ((font, descriptor, attributes.axes), attributes)
+            })
+            .collect(),
         style,
-        |(font, descriptor)| match NativeFace::from_font(
+        |(font, descriptor, axes)| match NativeFace::from_font(
             font,
             Some(&descriptor),
-            Some(width),
+            axes,
             control,
             stage,
         )? {
@@ -202,8 +206,16 @@ pub(super) fn system_ui(
         unsafe { font.copy_with_symbolic_traits(0.0, ptr::null(), traits, traits) }
     };
     for font in styled.into_iter().chain([font]) {
-        let Some(face) =
-            NativeFace::from_font(font, None, Some(css_width(stretch)), control, stage)?
+        let Some(face) = NativeFace::from_font(
+            font,
+            None,
+            MatchingAxes {
+                width: Some(css_width(stretch)),
+                ..MatchingAxes::default()
+            },
+            control,
+            stage,
+        )?
         else {
             continue;
         };
@@ -298,8 +310,7 @@ pub(super) fn font_from_descriptor(
         if !name
             .as_deref()
             .map(table_bytes)
-            .and_then(ttf_parser::name::Table::parse)
-            .is_some_and(|names| post_script_name_matches(names, &expected_name.to_string()))
+            .is_some_and(|names| has_post_script_name(names, &expected_name.to_string()))
         {
             return Ok(None);
         }
@@ -454,7 +465,10 @@ mod tests {
             let expected = NativeFace::from_font(
                 font,
                 None,
-                Some(css_width(Stretch::Normal)),
+                MatchingAxes {
+                    width: Some(css_width(Stretch::Normal)),
+                    ..MatchingAxes::default()
+                },
                 None,
                 Stage::Query,
             )
@@ -590,10 +604,15 @@ mod tests {
                 let instance = font_from_descriptor(&descriptor, None, Stage::Query)
                     .unwrap()
                     .unwrap();
-                let instance =
-                    NativeFace::from_font(instance, Some(&descriptor), None, None, Stage::Query)
-                        .unwrap()
-                        .expect("the variable STIX instance is supported");
+                let instance = NativeFace::from_font(
+                    instance,
+                    Some(&descriptor),
+                    MatchingAxes::default(),
+                    None,
+                    Stage::Query,
+                )
+                .unwrap()
+                .expect("the variable STIX instance is supported");
                 assert!(instance.covers_cluster("A".into()));
                 assert_eq!(instance.path.as_deref(), Some(path.as_path()));
                 assert_eq!(instance.post_script_name, expected);

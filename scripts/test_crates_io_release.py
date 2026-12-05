@@ -389,17 +389,46 @@ class CratesIoReceiptTests(unittest.TestCase):
             self.assertEqual(events.consumer.call_args.args, (prepared.artifact_path,))
             fork.assert_not_called()
 
-    def test_fonttide_consumer_binds_the_registry_checksum_before_compiling(self) -> None:
+    def test_fonttide_consumer_checks_registry_checksum_and_limits_child_environment(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             target = Path(temporary).resolve()
+            toolchain_environment = {
+                "PATH": os.defpath,
+                "HOME": str(target / "home"),
+                "CARGO_HOME": str(target / "cargo-home"),
+                "RUSTUP_HOME": str(target / "rustup-home"),
+                "USERPROFILE": str(target / "profile"),
+                "SYSTEMROOT": str(target / "windows"),
+                "TMPDIR": str(target),
+                "TMP": str(target),
+                "TEMP": str(target),
+            }
+            ambient = {
+                **toolchain_environment,
+                **dict.fromkeys((
+                    "GH_TOKEN", "GITHUB_TOKEN", "CARGO_REGISTRY_TOKEN", "CARGO_REGISTRIES_CRATES_IO_TOKEN",
+                    "CARGO_REGISTRIES_PRIVATE_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL",
+                    "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_RUNTIME_TOKEN", "GITHUB_ENV",
+                    "AWS_SECRET_ACCESS_KEY", "SSH_AUTH_SOCK", "RUSTC_WRAPPER", "HTTPS_PROXY", "CUSTOM_SECRET",
+                ), "ambient-value"),
+                "RUSTUP_TOOLCHAIN": "ambient-toolchain",
+                "CARGO_TARGET_DIR": str(target / "ambient-target"),
+            }
+            toolchain = tomllib.loads((ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))
+            expected_environment = {
+                **toolchain_environment,
+                "RUSTUP_TOOLCHAIN": toolchain["toolchain"]["channel"],
+                "CARGO_TARGET_DIR": str(target),
+            }
             for observed_checksum in (self.DIGEST, "f" * 64):
                 with self.subTest(observed_checksum=observed_checksum):
                     commands = []
 
                     def run(command, *, cwd, env, **_kwargs):
                         commands.append(command)
+                        cwd = Path(cwd)
                         self.assertFalse(cwd.is_relative_to(ROOT))
-                        self.assertEqual(env["CARGO_TARGET_DIR"], str(target))
+                        self.assertEqual(env, expected_environment)
                         manifest = tomllib.loads((cwd / "Cargo.toml").read_text(encoding="utf-8"))
                         self.assertEqual(manifest["dependencies"], {
                             "fonttide": {"version": "=1.0.0", "default-features": False},
@@ -413,7 +442,10 @@ class CratesIoReceiptTests(unittest.TestCase):
                             )
                         return subprocess.CompletedProcess(command, 0, "", "")
 
-                    with mock.patch.object(release, "run_command", side_effect=run):
+                    with (
+                        mock.patch.dict(os.environ, ambient, clear=True),
+                        mock.patch.object(publish.subprocess, "run", side_effect=run),
+                    ):
                         def smoke():
                             release._verify_fonttide_consumer(
                                 None, version="1.0.0", digest=self.DIGEST, repo_root=ROOT, target_directory=target,

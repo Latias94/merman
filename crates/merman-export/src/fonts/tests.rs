@@ -236,6 +236,31 @@ fn acquisition_replays_cancellation_before_io() {
     ));
 }
 
+#[cfg(all(
+    feature = "experimental-system-font-query",
+    any(target_os = "macos", target_os = "windows", target_os = "linux")
+))]
+#[test]
+fn platform_default_family_cancellation_is_an_admission_failure() {
+    let platform = match fonttide::PlatformCatalog::open(&fonttide::NoopCheckpoint) {
+        Ok(platform) => platform,
+        Err(fonttide::Error::PlatformDiscoveryUnavailable { .. }) => return,
+        Err(error) => panic!("{error}"),
+    };
+    let limits = NativeFontLimits::default();
+    let catalog = catalog_builder(&limits)
+        .with_platform(platform)
+        .build(&fonttide::NoopCheckpoint)
+        .unwrap();
+    let control = OperationControl::new();
+    control.cancel_after_checkpoints(0);
+    assert!(matches!(
+        finish_catalog(catalog, limits, &control),
+        Err(NativeFontError::Operation(OperationLedgerError::Cancelled(error)))
+            if error.phase == OperationPhase::Admission
+    ));
+}
+
 #[test]
 fn measurement_budget_failure_is_sticky_at_the_fallible_boundary() {
     let limits = NativeFontLimits {
@@ -246,6 +271,10 @@ fn measurement_budget_failure_is_sticky_at_the_fallible_boundary() {
         database: Arc::new(usvg::fontdb::Database::new()),
         selection: Arc::new(FontSelectionPolicy::default()),
         registry: FontRegistry::new(Catalog::builder().build(&fonttide::NoopCheckpoint).unwrap()),
+        #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+        selection_gate: Mutex::new(()),
+        #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+        installations: Mutex::default(),
         #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
         system_selection: None,
         default_family: "sans-serif".to_owned(),
@@ -289,6 +318,65 @@ fn measurement_budget_failure_is_sticky_at_the_fallible_boundary() {
             ..
         })
     ));
+}
+
+#[test]
+#[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+fn export_waits_for_a_terminal_font_selection_to_be_recorded() {
+    use std::sync::{Barrier, mpsc};
+    use std::time::Duration;
+
+    let context = NativeFontOptions::default()
+        .with_font_file(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fonts/Cousine-Regular.ttf"),
+        )
+        .with_limits(NativeFontLimits {
+            max_selection_entries: 0,
+            ..Default::default()
+        })
+        .load(&OperationControl::new())
+        .unwrap();
+    let start_export = Barrier::new(2);
+    let (failed, failure_ready) = mpsc::channel();
+    let (release, resume_selection) = mpsc::channel();
+    let (finished, export_result) = mpsc::channel();
+    let timeout = Duration::from_secs(5);
+    std::thread::scope(|scope| {
+        let selection_context = &context;
+        scope.spawn(move || {
+            let result =
+                resolver::resolve(selection_context, &OperationControl::new(), None, |check| {
+                    let result = selection_context
+                        .0
+                        .registry
+                        .resolve(&fonttide::FontQuery::new(["Cousine"]), check);
+                    failed.send(()).unwrap();
+                    resume_selection.recv_timeout(timeout).unwrap();
+                    Ok(result?)
+                });
+            assert!(result.is_none());
+        });
+        failure_ready.recv_timeout(timeout).unwrap();
+        let export_context = &context;
+        let ready = &start_export;
+        scope.spawn(move || {
+            ready.wait();
+            let result = export_context.for_export(&OperationControl::new());
+            finished.send(result).unwrap();
+        });
+        start_export.wait();
+        let premature = export_result.recv_timeout(Duration::from_millis(100));
+        release.send(()).unwrap();
+        assert!(matches!(premature, Err(mpsc::RecvTimeoutError::Timeout)));
+        assert!(matches!(
+            export_result.recv_timeout(timeout).unwrap(),
+            Err(NativeFontError::Limit {
+                resource: "font-selections",
+                actual: 1,
+                limit: 0,
+            })
+        ));
+    });
 }
 
 #[test]
