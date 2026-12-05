@@ -268,7 +268,9 @@ class FuzzConfigTests(unittest.TestCase):
         self.assertEqual(set(features["tree-sitter"]), {
             "dep:tree-sitter", "dep:tree-sitter-mermaid",
         })
-        self.assertEqual(set(features["svg"]), {"dep:merman-render", "dep:roxmltree"})
+        self.assertEqual(set(features["svg"]), {
+            "dep:merman-render", "merman-render/parity-svg", "dep:roxmltree",
+        })
         self.assertEqual(set(features["parse"]), {
             "dep:merman", "dep:merman-model", "merman/all-diagrams",
             "merman/compat-json", "editor-facts",
