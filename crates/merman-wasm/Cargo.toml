@@ -299,7 +299,7 @@ default = []
 analysis = ["merman-bindings-core/analysis"]
 ascii = ["merman-bindings-core/ascii"]
 compat-json = ["merman-bindings-core/compat-json", "merman-core/compat-json"]
-svg = ["svg-slim", "compat-json"]
+svg = ["svg-slim", "compat-json", "merman-bindings-core/svg"]
 svg-slim = ["merman-bindings-core/svg-slim", "merman-core/presentation"]
 native-compact = ["svg-slim", "merman-bindings-core/native-compact"]
 draw-list = ["svg", "native-compact", "merman-bindings-core/draw-list"]
@@ -322,7 +322,7 @@ math = ["svg", "merman-bindings-core/math"]
 console_error_panic_hook.workspace = true
 js-sys.workspace = true
 merman-analysis = { workspace = true, optional = true }
-merman-bindings-core.workspace = true
+merman-bindings-core = { workspace = true, features = ["operation-deadlines"] }
 merman-core = { workspace = true, features = ["operation-deadlines"] }
 merman-editor-core = { workspace = true, optional = true }
 serde.workspace = true

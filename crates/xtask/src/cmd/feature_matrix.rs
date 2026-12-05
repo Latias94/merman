@@ -113,6 +113,7 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
             "dhat-heap",
             "complete-svg",
             "complete-svg-elk",
+            "layout-shoal-flat",
             "native-compact",
             "outlined-svg",
             "system-fonts",
@@ -131,7 +132,11 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
             "ascii-diagrams",
             "compat-json",
             "export-resource-metadata",
+            "layout-shoal-flat",
+            "native-compact",
             "native-runtime",
+            "operation-deadlines",
+            "svg-slim",
             "system-fonts",
         ],
     ),
@@ -177,6 +182,10 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
     ),
     ("merman-lsp", &["stdio"]),
     (
+        "merman-node-candidate",
+        &["native-compact", "transport-napi", "transport-wasm"],
+    ),
+    (
         "merman-model",
         &[
             "benchmark-stages",
@@ -196,6 +205,7 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
             "markdown-labels",
             "native-compact",
             "presets",
+            "shoal-all-solvers",
         ],
     ),
     ("merman-rustdoc", &["complete-svg", "complete-svg-elk"]),
@@ -205,7 +215,16 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
         &["binding-generation", "native-runtime", "system-fonts"],
     ),
     ("merman-wasi", &["bundled-fonts"]),
-    ("merman-wasm", &["ascii-diagrams", "compat-json"]),
+    (
+        "merman-wasm",
+        &[
+            "ascii-diagrams",
+            "compat-json",
+            "layout-shoal-flat",
+            "native-compact",
+            "svg-slim",
+        ],
+    ),
     ("roughr-merman", &["host-random", "legacy-compat"]),
 ];
 const SVG_ENGINE_FEATURES: &[&str] = &[

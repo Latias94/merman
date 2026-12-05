@@ -1,6 +1,10 @@
 use crate::{BindingError, CapabilityKey, OperationControl, ValidatedArtifactContract};
 use merman::svg::SvgOutputProfile;
 use serde::{Deserialize, Serialize};
+#[cfg(any(
+    not(all(target_arch = "wasm32", target_os = "unknown")),
+    feature = "operation-deadlines"
+))]
 use std::time::Duration;
 
 pub(crate) const NATIVE_COMPACT_CAPABILITY_ID: &str = "native-compact";
@@ -144,9 +148,26 @@ impl DirectSvgRequest<'_> {
                 u32::MAX
             ))
         })?;
-        Ok(parent
-            .child()
-            .with_deadline(Duration::from_millis(u64::from(timeout))))
+        #[cfg(any(
+            not(all(target_arch = "wasm32", target_os = "unknown")),
+            feature = "operation-deadlines"
+        ))]
+        {
+            Ok(parent
+                .child()
+                .with_deadline(Duration::from_millis(u64::from(timeout))))
+        }
+        #[cfg(all(
+            target_arch = "wasm32",
+            target_os = "unknown",
+            not(feature = "operation-deadlines")
+        ))]
+        {
+            let _ = timeout;
+            Err(BindingError::invalid_options_json(
+                "timeout_ms is unavailable in this artifact".to_owned(),
+            ))
+        }
     }
 
     pub(crate) fn validate_options_budget(self) -> Result<(), BindingError> {

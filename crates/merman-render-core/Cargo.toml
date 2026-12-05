@@ -86,7 +86,7 @@ kurbo = { workspace = true, optional = true }
 memchr = { workspace = true, optional = true }
 manatee = { workspace = true, optional = true }
 merman-layout-elk = { workspace = true, optional = true }
-merman-layout-shoal = { path = "../merman-layout-shoal", version = "0.12.0", default-features = false, optional = true }
+merman-layout-shoal = { workspace = true, optional = true }
 merman-markup = { workspace = true, features = ["color"], optional = true }
 merman-model = { workspace = true, features = ["presentation-data"], optional = true }
 merman-theme-contract = { workspace = true, optional = true }

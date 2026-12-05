@@ -116,7 +116,7 @@ layout-grid = ["svg", "merman-bindings-core/layout-grid"]
 layout-layered = ["svg", "merman-bindings-core/layout-layered"]
 layout-shoal = ["svg", "merman-bindings-core/layout-shoal"]
 transport-napi = ["dep:mimalloc", "dep:napi", "dep:napi-build", "dep:napi-derive"]
-transport-wasm = ["dep:wasm-bindgen"]
+transport-wasm = ["dep:wasm-bindgen", "merman-bindings-core/operation-deadlines"]
 
 [dependencies]
 merman-bindings-core.workspace = true
