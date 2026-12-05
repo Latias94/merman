@@ -28,6 +28,8 @@ from verify_artifact_dependency_closures import (  # noqa: E402
     NATIVE_BINDING_FORBIDDEN_PACKAGES,
     NATIVE_BINDING_PROFILE_IDS,
     NORMAL_BUILD_CLAIMS,
+    LEAN_FORBIDDEN_PACKAGES,
+    LEAN_PROFILE_IDS,
     PDF_BACKEND_PACKAGES,
     MODEL_ASCII_FORBIDDEN_PACKAGES,
     SOURCE_INGESTION_PACKAGES,
@@ -274,7 +276,7 @@ class VerificationCaseTests(unittest.TestCase):
                 "rust-ascii", "rust-render-native-svg", "rust-export-jpeg",
                 "rust-export-png", "rust-export-pdf", "rust-export-native-fonts",
                 "rust-export-native-sdk",
-            } | DIAGNOSTICS_ONLY_PROFILE_IDS,
+            } | DIAGNOSTICS_ONLY_PROFILE_IDS | LEAN_PROFILE_IDS,
         )
         for profile_id, production_claim in claims.items():
             with self.subTest(profile=profile_id):
@@ -286,6 +288,9 @@ class VerificationCaseTests(unittest.TestCase):
                         PackageFeatureExclusion("merman-analysis", ("fixes",)),
                         production_claim.forbidden_features,
                     )
+                elif profile_id in LEAN_PROFILE_IDS:
+                    self.assertTrue(set(LEAN_FORBIDDEN_PACKAGES) <= set(production_claim.forbidden_packages))
+                    self.assertEqual(production_claim, cases[profile_id].claim)
                 else:
                     self.assertTrue(set(SOURCE_INGESTION_PACKAGES) <= set(production_claim.forbidden_packages))
         for profile_id in ["rust-model", "rust-model-all", "rust-ascii"]:
@@ -300,6 +305,33 @@ class VerificationCaseTests(unittest.TestCase):
             self.assertNotIn("url", claims[profile_id].forbidden_packages)
         for profile_id in ["rust-static-svg", "web-ascii", "sdk-native-full"]:
             self.assertIsNone(cases[profile_id].normal_build_claim)
+
+    def test_lean_profiles_reject_dependency_and_feature_leaks_in_both_scopes(self) -> None:
+        for current in load_verification_cases():
+            if current.recipe.profile_id not in LEAN_PROFILE_IDS:
+                continue
+            packages = {
+                current.recipe.package: (),
+                **{package: () for package in current.claim.required_packages},
+            }
+            for normal_build in (False, True):
+                with self.subTest(profile=current.recipe.profile_id, normal_build=normal_build):
+                    def failures(overrides):
+                        closure = parse_fixture_metadata(
+                            metadata_document(current.recipe.package, {**packages, **overrides}),
+                            root_package=current.recipe.package,
+                        )
+                        return check_case(current, closure, normal_build=normal_build)[0]
+
+                    self.assertEqual(failures({}), [])
+                    for package in (*LEAN_FORBIDDEN_PACKAGES, "icu_normalizer", "icu_future_data"):
+                        self.assertIn("forbidden packages present: " + package, failures({package: ()}))
+                    for exclusion in current.claim.forbidden_features:
+                        for feature in exclusion.features:
+                            self.assertIn(
+                                f"package {exclusion.package!r} enables forbidden features: {feature}",
+                                failures({exclusion.package: (feature,)}),
+                            )
 
     def test_generic_svg_profiles_reject_resolved_math_backend_payloads(self) -> None:
         profiles = {

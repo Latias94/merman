@@ -1735,7 +1735,7 @@ fn a_terminal_label_can_limit_a_different_gap_from_its_terminal_rank() {
 }
 
 #[test]
-fn clean_packed_tiles_keep_clearance_but_compound_stitches_defer_it() {
+fn clean_packed_tiles_keep_clearance() {
     let mut graph = Scene::new(
         &[20.0; 3],
         &[&[0], &[1], &[2]],
@@ -1765,8 +1765,18 @@ fn clean_packed_tiles_keep_clearance_but_compound_stitches_defer_it() {
             .iter()
             .all(|edge| edge.corridor_clearance == 0.0)
     );
+}
 
-    graph.nodes.pop();
+#[cfg(feature = "compound")]
+#[test]
+fn compound_stitches_defer_clearance() {
+    let mut graph = Scene::new(
+        &[20.0; 3],
+        &[&[0], &[1], &[2]],
+        &[&[0, 1], &[1, 2]],
+        &[0.0; 3],
+    )
+    .graph;
     let mut group = crate::GroupSpec::new(0);
     group.title = Some(Size {
         width: 40.0,
@@ -1774,7 +1784,7 @@ fn clean_packed_tiles_keep_clearance_but_compound_stitches_defer_it() {
     });
     graph.groups.push(group);
     graph.nodes[0].parent = Some(crate::GroupId(0));
-    let compound = crate::layout(&graph, &options).unwrap();
+    let compound = crate::layout(&graph, &Options::default()).unwrap();
     assert!(
         compound
             .border_stitches

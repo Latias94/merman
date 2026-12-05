@@ -5,7 +5,7 @@ use crate::{
     EditorSemanticSymbol, family::EditorFactsDemand,
 };
 use crate::{Error, OperationControl, OperationControlResult, SourceSpan};
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::{Result, SourcePresentationMetadata};
 #[cfg(feature = "compat-json")]
 use serde_json::Value;
@@ -33,7 +33,7 @@ use merman_core_structured::journey::{
 };
 use merman_core_structured::journey::{JourneySourceIssue, parse_journey_source_controlled};
 use merman_model::families::journey::JourneyDiagramModel;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use merman_model::families::journey::JourneyOutputData;
 #[cfg(feature = "editor-facts")]
 use merman_model::text::is_ecmascript_whitespace;
@@ -49,13 +49,13 @@ pub(crate) fn sanitize_common_db_fields(
 
 struct JourneySemanticSource {
     model: JourneyDiagramModel,
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     output_data: JourneyOutputData,
     #[cfg(feature = "editor-facts")]
     editor_facts: Option<EditorSemanticFacts>,
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 impl JourneySemanticSource {
     fn into_render_parts(self) -> (JourneyDiagramModel, JourneyOutputData) {
         (self.model, self.output_data)
@@ -170,7 +170,7 @@ pub(crate) fn render_model_to_compat_json(
     ))
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) fn parse_journey_model_for_render(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -185,7 +185,7 @@ pub(crate) fn parse_journey_model_for_render(
     .map_err(CombinedSemanticFailure::into_error)
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_journey_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -206,7 +206,7 @@ pub(crate) fn parse_journey_model_for_render_controlled(
     Ok(Ok(source.into_render_parts()))
 }
 
-#[cfg(any(feature = "compat-json", all(test, feature = "presentation")))]
+#[cfg(any(feature = "compat-json", all(test, feature = "lean-presentation")))]
 fn construct_journey_semantic_source(
     code: &str,
     diagram_type: &str,
@@ -252,7 +252,7 @@ fn construct_journey_semantic_source_controlled(
     Ok(match outcome {
         Ok(source) => Ok(JourneySemanticSource {
             model: source.model,
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             output_data: if source.header_seen {
                 JourneyOutputData::Model
             } else {
@@ -1422,7 +1422,7 @@ A task: 5: Alice, Bob\n";
         assert!(semantic.tasks[1].score_is_nan);
         assert_eq!(semantic.actors, ["Alice", "Bob"]);
 
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let meta = crate::SourcePresentationMetadata {
                 diagram_type: "journey".to_string(),
@@ -1721,7 +1721,7 @@ R task: 5:\n",
     }
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 mod output_data_tests {
     use super::*;
 

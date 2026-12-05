@@ -1,12 +1,37 @@
 #[cfg(feature = "diagram-agentflow")]
 mod agentflow;
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 mod render;
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 mod typography;
 
 #[cfg(feature = "diagram-agentflow")]
 pub use agentflow::project_agentflow_flowchart_config;
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 pub(crate) use render::prepare_flowchart_render_config_with_root;
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 pub use render::{FlowchartRenderConfig, prepare_flowchart_render_config};
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 pub use typography::{FlowchartBaseTypographyPlan, FlowchartBaseTypographyStyles};
 
 use std::borrow::Cow;
@@ -17,6 +42,11 @@ use merman_render_core::config::{
     self, ConfigLookup, FontFamilyPolicy, HtmlLabelsPolicy, ResolvedRootConfig, config_bool,
     config_f64, config_string,
 };
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 use merman_render_core::graph_layout::ResolvedMetric;
 use merman_render_core::text::{self, TextStyle, WrapMode};
 use merman_theme_contract::v2::Density;
@@ -57,6 +87,11 @@ impl<'a, C: ConfigLookup + ?Sized> FlowchartConfigView<'a, C> {
         }
     }
 
+    #[cfg(any(
+        feature = "diagram-agentflow",
+        feature = "diagram-flowchart",
+        feature = "diagram-swimlane"
+    ))]
     pub(crate) fn with_root(effective_config: &'a C, root: &'a ResolvedRootConfig) -> Self {
         Self {
             effective_config,
@@ -299,6 +334,11 @@ impl<'a, C: ConfigLookup + ?Sized> FlowchartConfigView<'a, C> {
 }
 
 impl FlowchartConfigView<'_, PresentationConfig> {
+    #[cfg(any(
+        feature = "diagram-agentflow",
+        feature = "diagram-flowchart",
+        feature = "diagram-swimlane"
+    ))]
     fn resolved_node_padding(&self) -> ResolvedMetric {
         let explicit = self
             .effective_config
@@ -312,7 +352,7 @@ impl FlowchartConfigView<'_, PresentationConfig> {
         ResolvedMetric::new(self.render_node_padding(), explicit)
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     #[doc(hidden)]
     pub fn has_authored_diagram_padding(&self, agentflow: bool) -> bool {
         let owner = if agentflow { "agentflow" } else { "flowchart" };
@@ -329,7 +369,7 @@ impl FlowchartConfigView<'_, PresentationConfig> {
                 .is_some()
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     #[doc(hidden)]
     pub fn shoal_authored_spacing(&self, agentflow: bool, exact_classic: bool) -> [Option<f64>; 2] {
         let config = self.effective_config;
@@ -401,6 +441,11 @@ pub struct FlowchartLayoutSettings {
     pub html_label_text_style: TextStyle,
 }
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 impl FlowchartLayoutSettings {
     pub fn resolve(
         effective_config: &PresentationConfig,
@@ -429,6 +474,11 @@ pub fn density_scales(density: Density) -> (f64, f64) {
     density.scales()
 }
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 pub(crate) fn scale_resolved_node_padding(padding: ResolvedMetric, density: Density) -> f64 {
     let (scale, _) = density_scales(density);
     match scale_density_dimension(padding.value, scale) {
@@ -446,6 +496,11 @@ pub(crate) fn finite_title_margins(margins: [f64; 2]) -> [f64; 2] {
     }
 }
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 pub(crate) fn scale_density_dimension(value: f64, scale: f64) -> Option<f64> {
     let scaled = value * scale;
     scaled.is_finite().then_some(scaled)
@@ -475,6 +530,11 @@ fn parse_font_size_px(value: &Value) -> Option<f64> {
     (size > 0.0 && (size * 1.5).is_finite()).then_some(size)
 }
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -680,7 +740,7 @@ mod tests {
         assert_eq!(settings.node_padding, 18.75);
     }
 
-    #[cfg(all(feature = "diagram-agentflow", feature = "layout-shoal"))]
+    #[cfg(all(feature = "diagram-agentflow", feature = "layout-shoal-flat"))]
     #[test]
     fn classic_shoal_preserves_owned_agentflow_spacing() {
         for (raw, expected) in [

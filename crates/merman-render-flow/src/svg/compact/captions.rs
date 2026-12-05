@@ -219,7 +219,7 @@ fn crossing_shaft_uses_foreign_caption_windows_and_preserves_its_arrow() {
             let end = Point::new(x1, y1);
             EdgeSpan {
                 commands: 2 * index..2 * index + 2,
-                #[cfg(feature = "layout-shoal")]
+                #[cfg(feature = "layout-shoal-flat")]
                 tips: [None; 2],
                 stroke_width: 2.0,
                 dotted: false,

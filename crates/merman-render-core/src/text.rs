@@ -6,30 +6,44 @@ pub mod create_text_html;
 
 use serde::{Deserialize, Serialize};
 
-#[cfg(feature = "text-layout")]
+#[cfg(feature = "lean-text-layout")]
 mod common_dimensions;
-#[cfg(feature = "text-layout")]
+#[cfg(feature = "lean-text-layout")]
 pub use common_dimensions::{
     MERMAID_CREATE_TEXT_DEFAULT_WIDTH_PX, MermaidTextDimensions, measure_mermaid_text_dimensions,
 };
-#[cfg(all(feature = "text-layout", feature = "svg-output"))]
+#[cfg(all(feature = "lean-text-layout", feature = "resources"))]
 pub use common_dimensions::{
     measure_mermaid_padded_text_width, measure_mermaid_text_dimensions_with_checkpoint,
 };
-#[cfg(feature = "text-layout")]
+#[cfg(feature = "lean-text-layout")]
 mod create_text;
 mod css_font;
+#[cfg(any(feature = "lean-text-layout", feature = "css-style"))]
+#[doc(hidden)]
+pub use css_font::font_family_css;
+#[cfg(any(
+    feature = "lean-text-layout",
+    feature = "css-style",
+    feature = "scene-svg-writer"
+))]
+pub(crate) use css_font::serialize_font_family_name;
+#[cfg(any(feature = "lean-text-layout", feature = "css-style"))]
+mod spacing;
+#[cfg(any(feature = "lean-text-layout", feature = "css-style"))]
+#[doc(hidden)]
+pub use spacing::HtmlTextSpacing;
 #[cfg(feature = "xhtml-labels")]
 #[doc(hidden)]
 pub mod html_label_box;
 #[cfg(feature = "styled-html-labels")]
 #[doc(hidden)]
 pub mod html_label_layout;
-#[cfg(feature = "text-layout")]
+#[cfg(feature = "lean-text-layout")]
 mod icons;
-#[cfg(all(feature = "text-layout", feature = "svg-parse"))]
+#[cfg(all(feature = "lean-text-layout", feature = "svg-parse"))]
 mod label_metrics;
-#[cfg(all(feature = "text-layout", feature = "svg-output"))]
+#[cfg(all(feature = "lean-text-layout", feature = "svg-output"))]
 #[doc(hidden)]
 pub mod literal_label;
 #[cfg(feature = "markdown-labels")]
@@ -40,87 +54,93 @@ mod measure;
 #[cfg(feature = "styled-html-labels")]
 #[doc(hidden)]
 pub mod styled_html;
-#[cfg(all(feature = "text-layout", feature = "svg-parse"))]
+#[cfg(all(feature = "lean-text-layout", feature = "svg-parse"))]
 #[doc(hidden)]
 pub mod svg_label;
 #[cfg(feature = "xhtml-labels")]
 mod xhtml_label;
 pub use measure::TextMeasurer;
-#[cfg(feature = "text-layout")]
+#[cfg(feature = "lean-text-layout")]
 mod deterministic;
-#[cfg(feature = "text-layout")]
+#[cfg(feature = "lean-text-layout")]
 #[doc(hidden)]
 pub mod html_wrap;
-#[cfg(all(feature = "text-layout", feature = "svg-parse"))]
+#[cfg(all(feature = "lean-text-layout", feature = "svg-parse"))]
 #[doc(hidden)]
 pub mod inline_html;
-#[cfg(feature = "text-layout")]
+#[cfg(feature = "lean-text-layout")]
 mod svg_metrics;
-#[cfg(all(feature = "text-layout", feature = "svg-output"))]
+#[cfg(all(feature = "lean-text-layout", feature = "svg-output"))]
 mod svg_word_wrap;
-#[cfg(feature = "text-layout")]
+#[cfg(feature = "lean-text-layout")]
 mod wrap;
-#[cfg(feature = "text-layout")]
+#[cfg(feature = "lean-text-layout")]
 pub use deterministic::{
     DeterministicTextMeasurer, WrappedTextLayout, try_measure_wrapped_text,
     try_measure_wrapped_text_with_line_metrics,
 };
-#[cfg(feature = "text-layout")]
+#[cfg(feature = "lean-text-layout")]
 pub use line_break::split_html_br_lines;
-#[cfg(feature = "text-layout")]
+#[cfg(feature = "lean-text-layout")]
 pub(crate) use line_break::split_mermaid_common_br_lines;
-#[cfg(feature = "text-layout")]
+#[cfg(feature = "lean-text-layout")]
 pub use svg_metrics::{
     svg_text_vertical_extents_px, svg_title_bbox_vertical_extents_px,
     svg_wrapped_first_line_bbox_height_px,
 };
-#[cfg(all(feature = "text-layout", feature = "svg-output", feature = "svg-parse"))]
+#[cfg(all(
+    feature = "lean-text-layout",
+    feature = "svg-output",
+    feature = "svg-parse"
+))]
 #[doc(hidden)]
 pub use svg_word_wrap::wrap_class_svg_type_lines;
-#[cfg(all(feature = "text-layout", feature = "svg-output"))]
+#[cfg(all(feature = "lean-text-layout", feature = "svg-output"))]
 #[doc(hidden)]
 pub use svg_word_wrap::{
     flowchart_wrap_svg_source_word_lines, has_builtin_svg_computed_length,
     svg_computed_length_fits, svg_computed_length_split_prefix, wrap_class_svg_plain_text,
 };
-#[cfg(all(feature = "text-layout", feature = "svg-output"))]
+#[cfg(all(feature = "lean-text-layout", feature = "resources"))]
 pub use wrap::wrap_label_like_mermaid_lines_with_checkpoint;
-#[cfg(feature = "text-layout")]
+#[cfg(feature = "lean-text-layout")]
 pub use wrap::{
     ceil_to_1_64_px, round_to_1_64_px, round_to_1_64_px_ties_to_even,
     wrap_label_like_mermaid_lines, wrap_text_lines_measurer,
 };
-#[cfg(feature = "text-layout")]
+#[cfg(feature = "lean-text-layout")]
 mod css_font_stack;
-#[cfg(feature = "text-layout")]
+#[cfg(feature = "lean-text-layout")]
 mod fonts;
-#[cfg(feature = "text-layout")]
+#[cfg(feature = "lean-text-layout")]
 mod heuristic;
-#[cfg(feature = "text-layout")]
+#[cfg(feature = "lean-text-layout")]
 pub mod line_break;
-#[cfg(feature = "text-layout")]
+#[cfg(feature = "lean-text-layout")]
 #[doc(hidden)]
 pub mod measurement;
 mod whitespace;
-#[cfg(feature = "text-layout")]
+#[cfg(feature = "lean-text-layout")]
 pub use create_text::non_markdown_svg_words;
 pub use css_font::{FontStyle, GenericFontFamily, is_css_wide_keyword, resolve_css_font_weight};
-#[cfg(feature = "text-layout")]
-pub use css_font_stack::{ParsedCssFontStack, parse_css_font_stack, xhtml_font_default};
-#[cfg(feature = "text-layout")]
+#[cfg(feature = "lean-text-layout")]
+pub use css_font_stack::{
+    ParsedCssFontStack, parse_css_font_stack, parse_plain_font_stack, xhtml_font_default,
+};
+#[cfg(feature = "lean-text-layout")]
 pub use fonts::{
     FontCatalog, FontCatalogFingerprint, FontSource, FontSourcePolicy, FontSourcePolicyError,
     FontStack, FontStackError,
 };
-#[cfg(feature = "text-layout")]
+#[cfg(feature = "lean-text-layout")]
 #[doc(hidden)]
 pub use heuristic::HeuristicTextWidth;
-#[cfg(feature = "text-layout")]
+#[cfg(feature = "lean-text-layout")]
 pub use heuristic::{
     append_monospace_text_width_em, append_text_width_em, estimate_monospace_text_width_em,
     estimate_text_width_em, is_monospace_font_family,
 };
-#[cfg(feature = "text-layout")]
+#[cfg(feature = "lean-text-layout")]
 #[doc(hidden)]
 pub use icons::replace_fontawesome_icons;
 #[cfg(feature = "markdown-labels")]
@@ -129,7 +149,7 @@ pub use label_metrics::{
     measure_markdown_with_inline_styles, measure_wrapped_markdown_with_inline_styles,
     mermaid_markdown_to_wrapped_word_lines,
 };
-#[cfg(all(feature = "text-layout", feature = "svg-parse"))]
+#[cfg(all(feature = "lean-text-layout", feature = "svg-parse"))]
 #[doc(hidden)]
 pub use label_metrics::{
     measure_svg_markdown_word_lines, measure_svg_markdown_word_lines_with_origin,

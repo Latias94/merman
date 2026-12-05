@@ -15,7 +15,7 @@ use crate::{
     Error, OperationControl, OperationControlResult, ParseDiagnostic, ParseDiagnosticSpanKind,
     SourceSpan,
 };
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::{Result, SourcePresentationMetadata};
 #[cfg(feature = "editor-facts")]
 use merman_core_graph::er::{ErIdList, ErSyntax, ErToken};
@@ -23,7 +23,7 @@ use merman_core_graph::er::{ErSyntaxDiagnostic, parse_omitting_editor_facts};
 use merman_model::families::er::ErDiagramModel;
 #[cfg(all(test, feature = "compat-json"))]
 use merman_model::families::er::ErEntity;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use merman_model::families::er::ErRenderTopology;
 #[cfg(feature = "editor-facts")]
 use merman_model::text::is_ecmascript_whitespace;
@@ -128,7 +128,7 @@ fn er_parse_diagnostic(diagnostic: ErSyntaxDiagnostic) -> ParseDiagnostic {
 
 struct ErSemanticSource {
     model: ErDiagramModel,
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     topology: Option<ErRenderTopology>,
     #[cfg(feature = "editor-facts")]
     editor_facts: Option<EditorSemanticFacts>,
@@ -203,7 +203,7 @@ fn construct_er_semantic_source(
     match source {
         Ok((model, _topology)) => Ok(Ok(ErSemanticSource {
             model,
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             topology: _topology,
             #[cfg(feature = "editor-facts")]
             editor_facts,
@@ -261,7 +261,7 @@ pub(crate) fn parse_er_semantic_model_controlled(
     })
 }
 
-#[cfg(any(feature = "compat-json", all(test, feature = "presentation")))]
+#[cfg(any(feature = "compat-json", all(test, feature = "lean-presentation")))]
 fn parse_er_semantic_source(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -277,7 +277,7 @@ fn parse_er_semantic_source(
     .map_err(|failure| (*failure).into_parse_error(&meta.diagram_type))
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) fn parse_er_model_for_render(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -285,7 +285,7 @@ pub(crate) fn parse_er_model_for_render(
     Ok(parse_er_semantic_source(code, meta)?.model)
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_er_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -1556,7 +1556,7 @@ mod semantic_tests {
         );
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     #[test]
     fn er_typed_projection_omits_editor_observers() {
         let metadata = SourcePresentationMetadata {

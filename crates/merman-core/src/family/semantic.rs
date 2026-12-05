@@ -226,7 +226,7 @@ pub(super) fn canonical_packet(
     )
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 pub(super) fn canonical_flowchart(
     code: &str,
     metadata: &crate::SemanticMetadata,
@@ -243,7 +243,7 @@ pub(super) fn canonical_flowchart(
     .map_model(crate::SemanticDiagramModel::Flowchart))
 }
 
-#[cfg(feature = "diagram-sequence")]
+#[cfg(feature = "lean-sequence")]
 pub(super) fn canonical_sequence(
     code: &str,
     metadata: &crate::SemanticMetadata,

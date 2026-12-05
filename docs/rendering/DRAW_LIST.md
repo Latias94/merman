@@ -43,6 +43,25 @@ how unavailable formulas are handled before layout.
 Check the installed runtime catalog (`draw-list-json` operation) rather than assuming support on
 narrow custom builds.
 
+## Lean Rust builds
+
+```toml
+merman = { version = "0.12", default-features = false, features = [
+    "lean-flowchart", "layout-shoal-flat", "lean-compact-svg",
+] }
+```
+
+```rust
+let renderer = merman::Renderer::new();
+let svg = renderer.render_compact_svg("flowchart LR\nA[Review] --> B[Publish]")?;
+```
+
+For DrawList v1, select `lean-draw-list` as the output feature and call `render_draw_list` or
+`render_draw_list_json`. For Sequence, select `lean-sequence` as the family feature. Sequence uses
+its built-in layout. Both lean outputs use classic plain-text defaults without source frontmatter.
+Applications that accept rich Mermaid sources can select the full family features and use
+`render_svg_with` with `SvgOutputProfile::NativeCompact` for the supported profile in that build.
+
 ## NativeCompact SVG in Rust
 
 Select `SvgOutputProfile::NativeCompact` on a standalone `SvgRequest` to emit compact native SVG

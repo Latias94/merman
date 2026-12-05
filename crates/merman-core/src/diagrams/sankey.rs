@@ -9,7 +9,7 @@ use crate::{
     EditorSemanticSymbol,
 };
 use crate::{Error, family};
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::{Result, SourcePresentationMetadata};
 #[cfg(any(feature = "compat-json", test))]
 use serde_json::Value;
@@ -120,7 +120,7 @@ pub(crate) fn parse_sankey_json_and_editor_facts(
     Ok(parsed)
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) fn parse_sankey_model_for_render(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -128,7 +128,7 @@ pub(crate) fn parse_sankey_model_for_render(
     parse_sankey_model(code, meta)
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_sankey_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -146,7 +146,7 @@ pub(crate) fn parse_sankey_model_for_render_controlled(
     .map_err(family::CombinedSemanticFailure::into_error))
 }
 
-#[cfg(any(feature = "compat-json", all(test, feature = "presentation")))]
+#[cfg(any(feature = "compat-json", all(test, feature = "lean-presentation")))]
 fn parse_sankey_model(code: &str, meta: &SourcePresentationMetadata) -> Result<SankeyDiagramModel> {
     construct_sankey_semantic_source_controlled(
         code,

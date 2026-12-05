@@ -1,9 +1,11 @@
 //! Validate the measured graph and layout options shared by each placement kernel.
 
+#[cfg(any(feature = "compound", feature = "grid"))]
+use crate::GroupSpec;
 use crate::work::{LayoutResult, Work};
 use crate::{
-    ComponentPacking, EdgeSpec, Graph, GroupSpec, LayoutError, NodeSpec, Options, PackingPolicy,
-    PortSideHint, Side, Size, WidthPolicy,
+    ComponentPacking, EdgeSpec, Graph, LayoutError, NodeSpec, Options, PackingPolicy, PortSideHint,
+    Side, Size, WidthPolicy,
 };
 
 fn length(x: f64) -> bool {
@@ -15,6 +17,7 @@ pub(crate) fn measured(s: Size) -> bool {
         .all(|extent| length(extent) && (extent == 0.0 || extent * 0.5 > 0.0))
 }
 
+#[cfg(any(feature = "compound", feature = "grid"))]
 pub(crate) fn measured_group(group: &GroupSpec) -> bool {
     let padding = group.padding;
     [padding.top, padding.right, padding.bottom, padding.left]
@@ -95,7 +98,7 @@ pub(crate) fn graph(graph: &Graph, work: &mut Work<'_>) -> LayoutResult<()> {
 #[cfg(test)]
 #[test]
 fn natural_width_rejects_invalid_paint_outsets() {
-    use crate::{NodeSpec, NoopWorkControl, card_grid, grid, layout};
+    use crate::layout;
 
     let mut graph = Graph::default();
     graph.nodes.push(NodeSpec::new(Size::default(), 0));
@@ -109,13 +112,26 @@ fn natural_width_rejects_invalid_paint_outsets() {
         graph.fit_width_node_outsets = outsets;
         let error = LayoutError::InvalidInput("invalid FitWidth node outsets");
         assert_eq!(layout(&graph, &options).unwrap_err(), error);
+        #[cfg(feature = "grid")]
         assert_eq!(
-            grid::layout(&graph, Default::default(), &options, &mut NoopWorkControl).unwrap_err(),
+            crate::grid::layout(
+                &graph,
+                Default::default(),
+                &options,
+                &mut crate::NoopWorkControl
+            )
+            .unwrap_err(),
             error
         );
+        #[cfg(feature = "card-grid")]
         assert_eq!(
-            card_grid::layout(&graph, &options, Default::default(), &mut NoopWorkControl)
-                .unwrap_err(),
+            crate::card_grid::layout(
+                &graph,
+                &options,
+                Default::default(),
+                &mut crate::NoopWorkControl,
+            )
+            .unwrap_err(),
             error
         );
     }

@@ -19,7 +19,6 @@ exclude = [
 
 [package.metadata.merman]
 artifact-profile-required = true
-fixed-capabilities = ["svg"]
 
 [features]
 # Diagram selection is independent of output formats and optional layout engines.
@@ -59,66 +58,80 @@ all-diagrams = [
     "diagram-xychart",
     "diagram-zenuml",
 ]
-diagram-architecture = ["merman-model/diagram-architecture", "dep:merman-render-graph", "merman-render-graph/diagram-architecture", "dep:rustc-hash"]
-diagram-block = ["merman-model/diagram-block", "dep:merman-render-structured", "merman-render-structured/diagram-block", "merman-render-core/native-typography", "dep:rustc-hash"]
-diagram-c4 = ["merman-model/diagram-c4", "dep:merman-render-graph", "merman-render-graph/diagram-c4", "dep:rustc-hash"]
-diagram-class = ["merman-model/diagram-class", "dep:merman-render-graph", "merman-render-graph/diagram-class", "markdown-labels", "dep:roughr", "merman-render-core/rough-svg", "dep:indexmap", "merman-render-core/graph-layout", "merman-render-core/native-typography", "dep:rustc-hash"]
-diagram-cynefin = ["merman-model/diagram-cynefin", "dep:merman-render-structured", "merman-render-structured/diagram-cynefin"]
-diagram-er = ["merman-model/diagram-er", "dep:merman-render-graph", "merman-render-graph/diagram-er", "markdown-labels", "dep:roughr", "merman-render-core/rough-svg", "merman-render-core/graph-layout", "merman-render-core/native-typography", "dep:rustc-hash"]
-diagram-event-modeling = ["merman-model/diagram-event-modeling", "dep:merman-render-structured", "merman-render-structured/diagram-event-modeling"]
-diagram-agentflow = ["merman-model/diagram-agentflow", "merman-render-core/icon-svg", "merman-render-core/resources-agentflow", "merman-render-core/theme-elevation", "merman-render-core/theme-label-background", "dep:merman-render-flow", "merman-render-flow/diagram-agentflow", "markdown-labels", "dep:roughr", "merman-render-core/rough-svg", "merman-render-core/graph-layout", "dep:rustc-hash"]
-diagram-usecase = ["merman-model/diagram-usecase", "dep:merman-render-graph", "merman-render-graph/diagram-usecase", "merman-render-core/icon-svg", "merman-render-core/theme-elevation", "markdown-labels", "dep:roughr", "merman-render-core/rough-svg", "merman-render-core/graph-layout", "merman-render-core/native-typography", "dep:rustc-hash"]
-diagram-flowchart = ["merman-model/diagram-flowchart", "merman-render-core/icon-svg", "merman-render-core/resources-flowchart", "merman-render-core/theme-elevation", "merman-render-core/theme-label-background", "dep:merman-render-flow", "merman-render-flow/diagram-flowchart", "merman-render-flow/layout-swimlane", "markdown-labels", "dep:roughr", "merman-render-core/rough-svg", "merman-render-core/graph-layout", "dep:rustc-hash"]
-diagram-gantt = ["merman-model/diagram-gantt", "dep:merman-render-structured", "merman-render-structured/diagram-gantt"]
-diagram-git-graph = ["merman-model/diagram-git-graph", "dep:merman-render-graph", "merman-render-graph/diagram-git-graph"]
-diagram-info = ["merman-model/diagram-info", "dep:merman-render-structured", "merman-render-structured/diagram-info"]
-diagram-ishikawa = ["merman-model/diagram-ishikawa", "dep:merman-render-structured", "merman-render-structured/diagram-ishikawa"]
-diagram-journey = ["merman-model/diagram-journey", "dep:merman-render-structured", "merman-render-structured/diagram-journey"]
-diagram-kanban = ["merman-model/diagram-kanban", "dep:merman-render-structured", "merman-render-structured/diagram-kanban", "markdown-labels"]
-diagram-mindmap = ["merman-model/diagram-mindmap", "dep:merman-render-graph", "merman-render-graph/diagram-mindmap", "merman-render-core/resources-mindmap", "markdown-labels", "merman-render-core/native-typography"]
-diagram-packet = ["merman-model/diagram-packet", "dep:merman-render-structured", "merman-render-structured/diagram-packet"]
-diagram-pie = ["merman-model/diagram-pie", "dep:merman-render-charts", "merman-render-charts/diagram-pie"]
-diagram-quadrant-chart = ["merman-model/diagram-quadrant-chart", "dep:merman-render-charts", "merman-render-charts/diagram-quadrant-chart"]
-diagram-radar = ["merman-model/diagram-radar", "dep:merman-render-charts", "merman-render-charts/diagram-radar"]
-diagram-railroad = ["merman-model/diagram-railroad", "dep:merman-render-structured", "merman-render-structured/diagram-railroad"]
-diagram-requirement = ["merman-model/diagram-requirement", "dep:merman-render-graph", "merman-render-graph/diagram-requirement", "markdown-labels", "dep:roughr", "merman-render-core/rough-svg", "merman-render-core/graph-layout", "dep:rustc-hash"]
-diagram-sankey = ["merman-model/diagram-sankey", "dep:merman-render-charts", "merman-render-charts/diagram-sankey"]
-diagram-sequence = ["merman-model/diagram-sequence", "dep:merman-render-sequence", "merman-render-sequence/diagram-sequence", "merman-render-sequence/svg"]
-diagram-state = ["merman-model/diagram-state", "dep:merman-render-graph", "merman-render-graph/diagram-state", "markdown-labels", "dep:roughr", "merman-render-core/graph-layout", "merman-render-core/native-typography", "dep:rustc-hash"]
-diagram-swimlane = ["merman-model/diagram-swimlane", "merman-render-core/icon-svg", "merman-render-core/resources-swimlane", "merman-render-core/theme-elevation", "merman-render-core/theme-label-background", "dep:merman-render-flow", "merman-render-flow/diagram-swimlane", "merman-render-flow/layout-swimlane", "markdown-labels", "dep:roughr", "merman-render-core/rough-svg", "merman-render-core/graph-layout", "dep:rustc-hash"]
-diagram-timeline = ["merman-model/diagram-timeline", "dep:merman-render-structured", "merman-render-structured/diagram-timeline"]
-diagram-tree-view = ["merman-model/diagram-tree-view", "dep:merman-render-structured", "merman-render-structured/diagram-tree-view"]
-diagram-treemap = ["merman-model/diagram-treemap", "dep:merman-render-charts", "merman-render-charts/diagram-treemap", "merman-render-core/native-typography"]
-diagram-venn = ["merman-model/diagram-venn", "dep:merman-render-charts", "merman-render-charts/diagram-venn"]
-diagram-wardley = ["merman-model/diagram-wardley", "dep:merman-render-charts", "merman-render-charts/diagram-wardley"]
-diagram-xychart = ["merman-model/diagram-xychart", "dep:merman-render-charts", "merman-render-charts/diagram-xychart"]
-diagram-zenuml = ["merman-model/diagram-zenuml", "merman-render-core/resources-zenuml", "dep:merman-render-sequence", "merman-render-sequence/diagram-zenuml"]
-default = []
-markdown-labels = ["merman-render-core/markdown-labels"]
-native-compact = ["merman-render-core/paint-scene", "merman-render-flow?/native-compact", "merman-render-graph?/native-compact", "merman-render-sequence?/native-compact"]
-presets = ["merman-theme-contract/presets"]
+diagram-architecture = ["parity-svg", "merman-model/diagram-architecture", "dep:merman-render-graph", "merman-render-graph/diagram-architecture", "dep:rustc-hash"]
+diagram-block = ["parity-svg", "merman-model/diagram-block", "dep:merman-render-structured", "merman-render-structured/diagram-block", "merman-render-core/native-typography", "dep:rustc-hash"]
+diagram-c4 = ["parity-svg", "merman-model/diagram-c4", "dep:merman-render-graph", "merman-render-graph/diagram-c4", "dep:rustc-hash"]
+diagram-class = ["parity-svg", "merman-model/diagram-class", "dep:merman-render-graph", "merman-render-graph/diagram-class", "markdown-labels", "dep:roughr", "merman-render-core/rough-svg", "dep:indexmap", "merman-render-core/graph-layout", "merman-render-core/native-typography", "dep:rustc-hash"]
+diagram-cynefin = ["parity-svg", "merman-model/diagram-cynefin", "dep:merman-render-structured", "merman-render-structured/diagram-cynefin"]
+diagram-er = ["parity-svg", "merman-model/diagram-er", "dep:merman-render-graph", "merman-render-graph/diagram-er", "markdown-labels", "dep:roughr", "merman-render-core/rough-svg", "merman-render-core/graph-layout", "merman-render-core/native-typography", "dep:rustc-hash"]
+diagram-event-modeling = ["parity-svg", "merman-model/diagram-event-modeling", "dep:merman-render-structured", "merman-render-structured/diagram-event-modeling"]
+diagram-agentflow = ["parity-svg", "merman-model/diagram-agentflow", "merman-render-core/icon-svg", "merman-render-core/resources-agentflow", "merman-render-core/theme-elevation", "merman-render-core/theme-label-background", "dep:merman-render-flow", "merman-render-flow/diagram-agentflow", "markdown-labels", "dep:roughr", "merman-render-core/rough-svg", "merman-render-core/graph-layout", "dep:rustc-hash"]
+diagram-usecase = ["parity-svg", "merman-model/diagram-usecase", "dep:merman-render-graph", "merman-render-graph/diagram-usecase", "merman-render-core/icon-svg", "merman-render-core/theme-elevation", "markdown-labels", "dep:roughr", "merman-render-core/rough-svg", "merman-render-core/graph-layout", "merman-render-core/native-typography", "dep:rustc-hash"]
+diagram-flowchart = ["parity-svg", "merman-model/diagram-flowchart", "merman-render-core/icon-svg", "merman-render-core/resources-flowchart", "merman-render-core/theme-elevation", "merman-render-core/theme-label-background", "dep:merman-render-flow", "merman-render-flow/diagram-flowchart", "merman-render-flow/layout-swimlane", "markdown-labels", "dep:roughr", "merman-render-core/rough-svg", "merman-render-core/graph-layout", "dep:rustc-hash"]
+diagram-gantt = ["parity-svg", "merman-model/diagram-gantt", "dep:merman-render-structured", "merman-render-structured/diagram-gantt"]
+diagram-git-graph = ["parity-svg", "merman-model/diagram-git-graph", "dep:merman-render-graph", "merman-render-graph/diagram-git-graph"]
+diagram-info = ["parity-svg", "merman-model/diagram-info", "dep:merman-render-structured", "merman-render-structured/diagram-info"]
+diagram-ishikawa = ["parity-svg", "merman-model/diagram-ishikawa", "dep:merman-render-structured", "merman-render-structured/diagram-ishikawa"]
+diagram-journey = ["parity-svg", "merman-model/diagram-journey", "dep:merman-render-structured", "merman-render-structured/diagram-journey"]
+diagram-kanban = ["parity-svg", "merman-model/diagram-kanban", "dep:merman-render-structured", "merman-render-structured/diagram-kanban", "markdown-labels"]
+diagram-mindmap = ["parity-svg", "merman-model/diagram-mindmap", "dep:merman-render-graph", "merman-render-graph/diagram-mindmap", "merman-render-core/resources-mindmap", "markdown-labels", "merman-render-core/native-typography"]
+diagram-packet = ["parity-svg", "merman-model/diagram-packet", "dep:merman-render-structured", "merman-render-structured/diagram-packet"]
+diagram-pie = ["parity-svg", "merman-model/diagram-pie", "dep:merman-render-charts", "merman-render-charts/diagram-pie"]
+diagram-quadrant-chart = ["parity-svg", "merman-model/diagram-quadrant-chart", "dep:merman-render-charts", "merman-render-charts/diagram-quadrant-chart"]
+diagram-radar = ["parity-svg", "merman-model/diagram-radar", "dep:merman-render-charts", "merman-render-charts/diagram-radar"]
+diagram-railroad = ["parity-svg", "merman-model/diagram-railroad", "dep:merman-render-structured", "merman-render-structured/diagram-railroad"]
+diagram-requirement = ["parity-svg", "merman-model/diagram-requirement", "dep:merman-render-graph", "merman-render-graph/diagram-requirement", "markdown-labels", "dep:roughr", "merman-render-core/rough-svg", "merman-render-core/graph-layout", "dep:rustc-hash"]
+diagram-sankey = ["parity-svg", "merman-model/diagram-sankey", "dep:merman-render-charts", "merman-render-charts/diagram-sankey"]
+diagram-sequence = ["parity-svg", "merman-model/diagram-sequence", "dep:merman-render-sequence", "merman-render-sequence/diagram-sequence", "merman-render-sequence/svg"]
+diagram-state = ["parity-svg", "merman-model/diagram-state", "dep:merman-render-graph", "merman-render-graph/diagram-state", "markdown-labels", "dep:roughr", "merman-render-core/graph-layout", "merman-render-core/native-typography", "dep:rustc-hash"]
+diagram-swimlane = ["parity-svg", "merman-model/diagram-swimlane", "merman-render-core/icon-svg", "merman-render-core/resources-swimlane", "merman-render-core/theme-elevation", "merman-render-core/theme-label-background", "dep:merman-render-flow", "merman-render-flow/diagram-swimlane", "merman-render-flow/layout-swimlane", "markdown-labels", "dep:roughr", "merman-render-core/rough-svg", "merman-render-core/graph-layout", "dep:rustc-hash"]
+diagram-timeline = ["parity-svg", "merman-model/diagram-timeline", "dep:merman-render-structured", "merman-render-structured/diagram-timeline"]
+diagram-tree-view = ["parity-svg", "merman-model/diagram-tree-view", "dep:merman-render-structured", "merman-render-structured/diagram-tree-view"]
+diagram-treemap = ["parity-svg", "merman-model/diagram-treemap", "dep:merman-render-charts", "merman-render-charts/diagram-treemap", "merman-render-core/native-typography"]
+diagram-venn = ["parity-svg", "merman-model/diagram-venn", "dep:merman-render-charts", "merman-render-charts/diagram-venn"]
+diagram-wardley = ["parity-svg", "merman-model/diagram-wardley", "dep:merman-render-charts", "merman-render-charts/diagram-wardley"]
+diagram-xychart = ["parity-svg", "merman-model/diagram-xychart", "dep:merman-render-charts", "merman-render-charts/diagram-xychart"]
+diagram-zenuml = ["parity-svg", "merman-model/diagram-zenuml", "merman-render-core/resources-zenuml", "dep:merman-render-sequence", "merman-render-sequence/diagram-zenuml"]
+# The published renderer's default surface includes the parity SVG pipeline.
+default = ["parity-svg"]
+parity-svg = [
+    "merman-model/compat-json", "merman-model/html-entities",
+    "merman-render-core/error-diagram", "merman-render-core/euclid-geometry",
+    "merman-render-core/icon-registry", "merman-render-core/math-labels",
+    "merman-render-core/svg-bounds", "merman-render-core/svg-css-postprocess",
+    "merman-render-core/svg-fallback", "merman-render-core/svg-identity",
+    "merman-render-core/svg-validation", "merman-render-core/theme-svg",
+]
+lean-flowchart = ["merman-model/diagram-flowchart", "dep:merman-render-flow", "merman-render-flow/lean-flowchart"]
+lean-sequence = ["merman-model/diagram-sequence", "dep:merman-render-sequence", "merman-render-sequence/lean-sequence"]
+lean-draw-list = ["merman-render-core/lean-paint-scene"]
+lean-compact-svg = ["merman-render-core/scene-svg-writer"]
+markdown-labels = ["parity-svg", "merman-render-core/markdown-labels"]
+native-compact = ["parity-svg", "merman-render-core/scene-svg-writer", "merman-render-core/paint-scene", "merman-render-structured?/native-compact", "merman-render-charts?/native-compact", "merman-render-flow?/native-compact", "merman-render-graph?/native-compact", "merman-render-sequence?/native-compact"]
+presets = ["parity-svg", "merman-theme-contract/presets"]
 system-clock = ["merman-model/system-clock"]
 system-timezone = ["merman-model/system-timezone"]
 system-random = ["merman-model/system-random"]
 system-timing = ["merman-model/system-timing"]
 benchmark-stages = ["merman-model/benchmark-stages", "merman-render-core/benchmark-stages", "merman-render-flow?/benchmark-stages", "merman-render-sequence?/benchmark-stages", "merman-render-graph?/benchmark-stages"]
-layout-cytoscape = ["dep:manatee", "merman-render-core/layout-cytoscape", "merman-render-graph?/layout-cytoscape"]
-layout-dagre = ["dep:dugong", "merman-render-core/layout-dagre", "merman-render-flow?/layout-dagre", "merman-render-graph?/layout-dagre"]
-layout-elk = ["dep:merman-layout-elk", "merman-render-core/layout-elk", "merman-render-flow?/layout-elk", "merman-render-graph?/layout-elk"]
-layout-grid = ["merman-render-flow?/layout-grid", "merman-render-graph?/layout-grid"]
-layout-layered = ["merman-render-flow?/layout-layered", "merman-render-graph?/layout-layered"]
-layout-shoal = ["layout-shoal-flat", "merman-layout-shoal/default"]
-layout-shoal-flat = ["dep:kurbo", "dep:merman-layout-shoal", "merman-layout-shoal/flat", "merman-render-core/shoal-bridge", "merman-render-flow?/layout-shoal-flat", "merman-render-graph?/layout-shoal", "merman-render-structured?/layout-shoal"]
+layout-cytoscape = ["parity-svg", "dep:manatee", "merman-render-core/layout-cytoscape", "merman-render-graph?/layout-cytoscape"]
+layout-dagre = ["parity-svg", "dep:dugong", "merman-render-core/layout-dagre", "merman-render-flow?/layout-dagre", "merman-render-graph?/layout-dagre"]
+layout-elk = ["parity-svg", "dep:merman-layout-elk", "merman-render-core/layout-elk", "merman-render-flow?/layout-elk", "merman-render-graph?/layout-elk"]
+layout-grid = ["parity-svg", "merman-render-flow?/layout-grid", "merman-render-graph?/layout-grid"]
+layout-layered = ["parity-svg", "merman-render-flow?/layout-layered", "merman-render-graph?/layout-layered"]
+layout-shoal = ["parity-svg", "merman-render-core/shoal-bridge", "layout-shoal-flat", "merman-layout-shoal/default"]
+layout-shoal-flat = ["dep:kurbo", "dep:merman-layout-shoal", "merman-layout-shoal/flat", "merman-render-core/lean-shoal-bridge", "merman-render-flow?/layout-shoal-flat", "merman-render-graph?/layout-shoal", "merman-render-structured?/layout-shoal"]
 math = [
+    "parity-svg",
     "merman-render-core/math",
     "merman-render-core/prepared-math-svg",
     "merman-render-sequence?/math",
 ]
 
 [dependencies]
-merman-model = { workspace = true, features = ["presentation-data", "compat-json", "html-entities"] }
+merman-model = { workspace = true, features = ["presentation-data"] }
 merman-render-charts = { workspace = true, optional = true }
-merman-render-core = { workspace = true, features = ["error-diagram", "euclid-geometry", "icon-registry", "math-labels", "svg-bounds", "svg-css-postprocess", "svg-fallback", "svg-identity", "svg-validation", "theme-svg"] }
+merman-render-core = { workspace = true, features = ["resources", "lean-text-layout", "config"] }
 merman-render-flow = { workspace = true, optional = true }
 merman-render-graph = { workspace = true, optional = true }
 merman-render-sequence = { workspace = true, optional = true }

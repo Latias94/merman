@@ -73,7 +73,6 @@ export interface SlimEngine extends Disposable {
   dispose(): void;
 }
 
-const flowchartPrelude = "---\nconfig:\n  look: classic\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n    curve: linear\n---\n";
 const statement = "(?:^|;)[^\\S\\r\\n]*";
 const metadata = new RegExp(`${statement}(?:accTitle|accDescr|title)(?=\\s|[:{]|$)`, "im");
 const compound = new RegExp(`${statement}(?:subgraph[ \\t]+|end(?=\\s*(?:;|$)))`, "im");
@@ -151,7 +150,6 @@ function render(
   const { profile, fitWidth, themeCSS, themeVariables, iconPacks, hostTextMeasurer, svg, layout, ...wire } = options;
   const isFlowchart = tier === "slim-flowchart";
   const backend = layout?.backend === "cytoscape" ? "cose-bilkent" : layout?.backend;
-  if (isFlowchart) source = flowchartPrelude + source.replace(/^\uFEFF/, "");
   if (
     tier !== "full" && session.renderSvgCompact && Object.keys(wire).length === 0 &&
     Object.keys(svg ?? {}).every(key => key === "profile" || key === "diagram_id") &&

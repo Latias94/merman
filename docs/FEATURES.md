@@ -30,6 +30,7 @@ Reproducible release build recipes live in [`capabilities/artifact-profiles-v2.j
 | --- | --- | --- |
 | `svg` | Mermaid-parity SVG and layout JSON | None (facade forwards `presentation`) |
 | `draw-list` / `native-compact` | Compact native SVG (`SvgOutputProfile::NativeCompact`) and `DrawList v1` (`flowchart`, `sequence`, `class`, `state`, `er`) | Implies `svg` (`draw-list` implies `native-compact`) |
+| `lean-draw-list` / `lean-compact-svg` | Independent `DrawList v1` and typed Compact SVG outputs for `lean-flowchart` and `lean-sequence` | None |
 | `outlined-svg` | Glyph-to-path standalone SVG export (`--svg-outlines`) | Implies `svg` and `native-fonts` |
 | `png`, `jpeg`, `pdf` | Independent native image and vector PDF exports | Facade forwards `svg`; independent of `system-fonts` |
 | `analysis` | Diagnostics, validation, Markdown/MDX scanning, and semantic analysis | None |
@@ -38,7 +39,7 @@ Reproducible release build recipes live in [`capabilities/artifact-profiles-v2.j
 | `ascii` | Terminal ASCII / Unicode output | None |
 | `layout-dagre`, `layout-elk`, `layout-cytoscape` | Mermaid-compatible graph/mindmap/architecture layout engines | Each implies `svg` |
 | `layout-shoal` | Pure-Rust layered, swimlane, grid, card-grid, and Block orthogonal layout engine | Implies `svg` |
-| `layout-shoal-flat` | Lean flat-graph-only Shoal subset for size-constrained Flowchart/WASM builds (no compound subgraphs, lanes, grid, card-grid, or `FitWidth`) | Implies `svg` |
+| `layout-shoal-flat` | Flat-graph Shoal placement for classic Flowchart | None |
 | `layout-grid`, `layout-layered` | Mermaid 12.4 Grid and Layered engines (opt-in for source builds) | Each implies `svg` |
 | `math` | RaTeX mathematical-label rendering (opt-in on Rust facade/macro) | Implies `svg` |
 | `native-fonts`, `bundled-fonts`, `system-fonts` | Explicit font contexts, optional Cousine fallback bytes, and host font discovery | Facade/CLI forward `svg` |
@@ -66,6 +67,16 @@ ASCII use canonical semantics without visual theme evaluation. Native binding cr
 
 There is no global `preset-*` feature lattice because Cargo features are additive. Use
 `cargo tree -e features` in the final consumer workspace to verify the resolved closure and notices.
+
+### Lean Flowchart and Sequence
+
+On `merman`, disable default features and select `lean-flowchart,layout-shoal-flat` or
+`lean-sequence`. Then select `lean-draw-list` for `Renderer::render_draw_list` or
+`lean-compact-svg` for `Renderer::render_compact_svg`. The lean input path accepts plain labels
+and uses classic appearance defaults. Rich HTML, links, authored CSS, and source configuration
+produce structured capability errors. The flat Shoal closure supports classic Flowchart nodes
+and linear routes. Compound subgraphs and `FitWidth` require the full layout capability.
+See [DrawList and Compact SVG recipes](rendering/DRAW_LIST.md#lean-rust-builds).
 
 ## Pick a workflow
 

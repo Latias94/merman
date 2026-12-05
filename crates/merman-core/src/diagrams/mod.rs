@@ -1,6 +1,6 @@
 //! Private family grammars, source construction and source projection callbacks.
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) fn source_metadata_for_test(
     metadata: &crate::PresentationMetadata,
 ) -> crate::SourcePresentationMetadata {
@@ -34,7 +34,7 @@ pub(crate) mod er;
 pub(crate) mod error_diagram;
 #[cfg(feature = "diagram-event-modeling")]
 pub(crate) mod eventmodeling;
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 pub(crate) mod flowchart;
 #[cfg(feature = "diagram-gantt")]
 pub(crate) mod gantt;
@@ -42,7 +42,7 @@ pub(crate) mod gantt;
 pub(crate) mod git_graph;
 #[cfg(any(
     feature = "diagram-agentflow",
-    feature = "diagram-flowchart",
+    feature = "lean-flowchart",
     feature = "diagram-swimlane"
 ))]
 mod grid;
@@ -97,7 +97,7 @@ pub(crate) mod sankey;
     reason = "Shared parser facilities have different consumers in each family selection."
 )]
 pub(crate) mod scan;
-#[cfg(feature = "diagram-sequence")]
+#[cfg(feature = "lean-sequence")]
 pub(crate) mod sequence;
 #[cfg(feature = "diagram-state")]
 pub(crate) mod state;

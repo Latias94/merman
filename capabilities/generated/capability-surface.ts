@@ -2,7 +2,7 @@
 // Source: capabilities/feature-surface-v1.json. Do not edit directly.
 
 export const CAPABILITY_DESCRIPTOR_SCHEMA_VERSION = 1 as const;
-export const CAPABILITY_DESCRIPTOR_DIGEST = "sha256:af956e7eb107a5e80af473453c10dcc16725404551f199ced92f3c066f6fec4f" as const;
+export const CAPABILITY_DESCRIPTOR_DIGEST = "sha256:6755b6a5ae6ed6e5b8212766a310674c38dd47b9b4ca32c2920f4526acbb2325" as const;
 
 export const TARGETS = [
   {
@@ -42,7 +42,7 @@ export const CAPABILITIES = [
     ]
   },
   {
-    "description": "Render supported Mermaid diagrams as a native draw list.",
+    "description": "Render supported Mermaid diagrams as a native draw list with the standard SVG capability. The lean-draw-list Cargo entry point independently exposes typed DrawList v1 output.",
     "id": "draw-list",
     "implications": [
       "svg"
@@ -157,7 +157,7 @@ export const CAPABILITIES = [
     ]
   },
   {
-    "description": "Select the experimental Shoal layout for Flowchart, Agentflow, Architecture, C4, Class, State, ER, Requirement, Swimlane, and Usecase diagrams, or route Block edges on the existing grid.",
+    "description": "Select the experimental Shoal layout for Flowchart, Agentflow, Architecture, C4, Class, State, ER, Requirement, Swimlane, and Usecase diagrams, or route Block edges on the existing grid. The lean-flowchart Cargo entry point supports flat Shoal through layout-shoal-flat.",
     "id": "layout-shoal",
     "implications": [
       "svg"
@@ -268,7 +268,7 @@ export const CAPABILITIES = [
     ]
   },
   {
-    "description": "Render Mermaid input as SVG.",
+    "description": "Render Mermaid input as SVG through the standard SVG API. The lean-compact-svg Cargo entry point independently exposes the direct Compact SVG writer.",
     "id": "svg",
     "implications": [],
     "kind": "output",

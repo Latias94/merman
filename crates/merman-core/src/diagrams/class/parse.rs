@@ -17,7 +17,7 @@ use crate::{
     Error, MermaidConfig, OperationControl, OperationControlResult, ParseDiagnostic,
     ParseDiagnosticSpanKind,
 };
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::{Result, SourcePresentationMetadata};
 #[cfg(feature = "editor-facts")]
 use merman_core_graph::class::{ClassLexicalEvent, ClassLexicalExpectation, ClassToken as Tok};
@@ -257,7 +257,7 @@ pub(crate) fn parse_class_semantic_model_controlled(
     })
 }
 
-#[cfg(any(feature = "compat-json", all(test, feature = "presentation")))]
+#[cfg(any(feature = "compat-json", all(test, feature = "lean-presentation")))]
 fn parse_class_semantic_source(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -290,7 +290,7 @@ fn project_class_compat_model(
         .expect("Class typed model must remain JSON-serializable")
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) fn parse_class_typed_with_render_context(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -306,7 +306,7 @@ pub(crate) fn parse_class_typed_with_render_context(
     ))
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_class_typed_with_render_context_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -1965,7 +1965,7 @@ Client --> Service
         );
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     fn full_metadata() -> SourcePresentationMetadata {
         SourcePresentationMetadata {
             diagram_type: "classDiagram".to_string(),
@@ -2024,7 +2024,7 @@ IService ()-- Service
         let relation = topology.relations().next().unwrap();
         assert!(std::ptr::eq(relation.source, &model.relations[0]));
         assert_eq!((relation.id1, relation.id2), ("interface0$1", "Service"));
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let projection = class_typed::ClassPresentation::new(&model, &config);
             assert!(!projection.namespaces.contains_key("A"));
@@ -2094,7 +2094,7 @@ IService ()-- Service
         assert_eq!(topology.notes().next().unwrap().id, "note0$1");
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     #[test]
     fn flat_class_presentation_finishes_for_implicit_namespace_cycles() {
         let mut model = parse_class_semantic_model_controlled(
@@ -2127,7 +2127,7 @@ IService ()-- Service
         assert_eq!(projected.class("Service").unwrap().parent, None);
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     #[test]
     fn full_class_typed_projection_constructs_once_without_editor_work() {
         reset_class_syntax_construction_count();
@@ -2146,7 +2146,7 @@ IService ()-- Service
         assert_eq!(crate::editor::test_work::read(), Default::default());
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     #[test]
     fn full_class_serde_preserves_projected_fields_without_claiming_authored_recovery() {
         let source = r#"classDiagram

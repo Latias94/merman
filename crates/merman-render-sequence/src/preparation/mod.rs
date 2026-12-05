@@ -46,14 +46,14 @@ pub use crate::actor::SequenceActorLabelFootprint;
 pub use actors::SequenceActorPopupLayout;
 pub use block_steps::SequenceBlockLabelBoxMetrics;
 pub use config::SequenceConfigView;
-#[cfg(feature = "svg")]
+#[cfg(any(feature = "svg", feature = "lean-sequence"))]
 pub(crate) use config::density_default;
 use constants::SEQUENCE_FRAME_SIDE_PAD_PX;
 pub use constants::SEQUENCE_MESSAGE_WRAP_PADDING_SIDES;
 pub(crate) use constants::{SEQUENCE_SELF_MESSAGE_CURVE_ACROSS_PX, self_message_return_y};
 use math_artifact::{SequenceMathArtifactStore, SequenceMathSidecarBuilder};
 pub use math_artifact::{SequenceMathOccurrence, SequenceMathSidecar};
-#[cfg(test)]
+#[cfg(all(test, feature = "diagram-sequence"))]
 use metrics::measure_prepared_sequence_math_label;
 pub use metrics::{
     SequenceDrawnTextNode, SequenceMathHeightMode, SequenceMathTerminalGeometry,
@@ -168,7 +168,7 @@ pub(crate) struct SequenceBoxLayout {
 #[derive(Debug)]
 pub struct SequencePreparedArtifact {
     layout: SequenceDiagramLayout,
-    #[cfg_attr(not(feature = "svg"), allow(dead_code))]
+    #[cfg_attr(not(any(feature = "svg", feature = "lean-sequence")), allow(dead_code))]
     diagram_title_lines: Vec<SequenceTextLayout>,
     visible_model: Option<Box<SequenceDiagramModel>>,
     actor_popup_layouts: HashMap<String, actors::SequenceActorPopupLayout>,
@@ -204,7 +204,7 @@ impl SequencePreparedArtifact {
         &self.layout
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(any(feature = "svg", feature = "lean-sequence"))]
     pub(crate) fn diagram_title_lines(&self) -> &[SequenceTextLayout] {
         if self.diagram_title_lines.is_empty() {
             self.layout.title.as_slice()

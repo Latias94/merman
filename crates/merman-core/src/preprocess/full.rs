@@ -59,7 +59,7 @@ pub(crate) fn preprocess_diagram_with_known_type_and_directive_recovery_controll
     .into_result())
 }
 
-#[cfg(feature = "editor-facts")]
+#[cfg(all(feature = "compat-json", feature = "editor-facts"))]
 pub(crate) fn preprocess_diagram_with_known_type_and_directive_recovery_evidence_controlled<
     'source,
 >(
@@ -81,6 +81,7 @@ pub(crate) fn preprocess_diagram_with_known_type_and_directive_recovery_evidence
 }
 
 #[cfg(test)]
+#[cfg(feature = "source-config")]
 mod tests {
     use super::super::preprocess_builtin_semantic_controlled;
     use super::*;

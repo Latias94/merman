@@ -6,13 +6,6 @@
 //! are delegated to `merman-bindings-core`. It only extracts browser-transport fields such as the
 //! optional operation deadline before dispatch.
 
-#[cfg(any(feature = "svg-slim", feature = "ascii", test))]
-use merman_bindings_core::BindingOperationResult;
-use merman_bindings_core::{
-    ArtifactContractSpec, BindingError, BindingTransportKey, CapabilityKey, ConstructorServiceKey,
-    OperationKey, RuntimeCatalog, RuntimePolicyExposure, TargetKey, TransportCompiledExtensionKey,
-    ValidatedArtifactContract, WEB_TRANSPORT_API_VERSION,
-};
 #[cfg(any(
     feature = "svg-slim",
     feature = "ascii",
@@ -20,9 +13,26 @@ use merman_bindings_core::{
     feature = "compat-json",
     test
 ))]
-use merman_bindings_core::{BindingOperationRequest, OperationControl};
+use merman_bindings_core::BindingOperationRequest;
+#[cfg(any(feature = "svg-slim", feature = "ascii", test))]
+use merman_bindings_core::BindingOperationResult;
 #[cfg(any(
     feature = "svg-slim",
+    feature = "lean-compact-svg",
+    feature = "ascii",
+    feature = "analysis",
+    feature = "compat-json",
+    test
+))]
+use merman_bindings_core::OperationControl;
+use merman_bindings_core::{
+    ArtifactContractSpec, BindingError, BindingTransportKey, CapabilityKey, ConstructorServiceKey,
+    OperationKey, RuntimeCatalog, RuntimePolicyExposure, TargetKey, TransportCompiledExtensionKey,
+    ValidatedArtifactContract, WEB_TRANSPORT_API_VERSION,
+};
+#[cfg(any(
+    feature = "svg-slim",
+    feature = "lean-compact-svg",
     feature = "ascii",
     feature = "analysis",
     feature = "compat-json",
@@ -32,6 +42,7 @@ use serde::Deserialize;
 use serde::Serialize;
 #[cfg(any(
     feature = "svg-slim",
+    feature = "lean-compact-svg",
     feature = "ascii",
     feature = "analysis",
     feature = "compat-json",
@@ -46,9 +57,10 @@ use std::{cell::RefCell, sync::Arc};
 #[cfg(feature = "svg-slim")]
 mod render_operation;
 
-#[cfg(feature = "svg-slim")]
+#[cfg(any(feature = "svg-slim", feature = "lean-compact-svg"))]
+#[cfg_attr(not(feature = "svg-slim"), path = "render_session_lean.rs")]
 mod render_session;
-#[cfg(feature = "svg-slim")]
+#[cfg(any(feature = "svg-slim", feature = "lean-compact-svg"))]
 pub use render_session::WasmRenderSession;
 
 #[cfg(feature = "svg-slim")]
@@ -77,6 +89,7 @@ use merman_bindings_core::WrapMode;
 pub const WASM_TRANSPORT_API_VERSION: u32 = WEB_TRANSPORT_API_VERSION;
 #[cfg(any(
     feature = "svg-slim",
+    feature = "lean-compact-svg",
     feature = "ascii",
     feature = "analysis",
     feature = "compat-json",
@@ -122,7 +135,10 @@ const WASM_SUPPLEMENTAL_CAPABILITIES: &[CapabilityKey] = merman_bindings_core::m
     CapabilityKey::LayoutDagre,
     #[cfg(feature = "layout-elk")]
     CapabilityKey::LayoutElk,
-    #[cfg(any(feature = "layout-shoal", feature = "layout-shoal-flat"))]
+    #[cfg(all(
+        feature = "svg-slim",
+        any(feature = "layout-shoal", feature = "layout-shoal-flat")
+    ))]
     CapabilityKey::LayoutShoal,
     #[cfg(feature = "math")]
     CapabilityKey::Math,
@@ -533,6 +549,7 @@ fn wasm_ascii_supported_diagrams() -> &'static [&'static str] {
 
 #[cfg(any(
     feature = "svg-slim",
+    feature = "lean-compact-svg",
     feature = "ascii",
     feature = "analysis",
     feature = "compat-json",
@@ -551,6 +568,7 @@ fn options_bytes(options_json: Option<&str>) -> &[u8] {
 /// layer preserves its established error classification and precedence.
 #[cfg(any(
     feature = "svg-slim",
+    feature = "lean-compact-svg",
     feature = "ascii",
     feature = "analysis",
     feature = "compat-json",
@@ -596,6 +614,7 @@ fn wasm_options(options_json: &[u8]) -> Result<(Vec<u8>, Option<Duration>), Bind
 // A Value or Map round trip would erase duplicate theme fields before they can be rejected.
 #[cfg(any(
     feature = "svg-slim",
+    feature = "lean-compact-svg",
     feature = "ascii",
     feature = "analysis",
     feature = "compat-json",
@@ -605,6 +624,7 @@ struct WasmOptionsFields<'a>(Vec<(String, &'a serde_json::value::RawValue)>);
 
 #[cfg(any(
     feature = "svg-slim",
+    feature = "lean-compact-svg",
     feature = "ascii",
     feature = "analysis",
     feature = "compat-json",
@@ -639,6 +659,7 @@ impl<'de> Deserialize<'de> for WasmOptionsFields<'de> {
 
 #[cfg(any(
     feature = "svg-slim",
+    feature = "lean-compact-svg",
     feature = "ascii",
     feature = "analysis",
     feature = "compat-json",
@@ -658,6 +679,7 @@ impl Serialize for WasmOptionsFields<'_> {
 
 #[cfg(any(
     feature = "svg-slim",
+    feature = "lean-compact-svg",
     feature = "ascii",
     feature = "analysis",
     feature = "compat-json",
@@ -671,6 +693,7 @@ fn invalid_wasm_timeout() -> BindingError {
 
 #[cfg(any(
     feature = "svg-slim",
+    feature = "lean-compact-svg",
     feature = "ascii",
     feature = "analysis",
     feature = "compat-json",

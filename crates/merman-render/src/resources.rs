@@ -12,10 +12,19 @@ pub use merman_render_core::resources::{
     WASM_RESVG_TREE_DEPTH_HARD_CAP, resource_limit_descriptors, resource_profile_descriptors,
 };
 
+#[cfg(feature = "parity-svg")]
 pub(crate) use merman_render_core::resources::OperationWorkError;
-#[cfg(not(feature = "native-compact"))]
+#[cfg(not(any(
+    feature = "native-compact",
+    feature = "lean-draw-list",
+    feature = "lean-compact-svg"
+)))]
 pub(crate) use merman_render_core::resources::OperationWorkMeter;
-#[cfg(feature = "native-compact")]
+#[cfg(any(
+    feature = "native-compact",
+    feature = "lean-draw-list",
+    feature = "lean-compact-svg"
+))]
 pub use merman_render_core::resources::OperationWorkMeter;
 #[cfg(all(feature = "diagram-architecture", feature = "layout-shoal-flat"))]
 pub(crate) use merman_render_core::resources::PreparedTextRetainedReservation;

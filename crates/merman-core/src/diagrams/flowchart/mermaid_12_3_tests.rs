@@ -152,7 +152,7 @@ fn flowchart_editor_trace_propagates_label_scan_cancellation() {
     ));
 }
 
-#[cfg(feature = "diagram-flowchart")]
+#[cfg(feature = "lean-flowchart")]
 #[test]
 fn subgraphs_keep_the_parsed_string_payload_and_contextual_token_kind() {
     let parser = crate::SemanticParser::new();
@@ -206,7 +206,7 @@ fn empty_quote_transitions_keep_the_actual_payload_selection() {
     assert_eq!(parse(source).nodes[0].label.as_deref(), Some("`"));
 }
 
-#[cfg(all(feature = "editor-facts", feature = "diagram-flowchart"))]
+#[cfg(all(feature = "editor-facts", feature = "lean-flowchart"))]
 #[test]
 fn payload_selections_survive_unicode_crlf_preprocessing_and_editor_recovery() {
     use crate::{
@@ -296,7 +296,7 @@ fn payload_selections_survive_unicode_crlf_preprocessing_and_editor_recovery() {
     }
 }
 
-#[cfg(feature = "diagram-flowchart")]
+#[cfg(feature = "lean-flowchart")]
 #[test]
 fn parser_differential_markdown_replays_use_the_complete_source_pipeline() {
     let parser = crate::SemanticParser::new();
@@ -333,7 +333,7 @@ fn parser_differential_markdown_replays_use_the_complete_source_pipeline() {
 fn markdown_empty_quotes_preserve_token_payloads_in_raw_and_public_parsers() {
     let parser = crate::SemanticParser::new();
     for (diagram_type, header) in [
-        #[cfg(feature = "diagram-flowchart")]
+        #[cfg(feature = "lean-flowchart")]
         ("flowchart-v2", "flowchart TD"),
         #[cfg(feature = "diagram-swimlane")]
         ("swimlane", "swimlane-beta TD"),
@@ -385,7 +385,7 @@ fn invalid_markdown_nodes_keep_original_label_spans_before_valid_nodes() {
     let parser = crate::SemanticParser::new();
     let raw = r#""`雪 `code` last`""#;
     for (diagram_type, header) in [
-        #[cfg(feature = "diagram-flowchart")]
+        #[cfg(feature = "lean-flowchart")]
         ("flowchart-v2", "flowchart TD"),
         #[cfg(feature = "diagram-swimlane")]
         ("swimlane", "swimlane-beta TD"),
@@ -460,7 +460,7 @@ fn markdown_labels_reject_invalid_jison_tokens_in_nodes_edges_and_subgraphs() {
                 "invalid Markdown token must be rejected: {source:?}",
             );
             for (diagram_type, header) in [
-                #[cfg(feature = "diagram-flowchart")]
+                #[cfg(feature = "lean-flowchart")]
                 ("flowchart-v2", "flowchart TD"),
                 #[cfg(feature = "diagram-swimlane")]
                 ("swimlane", "swimlane-beta TD"),
@@ -984,7 +984,7 @@ fn flowchart_accessibility_values_follow_subgraph_membership_order() {
     }
 }
 
-#[cfg(feature = "diagram-flowchart")]
+#[cfg(feature = "lean-flowchart")]
 #[test]
 fn flowchart_accessibility_filters_self_duplicates_and_empty_blocks() {
     let source = concat!(
@@ -1082,7 +1082,7 @@ fn nested_repeated_and_unrelated_subgraphs_do_not_create_false_dropped_members()
     assert!(parse("flowchart LR\na").dropped_subgraph_members.is_empty());
 }
 
-#[cfg(all(feature = "editor-facts", feature = "diagram-flowchart"))]
+#[cfg(all(feature = "editor-facts", feature = "lean-flowchart"))]
 #[test]
 fn attached_edge_ids_preserve_editor_spans_references_and_rename_during_recovery() {
     use crate::{

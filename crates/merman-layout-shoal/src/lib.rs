@@ -22,6 +22,7 @@ mod adaptive;
 pub mod card_grid;
 #[cfg(not(feature = "card-grid"))]
 #[path = "card_grid_api.rs"]
+/// Shared CardGrid options and geometry types.
 pub mod card_grid;
 #[cfg(feature = "card-grid")]
 mod card_grid_api;
@@ -34,12 +35,14 @@ pub mod geom;
 pub mod grid;
 #[cfg(not(feature = "grid"))]
 #[path = "grid_api.rs"]
+/// Shared grid options and geometry types.
 pub mod grid;
 #[cfg(feature = "grid")]
 mod grid_api;
 mod model;
 mod options;
 pub mod ortho;
+#[cfg(feature = "orthogonal-refinement")]
 mod orthogonal;
 mod scratch;
 #[cfg(test)]
@@ -206,7 +209,7 @@ struct Solved {
 }
 
 impl Solved {
-    #[cfg(test)]
+    #[cfg(all(test, feature = "orthogonal-refinement"))]
     fn flat(output: LayoutOutput) -> Self {
         Self::flat_with_crossings(output, true)
     }
@@ -248,6 +251,7 @@ impl Solved {
         Ok(())
     }
 
+    #[cfg(feature = "adaptive")]
     fn has_crossings(&self) -> bool {
         self.output.stats.topological_crossings != 0 || self.output.stats.routed_crossings != 0
     }
@@ -333,6 +337,7 @@ fn layout_impl<T: SolvedNodes>(
             solved = reference;
         }
     }
+    #[cfg(feature = "orthogonal-refinement")]
     orthogonal::refine(
         &effective_graph,
         &mut solved,
@@ -352,6 +357,7 @@ fn layout_impl<T: SolvedNodes>(
     Ok(output)
 }
 
+#[cfg(feature = "adaptive")]
 fn improves_crossings(candidate: &LayoutStats, current: &LayoutStats) -> bool {
     let candidate = (candidate.topological_crossings, candidate.routed_crossings);
     let current = (current.topological_crossings, current.routed_crossings);
@@ -385,6 +391,10 @@ fn solve(
     }
 }
 
+#[allow(
+    dead_code,
+    reason = "The compound and adaptive solvers retain graph copies."
+)]
 pub(crate) fn copy_graph(graph: &Graph, work: &mut work::Work<'_>) -> work::LayoutResult<Graph> {
     fn copy<T: Copy>(items: &[T], work: &mut work::Work<'_>) -> work::LayoutResult<Vec<T>> {
         work.charge(items.len())?;

@@ -1,16 +1,20 @@
+#[cfg(feature = "theme-elevation")]
 use std::{
     collections::HashMap,
     fmt::{self, Write},
 };
 
-use kurbo::{BezPath, PathEl, Point, Rect, Shape};
+use kurbo::Rect;
+#[cfg(feature = "theme-elevation")]
+use kurbo::{BezPath, PathEl, Point, Shape};
 use merman_theme_contract::v2::{Elevation, ShadowLayer};
 
+#[cfg(feature = "theme-elevation")]
 use super::canvas::write_color;
-use crate::number_format::{
-    OUTLINE_OUTSET, canonical_number as number, stabilize_outline_coordinate,
-};
-#[cfg(feature = "paint-scene")]
+use crate::number_format::OUTLINE_OUTSET;
+#[cfg(feature = "theme-elevation")]
+use crate::number_format::{canonical_number as number, stabilize_outline_coordinate};
+#[cfg(feature = "lean-paint-scene")]
 use crate::paint_scene::{SceneBox, SceneColor, ScenePaint, SceneRect};
 
 fn visible_layers(elevation: &Elevation) -> impl Iterator<Item = ShadowLayer> + '_ {
@@ -38,8 +42,10 @@ fn blur_region(bounds: Rect, blur: f64) -> Rect {
     bounds.inflate(spread, spread)
 }
 
+#[cfg(feature = "theme-elevation")]
 struct ShadowPoint(Point);
 
+#[cfg(feature = "theme-elevation")]
 impl fmt::Display for ShadowPoint {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -51,6 +57,7 @@ impl fmt::Display for ShadowPoint {
     }
 }
 
+#[cfg(feature = "theme-elevation")]
 fn write_shadow_path(out: &mut impl Write, silhouette: &BezPath) -> fmt::Result {
     for element in silhouette.elements() {
         match *element {
@@ -85,11 +92,11 @@ fn layer_bounds(elevation: &Elevation, surface: Rect, outline_outset: f64) -> Re
 }
 
 /// A filter-free shadow stack that can be painted with compact scene contours.
-#[cfg(feature = "paint-scene")]
+#[cfg(feature = "lean-paint-scene")]
 #[derive(Clone, Copy)]
 pub struct HardShadows<'a>(&'a Elevation);
 
-#[cfg(feature = "paint-scene")]
+#[cfg(feature = "lean-paint-scene")]
 impl<'a> HardShadows<'a> {
     pub fn resolve(elevation: &'a Elevation) -> Option<Self> {
         match elevation {
@@ -149,9 +156,11 @@ impl<'a> HardShadows<'a> {
 }
 
 /// Shares identical local blur regions across silhouettes in one SVG document.
+#[cfg(feature = "theme-elevation")]
 #[derive(Default)]
 pub struct DepthFilters(HashMap<[u64; 5], String>);
 
+#[cfg(feature = "theme-elevation")]
 impl DepthFilters {
     /// Emits a label-free copy of a silhouette below the graph's connectors and foreground,
     /// reusing an existing `<filter>` definition whenever the local blur region matches.
@@ -218,6 +227,7 @@ impl DepthFilters {
     }
 }
 
+#[cfg(feature = "theme-elevation")]
 fn write_blur_filter(out: &mut impl Write, id: &str, region: Rect, blur: f64) -> fmt::Result {
     write!(
         out,
@@ -230,7 +240,7 @@ fn write_blur_filter(out: &mut impl Write, id: &str, region: Rect, blur: f64) ->
     )
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "theme-elevation"))]
 mod tests {
     use super::*;
     use crate::resources::{OperationWorkMeter, RenderResourcePolicy, ResourceLimitId};

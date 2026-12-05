@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #define MERMAN_CAPABILITY_DESCRIPTOR_SCHEMA_VERSION 1
-#define MERMAN_CAPABILITY_DESCRIPTOR_DIGEST "sha256:af956e7eb107a5e80af473453c10dcc16725404551f199ced92f3c066f6fec4f"
+#define MERMAN_CAPABILITY_DESCRIPTOR_DIGEST "sha256:6755b6a5ae6ed6e5b8212766a310674c38dd47b9b4ca32c2920f4526acbb2325"
 
 #define MERMAN_TARGET_NATIVE "native"
 #define MERMAN_TARGET_TYPST "typst"
@@ -280,7 +280,7 @@ static const char *const MERMAN_CAPABILITY_SYSTEM_TIMING_TARGETS[] = {
 static const MermanCapabilityDescriptor MERMAN_CAPABILITIES[] = {
     { "analysis", "api", "Expose diagnostics and semantic analysis APIs.", MERMAN_CAPABILITY_ANALYSIS_TARGETS, 3, NULL, 0 },
     { "ascii", "output", "Render supported Mermaid semantics as terminal text.", MERMAN_CAPABILITY_ASCII_TARGETS, 2, NULL, 0 },
-    { "draw-list", "output", "Render supported Mermaid diagrams as a native draw list.", MERMAN_CAPABILITY_DRAW_LIST_TARGETS, 2, MERMAN_CAPABILITY_DRAW_LIST_IMPLICATIONS, 1 },
+    { "draw-list", "output", "Render supported Mermaid diagrams as a native draw list with the standard SVG capability. The lean-draw-list Cargo entry point independently exposes typed DrawList v1 output.", MERMAN_CAPABILITY_DRAW_LIST_TARGETS, 2, MERMAN_CAPABILITY_DRAW_LIST_IMPLICATIONS, 1 },
     { "editor", "api", "Expose parser-backed editor intelligence APIs.", MERMAN_CAPABILITY_EDITOR_TARGETS, 2, NULL, 0 },
     { "fixes", "api", "Generate diagnostic replacement edits when explicitly requested.", MERMAN_CAPABILITY_FIXES_TARGETS, 2, MERMAN_CAPABILITY_FIXES_IMPLICATIONS, 1 },
     { "icons", "tool", "Compile CLI local Iconify pack loading.", MERMAN_CAPABILITY_ICONS_TARGETS, 1, NULL, 0 },
@@ -290,7 +290,7 @@ static const MermanCapabilityDescriptor MERMAN_CAPABILITIES[] = {
     { "layout-elk", "engine", "Enable Mermaid ELK-backed layout behavior.", MERMAN_CAPABILITY_LAYOUT_ELK_TARGETS, 3, MERMAN_CAPABILITY_LAYOUT_ELK_IMPLICATIONS, 1 },
     { "layout-grid", "engine", "Select Mermaid Grid for Flowchart, Swimlane, Agentflow, Class, ER, Mindmap, Requirement, State, and Usecase SVG layout.", MERMAN_CAPABILITY_LAYOUT_GRID_TARGETS, 2, MERMAN_CAPABILITY_LAYOUT_GRID_IMPLICATIONS, 1 },
     { "layout-layered", "engine", "Select Mermaid Layered for Flowchart, Swimlane, Agentflow, Class, ER, Mindmap, Requirement, State, and Usecase SVG layout.", MERMAN_CAPABILITY_LAYOUT_LAYERED_TARGETS, 2, MERMAN_CAPABILITY_LAYOUT_LAYERED_IMPLICATIONS, 1 },
-    { "layout-shoal", "engine", "Select the experimental Shoal layout for Flowchart, Agentflow, Architecture, C4, Class, State, ER, Requirement, Swimlane, and Usecase diagrams, or route Block edges on the existing grid.", MERMAN_CAPABILITY_LAYOUT_SHOAL_TARGETS, 3, MERMAN_CAPABILITY_LAYOUT_SHOAL_IMPLICATIONS, 1 },
+    { "layout-shoal", "engine", "Select the experimental Shoal layout for Flowchart, Agentflow, Architecture, C4, Class, State, ER, Requirement, Swimlane, and Usecase diagrams, or route Block edges on the existing grid. The lean-flowchart Cargo entry point supports flat Shoal through layout-shoal-flat.", MERMAN_CAPABILITY_LAYOUT_SHOAL_TARGETS, 3, MERMAN_CAPABILITY_LAYOUT_SHOAL_IMPLICATIONS, 1 },
     { "markdown", "tool", "Compile CLI Markdown batch conversion.", MERMAN_CAPABILITY_MARKDOWN_TARGETS, 1, NULL, 0 },
     { "math", "engine", "Render Mermaid math labels with the selected math engine.", MERMAN_CAPABILITY_MATH_TARGETS, 2, MERMAN_CAPABILITY_MATH_IMPLICATIONS, 1 },
     { "native-fonts", "adapter", "Compile reusable native font measurement for shared graphical text, wrapping, bounds and computed lengths; CLI use requires runtime opt-in and shares selected font bytes with native painting while reporting unsupported or missing-glyph fallbacks.", MERMAN_CAPABILITY_NATIVE_FONTS_TARGETS, 1, NULL, 0 },
@@ -301,7 +301,7 @@ static const MermanCapabilityDescriptor MERMAN_CAPABILITIES[] = {
     { "png", "output", "Export rendered diagrams as PNG.", MERMAN_CAPABILITY_PNG_TARGETS, 1, NULL, 0 },
     { "rustdoc", "tool", "Compile checked static Mermaid fragment generation for Rustdoc.", MERMAN_CAPABILITY_RUSTDOC_TARGETS, 1, MERMAN_CAPABILITY_RUSTDOC_IMPLICATIONS, 2 },
     { "shell-completions", "tool", "Compile CLI shell completion generation.", MERMAN_CAPABILITY_SHELL_COMPLETIONS_TARGETS, 1, NULL, 0 },
-    { "svg", "output", "Render Mermaid input as SVG.", MERMAN_CAPABILITY_SVG_TARGETS, 3, NULL, 0 },
+    { "svg", "output", "Render Mermaid input as SVG through the standard SVG API. The lean-compact-svg Cargo entry point independently exposes the direct Compact SVG writer.", MERMAN_CAPABILITY_SVG_TARGETS, 3, NULL, 0 },
     { "system-clock", "adapter", "Compile the native system clock adapter.", MERMAN_CAPABILITY_SYSTEM_CLOCK_TARGETS, 1, NULL, 0 },
     { "system-random", "adapter", "Compile the native system randomness adapter.", MERMAN_CAPABILITY_SYSTEM_RANDOM_TARGETS, 1, NULL, 0 },
     { "system-timezone", "adapter", "Compile the native system time-zone adapter.", MERMAN_CAPABILITY_SYSTEM_TIMEZONE_TARGETS, 1, NULL, 0 },

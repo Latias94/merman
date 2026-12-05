@@ -3,13 +3,13 @@ use std::fmt::{self, Debug, Formatter};
 
 #[cfg(all(feature = "compat-json", feature = "editor-facts"))]
 pub(crate) use crate::presentation::diagram::RegistryOwner;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub use crate::presentation::diagram::*;
 #[cfg(feature = "compat-json")]
 pub(crate) use crate::presentation::diagram::{
     BuiltInDiagramSemanticParser, ResolvedSemanticParser, parse_or_unsupported_controlled,
 };
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) use crate::presentation::diagram::{
     BuiltInRenderSemanticParser, RenderSemanticParseOutput, ResolvedRenderParser,
 };

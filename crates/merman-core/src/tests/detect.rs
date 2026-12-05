@@ -1159,7 +1159,7 @@ fn detector_registry_strips_mermaid_comment_lines_without_regex() {
 }
 
 #[test]
-#[cfg(feature = "diagram-flowchart")]
+#[cfg(feature = "lean-flowchart")]
 fn leading_utf8_bom_is_handled_consistently_across_public_entrypoints() {
     let source = "\u{feff}flowchart TD\nA-->B\n";
     let registry = DetectorRegistry::pinned_mermaid_baseline();
@@ -1192,7 +1192,7 @@ fn leading_utf8_bom_is_handled_consistently_across_public_entrypoints() {
 }
 
 #[test]
-#[cfg(feature = "diagram-flowchart")]
+#[cfg(feature = "lean-flowchart")]
 fn malformed_directive_json_is_removed_without_rejecting_the_diagram() {
     let source = "%%{init: {\"theme\": }}%%\nflowchart TD\nA-->B\n";
     let registry = DetectorRegistry::pinned_mermaid_baseline();
@@ -1228,7 +1228,7 @@ fn strict_unterminated_directive_marker_truncates_like_mermaid() {
 }
 
 #[test]
-#[cfg(feature = "diagram-flowchart")]
+#[cfg(feature = "lean-flowchart")]
 fn lenient_unterminated_directive_marker_recovers_the_following_diagram() {
     let source = concat!(
         "%%{init: {\"config\": {\"curve\": \"linear\"}}}%%\n",

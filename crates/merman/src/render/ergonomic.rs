@@ -6,33 +6,66 @@ use super::JpegRequest;
 use super::PngRequest;
 #[cfg(any(feature = "png", feature = "jpeg"))]
 use super::RasterOutput;
+#[cfg(any(
+    feature = "svg",
+    feature = "ascii",
+    feature = "lean-draw-list",
+    feature = "lean-compact-svg"
+))]
+use super::RenderRequest;
 use super::Renderer;
+#[cfg(any(
+    feature = "svg",
+    feature = "lean-draw-list",
+    feature = "lean-compact-svg"
+))]
+use super::SvgEnvironment;
 #[cfg(feature = "ascii")]
 use super::{AsciiOutput, AsciiRequest};
 #[cfg(any(feature = "svg", feature = "ascii"))]
-use super::{OperationControl, RenderError, RenderOutput, RenderRequest, RenderTarget};
+use super::{OperationControl, RenderError, RenderOutput, RenderTarget};
 #[cfg(feature = "outlined-svg")]
 use super::{OutlinedSvgOutput, OutlinedSvgRequest};
 #[cfg(feature = "pdf")]
 use super::{PdfOutput, PdfRequest};
 #[cfg(feature = "svg")]
-use super::{SvgEnvironment, SvgOutput, SvgRequest};
+use super::{SvgOutput, SvgRequest};
 #[cfg(feature = "ascii")]
 use crate::ascii::{
     AsciiRenderOptions, AsciiResourceLimitId, AsciiResourcePolicy, AsciiViewportPolicy,
 };
 #[cfg(feature = "svg")]
-use crate::svg::{
-    RenderResourceLimitId, RenderResourcePolicy, ResourceLimitId, SvgOutputProfile, SvgPipeline,
-    TextMeasurementPolicy,
-};
+use crate::svg::{SvgOutputProfile, SvgPipeline};
 #[cfg(any(feature = "svg", feature = "ascii"))]
 use crate::theme::{Appearance, BuiltinPreset, ThemeSelection};
-#[cfg(any(feature = "svg", feature = "ascii"))]
+#[cfg(any(
+    feature = "svg",
+    feature = "ascii",
+    feature = "lean-draw-list",
+    feature = "lean-compact-svg"
+))]
 use merman_model::resources::{InputResourceLimitId, InputResourcePolicy, ResourceProfile};
-#[cfg(feature = "svg")]
+#[cfg(any(
+    feature = "svg",
+    feature = "lean-draw-list",
+    feature = "lean-compact-svg"
+))]
+use merman_render::{
+    RenderResourceLimitId, RenderResourcePolicy, ResourceLimitId,
+    environment::TextMeasurementPolicy,
+};
+#[cfg(any(
+    feature = "svg",
+    feature = "lean-draw-list",
+    feature = "lean-compact-svg"
+))]
 use std::panic::AssertUnwindSafe;
-#[cfg(any(feature = "svg", feature = "ascii"))]
+#[cfg(any(
+    feature = "svg",
+    feature = "ascii",
+    feature = "lean-draw-list",
+    feature = "lean-compact-svg"
+))]
 use std::sync::Arc;
 
 /// A default layout selection for families that accept a configurable backend.
@@ -75,7 +108,11 @@ impl LayoutBackend {
 pub enum RendererBuilderError {
     #[error("unbounded input limits must be selected on an explicit render operation")]
     UnboundedInputPolicy,
-    #[cfg(feature = "svg")]
+    #[cfg(any(
+        feature = "svg",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
     #[error("unbounded graphical limits must be selected on an explicit render operation")]
     UnboundedRenderPolicy,
     #[cfg(feature = "ascii")]
@@ -91,7 +128,12 @@ fn ascii_policy_is_unbounded(policy: AsciiResourcePolicy) -> bool {
             .any(|id| matches!(policy.value(id), None | Some(usize::MAX)))
 }
 
-#[cfg(any(feature = "svg", feature = "ascii"))]
+#[cfg(any(
+    feature = "svg",
+    feature = "ascii",
+    feature = "lean-draw-list",
+    feature = "lean-compact-svg"
+))]
 fn input_policy_is_unbounded(policy: InputResourcePolicy) -> bool {
     policy.profile() == ResourceProfile::UnboundedForTrustedInput
         || InputResourceLimitId::ALL
@@ -111,21 +153,42 @@ fn input_policy_is_unbounded(policy: InputResourcePolicy) -> bool {
 pub struct RendererBuilder {
     site_config: Option<MermaidConfig>,
     default_layout: Option<LayoutBackend>,
-    #[cfg(any(feature = "svg", feature = "ascii"))]
+    #[cfg(any(
+        feature = "svg",
+        feature = "ascii",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
     input_resources: Option<InputResourcePolicy>,
     #[cfg(any(feature = "svg", feature = "ascii"))]
     theme: Option<ThemeSelection>,
-    #[cfg(feature = "svg")]
+    #[cfg(any(
+        feature = "svg",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
     svg_environment: Option<SvgEnvironment>,
     #[cfg(feature = "svg")]
     svg_pipeline: Option<SvgPipeline>,
-    #[cfg(feature = "svg")]
-    background: Option<crate::theme::Color>,
+    #[cfg(any(
+        feature = "svg",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
+    background: Option<merman_render::theme::Color>,
     #[cfg(feature = "svg")]
     svg_output_profile: SvgOutputProfile,
-    #[cfg(feature = "svg")]
+    #[cfg(any(
+        feature = "svg",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
     render_resources: Option<RenderResourcePolicy>,
-    #[cfg(feature = "svg")]
+    #[cfg(any(
+        feature = "svg",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
     text_measurement: Option<TextMeasurementPolicy>,
     #[cfg(feature = "ascii")]
     ascii_options: Option<AsciiRenderOptions>,
@@ -135,11 +198,20 @@ pub struct RendererBuilder {
     ascii_resources: Option<AsciiResourcePolicy>,
 }
 
-#[cfg(any(feature = "svg", feature = "ascii"))]
+#[cfg(any(
+    feature = "svg",
+    feature = "ascii",
+    feature = "lean-draw-list",
+    feature = "lean-compact-svg"
+))]
 #[derive(Debug)]
 pub(super) struct ErgonomicDefaults {
     input_resources: Option<InputResourcePolicy>,
-    #[cfg(feature = "svg")]
+    #[cfg(any(
+        feature = "svg",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
     svg_environment: Option<Box<AssertUnwindSafe<SvgEnvironment>>>,
     #[cfg(feature = "svg")]
     svg_pipeline: Option<AssertUnwindSafe<SvgPipeline>>,
@@ -149,13 +221,23 @@ pub(super) struct ErgonomicDefaults {
     ascii: Option<Box<AsciiRequest>>,
 }
 
-#[cfg(any(feature = "svg", feature = "ascii"))]
+#[cfg(any(
+    feature = "svg",
+    feature = "ascii",
+    feature = "lean-draw-list",
+    feature = "lean-compact-svg"
+))]
 impl ErgonomicDefaults {
     fn into_shared(self) -> Option<Arc<Self>> {
         let configured = self.input_resources.is_some();
+        #[cfg(any(
+            feature = "svg",
+            feature = "lean-draw-list",
+            feature = "lean-compact-svg"
+        ))]
+        let configured = configured || self.svg_environment.is_some();
         #[cfg(feature = "svg")]
         let configured = configured
-            || self.svg_environment.is_some()
             || self.svg_pipeline.is_some()
             || self.svg_output_profile != SvgOutputProfile::MermaidV12Parity;
         #[cfg(feature = "ascii")]
@@ -183,7 +265,12 @@ impl RendererBuilder {
     /// This policy takes precedence over the default graphical target environment.
     /// Typed helpers also enforce stricter ceilings from [`Renderer::with_resource_policy`].
     /// Graphical `*_with` methods additionally enforce the supplied target's input ceilings.
-    #[cfg(any(feature = "svg", feature = "ascii"))]
+    #[cfg(any(
+        feature = "svg",
+        feature = "ascii",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
     pub fn with_input_resource_policy(mut self, policy: InputResourcePolicy) -> Self {
         self.input_resources = Some(policy);
         self
@@ -207,7 +294,11 @@ impl RendererBuilder {
     ///
     /// Target defaults are cloned into each operation. Hosts remain responsible for the
     /// panic recovery of their own callbacks and shared state.
-    #[cfg(feature = "svg")]
+    #[cfg(any(
+        feature = "svg",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
     pub fn with_svg_environment(mut self, environment: SvgEnvironment) -> Self {
         self.svg_environment = Some(environment);
         self
@@ -235,8 +326,12 @@ impl RendererBuilder {
     }
 
     /// Sets the shared graphical canvas color. A supplied target request controls its own canvas.
-    #[cfg(feature = "svg")]
-    pub fn with_background(mut self, color: crate::theme::Color) -> Self {
+    #[cfg(any(
+        feature = "svg",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
+    pub fn with_background(mut self, color: merman_render::theme::Color) -> Self {
         self.background = Some(color);
         self
     }
@@ -253,14 +348,22 @@ impl RendererBuilder {
     /// Overrides the SVG environment's resource profile and limits.
     ///
     /// Its input policy also supplies graphical input limits unless overridden separately.
-    #[cfg(feature = "svg")]
+    #[cfg(any(
+        feature = "svg",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
     pub fn with_render_resource_policy(mut self, policy: RenderResourcePolicy) -> Self {
         self.render_resources = Some(policy);
         self
     }
 
     /// Overrides the SVG environment's text measurement with an explicit host or built-in policy.
-    #[cfg(feature = "svg")]
+    #[cfg(any(
+        feature = "svg",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
     pub fn with_text_measurement_policy(mut self, policy: TextMeasurementPolicy) -> Self {
         self.text_measurement = Some(policy);
         self
@@ -293,19 +396,36 @@ impl RendererBuilder {
     /// explicit render request for unbounded trusted input. Preset and layout admission still
     /// occur when rendering.
     pub fn build(mut self) -> Result<Renderer, RendererBuilderError> {
-        #[cfg(any(feature = "svg", feature = "ascii"))]
+        #[cfg(any(
+            feature = "svg",
+            feature = "ascii",
+            feature = "lean-draw-list",
+            feature = "lean-compact-svg"
+        ))]
         if self.input_resources.is_some_and(input_policy_is_unbounded) {
             return Err(RendererBuilderError::UnboundedInputPolicy);
         }
 
-        #[cfg(feature = "svg")]
+        #[cfg(any(
+            feature = "svg",
+            feature = "lean-draw-list",
+            feature = "lean-compact-svg"
+        ))]
         let svg_environment = if self.svg_environment.is_some()
             || self.render_resources.is_some()
             || self.text_measurement.is_some()
-            || self.theme.is_some()
             || self.background.is_some()
             || self.input_resources.is_some()
-        {
+            || {
+                #[cfg(feature = "svg")]
+                {
+                    self.theme.is_some()
+                }
+                #[cfg(not(feature = "svg"))]
+                {
+                    false
+                }
+            } {
             let mut environment = self.svg_environment.unwrap_or_default();
             if let Some(policy) = self.render_resources {
                 environment = environment.with_resource_policy(policy);
@@ -330,6 +450,7 @@ impl RendererBuilder {
             if let Some(policy) = self.text_measurement {
                 environment = environment.with_text_measurement_policy(policy);
             }
+            #[cfg(feature = "svg")]
             if let Some(theme) = &self.theme {
                 environment.native_theme = Some(theme.clone());
             }
@@ -371,11 +492,20 @@ impl RendererBuilder {
         if let Some(config) = self.site_config {
             renderer.parser = renderer.parser.with_site_config(config);
         }
-        #[cfg(any(feature = "svg", feature = "ascii"))]
+        #[cfg(any(
+            feature = "svg",
+            feature = "ascii",
+            feature = "lean-draw-list",
+            feature = "lean-compact-svg"
+        ))]
         {
             renderer.ergonomic_defaults = ErgonomicDefaults {
                 input_resources: self.input_resources,
-                #[cfg(feature = "svg")]
+                #[cfg(any(
+                    feature = "svg",
+                    feature = "lean-draw-list",
+                    feature = "lean-compact-svg"
+                ))]
                 svg_environment,
                 #[cfg(feature = "svg")]
                 svg_pipeline: self.svg_pipeline.map(AssertUnwindSafe),
@@ -411,7 +541,12 @@ impl Renderer {
         self.render(self.with_ergonomic_input_defaults(request))
     }
 
-    #[cfg(any(feature = "svg", feature = "ascii"))]
+    #[cfg(any(
+        feature = "svg",
+        feature = "ascii",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
     pub(super) fn with_ergonomic_input_defaults<'a>(
         &self,
         mut request: RenderRequest<'a>,
@@ -422,7 +557,11 @@ impl Renderer {
                 (None, true) => Some(self.resources),
                 (configured, false) => configured,
             };
-            #[cfg(feature = "svg")]
+            #[cfg(any(
+                feature = "svg",
+                feature = "lean-draw-list",
+                feature = "lean-compact-svg"
+            ))]
             let policy = match (policy, request.target.svg_input_resource_policy()) {
                 (Some(policy), Some(target)) => Some(policy.meet(&target)),
                 (policy, _) => policy,
@@ -433,7 +572,12 @@ impl Renderer {
         request
     }
 
-    #[cfg(any(feature = "svg", feature = "ascii"))]
+    #[cfg(any(
+        feature = "svg",
+        feature = "ascii",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
     fn configured_input_policy(&self) -> Option<InputResourcePolicy> {
         self.ergonomic_defaults
             .as_deref()
@@ -448,12 +592,20 @@ impl Renderer {
     ) -> Result<RenderOutput, RenderError> {
         let mut request = RenderRequest::new(source, target, OperationControl::new());
         if self.configured_input_policy().is_none() && input_policy_is_unbounded(self.resources) {
-            #[cfg(feature = "svg")]
+            #[cfg(any(
+                feature = "svg",
+                feature = "lean-draw-list",
+                feature = "lean-compact-svg"
+            ))]
             let bounded = request
                 .target
                 .svg_input_resource_policy()
                 .unwrap_or_default();
-            #[cfg(not(feature = "svg"))]
+            #[cfg(not(any(
+                feature = "svg",
+                feature = "lean-draw-list",
+                feature = "lean-compact-svg"
+            )))]
             let bounded = InputResourcePolicy::default();
             request.resources = Some(bounded.meet(&self.resources));
         }
@@ -477,6 +629,23 @@ impl Renderer {
     #[cfg(feature = "native-compact")]
     pub fn default_draw_list_request(&self) -> super::DrawListRequest {
         self.default_graphical_request().into()
+    }
+
+    #[cfg(all(feature = "lean-draw-list", not(feature = "native-compact")))]
+    pub fn default_draw_list_request(&self) -> super::DrawListRequest {
+        super::DrawListRequest {
+            environment: self.scene_environment(),
+            layout: merman_render::LayoutOptions::default(),
+        }
+    }
+
+    #[cfg(any(feature = "lean-draw-list", feature = "lean-compact-svg"))]
+    pub(super) fn scene_environment(&self) -> SvgEnvironment {
+        self.ergonomic_defaults
+            .as_deref()
+            .and_then(|defaults| defaults.svg_environment.as_deref())
+            .map(|environment| environment.0.clone())
+            .unwrap_or_default()
     }
 
     /// Copies the SVG target used by [`Self::render_svg`], including the configured environment,

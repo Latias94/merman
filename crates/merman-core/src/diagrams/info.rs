@@ -12,7 +12,7 @@ use crate::{
     EditorSemanticSymbol,
 };
 use crate::{Error, family};
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::{Result, SourcePresentationMetadata};
 #[cfg(feature = "editor-facts")]
 use merman_core_structured::info::InfoObservation;
@@ -21,18 +21,18 @@ use merman_core_structured::info::{InfoBodyIssue, InfoHeader, info_body_start_co
 use serde_json::Value;
 
 use merman_model::families::info::InfoDiagramModel;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use merman_model::families::info::InfoOutputData;
 
 struct InfoSemanticSource {
     model: InfoDiagramModel,
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     output_data: InfoOutputData,
     #[cfg(feature = "editor-facts")]
     editor_facts: Option<EditorSemanticFacts>,
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 impl InfoSemanticSource {
     fn into_render_parts(self) -> (InfoDiagramModel, InfoOutputData) {
         (self.model, self.output_data)
@@ -91,7 +91,7 @@ pub(crate) fn render_model_to_compat_json(
     ))
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) fn parse_info_model_for_render(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -100,7 +100,7 @@ pub(crate) fn parse_info_model_for_render(
         .expect("a private parse control cannot be cancelled")
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_info_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -186,7 +186,7 @@ fn construct_info_semantic_source_controlled(
         InfoHeader::Empty => {
             return Ok(Ok(InfoSemanticSource {
                 model: InfoDiagramModel::default(),
-                #[cfg(feature = "presentation")]
+                #[cfg(feature = "lean-presentation")]
                 output_data: InfoOutputData::Empty,
                 #[cfg(feature = "editor-facts")]
                 editor_facts: editor_demand
@@ -232,7 +232,7 @@ fn construct_info_semantic_source_controlled(
     Ok(match parsed {
         Ok(model) => Ok(InfoSemanticSource {
             model,
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             output_data: InfoOutputData::Model,
             #[cfg(feature = "editor-facts")]
             editor_facts,
@@ -306,7 +306,7 @@ mod tests {
     #[cfg(feature = "compat-json")]
     use serde_json::json;
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     fn test_meta() -> SourcePresentationMetadata {
         SourcePresentationMetadata {
             diagram_type: "info".to_string(),
@@ -333,7 +333,7 @@ mod tests {
         ));
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     #[test]
     fn typed_info_projection_does_not_collect_editor_facts() {
         for (source, valid) in [
@@ -648,7 +648,7 @@ mod tests {
     }
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 mod output_data_tests {
     use super::*;
 

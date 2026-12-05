@@ -1,25 +1,48 @@
 //! Body paths for the vertical, tilted, and lined Flowchart cylinders.
 
-#[cfg(feature = "canonical-edge-paint")]
-use kurbo::{Affine, BezPath};
-#[cfg(feature = "canonical-edge-paint")]
-use merman_render_core::rough_svg::paths::{
-    RoughGeometryTarget, RoughHachure, RoughPathPair, prepare_hachure_svg_path,
-    roughjs_prepare_pinned_stroke,
-};
-use merman_render_core::{
-    number_format::canonical_number as fmt, svg_output::SvgOutput, xml::escape_attr,
-};
-
-#[cfg(feature = "canonical-edge-paint")]
-use super::NodeBodyGeometry;
-use super::NodeBodySvg;
 use crate::shape_geometry::FlowchartShapeCommand as Command;
 
-#[cfg(feature = "canonical-edge-paint")]
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
+use {
+    crate::node_body::NodeBodySvg,
+    merman_render_core::{
+        number_format::canonical_number as fmt, svg_output::SvgOutput, xml::escape_attr,
+    },
+};
+
+#[cfg(all(
+    feature = "canonical-edge-paint",
+    any(
+        feature = "diagram-agentflow",
+        feature = "diagram-flowchart",
+        feature = "diagram-swimlane"
+    )
+))]
+use {
+    crate::node_body::NodeBodyGeometry,
+    kurbo::{Affine, BezPath},
+    merman_render_core::rough_svg::paths::{
+        RoughGeometryTarget, RoughHachure, RoughPathPair, prepare_hachure_svg_path,
+        roughjs_prepare_pinned_stroke,
+    },
+};
+
+#[cfg(all(
+    feature = "canonical-edge-paint",
+    any(
+        feature = "diagram-agentflow",
+        feature = "diagram-flowchart",
+        feature = "diagram-swimlane"
+    )
+))]
 const RIM_ROUGHNESS: f32 = 0.5;
 
 #[derive(Clone, Copy)]
+#[allow(dead_code, reason = "The lean renderer uses the vertical cylinder.")]
 enum CylinderShape {
     Vertical,
     Horizontal,
@@ -92,6 +115,11 @@ impl CylinderBody {
     }
 
     /// Prepares the lined cylinder and returns its downward label offset.
+    #[cfg(any(
+        feature = "diagram-agentflow",
+        feature = "diagram-flowchart",
+        feature = "diagram-swimlane"
+    ))]
     pub fn lined(width: f64, height: f64) -> (Self, f64) {
         let body = Self::from_layout(CylinderShape::Lined, width, height, 0.0);
         let label_dy = body.ry;
@@ -99,6 +127,11 @@ impl CylinderBody {
     }
 
     /// Prepares the tilted cylinder from the measured label and returns its horizontal offset.
+    #[cfg(any(
+        feature = "diagram-agentflow",
+        feature = "diagram-flowchart",
+        feature = "diagram-swimlane"
+    ))]
     pub fn horizontal(
         label_width: f64,
         label_height: f64,
@@ -144,7 +177,14 @@ impl CylinderBody {
             }
         }
     }
+}
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
+impl CylinderBody {
     #[cfg(feature = "canonical-edge-paint")]
     pub(crate) fn silhouette(&self) -> Option<BezPath> {
         let path = BezPath::from_svg(&self.outer_path()).ok()?;
@@ -315,7 +355,14 @@ impl CylinderBody {
     }
 }
 
-#[cfg(feature = "canonical-edge-paint")]
+#[cfg(all(
+    feature = "canonical-edge-paint",
+    any(
+        feature = "diagram-agentflow",
+        feature = "diagram-flowchart",
+        feature = "diagram-swimlane"
+    )
+))]
 fn prepare_body_paths(
     geometry: &NodeBodyGeometry<'_>,
     target: RoughGeometryTarget,
@@ -332,7 +379,14 @@ fn prepare_body_paths(
     )
 }
 
-#[cfg(feature = "canonical-edge-paint")]
+#[cfg(all(
+    feature = "canonical-edge-paint",
+    any(
+        feature = "diagram-agentflow",
+        feature = "diagram-flowchart",
+        feature = "diagram-swimlane"
+    )
+))]
 fn write_hand_drawn_cylinder(
     out: &mut impl SvgOutput,
     svg: &mut NodeBodySvg<'_>,

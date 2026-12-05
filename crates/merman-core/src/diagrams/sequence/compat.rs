@@ -69,6 +69,12 @@ pub(crate) fn parse_sequence_json_and_editor_facts(
 }
 
 #[cfg(test)]
+#[cfg(all(
+    feature = "rich-html",
+    feature = "links",
+    feature = "css-styles",
+    feature = "source-config"
+))]
 mod tests {
     #[test]
     fn borrowed_compatibility_serializer_preserves_base_owner_records() {

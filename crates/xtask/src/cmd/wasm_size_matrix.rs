@@ -56,6 +56,7 @@ struct Options {
 struct WasmArtifact {
     id: String,
     surface: Surface,
+    build_only: bool,
     package: String,
     manifest_path: PathBuf,
     artifact_name: String,
@@ -185,6 +186,7 @@ fn all_artifacts() -> Result<Vec<WasmArtifact>, XtaskError> {
             Ok(WasmArtifact {
                 id: profile.id,
                 surface,
+                build_only: profile.build_only,
                 package: profile.package,
                 manifest_path: profile.manifest_path,
                 artifact_name: profile.artifact_name,
@@ -710,6 +712,7 @@ fn selected_artifacts<'a>(
 ) -> Result<Vec<&'a WasmArtifact>, XtaskError> {
     let artifacts = all_artifacts
         .iter()
+        .filter(|artifact| options.web_package_root.is_none() || !artifact.build_only)
         .filter(|artifact| {
             options
                 .surface
@@ -954,11 +957,32 @@ mod tests {
     }
 
     #[test]
+    fn slim_recipes_are_measurable_without_adding_published_packages() {
+        let mut options = Options {
+            surface: Some(Surface::Web),
+            ..Options::default()
+        };
+        let selected = selected_artifacts(&options, artifacts()).unwrap();
+        assert_eq!(
+            selected
+                .iter()
+                .filter(|artifact| artifact.build_only)
+                .map(|artifact| artifact.id.as_str())
+                .collect::<Vec<_>>(),
+            ["web-slim-flowchart", "web-slim-sequence"]
+        );
+        options.web_package_root = Some(PathBuf::from("packages"));
+        let published = selected_artifacts(&options, artifacts()).unwrap();
+        assert_eq!(published.len(), 5);
+        assert!(published.iter().all(|artifact| !artifact.build_only));
+    }
+
+    #[test]
     fn web_package_measurements_succeed_without_a_budget() {
         let temporary = tempfile::tempdir().unwrap();
         for artifact in artifacts()
             .iter()
-            .filter(|artifact| artifact.surface == Surface::Web)
+            .filter(|artifact| artifact.surface == Surface::Web && !artifact.build_only)
         {
             write_web_package_artifact(temporary.path(), &artifact.id, artifact);
         }
@@ -1019,7 +1043,7 @@ mod tests {
     fn web_renderer_recipes_match_their_product_boundaries() {
         let web = artifacts()
             .iter()
-            .filter(|artifact| artifact.surface == Surface::Web)
+            .filter(|artifact| artifact.surface == Surface::Web && !artifact.build_only)
             .collect::<Vec<_>>();
         assert_eq!(
             web.iter()

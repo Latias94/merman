@@ -10,7 +10,7 @@ fn node(parent: Option<u32>) -> MeasuredNode {
             width: 60.0,
             height: 40.0,
         },
-        #[cfg(feature = "shoal-bridge")]
+        #[cfg(feature = "lean-shoal-bridge")]
         contour: merman_layout_shoal::ShapeContourHint::default(),
         seq: 0,
         parent,

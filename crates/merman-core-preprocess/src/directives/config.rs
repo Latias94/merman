@@ -1,10 +1,6 @@
 //! Bounded decoding of Mermaid directive bodies.
 
-#[cfg(feature = "yaml")]
-use crate::yaml::grid_config;
-#[cfg(not(feature = "yaml"))]
-#[path = "../grid_config.rs"]
-mod grid_config;
+use crate::grid_config;
 #[cfg(feature = "yaml-editor")]
 mod json5_evidence;
 mod json5_value;

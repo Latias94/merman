@@ -63,7 +63,7 @@ impl<'source> PreprocessedSource<'source> {
             .clone_from(&source.global_directive_prefixes);
     }
 
-    #[cfg(any(feature = "presentation", feature = "diagram-agentflow"))]
+    #[cfg(any(feature = "lean-presentation", feature = "diagram-agentflow"))]
     pub(crate) fn parser_position_offset(&self) -> (usize, usize) {
         (self.parser_line_offset, self.first_line_column_offset)
     }

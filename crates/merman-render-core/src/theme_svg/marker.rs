@@ -1,19 +1,24 @@
 use merman_theme_contract::v2::MarkerStyle;
 
+use crate::Bounds;
+#[cfg(feature = "theme-svg")]
+use crate::Result;
+#[cfg(feature = "theme-svg")]
 use crate::number_format::canonical_number as number;
 use crate::route_types::Marker;
+#[cfg(feature = "theme-svg")]
 use crate::svg_output::SvgOutput;
+#[cfg(feature = "theme-svg")]
 use crate::xml::escape_attr_display;
-use crate::{Bounds, Result};
 
-#[cfg(feature = "paint-scene")]
+#[cfg(feature = "lean-paint-scene")]
 use crate::paint_scene::ScenePathCommand;
 
 #[derive(Clone, Copy, Debug)]
 struct ArrowShape {
     vertices: &'static [[f64; 2]],
     path: &'static str,
-    #[cfg(feature = "paint-scene")]
+    #[cfg(feature = "lean-paint-scene")]
     commands: &'static [ScenePathCommand],
 }
 
@@ -35,6 +40,7 @@ impl MarkerGlyph {
         }
     }
 
+    #[cfg(feature = "theme-svg")]
     fn path(self) -> &'static str {
         match self {
             Self::Arrow(arrow) => arrow.path,
@@ -42,7 +48,7 @@ impl MarkerGlyph {
         }
     }
 
-    #[cfg(feature = "paint-scene")]
+    #[cfg(feature = "lean-paint-scene")]
     fn commands(self) -> &'static [ScenePathCommand] {
         use ScenePathCommand::{ArcTo, Close, LineTo, MoveTo};
 
@@ -81,7 +87,7 @@ macro_rules! arrow_shape {
         ArrowShape {
             vertices: &[[ $start_x as f64, $start_y as f64], $([$x as f64, $y as f64],)+],
             path: concat!("M", $start_x, " ", $start_y, $("L", $x, " ", $y,)+ $($end,)?),
-            #[cfg(feature = "paint-scene")]
+            #[cfg(feature = "lean-paint-scene")]
             commands: &[
                 ScenePathCommand::MoveTo([$start_x as f64, $start_y as f64]),
                 $(ScenePathCommand::LineTo([$x as f64, $y as f64]),)+
@@ -111,7 +117,7 @@ pub fn open_arrow_ref_x(start: bool, viewbox_width: f64) -> f64 {
 }
 
 /// Typed commands for the same end-facing arrowhead.
-#[cfg(feature = "paint-scene")]
+#[cfg(feature = "lean-paint-scene")]
 pub fn arrow_commands(style: MarkerStyle) -> Option<&'static [ScenePathCommand]> {
     arrow_shape(style).map(|shape| shape.commands)
 }
@@ -313,6 +319,7 @@ impl CanonicalMarkerSpec {
     }
 
     /// SVG resolves the reversed start orientation from the same shape and reference point.
+    #[cfg(feature = "theme-svg")]
     pub fn write_definition(
         self,
         out: &mut dyn SvgOutput,
@@ -324,6 +331,7 @@ impl CanonicalMarkerSpec {
 
     /// Keep the end of a dashed connector solid immediately behind the open chevron.
     #[doc(hidden)]
+    #[cfg(feature = "theme-svg")]
     pub fn write_definition_with_solid_stem(
         self,
         out: &mut dyn SvgOutput,
@@ -335,6 +343,7 @@ impl CanonicalMarkerSpec {
     }
 
     #[inline(never)]
+    #[cfg(feature = "theme-svg")]
     fn write_definition_layers(
         self,
         out: &mut dyn SvgOutput,
@@ -385,6 +394,7 @@ impl CanonicalMarkerSpec {
         out.checkpoint()
     }
 
+    #[cfg(feature = "theme-svg")]
     fn write_viewport(self, out: &mut (impl std::fmt::Write + ?Sized), has_casing: bool) {
         let size = number(self.size);
         let overflow = if self.stroke_radius.is_some() || has_casing {
@@ -401,6 +411,7 @@ impl CanonicalMarkerSpec {
 
     /// Write the geometry of a marker whose fill or stroke inherits from an owning stylesheet.
     /// The caller supplies the opening tag and may add an explicit ink to the open path tag.
+    #[cfg(feature = "theme-svg")]
     pub fn write_inherited_shape(self, out: &mut impl std::fmt::Write) {
         self.write_viewport(out, false);
         let _ = write!(
@@ -419,7 +430,7 @@ impl CanonicalMarkerSpec {
         }
     }
 
-    #[cfg(feature = "paint-scene")]
+    #[cfg(feature = "lean-paint-scene")]
     pub fn compact(
         self,
         color: crate::paint_scene::SceneColor,
@@ -460,6 +471,7 @@ impl PositionedMarker {
     }
 
     /// An unpainted segment supplies the marker's orientation outside the shaft's clip.
+    #[cfg(feature = "theme-svg")]
     pub fn write_reference(
         self,
         out: &mut impl SvgOutput,
@@ -507,6 +519,7 @@ impl MarkerCasing {
         .bounds(reference, direction)
     }
 
+    #[cfg(feature = "theme-svg")]
     pub fn write_definition(
         self,
         out: &mut dyn SvgOutput,
@@ -519,13 +532,14 @@ impl MarkerCasing {
     }
 }
 
+#[cfg(feature = "theme-svg")]
 enum MarkerLayer<'a> {
     None,
     Casing(MarkerCasing, &'a str),
     SolidStem(f64),
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "theme-svg"))]
 mod tests {
     use super::*;
 

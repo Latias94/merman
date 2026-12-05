@@ -1,4 +1,4 @@
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use merman_model::presentation::{PresentationDiagram, PresentationMetadata};
 use std::sync::Arc;
 
@@ -212,7 +212,7 @@ impl Renderer {
     }
 
     /// Renders frozen semantics to DrawList JSON under the request's output byte limit.
-    #[cfg(feature = "native-compact")]
+    #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
     pub fn render_prepared_draw_list_json(
         &self,
         prepared: &PreparedSource,

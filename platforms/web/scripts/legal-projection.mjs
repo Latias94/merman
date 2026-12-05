@@ -200,7 +200,7 @@ function loadWebArtifactProfileRecipes() {
   const profiles = new Map();
   for (const raw of expectArray(descriptor.profiles, "Artifact profiles")) {
     const profile = expectRecord(raw, "Artifact profile");
-    if (profile.semantic_target !== "web") continue;
+    if (profile.semantic_target !== "web" || profile.build_only === true) continue;
     const id = expectSlug(profile.id, "Web artifact profile ID");
     if (profiles.has(id)) {
       throw new Error(`Artifact profile descriptor repeats ${id}.`);

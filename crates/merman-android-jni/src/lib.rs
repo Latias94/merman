@@ -1475,7 +1475,7 @@ mod tests {
 
     #[cfg(all(
         feature = "draw-list",
-        feature = "diagram-flowchart",
+        feature = "all-diagrams",
         feature = "layout-dagre"
     ))]
     #[test]

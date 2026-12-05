@@ -1,11 +1,12 @@
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 use super::prelude::*;
-use merman_render_core::{
-    number_format::canonicalize_number, svg_css::write_mermaid_base_css_root_rule,
-};
+use merman_render_core::number_format::canonicalize_number;
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
+use merman_render_core::svg_css::write_mermaid_base_css_root_rule;
 
 const BASELINE_LINE_STROKE_WIDTH_PX: f64 = 2.0;
 
-#[cfg(feature = "native-compact")]
+#[cfg(any(feature = "native-compact", feature = "lean-sequence"))]
 pub(super) const SEQUENCE_NUMBER_PAINT_RADIUS: f64 = 6.0 * BASELINE_LINE_STROKE_WIDTH_PX;
 
 pub(super) fn lifeline_effective_stroke_width(native_width: Option<f32>) -> f64 {
@@ -15,6 +16,7 @@ pub(super) fn lifeline_effective_stroke_width(native_width: Option<f32>) -> f64 
         .unwrap_or(BASELINE_LINE_STROKE_WIDTH_PX)
 }
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 pub(super) fn write_sequence_css(
     mut out: &mut impl SvgOutput,
     diagram_id: impl Copy + std::fmt::Display,
@@ -259,6 +261,7 @@ pub(super) fn write_sequence_css(
     Ok(())
 }
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 fn write_sequence_text_surface_css_group(
     out: &mut impl std::fmt::Write,
     diagram_id: &impl std::fmt::Display,
@@ -274,7 +277,7 @@ fn write_sequence_text_surface_css_group(
     write!(out, "{scoped}{{{declarations}}}").is_ok()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "diagram-sequence", feature = "svg"))]
 mod tests {
     use super::*;
     use merman_render_core::{

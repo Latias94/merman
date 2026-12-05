@@ -130,7 +130,7 @@ pub struct SequenceMathSidecar {
 }
 
 impl SequenceMathSidecar {
-    #[cfg(test)]
+    #[cfg(all(test, feature = "diagram-sequence"))]
     pub(crate) fn get_for_occurrence(
         &self,
         occurrence: &SequenceMathOccurrence,
@@ -213,7 +213,7 @@ impl SequenceMathSidecar {
         PreparedMathEvidenceLease::with_entry_reservations(entries)
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "diagram-sequence"))]
     pub(crate) fn get_arc(
         &self,
         occurrence: &SequenceMathOccurrence,
@@ -229,7 +229,7 @@ impl SequenceMathSidecar {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "diagram-sequence"))]
     pub(crate) fn unavailable_reason(
         &self,
         occurrence: &SequenceMathOccurrence,
@@ -434,7 +434,7 @@ impl<'a> SequenceMathSidecarBuilder<'a> {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "diagram-sequence"))]
     fn retained_bytes(&self) -> usize {
         self.entries
             .borrow()
@@ -461,7 +461,7 @@ impl SequenceMathArtifactStore for SequenceMathSidecarBuilder<'_> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "diagram-sequence"))]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 

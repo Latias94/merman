@@ -8,7 +8,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     #[cfg(all(
-        feature = "diagram-sequence",
+        feature = "lean-sequence",
         feature = "diagram-state",
         feature = "compat-json",
         feature = "editor-facts"
@@ -130,7 +130,7 @@ mod tests {
     }
 
     #[cfg(all(
-        feature = "diagram-sequence",
+        feature = "lean-sequence",
         feature = "compat-json",
         feature = "editor-facts"
     ))]

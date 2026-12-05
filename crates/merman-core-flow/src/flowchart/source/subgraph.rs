@@ -303,14 +303,14 @@ fn push_statement_items<Text: AsRef<str>>(
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
 pub(super) fn subgraphs_exist(subgraphs: &[FlowSubGraph], node_id: &str) -> bool {
     subgraphs
         .iter()
         .any(|sg| sg.nodes.iter().any(|n| n == node_id))
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
 mod tests {
     use super::super::tests::parse_ast;
     use super::*;

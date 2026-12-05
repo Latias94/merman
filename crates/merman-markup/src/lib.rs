@@ -6,6 +6,8 @@
 
 #[cfg(feature = "html")]
 mod generated;
+#[cfg(feature = "plain-text")]
+pub mod plain;
 #[cfg(feature = "html")]
 pub mod sanitize;
 pub mod style;

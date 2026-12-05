@@ -205,7 +205,7 @@ mod tests {
     use super::*;
     #[cfg(feature = "directive-config")]
     use crate::directives::decode_directive_controlled;
-    use crate::yaml::GridPlacementsSource;
+    use crate::grid_config::GridPlacementsSource;
     use crate::{MappedSource, SourceEdit};
     use merman_model::{OperationPhase, SourceSpan};
     use serde_json::json;

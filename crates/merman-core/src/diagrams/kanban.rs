@@ -1,5 +1,5 @@
 use crate::Error;
-#[cfg(any(test, feature = "presentation"))]
+#[cfg(any(test, feature = "lean-presentation"))]
 use crate::MermaidConfig;
 #[cfg(any(test, feature = "editor-facts"))]
 use crate::SourceSpan;
@@ -7,9 +7,9 @@ use crate::SourceSpan;
 use crate::family::EditorFactsDemand;
 #[cfg(feature = "editor-facts")]
 use crate::{EditorSemanticFacts, EditorSemanticKind, EditorSemanticSymbol};
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::{Result, SourcePresentationMetadata};
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use merman_core_structured::kanban::project_kanban_render_model;
 #[cfg(feature = "editor-facts")]
 use merman_core_structured::kanban::{KanbanFieldKind, KanbanObservation};
@@ -19,11 +19,11 @@ use merman_core_structured::kanban::{
     kanban_syntax_construction_count, reset_kanban_syntax_construction_count,
 };
 use merman_model::families::kanban::KanbanDiagramModel;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use merman_model::families::kanban::KanbanDiagramRenderModel;
 #[cfg(test)]
 pub(crate) use merman_model::families::kanban::KanbanNodeModel;
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) use merman_model::families::kanban::KanbanRenderNode;
 #[cfg(test)]
 use merman_model::families::kanban::KanbanTerminalView;
@@ -191,7 +191,7 @@ fn kanban_node_editor_kind(ty: i32) -> EditorSemanticKind {
     }
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 fn into_render_model(
     model: KanbanDiagramModel,
     config: &MermaidConfig,
@@ -283,7 +283,7 @@ pub(crate) fn render_model_to_compat_json(
         .map_err(crate::Error::from)
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) fn parse_kanban_model_for_render(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -292,7 +292,7 @@ pub(crate) fn parse_kanban_model_for_render(
         .expect("a private parse control cannot be cancelled")
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_kanban_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -317,7 +317,7 @@ pub(crate) fn parse_kanban_model_for_render_controlled(
         }))
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 mod presentation_data_tests {
     use super::*;
 
@@ -1083,7 +1083,7 @@ mod semantic_tests {
             let card = &model.nodes[1];
             assert_eq!(card.ticket.as_deref(), expected, "ticket: {raw}");
             assert_eq!(card.metadata.as_ref().unwrap()["ticket"], authored);
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             {
                 let rendered = into_render_model(model, &MermaidConfig::empty_object()).unwrap();
                 assert_eq!(rendered.nodes[1].ticket.as_deref(), expected);
@@ -1549,7 +1549,7 @@ mod semantic_tests {
             diagnostic.span(),
             Some(SourceSpan::new(input.len(), input.len()))
         );
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let full = SourcePresentationMetadata {
                 diagram_type: metadata.diagram_type,
@@ -1617,7 +1617,7 @@ mod semantic_tests {
         #[cfg(feature = "editor-facts")]
         assert_eq!(crate::editor::test_work::read(), Default::default());
     }
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     #[test]
     fn canonical_cards_keep_source_identity_while_full_repeats_duplicate_section_groups() {
         let source = "kanban\n  same[First]\n    one[One]\n  same[Second]\n    two[Two]\n";

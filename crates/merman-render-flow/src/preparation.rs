@@ -42,7 +42,7 @@ pub(crate) struct ResolvedFlowConfig {
             feature = "layout-elk",
             feature = "layout-grid",
             feature = "layout-layered",
-            feature = "layout-shoal"
+            feature = "layout-shoal-flat"
         )),
         allow(dead_code)
     )]

@@ -127,9 +127,26 @@ layout-dagre = ["dep:dugong", "merman-render-core/euclid-geometry", "merman-rend
 layout-elk = ["dep:merman-layout-elk", "merman-render-core/layout-elk"]
 layout-grid = ["merman-render-core/layout-grid"]
 layout-layered = ["merman-render-core/layout-layered"]
-layout-shoal = ["canonical-edge-paint", "merman-render-core/layout-shoal"]
-layout-shoal-flat = ["layout-shoal"]
+layout-shoal = ["layout-shoal-flat", "merman-render-core/layout-shoal"]
+layout-shoal-flat = ["canonical-edge-paint", "dep:merman-layout-shoal", "merman-render-core/lean-shoal-bridge"]
 layout-swimlane = ["dep:merman-model", "merman-render-core/layout-swimlane"]
+lean-flowchart = [
+    "dep:kurbo",
+    "dep:merman-markup",
+    "dep:rustc-hash",
+    "dep:serde",
+    "dep:serde_json",
+    "merman-markup/plain-text",
+    "merman-render-core/entities",
+    "merman-render-core/graph-layout",
+    "dep:merman-model",
+    "dep:merman-theme-contract",
+    "merman-model/diagram-flowchart",
+    "merman-render-core/config",
+    "merman-render-core/lean-paint-scene",
+    "merman-render-core/lean-text-layout",
+    "merman-render-core/resources-flowchart",
+]
 native-compact = ["merman-render-core/paint-scene"]
 test-support = []
 
@@ -141,6 +158,7 @@ indexmap = { workspace = true, optional = true }
 kurbo = { workspace = true, optional = true }
 memchr = { workspace = true, optional = true }
 merman-layout-elk = { workspace = true, optional = true }
+merman-layout-shoal = { workspace = true, optional = true }
 merman-markup = { workspace = true, features = ["color"], optional = true }
 merman-model = { workspace = true, features = ["presentation-data"], optional = true }
 merman-render-core.workspace = true

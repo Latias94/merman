@@ -21,7 +21,7 @@ pub enum ParsedEditorFacts {
 /// Returns an empty iterator when that grammar is not compiled.
 pub fn flowchart_shape_names() -> impl Iterator<Item = &'static str> {
     #[cfg(any(
-        feature = "diagram-flowchart",
+        feature = "lean-flowchart",
         feature = "diagram-swimlane",
         feature = "diagram-agentflow"
     ))]
@@ -29,7 +29,7 @@ pub fn flowchart_shape_names() -> impl Iterator<Item = &'static str> {
         merman_model::families::flowchart::shapes::public_pinned_shape_names()
     }
     #[cfg(not(any(
-        feature = "diagram-flowchart",
+        feature = "lean-flowchart",
         feature = "diagram-swimlane",
         feature = "diagram-agentflow"
     )))]
@@ -46,11 +46,11 @@ pub fn flowchart_rename_preserves_targets(
     new_name: &str,
     targets: &[SourceSpan],
 ) -> bool {
-    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+    #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
     {
         crate::diagrams::flowchart::rename_preserves_targets(source, old_name, new_name, targets)
     }
-    #[cfg(not(any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
+    #[cfg(not(any(feature = "lean-flowchart", feature = "diagram-swimlane")))]
     {
         let _ = (source, old_name, new_name, targets);
         false
@@ -165,7 +165,7 @@ impl EditorRenamePolicy {
     /// Formats an accepted name at an occurrence, preserving adjacent operators.
     pub fn replacement_text(self, name: &str, preceding: &str, following: &str) -> String {
         #[cfg(any(
-            feature = "diagram-flowchart",
+            feature = "lean-flowchart",
             feature = "diagram-swimlane",
             feature = "diagram-agentflow"
         ))]
@@ -194,13 +194,13 @@ impl EditorRenamePolicy {
                     && candidate.bytes().all(|byte| byte.is_ascii_digit())
             }
             #[cfg(not(any(
-                feature = "diagram-flowchart",
+                feature = "lean-flowchart",
                 feature = "diagram-swimlane",
                 feature = "diagram-agentflow"
             )))]
             Self::FlowchartNodeId => false,
             #[cfg(any(
-                feature = "diagram-flowchart",
+                feature = "lean-flowchart",
                 feature = "diagram-swimlane",
                 feature = "diagram-agentflow"
             ))]
@@ -667,7 +667,7 @@ mod tests {
 
     #[test]
     #[cfg(all(
-        feature = "diagram-flowchart",
+        feature = "lean-flowchart",
         feature = "diagram-git-graph",
         feature = "diagram-architecture",
         feature = "diagram-railroad"

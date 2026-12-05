@@ -10,7 +10,7 @@ use merman_model::presentation::PresentationConfig;
 use serde_json::Value;
 
 use super::{ConfigLookup, DiagramLook, config_bool, json_f64, value_at};
-#[cfg(feature = "css-style")]
+#[cfg(any(feature = "css-style", feature = "lean-text-layout"))]
 use super::{
     MERMAID_DEFAULT_FONT_FAMILY_CSS, config_css_number_or_string, config_f64,
     config_f64_css_absolute_px, config_f64_css_px, json_str_or_first_array_ref,
@@ -341,7 +341,7 @@ impl ExplicitRootFlags {
 }
 
 /// Upstream `fontFamily` resolution policies preserved across diagram families.
-#[cfg(feature = "css-style")]
+#[cfg(any(feature = "css-style", feature = "lean-text-layout"))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FontFamilyPolicy {
     /// `themeVariables.fontFamily` -> `fontFamily` -> Mermaid default (string values only).
@@ -362,7 +362,7 @@ pub enum FontFamilyPolicy {
     RootThenTheme,
 }
 
-#[cfg(feature = "css-style")]
+#[cfg(any(feature = "css-style", feature = "lean-text-layout"))]
 #[derive(Debug, Clone, PartialEq)]
 struct ResolvedTypographyConfig {
     root_font_family_raw_present: bool,
@@ -377,7 +377,7 @@ struct ResolvedTypographyConfig {
     root_font_weight: Option<Box<str>>,
 }
 
-#[cfg(feature = "css-style")]
+#[cfg(any(feature = "css-style", feature = "lean-text-layout"))]
 impl ResolvedTypographyConfig {
     fn from_lookup(cfg: &dyn ConfigLookup) -> Self {
         let root_font_value = cfg.get("fontFamily");
@@ -443,7 +443,7 @@ pub struct ResolvedRootConfig {
     max_edges: Option<u64>,
     max_text_size: Option<u64>,
     explicit: ExplicitRootFlags,
-    #[cfg(feature = "css-style")]
+    #[cfg(any(feature = "css-style", feature = "lean-text-layout"))]
     typography: ResolvedTypographyConfig,
 }
 
@@ -518,7 +518,7 @@ impl ResolvedRootConfig {
             max_edges,
             max_text_size,
             explicit,
-            #[cfg(feature = "css-style")]
+            #[cfg(any(feature = "css-style", feature = "lean-text-layout"))]
             typography: ResolvedTypographyConfig::from_lookup(cfg),
         }
     }
@@ -599,19 +599,19 @@ impl ResolvedRootConfig {
         self.explicit
     }
 
-    #[cfg(feature = "css-style")]
+    #[cfg(any(feature = "css-style", feature = "lean-text-layout"))]
     pub fn root_font_family(&self) -> Option<&str> {
         self.typography.root_font_family.as_deref()
     }
 
-    #[cfg(feature = "css-style")]
+    #[cfg(any(feature = "css-style", feature = "lean-text-layout"))]
     pub fn theme_font_family(&self) -> Option<&str> {
         self.typography.theme_font_family.as_deref()
     }
 
     /// Resolves a normalized font-family stack together with its originating config path under the
     /// requested family policy without re-running `cssparser`.
-    #[cfg(feature = "css-style")]
+    #[cfg(any(feature = "css-style", feature = "lean-text-layout"))]
     pub fn font_family_source(&self, policy: FontFamilyPolicy) -> Option<(&str, &'static str)> {
         let typo = &self.typography;
         match policy {
@@ -681,7 +681,7 @@ impl ResolvedRootConfig {
 
     /// Resolves the CSS font-family stack under the requested family policy, falling back to
     /// [`MERMAID_DEFAULT_FONT_FAMILY_CSS`] when no configured candidate applies.
-    #[cfg(feature = "css-style")]
+    #[cfg(any(feature = "css-style", feature = "lean-text-layout"))]
     pub fn font_family_css(&self, policy: FontFamilyPolicy) -> &str {
         self.font_family_source(policy)
             .map_or(MERMAID_DEFAULT_FONT_FAMILY_CSS, |(font, _)| font)
@@ -689,7 +689,7 @@ impl ResolvedRootConfig {
 
     /// Resolves the root `fontFamily` for ER measurement calculations: absent falls back to the
     /// Mermaid default, while a present string that fails CSS normalization yields `""`.
-    #[cfg(feature = "css-style")]
+    #[cfg(any(feature = "css-style", feature = "lean-text-layout"))]
     pub fn root_font_family_normalized_or_empty(&self) -> &str {
         if !self.typography.root_font_family_raw_present {
             return MERMAID_DEFAULT_FONT_FAMILY_CSS;
@@ -699,7 +699,7 @@ impl ResolvedRootConfig {
 
     /// Returns the first explicitly owned normalized font family (`themeVariables.fontFamily`,
     /// then `fontFamily`) when decoded from a [`PresentationConfig`].
-    #[cfg(feature = "css-style")]
+    #[cfg(any(feature = "css-style", feature = "lean-text-layout"))]
     pub fn owned_theme_or_root_font_family(&self) -> Option<&str> {
         if self.explicit.theme_font_family()
             && let Some(font) = self.typography.theme_font_family.as_deref()
@@ -716,7 +716,7 @@ impl ResolvedRootConfig {
 
     /// Returns the explicitly owned root `fontFamily`, normalized, when decoded from a
     /// [`PresentationConfig`].
-    #[cfg(feature = "css-style")]
+    #[cfg(any(feature = "css-style", feature = "lean-text-layout"))]
     pub fn owned_root_font_family(&self) -> Option<&str> {
         self.explicit
             .root_font_family()
@@ -724,22 +724,22 @@ impl ResolvedRootConfig {
             .flatten()
     }
 
-    #[cfg(feature = "css-style")]
+    #[cfg(any(feature = "css-style", feature = "lean-text-layout"))]
     pub const fn root_font_size_css_px(&self) -> Option<f64> {
         self.typography.root_font_size_css_px
     }
 
-    #[cfg(feature = "css-style")]
+    #[cfg(any(feature = "css-style", feature = "lean-text-layout"))]
     pub const fn root_font_size_number_px(&self) -> Option<f64> {
         self.typography.root_font_size_number_px
     }
 
-    #[cfg(feature = "css-style")]
+    #[cfg(any(feature = "css-style", feature = "lean-text-layout"))]
     pub const fn theme_font_size_absolute_px(&self) -> Option<f64> {
         self.typography.theme_font_size_absolute_px
     }
 
-    #[cfg(feature = "css-style")]
+    #[cfg(any(feature = "css-style", feature = "lean-text-layout"))]
     pub fn theme_or_root_font_size_px(&self) -> Option<(f64, &'static str)> {
         self.typography
             .theme_font_size_absolute_px
@@ -753,13 +753,13 @@ impl ResolvedRootConfig {
             })
     }
 
-    #[cfg(feature = "css-style")]
+    #[cfg(any(feature = "css-style", feature = "lean-text-layout"))]
     pub fn theme_or_root_font_size_px_or(&self, default: f64) -> f64 {
         self.theme_or_root_font_size_px()
             .map_or(default, |(size, _)| size)
     }
 
-    #[cfg(feature = "css-style")]
+    #[cfg(any(feature = "css-style", feature = "lean-text-layout"))]
     pub fn theme_css_or_root_number_font_size_px(&self) -> Option<(f64, &'static str)> {
         self.typography
             .theme_font_size_absolute_px
@@ -773,13 +773,13 @@ impl ResolvedRootConfig {
             })
     }
 
-    #[cfg(feature = "css-style")]
+    #[cfg(any(feature = "css-style", feature = "lean-text-layout"))]
     pub fn theme_css_or_root_number_font_size_px_or(&self, default: f64) -> f64 {
         self.theme_css_or_root_number_font_size_px()
             .map_or(default, |(size, _)| size)
     }
 
-    #[cfg(feature = "css-style")]
+    #[cfg(any(feature = "css-style", feature = "lean-text-layout"))]
     pub fn owned_theme_or_root_font_size_px(&self) -> Option<f64> {
         self.explicit
             .theme_font_size()
@@ -795,7 +795,7 @@ impl ResolvedRootConfig {
             })
     }
 
-    #[cfg(feature = "css-style")]
+    #[cfg(any(feature = "css-style", feature = "lean-text-layout"))]
     pub fn root_font_weight(&self) -> Option<&str> {
         self.typography.root_font_weight.as_deref()
     }
@@ -1050,9 +1050,18 @@ mod tests {
         assert!(resolved.explicit().flowchart_curve());
     }
 
-    #[cfg(feature = "css-style")]
+    #[cfg(any(feature = "css-style", feature = "lean-text-layout"))]
     #[test]
     fn font_family_policies_converge_without_re_normalizing() {
+        let (root_font, theme_font, array_root_font) = if cfg!(feature = "css-style") {
+            ("Root Sans,sans-serif", "Georgia,serif", "Courier,monospace")
+        } else {
+            (
+                r#""Root Sans", sans-serif"#,
+                r#""Georgia", serif"#,
+                r#""Courier", monospace"#,
+            )
+        };
         let presentation = presentation_with_explicit(
             json!({
                 "fontFamily": "Root Sans, sans-serif",
@@ -1069,20 +1078,17 @@ mod tests {
         );
         assert_eq!(
             resolved.font_family_source(FontFamilyPolicy::FlowchartGeneratedThemeAware),
-            Some(("Root Sans,sans-serif", "fontFamily"))
+            Some((root_font, "fontFamily"))
         );
         assert_eq!(
             resolved.font_family_css(FontFamilyPolicy::RootOnlyCssProperty),
-            "Root Sans,sans-serif"
+            root_font
         );
         assert_eq!(
             resolved.font_family_source(FontFamilyPolicy::RootThenTheme),
-            Some(("Root Sans,sans-serif", "fontFamily"))
+            Some((root_font, "fontFamily"))
         );
-        assert_eq!(
-            resolved.owned_theme_or_root_font_family(),
-            Some("Root Sans,sans-serif")
-        );
+        assert_eq!(resolved.owned_theme_or_root_font_family(), Some(root_font));
 
         let authored_default_theme = presentation_with_explicit(
             json!({
@@ -1120,11 +1126,11 @@ mod tests {
         );
         assert_eq!(
             array_cfg.font_family_source(FontFamilyPolicy::ThemeThenRootOrFirstArray),
-            Some(("Georgia,serif", "themeVariables.fontFamily"))
+            Some((theme_font, "themeVariables.fontFamily"))
         );
         assert_eq!(
             array_cfg.font_family_css(FontFamilyPolicy::RootOnlyOrFirstArray),
-            "Courier,monospace"
+            array_root_font
         );
 
         let invalid_root_with_valid_theme = ResolvedRootConfig::from_config(&json!({
@@ -1137,7 +1143,7 @@ mod tests {
         );
         assert_eq!(
             invalid_root_with_valid_theme.font_family_source(FontFamilyPolicy::ThemeThenRoot),
-            Some(("Georgia,serif", "themeVariables.fontFamily"))
+            Some((theme_font, "themeVariables.fontFamily"))
         );
     }
 }

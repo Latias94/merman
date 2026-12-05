@@ -1,6 +1,6 @@
 #![forbid(unsafe_code)]
 #![cfg_attr(
-    not(feature = "presentation"),
+    not(feature = "lean-presentation"),
     doc = r#"
 Presentation definitions require the `presentation` capability:
 
@@ -41,12 +41,15 @@ use merman_core::preprocess::SourceConfigEvidence;
 //! definitions are owned by `merman-model`; shared markup policy is owned by `merman-markup`.
 //! Recognition and custom source registries remain available without a diagram family.
 
+#[cfg(not(feature = "rich-html"))]
+use merman_markup::plain as sanitize;
+#[cfg(feature = "rich-html")]
 use merman_markup::sanitize;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use merman_markup::theme_color;
-#[cfg(any(test, feature = "presentation"))]
+#[cfg(any(test, feature = "lean-presentation"))]
 use merman_model::time;
-use merman_model::{baseline, json as json_value, operation, text as entities};
+use merman_model::{baseline, json as json_value, operation};
 mod common_db;
 mod config;
 #[doc(hidden)]
@@ -71,18 +74,18 @@ mod operation_tests;
 mod parse_diagnostic;
 mod parse_options;
 pub mod preprocess;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub mod presentation;
 #[cfg(test)]
 mod resource_tests;
 mod runtime;
 pub mod semantic;
 mod source_span;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 mod theme;
 mod utils;
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub use detect::{ConfigDetectorFn, Detector, DetectorConfig, DetectorRegistry};
 pub use diagram::CapturedPanic;
 #[cfg(feature = "editor-facts")]
@@ -99,15 +102,16 @@ pub use family::{BuiltInTypedRenderFamily, DiagramFamilyCapability};
 use json_value::ManagedJson as ManagedSemanticJson;
 use merman_model::config::{MermaidConfig, MermaidThemeId};
 use merman_model::family::DiagramHeaderFact;
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 use merman_model::presentation::CustomJsonProvenance;
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 use merman_model::presentation::CustomJsonRenderModel;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use merman_model::presentation::PresentationMetadata;
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 use merman_model::presentation::RenderSemanticModel;
 use merman_model::semantic::{SemanticDiagramModel, SemanticMetadata};
+pub use merman_model::source::SourceCapability;
 use merman_model::source::SourceSpan;
 use merman_model::warnings::DiagramWarningFact;
 #[cfg(all(test, feature = "compat-json", feature = "editor-facts"))]
@@ -117,9 +121,9 @@ use operation::CancelReason;
 use operation::{OperationCancelled, OperationControl, OperationControlResult, OperationPhase};
 pub use parse_options::ParseOptions;
 pub use preprocess::{PreprocessResult, PreprocessedSource};
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub use preprocess::{preprocess_diagram, preprocess_diagram_with_known_type};
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub use presentation::diagram::{
     CustomJsonRenderParser, ParsedDiagramRender, RenderDiagramRegistry,
 };
@@ -133,9 +137,9 @@ pub use semantic::SemanticParser;
 #[cfg(feature = "editor-facts")]
 pub use semantic::{SemanticDiagramSnapshot, SemanticParseOutcome, SemanticSnapshotCapture};
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) use presentation::engine::parse_pipeline;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub use presentation::{MermaidEngine, SourcePresentationMetadata};
 
 #[cfg(test)]

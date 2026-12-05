@@ -79,13 +79,14 @@ impl TerminalDiagnostic {
                 TerminalDiagnosticClass::ResourceLimit
             }
             merman_core::Error::Internal(_) => TerminalDiagnosticClass::Internal,
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             merman_core::Error::ThemeEvaluationLimit(_) => TerminalDiagnosticClass::ResourceLimit,
             merman_core::Error::RuntimePolicy(_) => TerminalDiagnosticClass::RuntimePolicy,
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             merman_core::Error::ThemeColor(_) => TerminalDiagnosticClass::Parse,
             merman_core::Error::DetectType(_)
             | merman_core::Error::UnsupportedDiagram { .. }
+            | merman_core::Error::UnsupportedCapability { .. }
             | merman_core::Error::DiagramParse { .. }
             | merman_core::Error::SourceConfig { .. }
             | merman_core::Error::MalformedFrontMatter { .. }
@@ -123,13 +124,14 @@ impl TerminalDiagnostic {
             merman_core::Error::OperationCancelled(_) => "cancelled",
             merman_core::Error::OperationResourceTerminal(_) => "resource_limit",
             merman_core::Error::Internal(_) => "internal_failure",
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             merman_core::Error::ThemeColor(_) => "theme_color",
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             merman_core::Error::ThemeEvaluationLimit(_) => "theme_evaluation_limit",
             merman_core::Error::RuntimePolicy(_) => "runtime_policy",
             merman_core::Error::DetectType(_) => "detect_type",
             merman_core::Error::UnsupportedDiagram { .. } => "unsupported_diagram",
+            merman_core::Error::UnsupportedCapability { .. } => "unsupported_capability",
             merman_core::Error::DiagramParse { .. } => "diagram_parse",
             merman_core::Error::SourceConfig { .. } => "source_config",
             merman_core::Error::MalformedFrontMatter { .. } => "front_matter",
@@ -219,7 +221,7 @@ fn safe_parse_error(error: &merman_core::Error) -> String {
             normalize_terminal_diagnostic(&error.to_string())
         }
         merman_core::Error::Internal(error) => normalize_terminal_diagnostic(error.message()),
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         merman_core::Error::ThemeColor(error) => match error {
             merman_markup::theme_color::ColorError::UnsupportedFormat { input } => {
                 bounded_message("Unsupported color format: \"", input, "\"")
@@ -228,7 +230,7 @@ fn safe_parse_error(error: &merman_core::Error) -> String {
                 "Cannot change both RGB and HSL channels at the same time".to_string()
             }
         },
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         merman_core::Error::ThemeEvaluationLimit(error) => bounded_message(
             "Mermaid theme evaluation limit exceeded: ",
             error.limit,
@@ -259,6 +261,7 @@ fn safe_parse_error(error: &merman_core::Error) -> String {
             });
             bounded_message("Unsupported diagram type: ", diagram_type, &suffix)
         }
+        merman_core::Error::UnsupportedCapability { capability } => capability.to_string(),
         merman_core::Error::DiagramParse {
             diagram_type,
             diagnostic,
@@ -314,12 +317,12 @@ fn safe_parse_details(error: &merman_core::Error) -> TerminalDiagnosticDetails {
         merman_core::Error::Internal(_) => {
             details.code = "merman.internal.failure".to_string();
         }
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         merman_core::Error::ThemeColor(_) => {
             details.code = "merman.parse.theme_color".to_string();
             details.field = Some("theme_color".to_string());
         }
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         merman_core::Error::ThemeEvaluationLimit(error) => {
             details.code = "merman.parse.theme_evaluation_limit".to_string();
             details.field = Some(normalize_terminal_diagnostic(error.limit));
@@ -327,6 +330,10 @@ fn safe_parse_details(error: &merman_core::Error) -> TerminalDiagnosticDetails {
         merman_core::Error::RuntimePolicy(_) => return runtime_policy_details(),
         merman_core::Error::DetectType(_) => {
             details.code = "merman.parse.no_diagram_detected".to_string();
+        }
+        merman_core::Error::UnsupportedCapability { capability } => {
+            details.code = "merman.parse.unsupported_capability".to_string();
+            details.field = Some(capability.id().to_string());
         }
         merman_core::Error::UnsupportedDiagram { diagram_type } => {
             details.code = "merman.parse.unsupported_diagram".to_string();

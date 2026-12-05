@@ -1,7 +1,7 @@
 //! Mindmap diagnostics, editor facts, and compatibility projections.
 
 use super::MindmapDiagramModel;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use super::MindmapDiagramRenderModel;
 #[cfg(feature = "editor-facts")]
 use crate::family::EditorFactsDemand;
@@ -11,7 +11,7 @@ use crate::{
     EditorSemanticSymbol,
 };
 use crate::{Error, family::CombinedSemanticFailure};
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::{Result, SourcePresentationMetadata};
 #[cfg(not(feature = "editor-facts"))]
 use merman_core_graph::mindmap::parse_mindmap_syntax_controlled;
@@ -122,7 +122,7 @@ pub(crate) fn parse_mindmap_json_and_editor_facts(
     Ok(parsed)
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) fn parse_mindmap_model_for_render(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -131,7 +131,7 @@ pub(crate) fn parse_mindmap_model_for_render(
         .expect("a private parse control cannot be cancelled")
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_mindmap_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -653,7 +653,7 @@ mod semantic_tests {
         assert!(diagnostic.message().contains("There can be only one root"));
         #[cfg(feature = "editor-facts")]
         assert_eq!(crate::editor::test_work::read(), Default::default());
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let full = SourcePresentationMetadata {
                 diagram_type: "mindmap".to_string(),

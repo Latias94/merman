@@ -16,7 +16,7 @@ use crate::projection::FlowchartEdgeKey;
     any(
         feature = "layout-dagre",
         feature = "layout-elk",
-        feature = "layout-shoal"
+        feature = "layout-shoal-flat"
     )
 ))]
 pub(super) fn compact_point_viewport(
@@ -46,7 +46,7 @@ pub(super) fn compact_point_viewport(
     any(
         feature = "layout-dagre",
         feature = "layout-elk",
-        feature = "layout-shoal"
+        feature = "layout-shoal-flat"
     )
 ))]
 pub(super) fn compact_point_marker(

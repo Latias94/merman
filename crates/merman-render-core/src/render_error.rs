@@ -142,7 +142,7 @@ pub enum Error {
         family_id: DiagramFamilyId,
         message: &'static str,
     },
-    #[cfg(feature = "svg-output")]
+    #[cfg(feature = "svg-profile")]
     #[error("SVG output profile `{profile}` is unsupported: {reason}")]
     UnsupportedSvgOutputProfile {
         profile: crate::svg_output::SvgOutputProfile,
@@ -182,7 +182,7 @@ pub enum Error {
     #[cfg(feature = "svg-output")]
     #[error(transparent)]
     Color(#[from] merman_markup::theme_color::ColorError),
-    #[cfg(feature = "svg-output")]
+    #[cfg(feature = "json-output")]
     #[error("semantic model JSON error: {0}")]
     Json(#[from] serde_json::Error),
     #[error(transparent)]

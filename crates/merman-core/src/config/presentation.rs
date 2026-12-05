@@ -200,7 +200,6 @@ impl SourcePresentationConfig {
         Ok(result)
     }
 
-    #[cfg(test)]
     pub(crate) fn explicit_config_owns_path(&self, dotted_path: &str) -> bool {
         self.authored_paths
             .iter()
@@ -265,6 +264,9 @@ impl SourcePresentationConfig {
     }
 
     pub(crate) fn merge_site_config(&mut self, site: &SiteConfigState) {
+        if let Some(defaults) = site.defaults() {
+            SiteConfigState::merge_into(defaults, &mut self.inputs, &mut |_| {});
+        }
         let paths = &mut self.authored_paths;
         SiteConfigState::merge_into(
             &site.presentation_overrides(),

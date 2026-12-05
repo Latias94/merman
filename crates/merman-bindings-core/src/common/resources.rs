@@ -88,7 +88,7 @@ pub(crate) fn binding_resource_policy(
     Ok(limits)
 }
 
-fn binding_resource_profile(
+pub(crate) fn binding_resource_profile(
     resources: Option<&ResourceOptionsJson>,
 ) -> Result<merman::model::resources::ResourceProfile, BindingError> {
     Ok(resources

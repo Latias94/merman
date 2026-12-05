@@ -3,7 +3,7 @@ mod editor;
 mod parse;
 pub(crate) mod source_data;
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 mod tests;
 
 #[cfg(feature = "compat-json")]
@@ -11,7 +11,7 @@ pub(crate) use parse::parse_class;
 #[cfg(all(feature = "compat-json", feature = "editor-facts"))]
 pub(crate) use parse::parse_class_json_and_editor_facts;
 pub(crate) use parse::parse_class_semantic_model_controlled;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) use parse::parse_class_typed_with_render_context_controlled;
 #[cfg(test)]
 pub(crate) use parse::{class_syntax_construction_count, reset_class_syntax_construction_count};

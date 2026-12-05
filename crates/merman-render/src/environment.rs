@@ -1,7 +1,9 @@
 //! Operation-owned render services and deterministic policy.
 
+#[cfg(feature = "parity-svg")]
 use crate::math::{ConfiguredMathBackend, MathRenderer};
 use crate::resources::{OperationWorkMeter, RenderResourcePolicy};
+#[cfg(feature = "parity-svg")]
 use crate::svg::IconRegistry;
 use crate::text::{FontCatalog, FontCatalogFingerprint, FontSourcePolicy};
 use crate::theme::ThemePortabilityRequirement;
@@ -54,7 +56,7 @@ fn default_math_backend() -> Option<ConfiguredMathBackend> {
     Some(ConfiguredMathBackend::compiled_ratex())
 }
 
-#[cfg(not(feature = "math"))]
+#[cfg(all(feature = "parity-svg", not(feature = "math")))]
 fn default_math_backend() -> Option<ConfiguredMathBackend> {
     None
 }
@@ -64,7 +66,9 @@ fn default_math_backend() -> Option<ConfiguredMathBackend> {
 pub struct RenderEnvironment {
     text_measurement: TextMeasurementPolicy,
     capability_policy: RenderCapabilityPolicy,
+    #[cfg(feature = "parity-svg")]
     math_backend: Option<ConfiguredMathBackend>,
+    #[cfg(feature = "parity-svg")]
     icon_registry: Option<IconRegistry>,
     runtime_policy: RuntimePolicy,
     resource_policy: RenderResourcePolicy,
@@ -78,15 +82,19 @@ pub struct RenderEnvironment {
 
 impl fmt::Debug for RenderEnvironment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RenderEnvironment")
+        let mut debug = f.debug_struct("RenderEnvironment");
+        debug
             .field("text_measurement", &self.text_measurement)
-            .field("capability_policy", &self.capability_policy)
+            .field("capability_policy", &self.capability_policy);
+        #[cfg(feature = "parity-svg")]
+        debug
             .field(
                 "has_math_renderer",
                 &(self.capability_policy.allows(RenderCapability::Math)
                     && self.math_backend.is_some()),
             )
-            .field("has_icon_registry", &self.icon_registry.is_some())
+            .field("has_icon_registry", &self.icon_registry.is_some());
+        debug
             .field("runtime_policy", &self.runtime_policy)
             .field("resource_policy", &self.resource_policy)
             .field("font_catalog", &self.font_catalog.fingerprint())
@@ -108,7 +116,9 @@ impl RenderEnvironment {
             text_measurement: TextMeasurementPolicy::deterministic(),
 
             capability_policy: RenderCapabilityPolicy::unrestricted(),
+            #[cfg(feature = "parity-svg")]
             math_backend: default_math_backend(),
+            #[cfg(feature = "parity-svg")]
             icon_registry: None,
             runtime_policy: RuntimePolicy::deterministic(),
             resource_policy: RenderResourcePolicy::interactive(),
@@ -157,6 +167,7 @@ impl RenderEnvironment {
     ///
     /// Facades use this to select the canonical compiled capability instead of duplicating Cargo
     /// feature checks in each transport layer.
+    #[cfg(feature = "parity-svg")]
     pub fn with_compiled_math_renderer(mut self) -> Self {
         self.math_backend = default_math_backend();
         self
@@ -178,11 +189,13 @@ impl RenderEnvironment {
         self
     }
 
+    #[cfg(feature = "parity-svg")]
     pub fn without_math_renderer(mut self) -> Self {
         self.math_backend = None;
         self
     }
 
+    #[cfg(feature = "parity-svg")]
     pub fn with_icon_registry(mut self, registry: IconRegistry) -> Self {
         self.icon_registry = Some(registry);
         self
@@ -310,7 +323,9 @@ impl RenderEnvironment {
         Ok(RenderSession {
             text_measurement: TextMeasurementSession::new(self.text_measurement.clone()),
             capability_policy: self.capability_policy,
+            #[cfg(feature = "parity-svg")]
             math_backend: self.math_backend.clone(),
+            #[cfg(feature = "parity-svg")]
             icon_registry: self.icon_registry.clone(),
             operation_context,
             resource_policy: self.resource_policy,
@@ -325,6 +340,7 @@ impl RenderEnvironment {
                 .map_or_else(Weak::new, Arc::downgrade),
             font_catalog: self.font_catalog.clone(),
             font_source_policy: self.font_source_policy.clone(),
+            #[cfg(feature = "parity-svg")]
             trusted_theme_css: self.trusted_theme_css,
             portability_requirement: self.theme_portability,
             native_theme: None,
@@ -346,8 +362,11 @@ impl Default for RenderEnvironment {
 /// Opaque operation session. Family code receives only the narrow projection it needs.
 pub struct RenderSession {
     text_measurement: TextMeasurementSession,
+    #[allow(dead_code, reason = "Read by parity and optional layout backends.")]
     capability_policy: RenderCapabilityPolicy,
+    #[cfg(feature = "parity-svg")]
     math_backend: Option<ConfiguredMathBackend>,
+    #[cfg(feature = "parity-svg")]
     icon_registry: Option<IconRegistry>,
     operation_context: OperationContext,
     resource_policy: RenderResourcePolicy,
@@ -361,6 +380,7 @@ pub struct RenderSession {
     shoal_scratch: Weak<ShoalScratchPool>,
     font_catalog: FontCatalog,
     font_source_policy: FontSourcePolicy,
+    #[cfg(feature = "parity-svg")]
     trusted_theme_css: bool,
     portability_requirement: ThemePortabilityRequirement,
     native_theme: Option<crate::theme::NativeTheme>,
@@ -465,6 +485,7 @@ impl RenderSession {
         self.text_measurement.route(phase)
     }
 
+    #[cfg(feature = "parity-svg")]
     pub(crate) fn has_host_measurements(&self) -> bool {
         self.text_measurement.has_host_measurements()
     }
@@ -504,6 +525,7 @@ impl RenderSession {
     /// Checks Flowchart, Swimlane and Agentflow HTML against the shared session budget.
     /// Other families retain their cancellation-only traversal.
     #[doc(hidden)]
+    #[cfg(feature = "parity-svg")]
     pub fn unsupported_native_html_style(
         &self,
         parsed: &merman_model::presentation::PresentationDiagram,
@@ -520,6 +542,7 @@ impl RenderSession {
     /// Checks Flowchart, Swimlane and Agentflow source styles against the shared session budget.
     /// Other families retain their cancellation-only traversal.
     #[doc(hidden)]
+    #[cfg(feature = "parity-svg")]
     pub fn unsupported_native_text_style(
         &self,
         parsed: &merman_model::presentation::PresentationDiagram,
@@ -545,11 +568,13 @@ impl RenderSession {
         self.portability_requirement
     }
 
+    #[cfg(feature = "parity-svg")]
     pub(crate) const fn allows_trusted_theme_css(&self) -> bool {
         self.trusted_theme_css
     }
 
     /// Reports effective operation availability after policy and backend/service resolution.
+    #[allow(dead_code, reason = "Called by parity and optional layout backends.")]
     pub(crate) fn supports_capability(&self, capability: RenderCapability) -> bool {
         if !self.capability_policy.allows(capability) {
             return false;
@@ -561,6 +586,7 @@ impl RenderSession {
             RenderCapability::LayoutGrid => crate::layout_grid_available(),
             RenderCapability::LayoutLayered => crate::layout_layered_available(),
             RenderCapability::LayoutShoal => crate::layout_shoal_available(),
+            #[cfg(feature = "parity-svg")]
             RenderCapability::Math => self
                 .math_backend
                 .as_ref()
@@ -597,17 +623,20 @@ impl RenderSession {
         self.work_meter().checkpoint(phase).map_err(Into::into)
     }
 
+    #[cfg(feature = "parity-svg")]
     pub(crate) fn math_renderer(&self) -> Option<&(dyn MathRenderer + Send + Sync)> {
         self.math_backend().map(ConfiguredMathBackend::renderer)
     }
 
     /// Returns the operation-selected math backend, retaining whether it is native-capable.
+    #[cfg(feature = "parity-svg")]
     pub(crate) fn math_backend(&self) -> Option<&ConfiguredMathBackend> {
         self.supports_capability(RenderCapability::Math)
             .then_some(())
             .and(self.math_backend.as_ref())
     }
 
+    #[cfg(feature = "parity-svg")]
     pub fn icon_registry(&self) -> Option<&IconRegistry> {
         self.icon_registry.as_ref()
     }

@@ -1,5 +1,5 @@
 use crate::MermaidConfig;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::config::presentation::SourcePresentationConfig;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -9,7 +9,7 @@ pub(crate) mod editor_rename_policy;
 
 static UPSTREAM_DEFAULT_CONFIG: OnceLock<MermaidConfig> = OnceLock::new();
 static DEFAULT_SITE_CONFIG: OnceLock<MermaidConfig> = OnceLock::new();
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 static DEFAULT_PRESENTATION_CONFIG: OnceLock<SourcePresentationConfig> = OnceLock::new();
 static DEFAULT_CONFIG_SCHEMA: OnceLock<ConfigSchemaNode> = OnceLock::new();
 
@@ -139,7 +139,7 @@ pub fn default_site_config() -> MermaidConfig {
 }
 
 /// Returns hardened full configuration with its initialization mutation history.
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub fn default_presentation_config() -> SourcePresentationConfig {
     DEFAULT_PRESENTATION_CONFIG
         .get_or_init(|| {

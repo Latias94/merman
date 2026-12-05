@@ -17,7 +17,7 @@ use crate::{
     Error, OperationControl, OperationControlResult, ParseDiagnostic, ParseDiagnosticSpanKind,
     SourceSpan,
 };
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::{Result, SourcePresentationMetadata};
 #[cfg(test)]
 use merman_core_graph::state::StateParsedDocument;
@@ -32,7 +32,7 @@ use std::cell::Cell;
 use std::collections::HashSet;
 
 use super::StateDiagramModel;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use super::StateDiagramRenderModel;
 
 #[cfg(test)]
@@ -110,7 +110,7 @@ struct StateSemanticFailure {
 }
 
 impl StateSemanticFailure {
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     fn into_parse_error(self, meta: &SourcePresentationMetadata) -> Error {
         self.into_parse_error_for_type(&meta.diagram_type)
     }
@@ -156,7 +156,7 @@ pub(crate) fn parse_state(code: &str, meta: &SourcePresentationMetadata) -> Resu
     super::render_model_to_compat_json(&model, meta)
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 fn state_render_model_controlled(
     source: StateSource,
     meta: &SourcePresentationMetadata,
@@ -167,7 +167,7 @@ fn state_render_model_controlled(
         .map_err(|error| state_model_error(&meta.diagram_type, error)))
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_state_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,

@@ -3,11 +3,15 @@ use super::geometry::node_left_top;
 use super::model::SequenceSvgModel;
 use super::prelude::*;
 use crate::frame::SequenceFrameLayout;
-use crate::preparation::{SequenceCompatBinding, SequenceNativeStyle, prepare_sequence_text_line};
+use crate::preparation::SequenceNativeStyle;
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
+use crate::preparation::{SequenceCompatBinding, prepare_sequence_text_line};
 use merman_model::families::sequence::{SequenceControlKind, SequenceControlRole, SequenceMessage};
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 use merman_render_core::text::line_break::split_mermaid_common_br_lines;
 use rustc_hash::FxHashMap;
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 #[derive(Debug, Clone, Copy)]
 pub(super) struct SequenceFrameRenderOptions<'a> {
     pub(super) actor_text_style: &'a TextStyle,
@@ -17,6 +21,7 @@ pub(super) struct SequenceFrameRenderOptions<'a> {
     pub(super) native_frames: Option<(&'a SequenceNativeStyle, &'a [SequenceFrameLayout])>,
 }
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 pub(super) fn builtin_box_paint_bounds(
     boxes: &[crate::model::SequenceParticipantBoxLayout],
     theme: &SequenceCompatBinding,
@@ -49,6 +54,7 @@ pub(super) fn builtin_box_paint_bounds(
     Ok(bounds)
 }
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 pub(super) fn render_sequence_backgrounds(
     out: &mut impl SvgOutput,
     model: &SequenceSvgModel,
@@ -202,7 +208,9 @@ pub(super) enum Background<'a> {
     Rect(RectBlock<'a>),
 }
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 impl Background<'_> {
+    #[cfg(all(feature = "diagram-sequence", feature = "svg"))]
     fn write(self, out: &mut impl SvgOutput) {
         match self {
             Self::Control(frame, native) => {
@@ -265,6 +273,7 @@ impl<'a> RectBlock<'a> {
         })
     }
 
+    #[cfg(all(feature = "diagram-sequence", feature = "svg"))]
     fn write(self, out: &mut impl SvgOutput) {
         let _ = write!(
             out,
@@ -278,7 +287,7 @@ impl<'a> RectBlock<'a> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "diagram-sequence", feature = "svg"))]
 mod tests {
     use super::*;
     use merman_core::{MermaidEngine, ParseOptions};

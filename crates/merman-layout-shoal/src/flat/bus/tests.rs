@@ -227,6 +227,7 @@ fn a_bus_keeps_parallel_occurrences_with_the_same_leaf_contact_separate() {
     }
 }
 
+#[cfg(feature = "compound")]
 #[test]
 fn a_compound_hub_bundles_branches_with_an_opposite_local_stem() {
     let (mut graph, _, _) = fixture(false, None);

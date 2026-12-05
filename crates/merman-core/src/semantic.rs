@@ -29,7 +29,7 @@ fn remap_semantic_source_positions(
             );
             &mut model.warning_facts
         }
-        #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+        #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
         SemanticDiagramModel::Flowchart(model) => &mut model.warning_facts,
         #[cfg(feature = "diagram-block")]
         SemanticDiagramModel::Block(model) => &mut model.warning_facts,
@@ -414,8 +414,9 @@ impl SemanticParser {
     ///
     /// The caller supplies the runtime context shared by parsing and downstream targets. This
     /// method never begins a replacement operation or consults the parser's runtime policy.
-    /// Detection failures produce no diagram in lenient mode; preprocessing failures remain
-    /// errors, and detected family failures become canonical `error` diagram models.
+    /// Detection failures produce no diagram in lenient mode. Preprocessing, missing source
+    /// capabilities, and operation resource failures remain errors. Other detected family
+    /// failures become canonical `error` diagram models.
     pub fn parse_diagram_with_options_controlled_in_context_sync(
         &self,
         input: &str,
@@ -607,7 +608,11 @@ impl SemanticParser {
             Ok(model) => model,
             Err(error) => {
                 let error = source.remap_parse_error_controlled(error, control)?;
-                if !options.suppress_errors || matches!(error, Error::OperationResourceTerminal(_))
+                if !options.suppress_errors
+                    || matches!(
+                        error,
+                        Error::OperationResourceTerminal(_) | Error::UnsupportedCapability { .. }
+                    )
                 {
                     return Ok(Err(error));
                 }
@@ -781,7 +786,7 @@ mod tests {
         recovery
     }
 
-    #[cfg(all(feature = "editor-facts", feature = "diagram-flowchart"))]
+    #[cfg(all(feature = "editor-facts", feature = "lean-flowchart"))]
     #[test]
     fn recovery_snapshot_retains_flowchart_eof_spans_without_rich_fact_work() {
         for (source, omit_rich_work) in [
@@ -819,7 +824,7 @@ mod tests {
 
     #[cfg(all(
         feature = "editor-facts",
-        feature = "diagram-sequence",
+        feature = "lean-sequence",
         feature = "diagram-state",
         feature = "diagram-class"
     ))]
@@ -878,7 +883,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "editor-facts", feature = "diagram-flowchart"))]
+    #[cfg(all(feature = "editor-facts", feature = "lean-flowchart"))]
     #[test]
     fn recovery_snapshot_preserves_preprocessing_evidence_and_cancellation() {
         let parser = SemanticParser::new();
@@ -920,7 +925,7 @@ mod tests {
         assert_recovery_snapshot_matches_rich("flowchart TD\nA-->B\n", true);
     }
 
-    #[cfg(all(feature = "editor-facts", feature = "diagram-flowchart"))]
+    #[cfg(all(feature = "editor-facts", feature = "lean-flowchart"))]
     #[test]
     fn recovery_snapshot_keeps_real_dropped_span_diagnostics_in_one_construction() {
         let source = "flowchart TD\nA%%{wrap}%%B\nC\n";
@@ -995,7 +1000,7 @@ mod tests {
             assert_eq!(semantic_gitgraph_ids(&first, known_type), expected);
             assert_eq!(semantic_gitgraph_ids(&replay, known_type), expected);
         }
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let full = crate::MermaidEngine::new()
                 .with_runtime_policy(policy)
@@ -1106,7 +1111,7 @@ mod tests {
             model.vertices[0].label.as_deref(),
             Some("One\n%% Two\nThree")
         );
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let full = crate::MermaidEngine::new()
                 .parse_diagram_for_render_model_sync(source, crate::ParseOptions::strict())
@@ -1196,16 +1201,16 @@ mod tests {
 
     #[cfg(any(
         feature = "diagram-cynefin",
-        feature = "diagram-flowchart",
+        feature = "lean-flowchart",
         feature = "diagram-info",
         feature = "diagram-pie",
         feature = "diagram-swimlane"
     ))]
     use serde_json::json;
-    #[cfg(all(feature = "diagram-flowchart", feature = "presentation"))]
+    #[cfg(all(feature = "lean-flowchart", feature = "lean-presentation"))]
     use serde_json::to_value;
 
-    #[cfg(all(feature = "diagram-cynefin", feature = "diagram-flowchart"))]
+    #[cfg(all(feature = "diagram-cynefin", feature = "lean-flowchart"))]
     #[test]
     fn semantic_cynefin_parse_matches_full_typed_model() {
         let source =
@@ -1218,7 +1223,7 @@ mod tests {
             panic!("expected Cynefin model");
         };
         assert_eq!(semantic_model.domains.len(), 2);
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let full = crate::MermaidEngine::new()
                 .parse_diagram_for_render_model_with_type_sync(
@@ -1241,9 +1246,9 @@ mod tests {
 
     #[cfg(all(
         feature = "diagram-cynefin",
-        not(feature = "diagram-flowchart"),
+        not(feature = "lean-flowchart"),
         not(feature = "diagram-swimlane"),
-        not(feature = "diagram-sequence")
+        not(feature = "lean-sequence")
     ))]
     #[test]
     fn semantic_cynefin_is_available_without_other_diagram_features() {
@@ -1265,7 +1270,7 @@ mod tests {
             parsed.metadata.semantic_config.as_value()["themeVariables"]["primaryColor"],
             json!("not-a-color")
         );
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let full = crate::MermaidEngine::new().parse_diagram_for_render_model_with_type_sync(
                 "cynefin",
@@ -1302,7 +1307,7 @@ mod tests {
         #[cfg(feature = "editor-facts")]
         assert_eq!(crate::editor::test_work::read(), Default::default());
 
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let full = crate::MermaidEngine::new()
                 .parse_diagram_for_render_model_with_type_sync(
@@ -1324,9 +1329,9 @@ mod tests {
 
     #[cfg(all(
         feature = "diagram-info",
-        not(feature = "diagram-flowchart"),
+        not(feature = "lean-flowchart"),
         not(feature = "diagram-swimlane"),
-        not(feature = "diagram-sequence"),
+        not(feature = "lean-sequence"),
         not(feature = "diagram-cynefin")
     ))]
     #[test]
@@ -1367,7 +1372,7 @@ mod tests {
         #[cfg(feature = "editor-facts")]
         assert_eq!(crate::editor::test_work::read(), Default::default());
 
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let full = crate::MermaidEngine::new()
                 .parse_diagram_for_render_model_with_type_sync(
@@ -1398,9 +1403,9 @@ mod tests {
 
     #[cfg(all(
         feature = "diagram-pie",
-        not(feature = "diagram-flowchart"),
+        not(feature = "lean-flowchart"),
         not(feature = "diagram-swimlane"),
-        not(feature = "diagram-sequence"),
+        not(feature = "lean-sequence"),
         not(feature = "diagram-cynefin"),
         not(feature = "diagram-info")
     ))]
@@ -1435,7 +1440,7 @@ mod tests {
         #[cfg(feature = "editor-facts")]
         assert_eq!(crate::editor::test_work::read(), Default::default());
 
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let full = crate::MermaidEngine::new()
                 .parse_diagram_for_render_model_with_type_sync(
@@ -1460,9 +1465,9 @@ mod tests {
 
     #[cfg(all(
         feature = "diagram-journey",
-        not(feature = "diagram-flowchart"),
+        not(feature = "lean-flowchart"),
         not(feature = "diagram-swimlane"),
-        not(feature = "diagram-sequence"),
+        not(feature = "lean-sequence"),
         not(feature = "diagram-cynefin"),
         not(feature = "diagram-info"),
         not(feature = "diagram-pie")
@@ -1475,8 +1480,9 @@ mod tests {
         assert!(matches!(parsed.model, SemanticDiagramModel::Journey(_)));
     }
 
-    #[cfg(all(feature = "diagram-sequence", feature = "diagram-flowchart"))]
+    #[cfg(all(feature = "lean-sequence", feature = "lean-flowchart"))]
     #[test]
+    #[cfg(all(feature = "source-config", feature = "css-styles"))]
     fn semantic_sequence_parse_matches_full_typed_model() {
         let source = "%%{init: {\"wrap\": false, \"sequence\": {\"wrap\": true}}}%%\nsequenceDiagram\naccTitle: Sequence title\nparticipant Alice\nparticipant Bob\nAlice->>Bob: wrap: Ready?\nBob-->>Alice: Yes";
         let semantic = SemanticParser::new()
@@ -1497,7 +1503,7 @@ mod tests {
             serde_json::to_value(&known_type_model).unwrap()
         );
 
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let full = crate::MermaidEngine::new()
                 .parse_diagram_for_render_model_with_type_sync(
@@ -1522,8 +1528,8 @@ mod tests {
     }
 
     #[cfg(all(
-        feature = "diagram-sequence",
-        not(feature = "diagram-flowchart"),
+        feature = "lean-sequence",
+        not(feature = "lean-flowchart"),
         not(feature = "diagram-swimlane")
     ))]
     #[test]
@@ -1539,12 +1545,13 @@ mod tests {
         ));
     }
 
-    #[cfg(feature = "diagram-sequence")]
+    #[cfg(feature = "lean-sequence")]
     #[test]
+    #[cfg(all(feature = "source-config", feature = "css-styles"))]
     fn semantic_sequence_parse_skips_visual_theme_evaluation() {
         let source = "%%{init: {\"themeVariables\": {\"primaryColor\": \"not-a-color\"}}}%%\nsequenceDiagram\nAlice->>Bob: Hi";
         assert!(SemanticParser::new().parse_diagram_sync(source).is_ok());
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         assert!(matches!(
             crate::MermaidEngine::new().parse_diagram_for_render_model_with_type_sync(
                 "sequence",
@@ -1555,8 +1562,9 @@ mod tests {
         ));
     }
 
-    #[cfg(feature = "diagram-sequence")]
+    #[cfg(feature = "lean-sequence")]
     #[test]
+    #[cfg(all(feature = "source-config", feature = "css-styles"))]
     fn semantic_sequence_uses_nested_wrap_when_global_wrap_is_not_boolean() {
         let source = "%%{init: {\"wrap\": null, \"sequence\": {\"wrap\": true}}}%%\nsequenceDiagram\nAlice->>Bob: Hi";
         let parsed = SemanticParser::new()
@@ -1569,8 +1577,9 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "diagram-flowchart")]
+    #[cfg(feature = "lean-flowchart")]
     #[test]
+    #[cfg(all(feature = "source-config", feature = "css-styles"))]
     fn semantic_flowchart_parse_does_not_resolve_invalid_visual_theme_values() {
         let input = "%%{init: {\"themeVariables\": {\"primaryColor\": \"not-a-color\"}}}%%\nflowchart TD\nA-->B";
         let parsed = SemanticParser::new()
@@ -1595,7 +1604,7 @@ mod tests {
                 .parse_diagram_with_type_sync("flowchart-v2", "flowchart TD\nA-->B")
                 .is_ok()
         );
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         assert!(matches!(
             crate::MermaidEngine::new().parse_diagram_for_render_model_with_type_sync(
                 "flowchart-v2",
@@ -1606,8 +1615,9 @@ mod tests {
         ));
     }
 
-    #[cfg(feature = "diagram-flowchart")]
+    #[cfg(feature = "lean-flowchart")]
     #[test]
+    #[cfg(all(feature = "source-config", feature = "css-styles"))]
     fn semantic_metadata_separates_upstream_source_projection_from_hardened_config() {
         let parsed = SemanticParser::new()
             .parse_diagram_with_type_sync(
@@ -1626,8 +1636,9 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "diagram-flowchart")]
+    #[cfg(feature = "lean-flowchart")]
     #[test]
+    #[cfg(all(feature = "source-config", feature = "css-styles"))]
     fn semantic_flowchart_uses_secure_site_defaults_and_honors_host_policy() {
         let source =
             "%%{init: {securityLevel: 'loose', maxEdges: 1}}%%\nflowchart TD\nA-->B\nB-->C";
@@ -1699,7 +1710,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "diagram-flowchart")]
+    #[cfg(feature = "lean-flowchart")]
     #[test]
     fn semantic_host_updates_rebuild_from_cumulative_overrides() {
         let parser = SemanticParser::new()
@@ -1743,7 +1754,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "diagram-flowchart")]
+    #[cfg(feature = "lean-flowchart")]
     #[test]
     fn semantic_model_matches_full_parser_flowchart_model() {
         let source = "flowchart LR\nA[Alpha] -->|next| B{Ready?}\nB -->|yes| C[Done]";
@@ -1756,7 +1767,7 @@ mod tests {
             _ => panic!("expected semantic Flowchart model"),
         };
         assert_eq!(semantic_model.nodes.len(), 3);
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let full = crate::MermaidEngine::new()
                 .parse_diagram_for_render_model_with_type_sync(
@@ -1778,8 +1789,9 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "diagram-flowchart")]
+    #[cfg(feature = "lean-flowchart")]
     #[test]
+    #[cfg(all(feature = "source-config", feature = "css-styles"))]
     fn semantic_flowchart_applies_source_inherit_direction() {
         let parsed = SemanticParser::new()
             .parse_diagram_with_type_sync(
@@ -1801,7 +1813,7 @@ mod tests {
         assert!(!inner.has_explicit_dir);
     }
 
-    #[cfg(feature = "diagram-flowchart")]
+    #[cfg(feature = "lean-flowchart")]
     #[test]
     fn semantic_flowchart_elk_retains_detector_layout_selection() {
         let parsed = SemanticParser::new()
@@ -1813,7 +1825,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "diagram-flowchart")]
+    #[cfg(feature = "lean-flowchart")]
     #[test]
     fn semantic_parser_detects_flowchart_without_constructing_engine() {
         let parsed = SemanticParser::new()
@@ -1856,7 +1868,7 @@ mod tests {
                 .expect("semantic Swimlane parse");
                 assert_eq!(parsed.metadata.diagram_type, "swimlane");
                 assert!(matches!(parsed.model, SemanticDiagramModel::Flowchart(_)));
-                #[cfg(feature = "presentation")]
+                #[cfg(feature = "lean-presentation")]
                 {
                     let full = crate::MermaidEngine::new()
                         .with_site_config(
@@ -1882,7 +1894,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "diagram-flowchart")]
+    #[cfg(feature = "lean-flowchart")]
     #[test]
     fn semantic_auto_detection_retains_flowchart_elk_layout_mutation() {
         let parsed = SemanticParser::new()
@@ -1895,7 +1907,7 @@ mod tests {
         );
     }
 
-    #[cfg(all(feature = "diagram-swimlane", not(feature = "diagram-flowchart")))]
+    #[cfg(all(feature = "diagram-swimlane", not(feature = "lean-flowchart")))]
     #[test]
     fn swimlane_feature_enables_the_shared_semantic_flowchart_parser() {
         let parsed = SemanticParser::new()
@@ -1904,7 +1916,7 @@ mod tests {
         assert!(matches!(parsed.model, SemanticDiagramModel::Flowchart(_)));
     }
 
-    #[cfg(all(feature = "diagram-swimlane", not(feature = "diagram-flowchart")))]
+    #[cfg(all(feature = "diagram-swimlane", not(feature = "lean-flowchart")))]
     #[test]
     fn swimlane_only_feature_does_not_claim_flowchart_types() {
         assert!(matches!(
@@ -1914,7 +1926,7 @@ mod tests {
         ));
     }
 
-    #[cfg(all(feature = "diagram-flowchart", not(feature = "diagram-swimlane")))]
+    #[cfg(all(feature = "lean-flowchart", not(feature = "diagram-swimlane")))]
     #[test]
     fn flowchart_only_feature_does_not_claim_swimlane_type() {
         assert!(matches!(

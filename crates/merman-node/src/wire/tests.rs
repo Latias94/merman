@@ -15,7 +15,7 @@ use super::{
     node_artifact_contract, node_wire_contract, runtime_catalog_wire, success_data_envelope,
 };
 
-#[cfg(feature = "diagram-flowchart")]
+#[cfg(feature = "all-diagrams")]
 const COMPACT_SOURCE: &str = "---\nconfig:\n  look: classic\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n    curve: linear\n---\nflowchart LR\nA[你好] -->|Notify| B[End]";
 
 #[cfg(feature = "math")]
@@ -77,7 +77,7 @@ fn loaded_icon_packs_render_with_request_overlays_and_isolated_engines() {
     assert_eq!(render(&plain), plain_svg);
 }
 
-#[cfg(all(feature = "diagram-flowchart", feature = "native-compact"))]
+#[cfg(all(feature = "all-diagrams", feature = "native-compact"))]
 #[test]
 fn warmed_and_prepared_sources_reuse_defaults_and_apply_request_overlays() {
     let (engine, services) = create_engine_with_icon_packs(
@@ -122,7 +122,7 @@ fn warmed_and_prepared_sources_reuse_defaults_and_apply_request_overlays() {
     );
 }
 
-#[cfg(feature = "diagram-flowchart")]
+#[cfg(feature = "all-diagrams")]
 #[test]
 fn batch_preserves_order_and_isolates_failures_and_timeouts() {
     use merman_bindings_core::{BindingStatus, OperationControl};
@@ -694,7 +694,7 @@ fn static_svg_transport_preserves_missing_and_unknown_operation_errors() {
 
 #[cfg(any(
     not(feature = "draw-list"),
-    all(feature = "diagram-flowchart", feature = "layout-dagre")
+    all(feature = "all-diagrams", feature = "layout-dagre")
 ))]
 #[test]
 fn draw_list_wire_follows_the_node_artifact() {
@@ -1051,7 +1051,7 @@ fn direct_draw_list_input_and_response_match_wire_limits() {
 #[cfg(all(
     feature = "transport-napi",
     feature = "draw-list",
-    feature = "diagram-flowchart",
+    feature = "all-diagrams",
     feature = "layout-dagre"
 ))]
 #[test]
