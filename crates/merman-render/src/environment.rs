@@ -399,6 +399,14 @@ impl RenderSession {
         self
     }
 
+    #[cfg(all(
+        feature = "native-compact",
+        any(feature = "diagram-packet", feature = "diagram-quadrant-chart")
+    ))]
+    pub(crate) const fn prefers_native_compact_layout(&self) -> bool {
+        self.include_native_math_vectors
+    }
+
     #[cfg(any(
         feature = "diagram-flowchart",
         feature = "diagram-sequence",

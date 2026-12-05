@@ -905,14 +905,20 @@ fn prepare_packet_family<'parsed>(
 fn custom_layout_measurer<'a>(
     execution: &'a LayoutExecution<'_>,
 ) -> Option<&'a dyn crate::text::TextMeasurer> {
-    use crate::environment::{TextMeasurementPhase, TextMeasurementPolicy};
-    // Retain Mermaid's fixed-metric geometry for the default measurement profile.
-    let route = execution
-        .family
-        .session()
-        .text_measurement_route(TextMeasurementPhase::Layout);
-    let default = TextMeasurementPolicy::deterministic().route(TextMeasurementPhase::Layout);
-    (route != default).then(|| execution.text_measurer())
+    #[cfg(feature = "native-compact")]
+    if execution.family.session().prefers_native_compact_layout() {
+        use crate::environment::{TextMeasurementPhase, TextMeasurementPolicy};
+        // Retain Mermaid's fixed-metric geometry for Parity SVG and the default measurement profile.
+        let route = execution
+            .family
+            .session()
+            .text_measurement_route(TextMeasurementPhase::Layout);
+        let default = TextMeasurementPolicy::deterministic().route(TextMeasurementPhase::Layout);
+        return (route != default).then(|| execution.text_measurer());
+    }
+    #[cfg(not(feature = "native-compact"))]
+    let _ = execution;
+    None
 }
 
 #[inline(never)]
