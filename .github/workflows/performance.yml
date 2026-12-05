@@ -128,6 +128,7 @@ jobs:
     name: perf-eligibility
     if: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'perf') || contains(github.event.pull_request.labels.*.name, 'perf-frontmatter') }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
       contracts: ${{ steps.select.outputs.performance }}
     steps:
@@ -140,6 +141,7 @@ jobs:
     needs: eligibility
     if: ${{ needs.eligibility.outputs.contracts == 'true' }}
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     env:
       CARGO_BUILD_JOBS: "1"
       CARGO_INCREMENTAL: "0"
@@ -192,6 +194,7 @@ jobs:
     name: perf-measurement-plan
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'perf') || contains(github.event.pull_request.labels.*.name, 'perf-frontmatter')
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       selected: ${{ steps.plan.outputs.selected }}
@@ -222,6 +225,7 @@ jobs:
     needs: [measurement-plan, weekly-baseline]
     if: ${{ !cancelled() && needs.measurement-plan.result == 'success' && needs.measurement-plan.outputs.selected == 'true' }}
     runs-on: &measurement_runner ubuntu-24.04
+    timeout-minutes: 120
     permissions:
       contents: read
     env:
@@ -404,6 +408,10 @@ jobs:
         with:
           node-version: "26.13.0"
 
+      - name: Install pinned npm
+        if: github.event_name == 'schedule' && matrix.id == 'regression'
+        run: npm install --global --ignore-scripts --registry=https://registry.npmjs.org/ npm@12.2.2
+
       - name: Observe ordered workloads on the measured revisions
         id: workloads
         if: ${{ matrix.id == 'regression' && hashFiles('head/tools/bench/bench.py') != '' }}
@@ -490,6 +498,7 @@ jobs:
     name: Select scheduled workload baseline
     if: github.event_name == 'schedule'
     runs-on: *measurement_runner
+    timeout-minutes: 15
     permissions:
       contents: read
       actions: read
@@ -545,6 +554,10 @@ jobs:
           cache-dependency-path: |
             tools/bench/node-reference/package-lock.json
             tools/mermaid-cli/package-lock.json
+
+      - name: Install pinned npm
+        if: steps.project.outputs.available == 'true'
+        run: npm install --global --ignore-scripts --registry=https://registry.npmjs.org/ npm@12.2.2
 
       - name: Check the SVG drawing observer in Chromium
         if: steps.project.outputs.available == 'true' && hashFiles('tools/bench/workload_drawing_browser.mjs') != ''

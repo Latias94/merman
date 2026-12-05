@@ -35,7 +35,8 @@ env:
 jobs:
   validate-inputs:
     name: validate-inputs
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
     outputs:
       source_ref: ${{ steps.release.outputs.source_ref }}
       source_sha: ${{ steps.pin-source.outputs.source_sha }}
@@ -136,7 +137,8 @@ jobs:
     needs: validate-inputs
     if: ${{ inputs.scope == 'release' }}
     name: versions-and-packages
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -150,7 +152,13 @@ jobs:
           targets: aarch64-linux-android,wasm32-unknown-unknown,wasm32-wasip1
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-targets: false
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
+          cache-on-failure: false
 
       - name: Install cargo-about
         uses: taiki-e/install-action@v2.90.13
@@ -229,9 +237,6 @@ jobs:
       - name: Verify artifact dependency boundaries
         run: python3 scripts/verify_artifact_dependency_closures.py
 
-      - name: Verify exhaustive Cargo feature and artifact recipes
-        run: cargo run --locked -p xtask -- verify-feature-matrix --strict
-
       - name: Verify native ABI projections
         run: cargo run --locked -p xtask -- verify-native-abi
 
@@ -302,11 +307,59 @@ jobs:
           name: crate-package-lists
           path: target/package-lists/*.txt
 
+  feature-matrix-strict:
+    needs: validate-inputs
+    if: ${{ inputs.scope == 'release' }}
+    name: feature-matrix-strict (${{ matrix.shard }}/4)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS: "-C link-arg=-fuse-ld=lld"
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.validate-inputs.outputs.source_sha }}
+          persist-credentials: false
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          targets: aarch64-linux-android,wasm32-unknown-unknown,wasm32-wasip1
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-linux-core-dev
+          cache-targets: true
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
+          cache-on-failure: false
+
+      - name: Install Linux linker and font build dependencies
+        timeout-minutes: 10
+        run: |
+          sudo apt-get update --error-on=any
+          sudo apt-get install --no-install-recommends --yes libfontconfig1-dev lld pkg-config
+
+      - name: Verify exhaustive Cargo feature and artifact recipes
+        env:
+          FEATURE_MATRIX_SHARD: ${{ matrix.shard }}
+        run: cargo run --locked -p xtask -- verify-feature-matrix --strict --shard "${FEATURE_MATRIX_SHARD}/4"
+
   mermaid-reference-materialized:
     needs: validate-inputs
     if: ${{ inputs.scope == 'release' }}
     name: mermaid-reference-materialized
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -330,6 +383,12 @@ jobs:
 
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-targets: false
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
+          cache-on-failure: false
 
       - name: Materialize locked Mermaid source checkouts
         run: |
@@ -413,9 +472,9 @@ jobs:
           - target: aarch64-unknown-linux-gnu
             runner: ubuntu-24.04-arm
           - target: x86_64-apple-darwin
-            runner: macos-15-intel
+            runner: macos-26-intel
           - target: aarch64-apple-darwin
-            runner: macos-15
+            runner: macos-26
     env:
       RELEASE_TAG: ${{ needs.validate-inputs.outputs.release_tag }}
       VERSION: ${{ needs.validate-inputs.outputs.version }}
@@ -441,9 +500,13 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-targets: false
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
+          cache-on-failure: false
 
       - name: Verify release versions and installation metadata
         run: |
@@ -561,7 +624,7 @@ jobs:
   android-aar:
     needs: validate-inputs
     name: android-aar
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 180
     permissions:
       contents: read
@@ -626,7 +689,14 @@ jobs:
           targets: aarch64-linux-android,x86_64-linux-android
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-android-instrumentation
+          cache-targets: true
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
+          cache-on-failure: false
 
       - name: Install Android NDK
         shell: bash
@@ -696,10 +766,12 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p target/release-assets
-          group_path="${MAVEN_GROUP//./\/}"
+          group_path="${MAVEN_GROUP//.//}"
           staged_aar="platforms/android/build/repo/${group_path}/merman-android/${VERSION}/merman-android-${VERSION}.aar"
           test -f "$staged_aar"
-          cp "$staged_aar" "target/release-assets/merman-android-${RELEASE_TAG}.aar"
+          release_aar="target/release-assets/merman-android-${RELEASE_TAG}.aar"
+          cp "$staged_aar" "$release_aar"
+          sha256sum "$release_aar" | cut -d ' ' -f 1 > "$release_aar.sha256"
 
       - name: Retain candidate Maven publication and AAR
         uses: actions/upload-artifact@v7.0.2
@@ -711,7 +783,8 @@ jobs:
   apple-xcframework:
     needs: validate-inputs
     name: apple-xcframework
-    runs-on: macos-15
+    runs-on: macos-26
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -726,11 +799,18 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.100.0
         with:
-          components: llvm-tools-preview
+          components: rustfmt, clippy, llvm-tools-preview
           targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-apple-uniffi-smoke
+          cache-targets: true
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
+          cache-on-failure: false
 
       - name: Build Apple XCFramework
         env:
@@ -743,6 +823,34 @@ jobs:
           swift run --package-path platforms/apple/examples/smoke MermanAppleSmoke
           git diff --exit-code -- platforms/apple/Sources/Merman/Generated
 
+      - name: Boot workflow-owned simulator for both qualification paths
+        id: simulator
+        timeout-minutes: 8
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          devices = json.loads(subprocess.run(
+              ["xcrun", "simctl", "list", "devices", "available", "--json"],
+              check=True, capture_output=True, text=True, timeout=60).stdout)
+          available = [device for runtime, entries in devices["devices"].items() if ".iOS-" in runtime
+                       for device in entries if device.get("isAvailable")]
+          if not available:
+              raise RuntimeError("Apple qualification requires an installed iOS simulator runtime")
+          selected = next((device for device in available if device["state"] == "Booted"), available[0])
+          udid = selected["udid"]
+          owned = selected["state"] != "Booted"
+          with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+              print(f"udid={udid}", file=output)
+              print(f"owned={str(owned).lower()}", file=output)
+          if owned:
+              subprocess.run(["xcrun", "simctl", "boot", udid], check=True, timeout=60)
+          subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True, timeout=300)
+          PY
+
       - name: Qualify installed package, simulator and matched distribution sizes
         env:
           VERSION: ${{ needs.validate-inputs.outputs.version }}
@@ -752,6 +860,7 @@ jobs:
             --work-dir "$RUNNER_TEMP/apple-qualification" --version "$VERSION" --simulator --compare-original
 
       - name: Qualify controlled HTTPS SwiftPM handoff and checksum rejection
+        id: qualify-https
         timeout-minutes: 45
         env:
           VERSION: ${{ needs.validate-inputs.outputs.version }}
@@ -761,8 +870,32 @@ jobs:
             --work-dir "$RUNNER_TEMP/apple-https-qualification" --version "$VERSION" --source-commit "$SOURCE_SHA" \
             --xcframework platforms/apple/Merman.xcframework
 
+      - name: Shut down workflow-owned simulator without replacing qualification failures
+        if: ${{ !cancelled() && steps.simulator.outputs.owned == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
+        run: |
+          python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          import subprocess
+
+          udid = os.environ["SIMULATOR_UDID"]
+          report = {"udid": udid, "status": "stopped"}
+          try:
+              subprocess.run(["xcrun", "simctl", "shutdown", udid], check=True, timeout=60)
+          except (OSError, subprocess.SubprocessError) as error:
+              report.update(status="cleanup-warning", error=str(error))
+              print(f"::warning::Simulator cleanup failed after qualification: {error}")
+          (Path(os.environ["RUNNER_TEMP"]) / "apple-simulator-cleanup.json").write_text(
+              json.dumps(report, indent=2) + "\n")
+          PY
+
       - name: Retain controlled HTTPS resolution and consumer evidence
-        if: ${{ always() }}
+        if: ${{ !cancelled() && (steps.qualify-https.outcome == 'success' || steps.qualify-https.outcome == 'failure') }}
         uses: actions/upload-artifact@v7.0.2
         with:
           name: preflight-apple-https-qualification
@@ -777,7 +910,8 @@ jobs:
   web-npm-dry-run:
     needs: validate-inputs
     name: web-npm-dry-run
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -795,7 +929,13 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-targets: false
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
+          cache-on-failure: false
 
       - name: Setup Node
         uses: actions/setup-node@v7.2.0
@@ -813,7 +953,9 @@ jobs:
           tool: wasm-tools@1.263.0
 
       - name: Install wasm-pack
-        run: cargo install wasm-pack --version 0.15.1 --locked
+        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        with:
+          tool: wasm-pack@0.15.1
 
       - name: Verify generated Web contracts
         run: |
@@ -876,7 +1018,8 @@ jobs:
   node-loader-package:
     needs: validate-inputs
     name: node-loader-package
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -923,7 +1066,8 @@ jobs:
   node-wasm-package:
     needs: validate-inputs
     name: node-wasm-package
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -944,9 +1088,15 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          shared-key: ci-node-wasm
           workspaces: crates/merman-node
+          cache-targets: true
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
+          cache-on-failure: false
 
       - name: Setup Node
         uses: actions/setup-node@v7.2.0
@@ -962,7 +1112,9 @@ jobs:
         run: npm ci --prefix platforms/node
 
       - name: Install wasm-pack
-        run: cargo install wasm-pack --version 0.15.1 --locked
+        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        with:
+          tool: wasm-pack@0.15.1
 
       - name: Install pinned wasm-opt for Node WASM
         uses: sigoden/install-binary@v1.3.0
@@ -1003,6 +1155,7 @@ jobs:
     needs: validate-inputs
     name: node-platform-package (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -1011,31 +1164,31 @@ jobs:
       matrix:
         include:
           - target: darwin-arm64
-            runner: macos-15
+            runner: macos-26
             rust_target: aarch64-apple-darwin
           - target: darwin-x64
-            runner: macos-15-intel
+            runner: macos-26-intel
             rust_target: x86_64-apple-darwin
           - target: linux-x64-gnu
-            runner: ubuntu-24.04
+            runner: ubuntu-26.04
             rust_target: x86_64-unknown-linux-gnu
             docker_platform: linux/amd64
             libc: glibc
             consumer_image: node:22.0.0-bullseye
           - target: linux-x64-musl
-            runner: ubuntu-24.04
+            runner: ubuntu-26.04
             rust_target: x86_64-unknown-linux-musl
             docker_platform: linux/amd64
             libc: musl
             consumer_image: node:22.0.0-alpine3.19
           - target: linux-arm64-gnu
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
             rust_target: aarch64-unknown-linux-gnu
             docker_platform: linux/arm64
             libc: glibc
             consumer_image: node:22.0.0-bullseye
           - target: linux-arm64-musl
-            runner: ubuntu-24.04-arm
+            runner: ubuntu-26.04-arm
             rust_target: aarch64-unknown-linux-musl
             docker_platform: linux/arm64
             libc: musl
@@ -1068,9 +1221,14 @@ jobs:
 
       - name: Rust cache
         if: ${{ !startsWith(matrix.target, 'linux-') }}
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: crates/merman-node
+          cache-targets: false
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
+          cache-on-failure: false
 
       - name: Build and package musl target on its matching CPU
         if: matrix.libc == 'musl'
@@ -1264,7 +1422,8 @@ jobs:
       - node-wasm-package
       - node-platform-package
     name: node-npm-dry-run
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -1322,9 +1481,9 @@ jobs:
         include:
           - os: ubuntu-24.04
             target: linux-x64
-          - os: macos-15
+          - os: macos-26
             target: darwin-arm64
-          - os: macos-15-intel
+          - os: macos-26-intel
             target: darwin-x64
           - os: windows-2025
             target: win32-x64
@@ -1358,9 +1517,13 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           cache-targets: false
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
+          cache-on-failure: false
 
       - name: Setup Node
         uses: actions/setup-node@v7.2.0
@@ -1376,6 +1539,12 @@ jobs:
         working-directory: tools/vscode-extension
         run: npm ci
 
+      - name: Restore VS Code test Electron binary cache
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: tools/vscode-extension/.vscode-test
+          key: vscode-test-electron-${{ runner.os }}-${{ hashFiles('tools/vscode-extension/package-lock.json') }}
+
       - name: Build release runtime binaries
         run: |
           python3 scripts/artifact_profile_recipe.py lsp-stdio-release --build-host --locked
@@ -1389,8 +1558,14 @@ jobs:
         working-directory: tools/vscode-extension
         run: npm run check
 
+      - name: Build extension bundle once
+        working-directory: tools/vscode-extension
+        run: npm run build
+
       - name: Test extension
         working-directory: tools/vscode-extension
+        env:
+          MERMAN_VSCODE_SKIP_BUILD: "1"
         run: npm test
 
       - name: Stage runtime binaries
@@ -1400,11 +1575,15 @@ jobs:
       - name: Smoke extension host
         if: runner.os == 'Linux'
         working-directory: tools/vscode-extension
+        env:
+          MERMAN_VSCODE_SKIP_BUILD: "1"
         run: xvfb-run -a npm run test:extension-host
 
       - name: Smoke extension host
         if: runner.os != 'Linux'
         working-directory: tools/vscode-extension
+        env:
+          MERMAN_VSCODE_SKIP_BUILD: "1"
         run: npm run test:extension-host
 
       - name: Derive VSIX release metadata
@@ -1424,6 +1603,7 @@ jobs:
         working-directory: tools/vscode-extension
         env:
           MERMAN_VSCODE_RELEASE_VERSION: ${{ steps.vsix.outputs.extension_version }}
+          MERMAN_VSCODE_SKIP_BUILD: "1"
         run: npm run package -- --target "${{ matrix.target }}" --out "merman-vscode-${{ matrix.target }}.vsix"
 
       - name: Verify VSIX contents
@@ -1464,9 +1644,7 @@ jobs:
 
   sdk-archives:
     if: ${{ inputs.scope == 'release' }}
-    needs:
-      - validate-inputs
-      - versions-and-packages
+    needs: validate-inputs
     permissions:
       contents: read
       actions: read
@@ -1480,6 +1658,7 @@ jobs:
     needs:
       - validate-inputs
       - versions-and-packages
+      - feature-matrix-strict
       - mermaid-reference-materialized
       - cli-and-lsp-archives
       - python-wheel
@@ -1493,7 +1672,8 @@ jobs:
       - vscode-extension-dry-run
       - flutter-dry-run
       - sdk-archives
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
     steps:
       - name: Check out trusted preflight evidence tooling
         uses: actions/checkout@v7.0.1

@@ -24,7 +24,8 @@ env:
 
 jobs:
   validate-inputs:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
     outputs:
       packages: ${{ steps.packages.outputs.packages }}
       source_sha: ${{ steps.source.outputs.source_sha }}
@@ -71,6 +72,9 @@ jobs:
           python3 scripts/release-version.py check --version "$VERSION"
           printf 'source_sha=%s\n' "$source_sha" >> "$GITHUB_OUTPUT"
 
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.100.0
+
       - name: Validate selected workspace crates
         id: packages
         env:
@@ -106,7 +110,8 @@ jobs:
 
   yank:
     needs: validate-inputs
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
     environment: crates.io
     steps:
       - uses: actions/checkout@v7.0.1
