@@ -4,7 +4,7 @@
 
 Use Merman's Rust parser, renderers, analysis, and editor APIs in a browser through WebAssembly.
 
-This guide documents `0.12.0`. Check the [host installation guide](../../docs/release/PREBUILT_PRODUCTS.md#published-versions) for verified versions and channel availability. See the [current changelog](../../CHANGELOG.md) and [0.11.0 to 0.12.0 upgrade guide](../../docs/release/V0110_TO_V0120_UPGRADE_GUIDE.md) for changes and upgrade actions.
+This guide documents `0.12.1`. Check the [host installation guide](../../docs/release/PREBUILT_PRODUCTS.md#published-versions) for verified versions and channel availability. See the [current changelog](../../CHANGELOG.md) and [0.11.0 to 0.12.0 upgrade guide](../../docs/release/V0110_TO_V0120_UPGRADE_GUIDE.md) for changes and upgrade actions.
 
 Start with `@mermanjs/web` when evaluating Merman or when one browser realm needs several
 workflows. Choose a focused package when the application has one isolated workflow and the smaller
@@ -21,7 +21,7 @@ static-site builds, use [`@mermanjs/node`](../node/packages/node/README.md).
 | Editor intelligence in a Worker | [`@mermanjs/web-editor`](packages/editor/README.md) | Analysis and parser-backed editor sessions |
 | ASCII or Unicode output | [`@mermanjs/web-ascii`](packages/ascii/README.md) | Supported terminal-oriented diagram output |
 
-`0.12.0` browser packages target Mermaid `12.4.1` and use Web transport API `12` with Options JSON schema `4`. Analysis-capable packages use facts schema `3`, SVG results report `metadata.theme_outcome`, and ASCII-capable packages use schema-4 ASCII output. Published `0.11.0` uses Web API `11` and Options JSON schema `3`; `0.10.0` uses Web API `10` and ASCII schema `3`. Keep the package facade, generated glue, and WASM binary at the same exact version and source revision. [Options JSON](../../docs/bindings/OPTIONS_JSON.md) · [0.11.0 to 0.12.0 upgrade guide](../../docs/release/V0110_TO_V0120_UPGRADE_GUIDE.md)
+`0.12.1` browser packages target Mermaid `12.4.1` and use Web transport API `12` with Options JSON schema `4`. Analysis-capable packages use facts schema `3`, SVG results report `metadata.theme_outcome`, and ASCII-capable packages use schema-4 ASCII output. Published `0.11.0` uses Web API `11` and Options JSON schema `3`; `0.10.0` uses Web API `10` and ASCII schema `3`. Keep the package facade, generated glue, and WASM binary at the same exact version and source revision. [Options JSON](../../docs/bindings/OPTIONS_JSON.md) · [0.11.0 to 0.12.0 upgrade guide](../../docs/release/V0110_TO_V0120_UPGRADE_GUIDE.md)
 
 The [Mermaid 12.3 migration](../../docs/migrations/mermaid-12-3.md) describes Step animations,
 their closed browser admission, and the static SVG projection used for native export.
@@ -47,7 +47,7 @@ See the [Astro host integration guide](../../docs/integrations/astro.md) for bro
 ## Quick start
 
 ```sh
-npm install --save-exact @mermanjs/web@0.12.0
+npm install --save-exact @mermanjs/web@0.12.1
 ```
 
 ```ts

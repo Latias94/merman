@@ -2,6 +2,22 @@
 
 All notable changes to the `@mermanjs/node` package group will be documented in this file.
 
+## [0.12.1] - 2026-12-06
+
+### Added
+
+- Add request-level `svg.profile` (`"parity"`, `"compact"`, or `"auto"`) and `layout.backend` overrides on `RenderSvgOptions`, and report the actual producer in `metadata.svg_profile`. Use `svg: { profile: "auto" }` with `layout: { backend: "shoal" }` to take the fast Compact path when admitted and fall back to Mermaid v12 Parity automatically. [Scenario tiers](../../docs/integrations/SCENARIO_TIERS.md), [Choosing modes](../../docs/integrations/CHOOSING_MODES.md), [#558](https://github.com/Latias94/merman/pull/558), [#561](https://github.com/Latias94/merman/pull/561)
+- Add `renderSvgBufferSync()` (zero-decode UTF-8 `Buffer` output on N-API), `prepare(source)` returning a disposable `MermanPreparedSource` for parse-once reuse, `warmup()`, and bounded `renderBatch()` / `renderBatchSync()` (up to 64 requests). [#558](https://github.com/Latias94/merman/pull/558)
+- Expand `DrawList v1` (`drawListJson()` and `drawListJsonSync()`) from 5 to 9 native diagram families, adding Kanban, Packet, QuadrantChart, and XYChart alongside Flowchart, Sequence, Class, State, and ER. [#561](https://github.com/Latias94/merman/pull/561)
+
+### Performance
+
+- Accelerate both Compact and Parity SVG paths with indexed Flowchart parsing, `O(V + E)` flat Shoal chain/star fast paths, contiguous route arenas, safe `<g>` attribute hoisting, and lossless `H`/`V` compact paths. On Apple M4 Pro (`Node v26.11.0`, 6 rotating workers × 12 calls), Merman Compact is `1.20x`–`4.11x` faster than `pele@1.13.0` and `1.35x`–`6.58x` faster than `mermaid@13.0.0-alpha.3` on 9/9 measured workloads (`10.18 ms` cold start, `70.0 MiB` peak RSS, `-80.8%` to `-96.1%` SVG bytes vs. Parity; `prepare()` pushes `chain-500` to `0.975 ms`), while default Parity 500-node Flowcharts run `21%`–`25%` faster. [2026-12-05 benchmark report](../../docs/performance/2026-12-05-dual-lane-and-node-comparison.md), [#558](https://github.com/Latias94/merman/pull/558)
+
+### Changed and fixed
+
+- Preserve canonical `capability_id` values and draw-list error status, isolate per-operation deadlines, expand Compact Flowchart admission (`<br/>`, `style`, `classDef`, `:::`, `linkStyle`, `accTitle` / `accDescr`), and fix Parity SVG fixed geometry for `packet` and `quadrantChart` under native fonts. Node transport API remains `3` and Options JSON schema remains `4`. [#558](https://github.com/Latias94/merman/pull/558), [#561](https://github.com/Latias94/merman/pull/561)
+
 ## [0.12.0] - 2026-12-04
 
 ### Breaking changes

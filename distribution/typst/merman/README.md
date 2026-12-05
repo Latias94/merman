@@ -464,7 +464,7 @@ Package `0.5.0` bundled Merman `0.9.0`, keeping ABI 2, options schema 2, and Typ
 
 | Typst package | Merman source | Typst plugin ABI | Notes |
 | --- | --- | --- | --- |
-| `0.7.0` (unreleased) | `0.12.0` | `4` | Options 4 and Theme v2. |
+| `0.7.0` (unreleased) | `0.12.1` | `4` | Options 4 and Theme v2. |
 | `0.6.0` | `0.10.0` | `3` | Options 3 and the original theme API. |
 | `0.5.0` | `0.9.0` | `2` | Options 2 and Mermaid 12.1 rendering. |
 | `0.4.0` | `0.8.0` | `2` | Mermaid 12.1; requires Typst `0.15.0` or newer. |

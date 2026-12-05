@@ -4,6 +4,17 @@ All notable changes to the Python package will be documented in this file.
 
 The format is based on Keep a Changelog, and this package follows the merman workspace version.
 
+## [0.12.1] - 2026-12-06
+
+### Added
+
+- Add `svg_options_json(profile=..., layout_backend=..., base_options_json=...)` to select `"parity"`, `"compact"`, or `"auto"` SVG profiles and default layout backends in Options JSON v4 while preserving sibling options. See [Scenario tiers](../../../docs/integrations/SCENARIO_TIERS.md) and [Choosing modes](../../../docs/integrations/CHOOSING_MODES.md) for host and mode selection guidance. [#561](https://github.com/Latias94/merman/pull/561)
+- Expand `draw_list_json()` (`DrawList v1`) from 5 to 9 native diagram families, adding Kanban, Packet, QuadrantChart, and XYChart alongside Flowchart, Sequence, Class, State, and ER. [#561](https://github.com/Latias94/merman/pull/561)
+
+### Changed and fixed
+
+- Inherit dual-lane Flowchart/Shoal parsing and layout speedups, `svg.profile` / `layout.backend` binding support, and fixed Parity SVG geometry for `packet` and `quadrantChart` under native fonts while retaining UniFFI binding API `8` and Options JSON schema `4`. [#558](https://github.com/Latias94/merman/pull/558), [#561](https://github.com/Latias94/merman/pull/561)
+
 ## [0.12.0] - 2026-12-04
 
 ### Breaking changes

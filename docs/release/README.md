@@ -1,6 +1,13 @@
 # Releases and upgrades
 
-Use this index to choose an upgrade path by the version you have installed. Stable `0.9.3` retains Mermaid `12.1.0`, the Presentation API, and Options JSON schema `2`. Published prerelease `0.10.0-alpha.1` retains Mermaid `12.2.0` and Options JSON schema `3`. Use the [host installation guide](PREBUILT_PRODUCTS.md) for independently delivered package versions and channels. Typst, Tree-sitter, Roughr, and the VS Code extension use independent version numbers.
+Use this index to choose an upgrade path by the version you have installed. Stable `0.9.3` retains Mermaid `12.1.0`, the Presentation API, and Options JSON schema `2`. Published prerelease `0.10.0-alpha.1` retains Mermaid `12.2.0` and Options JSON schema `3`. Use the [host installation guide](PREBUILT_PRODUCTS.md) for independently delivered package versions and channels. Typst, Tree-sitter, Roughr, Fonttide, and the VS Code extension use independent version numbers.
+
+## Merman 0.12.1
+
+The [0.12.1 changelog](../../CHANGELOG.md#0121---2026-12-06) keeps all `0.12.0` wire, schema, and ABI contracts intact (zero breaking changes from `0.12.0`) while adding **Auto fast mode** (`Renderer::fast()`, `--svg-profile auto`, `svg.profile: "auto"`), **`DirectPaint` native export** (`merman-usvg 0.50.3`), **ultra-lean Cargo closures** (`34` runtime crates), **9-family `DrawList v1`** (adding Kanban, Packet, QuadrantChart, and XYChart), progressive **`@mermanjs/web/slim`**, typed **`@mermanjs/node`** buffer/prepared/batch APIs, cross-SDK `svg.profile` helpers, and standalone **`fonttide 0.1.0`**.
+
+- Start with [Scenario tiers](../integrations/SCENARIO_TIERS.md) and [Choosing modes](../integrations/CHOOSING_MODES.md) to pick between **Lean**, **Auto**, **`DrawList v1`**, and **Strict Parity**.
+- Check the [host installation guide](PREBUILT_PRODUCTS.md#published-versions) and [Publish Order](PUBLISH_ORDER.md) for verified channel availability and independent crates.io prerequisites (`fonttide 0.1.0` and `merman-usvg 0.50.3`).
 
 ## Merman 0.12.0
 

@@ -1,4 +1,4 @@
-# merman-usvg 0.50.2
+# merman-usvg 0.50.3
 
 The crates.io `usvg` 0.50.0 archive has SHA-256
 `bdb896f04730b97805bbc3191fc57e4bf03face0f14577dd42e783c4d8c98802` and was built from
@@ -71,3 +71,7 @@ check cancellation during glyph conversion. PNG bitmap glyphs expose their IHDR 
 for decode budgeting while preserving the strike metrics used to place them.
 `SvgRootOptions` configures an optional root ID and viewport in the bounded SVG writer.
 `Options` and `WriteOptions` retain their existing fields and struct literal compatibility.
+
+`merman_builder` adds a typed builder for constructing `usvg::Tree` directly from Merman's
+`PaintScene` IR (sharing marker endpoint transform geometry with `parser::marker`), enabling
+direct PNG/JPEG/PDF/outlined-SVG export without intermediate SVG XML serialization or CSS parsing.

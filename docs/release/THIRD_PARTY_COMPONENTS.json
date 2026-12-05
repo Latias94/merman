@@ -1805,7 +1805,7 @@
         {
           "type": "pinned-file",
           "path": "vendor/usvg/UPSTREAM.md",
-          "sha256": "975de27f0c8b9d504393bfc5a8d9f215d8cbfa84bf3b0c176df69d7cabce94bc"
+          "sha256": "c506dfb338e597389c04bedebccc5a2c4b0955c1e8d2723f2960516c661256f3"
         }
       ],
       "notice": "The Merman SVG parser retains the selected native font instance in shaping, outlines, and export evidence."

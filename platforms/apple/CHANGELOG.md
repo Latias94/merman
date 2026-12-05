@@ -4,6 +4,17 @@ All notable changes to the Apple Swift package will be documented in this file.
 
 The format is based on Keep a Changelog, and this package follows the merman workspace version.
 
+## [0.12.1] - 2026-12-06
+
+### Added
+
+- Add Swift `MermanSvgOptions`, `MermanSvgProfile` (`.parity`, `.compact`, `.auto`), and `MermanLayoutBackend` (`optionsJson()`) `Sendable` helpers in `Merman` for selecting Options JSON v4 SVG producers and default layout backends. See [Scenario tiers](../../docs/integrations/SCENARIO_TIERS.md) and [Choosing modes](../../docs/integrations/CHOOSING_MODES.md) for host and mode selection guidance. [#561](https://github.com/Latias94/merman/pull/561)
+- Expand `drawListJson(source:optionsJson:)` (`DrawList v1`) from 5 to 9 native diagram families, adding Kanban, Packet, QuadrantChart, and XYChart alongside Flowchart, Sequence, Class, State, and ER. [#561](https://github.com/Latias94/merman/pull/561)
+
+### Changed and fixed
+
+- Inherit dual-lane Flowchart/Shoal parsing and layout speedups, `svg.profile` / `layout.backend` binding support, and fixed Parity SVG geometry for `packet` and `quadrantChart` under native fonts while retaining UniFFI binding API `8` and Options JSON schema `4`. [#558](https://github.com/Latias94/merman/pull/558), [#561](https://github.com/Latias94/merman/pull/561)
+
 ## [0.12.0] - 2026-12-04
 
 ### Breaking changes
