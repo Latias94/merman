@@ -7,6 +7,7 @@ use merman_model::{
 };
 use merman_render_core::{
     Error, LayoutPoint, Result,
+    entities::decode_svg_text_content_entities,
     paint_scene::{
         PaintScene, SceneColor, SceneGroup, SceneItem, SceneLineJoin, SceneMarker,
         SceneMarkerOrient, SceneMarkerRef, SceneMarkerUnits, SceneMetadata, ScenePaint, ScenePath,
@@ -17,9 +18,11 @@ use merman_render_core::{
     svg_css::SvgId,
 };
 use merman_theme_contract::v2::Color;
+use rustc_hash::FxHashMap;
 
-use crate::shape_geometry::{
-    FlowchartDecorationPaint, FlowchartShapeBoundary, scene as shape_scene,
+use crate::{
+    compact_style::color_key,
+    shape_geometry::{FlowchartDecorationPaint, FlowchartShapeBoundary, scene as shape_scene},
 };
 use shape_scene::scene_box;
 
@@ -66,16 +69,16 @@ pub(super) fn project<T>(
         &fonts,
         color("themeVariables.nodeTextColor", Color::rgb(51, 51, 51))?,
     );
-    let markers = [point_marker(edge_ink)];
-    let node_paint = ScenePaint {
-        fill: Some(node_fill),
-        stroke: Some(node_stroke),
-    };
     let mut bodies = Vec::new();
     reserve(&mut bodies, nodes.len())?;
     for (node, rect) in nodes.iter().zip(&solved.geometry.nodes) {
         meter.charge_emit_work(1 + node.body.decorations.len())?;
         let offset = point(rect.center()).to_vec2();
+        let stroke = node.style.stroke(node_stroke);
+        let node_paint = ScenePaint {
+            fill: node.style.fill().unwrap_or(Some(node_fill)),
+            stroke: Some(stroke),
+        };
         let mut parts = Vec::new();
         reserve(&mut parts, 1 + node.body.decorations.len())?;
         if let Some(boundary) = &node.body.boundary {
@@ -90,11 +93,11 @@ pub(super) fn project<T>(
                     dash,
                     opacity,
                 } => {
-                    let mut stroke = SceneStroke {
-                        width: width.unwrap_or(node_stroke.width),
+                    let mut stroke = node.style.stroke(SceneStroke {
+                        width: width.unwrap_or(stroke.width),
                         dash: *dash,
-                        ..node_stroke
-                    };
+                        ..stroke
+                    });
                     stroke.color.alpha *= opacity.unwrap_or(1.0);
                     (
                         geometry,
@@ -159,26 +162,49 @@ pub(super) fn project<T>(
     }
 
     let mut items = Vec::new();
+    let mut markers = Vec::new();
+    let mut marker_slots = FxHashMap::default();
     let cap = nodes.len().saturating_add(edges.len().saturating_mul(2));
     reserve(&mut items, cap)?;
     for (edge, route) in edges.iter().zip(&routes) {
-        let marker = |marker| (marker == FlowEdgeMarker::Point).then_some(SceneMarkerRef(0));
-        let paint = ScenePaint {
-            fill: None,
-            stroke: Some(SceneStroke {
-                dash: (edge.source.stroke_kind == FlowEdgeStroke::Dotted).then_some([2.0, 2.0]),
-                line_join: SceneLineJoin::Round,
-                ..SceneStroke::new(edge_ink, edge.shaft_width)
-            }),
+        let stroke = edge.style.stroke(SceneStroke {
+            dash: (edge.source.stroke_kind == FlowEdgeStroke::Dotted).then_some([2.0, 2.0]),
+            line_join: SceneLineJoin::Round,
+            ..SceneStroke::new(edge_ink, edge.shaft_width)
+        });
+        let markers_present = [edge.source.start_marker, edge.source.end_marker]
+            .map(|marker| marker == FlowEdgeMarker::Point);
+        let marker = if markers_present.contains(&true) {
+            let key = color_key(stroke.color);
+            let slot = if let Some(&slot) = marker_slots.get(&key) {
+                slot
+            } else {
+                marker_slots
+                    .try_reserve(1)
+                    .map_err(|_| Error::LayoutAllocationFailed {
+                        backend: "Flowchart scene markers",
+                    })?;
+                reserve(&mut markers, 1)?;
+                let slot = SceneMarkerRef(markers.len());
+                markers.push(point_marker(stroke.color));
+                marker_slots.insert(key, slot);
+                slot
+            };
+            Some(slot)
+        } else {
+            None
         };
         items.push((
             SceneRole::Edge,
             SvgId::new(&edge.source.id),
             vec![SceneItem::Path(ScenePath {
                 commands: route,
-                paint,
-                start_marker: marker(edge.source.start_marker),
-                end_marker: marker(edge.source.end_marker),
+                paint: ScenePaint {
+                    fill: None,
+                    stroke: Some(stroke),
+                },
+                start_marker: marker.filter(|_| markers_present[0]),
+                end_marker: marker.filter(|_| markers_present[1]),
             })],
         ));
     }
@@ -200,6 +226,10 @@ pub(super) fn project<T>(
                     stroke: None,
                 },
             }));
+            let text = SceneTextStyle {
+                fill: edge.style.text_color().unwrap_or(text.fill),
+                ..text
+            };
             push_rows(&mut caption, label, center, text, meter)?;
             items.push((SceneRole::EdgeLabel, None, caption));
         }
@@ -216,7 +246,10 @@ pub(super) fn project<T>(
                 &mut painted,
                 &node.label,
                 point(rect.center()) + local.rect().center().to_vec2(),
-                text,
+                SceneTextStyle {
+                    fill: node.style.text_color().unwrap_or(text.fill),
+                    ..text
+                },
                 meter,
             )?;
         }
@@ -234,11 +267,20 @@ pub(super) fn project<T>(
     let outset = edges
         .iter()
         .fold(0.5_f64, |margin, edge| margin.max(edge.shaft_width / 2.0));
+    let outset = nodes.iter().fold(outset, |margin, node| {
+        margin.max(node.style.stroke_width().unwrap_or(node_stroke.width) / 2.0)
+    });
     let bounds = Rect::from_origin_size(
         Point::ORIGIN,
         (solved.geometry.bounds.width, solved.geometry.bounds.height),
     )
     .inflate(padding + outset, padding + outset);
+    let [title, description] = [model.acc_title.as_deref(), model.acc_descr.as_deref()];
+    for text in [title, description].into_iter().flatten() {
+        meter.charge_emit_work(1 + text.len().div_ceil(32))?;
+    }
+    let title = title.map(decode_svg_text_content_entities);
+    let description = description.map(decode_svg_text_content_entities);
     visit(&PaintScene {
         viewport: SceneViewport {
             view_box: scene_box(bounds),
@@ -247,17 +289,10 @@ pub(super) fn project<T>(
             canvas: canvas.map(rgba),
         },
         metadata: SceneMetadata {
-            title: model.acc_title.as_deref(),
-            description: model.acc_descr.as_deref(),
+            title: title.as_deref(),
+            description: description.as_deref(),
         },
-        markers: if edges.iter().any(|edge| {
-            edge.source.start_marker == FlowEdgeMarker::Point
-                || edge.source.end_marker == FlowEdgeMarker::Point
-        }) {
-            &markers
-        } else {
-            &[]
-        },
+        markers: &markers,
         groups: &groups,
     })
 }

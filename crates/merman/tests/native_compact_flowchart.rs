@@ -565,9 +565,8 @@ fn compact_flowchart_edge_strokes_keep_the_exact_marker_element_boundary() {
 
 #[cfg(feature = "layout-dagre")]
 #[test]
-fn compact_flowchart_edge_strokes_do_not_admit_custom_paint_or_other_endpoints() {
+fn compact_flowchart_edge_strokes_reject_unsupported_endpoints() {
     for body in [
-        "flowchart LR\nA[Plan] <--> B[Ship]\nlinkStyle 0 stroke-width:4px",
         "flowchart LR\nA[Plan] o--o B[Ship]",
         "flowchart LR\nA[Plan] x--> B[Ship]",
         "flowchart LR\nA[Plan] ~~~ B[Ship]",
@@ -576,6 +575,126 @@ fn compact_flowchart_edge_strokes_do_not_admit_custom_paint_or_other_endpoints()
             render(body, compact_request()),
             "flowchart-edge-shape-or-style",
         );
+    }
+}
+
+#[test]
+fn compact_flowchart_projects_hard_breaks_accessibility_and_basic_styles() {
+    let source = r#"flowchart LR
+accTitle: Release & review
+accDescr {Build and ship}
+A["雪<BR /><br>café</Br>終"]:::hot -->|next| B[Ship]
+B -->|last| C[Done]
+classDef hot fill:#112233,stroke:navy,color:#443322,stroke-width:2px
+class B hot
+style A fill:rgb(18, 52, 86),stroke-width:4px,stroke-dasharray:6 2,rx:8px,ry:4
+linkStyle default stroke:navy,color:#224466
+linkStyle 0 stroke:#2468ac,stroke-width:5px,stroke-dasharray:7\,3,color:#aa1177
+"#;
+    for config in [
+        #[cfg(feature = "layout-dagre")]
+        FLOWCHART_CONFIG,
+        #[cfg(feature = "layout-elk")]
+        ELK_CONFIG,
+        #[cfg(feature = "layout-shoal")]
+        SHOAL_CONFIG,
+    ] {
+        let svg = render_with_config(config, source, compact_request()).unwrap();
+        let dom = roxmltree::Document::parse(&svg).unwrap();
+        let root = dom.root_element();
+        for (tag, aria, text) in [
+            ("title", "aria-labelledby", "Release & review"),
+            ("desc", "aria-describedby", "Build and ship"),
+        ] {
+            let element = root.children().find(|node| node.has_tag_name(tag)).unwrap();
+            assert_eq!(element.text(), Some(text));
+            assert_eq!(element.attribute("id"), root.attribute(aria));
+        }
+        let text = |label| {
+            root.descendants()
+                .find(|node| {
+                    (node.has_tag_name("text") || node.has_tag_name("tspan"))
+                        && node.text() == Some(label)
+                })
+                .unwrap_or_else(|| panic!("missing {label:?} in {svg}"))
+        };
+        let y = |label| text(label).attribute("y").unwrap().parse::<f64>().unwrap();
+        assert!(((y("café") - y("雪")) - 2.0 * (y("終") - y("café"))).abs() < 1e-5);
+        assert_eq!(inherited_attr(text("雪"), "fill"), Some("#443322"));
+        assert_eq!(inherited_attr(text("Ship"), "fill"), Some("#443322"));
+        assert_eq!(
+            inherited_attr(text("next").parent_element().unwrap(), "fill"),
+            Some("#AA1177")
+        );
+        assert_eq!(
+            inherited_attr(text("last").parent_element().unwrap(), "fill"),
+            Some("#224466")
+        );
+
+        let shape = root
+            .descendants()
+            .find(|node| {
+                node.has_tag_name("path") && inherited_attr(*node, "fill") == Some("#123456")
+            })
+            .unwrap_or_else(|| panic!("missing styled node path: {svg}"));
+        for (name, value) in [
+            ("stroke", "#000080"),
+            ("stroke-width", "4"),
+            ("stroke-dasharray", "6 2"),
+        ] {
+            assert_eq!(inherited_attr(shape, name), Some(value), "{name}: {svg}");
+        }
+        assert!(
+            path_segments(shape.attribute("d").unwrap())
+                .iter()
+                .any(|(command, values)| *command == 'A' && values.starts_with(&[8.0, 4.0]))
+        );
+        let [first, second] = shaft_nodes(root).collect::<Vec<_>>().try_into().unwrap();
+        assert_eq!(inherited_attr(first, "stroke"), Some("#2468AC"));
+        assert_eq!(inherited_attr(first, "stroke-width"), Some("5"));
+        assert_eq!(first.attribute("stroke-dasharray"), Some("7 3"));
+        assert_eq!(inherited_attr(second, "stroke"), Some("#000080"));
+        let marker = referenced_marker(root, first, "marker-end").unwrap();
+        assert_eq!(
+            marker.first_element_child().unwrap().attribute("fill"),
+            Some("#2468AC")
+        );
+    }
+}
+
+#[cfg(feature = "layout-dagre")]
+#[test]
+fn compact_flowchart_rejects_rich_breaks_and_unprojected_declarations() {
+    for body in [
+        r#"A["<b>Rich</b>"] --> B"#,
+        r#"A["One<span>Rich</span>"] --> B"#,
+        r#"A["One<br class='x'>Two"] --> B"#,
+        r#"A["One<br unknown='x'>Two"] --> B"#,
+        "A --> B\nstyle A fill:red,filter:none",
+        "A --> B\nclassDef hot background:red\nclass A hot",
+        "A --> B\nlinkStyle default background:red",
+        "A --> B\nlinkStyle 0 stroke:red,stroke-dasharray:1 2 3",
+        "A((Start)) --> B\nstyle A rx:5px",
+    ] {
+        for config in [
+            FLOWCHART_CONFIG,
+            #[cfg(feature = "layout-elk")]
+            ELK_CONFIG,
+            #[cfg(feature = "layout-shoal")]
+            SHOAL_CONFIG,
+        ] {
+            let result =
+                render_with_config(config, &format!("flowchart LR\n{body}"), compact_request());
+            assert!(
+                matches!(
+                    result,
+                    Err(RenderError::Svg(
+                        merman_render::Error::UnsupportedSvgOutputProfile { .. }
+                    ))
+                ),
+                "{config}\n{body}: {result:?}"
+            );
+        }
     }
 }
 

@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use merman_layout_shoal as shoal;
 use merman_model::{
+    OperationPhase,
     families::flowchart::{
         FlowEdge, FlowEdgeMarker, FlowEdgeVisibility, FlowchartLabelSourceOwner, FlowchartModel,
         FlowchartRenderContext,
@@ -29,6 +30,7 @@ use merman_theme_contract::v2::Color;
 use rustc_hash::FxHashMap;
 
 use crate::{
+    compact_style::{CompactStyle, CompactStyles},
     layout_config::FlowchartConfigView,
     node_geometry::{contour, flowchart_node_render_dimensions, resolve_flowchart_shape},
     shape_geometry::{
@@ -43,6 +45,7 @@ struct Node {
     label: Label,
     body: FlowchartShapeGeometry,
     profile: ShapePortProfile,
+    style: CompactStyle,
 }
 
 struct Edge<'a> {
@@ -50,6 +53,7 @@ struct Edge<'a> {
     label: Option<Label>,
     endpoints: [usize; 2],
     shaft_width: f64,
+    style: CompactStyle,
 }
 
 fn unsupported(reason: &'static str) -> Error {
@@ -102,19 +106,18 @@ pub fn with_compact_scene<T>(
     if model.nodes.is_empty() || !model.subgraphs.is_empty() || metadata.title.is_some() {
         return Err(unsupported("flowchart-requires-flat-nonempty-graph"));
     }
-    if !model.class_defs.is_empty()
-        || !model.tooltips.is_empty()
+    if !model.tooltips.is_empty()
         || model.edge_defaults.as_ref().is_some_and(|defaults| {
-            !defaults.style.is_empty()
-                || defaults
-                    .interpolate
-                    .as_deref()
-                    .is_some_and(|curve| curve != "linear")
+            defaults
+                .interpolate
+                .as_deref()
+                .is_some_and(|curve| curve != "linear")
         })
     {
         return Err(unsupported("flowchart-styles-or-interaction"));
     }
 
+    let styles = CompactStyles::new(model, meter, OperationPhase::Layout)?;
     let settings = config.layout_settings();
     let measure = LabelMeasure::new(measurer, settings.text_style, meter)?;
     let direction = match model.direction.as_deref().unwrap_or("TB") {
@@ -146,8 +149,7 @@ pub fn with_compact_scene<T>(
                 || node.have_callback
                 || node.icon.is_some()
                 || node.img.is_some()
-                || !node.classes.is_empty()
-                || !node.styles.is_empty()
+                || node.classes.iter().any(|class| class == "clickable")
             {
                 return Err(unsupported("flowchart-node-style-or-interaction"));
             }
@@ -160,14 +162,17 @@ pub fn with_compact_scene<T>(
                 .svg_text_source(FlowchartLabelSourceOwner::Node(&node.id))
                 .or_else(|| context.node_label_for_render(node))
                 .unwrap_or(&node.id);
-            let label = work.with_direct_meter(|_| {
-                measure_label(
+            let (style, label) = work.with_direct_meter(|_| {
+                let style = styles.node(shape, &node.classes, &node.styles)?;
+                let label = measure_label(
                     &measure,
                     source,
                     node.label_type.as_deref(),
                     settings.wrapping_width,
-                )
+                )?;
+                Ok((style, label))
             })?;
+            let radii = style.rectangle_radii(shape);
             let (width, height) = flowchart_node_render_dimensions(
                 node.layout_shape.as_deref(),
                 label.metrics,
@@ -185,7 +190,14 @@ pub fn with_compact_scene<T>(
                 label_height: Some(label.metrics.height),
             };
             let body = work.with_direct_meter(|meter| {
-                prepare_classic_shape(shape, &measured, label.size(), settings.node_padding, meter)
+                prepare_classic_shape(
+                    shape,
+                    &measured,
+                    label.size(),
+                    settings.node_padding,
+                    radii,
+                    meter,
+                )
             })?;
             let profile = if shape == FlowchartShape::Diamond {
                 contour::decision(measured.width, measured.height)
@@ -197,7 +209,7 @@ pub fn with_compact_scene<T>(
                     settings.node_padding,
                     false,
                     None,
-                    None,
+                    radii.map(|[rx, ry]| (rx, ry)),
                 )?
             };
             let size = shoal::Size {
@@ -221,6 +233,7 @@ pub fn with_compact_scene<T>(
                 label,
                 body,
                 profile,
+                style,
             });
         }
 
@@ -229,7 +242,6 @@ pub fn with_compact_scene<T>(
             if edge.visibility != FlowEdgeVisibility::Visible
                 || edge.from == edge.to
                 || edge.is_user_defined_id
-                || !edge.style.is_empty()
                 || !edge.classes.is_empty()
                 || edge.animate.is_some()
                 || edge.animation.is_some()
@@ -241,6 +253,11 @@ pub fn with_compact_scene<T>(
             {
                 return Err(unsupported("flowchart-edge-shape-or-style"));
             }
+            let style = if edge.style.is_empty() {
+                styles.edge(edge)?
+            } else {
+                work.with_direct_meter(|_| styles.edge(edge))?
+            };
             let mut endpoints = [0; 2];
             for (slot, owner) in endpoints.iter_mut().zip([&edge.from, &edge.to]) {
                 *slot = *slots
@@ -273,7 +290,9 @@ pub fn with_compact_scene<T>(
             spec.end_marker = marker_metrics(edge.end_marker)?;
             spec.min_rank_span = u32::try_from(edge.length.max(1))
                 .map_err(|_| invalid("invalid Flowchart edge length"))?;
-            let shaft_width = paint::shaft_width(edge.stroke_kind);
+            let shaft_width = style
+                .stroke_width()
+                .unwrap_or_else(|| paint::shaft_width(edge.stroke_kind));
             spec.shaft_width = shaft_width;
             graph.edges.push(spec);
             edges.push(Edge {
@@ -281,6 +300,7 @@ pub fn with_compact_scene<T>(
                 label,
                 endpoints,
                 shaft_width,
+                style,
             });
         }
 

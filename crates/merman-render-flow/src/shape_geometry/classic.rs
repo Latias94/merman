@@ -156,6 +156,7 @@ pub(crate) fn prepare_classic_shape(
     node: &merman_render_core::LayoutNode,
     label: Option<Size>,
     padding: f64,
+    radii: Option<[f64; 2]>,
     meter: &merman_render_core::resources::OperationWorkMeter,
 ) -> Result<super::FlowchartShapeGeometry> {
     let size = Size::new(node.width, node.height);
@@ -169,13 +170,13 @@ pub(crate) fn prepare_classic_shape(
                 neo: false,
                 canonical: true,
                 rectangle: Rect::from_center_size(Point::ORIGIN, size),
-                radii: Some(
+                radii: Some(radii.unwrap_or_else(|| {
                     [if shape == FlowchartShape::RoundedRectangle {
                         5.0
                     } else {
                         0.0
-                    }; 2],
-                ),
+                    }; 2]
+                })),
             },
             build,
         )

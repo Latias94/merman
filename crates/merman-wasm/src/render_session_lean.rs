@@ -21,6 +21,7 @@ impl WasmRenderSession {
         })
     }
 
+    /// Renders source as Compact SVG with classic, plain-label defaults.
     #[wasm_bindgen(js_name = renderSvgCompact)]
     pub fn render_svg_compact(
         &self,
@@ -106,9 +107,9 @@ mod tests {
     use merman_bindings_core::BindingStatus;
 
     #[cfg(feature = "lean-flowchart")]
-    const FLOWCHART: &str = "flowchart LR\nA[Start] --> B[Finish]";
+    const FLOWCHART: &str = "flowchart LR\naccTitle: Build status\nA[\"Start<br/>雪\"]:::hot --> B[Finish]\nclassDef hot fill:#123456\nlinkStyle 0 stroke:navy";
     #[cfg(feature = "lean-sequence")]
-    const SEQUENCE: &str = "sequenceDiagram\nAlice->>Bob: Hi";
+    const SEQUENCE: &str = "sequenceDiagram\ntitle Build\naccTitle: Build status\naccDescr {A build pipeline}\nAlice->>Bob: Hi<br/>雪";
 
     fn assert_missing(error: BindingError, id: &str) {
         assert_eq!(error.kind(), BindingErrorKind::MissingCapability);
@@ -156,9 +157,23 @@ mod tests {
             )
             .unwrap();
         assert_eq!(typed, from_json);
+        let automatic = session
+            .render_options(
+                source,
+                Some(r#"{"svg":{"profile":"auto","diagram_id":"lean-id"}}"#),
+            )
+            .unwrap();
+        assert_eq!(typed, automatic);
         assert!(typed.starts_with("<svg"), "{typed}");
         assert!(typed.contains("id=\"lean-id\""), "{typed}");
-        assert!(typed.contains(expected_text), "{typed}");
+        assert!(
+            typed.contains(expected_text) && typed.contains(">雪</"),
+            "{typed}"
+        );
+        assert!(
+            typed.contains("aria-labelledby") && typed.contains("Build status"),
+            "{typed}"
+        );
         assert!(!typed.contains("foreignObject"), "{typed}");
     }
 
@@ -203,7 +218,6 @@ mod tests {
                 "flowchart LR\nA --> B\nclick A \"https://example.test\"",
                 "links",
             ),
-            ("flowchart LR\nA --> B\nstyle A fill:#123456", "css-styles"),
             (
                 "---\ntitle: Configured\n---\nflowchart LR\nA --> B",
                 "source-config",
@@ -219,6 +233,21 @@ mod tests {
             assert_eq!(details.field.as_deref(), Some(id));
             assert_missing(error, id);
         }
+        let unsupported_style = session
+            .render_compact(
+                "flowchart LR\nA --> B\nstyle A fill:#123456,filter:none",
+                None,
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(
+            unsupported_style.status(),
+            BindingStatus::UnsupportedOperation
+        );
+        assert_eq!(
+            unsupported_style.diagnostic_details().unwrap().code,
+            "merman.render.unsupported_svg_output_profile"
+        );
     }
 
     #[cfg(all(

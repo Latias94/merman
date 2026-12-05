@@ -32,6 +32,7 @@ use merman_theme_contract::v2::{Color, Elevation, MarkerStyle, Paint, Texture};
 use rustc_hash::FxHashMap;
 
 use crate::{
+    compact_style::{CompactStyles, color_key},
     graph::FlowchartHierarchyPlan,
     markers::{FlowchartPointMarkerWidth, themed_point_marker},
     projection::{FlowchartRenderEdge, FlowchartRenderEdgeRef},
@@ -207,16 +208,11 @@ fn admit_request(
     if request.swimlane_layout.is_some()
         || model.nodes.is_empty()
         || request.diagram_title.is_some_and(|title| !title.is_empty())
-        || model.acc_title.is_some()
-        || model.acc_descr.is_some()
     {
         return Err(unsupported(meter, "flowchart-groups-title-or-empty"));
     }
-    if !model.class_defs.is_empty()
-        || !include_interactions && !model.tooltips.is_empty()
-        || !config.default_edge_style.is_empty()
-    {
-        return Err(unsupported(meter, "flowchart-styles-or-interaction"));
+    if !include_interactions && !model.tooltips.is_empty() {
+        return Err(unsupported(meter, "flowchart-interaction"));
     }
     if let Some(css) = request.effective_config.get_str("themeCSS") {
         admit_token(css, meter)?;
@@ -269,7 +265,6 @@ fn admit_edge(
         || edge.from == edge.to
         || render_edge.key.self_loop_segment_order().is_some()
         || edge.is_user_defined_id
-        || !edge.style.is_empty()
         || !edge.classes.is_empty()
         || edge.animate.is_some()
         || edge.animation.is_some()
@@ -277,7 +272,6 @@ fn admit_edge(
     {
         return Err(unsupported(meter, "flowchart-edge-shape-or-style"));
     }
-    let style = ctx.edge_style_plan.edge_for(render_edge.key)?;
     let layout = ctx
         .layout_edge(render_edge.key)
         .ok_or_else(|| invalid("missing Flowchart layout edge"))?;
@@ -286,11 +280,10 @@ fn admit_edge(
     if materialized.is_none() && !canonical_axis {
         return Err(invalid("missing Flowchart layout edge"));
     }
-    if style.edge_marker_color(false).is_some()
-        || ctx
-            .edge_style_plan
-            .animation_for(render_edge.key)?
-            .is_active()
+    if ctx
+        .edge_style_plan
+        .animation_for(render_edge.key)?
+        .is_active()
         || materialized.is_some_and(|layout| {
             layout.start_label_left.is_some()
                 || layout.start_label_right.is_some()
@@ -339,15 +332,15 @@ struct EdgeSpan {
     commands: Range<usize>,
     #[cfg(feature = "layout-shoal-flat")]
     tips: [Option<kurbo::Point>; 2],
-    stroke_width: f64,
-    dotted: bool,
+    stroke: SceneStroke,
+    authored_stroke_color: Option<SceneColor>,
     marker_width: FlowchartPointMarkerWidth,
     marker_ink: [Option<Rect>; 2],
     shaft: Rect,
     caption: Option<Rect>,
 }
 
-type EdgeMarkerKey = (Option<[u8; 4]>, bool, FlowchartPointMarkerWidth);
+type EdgeMarkerKey = (Option<[u64; 4]>, bool, FlowchartPointMarkerWidth);
 
 struct EdgeMarkers<'a> {
     mode: (MarkerStyle, bool),
@@ -379,13 +372,13 @@ impl<'a> EdgeMarkers<'a> {
         enabled: bool,
         start: bool,
         width: FlowchartPointMarkerWidth,
-        adapted: Option<Color>,
+        adapted: Option<SceneColor>,
     ) -> Result<Option<SceneMarkerRef>> {
         if !enabled {
             return Ok(None);
         }
-        let adapted = adapted.filter(|&color| solid_color(color) != self.base_color);
-        let key = (adapted.map(|color| color.channels()), start, width);
+        let adapted = adapted.filter(|&color| color != self.base_color);
+        let key = (adapted.map(color_key), start, width);
         let recent = &mut self.recent[usize::from(start)];
         if let Some((previous, marker)) = *recent
             && previous == key
@@ -402,7 +395,7 @@ impl<'a> EdgeMarkers<'a> {
             .map_err(|_| invalid("compact edge marker capacity"))?;
         reserve(&mut self.definitions, 1)?;
         self.definitions.push(compact_point_marker(
-            adapted.map_or(self.base_color, solid_color),
+            adapted.unwrap_or(self.base_color),
             start,
             self.mode,
             width,
@@ -580,6 +573,11 @@ fn render_scene<T>(
     visit: impl FnOnce(&PaintScene<'_>, SceneEdgeLayers<'_>, SvgId<'_>) -> Result<T>,
 ) -> Result<T> {
     let meter = ctx.work_meter;
+    let styles = CompactStyles::new(request.model, meter, OperationPhase::Emit)?;
+    let metadata = SceneMetadata {
+        title: request.model.acc_title.as_deref(),
+        description: request.model.acc_descr.as_deref(),
+    };
     let root = hierarchy.root(None)?;
     let grouped = !request.model.subgraphs.is_empty() || !request.layout.clusters.is_empty();
     let order = grouped
@@ -613,7 +611,13 @@ fn render_scene<T>(
         usize::from(node_count != 0) + usize::from(!edges.is_empty())
     };
     let mut element_count = minimum_item_count
-        .checked_add(1 + usize::from(canvas.is_some()) + marker_elements + single_root_layers)
+        .checked_add(
+            1 + usize::from(canvas.is_some())
+                + marker_elements
+                + single_root_layers
+                + usize::from(metadata.title.is_some())
+                + usize::from(metadata.description.is_some()),
+        )
         .ok_or_else(|| meter.arithmetic_overflow())?;
     meter.preflight_svg_element_count(element_count, OperationPhase::Emit)?;
     meter.charge_emit_work(minimum_item_count)?;
@@ -672,8 +676,7 @@ fn render_scene<T>(
             offsets.nodes.push(prepared_nodes.push(
                 ctx,
                 (slot, id, world_y),
-                text_style,
-                shadows,
+                (text_style, shadows, &styles),
                 (&mut element_count, &mut node_items),
                 interactions.contains_key(id),
             )?);
@@ -683,8 +686,7 @@ fn render_scene<T>(
             let ends = prepared_nodes.push(
                 ctx,
                 (slot, id, 0.0),
-                text_style,
-                shadows,
+                (text_style, shadows, &styles),
                 (&mut element_count, &mut node_items),
                 interactions.contains_key(id),
             )?;
@@ -731,6 +733,7 @@ fn render_scene<T>(
         None
     };
     for &edge in ordered_edges {
+        let style = styles.edge(edge.edge)?;
         let start = commands.len();
         #[cfg(feature = "layout-shoal-flat")]
         let tips;
@@ -823,7 +826,9 @@ fn render_scene<T>(
             label.y += translation.y;
         }
         let thick = edge.edge.stroke_kind == FlowEdgeStroke::Thick;
-        let stroke_width = if thick {
+        let stroke_width = if let Some(width) = style.stroke_width() {
+            width
+        } else if thick {
             ctx.edge_style_plan
                 .stroke_outset_for(edge.key)?
                 .map(|outset| 2.0 * outset)
@@ -832,6 +837,10 @@ fn render_scene<T>(
         } else {
             connector_width
         };
+        let stroke = style.stroke(SceneStroke {
+            dash: (edge.edge.stroke_kind == FlowEdgeStroke::Dotted).then_some(DOTTED_DASH),
+            ..SceneStroke::new(line_color, stroke_width)
+        });
         let marker_width = FlowchartPointMarkerWidth::default();
         #[cfg(any(feature = "canonical-edge-paint", test))]
         let marker_width = if marker_mode.1 {
@@ -854,8 +863,8 @@ fn render_scene<T>(
             marker_bounds(markers[1], false)?,
         ];
         bounds = bounds.union(shaft);
-        if line_color.alpha > 0.0 {
-            let miter_outset = canonicalize_number(stroke_width) / 2.0 * SVG_DEFAULT_MITER_LIMIT;
+        if stroke.color.alpha > 0.0 {
+            let miter_outset = canonicalize_number(stroke.width) / 2.0 * SVG_DEFAULT_MITER_LIMIT;
             let ink = marker_ink
                 .into_iter()
                 .flatten()
@@ -868,7 +877,7 @@ fn render_scene<T>(
             ctx,
             hierarchy,
             edge,
-            (label, (0.0, -world_y)),
+            (label, (0.0, -world_y), style.text_color()),
             services.work_meter,
             &mut element_count,
         )?;
@@ -879,8 +888,8 @@ fn render_scene<T>(
             commands: start..commands.len(),
             #[cfg(feature = "layout-shoal-flat")]
             tips,
-            stroke_width,
-            dotted: edge.edge.stroke_kind == FlowEdgeStroke::Dotted,
+            stroke,
+            authored_stroke_color: style.stroke_color(),
             marker_width,
             marker_ink,
             shaft,
@@ -889,7 +898,7 @@ fn render_scene<T>(
     }
     let cuts_edge_labels = edge_label_cutout::applies(ctx, services);
     let title_cutouts = clusters.title_cutouts();
-    let windows = if line_color.alpha > 0.0 && (cuts_edge_labels || !title_cutouts.is_empty()) {
+    let windows = if edge_ink.is_some() && (cuts_edge_labels || !title_cutouts.is_empty()) {
         captions::shaft_windows(
             &ranges,
             &commands,
@@ -904,6 +913,9 @@ fn render_scene<T>(
     let fills =
         FlowchartEdgeFillPlan::prepare_with_routes(ctx, hierarchy, services, |index, _| {
             let edge = &ranges[index];
+            if edge.authored_stroke_color.is_some() {
+                return Ok(None);
+            }
             let commands = &commands[edge.commands.clone()];
             let mut elements = Vec::new();
             captions::shaft_elements(commands, &mut elements, meter)?;
@@ -987,7 +999,9 @@ fn render_scene<T>(
     reserve(&mut items, ranges.len())?;
     for (index, edge) in ranges.into_iter().enumerate() {
         let key = ordered_edges[index].key;
-        let base = fills.ink(key);
+        let base = edge
+            .authored_stroke_color
+            .or_else(|| fills.ink(key).map(solid_color));
         let [start_marker, end_marker] = edge.marker_ink.map(|ink| ink.is_some());
         let width = edge.marker_width;
         let path = ScenePath {
@@ -995,8 +1009,8 @@ fn render_scene<T>(
             paint: ScenePaint {
                 fill: None,
                 stroke: Some(SceneStroke {
-                    dash: edge.dotted.then_some(DOTTED_DASH),
-                    ..SceneStroke::new(base.map_or(line_color, solid_color), edge.stroke_width)
+                    color: base.unwrap_or(edge.stroke.color),
+                    ..edge.stroke
                 }),
             },
             start_marker: markers.reference(start_marker, true, width, base)?,
@@ -1015,9 +1029,14 @@ fn render_scene<T>(
                         start_marker,
                         true,
                         width,
-                        Some(layer.color),
+                        Some(solid_color(layer.color)),
                     )?,
-                    end_marker: markers.reference(end_marker, false, width, Some(layer.color))?,
+                    end_marker: markers.reference(
+                        end_marker,
+                        false,
+                        width,
+                        Some(solid_color(layer.color)),
+                    )?,
                 });
             }
             let elements_per_layer =
@@ -1032,7 +1051,7 @@ fn render_scene<T>(
             overlays.push(layers);
         }
         let item = if let Some(window) = window {
-            let outset = edge_label_cutout::CUTOUT_FRAME_OUTSET + edge.stroke_width / 2.0;
+            let outset = edge_label_cutout::CUTOUT_FRAME_OUTSET + edge.stroke.width / 2.0;
             SceneItem::WindowedPath {
                 path,
                 window: SceneClipWindow {
@@ -1125,7 +1144,7 @@ fn render_scene<T>(
             height: view.height,
             canvas,
         },
-        metadata: SceneMetadata::default(),
+        metadata,
         markers: &markers.definitions,
         groups,
     };

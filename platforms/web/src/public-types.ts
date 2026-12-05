@@ -58,6 +58,8 @@ export interface ParseOptions {
 export type ShoalLayoutFrame = Readonly<Record<string, unknown>>;
 
 export interface LayoutOptions {
+  /** Default layout backend. The diagram source can select its own backend. */
+  backend?: "dagre" | "elk" | "cose-bilkent" | "cytoscape" | "shoal" | "grid" | "layered";
   /**
    * Explicit width-fitting adaptation for Kanban and Shoal-backed families
    * (`flowchart`, `agentflow`, `swimlane`, `class`, `state`, `er`, `requirement`,
@@ -196,6 +198,8 @@ export interface RuntimeResourceProfile {
 
 export interface SvgOptions {
   diagram_id?: string;
+  /** SVG producer. Auto tries Compact first and falls back to Mermaid parity when unsupported. */
+  profile?: "parity" | "compact" | "auto";
   /** Outline SVG text for font-independent display. Requires the native outlined-svg capability. */
   outlines?: boolean;
   pipeline?: "parity" | "static" | "readable" | "resvg-safe";

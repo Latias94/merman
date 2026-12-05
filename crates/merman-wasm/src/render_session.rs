@@ -58,6 +58,7 @@ impl WasmRenderSession {
         self.with_operation(|| self.output("svg", source, options_json, &self.engine))
     }
 
+    /// Renders source as Compact SVG with classic, plain-label defaults.
     #[wasm_bindgen(js_name = renderSvgCompact)]
     pub fn render_svg_compact(
         &self,
