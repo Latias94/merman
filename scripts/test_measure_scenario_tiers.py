@@ -88,6 +88,9 @@ class ScenarioTierTests(unittest.TestCase):
         markdown = scenario.render_markdown(self.receipt)
         reordered = json.loads(json.dumps(self.receipt, sort_keys=True))
         self.assertEqual(markdown, scenario.render_markdown(reordered))
+        self.assertIn("## Do I need Mermaid v12 Parity?", markdown)
+        self.assertIn("## Decision matrix (Output × Input)", markdown)
+        self.assertIn("## Feature support by mode", markdown)
         self.assertIn("## Representative latency", markdown)
         self.assertIn("Compact SVG was 10 bytes and Parity SVG was 20 bytes", markdown)
         for tier in self.tiers:

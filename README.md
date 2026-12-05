@@ -14,16 +14,22 @@ themes by default; custom Merman themes are optional.
 
 [Try the Playground][Playground] · [Quick start](#quick-start) · [Ecosystem](#ecosystem) · [Documentation][documentation index]
 
-## Choose your tier
+## Choose your mode
 
-**Native vector UI.** Replay [DrawList v1] in GPUI, egui, iced, or Winc. The ultra-lean
-Flowchart recipe uses **34 runtime crates** on the measured target. Enable the Core 9 tier
-for eight more drawing families.
+Not sure whether you need Mermaid v12 SVG parity? Pick by what consumes Merman's output:
 
-**Terminal, static sites, and browser editors.** Choose ASCII for a TUI, `Renderer::fast()`
-for SVG with Compact and Parity fallback, or Slim WASM for lazy browser previews. The Slim
-Flowchart module measures **788.2 KiB Brotli**. Find the exact feature sets and measurements
-in the [scenario tier matrix](docs/integrations/SCENARIO_TIERS.md).
+- **Blogs, docs, servers, AI chat, PDF/PNG** — Start with **Auto fast mode** (`Renderer::fast()`,
+  `--svg-profile auto`, or `@mermanjs/web/slim`): compact or direct-paint fast path whenever
+  possible (**788.2 KiB** Slim Flowchart Brotli, **-85.6%** SVG bytes), with automatic Mermaid v12
+  Parity fallback for all 34 families and HTML labels.
+- **Native GPU or vector UI** (GPUI, egui, iced, Winc) — Replay [DrawList v1] directly with no SVG
+  DOM (**34 runtime crates** for lean flat Flowchart, or Core 9 native families).
+- **Strict Mermaid v12 drop-in** (custom CSS selectors, `themeCSS`, `<foreignObject>` HTML, legacy
+  layouts) — Keep default **Parity** (`Renderer::new()` / `merman = "0.12.0"`).
+
+See [Choosing modes and best practices] for the 10-second Parity self-check and runtime APIs, and
+the [scenario tier matrix] for the Output × Input decision table, feature support matrix, measured
+footprints, and Cargo recipes.
 
 <p align="center">
   <img src="https://raw.githubusercontent.com/Latias94/merman/main/docs/assets/readme/default-flowchart.svg" width="680" alt="Default Mermaid styling: Mermaid source passes through Merman to an SVG string">
@@ -158,6 +164,7 @@ project or its maintainers.
 [benchmark guide]: https://github.com/Latias94/merman/blob/main/docs/performance/BENCHMARKING.md
 [renderer benchmark results]: https://github.com/Latias94/merman/blob/main/docs/performance/reports/README.md
 [Choosing modes and best practices]: https://github.com/Latias94/merman/blob/main/docs/integrations/CHOOSING_MODES.md
+[scenario tier matrix]: https://github.com/Latias94/merman/blob/main/docs/integrations/SCENARIO_TIERS.md
 [documentation index]: https://github.com/Latias94/merman/blob/main/docs/README.md
 [resource policy]: https://github.com/Latias94/merman/blob/main/docs/integrations/RESOURCE_POLICY.md
 [rendering security]: https://github.com/Latias94/merman/blob/main/docs/security/RENDERING_SECURITY.md

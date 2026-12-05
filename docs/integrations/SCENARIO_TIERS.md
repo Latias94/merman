@@ -4,15 +4,44 @@
 Choose a recipe for the output and host you ship. Each row is an independent Cargo feature selection.
 See [Choosing modes](CHOOSING_MODES.md) for renderer and pipeline behavior.
 
-| Scenario | Tier |
-| --- | --- |
-| Linters, LSP and CI | T0 |
-| Terminal, TUI and agent CLI | T1a or T1b |
-| Native vector UI such as GPUI, egui, iced and Winc | T2a, T2b or T2c |
-| Static sites, blogs and SVG servers | T3a or T3b |
-| Document, book and slide converters | T4 |
-| AI chat and live browser editors | T5a and T5b with T5c fallback |
-| Strict Mermaid v12 SVG parity | T6 |
+## Do I need Mermaid v12 Parity?
+
+Mermaid v12 Parity preserves Mermaid 12.4.1 SVG wrapper classes, `<foreignObject>` HTML labels, `themeCSS` selectors, and legacy Dagre, ELK, and Cytoscape layouts. Answer four questions to pick a track:
+
+1. **Do custom CSS selectors, JS DOM hooks, or snapshot tests depend on Mermaid v12 SVG classes or attributes** (such as `.node`, `data-points`, `themeCSS`, or `<foreignObject>` HTML)? Keep **Strict Parity** (`T6` / `T5c`).
+2. **Do you render arbitrary user-authored Markdown** (all 34 families, rich HTML labels, `click` directives, or `handDrawn` look) and want fast, readable output without DOM coupling? Pick **Auto** (`T3b` / `T4` / `@mermanjs/web/slim` + `T5c`): it takes the fast Compact or DirectPaint path whenever possible and falls back to Parity automatically.
+3. **Are you drawing onto a native GPU or vector canvas** (GPUI, egui, iced, Winc) with no SVG DOM? Skip SVG Parity and use **DrawList v1** (`T2a`, `T2b`, or `T2c`).
+4. **Do you need a minimal closure free of EPL-2.0 ELK or heavy HTML, CSS, XML, and ICU crates?** Choose a **Lean** tier (`T2a`, `T3a`, or `T5a` + `T5b` with 0 audited heavy dependencies) or a Shoal-only tier (`T2b` / `T3b` / `T4`, no EPL-2.0 ELK).
+
+> **When unsure:** use **Auto** (`Renderer::fast()`, `--svg-profile auto`, or `svg.profile: "auto"`) for SVG, documents, and web apps; **DrawList v1** for native vector canvases; and default **Parity** only when replacing Mermaid v12 SVG output in place.
+
+## Decision matrix (Output × Input)
+
+Match what your application consumes (rows) against the variety of Mermaid inputs you accept (columns).
+
+| Output target | Controlled simple diagrams (flat Flowchart / Sequence, `<br/>`, basic `style`) | Arbitrary user Markdown (all 34 families, subgraphs, HTML) | Strict Mermaid v12 drop-in (DOM classes, `themeCSS`, legacy layouts) |
+| --- | --- | --- | --- |
+| Native vector UI (GPUI, egui, iced, Winc) | **T2a** — DrawList v1 (34 runtime crates, 4.5 MiB stripped, 0.119 ms warm) | **T2b** (9 native families, 15.8 MiB stripped) or **T2c** (all 34 parsers, same 9 families) | No SVG DOM in DrawList; use **T4** raster or **T6** SVG |
+| Backend, SSG, or Markdown SVG | **T3a** — Lean Compact SVG (34 runtime crates, 4.5 MiB stripped, 0.147 ms warm, -85.6% SVG bytes) | **T3b** — `Renderer::fast()` / `auto` (0.173 ms Compact, auto Parity fallback) | **T6** — Default `Renderer::new()` (25.2 MiB stripped, 0.287 ms warm) |
+| Browser, AI chat, or live editor (WASM) | **T5a** Flowchart (788.2 KiB Brotli, 0.549 ms) + **T5b** Sequence (484.7 KiB Brotli) | `@mermanjs/web/slim` (**T5a** + **T5b**, lazy **T5c** 6.1 MiB Brotli fallback) | **T5c** — Full WASM (6.1 MiB Brotli, 1.626 ms) |
+| PDF, PNG, JPEG, or slides (`merman-export`) | **T4** with `--fast` / `DirectPaint` (2.068 ms PDF, 8.071 ms PNG) | **T4** with `--fast` (`DirectPaint` for 9 families, auto `SealedSvg` fallback) | **T4** with default `Renderer::new()` (`SealedSvg` Parity pipeline) |
+| Terminal, TUI, or agent CLI | **T1a** — Flowchart ASCII/Unicode (5.8 MiB stripped, 0.418 ms warm) | **T1b** — All 34 parsers + ASCII/Unicode (0.452 ms Flowchart, 0.404 ms Sequence) | Not applicable (terminal text output) |
+| Linter, LSP, or CI analysis | **T0** — Parser + diagnostics (76 runtime crates, 6.7 MiB stripped, 0.125 ms warm) | **T0** — Same tier covers all 34 families | **T0** — Same tier covers all 34 families |
+
+## Feature support by mode
+
+Concrete capabilities across Lean closures, Auto with fallback, and Strict Parity.
+
+| Capability or constraint | Lean (`T2a` / `T3a` / `T5a`–`T5b`) | Auto (`T3b` / `T4` / Slim + Full) | Strict Parity (`T6` / `T5c`) |
+| --- | --- | --- | --- |
+| Basic Flowchart & Sequence (nodes, edges, labels, arrows, participants, messages) | Native fast (Flowchart in T2a / T3a / T5a; Sequence in T5b) | Native fast (Compact / DirectPaint) | Supported (Parity SVG) |
+| Plain `<br/>`, `style`, `classDef`, `:::`, `linkStyle`, `accTitle` / `accDescr` | Native fast (Flowchart; Sequence `title` / `<br/>` / `acc*`) | Native fast | Supported |
+| Class, State, ER, Kanban, Packet, QuadrantChart, XYChart | Unsupported in lean tiers (use **T2b** for 9-family DrawList) | Native fast (DrawList / Compact / DirectPaint; Full WASM on web) | Supported |
+| Nested `subgraph`, compound edges, and `FitWidth` adaptation | Unsupported (`layout-shoal-flat` is flat-only) | Native fast (`layout-shoal` in T3b / T4; Full WASM on web) | Supported |
+| Remaining 25 Mermaid families (Gantt, Mindmap, GitGraph, Sankey, Timeline, C4, and more) | Unsupported (typed error) | Auto fallback to Parity SVG / `SealedSvg` | Supported |
+| Arbitrary HTML labels (`<b>`, `<img>`, `<foreignObject>`) and `click` directives | Unsupported (typed error) | Auto fallback to Parity SVG | Supported |
+| `themeCSS`, Mermaid v12 DOM selectors, `handDrawn` look, and Dagre / ELK / Cytoscape | Unsupported | Auto fallback to Parity SVG (add legacy layout features if Dagre / ELK / Cytoscape is needed) | Supported (enabled by default in T6 / T5c) |
+| Zero `html5ever`, `cssparser`, `icu_normalizer`, `quick-xml`, and EPL-2.0 ELK | Guaranteed (0 audited heavy dependencies) | No EPL-2.0 ELK in T3b / T4 (heavy parser and XML crates kept for fallback) | Includes EPL-2.0 ELK and all audited dependencies |
 
 ## Cargo feature closures
 

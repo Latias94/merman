@@ -1,8 +1,32 @@
 # Choosing Modes and Best Practices
 
-Start with the [scenario tiers](SCENARIO_TIERS.md) for copyable Cargo recipes and measured
-dependency counts, artifact sizes, and latency. Choose the output your host consumes before
-choosing a layout or SVG producer.
+Start with the [scenario tiers](SCENARIO_TIERS.md) for the measured Output × Input decision matrix,
+copyable Cargo recipes, dependency counts, artifact sizes, and latency. Choose the output your
+host consumes before choosing a layout or SVG producer.
+
+## Do I need Mermaid v12 Parity?
+
+Mermaid v12 Parity preserves Mermaid 12.4.1 SVG wrapper classes, `<foreignObject>` HTML labels,
+`themeCSS` selectors, and legacy Dagre, ELK, and Cytoscape layouts. Use these four checks to decide
+whether your integration actually needs it:
+
+1. **Custom CSS selectors, JS DOM hooks, or snapshot tests tied to Mermaid v12 SVG markup**
+   (such as `.node`, `data-points`, `themeCSS`, or `<foreignObject>` HTML) → stay on **Parity**
+   (`Renderer::new()`, `svg.profile: "parity"`, T6 / T5c).
+2. **Arbitrary user-authored Markdown** (all 34 families, HTML labels, `click` directives, or
+   `handDrawn` look) where you just want fast, accurate visuals → use **Auto** (`Renderer::fast()`,
+   `--svg-profile auto`, `svg.profile: "auto"`, T3b / T4 / `@mermanjs/web/slim` + T5c).
+3. **Native GPU or vector canvas** (GPUI, egui, iced, Winc) with no browser SVG DOM → skip SVG
+   Parity and render [DrawList v1](../rendering/DRAW_LIST.md) (T2a–T2c).
+4. **Minimal dependency closure or no EPL-2.0 ELK** → avoid default T6 / T5c; use Lean tiers
+   (T2a, T3a, T5a + T5b: 0 audited heavy dependencies) or Shoal-only tiers (T2b, T3b, T4: no
+   EPL-2.0 ELK).
+
+> **When unsure:** choose **Auto** (`Renderer::fast()` / `svg.profile: "auto"`) for SVG, documents,
+> and web apps; **DrawList v1** for native vector canvases; and default **Parity** only when
+> replacing Mermaid v12 SVG output in place.
+
+## Quick routing by host
 
 | If you ship… | Start with… |
 | --- | --- |
@@ -12,6 +36,10 @@ choosing a layout or SVG producer.
 | PNG, JPEG, PDF, or Outlined SVG | `Renderer::fast()` with the export features and a font context, or `merman-cli render --fast` (T4) |
 | Browser previews or AI chat | Lazy-load Slim Flowchart or Sequence, upgrading to Full when needed (T5a–T5c) |
 | Terminal diagrams or editor diagnostics | ASCII/Unicode (T1a/T1b) or the analysis API (T0) |
+
+See [Feature support by mode](SCENARIO_TIERS.md#feature-support-by-mode) for the full
+capability breakdown across Lean, Auto, and Strict Parity (what runs natively, what falls back
+automatically, and what returns a typed error).
 
 ## Automatic SVG with Parity fallback
 
