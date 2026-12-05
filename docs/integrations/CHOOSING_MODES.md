@@ -38,7 +38,8 @@ must satisfy the compact producer's admission rules:
 - **Flowchart:** `look: classic`, `htmlLabels: false`, `flowchart.htmlLabels: false`, and a
   supported curve (`linear`, `basis`, or `rounded` with Shoal; `linear` with Dagre; `rounded` with
   ELK). No `classDef`/authored `themeCSS`/HTML tags.
-- **Sequence:** `look: classic`, no `box` frames, and no authored `themeCSS`.
+- **Sequence:** `look: classic`, `theme: default` (actor palette disabled), no `box` frames, and no
+  authored `themeCSS`.
 
 If a diagram uses HTML labels, `themeCSS`, RoughJS (`look: handDrawn`), or a diagram family outside
 compact admission:
@@ -135,9 +136,11 @@ let pdf = renderer.render(RenderRequest::pdf(
 ```js
 import { createNodeEngine } from "@mermanjs/node";
 
-// 1. Create ONCE per process/worker and warm up upfront to pay init cost before traffic arrives.
+// 1. Create ONCE per process/worker; eagerInit calls engine.warmup() before resolving.
+// Tip: putting `site_config` (`theme: "default"`, `look: "classic"`, `htmlLabels: false`,
+// `flowchart: { htmlLabels: false }`) in `bindingOptions` lets you pass raw Mermaid source
+// directly to compact mode without prepending YAML frontmatter to every diagram.
 const engine = await createNodeEngine({ eagerInit: true });
-engine.warmup();
 
 try {
   // 2. Drop-in Parity SVG (async for HTTP servers / concurrent workers)

@@ -282,22 +282,8 @@ impl ValidatedArtifactContract {
             None
         };
 
-        let capability_ids = stable_ids(self.capability_keys(), crate::CapabilityKey::id);
-        #[cfg(feature = "svg-slim")]
-        let capability_ids = {
-            let mut ids = capability_ids;
-            if self.supports_native_compact_svg() {
-                let id = crate::render::svg_options::NATIVE_COMPACT_CAPABILITY_ID;
-                let index = ids
-                    .binary_search(&id)
-                    .expect_err("distinct SVG capability ID");
-                ids.insert(index, id);
-            }
-            ids
-        };
-
         RuntimeCapabilities {
-            capability_ids,
+            capability_ids: stable_ids(self.capability_keys(), crate::CapabilityKey::id),
             output_ids: stable_ids(self.output_keys(), crate::OutputKey::id),
             operation_ids: stable_ids(self.operation_keys(), crate::OperationKey::id),
             system_adapter_ids: stable_ids(self.system_adapter_keys(), crate::CapabilityKey::id),
@@ -972,10 +958,6 @@ mod tests {
         assert_eq!(
             capabilities.has_capability("svg"),
             cfg!(feature = "svg-slim")
-        );
-        assert_eq!(
-            capabilities.has_capability("native-compact"),
-            cfg!(feature = "native-compact")
         );
         assert_eq!(
             capabilities.has_capability("native-fonts"),

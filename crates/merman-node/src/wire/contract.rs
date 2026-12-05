@@ -416,13 +416,7 @@ fn cached_runtime_catalog() -> Result<&'static str, BindingError> {
 }
 
 fn runtime_catalog_wire_inner() -> Result<String, BindingError> {
-    let mut catalog = node_artifact_contract().runtime_catalog(NODE_TRANSPORT_API_VERSION);
-    // Node receipts attest descriptor-owned capabilities. The SVG producer is an option of
-    // the existing SVG operation, not a feature-surface recipe entry.
-    catalog
-        .capabilities
-        .capability_ids
-        .retain(|id| *id != "native-compact");
+    let catalog = node_artifact_contract().runtime_catalog(NODE_TRANSPORT_API_VERSION);
     let limits = node_wire_contract().documents.runtime_catalog;
     let text =
         serialize_bounded_json(&catalog, "runtime catalog", limits).map_err(producer_error)?;

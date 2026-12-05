@@ -37,6 +37,15 @@ pub(crate) use crate::shape_geometry::prepare_local_shape;
 #[derive(Clone)]
 pub(crate) struct ResolvedFlowConfig {
     pub(crate) root: Arc<ResolvedRootConfig>,
+    #[cfg_attr(
+        not(any(
+            feature = "layout-elk",
+            feature = "layout-grid",
+            feature = "layout-layered",
+            feature = "layout-shoal"
+        )),
+        allow(dead_code)
+    )]
     pub(crate) settings: Arc<FlowchartLayoutSettings>,
 }
 

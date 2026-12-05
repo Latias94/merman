@@ -165,6 +165,7 @@ impl RenderRequestPlan {
         target: merman::RenderTarget,
         control: OperationControl,
     ) -> Result<RenderOutput, BindingError> {
+        let is_svg_target = matches!(target, merman::RenderTarget::Svg(_));
         match input {
             RenderInput::Source(source) => renderer.render(self.request(source, target, control)),
             RenderInput::Prepared(prepared) => renderer.render_prepared_with_resource_policy(
@@ -174,7 +175,7 @@ impl RenderRequestPlan {
                 self.input_resources,
             ),
         }
-        .map_err(|error| classify_render_error(error, self.resource_profile))
+        .map_err(|error| classify_render_error_for_target(error, self.resource_profile, is_svg_target))
     }
 
     pub(super) fn render_svg_output(
@@ -227,11 +228,15 @@ impl RenderRequestPlan {
                         merman::RenderTarget::Svg(request),
                         control,
                     ))
-                    .map_err(|error| classify_render_error(error, self.resource_profile))?
+                    .map_err(|error| {
+                        classify_render_error_for_target(error, self.resource_profile, true)
+                    })?
                     .ok_or_else(no_diagram_error)?,
                 RenderInput::Prepared(prepared) => renderer
                     .render_prepared_svg_data(prepared, request, control)
-                    .map_err(|error| classify_render_error(error, self.resource_profile))?,
+                    .map_err(|error| {
+                        classify_render_error_for_target(error, self.resource_profile, true)
+                    })?,
             };
             return Ok(crate::operation::BindingOperationOutput::svg(svg, None));
         }
@@ -1189,6 +1194,14 @@ fn classify_render_error(
     err: merman::RenderError,
     profile: merman::model::resources::ResourceProfile,
 ) -> BindingError {
+    classify_render_error_for_target(err, profile, false)
+}
+
+fn classify_render_error_for_target(
+    err: merman::RenderError,
+    profile: merman::model::resources::ResourceProfile,
+    is_svg_target: bool,
+) -> BindingError {
     match err {
         #[cfg(feature = "native-fonts")]
         merman::RenderError::NativeFont(merman::svg::export::NativeFontError::Operation(error)) => {
@@ -1247,7 +1260,7 @@ fn classify_render_error(
         ) => BindingError::unsupported_operation(err.to_string()),
         merman::RenderError::Svg(
             err @ merman::svg::RenderError::UnsupportedSvgOutputProfile { .. },
-        ) => unsupported_svg_output_profile(err),
+        ) if is_svg_target => unsupported_svg_output_profile(err),
         merman::RenderError::Svg(err @ merman::svg::RenderError::InvalidIconOutput { .. }) => {
             BindingError::new(BindingStatus::InvalidArgument, err.to_string())
         }
