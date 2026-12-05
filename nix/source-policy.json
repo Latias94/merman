@@ -23,12 +23,14 @@
     ".ruff_cache",
     ".tree-sitter",
     "__pycache__",
+    "node_modules",
+    "target"
+  ],
+  "excluded_member_directory_names": [
     "build",
     "coverage",
     "dist",
-    "node_modules",
-    "pkg",
-    "target"
+    "pkg"
   ],
   "excluded_file_names": [
     ".DS_Store",

@@ -41,6 +41,7 @@
             test -f ${source}/Cargo.lock
             test -f ${source}/crates/merman-cli/assets/completions/merman-cli.bash
             test -f ${source}/crates/merman-node/src/lib.rs
+            test -f ${source}/crates/fonttide/src/coverage/cluster.rs
             test -f ${source}/capabilities/artifact-profiles-v2.json
             ${nixpkgs.lib.concatMapStringsSep "\n" (relative: "test -f ${source}/${relative}") scriptFiles}
             test ! -e ${source}/.git

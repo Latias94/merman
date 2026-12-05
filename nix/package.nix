@@ -45,9 +45,24 @@ let
       excludedDirectory = lib.any (
         segment: builtins.elem segment sourcePolicy.excluded_directory_names
       ) directorySegments;
+      excludedMemberDirectory = lib.any (
+        member:
+        if lib.hasPrefix "${member}/" relative then
+          let
+            memberRelative = lib.removePrefix "${member}/" relative;
+            memberSegments = lib.filter (segment: segment != "") (lib.splitString "/" memberRelative);
+            memberDirSegments =
+              if isDirectory || memberSegments == [ ] then memberSegments else lib.init memberSegments;
+          in
+          memberDirSegments != [ ]
+          && builtins.elem (builtins.head memberDirSegments) sourcePolicy.excluded_member_directory_names
+        else
+          false
+      ) workspace.workspace.members;
       excludedFile = builtins.elem (baseNameOf path) sourcePolicy.excluded_file_names;
     in
     !excludedDirectory
+    && !excludedMemberDirectory
     && (
       if isDirectory then
         allowedByRoot

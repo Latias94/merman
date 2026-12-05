@@ -37,9 +37,19 @@ def included_by_policy(relative: str, *, entry_type: str = "regular") -> bool:
     if entry_type not in {"directory", "regular"} or path.is_absolute() or ".." in parts:
         return False
     is_directory = entry_type == "directory"
-    if set(parts if is_directory else parts[:-1]) & set(policy["excluded_directory_names"]):
+    dir_parts = parts if is_directory else parts[:-1]
+    if set(dir_parts) & set(policy["excluded_directory_names"]):
         return False
-    allowed_trees = policy["root_directories"] + workspace_members()
+    members = workspace_members()
+    excluded_member_dirs = set(policy["excluded_member_directory_names"])
+    for member in members:
+        prefix = f"{member}/"
+        if relative.startswith(prefix):
+            member_parts = PurePosixPath(relative[len(prefix) :]).parts
+            member_dir_parts = member_parts if is_directory else member_parts[:-1]
+            if member_dir_parts and member_dir_parts[0] in excluded_member_dirs:
+                return False
+    allowed_trees = policy["root_directories"] + members
     in_tree = any(relative.startswith(f"{tree}/") for tree in allowed_trees)
     if is_directory:
         return relative in {"", "scripts"} or in_tree or any(
@@ -59,18 +69,25 @@ def selected_source_files() -> list[Path]:
     selected = [ROOT / relative for relative in policy["root_files"]]
     selected.extend(ROOT / relative for relative in policy["script_files"])
     excluded = set(policy["excluded_directory_names"])
+    excluded_member_dirs = set(policy["excluded_member_directory_names"])
     excluded_files = set(policy["excluded_file_names"])
+    members = set(workspace_members())
     for relative in policy["root_directories"] + workspace_members():
         source_root = ROOT / relative
+        is_member = relative in members
         for directory, names, files in os.walk(source_root, followlinks=False):
+            current = Path(directory)
+            at_member_root = is_member and current == source_root
             names[:] = [
                 name
                 for name in names
-                if name not in excluded and not (Path(directory) / name).is_symlink()
+                if name not in excluded
+                and not (at_member_root and name in excluded_member_dirs)
+                and not (current / name).is_symlink()
             ]
             selected.extend(
                 path
-                for path in (Path(directory) / name for name in files if name not in excluded_files)
+                for path in (current / name for name in files if name not in excluded_files)
                 if path.is_file() and not path.is_symlink()
             )
     return selected
@@ -85,6 +102,7 @@ class NixPackageContractTests(unittest.TestCase):
             "root_directories",
             "script_files",
             "excluded_directory_names",
+            "excluded_member_directory_names",
             "excluded_file_names",
         ):
             values = policy[key]
@@ -103,6 +121,8 @@ class NixPackageContractTests(unittest.TestCase):
         )
         self.assertIn("target", policy["excluded_directory_names"])
         self.assertIn("node_modules", policy["excluded_directory_names"])
+        self.assertIn("coverage", policy["excluded_member_directory_names"])
+        self.assertNotIn("coverage", policy["excluded_directory_names"])
 
     def test_source_policy_includes_build_inputs_and_excludes_repository_state(self) -> None:
         required = {
@@ -116,6 +136,8 @@ class NixPackageContractTests(unittest.TestCase):
             "THIRD_PARTY_LICENSES/katex-fonts/OFL.txt",
             "THIRD_PARTY_LICENSES/rust-cargo-dependencies.json",
             "capabilities/artifact-profiles-v2.json",
+            "crates/fonttide/src/coverage/cluster.rs",
+            "crates/fonttide/src/coverage/cmap.rs",
             "crates/merman-bindings-core/src/generated/capability_surface.rs",
             "crates/merman-cli/Cargo.toml",
             "crates/merman-cli/assets/completions/merman-cli.bash",
@@ -146,6 +168,7 @@ class NixPackageContractTests(unittest.TestCase):
             "scripts/test_nix_package.py",
             "target/release/merman-cli",
             "tools/upstreams/REPOS.lock.json",
+            "crates/fonttide/coverage/lcov.info",
             "crates/merman/.git",
             "crates/merman/docs/generated/merman-rustdoc/.merman.lock",
             "crates/merman/docs/generated/merman-rustdoc/.merman.transaction/output.json",
@@ -178,12 +201,31 @@ class NixPackageContractTests(unittest.TestCase):
                     included_by_policy("crates/merman-cli/Cargo.toml", entry_type=entry_type)
                 )
         for relative in (
+            "crates/fonttide/coverage",
             "crates/merman/.git",
             "crates/merman/.merman.transaction",
             "distribution/tree-sitter-mermaid/.tree-sitter",
         ):
             with self.subTest(relative=relative):
                 self.assertFalse(included_by_policy(relative, entry_type="directory"))
+        self.assertTrue(
+            included_by_policy("crates/fonttide/src/coverage", entry_type="directory")
+        )
+        self.assertTrue(included_by_policy("crates/fonttide/build.rs"))
+
+    def test_every_workspace_src_rust_file_is_included(self) -> None:
+        dropped = []
+        for member in workspace_members():
+            src_root = ROOT / member / "src"
+            if not src_root.is_dir():
+                continue
+            for path in sorted(src_root.rglob("*.rs")):
+                if path.is_symlink():
+                    continue
+                relative = path.relative_to(ROOT).as_posix()
+                if not included_by_policy(relative):
+                    dropped.append(relative)
+        self.assertEqual(dropped, [])
 
     def test_filtered_source_inventory_stays_bounded(self) -> None:
         files = selected_source_files()
@@ -199,6 +241,7 @@ class NixPackageContractTests(unittest.TestCase):
         self.assertIn("buildNoDefaultFeatures = !profile.cargo.default_features;", text)
         self.assertIn("buildFeatures = profile.cargo.features;", text)
         self.assertIn("source-policy.json", text)
+        self.assertIn("excluded_member_directory_names", text)
         self.assertIn("verify_cli_installation.py", text)
         self.assertIn('type == "regular"', text)
         self.assertNotRegex(text, r"buildFeatures\s*=\s*\[")

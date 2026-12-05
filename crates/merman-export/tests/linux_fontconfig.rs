@@ -349,8 +349,9 @@ fn system_ui_weak_caller_alias_preserves_native_language_order() {
 #[cfg(feature = "png")]
 #[test]
 fn export_reports_the_system_alias_even_when_its_bytes_match_an_explicit_file() {
-    use merman_export::{RasterOptions, svg_raster_plan};
-    use merman_render::{RenderEnvironment, SvgPipeline};
+    use merman_export::{RasterOptions, svg_to_png_with_report};
+    use merman_render::environment::RenderEnvironment;
+    use merman_render::svg::SvgPipeline;
 
     with_catalog(
         &["Cousine-Regular.ttf"],
@@ -372,7 +373,8 @@ fn export_reports_the_system_alias_even_when_its_bytes_match_an_explicit_file() 
                     r#"<svg xmlns="http://www.w3.org/2000/svg" width="160" height="64"><text x="5" y="20" font-family="Cousine">AVA</text>{extra}</svg>"#
                 );
                 let sealed = pipeline.process_resvg_compatible(&svg, &session).unwrap();
-                let fonts = svg_raster_plan(&sealed, &options).unwrap().fonts();
+                let (_, report) = svg_to_png_with_report(&sealed, &options).unwrap();
+                let fonts = report.fonts();
                 assert_eq!(fonts.used_system_fonts(), expected);
                 assert_eq!(fonts.unclassified_face_count(), 0);
                 assert!(!fonts.unresolved_font_request());
