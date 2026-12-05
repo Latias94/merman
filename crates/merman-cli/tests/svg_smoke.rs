@@ -51,6 +51,144 @@ fn cli_renders_svg_from_stdin_to_stdout() {
     );
 }
 
+#[cfg(all(feature = "diagram-flowchart", feature = "layout-dagre"))]
+#[test]
+fn cli_auto_profile_tracks_the_compiled_capability() {
+    let output = Command::new(assert_cmd::cargo_bin!("merman-cli"))
+        .args(["capabilities", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let capabilities: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(capabilities["native_compact"], cfg!(feature = "draw-list"));
+
+    for args in [
+        ["render", "-", "-o", "-", "--svg-profile", "auto"].as_slice(),
+        &["render", "-", "-o", "-", "--fast"],
+        &["mmdc", "-i", "-", "-o", "-", "--fast"],
+    ] {
+        let output = run_with_stdin(args, "flowchart LR\nA[Plan] --> B[Ship]");
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let svg = String::from_utf8(output.stdout).unwrap();
+        assert_eq!(svg.contains("data-points"), !cfg!(feature = "draw-list"));
+        if args[0] == "mmdc" {
+            assert!(svg.contains("background-color: white;"));
+        }
+    }
+}
+
+#[cfg(all(
+    feature = "draw-list",
+    feature = "diagram-flowchart",
+    feature = "layout-shoal"
+))]
+#[test]
+fn fast_prefers_shoal_and_respects_explicit_profile_and_layout() {
+    let source = "flowchart LR\nA --> B & C\nB & C --> D";
+    let render = |source: &str, extra: &[&str]| {
+        let args: Vec<_> = ["render", "-", "-o", "-"]
+            .into_iter()
+            .chain(extra.iter().copied())
+            .collect();
+        let output = run_with_stdin(&args, source);
+        assert!(
+            output.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let fast = render(source, &["--fast"]);
+    let shoal_source = format!("---\nconfig:\n  layout: shoal\n---\n{source}");
+    assert_eq!(fast, render(&shoal_source, &["--svg-profile", "auto"]));
+    #[cfg(feature = "layout-dagre")]
+    {
+        let dagre_source = format!("---\nconfig:\n  layout: dagre\n---\n{source}");
+        let dagre = render(&dagre_source, &["--fast"]);
+        assert_eq!(dagre, render(&dagre_source, &["--svg-profile", "auto"]));
+        assert_ne!(dagre, fast);
+    }
+    assert!(render(source, &["--fast", "--svg-profile", "parity"]).contains("data-points"));
+}
+
+#[cfg(all(
+    feature = "draw-list",
+    feature = "diagram-flowchart",
+    feature = "layout-dagre",
+    feature = "markdown"
+))]
+#[test]
+fn fast_batch_and_cancelled_export_preserve_published_output() {
+    use std::fs;
+
+    let temp = tempfile::tempdir().unwrap();
+    fs::write(
+        temp.path().join("input.md"),
+        "```mermaid\nflowchart LR\nA --> B\n```\n",
+    )
+    .unwrap();
+    let run = |extra: &[&str]| {
+        Command::new(assert_cmd::cargo_bin!("merman-cli"))
+            .current_dir(temp.path())
+            .args(["batch", "input.md", "--output-dir", "out", "--fast"])
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let output = run(&[]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let artifact = temp.path().join("out/input-1.svg");
+    let previous = fs::read_to_string(&artifact).unwrap();
+    assert!(!previous.contains("data-points"));
+    let output = run(&["--operation-timeout-ms", "0"]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert_eq!(fs::read_to_string(artifact).unwrap(), previous);
+}
+
+#[cfg(all(
+    feature = "draw-list",
+    feature = "diagram-flowchart",
+    feature = "layout-dagre",
+    feature = "png"
+))]
+#[test]
+fn failed_opted_in_export_keeps_stdout_and_file_intact() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("diagram.png");
+    std::fs::write(&path, b"previous output").unwrap();
+    for destination in ["-", path.to_str().unwrap()] {
+        let output = run_with_stdin(
+            &[
+                "render",
+                "-",
+                "-f",
+                "png",
+                "-o",
+                destination,
+                "--fast",
+                "--background",
+                "white",
+                "--resource-limit",
+                "max_layout_work_units=1",
+            ],
+            SOURCE,
+        );
+        assert!(!output.status.success());
+        assert!(output.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("max_layout_work_units"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"previous output");
+    }
+}
+
 #[test]
 #[cfg(all(
     feature = "diagram-flowchart",

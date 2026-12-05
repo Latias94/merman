@@ -168,6 +168,13 @@ pub use draw_list::DrawListOptions;
 pub use merman_render::draw_list;
 #[cfg(feature = "ascii")]
 pub use render::AsciiRequest;
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
+pub use render::ExportPreparationStage;
 #[cfg(feature = "native-fonts")]
 pub use render::NativeFontDiagnostics;
 #[cfg(any(feature = "png", feature = "jpeg"))]

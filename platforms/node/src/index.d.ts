@@ -6,7 +6,7 @@ export type MermanResourceProfile =
   | "trusted-native"
   | "unbounded-for-trusted-input";
 
-export type MermanSvgProfile = "parity" | "compact";
+export type MermanSvgProfile = "parity" | "compact" | "auto";
 export type MermanLayoutBackend = "dagre" | "elk" | "cose-bilkent" | "cytoscape" | "shoal" | "grid" | "layered";
 
 export interface MermanBindingOptions {
@@ -40,6 +40,8 @@ export interface MermanBindingOptions {
   layout?: {
     /** Site layout default. Mermaid source configuration can still select the effective backend. */
     backend?: MermanLayoutBackend;
+    /** Prefer Shoal where available, respecting explicit site and source layout settings. */
+    prefer_shoal?: boolean;
     /**
      * Explicit width-fitting adaptation for Kanban and Shoal-backed families
      * (`flowchart`, `agentflow`, `swimlane`, `class`, `state`, `er`, `requirement`,
@@ -70,7 +72,7 @@ export interface MermanBindingOptions {
   background?: string;
   svg?: {
     diagram_id?: string;
-    /** Defaults to parity. Compact requires native-compact support and an admitted diagram. */
+    /** Defaults to parity. Auto supplies compatible defaults and falls back to parity. */
     profile?: MermanSvgProfile;
     /** Outline SVG text for font-independent display. Requires the native outlined-svg capability. */
     outlines?: boolean;
@@ -405,6 +407,8 @@ export interface MermanIconPack {
 
 export interface CreateNodeEngineOptions {
   bindingOptions?: MermanBindingOptions;
+  /** Automatic SVG producer selection with a family-aware preference for Shoal. */
+  preset?: "fast";
   iconPacks?: readonly MermanIconPack[];
   concurrency?: number;
   maxQueue?: number;
@@ -493,6 +497,8 @@ export interface MermanOperationMetadata {
   readonly media_type: string;
   readonly runtime_policy: "deterministic";
   readonly byte_length: number;
+  /** Actual producer of a completed standalone SVG. */
+  readonly svg_profile?: "parity" | "compact";
   readonly native_math_fallback?: NativeMathFallbackObservation;
   readonly theme_outcome?: ThemeOutcome;
   readonly [key: string]: unknown;

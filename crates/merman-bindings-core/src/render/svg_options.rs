@@ -43,6 +43,68 @@ impl SvgOutputProfileOption {
     }
 }
 
+/// Wire selection; the two-value public enum remains an explicit producer choice.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum SvgOutputProfileSelection {
+    #[default]
+    Parity,
+    Compact,
+    Auto,
+}
+
+impl From<SvgOutputProfileOption> for SvgOutputProfileSelection {
+    fn from(profile: SvgOutputProfileOption) -> Self {
+        match profile {
+            SvgOutputProfileOption::Parity => Self::Parity,
+            SvgOutputProfileOption::Compact => Self::Compact,
+        }
+    }
+}
+
+impl SvgOutputProfileSelection {
+    pub(crate) fn from_id(id: &str) -> Result<Self, BindingError> {
+        match id {
+            "parity" => Ok(Self::Parity),
+            "compact" => Ok(Self::Compact),
+            "auto" => Ok(Self::Auto),
+            _ => Err(BindingError::invalid_options_json(format!(
+                "unknown svg.profile `{id}`"
+            ))),
+        }
+    }
+
+    const fn id(self) -> &'static str {
+        match self {
+            Self::Parity => "parity",
+            Self::Compact => "compact",
+            Self::Auto => "auto",
+        }
+    }
+
+    pub(crate) fn resolve(
+        self,
+        artifact: &ValidatedArtifactContract,
+    ) -> Result<Self, BindingError> {
+        match self {
+            Self::Compact => {
+                SvgOutputProfileOption::Compact.resolve(artifact)?;
+                Ok(self)
+            }
+            Self::Auto if !artifact.supports_native_compact_svg() => Ok(Self::Parity),
+            _ => Ok(self),
+        }
+    }
+
+    pub(super) fn apply(self, request: merman::SvgRequest) -> merman::SvgRequest {
+        match self {
+            Self::Auto => request.with_auto_output_profile(),
+            Self::Parity => request.with_output_profile(SvgOutputProfile::MermaidV12Parity),
+            Self::Compact => request.with_output_profile(SvgOutputProfile::NativeCompact),
+        }
+    }
+}
+
 /// A request-local site layout default, also accepted as `layout.backend` in Options JSON v4.
 /// Mermaid source configuration can still select the effective backend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -170,7 +232,10 @@ impl DirectSvgRequest<'_> {
         }
     }
 
-    pub(crate) fn validate_options_budget(self) -> Result<(), BindingError> {
+    pub(crate) fn validate_options_budget(
+        self,
+        profile: Option<SvgOutputProfileSelection>,
+    ) -> Result<(), BindingError> {
         // The only unbounded field is diagram_id. A JSON byte can expand to at most six bytes.
         let id_bytes = self.diagram_id.map_or(0, str::len);
         if id_bytes.saturating_mul(6).saturating_add(128) <= crate::BINDING_OPTIONS_JSON_MAX_BYTES {
@@ -190,11 +255,8 @@ impl DirectSvgRequest<'_> {
                 len = len.saturating_add(escaped_len);
             }
         }
-        if let Some(profile) = self.output_profile {
-            let id = match profile {
-                SvgOutputProfileOption::Parity => "parity",
-                SvgOutputProfileOption::Compact => "compact",
-            };
+        if let Some(profile) = profile {
+            let id = profile.id();
             len = len.saturating_add(
                 usize::from(self.diagram_id.is_some()) + r#""profile":"""#.len() + id.len(),
             );
@@ -212,7 +274,7 @@ pub(crate) struct SvgOverrides {
     // The outer option records presence. JSON null clears an inherited value.
     pub(crate) diagram_id: Option<Option<String>>,
     pub(crate) layout: Option<Option<LayoutBackendOption>>,
-    pub(crate) profile: Option<SvgOutputProfileOption>,
+    pub(crate) profile: Option<SvgOutputProfileSelection>,
 }
 
 impl SvgOverrides {
@@ -238,5 +300,5 @@ impl SvgOverrides {
 pub(crate) struct ValidatedSvgOverrides {
     pub(super) diagram_id: Option<Option<String>>,
     pub(super) layout: Option<Option<LayoutBackendOption>>,
-    pub(super) output_profile: Option<SvgOutputProfile>,
+    pub(super) output_profile: Option<SvgOutputProfileSelection>,
 }

@@ -152,7 +152,7 @@ fn mindmap_requires_math(model: &diagrams::mindmap::MindmapDiagramRenderModel) -
         .any(crate::math::contains_delimited_math)
 }
 
-fn parsed_render_requires_math(parsed: &PresentationDiagram) -> bool {
+pub(super) fn parsed_render_requires_math(parsed: &PresentationDiagram) -> bool {
     match parsed.model() {
         #[cfg(feature = "diagram-usecase")]
         RenderSemanticModel::Usecase(model) => {
@@ -475,13 +475,27 @@ pub(super) fn plan_render_request(
     options: Option<&LayoutOptions>,
     session: &RenderSession,
 ) -> Result<(RenderCapabilityPlan, LayoutAdaptation)> {
+    plan_render_request_with_config(
+        parsed,
+        options,
+        session,
+        &parsed.metadata().effective_config,
+    )
+}
+
+pub(super) fn plan_render_request_with_config(
+    parsed: &PresentationDiagram,
+    options: Option<&LayoutOptions>,
+    session: &RenderSession,
+    config: &merman_model::presentation::PresentationConfig,
+) -> Result<(RenderCapabilityPlan, LayoutAdaptation)> {
     session.checkpoint(OperationPhase::Layout)?;
     let meta = parsed.metadata();
     let family_id = validate_paired_render_model(parsed)?;
     session
         .work_meter()
         .preflight_parsed_render(parsed, OperationPhase::Layout)?;
-    let backend = layout_backend::resolve(family_id, &meta.diagram_type, &meta.effective_config)?;
+    let backend = layout_backend::resolve(family_id, &meta.diagram_type, config)?;
     let adaptation = if let Some(options) =
         options.filter(|options| options.adaptation != LayoutAdaptation::None)
     {

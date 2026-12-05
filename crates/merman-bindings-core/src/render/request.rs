@@ -23,7 +23,7 @@ use merman::svg::{
 use merman::{OperationControl, RenderOutput, RenderRequest, Renderer, SvgEnvironment, SvgRequest};
 use std::sync::OnceLock;
 
-use super::svg_options::ValidatedSvgOverrides;
+use super::svg_options::{SvgOutputProfileSelection, ValidatedSvgOverrides};
 
 #[derive(Clone)]
 pub(super) struct RenderRequestPlan {
@@ -71,7 +71,8 @@ pub(super) struct RenderOperationConfig {
     layout_backend: Option<LayoutBackendOption>,
     layout: LayoutOptions,
     svg: merman::svg::SvgRenderOptions,
-    output_profile: SvgOutputProfile,
+    output_profile: SvgOutputProfileSelection,
+    prefer_shoal_layout: bool,
     pipeline: SvgPipeline,
     #[cfg(feature = "draw-list")]
     expand_draw_list_markers: bool,
@@ -197,7 +198,7 @@ impl RenderRequestPlan {
                 backend = layout;
             }
             if let Some(profile) = overlay.output_profile {
-                request.output_profile = profile;
+                request = profile.apply(request);
             }
         }
         let renderer = match input {
@@ -249,6 +250,7 @@ impl RenderRequestPlan {
         };
         let output = svg.ok_or_else(no_diagram_error)?;
         let layout_adaptation = output.layout_adaptation();
+        let output_profile = output.output_profile();
         let fallback_count = output.native_math_fallback_count();
         let theme_outcome =
             serde_json::to_value(output.theme_outcome()).map_err(internal_json_error)?;
@@ -262,6 +264,7 @@ impl RenderRequestPlan {
             Some(theme_outcome),
         )
         .with_layout_adaptation(layout_adaptation)
+        .with_svg_profile(output_profile)
         .with_native_math_fallback(self.native_math_fallback_policy(), fallback_count);
         #[cfg(feature = "layout-shoal")]
         let output = output.with_shoal_layout_frame(shoal_layout_frame);
@@ -723,6 +726,13 @@ impl RenderOperationConfig {
             .and_then(|svg| svg.profile)
             .unwrap_or_default()
             .resolve(artifact)?;
+        let prefer_shoal_layout = layout_backend.is_none()
+            && options
+                .layout
+                .as_ref()
+                .and_then(|layout| layout.prefer_shoal)
+                == Some(true)
+            && LayoutBackendOption::Shoal.is_available(artifact);
 
         let mut layout = LayoutOptions::headless_svg_defaults();
         if let Some(layout_json) = options.layout.as_ref() {
@@ -898,6 +908,7 @@ impl RenderOperationConfig {
             layout,
             svg: svg_options,
             output_profile,
+            prefer_shoal_layout,
             pipeline,
             #[cfg(feature = "draw-list")]
             expand_draw_list_markers: options.expand_draw_list_markers(),
@@ -948,14 +959,18 @@ impl RenderOperationConfig {
         if let Some(site_config) = self.site_config {
             engine = engine.with_site_config(SourcePresentationConfig::from_config(site_config));
         }
-        let mut svg = SvgRequest {
+        let svg = SvgRequest {
             environment,
             layout: self.layout,
             options: self.svg,
             debug: Default::default(),
             pipeline: Some(self.pipeline),
-            output_profile: self.output_profile,
+            output_profile: SvgOutputProfile::default(),
         };
+        let mut svg = self.output_profile.apply(svg);
+        if self.prefer_shoal_layout {
+            svg = svg.with_preferred_shoal_layout();
+        }
         if let Some(theme) = self.theme {
             svg = svg.with_native_theme(theme);
         }

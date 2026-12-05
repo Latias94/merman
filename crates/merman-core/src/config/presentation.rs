@@ -498,6 +498,70 @@ pub(crate) fn presentation_config_error(error: PresentationConfigError) -> crate
     .into()
 }
 
+/// Projects unowned render defaults onto frozen configuration while preserving its authorship.
+/// Theme changes replay authored variables against the newly selected theme program.
+#[doc(hidden)]
+pub fn project_presentation_defaults(
+    frozen: &PresentationConfig,
+    diagram_type: &str,
+    defaults: &[(&str, Value)],
+    control: &OperationControl,
+) -> crate::Result<PresentationConfig> {
+    let mut config = SourcePresentationConfig::from_frozen_controlled(frozen.clone(), control)?;
+    for (path, value) in defaults {
+        control.checkpoint()?;
+        let scoped = if matches!(*path, "theme" | "look" | "layout") {
+            crate::family::config_namespace_for_diagram_type(diagram_type)
+                .map(|section| format!("{section}.{path}"))
+        } else {
+            None
+        };
+        if frozen.explicit_config_owns_path(path)
+            || scoped
+                .as_deref()
+                .is_some_and(|path| frozen.explicit_config_owns_path(path))
+        {
+            continue;
+        }
+        if *path == "theme" && config.get(path) != Some(value) {
+            let mut variables = MermaidConfig::empty_object();
+            for path in frozen
+                .explicit_config_paths()
+                .filter(|path| *path == "themeVariables" || path.starts_with("themeVariables."))
+            {
+                control.checkpoint()?;
+                if let Some(value) = frozen.as_config().get_dotted_path(path) {
+                    variables.set_value(
+                        path,
+                        crate::json_value::clone_value_nonrecursive_with_control(value, control)?,
+                    );
+                }
+            }
+            config.set_computed_value(
+                "themeVariables",
+                variables
+                    .get("themeVariables")
+                    .map(clone_value_nonrecursive)
+                    .unwrap_or_else(|| serde_json::json!({})),
+            );
+            let selected = crate::MermaidThemeId::parse(value.as_str().unwrap_or("default"))
+                .unwrap_or_default();
+            config =
+                crate::theme::materialize_selected_theme_controlled(config, selected, control)??;
+        } else {
+            config.set_computed_value(path, clone_value_nonrecursive(value));
+        }
+        if let Some(scoped) = scoped
+            && frozen.as_config().get_dotted_path(&scoped).is_some()
+        {
+            config.set_computed_value(&scoped, clone_value_nonrecursive(value));
+        }
+    }
+    config
+        .into_presentation_config_controlled(&source_config_construction_policy(), control)?
+        .map_err(presentation_config_error)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

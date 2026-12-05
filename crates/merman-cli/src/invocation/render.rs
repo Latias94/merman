@@ -446,6 +446,9 @@ pub(super) fn normalize_mmdc(
         parse: resolve_parse_options(parse, Some(theme.as_str().to_owned()), runtime_policy),
         theme: NativeThemeCliArgs::default(),
         render: ResolvedRenderOptions {
+            svg_profile: args.profile.selection(),
+            fast: args.profile.fast,
+            explicit_svg_pipeline: args.svg_pipeline.is_some(),
             native_math_fallback: args
                 .native_math_fallback
                 .map(Into::into)
@@ -982,6 +985,10 @@ fn resolve_native_common(
 ) -> Result<ResolvedRenderCommon, CliError> {
     let crate::cli::GraphicalRenderCliArgs {
         #[cfg(feature = "svg")]
+        profile,
+        #[cfg(feature = "svg")]
+        svg_pipeline,
+        #[cfg(feature = "svg")]
         css_file,
         #[cfg(feature = "svg")]
         native_math_fallback,
@@ -1019,6 +1026,9 @@ fn resolve_native_common(
         theme,
         #[cfg(feature = "svg")]
         render: ResolvedRenderOptions {
+            svg_profile: profile.selection(),
+            fast: profile.fast,
+            explicit_svg_pipeline: svg_pipeline.is_some(),
             native_math_fallback: native_math_fallback.map(Into::into).unwrap_or_default(),
             ..resolve_render_options(
                 render,
@@ -1069,6 +1079,9 @@ pub(super) fn resolve_render_options(
     #[cfg(feature = "native-fonts")] font_context: ResolvedFontContext,
 ) -> ResolvedRenderOptions {
     ResolvedRenderOptions {
+        svg_profile: Default::default(),
+        fast: false,
+        explicit_svg_pipeline: false,
         native_math_fallback: merman::svg::NativeMathFallbackPolicy::Strict,
         #[cfg(feature = "draw-list")]
         layout_backend: None,
@@ -1475,7 +1488,9 @@ fn validate_graphical_output_options(
             ));
         }
         #[cfg(feature = "svg")]
-        if options.render.math_renderer.is_some()
+        if options.profile.svg_profile.is_some()
+            || options.profile.fast
+            || options.render.math_renderer.is_some()
             || options.native_math_fallback.is_some()
             || options.render.container_width.is_some()
             || options.render.container_height.is_some()

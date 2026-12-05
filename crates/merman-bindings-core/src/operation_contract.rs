@@ -140,6 +140,7 @@ const TOP_LEVEL_FIELDS: &[BindingJsonFieldContract] = &[
     field("media_type", "string", true, None, true),
     field("runtime_policy", "string", true, None, true),
     field("byte_length", "unsigned-integer", true, Some(64), false),
+    field("svg_profile", "string", false, None, false),
     field("output_plan", "object", false, None, true),
     field("layout_adaptation", "object", false, None, true),
     field("theme_outcome", "object", false, None, true),

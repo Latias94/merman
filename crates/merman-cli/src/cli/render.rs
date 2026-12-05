@@ -511,6 +511,10 @@ pub(crate) struct GraphicalRenderCliArgs {
     pub(crate) svg_pipeline: Option<SvgPipelineKind>,
 
     #[cfg(feature = "svg")]
+    #[command(flatten)]
+    pub(crate) profile: SvgProfileCliArgs,
+
+    #[cfg(feature = "svg")]
     /// Use strict (default) to reject unavailable math, source-text to show its source, or drop to omit it.
     #[arg(
         long,
@@ -1046,6 +1050,38 @@ pub(crate) enum MathRendererKind {
     None,
     #[cfg(feature = "math")]
     Ratex,
+}
+
+#[cfg(feature = "svg")]
+#[derive(Debug, Clone, Default, ClapArgs)]
+pub(crate) struct SvgProfileCliArgs {
+    /// SVG producer and native export preference. Auto supplies compatible defaults.
+    #[arg(long, value_enum, help_heading = "Merman renderer controls")]
+    pub(crate) svg_profile: Option<SvgProfileKind>,
+
+    /// Prefer the auto SVG profile and Shoal layout when available.
+    #[arg(long, help_heading = "Merman renderer controls")]
+    pub(crate) fast: bool,
+}
+
+#[cfg(feature = "svg")]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, ValueEnum)]
+pub(crate) enum SvgProfileKind {
+    #[default]
+    Parity,
+    Compact,
+    Auto,
+}
+
+#[cfg(feature = "svg")]
+impl SvgProfileCliArgs {
+    pub(crate) fn selection(&self) -> SvgProfileKind {
+        self.svg_profile.unwrap_or(if self.fast {
+            SvgProfileKind::Auto
+        } else {
+            SvgProfileKind::Parity
+        })
+    }
 }
 
 #[cfg(feature = "svg")]

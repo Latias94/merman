@@ -33,6 +33,7 @@ use super::target_admission::{
 /// Successful SVG output and the evidence for the operation that produced it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SvgOutput {
+    output_profile: merman_render::svg::SvgOutputProfile,
     native_math_fallback_count: usize,
     layout_adaptation: Option<merman_render::LayoutAdaptationObservation>,
     shoal_layout_frame: Option<Arc<merman_render::ShoalLayoutFrame>>,
@@ -643,6 +644,11 @@ impl RenderedDocument {
 }
 
 impl SvgOutput {
+    /// Identifies which producer successfully rendered this standalone SVG.
+    pub const fn output_profile(&self) -> merman_render::svg::SvgOutputProfile {
+        self.output_profile
+    }
+
     /// Number of emitted math occurrences handled by native fallback.
     pub const fn native_math_fallback_count(&self) -> usize {
         self.native_math_fallback_count
@@ -890,6 +896,7 @@ where
 #[allow(clippy::too_many_arguments)]
 pub(super) fn finish_standalone_svg_target(
     svg: merman_render::svg::StandaloneSvgArtifact,
+    output_profile: merman_render::svg::SvgOutputProfile,
     family: merman_render::family::FamilyRenderReport,
     required_capabilities: Vec<merman_render::RenderCapability>,
     control: &merman_model::OperationControl,
@@ -907,6 +914,7 @@ pub(super) fn finish_standalone_svg_target(
     crate::operation_runner::checkpoint(control, merman_model::OperationPhase::Postprocess)?;
     enforce_portability_requirement(&evidence, &admission)?;
     Ok(SvgOutput {
+        output_profile,
         native_math_fallback_count: svg.native_math_fallback_count(),
         layout_adaptation,
         shoal_layout_frame,
@@ -915,6 +923,49 @@ pub(super) fn finish_standalone_svg_target(
         evidence,
         admission,
     })
+}
+
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
+/// The retained input and frozen backend plans of one terminal export.
+///
+/// A host may pause or reject the operation at either stage before further allocations.
+/// The borrowed document or paint scene metadata is valid only during the callback.
+#[non_exhaustive]
+pub enum ExportPreparationStage<'a> {
+    /// Before constructing a backend tree from a sealed SVG.
+    SealedSvg(&'a RenderedDocument),
+    /// Before constructing a backend tree from resolved paint.
+    DirectPaint {
+        /// Estimated retained storage of the scene, including its borrowed paint data.
+        scene_bytes: u64,
+        title: Option<&'a str>,
+        description: Option<&'a str>,
+    },
+    /// Before encoding raster pixels, using the actual raster and embedded-image plan.
+    #[cfg(any(feature = "png", feature = "jpeg"))]
+    Raster(merman_export::RasterExportReport),
+    /// Before encoding a PDF, using the actual filter and embedded-image plan.
+    #[cfg(feature = "pdf")]
+    Pdf(merman_export::PdfExportReport),
+    /// Before serializing the resolved, outlined SVG tree.
+    #[cfg(feature = "outlined-svg")]
+    OutlinedSvg(merman_export::OutlinedSvgExportReport),
+}
+
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
+pub(super) struct ExportAdmission<'a, E> {
+    pub(super) max_output_bytes: Option<u64>,
+    pub(super) visit: &'a mut (dyn FnMut(ExportPreparationStage<'_>) -> Result<(), E> + Send),
 }
 
 #[cfg(any(
@@ -941,8 +992,8 @@ pub(super) enum EncodedTarget<'a> {
     feature = "outlined-svg"
 ))]
 impl EncodedTarget<'_> {
-    pub(super) fn configure(&self, request: &mut super::SvgRequest) {
-        let (paint, default, capture_frame) = match self {
+    fn backdrop(&self) -> (Option<&str>, Option<merman_export::ExportRgbaColor>, bool) {
+        match self {
             #[cfg(feature = "png")]
             Self::Png(options) => (options.matte.as_deref(), None, false),
             #[cfg(feature = "jpeg")]
@@ -955,36 +1006,61 @@ impl EncodedTarget<'_> {
             Self::Pdf(options) => (options.page_paint.as_deref(), None, false),
             #[cfg(feature = "outlined-svg")]
             Self::OutlinedSvg(options) => (options.matte.as_deref(), None, true),
-        };
+        }
+    }
+
+    pub(super) fn configure(&self, request: &mut super::SvgRequest) {
+        let (paint, default, capture_frame) = self.backdrop();
         if !capture_frame {
             request.layout = request.layout.clone().with_shoal_frame_capture(false);
         }
         request.environment.set_export_backdrop(paint, default);
     }
 
-    pub(super) fn export(
+    pub(super) fn export<E: From<RenderError> + Send>(
         self,
         document: &RenderedDocument,
         control: OperationControl,
-    ) -> Result<super::RenderOutput, RenderError> {
-        match self {
+        admission: &mut ExportAdmission<'_, E>,
+    ) -> Result<super::RenderOutput, E> {
+        (admission.visit)(ExportPreparationStage::SealedSvg(document))?;
+        merman_export::run_on_export_stack_result(&control, |control| match self {
             #[cfg(feature = "png")]
-            Self::Png(options) => document
-                .export_png(options, control)
-                .map(|output| super::RenderOutput::Png(Some(output))),
+            Self::Png(options) => {
+                let export = document
+                    .prepare_png_export(options, control.clone())?
+                    .with_encoded_output_limit(admission.max_output_bytes);
+                (admission.visit)(ExportPreparationStage::Raster(export.export_report()))?;
+                Ok(super::RenderOutput::Png(Some(export.encode()?)))
+            }
             #[cfg(feature = "jpeg")]
-            Self::Jpeg(options) => document
-                .export_jpeg(options, control)
-                .map(|output| super::RenderOutput::Jpeg(Some(output))),
+            Self::Jpeg(options) => {
+                let export = document
+                    .prepare_jpeg_export(options, control.clone())?
+                    .with_encoded_output_limit(admission.max_output_bytes);
+                (admission.visit)(ExportPreparationStage::Raster(export.export_report()))?;
+                Ok(super::RenderOutput::Jpeg(Some(export.encode()?)))
+            }
             #[cfg(feature = "pdf")]
-            Self::Pdf(options) => document
-                .export_pdf(options, control)
-                .map(|output| super::RenderOutput::Pdf(Some(output))),
+            Self::Pdf(options) => {
+                let export = document
+                    .prepare_pdf_export(options, control.clone())?
+                    .with_encoded_output_limit(admission.max_output_bytes);
+                (admission.visit)(ExportPreparationStage::Pdf(export.export_report()))?;
+                Ok(super::RenderOutput::Pdf(Some(export.encode()?)))
+            }
             #[cfg(feature = "outlined-svg")]
-            Self::OutlinedSvg(options) => document
-                .export_outlined_svg(options, control)
-                .map(|output| super::RenderOutput::OutlinedSvg(Some(output))),
-        }
+            Self::OutlinedSvg(options) => {
+                let export = document.prepare_outlined_svg_export_with_output_limit(
+                    options,
+                    admission.max_output_bytes,
+                    control.clone(),
+                )?;
+                (admission.visit)(ExportPreparationStage::OutlinedSvg(export.export_report()))?;
+                Ok(super::RenderOutput::OutlinedSvg(Some(export.encode()?)))
+            }
+        })
+        .map_err(map_export_error)?
     }
 }
 
@@ -1028,20 +1104,23 @@ mod compact {
         OutlinedSvg(String, merman_export::OutlinedSvgExportReport),
     }
 
-    pub(in crate::render) struct CompletedPaint(
-        CompactExportCompletion<Result<EncodedPaint, RenderError>>,
+    pub(in crate::render) struct CompletedPaint<E>(
+        CompactExportCompletion<Result<EncodedPaint, E>>,
     );
 
     impl EncodedTarget<'_> {
-        pub(in crate::render) fn try_direct(
+        pub(in crate::render) fn try_direct<E: From<RenderError> + Send>(
             &self,
             artifact: &FamilyRenderArtifact<'_>,
             request: &SvgRequest,
             control: &OperationControl,
             matte: Option<Color>,
-        ) -> Result<Option<CompletedPaint>, RenderError> {
+            admission: &mut ExportAdmission<'_, E>,
+        ) -> Result<Option<CompletedPaint<E>>, RenderError> {
             // Explicit pipelines retain their generation, publication and postprocessor semantics.
-            if request.pipeline.is_some() || request.debug.flowchart_edge_trace.is_some() {
+            if (request.pipeline.is_some() && !request.environment.export_pipeline_is_default)
+                || request.debug.flowchart_edge_trace.is_some()
+            {
                 return Ok(None);
             }
             Ok(artifact
@@ -1049,47 +1128,83 @@ mod compact {
                     &request.options,
                     &request.debug,
                     |scene, layers, root_id, session| {
-                        let Some(canvas) =
-                            scene.viewport.canvas.filter(|canvas| canvas.alpha == 1.0)
-                        else {
-                            return Ok(None);
+                        let canvas = match scene.viewport.canvas {
+                            Some(canvas) if canvas.alpha == 1.0 => Some(fill(canvas)),
+                            // The encoder paints an explicit opaque matte behind an unpainted scene.
+                            None if self.has_opaque_matte() => None,
+                            _ => return Ok(None),
                         };
                         if layers.paths.iter().any(|row| !row.is_empty()) {
                             return Ok(None);
                         }
-                        let mut groups = Vec::new();
+                        let mut groups = Vec::with_capacity(scene.groups.len());
+                        let mut scene_bytes = std::mem::size_of_val(scene.groups) as u64;
+                        scene_bytes =
+                            scene_bytes.saturating_add(std::mem::size_of_val(scene.markers) as u64);
+                        for marker in scene.markers {
+                            scene_bytes = scene_bytes
+                                .saturating_add(std::mem::size_of_val(marker.commands) as u64);
+                            scene_bytes = scene_bytes
+                                .saturating_add(std::mem::size_of_val(marker.extra_parts) as u64);
+                            for part in marker.extra_parts {
+                                scene_bytes = scene_bytes
+                                    .saturating_add(std::mem::size_of_val(part.commands) as u64);
+                            }
+                        }
                         let mut has_text = false;
                         let meter = session.work_meter();
                         for group in scene.groups {
                             meter.charge_emit_work(1)?;
+                            scene_bytes = scene_bytes
+                                .saturating_add(std::mem::size_of_val(group.items) as u64);
                             for item in group.items {
-                                let work = match item {
-                                    SceneItem::WindowedPath { .. }
-                                    | SceneItem::TextWithFontStack { .. } => return Ok(None),
-                                    SceneItem::Text(text) => {
-                                        if requires_svg_text_normalization(text.text) {
-                                            return Ok(None);
-                                        }
-                                        has_text |= !text.text.is_empty();
-                                        text.text.len().div_ceil(64)
-                                    }
-                                    SceneItem::TextRuns(text) => {
-                                        for run in text.runs {
-                                            meter.charge_emit_work(
-                                                1 + run.text.len().div_ceil(64),
-                                            )?;
-                                            if requires_svg_text_normalization(run.text) {
+                                let work =
+                                    match item {
+                                        SceneItem::WindowedPath { .. }
+                                        | SceneItem::TextWithFontStack { .. } => return Ok(None),
+                                        SceneItem::Text(text) => {
+                                            if requires_svg_text_normalization(text.text) {
                                                 return Ok(None);
                                             }
-                                            has_text |= !run.text.is_empty();
+                                            has_text |= !text.text.is_empty();
+                                            scene_bytes =
+                                                scene_bytes.saturating_add(text.text.len() as u64);
+                                            text.text.len().div_ceil(64)
                                         }
-                                        0
-                                    }
-                                    SceneItem::Path(path)
-                                    | SceneItem::ViewportPath { path, .. } => path.commands.len(),
-                                    SceneItem::Polygon(polygon) => polygon.points.len(),
-                                    _ => 0,
-                                };
+                                        SceneItem::TextRuns(text) => {
+                                            scene_bytes =
+                                                scene_bytes
+                                                    .saturating_add(
+                                                        std::mem::size_of_val(text.runs) as u64,
+                                                    );
+                                            for run in text.runs {
+                                                meter.charge_emit_work(
+                                                    1 + run.text.len().div_ceil(64),
+                                                )?;
+                                                if requires_svg_text_normalization(run.text) {
+                                                    return Ok(None);
+                                                }
+                                                has_text |= !run.text.is_empty();
+                                                scene_bytes = scene_bytes
+                                                    .saturating_add(run.text.len() as u64);
+                                            }
+                                            0
+                                        }
+                                        SceneItem::Path(path)
+                                        | SceneItem::ViewportPath { path, .. } => {
+                                            scene_bytes = scene_bytes.saturating_add(
+                                                std::mem::size_of_val(path.commands) as u64,
+                                            );
+                                            path.commands.len()
+                                        }
+                                        SceneItem::Polygon(polygon) => {
+                                            scene_bytes = scene_bytes.saturating_add(
+                                                std::mem::size_of_val(polygon.points) as u64,
+                                            );
+                                            polygon.points.len()
+                                        }
+                                        _ => 0,
+                                    };
                                 meter.charge_emit_work(1 + work)?;
                             }
                             groups.push(PaintGroup {
@@ -1101,60 +1216,80 @@ mod compact {
                         let viewport = scene.viewport;
                         let metadata = scene.metadata;
                         let markers = scene.markers;
-                        let result = run_export_pipeline_on_stack(control, |control| {
-                            let size = usvg::Size::from_wh(
-                                scalar(viewport.width),
-                                scalar(viewport.height),
-                            )
-                            .ok_or_else(invalid_geometry)?;
-                            let view_box = rect(viewport.view_box)
-                                .ok()
-                                .and_then(|rect| rect.to_non_zero_rect())
-                                .ok_or_else(invalid_geometry)?;
-                            let policy = session.resource_policy();
-                            let mut limits = native::Limits::default();
-                            limits.max_elements = limits
-                                .max_elements
-                                .min(
-                                    policy
-                                        .value(ResourceLimitId::MaxSvgElements)
-                                        .unwrap_or(usize::MAX),
+                        scene_bytes = scene_bytes
+                            .saturating_add(std::mem::size_of_val(groups.as_slice()) as u64);
+                        // A host rejection terminates this export with the original error.
+                        if let Err(error) = (admission.visit)(ExportPreparationStage::DirectPaint {
+                            scene_bytes,
+                            title: metadata.title,
+                            description: metadata.description,
+                        }) {
+                            return Ok(Some(Err(error)));
+                        }
+                        let result =
+                            merman_export::run_on_export_stack_result(control, |control| {
+                                let size = usvg::Size::from_wh(
+                                    scalar(viewport.width),
+                                    scalar(viewport.height),
                                 )
-                                .min(
-                                    policy
-                                        .value(ResourceLimitId::SvgBackendTreeNodes)
-                                        .unwrap_or(usize::MAX),
-                                );
-                            let input = merman_export::DirectPaintScene {
-                                viewport: native::Viewport {
-                                    size,
-                                    view_box,
-                                    canvas: Some(fill(canvas)),
-                                },
-                                root_id: Some(root_id),
-                                title: metadata.title,
-                                description: metadata.description,
-                                has_text,
-                                font_catalog: session.font_catalog(),
-                                font_source_policy: session.font_source_policy(),
-                                limits,
-                            };
-                            self.encode_direct(
-                                &input,
-                                &groups,
-                                markers,
-                                &request.environment,
-                                control,
-                                matte,
-                            )
-                        });
-                        Ok(Some(result))
+                                .ok_or_else(invalid_geometry)?;
+                                let view_box = rect(viewport.view_box)
+                                    .ok()
+                                    .and_then(|rect| rect.to_non_zero_rect())
+                                    .ok_or_else(invalid_geometry)?;
+                                let policy = session.resource_policy();
+                                let mut limits = native::Limits::default();
+                                limits.max_elements = limits
+                                    .max_elements
+                                    .min(
+                                        policy
+                                            .value(ResourceLimitId::MaxSvgElements)
+                                            .unwrap_or(usize::MAX),
+                                    )
+                                    .min(
+                                        policy
+                                            .value(ResourceLimitId::SvgBackendTreeNodes)
+                                            .unwrap_or(usize::MAX),
+                                    );
+                                let input = merman_export::DirectPaintScene {
+                                    viewport: native::Viewport {
+                                        size,
+                                        view_box,
+                                        canvas,
+                                    },
+                                    root_id: Some(root_id),
+                                    title: metadata.title,
+                                    description: metadata.description,
+                                    has_text,
+                                    font_catalog: session.font_catalog(),
+                                    font_source_policy: session.font_source_policy(),
+                                    limits,
+                                };
+                                self.encode_direct(
+                                    &input,
+                                    &groups,
+                                    markers,
+                                    &request.environment,
+                                    control.clone(),
+                                    matte,
+                                    admission,
+                                )
+                            })
+                            .map_err(map_export_error);
+                        Ok(Some(result.map_err(E::from).and_then(|result| result)))
                     },
                 )?
                 .map(CompletedPaint))
         }
 
-        fn encode_direct(
+        fn has_opaque_matte(&self) -> bool {
+            let (paint, _, _) = self.backdrop();
+            paint
+                .and_then(merman_export::ExportRgbaColor::parse)
+                .is_some_and(merman_export::ExportRgbaColor::is_opaque)
+        }
+
+        fn encode_direct<E: From<RenderError> + Send>(
             &self,
             input: &merman_export::DirectPaintScene<'_>,
             groups: &[PaintGroup<'_>],
@@ -1162,7 +1297,8 @@ mod compact {
             environment: &SvgEnvironment,
             control: OperationControl,
             matte: Option<Color>,
-        ) -> Result<EncodedPaint, RenderError> {
+            admission: &mut ExportAdmission<'_, E>,
+        ) -> Result<EncodedPaint, E> {
             #[cfg(feature = "native-fonts")]
             environment.check_native_fonts()?;
             let _ = environment;
@@ -1180,10 +1316,16 @@ mod compact {
                     if options.matte.is_none() {
                         options.matte = matte.map(|color| color.to_string());
                     }
-                    let (bytes, report) = merman_export::prepare_direct_raster_controlled(
+                    let export = merman_export::prepare_direct_raster_controlled(
                         input, &options, control, paint,
-                    )?
-                    .encode_png_with_report()?;
+                    )
+                    .map_err(map_export_error)?
+                    .with_encoded_output_limit(admission.max_output_bytes);
+                    (admission.visit)(ExportPreparationStage::Raster(
+                        export.report_for_output(merman_export::RasterOutputKind::Png),
+                    ))?;
+                    let (bytes, report) =
+                        export.encode_png_with_report().map_err(map_export_error)?;
                     EncodedPaint::Png(bytes, report)
                 }
                 #[cfg(feature = "jpeg")]
@@ -1198,10 +1340,16 @@ mod compact {
                             color.composite(Color::rgb(255, 255, 255), 1.0).to_string()
                         });
                     }
-                    let (bytes, report) = merman_export::prepare_direct_raster_controlled(
+                    let export = merman_export::prepare_direct_raster_controlled(
                         input, &options, control, paint,
-                    )?
-                    .encode_jpeg_with_report()?;
+                    )
+                    .map_err(map_export_error)?
+                    .with_encoded_output_limit(admission.max_output_bytes);
+                    (admission.visit)(ExportPreparationStage::Raster(
+                        export.report_for_output(merman_export::RasterOutputKind::Jpeg),
+                    ))?;
+                    let (bytes, report) =
+                        export.encode_jpeg_with_report().map_err(map_export_error)?;
                     EncodedPaint::Jpeg(bytes, report)
                 }
                 #[cfg(feature = "pdf")]
@@ -1214,10 +1362,13 @@ mod compact {
                     if options.page_paint.is_none() {
                         options.page_paint = matte.map(|color| color.to_string());
                     }
-                    let (bytes, report) = merman_export::prepare_direct_pdf_controlled(
+                    let export = merman_export::prepare_direct_pdf_controlled(
                         input, &options, control, paint,
-                    )?
-                    .encode_with_report()?;
+                    )
+                    .map_err(map_export_error)?
+                    .with_encoded_output_limit(admission.max_output_bytes);
+                    (admission.visit)(ExportPreparationStage::Pdf(export.report()))?;
+                    let (bytes, report) = export.encode_with_report().map_err(map_export_error)?;
                     EncodedPaint::Pdf(bytes, report)
                 }
                 #[cfg(feature = "outlined-svg")]
@@ -1234,10 +1385,16 @@ mod compact {
                         .resource_policy()
                         .value(ResourceLimitId::MaxSvgBytes)
                         .map(|limit| limit as u64);
-                    let (svg, report) = merman_export::prepare_direct_outlined_svg_controlled(
+                    let max_bytes = max_bytes
+                        .into_iter()
+                        .chain(admission.max_output_bytes)
+                        .min();
+                    let export = merman_export::prepare_direct_outlined_svg_controlled(
                         input, &options, max_bytes, control, paint,
-                    )?
-                    .encode_with_report()?;
+                    )
+                    .map_err(map_export_error)?;
+                    (admission.visit)(ExportPreparationStage::OutlinedSvg(export.report()))?;
+                    let (svg, report) = export.encode_with_report().map_err(map_export_error)?;
                     EncodedPaint::OutlinedSvg(svg, report)
                 }
             };
@@ -1245,12 +1402,12 @@ mod compact {
         }
     }
 
-    impl CompletedPaint {
+    impl<E: From<RenderError>> CompletedPaint<E> {
         pub(in crate::render) fn finish(
             self,
             environment: &SvgEnvironment,
             theme_outcome: ThemeOutcome,
-        ) -> Result<RenderOutput, RenderError> {
+        ) -> Result<RenderOutput, E> {
             let layout_adaptation = self.0.layout_adaptation();
             #[cfg(all(feature = "outlined-svg", feature = "layout-shoal"))]
             let shoal_layout_frame = self.0.shoal_layout_frame();
@@ -1270,7 +1427,8 @@ mod compact {
                 #[cfg(feature = "png")]
                 EncodedPaint::Png(bytes, report) => {
                     let admission = native_raster_admission(report, &portability);
-                    enforce_portability_requirement(&evidence, &admission)?;
+                    enforce_portability_requirement(&evidence, &admission)
+                        .map_err(RenderError::from)?;
                     RenderOutput::Png(Some(RasterOutput {
                         native_math_fallback_count: 0,
                         layout_adaptation,
@@ -1284,7 +1442,8 @@ mod compact {
                 #[cfg(feature = "jpeg")]
                 EncodedPaint::Jpeg(bytes, report) => {
                     let admission = native_raster_admission(report, &portability);
-                    enforce_portability_requirement(&evidence, &admission)?;
+                    enforce_portability_requirement(&evidence, &admission)
+                        .map_err(RenderError::from)?;
                     RenderOutput::Jpeg(Some(RasterOutput {
                         native_math_fallback_count: 0,
                         layout_adaptation,
@@ -1298,7 +1457,8 @@ mod compact {
                 #[cfg(feature = "pdf")]
                 EncodedPaint::Pdf(bytes, report) => {
                     let admission = native_pdf_admission(report, &portability);
-                    enforce_portability_requirement(&evidence, &admission)?;
+                    enforce_portability_requirement(&evidence, &admission)
+                        .map_err(RenderError::from)?;
                     RenderOutput::Pdf(Some(PdfOutput {
                         native_math_fallback_count: 0,
                         layout_adaptation,
@@ -1319,7 +1479,8 @@ mod compact {
                     #[cfg(not(feature = "native-fonts"))]
                     let explicit_fonts = false;
                     let admission = outlined_svg_admission(report, &portability, explicit_fonts);
-                    enforce_portability_requirement(&evidence, &admission)?;
+                    enforce_portability_requirement(&evidence, &admission)
+                        .map_err(RenderError::from)?;
                     RenderOutput::OutlinedSvg(Some(OutlinedSvgOutput {
                         native_math_fallback_count: 0,
                         layout_adaptation,

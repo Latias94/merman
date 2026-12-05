@@ -12,7 +12,7 @@ use semantic_analysis::{SemanticOperationConfig, SemanticOperationEngine};
 use crate::artifact_contract::{ValidatedArtifactContract, default_artifact_contract};
 use crate::operation::{AdmittedArtifactOperation, BindingOperationOutput};
 #[cfg(feature = "svg-slim")]
-use crate::render::svg_options::{SvgOverrides, ValidatedSvgOverrides};
+use crate::render::svg_options::{SvgOutputProfileSelection, SvgOverrides, ValidatedSvgOverrides};
 use crate::{
     BindingEngineServices, BindingError, BindingRuntimePolicy, RuntimePolicyExposure, common,
 };
@@ -380,30 +380,28 @@ impl BindingEngine {
     pub(crate) fn prepare_direct_svg_request(
         &self,
         request: crate::DirectSvgRequest<'_>,
+        profile: Option<SvgOutputProfileSelection>,
     ) -> Result<PreparedRequestOverlay, BindingError> {
-        request.validate_options_budget()?;
+        request.validate_options_budget(profile)?;
         if request.layout.is_some() {
             common::require_option_group(
                 &self.artifact_contract,
                 crate::BindingOptionGroupKey::Layout,
             )?;
         }
-        if request.diagram_id.is_some() || request.output_profile.is_some() {
+        if request.diagram_id.is_some() || profile.is_some() {
             common::require_option_group(
                 &self.artifact_contract,
                 crate::BindingOptionGroupKey::Svg,
             )?;
         }
-        if request.diagram_id.is_none()
-            && request.layout.is_none()
-            && request.output_profile.is_none()
-        {
+        if request.diagram_id.is_none() && request.layout.is_none() && profile.is_none() {
             return self.prepare_unchanged_request();
         }
         self.prepare_svg_overrides(SvgOverrides {
             diagram_id: request.diagram_id.map(|id| Some(id.to_owned())),
             layout: request.layout.map(Some),
-            profile: request.output_profile,
+            profile,
         })
     }
 

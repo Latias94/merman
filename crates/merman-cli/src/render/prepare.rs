@@ -77,6 +77,7 @@ pub(super) enum PreparedSingleOutput {
 pub(crate) struct PreparedGraphicalRender {
     pub(super) source: PreparedGraphicalSource,
     pub(super) pipeline: SvgPipeline,
+    pub(super) implicit_pipeline: bool,
     pub(super) output: PreparedGraphicalOutput,
     pub(super) admission: BackendAdmission,
     pub(super) quiet: bool,
@@ -137,14 +138,19 @@ pub(super) enum PreparedGraphicalOutput {
 
 #[cfg(feature = "svg")]
 impl PreparedGraphicalOutput {
-    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    ))]
     pub(super) fn encoded_image_limit(&self) -> Option<merman::svg::export::EmbeddedImageLimit> {
         match self {
             Self::Svg => None,
             #[cfg(feature = "draw-list")]
             Self::DrawListJson { .. } => None,
             #[cfg(feature = "outlined-svg")]
-            Self::OutlinedSvg { .. } => None,
+            Self::OutlinedSvg { options } => Some(options.embedded_image_limit),
             #[cfg(feature = "png")]
             Self::Png { options } => Some(options.embedded_image_limit),
             #[cfg(feature = "jpeg")]
@@ -154,43 +160,36 @@ impl PreparedGraphicalOutput {
         }
     }
 
-    #[allow(
-        unused_mut,
-        reason = "Encoded formats alone supply an export backdrop."
-    )]
-    pub(super) fn target(&self, mut svg: merman::SvgRequest) -> merman::RenderTarget {
+    pub(super) fn target(&self, svg: merman::SvgRequest) -> merman::RenderTarget {
         match self {
             Self::Svg => merman::RenderTarget::Svg(svg),
             #[cfg(feature = "draw-list")]
             Self::DrawListJson { expand_markers } => merman::RenderTarget::DrawListJson(
-                merman::DrawListRequest::from(svg).with_expand_markers(*expand_markers),
+                merman::DrawListRequest::from(svg.with_output_profile(Default::default()))
+                    .with_expand_markers(*expand_markers),
             ),
             #[cfg(feature = "outlined-svg")]
             Self::OutlinedSvg { options } => {
-                svg.environment
-                    .set_export_backdrop(options.matte.as_deref(), None);
-                merman::RenderTarget::Document(svg)
+                merman::RenderTarget::OutlinedSvg(merman::OutlinedSvgRequest {
+                    svg,
+                    options: (**options).clone(),
+                })
             }
             #[cfg(feature = "png")]
-            Self::Png { options } => {
-                svg.environment
-                    .set_export_backdrop(options.matte.as_deref(), None);
-                merman::RenderTarget::Document(svg)
-            }
+            Self::Png { options } => merman::RenderTarget::Png(merman::PngRequest {
+                svg,
+                options: (**options).clone(),
+            }),
             #[cfg(feature = "jpeg")]
-            Self::Jpeg { options } => {
-                svg.environment.set_export_backdrop(
-                    options.matte.as_deref(),
-                    Some(merman::svg::export::RasterOptions::DEFAULT_JPEG_MATTE),
-                );
-                merman::RenderTarget::Document(svg)
-            }
+            Self::Jpeg { options } => merman::RenderTarget::Jpeg(merman::JpegRequest {
+                svg,
+                options: (**options).clone(),
+            }),
             #[cfg(feature = "pdf")]
-            Self::Pdf { options } => {
-                svg.environment
-                    .set_export_backdrop(options.page_paint.as_deref(), None);
-                merman::RenderTarget::Document(svg)
-            }
+            Self::Pdf { options } => merman::RenderTarget::Pdf(merman::PdfRequest {
+                svg,
+                options: (**options).clone(),
+            }),
         }
     }
 }
@@ -671,6 +670,12 @@ pub(crate) fn prepare_graphical_output(
     } else {
         pipeline
     };
+    let implicit_pipeline = !common.render.explicit_svg_pipeline && common.css_file.is_none();
+    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    let may_use_direct_paint = !raw_svg
+        && implicit_pipeline
+        && cfg!(feature = "draw-list")
+        && common.render.svg_profile != crate::cli::SvgProfileKind::Parity;
     let admission = match &output {
         PreparedGraphicalOutput::Svg => BackendAdmission::for_svg(&common.resources)?,
         #[cfg(feature = "draw-list")]
@@ -682,16 +687,24 @@ pub(crate) fn prepare_graphical_output(
             BackendAdmission::for_outlined_svg(&common.resources)?
         }
         #[cfg(feature = "png")]
-        PreparedGraphicalOutput::Png { options } => {
-            BackendAdmission::for_raster(&common.resources, options, 8, raw_svg)?
-        }
+        PreparedGraphicalOutput::Png { options } => BackendAdmission::for_raster(
+            &common.resources,
+            options,
+            8,
+            raw_svg,
+            may_use_direct_paint,
+        )?,
         #[cfg(feature = "jpeg")]
-        PreparedGraphicalOutput::Jpeg { options } => {
-            BackendAdmission::for_raster(&common.resources, options, 10, raw_svg)?
-        }
+        PreparedGraphicalOutput::Jpeg { options } => BackendAdmission::for_raster(
+            &common.resources,
+            options,
+            10,
+            raw_svg,
+            may_use_direct_paint,
+        )?,
         #[cfg(feature = "pdf")]
         PreparedGraphicalOutput::Pdf { options } => {
-            BackendAdmission::for_pdf(&common.resources, options, raw_svg)?
+            BackendAdmission::for_pdf(&common.resources, options, raw_svg, may_use_direct_paint)?
         }
     };
 
@@ -799,6 +812,7 @@ pub(crate) fn prepare_graphical_output(
         PreparedGraphicalRender {
             source,
             pipeline,
+            implicit_pipeline,
             output,
             admission,
             quiet: common.quiet,
@@ -845,6 +859,9 @@ fn prepare_rustdoc_renderer(
         },
     };
     let render = crate::invocation::ResolvedRenderOptions {
+        svg_profile: Default::default(),
+        fast: false,
+        explicit_svg_pipeline: false,
         native_math_fallback: merman::svg::NativeMathFallbackPolicy::Strict,
         #[cfg(feature = "draw-list")]
         layout_backend: None,
@@ -877,6 +894,7 @@ fn prepare_rustdoc_renderer(
     Ok(PreparedGraphicalRender {
         source: PreparedGraphicalSource::Mermaid(Box::new(renderer)),
         pipeline,
+        implicit_pipeline: false,
         output: PreparedGraphicalOutput::Svg,
         admission,
         quiet: true,

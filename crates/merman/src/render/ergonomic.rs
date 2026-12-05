@@ -7,6 +7,8 @@ use super::PngRequest;
 #[cfg(any(feature = "png", feature = "jpeg"))]
 use super::RasterOutput;
 use super::Renderer;
+#[cfg(feature = "svg")]
+use super::profile::SvgOutputProfileSelection;
 #[cfg(feature = "ascii")]
 use super::{AsciiOutput, AsciiRequest};
 #[cfg(any(feature = "svg", feature = "ascii"))]
@@ -122,7 +124,9 @@ pub struct RendererBuilder {
     #[cfg(feature = "svg")]
     background: Option<crate::theme::Color>,
     #[cfg(feature = "svg")]
-    svg_output_profile: SvgOutputProfile,
+    svg_output_profile: SvgOutputProfileSelection,
+    #[cfg(feature = "svg")]
+    prefer_shoal_layout: bool,
     #[cfg(feature = "svg")]
     render_resources: Option<RenderResourcePolicy>,
     #[cfg(feature = "svg")]
@@ -144,7 +148,9 @@ pub(super) struct ErgonomicDefaults {
     #[cfg(feature = "svg")]
     svg_pipeline: Option<AssertUnwindSafe<SvgPipeline>>,
     #[cfg(feature = "svg")]
-    svg_output_profile: SvgOutputProfile,
+    svg_output_profile: SvgOutputProfileSelection,
+    #[cfg(feature = "svg")]
+    prefer_shoal_layout: bool,
     #[cfg(feature = "ascii")]
     ascii: Option<Box<AsciiRequest>>,
 }
@@ -157,7 +163,8 @@ impl ErgonomicDefaults {
         let configured = configured
             || self.svg_environment.is_some()
             || self.svg_pipeline.is_some()
-            || self.svg_output_profile != SvgOutputProfile::MermaidV12Parity;
+            || self.svg_output_profile != SvgOutputProfileSelection::Parity
+            || self.prefer_shoal_layout;
         #[cfg(feature = "ascii")]
         let configured = configured || self.ascii.is_some();
         configured.then(|| Arc::new(self))
@@ -246,7 +253,16 @@ impl RendererBuilder {
     /// The one-argument Outlined SVG, PNG, JPEG, and PDF helpers keep the Mermaid parity profile.
     #[cfg(feature = "svg")]
     pub fn with_output_profile(mut self, profile: SvgOutputProfile) -> Self {
-        self.svg_output_profile = profile;
+        self.svg_output_profile = profile.into();
+        self
+    }
+
+    /// Selects automatic SVG and export producers, preferring the Shoal layout when supported.
+    /// Explicit site, source, and target settings continue to take precedence.
+    #[cfg(feature = "svg")]
+    pub fn fast_defaults(mut self) -> Self {
+        self.svg_output_profile = SvgOutputProfileSelection::Auto;
+        self.prefer_shoal_layout = true;
         self
     }
 
@@ -381,6 +397,8 @@ impl RendererBuilder {
                 svg_pipeline: self.svg_pipeline.map(AssertUnwindSafe),
                 #[cfg(feature = "svg")]
                 svg_output_profile: self.svg_output_profile,
+                #[cfg(feature = "svg")]
+                prefer_shoal_layout: self.prefer_shoal_layout,
                 #[cfg(feature = "ascii")]
                 ascii,
             }
@@ -404,6 +422,16 @@ impl Renderer {
     /// Starts configuring a renderer. The default policies are bounded.
     pub fn builder() -> RendererBuilder {
         RendererBuilder::default()
+    }
+
+    /// Creates a bounded renderer with automatic compact SVG and direct export selection.
+    /// Supported families prefer Shoal when it is compiled into this artifact.
+    #[cfg(feature = "svg")]
+    pub fn fast() -> Self {
+        Self::builder()
+            .fast_defaults()
+            .build()
+            .expect("fast defaults are bounded")
     }
 
     #[cfg(any(feature = "svg", feature = "ascii"))]
@@ -470,6 +498,14 @@ impl Renderer {
         request.pipeline = defaults
             .and_then(|defaults| defaults.svg_pipeline.as_ref())
             .map(|pipeline| pipeline.0.clone());
+        if let Some(defaults) = defaults {
+            if defaults.svg_output_profile == SvgOutputProfileSelection::Auto {
+                request = request.with_auto_output_profile();
+            }
+            if defaults.prefer_shoal_layout {
+                request = request.with_preferred_shoal_layout();
+            }
+        }
         request
     }
 
@@ -489,8 +525,16 @@ impl Renderer {
             .as_deref()
             .map(|defaults| defaults.svg_output_profile)
             .unwrap_or_default();
-        self.default_graphical_request()
-            .with_output_profile(profile)
+        let request = self.default_graphical_request();
+        match profile {
+            SvgOutputProfileSelection::Auto => request,
+            SvgOutputProfileSelection::Parity => {
+                request.with_output_profile(SvgOutputProfile::MermaidV12Parity)
+            }
+            SvgOutputProfileSelection::Compact => {
+                request.with_output_profile(SvgOutputProfile::NativeCompact)
+            }
+        }
     }
 
     /// Renders SVG with bounded defaults. Missing diagrams return [`RenderError::NoDiagram`].
