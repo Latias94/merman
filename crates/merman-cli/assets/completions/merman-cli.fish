@@ -150,6 +150,9 @@ complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l svg-pip
 static\t'Generates SVG for fixed markup, emitting only the container palette slots it uses'
 readable\t'Advanced text fallback for consumers that ignore HTML labels; browsers may show duplicates'
 resvg-safe\t'Converts HTML labels and cleans SVG for resvg/usvg consumers'"
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l svg-profile -d 'SVG producer and native export preference. Auto supplies compatible defaults' -r -f -a "parity\t''
+compact\t''
+auto\t''"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l native-math-fallback -d 'Use strict (default) to reject unavailable math, source-text to show its source, or drop to omit it' -r -f -a "strict\t''
 source-text\t''
 drop\t''"
@@ -240,6 +243,7 @@ complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l operati
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l fit-width -d 'Fit Shoal or Kanban placement toward --width in CSS pixels when supported (experimental)'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l draw-list-expand-markers -d 'Bake endpoint markers and edge overlays into DrawList paths'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l svg-outlines -d 'Convert SVG text to vector paths for font-independent display in <img>, Confluence, and wikis'
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l fast -d 'Prefer the auto SVG profile and Shoal layout when available'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -s q -l quiet -d 'Suppress non-error log output'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l raster-unbounded -d 'Disable raster size limits. Use only for trusted oversized exports'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand render" -l pdf-filter-images-unbounded -l pdf-filter-unbounded -d 'Disable the retained PDF filter-image pixel budget for trusted inputs'
@@ -267,6 +271,9 @@ complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l svg-pipe
 static\t'Generates SVG for fixed markup, emitting only the container palette slots it uses'
 readable\t'Advanced text fallback for consumers that ignore HTML labels; browsers may show duplicates'
 resvg-safe\t'Converts HTML labels and cleans SVG for resvg/usvg consumers'"
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l svg-profile -d 'SVG producer and native export preference. Auto supplies compatible defaults' -r -f -a "parity\t''
+compact\t''
+auto\t''"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l native-math-fallback -d 'Use strict (default) to reject unavailable math, source-text to show its source, or drop to omit it' -r -f -a "strict\t''
 source-text\t''
 drop\t''"
@@ -322,6 +329,7 @@ unbounded-for-trusted-input\t'Explicitly disable policy budgets while retaining 
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l resource-limit -d 'Override a resource budget as STABLE_ID=POSITIVE_U64. Can be repeated' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l operation-timeout-ms -d 'Cancel the complete command operation after this many milliseconds' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l svg-outlines -d 'Convert SVG text to vector paths for font-independent display in <img>, Confluence, and wikis'
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l fast -d 'Prefer the auto SVG profile and Shoal layout when available'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -s q -l quiet -d 'Suppress non-error log output'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l raster-unbounded -d 'Disable raster size limits. Use only for trusted oversized exports'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand batch" -l pdf-filter-images-unbounded -l pdf-filter-unbounded -d 'Disable the retained PDF filter-image pixel budget for trusted inputs'
@@ -440,6 +448,9 @@ complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l svg-pipel
 static\t'Generates SVG for fixed markup, emitting only the container palette slots it uses'
 readable\t'Advanced text fallback for consumers that ignore HTML labels; browsers may show duplicates'
 resvg-safe\t'Converts HTML labels and cleans SVG for resvg/usvg consumers'"
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l svg-profile -d 'SVG producer and native export preference. Auto supplies compatible defaults' -r -f -a "parity\t''
+compact\t''
+auto\t''"
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l native-math-fallback -d 'Use strict (default) to reject unavailable math, source-text to show its source, or drop to omit it' -r -f -a "strict\t''
 source-text\t''
 drop\t''"
@@ -493,6 +504,7 @@ unbounded-for-trusted-input\t'Explicitly disable policy budgets while retaining 
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l resource-limit -d 'Override a resource budget as STABLE_ID=POSITIVE_U64. Can be repeated' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l operation-timeout-ms -d 'Cancel the complete command operation after this many milliseconds' -r
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l svg-outlines -d 'Convert SVG text to vector paths for font-independent display in <img>, Confluence, and wikis'
+complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l fast -d 'Prefer the auto SVG profile and Shoal layout when available'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -s f -l pdfFit -d 'Scale PDF to fit chart. Accepted for mmdc compatibility'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -s q -l quiet -d 'Suppress non-error log output'
 complete -c merman-cli -n "__fish_merman_cli_using_subcommand mmdc" -l raster-unbounded -d 'Disable raster size limits. Use only for trusted oversized exports'

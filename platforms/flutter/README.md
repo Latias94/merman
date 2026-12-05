@@ -244,6 +244,24 @@ as `themeOutcome` in Dart.
 
 ## Options And Resource Limits
 
+Use `MermanSvgOptions` with an open `Merman` client or engine to select an SVG profile and layout
+default in Options JSON v4.
+
+```dart
+import 'package:merman/merman.dart';
+
+String preview(Merman client) {
+  const options = MermanSvgOptions(
+    profile: MermanSvgProfile.auto,
+    layoutBackend: MermanLayoutBackend.dagre,
+  );
+  return client.renderSvg('flowchart LR\nA --> B', optionsJson: options.toOptionsJson());
+}
+```
+
+The profile choices are `parity`, `compact`, and `auto`. The standard Flutter binaries use Parity
+with `auto`. Compact and Shoal require builds with `native-compact` and `layout-shoal`, respectively.
+
 One-shot `Merman` methods accept the complete schema-4 options document for that operation,
 including `runtime_policy`. `MermanEngine` accepts constructor options as a reusable baseline.
 Method-level `optionsJson` deeply overrides that baseline for one call without changing the

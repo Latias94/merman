@@ -308,6 +308,9 @@ fn execute_typst_once(
         if let Some(frame) = metadata.shoal_layout_frame() {
             projected.insert("shoal_layout_frame".into(), frame.clone());
         }
+        if let Some(profile) = metadata.svg_profile() {
+            projected.insert("svg_profile".into(), json!(profile));
+        }
         return Ok((
             data,
             (!projected.is_empty()).then_some(Value::Object(projected)),

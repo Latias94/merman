@@ -10,7 +10,7 @@ use crate::{
     EditorSemanticSymbol,
 };
 use crate::{Error, OperationControl, OperationControlResult, family};
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::{Result, SourcePresentationMetadata};
 use merman_core_graph::usecase::ParseIssue;
 #[cfg(feature = "editor-facts")]
@@ -128,7 +128,7 @@ pub(crate) fn parse_usecase(code: &str, meta: &SourcePresentationMetadata) -> Re
     render_model_to_compat_json(&construction.model, meta)
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_usecase_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -390,7 +390,7 @@ mod semantic_tests {
         );
         #[cfg(feature = "editor-facts")]
         assert_eq!(crate::editor::test_work::read(), Default::default());
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let full_metadata = crate::SourcePresentationMetadata {
                 diagram_type: metadata.diagram_type.clone(),

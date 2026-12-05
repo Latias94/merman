@@ -15,7 +15,12 @@ const DYNAMIC_LAYOUT_ITEM_WEIGHT_BYTES: u64 = 4096;
 const DYNAMIC_LAYOUT_MIN_BYTES: u64 = 2 * MIB;
 #[cfg(feature = "svg")]
 const GRAPHICAL_TEXT_ALLOCATION_MULTIPLIER: u64 = 2;
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 const RAW_SVG_ALLOCATION_MULTIPLIER: u64 = 3;
 const SOURCE_ALLOCATION_MULTIPLIER: u64 = 2;
 const MODEL_TEXT_ALLOCATION_MULTIPLIER: u64 = 2;
@@ -27,9 +32,19 @@ const MODEL_ITEM_WEIGHT_BYTES: u64 = 256;
 const LAYOUT_WORK_UNIT_WEIGHT_BYTES: u64 = 64;
 #[cfg(feature = "ascii")]
 const ASCII_GRID_CELL_WEIGHT_BYTES: u64 = 64;
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 const EMBEDDED_PIXEL_BYTES: u64 = 8;
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 const ENCODER_AND_STACK_OVERHEAD_BYTES: u64 = 9 * MIB;
 const BASIC_BACKEND_OVERHEAD_BYTES: u64 = MIB;
 
@@ -116,6 +131,7 @@ impl BackendAdmission {
         options: &merman::svg::export::RasterOptions,
         bytes_per_pixel: u64,
         raw_svg: bool,
+        may_use_direct_paint: bool,
     ) -> Result<Self, CliError> {
         Self::for_encoding(
             resources,
@@ -123,6 +139,7 @@ impl BackendAdmission {
             options.size_limit.max_pixels,
             bytes_per_pixel,
             raw_svg,
+            may_use_direct_paint,
         )
     }
 
@@ -131,6 +148,7 @@ impl BackendAdmission {
         resources: &ResolvedResourcePolicy,
         options: &merman::svg::export::PdfOptions,
         raw_svg: bool,
+        may_use_direct_paint: bool,
     ) -> Result<Self, CliError> {
         Self::for_encoding(
             resources,
@@ -138,6 +156,7 @@ impl BackendAdmission {
             options.filter_image_limit.max_total_pixels,
             8,
             raw_svg,
+            may_use_direct_paint,
         )
     }
 
@@ -148,6 +167,7 @@ impl BackendAdmission {
         primary_pixels: Option<u64>,
         primary_bytes_per_pixel: u64,
         raw_svg: bool,
+        may_use_direct_paint: bool,
     ) -> Result<Self, CliError> {
         let Some(capacity) = resources.batch().scheduling_weight_bytes else {
             return Self::unbounded(resources);
@@ -183,10 +203,16 @@ impl BackendAdmission {
             checked_mul(embedded_pixels, EMBEDDED_PIXEL_BYTES)?,
             ENCODER_AND_STACK_OVERHEAD_BYTES,
         ])?;
-        if checked_sum(&[prefix, layout.max(encoding)])? > capacity {
+        let transient = if may_use_direct_paint {
+            // Direct paint borrows layout while building and encoding the export tree.
+            checked_sum(&[layout, encoding])?
+        } else {
+            layout.max(encoding)
+        };
+        if checked_sum(&[prefix, transient])? > capacity {
             Self::exclusive(resources, prefix, layout)
         } else {
-            Self::bounded_encoding(resources, prefix, layout, encoding)
+            Self::bounded_encoding(resources, prefix, transient)
         }
     }
 
@@ -208,13 +234,9 @@ impl BackendAdmission {
     fn bounded_encoding(
         resources: &ResolvedResourcePolicy,
         prefix: u64,
-        layout: u64,
-        encoding: u64,
+        transient: u64,
     ) -> Result<Self, CliError> {
-        // The typed operation consumes the semantic/layout artifact before encoding its SVG.
-        // Keep the shared prefix conservative, but reserve only the larger transient phase.
-        let mut admission =
-            Self::bounded(resources, checked_sum(&[prefix, layout.max(encoding)])?)?;
+        let mut admission = Self::bounded(resources, checked_sum(&[prefix, transient])?)?;
         admission.actual_prefix_weight = prefix;
         Ok(admission)
     }
@@ -405,8 +427,17 @@ impl BackendAdmission {
         self.phase_weight(estimate)
     }
 
-    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    ))]
     pub(super) fn post_svg_weight(&self, svg_bytes: usize, raw_svg: bool) -> Result<u64, CliError> {
+        #[cfg(feature = "outlined-svg")]
+        if self.outlined_svg {
+            return self.outlined_svg_weight(svg_bytes);
+        }
         if !self.is_bounded() {
             return Ok(1);
         }
@@ -417,7 +448,12 @@ impl BackendAdmission {
         Ok(estimate.min(self.weight))
     }
 
-    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    ))]
     pub(super) fn encoded_preparation_weight(
         &self,
         svg_bytes: usize,
@@ -430,18 +466,74 @@ impl BackendAdmission {
         self.encode_phase_dynamic_weight(svg_bytes, raw_svg, preparation)
     }
 
-    #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    ))]
     pub(super) fn encode_phase_dynamic_weight(
         &self,
         svg_bytes: usize,
         raw_svg: bool,
         actual_encoding: u64,
     ) -> Result<u64, CliError> {
-        self.ensure_actual_weight(actual_encoding)?;
         if !self.is_bounded() {
             return Ok(1);
         }
-        checked_sum(&[retained_svg_weight(svg_bytes, raw_svg)?, actual_encoding])
+        let weight = checked_sum(&[retained_svg_weight(svg_bytes, raw_svg)?, actual_encoding])?;
+        #[cfg(feature = "outlined-svg")]
+        if self.outlined_svg {
+            self.budget.check_single(weight)?;
+            return Ok(self.weight);
+        }
+        #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+        self.ensure_actual_weight(actual_encoding)?;
+        Ok(weight)
+    }
+
+    /// Direct construction borrows the prepared family and paint scene until encoding returns.
+    /// Retain their layout claim and allow for the resolved tree in both export phases.
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    ))]
+    pub(super) fn direct_export_weight(
+        &self,
+        layout_weight: u64,
+        scene_bytes: u64,
+        actual_encoding: u64,
+    ) -> Result<u64, CliError> {
+        if !self.is_bounded() {
+            return Ok(1);
+        }
+        let weight = checked_sum(&[
+            layout_weight,
+            checked_mul(scene_bytes, GRAPHICAL_TEXT_ALLOCATION_MULTIPLIER)?,
+            actual_encoding,
+        ])?;
+        self.budget.check_single(weight)?;
+        #[cfg(feature = "outlined-svg")]
+        if self.outlined_svg {
+            return Ok(self.weight);
+        }
+        Ok(weight)
+    }
+
+    #[cfg(any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    ))]
+    pub(super) fn direct_preparation_weight(
+        &self,
+        layout_weight: u64,
+        scene_bytes: u64,
+    ) -> Result<u64, CliError> {
+        self.direct_export_weight(layout_weight, scene_bytes, ENCODER_AND_STACK_OVERHEAD_BYTES)
     }
 
     #[cfg(test)]
@@ -469,7 +561,12 @@ impl BackendAdmission {
     }
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 fn retained_svg_weight(svg_bytes: usize, raw_svg: bool) -> Result<u64, CliError> {
     let svg = u64::try_from(svg_bytes).map_err(|_| {
         CliError::InvalidInput("SVG length does not fit admission accounting".to_string())
@@ -500,7 +597,19 @@ pub(super) fn actual_pdf_weight(
     checked_encoding_weight(filter_plan.effective_image_pixels, 8, embedded)
 }
 
-#[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
+#[cfg(feature = "outlined-svg")]
+pub(super) fn actual_outlined_svg_weight(
+    embedded: merman::svg::export::EmbeddedImagePlan,
+) -> Result<u64, CliError> {
+    checked_encoding_weight(0, 0, embedded)
+}
+
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
 fn checked_encoding_weight(
     primary_pixels: u64,
     primary_bytes_per_pixel: u64,
@@ -1009,7 +1118,7 @@ mod tests {
             policy
                 .apply_override("max_scheduling_weight_bytes", 100)
                 .unwrap();
-            let admission = BackendAdmission::bounded_encoding(&policy, 40, layout, encoding)
+            let admission = BackendAdmission::bounded_encoding(&policy, 40, layout.max(encoding))
                 .expect("the fixed prefix and larger phase exactly fit");
             assert_eq!(admission.weight, 100);
             admission
@@ -1021,7 +1130,8 @@ mod tests {
             policy
                 .apply_override("max_scheduling_weight_bytes", 99)
                 .unwrap();
-            let error = match BackendAdmission::bounded_encoding(&policy, 40, layout, encoding) {
+            let error = match BackendAdmission::bounded_encoding(&policy, 40, layout.max(encoding))
+            {
                 Ok(_) => panic!("one byte over the scheduling limit must be rejected"),
                 Err(error) => error,
             };
@@ -1032,7 +1142,7 @@ mod tests {
         policy
             .apply_override("max_scheduling_weight_bytes", 200)
             .unwrap();
-        let admission = BackendAdmission::bounded_encoding(&policy, 40, 60, 20).unwrap();
+        let admission = BackendAdmission::bounded_encoding(&policy, 40, 60).unwrap();
         let error = admission.ensure_actual_weight(61).unwrap_err();
         assert_eq!(error.exit_code(), std::process::ExitCode::from(3));
         assert!(error.to_string().contains("estimate was too small"));
@@ -1045,19 +1155,18 @@ mod tests {
         policy
             .apply_override("max_scheduling_weight_bytes", u64::MAX)
             .unwrap();
-        let admission = BackendAdmission::bounded_encoding(&policy, 0, u64::MAX, u64::MAX)
-            .expect("disjoint phases must not overflow by being added together");
+        let admission = BackendAdmission::bounded_encoding(&policy, 0, u64::MAX).unwrap();
         assert_eq!(admission.weight, u64::MAX);
         admission.ensure_actual_weight(u64::MAX).unwrap();
 
         for (layout, encoding) in [(u64::MAX, 1), (1, u64::MAX)] {
-            let error = match BackendAdmission::bounded_encoding(&policy, 1, layout, encoding) {
+            let error = match BackendAdmission::bounded_encoding(&policy, 1, layout.max(encoding)) {
                 Ok(_) => panic!("overflow in a live phase must be rejected"),
                 Err(error) => error,
             };
             assert!(error.to_string().contains("arithmetic overflow"));
         }
-        let admission = BackendAdmission::bounded_encoding(&policy, 1, 1, 1).unwrap();
+        let admission = BackendAdmission::bounded_encoding(&policy, 1, 1).unwrap();
         let error = admission.ensure_actual_weight(u64::MAX).unwrap_err();
         assert!(error.to_string().contains("arithmetic overflow"));
     }
@@ -1080,6 +1189,7 @@ mod tests {
                         &merman::svg::export::RasterOptions::default(),
                         bytes_per_pixel,
                         raw_svg,
+                        false,
                     )
                     .expect("default raster output must fit its profile");
                 }
@@ -1090,6 +1200,7 @@ mod tests {
                     &policy,
                     &merman::svg::export::PdfOptions::default(),
                     raw_svg,
+                    false,
                 )
                 .expect("default PDF must fit its profile");
             }
@@ -1104,14 +1215,14 @@ mod tests {
             .apply_override("max_layout_work_units", 1_000_000)
             .unwrap();
         let options = merman::svg::export::PdfOptions::default();
-        let raw_before = BackendAdmission::for_pdf(&policy, &options, true).unwrap();
+        let raw_before = BackendAdmission::for_pdf(&policy, &options, true, false).unwrap();
         let svg_before = BackendAdmission::for_svg(&policy).unwrap();
         policy
             .apply_override("max_layout_work_units", 20_000_000)
             .unwrap();
-        let mermaid = BackendAdmission::for_pdf(&policy, &options, false)
+        let mermaid = BackendAdmission::for_pdf(&policy, &options, false, false)
             .expect("layout and encoding separately fit the native scheduling pool");
-        let raw_after = BackendAdmission::for_pdf(&policy, &options, true).unwrap();
+        let raw_after = BackendAdmission::for_pdf(&policy, &options, true, false).unwrap();
         let svg_after = BackendAdmission::for_svg(&policy).unwrap();
         assert_eq!(raw_before.weight, raw_after.weight);
         assert_eq!(
@@ -1129,7 +1240,7 @@ mod tests {
         policy
             .apply_override("max_scheduling_weight_bytes", 100)
             .unwrap();
-        let admission = BackendAdmission::bounded_encoding(&policy, 40, 60, 20).unwrap();
+        let admission = BackendAdmission::bounded_encoding(&policy, 40, 60).unwrap();
         let permit = admission
             .acquire_controlled(&merman::OperationControl::new())
             .unwrap();
@@ -1184,7 +1295,8 @@ mod tests {
                 ..Default::default()
             };
             check(
-                BackendAdmission::for_raster(&policy, &options, bytes_per_pixel, true).unwrap(),
+                BackendAdmission::for_raster(&policy, &options, bytes_per_pixel, true, false)
+                    .unwrap(),
                 bytes_per_pixel,
             );
         }
@@ -1198,7 +1310,7 @@ mod tests {
                 ..Default::default()
             };
             check(
-                BackendAdmission::for_pdf(&policy, &options, true).unwrap(),
+                BackendAdmission::for_pdf(&policy, &options, true, false).unwrap(),
                 8,
             );
         }
@@ -1211,7 +1323,7 @@ mod tests {
         policy
             .apply_override("max_scheduling_weight_bytes", 200)
             .unwrap();
-        let admission = BackendAdmission::bounded_encoding(&policy, 40, 60, 20).unwrap();
+        let admission = BackendAdmission::bounded_encoding(&policy, 40, 60).unwrap();
         let error = admission.ensure_actual_weight(61).unwrap_err();
         assert_eq!(error.exit_code(), std::process::ExitCode::from(3));
         assert!(

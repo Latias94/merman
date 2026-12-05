@@ -2,13 +2,13 @@
 
 #[cfg(all(test, feature = "diagram-ishikawa"))]
 use merman_model::families::ishikawa::IshikawaDiagramModel;
-#[cfg(all(test, feature = "diagram-kanban", feature = "presentation"))]
+#[cfg(all(test, feature = "diagram-kanban", feature = "lean-presentation"))]
 use merman_model::families::kanban::KanbanDiagramRenderModel;
 #[cfg(all(test, feature = "diagram-requirement"))]
 use merman_model::families::requirement::RequirementDiagramModel;
 #[cfg(all(test, feature = "diagram-treemap"))]
 use merman_model::families::treemap::TreemapDiagramModel;
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 use merman_model::presentation::RenderSemanticModel;
 
 use merman_model::resources::*;
@@ -16,10 +16,10 @@ use merman_model::resources::*;
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(all(feature = "presentation", feature = "diagram-flowchart"))]
+    #[cfg(all(feature = "lean-presentation", feature = "lean-flowchart"))]
     use crate::presentation::SourcePresentationConfig;
 
-    #[cfg(all(feature = "presentation", feature = "diagram-flowchart"))]
+    #[cfg(all(feature = "lean-presentation", feature = "lean-flowchart"))]
     fn deep_site_config(path: &str) -> crate::MermaidConfig {
         let mut value = serde_json::Value::Null;
         for _ in 0..5_000 {
@@ -31,7 +31,7 @@ mod tests {
         config
     }
 
-    #[cfg(all(feature = "presentation", feature = "diagram-flowchart"))]
+    #[cfg(all(feature = "lean-presentation", feature = "lean-flowchart"))]
     fn assert_deep_site_value(mut value: &serde_json::Value) {
         for _ in 0..5_000 {
             let items = value.as_array().expect("nested site config array");
@@ -41,7 +41,7 @@ mod tests {
         assert!(value.is_null());
     }
 
-    #[cfg(all(feature = "presentation", feature = "diagram-flowchart"))]
+    #[cfg(all(feature = "lean-presentation", feature = "lean-flowchart"))]
     fn render_site_config(site: &crate::MermaidConfig) -> SourcePresentationConfig {
         SourcePresentationConfig::from_value(crate::json_value::clone_value_nonrecursive(
             site.as_value(),
@@ -49,7 +49,8 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "presentation", feature = "diagram-flowchart"))]
+    #[cfg(all(feature = "lean-presentation", feature = "lean-flowchart"))]
+    #[cfg(feature = "source-config")]
     fn deep_theme_override_survives_both_parse_paths() {
         let site = deep_site_config("themeVariables.k");
         let source = "flowchart TD\nA-->B";
@@ -71,7 +72,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "presentation", feature = "diagram-flowchart"))]
+    #[cfg(all(feature = "lean-presentation", feature = "lean-flowchart"))]
     fn deep_non_color_override_reports_a_theme_error_only_on_render_path() {
         let source = "flowchart TD\nA-->B";
         for theme in ["default", "base", "neo"] {
@@ -96,7 +97,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "presentation", feature = "diagram-flowchart"))]
+    #[cfg(all(feature = "lean-presentation", feature = "lean-flowchart"))]
     fn deep_layout_survives_root_and_scoped_appearance_selection() {
         for path in ["layout", "flowchart.layout"] {
             let site = deep_site_config(path);
@@ -152,7 +153,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     fn custom_json_complexity_preserves_deep_payload_and_model_name() {
         let mut value = serde_json::json!("leaf");
         for _ in 0..5_000 {
@@ -167,7 +168,7 @@ mod tests {
         drop(model);
     }
 
-    #[cfg(feature = "diagram-flowchart")]
+    #[cfg(feature = "lean-flowchart")]
     #[test]
     fn constrained_policy_rejects_flowchart_cardinality() {
         let source = "flowchart TD\nA --> B";
@@ -182,7 +183,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(model_error.limit, "max_model_items");
 
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let parsed = crate::MermaidEngine::new()
                 .parse_diagram_for_render_model_sync(source, crate::ParseOptions::strict())
@@ -197,8 +198,9 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "diagram-flowchart")]
+    #[cfg(feature = "lean-flowchart")]
     #[test]
+    #[cfg(feature = "css-styles")]
     fn flowchart_subgraph_vertex_css_is_charged_once_by_its_canonical_owner() {
         let source =
             "flowchart TD\nsubgraph G\n A\nend\nclass G base\nstyle G fill:#f00\nclass G hot\n";
@@ -241,7 +243,7 @@ mod tests {
         assert_eq!(error.limit, "max_model_text_bytes");
         assert_eq!(error.actual, complexity.text_bytes);
 
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let full = crate::MermaidEngine::new()
                 .parse_diagram_for_render_model_sync(source, crate::ParseOptions::strict())
@@ -260,7 +262,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "diagram-flowchart", feature = "presentation"))]
+    #[cfg(all(feature = "lean-flowchart", feature = "lean-presentation"))]
     #[test]
     fn parsed_flowchart_label_sources_are_charged_once_across_model_and_context() {
         let parsed = crate::MermaidEngine::new()
@@ -313,10 +315,14 @@ mod tests {
         assert_eq!(error.actual, model_complexity.text_bytes);
     }
 
-    #[cfg(feature = "diagram-sequence")]
+    #[cfg(feature = "lean-sequence")]
     #[test]
     fn sequence_complexity_bounds_messages_and_nested_frames() {
-        let source = "sequenceDiagram\nloop outer\nrect rgb(240,240,240)\nA->>B: hi\nend\nend";
+        let source = if cfg!(feature = "css-styles") {
+            "sequenceDiagram\nloop outer\nrect rgb(240,240,240)\nA->>B: hi\nend\nend"
+        } else {
+            "sequenceDiagram\nloop outer\nloop inner\nA->>B: hi\nend\nend"
+        };
         let parsed = crate::SemanticParser::new()
             .parse_diagram_sync(source)
             .unwrap();
@@ -337,7 +343,7 @@ mod tests {
         assert_eq!(error.actual, 2);
         assert_eq!(error.max, 1);
 
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let parsed = crate::MermaidEngine::new()
                 .parse_diagram_for_render_model_sync(source, crate::ParseOptions::strict())
@@ -352,7 +358,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "diagram-sequence")]
+    #[cfg(feature = "lean-sequence")]
     #[test]
     fn sequence_complexity_counts_arbitrary_json_items_and_depth_iteratively() {
         let mut parsed = crate::SemanticParser::new()
@@ -399,7 +405,7 @@ mod tests {
         assert_eq!(error.actual, complexity.nesting_depth);
         assert_eq!(error.max, complexity.nesting_depth - 1);
 
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let crate::SemanticDiagramModel::Sequence(model) = parsed.model else {
                 panic!("expected Sequence model");
@@ -450,7 +456,7 @@ mod tests {
             assert_eq!(error.actual, depth);
             assert_eq!(error.max, depth - 1);
 
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             {
                 let full = crate::MermaidEngine::new()
                     .parse_diagram_for_render_model_sync(&source, crate::ParseOptions::strict())
@@ -467,7 +473,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "diagram-mindmap", feature = "presentation"))]
+    #[cfg(all(feature = "diagram-mindmap", feature = "lean-presentation"))]
     #[test]
     fn mindmap_model_limits_cover_pre_layout_cardinality_and_labels() {
         let constrained = InputResourcePolicy::for_profile(ResourceProfile::Constrained);
@@ -510,7 +516,7 @@ mod tests {
     }
 
     #[cfg(all(
-        feature = "presentation",
+        feature = "lean-presentation",
         any(
             feature = "diagram-kanban",
             feature = "diagram-radar",
@@ -564,7 +570,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "diagram-kanban", feature = "presentation"))]
+    #[cfg(all(feature = "diagram-kanban", feature = "lean-presentation"))]
     #[test]
     fn kanban_complexity_accounts_for_parent_chain_depth_without_quadratic_scans() {
         let root = KanbanDiagramRenderModel {
@@ -585,7 +591,7 @@ mod tests {
         assert_eq!(model_complexity_from_kanban(&root).nesting_depth, 3);
     }
 
-    #[cfg(all(feature = "diagram-gantt", feature = "presentation"))]
+    #[cfg(all(feature = "diagram-gantt", feature = "lean-presentation"))]
     #[test]
     fn gantt_full_wrappers_preserve_static_field_resource_accounting() {
         use crate::diagrams::gantt::{
@@ -647,7 +653,7 @@ mod tests {
         assert_eq!(error.actual, 20);
     }
 
-    #[cfg(all(feature = "diagram-class", feature = "presentation"))]
+    #[cfg(all(feature = "diagram-class", feature = "lean-presentation"))]
     #[test]
     fn class_full_complexity_preserves_projection_and_charges_owned_text_once() {
         let source = concat!(
@@ -689,7 +695,7 @@ mod tests {
         assert_eq!(error.actual, exact_text);
     }
 
-    #[cfg(all(feature = "diagram-xychart", feature = "presentation"))]
+    #[cfg(all(feature = "diagram-xychart", feature = "lean-presentation"))]
     #[test]
     fn xychart_full_wrapper_preserves_static_field_resource_accounting() {
         let parsed = crate::MermaidEngine::new()
@@ -791,7 +797,7 @@ mod tests {
                     .check_model_complexity(complexity)
                     .is_err()
             );
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             {
                 let full =
                     crate::diagrams::treemap::TreemapDiagramRenderModel::from_semantic_model(model);
@@ -830,7 +836,7 @@ mod tests {
         assert!(complexity.label_bytes >= "leaf".len());
     }
 
-    #[cfg(all(feature = "diagram-treemap", feature = "presentation"))]
+    #[cfg(all(feature = "diagram-treemap", feature = "lean-presentation"))]
     #[test]
     fn treemap_complexity_counts_reachable_presentation_overrides_only_for_full_models() {
         use crate::diagrams::treemap::{TreemapDiagramRenderModel, TreemapNode};

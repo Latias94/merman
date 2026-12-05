@@ -1,34 +1,34 @@
 //! Flowchart lexical events, source grammar actions, and semantic model construction.
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 mod accessibility;
 mod ast;
 mod lex;
 mod lexer;
 mod lexer_iter;
 mod link;
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 mod parser;
 #[cfg(feature = "editor-facts")]
 mod shape_value;
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 mod source;
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 mod statement_sink;
 mod text;
 mod tokens;
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 pub use accessibility::FlowchartAccessibility;
 #[cfg(all(
     feature = "editor-facts",
-    any(feature = "diagram-flowchart", feature = "diagram-swimlane")
+    any(feature = "lean-flowchart", feature = "diagram-swimlane")
 ))]
 pub use accessibility::{FlowchartAccessibilityDirective, FlowchartAccessibilityStatement};
 pub use ast::{
     ClassAssignStmt, ClassDefStmt, ClickAction, ClickStmt, LinkStylePos, LinkStyleStmt, StyleStmt,
 };
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 pub use ast::{
     EdgeAction, EdgeSegment, FlowchartAst, NodeAction, NodeAttributes, ShapeData, StatementEvent,
     Stmt, SubgraphBlock,
@@ -36,20 +36,22 @@ pub use ast::{
 #[cfg(feature = "editor-facts")]
 pub use ast::{FlowchartClickEditorEvidence, FlowchartDirectiveEditorEvidence};
 use lexer::Lexer;
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 pub use lexer::Lexer as FlowchartLexer;
 #[cfg(feature = "editor-facts")]
 pub use lexer::node_rename_text;
 use link::{destruct_end_link, destruct_labeled_end_link, destruct_start_link};
 use merman_model::families::flowchart::{FlowEdgeMarker, FlowEdgeStroke, FlowEdgeVisibility};
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 pub use parser::{FlowchartExpectedTokens, FlowchartSyntaxDiagnostic, parse_flowchart};
 #[cfg(feature = "editor-facts")]
 pub use shape_value::shape_value_expected_span;
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[doc(hidden)]
-pub use source::{IndexedFlowchartParseError, parse_indexed_flowchart};
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+pub use source::{
+    IndexedFlowchartParseError, parse_indexed_flowchart, parse_indexed_flowchart_checked,
+};
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 pub use text::trim_flowdb_label_text;
 use text::{is_ecmascript_trim_char, parse_edge_label_text, parse_label_text};
 pub use tokens::LexError as FlowchartLexicalError;
@@ -59,12 +61,12 @@ pub use tokens::{
 };
 #[cfg(feature = "editor-facts")]
 pub use tokens::{FlowchartExpectationKind, FlowchartLexicalExpectation};
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 pub use tokens::{FlowchartLexicalEvent, Tok as FlowchartToken};
 use tokens::{LexError, Tok};
 
 #[cfg(any(
-    feature = "diagram-flowchart",
+    feature = "lean-flowchart",
     feature = "diagram-swimlane",
     feature = "diagram-agentflow"
 ))]
@@ -236,7 +238,7 @@ pub fn lex_presentation_statement(
     for _ in source.as_bytes().chunks(4096) {
         control.checkpoint()?;
     }
-    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+    #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
     let lexer = lexer.with_control(control);
     let mut lexer = lexer;
     let event = lexer

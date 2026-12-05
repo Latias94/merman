@@ -1,34 +1,99 @@
 //! Flow node outlines shared by layout, route clipping, and SVG terminals.
 
+use crate::shapes::FlowchartShape;
 use kurbo::Size;
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 pub use merman_render_core::svg_safety::intrinsic_raster_size;
 use merman_render_core::{Error, LayoutNode, LayoutPoint, Result, text::TextMetrics};
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 use crate::svg_label::FlowchartSvgLabelSidecar;
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 pub mod brace;
 #[cfg(any(feature = "canonical-edge-paint", test))]
 pub mod contour;
 mod dimensions;
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 mod label;
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 mod validation;
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
+pub(crate) use dimensions::{SINE_WAVE_POINT_COUNT, SINE_WAVE_STEPS};
+
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
+pub use dimensions::NodeLayoutDimensionsRequest;
 pub use dimensions::{
     CROSSED_CIRCLE_RADIUS, DelayGeometry, DisplayGeometry, DoubleCircleGeometry, HexagonGeometry,
-    LeanGeometry, LeanKind, NodeLayoutDimensionsRequest, OddGeometry, StackedDocumentGeometry,
-    StadiumGeometry, flowchart_brace_content_dimensions, flowchart_node_render_dimensions,
+    LeanGeometry, LeanKind, OddGeometry, StackedDocumentGeometry, StadiumGeometry,
+    flowchart_brace_content_dimensions, flowchart_node_render_dimensions,
     flowchart_stacked_document_geometry,
 };
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 pub(crate) use label::{
     LabelMinimum, configured_min_node_width, flowchart_node_label_min_width_with_value,
     label_min_width_with_value,
 };
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 pub use label::{flowchart_node_label_min_width, flowchart_node_svg_width_mode};
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 pub use validation::{
-    resolve_flowchart_shape, validate_flowchart_model_shapes,
-    validate_flowchart_node_asset_dimensions, validated_flowchart_node_shape,
+    validate_flowchart_model_shapes, validate_flowchart_node_asset_dimensions,
+    validated_flowchart_node_shape,
 };
 
+pub fn resolve_flowchart_shape(name: &str) -> Result<FlowchartShape> {
+    FlowchartShape::resolve(name).ok_or_else(|| Error::InvalidModel {
+        message: format!("No such shape: {name}. Please check your syntax."),
+    })
+}
+
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 /// The painted bar before Mermaid adds padding to its layout dimensions.
 pub(crate) fn fork_join_bar(layout_width: f64, layout_height: f64) -> kurbo::Rect {
     let size = if layout_width >= layout_height {
@@ -48,6 +113,11 @@ pub struct ImageSquareGeometry {
     pub top_label: bool,
 }
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 pub struct ImageSquareSizing<'a> {
     pub href: &'a str,
     pub width: Option<f64>,
@@ -55,6 +125,11 @@ pub struct ImageSquareSizing<'a> {
     pub constraint_on: bool,
 }
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 impl ImageSquareSizing<'_> {
     fn resolve(self, min_width: f64) -> Size {
         if let Some(natural) = intrinsic_raster_size(self.href) {
@@ -84,6 +159,11 @@ impl ImageSquareSizing<'_> {
     }
 }
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 pub fn flowchart_image_square_geometry(
     labels: &FlowchartSvgLabelSidecar,
     node_id: &str,
@@ -96,6 +176,11 @@ pub fn flowchart_image_square_geometry(
 }
 
 impl ImageSquareGeometry {
+    #[cfg(any(
+        feature = "diagram-agentflow",
+        feature = "diagram-flowchart",
+        feature = "diagram-swimlane"
+    ))]
     pub fn resolve(
         sizing: ImageSquareSizing<'_>,
         metrics: TextMetrics,
@@ -198,6 +283,11 @@ pub struct FlowchartRectangleGeometry {
 }
 
 impl FlowchartRectangleGeometry {
+    #[cfg(any(
+        feature = "diagram-agentflow",
+        feature = "diagram-flowchart",
+        feature = "diagram-swimlane"
+    ))]
     pub fn from_sidecar(
         labels: &FlowchartSvgLabelSidecar,
         node_id: &str,

@@ -42,18 +42,18 @@ fn svg_request<'a>(
 }
 
 #[cfg(feature = "native-compact")]
-pub(super) mod compact {
+pub(crate) mod compact {
     use merman_render_core::{
         paint_scene::{PaintScene, SceneEdgeLayers},
         svg_css::SvgId,
     };
     use merman_render_sequence::svg::{SequenceCompactPolicy, with_compact_scene};
 
-    pub(in crate::svg::parity) use merman_render_sequence::svg::SequenceCompactError;
+    pub(crate) use merman_render_sequence::svg::SequenceCompactError;
 
     use super::*;
 
-    pub(in crate::svg::parity) fn with_sequence_compact_scene<T>(
+    pub(crate) fn with_sequence_compact_scene<T>(
         prepared: &SequencePreparedArtifact,
         model: &SequenceDiagramModel,
         config: &PresentationConfig,

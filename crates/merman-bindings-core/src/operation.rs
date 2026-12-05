@@ -436,6 +436,7 @@ impl PartialEq for BindingOperationData {
 
 #[derive(Debug, Default)]
 struct BindingOperationDetails {
+    svg_profile: Option<&'static str>,
     output_plan: Option<BindingOutputPlan>,
     layout_adaptation: Option<BindingLayoutAdaptationObservation>,
     native_math_fallback: Option<BindingNativeMathFallbackObservation>,
@@ -632,6 +633,7 @@ pub struct BindingOperationMetadata {
     media_type: String,
     runtime_policy: String,
     byte_length: u64,
+    svg_profile: Option<String>,
     output_plan: Option<BindingOutputPlan>,
     layout_adaptation: Option<BindingLayoutAdaptationObservation>,
     native_math_fallback: Option<BindingNativeMathFallbackObservation>,
@@ -679,6 +681,7 @@ impl BindingOperationMetadata {
         let media_type = required_string(object, "media_type")?.to_owned();
         let runtime_policy = required_string(object, "runtime_policy")?.to_owned();
         let byte_length = required_u64(object, "byte_length")?;
+        let svg_profile = optional_string(object, "svg_profile")?.map(str::to_owned);
         let output_plan = match object.get("output_plan") {
             None | Some(Value::Null) => None,
             Some(value) => Some(parse_output_plan(value)?),
@@ -773,6 +776,7 @@ impl BindingOperationMetadata {
             media_type,
             runtime_policy,
             byte_length,
+            svg_profile,
             output_plan,
             layout_adaptation,
             native_math_fallback,
@@ -794,6 +798,7 @@ impl BindingOperationMetadata {
         #[cfg(test)]
         METADATA_SERIALIZATION_COUNT.with(|count| count.set(count.get() + 1));
         let BindingOperationDetails {
+            svg_profile,
             output_plan,
             layout_adaptation,
             native_math_fallback,
@@ -807,6 +812,7 @@ impl BindingOperationMetadata {
             media_type: operation.media_type(),
             runtime_policy,
             byte_length,
+            svg_profile,
             output_plan: output_plan.as_ref(),
             layout_adaptation: layout_adaptation.as_ref(),
             native_math_fallback: native_math_fallback.as_ref(),
@@ -830,6 +836,7 @@ impl BindingOperationMetadata {
             media_type: operation.media_type().to_owned(),
             runtime_policy: runtime_policy.to_owned(),
             byte_length,
+            svg_profile: svg_profile.map(str::to_owned),
             output_plan,
             layout_adaptation,
             native_math_fallback,
@@ -864,6 +871,11 @@ impl BindingOperationMetadata {
     #[must_use]
     pub const fn byte_length(&self) -> u64 {
         self.byte_length
+    }
+
+    /// Actual standalone SVG producer, when present in metadata schema 1.
+    pub fn svg_profile(&self) -> Option<&str> {
+        self.svg_profile.as_deref()
     }
 
     #[must_use]
@@ -909,6 +921,15 @@ impl BindingOperationMetadata {
 }
 
 impl BindingOperationOutput {
+    #[cfg(feature = "svg-slim")]
+    pub(crate) fn with_svg_profile(mut self, profile: merman::svg::SvgOutputProfile) -> Self {
+        self.details.svg_profile = Some(match profile {
+            merman::svg::SvgOutputProfile::MermaidV12Parity => "parity",
+            merman::svg::SvgOutputProfile::NativeCompact => "compact",
+        });
+        self
+    }
+
     #[cfg(feature = "svg-slim")]
     pub(crate) fn with_layout_adaptation(
         mut self,
@@ -1038,6 +1059,8 @@ struct BindingOperationMetadataWire<'a> {
     media_type: &'a str,
     runtime_policy: &'a str,
     byte_length: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    svg_profile: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     output_plan: Option<&'a BindingOutputPlan>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1532,11 +1555,28 @@ impl BindingEngine {
         options: crate::DirectSvgRequest<'_>,
         control: OperationControl,
     ) -> Result<String, BindingError> {
+        self.render_svg_direct_typed_with_profile(source, options, None, control)
+    }
+
+    /// Typed transport path for the full wire producer selection vocabulary.
+    #[cfg(feature = "svg-slim")]
+    #[doc(hidden)]
+    pub fn render_svg_direct_typed_with_profile(
+        &self,
+        source: &[u8],
+        options: crate::DirectSvgRequest<'_>,
+        profile: Option<&str>,
+        control: OperationControl,
+    ) -> Result<String, BindingError> {
+        let profile = match profile {
+            Some(id) => Some(crate::svg_options::SvgOutputProfileSelection::from_id(id)?),
+            None => options.output_profile.map(Into::into),
+        };
         let control = options.control(control)?;
         let request =
             BindingOperationRequest::new(OperationKey::Svg.id(), source).with_control(control);
         self.execute_request_with_options(request, false, |_| {
-            self.prepare_direct_svg_request(options)
+            self.prepare_direct_svg_request(options, profile)
         })
         .and_then(BindingOperationExecution::into_svg_text)
     }

@@ -55,16 +55,16 @@ fn svg_text_content_matches(text: &str) -> impl Iterator<Item = (Range<usize>, c
     })
 }
 
-#[cfg(all(feature = "text-layout", feature = "svg-parse"))]
+#[cfg(all(feature = "lean-text-layout", feature = "svg-parse"))]
 mod svg_word;
-#[cfg(all(feature = "text-layout", feature = "svg-parse"))]
+#[cfg(all(feature = "lean-text-layout", feature = "svg-parse"))]
 pub(crate) use svg_word::SvgWordEntityView;
-#[cfg(all(feature = "text-layout", feature = "svg-parse"))]
+#[cfg(all(feature = "lean-text-layout", feature = "svg-parse"))]
 mod html_word;
-#[cfg(all(feature = "text-layout", feature = "svg-parse"))]
+#[cfg(all(feature = "lean-text-layout", feature = "svg-parse"))]
 pub(crate) use html_word::HtmlWordEntityView;
 #[cfg(all(
-    feature = "text-layout",
+    feature = "lean-text-layout",
     feature = "svg-parse",
     feature = "test-support"
 ))]
@@ -98,7 +98,7 @@ mod tests {
         decode_svg_text_content_entities,
     };
 
-    #[cfg(all(feature = "text-layout", feature = "svg-parse"))]
+    #[cfg(all(feature = "lean-text-layout", feature = "svg-parse"))]
     #[test]
     fn markdown_word_wrap_decodes_entity_rich_source_once() {
         use crate::text::inline_html::{MermaidMarkdownWordType, SvgTextEntityMode};

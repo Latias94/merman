@@ -1,6 +1,7 @@
 import { useStore } from "zustand";
 import type { DiagramType, SvgRenderMetadata } from "@mermanjs/web";
 
+import type { MermanSvgTelemetry } from "./merman-core.ts";
 import { renderCoordinatorStore } from "./render-coordinator-browser.ts";
 import type {
   CompletedRenderBatch,
@@ -60,12 +61,11 @@ export function selectCurrentDetectionValidity(
   return selectVisibleRenderBatch(state)?.detection.validity ?? "unknown";
 }
 
-export function selectCurrentMermanRenderTime(
+export function selectVisibleMermanRenderTelemetry(
   state: RenderCoordinatorState
-): number {
-  return isCompletedRenderState(state) && state.merman.status === "success"
-    ? state.merman.renderTimeMs
-    : 0;
+): MermanSvgTelemetry | null {
+  const batch = selectVisibleRenderBatch(state);
+  return batch?.merman.status === "success" ? batch.merman.telemetry : null;
 }
 
 export function selectVisibleMermanRenderMetadata(

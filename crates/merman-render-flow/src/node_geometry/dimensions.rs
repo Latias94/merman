@@ -1,15 +1,35 @@
-use merman_render_core::{Error, Result, text::TextMetrics};
+use merman_render_core::text::TextMetrics;
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
+use merman_render_core::{Error, Result};
 
+use super::resolve_flowchart_shape;
+use crate::shapes::{FlowchartShape, bang_geometry, cloud_geometry};
+
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 use super::{
     FlowchartRectangleGeometry, ImageSquareGeometry, ImageSquareSizing,
-    PreparedFlowchartNodeGeometry, resolve_flowchart_shape, validation::asset_dimension_error,
+    PreparedFlowchartNodeGeometry, validation::asset_dimension_error,
 };
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 use crate::{
-    node_body::document_shapes::{SINE_WAVE_POINT_COUNT, SINE_WAVE_STEPS},
     shape_geometry::details::{asset_icon_size, icon_circle_diameter, icon_rect_extent},
-    shapes::{FlowchartShape, bang_geometry, cloud_geometry},
     svg_label::{FlowchartSvgLabelOwner, FlowchartSvgLabelSidecarBuilder},
 };
+
+pub(crate) const SINE_WAVE_STEPS: usize = 50;
+pub(crate) const SINE_WAVE_POINT_COUNT: usize = SINE_WAVE_STEPS + 1;
 
 // FlowDB supplies no pre-paint width for crossed-circle nodes.
 // Pinned crossedCircle.ts therefore captures this radius before updateNodeBounds.
@@ -50,6 +70,11 @@ pub struct StackedDocumentGeometry {
 
 impl StackedDocumentGeometry {
     const OUTER_POINTS: usize = 2 + SINE_WAVE_POINT_COUNT + 9;
+    #[cfg(any(
+        feature = "diagram-agentflow",
+        feature = "diagram-flowchart",
+        feature = "diagram-swimlane"
+    ))]
     pub(crate) const TOTAL_POINTS: usize = Self::OUTER_POINTS + 6;
 }
 
@@ -1413,6 +1438,11 @@ pub fn flowchart_node_render_dimensions(
     node_render_dimensions(layout_shape, metrics, padding, look_is_neo)
 }
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 pub struct NodeLayoutDimensionsRequest<'a> {
     pub layout_shape: Option<&'a str>,
     pub layout_direction: &'a str,
@@ -1430,6 +1460,11 @@ pub struct NodeLayoutDimensionsRequest<'a> {
     pub node_asset_height: Option<f64>,
 }
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 impl NodeLayoutDimensionsRequest<'_> {
     pub fn measure(
         self,
@@ -1497,6 +1532,11 @@ impl NodeLayoutDimensionsRequest<'_> {
     }
 }
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 fn checked_node_size(
     (width, height): (f64, f64),
     shape: FlowchartShape,
@@ -1513,6 +1553,11 @@ fn checked_node_size(
     }
 }
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 fn node_layout_dimensions(
     req: NodeLayoutDimensionsRequest<'_>,
     resolved_shape: FlowchartShape,
@@ -1606,6 +1651,11 @@ fn node_layout_dimensions(
 #[path = "dimensions/tests.rs"]
 mod render_dimension_tests;
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 #[cfg(test)]
 mod asset_dimension_tests {
     use super::*;

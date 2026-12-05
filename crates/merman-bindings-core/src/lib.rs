@@ -10,6 +10,8 @@ mod artifact_contract;
 mod capability;
 mod catalog_contract;
 mod common;
+#[cfg(feature = "lean-compact-svg")]
+mod compact;
 mod engine;
 mod key_set;
 mod lifecycle;
@@ -24,6 +26,8 @@ mod payload_contract;
 mod resource_contract;
 mod service_contract;
 mod services;
+#[cfg(any(feature = "svg-slim", feature = "lean-compact-svg"))]
+mod svg_options;
 mod svg_plan;
 #[cfg(feature = "svg-slim")]
 mod svg_viewport;
@@ -71,6 +75,9 @@ pub use common::{
 pub use common::{
     analysis_options_with_resource_ceiling, analysis_options_with_resource_ceiling_and_profile,
 };
+#[cfg(feature = "lean-compact-svg")]
+#[doc(hidden)]
+pub use compact::CompactSvgRenderer;
 pub use engine::BindingEngine;
 #[cfg(feature = "svg-slim")]
 pub use engine::BindingPreparedSource;
@@ -162,9 +169,9 @@ pub use render::render_pdf;
 #[cfg(feature = "png")]
 pub use render::render_png;
 #[cfg(feature = "svg-slim")]
-pub use render::svg_options::{DirectSvgRequest, LayoutBackendOption, SvgOutputProfileOption};
-#[cfg(feature = "svg-slim")]
 pub use render::{edge_geometry_json, layout_json, render_svg};
+#[cfg(any(feature = "svg-slim", feature = "lean-compact-svg"))]
+pub use svg_options::{DirectSvgRequest, LayoutBackendOption, SvgOutputProfileOption};
 #[cfg(feature = "svg-slim")]
 pub use text_measurement::{
     HostTextMeasurementRecord, HostTextMeasurementResultKind, HostTextMeasurementTransportFields,

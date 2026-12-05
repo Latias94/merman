@@ -1,4 +1,4 @@
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) mod presentation;
 
 use crate::json_value::drop_value_nonrecursive;
@@ -9,14 +9,14 @@ use merman_model::config::values_equal_controlled as config_values_equal;
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 mod appearance;
 mod appearance_selection;
 mod resolution;
 mod site_security;
 mod site_state;
 mod source_presentation;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) use appearance::{AppearanceDecision, MaterializationPlan};
 pub(crate) use appearance_selection::resolve_semantic_appearance;
 pub use appearance_selection::source_declares_theme;
@@ -27,6 +27,11 @@ pub use site_security::lock_site_theme;
 pub(crate) use site_state::SiteConfigState;
 pub use site_state::merge_site_config_layers;
 pub(crate) use source_presentation::is_presentation_field;
+#[cfg(all(
+    feature = "source-config",
+    not(all(feature = "css-styles", feature = "rich-html"))
+))]
+pub(crate) use source_presentation::validate_source_capabilities_controlled;
 pub use source_presentation::{
     UntrustedSiteConfigError, validate_untrusted_site_config,
     validate_untrusted_site_config_ordered,
@@ -361,6 +366,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "css-styles")]
     fn secure_filtered_overrides_removes_default_secure_keys_recursively() {
         let site_config = crate::generated::default_site_config();
         let overrides = MermaidConfig::from_value(json!({

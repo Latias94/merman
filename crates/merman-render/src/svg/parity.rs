@@ -19,7 +19,7 @@ mod block;
 #[cfg(feature = "diagram-c4")]
 mod c4;
 #[cfg(feature = "diagram-class")]
-mod class;
+pub(crate) mod class;
 #[cfg(all(feature = "diagram-class", feature = "layout-shoal-flat"))]
 pub(crate) use class::class_canonical_marker;
 #[cfg(all(test, feature = "all-diagrams"))]
@@ -27,7 +27,7 @@ mod css;
 #[cfg(feature = "diagram-cynefin")]
 mod cynefin;
 #[cfg(feature = "diagram-er")]
-mod er;
+pub(crate) mod er;
 #[cfg(all(feature = "diagram-er", feature = "layout-shoal-flat"))]
 pub(crate) use er::er_canonical_marker;
 #[cfg(any(
@@ -35,7 +35,7 @@ pub(crate) use er::er_canonical_marker;
     feature = "diagram-swimlane",
     feature = "diagram-agentflow"
 ))]
-mod flowchart;
+pub(crate) mod flowchart;
 #[cfg(all(test, feature = "diagram-flowchart", feature = "layout-shoal"))]
 pub(crate) use flowchart::flowchart_marker_metrics;
 #[cfg(any(
@@ -74,9 +74,9 @@ mod requirement;
 ))]
 mod roughjs_common;
 #[cfg(feature = "diagram-sequence")]
-mod sequence;
+pub(crate) mod sequence;
 #[cfg(feature = "diagram-state")]
-mod state;
+pub(crate) mod state;
 #[cfg(all(feature = "diagram-state", feature = "layout-shoal-flat"))]
 pub(crate) use state::state_canonical_marker;
 #[cfg_attr(
@@ -110,229 +110,8 @@ pub use merman_render_core::svg_bounds::{
 };
 pub use merman_render_core::svg_css::sanitize_svg_id;
 
-#[derive(Debug, Clone)]
-pub struct SvgRenderOptions {
-    /// Adds extra space around the computed viewBox.
-    pub viewbox_padding: f64,
-    /// Optional diagram id used for Mermaid-like marker ids and scoped styles.
-    ///
-    /// Callers embedding multiple SVGs in one host document must provide ids that remain unique
-    /// after Merman normalizes them for XML and CSS.
-    pub diagram_id: Option<String>,
-}
-
-impl Default for SvgRenderOptions {
-    fn default() -> Self {
-        Self {
-            viewbox_padding: 8.0,
-            diagram_id: None,
-        }
-    }
-}
-
-const SVG_DIAGRAM_ID_SCAN_CHECKPOINT_BYTES: usize = 4 * 1024;
-
-#[derive(Clone, Copy)]
-struct SvgDiagramIdSanitizationPlan<'a> {
-    trimmed: &'a str,
-    output_bytes: usize,
-    uses_fallback: bool,
-}
-
-fn checkpoint_svg_diagram_id_scan(
-    session: &RenderSession,
-    next_checkpoint: &mut usize,
-    scanned_bytes: usize,
-) -> Result<()> {
-    if scanned_bytes < *next_checkpoint {
-        return Ok(());
-    }
-    session.checkpoint(OperationPhase::Emit)?;
-    *next_checkpoint = scanned_bytes
-        .checked_add(SVG_DIAGRAM_ID_SCAN_CHECKPOINT_BYTES)
-        .ok_or_else(|| {
-            Error::from(session.work_meter().terminate_svg_byte_count_overflow(
-                crate::resources::ResourceLimitPhase::SvgOutput,
-                OperationPhase::Emit,
-            ))
-        })?;
-    Ok(())
-}
-
-fn controlled_trim_svg_diagram_id<'a>(raw: &'a str, session: &RenderSession) -> Result<&'a str> {
-    let mut first = None;
-    let mut end = 0usize;
-    let mut next_checkpoint = 0usize;
-    for (offset, ch) in raw.char_indices() {
-        checkpoint_svg_diagram_id_scan(session, &mut next_checkpoint, offset)?;
-        if !ch.is_whitespace() {
-            first.get_or_insert(offset);
-            end = offset + ch.len_utf8();
-        }
-    }
-    session.checkpoint(OperationPhase::Emit)?;
-    Ok(first.map_or("", |first| &raw[first..end]))
-}
-
-fn plan_svg_diagram_id_sanitization<'a>(
-    raw: &'a str,
-    session: &RenderSession,
-) -> Result<SvgDiagramIdSanitizationPlan<'a>> {
-    let trimmed = controlled_trim_svg_diagram_id(raw, session)?;
-    if trimmed.is_empty() {
-        return Ok(SvgDiagramIdSanitizationPlan {
-            trimmed,
-            output_bytes: "m-untitled".len(),
-            uses_fallback: true,
-        });
-    }
-
-    let sanitize_char = |ch: char| {
-        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
-            ch
-        } else {
-            '-'
-        }
-    };
-    let mut chars = trimmed.char_indices();
-    let (_, first_raw) = chars.next().expect("non-empty trimmed diagram id");
-    let first = sanitize_char(first_raw);
-    let mut output_bytes = 0usize;
-    let mut first_output = None;
-    let mut previous_was_dash = false;
-    let mut append = |ch: char| -> Result<()> {
-        if ch == '-' && previous_was_dash {
-            return Ok(());
-        }
-        previous_was_dash = ch == '-';
-        first_output.get_or_insert(ch);
-        output_bytes = output_bytes.checked_add(1).ok_or_else(|| {
-            Error::from(session.work_meter().terminate_svg_byte_count_overflow(
-                crate::resources::ResourceLimitPhase::SvgOutput,
-                OperationPhase::Emit,
-            ))
-        })?;
-        Ok(())
-    };
-
-    if !first.is_ascii_alphabetic() {
-        append('m')?;
-        if first != '-' {
-            append('-')?;
-        }
-    }
-    append(first)?;
-
-    let mut next_checkpoint = SVG_DIAGRAM_ID_SCAN_CHECKPOINT_BYTES;
-    for (offset, ch) in chars {
-        checkpoint_svg_diagram_id_scan(session, &mut next_checkpoint, offset)?;
-        append(sanitize_char(ch))?;
-    }
-    if previous_was_dash {
-        output_bytes -= 1;
-    }
-    let uses_fallback = output_bytes == 0 || (output_bytes == 1 && first_output == Some('m'));
-    if uses_fallback {
-        output_bytes = "m-untitled".len();
-    }
-    session.checkpoint(OperationPhase::Emit)?;
-    Ok(SvgDiagramIdSanitizationPlan {
-        trimmed,
-        output_bytes,
-        uses_fallback,
-    })
-}
-
-fn materialize_svg_diagram_id(
-    plan: SvgDiagramIdSanitizationPlan<'_>,
-    session: &RenderSession,
-) -> Result<String> {
-    if session
-        .resource_policy()
-        .value(crate::resources::ResourceLimitId::MaxSvgBytes)
-        .is_some()
-    {
-        session.work_meter().preflight_svg_byte_count(
-            plan.output_bytes,
-            crate::resources::ResourceLimitPhase::SvgOutput,
-            OperationPhase::Emit,
-        )?;
-    }
-    let mut output = String::new();
-    output
-        .try_reserve_exact(plan.output_bytes)
-        .map_err(|error| Error::InvalidModel {
-            message: format!("failed to allocate normalized SVG diagram id: {error}"),
-        })?;
-    if plan.uses_fallback {
-        output.push_str("m-untitled");
-        return Ok(output);
-    }
-
-    let sanitize_char = |ch: char| {
-        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_') {
-            ch
-        } else {
-            '-'
-        }
-    };
-    let mut chars = plan.trimmed.char_indices();
-    let (_, first_raw) = chars.next().expect("non-fallback diagram id is non-empty");
-    let first = sanitize_char(first_raw);
-    let mut previous_was_dash = false;
-    let push = |ch: char, output: &mut String, previous_was_dash: &mut bool| {
-        if ch == '-' && *previous_was_dash {
-            return;
-        }
-        *previous_was_dash = ch == '-';
-        output.push(ch);
-    };
-
-    if !first.is_ascii_alphabetic() {
-        output.push('m');
-        if first != '-' {
-            output.push('-');
-            previous_was_dash = true;
-        }
-    }
-    push(first, &mut output, &mut previous_was_dash);
-    let mut next_checkpoint = SVG_DIAGRAM_ID_SCAN_CHECKPOINT_BYTES;
-    for (offset, ch) in chars {
-        checkpoint_svg_diagram_id_scan(session, &mut next_checkpoint, offset)?;
-        push(sanitize_char(ch), &mut output, &mut previous_was_dash);
-    }
-    while output.ends_with('-') {
-        output.pop();
-    }
-    session.checkpoint(OperationPhase::Emit)?;
-    if output.len() != plan.output_bytes {
-        return Err(Error::InvalidModel {
-            message: format!(
-                "SVG diagram id byte projection drifted: projected {} bytes but materialized {}",
-                plan.output_bytes,
-                output.len()
-            ),
-        });
-    }
-    Ok(output)
-}
-
-pub(crate) fn normalize_svg_render_options(
-    request: &SvgRenderOptions,
-    session: &RenderSession,
-) -> Result<SvgRenderOptions> {
-    let diagram_id = request
-        .diagram_id
-        .as_deref()
-        .map(|raw| plan_svg_diagram_id_sanitization(raw, session))
-        .transpose()?
-        .map(|plan| materialize_svg_diagram_id(plan, session))
-        .transpose()?;
-    Ok(SvgRenderOptions {
-        viewbox_padding: request.viewbox_padding,
-        diagram_id,
-    })
-}
+pub use crate::scene_options::SvgRenderOptions;
+pub(crate) use crate::scene_options::normalize_svg_render_options;
 
 pub(super) type SvgDiagramId<'a> = SvgId<'a>;
 
@@ -412,7 +191,7 @@ impl SvgDebugOptions {
 pub(crate) struct SvgExecution<'a> {
     request: &'a SvgRenderOptions,
     pub(crate) generation: super::SvgGeneration,
-    family: FamilyExecutionView<'a>,
+    pub(crate) family: FamilyExecutionView<'a>,
     text_measurer: RoutedTextMeasurer<'a>,
     validated_diagram_id: Option<SvgId<'a>>,
     diagram_id_projection: SvgDiagramIdProjection<'a>,
@@ -428,7 +207,7 @@ pub(crate) struct SvgExecution<'a> {
     )
 )]
 impl<'a> SvgExecution<'a> {
-    fn new(
+    pub(crate) fn new(
         request: &'a SvgRenderOptions,
         debug: &'a SvgDebugOptions,
         family: FamilyExecutionView<'a>,
@@ -485,7 +264,7 @@ impl<'a> SvgExecution<'a> {
         )
     }
 
-    pub(super) fn diagram_id_or<'execution>(
+    pub(crate) fn diagram_id_or<'execution>(
         &'execution self,
         fallback: &'static str,
     ) -> SvgDiagramId<'execution> {
@@ -502,7 +281,7 @@ impl<'a> SvgExecution<'a> {
         self.validated_diagram_id.is_some()
     }
 
-    fn root_viewport<'execution>(
+    pub(crate) fn root_viewport<'execution>(
         &self,
         family: crate::DiagramFamilyId,
         diagram_id: SvgDiagramId<'execution>,
@@ -517,7 +296,7 @@ impl<'a> SvgExecution<'a> {
         }
     }
 
-    fn finish_diagram_id_projection(&self) -> Result<()> {
+    pub(crate) fn finish_diagram_id_projection(&self) -> Result<()> {
         self.diagram_id_projection.finish()
     }
 
@@ -697,145 +476,6 @@ pub(crate) fn render_builtin_family_artifact(
     execution.generation = generation;
     let rooted_svg = render_builtin_family_artifact_raw(family, metadata, &execution);
     finish_family_svg(rooted_svg, &execution, &metadata.effective_config)
-}
-
-#[cfg(feature = "native-compact")]
-pub(crate) fn render_native_compact_family_artifact(
-    family: &crate::family::BuiltinFamilyArtifact,
-    metadata: &merman_model::presentation::PresentationMetadata,
-    family_execution: FamilyExecutionView<'_>,
-    options: &SvgRenderOptions,
-    debug: &SvgDebugOptions,
-) -> Result<(String, f64)> {
-    let session = family_execution.session();
-    let (svg, viewport_width) = with_native_compact_family_scene(
-        family,
-        metadata,
-        family_execution,
-        options,
-        debug,
-        false,
-        |scene, layers, id| {
-            let svg = merman_render_core::paint_scene::write_svg_with_edge_layers(
-                scene,
-                id,
-                session.work_meter(),
-                layers,
-            )?;
-            let width = merman_render_core::number_format::canonicalize_number(
-                scene.viewport.view_box.width,
-            );
-            Ok((svg, width))
-        },
-    )?;
-    // `SceneSvgWriter` emits closed-vocabulary typed XML, enforces `BoundedSvgOutput` byte
-    // ceilings, and checks every emitted element against `preflight_svg_element_count`.
-    // Keep the full `quick_xml` round-trip cross-check in debug/test builds while matching
-    // `MermaidV12Parity`'s identity pipeline in release builds.
-    #[cfg(debug_assertions)]
-    super::pipeline::validate_native_compact_svg(&svg, session)?;
-    Ok((svg, viewport_width))
-}
-
-#[cfg(feature = "native-compact")]
-pub(crate) fn with_native_compact_family_scene<T>(
-    family: &crate::family::BuiltinFamilyArtifact,
-    metadata: &merman_model::presentation::PresentationMetadata,
-    family_execution: FamilyExecutionView<'_>,
-    options: &SvgRenderOptions,
-    debug: &SvgDebugOptions,
-    include_interactions: bool,
-    visit: impl FnOnce(
-        &merman_render_core::paint_scene::PaintScene<'_>,
-        merman_render_core::paint_scene::SceneEdgeLayers<'_>,
-        SvgId<'_>,
-    ) -> Result<T>,
-) -> Result<T> {
-    let _ = (&metadata, &include_interactions, &visit);
-    let execution = SvgExecution::new(options, debug, family_execution)?;
-    let result = match family {
-        #[cfg(feature = "diagram-sequence")]
-        crate::family::BuiltinFamilyArtifact::Sequence(pair) => {
-            use sequence::compact::{SequenceCompactError, with_sequence_compact_scene};
-
-            with_sequence_compact_scene(
-                pair.layout(),
-                pair.semantic(),
-                &metadata.effective_config,
-                &execution,
-                visit,
-            )
-            .map_err(|error| match error {
-                SequenceCompactError::Render(error) => error,
-                SequenceCompactError::Unsupported(reason) => Error::UnsupportedSvgOutputProfile {
-                    profile: super::SvgOutputProfile::NativeCompact,
-                    reason,
-                },
-            })
-        }
-        #[cfg(all(
-            feature = "diagram-flowchart",
-            any(
-                feature = "layout-dagre",
-                feature = "layout-elk",
-                feature = "layout-shoal-flat"
-            )
-        ))]
-        crate::family::BuiltinFamilyArtifact::Flowchart(artifact) => {
-            flowchart::with_native_compact_flowchart_scene(
-                artifact,
-                metadata,
-                &execution,
-                include_interactions,
-                visit,
-            )
-        }
-        #[cfg(all(
-            feature = "diagram-class",
-            any(
-                feature = "layout-dagre",
-                feature = "layout-elk",
-                feature = "layout-shoal-flat",
-                feature = "layout-grid",
-                feature = "layout-layered"
-            )
-        ))]
-        crate::family::BuiltinFamilyArtifact::Class(artifact) => class::with_native_compact_scene(
-            artifact,
-            metadata,
-            &execution,
-            include_interactions,
-            visit,
-        ),
-        #[cfg(all(
-            feature = "diagram-state",
-            any(
-                feature = "layout-dagre",
-                feature = "layout-elk",
-                feature = "layout-shoal-flat",
-                feature = "layout-grid",
-                feature = "layout-layered"
-            )
-        ))]
-        crate::family::BuiltinFamilyArtifact::State(artifact) => state::with_native_compact_scene(
-            artifact,
-            metadata,
-            &execution,
-            include_interactions,
-            visit,
-        ),
-        #[cfg(feature = "diagram-er")]
-        crate::family::BuiltinFamilyArtifact::Er(artifact) => er::with_native_compact_scene(
-            artifact,
-            metadata,
-            &execution,
-            include_interactions,
-            visit,
-        ),
-        _ => Err(crate::family::compact_family_unavailable()),
-    };
-    execution.finish_diagram_id_projection()?;
-    result
 }
 
 #[cfg(all(

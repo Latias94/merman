@@ -142,7 +142,7 @@ pub fn advance_rough_geometry(
         .map_err(merman_render_core::Error::from)
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 pub(in crate::svg) fn cluster_base_fill<'a>(
     ctx: &'a FlowchartRenderCtx<'_>,
     terminal: &'a crate::node_inventory::FlowchartPreparedCluster,

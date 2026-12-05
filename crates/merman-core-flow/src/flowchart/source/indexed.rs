@@ -8,6 +8,9 @@ use crate::flowchart::parser::parse_into;
 use crate::flowchart::statement_sink::RenderSink;
 use crate::flowchart::{FlowchartSyntaxDiagnostic, Lexer};
 use crate::grid::InlineGridCoordinates;
+#[cfg(not(feature = "rich-html"))]
+use merman_markup::plain::borrow_unchanged_sanitized_text;
+#[cfg(feature = "rich-html")]
 use merman_markup::sanitize::borrow_unchanged_sanitized_text;
 use merman_model::families::flowchart::{
     EdgeId, FlowLabelKind, IndexedFlowDroppedSubgraphMember, IndexedFlowEdge,
@@ -15,6 +18,7 @@ use merman_model::families::flowchart::{
     IndexedFlowNodeLink, IndexedFlowSubgraph, IndexedFlowSubgraphVertexStyle,
     IndexedFlowWarningFact, IndexedFlowchart, NodeId, SubgraphId, TextArena, TextRef,
 };
+use merman_model::source::SourceParseFailure;
 use merman_model::{OperationControl, OperationControlResult, SourceSpan, config::MermaidConfig};
 use rustc_hash::FxHashMap;
 use std::collections::HashMap;
@@ -38,6 +42,26 @@ pub fn parse_indexed_flowchart(
 ) -> OperationControlResult<
     Result<(IndexedFlowchart, InlineGridCoordinates), IndexedFlowchartParseError>,
 > {
+    Ok(
+        parse_indexed_flowchart_checked(source, diagram_type, config, max_edges, control)?
+            .map_err(|error| error.into_legacy(IndexedFlowchartParseError::Semantic)),
+    )
+}
+
+/// Parses the same indexed model, retaining structured capability failures.
+#[doc(hidden)]
+pub fn parse_indexed_flowchart_checked(
+    source: Arc<str>,
+    diagram_type: &str,
+    config: &MermaidConfig,
+    max_edges: usize,
+    control: &OperationControl,
+) -> OperationControlResult<
+    Result<
+        (IndexedFlowchart, InlineGridCoordinates),
+        SourceParseFailure<IndexedFlowchartParseError>,
+    >,
+> {
     control.checkpoint()?;
     let mut lexer = Lexer::new(&source).with_control(control);
     let statements = match parse_into::<_, RenderSink<_>>(
@@ -47,20 +71,26 @@ pub fn parse_indexed_flowchart(
         source.len(),
     )? {
         Ok(statements) => statements,
-        Err(error) => return Ok(Err(IndexedFlowchartParseError::Syntax(error))),
+        Err(error) => {
+            return Ok(Err(SourceParseFailure::Parse(
+                IndexedFlowchartParseError::Syntax(error),
+            )));
+        }
     };
     let accessibility = lexer.into_accessibility().value_spans();
     let semantic = match build_flowchart_source(&statements, None, None, config, true, control)? {
         Ok(semantic) => semantic,
-        Err(error) => return Ok(Err(IndexedFlowchartParseError::Semantic(error))),
+        Err(error) => return Ok(Err(error.map_parse(IndexedFlowchartParseError::Semantic))),
     };
-    semantic.into_indexed(
-        Arc::clone(&source),
-        diagram_type,
-        config,
-        accessibility,
-        control,
-    )
+    Ok(semantic
+        .into_indexed(
+            Arc::clone(&source),
+            diagram_type,
+            config,
+            accessibility,
+            control,
+        )?
+        .map_err(SourceParseFailure::Parse))
 }
 
 const INDEX_CAPACITY_ERROR: &str = "Flowchart exceeds the indexed graph address range";

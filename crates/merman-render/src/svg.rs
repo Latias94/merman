@@ -16,15 +16,19 @@
     )
 )]
 mod icon_registry;
-mod parity;
+pub(crate) mod parity;
 #[cfg(all(feature = "diagram-class", feature = "layout-shoal-flat"))]
 pub(crate) use parity::class_canonical_marker;
 #[cfg(all(feature = "diagram-er", feature = "layout-shoal-flat"))]
 pub(crate) use parity::er_canonical_marker;
 #[cfg(all(feature = "diagram-state", feature = "layout-shoal-flat"))]
 pub(crate) use parity::state_canonical_marker;
-mod pipeline;
+pub(crate) mod pipeline;
 
+#[cfg(feature = "native-compact")]
+pub(crate) use crate::native_compact::{
+    render_native_compact_family_artifact, with_native_compact_family_scene,
+};
 pub use icon_registry::{
     IconPack, IconRegistry, IconRegistryBuildError, IconRegistryBuildErrorKind,
     IconRegistryBuilder, IconRegistryResourceLimitDescriptor, IconRegistryResourceLimitId,
@@ -48,8 +52,6 @@ pub use parity::*;
 ))]
 pub(crate) use parity::{FlowchartEdgeStylePlan, FlowchartNodeLayoutView};
 pub(crate) use parity::{edge_geometry_family_artifact, render_builtin_family_artifact};
-#[cfg(feature = "native-compact")]
-pub(crate) use parity::{render_native_compact_family_artifact, with_native_compact_family_scene};
 pub(crate) use pipeline::SvgPostprocessExecution;
 pub use pipeline::{
     CssOverridePolicy, CssOverridePostprocessor, ForeignObjectFallbackPostprocessor,

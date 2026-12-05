@@ -2,9 +2,9 @@
 
 use serde_json::Value;
 
-#[cfg(feature = "css-style")]
+#[cfg(any(feature = "css-style", feature = "lean-text-layout"))]
 mod css;
-#[cfg(feature = "css-style")]
+#[cfg(any(feature = "css-style", feature = "lean-text-layout"))]
 pub use css::*;
 mod resolved;
 pub use resolved::*;

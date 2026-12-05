@@ -2,7 +2,7 @@
 
 use crate::LayoutLabel;
 
-#[cfg(all(feature = "route-paint", feature = "svg-output"))]
+#[cfg(all(feature = "route-paint", feature = "resources"))]
 pub mod axis_clearance;
 pub mod contour;
 #[cfg(any(feature = "layout-elk", feature = "svg-output"))]
@@ -15,11 +15,11 @@ pub mod mermaid_grid;
 #[cfg(feature = "layout-layered")]
 #[doc(hidden)]
 pub mod mermaid_layered;
-#[cfg(feature = "shoal-bridge")]
+#[cfg(feature = "lean-shoal-bridge")]
 pub mod shoal;
 
 // Share plain geometry so a solver can transfer entire rectangle and route buffers to the IR.
-#[cfg(feature = "shoal-bridge")]
+#[cfg(feature = "lean-shoal-bridge")]
 use merman_layout_shoal::ShapeContourHint;
 #[cfg(feature = "layout-shoal")]
 pub use merman_layout_shoal::geom as spatial;
@@ -156,7 +156,7 @@ pub struct MeasuredGraph {
 #[cfg_attr(any(test, feature = "test-support"), derive(Clone))]
 pub struct MeasuredNode {
     pub size: Size,
-    #[cfg(feature = "shoal-bridge")]
+    #[cfg(feature = "lean-shoal-bridge")]
     pub contour: ShapeContourHint,
     pub seq: u32,
     pub parent: Option<u32>,
@@ -171,7 +171,7 @@ impl MeasuredNode {
     pub fn new(size: Size, seq: u32, parent: Option<u32>) -> Self {
         Self {
             size,
-            #[cfg(feature = "shoal-bridge")]
+            #[cfg(feature = "lean-shoal-bridge")]
             contour: ShapeContourHint::default(),
             seq,
             parent,

@@ -471,7 +471,14 @@ fn is_render_limit(stable_id: &str) -> bool {
             Some(merman::svg::ResourceLimitId::Render(_))
         )
     }
-    #[cfg(not(feature = "svg-slim"))]
+    #[cfg(all(feature = "lean-compact-svg", not(feature = "svg-slim")))]
+    {
+        matches!(
+            merman::scene::ResourceLimitId::from_stable_id(stable_id),
+            Some(merman::scene::ResourceLimitId::Render(_))
+        )
+    }
+    #[cfg(not(any(feature = "svg-slim", feature = "lean-compact-svg")))]
     {
         let _ = stable_id;
         false

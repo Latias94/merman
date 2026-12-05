@@ -1,7 +1,7 @@
 use crate::Error;
-#[cfg(any(feature = "compat-json", feature = "presentation"))]
+#[cfg(any(feature = "compat-json", feature = "lean-presentation"))]
 use crate::Result;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::SourcePresentationMetadata;
 #[cfg(any(test, feature = "editor-facts"))]
 use crate::SourceSpan;
@@ -42,7 +42,7 @@ pub(crate) fn ishikawa_syntax_construction_count() -> usize {
     ISHIKAWA_SYNTAX_CONSTRUCTION_COUNT.get()
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn sanitize_common_db_fields(
     model: &mut IshikawaDiagramModel,
     config: &crate::MermaidConfig,
@@ -146,7 +146,7 @@ pub(crate) fn render_model_to_compat_json_controlled(
     )
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) fn parse_ishikawa_model_for_render(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -160,7 +160,7 @@ pub(crate) fn parse_ishikawa_model_for_render(
         .expect("a private parse control cannot be cancelled"))
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_ishikawa_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -248,7 +248,7 @@ pub(crate) fn parse_ishikawa_semantic_model_controlled(
     })
 }
 
-#[cfg(any(feature = "compat-json", all(test, feature = "presentation")))]
+#[cfg(any(feature = "compat-json", all(test, feature = "lean-presentation")))]
 fn construct_ishikawa_semantic_source(
     code: &str,
     meta: &SourcePresentationMetadata,

@@ -37,7 +37,7 @@ pub type DiagramSemanticParser = fn(
 pub(crate) enum BuiltInDiagramSemanticParser {
     Json(fn(code: &str, meta: &SourcePresentationMetadata) -> Result<Value>),
     #[cfg(any(
-        feature = "diagram-flowchart",
+        feature = "lean-flowchart",
         feature = "diagram-swimlane",
         feature = "diagram-git-graph",
         feature = "diagram-block",
@@ -66,7 +66,7 @@ impl BuiltInDiagramSemanticParser {
                 .map(ManagedSemanticJson::from)
                 .map(crate::family::FamilySemanticModel::Json),
             #[cfg(any(
-                feature = "diagram-flowchart",
+                feature = "lean-flowchart",
                 feature = "diagram-swimlane",
                 feature = "diagram-git-graph",
                 feature = "diagram-block",
@@ -377,7 +377,7 @@ impl RenderSemanticParseOutput {
         }
     }
 
-    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+    #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
     pub(crate) fn flowchart(
         model: crate::diagrams::flowchart::FlowchartModel,
         context: crate::diagrams::flowchart::FlowchartRenderContext,
@@ -524,13 +524,13 @@ pub(crate) fn sanitize_common_db_fields(model: &mut RenderSemanticModel, config:
         RenderSemanticModel::State(v) => {
             crate::diagrams::state::sanitize_render_common_db_fields(v, config)
         }
-        #[cfg(feature = "diagram-sequence")]
+        #[cfg(feature = "lean-sequence")]
         RenderSemanticModel::Sequence(v) => {
             crate::diagrams::sequence::sanitize_common_db_fields(v, config)
         }
         #[cfg(feature = "diagram-zenuml")]
         RenderSemanticModel::Zenuml(_) => {}
-        #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+        #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
         RenderSemanticModel::Flowchart(v) => {
             crate::diagrams::flowchart::sanitize_common_db_fields(v, config)
         }
@@ -651,7 +651,7 @@ pub(crate) fn remap_warning_fact_spans_controlled(
         #[cfg(feature = "diagram-agentflow")]
         RenderSemanticModel::Agentflow(v) => &mut v.warning_facts,
         #[cfg(any(
-            feature = "diagram-flowchart",
+            feature = "lean-flowchart",
             feature = "diagram-swimlane",
             feature = "diagram-agentflow"
         ))]
@@ -734,7 +734,7 @@ impl RenderDiagramRegistry {
             .map(ResolvedRenderParser::BuiltIn)
     }
 
-    #[cfg(all(test, feature = "diagram-flowchart"))]
+    #[cfg(all(test, feature = "lean-flowchart"))]
     pub(crate) fn remove(&mut self, diagram_type: &str) -> bool {
         Arc::make_mut(&mut self.overlays)
             .remove(diagram_type)
@@ -857,7 +857,7 @@ impl ParsedDiagramRender {
         self.presentation.retained_render_context_bytes()
     }
 
-    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+    #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
     pub fn flowchart_render_context(
         &self,
     ) -> Option<&merman_model::families::flowchart::FlowchartRenderContext> {

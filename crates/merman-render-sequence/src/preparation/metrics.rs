@@ -105,6 +105,11 @@ fn wrap_sequence_label_with_probe_credit(
 
 /// Accept the static family-list grammar using CSS tokens, including quoted semicolons and
 /// escaped identifiers. A declaration separator is never a family value passed to CSSOM.
+#[cfg(any(
+    feature = "diagram-sequence",
+    feature = "diagram-zenuml",
+    feature = "svg"
+))]
 pub fn sequence_inline_font_family(style: &TextStyle) -> Option<String> {
     use cssparser::ToCss;
     let family = style.font_family.as_deref()?;
@@ -148,6 +153,17 @@ pub fn sequence_inline_font_family(style: &TextStyle) -> Option<String> {
         }
     }
     has_name.then_some(css)
+}
+
+#[cfg(not(any(
+    feature = "diagram-sequence",
+    feature = "diagram-zenuml",
+    feature = "svg"
+)))]
+pub fn sequence_inline_font_family(style: &TextStyle) -> Option<String> {
+    let family = style.font_family.as_deref()?.trim();
+    merman_render_core::text::parse_plain_font_stack(family)?;
+    Some(family.to_owned())
 }
 
 pub fn sequence_drawn_text_style(style: &TextStyle, config: &PresentationConfig) -> TextStyle {
@@ -815,6 +831,11 @@ mod tests {
         }))
     }
 
+    #[cfg(any(
+        feature = "diagram-sequence",
+        feature = "diagram-zenuml",
+        feature = "svg"
+    ))]
     #[test]
     fn drawn_text_inherits_theme_only_when_inline_family_is_missing_or_rejected() {
         let config = drawn_text_config();
@@ -1560,6 +1581,11 @@ mod tests {
             assert_eq!(super::sequence_drawn_text_y(first, margin, 30.8), 10.25);
         }
     }
+    #[cfg(any(
+        feature = "diagram-sequence",
+        feature = "diagram-zenuml",
+        feature = "svg"
+    ))]
     #[test]
     fn inline_font_family_uses_css_tokens_without_turning_values_into_declarations() {
         let config = drawn_text_config();

@@ -25,7 +25,7 @@ impl InternalFailure {
     }
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use merman_model::presentation::ThemeEvaluationLimitExceeded;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -171,11 +171,11 @@ pub enum Error {
     Internal(#[from] InternalFailure),
 
     #[error(transparent)]
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     ThemeColor(#[from] crate::theme_color::ColorError),
 
     #[error(transparent)]
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     ThemeEvaluationLimit(#[from] ThemeEvaluationLimitExceeded),
 
     #[error(transparent)]
@@ -186,6 +186,10 @@ pub enum Error {
 
     #[error("Unsupported diagram type: {diagram_type}")]
     UnsupportedDiagram { diagram_type: String },
+
+    /// The source uses an optional input capability unavailable in this build.
+    #[error("{capability}")]
+    UnsupportedCapability { capability: crate::SourceCapability },
 
     /// Parser failure for a detected diagram.
     ///

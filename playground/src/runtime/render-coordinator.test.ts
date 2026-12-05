@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
-import type { DiagramDetectionFacts, LayoutOptions, SvgPlanResult, SvgRenderMetadata, ThemeOutcome } from "@mermanjs/web";
+import type { LayoutOptions, SvgPlanResult, SvgRenderMetadata, ThemeOutcome } from "@mermanjs/web";
 import { resolveMermaidCanvasTone } from "../lib/mermaid-canvas-tone.ts";
 import { projectNavigableInlineSvg } from "./render-artifact.ts";
 
@@ -26,6 +26,7 @@ import {
 } from "./render-viewport.ts";
 import {
   createRenderCoordinator,
+  currentWorkspaceRender,
   type CompletedRenderBatch,
   type RenderCoordinatorInput,
 } from "./render-coordinator.ts";
@@ -33,6 +34,7 @@ import {
   selectCurrentDiagramType,
   selectVisibleCanvasTone,
   selectVisibleMermanRenderMetadata,
+  selectVisibleMermanRenderTelemetry,
 } from "./use-render-coordinator.ts";
 import type {
   MermaidRealmController,
@@ -466,7 +468,7 @@ test("publishes a frozen metadata snapshot with the exact admitted SVG", async (
     ...facade(),
     render() {
       renderCalls += 1;
-      return { artifact, metadata, error: null, renderTime: 2, status: "success" };
+      return { artifact, metadata, error: null, telemetry: parityTelemetry, status: "success" };
     },
   }));
   await waitFor(() => coordinator.store.getState().status === "success");
@@ -494,6 +496,79 @@ test("publishes a frozen metadata snapshot with the exact admitted SVG", async (
   const presented = coordinator.store.getState();
   assert.equal(selectVisibleMermanRenderMetadata(presented), state.merman.metadata);
   coordinator.dispose();
+});
+
+test("publishes SVG telemetry together and discards superseded producer results", async (t) => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"] });
+  const stale = deferred<MermaidRealmRenderResult>();
+  const compare = {
+    ...fakeCompare([
+      Promise.resolve(mermaidSuccess("initial")),
+      stale.promise,
+      Promise.resolve(mermaidSuccess("latest")),
+    ]),
+    reset() {}, // Let the superseded batch finish so publication must reject it.
+  };
+  const base = facade();
+  const renderCalls: string[] = [];
+  const domain: MermanDomainFacade = {
+    ...base,
+    render(operation) {
+      const result = base.render(operation);
+      if (result.status !== "success") return result;
+      const { source, svgProfile } = operation;
+      renderCalls.push(`${svgProfile} ${source}`);
+      const effectiveSvgProfile = source === "initial" && svgProfile === "auto" ? "compact" : "parity";
+      const renderMs = svgProfile === "parity" ? 14.1 : effectiveSvgProfile === "compact" ? 12.3 : 19.2;
+      const svgBytes = utf8ByteLength(result.artifact.svg);
+      return {
+        ...result,
+        metadata: { ...renderMetadata(source), svg_profile: effectiveSvgProfile, byte_length: svgBytes },
+        telemetry: { requestedSvgProfile: svgProfile, effectiveSvgProfile, svgBytes, renderMs },
+      };
+    },
+  };
+  const coordinator = createRenderCoordinator({ compare, now: Date.now });
+  t.after(() => coordinator.dispose());
+  coordinator.setFeatures({ asciiEnabled: false, compareEnabled: true, diagnosticsEnabled: false });
+  const telemetry = () => selectVisibleMermanRenderTelemetry(coordinator.store.getState());
+  coordinator.setInput(input("initial", domain));
+  assert.equal(telemetry(), null);
+  await advanceClock(t, 300);
+  const initial = coordinator.store.getState();
+  assert.equal(initial.status, "success");
+  const initialTelemetry = selectVisibleMermanRenderTelemetry(initial);
+  assert.deepEqual(initialTelemetry, {
+    requestedSvgProfile: "parity", effectiveSvgProfile: "parity",
+    svgBytes: Buffer.byteLength('<svg xmlns="http://www.w3.org/2000/svg"><text>initial</text></svg>'), renderMs: 14.1,
+  });
+  assert.equal(Object.isFrozen(initialTelemetry), true);
+
+  const auto = input("initial", domain, { svgProfile: "auto" });
+  assert.equal(currentWorkspaceRender(initial, auto.workspace), null);
+  coordinator.setInput(auto);
+  assert.equal(coordinator.store.getState().status, "updating");
+  assert.equal(telemetry(), initialTelemetry);
+  await advanceClock(t, 300);
+  assert.deepEqual(renderCalls, ["parity initial", "auto initial"]);
+  assert.equal(telemetry(), initialTelemetry);
+
+  coordinator.setInput(input("latest 雪", domain, { svgProfile: "auto" }));
+  stale.resolve(mermaidSuccess("superseded"));
+  await advanceClock(t, 299);
+  assert.equal(coordinator.store.getState().status, "updating");
+  assert.equal(telemetry(), initialTelemetry);
+  await advanceClock(t, 1);
+
+  const latest = coordinator.store.getState();
+  assert.equal(latest.status, "success");
+  assert.match(latest.merman.artifact.svg, /latest 雪/u);
+  assert.deepEqual(telemetry(), {
+    requestedSvgProfile: "auto", effectiveSvgProfile: "parity",
+    svgBytes: Buffer.byteLength(latest.merman.artifact.svg), renderMs: 19.2,
+  });
+  coordinator.markPresented(latest.snapshot.publicationId, "merman", 42);
+  assert.equal(telemetry(), selectVisibleMermanRenderTelemetry(latest));
 });
 
 test("request identity includes the theme selection and SVG pipeline", async (t) => {
@@ -896,7 +971,7 @@ test("passes one frozen base-theme preview to every projection while preserving 
         ),
         error: null,
         metadata: null,
-        renderTime: 1,
+        telemetry: parityTelemetry,
         status: "success",
       };
     },
@@ -1011,7 +1086,7 @@ test("external pane geometry cannot change operation identity or enqueue another
         ),
         error: null,
         metadata: null,
-        renderTime: 2,
+        telemetry: parityTelemetry,
         status: "success",
       };
     },
@@ -1091,7 +1166,7 @@ test("publishes the producer-owned Merman artifact without reprojecting it", asy
         artifact,
         error: null,
         metadata: null,
-        renderTime: 2,
+        telemetry: parityTelemetry,
         status: "success",
       }),
     }),
@@ -1350,7 +1425,7 @@ test("rejects a facade artifact that was not created by the projector", async ()
         artifact: forgedArtifact,
         error: null,
         metadata: renderMetadata("forged"),
-        renderTime: 2,
+        telemetry: parityTelemetry,
         status: "success",
       }),
     }),
@@ -2223,9 +2298,19 @@ function rawFailureFacade(error: unknown): MermanDomainFacade {
   };
 }
 
+const parityTelemetry = {
+  requestedSvgProfile: "parity", effectiveSvgProfile: "parity", renderMs: 2, svgBytes: 0,
+} as const;
+
 function facade(packageVersion = "test-merman"): MermanDomainFacade {
+  function unavailable(): never {
+    throw new Error("This operation is unavailable in the render fixture.");
+  }
   return {
     packageVersion,
+    exportThemePreset: unavailable,
+    resolveTheme: unavailable,
+    runtimeCatalog: unavailable,
     themeCatalog: () => ({ ...themeCatalogFixture(), presets: [] }),
     detectDiagram: () => ({
       status: "available",
@@ -2234,8 +2319,13 @@ function facade(packageVersion = "test-merman"): MermanDomainFacade {
       syntaxId: "flowchart-v2",
       effectiveLayoutId: "dagre",
     }),
+    getAsciiCapabilities: unavailable,
     getAsciiSupportedDiagrams: () => ["flowchart"],
-    render: (input: ConfiguredMermanOperationInput, detection?: DiagramDetectionFacts) => {
+    getSupportedDiagrams: () => ["flowchart"],
+    layoutJson: unavailable,
+    parseJson: unavailable,
+    svgPlan: unavailable,
+    render: (input, detection) => {
       const declared = detection?.appearance?.state === "known" ? detection.appearance.theme?.value : undefined;
       const site = input.bindingOptions.site_config as Record<string, unknown> | undefined;
       const scopedTheme =
@@ -2253,7 +2343,7 @@ function facade(packageVersion = "test-merman"): MermanDomainFacade {
         canvasTone: resolveMermaidCanvasTone(effective),
         error: null,
         metadata: renderMetadata(input.source),
-        renderTime: 2,
+        telemetry: { ...parityTelemetry, requestedSvgProfile: input.svgProfile },
         status: "success",
       };
     },
@@ -2262,7 +2352,8 @@ function facade(packageVersion = "test-merman"): MermanDomainFacade {
       error: null,
       status: "success",
     }),
-  } as unknown as MermanDomainFacade;
+    validate: unavailable,
+  };
 }
 
 const OPTIONS_JSON_LIMIT_BYTES = 4 * 1024 * 1024;

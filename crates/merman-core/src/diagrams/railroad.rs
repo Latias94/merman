@@ -1,6 +1,6 @@
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::Result;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::SourcePresentationMetadata;
 #[cfg(any(test, feature = "editor-facts"))]
 use crate::SourceSpan;
@@ -112,7 +112,7 @@ pub(crate) fn parse_railroad_peg(code: &str, meta: &SourcePresentationMetadata) 
     parse_railroad_for_dialect(code, meta, RailroadDialect::Peg)
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_railroad_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -121,7 +121,7 @@ pub(crate) fn parse_railroad_model_for_render_controlled(
     parse_railroad_model_for_render_dialect_controlled(code, meta, RailroadDialect::Ir, control)
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_railroad_ebnf_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -130,7 +130,7 @@ pub(crate) fn parse_railroad_ebnf_model_for_render_controlled(
     parse_railroad_model_for_render_dialect_controlled(code, meta, RailroadDialect::Ebnf, control)
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_railroad_abnf_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -139,7 +139,7 @@ pub(crate) fn parse_railroad_abnf_model_for_render_controlled(
     parse_railroad_model_for_render_dialect_controlled(code, meta, RailroadDialect::Abnf, control)
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_railroad_peg_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -340,7 +340,7 @@ fn parse_railroad_for_dialect(
         .expect("a private operation control cannot be cancelled")
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 fn parse_railroad_model_for_render_dialect_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,

@@ -140,7 +140,7 @@ fn frontmatter_collection_text_preserves_source_order() {
     }
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 #[test]
 fn init_literal_key_preserves_theme_selection_and_color_error() {
     let engine = crate::MermaidEngine::new();
@@ -237,7 +237,7 @@ fn comments_follow_ecmascript_whitespace_and_multiline_anchors() {
     }
 }
 
-#[cfg(any(feature = "presentation", feature = "diagram-agentflow"))]
+#[cfg(any(feature = "lean-presentation", feature = "diagram-agentflow"))]
 #[test]
 fn preprocessing_retains_bom_column_only_for_the_original_parser_start() {
     for (input, expected_offset) in [

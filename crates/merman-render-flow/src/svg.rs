@@ -39,7 +39,7 @@ mod cluster_geometry;
     any(
         feature = "layout-dagre",
         feature = "layout-elk",
-        feature = "layout-shoal"
+        feature = "layout-shoal-flat"
     )
 ))]
 mod compact;
@@ -179,7 +179,7 @@ pub mod test_support {
     any(
         feature = "layout-dagre",
         feature = "layout-elk",
-        feature = "layout-shoal"
+        feature = "layout-shoal-flat"
     )
 ))]
 pub use compact::{render_native_compact, with_native_compact_scene};
@@ -321,7 +321,7 @@ impl FlowchartEdgeStylePlan {
         Ok(metrics)
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     #[doc(hidden)]
     pub fn reserve_marker_stroke(
         &self,

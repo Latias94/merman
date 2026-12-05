@@ -63,7 +63,7 @@ pub(super) fn shaft_windows(
     for edge in edges {
         let commands = &commands[edge.commands.clone()];
         shaft_elements(commands, &mut elements_scratch, work)?;
-        let outset = canonicalize_number(edge.stroke_width) / 2.0;
+        let outset = canonicalize_number(edge.stroke.width) / 2.0;
         let holes = captions.segment_holes(
             kurbo::segments(elements_scratch.iter().copied()),
             outset,
@@ -219,10 +219,13 @@ fn crossing_shaft_uses_foreign_caption_windows_and_preserves_its_arrow() {
             let end = Point::new(x1, y1);
             EdgeSpan {
                 commands: 2 * index..2 * index + 2,
-                #[cfg(feature = "layout-shoal")]
+                #[cfg(feature = "layout-shoal-flat")]
                 tips: [None; 2],
-                stroke_width: 2.0,
-                dotted: false,
+                stroke: SceneStroke::new(
+                    solid_color(merman_theme_contract::v2::Color::rgb(0, 0, 0)),
+                    2.0,
+                ),
+                authored_stroke_color: None,
                 marker_width: Default::default(),
                 marker_ink: [None, Some(Rect::from_center_size(end, (12.0, 12.0)))],
                 shaft: Rect::from_points(start, end),
@@ -292,7 +295,7 @@ impl<'a> Captions<'a> {
         ctx: &FlowchartRenderCtx<'a>,
         hierarchy: &FlowchartHierarchyPlan<'_>,
         edge: FlowchartRenderEdgeRef<'_>,
-        (label, origin): (Option<LayoutLabel>, (f64, f64)),
+        (label, origin, authored_ink): (Option<LayoutLabel>, (f64, f64), Option<SceneColor>),
         work: &Arc<OperationWorkMeter>,
         elements: &mut usize,
     ) -> Result<Option<Rect>> {
@@ -399,7 +402,10 @@ impl<'a> Captions<'a> {
             };
             (default_ink.as_str(), plate)
         };
-        let ink = resolved_color(ink, work)?;
+        let ink = match authored_ink {
+            Some(ink) => ink,
+            None => resolved_color(ink, work)?,
+        };
         let math = math
             .then(|| {
                 super::text::MathLabel::prepare(

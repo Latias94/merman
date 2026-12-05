@@ -5,8 +5,11 @@
 //! CSS policies have separate owners; this is deliberately not a stylesheet sanitizer.
 
 use crate::{OperationControl, OperationControlResult};
+#[cfg(feature = "css-styles")]
 use cssparser::{BasicParseErrorKind, ParseError, Parser, Token};
 use merman_model::json::ordered::OrderedJsonRef;
+use merman_model::source::SourceCapability;
+#[cfg(feature = "css-styles")]
 use merman_model::text::is_xml_1_0_char;
 use serde_json::Value;
 use std::fmt::Write;
@@ -81,6 +84,11 @@ pub enum UntrustedSiteConfigError {
     },
     #[error("{path} contains a CSS value that is not admitted in untrusted options")]
     PresentationValue { path: String },
+    #[error("{path}: {capability}")]
+    UnsupportedCapability {
+        capability: SourceCapability,
+        path: String,
+    },
 }
 
 const HOST_ONLY_SITE_FIELDS: &[(&str, &str)] = &[
@@ -164,7 +172,8 @@ pub fn validate_untrusted_site_config_ordered(
             SiteConfigSegment::Key(key) => frame.location.member(key, true),
             SiteConfigSegment::Index(_) => frame.location.item(),
         };
-        if !child.value.is_null() && !location.admits(child.value) {
+        let capability = required_capability(location, segment, child.value);
+        if capability.is_some() || (!child.value.is_null() && !location.admits(child.value)) {
             let mut path = String::from("site_config");
             for segment in stack
                 .iter()
@@ -181,7 +190,12 @@ pub fn validate_untrusted_site_config_ordered(
                     }
                 }
             }
-            return Err(UntrustedSiteConfigError::PresentationValue { path });
+            return Err(match capability {
+                Some(capability) => {
+                    UntrustedSiteConfigError::UnsupportedCapability { capability, path }
+                }
+                None => UntrustedSiteConfigError::PresentationValue { path },
+            });
         }
         if child.value.is_object() || child.value.is_array() {
             stack.push(SiteConfigFrame {
@@ -192,6 +206,61 @@ pub fn validate_untrusted_site_config_ordered(
         }
     }
     Ok(())
+}
+
+fn required_capability(
+    location: ConfigLocation<'_>,
+    segment: SiteConfigSegment<'_>,
+    value: &Value,
+) -> Option<SourceCapability> {
+    if value.is_null() {
+        return None;
+    }
+    if !cfg!(feature = "css-styles")
+        && (matches!(location, ConfigLocation::Css | ConfigLocation::SankeyPaint)
+            && value.is_string()
+            || matches!(segment, SiteConfigSegment::Key("themeCSS" | "theme_css")))
+    {
+        return Some(SourceCapability::CssStyles);
+    }
+    if !cfg!(feature = "rich-html")
+        && matches!(
+            segment,
+            SiteConfigSegment::Key("htmlLabels" | "html_labels")
+        )
+        && value.as_bool() == Some(true)
+    {
+        return Some(SourceCapability::RichHtml);
+    }
+    None
+}
+
+/// Checks authored configuration before filtering can drop unsupported presentation values.
+#[cfg(all(
+    feature = "source-config",
+    not(all(feature = "css-styles", feature = "rich-html"))
+))]
+pub(crate) fn validate_source_capabilities_controlled(
+    value: &Value,
+    control: &OperationControl,
+) -> OperationControlResult<Result<(), SourceCapability>> {
+    let mut stack = vec![(value, ConfigLocation::Root)];
+    while let Some((value, location)) = stack.pop() {
+        control.checkpoint()?;
+        for (segment, child) in site_config_children(value.into()) {
+            let location = match segment {
+                SiteConfigSegment::Key(key) => location.member(key, false),
+                SiteConfigSegment::Index(_) => location.item(),
+            };
+            if let Some(capability) = required_capability(location, segment, child.value) {
+                return Ok(Err(capability));
+            }
+            if child.value.is_array() || child.value.is_object() {
+                stack.push((child.value, location));
+            }
+        }
+    }
+    Ok(Ok(()))
 }
 
 pub(super) fn filter(value: &mut Value, control: &OperationControl) -> OperationControlResult<()> {
@@ -276,12 +345,13 @@ fn is_family_paint_field(location: ConfigLocation<'_>, key: &str) -> bool {
     }
 }
 
+#[cfg(feature = "css-styles")]
 fn is_css_value(value: &str) -> bool {
     if value.chars().any(|ch| {
         !is_xml_1_0_char(ch)
             || matches!(ch, '<' | '>' | '&')
             || (ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
-    }) || crate::entities::restore_mermaid_entity_spelling(value).as_ref() != value
+    }) || merman_model::text::restore_mermaid_entity_spelling(value).as_ref() != value
     {
         return false;
     }
@@ -293,6 +363,12 @@ fn is_css_value(value: &str) -> bool {
     components(&mut parser, 0, value.len() + 1).is_ok()
 }
 
+#[cfg(not(feature = "css-styles"))]
+fn is_css_value(_value: &str) -> bool {
+    false
+}
+
+#[cfg(feature = "css-styles")]
 fn components(
     parser: &mut Parser<'_>,
     depth: usize,
@@ -332,6 +408,7 @@ fn components(
     }
 }
 
+#[cfg(feature = "css-styles")]
 fn is_value_function(name: &str) -> bool {
     // Resource loading and host CSS substitution are not source presentation capabilities.
     // cssparser decodes escaped names before this comparison, including escaped `url` spellings.
@@ -358,7 +435,7 @@ fn is_value_function(name: &str) -> bool {
     .any(|allowed| name.eq_ignore_ascii_case(allowed))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "css-styles"))]
 mod tests {
     use super::*;
     use serde_json::json;

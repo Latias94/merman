@@ -10,33 +10,43 @@ use merman_theme_contract::v2::Color;
 use crate::preparation::SequencePreparedArtifact;
 
 mod actor_effect;
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 mod actor_man;
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 mod actor_man_glyphs;
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 mod actor_popup;
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 mod actor_shapes;
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 mod actors;
 mod arrowhead;
 mod block_text;
 mod blocks;
-#[cfg(feature = "native-compact")]
-mod compact;
+#[cfg(any(feature = "native-compact", feature = "lean-sequence"))]
+pub(crate) mod compact;
 mod control_paint;
 mod css;
 mod frames;
 mod geometry;
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 mod interactions;
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 mod math_label;
 mod messages;
 mod model;
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 mod notes;
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 mod render;
 mod root;
 mod settings;
 
-#[cfg(feature = "native-compact")]
+#[cfg(all(feature = "diagram-sequence", feature = "native-compact"))]
 pub use compact::{
     SequenceCompactError, SequenceCompactPolicy, render_compact, with_compact_scene,
 };
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 pub use render::render_parity;
 
 use crate::preparation::SequenceOperationCheckpoints as SequenceEmitCheckpoints;
@@ -58,19 +68,23 @@ pub struct SequenceSvgRequest<'a> {
 
 mod prelude {
     pub(super) use merman_render_core::{
-        Bounds, Error, LayoutNode, Result,
+        Bounds, Error, LayoutNode, Result, root_svg,
+        text::{TextMeasurer, TextStyle},
+    };
+    #[cfg(all(feature = "diagram-sequence", feature = "svg"))]
+    pub(super) use merman_render_core::{
         number_format::canonical_number as fmt,
-        root_svg,
         svg_css::{SvgId as SvgDiagramId, scoped_drop_shadow, scoped_svg_url},
         svg_output::{BoundedSvgOutput, SvgOutput},
-        text::{TextMeasurer, TextStyle},
         xml::{escape_attr, escape_attr_display, escape_xml, escape_xml_display},
     };
+    #[cfg(all(feature = "diagram-sequence", feature = "svg"))]
     pub(super) use std::fmt::Write;
 
     pub(super) use crate::model::SequenceDiagramLayout;
 }
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 /// Escape a prepared text node without interpreting another entity layer.
 fn escape_prepared_text(text: &str) -> String {
     let mut escaped = String::with_capacity(text.len());
@@ -78,7 +92,7 @@ fn escape_prepared_text(text: &str) -> String {
     escaped
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "diagram-sequence", feature = "svg"))]
 fn presentation_config(value: serde_json::Value) -> PresentationConfig {
     use merman_model::{
         MermaidConfig, OperationControl,

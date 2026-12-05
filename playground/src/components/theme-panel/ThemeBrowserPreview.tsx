@@ -59,6 +59,7 @@ export function ThemeBrowserPreview({ facade, presetId, appearance }: {
       diagramFont: workspace.diagramFont,
       textMeasurementMode: workspace.textMeasurementMode,
       svgPipeline: workspace.svgPipeline,
+      svgProfile: workspace.svgProfile,
     };
   }));
   const hasSource = Boolean(settings.source.trim());
@@ -68,6 +69,7 @@ export function ThemeBrowserPreview({ facade, presetId, appearance }: {
         diagramFont: settings.diagramFont,
         textMeasurementMode: settings.textMeasurementMode,
         svgPipeline: settings.svgPipeline,
+        svgProfile: settings.svgProfile,
         layoutEnvironment: captureRenderViewport().layoutEnvironment,
         runtimeSnapshot: sample === "current" ? captureMermanRuntimeSnapshot() : undefined,
         themePresetId: presetId,

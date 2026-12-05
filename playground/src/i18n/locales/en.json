@@ -32,6 +32,7 @@
     "mermaidTheme": "Mermaid compatibility theme",
     "themePreset": "Merman visual preset",
     "svgOutput": "SVG output",
+    "svgProducer": "SVG producer",
     "renderSettings": "Render settings",
     "textMeasurement": "Text measurement",
     "font": "Font",
@@ -382,7 +383,8 @@
     "chars": "Chars",
     "wasm": "WASM",
     "editorLanguage": "Editor",
-    "renderTime": "Render",
+    "svgTelemetry": "{{profile}} · {{size}} KB · {{time}} ms",
+    "svgProfileFallback": "Compact (Auto) fell back to Mermaid v12 Parity to preserve this diagram’s rendering features.",
     "theme": "Theme",
     "themePreset": "Merman theme",
     "svgOutput": "SVG",
@@ -410,6 +412,15 @@
     "redux-color": "Redux Color",
     "redux-dark-color": "Redux Dark Color",
     "system": "System"
+  },
+  "svgProfiles": {
+    "parity": "Parity",
+    "auto": "Compact (Auto)",
+    "compact": "Compact"
+  },
+  "svgProfileDescriptions": {
+    "parity": "Use the Mermaid v12-compatible SVG producer.",
+    "auto": "Use Compact SVG where supported and fall back to Mermaid v12 Parity when needed."
   },
   "svgPipelines": {
     "static": "Static SVG",

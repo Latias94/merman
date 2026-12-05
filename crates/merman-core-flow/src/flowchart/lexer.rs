@@ -12,7 +12,7 @@ use super::{ClickAction, ClickStmt};
 #[cfg(feature = "editor-facts")]
 use super::{FlowchartExpectationKind, FlowchartLexicalExpectation};
 use merman_core_preprocess::scan::is_mermaid_unicode_text;
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 use merman_model::OperationControl;
 use merman_model::SourceSpan;
 use std::collections::VecDeque;
@@ -347,11 +347,11 @@ pub struct Lexer<'input> {
     link_whitespace_scan_bytes: usize,
     #[cfg(test)]
     odd_arrow_label_scan_bytes: usize,
-    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+    #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
     pub(super) accessibility: super::accessibility::FlowchartAccessibility,
-    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+    #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
     pub(super) control: Option<OperationControl>,
-    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+    #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
     pub(super) at_statement_start: bool,
     label_scanner: LabelScanner,
 }
@@ -380,29 +380,29 @@ impl<'input> Lexer<'input> {
             link_whitespace_scan_bytes: 0,
             #[cfg(test)]
             odd_arrow_label_scan_bytes: 0,
-            #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+            #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
             accessibility: super::accessibility::FlowchartAccessibility::default(),
-            #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+            #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
             control: None,
-            #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+            #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
             at_statement_start: true,
             label_scanner: LabelScanner::default(),
         }
     }
 
-    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+    #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
     pub fn with_control(mut self, control: &OperationControl) -> Self {
         self.label_scanner.set_control(control);
         self.control = Some(control.clone());
         self
     }
 
-    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+    #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
     pub fn into_accessibility(self) -> super::FlowchartAccessibility {
         self.accessibility
     }
 
-    #[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
+    #[cfg(all(test, any(feature = "lean-flowchart", feature = "diagram-swimlane")))]
     pub(super) fn label_scan_work(&self) -> usize {
         self.label_scanner.work
     }
@@ -420,7 +420,7 @@ impl<'input> Lexer<'input> {
             })
     }
 
-    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+    #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
     #[cfg(feature = "editor-facts")]
     pub fn recovering(input: &'input str) -> Self {
         let mut lexer = Self {
@@ -635,7 +635,7 @@ impl<'input> Lexer<'input> {
             // edge labels and shape data belong to the token that consumed them.
             let mut tokens = Lexer::new(line);
             tokens.direction_checked_until = usize::MAX;
-            #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+            #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
             if let Some(control) = &self.control {
                 tokens.label_scanner.set_control(control);
                 tokens.control = Some(control.clone());
@@ -670,7 +670,7 @@ impl<'input> Lexer<'input> {
             return None;
         };
         let direction_start = start + matched.offset;
-        #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+        #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
         if let Some(token) = self.lex_accessibility_statement() {
             return Some(token);
         }
@@ -1517,7 +1517,7 @@ impl<'input> Lexer<'input> {
         Ok(is_odd)
     }
 
-    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+    #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
     pub(super) fn lex_plain_arrow_statement(&mut self) -> Option<Lexeme<&'input str>> {
         // An uppercase NODE_STRING cannot start a directive. The whole remainder
         // of the line must be two such IDs and an unlabeled LINK, which rules out
@@ -2465,7 +2465,7 @@ fn labeled_text_with_spans(
     text
 }
 
-#[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
+#[cfg(all(test, any(feature = "lean-flowchart", feature = "diagram-swimlane")))]
 mod tests {
     use super::super::{StatementEvent, Stmt, parse_flowchart};
     use super::*;

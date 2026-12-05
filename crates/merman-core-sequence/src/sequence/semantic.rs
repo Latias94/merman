@@ -1,6 +1,15 @@
+use merman_model::source::SourceParseFailure;
 use merman_model::{
     OperationControl, OperationControlResult, families::sequence::SequenceDiagramModel,
 };
+
+#[cfg(not(all(
+    feature = "rich-html",
+    feature = "links",
+    feature = "css-styles",
+    feature = "source-config"
+)))]
+use merman_model::source::SourceCapability;
 
 use super::{SequenceSyntax, SequenceSyntaxDiagnostic, ast::Action, db::SequenceDb};
 
@@ -18,13 +27,30 @@ impl SequenceSyntax {
         wrap_enabled: Option<bool>,
         control: &OperationControl,
     ) -> OperationControlResult<Result<SequenceDiagramModel, SequenceModelError>> {
+        Ok(self
+            .into_model_checked(wrap_enabled, control)?
+            .map_err(|error| error.into_legacy(SequenceModelError::Db)))
+    }
+
+    /// Constructs the same model and retains structured source capability failures.
+    #[doc(hidden)]
+    pub fn into_model_checked(
+        self,
+        wrap_enabled: Option<bool>,
+        control: &OperationControl,
+    ) -> OperationControlResult<Result<SequenceDiagramModel, SourceParseFailure<SequenceModelError>>>
+    {
         let actions = match self.into_actions(control)? {
             Ok(actions) => actions,
-            Err(diagnostic) => return Ok(Err(SequenceModelError::Grammar(diagnostic))),
+            Err(diagnostic) => {
+                return Ok(Err(SourceParseFailure::Parse(SequenceModelError::Grammar(
+                    diagnostic,
+                ))));
+            }
         };
         let db = match build_sequence_db(actions, wrap_enabled, control)? {
             Ok(db) => db,
-            Err(message) => return Ok(Err(SequenceModelError::Db(message))),
+            Err(error) => return Ok(Err(error.map_parse(SequenceModelError::Db))),
         };
         control.checkpoint()?;
         Ok(Ok(db.into_model()))
@@ -35,17 +61,107 @@ fn build_sequence_db(
     actions: Vec<Action>,
     wrap_enabled: Option<bool>,
     control: &OperationControl,
-) -> OperationControlResult<Result<SequenceDb, String>> {
+) -> OperationControlResult<Result<SequenceDb, SourceParseFailure<String>>> {
     let mut db = SequenceDb::new(wrap_enabled);
     for (index, action) in actions.into_iter().enumerate() {
         if index % 128 == 0 {
             control.checkpoint()?;
         }
+        #[cfg(not(all(
+            feature = "rich-html",
+            feature = "links",
+            feature = "css-styles",
+            feature = "source-config"
+        )))]
+        if let Err(capability) = validate_action(&action, control)? {
+            return Ok(Err(SourceParseFailure::UnsupportedCapability {
+                capability,
+            }));
+        }
         if let Err(error) = db.apply_controlled(action, control)? {
-            return Ok(Err(error));
+            return Ok(Err(SourceParseFailure::Parse(error)));
         }
     }
     Ok(Ok(db))
+}
+
+#[cfg(not(all(
+    feature = "rich-html",
+    feature = "links",
+    feature = "css-styles",
+    feature = "source-config"
+)))]
+fn validate_action(
+    action: &Action,
+    control: &OperationControl,
+) -> OperationControlResult<Result<(), SourceCapability>> {
+    match action {
+        Action::AddLinks { .. } | Action::AddLink { .. } if !cfg!(feature = "links") => {
+            return Ok(Err(SourceCapability::Links));
+        }
+        Action::AddParticipant {
+            config: Some(_), ..
+        }
+        | Action::CreateParticipant {
+            config: Some(_), ..
+        }
+        | Action::AddProperties { .. }
+        | Action::AddDetails { .. }
+            if !cfg!(feature = "source-config") =>
+        {
+            return Ok(Err(SourceCapability::SourceConfig));
+        }
+        #[cfg(not(feature = "css-styles"))]
+        Action::BoxStart { header } if super::db::requires_box_color(header) => {
+            return Ok(Err(SourceCapability::CssStyles));
+        }
+        #[cfg(not(feature = "css-styles"))]
+        Action::ControlSignal {
+            signal_type: merman_model::families::sequence::LINETYPE_RECT_START,
+            text: Some(text),
+        } if !text.trim().is_empty() => {
+            return Ok(Err(SourceCapability::CssStyles));
+        }
+        _ => {}
+    }
+
+    #[cfg(not(feature = "rich-html"))]
+    {
+        let text = match action {
+            Action::SetTitle(text)
+            | Action::SetAccTitle(text)
+            | Action::SetAccDescr(text)
+            | Action::AddMessage { text, .. }
+            | Action::AddNote { text, .. }
+            | Action::BoxStart { header: text } => Some(text.as_str()),
+            Action::AddParticipant {
+                id, description, ..
+            }
+            | Action::CreateParticipant {
+                id, description, ..
+            } => Some(description.as_deref().unwrap_or(id)),
+            Action::EnsureParticipant { id } => Some(id.as_str()),
+            Action::ControlSignal { text, .. } => text.as_deref(),
+            _ => None,
+        };
+        if let Some(text) = text {
+            if let Err(capability) = merman_markup::plain::validate_label_controlled(text, control)?
+            {
+                return Ok(Err(capability));
+            }
+        }
+        if let Action::AddMessage { from, to, .. } = action {
+            for text in [from, to] {
+                if let Err(capability) =
+                    merman_markup::plain::validate_label_controlled(text, control)?
+                {
+                    return Ok(Err(capability));
+                }
+            }
+        }
+    }
+    control.checkpoint()?;
+    Ok(Ok(()))
 }
 
 #[cfg(test)]
@@ -54,6 +170,7 @@ mod tests {
     use merman_model::{CancelReason, OperationControl};
 
     #[test]
+    #[cfg(feature = "links")]
     fn semantic_replay_updates_duplicate_link_labels_without_moving_them() {
         let source = concat!(
             "sequenceDiagram\nparticipant A\n",

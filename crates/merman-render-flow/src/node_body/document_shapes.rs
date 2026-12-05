@@ -19,8 +19,7 @@ pub struct DocumentLabelOffset {
     pub dy: f64,
 }
 
-pub(crate) const SINE_WAVE_STEPS: usize = 50;
-pub(crate) const SINE_WAVE_POINT_COUNT: usize = SINE_WAVE_STEPS + 1;
+pub(crate) use crate::node_geometry::{SINE_WAVE_POINT_COUNT, SINE_WAVE_STEPS};
 
 #[doc(hidden)]
 pub fn generate_full_sine_wave_points(

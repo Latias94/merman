@@ -121,9 +121,9 @@
 pub use merman_model as model;
 
 pub use merman_core::generated::default_site_config;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub use merman_core::presentation::SourcePresentationConfig;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub use merman_core::{
     ConfigDetectorFn, CustomJsonRenderParser, Detector, DetectorConfig, DetectorRegistry,
     MermaidEngine, ParsedDiagramRender, RenderDiagramRegistry, SourcePresentationMetadata,
@@ -131,8 +131,8 @@ pub use merman_core::{
 };
 pub use merman_core::{
     DiagramFamilyCapability, Error, InternalFailure, ParseDiagnostic, ParseDiagnosticSpanKind,
-    ParseOptions, Result, SemanticParser, diagram_family_capabilities, diagram_header_facts,
-    supported_diagrams, supported_theme_ids, supported_themes,
+    ParseOptions, Result, SemanticParser, SourceCapability, diagram_family_capabilities,
+    diagram_header_facts, supported_diagrams, supported_theme_ids, supported_themes,
 };
 #[cfg(all(feature = "compat-json", feature = "editor-facts"))]
 pub use merman_core::{DiagramParseOutcome, DiagramParseSnapshot, DiagramSnapshotCapture};
@@ -150,7 +150,7 @@ pub use merman_core::{
 pub use merman_model::baseline;
 pub use merman_model::config::{MermaidThemeId, MermaidThemeIdParseError};
 pub use merman_model::family::{DiagramFamilyId, diagram_family_selectors};
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub use merman_model::presentation::ThemeEvaluationLimitExceeded;
 pub use merman_model::{
     CancelReason, MermaidConfig, OperationCancelled, OperationControl, OperationControlResult,
@@ -169,24 +169,51 @@ pub use diagnostic::{
     TerminalDiagnostic, TerminalDiagnosticClass, TerminalDiagnosticDetails,
     TerminalRuntimePolicyError, normalize_terminal_diagnostic, normalize_terminal_text,
 };
-#[cfg(feature = "native-compact")]
+#[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
 pub use draw_list::DrawListOptions;
-#[cfg(feature = "native-compact")]
+#[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
 pub use merman_render::draw_list;
 #[cfg(feature = "ascii")]
 pub use render::AsciiRequest;
+#[cfg(any(
+    feature = "png",
+    feature = "jpeg",
+    feature = "pdf",
+    feature = "outlined-svg"
+))]
+pub use render::ExportPreparationStage;
 #[cfg(feature = "native-fonts")]
 pub use render::NativeFontDiagnostics;
 #[cfg(any(feature = "png", feature = "jpeg"))]
 pub use render::RasterOutput;
-#[cfg(feature = "native-compact")]
+#[cfg(feature = "lean-compact-svg")]
+pub use render::SceneRequest;
+#[cfg(any(
+    feature = "svg",
+    feature = "lean-draw-list",
+    feature = "lean-compact-svg"
+))]
+pub use render::SvgEnvironment;
+#[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
 pub use render::{DRAW_LIST_SCHEMA_VERSION, DrawList, DrawListRequest};
 #[cfg(feature = "svg")]
 pub use render::{
     DocumentPortabilityReport, OperationExecutionPath, RenderArtifactKind, RenderEvidence,
-    RenderedDocument, SvgEnvironment, SvgLayoutOutput, SvgOutput, SvgRequest, TargetAdmissionError,
+    RenderedDocument, SvgLayoutOutput, SvgOutput, SvgRequest, TargetAdmissionError,
     TargetAdmissionReason, TargetAdmissionReceipt, TargetAdmissionStatus, TargetFontSource,
 };
+#[cfg(any(feature = "lean-draw-list", feature = "lean-compact-svg"))]
+pub mod scene {
+    //! Shared lightweight rendering services and scene request options.
+    pub use merman_render::{
+        Error as RenderError, LayoutAdaptation, LayoutOptions, RenderCapability,
+        RenderCapabilityPolicy, RenderResourceLimitId, RenderResourcePolicy, RenderResourceProfile,
+        ResourceLimitId, ResourceLimitOverride, SvgRenderOptions,
+        environment::*,
+        text::{DeterministicTextMeasurer, TextMeasurer, TextMetrics, TextStyle, WrapMode},
+        theme::{Color, ThemePortabilityRequirement},
+    };
+}
 #[cfg(feature = "jpeg")]
 pub use render::{JpegRequest, PreparedJpegExport};
 pub use render::{
@@ -200,7 +227,7 @@ pub use render::{OutlinedSvgOutput, OutlinedSvgRequest, PreparedOutlinedSvgExpor
 pub use render::{PdfOutput, PdfRequest, PreparedPdfExport};
 #[cfg(feature = "png")]
 pub use render::{PngRequest, PreparedPngExport};
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub use render::{PrepareSourceRequest, PreparedSource, PresentationArtifact};
 
 /// Diagnostics and source-mapping APIs for lint and analysis workflows.

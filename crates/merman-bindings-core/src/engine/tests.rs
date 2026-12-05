@@ -1121,6 +1121,147 @@ fn svg_profile_v4_defaults_to_parity() {
     );
 }
 
+#[cfg(all(
+    feature = "svg-slim",
+    feature = "diagram-flowchart",
+    feature = "layout-dagre"
+))]
+#[test]
+fn auto_profiles_report_the_executed_producer_across_svg_entry_points() {
+    use crate::{BindingOperationMetadata, BindingOperationRequest, DirectSvgRequest};
+
+    let source = b"flowchart LR\nA[Plan] --> B[Ship]";
+    let auto = br#"{"version":4,"svg":{"profile":"auto"}}"#;
+    let parity = br#"{"version":4,"svg":{"profile":"parity"}}"#;
+    let engine = BindingEngine::new(br#"{"version":4,"svg":{"profile":"auto"}}"#).unwrap();
+    let op = BindingOperationRequest::new("svg", source);
+    let expected = if cfg!(feature = "native-compact") {
+        "compact"
+    } else {
+        "parity"
+    };
+    let result = engine.execute(op.clone()).unwrap();
+    let mut wire: serde_json::Value = serde_json::from_slice(result.metadata_json()).unwrap();
+    assert_eq!(wire["version"], 1);
+    assert_eq!(wire["svg_profile"], expected);
+    assert_eq!(result.metadata().svg_profile(), Some(expected));
+    assert_eq!(
+        BindingOperationMetadata::from_json_bytes(result.metadata_json())
+            .unwrap()
+            .svg_profile(),
+        Some(expected)
+    );
+
+    wire.as_object_mut().unwrap().remove("svg_profile");
+    assert_eq!(
+        BindingOperationMetadata::from_json_bytes(&serde_json::to_vec(&wire).unwrap())
+            .unwrap()
+            .svg_profile(),
+        None
+    );
+
+    let parity_result = engine
+        .execute(op.clone().with_options_json(parity))
+        .unwrap();
+    assert_eq!(parity_result.metadata().svg_profile(), Some("parity"));
+    let default = BindingEngine::new(b"{}").unwrap();
+    assert_eq!(
+        default.execute(op.clone().with_options_json(auto)).unwrap(),
+        result
+    );
+    assert_eq!(
+        default
+            .render_svg_direct_typed_with_profile(
+                source,
+                DirectSvgRequest::default(),
+                Some("auto"),
+                OperationControl::new()
+            )
+            .unwrap()
+            .as_bytes(),
+        result.data()
+    );
+    let prepared = default
+        .prepare_source(source, OperationControl::new())
+        .unwrap();
+    assert_eq!(
+        prepared
+            .render_svg_result(auto, OperationControl::new(), &BindingEngineServices::new())
+            .unwrap(),
+        result
+    );
+
+    let html = b"---\nconfig:\n  htmlLabels: true\n---\nflowchart LR\nA[Plan] --> B[Ship]";
+    let fallback = engine
+        .execute(BindingOperationRequest::new("svg", html))
+        .unwrap();
+    assert_eq!(fallback.metadata().svg_profile(), Some("parity"));
+    assert!(
+        std::str::from_utf8(fallback.data())
+            .unwrap()
+            .contains("<foreignObject")
+    );
+}
+
+#[cfg(feature = "svg-slim")]
+#[test]
+fn typed_auto_counts_the_exact_svg_options_json_budget() {
+    use crate::{BINDING_OPTIONS_JSON_MAX_BYTES, DirectSvgRequest};
+
+    let profile = Some(SvgOutputProfileSelection::Auto);
+    let id_bytes =
+        BINDING_OPTIONS_JSON_MAX_BYTES - br#"{"svg":{"diagram_id":"","profile":"auto"}}"#.len();
+    let mut id = "\0".repeat(id_bytes / 6);
+    id.push_str(&"a".repeat(id_bytes % 6));
+    DirectSvgRequest {
+        diagram_id: Some(&id),
+        ..Default::default()
+    }
+    .validate_options_budget(profile)
+    .unwrap();
+    id.push('a');
+    assert!(
+        DirectSvgRequest {
+            diagram_id: Some(&id),
+            ..Default::default()
+        }
+        .validate_options_budget(profile)
+        .is_err()
+    );
+}
+
+#[cfg(all(
+    feature = "outlined-svg",
+    feature = "diagram-flowchart",
+    feature = "layout-dagre"
+))]
+#[test]
+fn outlined_svg_complete_results_omit_the_standalone_profile() {
+    use crate::BindingOperationRequest;
+
+    let font = include_bytes!("../../../merman-export/tests/fonts/Cousine-Regular.ttf");
+    let services = BindingEngineServices::from_strict_native_font_bytes(
+        vec![font.to_vec()],
+        Default::default(),
+        &OperationControl::new(),
+    )
+    .unwrap();
+    let options = br#"{"version":4,"site_config":{"layout":"dagre","htmlLabels":false,"flowchart":{"htmlLabels":false},"fontFamily":"Cousine"},"svg":{"outlines":true,"profile":"auto"}}"#;
+    let engine = BindingEngine::from_options_and_services(options, services).unwrap();
+    let output = engine
+        .execute(BindingOperationRequest::new(
+            "svg",
+            b"flowchart LR\nA --> B",
+        ))
+        .unwrap();
+    assert_eq!(output.operation().operation_id(), "svg");
+    assert_eq!(output.metadata().svg_profile(), None);
+    let wire: serde_json::Value = serde_json::from_slice(output.metadata_json()).unwrap();
+    assert!(wire.get("svg_profile").is_none());
+    let doc = roxmltree::Document::parse(std::str::from_utf8(output.data()).unwrap()).unwrap();
+    assert!(!doc.descendants().any(|node| node.has_tag_name("text")));
+}
+
 #[cfg(feature = "svg-slim")]
 #[test]
 fn invalid_svg_profile_is_an_options_error() {

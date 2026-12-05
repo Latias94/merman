@@ -101,7 +101,7 @@ export default function App() {
       <ExportWorkbench>
         <RenderCoordinatorBridge />
         <div className="flex h-[100dvh] min-h-0 flex-col overflow-hidden bg-background pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)]">
-          <Toolbar />
+          <Toolbar isWideLayout={isWideLayout} />
 
           {shareViewWarning && (
             <div

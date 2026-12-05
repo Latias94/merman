@@ -84,6 +84,7 @@ class EngineShimTests(unittest.TestCase):
             )
         }
         modules[shim_spec.name] = cls.sdk
+        modules[f"{shim_spec.name}._resource_options"].BINDING_OPTIONS_SCHEMA_VERSION = 4
         modules[f"{shim_spec.name}.merman_uniffi"] = cls.bindings
         with patch.dict(sys.modules, modules):
             shim_spec.loader.exec_module(cls.sdk)
@@ -95,6 +96,54 @@ class EngineShimTests(unittest.TestCase):
             / "crates/merman-uniffi/python/package_init.py"
         )
         self.assertEqual(self.shipped_shim.read_bytes(), template.read_bytes())
+
+    def test_svg_options_exports_all_profiles_and_layout_backends(self):
+        self.assertIn("svg_options_json", self.sdk.__all__)
+        options = self.sdk.svg_options_json
+        self.assertEqual(json.loads(options()), {"version": 4})
+        for profile in ("parity", "compact", "auto"):
+            with self.subTest(profile=profile):
+                self.assertEqual(
+                    json.loads(options(profile=profile)), {"version": 4, "svg": {"profile": profile}}
+                )
+        for backend in ("dagre", "elk", "cose-bilkent", "cytoscape", "shoal", "grid", "layered"):
+            with self.subTest(backend=backend):
+                self.assertEqual(
+                    json.loads(options(layout_backend=backend)),
+                    {"version": 4, "layout": {"backend": backend}},
+                )
+
+    def test_svg_options_overlays_base_without_losing_sibling_values(self):
+        base = json.dumps({
+            "svg": {"profile": "parity", "diagram_id": "preview"},
+            "layout": {"backend": "dagre"},
+            "site_config": {"theme": "neutral"},
+            "resources": {"profile": "constrained"},
+        })
+        self.assertEqual(
+            json.loads(self.sdk.svg_options_json(profile="auto", layout_backend="shoal", base_options_json=base)),
+            {
+                "version": 4,
+                "svg": {"profile": "auto", "diagram_id": "preview"},
+                "layout": {"backend": "shoal"},
+                "site_config": {"theme": "neutral"},
+                "resources": {"profile": "constrained"},
+            },
+        )
+        self.assertEqual(
+            json.loads(self.sdk.svg_options_json(base_options_json=base)),
+            {"version": 4, **json.loads(base)},
+        )
+
+    def test_svg_options_rejects_invalid_base_and_setting_values(self):
+        options = self.sdk.svg_options_json
+        for base in ("[]", '{"version":3}', '{"version":4.0}', '{"svg":[]}', "invalid"):
+            with self.subTest(base=base), self.assertRaises(ValueError):
+                options(profile="auto", base_options_json=base)
+        with self.assertRaises(ValueError):
+            options(profile="unknown")
+        with self.assertRaises(ValueError):
+            options(layout_backend="unknown")
 
     def test_theme_notice_types_include_appearance_polarity_with_optional_family(self):
         namespace = vars(self.theme)

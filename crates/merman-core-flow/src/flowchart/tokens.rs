@@ -7,7 +7,7 @@ pub type FlowchartLexicalEvent<Text = String> = Result<Lexeme<Text>, LexError>;
 
 #[derive(Debug, Clone)]
 #[cfg_attr(
-    not(any(feature = "diagram-flowchart", feature = "diagram-swimlane")),
+    not(any(feature = "lean-flowchart", feature = "diagram-swimlane")),
     allow(
         dead_code,
         reason = "Agentflow shares presentation lexing but does not consume Flowchart grammar and recovery payloads."
@@ -80,7 +80,7 @@ impl<Text> Tok<Text> {
 
 #[derive(Debug, Clone)]
 #[cfg_attr(
-    not(any(feature = "diagram-flowchart", feature = "diagram-swimlane")),
+    not(any(feature = "lean-flowchart", feature = "diagram-swimlane")),
     allow(
         dead_code,
         reason = "Agentflow shares presentation lexing but does not consume Flowchart grammar and recovery payloads."
@@ -93,7 +93,7 @@ pub struct ArrowToken<Text = String> {
 
 #[derive(Debug, Clone)]
 #[cfg_attr(
-    not(any(feature = "diagram-flowchart", feature = "diagram-swimlane")),
+    not(any(feature = "lean-flowchart", feature = "diagram-swimlane")),
     allow(
         dead_code,
         reason = "Agentflow shares presentation lexing but does not consume Flowchart grammar and recovery payloads."
@@ -114,7 +114,7 @@ pub struct NodeLabelToken {
 
 #[derive(Debug, Clone)]
 #[cfg_attr(
-    not(any(feature = "diagram-flowchart", feature = "diagram-swimlane")),
+    not(any(feature = "lean-flowchart", feature = "diagram-swimlane")),
     allow(
         dead_code,
         reason = "Agentflow shares presentation lexing but does not consume Flowchart grammar and recovery payloads."
@@ -180,7 +180,7 @@ impl LexError {
 
 #[derive(Debug, Clone)]
 #[cfg_attr(
-    not(any(feature = "diagram-flowchart", feature = "diagram-swimlane")),
+    not(any(feature = "lean-flowchart", feature = "diagram-swimlane")),
     allow(
         dead_code,
         reason = "Agentflow shares presentation lexing but does not consume Flowchart grammar and recovery payloads."
@@ -208,7 +208,7 @@ impl<Text> LinkToken<Text> {
     }
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 impl<Text: AsRef<str>> LinkToken<Text> {
     /// Reads the marker at the start of the final operator captured by the lexer.
     pub fn final_operator_start_marker(&self) -> FlowEdgeMarker {

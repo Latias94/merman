@@ -88,6 +88,23 @@ before requesting this mode.
 
 `options_json` is optional and follows [Options JSON schema `4`](https://github.com/Latias94/merman/blob/main/docs/bindings/OPTIONS_JSON.md). Invalid options and engine failures raise typed `MermanError` variants. Reusable request options deeply merge over the construction baseline for one operation without mutating it. They cannot change the constructor-owned `runtime_policy`. `MermanError.Binding.kind` distinguishes `UNKNOWN_OPERATION` from `MISSING_CAPABILITY`; only the latter carries a non-null, descriptor-owned `capability_id`.
 
+Use `svg_options_json()` to set the SVG producer or request a default layout backend. Supplied
+fields override their counterparts in `base_options_json` and preserve sibling options.
+
+```python
+from merman import Merman, svg_options_json
+
+options = svg_options_json(
+    profile="auto",
+    layout_backend="dagre",
+    base_options_json='{"svg":{"diagram_id":"preview"}}',
+)
+svg = Merman().render_svg("flowchart LR\nA --> B", options)
+```
+
+The helper accepts `"parity"`, `"compact"`, and `"auto"`. The standard wheel uses Parity with
+`"auto"`. Compact and Shoal require builds with `native-compact` and `layout-shoal`, respectively.
+
 Release wheels use deterministic runtime state and do not bundle native clock, time-zone, or random adapters. A custom source build may enable the atomic `native-runtime` feature and then select `{"runtime_policy":"native"}`. The default wheel raises the generated unsupported-operation error when native policy is requested, and runtime discovery reports concrete adapter IDs only when they are present.
 
 Choose a profile from the shared [resource decision table](https://github.com/Latias94/merman/blob/main/docs/bindings/OPTIONS_JSON.md#resource-options), then use the generated builder:

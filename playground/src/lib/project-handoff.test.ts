@@ -141,6 +141,24 @@ test("diagram handoff requires the current render and freezes its capture agains
   assert.deepEqual(generateProjectHandoff(snapshot, { scope: "diagram", target: "web" }), original);
 });
 
+test("diagram handoff reproduces the requested SVG profile in every consumer", () => {
+  const autoWorkspace = { ...workspace, svgProfile: "auto" as const };
+  const snapshot = capture(autoWorkspace);
+  assert.equal(projectHandoffMatchesWorkspace(snapshot, workspace), false);
+  assert.equal(capture(workspace, completed(autoWorkspace)).operation, null);
+
+  for (const target of targets) {
+    const bundle = generateProjectHandoff(snapshot, { scope: "diagram", target });
+    assert.deepEqual(JSON.parse(bundle.files["options.json"]).svg, { profile: "auto", pipeline: "resvg-safe" });
+    assert.equal(JSON.parse(bundle.files["handoff.json"]).environment.svg_profile, "auto");
+    if (target === "rust") {
+      assert.match(bundle.code, /SvgRequest::default\(\)\.with_auto_output_profile\(\)/);
+      assert.match(bundle.files["Cargo.toml"], /features = \["math", "native-compact"\]/);
+    }
+    if (target === "cli") assert.match(bundle.code, /--svg-profile auto --svg-pipeline resvg-safe/);
+  }
+});
+
 test("static SVG pipeline handoff emits SvgGeneration::Static instead of an invalid preset", () => {
   const staticWorkspace = { ...workspace, svgPipeline: "static" as const };
   const snapshot = capture(staticWorkspace);

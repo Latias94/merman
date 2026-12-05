@@ -14,7 +14,7 @@ pub mod elk_adapter;
 #[cfg(any(feature = "layout-elk", feature = "svg-output"))]
 #[doc(hidden)]
 pub mod elk_edge_geometry;
-#[cfg(feature = "svg-output")]
+#[cfg(feature = "entities")]
 #[doc(hidden)]
 pub mod entities;
 #[cfg(feature = "error-diagram")]
@@ -33,7 +33,7 @@ pub mod html;
 #[cfg(feature = "icon-registry")]
 #[doc(hidden)]
 pub mod icon_registry;
-#[cfg(feature = "svg-output")]
+#[cfg(feature = "json-output")]
 #[doc(hidden)]
 pub mod json_output;
 mod layout;
@@ -43,23 +43,27 @@ pub mod layout_backend;
 #[cfg(feature = "resources")]
 #[doc(hidden)]
 pub mod layout_work;
-#[cfg(feature = "math-labels")]
+#[cfg(feature = "math-services")]
 #[doc(hidden)]
 pub mod math;
 #[cfg(feature = "css-style")]
 #[doc(hidden)]
 pub mod mermaid_style;
-#[cfg(any(feature = "svg-output", feature = "route-paint"))]
+#[cfg(all(feature = "lean-text-layout", not(feature = "css-style")))]
+#[path = "mermaid_style/plain.rs"]
+#[doc(hidden)]
+pub mod mermaid_style;
+#[cfg(feature = "number-format")]
 #[doc(hidden)]
 pub mod number_format;
-#[cfg(feature = "paint-scene")]
+#[cfg(feature = "lean-paint-scene")]
 #[doc(hidden)]
 pub mod paint_scene;
 #[cfg(feature = "resources")]
 mod render_error;
 #[cfg(feature = "resources")]
 pub mod resources;
-#[cfg(feature = "root-svg")]
+#[cfg(feature = "root-viewport")]
 #[doc(hidden)]
 pub mod root_svg;
 #[cfg(feature = "rough-svg")]
@@ -85,7 +89,7 @@ pub mod step_animation;
 #[cfg(feature = "svg-bounds")]
 #[doc(hidden)]
 pub mod svg_bounds;
-#[cfg(feature = "svg-output")]
+#[cfg(feature = "svg-id")]
 #[doc(hidden)]
 pub mod svg_css;
 #[cfg(feature = "svg-output")]
@@ -94,7 +98,7 @@ pub mod svg_edge_parity;
 #[cfg(feature = "svg-fallback")]
 #[doc(hidden)]
 pub mod svg_fallback;
-#[cfg(feature = "svg-output")]
+#[cfg(feature = "svg-profile")]
 #[doc(hidden)]
 pub mod svg_output;
 #[cfg(feature = "svg-safety")]
@@ -115,16 +119,16 @@ pub mod svg_xml;
 #[cfg(feature = "layout-swimlane")]
 #[doc(hidden)]
 pub mod swimlane;
-#[cfg(feature = "css-style")]
+#[cfg(feature = "font-types")]
 #[doc(hidden)]
 pub mod text;
-#[cfg(feature = "theme-svg")]
+#[cfg(feature = "theme-geometry")]
 #[doc(hidden)]
 pub mod theme_svg;
-#[cfg(feature = "svg-output")]
+#[cfg(feature = "svg-sink")]
 #[doc(hidden)]
 pub mod xml;
-#[cfg(any(feature = "icon-registry", feature = "svg-output"))]
+#[cfg(any(feature = "icon-registry", feature = "svg-sink"))]
 mod xml_chars;
 #[cfg(any(feature = "icon-registry", feature = "svg-parse"))]
 mod xml_namespace;

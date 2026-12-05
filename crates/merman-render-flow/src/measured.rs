@@ -5,7 +5,7 @@ use std::sync::Arc;
 #[cfg(any(
     feature = "layout-grid",
     feature = "layout-layered",
-    feature = "layout-shoal"
+    feature = "layout-shoal-flat"
 ))]
 use merman_model::families::flowchart::FlowSubgraph;
 use merman_model::{
@@ -15,7 +15,7 @@ use merman_model::{
 #[cfg(any(
     feature = "layout-grid",
     feature = "layout-layered",
-    feature = "layout-shoal"
+    feature = "layout-shoal-flat"
 ))]
 use merman_render_core::text::TextMetrics;
 use merman_render_core::{
@@ -52,7 +52,7 @@ use crate::{
 };
 
 use crate::theme::FlowchartPreparedTheme;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use crate::{
     node_geometry::PreparedFlowchartNodeGeometry,
     style::compiled::FlowchartNodeClassStyles,
@@ -60,7 +60,7 @@ use crate::{
         RectangleRadiusSources, prepare_shoal_rectangle_radii, stroke::NodeStrokeClassStyles,
     },
 };
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use crate::{
     node_inventory::flowchart_node_theme_ordinals,
     shapes::FlowchartShape,
@@ -80,11 +80,11 @@ pub struct MeasuredNode {
     pub width: f64,
     pub height: f64,
     pub label: MeasuredLabel,
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     pub geometry: Option<PreparedFlowchartNodeGeometry>,
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 pub struct ShoalMeasuredNode {
     pub node: MeasuredNode,
     pub rectangle_radii: Option<(f64, f64)>,
@@ -92,7 +92,7 @@ pub struct ShoalMeasuredNode {
     pub authored_stroke: Option<kurbo::Stroke>,
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 pub(crate) fn decision_dimensions(width: f64, height: f64, padding: f64) -> (f64, f64) {
     let (w, h) = (width + padding, height + padding);
     (w + 1.6 * h, w / 1.6 + h)
@@ -108,15 +108,15 @@ pub struct FlowchartMeasurement<'a> {
     math_renderer: Option<&'a (dyn MathRenderer + Send + Sync)>,
     svg_label_sidecar: Option<&'a FlowchartSvgLabelSidecarBuilder>,
     edge_style_plan: &'a FlowchartEdgeStylePlan,
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     shoal_stroke_classes: std::cell::RefCell<NodeStrokeClassStyles<'a>>,
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     local_styles: std::cell::RefCell<FlowchartNodeClassStyles<'a>>,
     layout_styles: std::cell::RefCell<FlowchartLayoutClassStyles<'a>>,
     shoal_svg_node_wrapping: bool,
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     math_theme_ordinals: std::cell::OnceCell<rustc_hash::FxHashMap<&'a str, usize>>,
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     shoal_label_minimum: std::cell::OnceCell<LabelMinimum>,
     pub settings: Arc<FlowchartLayoutSettings>,
 }
@@ -158,25 +158,25 @@ impl<'a> FlowchartMeasurement<'a> {
             math_renderer,
             svg_label_sidecar,
             edge_style_plan,
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             shoal_stroke_classes: std::cell::RefCell::new(NodeStrokeClassStyles::new(
                 class_defs.source(),
             )),
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             local_styles: std::cell::RefCell::new(FlowchartNodeClassStyles::new(
                 class_defs.source(),
             )),
             layout_styles: std::cell::RefCell::default(),
             shoal_svg_node_wrapping: false,
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             math_theme_ordinals: Default::default(),
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             shoal_label_minimum: Default::default(),
             settings,
         }
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     pub fn with_shoal_svg_node_wrapping(mut self) -> Self {
         self.shoal_svg_node_wrapping = true;
         self
@@ -199,7 +199,7 @@ impl<'a> FlowchartMeasurement<'a> {
             })
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     pub fn subgraph_title(
         &self,
         group: &FlowSubgraph,
@@ -221,7 +221,7 @@ impl<'a> FlowchartMeasurement<'a> {
         self.measure_subgraph_title(group, index, mode, max_width_px, charge)
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     pub fn shoal_classic_group_size(
         &self,
         group: &FlowSubgraph,
@@ -291,7 +291,7 @@ impl<'a> FlowchartMeasurement<'a> {
     #[cfg(any(
         feature = "layout-grid",
         feature = "layout-layered",
-        feature = "layout-shoal"
+        feature = "layout-shoal-flat"
     ))]
     fn measure_subgraph_title(
         &self,
@@ -338,7 +338,7 @@ impl<'a> FlowchartMeasurement<'a> {
         if let Some(structural) = structural {
             structural.apply_to_content(&mut style.style);
         }
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         if self.shoal_svg_node_wrapping
             && !collapsed
             && mode == WrapMode::SvgLike
@@ -372,7 +372,7 @@ impl<'a> FlowchartMeasurement<'a> {
             }
             return Ok(metrics);
         }
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         if self.shoal_svg_node_wrapping
             && mode == WrapMode::HtmlLike
             && style.terminal_foreground.is_none()
@@ -494,7 +494,7 @@ impl<'a> FlowchartMeasurement<'a> {
         )
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     pub fn shoal_node(
         &self,
         node: &FlowNode,
@@ -566,7 +566,7 @@ impl<'a> FlowchartMeasurement<'a> {
         })
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     fn shoal_node_stroke(
         &self,
         node: &FlowNode,
@@ -642,9 +642,9 @@ impl<'a> FlowchartMeasurement<'a> {
         let (mut node_text_style, rectangle_size) =
             cascade.resolve(node_parent.as_ref(), observe_style, &mut charge)?;
         structural.apply_to_content(&mut node_text_style.style);
-        #[cfg(not(feature = "layout-shoal"))]
+        #[cfg(not(feature = "layout-shoal-flat"))]
         let _ = theme;
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         if let Some(theme) = theme
             && self.settings.node_wrap_mode == WrapMode::HtmlLike
             && self.svg_label_sidecar.is_some()
@@ -747,12 +747,12 @@ impl<'a> FlowchartMeasurement<'a> {
             width,
             height,
             label,
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             geometry: _geometry,
         })
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     fn math_node_foreground(
         &self,
         node: &FlowNode,

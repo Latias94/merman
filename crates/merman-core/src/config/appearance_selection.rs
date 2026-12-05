@@ -17,18 +17,21 @@ pub(super) fn select_appearance_value<'a>(
     key: &str,
     source: &'a MermaidConfig,
     initialize: &'a MermaidConfig,
+    site_defaults: Option<&'a MermaidConfig>,
     defaults: &'a MermaidConfig,
 ) -> Option<(Cow<'a, Value>, AppearanceOrigin)> {
-    let explicit = [
-        (source, AppearanceOrigin::Source),
-        (initialize, AppearanceOrigin::Initialize),
+    let selected = [
+        Some((source, AppearanceOrigin::Source)),
+        Some((initialize, AppearanceOrigin::Initialize)),
+        site_defaults.map(|layer| (layer, AppearanceOrigin::Default)),
     ]
     .into_iter()
+    .flatten()
     .find_map(|(layer, origin)| {
         read_appearance(layer, section, key).map(|value| (Cow::Borrowed(value), origin))
     });
-    if explicit.is_some() {
-        return explicit;
+    if selected.is_some() {
+        return selected;
     }
     // Mindmap falls back to `cose-bilkent` only when neither source nor site configuration
     // supplies a scoped (`mindmap.layout`) or root (`layout`) override.
@@ -54,7 +57,8 @@ pub(crate) fn resolve_semantic_appearance(
     let section = family::config_namespace_for_diagram_type(diagram_type).unwrap_or(diagram_type);
     for key in APPEARANCE_KEYS {
         control.checkpoint()?;
-        let Some((value, _)) = select_appearance_value(section, key, source, initialize, defaults)
+        let Some((value, _)) =
+            select_appearance_value(section, key, source, initialize, None, defaults)
         else {
             continue;
         };

@@ -19,7 +19,7 @@ pub enum FlowchartLayoutEdgeRef<'a> {
         edge: &'a merman_render_core::LayoutEdge,
         route: &'a merman_render_core::graph_layout::SolvedEdge,
     },
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     Projected {
         points: &'a [merman_render_core::route_types::RoutePoint],
         label: Option<&'a merman_render_core::LayoutLabel>,
@@ -28,7 +28,7 @@ pub enum FlowchartLayoutEdgeRef<'a> {
 
 impl<'a> FlowchartLayoutEdgeRef<'a> {
     fn from_layout_slot(layout: FlowchartSvgLayout<'a>, index: usize) -> Self {
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         if let Some(edges) = layout.route_contract.flowchart_svg_edges() {
             let (points, label) = edges.edge(index);
             return Self::Projected { points, label };
@@ -62,14 +62,14 @@ impl<'a> FlowchartLayoutEdgeRef<'a> {
             Self::Materialized(edge) => edge.points.len(),
             #[cfg(feature = "layout-layered")]
             Self::Layered { edge, .. } => edge.points.len(),
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             Self::Projected { points, .. } => points.len(),
         };
         (0..len).map(move |index| match self {
             Self::Materialized(edge) => edge.points[index].clone(),
             #[cfg(feature = "layout-layered")]
             Self::Layered { edge, .. } => edge.points[index].clone(),
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             Self::Projected { points, .. } => {
                 let point = points[index];
                 merman_render_core::LayoutPoint {
@@ -80,7 +80,7 @@ impl<'a> FlowchartLayoutEdgeRef<'a> {
         })
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     pub(super) fn route_points(self) -> Option<&'a [merman_render_core::route_types::RoutePoint]> {
         match self {
             Self::Projected { points, .. } => Some(points),
@@ -93,7 +93,7 @@ impl<'a> FlowchartLayoutEdgeRef<'a> {
             Self::Materialized(edge) => edge.label.as_ref(),
             #[cfg(feature = "layout-layered")]
             Self::Layered { edge, .. } => edge.label.as_ref(),
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             Self::Projected { label, .. } => label,
         }
     }
@@ -103,7 +103,7 @@ impl<'a> FlowchartLayoutEdgeRef<'a> {
             Self::Materialized(edge) => Some(edge),
             #[cfg(feature = "layout-layered")]
             Self::Layered { edge, .. } => Some(edge),
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             Self::Projected { .. } => None,
         }
     }
@@ -240,7 +240,7 @@ mod edge_slot_tests {
 #[derive(Clone, Copy)]
 pub(in crate::svg) enum CurlyBracePaint {
     Mermaid,
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     ShoalHandDrawn,
 }
 
@@ -384,7 +384,7 @@ impl<'a> FlowchartRenderCtx<'a> {
     }
 
     pub(in crate::svg) fn curly_brace_paint(&self) -> CurlyBracePaint {
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         if self.compatibility.look.is_hand_drawn() && self.layout.route_contract.is_canonical_axis()
         {
             return CurlyBracePaint::ShoalHandDrawn;
@@ -565,7 +565,7 @@ impl FlowchartEdgePathGeom {
             d: &self.d,
             data_points: &self.data_points,
             details: &self.details,
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             commands: &[],
         }
     }
@@ -590,7 +590,7 @@ pub(in crate::svg) struct EdgePathView<'a> {
     pub d: &'a str,
     pub data_points: &'a [merman_render_core::LayoutPoint],
     pub details: &'a EdgePathDetails,
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     pub commands: &'a [ShaftCommand],
 }
 
@@ -621,11 +621,11 @@ use std::ops::Range;
 pub(in crate::svg) struct EdgePathArena {
     pub d: String,
     pub points: Vec<merman_render_core::LayoutPoint>,
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     pub commands: Vec<ShaftCommand>,
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 #[derive(Clone, Copy)]
 pub(in crate::svg) struct ShaftCommand {
     pub offset: usize,
@@ -637,7 +637,7 @@ pub(in crate::svg) struct ArenaEdgePath {
     pub d: Range<usize>,
     pub points: Range<usize>,
     pub details: EdgePathDetails,
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     pub commands: Range<usize>,
 }
 
@@ -679,7 +679,7 @@ impl EdgePathArena {
             d,
             points,
             details: geometry.details,
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             commands: 0..0,
         })
     }
@@ -777,7 +777,7 @@ impl FlowchartEdgePathCache {
                 d: &arena.d[geometry.d.clone()],
                 data_points: &arena.points[geometry.points.clone()],
                 details: &geometry.details,
-                #[cfg(feature = "layout-shoal")]
+                #[cfg(feature = "layout-shoal-flat")]
                 commands: &arena.commands[geometry.commands.clone()],
             },
         }

@@ -378,6 +378,11 @@ mod tests {
         );
     }
 
+    #[cfg(any(
+        feature = "diagram-sequence",
+        feature = "diagram-zenuml",
+        feature = "svg"
+    ))]
     #[test]
     fn cssom_valid_measurement_font_is_shared_with_terminal_text() {
         let measurement_style = TextStyle {

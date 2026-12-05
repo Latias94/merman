@@ -351,6 +351,7 @@ Without raw options, precedence is field-specific:
 | Parameter | Meaning |
 | --- | --- |
 | `pipeline` | `"resvg-safe"` defaults to compact static SVG without HTML `foreignObject` labels. Use `"parity"` for Mermaid-like SVG DOM or `"readable"` for inspection; the latter two can emit HTML labels that Typst cannot render. |
+| `svg-profile` | `"parity"`, `"compact"`, or `"auto"`. `"auto"` selects Compact on builds compiled with `native-compact` (and `pipeline: "parity"`), and falls back to Parity on the size-capped default Typst Universe plugin. |
 | `site-config` | Bounded Mermaid site configuration, including algorithm selection. |
 | `layout` | Binding layout fields for container geometry and supported layout adaptation. |
 | `container-width`, `container-height` | `layout.container_width` / `layout.container_height` shorthands, as absolute Typst lengths or CSS pixel numbers. |
@@ -403,6 +404,15 @@ Select Shoal or Dagre with Mermaid site configuration, or explicitly select ELK 
 ```
 
 Use the same profile in a raw-block handler for a document-wide Shoal or Dagre choice. A direct `site-config` replaces the profile's entire dictionary, so include `layout` there to retain it. To request the earlier theme and look too, use `site-config: (layout: "dagre", theme: "default", look: "classic")`; this does not promise identical historical output.
+
+To opt into Compact when using a custom `merman-typst-plugin` build with `native-compact`
+enabled (and safely fall back to Parity on the size-capped default Typst Universe plugin), pass
+`svg-profile: "auto"` with `pipeline: "parity"`. A direct `svg-profile` setting overrides the
+value from `mermaid-profile` for that call.
+
+```typ
+#mermaid("flowchart LR\nA --> B", svg-profile: "auto", pipeline: "parity")
+```
 
 The wrapper's top-level `layout` controls container geometry; use `site-config.layout` to select `"shoal"`, `"dagre"`, or `"elk"`. Runtime layout selection requires no custom build and does not remove ELK from the WASM. ELK is an embedded, modified Rust translation of Eclipse ELK with a separate [component license](#license).
 

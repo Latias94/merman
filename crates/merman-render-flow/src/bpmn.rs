@@ -7,6 +7,7 @@
 pub mod svg;
 
 #[cfg(any(
+    feature = "lean-flowchart",
     feature = "diagram-agentflow",
     feature = "diagram-flowchart",
     feature = "diagram-swimlane"
@@ -32,6 +33,7 @@ pub enum BpmnShape {
 }
 
 #[cfg(any(
+    feature = "lean-flowchart",
     feature = "diagram-agentflow",
     feature = "diagram-flowchart",
     feature = "diagram-swimlane"
@@ -93,6 +95,7 @@ impl BpmnShape {
     }
 
     #[cfg(any(
+        feature = "lean-flowchart",
         feature = "layout-swimlane",
         feature = "diagram-agentflow",
         feature = "diagram-flowchart",
@@ -111,6 +114,7 @@ impl BpmnShape {
     }
 
     #[cfg(any(
+        feature = "lean-flowchart",
         feature = "diagram-agentflow",
         feature = "diagram-flowchart",
         feature = "diagram-swimlane"

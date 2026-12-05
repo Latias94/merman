@@ -30,6 +30,7 @@ struct CapabilityDocument<'a> {
     capabilities: Vec<CapabilityView<'a>>,
     outputs: Vec<OutputView<'a>>,
     outlined_svg: bool,
+    native_compact: bool,
     #[cfg(feature = "native-fonts")]
     native_fonts: NativeFontsView,
     #[cfg(feature = "ascii")]
@@ -303,6 +304,7 @@ pub(crate) fn write_compiled_capabilities(
             .map(output_view)
             .collect(),
         outlined_svg: cfg!(feature = "outlined-svg"),
+        native_compact: cfg!(feature = "draw-list"),
         #[cfg(feature = "ascii")]
         ascii: ascii_capability_document(),
         #[cfg(all(
@@ -331,6 +333,12 @@ pub(crate) fn write_compiled_capabilities(
         output.push_str(capability.description);
         output.push('\n');
     }
+    #[cfg(feature = "svg")]
+    output.push_str(if document.native_compact {
+        "\nSVG producer profiles: parity, compact, auto\n"
+    } else {
+        "\nSVG producer profiles: parity, auto\n"
+    });
     #[cfg(feature = "svg")]
     output.push_str("\nUse `merman-cli theme list` to browse native presets and Mermaid themes.\n");
     write_stdout(output.as_bytes(), stdout)

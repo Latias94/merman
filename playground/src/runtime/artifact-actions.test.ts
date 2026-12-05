@@ -118,7 +118,7 @@ test("host Follow changes reject stale copy/new exports while an already-open ex
   const renderedOptions: unknown[] = [];
   const runtime = readyRuntime((input) => {
     renderedOptions.push(input.bindingOptions.theme);
-    return { status: "success", artifact: projectNavigableInlineSvg(svg("captured-light")), metadata: null, error: null, renderTime: 1 };
+    return renderedSvg("captured-light", input.svgProfile);
   });
   const dependencies = {
     getRenderState: () => publication, getRuntimeState: () => runtime, getWorkspace: () => value,
@@ -173,7 +173,7 @@ test("export freezes the unavailable preset notice with the actual base-theme ra
     getRenderState: () => publication,
     getRuntimeState: () => readyRuntime((input) => {
       inputs.push(input);
-      return { artifact: projectNavigableInlineSvg(svg("raster-base")), error: null, metadata: null, renderTime: 1, status: "success" };
+      return renderedSvg("raster-base", input.svgProfile);
     }),
     getWorkspace: () => applied,
   });
@@ -370,7 +370,7 @@ test("freezes an export target that does not retarget after a newer publication"
   const unixMillis = Date.parse("2026-11-14T05:23:45.678Z");
   t.mock.timers.enable({ apis: ["Date"], now: unixMillis });
   t.mock.method(Date.prototype, "getTimezoneOffset", () => -345);
-  const initial = completedPublication("first");
+  const initial = completedPublication("first", publicationId(1), "auto");
   if (initial.status !== "success" || initial.mermaid === null) throw new Error("Expected fixture SVG pair");
   const metadata: SvgRenderMetadata = {
     version: 1, operation_id: "svg", media_type: "image/svg+xml",
@@ -385,13 +385,7 @@ test("freezes an export target that does not retarget after a newer publication"
     getRuntimeState: () =>
       readyRuntime((input) => {
         renderInputs.push(input);
-        return {
-          artifact: projectNavigableInlineSvg(svg("frozen-raster")),
-          error: null,
-          metadata: null,
-          renderTime: 1,
-          status: "success",
-        };
+        return renderedSvg("frozen-raster", input.svgProfile);
       }),
   });
   const target = targetOwner.freeze({
@@ -416,6 +410,7 @@ test("freezes an export target that does not retarget after a newer publication"
   assert.equal(label(targetOwner.rasterArtifact(target).svg), "frozen-raster");
   assert.equal(renderInputs.length, 1);
   assert.deepEqual(renderInputs[0]?.bindingOptions.svg, {
+    profile: "auto",
     pipeline: "resvg-safe",
   });
   assert.equal(renderInputs[0].bindingOptions.fixed_unix_millis, unixMillis);
@@ -468,7 +463,8 @@ test("preserves structured Resvg render failures", () => {
 
 function completedPublication(
   key: string,
-  id: RenderPublicationId = publicationId(1)
+  id: RenderPublicationId = publicationId(1),
+  svgProfile: WorkspaceSnapshot["svgProfile"] = "parity",
 ): CompletedRenderBatch {
   const operation = freezeRenderOperation({
     asciiEnabled: true,
@@ -477,7 +473,7 @@ function completedPublication(
     layoutEnvironment: { containerWidth: 800, containerHeight: 600 },
     versions: { merman: "test-merman", mermaid: MERMAID_JS_VERSION },
     viewport: { width: 800, height: 600 },
-    workspace: workspace(key),
+    workspace: { ...workspace(key), svgProfile },
   });
   return Object.freeze({
     detection: Object.freeze({
@@ -496,12 +492,9 @@ function completedPublication(
     snapshot: Object.freeze({ operation, publicationId: id }),
     status: "success",
     merman: Object.freeze({
-      artifact: projectNavigableInlineSvg(svg("merman")),
-      metadata: null,
+      ...renderedSvg("merman", svgProfile),
       engine: "merman",
       presentedAt: null,
-      renderTimeMs: 1,
-      status: "success",
     }),
     mermaid: Object.freeze({
       artifact: projectNavigableInlineSvg(svg("mermaid")),
@@ -525,18 +518,23 @@ function workspace(code: string): WorkspaceSnapshot {
   };
 }
 
+function renderedSvg(label: string, requestedSvgProfile: WorkspaceSnapshot["svgProfile"]) {
+  const output = svg(label);
+  return {
+    artifact: projectNavigableInlineSvg(output),
+    error: null,
+    metadata: null,
+    status: "success",
+    telemetry: { effectiveSvgProfile: "parity", requestedSvgProfile, svgBytes: Buffer.byteLength(output), renderMs: 1 },
+  } as const;
+}
+
 function publicationId(value: number): RenderPublicationId {
   return value as RenderPublicationId;
 }
 
 function readyRuntime(
-  render: MermanDomainFacade["render"] = (input) => ({
-    artifact: projectNavigableInlineSvg(svg(input.source)),
-    error: null,
-    metadata: null,
-    renderTime: 1,
-    status: "success",
-  }),
+  render: MermanDomainFacade["render"] = (input) => renderedSvg(input.source, input.svgProfile),
   renderAscii: MermanDomainFacade["renderAscii"] = () => ({
     ascii: "ascii",
     error: null,

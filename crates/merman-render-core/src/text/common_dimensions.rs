@@ -110,7 +110,7 @@ pub fn measure_mermaid_text_dimensions(
     }
 }
 
-#[cfg(feature = "svg-output")]
+#[cfg(feature = "resources")]
 pub fn measure_mermaid_text_dimensions_with_checkpoint(
     measurer: &dyn TextMeasurer,
     text: &str,
@@ -127,7 +127,7 @@ pub fn measure_mermaid_text_dimensions_with_checkpoint(
 }
 
 /// Measures Mermaid's Class and Requirement label width, rounded before adding 50px.
-#[cfg(feature = "svg-output")]
+#[cfg(feature = "resources")]
 pub fn measure_mermaid_padded_text_width(
     measurer: &dyn TextMeasurer,
     text: &str,

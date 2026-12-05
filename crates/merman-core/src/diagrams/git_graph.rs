@@ -1,6 +1,6 @@
-#[cfg(any(test, feature = "presentation"))]
+#[cfg(any(test, feature = "lean-presentation"))]
 use crate::Result;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::SourcePresentationMetadata;
 #[cfg(any(test, feature = "editor-facts"))]
 use crate::SourceSpan;
@@ -112,7 +112,7 @@ pub(crate) fn parse_git_graph_json_and_editor_facts(
     Ok(parsed)
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) fn parse_git_graph_model_for_render(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -121,7 +121,7 @@ pub(crate) fn parse_git_graph_model_for_render(
         .expect("a private parse control cannot be cancelled")
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_git_graph_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -1939,7 +1939,7 @@ mod semantic_tests {
         assert_eq!(model.commits[2].custom_id, Some(true));
         assert_one_construction_without_editor();
 
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let parsed = crate::MermaidEngine::new()
                 .parse_diagram_for_render_model_sync(source, crate::ParseOptions::strict())

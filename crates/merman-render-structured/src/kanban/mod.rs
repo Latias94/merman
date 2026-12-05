@@ -25,12 +25,16 @@ use merman_render_core::{
 };
 use merman_theme_contract::v2::FamilyTheme;
 
+#[cfg(feature = "native-compact")]
+mod compact;
 mod config;
 mod css_binding;
 mod model;
 mod native_theme;
 mod svg;
 
+#[cfg(feature = "native-compact")]
+pub use compact::with_kanban_compact_scene;
 use config::{KanbanPreparationSettings, KanbanTicketSettings};
 use css_binding::KanbanCssBinding;
 pub use model::{KanbanDiagramLayout, KanbanItemLayout, KanbanSectionLayout};
@@ -168,6 +172,8 @@ impl KanbanPreparedArtifact {
 pub(crate) struct KanbanPreparedLabel {
     pub(crate) geometry: KanbanPreparedLabelGeometry,
     content: KanbanLabelContent,
+    #[cfg(feature = "native-compact")]
+    compact_plain: bool,
 }
 
 #[derive(Debug)]
@@ -638,6 +644,8 @@ fn prepare_kanban_label(
     if html.is_empty() {
         return Ok(KanbanPreparedLabel {
             geometry: KanbanPreparedLabelGeometry::empty(),
+            #[cfg(feature = "native-compact")]
+            compact_plain: true,
             content: if native_svg {
                 KanbanLabelContent::Svg(Vec::new())
             } else {
@@ -650,6 +658,8 @@ fn prepare_kanban_label(
             prepare_kanban_native_svg_label(&html, measurer, style, max_width)?;
         return Ok(KanbanPreparedLabel {
             geometry,
+            #[cfg(feature = "native-compact")]
+            compact_plain: compact::plain_fragment(&html),
             content: KanbanLabelContent::Svg(svg_lines),
         });
     }
@@ -672,6 +682,8 @@ fn prepare_kanban_label(
             },
             wrapped,
         },
+        #[cfg(feature = "native-compact")]
+        compact_plain: true,
         content: KanbanLabelContent::Html(html),
     })
 }

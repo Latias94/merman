@@ -2,13 +2,17 @@ use super::{TitleExtents, invalid_bounds};
 use crate::{
     Result,
     entities::decode_mermaid_entities_for_render_text,
-    number_format::canonical_number as number,
     resources::OperationWorkMeter,
-    svg_output::SvgOutput,
     text::{
         TextMeasurer, TextStyle, WrapMode, svg_text_vertical_extents_px,
         svg_title_bbox_vertical_extents_px, try_measure_wrapped_text,
     },
+};
+
+#[cfg(feature = "theme-svg")]
+use crate::{
+    number_format::canonical_number as number,
+    svg_output::SvgOutput,
     xml::{escape_attr_display, escape_xml_raw_into},
 };
 
@@ -92,10 +96,23 @@ impl MeasuredTitle {
         })
     }
 
+    pub fn lines(&self) -> &[String] {
+        &self.lines
+    }
+
+    pub fn widths(&self) -> &[f64] {
+        &self.widths
+    }
+
+    pub fn row_step(&self) -> f64 {
+        self.row_step
+    }
+
     pub fn extents(&self) -> TitleExtents {
         self.extents
     }
 
+    #[cfg(feature = "theme-svg")]
     pub fn write_text(
         &self,
         out: &mut impl SvgOutput,
@@ -107,6 +124,7 @@ impl MeasuredTitle {
     }
 
     #[inline(never)]
+    #[cfg(feature = "theme-svg")]
     fn write_text_dyn(
         &self,
         out: &mut dyn SvgOutput,
@@ -131,22 +149,26 @@ impl MeasuredTitle {
     }
 
     /// Emit the metrics of a single-line title on the opening `<text>` element.
+    #[cfg(feature = "theme-svg")]
     pub fn write_text_length(&self, out: &mut impl SvgOutput) {
         self.write_text_length_dyn(out);
     }
 
     #[inline(never)]
+    #[cfg(feature = "theme-svg")]
     fn write_text_length_dyn(&self, out: &mut dyn SvgOutput) {
         if let [width] = self.widths.as_slice() {
             write_text_length(out, *width);
         }
     }
 
+    #[cfg(feature = "theme-svg")]
     pub fn write_rows(&self, out: &mut impl SvgOutput, at: [f64; 2]) -> Result<()> {
         self.write_rows_dyn(out, at)
     }
 
     #[inline(never)]
+    #[cfg(feature = "theme-svg")]
     fn write_rows_dyn(&self, out: &mut dyn SvgOutput, [x, y]: [f64; 2]) -> Result<()> {
         if let [line] = self.lines.as_slice() {
             escape_xml_raw_into(out, line);
@@ -169,6 +191,7 @@ impl MeasuredTitle {
     }
 }
 
+#[cfg(feature = "theme-svg")]
 fn write_text_length(out: &mut dyn SvgOutput, width: f64) {
     if width.is_finite() && width > 0.0 {
         let _ = write!(

@@ -1,6 +1,6 @@
 //! Class source sanitation and parser-driven topology contracts.
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use merman_model::families::class::ClassDiagram;
 use merman_model::families::class::ClassDiagramModel;
 #[cfg(test)]
@@ -16,7 +16,7 @@ pub(crate) fn sanitize_common_db_fields(
     crate::common_db::sanitize_optional_acc_descr(&mut model.acc_descr, config);
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn sanitize_full_common_db_fields(
     model: &mut ClassDiagram,
     config: &crate::MermaidConfig,

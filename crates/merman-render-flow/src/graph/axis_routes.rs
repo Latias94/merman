@@ -4,9 +4,9 @@ use merman_render_core::graph_layout::{
     Axis, BorderStitch, Endpoint, KnotKind, Side, axis_clearance::AxisClearance,
     contour::ShapePortProfile,
 };
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use merman_render_core::{LayoutLabel, route_types::RoutePoint};
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use std::ops::Range;
 
 /// Render-only metadata for coordinates in occurrence order.
@@ -18,7 +18,7 @@ pub struct RouteTopology {
     pub corridor_clearance: f64,
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 #[derive(Debug)]
 pub struct FlowchartSvgEdgeGeometry {
     pub range: Range<usize>,
@@ -26,12 +26,12 @@ pub struct FlowchartSvgEdgeGeometry {
 }
 
 /// Immutable route backing storage supplied by the layout provider.
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 pub trait FlowchartRouteArena: std::fmt::Debug + Send + Sync {
     fn get(&self, range: Range<usize>) -> Option<&[RoutePoint]>;
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 impl FlowchartRouteArena for Vec<RoutePoint> {
     fn get(&self, range: Range<usize>) -> Option<&[RoutePoint]> {
         self.as_slice().get(range)
@@ -39,14 +39,14 @@ impl FlowchartRouteArena for Vec<RoutePoint> {
 }
 
 /// Flowchart edges in layout-owner order, sharing the layout provider's knot buffer.
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 #[derive(Debug)]
 pub struct FlowchartSvgEdges {
     pub arena: Box<dyn FlowchartRouteArena>,
     pub edges: Vec<FlowchartSvgEdgeGeometry>,
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 impl FlowchartSvgEdges {
     pub fn edge(&self, slot: usize) -> (&[RoutePoint], Option<&LayoutLabel>) {
         let edge = &self.edges[slot];
@@ -68,6 +68,6 @@ pub struct AxisRoutes {
     pub clearance: AxisClearance,
     pub routes: Vec<Option<RouteTopology>>,
     /// Geometry in Flowchart edge-owner order when preparing SVG without owned layout edges.
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     pub svg_edges: Option<FlowchartSvgEdges>,
 }

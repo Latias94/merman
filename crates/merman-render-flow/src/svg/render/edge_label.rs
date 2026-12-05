@@ -337,7 +337,7 @@ pub(in crate::svg) fn render_flowchart_edge_label(
         None
     };
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let html_label_inset = if ctx.edge_html_labels
         && !source_label_empty
         && ctx.native.is_none()
@@ -347,7 +347,7 @@ pub(in crate::svg) fn render_flowchart_edge_label(
     } else {
         0.0
     };
-    #[cfg(not(feature = "layout-shoal"))]
+    #[cfg(not(feature = "layout-shoal-flat"))]
     let html_label_inset = 0.0;
 
     write_ordinary_edge_label(

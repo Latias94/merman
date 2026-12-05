@@ -39,8 +39,8 @@
   )
 }
 
-#let render-svg-result(source, ..args) = {
-  render-svg-result-with-config(source, render-config(..args))
+#let render-svg-result(source, svg-profile: none, ..args) = {
+  render-svg-result-with-config(source, render-config(svg-profile: svg-profile, ..args))
 }
 
 #let render-svg-bytes(..args) = {

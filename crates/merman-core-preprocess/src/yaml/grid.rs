@@ -1,6 +1,6 @@
 //! Grid placement source-order projection and nonfinite coordinate tracking for YAML decoding.
 
-use crate::grid_coordinate::GridCoordinateField;
+use crate::grid_coordinate::{GridCoordinateField, InlineGridNonfinite};
 use merman_model::{OperationControl, OperationControlResult};
 use std::ops::Range;
 
@@ -9,24 +9,6 @@ use super::{
     GridPlacementFieldSource, GridPlacementOccurrenceSource, GridPlacementSource,
     GridPlacementsSource, MappingKey, NodeId, Role, YamlNode, YamlValueBuilder,
 };
-
-/// Numeric values that cannot be represented in the decoded inline JSON object.
-#[doc(hidden)]
-#[derive(Debug, Clone, Copy, Default)]
-pub struct InlineGridNonfinite {
-    row: Option<YamlNonfiniteNumber>,
-    column: Option<YamlNonfiniteNumber>,
-}
-
-impl InlineGridNonfinite {
-    pub fn get(self, field: GridCoordinateField) -> Option<f64> {
-        match field {
-            GridCoordinateField::Row => self.row,
-            GridCoordinateField::Column => self.column,
-        }
-        .map(YamlNonfiniteNumber::as_f64)
-    }
-}
 
 #[derive(Clone, Copy)]
 pub(super) enum GridYamlScope {
@@ -205,8 +187,8 @@ impl YamlValueBuilder {
                 }
                 if capture_nonfinite && let Some(&value) = self.grid_nonfinite_scalars.get(&value) {
                     match GridCoordinateField::from_key(&key) {
-                        Some(GridCoordinateField::Row) => found.row = Some(value),
-                        Some(GridCoordinateField::Column) => found.column = Some(value),
+                        Some(GridCoordinateField::Row) => found.row = Some(value.as_f64()),
+                        Some(GridCoordinateField::Column) => found.column = Some(value.as_f64()),
                         None => {}
                     }
                 }

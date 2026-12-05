@@ -2,7 +2,7 @@
 // Source: capabilities/feature-surface-v1.json. Do not edit directly.
 
 pub const CAPABILITY_DESCRIPTOR_SCHEMA_VERSION: u32 = 1;
-pub const CAPABILITY_DESCRIPTOR_DIGEST: &str = "sha256:af956e7eb107a5e80af473453c10dcc16725404551f199ced92f3c066f6fec4f";
+pub const CAPABILITY_DESCRIPTOR_DIGEST: &str = "sha256:6755b6a5ae6ed6e5b8212766a310674c38dd47b9b4ca32c2920f4526acbb2325";
 
 pub const TARGET_IDS: &[&str] = &[
     "native",
@@ -707,7 +707,7 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
         key: CapabilityKey::DrawList,
         id: "draw-list",
         kind: "output",
-        description: "Render supported Mermaid diagrams as a native draw list.",
+        description: "Render supported Mermaid diagrams as a native draw list with the standard SVG capability. The lean-draw-list Cargo entry point independently exposes typed DrawList v1 output.",
         targets: &[TargetKey::Native, TargetKey::Web, ],
         implications: &[CapabilityKey::Svg, ],
     },
@@ -787,7 +787,7 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
         key: CapabilityKey::LayoutShoal,
         id: "layout-shoal",
         kind: "engine",
-        description: "Select the experimental Shoal layout for Flowchart, Agentflow, Architecture, C4, Class, State, ER, Requirement, Swimlane, and Usecase diagrams, or route Block edges on the existing grid.",
+        description: "Select the experimental Shoal layout for Flowchart, Agentflow, Architecture, C4, Class, State, ER, Requirement, Swimlane, and Usecase diagrams, or route Block edges on the existing grid. The lean-flowchart Cargo entry point supports flat Shoal through layout-shoal-flat.",
         targets: &[TargetKey::Native, TargetKey::Typst, TargetKey::Web, ],
         implications: &[CapabilityKey::Svg, ],
     },
@@ -875,7 +875,7 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
         key: CapabilityKey::Svg,
         id: "svg",
         kind: "output",
-        description: "Render Mermaid input as SVG.",
+        description: "Render Mermaid input as SVG through the standard SVG API. The lean-compact-svg Cargo entry point independently exposes the direct Compact SVG writer.",
         targets: &[TargetKey::Native, TargetKey::Typst, TargetKey::Web, ],
         implications: &[],
     },

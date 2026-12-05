@@ -366,7 +366,7 @@ def load_web_artifact_profiles(root: Path) -> dict[str, dict[str, Any]]:
         raise ContractError(str(error)) from error
     profiles: dict[str, dict[str, Any]] = {}
     for profile in authority_profiles:
-        if profile.semantic_target != "web":
+        if profile.semantic_target != "web" or profile.build_only:
             continue
         profile_id = profile.profile_id
         if profile.cargo.default_features:

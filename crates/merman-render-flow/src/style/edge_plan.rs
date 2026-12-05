@@ -20,7 +20,7 @@ use crate::{
 };
 use indexmap::IndexMap;
 use merman_model::families::flowchart::{FlowEdge, FlowchartModel};
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use merman_render_core::layout_work::OperationLayoutWorkControl;
 use merman_render_core::{Error, Result, config, mermaid_style, resources, text};
 use rustc_hash::FxHashMap;
@@ -308,7 +308,7 @@ pub struct FlowchartEdgeStylePlan {
     edges: FxHashMap<String, PreparedEdgeStyles>,
     edge_occurrences: Vec<PreparedEdgeStyles>,
     structural_path_styles: Vec<FlowchartStructuralEdgePathStyle>,
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     shoal_path_sources: OnceCell<FlowchartEdgePathSourceFacets>,
     #[cfg(test)]
     parsed_class_declaration_count: usize,
@@ -477,7 +477,7 @@ impl FlowchartEdgeStylePlan {
             edges: prepared_edges,
             edge_occurrences: prepared_edge_occurrences,
             structural_path_styles: Vec::new(),
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             shoal_path_sources: OnceCell::new(),
             #[cfg(test)]
             parsed_class_declaration_count,
@@ -518,7 +518,7 @@ impl FlowchartEdgeStylePlan {
         work: &resources::OperationWorkMeter,
     ) -> Result<()> {
         let occurrence = self.occurrence(key)?;
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         if self.shoal_path_sources.get().is_some() {
             return Ok(());
         }
@@ -533,7 +533,7 @@ impl FlowchartEdgeStylePlan {
     }
 
     /// Bind native Shoal paths before layout so routing and paint share the same cascade.
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     #[doc(hidden)]
     pub fn bind_shoal_path_sources(
         &self,
@@ -618,7 +618,7 @@ impl FlowchartEdgeStylePlan {
             ),
         })?;
         let path_sources = occurrence.path_sources.get();
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         let path_sources = self.shoal_path_sources.get().or(path_sources);
         if let Some(source) = path_sources.filter(|source| !source.stroke_width.is_absent()) {
             // Generated class rules are important, but important declarations emitted directly

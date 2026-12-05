@@ -28,7 +28,7 @@ mod swimlane;
     any(
         feature = "layout-dagre",
         feature = "layout-elk",
-        feature = "layout-shoal"
+        feature = "layout-shoal-flat"
     )
 ))]
 pub(crate) use ordinary::adaptive_edge_label_ink;

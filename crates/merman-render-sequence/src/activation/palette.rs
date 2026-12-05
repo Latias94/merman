@@ -6,6 +6,7 @@ pub struct SequenceActorPalette {
     enabled: bool,
     borders: Vec<PaletteEntry>,
     fills: Vec<PaletteEntry>,
+    #[cfg(any(feature = "diagram-sequence", test))]
     activation_default_fill: Option<String>,
 }
 
@@ -37,6 +38,7 @@ impl SequenceActorPalette {
             enabled: matches!(theme_name, Some("redux-color" | "redux-dark-color")),
             borders: palette("borderColorArray"),
             fills: palette("bkgColorArray"),
+            #[cfg(any(feature = "diagram-sequence", test))]
             activation_default_fill: theme
                 .and_then(|value| value.get("mainBkg"))
                 .and_then(Value::as_str)
@@ -55,6 +57,7 @@ impl SequenceActorPalette {
         )
     }
 
+    #[cfg(any(feature = "diagram-sequence", test))]
     pub(super) fn activation_colors(&self, index: usize) -> (Option<&str>, Option<&str>) {
         if !self.enabled {
             return (None, None);

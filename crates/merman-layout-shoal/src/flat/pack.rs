@@ -249,6 +249,7 @@ impl Tile {
     }
 
     /// Include empty swimlanes in the single tile and return its cross-axis translation.
+    #[cfg(feature = "lanes")]
     pub(super) fn cover_columns(&mut self, span: f64, direction: Direction) -> LayoutResult<f64> {
         let (start, length) = match direction.axis() {
             crate::Axis::Vertical => (&mut self.bounds.x, &mut self.bounds.width),
@@ -772,9 +773,10 @@ pub(super) fn snap_points_to_faces(
 mod tests {
     use super::*;
     use crate::{
-        EdgeSpec, FitWidthOptions, GroupId, GroupSpec, NodeId, NodeSpec, NoopWorkControl,
-        RoutePoint, Spacing, layout,
+        EdgeSpec, FitWidthOptions, NodeId, NodeSpec, NoopWorkControl, RoutePoint, Spacing, layout,
     };
+    #[cfg(feature = "adaptive")]
+    use crate::{GroupId, GroupSpec};
 
     #[test]
     fn neighboring_offset_diamond_clamps_clearance_without_repacking() {
@@ -879,6 +881,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "adaptive")]
     #[test]
     fn scope_packing_overrides_only_the_natural_group() {
         let size = Size {

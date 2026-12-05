@@ -1,5 +1,5 @@
 #[cfg(all(
-    feature = "layout-shoal",
+    feature = "layout-shoal-flat",
     feature = "native-compact",
     feature = "diagram-flowchart"
 ))]
@@ -8,7 +8,14 @@ use kurbo::{Arc, CubicBez, Line, ParamCurve, Point, QuadBez, Rect, Shape, SvgArc
 
 use super::{FlowchartShapeBoundary as Boundary, FlowchartShapeCommand as Command};
 
-#[cfg(feature = "canonical-edge-paint")]
+#[cfg(all(
+    feature = "canonical-edge-paint",
+    any(
+        feature = "diagram-agentflow",
+        feature = "diagram-flowchart",
+        feature = "diagram-swimlane"
+    )
+))]
 impl super::FlowchartShapeGeometry {
     pub(crate) fn painted_outer_bounds(
         &self,
@@ -43,7 +50,7 @@ impl Boundary {
         any(
             feature = "layout-dagre",
             feature = "layout-elk",
-            feature = "layout-shoal"
+            feature = "layout-shoal-flat"
         )
     ))]
     pub(crate) fn part_count(&self) -> usize {
@@ -53,6 +60,14 @@ impl Boundary {
         }
     }
 
+    #[cfg(all(
+        any(feature = "canonical-edge-paint", feature = "native-compact"),
+        any(
+            feature = "diagram-agentflow",
+            feature = "diagram-flowchart",
+            feature = "diagram-swimlane"
+        )
+    ))]
     pub(crate) fn work_units(&self) -> usize {
         match self {
             Self::Polygon { points } => 1 + points.len(),
@@ -91,7 +106,7 @@ impl Boundary {
     }
 
     #[cfg(all(
-        feature = "layout-shoal",
+        feature = "layout-shoal-flat",
         feature = "native-compact",
         feature = "diagram-flowchart"
     ))]
@@ -150,13 +165,16 @@ fn ellipse_bounds(cx: f64, cy: f64, rx: f64, ry: f64) -> Rect {
 
 const RECT_COMMANDS: usize = 10;
 
-#[cfg(all(
-    feature = "native-compact",
-    feature = "diagram-flowchart",
-    any(
-        feature = "layout-dagre",
-        feature = "layout-elk",
-        feature = "layout-shoal"
+#[cfg(any(
+    all(feature = "lean-flowchart", feature = "layout-shoal-flat"),
+    all(
+        feature = "native-compact",
+        feature = "diagram-flowchart",
+        any(
+            feature = "layout-dagre",
+            feature = "layout-elk",
+            feature = "layout-shoal-flat"
+        )
     )
 ))]
 pub(crate) fn rectangle_commands(rect: Rect, rx: f64, ry: f64) -> [Command; RECT_COMMANDS] {
@@ -207,7 +225,7 @@ impl Segment {
     }
 
     #[cfg(all(
-        feature = "layout-shoal",
+        feature = "layout-shoal-flat",
         feature = "native-compact",
         feature = "diagram-flowchart"
     ))]

@@ -3,12 +3,14 @@ use std::collections::BTreeMap;
 
 mod geometry;
 mod palette;
+#[cfg(feature = "diagram-sequence")]
 mod svg;
 
 pub use geometry::{
     SequenceActivationGeometryBuilder, SequenceActivationGroup, SequencePreparedActivationGeometry,
 };
 pub use palette::SequenceActorPalette;
+#[cfg(feature = "diagram-sequence")]
 pub use svg::SequenceActivationPlan;
 
 fn sequence_activation_start_x(center_x: f64, stacked_size: usize, width: f64) -> f64 {

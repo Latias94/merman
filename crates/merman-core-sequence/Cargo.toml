@@ -17,7 +17,12 @@ third-party-bundle = true
 
 [features]
 default = ["diagram-sequence"]
-diagram-sequence = ["dep:cssparser", "dep:indexmap", "dep:merman-core-preprocess", "merman-core-preprocess/yaml", "dep:rustc-hash", "dep:serde", "dep:serde_json", "merman-model/diagram-sequence"]
+lean-sequence = ["dep:indexmap", "dep:merman-core-preprocess", "dep:merman-markup", "merman-markup/plain-text", "dep:rustc-hash", "dep:serde", "dep:serde_json", "merman-model/diagram-sequence"]
+diagram-sequence = ["lean-sequence", "rich-html", "links", "css-styles", "source-config"]
+rich-html = []
+links = []
+css-styles = ["dep:cssparser"]
+source-config = ["merman-core-preprocess?/yaml"]
 diagram-zenuml = ["dep:indexmap", "dep:unicode-general-category", "merman-model/diagram-zenuml"]
 editor-facts = []
 
@@ -25,6 +30,7 @@ editor-facts = []
 cssparser = { workspace = true, optional = true }
 indexmap = { workspace = true, optional = true }
 merman-core-preprocess = { workspace = true, optional = true }
+merman-markup = { workspace = true, optional = true }
 merman-model.workspace = true
 rustc-hash = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }

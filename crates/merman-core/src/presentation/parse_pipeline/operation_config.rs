@@ -62,8 +62,14 @@ impl OperationConfigBuilder {
         let mut source_merged = before_detection.is_some();
         control.checkpoint()?;
         let defaults = crate::generated::upstream_default_config();
-        let decision =
-            AppearanceDecision::resolve(diagram_type, &source, engine.site.overrides(), &defaults);
+        let target_defaults = engine.site.defaults();
+        let decision = AppearanceDecision::resolve(
+            diagram_type,
+            &source,
+            engine.site.overrides(),
+            target_defaults,
+            &defaults,
+        );
         if !source_merged && decision.selected_theme().is_none() {
             effective.deep_merge_controlled(source.as_value(), control)?;
             source_merged = true;
@@ -131,6 +137,18 @@ impl OperationConfigBuilder {
                 effective = projected;
             }
         }
+        // Flowchart falls back from root to scoped HTML labels. A target-supplied root value
+        // must yield to an explicit scoped value while preserving an explicit root setting.
+        if target_defaults
+            .and_then(|config| config.get_bool("htmlLabels"))
+            .is_some()
+            && family::config_namespace_for_diagram_type(diagram_type) == Some("flowchart")
+            && !effective.explicit_config_owns_path("htmlLabels")
+            && effective.explicit_config_owns_path("flowchart.htmlLabels")
+            && let Some(scoped) = effective.get_bool("flowchart.htmlLabels")
+        {
+            effective.set_computed_value("htmlLabels", scoped.into());
+        }
         // Apply any built-in detector-level config effect (e.g. `flowchart-elk` -> `layout: "elk"`).
         if let Some((path, value)) = crate::detect::builtin_config_effect(diagram_type).assignment()
         {
@@ -159,14 +177,15 @@ impl OperationConfigBuilder {
             .with_shared_sections();
         // Every actual theme recalculation consumes raw initialization and allowed source inputs.
         // The inherited path instead keeps ordinary updates to initialized derivations.
-        let initial_variables = engine
-            .site
-            .overrides()
-            .get("themeVariables")
-            .filter(|value| theme::is_js_truthy(value))
-            .map(|value| crate::json_value::clone_value_nonrecursive_with_control(value, control))
-            .transpose()?
-            .unwrap_or_else(|| serde_json::json!({}));
+        let initial_variables = if engine.site.defaults().is_some() {
+            raw_config.get("themeVariables")
+        } else {
+            engine.site.overrides().get("themeVariables")
+        }
+        .filter(|value| theme::is_js_truthy(value))
+        .map(|value| crate::json_value::clone_value_nonrecursive_with_control(value, control))
+        .transpose()?
+        .unwrap_or_else(|| serde_json::json!({}));
         raw_config.set_computed_value("themeVariables", initial_variables);
         raw_config.deep_merge_controlled(source_config.as_value(), control)?;
         decision.apply_to_presentation_controlled(&mut raw_config, control)?;

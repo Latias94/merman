@@ -2,14 +2,14 @@ use super::*;
 #[cfg(feature = "editor-facts")]
 use crate::family::EditorFactsDemand;
 use crate::{MermaidConfig, OperationControl};
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::{MermaidEngine, ParseOptions, RenderSemanticModel, SourcePresentationMetadata};
 #[cfg(feature = "compat-json")]
 use merman_model::families::state::{StateRecord, StateStatement};
 #[cfg(feature = "compat-json")]
 use serde_json::{Value, json};
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 fn model(source: &str) -> StateDiagramRenderModel {
     let parsed = MermaidEngine::new()
         .parse_diagram_for_render_model_sync(source, ParseOptions::strict())
@@ -33,7 +33,7 @@ fn chain(depth: usize) -> String {
     source
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 fn meta() -> SourcePresentationMetadata {
     SourcePresentationMetadata {
         diagram_type: "stateDiagram-v2".to_string(),
@@ -155,7 +155,7 @@ fn state_semantic_graph_preserves_validation_and_cancellation() {
         assert_eq!(parse::state_syntax_construction_count(), 1);
         let semantic_error = semantic.expect_err("canonical State validation rejects the input");
         assert!(matches!(semantic_error, crate::Error::DiagramParse { .. }));
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let render = parse::parse_state_model_for_render_controlled(
                 source,
@@ -603,7 +603,7 @@ fn state_render_nodes_carry_mermaid12_width_fields() {
 }
 
 #[test]
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 fn state_note_generated_id_collision_is_rejected_independent_of_declaration_order() {
     let engine = MermaidEngine::new();
     let authored_state = "state \"Authored\" as A----note-0";

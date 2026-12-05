@@ -120,6 +120,9 @@ diagram-wardley = ["merman-analysis?/diagram-wardley", "merman/diagram-wardley"]
 diagram-xychart = ["merman-analysis?/diagram-xychart", "merman/diagram-xychart"]
 diagram-zenuml = ["merman-analysis?/diagram-zenuml", "merman/diagram-zenuml"]
 default = []
+lean-flowchart = ["merman/lean-flowchart"]
+lean-sequence = ["merman/lean-sequence"]
+lean-compact-svg = ["merman/lean-compact-svg"]
 native-runtime = [
     "merman/system-clock",
     "merman/system-timezone",
@@ -149,7 +152,7 @@ layout-elk = ["svg", "merman/layout-elk"]
 layout-grid = ["svg", "merman/layout-grid"]
 layout-layered = ["svg", "merman/layout-layered"]
 layout-shoal = ["svg", "merman/layout-shoal"]
-layout-shoal-flat = ["svg-slim", "merman/layout-shoal-flat"]
+layout-shoal-flat = ["merman/layout-shoal-flat"]
 math = ["svg", "merman/math"]
 
 [dependencies]

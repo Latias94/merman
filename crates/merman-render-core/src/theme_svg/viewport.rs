@@ -3,9 +3,9 @@
 use crate::resources::OperationWorkMeter;
 use crate::{Bounds, Error, Result};
 
-#[cfg(feature = "text-layout")]
+#[cfg(feature = "lean-text-layout")]
 mod title;
-#[cfg(feature = "text-layout")]
+#[cfg(feature = "lean-text-layout")]
 pub use title::MeasuredTitle;
 
 /// Accumulates painted bounds in the same operation that emits their geometry.
@@ -65,7 +65,7 @@ impl<'a> ViewportSolver<'a> {
         self.include(bounds, 0.0)
     }
 
-    #[cfg(feature = "theme-elevation")]
+    #[cfg(feature = "theme-elevation-geometry")]
     pub fn include_elevation(
         &mut self,
         silhouette: kurbo::Rect,

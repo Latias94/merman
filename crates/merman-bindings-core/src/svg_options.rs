@@ -1,4 +1,8 @@
-use crate::{BindingError, CapabilityKey, OperationControl, ValidatedArtifactContract};
+use crate::CapabilityKey;
+#[cfg(feature = "svg-slim")]
+use crate::ValidatedArtifactContract;
+use crate::{BindingError, OperationControl};
+#[cfg(feature = "svg-slim")]
 use merman::svg::SvgOutputProfile;
 use serde::{Deserialize, Serialize};
 #[cfg(any(
@@ -7,6 +11,7 @@ use serde::{Deserialize, Serialize};
 ))]
 use std::time::Duration;
 
+#[cfg(feature = "svg-slim")]
 pub(crate) const NATIVE_COMPACT_CAPABILITY_ID: &str = "native-compact";
 
 /// SVG producer selection in Options JSON v4 and the typed SVG request.
@@ -19,6 +24,7 @@ pub enum SvgOutputProfileOption {
 }
 
 impl SvgOutputProfileOption {
+    #[cfg(feature = "svg-slim")]
     pub(crate) fn resolve(
         self,
         artifact: &ValidatedArtifactContract,
@@ -39,6 +45,71 @@ impl SvgOutputProfileOption {
                 #[cfg(not(feature = "native-compact"))]
                 unreachable!("compact SVG admission requires native-compact");
             }
+        }
+    }
+}
+
+/// Wire selection; the two-value public enum remains an explicit producer choice.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum SvgOutputProfileSelection {
+    #[default]
+    Parity,
+    Compact,
+    Auto,
+}
+
+impl From<SvgOutputProfileOption> for SvgOutputProfileSelection {
+    fn from(profile: SvgOutputProfileOption) -> Self {
+        match profile {
+            SvgOutputProfileOption::Parity => Self::Parity,
+            SvgOutputProfileOption::Compact => Self::Compact,
+        }
+    }
+}
+
+impl SvgOutputProfileSelection {
+    #[cfg(feature = "svg-slim")]
+    pub(crate) fn from_id(id: &str) -> Result<Self, BindingError> {
+        match id {
+            "parity" => Ok(Self::Parity),
+            "compact" => Ok(Self::Compact),
+            "auto" => Ok(Self::Auto),
+            _ => Err(BindingError::invalid_options_json(format!(
+                "unknown svg.profile `{id}`"
+            ))),
+        }
+    }
+
+    const fn id(self) -> &'static str {
+        match self {
+            Self::Parity => "parity",
+            Self::Compact => "compact",
+            Self::Auto => "auto",
+        }
+    }
+
+    #[cfg(feature = "svg-slim")]
+    pub(crate) fn resolve(
+        self,
+        artifact: &ValidatedArtifactContract,
+    ) -> Result<Self, BindingError> {
+        match self {
+            Self::Compact => {
+                SvgOutputProfileOption::Compact.resolve(artifact)?;
+                Ok(self)
+            }
+            Self::Auto if !artifact.supports_native_compact_svg() => Ok(Self::Parity),
+            _ => Ok(self),
+        }
+    }
+
+    #[cfg(feature = "svg-slim")]
+    pub(super) fn apply(self, request: merman::SvgRequest) -> merman::SvgRequest {
+        match self {
+            Self::Auto => request.with_auto_output_profile(),
+            Self::Parity => request.with_output_profile(SvgOutputProfile::MermaidV12Parity),
+            Self::Compact => request.with_output_profile(SvgOutputProfile::NativeCompact),
         }
     }
 }
@@ -91,7 +162,7 @@ impl LayoutBackendOption {
         }
     }
 
-    const fn capability(self) -> CapabilityKey {
+    pub(crate) const fn capability(self) -> CapabilityKey {
         match self {
             Self::Dagre => CapabilityKey::LayoutDagre,
             Self::Elk => CapabilityKey::LayoutElk,
@@ -102,10 +173,12 @@ impl LayoutBackendOption {
         }
     }
 
+    #[cfg(feature = "svg-slim")]
     pub(super) fn is_available(self, artifact: &ValidatedArtifactContract) -> bool {
         artifact.exposes_capability(self.capability())
     }
 
+    #[cfg(feature = "svg-slim")]
     pub(super) fn validate(
         self,
         artifact: &ValidatedArtifactContract,
@@ -170,7 +243,10 @@ impl DirectSvgRequest<'_> {
         }
     }
 
-    pub(crate) fn validate_options_budget(self) -> Result<(), BindingError> {
+    pub(crate) fn validate_options_budget(
+        self,
+        profile: Option<SvgOutputProfileSelection>,
+    ) -> Result<(), BindingError> {
         // The only unbounded field is diagram_id. A JSON byte can expand to at most six bytes.
         let id_bytes = self.diagram_id.map_or(0, str::len);
         if id_bytes.saturating_mul(6).saturating_add(128) <= crate::BINDING_OPTIONS_JSON_MAX_BYTES {
@@ -190,11 +266,8 @@ impl DirectSvgRequest<'_> {
                 len = len.saturating_add(escaped_len);
             }
         }
-        if let Some(profile) = self.output_profile {
-            let id = match profile {
-                SvgOutputProfileOption::Parity => "parity",
-                SvgOutputProfileOption::Compact => "compact",
-            };
+        if let Some(profile) = profile {
+            let id = profile.id();
             len = len.saturating_add(
                 usize::from(self.diagram_id.is_some()) + r#""profile":"""#.len() + id.len(),
             );
@@ -207,14 +280,16 @@ impl DirectSvgRequest<'_> {
     }
 }
 
+#[cfg(feature = "svg-slim")]
 #[derive(Debug, Default)]
 pub(crate) struct SvgOverrides {
     // The outer option records presence. JSON null clears an inherited value.
     pub(crate) diagram_id: Option<Option<String>>,
     pub(crate) layout: Option<Option<LayoutBackendOption>>,
-    pub(crate) profile: Option<SvgOutputProfileOption>,
+    pub(crate) profile: Option<SvgOutputProfileSelection>,
 }
 
+#[cfg(feature = "svg-slim")]
 impl SvgOverrides {
     pub(crate) fn validate(
         self,
@@ -235,8 +310,9 @@ impl SvgOverrides {
 }
 
 /// The SVG overlay shared by the JSON and typed request paths after option admission.
+#[cfg(feature = "svg-slim")]
 pub(crate) struct ValidatedSvgOverrides {
     pub(super) diagram_id: Option<Option<String>>,
     pub(super) layout: Option<Option<LayoutBackendOption>>,
-    pub(super) output_profile: Option<SvgOutputProfile>,
+    pub(super) output_profile: Option<SvgOutputProfileSelection>,
 }

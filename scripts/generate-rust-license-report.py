@@ -107,7 +107,7 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--check", action="store_true")
     mode.add_argument("--write", action="store_true")
-    parser.add_argument("--artifact-profile", help="Generate one descriptor-owned native SDK report")
+    parser.add_argument("--artifact-profile", help="Generate one descriptor-owned artifact report")
     parser.add_argument("--target", help="Exact target triple for the selected artifact")
     parser.add_argument("--output", type=Path, help="Destination for the selected artifact report")
     args = parser.parse_args(argv)
@@ -275,7 +275,7 @@ def load_profile_recipes(
     root: Path,
     profile_ids: tuple[str, ...] | None,
     *,
-    semantic_target: str,
+    semantic_target: str | None,
 ) -> dict[str, dict[str, Any]]:
     if profile_ids is not None and len(profile_ids) != len(set(profile_ids)):
         raise RustLicenseReportError("selected artifact profiles must be unique")
@@ -288,11 +288,12 @@ def load_profile_recipes(
         profile_ids = tuple(
             profile.profile_id
             for profile in profiles
-            if profile.semantic_target == semantic_target
+            if (semantic_target is None or profile.semantic_target == semantic_target)
+            and not profile.build_only
         )
         if not profile_ids:
             raise RustLicenseReportError(
-                f"artifact profile authority defines no {semantic_target} profiles"
+                f"artifact profile authority defines no {semantic_target or 'artifact'} profiles"
             )
     missing = sorted(set(profile_ids) - by_id.keys())
     if missing:
@@ -302,7 +303,7 @@ def load_profile_recipes(
     selected: dict[str, dict[str, Any]] = {}
     for profile_id in profile_ids:
         profile = by_id[profile_id]
-        if profile.semantic_target != semantic_target:
+        if semantic_target is not None and profile.semantic_target != semantic_target:
             raise RustLicenseReportError(
                 f"artifact profile {profile_id} must target {semantic_target}"
             )
@@ -697,7 +698,7 @@ def main(argv: list[str] | None = None) -> int:
         verify_cargo_about_version(ROOT)
         if args.artifact_profile:
             recipe = load_profile_recipes(
-                ROOT, (args.artifact_profile,), semantic_target="native"
+                ROOT, (args.artifact_profile,), semantic_target=None
             )[args.artifact_profile]
             generated_outputs = {
                 args.output: generate_report_for_profile(ROOT, recipe, target=args.target)
@@ -731,8 +732,7 @@ def main(argv: list[str] | None = None) -> int:
             raise RustLicenseReportError(
                 "Rust dependency license reports are stale or missing: "
                 + ", ".join(stale)
-                + "; run "
-                "`python3 scripts/generate-rust-license-report.py --write`"
+                + "; rerun with --write"
             )
     except (OSError, CargoLockIdentityError, RustLicenseReportError) as error:
         print(f"Rust dependency license report failed: {error}", file=sys.stderr)

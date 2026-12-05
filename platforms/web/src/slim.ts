@@ -10,14 +10,12 @@ import type {
 
 export type SlimTier = "slim-flowchart" | "slim-sequence" | "full";
 export type SlimFamilyTier = Exclude<SlimTier, "full">;
-export type SlimLayoutBackend = "shoal" | "dagre" | "elk" | "cytoscape" | "cose-bilkent" | "grid" | "layered";
-export type SlimSvgProfile = "compact" | "parity";
+export type SlimLayoutBackend = NonNullable<LayoutOptions["backend"]>;
+export type SlimSvgProfile = NonNullable<SvgOptions["profile"]>;
 
 export type SlimRenderOptions = SvgBindingOptions & {
   profile?: SlimSvgProfile;
   fitWidth?: boolean;
-  layout?: LayoutOptions & { backend?: SlimLayoutBackend };
-  svg?: SvgOptions & { profile?: SlimSvgProfile };
   themeCSS?: string;
   themeVariables?: Readonly<Record<string, unknown>>;
   iconPacks?: readonly LoadedIconPack[];
@@ -73,11 +71,10 @@ export interface SlimEngine extends Disposable {
   dispose(): void;
 }
 
-const flowchartPrelude = "---\nconfig:\n  look: classic\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n    curve: linear\n---\n";
 const statement = "(?:^|;)[^\\S\\r\\n]*";
-const metadata = new RegExp(`${statement}(?:accTitle|accDescr|title)(?=\\s|[:{]|$)`, "im");
+const flowchartTitle = new RegExp(`${statement}title(?=\\s|[:{]|$)`, "im");
 const compound = new RegExp(`${statement}(?:subgraph[ \\t]+|end(?=\\s*(?:;|$)))`, "im");
-const flowchartCommands = new RegExp(`${statement}(?:classDef|class|style|linkStyle|click)(?=\\s)`, "im");
+const click = new RegExp(`${statement}click(?=\\s)`, "im");
 const sequenceCommands = new RegExp(`${statement}(?:actor|box|link|links|properties|create|destroy|details)(?=\\s|:|$)`, "im");
 
 function header(source: string): string {
@@ -110,15 +107,17 @@ export function classifyDiagramForSlim(source: string, options?: SlimRenderOptio
   const tier = familyTier(family);
   if (!tier) return full(family ? `family:${family}` : "unknown-family");
   const body = source.replace(/^[^\S\r\n]*%%[^\r\n]*/gm, "");
-  if (/<\/?[a-z][\w:-]*(?:\s[^<>]*|\s*\/?)>|<!--[\s\S]*?-->/i.test(body)) return full("rich-html-label");
+  if (/<\/?[a-z][\w:-]*(?:\s[^<>]*|\s*\/?)>|<!--[\s\S]*?-->/i.test(body.replace(/<\/?br\s*\/?>/gi, ""))) {
+    return full("rich-html-label");
+  }
   if (/&(?:#\d+|#x[\da-f]+|[a-z][\da-z]*);/i.test(body)) return full("html-entity");
   if (body.includes("`")) return full("markdown-label");
   if (body.includes("$$")) return full("math-label");
-  if (metadata.test(body)) return full("diagram-metadata");
   if (body.includes("@{")) return full("shape-syntax");
   if (tier === "slim-flowchart") {
+    if (flowchartTitle.test(body)) return full("diagram-metadata");
     if (compound.test(body)) return full("compound-subgraph");
-    if (flowchartCommands.test(body)) return full("flowchart-styling-or-interaction");
+    if (click.test(body)) return full("flowchart-styling-or-interaction");
     if (/\bicon\s*:/i.test(body)) return full("icon-label");
     return { tier, reason: "flat-flowchart" };
   }
@@ -151,7 +150,6 @@ function render(
   const { profile, fitWidth, themeCSS, themeVariables, iconPacks, hostTextMeasurer, svg, layout, ...wire } = options;
   const isFlowchart = tier === "slim-flowchart";
   const backend = layout?.backend === "cytoscape" ? "cose-bilkent" : layout?.backend;
-  if (isFlowchart) source = flowchartPrelude + source.replace(/^\uFEFF/, "");
   if (
     tier !== "full" && session.renderSvgCompact && Object.keys(wire).length === 0 &&
     Object.keys(svg ?? {}).every(key => key === "profile" || key === "diagram_id") &&
@@ -169,10 +167,16 @@ function render(
       ...(themeVariables === undefined ? {} : { themeVariables }),
     },
   };
+  const fullProfile =
+    profile === "parity" || svg?.profile === "parity"
+      ? "parity"
+      : profile === "auto" || svg?.profile === "auto"
+        ? "auto"
+        : undefined;
   const optionsJson = JSON.stringify({
     ...wire,
     ...(siteConfig && (scope ? { [scope]: { ...site, ...siteConfig } } : siteConfig)),
-    svg: { ...svg, profile: tier !== "full" ? "compact" : profile === "parity" || svg?.profile === "parity" ? "parity" : undefined },
+    svg: { ...svg, profile: tier !== "full" ? "compact" : fullProfile },
     layout: (isFlowchart || layout || fitWidth) ? {
       ...layout,
       backend: isFlowchart ? "shoal" : backend,

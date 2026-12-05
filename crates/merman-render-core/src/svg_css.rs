@@ -3,6 +3,7 @@
 use std::borrow::Cow;
 use std::fmt::Write;
 
+#[cfg(feature = "svg-output")]
 use crate::{Error, Result, svg_output::SvgOutput};
 
 #[cfg(feature = "svg-css-postprocess")]
@@ -10,7 +11,7 @@ mod css_override;
 mod id;
 #[cfg(any(feature = "svg-identity", feature = "svg-safety"))]
 pub(crate) mod id_suffix;
-#[cfg(feature = "css-style")]
+#[cfg(all(feature = "svg-output", feature = "css-style"))]
 mod palette;
 #[cfg(any(
     feature = "svg-css-postprocess",
@@ -18,7 +19,7 @@ mod palette;
     feature = "svg-safety"
 ))]
 pub(crate) mod postprocess;
-#[cfg(feature = "css-style")]
+#[cfg(all(feature = "svg-output", feature = "css-style"))]
 mod prepared;
 #[cfg(any(feature = "svg-identity", feature = "svg-validation"))]
 mod resource_urls;
@@ -37,14 +38,14 @@ pub use id::{
 };
 #[cfg(feature = "svg-identity")]
 pub use id_suffix::lower_id_suffix_selectors;
-#[cfg(feature = "css-style")]
+#[cfg(all(feature = "svg-output", feature = "css-style"))]
 pub use palette::{default_c_scale, default_section_colors};
-#[cfg(feature = "css-style")]
+#[cfg(all(feature = "svg-output", feature = "css-style"))]
 mod look_defs;
-#[cfg(feature = "css-style")]
+#[cfg(all(feature = "svg-output", feature = "css-style"))]
 pub use look_defs::PreparedLookDefs;
 
-#[cfg(feature = "css-style")]
+#[cfg(all(feature = "svg-output", feature = "css-style"))]
 pub use prepared::{PreparedCommonCss, PreparedCommonNeoCss};
 #[cfg(any(feature = "svg-identity", feature = "svg-validation"))]
 pub use resource_urls::{CssResourceScanError, CssResourceUrl, visit_css_resource_urls};
@@ -53,6 +54,7 @@ pub use root_background::set_root_background_color;
 #[cfg(feature = "svg-css-postprocess")]
 pub use scoped_css::apply_scoped_css;
 
+#[cfg(feature = "svg-output")]
 /// Emits alternating literal pieces and ordinary `Display` values, in format order.
 /// Each literal stands for one nonempty `write!` piece. Values still go through `fmt::Write`.
 #[doc(hidden)]
@@ -171,6 +173,7 @@ impl SvgDiagramIdValue for &str {
     }
 }
 
+#[cfg(feature = "svg-output")]
 #[derive(Clone, Copy)]
 pub struct MermaidBaseCss<'a> {
     pub font_family: &'a str,
@@ -182,6 +185,7 @@ pub struct MermaidBaseCss<'a> {
     pub error_text: &'a str,
 }
 
+#[cfg(feature = "svg-output")]
 /// Restores stylesheet source protected from Mermaid's `#entity;` preprocessing. CSS wants
 /// its original `#` and declaration separator regardless of how the text decoder treats it.
 pub fn decode_mermaid_css_hash_placeholders<'a>(
@@ -230,6 +234,7 @@ pub fn decode_mermaid_css_hash_placeholders<'a>(
     Ok(Cow::Borrowed(css))
 }
 
+#[cfg(feature = "svg-output")]
 /// Writes logical CSS. Use `XmlTextOutput` when embedding it in a `<style>` element.
 pub fn write_mermaid_base_css_prefix<I>(
     out: &mut impl SvgOutput,
@@ -242,6 +247,7 @@ where
     emit_mermaid_base_css_prefix(out, &id, css)
 }
 
+#[cfg(feature = "svg-output")]
 #[inline(never)]
 fn emit_mermaid_base_css_prefix(
     out: &mut dyn SvgOutput,
@@ -297,6 +303,7 @@ fn emit_mermaid_base_css_prefix(
     out.checkpoint()
 }
 
+#[cfg(feature = "svg-output")]
 /// Writes a logical CSS rule using a selector ID already formatted for CSS.
 pub fn write_mermaid_base_css_root_rule<I>(
     out: &mut impl SvgOutput,
@@ -309,6 +316,7 @@ where
     emit_mermaid_base_css_root_rule(out, &id, font_family)
 }
 
+#[cfg(feature = "svg-output")]
 #[inline(never)]
 fn emit_mermaid_base_css_root_rule(
     out: &mut dyn SvgOutput,

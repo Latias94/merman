@@ -36,7 +36,7 @@ pub(super) struct Line {
 
 enum Part {
     Prose(String),
-    #[cfg(feature = "paint-scene")]
+    #[cfg(feature = "lean-paint-scene")]
     CompactProse(super::compact::Prose),
     Formula {
         rendered: CompiledRatexFormula,
@@ -113,14 +113,14 @@ impl Line {
                         &mut svg, &rendered, origin[0], origin[1], width, height,
                     )?;
                 }
-                #[cfg(feature = "paint-scene")]
+                #[cfg(feature = "lean-paint-scene")]
                 Part::CompactProse(_) => return None,
             }
         }
         Some((self.width, svg))
     }
 
-    #[cfg(feature = "paint-scene")]
+    #[cfg(feature = "lean-paint-scene")]
     pub(super) fn into_compact(self) -> super::compact::Row {
         super::compact::Row::with_parts(
             self.width,
@@ -213,9 +213,9 @@ pub(super) fn plan_prose(
         let mut ascent = 0.0_f64;
         let mut descent = 0.0_f64;
         let mut spans = String::new();
-        #[cfg(feature = "paint-scene")]
+        #[cfg(feature = "lean-paint-scene")]
         let mut compact = Vec::new();
-        #[cfg(feature = "paint-scene")]
+        #[cfg(feature = "lean-paint-scene")]
         let mut run_x = 0.0;
         let line_height = text.line_box_height(&line, resolved.typography.line_height);
         for run in text.line_runs(&line) {
@@ -235,7 +235,7 @@ pub(super) fn plan_prose(
             }
             ascent = ascent.max(above);
             descent = descent.max(below);
-            #[cfg(feature = "paint-scene")]
+            #[cfg(feature = "lean-paint-scene")]
             if request.compact_math.is_some() {
                 let prose =
                     super::compact::Prose::new(run.text.to_owned(), &style, Some(&typography.fill));
@@ -268,7 +268,7 @@ pub(super) fn plan_prose(
             .then_some((0.0, Part::Prose(spans)))
             .into_iter()
             .collect();
-        #[cfg(feature = "paint-scene")]
+        #[cfg(feature = "lean-paint-scene")]
         let parts = if request.compact_math.is_some() {
             compact
         } else {

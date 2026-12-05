@@ -12,6 +12,7 @@ import {
 } from "../lib/workspace-snapshot.ts";
 import type {
   MermanSvgPipeline,
+  MermanSvgProfile,
   MermanTextMeasurementMode,
 } from "../runtime/merman-core.ts";
 import { isPositiveCssWidth } from "../runtime/render-viewport.ts";
@@ -70,6 +71,8 @@ export interface AppState {
   undoAppearance: () => boolean;
   svgPipeline: SvgPipeline;
   setSvgPipeline: (pipeline: SvgPipeline) => void;
+  svgProfile: MermanSvgProfile;
+  setSvgProfile: (profile: MermanSvgProfile) => void;
   textMeasurementMode: TextMeasurementMode;
   setTextMeasurementMode: (mode: TextMeasurementMode) => void;
   diagramFont: DiagramFont;
@@ -112,6 +115,7 @@ export function selectWorkspaceSnapshot(
     ...(state.themeDocumentLabel ? { themeDocumentLabel: state.themeDocumentLabel } : {}),
     ...(state.themeAppearance && state.themeAppearance !== "default" ? { themeAppearance: state.themeAppearance } : {}),
     svgPipeline: state.svgPipeline,
+    svgProfile: state.svgProfile,
     textMeasurementMode: state.textMeasurementMode,
     diagramFont: state.diagramFont,
   };
@@ -214,6 +218,8 @@ export const useAppStore = create<AppState>((set, get) => {
     },
     svgPipeline: DEFAULT_WORKSPACE_SNAPSHOT.svgPipeline,
     setSvgPipeline: (svgPipeline) => set({ svgPipeline }),
+    svgProfile: DEFAULT_WORKSPACE_SNAPSHOT.svgProfile,
+    setSvgProfile: (svgProfile) => set({ svgProfile }),
     textMeasurementMode: DEFAULT_WORKSPACE_SNAPSHOT.textMeasurementMode,
     setTextMeasurementMode: (textMeasurementMode) => set({ textMeasurementMode }),
     diagramFont: DEFAULT_WORKSPACE_SNAPSHOT.diagramFont,

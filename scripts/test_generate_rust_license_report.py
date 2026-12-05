@@ -101,7 +101,7 @@ class RustLicenseReportTests(unittest.TestCase):
                     "--target", "wasm32-wasip1", "--output", str(output),
                 ]), 0)
                 self.assertEqual(output.read_bytes(), b"{}\n")
-                load.assert_called_once_with(report.ROOT, ("sdk-wasi-standard",), semantic_target="native")
+                load.assert_called_once_with(report.ROOT, ("sdk-wasi-standard",), semantic_target=None)
                 generate.assert_called_once_with(report.ROOT, recipe, target="wasm32-wasip1")
 
     def test_strict_json_rejects_duplicate_keys_with_report_error(self) -> None:
@@ -212,6 +212,33 @@ class RustLicenseReportTests(unittest.TestCase):
             write_json(root / report.ARTIFACT_PROFILES_PATH, profiles)
             with self.assertRaisesRegex(report.RustLicenseReportError, "wasm32-unknown-unknown"):
                 report.load_web_profile_recipes(root)
+
+    def test_build_only_web_profile_has_an_independent_license_report(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            descriptor = write_web_profile_fixture(root)
+            profile_id = "web-slim-fixture"
+            profile = dict(descriptor["profiles"][0], id=profile_id, build_only=True)
+            descriptor["profiles"].append(profile)
+            write_json(root / report.ARTIFACT_PROFILES_PATH, descriptor)
+            self.assertEqual(set(report.load_web_profile_recipes(root)), set(WEB_PROFILE_FEATURES))
+
+            def generate(root, recipe, *, target):
+                self.assertEqual(recipe["id"], profile_id)
+                self.assertEqual(recipe["semantic_target"], "web")
+                self.assertEqual(report.resolve_report_target(recipe, target), report.WEB_TARGET)
+                return b"{}\n"
+
+            output = root / "report.json"
+            with (
+                mock.patch.object(report, "ROOT", root),
+                mock.patch.object(report, "verify_cargo_about_version"),
+                mock.patch.object(report, "generate_report_for_profile", side_effect=generate),
+            ):
+                self.assertEqual(report.main([
+                    "--write", "--artifact-profile", profile_id, "--output", str(output),
+                ]), 0)
+            self.assertEqual(output.read_bytes(), b"{}\n")
 
     def test_web_recipe_rejects_unknown_cargo_fields(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

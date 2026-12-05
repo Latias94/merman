@@ -11,7 +11,10 @@ pub mod detection_comments;
 pub mod directives;
 #[doc(hidden)]
 pub mod frontmatter;
-#[cfg(any(feature = "directive-config", feature = "yaml"))]
+#[cfg(feature = "grid-config")]
+#[doc(hidden)]
+pub mod grid_config;
+#[cfg(feature = "grid-config")]
 #[doc(hidden)]
 pub mod grid_coordinate;
 #[doc(hidden)]

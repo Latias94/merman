@@ -1875,7 +1875,7 @@ fn explicit_custom_render_overlay_wins_over_semantic_and_builtin_renderers() {
 }
 
 #[test]
-#[cfg(feature = "diagram-flowchart")]
+#[cfg(feature = "lean-flowchart")]
 fn missing_builtin_typed_parser_does_not_fall_back_to_custom_json() {
     let mut engine = MermaidEngine::new();
     assert!(engine.render_diagram_registry_mut().remove("flowchart-v2"));

@@ -1,13 +1,16 @@
 use super::SequenceEmitCheckpoints;
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 use super::math_label::{sequence_katex_label, write_sequence_katex_foreign_object};
 use super::prelude::*;
+use crate::preparation::bracketize_sequence_block_label;
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 use crate::preparation::{
-    SequenceDrawnTextNode, SequenceMathHeightMode, bracketize_sequence_block_label,
-    measure_sequence_drawn_line_height, sequence_drawn_text_first_y, sequence_drawn_text_style,
-    sequence_drawn_text_y,
+    SequenceDrawnTextNode, SequenceMathHeightMode, measure_sequence_drawn_line_height,
+    sequence_drawn_text_first_y, sequence_drawn_text_style, sequence_drawn_text_y,
 };
 use merman_render_core::text::line_break::split_mermaid_common_br_lines;
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 pub(super) struct LoopTextRenderContext<'a> {
     pub(super) measurer: &'a dyn TextMeasurer,
     pub(super) style: &'a TextStyle,
@@ -18,6 +21,7 @@ pub(super) struct LoopTextRenderContext<'a> {
     pub(super) checkpoints: SequenceEmitCheckpoints<'a>,
 }
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 pub(super) struct LoopTextPlacement {
     pub(super) x: f64,
     pub(super) math_center_x: f64,
@@ -27,6 +31,7 @@ pub(super) struct LoopTextPlacement {
     pub(super) use_tspan: bool,
 }
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 impl<'a> LoopTextRenderContext<'a> {
     fn katex_label(
         &self,
@@ -85,6 +90,7 @@ pub(super) fn wrap_svg_text_lines(
     }
 }
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 pub(super) fn write_loop_text_lines(
     out: &mut impl SvgOutput,
     ctx: &LoopTextRenderContext<'_>,
@@ -179,6 +185,7 @@ pub(super) fn write_loop_text_lines(
     ctx.checkpoints.checkpoint()
 }
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 #[allow(
     clippy::too_many_arguments,
     reason = "The SVG writer takes geometry, resolved styles, and terminal evidence separately."
@@ -239,6 +246,7 @@ pub(super) fn write_section_title_lines(
     ctx.checkpoints.checkpoint()
 }
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 fn block_text_dy(index: usize, margin: f64, font_size: f64) -> String {
     block_row_dy(index, margin, font_size)
         .map(|dy| format!(r#" dy="{}""#, fmt(dy)))
@@ -249,7 +257,7 @@ pub(super) fn block_row_dy(index: usize, margin: f64, font_size: f64) -> Option<
     (margin == 0.0 && index != 0).then_some(index as f64 * font_size)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "diagram-sequence", feature = "svg"))]
 mod tests {
     use super::*;
     use merman_render_core::{

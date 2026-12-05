@@ -17,15 +17,18 @@ import type {
 import type { MermaidCanvasTone } from "../lib/mermaid-canvas-tone.ts";
 import { projectError, type ErrorProjection } from "./error-projection.ts";
 import type { NavigableInlineSvg } from "./render-artifact.ts";
-import type { ConfiguredMermanOperationInput } from "./merman-operation-input.ts";
+import type { ConfiguredMermanOperationInput, MermanSvgProfile } from "./merman-operation-input.ts";
 export {
   isMermanSvgPipeline,
+  isMermanSvgProfile,
   MERMAN_SVG_PIPELINES,
+  MERMAN_SVG_PROFILES,
 } from "./merman-operation-input.ts";
 export type {
   ConfiguredMermanOperationInput,
   MermanLayoutEnvironment,
   MermanSvgPipeline,
+  MermanSvgProfile,
   MermanTextMeasurementMode,
 } from "./merman-operation-input.ts";
 
@@ -41,13 +44,20 @@ export type MermanRecovery = "reload" | "retry";
 export type MermanRequestCache = "default" | "reload";
 export type MermanRenderFailureStage = "render" | "svg-validation";
 
+export interface MermanSvgTelemetry {
+  readonly effectiveSvgProfile: "compact" | "parity";
+  readonly requestedSvgProfile: MermanSvgProfile;
+  readonly svgBytes: number;
+  readonly renderMs: number;
+}
+
 export type MermanRenderResult =
   | {
       readonly artifact: NavigableInlineSvg;
       readonly canvasTone?: MermaidCanvasTone;
       readonly error: null;
       readonly metadata: SvgRenderMetadata | null;
-      readonly renderTime: number;
+      readonly telemetry: MermanSvgTelemetry;
       readonly status: "success";
     }
   | {

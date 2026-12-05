@@ -1,6 +1,8 @@
-use super::{DirectiveRecoveryMode, PreprocessResult, preprocess_source_capture_controlled};
+#[cfg(all(feature = "compat-json", feature = "editor-facts"))]
+use super::PreprocessCaptureOutcome;
 #[cfg(feature = "editor-facts")]
-use super::{PreprocessCaptureOutcome, SourceConfigCaptureMode};
+use super::SourceConfigCaptureMode;
+use super::{DirectiveRecoveryMode, PreprocessResult, preprocess_source_capture_controlled};
 use crate::presentation::SourcePresentationConfig;
 use crate::{DetectorRegistry, OperationControl, OperationControlResult, Result};
 
@@ -59,7 +61,7 @@ pub(crate) fn preprocess_diagram_with_known_type_and_directive_recovery_controll
     .into_result())
 }
 
-#[cfg(feature = "editor-facts")]
+#[cfg(all(feature = "compat-json", feature = "editor-facts"))]
 pub(crate) fn preprocess_diagram_with_known_type_and_directive_recovery_evidence_controlled<
     'source,
 >(
@@ -81,6 +83,7 @@ pub(crate) fn preprocess_diagram_with_known_type_and_directive_recovery_evidence
 }
 
 #[cfg(test)]
+#[cfg(feature = "source-config")]
 mod tests {
     use super::super::preprocess_builtin_semantic_controlled;
     use super::*;

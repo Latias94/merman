@@ -144,7 +144,7 @@ function createFacade(measureText: HostTextMeasurer): MermanDomainFacade {
       }
       try {
         const artifact = projectNavigableInlineSvg(result.svg);
-        const renderTime = performance.now() - startedAt;
+        const renderMs = performance.now() - startedAt;
         const canvasTone = result.metadata.theme_outcome?.appearance ?? (
           resolvedTheme !== undefined ? resolveMermaidCanvasTone(resolvedTheme)
             : detection ? parityCanvasTone(input, detection, readLayout) : undefined
@@ -154,7 +154,12 @@ function createFacade(measureText: HostTextMeasurer): MermanDomainFacade {
           canvasTone,
           error: null,
           metadata: result.metadata,
-          renderTime,
+          telemetry: {
+            effectiveSvgProfile: result.metadata.svg_profile === "compact" ? "compact" : "parity",
+            requestedSvgProfile: input.svgProfile,
+            svgBytes: result.metadata.byte_length,
+            renderMs,
+          },
           status: "success",
         };
       } catch (error) {

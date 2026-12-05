@@ -408,10 +408,15 @@ system-random = ["merman-model/system-random", "merman-core/system-random", "mer
 system-timing = ["merman-model/system-timing", "merman-core/system-timing", "merman-render?/system-timing"]
 dhat-heap = ["dep:dhat"]
 benchmark-stages = ["merman-model/benchmark-stages", "merman-core/benchmark-stages", "merman-render?/benchmark-stages"]
-presentation = ["merman-core/presentation", "dep:merman-markup"]
+presentation = ["lean-presentation", "merman-core/presentation"]
+lean-presentation = ["merman-core/lean-presentation", "dep:merman-markup"]
 compat-json = ["presentation", "merman-core/compat-json"]
 editor-facts = ["merman-core/editor-facts"]
-svg = ["presentation", "dep:merman-render", "merman-render/presets", "dep:merman-theme-contract"]
+svg = ["presentation", "dep:merman-render", "merman-render/parity-svg", "merman-render/presets", "dep:merman-theme-contract", "merman-theme-contract/presets"]
+lean-flowchart = ["lean-presentation", "merman-model/diagram-flowchart", "merman-core/lean-flowchart", "dep:merman-render", "merman-render/lean-flowchart"]
+lean-sequence = ["lean-presentation", "merman-model/diagram-sequence", "merman-core/lean-sequence", "dep:merman-render", "merman-render/lean-sequence"]
+lean-draw-list = ["lean-presentation", "dep:merman-render", "merman-render/lean-draw-list"]
+lean-compact-svg = ["lean-presentation", "dep:merman-render", "merman-render/lean-compact-svg"]
 native-compact = ["svg", "merman-render/native-compact"]
 draw-list = ["native-compact"]
 native-fonts = ["svg", "dep:merman-export", "merman-export/native-fonts"]
@@ -420,14 +425,14 @@ system-fonts = ["native-fonts", "merman-export/system-fonts"]
 experimental-system-font-query = ["system-fonts", "merman-export/experimental-system-font-query"]
 analysis = ["dep:merman-analysis"]
 editor = ["analysis", "dep:merman-editor-core"]
-ascii = ["dep:merman-ascii", "dep:merman-theme-contract"]
+ascii = ["dep:merman-ascii", "dep:merman-theme-contract", "merman-theme-contract/presets"]
 layout-cytoscape = ["svg", "merman-render/layout-cytoscape"]
 layout-dagre = ["svg", "merman-render/layout-dagre"]
 layout-elk = ["svg", "merman-render/layout-elk"]
 layout-grid = ["svg", "merman-render/layout-grid"]
 layout-layered = ["svg", "merman-render/layout-layered"]
 layout-shoal = ["svg", "merman-render/layout-shoal"]
-layout-shoal-flat = ["svg", "merman-render/layout-shoal-flat"]
+layout-shoal-flat = ["dep:merman-render", "merman-render/layout-shoal-flat"]
 layout-mermaid-legacy = ["layout-cytoscape", "layout-dagre", "layout-elk"]
 math = ["svg", "merman-render/math"]
 # Convenience output/layout bundles; mathematical labels require explicit `math`.
@@ -446,7 +451,7 @@ merman-ascii = { workspace = true, optional = true }
 merman-editor-core = { workspace = true, optional = true }
 merman-export = { workspace = true, optional = true }
 merman-render = { workspace = true, optional = true }
-merman-theme-contract = { workspace = true, optional = true, features = ["presets"] }
+merman-theme-contract = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

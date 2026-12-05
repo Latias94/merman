@@ -192,6 +192,14 @@ export const BINDING_OPERATION_METADATA_CONTRACT = {
       "open_value": false
     },
     {
+      "name": "svg_profile",
+      "json_type": "string",
+      "required": false,
+      "nullable": false,
+      "integer_width_bits": null,
+      "open_value": false
+    },
+    {
       "name": "output_plan",
       "json_type": "object",
       "required": false,

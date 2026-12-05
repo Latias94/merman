@@ -8,7 +8,7 @@ use crate::{
     EditorSemanticKind, EditorSemanticRole, EditorSemanticSymbol,
 };
 use crate::{Error, OperationControl, OperationControlResult, family::CombinedSemanticFailure};
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::{Result, SourcePresentationMetadata};
 #[cfg(feature = "editor-facts")]
 use merman_core_structured::wardley::{
@@ -52,7 +52,7 @@ pub(crate) fn parse_wardley_json_and_editor_facts(
     Ok(parsed)
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) fn parse_wardley_model_for_render(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -62,7 +62,7 @@ pub(crate) fn parse_wardley_model_for_render(
         .into_render_model(meta))
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_wardley_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -159,7 +159,7 @@ struct WardleySemanticSource {
 }
 
 impl WardleySemanticSource {
-    #[cfg(all(test, feature = "presentation"))]
+    #[cfg(all(test, feature = "lean-presentation"))]
     fn into_render_model(self, meta: &SourcePresentationMetadata) -> WardleyDiagramModel {
         self.into_render_model_controlled(meta, &OperationControl::new())
             .expect("a private parse control cannot be cancelled")
@@ -178,7 +178,7 @@ impl WardleySemanticSource {
         Ok(self.model)
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     fn into_render_model_controlled(
         self,
         meta: &SourcePresentationMetadata,
@@ -219,7 +219,7 @@ impl WardleySemanticSource {
     }
 }
 
-#[cfg(any(feature = "compat-json", all(test, feature = "presentation")))]
+#[cfg(any(feature = "compat-json", all(test, feature = "lean-presentation")))]
 fn construct_wardley_semantic_source(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -1028,7 +1028,7 @@ mod semantic_tests {
         );
         #[cfg(feature = "editor-facts")]
         assert_eq!(crate::editor::test_work::read(), Default::default());
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let full_metadata = crate::SourcePresentationMetadata {
                 diagram_type: metadata.diagram_type.clone(),

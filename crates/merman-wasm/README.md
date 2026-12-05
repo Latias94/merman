@@ -53,18 +53,20 @@ availability, which does not imply local SVG or ASCII support.
 
 ## Slim SVG source builds and render sessions
 
-For a Flowchart artifact, select `diagram-flowchart,native-compact,layout-shoal-flat` with
-`--no-default-features`. This recipe defaults to the flat Shoal backend for ungrouped graphs
-with natural width.
-Grouped graphs, swimlanes, grid solvers, and width fitting require the corresponding full Shoal
-features. For a Sequence artifact, select `diagram-sequence,native-compact`. Both recipes enable
-`svg-slim`, which leaves semantic JSON export opt-in. The `svg` feature includes semantic JSON.
+Use `--no-default-features` with `lean-flowchart,layout-shoal-flat,lean-compact-svg` for a
+Flowchart artifact, or `lean-sequence,lean-compact-svg` for a Sequence artifact. These are
+build-only profiles for `@mermanjs/web/slim` loaders. They do not include Parity SVG or the icon
+registry. `new RenderSession()` is sufficient for either slim artifact.
 
-`new RenderSession(iconPacksJson?)` retains a binding engine and its default renderer. Call
-`warmup()` to initialize that renderer and its compiled layout defaults before the first request.
 `renderSvgCompact(source, diagramId?, layout?)` selects the compact SVG profile through typed
-options. The optional `layout` is a backend ID such as `shoal`. Unsupported profiles or backends
-return the standard structured binding error.
+options. It supplies default-theme, classic plain-text rendering without changing the input
+source. The Flowchart recipe defaults to flat Shoal with linear edges. For JSON options, use
+`renderSvg(source, '{"svg":{"profile":"compact"}}')`. Unsupported options and source constructs
+return structured binding errors, so `@mermanjs/web/slim` can retry them with the full renderer.
+
+Existing `native-compact` builds still include `svg-slim` for both SVG profiles, including the
+`diagram-flowchart,native-compact,layout-shoal-flat` and `diagram-sequence,native-compact` recipes.
+In those sessions, explicit source and site settings take precedence over the Compact defaults.
 
 ## Theme Presets And Editable JSON
 

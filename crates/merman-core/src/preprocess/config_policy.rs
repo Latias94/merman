@@ -13,37 +13,43 @@ use super::{
     FrontmatterSourceEvidence, LocalConfigKeyEvidence, SourceConfigCaptureMode,
     SourceConfigEvidence, SourceConfigKeyEvidence, SourceConfigOrigin, SourceDirectiveEvidence,
 };
+#[cfg(feature = "source-config")]
+use crate::SourceSpan;
 use crate::{
-    Error, MermaidConfig, OperationControl, OperationControlResult, Result, SourceSpan,
-    diagram::CapturedPanic,
+    Error, MermaidConfig, OperationControl, OperationControlResult, Result, diagram::CapturedPanic,
 };
 pub(super) use grid::GridSource;
 #[cfg(any(
     feature = "diagram-agentflow",
-    feature = "diagram-flowchart",
+    feature = "lean-flowchart",
     feature = "diagram-swimlane"
 ))]
 pub(crate) use grid::validate_configured_grid;
 pub(crate) use grid::validate_grid_for_parser;
 pub(super) use grid::{merge_source_grid, sanitize_section as sanitize_grid_section};
+use merman_core_preprocess::directives::DirectiveBlock;
 #[cfg(feature = "editor-facts")]
 use merman_core_preprocess::directives::decode_directive_with_evidence_controlled;
+#[cfg(feature = "source-config")]
 use merman_core_preprocess::directives::{
-    DirectiveBlock, decode_directive_controlled, remove_directive_blocks_controlled,
+    decode_directive_controlled, remove_directive_blocks_controlled,
 };
+use merman_core_preprocess::frontmatter::FrontmatterByteSpan;
+#[cfg(feature = "source-config")]
+use merman_core_preprocess::frontmatter::decode_frontmatter_controlled;
 #[cfg(feature = "editor-facts")]
 use merman_core_preprocess::frontmatter::decode_frontmatter_with_evidence_controlled;
-use merman_core_preprocess::frontmatter::{FrontmatterByteSpan, decode_frontmatter_controlled};
-use merman_core_preprocess::yaml::GridPlacementsSource;
+use merman_core_preprocess::grid_config::GridPlacementsSource;
 #[cfg(feature = "editor-facts")]
 use merman_core_preprocess::yaml::YamlConfigKeyEvidence;
-#[cfg(test)]
+#[cfg(all(test, feature = "source-config"))]
 pub(super) use sanitize::sanitize_directive;
 #[cfg(feature = "editor-facts")]
 pub(super) use sanitize::sanitize_directive_controlled;
-#[cfg(not(feature = "editor-facts"))]
+#[cfg(all(feature = "source-config", not(feature = "editor-facts")))]
 use sanitize::sanitize_directive_controlled;
 pub(super) use sanitize::sanitize_grid_config_controlled;
+#[cfg(feature = "source-config")]
 use serde_json::Value;
 
 pub(super) type DiagramTypeDetector<'a> =
@@ -52,7 +58,10 @@ pub(super) type DiagramTypeDetector<'a> =
 #[derive(Clone, Copy)]
 pub(super) enum GridInitDetection {
     KnownType,
-    Detect { frontmatter_has_placements: bool },
+    Detect {
+        #[cfg_attr(not(feature = "source-config"), allow(dead_code))]
+        frontmatter_has_placements: bool,
+    },
 }
 
 #[cfg(feature = "editor-facts")]
@@ -137,6 +146,7 @@ struct LocalDirectiveEvidence {
     keys: Vec<LocalConfigKeyEvidence>,
 }
 
+#[cfg(feature = "source-config")]
 pub(super) fn process_directives_controlled(
     source: &PreprocessedSource<'_>,
     detector: &DiagramTypeDetector<'_>,
@@ -399,6 +409,7 @@ pub(super) fn process_directives_controlled(
     })
 }
 
+#[cfg(feature = "source-config")]
 fn detect_init_controlled(
     directives: Vec<Directive>,
     input: &str,
@@ -435,6 +446,12 @@ fn detect_init_controlled(
 
         let has_arguments = d.args.as_ref().is_some_and(|args| !args.is_null());
         let mut args = d.args.unwrap_or_else(|| Value::Object(Default::default()));
+        #[cfg(not(all(feature = "css-styles", feature = "rich-html")))]
+        if let Err(capability) =
+            crate::config::validate_source_capabilities_controlled(&args, control)?
+        {
+            return Ok(Err(Error::UnsupportedCapability { capability }));
+        }
         has_grid_placements |= args.pointer("/grid/placements").is_some();
         let remaps_legacy = !multiple_inits && args.get("config").is_some();
         let detect_for_grid = detect_grid && has_grid_placements && has_arguments;
@@ -517,6 +534,7 @@ fn detect_init_controlled(
     Ok(Ok((merged, grid_source)))
 }
 
+#[cfg(feature = "source-config")]
 struct Directive {
     ty: String,
     args: Option<Value>,
@@ -613,6 +631,7 @@ pub(super) struct FrontmatterCapture {
     insert_order: Option<FrontmatterInsertOrder>,
 }
 
+#[cfg(feature = "source-config")]
 pub(super) fn process_frontmatter_controlled(
     input: &str,
     admits_extension: &dyn Fn(&str) -> bool,
@@ -692,7 +711,25 @@ pub(super) fn process_frontmatter_controlled(
         FrontmatterConfigReplacement::from_yaml_capture(replacement, parsed.display_mode.as_deref())
     });
 
+    #[cfg(not(feature = "rich-html"))]
+    if let Some(title) = &parsed.title
+        && let Err(capability) = merman_markup::plain::validate_label_controlled(title, control)?
+    {
+        return Ok(FrontmatterCapture {
+            result: Err(Error::UnsupportedCapability { capability }),
+            full: Some(decoded.full),
+        });
+    }
     let mut config = parsed.take_config_values_controlled(control)?;
+    #[cfg(not(all(feature = "css-styles", feature = "rich-html")))]
+    if let Err(capability) =
+        crate::config::validate_source_capabilities_controlled(config.as_value(), control)?
+    {
+        return Ok(FrontmatterCapture {
+            result: Err(Error::UnsupportedCapability { capability }),
+            full: Some(decoded.full),
+        });
+    }
     sanitize::sanitize_frontmatter_config_controlled(
         config.as_value_mut(),
         admits_extension,
@@ -727,4 +764,48 @@ pub(super) fn process_frontmatter_controlled(
         #[cfg(feature = "editor-facts")]
         insert_order,
     })
+}
+
+#[cfg(not(feature = "source-config"))]
+pub(super) fn process_directives_controlled(
+    _source: &PreprocessedSource<'_>,
+    _detector: &DiagramTypeDetector<'_>,
+    blocks: Vec<DirectiveBlock>,
+    _evaluate_config: bool,
+    _grid_detection: GridInitDetection,
+    control: &OperationControl,
+) -> OperationControlResult<ProcessedDirectives> {
+    control.checkpoint()?;
+    Ok(ProcessedDirectives {
+        config: MermaidConfig::empty_object(),
+        grid_source: GridSource::default(),
+        removals: Vec::new(),
+        error: (!blocks.is_empty()).then_some(Error::UnsupportedCapability {
+            capability: crate::SourceCapability::SourceConfig,
+        }),
+        panic: None,
+    })
+}
+
+#[cfg(not(feature = "source-config"))]
+pub(super) fn process_frontmatter_controlled(
+    input: &str,
+    _admits_extension: &dyn Fn(&str) -> bool,
+    control: &OperationControl,
+) -> OperationControlResult<FrontmatterCapture> {
+    let full =
+        merman_core_preprocess::frontmatter::locate_frontmatter_block_controlled(input, control)?
+            .map(|block| block.full);
+    let result = if full.is_some() {
+        Err(Error::UnsupportedCapability {
+            capability: crate::SourceCapability::SourceConfig,
+        })
+    } else {
+        Ok(ProcessedFrontmatter {
+            title: None,
+            config: MermaidConfig::empty_object(),
+            grid_placements: None,
+        })
+    };
+    Ok(FrontmatterCapture { result, full })
 }

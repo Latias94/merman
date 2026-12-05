@@ -1,7 +1,7 @@
 use crate::Error;
-#[cfg(any(test, feature = "presentation"))]
+#[cfg(any(test, feature = "lean-presentation"))]
 use crate::Result;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::SourcePresentationMetadata;
 #[cfg(all(test, feature = "compat-json", feature = "editor-facts"))]
 use crate::SourceSpan;
@@ -49,7 +49,7 @@ struct CynefinParseOutcome {
 }
 
 impl CynefinParseOutcome {
-    #[cfg(any(test, feature = "presentation"))]
+    #[cfg(any(test, feature = "lean-presentation"))]
     fn into_strict_source(self) -> Result<CynefinSemanticSource> {
         match self.first_error {
             Some(error) => Err(error),
@@ -110,7 +110,7 @@ pub(crate) fn render_model_to_compat_json(
         .map_err(crate::Error::from)
 }
 
-#[cfg(all(test, feature = "all-diagrams", feature = "presentation"))]
+#[cfg(all(test, feature = "all-diagrams", feature = "lean-presentation"))]
 pub(crate) fn parse_cynefin_model_for_render(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -118,7 +118,7 @@ pub(crate) fn parse_cynefin_model_for_render(
     Ok(parse_cynefin_semantic_source(code, meta)?.into_model(meta.effective_config.as_config()))
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_cynefin_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -163,7 +163,7 @@ pub(crate) fn parse_cynefin_semantic_model_controlled(
     })
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 fn parse_cynefin_model_controlled(
     code: &str,
     diagram_type: &str,
@@ -186,7 +186,7 @@ fn parse_cynefin_model_controlled(
 
 #[cfg(any(
     feature = "compat-json",
-    all(test, feature = "all-diagrams", feature = "presentation")
+    all(test, feature = "all-diagrams", feature = "lean-presentation")
 ))]
 fn parse_cynefin_semantic_source(
     code: &str,
@@ -197,7 +197,7 @@ fn parse_cynefin_semantic_source(
 
 #[cfg(any(
     feature = "compat-json",
-    all(test, feature = "all-diagrams", feature = "presentation")
+    all(test, feature = "all-diagrams", feature = "lean-presentation")
 ))]
 fn construct_cynefin_parse_outcome(code: &str, diagram_type: &str) -> CynefinParseOutcome {
     construct_cynefin_parse_outcome_controlled(

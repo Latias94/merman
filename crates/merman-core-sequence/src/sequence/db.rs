@@ -1,4 +1,5 @@
 use indexmap::IndexMap;
+#[cfg(feature = "source-config")]
 use merman_core_preprocess::yaml::parse_mermaid_inline_yaml_controlled;
 use merman_model::{
     OperationControl, OperationControlResult,
@@ -719,7 +720,18 @@ fn parse_participant_meta_controlled(
     let Some(input) = input else {
         return Ok(Ok(None));
     };
-    Ok(parse_mermaid_inline_yaml_controlled(input, control)?.map(Some))
+    #[cfg(feature = "source-config")]
+    {
+        Ok(parse_mermaid_inline_yaml_controlled(input, control)?.map(Some))
+    }
+    #[cfg(not(feature = "source-config"))]
+    {
+        let _ = input;
+        control.checkpoint()?;
+        Ok(Err(
+            merman_model::source::SourceCapability::SourceConfig.to_string()
+        ))
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -773,6 +785,7 @@ fn split_box_color_and_title(input: &str) -> (&str, &str) {
     (&input[..end], &input[end..])
 }
 
+#[cfg(feature = "css-styles")]
 fn is_css_color_value(input: &str) -> bool {
     if input.is_empty() {
         return false;
@@ -797,6 +810,21 @@ fn is_css_color_value(input: &str) -> bool {
         return false;
     }
     cssparser::color::parse_named_color(&lower).is_ok()
+}
+
+#[cfg(not(feature = "css-styles"))]
+fn is_css_color_value(input: &str) -> bool {
+    input.eq_ignore_ascii_case("transparent") || merman_model::css_color::parse(input).is_some()
+}
+
+#[cfg(not(feature = "css-styles"))]
+pub(super) fn requires_box_color(input: &str) -> bool {
+    let (color, _) = split_box_color_and_title(input.trim_matches(is_ecmascript_whitespace));
+    !color.is_empty()
+        && (is_css_color_value(color)
+            || ["rgb(", "rgba(", "hsl(", "hsla("]
+                .iter()
+                .any(|prefix| color.starts_with(prefix)))
 }
 
 #[cfg(test)]
@@ -844,6 +872,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "source-config")]
     fn cancellation_after_inline_config_leaves_the_participant_unapplied() {
         // This mapping uses eight YAML checkpoints plus the initial DB checkpoint.
         // A successful replay needs one more checkpoint before mutating either DB record.

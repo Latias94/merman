@@ -6,6 +6,29 @@
 pub mod bpmn;
 
 #[cfg(any(
+    feature = "lean-flowchart",
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
+mod classic_geometry;
+
+#[cfg(any(
+    all(feature = "lean-flowchart", feature = "layout-shoal-flat"),
+    all(feature = "diagram-flowchart", feature = "native-compact")
+))]
+mod compact_style;
+
+#[cfg(any(
+    feature = "lean-flowchart",
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
+#[path = "node_body/cylinders.rs"]
+mod cylinders;
+
+#[cfg(any(
     feature = "diagram-agentflow",
     feature = "diagram-flowchart",
     feature = "diagram-swimlane"
@@ -146,6 +169,7 @@ pub mod lane_title;
 #[doc(hidden)]
 pub mod layered;
 #[cfg(any(
+    feature = "lean-flowchart",
     feature = "diagram-agentflow",
     feature = "diagram-flowchart",
     feature = "diagram-swimlane"
@@ -157,7 +181,7 @@ pub mod layout_config;
         feature = "layout-elk",
         feature = "layout-grid",
         feature = "layout-layered",
-        feature = "layout-shoal"
+        feature = "layout-shoal-flat"
     ),
     any(
         feature = "diagram-agentflow",
@@ -182,6 +206,7 @@ pub mod preparation;
 #[doc(hidden)]
 pub mod projection;
 #[cfg(any(
+    feature = "lean-flowchart",
     feature = "diagram-agentflow",
     feature = "diagram-flowchart",
     feature = "diagram-swimlane"
@@ -190,9 +215,10 @@ pub mod projection;
 pub mod shapes;
 
 #[cfg(any(
+    feature = "lean-flowchart",
+    feature = "diagram-agentflow",
     feature = "diagram-flowchart",
-    feature = "diagram-swimlane",
-    feature = "diagram-agentflow"
+    feature = "diagram-swimlane"
 ))]
 pub mod shape_geometry;
 #[cfg(feature = "layout-swimlane")]
@@ -216,6 +242,7 @@ pub mod markers;
 pub mod node_body;
 
 #[cfg(any(
+    feature = "lean-flowchart",
     feature = "diagram-agentflow",
     feature = "diagram-flowchart",
     feature = "diagram-swimlane"
@@ -238,3 +265,7 @@ pub mod node_inventory;
 ))]
 #[doc(hidden)]
 pub mod theme;
+
+#[cfg(all(feature = "lean-flowchart", feature = "layout-shoal-flat"))]
+#[doc(hidden)]
+pub mod lean;

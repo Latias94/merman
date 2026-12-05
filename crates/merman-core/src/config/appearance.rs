@@ -31,6 +31,7 @@ impl<'a> AppearanceDecision<'a> {
         diagram_type: &'a str,
         source: &'a MermaidConfig,
         initialize: &'a MermaidConfig,
+        site_defaults: Option<&'a MermaidConfig>,
         defaults: &'a MermaidConfig,
     ) -> Self {
         #[cfg(test)]
@@ -38,7 +39,7 @@ impl<'a> AppearanceDecision<'a> {
         let section =
             family::config_namespace_for_diagram_type(diagram_type).unwrap_or(diagram_type);
         let winners = APPEARANCE_KEYS.map(|key| {
-            select_appearance_value(section, key, source, initialize, defaults)
+            select_appearance_value(section, key, source, initialize, site_defaults, defaults)
                 .map(|(value, origin)| AppearanceWinner { value, origin })
         });
         Self {
@@ -182,7 +183,7 @@ mod tests {
         let mut effective = SourcePresentationConfig::from_config(defaults.clone());
         effective.deep_merge(initialize.as_value());
         effective.deep_merge(source.as_value());
-        AppearanceDecision::resolve("flowchart-v2", &source, &initialize, &defaults)
+        AppearanceDecision::resolve("flowchart-v2", &source, &initialize, None, &defaults)
             .apply_to_presentation(&mut effective);
         effective
     }
@@ -192,7 +193,8 @@ mod tests {
         let source = MermaidConfig::from_value(json!({"theme": "dark", "layout": null}));
         let empty = MermaidConfig::empty_object();
         let defaults = MermaidConfig::from_value(json!({"theme": "default", "layout": "dagre"}));
-        let decision = AppearanceDecision::resolve("flowchart-v2", &source, &empty, &defaults);
+        let decision =
+            AppearanceDecision::resolve("flowchart-v2", &source, &empty, None, &defaults);
         let mut effective = SourcePresentationConfig::from_value(json!({"theme": "dark"}));
         decision.apply_to_presentation(&mut effective);
         assert!(effective.explicit_config_owns_path("theme"));
@@ -214,7 +216,8 @@ mod tests {
         }));
         let empty = MermaidConfig::empty_object();
         let defaults = MermaidConfig::from_value(json!({"theme": "default"}));
-        let decision = AppearanceDecision::resolve("flowchart-v2", &source, &empty, &defaults);
+        let decision =
+            AppearanceDecision::resolve("flowchart-v2", &source, &empty, None, &defaults);
         let original = SourcePresentationConfig::from_value(json!({
             "theme": "dark", "look": "classic", "layout": "dagre",
             "flowchart": {"theme": "dark", "look": "classic", "layout": "dagre"},
@@ -273,14 +276,16 @@ mod tests {
             ),
         ] {
             let source = MermaidConfig::from_value(source);
-            let decision = AppearanceDecision::resolve("flowchart-v2", &source, &empty, &defaults);
+            let decision =
+                AppearanceDecision::resolve("flowchart-v2", &source, &empty, None, &defaults);
             assert_eq!(
                 decision.materialization_plan(Some("dark"), Some("dark")),
                 expected
             );
         }
         let initialize = MermaidConfig::from_value(json!({"flowchart": {"theme": "forest"}}));
-        let decision = AppearanceDecision::resolve("flowchart-v2", &empty, &initialize, &defaults);
+        let decision =
+            AppearanceDecision::resolve("flowchart-v2", &empty, &initialize, None, &defaults);
         assert_eq!(
             decision.materialization_plan(Some("dark"), Some("dark")),
             MaterializationPlan::Materialize {
@@ -379,7 +384,7 @@ mod tests {
             let source = MermaidConfig::from_value(source);
             effective.deep_merge(initialize.as_value());
             effective.deep_merge(source.as_value());
-            AppearanceDecision::resolve("mindmap", &source, &initialize, &defaults)
+            AppearanceDecision::resolve("mindmap", &source, &initialize, None, &defaults)
                 .apply_to_presentation(&mut effective);
             assert_eq!(effective.as_value()["layout"], expected);
         }

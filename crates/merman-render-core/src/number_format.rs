@@ -37,8 +37,9 @@ pub fn canonicalize_number(mut value: f64) -> f64 {
 #[derive(Debug, Clone, Copy)]
 pub struct CanonicalNumber(f64);
 
-#[cfg(feature = "paint-scene")]
+#[cfg(feature = "lean-paint-scene")]
 impl CanonicalNumber {
+    #[cfg(feature = "scene-svg-writer")]
     pub(crate) fn is_negative(self) -> bool {
         self.0 < 0.0
     }
