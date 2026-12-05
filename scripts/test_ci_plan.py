@@ -250,6 +250,22 @@ class PlannerTests(unittest.TestCase):
                     for name in LANE_NAMES
                 })
 
+    def test_fonttide_changes_route_to_core_and_host_feature_contracts(self) -> None:
+        for path in ("crates/fonttide/src/platform.rs", "crates/fonttide/Cargo.toml"):
+            with self.subTest(path=path):
+                plan = _validate_plan(plan_changes(
+                    parse_name_status_z(f"M\0{path}\0".encode()), base="a" * 40, head="b" * 40,
+                ))
+                self.assertFalse(plan["fallback"])
+                owners = {"core", "hygiene"}
+                if path.endswith("Cargo.toml"):
+                    owners.add("security")
+                self.assertEqual({name for name, selected in plan["owners"].items() if selected}, owners)
+                self.assertEqual(
+                    {name for name, selected in plan["lanes"].items() if selected},
+                    {"feature_matrix", "host_matrix"},
+                )
+
     def test_python_templates_and_non_shoal_cli_paths_keep_focused_owners(self) -> None:
         cases = {
             "crates/merman-uniffi/python/theme.py": ({"hygiene", "python"}, set()),

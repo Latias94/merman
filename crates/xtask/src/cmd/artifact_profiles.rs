@@ -23,9 +23,8 @@ fn source_diagram_families(
     enabled: &BTreeSet<&str>,
 ) -> Result<BTreeSet<&'static str>, String> {
     match package {
-        "merman-model" | "merman-markup" | "merman-ascii" | "merman-render" | "merman-export" => {
-            Ok(BTreeSet::new())
-        }
+        "fonttide" | "merman-model" | "merman-markup" | "merman-ascii" | "merman-render"
+        | "merman-export" => Ok(BTreeSet::new()),
         "merman-core"
         | "merman"
         | "merman-analysis"
@@ -1227,6 +1226,7 @@ mod tests {
             .map(|selector| selector.feature)
             .collect();
         for package in [
+            "fonttide",
             "merman-model",
             "merman-markup",
             "merman-ascii",

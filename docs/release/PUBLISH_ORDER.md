@@ -9,6 +9,13 @@ Use the [versioned upgrade index](README.md#workspace-upgrades) for consumer mig
 
 The latest main-line workspace release is `0.12.0`. See the [host guide](PREBUILT_PRODUCTS.md#published-versions) for verified published versions by channel and the dated records below for publication evidence.
 
+## 0.12.1 font prerequisite
+
+Bootstrap independently versioned `fonttide 0.1.0` on crates.io before freezing the
+`merman-export 0.12.1` candidate. Confirm the frozen checksum through the crates.io API and Cargo
+sparse index, verify the isolated registry consumer, and register the Trusted Publisher.
+[Fonttide release procedure](RELEASING.md#fonttide)
+
 ## 0.12.0 publication
 
 On 2026-12-04 (Asia/Shanghai), [PR #552](https://github.com/Latias94/merman/pull/552) and [PR #555](https://github.com/Latias94/merman/pull/555) merged into `main` at `ab36d851c68e61ceafd28b2044cfa1accbae4732`, tree `6013c08a882fbe464ae52086b22a8ba85a0a5ba0`. The [workspace tag](https://github.com/Latias94/merman/tree/v0.12.0) identifies that source. [Main CI](https://github.com/Latias94/merman/actions/runs/47300867502) and [GitHub Pages](https://github.com/Latias94/merman/actions/runs/47300867285) completed successfully on that commit. The immutable [release preflight](https://github.com/Latias94/merman/actions/runs/47300966976), attempt 1, passed 56 jobs. Its evidence artifact `15838010719` (`release-preflight-ab36d851c68e61ceafd28b2044cfa1accbae4732-attempt-1`) has ZIP SHA-256 `103e577bf676bcbfc9e423c306e2dc0e943d25efbe04b26a4eb35acb130dc874`.

@@ -80,6 +80,40 @@ UPSTREAM_RENDERER_PACKAGES = frozenset({"krilla", "krilla-svg", "resvg", "usvg"}
 SVG_FONT_BACKEND = "merman-usvg"
 RASTER_BACKEND_PACKAGES = frozenset({"merman-resvg", SVG_FONT_BACKEND})
 PDF_BACKEND_PACKAGES = RASTER_BACKEND_PACKAGES | {"merman-krilla", "merman-krilla-svg"}
+FONTTIDE_PROFILE_SELECTORS = {
+    "rust-fonttide-core": (),
+    "rust-fonttide-platform-query": ("platform-query",),
+    "rust-fonttide-system-scan": ("system-scan",),
+}
+FONTTIDE_FS = frozenset({"fs"})
+FONTTIDE_SCAN = FONTTIDE_FS | {"system-scan"}
+FONTTIDE_PLATFORM = FONTTIDE_FS | {"cluster-fallback", "platform-query"}
+FONTTIDE_ARTIFACT_FEATURES = {
+    "rust-fonttide-core": frozenset(),
+    "rust-fonttide-system-scan": FONTTIDE_SCAN,
+    "rust-fonttide-platform-query": FONTTIDE_PLATFORM,
+    "cli-native-fonts": FONTTIDE_FS,
+    "cli-release": FONTTIDE_PLATFORM | FONTTIDE_SCAN,
+    "c-abi-native": FONTTIDE_SCAN,
+    "rust-all": FONTTIDE_SCAN,
+    "rust-bindings-core-native-sdk": FONTTIDE_SCAN,
+    "rust-export-native-fonts": FONTTIDE_FS,
+    "rust-native-sdk": FONTTIDE_SCAN,
+    **{
+        f"sdk-{kind}-{variant}": FONTTIDE_FS
+        for kind in ("native", "wasi") for variant in ("full", "math", "standard")
+    },
+}
+FONTTIDE_CLUSTER_PACKAGES = frozenset({
+    "harfrust", "read-fonts", "unicode-bidi-mirroring", "unicode-general-category", "unicode-normalization",
+})
+FONTTIDE_PLATFORM_PACKAGES = {
+    "aarch64-apple-darwin": frozenset({"objc2-core-foundation", "objc2-core-text", "write-fonts"}),
+    "x86_64-pc-windows-msvc": frozenset({"windows", "windows-core"}),
+    "x86_64-unknown-freebsd": frozenset({"libloading"}),
+    "x86_64-unknown-linux-gnu": frozenset({"libloading"}),
+}
+FONTTIDE_OPTIONAL_PACKAGES = FONTTIDE_CLUSTER_PACKAGES.union(*FONTTIDE_PLATFORM_PACKAGES.values())
 
 
 @dataclass(frozen=True)
@@ -117,6 +151,7 @@ class DependencyClosure:
     features_by_package_identity: Mapping[
         tuple[str, str, str], frozenset[str]
     ]
+    proc_macro_packages: frozenset[str]
 
     @property
     def packages(self) -> frozenset[str]:
@@ -271,6 +306,18 @@ def _lean_claim(profile_id: str) -> ClosureClaim:
         forbidden_features=tuple(exclusions),
         forbidden_package_prefixes=("icu_",),
     )
+
+
+FONTTIDE_CLAIMS = tuple(
+    ClosureClaim(
+        claim_id=f"{profile_id}-standalone-font-boundary",
+        profile_id=profile_id,
+        required_packages=("fonttide", "sha2", "ttf-parser", "unicase"),
+        forbidden_packages=("merman", "fontdb", "rustybuzz", *TREE_SITTER_FORBIDDEN_PACKAGES),
+        forbidden_package_prefixes=("merman-",),
+    )
+    for profile_id in FONTTIDE_PROFILE_SELECTORS
+)
 
 
 SEMANTIC_CLAIMS = (
@@ -483,7 +530,7 @@ SEMANTIC_CLAIMS = (
             "web-time",
         ),
     ),
-) + tuple(_sdk_claim(kind, variant)
+) + FONTTIDE_CLAIMS + tuple(_sdk_claim(kind, variant)
           for kind in ("native", "wasi") for variant in ("standard", "math", "full")) + tuple(
     _lean_claim(profile_id) for profile_id in sorted(LEAN_PROFILE_IDS)
 )
@@ -532,7 +579,7 @@ NORMAL_BUILD_CLAIMS = tuple(
             "rust-export-native-fonts", "rust-export-native-sdk",
         )),
     )
-) + tuple(
+) + FONTTIDE_CLAIMS + tuple(
     ClosureClaim(
         claim_id=f"{profile_id}-diagnostics-without-fix-writer",
         profile_id=profile_id,
@@ -648,6 +695,14 @@ def _validate_case_recipe(case: VerificationCase) -> None:
         raise ClosureVerificationError(
             f"profile {recipe.profile_id!r} must set default_features=false"
         )
+    if recipe.profile_id in FONTTIDE_PROFILE_SELECTORS:
+        selectors = FONTTIDE_PROFILE_SELECTORS[recipe.profile_id]
+        if recipe.package != "fonttide" or recipe.features != selectors:
+            raise ClosureVerificationError(
+                f"profile {recipe.profile_id!r} must select fonttide with features {selectors!r}"
+            )
+        if selectors == ("platform-query",) and recipe.build_targets != tuple(FONTTIDE_PLATFORM_PACKAGES):
+            raise ClosureVerificationError("fonttide platform-query must cover every supported backend target")
     if recipe.build_target_kind == "host":
         if case.target != HOST_CLOSURE_REFERENCE_TARGET:
             raise ClosureVerificationError(
@@ -1067,6 +1122,7 @@ def parse_cargo_metadata(
         raise ClosureVerificationError("cargo tree stdout must be text")
 
     identity_features: dict[tuple[str, str, str], set[str]] = {}
+    proc_macro_packages: set[str] = set()
     for index, line in enumerate(tree_output.splitlines()):
         # Cargo abbreviates repeated subtrees with this suffix; retain each
         # occurrence's feature set without expanding shared subtrees exponentially.
@@ -1093,6 +1149,8 @@ def parse_cargo_metadata(
         source = _metadata_source(source_value, Path(manifest_path))
         features = feature_text.split(",") if feature_text else []
         identity_features.setdefault((name, version, source), set()).update(features)
+        if any("proc-macro" in target["kind"] for target in package["targets"]):
+            proc_macro_packages.add(name)
 
     if not identity_features:
         raise ClosureVerificationError("cargo tree produced no dependency packages")
@@ -1101,6 +1159,7 @@ def parse_cargo_metadata(
             package_id: frozenset(package_features)
             for package_id, package_features in sorted(identity_features.items())
         },
+        proc_macro_packages=frozenset(proc_macro_packages),
     )
 
 
@@ -1140,6 +1199,21 @@ def check_case(
     required.update(renderer_packages)
     forbidden.update(UPSTREAM_RENDERER_PACKAGES | (PDF_BACKEND_PACKAGES - renderer_packages))
 
+    profile_id = case.recipe.profile_id
+    fonttide_features = FONTTIDE_ARTIFACT_FEATURES.get(profile_id)
+    if fonttide_features is None:
+        forbidden.add("fonttide")
+    else:
+        required.add("fonttide")
+    if profile_id in FONTTIDE_PROFILE_SELECTORS:
+        optional_packages = frozenset()
+        if profile_id == "rust-fonttide-platform-query":
+            optional_packages = FONTTIDE_CLUSTER_PACKAGES | FONTTIDE_PLATFORM_PACKAGES[case.target]
+        required.update(optional_packages)
+        forbidden.update(FONTTIDE_OPTIONAL_PACKAGES - optional_packages)
+    if profile_id == "rust-fonttide-core" and normal_build and closure.proc_macro_packages:
+        failures.append("forbidden proc-macro packages present: " + ", ".join(sorted(closure.proc_macro_packages)))
+
     explicit_dagre = not normal_build and "layout-dagre" in recipe_features
     if explicit_dagre:
         required.update((*DAGRE_PACKAGES, "merman-render"))
@@ -1177,7 +1251,14 @@ def check_case(
     if present:
         failures.append("forbidden packages present: " + ", ".join(present))
 
-    features = closure.features_by_package if explicit_dagre or claim.forbidden_features else {}
+    features = (
+        closure.features_by_package if explicit_dagre or claim.forbidden_features or fonttide_features is not None else {}
+    )
+    if fonttide_features is not None and "fonttide" in features and features["fonttide"] != fonttide_features:
+        failures.append(
+            f"package 'fonttide' must enable exactly {sorted(fonttide_features)!r}; "
+            f"found {sorted(features['fonttide'])!r}"
+        )
     if (
         explicit_dagre
         and "merman-render" in features

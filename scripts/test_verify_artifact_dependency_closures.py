@@ -266,6 +266,58 @@ def write_descriptor(
 
 
 class VerificationCaseTests(unittest.TestCase):
+    def test_fonttide_profiles_keep_exact_features_and_target_dependencies(self) -> None:
+        core = {"fonttide": (), "sha2": (), "ttf-parser": (), "unicase": ()}
+        cluster = dict.fromkeys((
+            "harfrust", "read-fonts", "unicode-bidi-mirroring", "unicode-general-category",
+            "unicode-normalization",
+        ), ())
+        backends = {
+            "aarch64-apple-darwin": ("objc2-core-foundation", "objc2-core-text", "write-fonts"),
+            "x86_64-pc-windows-msvc": ("windows", "windows-core"),
+            "x86_64-unknown-freebsd": ("libloading",),
+            "x86_64-unknown-linux-gnu": ("libloading",),
+        }
+        cases = {(current.recipe.profile_id, current.target): current for current in load_verification_cases()}
+        fixtures = [
+            ("core", HOST_CLOSURE_REFERENCE_TARGET, (), core),
+            ("system-scan", HOST_CLOSURE_REFERENCE_TARGET, ("system-scan",),
+             {**core, "fonttide": ("fs", "system-scan")}),
+            *(("platform-query", target, ("platform-query",),
+               {**core, **cluster, **dict.fromkeys(packages, ()),
+                "fonttide": ("cluster-fallback", "fs", "platform-query")})
+              for target, packages in backends.items()),
+        ]
+        optional = set(cluster) | {package for packages in backends.values() for package in packages}
+        for variant, target, selectors, baseline in fixtures:
+            with self.subTest(variant=variant, target=target):
+                current = cases[f"rust-fonttide-{variant}", target]
+                self.assertEqual(current.recipe.features, selectors)
+                self.assertFalse(current.recipe.default_features)
+                self.assertIsNotNone(current.normal_build_claim)
+                for normal_build in (False, True):
+                    def failures(packages, proc_macros=()):
+                        document = metadata_document("fonttide", packages, proc_macros=proc_macros)
+                        tree = fixture_tree_output(document)
+                        if normal_build:
+                            tree += "".join(f"\n{package} v1.2.3\t" for package in proc_macros)
+                        closure = parse_cargo_metadata(document, root_package="fonttide", tree_output=tree)
+                        return check_case(current, closure, normal_build=normal_build)[0]
+
+                    self.assertEqual(failures(baseline), [])
+                    for package in {"merman-future", "merman", "usvg", "fontdb", "resvg", "krilla"} | (optional - baseline.keys()):
+                        self.assertIn(f"forbidden packages present: {package}", failures({**baseline, package: ()}))
+                    for package in optional & baseline.keys():
+                        self.assertIn(f"required packages missing: {package}",
+                                      failures({key: value for key, value in baseline.items() if key != package}))
+                    self.assertTrue(any("fonttide" in failure and "default" in failure for failure in failures({
+                        **baseline, "fonttide": (*baseline["fonttide"], "default"),
+                    })))
+                    if variant == "core" and normal_build:
+                        self.assertTrue(any("font-derive" in failure and "proc-macro" in failure for failure in failures(
+                            {**baseline, "font-derive": ()}, proc_macros=("font-derive",),
+                        )))
+
     def test_normal_build_claims_cover_data_output_and_diagnostics_boundaries(self) -> None:
         cases = {current.recipe.profile_id: current for current in load_verification_cases()}
         claims = {current.profile_id: current for current in NORMAL_BUILD_CLAIMS}
@@ -275,7 +327,8 @@ class VerificationCaseTests(unittest.TestCase):
                 "rust-model", "rust-model-all", "rust-markup", "rust-markup-full",
                 "rust-ascii", "rust-render-native-svg", "rust-export-jpeg",
                 "rust-export-png", "rust-export-pdf", "rust-export-native-fonts",
-                "rust-export-native-sdk",
+                "rust-export-native-sdk", "rust-fonttide-core",
+                "rust-fonttide-platform-query", "rust-fonttide-system-scan",
             } | DIAGNOSTICS_ONLY_PROFILE_IDS | LEAN_PROFILE_IDS,
         )
         for profile_id, production_claim in claims.items():
@@ -288,6 +341,10 @@ class VerificationCaseTests(unittest.TestCase):
                         PackageFeatureExclusion("merman-analysis", ("fixes",)),
                         production_claim.forbidden_features,
                     )
+                elif profile_id.startswith("rust-fonttide-"):
+                    self.assertIn("merman-", production_claim.forbidden_package_prefixes)
+                    self.assertIn("fontdb", production_claim.forbidden_packages)
+                    self.assertEqual(production_claim, cases[profile_id].claim)
                 elif profile_id in LEAN_PROFILE_IDS:
                     self.assertTrue(set(LEAN_FORBIDDEN_PACKAGES) <= set(production_claim.forbidden_packages))
                     self.assertEqual(production_claim, cases[profile_id].claim)
@@ -380,7 +437,7 @@ class VerificationCaseTests(unittest.TestCase):
                 self.assertNotIn("manatee", current.claim.forbidden_packages)
                 baseline = {name: () for name in current.claim.required_packages}
                 baseline.update(DAGRE_SVG_FIXTURE_PACKAGES)
-                baseline.update({"merman-resvg": (), "merman-usvg": ()})
+                baseline.update({"fonttide": ("fs",), "merman-resvg": (), "merman-usvg": ()})
                 if "-native-" in profile_id:
                     baseline.update({"merman-krilla": (), "merman-krilla-svg": ()})
                 closure = parse_fixture_metadata(
@@ -411,7 +468,15 @@ class VerificationCaseTests(unittest.TestCase):
             self.assertEqual(current.target, "wasm32-wasip1")
             baseline = {name: () for name in current.claim.required_packages}
             baseline.update(DAGRE_SVG_FIXTURE_PACKAGES)
-            baseline.update({"merman-resvg": (), "merman-usvg": ()})
+            baseline.update({"fonttide": ("fs",), "merman-resvg": (), "merman-usvg": ()})
+            for feature in ("default", "cluster-fallback", "platform-query", "system-scan"):
+                with self.subTest(profile=current.recipe.profile_id, fonttide_feature=feature):
+                    closure = parse_fixture_metadata(
+                        metadata_document(current.recipe.package, {**baseline, "fonttide": ("fs", feature)}),
+                        root_package=current.recipe.package,
+                    )
+                    self.assertTrue(any("fonttide" in failure and feature in failure
+                                        for failure in check_case(current, closure)[0]))
             if not current.recipe.profile_id.endswith("standard"):
                 closure = parse_fixture_metadata(
                     metadata_document(current.recipe.package, {
@@ -1057,6 +1122,8 @@ class ClaimTests(unittest.TestCase):
             self.assertIn("pdf", current.recipe.features)
             self.assertEqual("system-fonts" in current.recipe.features, explicit_system_fonts)
             baseline = dict.fromkeys((*current.claim.required_packages, *PDF_BACKEND_PACKAGES), ())
+            if not explicit_system_fonts:
+                baseline["fonttide"] = ("fs",)
             if "layout-dagre" in current.recipe.features:
                 baseline.update(DAGRE_SVG_FIXTURE_PACKAGES)
             allowed = ("system-fonts",) if explicit_system_fonts else ()
@@ -1102,6 +1169,10 @@ class ClaimTests(unittest.TestCase):
                     def failures(packages: set[str]) -> list[str]:
                         names = (current.recipe.package, *scope.required_packages, *sorted(packages))
                         baseline = dict.fromkeys(names, ())
+                        if profile_id in {"cli-native-fonts", "rust-export-native-fonts", "sdk-wasi-standard"}:
+                            baseline["fonttide"] = ("fs",)
+                        elif profile_id == "cli-release":
+                            baseline["fonttide"] = ("cluster-fallback", "fs", "platform-query", "system-scan")
                         if not normal_build and "layout-dagre" in current.recipe.features:
                             baseline.update(DAGRE_SVG_FIXTURE_PACKAGES)
                         if not normal_build and "layout-shoal" in current.recipe.features:
@@ -1146,6 +1217,7 @@ class ClaimTests(unittest.TestCase):
                 "merman-ffi",
                 {
                     "merman-ffi": (),
+                    "fonttide": ("fs", "system-scan"),
                     "merman-cli": (),
                     "reqwest": (),
                     "tokio": (),
