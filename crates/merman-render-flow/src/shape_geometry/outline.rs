@@ -61,7 +61,7 @@ impl Boundary {
     }
 
     #[cfg(all(
-        feature = "canonical-edge-paint",
+        any(feature = "canonical-edge-paint", feature = "native-compact"),
         any(
             feature = "diagram-agentflow",
             feature = "diagram-flowchart",

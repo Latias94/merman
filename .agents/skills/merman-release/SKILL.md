@@ -80,6 +80,13 @@ published ABI boundaries, historical evidence identities and unknown-version rej
   a preset's availability or a successful best-effort render.
 - Describe performance in representative user workflows with bounded evidence. For optional font
   measurement, explain its approximate cost and when improved layout warrants enabling it.
+- For every workspace release, after version projection and before freezing the candidate 40-character
+  commit SHA, refresh the orthogonal scenario-tier dependency, footprint, and latency reference by
+  running `python3 scripts/measure_scenario_tiers.py --measure --output-json docs/performance/scenario-tiers-latest.json --output-md docs/integrations/SCENARIO_TIERS.md`,
+  commit both outputs, and verify `python3 scripts/measure_scenario_tiers.py --check --json docs/performance/scenario-tiers-latest.json --md docs/integrations/SCENARIO_TIERS.md`
+  passes (schema, deterministic Markdown regeneration, privacy audit, and closure consistency). Link
+  `docs/integrations/SCENARIO_TIERS.md` from the release notes for users selecting lean vs parity tiers,
+  while leaving historical dated performance reports unchanged.
 - Use plain fenced code blocks for Mermaid source examples in changelogs so GitHub displays the
   source. Inspect the actual README, changelog, legal files, and generated assets inside each
   candidate package.
@@ -95,9 +102,10 @@ release-owned checks and exact dispatch in
 Resolve the candidate to a 40-character source commit and record its tree.
 
 Require successful immutable preflight for the selected workspace version and source before a
-workspace tag. Independent owners use their documented source, compatibility, package and artifact
-checks. Inspect upload-size warnings even when a dry run exits zero. Preserve documented target
-coverage and measure the final compressed upload, including native/WASM artifacts.
+workspace tag, including passing `scripts/measure_scenario_tiers.py --check` on the committed
+scenario-tier receipt and guide. Independent owners use their documented source, compatibility,
+package and artifact checks. Inspect upload-size warnings even when a dry run exits zero. Preserve
+documented target coverage and measure the final compressed upload, including native/WASM artifacts.
 Use `scope=release` for this gate. `scope=bindings` qualifies unreleased host products, skips
 release-readiness owners and never issues reusable release-preflight evidence. A prior binding
 candidate or PR CI run does not qualify a later version-projected release commit.
