@@ -227,6 +227,21 @@ precondition(svg.hasPrefix("<svg"))
 
 Use `renderSvgResult(source:optionsJson:)` instead of `renderSvg` to read the SVG bytes and operation metadata together, and `drawListJson(source:optionsJson:)` to export versioned `DrawList v1` JSON (`draw_list.expand_markers` optional; see [Draw List Options](../../docs/bindings/OPTIONS_JSON.md#draw-list-options)). Both `Merman` and `MermanEngine` provide these helpers, and `optionsJson` defaults to `nil`.
 
+Use `MermanSvgOptions` to set the SVG profile and default layout in the same Options JSON v4 argument.
+
+```swift
+import Merman
+
+let options = MermanSvgOptions(profile: .auto, layoutBackend: .dagre)
+let svg = try Merman().renderSvg(
+    source: "flowchart LR\nA --> B",
+    optionsJson: options.optionsJson()
+)
+```
+
+The profile choices are `.parity`, `.compact`, and `.auto`. The standard XCFramework uses Parity
+with `.auto`. Compact and Shoal require builds with `native-compact` and `layout-shoal`, respectively.
+
 Use `MermanOperationRequestV4` and `client.execute(request:)` when the selected output is dynamic; put its options in the request's `optionsJson` field and pass `control: nil` when cancellation is not needed. The generated `MermanOperationResult` carries binary-safe bytes, media type, and typed operation metadata. For repeated work, construct `try MermanEngine(optionsJson:services:)` directly with baseline options and an optional immutable `MermanEngineServices` bundle. Per-operation options deep-merge over that baseline but cannot change the constructor-owned runtime policy. Call `close()` deterministically when an engine may retain foreign services; close is idempotent and retryable after busy or reentrant failures.
 
 The current-source binding API is 8. `MermanOperationRequestV4` remains the request record name;

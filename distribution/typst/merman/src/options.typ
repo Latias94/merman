@@ -2,7 +2,7 @@
 #import "units.typ": binding-value, canonical-css-px-string, css-px-number-string, typst-length-to-css-px
 
 #let render-keys = (
-  "site-config", "typography", "theme", "appearance", "theme-precedence", "pipeline",
+  "site-config", "typography", "theme", "appearance", "theme-precedence", "pipeline", "svg-profile",
   "id", "diagram-id", "background", "layout", "environment", "drop-native-duplicate-fallbacks",
   "text-measurement", "math-renderer", "container-width", "container-height",
   "fixed-today", "fixed-local-offset-minutes", "resources", "max-layout-work-units", "max-source-bytes",
@@ -401,6 +401,10 @@
   }
   let layout = build-layout-options(defaults, direct)
   let resources = build-resource-options(defaults, direct)
+  let svg-profile = value("svg-profile")
+  if svg-profile != none and svg-profile not in ("parity", "compact", "auto") {
+    panic("merman `svg-profile` must be `parity`, `compact`, or `auto`")
+  }
   let binding-options = (
     version: 4,
     fixed_today: value("fixed-today"),
@@ -422,6 +426,7 @@
       ),
       pipeline: choose-value(none, value("pipeline"), default: "resvg-safe"),
       drop_native_duplicate_fallbacks: value("drop-native-duplicate-fallbacks"),
+      ..if svg-profile == none { (:) } else { (profile: svg-profile) },
     ),
   )
   let preset-origin = none

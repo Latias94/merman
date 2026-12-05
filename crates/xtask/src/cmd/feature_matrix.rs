@@ -242,7 +242,7 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
         ],
     ),
     ("merman-rustdoc", &["complete-svg", "complete-svg-elk"]),
-    ("merman-typst-plugin", &[]),
+    ("merman-typst-plugin", &["native-compact"]),
     (
         "merman-uniffi",
         &["binding-generation", "native-runtime", "system-fonts"],
@@ -691,6 +691,7 @@ const FEATURE_FORWARDING_CONTRACTS: &[FeatureForwardingContract] = &[
             "layout-cytoscape",
             "layout-dagre",
             "layout-elk",
+            "native-compact",
             "svg",
         ],
     },

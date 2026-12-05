@@ -3,6 +3,7 @@
 use crate::{
     BindingError, BindingOptionGroupKey, BindingRuntimePolicy, DirectSvgRequest,
     LayoutBackendOption, OperationControl, OperationPhase, SvgOutputProfileOption, common,
+    svg_options::SvgOutputProfileSelection,
 };
 use merman::model::resources::ResourceProfile;
 use merman::scene::{
@@ -43,7 +44,7 @@ impl CompactSvgRenderer {
         control
             .checkpoint_at(OperationPhase::Admission)
             .map_err(BindingError::cancelled)?;
-        options.validate_options_budget()?;
+        options.validate_options_budget(options.output_profile.map(Into::into))?;
         if options.output_profile == Some(SvgOutputProfileOption::Parity) {
             return Err(parity_required());
         }
@@ -105,7 +106,7 @@ impl CompactSvgRenderer {
             )));
         }
         let svg = options.svg.unwrap_or_default();
-        if svg.profile != Some(SvgOutputProfileOption::Compact) {
+        if svg.profile != Some(SvgOutputProfileSelection::Compact) {
             return Err(parity_required());
         }
         if svg.outlines == Some(true) {

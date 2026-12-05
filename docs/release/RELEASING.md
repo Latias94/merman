@@ -565,6 +565,22 @@ cargo run --locked -p merman-cli -- rustdoc check --config crates/merman/merman-
 
 The current native-memory probe contracts under `docs/performance/contracts/` pin their build inputs. When the version projection changes `Cargo.lock`, refresh only its recorded SHA-256 in those current contracts; preserve workload definitions, metric ceilings and historical measurements. Run `python3 tools/bench/test_perf_contracts.py` to verify the current inputs before the candidate freeze. A refreshed input record is not a new performance result.
 
+- [ ] Refresh the [scenario tiers](../integrations/SCENARIO_TIERS.md) after version projection and
+  before freezing the candidate source SHA. Use a dedicated `CARGO_TARGET_DIR` outside the
+  checkout, with `CARGO_INCREMENTAL=0` and `CARGO_BUILD_JOBS=4`. Install the
+  `wasm32-unknown-unknown` Rust target, the lockfile-matched `wasm-bindgen`, `wasm-opt`,
+  gzip, Brotli, and Node. Run the full measurement without skip flags.
+
+  ```sh
+  python3 scripts/measure_scenario_tiers.py --measure \
+    --output-json docs/performance/scenario-tiers-latest.json \
+    --output-md docs/integrations/SCENARIO_TIERS.md
+  ```
+
+  Commit both outputs with the version projection. In release notes, link the refreshed tier
+  reference and highlight notable crate-count, footprint, or latency deltas, with their workload
+  and target. Leave historical dated reports untouched.
+
 Refresh workspace package versions in the governed dependency paths in
 `docs/security/RUSTSEC_EXCEPTIONS.json`, preserving the advisory, affected dependency versions,
 review dates, and exit conditions. Run `python3 scripts/verify_rustsec_exceptions.py` to check those
@@ -816,7 +832,19 @@ can be retried on its own after registry propagation.
 
 ## Release Preflight
 
-Before tagging or publishing, run:
+Before tagging or publishing, verify the scenario-tier receipt at the frozen workspace candidate:
+
+```sh
+python3 scripts/measure_scenario_tiers.py --check \
+  --json docs/performance/scenario-tiers-latest.json \
+  --md docs/integrations/SCENARIO_TIERS.md --check-closures
+```
+
+The `scope=release` workflow repeats this check and attaches the verified tier reference.
+It validates the locked inputs, closure, privacy, and Markdown without rebuilding the
+measurement probes. `scope=bindings` does not require a release-tier refresh.
+
+Dispatch immutable workspace preflight:
 
 ```bash
 VERSION="<version>"

@@ -234,6 +234,12 @@ jobs:
       - name: Prefetch locked Rust dependencies for offline metadata and license reports
         run: cargo fetch --locked
 
+      - name: Verify the scenario-tier reference
+        run: |
+          python3 scripts/measure_scenario_tiers.py --check \
+            --json docs/performance/scenario-tiers-latest.json \
+            --md docs/integrations/SCENARIO_TIERS.md --check-closures
+
       - name: Verify artifact dependency boundaries
         run: python3 scripts/verify_artifact_dependency_closures.py
 
@@ -306,6 +312,15 @@ jobs:
         with:
           name: crate-package-lists
           path: target/package-lists/*.txt
+
+      - name: Upload the verified scenario-tier reference
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: scenario-tiers
+          path: |
+            docs/integrations/SCENARIO_TIERS.md
+            docs/performance/scenario-tiers-latest.json
+          if-no-files-found: error
 
   feature-matrix-strict:
     needs: validate-inputs
