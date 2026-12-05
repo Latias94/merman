@@ -7,10 +7,26 @@ JPEG allocate a final pixel buffer. PDF keeps ordinary SVG geometry as vector co
 rasterizes only operations such as filters that require a bitmap.
 
 Outlined SVG, PNG/JPEG, and PDF export all start from the explicit `SvgPipeline::resvg_safe()`
-contract. Callers can also request that contract for SVG output. The pipeline converts common
-`<foreignObject>` labels into SVG `<text>` fallbacks, removes the original HTML, strips active SVG
-content and unsupported CSS, and returns a sealed `ResvgCompatibleSvg` artifact. The default
-Mermaid-parity SVG path remains unchanged.
+contract by default. Callers can also request that contract for SVG output. The pipeline converts
+common `<foreignObject>` labels into SVG `<text>` fallbacks, removes the original HTML, strips
+active SVG content and unsupported CSS, and returns a sealed `ResvgCompatibleSvg` artifact. The
+default Mermaid-parity SVG path remains unchanged.
+
+### Direct `PaintScene` export (`NativeCompact` + `DirectPaint`)
+
+When a terminal `PngRequest`, `JpegRequest`, `PdfRequest`, or `OutlinedSvgRequest` opts into
+`SvgOutputProfile::NativeCompact` (with the `native-compact` feature compiled), Merman constructs
+the `usvg::Tree` directly from the internal `PaintScene` (`ExportTreeSource::DirectPaint`),
+bypassing `ResvgSafe` XML serialization, XML/CSS parsing, and selector matching. Admitted scenes
+export significantly faster (`1.8x–3.0x` on PDF and Outlined SVG; see
+[Choosing modes and best practices](../integrations/CHOOSING_MODES.md)).
+
+Constructs outside direct-paint admission (such as `look: handDrawn`, HTML labels, `themeCSS`,
+arbitrary SVG filters, or diagram families without a compact producer) automatically fall back to
+the sealed `ResvgSafe` path and report `ExportTreeSource::SealedSvg` in the returned export report
+(`RasterExportReport::tree_source`, `PdfExportReport::tree_source`, or
+`OutlinedSvgExportReport::tree_source`). Retained `RenderedDocument` requests continue to require
+the parity SVG profile.
 
 ## Output and resource contracts
 

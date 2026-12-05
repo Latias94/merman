@@ -9,6 +9,7 @@ owners rather than being duplicated across Markdown files.
 | Task | Start here |
 | --- | --- |
 | Evaluate Merman or run a first example | [Project overview](../README.md) |
+| Choose between Parity, Fast Compact SVG, Direct Export, and Slim Web | [Choosing modes and best practices](integrations/CHOOSING_MODES.md) |
 | Embed Merman in a Rust application | [Rust embedding guide](rendering/RUST_EMBEDDING.md) and [Capability guide](FEATURES.md) |
 | Choose Rust families, features, outputs, or artifact profiles | [Capability guide](FEATURES.md) and [family selection ADR](adr/0091-selectable-diagram-families.md) |
 | Choose a registry package or prebuilt product | [Prebuilt host guide](release/PREBUILT_PRODUCTS.md) and [package surfaces](release/PACKAGE_SURFACES.md) |

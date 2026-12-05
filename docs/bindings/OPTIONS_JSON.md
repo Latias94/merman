@@ -545,6 +545,7 @@ The terminal-grid budget is resource policy, not an ASCII presentation option. S
 
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
+| `layout.backend` | string | family default | Site layout backend default: `"dagre"`, `"elk"`, `"cytoscape"` / `"cose-bilkent"`, `"shoal"`, `"grid"`, or `"layered"`. Source frontmatter or `site_config.layout` can still override it. |
 | `layout.adaptation` | `"none"` or `"fit-width"` | `"none"` | Explicit placement adaptation for Kanban and Shoal diagrams that support responsive placement. Query `supported_layout_adaptation_ids` on the SVG plan for the selected family and backend. |
 | `layout.container_width` | positive finite number | renderer default | Available width of the host layout container in CSS pixels. |
 | `layout.container_height` | positive finite number | renderer default | Available height of the host layout container in CSS pixels. |
@@ -816,6 +817,7 @@ If the operation exceeds the limit, it returns a structured resource error witho
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `svg.diagram_id` | string | renderer default | Overrides the root SVG diagram id. |
+| `svg.profile` | `"parity"` or `"compact"` | `"parity"` | Selects the SVG producer. `"parity"` preserves Mermaid v12 DOM structure; `"compact"` emits lean native SVG without `<foreignObject>` or Base64 `data-points` (requires the `native-compact` capability and compact-admitted diagram config). See [Choosing modes and best practices](../integrations/CHOOSING_MODES.md). |
 | `svg.viewbox_padding` / `svg.viewBoxPadding` | non-negative finite number | `8` | Extra CSS-pixel padding around the computed SVG viewBox. |
 | `svg.pipeline` | string | `parity` | `parity`, `static`, `readable`, or `resvg-safe`. |
 | `svg.outlines` | boolean | `false` | Convert SVG text to font-independent outlines. Requires the `outlined-svg` capability and selects `resvg-safe` when no pipeline is given. |
