@@ -18,10 +18,12 @@ import zipfile
 
 if __package__:
     from .apple_package import _tree_files, _validate_artifact_url
+    from .apple_simulator import ensure_simulator_ready, shutdown_simulator
     from .artifact_profile_recipe import load_artifact_profiles
     from .release_archive import regular_files_equal
 else:
     from apple_package import _tree_files, _validate_artifact_url
+    from apple_simulator import ensure_simulator_ready, shutdown_simulator
     from artifact_profile_recipe import load_artifact_profiles
     from release_archive import regular_files_equal
 
@@ -153,7 +155,9 @@ def compile_consumer(package: Path, source: Path, work: Path, *, triple=None, sd
 def qualify_package(*, repo_root: Path, package_dir: Path, work_dir: Path,
                     version: str, simulator: bool, remote_package_url: str | None = None,
                     remote_package_revision: str | None = None,
-                    skip_device_build: bool = False) -> tuple[dict, dict]:
+                    skip_device_build: bool = False,
+                    simulator_udid: str | None = None,
+                    simulator_workflow_owned: bool = False) -> tuple[dict, dict]:
     if skip_device_build and remote_package_url is not None:
         raise ValueError("--skip-device-build cannot be combined with remote package qualification")
     profile = next(p for p in load_artifact_profiles(repo_root / "capabilities/artifact-profiles-v2.json")
@@ -196,19 +200,22 @@ def qualify_package(*, repo_root: Path, package_dir: Path, work_dir: Path,
     sim_binary = compile_consumer(package, source, work_dir / "simulator",
                                   triple=f"{arch}-apple-ios14.0-simulator", sdk=sim_sdk, **remote_options)
     if simulator:
-        devices = json.loads(run(["xcrun", "simctl", "list", "devices", "available", "--json"],
-                                  cwd=work_dir, capture_output=True, text=True, timeout=60).stdout)
-        available = [d for runtime, entries in devices["devices"].items() if ".iOS-" in runtime
-                     for d in entries if d.get("isAvailable")]
-        if not available:
-            raise RuntimeError("Apple qualification requires an installed iOS simulator runtime")
-        selected = next((d for d in available if d["state"] == "Booted"), available[0])
-        udid = selected["udid"]
-        started = selected["state"] != "Booted"
+        preferred_udid = (
+            simulator_udid
+            if simulator_udid is not None
+            else (os.environ.get("MERMAN_APPLE_SIMULATOR_UDID", "").strip() or None)
+        )
+        workflow_owned = simulator_workflow_owned or (
+            os.environ.get("MERMAN_APPLE_SIMULATOR_OWNED", "").strip().lower() == "true"
+        )
+        session = ensure_simulator_ready(
+            preferred_udid=preferred_udid,
+            workflow_owned=workflow_owned,
+            runner=run,
+            cwd=work_dir,
+        )
+        udid = session.udid
         try:
-            if started:
-                run(["xcrun", "simctl", "boot", udid], cwd=work_dir, timeout=60)
-                run(["xcrun", "simctl", "bootstatus", udid, "-b"], cwd=work_dir, timeout=300)
             sim_output = work_dir / "simulator.json"
             with sim_output.open("w") as stream:
                 run(["xcrun", "simctl", "spawn", udid, sim_binary], cwd=work_dir, stdout=stream, timeout=120)
@@ -216,17 +223,17 @@ def qualify_package(*, repo_root: Path, package_dir: Path, work_dir: Path,
                               outputs=profile.outputs, diagram_families=profile.diagram_families,
                               version=version)
             report["simulator_runtime"] = "passed"
+            if session.attempts > 1:
+                report["simulator_boot_attempts"] = session.attempts
         finally:
-            if started:
-                command = ["xcrun", "simctl", "shutdown", udid]
-                try:
-                    run(command, cwd=work_dir, timeout=30)
-                except (OSError, subprocess.SubprocessError) as error:
-                    report["simulator_cleanup_warning"] = str(error)
-                    print(f"WARNING: simulator cleanup failed: {error}", file=sys.stderr, flush=True)
+            if session.owned_by_caller:
+                cleanup = shutdown_simulator(udid, runner=run, cwd=work_dir)
+                if cleanup["status"] == "cleanup-warning":
+                    report["simulator_cleanup_warning"] = cleanup["error"]
+                    print(f"WARNING: simulator cleanup failed: {cleanup['error']}", file=sys.stderr, flush=True)
                     try:
                         (work_dir / "simulator-cleanup.json").write_text(
-                            json.dumps({"command": command, "error": str(error)}, indent=2) + "\n")
+                            json.dumps({"command": cleanup["command"], "error": cleanup["error"]}, indent=2) + "\n")
                     except OSError as diagnostic_error:
                         print(f"WARNING: cannot retain simulator cleanup diagnostic: {diagnostic_error}",
                               file=sys.stderr, flush=True)
