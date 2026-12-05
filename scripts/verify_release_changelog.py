@@ -30,6 +30,11 @@ MERMAID_FENCE = re.compile(r"^\s*```+\s*mermaid\b", re.IGNORECASE)
 MARKDOWN_LINK = re.compile(r"\[[^\]]*\]\((?P<target>[^)\s]+)(?:\s+[^)]*)?\)")
 HTML_IMG_SRC = re.compile(r"""<img\b[^>]*\bsrc\s*=\s*["'](?P<src>[^"']+)["']""", re.IGNORECASE)
 ACTIONS_RUN_URL = re.compile(r"https?://github\.com/[^/\s]+/[^/\s]+/actions/runs/\d+")
+INTERNAL_CHANGELOG_SECTION = re.compile(r"^###\s+(?:CI|Maintenance)\s*$", re.IGNORECASE)
+INTERNAL_CI_CHURN_RE = re.compile(
+    r"\b(?:ubuntu-\d+\.\d+|macos-\d+(?:-intel)?|windows-20\d\d|xtask\s+verify-architecture|feature-contracts)\b",
+    re.IGNORECASE,
+)
 HEADING_RE = re.compile(r"^(#{1,6})\s+(?P<title>.+?)\s*$")
 
 
@@ -72,6 +77,8 @@ def _markdown_heading_slugs(path: Path) -> set[str]:
 def _verify_changelog_content(root: Path, relative_path: Path, text: str) -> None:
     """Enforce mechanical changelog invariants previously maintained only in skill prose."""
     in_unreleased = False
+    unreleased_start_line: int | None = None
+    unreleased_has_content = False
     in_fence = False
     slug_cache: dict[Path, set[str]] = {}
     base_dir = (root / relative_path).parent
@@ -79,7 +86,19 @@ def _verify_changelog_content(root: Path, relative_path: Path, text: str) -> Non
     for line_number, line in enumerate(text.splitlines(), start=1):
         heading = RELEASE_HEADING.match(line)
         if heading is not None and not in_fence:
+            if in_unreleased and not unreleased_has_content:
+                raise ReleaseChangelogError(
+                    f"{relative_path}:{unreleased_start_line} has an empty [Unreleased] section; "
+                    "omit [Unreleased] from unaffected changelogs until a user-visible change applies"
+                )
             in_unreleased = heading.group("version") == "Unreleased"
+            if in_unreleased:
+                unreleased_start_line = line_number
+                unreleased_has_content = False
+            continue
+
+        if in_unreleased and line.strip():
+            unreleased_has_content = True
 
         stripped = line.lstrip()
         if stripped.startswith("```"):
@@ -98,6 +117,18 @@ def _verify_changelog_content(root: Path, relative_path: Path, text: str) -> Non
             raise ReleaseChangelogError(
                 f"{relative_path}:{line_number} contains a GitHub Actions run URL in [Unreleased]; "
                 "record release-operations run logs in docs/release/PUBLISH_ORDER.md"
+            )
+
+        if in_unreleased and INTERNAL_CHANGELOG_SECTION.match(line):
+            raise ReleaseChangelogError(
+                f"{relative_path}:{line_number} uses an internal `{line.strip()}` heading in [Unreleased]; "
+                "keep CI and internal maintenance churn out of user-facing changelogs"
+            )
+
+        if in_unreleased and (churn := INTERNAL_CI_CHURN_RE.search(line)) is not None:
+            raise ReleaseChangelogError(
+                f"{relative_path}:{line_number} includes internal CI detail `{churn.group(0)}` in [Unreleased]; "
+                "omit internal CI runner/sharding/verifier maintenance from user-facing changelogs"
             )
 
         for match in MARKDOWN_LINK.finditer(line):
@@ -131,6 +162,12 @@ def _verify_changelog_content(root: Path, relative_path: Path, text: str) -> Non
                 raise ReleaseChangelogError(
                     f"{relative_path}:{line_number} has broken relative <img> src `{src}`"
                 )
+
+    if in_unreleased and not unreleased_has_content:
+        raise ReleaseChangelogError(
+            f"{relative_path}:{unreleased_start_line} has an empty [Unreleased] section; "
+            "omit [Unreleased] from unaffected changelogs until a user-visible change applies"
+        )
 
 
 def expected_heading_version(path: Path, version: str) -> str:
@@ -189,13 +226,13 @@ def verify_repository(
         actual_version, release_date = first_release_heading(
             text, relative_path, require_date=require_date,
         )
-        _verify_changelog_content(root, relative_path, text)
         expected_version = expected_heading_version(relative_path, version)
         if actual_version == "Unreleased":
             if require_date:
                 raise ReleaseChangelogError(
                     f"{relative_path} must be versioned and dated before immutable release preflight"
                 )
+            _verify_changelog_content(root, relative_path, text)
             continue
         if actual_version != expected_version:
             raise ReleaseChangelogError(
@@ -206,6 +243,7 @@ def verify_repository(
                 raise ReleaseChangelogError(
                     f"{relative_path} must be dated before immutable release preflight"
                 )
+            _verify_changelog_content(root, relative_path, text)
             continue
         try:
             if re.fullmatch(r"\d{4}-\d{2}-\d{2}", release_date) is None:
@@ -215,6 +253,7 @@ def verify_repository(
             raise ReleaseChangelogError(
                 f"{relative_path} has invalid release date/status {release_date!r}"
             ) from exc
+        _verify_changelog_content(root, relative_path, text)
 
 
 def main() -> int:

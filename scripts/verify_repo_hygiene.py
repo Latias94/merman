@@ -157,7 +157,7 @@ def _git_tracked_files(root: Path) -> list[str]:
     return result.stdout.splitlines()
 
 
-def verify_repository(root: Path, *, check_skill_commands: bool = False) -> list[str]:
+def verify_repository(root: Path, *, check_skill_commands: bool = True) -> list[str]:
     tracked = _git_tracked_files(root)
     violations: list[str] = []
     violations.extend(check_scratch_tracked_files(tracked))
@@ -184,16 +184,8 @@ def main() -> int:
         description="Verify repository hygiene, public privacy, doc links, and agent-doc command validity."
     )
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
-    parser.add_argument(
-        "--check-skill-commands",
-        action="store_true",
-        help="also reject nonexistent xtask subcommands inside .agents/skills/**/*.md",
-    )
     args = parser.parse_args()
-    violations = verify_repository(
-        args.root.resolve(),
-        check_skill_commands=args.check_skill_commands,
-    )
+    violations = verify_repository(args.root.resolve())
     if violations:
         for item in violations:
             print(f"error: {item}", file=sys.stderr)

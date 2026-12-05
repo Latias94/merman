@@ -193,6 +193,15 @@ const FORBIDDEN_PURITY_TOKENS: &[&str] = &[
     "Instant::now",
 ];
 
+/// Recurring ablation failure mode: un-gated test/benchmark-only runtime switches
+/// threaded into production library code instead of keeping reference hooks under `#[cfg(test)]`.
+const FORBIDDEN_PROD_TEST_SWITCH_TOKENS: &[&str] = &[
+    "plain_text_fast_path",
+    "disable_fast_path",
+    "bypass_fast_path",
+    "benchmark_only_",
+];
+
 #[derive(Debug, Deserialize)]
 struct CargoMetadata {
     packages: Vec<MetadataPackage>,
@@ -671,6 +680,13 @@ fn check_production_fixture_override_ban(
                 "ADR-0062",
                 violations,
             );
+            scan_production_tokens(
+                &rel,
+                &source,
+                FORBIDDEN_PROD_TEST_SWITCH_TOKENS,
+                "No production test/benchmark switches",
+                violations,
+            );
         }
     }
     Ok(())
@@ -1017,5 +1033,20 @@ mod tests {
             &mut purity_v,
         );
         assert_eq!(purity_v.len(), 1, "expected 1 purity hit, got {purity_v:?}");
+
+        let switch_src = "struct Opts { plain_text_fast_path: bool }\n#[cfg(test)]\nmod t { fn f() { let plain_text_fast_path = false; } }\n";
+        let mut switch_v = Vec::new();
+        scan_production_tokens(
+            "crates/merman-markup/src/sanitize.rs",
+            switch_src,
+            FORBIDDEN_PROD_TEST_SWITCH_TOKENS,
+            "No production test/benchmark switches",
+            &mut switch_v,
+        );
+        assert_eq!(
+            switch_v.len(),
+            1,
+            "expected 1 production test-switch hit, got {switch_v:?}"
+        );
     }
 }

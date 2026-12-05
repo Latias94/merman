@@ -1,4 +1,0 @@
-interface:
-  display_name: "Design Merman Themes"
-  short_description: "Create and preview editable Theme v2 documents"
-  default_prompt: "Use $design-merman-theme to create or refine a Theme v2 document and verify it on representative diagrams."

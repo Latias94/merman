@@ -176,6 +176,37 @@ class ReleaseChangelogTests(unittest.TestCase):
             with self.assertRaisesRegex(verify.ReleaseChangelogError, "GitHub Actions run URL"):
                 verify.verify_repository(root, "0.8.0-alpha.6")
 
+    def test_empty_unreleased_section_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write_projection(root)
+            (root / "platforms/android/CHANGELOG.md").write_text(
+                "# Changelog\n\n## [Unreleased]\n\n## [0.8.0-alpha.6] - 2026-09-02\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(verify.ReleaseChangelogError, "empty \\[Unreleased\\]"):
+                verify.verify_repository(root, "0.8.0-alpha.6")
+
+    def test_internal_ci_heading_and_runner_churn_are_rejected_in_unreleased(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write_projection(root)
+            (root / "CHANGELOG.md").write_text(
+                "# Changelog\n\n## [Unreleased]\n\n### CI\n\n- Updated workflows.\n\n"
+                "## [0.8.0-alpha.6] - 2026-09-02\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(verify.ReleaseChangelogError, "internal `### CI`"):
+                verify.verify_repository(root, "0.8.0-alpha.6")
+
+            (root / "CHANGELOG.md").write_text(
+                "# Changelog\n\n## [Unreleased]\n\n- Moved runners to ubuntu-26.04.\n\n"
+                "## [0.8.0-alpha.6] - 2026-09-02\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(verify.ReleaseChangelogError, "internal CI detail"):
+                verify.verify_repository(root, "0.8.0-alpha.6")
+
 
 if __name__ == "__main__":
     unittest.main()
