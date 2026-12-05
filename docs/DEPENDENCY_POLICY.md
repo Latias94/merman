@@ -6,7 +6,7 @@ Merman selects dependencies by the consumer contract they participate in. Compat
 
 Stable coupled workspace crates use ordinary compatible requirements such as `0.9.0`. Prereleases use exact coupled requirements and the existing fresh-consumer admission probe. Internal path dependencies and a green workspace build do not prove registry resolution; use the release owner's consumer checks.
 
-`roughr-merman`, the SVG and PDF implementation crates, Tree-sitter Mermaid, Typst, and VS Code keep independent version axes. Prepare and publish required independent Cargo packages before the workspace dependents. A patch on a pre-1.0 minor line must preserve its public API; private implementation upgrades do not justify removing types or methods accepted by already-published consumers.
+`fonttide`, `roughr-merman`, the SVG and PDF implementation crates, Tree-sitter Mermaid, Typst, and VS Code keep independent version axes. Prepare and publish required independent Cargo packages before the workspace dependents. A patch on a pre-1.0 minor line must preserve its public API; private implementation upgrades do not justify removing types or methods accepted by already-published consumers.
 
 ## Exact and compatible requirements
 
@@ -21,6 +21,7 @@ Stable coupled workspace crates use ordinary compatible requirements such as `0.
 | `tree-sitter-language` | Compatible 0.1.9 requirement | `LanguageFn` is a public function-pointer adapter, not the generated language ABI. Its API and representation are unchanged from 0.1.8; upstream Tree-sitter uses the compatible requirement too. `Cargo.lock` fixes the audited build at 0.1.9 without forcing other grammars to accept an exact shared adapter version. |
 | `ctrlc`, `granit-parser`, `serde-saphyr`, current `svgtypes` | Ordinary compatible requirements | Remove unexplained exact equality. YAML/parser crates select granit-parser 2.1.0 and serde-saphyr 2.1.1; `merman-core/editor-facts` enables `granit-parser/comments` and individual requests select capture so source-config rewrites retain comment evidence. Upgrades require their owning semantic and artifact checks. |
 | `roughr-merman` legacy `svgtypes` | Retain 0.11 public compatibility line | Public path types used by already-published Merman consumers must remain compatible. The `0.12.7` release preserves the legacy API and default features retained by `0.12.4`–`0.12.6`. Current Merman disables legacy defaults and retains explicit randomness. |
+| `fonttide` | Compatible 0.1.0 requirement, defaults disabled in Merman | Owns bounded font acquisition, discovery and the lazy registry. Its core has no workspace, renderer or proc-macro dependencies. The system-scan and platform-query profiles verify their respective filesystem, shaping and platform dependency sets. |
 | `merman-usvg` / `merman-resvg` | Compatible 0.50.2 requirements | Advance the forks together from the same upstream release. Qualify the PDF adapter, outlined-SVG exporter, and native font context against the shared tree and fontdb types at each upgrade. |
 
 The native font host, rasterizer, and PDF adapter share `merman-usvg` and fontdb 0.24. The
@@ -31,12 +32,13 @@ The [PDF adapter](../vendor/krilla-svg/UPSTREAM.md) advances with this tree and 
 [Merman's Krilla fork](../vendor/krilla/UPSTREAM.md) for distinct PDF CID subset names across
 variation instances. Workspace and registry builds use the same package identities.
 
-Windows queries requested families and missing clusters through DirectWrite. Linux and FreeBSD
-use one dynamic Fontconfig binding for substitution, configuration refresh, matching and
-character coverage. macOS retains Core Text selections and uses `write-fonts` from the PDF
-dependency graph to assemble bounded SFNT snapshots. Faces in a verified TTC can share its bytes.
-The native providers return physical source identity and instance metadata. The exporter owns
-snapshot limits and usvg applies the effective coordinates to shaping and outlines.
+Fonttide queries requested families and missing clusters through DirectWrite on Windows and
+dynamically loaded Fontconfig on Linux and FreeBSD. On macOS, it retains Core Text selections
+and uses `write-fonts` to assemble bounded SFNT snapshots. The exporter supplies the resource
+policy and installs resolved faces in usvg, which applies their effective coordinates to shaping
+and outlines. The `native-fonts` feature enables file loading. `system-fonts` adds the bounded
+scanner when the exporter already uses `fonttide`, and `experimental-system-font-query` enables
+the platform providers. See [Fonttide's release procedure](release/RELEASING.md#fonttide).
 
 Cargo treats `merman-usvg` and `usvg` as distinct packages even when both have the same version
 and Rust library name. Applications using both compile both packages and use SVG bytes to cross

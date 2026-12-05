@@ -9,6 +9,7 @@ on:
         required: true
         type: choice
         options:
+          - fonttide
           - merman-krilla
           - merman-krilla-svg
           - merman-resvg
@@ -20,7 +21,7 @@ on:
         type: string
 
 concurrency:
-  group: release-independent-crate-${{ inputs.package == 'roughr-merman' && 'roughr' || 'renderers' }}
+  group: release-independent-crate-${{ inputs.package == 'roughr-merman' && 'roughr' || inputs.package == 'fonttide' && 'fonttide' || 'renderers' }}
   cancel-in-progress: false
 
 permissions:
@@ -56,7 +57,7 @@ jobs:
           }
 
           case "$DISPATCH_PACKAGE" in
-            merman-krilla|merman-krilla-svg|merman-resvg|merman-usvg|roughr-merman) ;;
+            fonttide|merman-krilla|merman-krilla-svg|merman-resvg|merman-usvg|roughr-merman) ;;
             *)
               fail "package is not an admitted independently versioned crate."
               ;;
@@ -120,7 +121,7 @@ jobs:
         if: ${{ steps.history.outputs.sha256 == '' }}
         uses: dtolnay/rust-toolchain@1.100.0
       - name: Install cargo-semver-checks
-        if: ${{ steps.history.outputs.sha256 == '' }}
+        if: ${{ steps.history.outputs.sha256 == '' && !(needs.validate-inputs.outputs.package == 'fonttide' && needs.validate-inputs.outputs.version == '0.1.0') }}
         uses: taiki-e/install-action@v2.90.13
         with:
           tool: cargo-semver-checks@0.51.0
@@ -147,7 +148,7 @@ jobs:
           PY
 
       - name: Verify public Rust API compatibility
-        if: ${{ steps.history.outputs.sha256 == '' }}
+        if: ${{ steps.history.outputs.sha256 == '' && !(needs.validate-inputs.outputs.package == 'fonttide' && needs.validate-inputs.outputs.version == '0.1.0') }}
         env:
           PACKAGE: ${{ needs.validate-inputs.outputs.package }}
         run: cargo semver-checks check-release -p "$PACKAGE" --color always
@@ -184,7 +185,7 @@ jobs:
             --dependent "merman-render=$PRERELEASE_DEPENDENT_VERSION"
 
       - name: Compile workspace native export against the implementation crates
-        if: ${{ steps.history.outputs.sha256 == '' && needs.validate-inputs.outputs.package != 'roughr-merman' }}
+        if: ${{ steps.history.outputs.sha256 == '' && startsWith(needs.validate-inputs.outputs.package, 'merman-') }}
         run: cargo check --locked -p merman-export --no-default-features --features native-fonts,png,jpeg,pdf
 
       - name: Verify registry bytes or dry-run independent crate publication
@@ -202,7 +203,7 @@ jobs:
           args=(preflight-independent --package "$PACKAGE" --version "$VERSION"
             --candidate-dir target/independent-crate --source-sha "$SOURCE_SHA" --source-tree "$SOURCE_TREE"
             --publication-run-id "$GITHUB_RUN_ID" --publication-attempt "$GITHUB_RUN_ATTEMPT")
-          if [[ "$PACKAGE" != "roughr-merman" ]]; then
+          if [[ "$PACKAGE" == merman-* ]]; then
             args+=(--verify-fork-consumer)
           fi
           python3 scripts/crates_io_release.py "${args[@]}"
@@ -287,7 +288,7 @@ jobs:
           set -euo pipefail
           args=(registry-independent --observe-only --package "$PACKAGE" --version "$VERSION"
             --sha256 "$SHA256" --source-sha "$ARCHIVE_SOURCE_SHA" --publication-repository "$GITHUB_REPOSITORY")
-          if [[ "$PACKAGE" != "roughr-merman" ]]; then
+          if [[ "$PACKAGE" == merman-* ]]; then
             args+=(--verify-fork-consumer)
           fi
           python3 scripts/crates_io_release.py "${args[@]}"

@@ -1,0 +1,232 @@
+//! Independent ceilings for font inputs, snapshots, discovery, and selection.
+
+use std::fmt;
+
+use crate::control::{Checkpoint, Stage};
+use crate::error::Error;
+
+/// Resource ceilings applied to a catalog build and to each registry using it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FontLimits {
+    /// Explicit inputs, including duplicates, plus newly admitted system sources.
+    pub max_files: usize,
+    /// Bytes read from explicit sources before deduplication, and separately resident bytes.
+    pub max_bytes: usize,
+    /// Admitted faces and, separately, the declared cardinality of a selected collection.
+    pub max_faces: usize,
+    pub max_directory_entries: usize,
+    pub max_directory_depth: usize,
+    /// Entry and byte ceilings for the optional miss cache.
+    pub max_cache_entries: usize,
+    pub max_cache_bytes: usize,
+    /// Entry and byte ceilings for pinned successful selections.
+    pub max_selection_entries: usize,
+    pub max_selection_bytes: usize,
+    /// Maximum size of one family stack or cluster request, including exclusion keys.
+    pub max_query_bytes: usize,
+    /// Font files visited by a bounded system scan, including duplicates and unusable files.
+    pub max_system_files: usize,
+    /// Bytes read during a system scan, and separately bytes read for native table preflight.
+    pub max_system_scan_bytes: usize,
+    /// The system scan's face ceiling includes the initial explicit catalog.
+    pub max_system_faces: usize,
+    pub max_system_cmap_bytes: usize,
+    pub max_system_cmap_table_bytes: usize,
+    /// Encoding records per cmap, including records sharing the same subtable.
+    pub max_system_cmap_subtables: usize,
+    /// Owned face metadata per catalog build and per registry admission session.
+    pub max_metadata_bytes: usize,
+}
+
+impl Default for FontLimits {
+    fn default() -> Self {
+        Self {
+            max_files: 256,
+            max_bytes: 256 * 1024 * 1024,
+            max_faces: 1024,
+            max_directory_entries: 16_384,
+            max_directory_depth: 16,
+            max_cache_entries: 1024,
+            max_cache_bytes: 4 * 1024 * 1024,
+            max_selection_entries: 16_384,
+            max_selection_bytes: 4 * 1024 * 1024,
+            max_query_bytes: 64 * 1024,
+            max_system_files: 4096,
+            max_system_scan_bytes: 2 * 1024 * 1024 * 1024,
+            max_system_faces: 16_384,
+            max_system_cmap_bytes: 64 * 1024 * 1024,
+            max_system_cmap_table_bytes: 1024 * 1024,
+            max_system_cmap_subtables: 32,
+            max_metadata_bytes: 64 * 1024 * 1024,
+        }
+    }
+}
+
+/// The exact counter that exceeded its ceiling.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ResourceKind {
+    Files,
+    FontBytes,
+    FontFaces,
+    FontTables,
+    CollectionFaces,
+    DirectoryEntries,
+    DirectoryDepth,
+    SystemFiles,
+    SystemDirectoryEntries,
+    SystemDirectoryDepth,
+    SystemScanBytes,
+    SystemDiscoveryBytes,
+    SystemFaces,
+    SystemSnapshotFiles,
+    ResidentBytes,
+    SystemCmapBytes,
+    SystemCmapTableBytes,
+    SystemCmapSubtables,
+    SystemTableBytes,
+    MetadataBytes,
+    QueryBytes,
+    SelectionEntries,
+    SelectionBytes,
+}
+
+impl fmt::Display for ResourceKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl ResourceKind {
+    /// Stable identifier for this resource in diagnostics.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Files => "files",
+            Self::FontBytes => "font-bytes",
+            Self::FontFaces => "font-faces",
+            Self::FontTables => "font-tables",
+            Self::CollectionFaces => "font-collection-faces",
+            Self::DirectoryEntries => "directory-entries",
+            Self::DirectoryDepth => "directory-depth",
+            Self::SystemFiles => "system-files",
+            Self::SystemDirectoryEntries => "system-directory-entries",
+            Self::SystemDirectoryDepth => "system-directory-depth",
+            Self::SystemScanBytes => "system-scan-bytes",
+            Self::SystemDiscoveryBytes => "system-discovery-bytes",
+            Self::SystemFaces => "system-font-faces",
+            Self::SystemSnapshotFiles => "system-snapshot-files",
+            Self::ResidentBytes => "system-font-bytes",
+            Self::SystemCmapBytes => "system-cmap-bytes",
+            Self::SystemCmapTableBytes => "system-cmap-table-bytes",
+            Self::SystemCmapSubtables => "system-cmap-subtables",
+            Self::SystemTableBytes => "system-font-table-bytes",
+            Self::MetadataBytes => "font-metadata-bytes",
+            Self::QueryBytes => "font-query-bytes",
+            Self::SelectionEntries => "font-selections",
+            Self::SelectionBytes => "font-selection-bytes",
+        }
+    }
+}
+
+/// A structured limit failure. `actual` is the requested cumulative amount.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LimitExceeded {
+    pub resource: ResourceKind,
+    pub actual: usize,
+    pub limit: usize,
+}
+
+impl fmt::Display for LimitExceeded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{} limit exceeded ({} > {})",
+            self.resource, self.actual, self.limit
+        )
+    }
+}
+
+impl std::error::Error for LimitExceeded {}
+
+pub(crate) fn check_limit(
+    resource: ResourceKind,
+    actual: usize,
+    limit: usize,
+) -> Result<(), Error> {
+    if actual > limit {
+        Err(LimitExceeded {
+            resource,
+            actual,
+            limit,
+        }
+        .into())
+    } else {
+        Ok(())
+    }
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+#[derive(Clone, Copy)]
+pub(crate) struct FontByteBudget {
+    resource: ResourceKind,
+    used: usize,
+    maximum: usize,
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+impl FontByteBudget {
+    pub(crate) const fn new(resource: ResourceKind, used: usize, maximum: usize) -> Self {
+        Self {
+            resource,
+            used,
+            maximum,
+        }
+    }
+
+    pub(crate) fn remaining(self) -> usize {
+        self.maximum.saturating_sub(self.used)
+    }
+
+    pub(crate) fn check(self, bytes: u64) -> Result<(), Error> {
+        if bytes > self.remaining() as u64 {
+            return Err(LimitExceeded {
+                resource: self.resource,
+                actual: self
+                    .used
+                    .saturating_add(usize::try_from(bytes).unwrap_or(usize::MAX)),
+                limit: self.maximum,
+            }
+            .into());
+        }
+        Ok(())
+    }
+}
+
+pub(crate) fn checked_cmap_bytes(
+    table: &[u8],
+    control: &dyn Checkpoint,
+    stage: Stage,
+    used: usize,
+    limits: &FontLimits,
+) -> Result<usize, Error> {
+    control.check(stage)?;
+    check_limit(
+        ResourceKind::SystemCmapTableBytes,
+        table.len(),
+        limits.max_system_cmap_table_bytes,
+    )?;
+    if let Some(parsed) = ttf_parser::cmap::Table::parse(table) {
+        check_limit(
+            ResourceKind::SystemCmapSubtables,
+            usize::from(parsed.subtables.len()),
+            limits.max_system_cmap_subtables,
+        )?;
+    }
+    let actual = used.saturating_add(table.len());
+    check_limit(
+        ResourceKind::SystemCmapBytes,
+        actual,
+        limits.max_system_cmap_bytes,
+    )?;
+    Ok(actual)
+}

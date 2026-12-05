@@ -17,6 +17,7 @@ import tarfile
 import threading
 from pathlib import Path
 import tempfile
+import tomllib
 import unittest
 from unittest import mock
 
@@ -366,6 +367,100 @@ class CratesIoReceiptTests(unittest.TestCase):
                         repo_root=ROOT,
                         target_directory=ROOT / "target",
                     )
+
+    def test_fonttide_preflight_smokes_the_archive_before_freezing(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            prepared = self.prepared(Path(temporary), "fonttide")
+            events = mock.Mock()
+            events.exists.return_value = True
+            with (
+                mock.patch.object(release, "_prepare_crate", return_value=prepared),
+                mock.patch.object(release, "verify_package_archive", events.legal),
+                mock.patch.object(release, "_verify_fonttide_consumer", events.consumer, create=True),
+                mock.patch.object(release, "independent_version_exists", events.exists),
+                mock.patch.object(renderer_fork_consumer, "verify") as fork,
+            ):
+                exists, _ = release.preflight_independent_crate(
+                    ROOT, package_metadata("fonttide"), package_name="fonttide", expected_version="1.0.0",
+                    stage_candidate=events.freeze,
+                )
+            self.assertTrue(exists)
+            self.assertEqual([call[0] for call in events.mock_calls], ["legal", "consumer", "freeze", "exists"])
+            self.assertEqual(events.consumer.call_args.args, (prepared.artifact_path,))
+            fork.assert_not_called()
+
+    def test_fonttide_consumer_checks_registry_checksum_and_limits_child_environment(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            target = Path(temporary).resolve()
+            toolchain_environment = {
+                "PATH": os.defpath,
+                "HOME": str(target / "home"),
+                "CARGO_HOME": str(target / "cargo-home"),
+                "RUSTUP_HOME": str(target / "rustup-home"),
+                "USERPROFILE": str(target / "profile"),
+                "SYSTEMROOT": str(target / "windows"),
+                "TMPDIR": str(target),
+                "TMP": str(target),
+                "TEMP": str(target),
+            }
+            ambient = {
+                **toolchain_environment,
+                **dict.fromkeys((
+                    "GH_TOKEN", "GITHUB_TOKEN", "CARGO_REGISTRY_TOKEN", "CARGO_REGISTRIES_CRATES_IO_TOKEN",
+                    "CARGO_REGISTRIES_PRIVATE_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL",
+                    "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_RUNTIME_TOKEN", "GITHUB_ENV",
+                    "AWS_SECRET_ACCESS_KEY", "SSH_AUTH_SOCK", "RUSTC_WRAPPER", "HTTPS_PROXY", "CUSTOM_SECRET",
+                ), "ambient-value"),
+                "RUSTUP_TOOLCHAIN": "ambient-toolchain",
+                "CARGO_TARGET_DIR": str(target / "ambient-target"),
+            }
+            toolchain = tomllib.loads((ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"))
+            expected_environment = {
+                **toolchain_environment,
+                "RUSTUP_TOOLCHAIN": toolchain["toolchain"]["channel"],
+                "CARGO_TARGET_DIR": str(target),
+            }
+            for observed_checksum in (self.DIGEST, "f" * 64):
+                with self.subTest(observed_checksum=observed_checksum):
+                    commands = []
+
+                    def run(command, *, cwd, env, **_kwargs):
+                        commands.append(command)
+                        cwd = Path(cwd)
+                        self.assertFalse(cwd.is_relative_to(ROOT))
+                        self.assertEqual(env, expected_environment)
+                        manifest = tomllib.loads((cwd / "Cargo.toml").read_text(encoding="utf-8"))
+                        self.assertEqual(manifest["dependencies"], {
+                            "fonttide": {"version": "=1.0.0", "default-features": False},
+                        })
+                        self.assertIn("FontRegistry", (cwd / "src/main.rs").read_text(encoding="utf-8"))
+                        if command[1] == "generate-lockfile":
+                            (cwd / "Cargo.lock").write_text(
+                                'version = 4\n[[package]]\nname = "fonttide"\nversion = "1.0.0"\n'
+                                'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+                                f'checksum = "{observed_checksum}"\n', encoding="utf-8",
+                            )
+                        return subprocess.CompletedProcess(command, 0, "", "")
+
+                    with (
+                        mock.patch.dict(os.environ, ambient, clear=True),
+                        mock.patch.object(publish.subprocess, "run", side_effect=run),
+                    ):
+                        def smoke():
+                            release._verify_fonttide_consumer(
+                                None, version="1.0.0", digest=self.DIGEST, repo_root=ROOT, target_directory=target,
+                            )
+
+                        if observed_checksum == self.DIGEST:
+                            smoke()
+                            self.assertEqual(commands, [
+                                ["cargo", "generate-lockfile"], ["cargo", "run", "--locked", "--quiet"],
+                                ["cargo", "check", "--locked", "--quiet", "--features", "platform-query"],
+                            ])
+                        else:
+                            with self.assertRaisesRegex(release.CratesIoPublishError, "checksum"):
+                                smoke()
+                            self.assertEqual(commands, [["cargo", "generate-lockfile"]])
 
     def test_independent_preflight_stops_if_the_verified_archive_changes_during_dry_run(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:

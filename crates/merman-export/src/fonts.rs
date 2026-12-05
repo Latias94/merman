@@ -1,13 +1,11 @@
 //! Closed, bounded font acquisition and shared native text measurement.
 
 use super::font_selection::FontSelectionPolicy;
-use super::font_source::{
-    FontByteBudget, MAX_DIRECTORY_DEPTH, MAX_DIRECTORY_ENTRIES, MAX_FONT_BYTES, MAX_SYSTEM_FACES,
-    MAX_SYSTEM_FILES, MAX_SYSTEM_SCAN_BYTES, check_limit, source_error,
-};
+#[cfg(target_family = "wasm")]
+use super::font_source::source_error;
 pub use super::font_source::{NativeFontError, NativeFontErrorKind};
-#[cfg(not(target_family = "wasm"))]
-use super::font_source::{is_font_path, open_font_file, read_bounded_file};
+use super::font_source::{check_limit, checkpoint};
+use fonttide::{Catalog, CatalogBuilder, FontLimits, FontRegistry};
 use merman_model::{
     OperationControl, OperationLedgerError, OperationPhase, OperationResourceDomain,
     OperationResourceLimitExceeded, OperationResourceOverride, OperationResourceProvenance,
@@ -23,10 +21,8 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
-#[cfg(not(target_family = "wasm"))]
-use std::fs;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock, RwLock, Weak};
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock, RwLock};
 #[cfg(any(
     feature = "png",
     feature = "jpeg",
@@ -39,19 +35,13 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-#[cfg(all(
-    feature = "experimental-system-font-query",
-    not(target_family = "wasm")
-))]
-mod platform;
-#[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-mod registry;
+mod face;
 #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
 mod resolver;
-#[cfg(all(feature = "experimental-system-font-query", target_os = "macos"))]
-mod sfnt;
 #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
 mod system;
+#[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+use face::{fontdb_stretch, fontdb_style, stretch, style};
 
 /// Explicit sources are processed in order; directory contents use stable path order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -99,19 +89,19 @@ impl Default for NativeFontLimits {
     fn default() -> Self {
         Self {
             max_files: 256,
-            max_bytes: MAX_FONT_BYTES,
+            max_bytes: 256 * 1024 * 1024,
             max_faces: 1024,
-            max_directory_entries: MAX_DIRECTORY_ENTRIES,
-            max_directory_depth: MAX_DIRECTORY_DEPTH,
+            max_directory_entries: 16_384,
+            max_directory_depth: 16,
             max_label_bytes: 64 * 1024,
             max_measurements: 16_384,
             max_cache_entries: 1024,
             max_cache_bytes: 4 * 1024 * 1024,
             max_selection_entries: 16_384,
             max_selection_bytes: 4 * 1024 * 1024,
-            max_system_files: MAX_SYSTEM_FILES,
-            max_system_scan_bytes: MAX_SYSTEM_SCAN_BYTES,
-            max_system_faces: MAX_SYSTEM_FACES,
+            max_system_files: 4096,
+            max_system_scan_bytes: 2 * 1024 * 1024 * 1024,
+            max_system_faces: 16_384,
             max_system_cmap_bytes: 64 * 1024 * 1024,
             max_system_cmap_table_bytes: 1024 * 1024,
         }
@@ -188,49 +178,50 @@ impl NativeFontOptions {
         if self.system_fonts {
             return Err(NativeFontError::SystemDiscoveryUnavailable);
         }
+        let admission = checkpoint(control, OperationPhase::Admission);
+        #[allow(unused_mut)]
+        let mut builder = catalog_builder(&self.limits);
         #[cfg(all(
             feature = "experimental-system-font-query",
             not(target_family = "wasm")
         ))]
-        let platform = (self.system_fonts && platform_requested)
-            .then(|| platform::PlatformCatalog::new(control).map(Arc::new))
-            .transpose()?;
+        let platform = self.system_fonts && platform_requested;
         #[cfg(not(all(
             feature = "experimental-system-font-query",
             not(target_family = "wasm")
         )))]
-        let _ = platform_requested;
-        let mut loader = FontLoader::new(self.limits, control.clone());
-        for source in self.sources {
-            #[cfg(not(target_family = "wasm"))]
-            match source {
-                FontSource::File(path) => loader.file(&path)?,
-                FontSource::Directory(path) => {
-                    loader.checkpoint()?;
-                    let root =
-                        fs::canonicalize(&path).map_err(|error| source_error(&path, error))?;
-                    loader.directory(&root, 0)?;
-                }
-            }
-            #[cfg(target_family = "wasm")]
-            match source {
-                FontSource::File(path) | FontSource::Directory(path) => {
-                    return Err(source_error(
-                        &path,
-                        "filesystem font acquisition is unavailable on WebAssembly; provide font bytes",
-                    ));
-                }
-            }
+        let platform = {
+            let _ = platform_requested;
+            false
+        };
+        #[cfg(all(
+            feature = "experimental-system-font-query",
+            not(target_family = "wasm")
+        ))]
+        if platform {
+            builder = builder.with_platform(fonttide::PlatformCatalog::open(&admission)?);
         }
-        loader.finish(
-            self.system_fonts,
-            control,
-            #[cfg(all(
-                feature = "experimental-system-font-query",
-                not(target_family = "wasm")
-            ))]
-            platform,
-        )
+        #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+        if self.system_fonts && !platform {
+            builder = builder.with_system_scanner(fonttide::SystemScanner::standard_roots());
+        }
+        #[cfg(not(all(feature = "system-fonts", not(target_family = "wasm"))))]
+        let _ = platform;
+        #[cfg(target_family = "wasm")]
+        if let Some(FontSource::File(path) | FontSource::Directory(path)) = self.sources.first() {
+            return Err(source_error(
+                path,
+                "filesystem font acquisition is unavailable on WebAssembly; provide font bytes",
+            ));
+        }
+        #[cfg(not(target_family = "wasm"))]
+        for source in self.sources {
+            builder.add_source(match source {
+                FontSource::File(path) => fonttide::FontSource::File(path),
+                FontSource::Directory(path) => fonttide::FontSource::Directory(path),
+            });
+        }
+        finish_catalog(builder.build(&admission)?, self.limits, control)
     }
 }
 
@@ -369,10 +360,13 @@ impl fmt::Debug for NativeFontContext {
 struct FontContextInner {
     database: Arc<usvg::fontdb::Database>,
     selection: Arc<FontSelectionPolicy>,
+    registry: FontRegistry,
     #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-    discovery: Option<resolver::DiscoveryProvider>,
+    selection_gate: Mutex<()>,
     #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-    sources: registry::FontSourceRegistry,
+    installations: Mutex<face::Installations>,
+    #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+    system_selection: Option<Arc<system::SystemSelection>>,
     default_family: String,
     language: Option<String>,
     identity: String,
@@ -433,33 +427,9 @@ impl NativeFontContext {
         limits: NativeFontLimits,
         control: &OperationControl,
     ) -> Result<Self, NativeFontError> {
-        control.terminal_checkpoint_at(OperationPhase::Admission)?;
-        let mut loader = FontLoader::new(limits, control.clone());
-        let mut fonts = fonts.into_iter();
-        loop {
-            loader.checkpoint()?;
-            let Some(bytes) = fonts.next() else {
-                break;
-            };
-            loader.begin_source()?;
-            let path = PathBuf::from(format!("<memory-font-{}>", loader.files));
-            let admitted = loader.admit_bytes(bytes, &path)?;
-            #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-            if let Some(bytes) = admitted {
-                loader.initial_sources.insert(path, bytes);
-            }
-            #[cfg(not(all(feature = "system-fonts", not(target_family = "wasm"))))]
-            let _ = admitted;
-        }
-        loader.finish(
-            false,
-            control,
-            #[cfg(all(
-                feature = "experimental-system-font-query",
-                not(target_family = "wasm")
-            ))]
-            None,
-        )
+        let catalog = catalog_builder(&limits)
+            .build_with_sources(fonts, &checkpoint(control, OperationPhase::Admission))?;
+        finish_catalog(catalog, limits, control)
     }
 
     /// Starts an independent operation scope with the selected glyph coverage policy.
@@ -483,15 +453,11 @@ impl NativeFontContext {
     }
 
     #[cfg(all(
-        test,
         feature = "experimental-system-font-query",
         not(target_family = "wasm")
     ))]
     pub(crate) fn uses_platform_discovery(&self) -> bool {
-        matches!(
-            self.0.discovery,
-            Some(resolver::DiscoveryProvider::Platform { .. })
-        )
+        self.0.registry.catalog().platform().is_some()
     }
 
     /// Names and indices within admitted font data selected by successful shaping probes.
@@ -517,13 +483,11 @@ impl NativeFontContext {
     }
 
     pub fn face_count(&self) -> usize {
-        #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-        if let Some(discovery) = &self.0.discovery {
-            return discovery
-                .catalog_face_count()
-                .unwrap_or_else(|| self.0.sources.admitted_faces());
+        if self.0.registry.catalog().scan_fingerprint().is_some() {
+            self.0.registry.catalog().face_count()
+        } else {
+            self.0.registry.admitted_face_count()
         }
-        self.0.database.faces().count()
     }
 
     /// Installs this context into the Merman SVG parser.
@@ -540,7 +504,7 @@ impl NativeFontContext {
         options.fontdb = Arc::clone(&self.0.database);
         options.font_family.clone_from(&self.0.default_family);
         #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-        if self.0.discovery.is_some() {
+        if self.uses_system_fonts() {
             resolver::install_resolver(options, self.clone(), control.clone(), None);
             return;
         }
@@ -568,7 +532,7 @@ impl NativeFontContext {
         options.fontdb = Arc::clone(&self.0.database);
         options.font_family.clone_from(&self.0.default_family);
         #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-        if self.0.discovery.is_some() {
+        if self.uses_system_fonts() {
             resolver::install_resolver(
                 options,
                 self.clone(),
@@ -610,14 +574,13 @@ impl NativeFontContext {
         FontContextInner {
             database: Arc::clone(&self.0.database),
             selection: Arc::clone(&self.0.selection),
+            registry: self.0.registry.for_operation(),
             #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-            discovery: self
-                .0
-                .discovery
-                .as_ref()
-                .map(resolver::DiscoveryProvider::for_operation),
+            selection_gate: Mutex::new(()),
             #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-            sources: self.0.sources.for_operation(),
+            installations: Mutex::default(),
+            #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+            system_selection: self.0.system_selection.clone(),
             default_family: self.0.default_family.clone(),
             language: self.0.language.clone(),
             identity: self.0.identity.clone(),
@@ -639,24 +602,35 @@ impl NativeFontContext {
     /// not poison the source context. Existing fatal font errors are replayed before forking.
     pub fn for_export(&self, control: &OperationControl) -> Result<Self, NativeFontError> {
         control.terminal_checkpoint_at(OperationPhase::Export)?;
-        let check_source = || {
-            if let Some(error) = self.0.fatal.get() {
-                return Err(Self::replay_failure(control, true, error));
-            }
-            control.terminal_checkpoint_at(OperationPhase::Export)?;
-            Ok(())
-        };
         #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-        let sources = self.0.sources.for_export(check_source)?;
-        #[cfg(not(all(feature = "system-fonts", not(target_family = "wasm"))))]
-        check_source()?;
+        let _selection = self.lock_selection()?;
+        let check_source = fonttide::CheckpointFn::new(|_| {
+            if let Some(error) = self.0.fatal.get() {
+                return Err(fonttide::Abort::Host(Box::new(Self::replay_failure(
+                    control, true, error,
+                ))));
+            }
+            control
+                .terminal_checkpoint_at(OperationPhase::Export)
+                .map_err(|error| fonttide::Abort::Host(Box::new(error)))
+        });
+        let registry = self.0.registry.fork_snapshot_with(&check_source)?;
         let context = Self(Arc::new(FontContextInner {
             database: Arc::clone(&self.0.database),
             selection: Arc::clone(&self.0.selection),
+            registry,
             #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-            discovery: self.0.discovery.clone(),
+            selection_gate: Mutex::new(()),
             #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-            sources,
+            installations: Mutex::new(
+                self.0
+                    .installations
+                    .lock()
+                    .map_err(|_| face::poisoned())?
+                    .clone(),
+            ),
+            #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+            system_selection: self.0.system_selection.clone(),
             default_family: self.0.default_family.clone(),
             language: self.0.language.clone(),
             identity: self.0.identity.clone(),
@@ -670,23 +644,30 @@ impl NativeFontContext {
         Ok(context)
     }
 
+    #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+    fn lock_selection(&self) -> Result<std::sync::MutexGuard<'_, ()>, NativeFontError> {
+        self.0.selection_gate.lock().map_err(|_| {
+            NativeFontError::Measurement("font selection state is poisoned".to_owned())
+        })
+    }
+
     /// Whether the explicitly authorized font set includes host-system discovery.
     pub fn uses_system_fonts(&self) -> bool {
-        #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-        {
-            self.0.discovery.is_some()
+        #[cfg(all(
+            feature = "experimental-system-font-query",
+            not(target_family = "wasm")
+        ))]
+        if self.uses_platform_discovery() {
+            return true;
         }
-        #[cfg(not(all(feature = "system-fonts", not(target_family = "wasm"))))]
-        {
-            false
-        }
+        self.0.registry.catalog().scan_fingerprint().is_some()
     }
 
     /// Font bytes retained by the context, excluding temporary discovery buffers.
     pub fn resident_font_bytes(&self) -> usize {
         #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
         {
-            self.0.sources.resident_bytes()
+            self.0.registry.resident_font_bytes()
         }
         #[cfg(not(all(feature = "system-fonts", not(target_family = "wasm"))))]
         {
@@ -762,338 +743,126 @@ fn native_export_font_resolver(
     }
 }
 
-struct FontLoader {
-    database: usvg::fontdb::Database,
-    selection: FontSelectionPolicy,
+fn catalog_builder(limits: &NativeFontLimits) -> CatalogBuilder {
+    let mut builder = Catalog::builder()
+        .with_primary_names()
+        .with_explicit_cmap_preflight(false)
+        .with_limits(FontLimits {
+            max_files: limits.max_files,
+            max_bytes: limits.max_bytes,
+            max_faces: limits.max_faces,
+            max_directory_entries: limits.max_directory_entries,
+            max_directory_depth: limits.max_directory_depth,
+            max_cache_entries: limits.max_cache_entries,
+            max_cache_bytes: limits.max_cache_bytes,
+            max_selection_entries: limits.max_selection_entries,
+            max_selection_bytes: limits.max_selection_bytes,
+            max_system_files: limits.max_system_files,
+            max_system_scan_bytes: limits.max_system_scan_bytes,
+            max_system_faces: limits.max_system_faces,
+            max_system_cmap_bytes: limits.max_system_cmap_bytes,
+            max_system_cmap_table_bytes: limits.max_system_cmap_table_bytes,
+            // Merman applies its own label and selection limits.
+            max_query_bytes: usize::MAX,
+            max_metadata_bytes: usize::MAX,
+            ..FontLimits::default()
+        });
+    if cfg!(all(feature = "system-fonts", not(target_family = "wasm"))) {
+        builder = builder.with_retained_memory_sources();
+    }
+    builder
+}
+
+fn finish_catalog(
+    catalog: Catalog,
     limits: NativeFontLimits,
-    control: OperationControl,
-    files: usize,
+    control: &OperationControl,
+) -> Result<NativeFontContext, NativeFontError> {
+    let admission = checkpoint(control, OperationPhase::Admission);
+    let mut database = Arc::new(usvg::fontdb::Database::new());
+    let mut selection = FontSelectionPolicy::default();
+    let mut hash = Sha256::new();
+    face::install_initial(
+        catalog.initial_faces(),
+        Arc::make_mut(&mut database),
+        &mut selection,
+        &admission,
+    )?;
+    for font in catalog.initial_faces() {
+        hash.update(font.content_digest());
+        hash.update(font.face_index().to_be_bytes());
+    }
+    selection.configure_generics(Arc::make_mut(&mut database));
+    let default_family = database
+        .faces()
+        .next()
+        .map(|_| selection.default_family(&database).unwrap_or_default());
     #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-    initial_sources: BTreeMap<PathBuf, Arc<Vec<u8>>>,
+    let system_selection = catalog
+        .scan_fingerprint()
+        .map(|_| system::SystemSelection::new(&catalog, &database));
     #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-    source_aliases: BTreeMap<PathBuf, PathBuf>,
-    bytes: usize,
-    #[cfg(not(target_family = "wasm"))]
-    entries: usize,
-    // Sources own their bytes. A digest also remembers duplicates with no surviving face.
-    data_by_digest: BTreeMap<Vec<u8>, Weak<Vec<u8>>>,
-    descriptors: BTreeSet<String>,
-    hash: Sha256,
-}
-
-impl FontLoader {
-    fn finish(
-        self,
-        system_fonts: bool,
-        control: &OperationControl,
-        #[cfg(all(
-            feature = "experimental-system-font-query",
-            not(target_family = "wasm")
-        ))]
-        platform: Option<Arc<platform::PlatformCatalog>>,
-    ) -> Result<NativeFontContext, NativeFontError> {
-        let mut loader = self;
-        #[cfg(not(all(feature = "system-fonts", not(target_family = "wasm"))))]
-        let _ = system_fonts;
-        #[cfg(all(
-            feature = "experimental-system-font-query",
-            not(target_family = "wasm")
-        ))]
-        let platform_requested = platform.is_some();
-        #[cfg(all(
-            feature = "system-fonts",
-            not(target_family = "wasm"),
-            not(feature = "experimental-system-font-query")
-        ))]
-        let platform_requested = false;
-        loader.selection.configure_generics(&mut loader.database);
-        #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-        let system = if system_fonts && !platform_requested {
-            Some(system::SystemCatalog::discover(&loader, control)?)
-        } else {
-            None
-        };
-        #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-        let metadata = system
-            .as_ref()
-            .map_or(&loader.database, |catalog| catalog.database.as_ref());
-        #[cfg(not(all(feature = "system-fonts", not(target_family = "wasm"))))]
-        let metadata = &loader.database;
-        #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-        let selection = system
-            .as_ref()
-            .map_or(&loader.selection, |catalog| &catalog.selection);
-        #[cfg(not(all(feature = "system-fonts", not(target_family = "wasm"))))]
-        let selection = &loader.selection;
-        // A symbol-only context remains usable through an explicit family name.
-        let default_family = metadata
-            .faces()
-            .next()
-            .map(|_| selection.default_family(metadata).unwrap_or_default());
-        #[cfg(all(
-            feature = "experimental-system-font-query",
-            not(target_family = "wasm")
-        ))]
-        let default_family = match (default_family, platform.as_ref()) {
-            (None, Some(catalog)) => {
-                let family = catalog
-                    .default_family(control)?
-                    .ok_or(NativeFontError::EmptyFontSet)?;
-                loader.hash.update(b"platform-default-family\0");
-                loader.hash.update(family.as_bytes());
-                // usvg passes an empty default as a Named("") request. Let the platform
-                // resolver apply the generic-family policy for that implicit request.
-                Some(String::new())
-            }
-            (name, _) => name,
-        };
-        let default_family = default_family.ok_or(NativeFontError::EmptyFontSet)?;
-        loader
-            .hash
-            .update(b"merman-native-text-v3/usvg-0.47/resolver-v3");
-        #[cfg(all(
-            feature = "experimental-system-font-query",
-            not(target_family = "wasm")
-        ))]
-        if platform.is_some() {
-            loader.hash.update(b"\0platform-query/native/v7");
+    let default_family = if let Some(system) = &system_selection {
+        (catalog.face_count() != 0).then(|| system.default_family(&catalog).unwrap_or_default())
+    } else {
+        default_family
+    };
+    #[cfg(all(
+        feature = "experimental-system-font-query",
+        not(target_family = "wasm")
+    ))]
+    let default_family = match (default_family, catalog.platform()) {
+        (None, Some(platform)) => {
+            let family = platform
+                .default_family(&admission)?
+                .ok_or(NativeFontError::EmptyFontSet)?;
+            hash.update(b"platform-default-family\0");
+            hash.update(family.as_bytes());
+            // An empty default arrives as Named("") and uses implicit platform matching.
+            Some(String::new())
         }
-        #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-        if let Some(catalog) = &system {
-            loader.hash.update(&catalog.identity);
-        }
-        let identity = loader
-            .hash
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect::<String>();
-        control.terminal_checkpoint_at(OperationPhase::Admission)?;
-        #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-        let discovery =
-            system.map(|catalog| resolver::DiscoveryProvider::Bounded(Arc::new(catalog)));
-        let database = Arc::new(loader.database);
-        #[cfg(all(
-            feature = "experimental-system-font-query",
-            not(target_family = "wasm")
-        ))]
-        let discovery = platform
-            .map(|catalog| resolver::DiscoveryProvider::Platform {
-                catalog,
-                explicit: Arc::clone(&database),
-            })
-            .or(discovery);
-        #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-        let sources = registry::FontSourceRegistry::new(
-            loader.initial_sources,
-            loader.source_aliases,
-            loader.files,
-            database.faces().count(),
-        );
-        Ok(NativeFontContext(Arc::new(FontContextInner {
-            database,
-            selection: Arc::new(loader.selection),
-            #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-            discovery,
-            #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-            sources,
-            default_family,
-            language: None,
-            identity,
-            limits: loader.limits,
-            control: control.clone(),
-            strict_glyph_coverage: false,
-            state: RwLock::new(MeasurementState::default()),
-            fatal: OnceLock::new(),
-        })))
+        (name, _) => name,
+    };
+    let default_family = default_family.ok_or(NativeFontError::EmptyFontSet)?;
+    hash.update(b"merman-native-text-v3/usvg-0.47/resolver-v3");
+    #[cfg(all(
+        feature = "experimental-system-font-query",
+        not(target_family = "wasm")
+    ))]
+    if catalog.platform().is_some() {
+        hash.update(b"\0platform-query/native/v7");
     }
-
-    fn new(limits: NativeFontLimits, control: OperationControl) -> Self {
-        Self {
-            database: usvg::fontdb::Database::new(),
-            selection: FontSelectionPolicy::default(),
-            limits,
-            control,
-            files: 0,
-            #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-            initial_sources: BTreeMap::new(),
-            #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-            source_aliases: BTreeMap::new(),
-            bytes: 0,
-            #[cfg(not(target_family = "wasm"))]
-            entries: 0,
-            data_by_digest: BTreeMap::new(),
-            descriptors: BTreeSet::new(),
-            hash: Sha256::new(),
-        }
+    if let Some(digest) = catalog.scan_fingerprint() {
+        hash.update(digest);
     }
-
-    fn checkpoint(&self) -> Result<(), NativeFontError> {
-        self.control
-            .terminal_checkpoint_at(OperationPhase::Admission)?;
-        Ok(())
-    }
-
-    fn begin_source(&mut self) -> Result<(), NativeFontError> {
-        self.checkpoint()?;
-        self.files = self.files.saturating_add(1);
-        check_limit("files", self.files, self.limits.max_files)
-    }
-
-    #[cfg(not(target_family = "wasm"))]
-    fn directory(&mut self, path: &Path, depth: usize) -> Result<(), NativeFontError> {
-        self.checkpoint()?;
-        check_limit("directory-depth", depth, self.limits.max_directory_depth)?;
-        let metadata = fs::symlink_metadata(path).map_err(|e| source_error(path, e))?;
-        if metadata.is_symlink() || !metadata.is_dir() {
-            return Err(source_error(path, "expected a directory, not a symlink"));
-        }
-        let mut entries = Vec::new();
-        for entry in fs::read_dir(path).map_err(|e| source_error(path, e))? {
-            self.checkpoint()?;
-            self.entries = self.entries.saturating_add(1);
-            check_limit(
-                "directory-entries",
-                self.entries,
-                self.limits.max_directory_entries,
-            )?;
-            entries.push(entry.map_err(|e| source_error(path, e))?);
-        }
-        entries.sort_by_key(|entry| entry.file_name());
-        for entry in entries {
-            self.checkpoint()?;
-            let child = entry.path();
-            let kind = entry.file_type().map_err(|e| source_error(&child, e))?;
-            // Never follow discovered symlinks, including cycles outside the supplied root.
-            if kind.is_symlink() {
-                continue;
-            }
-            if kind.is_dir() {
-                self.directory(&child, depth.saturating_add(1))?;
-            } else if kind.is_file() && is_font_path(&child) {
-                self.file(&child)?;
-            }
-        }
-        Ok(())
-    }
-
-    #[cfg(not(target_family = "wasm"))]
-    fn file(&mut self, path: &Path) -> Result<(), NativeFontError> {
-        self.checkpoint()?;
-        let metadata = fs::symlink_metadata(path).map_err(|e| source_error(path, e))?;
-        if metadata.is_symlink() || !metadata.is_file() {
-            return Err(source_error(path, "expected a regular file, not a symlink"));
-        }
-        self.begin_source()?;
-        let budget = FontByteBudget::new("font-bytes", self.bytes, self.limits.max_bytes);
-        let (mut file, length) = open_font_file(path)?;
-        let mut bytes = Vec::new();
-        read_bounded_file(
-            path,
-            &mut file,
-            length,
-            budget,
-            &self.control,
-            OperationPhase::Admission,
-            &mut bytes,
-        )?;
-        let admitted = self.admit_bytes(bytes, path)?;
-        #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-        if let Some(bytes) = admitted {
-            let key = fs::canonicalize(path).map_err(|error| source_error(path, error))?;
-            if self
-                .source_aliases
-                .get(path)
-                .is_some_and(|first| first != &key)
-                || self
-                    .initial_sources
-                    .get(&key)
-                    .is_some_and(|first| !Arc::ptr_eq(first, &bytes))
-            {
-                return Err(source_error(
-                    path,
-                    "explicit font changed between reads; retry the operation",
-                ));
-            }
-            self.source_aliases.insert(path.to_owned(), key.clone());
-            self.initial_sources.insert(key, bytes);
-        }
-        #[cfg(not(feature = "system-fonts"))]
-        let _ = admitted;
-        Ok(())
-    }
-
-    fn admit_bytes(
-        &mut self,
-        bytes: Vec<u8>,
-        path: &Path,
-    ) -> Result<Option<Arc<Vec<u8>>>, NativeFontError> {
-        self.checkpoint()?;
-        FontByteBudget::new("font-bytes", self.bytes, self.limits.max_bytes)
-            .check(bytes.len() as u64)?;
-        self.bytes += bytes.len();
-        let digest = Sha256::digest(&bytes).to_vec();
-        self.checkpoint()?;
-        if let Some(previous) = self.data_by_digest.get(&digest) {
-            return Ok(previous.upgrade());
-        }
-        // Check collection cardinality before fontdb allocates or parses all its faces.
-        let faces = rustybuzz::ttf_parser::fonts_in_collection(&bytes).unwrap_or(1) as usize;
-        check_limit(
-            "font-faces",
-            self.database.faces().count().saturating_add(faces),
-            self.limits.max_faces,
-        )?;
-        if bytes.starts_with(b"wOFF") || bytes.starts_with(b"wOF2") {
-            return Err(source_error(
-                path,
-                "WOFF/WOFF2 web font detected. Supply a TTF or OTF version of the same font for native rendering.",
-            ));
-        }
-        // fontdb admits metadata-only faces; shaping also requires valid metrics tables.
-        for index in 0..faces {
-            self.checkpoint()?;
-            rustybuzz::ttf_parser::Face::parse(&bytes, index as u32).map_err(|error| {
-                source_error(path, format!("invalid OpenType face {index}: {error:?}"))
-            })?;
-        }
-        let mut candidate = usvg::fontdb::Database::new();
-        let bytes = Arc::new(bytes);
-        candidate.load_font_source(usvg::fontdb::Source::Binary(bytes.clone()));
-        self.checkpoint()?;
-        if candidate.faces().next().is_none() {
-            return Err(source_error(path, "no usable OpenType font faces"));
-        }
-        for face in candidate.faces() {
-            self.checkpoint()?;
-            // Earlier explicitly supplied faces win equal family/style descriptors.
-            if self.descriptors.insert(face_descriptor(face)) {
-                self.hash.update(&digest);
-                self.hash.update(face.index.to_be_bytes());
-                let id = self.database.push_face_info(face.clone());
-                self.selection.admit(id, &candidate, face.id);
-            }
-        }
-        self.data_by_digest.insert(digest, Arc::downgrade(&bytes));
-        Ok(Some(bytes))
-    }
-}
-
-fn face_descriptor(face: &usvg::fontdb::FaceInfo) -> String {
-    let mut families: Vec<_> = face
-        .families
+    let identity = hash
+        .finalize()
         .iter()
-        .map(|(name, _)| name.to_lowercase())
+        .map(|byte| format!("{byte:02x}"))
         .collect();
-    families.sort();
-    families.dedup();
-    format!(
-        "{families:?}/{:?}/{:?}/{}",
-        face.style, face.stretch, face.weight.0
-    )
+    control.terminal_checkpoint_at(OperationPhase::Admission)?;
+    Ok(NativeFontContext(Arc::new(FontContextInner {
+        database,
+        selection: Arc::new(selection),
+        registry: FontRegistry::new(catalog),
+        #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+        selection_gate: Mutex::new(()),
+        #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+        installations: Mutex::default(),
+        #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
+        system_selection: system_selection.map(Arc::new),
+        default_family,
+        language: None,
+        identity,
+        limits,
+        control: control.clone(),
+        strict_glyph_coverage: false,
+        state: RwLock::new(MeasurementState::default()),
+        fatal: OnceLock::new(),
+    })))
 }
 
-#[cfg(any(not(all(feature = "system-fonts", not(target_family = "wasm"))), test))]
+#[cfg(not(all(feature = "system-fonts", not(target_family = "wasm"))))]
 fn binary_bytes(database: &usvg::fontdb::Database) -> usize {
     let mut sources = BTreeSet::new();
     database

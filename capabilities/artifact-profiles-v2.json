@@ -673,6 +673,84 @@
       }
     },
     {
+      "id": "rust-fonttide-core",
+      "description": "Bounded in-memory OpenType font catalog and registry.",
+      "semantic_target": "native",
+      "cargo": {
+        "package": "fonttide",
+        "manifest": "crates/fonttide/Cargo.toml",
+        "profile": "release",
+        "default_features": false,
+        "features": [],
+        "target": {
+          "name": "fonttide",
+          "kinds": ["lib"],
+          "crate_types": ["lib"],
+          "required_features": []
+        },
+        "build_target": { "kind": "host" }
+      },
+      "expected": {
+        "diagram_families": [],
+        "capabilities": [],
+        "runtime_ids": [],
+        "outputs": []
+      }
+    },
+    {
+      "id": "rust-fonttide-platform-query",
+      "description": "On-demand font queries through Core Text, DirectWrite, or Fontconfig with cluster candidate checks.",
+      "semantic_target": "native",
+      "cargo": {
+        "package": "fonttide",
+        "manifest": "crates/fonttide/Cargo.toml",
+        "profile": "release",
+        "default_features": false,
+        "features": ["platform-query"],
+        "target": {
+          "name": "fonttide",
+          "kinds": ["lib"],
+          "crate_types": ["lib"],
+          "required_features": []
+        },
+        "build_target": {
+          "kind": "target-set",
+          "triples": ["aarch64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-freebsd", "x86_64-unknown-linux-gnu"]
+        }
+      },
+      "expected": {
+        "diagram_families": [],
+        "capabilities": [],
+        "runtime_ids": [],
+        "outputs": []
+      }
+    },
+    {
+      "id": "rust-fonttide-system-scan",
+      "description": "Bounded file and directory discovery with metadata and scalar coverage indexing.",
+      "semantic_target": "native",
+      "cargo": {
+        "package": "fonttide",
+        "manifest": "crates/fonttide/Cargo.toml",
+        "profile": "release",
+        "default_features": false,
+        "features": ["system-scan"],
+        "target": {
+          "name": "fonttide",
+          "kinds": ["lib"],
+          "crate_types": ["lib"],
+          "required_features": []
+        },
+        "build_target": { "kind": "host" }
+      },
+      "expected": {
+        "diagram_families": [],
+        "capabilities": [],
+        "runtime_ids": [],
+        "outputs": []
+      }
+    },
+    {
       "id": "rust-lean-flowchart-compact-svg",
       "description": "Direct Compact SVG Flowchart output using flat Shoal layout and lean source preparation.",
       "semantic_target": "native",

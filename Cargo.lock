@@ -1234,6 +1234,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "fonttide"
+version = "0.1.0"
+dependencies = [
+ "harfrust",
+ "libloading 0.8.9",
+ "objc2-core-foundation",
+ "objc2-core-text",
+ "read-fonts 0.46.0",
+ "sha2",
+ "ttf-parser",
+ "unicase",
+ "unicode-bidi-mirroring",
+ "unicode-general-category",
+ "unicode-normalization",
+ "windows",
+ "windows-core",
+ "write-fonts",
+]
+
+[[package]]
 name = "form_urlencoded"
 version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2579,20 +2599,16 @@ dependencies = [
  "base64 0.23.1",
  "cssparser",
  "data-url",
- "harfrust",
+ "fonttide",
  "image",
- "libloading 0.8.9",
  "merman-krilla",
  "merman-krilla-svg",
  "merman-model",
  "merman-render",
  "merman-resvg",
  "merman-usvg",
- "objc2-core-foundation",
- "objc2-core-text",
  "png",
  "quick-xml",
- "read-fonts 0.46.0",
  "rustybuzz",
  "sha2",
  "svgtypes 0.16.2",
@@ -2601,12 +2617,6 @@ dependencies = [
  "tiny-skia",
  "ttf-parser",
  "unicase",
- "unicode-bidi-mirroring",
- "unicode-general-category",
- "unicode-normalization",
- "windows",
- "windows-core",
- "write-fonts",
 ]
 
 [[package]]

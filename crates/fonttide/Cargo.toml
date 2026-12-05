@@ -1,0 +1,61 @@
+[package]
+name = "fonttide"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = true
+description = "Bounded, cancellable font discovery and on-demand OpenType font snapshots."
+documentation = "https://docs.rs/fonttide"
+readme = "README.md"
+keywords = ["font", "opentype", "fontconfig", "coretext", "directwrite"]
+categories = ["graphics", "text-processing"]
+
+[package.metadata.merman]
+artifact-profile-required = true
+
+[features]
+default = ["system-scan"]
+fs = []
+system-scan = ["fs"]
+cluster-fallback = [
+    "dep:harfrust",
+    "dep:read-fonts",
+    "dep:unicode-bidi-mirroring",
+    "dep:unicode-general-category",
+    "dep:unicode-normalization",
+]
+platform-query = [
+    "fs",
+    "cluster-fallback",
+    "dep:libloading",
+    "dep:objc2-core-foundation",
+    "dep:objc2-core-text",
+    "dep:windows",
+    "dep:windows-core",
+    "dep:write-fonts",
+]
+
+[dependencies]
+sha2.workspace = true
+ttf-parser.workspace = true
+unicase.workspace = true
+harfrust = { version = "0.15.0", optional = true }
+read-fonts = { version = "0.46.0", default-features = false, optional = true }
+unicode-bidi-mirroring = { version = "0.4.0", optional = true }
+unicode-general-category = { workspace = true, optional = true }
+unicode-normalization = { workspace = true, optional = true }
+
+[target.'cfg(all(not(target_family = "wasm"), any(target_os = "linux", target_os = "freebsd")))'.dependencies]
+libloading = { version = "0.8.9", optional = true }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", optional = true, features = ["Win32_Graphics_DirectWrite"] }
+windows-core = { version = "0.62.2", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = { version = "0.3.2", optional = true, default-features = false, features = ["CFBase", "CFArray", "CFString", "CFCharacterSet", "CFData", "CFURL"] }
+objc2-core-text = { version = "0.3.2", optional = true, default-features = false, features = ["CTFont", "CTFontCollection", "CTFontDescriptor", "CTFontTraits"] }
+write-fonts = { version = "0.48.1", optional = true, default-features = false }

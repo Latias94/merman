@@ -52,7 +52,7 @@ Workflow definitions are in [`.github/workflows`](../../.github/workflows). The 
 | `release-sdk-publish.yml` | Manual | Attaches frozen, tag-matched SDK archives to the existing workspace Release |
 | `release.yml` | `v*` tag push or manual recovery | Creates the primary GitHub Release with CLI and standalone LSP assets |
 | `release-crates.yml` | `v*` tag push or manual dispatch | Workspace-coupled crates on crates.io |
-| `release-independent-crate.yml` | Manual | One exact renderer fork or `roughr-merman` version on crates.io |
+| `release-independent-crate.yml` | Manual | One exact `fonttide`, `roughr-merman`, or renderer fork version on crates.io |
 | `release-yank-crates.yml` | Manual incident operation | Yanks selected workspace-coupled versions on crates.io |
 | `release-tree-sitter-mermaid.yml` | Manual, publication from `tree-sitter-mermaid-v<version>` | `publish=true` for crates.io and npm. Add `publish_github_release=true` for standalone source/WASM assets. |
 | `release-apple.yml` | Manual | Actions candidates by default. `publish=true` attaches seven assets to the workspace Release. |
@@ -74,7 +74,7 @@ use independent versions and record the bundled workspace runtime in provenance.
 
 | Surface | Setup |
 | --- | --- |
-| crates.io | Register each crate's Trusted Publisher for `Latias94/merman`, environment `crates.io`, and its workflow filename. `release-crates.yml` owns coupled crates, including `merman-unicode-linebreak`. `release-independent-crate.yml` owns the four renderer forks and `roughr-merman`. `release-tree-sitter-mermaid.yml` owns the grammar crate. |
+| crates.io | Register each crate's Trusted Publisher for `Latias94/merman`, environment `crates.io`, and its workflow filename. `release-crates.yml` owns coupled crates, including `merman-unicode-linebreak`. `release-independent-crate.yml` owns `fonttide`, `roughr-merman`, and the four renderer forks. `release-tree-sitter-mermaid.yml` owns the grammar crate. |
 | crates.io incident yank | Dedicated `CARGO_REGISTRY_YANK_TOKEN` secret with yank permission in `crates.io`. Authorize the incident separately and dispatch with `release_tag`, comma-separated `packages`, and `reason`. |
 | npm | Register every admitted `@mermanjs/*` package for `Latias94/merman`, environment `npm`, and its owner (`release-web.yml`, `release-node.yml`, or `release-tree-sitter-mermaid.yml`). Grant direct `npm publish` permission. |
 | PyPI | Existing `merman` project, Trusted Publisher `Latias94/merman`, `release-python.yml`, environment `pypi`. Use a Pending Publisher before the first trusted upload of a new project name. |
@@ -226,6 +226,19 @@ can replace a pending dispatch. For `roughr-merman` 0.12.x, run `cargo-semver-ch
 latest published compatible baseline. The forward-looking compatibility floor is `0.12.3`.
 Publish the exact `tree-sitter-mermaid` Cargo prerequisite for `merman-lsp` through the
 [separate grammar owner](TREE_SITTER_MERMAID.md#publication-and-retry).
+
+### Fonttide
+
+Publish `fonttide 0.1.0` before freezing the `merman-export 0.12.1` release candidate. For the
+first upload, follow the frozen-candidate maintainer-token procedure above with `--package fonttide`
+and `--version 0.1.0`. Both `preflight-independent` and `registry-independent --observe-only`
+select the Fonttide consumer automatically. It runs the core API with defaults disabled and
+checks `platform-query` from an isolated Cargo project. The registry consumer verifies the exact
+version and checksum in its lockfile after the API and sparse index agree.
+
+After bootstrap, register the crate's Trusted Publisher for `release-independent-crate.yml` in
+the `crates.io` environment. Later dispatches use the exact `package` and `version` in Fonttide's
+own concurrency group and qualify compatibility against a published baseline.
 
 ### Independent Crate Publication And Recovery
 

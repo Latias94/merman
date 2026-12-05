@@ -150,8 +150,10 @@ _RENDER_CRATE = {
     "lanes": frozenset({"shoal_stress"}),
     "fuzz_groups": frozenset({"ffi", "render", "svg"}),
 }
+_FONT_CONTRACT_LANES = frozenset({"feature_matrix", "host_matrix"})
 
 _CRATE_SPECS: tuple[_CrateSpec, ...] = (
+    _CrateSpec("crates/fonttide/", _CORE_OWNERS | {"cli"}, lanes=_FONT_CONTRACT_LANES),
     _CrateSpec("crates/merman-android-jni/", frozenset({"core", "hygiene", "platform"})),
     _CrateSpec(
         "crates/merman-ascii-test-contracts/",
@@ -344,6 +346,7 @@ _CRATE_SPECS: tuple[_CrateSpec, ...] = (
 )
 
 _CRATE_EXACT_OWNER_RULES: dict[str, tuple[frozenset[str], frozenset[str]]] = {
+    "crates/fonttide/Cargo.toml": (_CORE_OWNERS | {"security"}, _FONT_CONTRACT_LANES),
     "crates/merman/Cargo.toml": (
         frozenset({"core", "fuzz", "hygiene", "performance"}),
         frozenset({"feature_matrix", "host_matrix", "shoal_stress", "theme_contracts"}),

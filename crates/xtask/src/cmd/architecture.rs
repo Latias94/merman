@@ -318,6 +318,17 @@ fn check_workspace_dag_and_metadata(packages: &[MetadataPackage], violations: &m
             }
         }
     }
+    if let Some(fonttide) = packages.iter().find(|package| package.name == "fonttide") {
+        for dependency in &fonttide.dependencies {
+            if ws_names.contains(dependency.name.as_str()) {
+                let kind = dependency.kind.as_deref().unwrap_or("normal");
+                violations.push(format!(
+                    "independent crate `fonttide` must not have a {kind} dependency on workspace crate `{}`",
+                    dependency.name
+                ));
+            }
+        }
+    }
     if let Some(deps) = normal_deps.get("merman-markup") {
         for dep in deps.iter().copied().filter(|d| ws_names.contains(d)) {
             if dep != "merman-model" {
@@ -1007,6 +1018,21 @@ mod tests {
     #[test]
     fn real_workspace_passes_architecture_contracts() {
         verify_architecture(Vec::new()).expect("current workspace must satisfy architecture rules");
+    }
+
+    #[test]
+    fn fonttide_rejects_every_kind_of_workspace_dependency() {
+        for kind in [None, Some("dev"), Some("build")] {
+            let mut fonttide = pkg("fonttide", &["sha2", "dugong"]);
+            fonttide.dependencies[1].kind = kind.map(str::to_owned);
+            let mut violations = Vec::new();
+            check_workspace_dag_and_metadata(&[fonttide, pkg("dugong", &[])], &mut violations);
+            assert_eq!(violations.len(), 1);
+            assert!(violations[0].contains(&format!(
+                "{} dependency on workspace crate `dugong`",
+                kind.unwrap_or("normal")
+            )));
+        }
     }
 
     #[test]

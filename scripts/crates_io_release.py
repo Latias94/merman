@@ -14,7 +14,9 @@ from pathlib import Path
 import re
 import sys
 import tarfile
+import tempfile
 import time
+import tomllib
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -23,6 +25,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts import crates_io_archive, release_attempt_history, renderer_fork_consumer
 from scripts.crates_io_auth import trusted_publishing_token
+from scripts.release_registry_dependents import PackageSpec, toml_string, validate_candidate
 from scripts.release_version import parse_release_version
 from scripts.verify_crate_package_legal_materials import verify_package_archive
 from tools.publish import (
@@ -39,6 +42,7 @@ from tools.publish import (
 
 CRATES_IO_API = "https://crates.io/api/v1"
 CRATES_IO_INDEX = "https://index.crates.io"
+CRATES_IO_SOURCE = "registry+https://github.com/rust-lang/crates.io-index"
 REGISTRY_OBSERVATION_SECONDS = 300.0
 RECEIPT_SCHEMA = Path("distribution/crates-io/receipt-schema-v1.json")
 SHA256 = re.compile(r"[0-9a-f]{64}\Z")
@@ -984,6 +988,81 @@ def independent_version_exists(
     return True
 
 
+def _verify_fonttide_consumer(
+    archive: Path | None, *, version: str, digest: str, repo_root: Path, target_directory: Path,
+) -> None:
+    """Exercise the standalone API against a packaged or confirmed registry version."""
+    toolchain = tomllib.loads((repo_root / "rust-toolchain.toml").read_text(encoding="utf-8"))
+    # Build scripts and the smoke binary inherit Cargo's environment.
+    allowed_environment = (
+        "PATH", "HOME", "CARGO_HOME", "RUSTUP_HOME",
+        "USERPROFILE", "SYSTEMROOT",
+        "TMPDIR", "TMP", "TEMP",
+    )
+    environment = {
+        name: os.environ[name] for name in allowed_environment if name in os.environ
+    }
+    environment.update(
+        RUSTUP_TOOLCHAIN=toolchain["toolchain"]["channel"],
+        CARGO_TARGET_DIR=str(target_directory.resolve()),
+    )
+    label = archive.name if archive is not None else f"fonttide {version} from crates.io"
+    with tempfile.TemporaryDirectory(prefix="fonttide-consumer-") as temporary:
+        root = Path(temporary)
+        dependency = f'version = "={version}", default-features = false'
+        if archive is not None:
+            unpacked = root / "unpacked"
+            with tarfile.open(archive, "r:gz") as package:
+                package.extractall(unpacked, filter="data")
+            path = validate_candidate(unpacked / f"fonttide-{version}", PackageSpec("fonttide", version))
+            dependency += f", path = {toml_string(str(path))}"
+
+        consumer = root / "consumer"
+        (consumer / "src").mkdir(parents=True)
+        (consumer / "Cargo.toml").write_text(f'''\
+[workspace]
+[package]
+name = "fonttide-consumer"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+fonttide = {{ {dependency} }}
+
+[features]
+platform-query = ["fonttide/platform-query"]
+''', encoding="utf-8")
+        (consumer / "src/main.rs").write_text('''\
+use fonttide::{Catalog, FontQuery, FontRegistry, NoopCheckpoint};
+
+fn main() -> Result<(), fonttide::Error> {
+    let registry = FontRegistry::new(Catalog::builder().build(&NoopCheckpoint)?);
+    assert!(registry.resolve(&FontQuery::new(["Missing"]), &NoopCheckpoint)?.is_none());
+    assert_eq!(registry.fork_snapshot()?.resident_font_bytes(), 0);
+    Ok(())
+}
+''', encoding="utf-8")
+
+        def run(*args: str) -> None:
+            completed = run_command(["cargo", *args], cwd=consumer, env=environment, capture=True, quiet=True)
+            if completed.returncode:
+                detail = (completed.stderr or completed.stdout).strip()
+                raise CratesIoPublishError(f"fonttide consumer failed with {label}: {detail}")
+
+        run("generate-lockfile")
+        lock = tomllib.loads((consumer / "Cargo.lock").read_text(encoding="utf-8"))
+        selected = [package for package in lock["package"] if package["name"] == "fonttide"]
+        source, checksum = (CRATES_IO_SOURCE, digest) if archive is None else (None, None)
+        if len(selected) != 1 or (selected[0]["version"], selected[0].get("source"), selected[0].get("checksum")) != (
+            version, source, checksum,
+        ):
+            raise CratesIoPublishError(f"fonttide consumer resolved an unexpected version, source or checksum for {label}")
+        run("run", "--locked", "--quiet")
+        run("check", "--locked", "--quiet", "--features", "platform-query")
+    print(f"Verified standalone fonttide consumer with {label}")
+
+
 def preflight_independent_crate(
     repo_root: Path,
     metadata: dict,
@@ -1001,9 +1080,9 @@ def preflight_independent_crate(
     Existing registry versions are accepted only when the locally packaged
     archive has the exact registry checksum.  Missing versions must pass a
     credential-free publish dry-run.  The package is intentionally resolved
-    outside the coupled publish graph. Later renderer fork releases can also
-    compile the prepared archive with published siblings. Capture the candidate
-    bytes before observing the registry or running Cargo's dry-run.
+    outside the coupled publish graph. Fonttide runs an isolated consumer on
+    the prepared archive. Renderer forks can compile with published siblings.
+    Capture the candidate bytes before observing the registry or running Cargo's dry-run.
     """
     if verify_fork_consumer and package_name not in renderer_fork_consumer.FORK_REQUIREMENTS:
         raise CratesIoPublishError("the renderer fork consumer requires a renderer fork package")
@@ -1024,6 +1103,11 @@ def preflight_independent_crate(
     if verify_fork_consumer:
         renderer_fork_consumer.verify(
             prepared.artifact_path, candidate=package.name, version=package.version,
+            repo_root=repo_root, target_directory=target_directory,
+        )
+    if package.name == "fonttide":
+        _verify_fonttide_consumer(
+            prepared.artifact_path, version=package.version, digest=prepared.artifact_sha256,
             repo_root=repo_root, target_directory=target_directory,
         )
     if stage_candidate is not None:
@@ -1111,8 +1195,10 @@ def _independent_command(
     *, gh_env: dict[str, str] | None,
 ) -> None:
     name, version = args.package, args.version
-    if name != "roughr-merman" and name not in renderer_fork_consumer.FORK_REQUIREMENTS:
+    if name not in {"fonttide", "roughr-merman"} and name not in renderer_fork_consumer.FORK_REQUIREMENTS:
         raise CratesIoPublishError(f"unknown independent package: {name!r}")
+    if args.verify_fork_consumer and name not in renderer_fork_consumer.FORK_REQUIREMENTS:
+        raise CratesIoPublishError("the renderer fork consumer requires a renderer fork package")
     parse_release_version(version, allow_v_prefix=False)
 
     registry = {"registry_api": args.registry_api, "registry_index": args.registry_index}
@@ -1216,6 +1302,11 @@ def _independent_command(
         if args.verify_fork_consumer:
             renderer_fork_consumer.verify(
                 None, candidate=name, version=version, repo_root=repo_root,
+                target_directory=repo_root / os.environ.get("CARGO_TARGET_DIR", "target"),
+            )
+        if exists and name == "fonttide" and args.observe_only:
+            _verify_fonttide_consumer(
+                None, version=version, digest=digest, repo_root=repo_root,
                 target_directory=repo_root / os.environ.get("CARGO_TARGET_DIR", "target"),
             )
     elif args.command == "publish-independent":

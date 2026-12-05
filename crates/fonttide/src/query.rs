@@ -1,0 +1,351 @@
+//! Requests for ordered families and fallback for caller-segmented text.
+
+use crate::face::{FaceMetadata, FontStretch, FontStyle, FontWeight, InstanceKey, ResolvedFace};
+
+/// Generic family hints used for classified or native matching.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GenericFamily {
+    Serif,
+    SansSerif,
+    Monospace,
+    Cursive,
+    Fantasy,
+    SystemUi,
+}
+
+/// A literal family name or an explicit generic request.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum FamilyName {
+    Named(String),
+    Generic(GenericFamily),
+    /// A host UI request carrying the original spelling for native alias substitution.
+    SystemUiAlias(String),
+}
+
+impl From<&str> for FamilyName {
+    fn from(name: &str) -> Self {
+        Self::Named(name.to_owned())
+    }
+}
+
+impl From<String> for FamilyName {
+    fn from(name: String) -> Self {
+        Self::Named(name)
+    }
+}
+
+impl From<GenericFamily> for FamilyName {
+    fn from(family: GenericFamily) -> Self {
+        Self::Generic(family)
+    }
+}
+
+/// Ordered family preferences and the style used within each family.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct FontQuery {
+    pub families: Vec<FamilyName>,
+    pub weight: FontWeight,
+    pub stretch: FontStretch,
+    pub style: FontStyle,
+    /// Optional language tag for native selection and fallback.
+    pub language: Option<String>,
+    /// Optional generic family to try after the requested stack is exhausted.
+    pub family_fallback: Option<GenericFamily>,
+}
+
+impl FontQuery {
+    pub fn new(families: impl IntoIterator<Item = impl Into<FamilyName>>) -> Self {
+        Self {
+            families: families.into_iter().map(Into::into).collect(),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.families.iter().fold(
+            self.language.as_ref().map_or(0, String::len),
+            |sum, family| {
+                sum.saturating_add(size_of::<FamilyName>())
+                    .saturating_add(match family {
+                        FamilyName::Named(name) | FamilyName::SystemUiAlias(name) => name.len(),
+                        FamilyName::Generic(_) => 0,
+                    })
+            },
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum TextDirection {
+    #[default]
+    LeftToRight,
+    RightToLeft,
+}
+
+/// A fallback request for a scalar or one cluster already segmented by the caller.
+#[derive(Debug, Clone, Copy)]
+pub struct ClusterQuery<'a> {
+    pub text: &'a str,
+    /// Authored family and style request, if one was used for the base face.
+    pub font: Option<&'a FontQuery>,
+    /// The base supplies style and, for native queries, a fallback starting point.
+    pub base: Option<&'a ResolvedFace>,
+    /// Instance identities already tried by the caller. The base is also excluded.
+    pub excluded: &'a [InstanceKey],
+    /// Overrides the language inherited from `font` when supplied.
+    pub language: Option<&'a str>,
+    pub direction: TextDirection,
+}
+
+impl<'a> ClusterQuery<'a> {
+    pub const fn new(text: &'a str) -> Self {
+        Self {
+            text,
+            font: None,
+            base: None,
+            excluded: &[],
+            language: None,
+            direction: TextDirection::LeftToRight,
+        }
+    }
+
+    #[cfg(feature = "cluster-fallback")]
+    pub(crate) fn glyph_fallback(&self) -> GlyphFallback<'a> {
+        GlyphFallback {
+            #[cfg(all(
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                any(
+                    windows,
+                    target_os = "macos",
+                    target_os = "linux",
+                    target_os = "freebsd"
+                )
+            ))]
+            font: self.font,
+            text: self.text,
+            language: self
+                .language
+                .or_else(|| self.font.and_then(|font| font.language.as_deref())),
+            rtl: self.direction == TextDirection::RightToLeft,
+        }
+    }
+}
+
+#[cfg(feature = "cluster-fallback")]
+#[derive(Clone, Copy)]
+pub(crate) struct GlyphFallback<'a> {
+    #[cfg(all(
+        feature = "platform-query",
+        not(target_family = "wasm"),
+        any(
+            windows,
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "freebsd"
+        )
+    ))]
+    pub(crate) font: Option<&'a FontQuery>,
+    pub(crate) text: &'a str,
+    pub(crate) language: Option<&'a str>,
+    pub(crate) rtl: bool,
+}
+
+#[cfg(all(feature = "cluster-fallback", test))]
+impl<'a> From<&'a str> for GlyphFallback<'a> {
+    fn from(text: &'a str) -> Self {
+        ClusterQuery::new(text).glyph_fallback()
+    }
+}
+
+#[cfg(feature = "cluster-fallback")]
+impl GlyphFallback<'_> {
+    pub(crate) fn scalar(self) -> Option<char> {
+        let mut chars = self.text.chars();
+        let first = chars.next()?;
+        chars.next().is_none().then_some(first)
+    }
+
+    #[cfg(all(
+        feature = "platform-query",
+        not(target_family = "wasm"),
+        any(
+            windows,
+            target_os = "macos",
+            target_os = "linux",
+            target_os = "freebsd"
+        )
+    ))]
+    pub(crate) fn style(self, base: Option<&FaceMetadata>) -> (FontWeight, FontStretch, FontStyle) {
+        if let Some(font) = self.font {
+            (font.weight, font.stretch, font.style)
+        } else if let Some(base) = base {
+            (base.weight, base.stretch, base.style)
+        } else {
+            (
+                FontWeight::default(),
+                FontStretch::default(),
+                FontStyle::default(),
+            )
+        }
+    }
+}
+
+/// How a match entered the registry.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum MatchSource {
+    Explicit,
+    SystemScan,
+    Platform,
+}
+
+/// The selected face and family matching evidence.
+#[derive(Debug, Clone)]
+pub struct FontMatch {
+    pub face: ResolvedFace,
+    pub source: MatchSource,
+    pub family_fallback_used: bool,
+}
+
+/// CSS Fonts 4 orders width, style, then weight. The caller preserves input order on ties.
+pub(crate) fn style_rank(
+    weight: f32,
+    width: f32,
+    style: FontStyle,
+    candidate_weight: f32,
+    candidate_width: f32,
+    candidate_style: FontStyle,
+) -> (bool, u32, usize, u8, u32) {
+    let style_order = match style {
+        FontStyle::Normal => [FontStyle::Normal, FontStyle::Oblique, FontStyle::Italic],
+        FontStyle::Italic => [FontStyle::Italic, FontStyle::Oblique, FontStyle::Normal],
+        FontStyle::Oblique => [FontStyle::Oblique, FontStyle::Italic, FontStyle::Normal],
+    };
+    let other_direction = if width <= 100.0 {
+        candidate_width > width
+    } else {
+        candidate_width < width
+    };
+    let style_rank = style_order
+        .iter()
+        .position(|&style| style == candidate_style)
+        .unwrap_or(3);
+    let weight_group = if (400.0..=500.0).contains(&weight) {
+        if (weight..=500.0).contains(&candidate_weight) {
+            0
+        } else if candidate_weight < weight {
+            1
+        } else {
+            2
+        }
+    } else {
+        u8::from(if weight < 400.0 {
+            candidate_weight > weight
+        } else {
+            candidate_weight < weight
+        })
+    };
+    (
+        other_direction,
+        (candidate_width - width).abs().to_bits(),
+        style_rank,
+        weight_group,
+        (candidate_weight - weight).abs().to_bits(),
+    )
+}
+
+pub(crate) fn ranked_style(
+    query: &FontQuery,
+    metadata: &FaceMetadata,
+) -> (bool, u32, usize, u8, u32) {
+    style_rank(
+        f32::from(query.weight.0),
+        query.stretch.percentage(),
+        query.style,
+        f32::from(metadata.weight.0),
+        metadata.stretch.percentage(),
+        metadata.style,
+    )
+}
+
+pub(crate) fn generic_rank(generic: GenericFamily, metadata: &FaceMetadata) -> Option<u8> {
+    use crate::face::FontClassification as Class;
+    let class = metadata.classification;
+    if !class.allows_implicit_text() {
+        return None;
+    }
+    let monospaced = metadata.monospaced || class == Class::Monospace;
+    let rank = match generic {
+        GenericFamily::Serif if class == Class::Serif && !monospaced => 0,
+        GenericFamily::SansSerif | GenericFamily::SystemUi
+            if class == Class::Sans && !monospaced =>
+        {
+            0
+        }
+        GenericFamily::Serif | GenericFamily::SansSerif | GenericFamily::SystemUi
+            if class == Class::Unclassified && !monospaced =>
+        {
+            1
+        }
+        GenericFamily::Monospace if monospaced => 0,
+        GenericFamily::Cursive | GenericFamily::Fantasy => 0,
+        _ => 2,
+    };
+    Some(rank)
+}
+
+pub(crate) fn choose_family<'a>(
+    metadata: impl Iterator<Item = &'a FaceMetadata> + Clone,
+    family: &FamilyName,
+    query: &FontQuery,
+    control: &dyn crate::control::Checkpoint,
+    stage: crate::control::Stage,
+) -> Result<Option<usize>, crate::Error> {
+    let mut best = None;
+    visit_family(metadata, family, control, stage, |index, face| {
+        let rank = ranked_style(query, face);
+        if best.is_none_or(|(_, current)| rank < current) {
+            best = Some((index, rank));
+        }
+    })?;
+    Ok(best.map(|(index, _)| index))
+}
+
+pub(crate) fn visit_family<'a>(
+    metadata: impl Iterator<Item = &'a FaceMetadata> + Clone,
+    family: &FamilyName,
+    control: &dyn crate::control::Checkpoint,
+    stage: crate::control::Stage,
+    mut visit: impl FnMut(usize, &'a FaceMetadata),
+) -> Result<(), crate::Error> {
+    let (name, implicit) = match family {
+        FamilyName::Named(name) => (name.as_str(), false),
+        FamilyName::SystemUiAlias(name) => (name.as_str(), true),
+        FamilyName::Generic(generic) => {
+            let mut best = None;
+            for face in metadata.clone() {
+                control.check(stage)?;
+                if let Some(rank) = generic_rank(*generic, face)
+                    && best.is_none_or(|(current, _)| rank < current)
+                {
+                    best = Some((rank, face));
+                    if rank == 0 {
+                        break;
+                    }
+                }
+            }
+            let Some((_, face)) = best else {
+                return Ok(());
+            };
+            (face.family().unwrap_or_default(), true)
+        }
+    };
+    for (index, face) in metadata.enumerate() {
+        control.check(stage)?;
+        if face.matches_family(name) && (!implicit || face.classification.allows_implicit_text()) {
+            visit(index, face);
+        }
+    }
+    Ok(())
+}

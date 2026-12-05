@@ -2171,7 +2171,7 @@ jobs:
         workflow = read(WORKFLOW_ROOT / "release-independent-crate.yml")
         concurrency = re.search(r"(?ms)^concurrency:\n(.*?)(?=^\S|\Z)", workflow)[1]
         self.assertEqual(dict(re.findall(r"(?m)^  ([a-z-]+): (.+)$", concurrency)), {
-            "group": "release-independent-crate-${{ inputs.package == 'roughr-merman' && 'roughr' || 'renderers' }}",
+            "group": "release-independent-crate-${{ inputs.package == 'roughr-merman' && 'roughr' || inputs.package == 'fonttide' && 'fonttide' || 'renderers' }}",
             "cancel-in-progress": "false",
         })
         self.assertIn("\npermissions:\n  contents: read\n", workflow)
@@ -2194,7 +2194,12 @@ jobs:
         self.assertEqual(dict(re.findall(r"(?m)^      ([a-z-]+): ([a-z]+)$", permissions[1])), {
             "contents": "read", "deployments": "write",
         })
-        self.assertIn("scripts/crates_io_release.py independent-history", preflight)
+        history = step_body(preflight, "scripts/crates_io_release.py independent-history")
+        self.assertIn("          - fonttide\n", workflow)
+        self.assertIn("fonttide|merman-krilla|merman-krilla-svg|merman-resvg|merman-usvg|roughr-merman)", workflow)
+        first_fonttide = "!(needs.validate-inputs.outputs.package == 'fonttide' && needs.validate-inputs.outputs.version == '0.1.0')"
+        for marker in ("Install cargo-semver-checks", "Verify public Rust API compatibility"):
+            self.assertIn(first_fonttide, step_body(preflight, marker))
         self.assertIn("steps.history.outputs.sha256 || steps.candidate.outputs.sha256", preflight)
         self.assertIn("steps.history.outputs.source_sha || steps.source.outputs.source_sha", preflight)
         publish = workflow_job(workflow, "publish")
@@ -2213,6 +2218,11 @@ jobs:
         positions = [publish.index(step) for step in steps]
         self.assertEqual(positions, sorted(positions))
         upload = step_body(publish, steps[2])
+        token_env = "\n          GH_TOKEN: ${{ github.token }}\n"
+        token_references = re.findall(r"\$\{\{\s*(?:github\.token|secrets\.GITHUB_TOKEN)\s*\}\}", workflow, re.I)
+        self.assertEqual(len(token_references), 4)
+        self.assertIn(token_env, history)
+        self.assertIn(token_env, upload)
         self.assertIn("SHA256: ${{ needs.preflight.outputs.sha256 }}", upload)
         self.assertIn("RECEIPT_SHA256: ${{ needs.preflight.outputs.receipt_sha256 }}", upload)
         self.assertEqual(workflow.count("CARGO_REGISTRY_TOKEN:"), 1)
@@ -2229,6 +2239,7 @@ jobs:
                     self.assertIn("needs.publish.result == 'skipped'", job)
                     self.assertIn("ref: ${{ needs.preflight.outputs.source_sha }}", job)
                 step = step_body(job, marker)
+                self.assertIn(token_env, step)
                 if job_name == "preflight":
                     self.assertIn("if: ${{ steps.history.outputs.sha256 == '' }}", step)
                 else:
@@ -2243,7 +2254,8 @@ jobs:
                 if not BASH or (os.name == "nt" and Path(BASH).parent.name.casefold() in {"system32", "windowsapps"}):
                     continue
                 for package, code in (("merman-krilla", 0), ("merman-krilla-svg", 0), ("merman-resvg", 0),
-                                      ("merman-usvg", 0), ("merman-usvg", 7), ("roughr-merman", 0)):
+                                      ("merman-usvg", 0), ("merman-usvg", 7), ("roughr-merman", 0),
+                                      ("fonttide", 0), ("fonttide", 7)):
                     with self.subTest(package=package, code=code):
                         result = subprocess.run(
                             [BASH, "-c", 'python3() { printf "%s\\n" "$@"; return "$EXIT_CODE"; }\n' + command],
@@ -2266,7 +2278,7 @@ jobs:
                             expected.update({"--candidate-dir": "target/independent-crate", "--source-sha": "b" * 40,
                                              "--source-tree": "c" * 40, "--publication-run-id": "42",
                                              "--publication-attempt": "2"})
-                        if package != "roughr-merman":
+                        if package.startswith("merman-"):
                             flags.add("--verify-fork-consumer")
                         self.assertEqual(result.returncode, code, result.stderr)
                         script, actual_action, *args = result.stdout.splitlines()

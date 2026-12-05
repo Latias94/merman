@@ -26,9 +26,10 @@ uses ABI `1`, Typst plugin uses ABI `4`, Web uses transport API `12`, Node uses 
 and CLI uses contract `9`. Build wrappers and runtime artifacts from the same revision.
 [Theme v2 guide](../rendering/custom-diagram-themes.md)
 
-Independently versioned prerequisites (`roughr-merman 0.12.7`, `tree-sitter-mermaid 0.3.6`, and
-Typst wrapper `@preview/merman`) follow their own release tracks; see the
-[dependency policy](../DEPENDENCY_POLICY.md) and [Publish Order](PUBLISH_ORDER.md).
+Independently versioned Cargo prerequisites include `roughr-merman 0.12.7`,
+`tree-sitter-mermaid 0.3.6`, and `fonttide 0.1.0` for `merman-export 0.12.1`. The Typst wrapper
+`@preview/merman` follows its own release track. See the [dependency policy](../DEPENDENCY_POLICY.md)
+and [Publish Order](PUBLISH_ORDER.md).
 
 ## Choose A Surface
 
@@ -37,6 +38,7 @@ Typst wrapper `@preview/merman`) follow their own release tracks; see the
 | Parsing and typed models without rendering | `merman-core` | crates.io |
 | Diagnostics, linting, Markdown/MDX scanning, and editor facts | `merman-analysis` | crates.io |
 | Complete Rust rendering facade | `merman` | crates.io |
+| Bounded, cancellable font discovery and on-demand face loading | [`fonttide`](../../crates/fonttide/README.md) | Independent crates.io release |
 | Experimental layout of measured directed graphs with cycles and groups | `merman-layout-shoal` | Publishable workspace source crate. Bundled in default/release `merman-cli`, `@mermanjs/web`, `@mermanjs/web-render`, `@mermanjs/node`, `@mermanjs/node-wasm`, and Typst; Rust library `merman` opts in with `layout-shoal`. |
 | A command-line renderer, linter, and exporter | `merman-cli` | GitHub Release archive or crates.io |
 | A ready-to-run language server | `merman-lsp` | GitHub Release archive or crates.io |
@@ -393,6 +395,7 @@ library-size evidence.
 
 | Surface | Required evidence |
 | --- | --- |
+| Fonttide | `rust-fonttide-core`, `rust-fonttide-system-scan`, and `rust-fonttide-platform-query` prove their dependency boundaries. An isolated consumer runs the core API and compiles platform query against the candidate archive and the checksum-confirmed registry version. |
 | Browser npm package group | Pinned Mermaid and editor descriptors, exact artifact profiles, TypeScript/WASM contracts, package projection, installed production-bundler consumers in Chromium and a Worker, lockstep group assembly, and provenance all agree. |
 | Apple | Complete local package and thin remote tree share generated Swift, resource declarations and notices; the remote manifest pins the separate binary ZIP. Seven release assets receive public byte comparison and three checksum checks. Remote resolution requires the explicit HTTPS repository/commit qualifier. |
 | Android | Selected-version Maven archive preserves AAR, POM, Gradle metadata, sources, javadoc and sidecars; the external app and 16 KB checks pass. Protected signing verifies the configured group and frozen bytes before producing a standard Central handoff; public Central resolution is a later rollout proof. |

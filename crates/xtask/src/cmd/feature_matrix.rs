@@ -116,7 +116,17 @@ const FACADE_CARGO_AGGREGATES: &[(&str, &[&str])] = &[
         &["layout-cytoscape", "layout-dagre", "layout-elk"],
     ),
 ];
+const NON_DIAGRAM_FEATURE_PACKAGES: &[&str] = &[
+    "fonttide",
+    "merman-export",
+    "merman-markup",
+    "roughr-merman",
+];
 const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
+    (
+        "fonttide",
+        &["cluster-fallback", "fs", "platform-query", "system-scan"],
+    ),
     (
         "merman",
         &[
@@ -290,6 +300,16 @@ const NATIVE_RUNTIME_FORWARDERS: &[(&str, &str)] = &[
 const LOCAL_FONT_FEATURE_CONTRACTS: &[(&str, &str, &str)] = &[
     ("merman-android-jni", "system-fonts", "svg"),
     ("merman-export", "bundled-fonts", "native-fonts"),
+    (
+        "merman-export",
+        "experimental-system-font-query",
+        "native-fonts",
+    ),
+    (
+        "merman-export",
+        "experimental-system-font-query",
+        "system-fonts",
+    ),
     ("merman-bindings-core", "native-fonts", "svg"),
     ("merman-bindings-core", "system-fonts", "native-fonts"),
     (
@@ -308,6 +328,33 @@ const LOCAL_FONT_FEATURE_CONTRACTS: &[(&str, &str, &str)] = &[
     ("merman-wasi", "native-fonts", "svg"),
     ("merman-wasi", "bundled-fonts", "native-fonts"),
     ("merman-uniffi", "system-fonts", "svg"),
+];
+const FONTTIDE_FEATURE_MEMBERS: &[(&str, &[&str])] = &[
+    ("fs", &[]),
+    ("system-scan", &["fs"]),
+    (
+        "cluster-fallback",
+        &[
+            "dep:harfrust",
+            "dep:read-fonts",
+            "dep:unicode-bidi-mirroring",
+            "dep:unicode-general-category",
+            "dep:unicode-normalization",
+        ],
+    ),
+    (
+        "platform-query",
+        &[
+            "fs",
+            "cluster-fallback",
+            "dep:libloading",
+            "dep:objc2-core-foundation",
+            "dep:objc2-core-text",
+            "dep:windows",
+            "dep:windows-core",
+            "dep:write-fonts",
+        ],
+    ),
 ];
 const PRODUCT_FEATURE_CONTRACTS: usize = 3;
 const CLI_RELEASE_ONLY_FEATURES: &[&str] = &["math", "network-icons"];
@@ -724,6 +771,10 @@ struct PublishedDefaultContract {
 
 const PUBLISHED_DEFAULT_CONTRACTS: &[PublishedDefaultContract] = &[
     PublishedDefaultContract {
+        package: "fonttide",
+        expected_defaults: &["system-scan"],
+    },
+    PublishedDefaultContract {
         package: "roughr-merman",
         expected_defaults: &["legacy-compat"],
     },
@@ -754,6 +805,12 @@ const DEPENDENCY_FEATURE_CONTRACTS: &[DependencyFeatureContract] = &[
         package: "merman-export",
         dependency: "merman-render",
         expected_features: &["parity-svg"],
+        expected_uses_default_features: Some(false),
+    },
+    DependencyFeatureContract {
+        package: "merman-export",
+        dependency: "fonttide",
+        expected_features: &[],
         expected_uses_default_features: Some(false),
     },
     DependencyFeatureContract {
@@ -1105,7 +1162,8 @@ impl FeatureGraph {
         report.forwarding_edges = self.validate_feature_forwarding(FEATURE_FORWARDING_CONTRACTS)?
             + self.validate_scene_feature_requirements()?
             + self.validate_native_runtime_feature_contract()?
-            + self.validate_font_feature_contracts()?;
+            + self.validate_font_feature_contracts()?
+            + self.validate_fonttide_features()?;
         report.dependency_feature_boundaries =
             self.validate_dependency_feature_contracts(DEPENDENCY_FEATURE_CONTRACTS)?;
         let transport_package_names = transport_packages().collect::<Vec<_>>();
@@ -1176,10 +1234,7 @@ impl FeatureGraph {
             .capability_features(package)
             .into_iter()
             .collect::<BTreeSet<_>>();
-        if !matches!(
-            package_name,
-            "merman-export" | "merman-markup" | "roughr-merman"
-        ) {
+        if !NON_DIAGRAM_FEATURE_PACKAGES.contains(&package_name) {
             allowed.insert("all-diagrams".to_string());
             if !PRIVATE_DIAGRAM_AGGREGATES
                 .iter()
@@ -1262,7 +1317,7 @@ impl FeatureGraph {
             .map(|selector| selector.feature.to_string())
             .collect::<BTreeSet<_>>();
         for (name, _) in PUBLIC_FEATURE_ALLOWLIST_EXTRAS {
-            if matches!(*name, "merman-export" | "merman-markup" | "roughr-merman") {
+            if NON_DIAGRAM_FEATURE_PACKAGES.contains(name) {
                 continue;
             }
             let package = self.package(name)?;
@@ -1487,6 +1542,65 @@ impl FeatureGraph {
             }
         }
         Ok(LOCAL_FONT_FEATURE_CONTRACTS.len())
+    }
+
+    fn validate_fonttide_features(&self) -> Result<usize, XtaskError> {
+        let fonttide = self.package("fonttide")?;
+        for &(feature, members) in FONTTIDE_FEATURE_MEMBERS {
+            let actual = direct_feature_members(fonttide, feature)?;
+            let expected = members.iter().map(|member| (*member).to_owned()).collect();
+            if actual != expected {
+                return Err(matrix_error(format!(
+                    "fonttide feature `{feature}` must contain exactly {expected:?}; found {actual:?}"
+                )));
+            }
+        }
+
+        let export = self.package("merman-export")?;
+        if !export
+            .dependencies
+            .iter()
+            .any(|dependency| dependency.kind.is_none() && dependency.name == "fonttide")
+            || export.dependencies.iter().any(|dependency| {
+                dependency.kind.is_none() && dependency.name == "fonttide" && !dependency.optional
+            })
+        {
+            return Err(matrix_error(
+                "merman-export must depend on fonttide optionally",
+            ));
+        }
+        let mut checked = FONTTIDE_FEATURE_MEMBERS.len();
+        for (feature, members) in &export.features {
+            let expected: &[&str] = match feature.as_str() {
+                "native-fonts" => &["dep:fonttide", "fonttide/fs"],
+                "system-fonts" => &["fonttide?/system-scan"],
+                "experimental-system-font-query" => &["fonttide/platform-query"],
+                _ => &[],
+            };
+            let actual = members
+                .iter()
+                .map(String::as_str)
+                .filter(|member| {
+                    matches!(*member, "fonttide" | "dep:fonttide")
+                        || dependency_feature(member).is_some_and(|(name, _)| name == "fonttide")
+                })
+                .collect::<BTreeSet<_>>();
+            if actual != expected.iter().copied().collect() {
+                return Err(matrix_error(format!(
+                    "merman-export feature `{feature}` must forward exactly {expected:?} to fonttide; found {actual:?}"
+                )));
+            }
+            checked += expected.len();
+        }
+        if self
+            .local_closure("merman-export", ["system-fonts"])?
+            .contains("native-fonts")
+        {
+            return Err(matrix_error(
+                "merman-export system-fonts must work without native-fonts",
+            ));
+        }
+        Ok(checked)
     }
 
     fn validate_native_runtime_feature_contract(&self) -> Result<usize, XtaskError> {
@@ -1880,6 +1994,25 @@ impl FeatureGraph {
         ] {
             self.package(package)?;
             cases.insert(BuildCase::new(package, features, None, reason));
+        }
+        self.package("fonttide")?;
+        for features in [
+            &[][..],
+            &["fs"][..],
+            &["system-scan"][..],
+            &["cluster-fallback"][..],
+            &["platform-query"][..],
+            &["system-scan", "platform-query"][..],
+        ] {
+            cases.insert(BuildCase::new(
+                "fonttide",
+                features
+                    .iter()
+                    .map(|feature| (*feature).to_owned())
+                    .collect(),
+                None,
+                "fonttide-feature-isolation",
+            ));
         }
         cases.insert(BuildCase::with_defaults("merman", None, "facade-default"));
         for family in ["lean-flowchart", "lean-sequence"] {
@@ -2963,6 +3096,16 @@ path = '../local crate'
         for (name, feature, prerequisite) in [
             ("merman-android-jni", "system-fonts", "svg"),
             ("merman-export", "bundled-fonts", "native-fonts"),
+            (
+                "merman-export",
+                "experimental-system-font-query",
+                "native-fonts",
+            ),
+            (
+                "merman-export",
+                "experimental-system-font-query",
+                "system-fonts",
+            ),
             ("merman-bindings-core", "native-fonts", "svg"),
             ("merman-bindings-core", "system-fonts", "native-fonts"),
             (
@@ -3004,6 +3147,75 @@ path = '../local crate'
     }
 
     #[test]
+    fn fonttide_contracts_keep_scanning_and_platform_queries_opt_in_for_export() {
+        let graph = workspace_feature_graph();
+        graph.validate_fonttide_features().unwrap();
+        for (package, feature, removed, added) in [
+            ("fonttide", "system-scan", "fs", "platform-query"),
+            (
+                "fonttide",
+                "platform-query",
+                "cluster-fallback",
+                "system-scan",
+            ),
+            (
+                "merman-export",
+                "native-fonts",
+                "fonttide/fs",
+                "fonttide/system-scan",
+            ),
+            (
+                "merman-export",
+                "system-fonts",
+                "fonttide?/system-scan",
+                "fonttide/system-scan",
+            ),
+            (
+                "merman-export",
+                "experimental-system-font-query",
+                "fonttide/platform-query",
+                "fonttide/fs",
+            ),
+            ("merman-export", "png", "", "dep:fonttide"),
+            ("merman-export", "system-fonts", "", "native-fonts"),
+        ] {
+            let mut graph = workspace_feature_graph();
+            let members = graph
+                .packages
+                .get_mut(package)
+                .unwrap()
+                .features
+                .get_mut(feature)
+                .unwrap();
+            members.retain(|member| member != removed);
+            members.push(added.to_owned());
+            let error = graph.validate_fonttide_features().unwrap_err().to_string();
+            assert!(
+                error.contains(package) && error.contains(feature),
+                "{error}"
+            );
+        }
+
+        let mut graph = graph;
+        graph
+            .packages
+            .get_mut("merman-export")
+            .unwrap()
+            .dependencies
+            .iter_mut()
+            .find(|dependency| dependency.name == "fonttide")
+            .unwrap()
+            .optional = false;
+        assert!(
+            graph
+                .validate_fonttide_features()
+                .unwrap_err()
+                .to_string()
+                .contains("optionally")
+        );
+    }
+
+    #[test]
     fn font_forwarders_reject_wrong_dependency_edges() {
         for contract in FEATURE_FORWARDING_CONTRACTS {
             for feature in contract.features.iter().filter(|feature| {
@@ -3035,6 +3247,7 @@ path = '../local crate'
             ("merman-ffi", "merman-bindings-core"),
             ("merman-ffi", "merman"),
             ("merman-ffi", "merman-export"),
+            ("merman-export", "fonttide"),
             ("merman-wasi", "merman-bindings-core"),
             ("merman-wasi", "merman"),
             ("merman-wasi", "merman-export"),
@@ -3139,7 +3352,7 @@ path = '../local crate'
             ],
         )];
         for (name, _) in PUBLIC_FEATURE_ALLOWLIST_EXTRAS {
-            if matches!(*name, "merman-export" | "merman-markup" | "roughr-merman") {
+            if NON_DIAGRAM_FEATURE_PACKAGES.contains(name) {
                 continue;
             }
             let mut package = package(name, &[]);

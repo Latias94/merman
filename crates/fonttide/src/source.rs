@@ -1,0 +1,250 @@
+//! Explicit memory, file, and directory sources.
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+use crate::{
+    budget::{FontByteBudget, ResourceKind, check_limit},
+    control::{Checkpoint, Stage},
+    error::{Error, io_error, source_error},
+};
+#[cfg(feature = "fs")]
+use std::path::PathBuf;
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+use std::{fs, io::Read, path::Path};
+
+/// A caller-provided OpenType source.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FontSource {
+    /// A complete TTF, OTF, TTC, or OTC file in memory.
+    Bytes(Vec<u8>),
+    /// A regular file. The final path component must be a regular file rather than an alias.
+    #[cfg(feature = "fs")]
+    File(PathBuf),
+    /// A directory root. Root aliases are resolved before traversal and entries are visited in
+    /// filename order. Symlinks encountered during traversal are skipped.
+    #[cfg(feature = "fs")]
+    Directory(PathBuf),
+}
+
+impl From<Vec<u8>> for FontSource {
+    fn from(bytes: Vec<u8>) -> Self {
+        Self::Bytes(bytes)
+    }
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+pub(crate) fn is_font_path(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| {
+        ["ttf", "otf", "ttc", "otc"]
+            .iter()
+            .any(|candidate| ext.eq_ignore_ascii_case(candidate))
+    })
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+pub(crate) fn open_font_file(path: &Path) -> Result<(fs::File, u64), Error> {
+    let mut options = fs::File::options();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+
+        // A source can be replaced after directory discovery or explicit path validation.
+        options.custom_flags(unix_nonblock_flag());
+    }
+    let file = options.open(path).map_err(|error| io_error(path, error))?;
+    let metadata = file.metadata().map_err(|error| io_error(path, error))?;
+    if !metadata.is_file() {
+        return Err(source_error(path, "expected a regular font file"));
+    }
+    Ok((file, metadata.len()))
+}
+
+#[cfg(all(feature = "fs", unix, not(target_family = "wasm")))]
+const fn unix_nonblock_flag() -> i32 {
+    // OpenOptionsExt takes the platform ABI value. This crate has no runtime libc dependency.
+    if cfg!(target_os = "linux")
+        && cfg!(any(
+            target_arch = "mips",
+            target_arch = "mips32r6",
+            target_arch = "mips64",
+            target_arch = "mips64r6"
+        ))
+    {
+        0x80
+    } else if cfg!(all(
+        target_os = "linux",
+        any(target_arch = "sparc", target_arch = "sparc64")
+    )) {
+        0x4000
+    } else if cfg!(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "emscripten",
+        target_os = "l4re",
+        target_os = "nuttx",
+        target_os = "qurt"
+    )) {
+        0x800
+    } else if cfg!(any(
+        target_os = "illumos",
+        target_os = "solaris",
+        target_os = "haiku",
+        target_os = "nto"
+    )) {
+        0x80
+    } else if cfg!(any(
+        target_os = "vxworks",
+        target_os = "cygwin",
+        target_os = "horizon",
+        target_os = "vita",
+        target_os = "espidf",
+        target_os = "rtems"
+    )) {
+        0x4000
+    } else if cfg!(target_os = "redox") {
+        0x40000
+    } else if cfg!(target_os = "fuchsia") {
+        0x10
+    } else if cfg!(target_os = "hurd") {
+        8
+    } else {
+        // Darwin, the BSDs, and AIX.
+        4
+    }
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+pub(crate) fn read_bounded_file(
+    path: &Path,
+    file: &mut fs::File,
+    length: u64,
+    budget: FontByteBudget,
+    control: &dyn Checkpoint,
+    stage: Stage,
+    bytes: &mut Vec<u8>,
+) -> Result<(), Error> {
+    control.check(stage)?;
+    budget.check(length)?;
+    let size = length as usize;
+    // Keep at most one file length of spare capacity. Release an unsuitable buffer before
+    // reserving so growth never needs to copy the previous font or keep two fonts live.
+    if bytes.capacity() < size || bytes.capacity() > size.saturating_mul(2) {
+        *bytes = Vec::new();
+    } else {
+        bytes.clear();
+    }
+    bytes
+        .try_reserve_exact(size)
+        .map_err(|error| source_error(path, error))?;
+    let mut chunk = [0; 64 * 1024];
+    loop {
+        control.check(stage)?;
+        let count = file
+            .read(&mut chunk)
+            .map_err(|error| io_error(path, error))?;
+        if count == 0 {
+            break;
+        }
+        budget.check((bytes.len() as u64).saturating_add(count as u64))?;
+        bytes
+            .try_reserve_exact(count)
+            .map_err(|error| source_error(path, error))?;
+        bytes.extend_from_slice(&chunk[..count]);
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+pub(crate) fn verify_font_file(
+    path: &Path,
+    control: &dyn Checkpoint,
+    stage: Stage,
+) -> Result<(), Error> {
+    control.check(stage)?;
+    // Recheck ancestors as well as the leaf when delayed materialization opens a source.
+    for ancestor in path.ancestors() {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        if fs::symlink_metadata(ancestor)
+            .map_err(|error| io_error(ancestor, error))?
+            .is_symlink()
+        {
+            return Err(source_error(path, "font source or ancestor is a symlink"));
+        }
+    }
+    let metadata = fs::symlink_metadata(path).map_err(|error| io_error(path, error))?;
+    if !metadata.is_file() {
+        return Err(source_error(path, "expected a regular font file"));
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+pub(crate) struct DirectoryWalk<'a> {
+    pub(crate) control: &'a dyn Checkpoint,
+    pub(crate) stage: Stage,
+    pub(crate) max_entries: usize,
+    pub(crate) max_depth: usize,
+    pub(crate) entries: usize,
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+impl DirectoryWalk<'_> {
+    pub(crate) fn visit_root(
+        &mut self,
+        root: &Path,
+        skip_missing: bool,
+        mut visit: impl FnMut(&Path) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.control.check(self.stage)?;
+        match fs::canonicalize(root) {
+            Ok(path) => self.visit(&path, 0, &mut visit),
+            Err(error) if skip_missing && error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(io_error(root, error)),
+        }
+    }
+
+    fn visit(
+        &mut self,
+        path: &Path,
+        depth: usize,
+        visit: &mut impl FnMut(&Path) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.control.check(self.stage)?;
+        let (depth_kind, entries_kind) = if self.stage == Stage::Discovery {
+            (
+                ResourceKind::SystemDirectoryDepth,
+                ResourceKind::SystemDirectoryEntries,
+            )
+        } else {
+            (ResourceKind::DirectoryDepth, ResourceKind::DirectoryEntries)
+        };
+        check_limit(depth_kind, depth, self.max_depth)?;
+        let metadata = fs::symlink_metadata(path).map_err(|error| io_error(path, error))?;
+        if metadata.is_symlink() || !metadata.is_dir() {
+            return Err(source_error(path, "expected a regular directory"));
+        }
+        let mut entries = Vec::new();
+        for entry in fs::read_dir(path).map_err(|error| io_error(path, error))? {
+            self.control.check(self.stage)?;
+            self.entries = self.entries.saturating_add(1);
+            check_limit(entries_kind, self.entries, self.max_entries)?;
+            let entry = entry.map_err(|error| io_error(path, error))?;
+            entries.push((entry.file_name(), entry));
+        }
+        entries.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        for (_, entry) in entries {
+            self.control.check(self.stage)?;
+            let path = entry.path();
+            let kind = entry.file_type().map_err(|error| io_error(&path, error))?;
+            if kind.is_dir() {
+                self.visit(&path, depth.saturating_add(1), visit)?;
+            } else if kind.is_file() && is_font_path(&path) {
+                visit(&path)?;
+            }
+        }
+        Ok(())
+    }
+}
