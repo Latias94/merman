@@ -105,6 +105,13 @@
 //! For semantic inspection, use [`Renderer::parse_semantic`] or a
 //! [`RenderTarget::Semantic`] request. When the caller supplies an operation control, the
 //! target adapters never replace it.
+//!
+//! No free-standing global render helpers exist at the crate root (ADR-0105): callers construct
+//! a [`Renderer`] to preserve bounded defaults and engine cache reuse:
+//!
+//! ```compile_fail,E0425
+//! let _ = merman::render_svg("flowchart TD\nA-->B");
+//! ```
 
 #![doc = include_str!(
     "../docs/generated/merman-rustdoc/crate-overview.md"

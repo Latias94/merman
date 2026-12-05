@@ -26,10 +26,111 @@ CHANGELOG_PATHS = (
 RELEASE_HEADING = re.compile(
     r"^##\s+\[(?P<version>[^]]+)\](?:\s+-\s+(?P<date>.+?))?\s*$"
 )
+MERMAID_FENCE = re.compile(r"^\s*```+\s*mermaid\b", re.IGNORECASE)
+MARKDOWN_LINK = re.compile(r"\[[^\]]*\]\((?P<target>[^)\s]+)(?:\s+[^)]*)?\)")
+HTML_IMG_SRC = re.compile(r"""<img\b[^>]*\bsrc\s*=\s*["'](?P<src>[^"']+)["']""", re.IGNORECASE)
+ACTIONS_RUN_URL = re.compile(r"https?://github\.com/[^/\s]+/[^/\s]+/actions/runs/\d+")
+HEADING_RE = re.compile(r"^(#{1,6})\s+(?P<title>.+?)\s*$")
 
 
 class ReleaseChangelogError(ValueError):
     """A changelog projection cannot be associated with the requested release."""
+
+
+def _github_heading_slug(title: str) -> str:
+    cleaned = re.sub(r"`([^`]*)`", r"\1", title)
+    cleaned = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", cleaned)
+    cleaned = cleaned.strip().lower()
+    cleaned = re.sub(r"[^\w\s-]", "", cleaned)
+    cleaned = re.sub(r"\s+", "-", cleaned)
+    return cleaned
+
+
+def _markdown_heading_slugs(path: Path) -> set[str]:
+    text = path.read_text(encoding="utf-8", errors="replace")
+    slugs: set[str] = set()
+    counts: dict[str, int] = {}
+    in_fence = False
+    for line in text.splitlines():
+        if line.lstrip().startswith("```"):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        match = HEADING_RE.match(line)
+        if match is None:
+            continue
+        base = _github_heading_slug(match.group("title"))
+        if not base:
+            continue
+        seen = counts.get(base, 0)
+        counts[base] = seen + 1
+        slugs.add(base if seen == 0 else f"{base}-{seen}")
+    return slugs
+
+
+def _verify_changelog_content(root: Path, relative_path: Path, text: str) -> None:
+    """Enforce mechanical changelog invariants previously maintained only in skill prose."""
+    in_unreleased = False
+    in_fence = False
+    slug_cache: dict[Path, set[str]] = {}
+    base_dir = (root / relative_path).parent
+
+    for line_number, line in enumerate(text.splitlines(), start=1):
+        heading = RELEASE_HEADING.match(line)
+        if heading is not None and not in_fence:
+            in_unreleased = heading.group("version") == "Unreleased"
+
+        stripped = line.lstrip()
+        if stripped.startswith("```"):
+            if not in_fence and MERMAID_FENCE.match(line):
+                raise ReleaseChangelogError(
+                    f"{relative_path}:{line_number} uses a ```mermaid code fence; "
+                    "use plain ``` or ```text fences so GitHub renders the source verbatim"
+                )
+            in_fence = not in_fence
+            continue
+
+        if in_fence:
+            continue
+
+        if in_unreleased and ACTIONS_RUN_URL.search(line):
+            raise ReleaseChangelogError(
+                f"{relative_path}:{line_number} contains a GitHub Actions run URL in [Unreleased]; "
+                "record release-operations run logs in docs/release/PUBLISH_ORDER.md"
+            )
+
+        for match in MARKDOWN_LINK.finditer(line):
+            target = match.group("target").strip()
+            if target.startswith(("http://", "https://", "mailto:", "#")):
+                continue
+            rel_part, _, fragment = target.partition("#")
+            if not rel_part:
+                continue
+            resolved = (base_dir / rel_part).resolve()
+            if not resolved.exists():
+                raise ReleaseChangelogError(
+                    f"{relative_path}:{line_number} has broken relative link `{target}`"
+                )
+            if in_unreleased and fragment and resolved.is_file() and resolved.suffix.lower() == ".md":
+                slugs = slug_cache.get(resolved)
+                if slugs is None:
+                    slugs = _markdown_heading_slugs(resolved)
+                    slug_cache[resolved] = slugs
+                if fragment.lower() not in slugs:
+                    raise ReleaseChangelogError(
+                        f"{relative_path}:{line_number} has broken anchor `#{fragment}` in `{target}`"
+                    )
+
+        for match in HTML_IMG_SRC.finditer(line):
+            src = match.group("src").strip()
+            if src.startswith(("http://", "https://", "data:")):
+                continue
+            resolved = (base_dir / src).resolve()
+            if not resolved.exists():
+                raise ReleaseChangelogError(
+                    f"{relative_path}:{line_number} has broken relative <img> src `{src}`"
+                )
 
 
 def expected_heading_version(path: Path, version: str) -> str:
@@ -88,6 +189,7 @@ def verify_repository(
         actual_version, release_date = first_release_heading(
             text, relative_path, require_date=require_date,
         )
+        _verify_changelog_content(root, relative_path, text)
         expected_version = expected_heading_version(relative_path, version)
         if actual_version == "Unreleased":
             if require_date:
