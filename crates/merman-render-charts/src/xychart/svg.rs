@@ -29,6 +29,11 @@ use super::{
     rect_data_labels,
 };
 
+#[cfg(feature = "native-compact")]
+mod compact;
+#[cfg(feature = "native-compact")]
+pub use compact::with_xychart_compact_scene;
+
 const BAR_LABEL_RASTER_OUTSET_PX: f64 = 1.0;
 
 /// The host state used to emit the complete XYChart document.
@@ -264,6 +269,27 @@ fn node(tag: &'static str) -> Element {
 
 enum Node<'a> {
     Element(Element),
+    Background(&'a XyChartDiagramLayout),
+    Rectangle {
+        data: &'a XyChartRectData,
+        outline: Option<BezPath>,
+        fill: Cow<'a, str>,
+        include_x: bool,
+        include_y: bool,
+        radius: f64,
+        wireframe: bool,
+    },
+    BarLabel {
+        text: String,
+        seat: BarLabelSeat,
+        fill: String,
+        size: f64,
+    },
+    LineMarker {
+        center: Point,
+        fill: String,
+        stroke: &'a str,
+    },
     Text {
         data: &'a XyChartTextData,
         size: Option<&'a str>,
@@ -336,6 +362,80 @@ fn escaped_text(text: &str) -> Cow<'_, str> {
 fn render_node(out: &mut impl SvgOutput, arena: &[Node<'_>], id: usize) -> Result<()> {
     let n = match &arena[id] {
         Node::Element(element) => element,
+        Node::Background(layout) => {
+            let mut bg = node("rect");
+            bg.attr("width", fmt_xy(layout.width).to_string());
+            bg.attr("height", fmt_xy(layout.height).to_string());
+            bg.attr("class", "background");
+            bg.attr("fill", &layout.background_color);
+            return render_element(out, arena, &bg);
+        }
+        Node::Rectangle {
+            data,
+            outline,
+            fill,
+            include_x,
+            include_y,
+            radius,
+            wireframe,
+        } => {
+            let mut shape = if let Some(outline) = outline {
+                let mut shape = node("path");
+                shape.attr("d", outline.to_svg());
+                shape
+            } else {
+                let mut shape = node("rect");
+                if *include_x {
+                    shape.attr("x", fmt_xy(data.x).to_string());
+                }
+                if *include_y {
+                    shape.attr("y", fmt_xy(data.y).to_string());
+                }
+                shape.attr("width", fmt_xy(data.width).to_string());
+                shape.attr("height", fmt_xy(data.height).to_string());
+                shape
+            };
+            shape.attr("fill", fill.as_ref());
+            shape.attr("stroke", &data.stroke_fill);
+            shape.attr("stroke-width", fmt_xy(data.stroke_width).to_string());
+            if *radius > 0.0 {
+                shape.attr("rx", fmt_xy(*radius).to_string());
+            }
+            if *wireframe {
+                shape.attr("fill-opacity", "0.12");
+            }
+            return render_element(out, arena, &shape);
+        }
+        Node::BarLabel {
+            text,
+            seat,
+            fill,
+            size,
+        } => {
+            let mut label = node("text");
+            label.attr("x", fmt_xy(seat.at.x).to_string());
+            label.attr("y", fmt_xy(seat.at.y).to_string());
+            label.attr("text-anchor", seat.anchor);
+            label.attr("dominant-baseline", seat.baseline);
+            label.attr("fill", fill);
+            label.attr("font-size", format!("{}px", fmt_xy(*size)));
+            label.escaped_text = Some(escape_xml(text));
+            return render_element(out, arena, &label);
+        }
+        Node::LineMarker {
+            center,
+            fill,
+            stroke,
+        } => {
+            let mut marker = node("circle");
+            marker.attr("cx", fmt_xy(center.x).to_string());
+            marker.attr("cy", fmt_xy(center.y).to_string());
+            marker.attr("r", "3.2");
+            marker.attr("fill", fill);
+            marker.attr("stroke", *stroke);
+            marker.attr("stroke-width", "1.8");
+            return render_element(out, arena, &marker);
+        }
         Node::Text {
             data,
             size,
@@ -406,6 +506,10 @@ fn render_node(out: &mut impl SvgOutput, arena: &[Node<'_>], id: usize) -> Resul
             return out.checkpoint();
         }
     };
+    render_element(out, arena, n)
+}
+
+fn render_element(out: &mut impl SvgOutput, arena: &[Node<'_>], n: &Element) -> Result<()> {
     let _ = write!(out, "<{}", n.tag);
     out.checkpoint()?;
     for (k, v) in &n.attrs {
@@ -473,6 +577,87 @@ pub fn render_xychart_svg_with_measurer(
 ) -> Result<root_svg::RootedSvg> {
     let typography_theme = &style.typography;
     let native = context.native_theme;
+    let diagram_id = context.diagram_id;
+    let acc_title = model.acc_title.as_deref().filter(|title| !title.is_empty());
+    let acc_descr = model
+        .acc_descr
+        .as_deref()
+        .filter(|description| !description.is_empty());
+    let aria_labelledby = acc_title.map(|_| format!("chart-title-{diagram_id}"));
+    let aria_describedby = acc_descr.map(|_| format!("chart-desc-{diagram_id}"));
+    let (arena, mut view_box) = build_chart_nodes(layout, model, style, context, measurer)?;
+
+    let mut out = BoundedSvgOutput::new(context.work_meter);
+    if let Some(theme) = native.filter(|theme| theme.elevation != Elevation::Flat) {
+        view_box = bar_surfaces(layout).fold(view_box, |bounds, (_, _, bar)| {
+            let bar = Rect::new(bar.x, bar.y, bar.x + bar.width, bar.y + bar.height);
+            bounds.union(elevation_svg::bounds(&theme.elevation, bar))
+        });
+    }
+    let root_bounds = root_svg::DiagramBounds::from_view_box(
+        view_box.x0,
+        view_box.y0,
+        view_box.width(),
+        view_box.height(),
+    );
+    let root_spec = root_svg::RootViewportSpec::responsive(root_bounds);
+    let mut root_chrome = root_svg::RootChrome::new(diagram_id, "xychart");
+    root_chrome.aria_labelledby = aria_labelledby.as_deref();
+    root_chrome.aria_describedby = aria_describedby.as_deref();
+    root_chrome.dom.style_viewbox_order = root_svg::SvgRootStyleViewBoxOrder::ViewBoxThenStyle;
+    root_chrome.dom.trailing_newline = false;
+    let root_document = context
+        .viewport
+        .write_open(&mut out, root_spec, root_chrome)?;
+    out.checkpoint()?;
+
+    if let Some(title) = acc_title {
+        let _ = write!(
+            out,
+            r#"<title id="chart-title-{diagram_id}">{}</title>"#,
+            escape_xml(title)
+        );
+        out.checkpoint()?;
+    }
+    if let Some(description) = acc_descr {
+        let _ = write!(
+            out,
+            r#"<desc id="chart-desc-{diagram_id}">{}</desc>"#,
+            escape_xml(description)
+        );
+        out.checkpoint()?;
+    }
+
+    out.push_str("<style>");
+    out.checkpoint()?;
+    typography_theme
+        .common_css()
+        .write(&mut XmlTextOutput::new(&mut out), diagram_id.semantic_str())?;
+    out.checkpoint()?;
+    out.push_str("</style>");
+    out.checkpoint()?;
+    // Mermaid always includes an empty `<g/>` placeholder after `<style>`.
+    out.push_str(r#"<g/>"#);
+    out.checkpoint()?;
+    if let Some(theme) = native {
+        write_native_chart_defs(&mut out, diagram_id, theme, model, layout)?;
+    }
+
+    render_node(&mut out, &arena, 0)?;
+    write_xychart_temporary_group(&mut out)?;
+    out.push_str("</svg>\n");
+    root_document.complete(out.finish()?)
+}
+
+fn build_chart_nodes<'a>(
+    layout: &'a XyChartDiagramLayout,
+    model: &XyChartDiagramRenderModel,
+    style: &'a XyChartStyle,
+    context: &XyChartSvgContext<'_>,
+    measurer: &dyn TextMeasurer,
+) -> Result<(Vec<Node<'a>>, Rect)> {
+    let typography_theme = &style.typography;
+    let native = context.native_theme;
 
     fn ensure_group_path<'a>(
         arena: &mut Vec<Node<'a>>,
@@ -498,13 +683,6 @@ pub fn render_xychart_svg_with_measurer(
     }
 
     let diagram_id = context.diagram_id;
-    let acc_title = model.acc_title.as_deref().filter(|title| !title.is_empty());
-    let acc_descr = model
-        .acc_descr
-        .as_deref()
-        .filter(|description| !description.is_empty());
-    let aria_labelledby = acc_title.map(|_| format!("chart-title-{diagram_id}"));
-    let aria_describedby = acc_descr.map(|_| format!("chart-desc-{diagram_id}"));
     let data_label_config = if layout.show_data_label {
         Some((
             layout.show_data_label_outside_bar,
@@ -521,12 +699,7 @@ pub fn render_xychart_svg_with_measurer(
     arena.push(main.into());
 
     // Background rectangle.
-    let mut bg = node("rect");
-    bg.attr("width", fmt_xy(layout.width).to_string());
-    bg.attr("height", fmt_xy(layout.height).to_string());
-    bg.attr("class", "background");
-    bg.attr("fill", &layout.background_color);
-    push_child(&mut arena, 0, bg);
+    push_child(&mut arena, 0, Node::Background(layout));
 
     let mut groups_by_path: FxHashMap<(usize, &str), usize> = FxHashMap::with_capacity_and_hasher(
         layout.drawables.len().saturating_mul(2) + 4,
@@ -557,22 +730,6 @@ pub fn render_xychart_svg_with_measurer(
                             && bounds.height() > 0.0)
                             .then(|| bar_outline(bounds, model, plot, mark_index, radius))
                     });
-                    let mut n = if let Some(outline) = outline {
-                        let mut shape = node("path");
-                        shape.attr("d", outline.to_svg());
-                        shape
-                    } else {
-                        let mut shape = node("rect");
-                        if !missing || !horizontal {
-                            shape.attr("x", fmt_xy(r.x).to_string());
-                        }
-                        if !r.y.is_nan() && (!missing || horizontal) {
-                            shape.attr("y", fmt_xy(r.y).to_string());
-                        }
-                        shape.attr("width", fmt_xy(r.width).to_string());
-                        shape.attr("height", fmt_xy(r.height).to_string());
-                        shape
-                    };
                     let series = bar_plot_index.or_else(|| {
                         if group_texts.as_slice() == ["legend", "markers"] {
                             style.bar_legend_plots.get(mark_index).copied()
@@ -582,30 +739,37 @@ pub fn render_xychart_svg_with_measurer(
                     });
                     let pattern =
                         series.filter(|_| native.is_some_and(|theme| theme.data.pattern_encoding));
-                    if let Some(plot) = pattern {
-                        n.attr("fill", format!("url(#{diagram_id}-xy-series-{plot})"));
+                    let fill = if let Some(plot) = pattern {
+                        Cow::Owned(format!("url(#{diagram_id}-xy-series-{plot})"))
                     } else {
-                        n.attr("fill", &r.fill);
-                    }
-                    n.attr("stroke", &r.stroke_fill);
-                    n.attr("stroke-width", fmt_xy(r.stroke_width).to_string());
-                    if let Some(theme) = native.filter(|_| series.is_some()) {
-                        if bar_plot_index.is_none() {
-                            let radius = theme
-                                .form
-                                .chart
-                                .bar_radius
-                                .min(r.width / 2.0)
-                                .min(r.height / 2.0);
-                            if radius > 0.0 {
-                                n.attr("rx", fmt_xy(radius).to_string());
-                            }
-                        }
-                        if theme.form.chart.bar_wireframe {
-                            n.attr("fill-opacity", "0.12");
-                        }
-                    }
-                    push_child(&mut arena, parent, n);
+                        Cow::Borrowed(r.fill.as_str())
+                    };
+                    let series_theme = native.filter(|_| series.is_some());
+                    let radius =
+                        series_theme
+                            .filter(|_| bar_plot_index.is_none())
+                            .map_or(0.0, |theme| {
+                                theme
+                                    .form
+                                    .chart
+                                    .bar_radius
+                                    .min(r.width / 2.0)
+                                    .min(r.height / 2.0)
+                            });
+                    push_child(
+                        &mut arena,
+                        parent,
+                        Node::Rectangle {
+                            data: r,
+                            outline,
+                            fill,
+                            include_x: !missing || !horizontal,
+                            include_y: !r.y.is_nan() && (!missing || horizontal),
+                            radius,
+                            wireframe: series_theme
+                                .is_some_and(|theme| theme.form.chart.bar_wireframe),
+                        },
+                    );
                 }
 
                 // Mermaid emits data labels for every rectangle group, including legend markers.
@@ -717,15 +881,16 @@ pub fn render_xychart_svg_with_measurer(
                                 view_box = view_box.union(bounds);
                             }
                         }
-                        let mut t = node("text");
-                        t.attr("x", fmt_xy(seat.at.x).to_string());
-                        t.attr("y", fmt_xy(seat.at.y).to_string());
-                        t.attr("text-anchor", seat.anchor);
-                        t.attr("dominant-baseline", seat.baseline);
-                        t.attr("fill", fill);
-                        t.attr("font-size", format!("{}px", fmt_xy(font_size)));
-                        t.escaped_text = Some(escape_xml(item.label));
-                        push_child(&mut arena, parent, t);
+                        push_child(
+                            &mut arena,
+                            parent,
+                            Node::BarLabel {
+                                text: item.label.to_owned(),
+                                seat,
+                                fill: fill.to_owned(),
+                                size: font_size,
+                            },
+                        );
                     }
                 }
             }
@@ -768,14 +933,15 @@ pub fn render_xychart_svg_with_measurer(
                     if let Some(fill) = marker_fill.as_deref()
                         && let Some((cx, cy)) = line_marker_center(&p.path)
                     {
-                        let mut marker = node("circle");
-                        marker.attr("cx", fmt_xy(cx).to_string());
-                        marker.attr("cy", fmt_xy(cy).to_string());
-                        marker.attr("r", "3.2");
-                        marker.attr("fill", fill);
-                        marker.attr("stroke", p.fill.as_deref().unwrap_or("none"));
-                        marker.attr("stroke-width", "1.8");
-                        push_child(&mut arena, parent, marker);
+                        push_child(
+                            &mut arena,
+                            parent,
+                            Node::LineMarker {
+                                center: Point::new(cx, cy),
+                                fill: fill.to_owned(),
+                                stroke: p.fill.as_deref().unwrap_or("none"),
+                            },
+                        );
                         continue;
                     }
                     push_child(&mut arena, parent, Node::Path { data: p, gridlines });
@@ -784,66 +950,7 @@ pub fn render_xychart_svg_with_measurer(
         }
     }
 
-    let mut out = BoundedSvgOutput::new(context.work_meter);
-    if let Some(theme) = native.filter(|theme| theme.elevation != Elevation::Flat) {
-        view_box = bar_surfaces(layout).fold(view_box, |bounds, (_, _, bar)| {
-            let bar = Rect::new(bar.x, bar.y, bar.x + bar.width, bar.y + bar.height);
-            bounds.union(elevation_svg::bounds(&theme.elevation, bar))
-        });
-    }
-    let root_bounds = root_svg::DiagramBounds::from_view_box(
-        view_box.x0,
-        view_box.y0,
-        view_box.width(),
-        view_box.height(),
-    );
-    let root_spec = root_svg::RootViewportSpec::responsive(root_bounds);
-    let mut root_chrome = root_svg::RootChrome::new(diagram_id, "xychart");
-    root_chrome.aria_labelledby = aria_labelledby.as_deref();
-    root_chrome.aria_describedby = aria_describedby.as_deref();
-    root_chrome.dom.style_viewbox_order = root_svg::SvgRootStyleViewBoxOrder::ViewBoxThenStyle;
-    root_chrome.dom.trailing_newline = false;
-    let root_document = context
-        .viewport
-        .write_open(&mut out, root_spec, root_chrome)?;
-    out.checkpoint()?;
-
-    if let Some(title) = acc_title {
-        let _ = write!(
-            &mut out,
-            r#"<title id="chart-title-{diagram_id}">{}</title>"#,
-            escape_xml(title)
-        );
-        out.checkpoint()?;
-    }
-    if let Some(description) = acc_descr {
-        let _ = write!(
-            &mut out,
-            r#"<desc id="chart-desc-{diagram_id}">{}</desc>"#,
-            escape_xml(description)
-        );
-        out.checkpoint()?;
-    }
-
-    out.push_str("<style>");
-    out.checkpoint()?;
-    typography_theme
-        .common_css()
-        .write(&mut XmlTextOutput::new(&mut out), diagram_id.semantic_str())?;
-    out.checkpoint()?;
-    out.push_str("</style>");
-    out.checkpoint()?;
-    // Mermaid always includes an empty `<g/>` placeholder after `<style>`.
-    out.push_str(r#"<g/>"#);
-    out.checkpoint()?;
-    if let Some(theme) = native {
-        write_native_chart_defs(&mut out, diagram_id, theme, model, layout)?;
-    }
-
-    render_node(&mut out, &arena, 0)?;
-    write_xychart_temporary_group(&mut out)?;
-    out.push_str("</svg>\n");
-    root_document.complete(out.finish()?)
+    Ok((arena, view_box))
 }
 
 #[cfg(test)]

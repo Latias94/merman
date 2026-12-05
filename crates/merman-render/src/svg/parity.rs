@@ -832,10 +832,158 @@ pub(crate) fn with_native_compact_family_scene<T>(
             include_interactions,
             visit,
         ),
+        #[cfg(feature = "diagram-kanban")]
+        crate::family::BuiltinFamilyArtifact::Kanban(pair) => {
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let id = execution.diagram_id_or("merman");
+            merman_render_structured::kanban::with_kanban_compact_scene(
+                pair.layout(),
+                &metadata.effective_config,
+                execution.text_measurer(),
+                &execution.root_viewport(execution.family_id(), id),
+                canvas,
+                include_interactions,
+                execution.work_meter(),
+                |scene| visit(scene, Default::default(), id),
+            )
+        }
+        #[cfg(feature = "diagram-packet")]
+        crate::family::BuiltinFamilyArtifact::Packet(artifact) => {
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let id = execution.diagram_id_or("merman");
+            merman_render_structured::packet::with_packet_compact_scene(
+                artifact.pair().layout(),
+                artifact.pair().semantic(),
+                artifact.style(),
+                metadata.title.as_deref(),
+                execution.text_measurer(),
+                &execution.root_viewport(execution.family_id(), id),
+                canvas,
+                execution.work_meter(),
+                |scene| visit(scene, Default::default(), id),
+            )
+        }
+        #[cfg(feature = "diagram-quadrant-chart")]
+        crate::family::BuiltinFamilyArtifact::QuadrantChart(artifact) => {
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let id = execution.diagram_id_or("merman");
+            merman_render_charts::quadrantchart::with_quadrantchart_compact_scene(
+                artifact.pair().layout(),
+                artifact.pair().semantic(),
+                artifact.point_theme(),
+                &metadata.effective_config,
+                execution.text_measurer(),
+                &execution.root_viewport(execution.family_id(), id),
+                canvas,
+                execution.work_meter(),
+                |scene| visit(scene, Default::default(), id),
+            )
+        }
+        #[cfg(feature = "diagram-xychart")]
+        crate::family::BuiltinFamilyArtifact::XyChart(artifact) => {
+            use merman_render_charts::xychart::{XyChartSvgContext, with_xychart_compact_scene};
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let id = execution.diagram_id_or("xychart");
+            let context = XyChartSvgContext {
+                diagram_id: id,
+                viewport: execution.root_viewport(execution.family_id(), id),
+                work_meter: execution.work_meter(),
+                native_theme: execution.native_family_theme(),
+                canvas_background: execution.family.session().canvas_background(),
+                export_backdrop: execution.family.session().export_backdrop(),
+            };
+            with_xychart_compact_scene(
+                artifact.pair().layout(),
+                artifact.pair().semantic(),
+                artifact.style(),
+                &context,
+                canvas,
+                execution.text_measurer(),
+                |scene| visit(scene, Default::default(), id),
+            )
+        }
         _ => Err(crate::family::compact_family_unavailable()),
     };
     execution.finish_diagram_id_projection()?;
     result
+}
+
+#[cfg(all(
+    feature = "native-compact",
+    any(
+        feature = "diagram-kanban",
+        feature = "diagram-packet",
+        feature = "diagram-quadrant-chart",
+        feature = "diagram-xychart"
+    )
+))]
+fn compact_structured_canvas(
+    execution: &SvgExecution<'_>,
+    config: &merman_model::presentation::PresentationConfig,
+) -> Result<Option<merman_render_core::paint_scene::SceneColor>> {
+    use merman_render_core::{
+        config::mermaid_config_diagram_look,
+        paint_scene::{SceneColor, positioned::unsupported},
+    };
+    use merman_theme_contract::v2::{Paint, Texture};
+
+    let session = execution.family.session();
+    let meter = execution.work_meter();
+    meter.checkpoint(OperationPhase::Emit)?;
+    let debug = execution.debug;
+    if !debug.include_nodes
+        || !debug.include_edges
+        || !debug.include_clusters
+        || debug.include_cluster_debug_markers
+        || debug.include_edge_id_labels
+        || debug.include_timing_diagnostics
+        || debug.flowchart_edge_trace.is_some()
+    {
+        return Err(unsupported("family SVG diagnostics"));
+    }
+    if mermaid_config_diagram_look(config).as_str() != "classic" {
+        return Err(unsupported("family SVG look"));
+    }
+    if let Some(css) = config.get_str("themeCSS") {
+        meter.charge_emit_work(css.len())?;
+        if !matches!(css.trim(), "" | "{ /* ERROR: Unbalanced CSS */ }") {
+            return Err(if session.allows_trusted_theme_css() {
+                unsupported("authored theme CSS")
+            } else {
+                Error::UntrustedThemeCss
+            });
+        }
+    }
+    let background = session.canvas_background().map(Paint::Solid);
+    let paint = background.as_ref().or_else(|| {
+        execution
+            .native_family_theme()
+            .map(|theme| &theme.roles.canvas)
+    });
+    match paint {
+        None => Ok(None),
+        Some(Paint::Solid(color)) if color.channels()[3] == 0 => Ok(None),
+        Some(Paint::Solid(color)) => {
+            if session.native_theme().is_some_and(|theme| {
+                theme
+                    .resolved()
+                    .canvas()
+                    .textures
+                    .iter()
+                    .any(|texture| !matches!(texture, Texture::None))
+            }) {
+                return Err(unsupported("family canvas texture"));
+            }
+            let [red, green, blue, alpha] = color.channels().map(f64::from);
+            Ok(Some(SceneColor {
+                red,
+                green,
+                blue,
+                alpha: alpha / 255.0,
+            }))
+        }
+        Some(_) => Err(unsupported("family canvas paint")),
+    }
 }
 
 #[cfg(all(

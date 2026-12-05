@@ -380,6 +380,7 @@ impl Eq for LayoutAdaptationObservation {}
 impl LayoutAdaptationObservation {
     #[cfg(any(
         feature = "diagram-kanban",
+        feature = "diagram-packet",
         feature = "layout-shoal-flat",
         feature = "native-compact"
     ))]

@@ -6,12 +6,13 @@ use merman_render_core::{
     number_format::canonicalize_number,
     resources::{OperationWorkError, OperationWorkMeter},
     svg_css::PreparedCommonCss,
+    text::{TextMeasurer, TextStyle},
 };
 use merman_theme_contract::v2::FamilyTheme;
 
 use super::{
     QuadrantChartCssBinding, QuadrantChartDiagramLayout, QuadrantChartLayoutSettings,
-    layout_quadrantchart_diagram_typed, native_theme::QuadrantNativeStyle,
+    layout::layout_quadrantchart_diagram_measured, native_theme::QuadrantNativeStyle,
 };
 
 /// Resolves point and typography roles before laying out the semantic chart.
@@ -22,16 +23,47 @@ pub fn prepare_quadrantchart_diagram(
     native: Option<&FamilyTheme>,
     work_meter: &OperationWorkMeter,
 ) -> merman_render_core::Result<(QuadrantChartDiagramLayout, QuadrantChartPointThemePlan)> {
+    prepare_quadrantchart_diagram_with_measurer(
+        model,
+        diagram_title,
+        config,
+        native,
+        work_meter,
+        None,
+    )
+}
+
+/// Uses the operation's host measurement route when the host owns layout typography.
+pub fn prepare_quadrantchart_diagram_with_measurer(
+    model: &QuadrantChartDiagramModel,
+    diagram_title: Option<&str>,
+    config: &PresentationConfig,
+    native: Option<&FamilyTheme>,
+    work_meter: &OperationWorkMeter,
+    measurer: Option<&dyn TextMeasurer>,
+) -> merman_render_core::Result<(QuadrantChartDiagramLayout, QuadrantChartPointThemePlan)> {
     let point_theme = QuadrantChartPointThemePlan::resolve(native, config, model, work_meter)?;
     let mut settings = QuadrantChartLayoutSettings::from_effective_config(config);
     point_theme.apply_native_layout(&mut settings);
-    let layout = layout_quadrantchart_diagram_typed(
+    let measure = measurer.map(|measurer| {
+        let theme = &point_theme;
+        move |text: &str, size: f64, title: bool| {
+            let style = theme.text_style(size, title);
+            let metrics = measurer.measure(text, &style);
+            (metrics.width, metrics.height)
+        }
+    });
+    let layout = layout_quadrantchart_diagram_measured(
         model,
         diagram_title,
         &settings,
         &point_theme.css,
         point_theme.native_point_inks(),
+        measure
+            .as_ref()
+            .map(|measure| measure as &dyn Fn(&str, f64, bool) -> (f64, f64)),
     )?;
+    work_meter.checkpoint(merman_model::OperationPhase::Layout)?;
     Ok((layout, point_theme))
 }
 
@@ -82,6 +114,20 @@ impl QuadrantChartPointThemePlan {
         }
     }
 
+    pub(super) fn text_style(&self, size: f64, title: bool) -> TextStyle {
+        let (family, weight) = match self.native_title_style() {
+            Some((family, title_weight, _)) if title => (family, Some(title_weight)),
+            Some((_, _, label_weight)) => (self.common_css.font_family(), Some(label_weight)),
+            None => (self.common_css.font_family(), None),
+        };
+        TextStyle {
+            font_family: Some(family.to_owned()),
+            font_size: size,
+            font_weight: weight.map(|weight| weight.to_string()),
+            font_style: None,
+        }
+    }
+
     pub(super) fn native_title_style(&self) -> Option<(&str, u16, u16)> {
         let native = self.native.as_ref()?;
         Some((
@@ -110,6 +156,7 @@ impl QuadrantChartPointThemePlan {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::quadrantchart::layout_quadrantchart_diagram_typed;
     use merman_render_core::Error;
     use serde_json::json;
 

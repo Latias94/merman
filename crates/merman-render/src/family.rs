@@ -63,8 +63,20 @@ pub fn validate_svg_output_profile(
     let class = cfg!(feature = "diagram-class") && family == Some(DiagramFamilyId::CLASS);
     let state = cfg!(feature = "diagram-state") && family == Some(DiagramFamilyId::STATE);
     let er = cfg!(feature = "diagram-er") && family == Some(DiagramFamilyId::ER);
+    let kanban = cfg!(feature = "diagram-kanban") && family == Some(DiagramFamilyId::KANBAN);
+    let packet = cfg!(feature = "diagram-packet") && family == Some(DiagramFamilyId::PACKET);
+    let quadrant =
+        cfg!(feature = "diagram-quadrant-chart") && family == Some(DiagramFamilyId::QUADRANT_CHART);
+    let xy = cfg!(feature = "diagram-xychart") && family == Some(DiagramFamilyId::XY_CHART);
     if cfg!(feature = "native-compact")
-        && (sequence || flowchart || (graph_layout && (class || state)) || er)
+        && (sequence
+            || flowchart
+            || (graph_layout && (class || state))
+            || er
+            || kanban
+            || packet
+            || quadrant
+            || xy)
     {
         Ok(())
     } else {
@@ -77,6 +89,13 @@ pub(crate) fn compact_family_unavailable() -> Error {
         profile: SvgOutputProfile::NativeCompact,
         reason: "a compact renderer is not enabled for this diagram family",
     }
+}
+
+#[cfg(feature = "diagram-packet")]
+fn native_canvas_padding(session: &RenderSession) -> f64 {
+    session
+        .native_theme()
+        .map_or(0.0, |theme| theme.resolved().canvas().padding_px)
 }
 
 /// Borrowed paint vocabulary for terminal exporters of admitted compact scenes.
@@ -2284,6 +2303,16 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
                         crate::LayoutAdaptationObservation::fit_width(requested_width, actual_width)
                     })
             }
+            #[cfg(feature = "diagram-packet")]
+            BuiltinFamilyArtifact::Packet(artifact) => {
+                self.context.fit_width.map(|requested_width| {
+                    crate::LayoutAdaptationObservation::fit_width(
+                        requested_width,
+                        artifact.pair().layout().width
+                            + 2.0 * native_canvas_padding(self.context.session()),
+                    )
+                })
+            }
             _ => self.graph_placement().and_then(|layout| layout.adaptation),
         }
     }
@@ -2642,12 +2671,19 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
                 message,
             });
         }
-        let (svg, output_mutated, _viewport_width) =
+        let (svg, output_mutated, viewport_width) =
             render_family_artifact_svg(&self, options, render_debug, generation, output_profile)?;
         admit_rendered_svg_output(self.context.session(), &svg)?;
         let layout_adaptation = self.layout_adaptation();
-        #[cfg(feature = "layout-shoal-flat")]
-        let layout_adaptation = match (self.family_id(), layout_adaptation, _viewport_width) {
+        let layout_adaptation = match (self.family_id(), layout_adaptation, viewport_width) {
+            #[cfg(any(feature = "diagram-kanban", feature = "diagram-packet"))]
+            (DiagramFamilyId::KANBAN | DiagramFamilyId::PACKET, Some(observation), Some(width)) => {
+                Some(crate::LayoutAdaptationObservation::fit_width(
+                    observation.requested_width(),
+                    width,
+                ))
+            }
+            #[cfg(feature = "layout-shoal-flat")]
             (
                 DiagramFamilyId::CLASS
                 | DiagramFamilyId::ER

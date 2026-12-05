@@ -300,6 +300,17 @@ fn write_kanban_native_text(
     out.checkpoint()
 }
 
+pub(super) fn kanban_priority_stroke(priority: &str) -> Option<&'static str> {
+    match priority.trim() {
+        "Very High" => Some("red"),
+        "High" => Some("orange"),
+        "Medium" => None,
+        "Low" => Some("blue"),
+        "Very Low" => Some("lightblue"),
+        _ => None,
+    }
+}
+
 /// Writes a balanced, operation-bounded document using the board's prepared label terminals.
 pub fn render_kanban_diagram_svg(
     prepared: &KanbanPreparedArtifact,
@@ -465,17 +476,6 @@ pub fn render_kanban_diagram_svg(
         }
     }
     let item_label_inset_x = KANBAN_SECTION_PADDING_PX;
-
-    fn kanban_priority_stroke(priority: &str) -> Option<&'static str> {
-        match priority.trim() {
-            "Very High" => Some("red"),
-            "High" => Some("orange"),
-            "Medium" => None,
-            "Low" => Some("blue"),
-            "Very Low" => Some("lightblue"),
-            _ => None,
-        }
-    }
 
     for (ordinal, (n, prepared_item)) in layout.items.iter().zip(prepared_items).enumerate() {
         let item_dom_id = kanban_dom_id(diagram_id, &n.id);

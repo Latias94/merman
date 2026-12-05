@@ -19,6 +19,10 @@ pub use merman_markup::theme_color::RgbaChannels as SceneColor;
 
 pub mod draw_list;
 
+#[cfg(all(feature = "text-layout", feature = "root-svg"))]
+#[doc(hidden)]
+pub mod positioned;
+
 /// A view of already positioned paint in painter order. No part is raw SVG or CSS.
 #[derive(Debug)]
 pub struct PaintScene<'a> {
