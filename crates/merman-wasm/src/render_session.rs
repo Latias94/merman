@@ -37,6 +37,8 @@ impl WasmRenderSession {
         let engine = wasm_artifact_contract()
             .create_engine_with_services(b"", services.clone())
             .map_err(binding_error_to_js)?;
+        #[cfg(feature = "native-compact")]
+        let engine = engine.with_web_session_compact_defaults();
         Ok(Self {
             engine,
             #[cfg(target_arch = "wasm32")]
@@ -56,6 +58,7 @@ impl WasmRenderSession {
         self.with_operation(|| self.output("svg", source, options_json, &self.engine))
     }
 
+    /// Renders source as Compact SVG with classic, plain-label defaults.
     #[wasm_bindgen(js_name = renderSvgCompact)]
     pub fn render_svg_compact(
         &self,
@@ -287,7 +290,10 @@ impl WasmRenderSession {
                 .services
                 .clone()
                 .with_host_text_measurer(std::sync::Arc::new(crate::WasmHostTextMeasurer));
-            wasm_artifact_contract().create_engine_with_services(b"", services)
+            let engine = wasm_artifact_contract().create_engine_with_services(b"", services);
+            #[cfg(feature = "native-compact")]
+            let engine = engine.map(BindingEngine::with_web_session_compact_defaults);
+            engine
         });
         let engine = engine
             .as_ref()

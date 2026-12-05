@@ -28,7 +28,7 @@ pub(crate) fn bind_swimlane_edge_path_sources(
     styles.bind_path_sources_for(key, compatibility.html_labels, true, false, work)
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 #[doc(hidden)]
 pub struct FlowchartFitWidthNodeStrokes<'a> {
     definitions: &'a IndexMap<String, Vec<String>>,
@@ -37,7 +37,7 @@ pub struct FlowchartFitWidthNodeStrokes<'a> {
     compatibility: &'a crate::theme::FlowchartCompatibilityBinding,
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 impl<'a> FlowchartFitWidthNodeStrokes<'a> {
     pub fn new(
         definitions: &'a IndexMap<String, Vec<String>>,
@@ -586,6 +586,14 @@ impl<'a> FlowchartLayoutClassStyles<'a> {
         Ok(cascade)
     }
 
+    #[cfg(any(
+        test,
+        feature = "layout-dagre",
+        feature = "layout-elk",
+        feature = "layout-grid",
+        feature = "layout-layered",
+        feature = "layout-shoal-flat"
+    ))]
     pub(crate) fn apply_box_metrics(
         &mut self,
         source: &'a IndexMap<String, Vec<String>>,

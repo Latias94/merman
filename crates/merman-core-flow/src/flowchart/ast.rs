@@ -2,17 +2,17 @@
 use super::FlowchartLexicalExpectation;
 #[cfg(any(test, feature = "editor-facts"))]
 use super::LexError;
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 use super::{LabeledText, LinkToken, SubgraphHeader};
 use merman_model::SourceSpan;
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 use std::num::NonZeroUsize;
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 use std::ops::Range;
 
 #[derive(Debug, Clone, Copy, Default)]
 #[cfg_attr(
-    not(any(feature = "diagram-flowchart", feature = "diagram-swimlane")),
+    not(any(feature = "lean-flowchart", feature = "diagram-swimlane")),
     allow(
         dead_code,
         reason = "Agentflow shares presentation lexing but does not consume Flowchart grammar and recovery payloads."
@@ -35,7 +35,7 @@ impl FlowchartDirectiveEditorEvidence {
         }
     }
 
-    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+    #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
     pub fn iter(&self) -> impl Iterator<Item = FlowchartLexicalExpectation> + '_ {
         self.expected_syntax.iter().flatten().copied()
     }
@@ -119,7 +119,7 @@ pub enum ClickAction {
 
 #[derive(Debug, Clone)]
 #[cfg_attr(
-    not(any(feature = "diagram-flowchart", feature = "diagram-swimlane")),
+    not(any(feature = "lean-flowchart", feature = "diagram-swimlane")),
     allow(
         dead_code,
         reason = "Agentflow shares presentation lexing but does not consume Flowchart grammar and recovery payloads."
@@ -153,7 +153,7 @@ pub struct LinkStyleStmt {
 }
 
 #[derive(Debug, Clone)]
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 pub struct FlowchartAst<Text = String> {
     pub keyword: String,
     pub direction: Option<String>,
@@ -163,17 +163,17 @@ pub struct FlowchartAst<Text = String> {
 }
 
 #[derive(Debug, Clone)]
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 pub struct SubgraphBlock {
     pub header: SubgraphHeader,
     pub(super) statements: StatementList,
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 pub(super) const SHAPE_DATA_CHECKPOINT_INTERVAL: usize = 128;
 
 #[derive(Debug, Clone)]
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 pub struct ShapeData {
     pub yaml: String,
     pub span: SourceSpan,
@@ -181,7 +181,7 @@ pub struct ShapeData {
 
 /// An authored node occurrence. Database defaults and mutations are applied during replay.
 #[derive(Debug, Clone)]
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 pub struct NodeAction<Text = String> {
     pub id: Text,
     pub id_span: Option<SourceSpan>,
@@ -189,7 +189,7 @@ pub struct NodeAction<Text = String> {
 }
 
 #[derive(Debug, Clone)]
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 pub struct NodeAttributes {
     pub label: Option<LabeledText>,
     pub shape: Option<String>,
@@ -197,7 +197,7 @@ pub struct NodeAttributes {
     pub classes: Vec<String>,
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 impl<Text> NodeAction<Text> {
     pub fn is_explicit(&self) -> bool {
         self.attributes.is_some()
@@ -206,7 +206,7 @@ impl<Text> NodeAction<Text> {
 
 /// One authored operator between adjacent node groups, with its admitted Cartesian count.
 #[derive(Debug, Clone)]
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 pub struct EdgeSegment<Text = String> {
     pub(super) id: Option<Text>,
     pub(super) link: LinkToken<Text>,
@@ -214,7 +214,7 @@ pub struct EdgeSegment<Text = String> {
     pub(super) edge_count: usize,
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 impl<Text: AsRef<str>> EdgeSegment<Text> {
     pub fn edge_count(&self) -> usize {
         self.edge_count
@@ -251,7 +251,7 @@ impl<Text: AsRef<str>> EdgeSegment<Text> {
 
 /// A borrowed edge from an admitted Cartesian product.
 #[derive(Debug, Clone, Copy)]
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 pub struct EdgeAction<'a, Text = String> {
     pub from: &'a str,
     pub to: &'a str,
@@ -261,7 +261,7 @@ pub struct EdgeAction<'a, Text = String> {
 }
 
 #[derive(Debug, Clone)]
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 pub enum Stmt<Text = String> {
     /// Segment `i` joins node groups `i` and `i + 1`.
     Chain {
@@ -285,17 +285,17 @@ pub enum Stmt<Text = String> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 pub(super) struct StatementId(usize);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 pub(super) struct StatementList {
     head: Option<StatementId>,
 }
 
 #[derive(Debug, Clone)]
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 struct StatementRecord<Text> {
     statement: Stmt<Text>,
     next: Option<StatementId>,
@@ -303,7 +303,7 @@ struct StatementRecord<Text> {
 
 /// Each parser fragment owns only IDs; the arena owns every statement exactly once.
 #[derive(Debug, Clone)]
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 pub(super) struct StatementArena<Text> {
     records: Vec<StatementRecord<Text>>,
     pub(super) occurrences: Vec<NodeAction<Text>>,
@@ -317,14 +317,14 @@ pub(super) struct StatementArena<Text> {
     has_shape_data: bool,
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[derive(Default)]
 pub(super) struct StatementListBuilder {
     list: StatementList,
     tail: Option<StatementId>,
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 impl StatementListBuilder {
     pub(super) fn finish(self) -> StatementList {
         self.list
@@ -352,7 +352,7 @@ impl StatementListBuilder {
     }
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 impl<Text> StatementArena<Text> {
     pub(super) fn new() -> Self {
         Self {
@@ -417,7 +417,7 @@ impl<Text> StatementArena<Text> {
     }
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 impl<Text> StatementArena<Text> {
     pub(super) fn node(&self, index: usize) -> &NodeAction<Text> {
         &self.occurrences[index]
@@ -458,7 +458,7 @@ impl<Text> StatementArena<Text> {
     }
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 impl<Text> FlowchartAst<Text> {
     pub fn node(&self, index: usize) -> &NodeAction<Text> {
         self.statements.node(index)
@@ -495,25 +495,25 @@ impl<Text> FlowchartAst<Text> {
     }
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 pub enum StatementEvent<'a, Text = String> {
     Enter(&'a Stmt<Text>),
     Exit(&'a SubgraphBlock),
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 struct StatementWalkFrame {
     next: Option<StatementId>,
     finish: Option<StatementId>,
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 pub(super) struct StatementWalk<'a, Text> {
     arena: &'a StatementArena<Text>,
     frames: Vec<StatementWalkFrame>,
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 impl<'a, Text: 'a> Iterator for StatementWalk<'a, Text> {
     type Item = StatementEvent<'a, Text>;
 
@@ -541,7 +541,7 @@ impl<'a, Text: 'a> Iterator for StatementWalk<'a, Text> {
     }
 }
 
-#[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
+#[cfg(all(test, any(feature = "lean-flowchart", feature = "diagram-swimlane")))]
 mod tests {
     use super::*;
     use merman_model::{CancelReason, OperationControl};

@@ -42,8 +42,9 @@ pub(super) fn validate_inline_grid(
 mod tests {
     use super::*;
 
-    #[cfg(feature = "diagram-flowchart")]
+    #[cfg(feature = "lean-flowchart")]
     #[test]
+    #[cfg(feature = "source-config")]
     fn inline_grid_diagnostics_agree_across_semantic_render_and_editor_paths() {
         let token = "@{ row: 0.5 }";
         let source = concat!(
@@ -80,7 +81,7 @@ mod tests {
                 crate::ParsedEditorFacts::Available(_)
             ));
         }
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let engine = crate::MermaidEngine::new();
             assert_error(
@@ -119,8 +120,9 @@ mod tests {
         );
     }
 
-    #[cfg(all(feature = "diagram-flowchart", feature = "presentation"))]
+    #[cfg(all(feature = "lean-flowchart", feature = "lean-presentation"))]
     #[test]
+    #[cfg(feature = "source-config")]
     fn inline_grid_flowchart_render_model_retains_validated_placement() {
         use merman_model::grid::{GridHorizontalAlign, GridPlacementOwner};
         use merman_model::resources::{
@@ -189,7 +191,7 @@ mod tests {
         assert_eq!(error.actual, grid_complexity.text_bytes);
     }
 
-    #[cfg(all(feature = "diagram-agentflow", feature = "presentation"))]
+    #[cfg(all(feature = "diagram-agentflow", feature = "lean-presentation"))]
     #[test]
     fn inline_grid_agentflow_render_model_retains_connector_placement() {
         use merman_model::grid::{GridPlacementOwner, GridVerticalAlign};

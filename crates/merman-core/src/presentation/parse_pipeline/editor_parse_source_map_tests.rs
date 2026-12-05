@@ -274,6 +274,7 @@ fn disjoint_source_spacing_reuses_the_site_palette_and_keeps_its_assignment() {
             "flowchart-v2",
             &overrides,
             engine.site.overrides(),
+            engine.site.defaults(),
             &defaults,
         );
         let mut reference = OperationConfigBuilder::materialize_operation_theme(
@@ -914,7 +915,7 @@ fn lenient_editor_capture_preserves_suppressed_detection_semantics() {
 
 #[test]
 #[cfg(feature = "compat-json")]
-#[cfg(feature = "diagram-flowchart")]
+#[cfg(feature = "lean-flowchart")]
 #[cfg(feature = "editor-facts")]
 fn active_control_preserves_the_snapshot_model() {
     let source = "flowchart TD\nA-->B\n";

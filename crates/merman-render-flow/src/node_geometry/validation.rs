@@ -6,11 +6,7 @@ use crate::{
     shapes::FlowchartShape,
 };
 
-pub fn resolve_flowchart_shape(name: &str) -> Result<FlowchartShape> {
-    FlowchartShape::resolve(name).ok_or_else(|| Error::InvalidModel {
-        message: format!("No such shape: {name}. Please check your syntax."),
-    })
-}
+use super::resolve_flowchart_shape;
 
 pub fn validate_flowchart_model_shapes(model: &FlowchartModel) -> Result<()> {
     for node in &model.nodes {

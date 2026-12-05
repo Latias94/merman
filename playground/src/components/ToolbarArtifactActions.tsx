@@ -48,7 +48,12 @@ import { resolveThemeSelection } from "@/src/lib/theme-appearance";
 import { currentWorkspaceRender } from "@/src/runtime/render-coordinator";
 import { projectError } from "@/src/runtime/error-projection";
 import { executeArtifactAction } from "@/src/runtime/artifact-actions-browser";
-import { isMermanSvgPipeline, MERMAN_SVG_PIPELINES } from "@/src/runtime/merman-core";
+import {
+  isMermanSvgPipeline,
+  isMermanSvgProfile,
+  MERMAN_SVG_PIPELINES,
+  MERMAN_SVG_PROFILES,
+} from "@/src/runtime/merman-core";
 import { isAsciiExportAvailable } from "@/src/components/toolbar-artifact-availability";
 import {
   selectCurrentDiagramType,
@@ -62,7 +67,7 @@ import {
 export function useToolbarArtifactActions() {
   const { t } = useTranslation();
   const workspace = useAppStore(useShallow(selectWorkspaceSnapshot));
-  const { code, mermaidConfig, svgPipeline } = workspace;
+  const { code, mermaidConfig, svgPipeline, svgProfile } = workspace;
   const diagramType = useRenderCoordinator(selectCurrentDiagramType);
   const renderState = useRenderCoordinator((state) => state);
   const hostAppearance = useAppStore((state) => state.resolvedTheme);
@@ -191,6 +196,7 @@ export function useToolbarArtifactActions() {
 
   return {
     svgPipeline,
+    svgProfile,
     artifactActionsEnabled,
     asciiExportDescription,
     asciiAvailable,
@@ -280,6 +286,21 @@ export function ToolbarArtifactActions({
             <Copy className="size-4" />
             {t("export.copySvg")}
           </DropdownMenuItem>
+          {compact && (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuLabel>{t("toolbar.svgProducer")}</DropdownMenuLabel>
+              <DropdownMenuRadioGroup value={owner.svgProfile} aria-label={t("toolbar.svgProducer")}
+                onValueChange={(value) => {
+                  if (isMermanSvgProfile(value)) useAppStore.getState().setSvgProfile(value);
+                }}>
+                {MERMAN_SVG_PROFILES.map((profile) => <DropdownMenuRadioItem key={profile} value={profile}
+                  aria-description={t(`svgProfileDescriptions.${profile}`)}>
+                  {t(`svgProfiles.${profile}`)}
+                </DropdownMenuRadioItem>)}
+              </DropdownMenuRadioGroup>
+            </>
+          )}
           <DropdownMenuSeparator />
           <DropdownMenuLabel>{t("toolbar.svgOutput")}</DropdownMenuLabel>
           <DropdownMenuRadioGroup value={owner.svgPipeline} aria-label={t("toolbar.svgOutput")}

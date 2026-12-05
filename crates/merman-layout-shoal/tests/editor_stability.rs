@@ -1,8 +1,10 @@
 use merman_layout_shoal::{
-    Direction, EdgeSpec, Endpoint, Graph, GroupId, GroupSpec, LayoutOutput, LayoutScratch, NodeId,
-    NodeSpec, Options, OrderHint, Point, PositionHint, Rect, RoutePoint, RoutingStyle, Side, Size,
-    WidthPolicy, WorkControl, WorkError, layout, layout_with_control,
+    Direction, EdgeSpec, Endpoint, Graph, LayoutOutput, LayoutScratch, NodeId, NodeSpec, Options,
+    OrderHint, Point, PositionHint, Rect, RoutePoint, RoutingStyle, Side, Size, WorkControl,
+    WorkError, layout, layout_with_control,
 };
+#[cfg(feature = "adaptive")]
+use merman_layout_shoal::{GroupId, GroupSpec, WidthPolicy};
 
 struct Sequence {
     name: &'static str,
@@ -236,6 +238,7 @@ impl WorkControl for Meter {
     }
 }
 
+#[cfg(feature = "adaptive")]
 #[test]
 fn previous_frames_only_switch_to_a_reference_that_improves_crossing_quality() {
     struct CrossingEdit {
@@ -305,6 +308,7 @@ fn previous_frames_only_switch_to_a_reference_that_improves_crossing_quality() {
             group_members: &[],
             tradeoff: false,
         },
+        #[cfg(feature = "compound")]
         CrossingEdit {
             name: "compound",
             sizes: &[
@@ -347,6 +351,7 @@ fn previous_frames_only_switch_to_a_reference_that_improves_crossing_quality() {
             group_members: &[],
             tradeoff: false,
         },
+        #[cfg(feature = "compound")]
         CrossingEdit {
             name: "compound SCC with a topology and routing tradeoff",
             sizes: &[
@@ -440,11 +445,14 @@ fn previous_frames_only_switch_to_a_reference_that_improves_crossing_quality() {
         if case.tradeoff {
             assert_eq!(hinted, first);
             assert!(exact.comparisons > 0);
+            #[cfg(feature = "adaptive")]
             check_fit_width_replays_only_the_selected_trial(&graph, options, &mut scratch);
         }
     }
 }
 
+#[cfg(feature = "adaptive")]
+#[cfg(feature = "adaptive")]
 fn check_fit_width_replays_only_the_selected_trial(
     graph: &Graph,
     mut options: Options,
@@ -1067,6 +1075,8 @@ fn relative_rank_band_retains_position_hints_across_upstream_insertion_and_label
     );
 }
 
+#[cfg(feature = "compound")]
+#[cfg(feature = "compound")]
 #[test]
 fn g16_base_to_edit_preserves_cluster_and_member_stability() {
     use merman_layout_shoal::{GroupId, GroupSpec, Insets};

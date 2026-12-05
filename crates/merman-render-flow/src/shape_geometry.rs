@@ -4,11 +4,37 @@ use kurbo::{Point, Rect, Vec2};
 use merman_render_core::{Error, LayoutNode, Result, resources::OperationWorkMeter};
 use serde::{Deserialize, Serialize};
 
-use crate::{node_geometry::ImageSquareGeometry, shapes::FlowchartShape};
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
+use crate::shapes::FlowchartShape;
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
+use crate::node_geometry::ImageSquareGeometry;
+
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 mod bodies;
+mod classic;
+#[cfg(all(feature = "lean-flowchart", feature = "layout-shoal-flat"))]
+pub(crate) use classic::{prepare_classic_shape, supports_classic_shape};
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 pub(crate) mod details;
 #[cfg(any(
+    all(feature = "lean-flowchart", feature = "layout-shoal-flat"),
     feature = "canonical-edge-paint",
     all(
         feature = "native-compact",
@@ -16,23 +42,33 @@ pub(crate) mod details;
         any(
             feature = "layout-dagre",
             feature = "layout-elk",
-            feature = "layout-shoal"
+            feature = "layout-shoal-flat"
         )
     )
 ))]
 mod outline;
-#[cfg(test)]
-mod tests;
-#[cfg(all(
-    feature = "native-compact",
-    feature = "diagram-flowchart",
-    any(
-        feature = "layout-dagre",
-        feature = "layout-elk",
-        feature = "layout-shoal"
+#[cfg(any(
+    all(feature = "lean-flowchart", feature = "layout-shoal-flat"),
+    all(
+        feature = "native-compact",
+        feature = "diagram-flowchart",
+        any(
+            feature = "layout-dagre",
+            feature = "layout-elk",
+            feature = "layout-shoal-flat"
+        )
     )
 ))]
-pub(crate) use outline::rectangle_commands;
+pub(crate) mod scene;
+#[cfg(all(
+    test,
+    any(
+        feature = "diagram-agentflow",
+        feature = "diagram-flowchart",
+        feature = "diagram-swimlane"
+    )
+))]
+mod tests;
 
 /// The allocated slot uses a diagram-space center. All other geometry is local to it.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -221,6 +257,11 @@ pub enum FlowchartDecorationPaint {
     },
 }
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ShapeCoverage {
     CompactDrawable,
@@ -228,6 +269,11 @@ pub(crate) enum ShapeCoverage {
     ExplicitReject,
 }
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 pub(crate) fn coverage(shape: FlowchartShape) -> ShapeCoverage {
     use FlowchartShape::*;
     match shape {
@@ -246,6 +292,11 @@ pub(crate) fn coverage(shape: FlowchartShape) -> ShapeCoverage {
     }
 }
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 #[derive(Clone, Copy)]
 pub(crate) struct LocalShapeInput<'a> {
     pub shape: FlowchartShape,
@@ -265,6 +316,11 @@ pub(crate) struct LocalShapeInput<'a> {
     pub agentflow: bool,
 }
 
+#[cfg(any(
+    feature = "diagram-agentflow",
+    feature = "diagram-flowchart",
+    feature = "diagram-swimlane"
+))]
 pub(crate) fn prepare_local_shape(
     input: LocalShapeInput<'_>,
     meter: &OperationWorkMeter,
@@ -272,31 +328,43 @@ pub(crate) fn prepare_local_shape(
     if coverage(input.shape) == ShapeCoverage::ExplicitReject {
         return Ok(None);
     }
-    meter.charge(1 + input.node.id.len().div_ceil(64))?;
+    prepare_shape_geometry(input.node, input.label, meter, |builder| {
+        bodies::prepare(input, builder)
+    })
+    .map(Some)
+}
+
+fn prepare_shape_geometry(
+    node: &LayoutNode,
+    label: Option<kurbo::Size>,
+    meter: &OperationWorkMeter,
+    prepare: impl FnOnce(&mut LocalShapeBuilder<'_>) -> Result<Option<FlowchartShapeBoundary>>,
+) -> Result<FlowchartShapeGeometry> {
+    meter.charge(1 + node.id.len().div_ceil(64))?;
     let mut builder = LocalShapeBuilder {
         meter,
         decorations: Vec::new(),
         offset: Vec2::ZERO,
         content: None,
-        label: input.label,
+        label,
     };
-    let boundary = bodies::prepare(input, &mut builder)?;
+    let boundary = prepare(&mut builder)?;
     let label_bounds = builder
         .label
         .map(|size| Rect::from_center_size(Point::ORIGIN + builder.offset, size).into());
-    Ok(Some(FlowchartShapeGeometry {
-        id: input.node.id.clone(),
+    Ok(FlowchartShapeGeometry {
+        id: node.id.clone(),
         allocated: FlowchartShapeRect {
-            x: input.node.x,
-            y: input.node.y,
-            width: input.node.width,
-            height: input.node.height,
+            x: node.x,
+            y: node.y,
+            width: node.width,
+            height: node.height,
         },
         boundary,
         decorations: builder.decorations,
         label_bounds,
         content_bounds: builder.content.or(label_bounds),
-    }))
+    })
 }
 
 pub(crate) fn reserve_geometry(items: &mut Vec<impl Sized>, additional: usize) -> Result<()> {
@@ -331,6 +399,11 @@ impl LocalShapeBuilder<'_> {
         Ok(FlowchartShapeBoundary::Circle { cx, cy, radius })
     }
 
+    #[cfg(any(
+        feature = "diagram-agentflow",
+        feature = "diagram-flowchart",
+        feature = "diagram-swimlane"
+    ))]
     fn ellipse(&self, cx: f64, cy: f64, rx: f64, ry: f64) -> Result<FlowchartShapeBoundary> {
         self.meter.charge(1)?;
         Ok(FlowchartShapeBoundary::Ellipse { cx, cy, rx, ry })
@@ -356,6 +429,11 @@ impl LocalShapeBuilder<'_> {
         Ok(FlowchartShapeBoundary::Path { commands: local })
     }
 
+    #[cfg(any(
+        feature = "diagram-agentflow",
+        feature = "diagram-flowchart",
+        feature = "diagram-swimlane"
+    ))]
     fn compound<const N: usize>(
         &self,
         parts: [FlowchartShapeBoundary; N],

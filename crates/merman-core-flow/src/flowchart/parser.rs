@@ -629,7 +629,10 @@ mod tests {
     #[test]
     fn single_hop_chain_preserves_authored_payload_and_source_order() {
         use merman_model::config::MermaidConfig;
+        #[cfg(all(feature = "css-styles", feature = "source-config"))]
         use merman_model::families::flowchart::{FlowEdgeMarker, FlowEdgeStroke};
+        #[cfg(not(all(feature = "css-styles", feature = "source-config")))]
+        use merman_model::source::SourceCapability;
 
         let source = concat!(
             "flowchart TB\r\n",
@@ -682,31 +685,43 @@ mod tests {
         assert_eq!(&source[span.start..span.end], "|雪 😀|");
         assert_eq!(&source[selection.start..selection.end], "雪 😀");
 
-        let model = ast
-            .into_model(
+        let result = ast
+            .into_model_with_grid_coordinates_checked(
                 "flowchart-v2",
                 &MermaidConfig::empty_object(),
                 None,
                 None,
                 &control,
             )
-            .unwrap()
             .unwrap();
-        let ids = model
-            .edges
-            .iter()
-            .map(|edge| edge.id.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(ids, ["route", "L_B_C_0", "L_C_D_0", "L_A_B_2"]);
-        assert_eq!(model.vertex_calls, ["A", "B", "B", "C", "D", "A", "B"]);
-        let first = &model.edges[0];
-        assert_eq!(first.label.as_deref(), Some("雪 😀"));
-        assert_eq!(first.start_marker, FlowEdgeMarker::Point);
-        assert_eq!(first.end_marker, FlowEdgeMarker::Point);
-        assert_eq!(first.stroke_kind, FlowEdgeStroke::Dotted);
-        assert_eq!(first.style, ["stroke:red\r", "fill:none"]);
-        assert_eq!(first.animate, Some(true));
-        assert!(!model.edges[3].is_user_defined_id);
+        #[cfg(not(all(feature = "css-styles", feature = "source-config")))]
+        {
+            let expected = if cfg!(feature = "css-styles") {
+                SourceCapability::SourceConfig
+            } else {
+                SourceCapability::CssStyles
+            };
+            assert_eq!(result.err().unwrap().into_parse_error(), Err(expected));
+        }
+        #[cfg(all(feature = "css-styles", feature = "source-config"))]
+        {
+            let (model, _) = result.unwrap();
+            let ids = model
+                .edges
+                .iter()
+                .map(|edge| edge.id.as_str())
+                .collect::<Vec<_>>();
+            assert_eq!(ids, ["route", "L_B_C_0", "L_C_D_0", "L_A_B_2"]);
+            assert_eq!(model.vertex_calls, ["A", "B", "B", "C", "D", "A", "B"]);
+            let first = &model.edges[0];
+            assert_eq!(first.label.as_deref(), Some("雪 😀"));
+            assert_eq!(first.start_marker, FlowEdgeMarker::Point);
+            assert_eq!(first.end_marker, FlowEdgeMarker::Point);
+            assert_eq!(first.stroke_kind, FlowEdgeStroke::Dotted);
+            assert_eq!(first.style, ["stroke:red\r", "fill:none"]);
+            assert_eq!(first.animate, Some(true));
+            assert!(!model.edges[3].is_user_defined_id);
+        }
     }
 
     #[test]

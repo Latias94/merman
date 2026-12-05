@@ -87,6 +87,7 @@ fn shared_theme_materialization_detaches_only_at_successful_commit() {
 }
 
 #[test]
+#[cfg(all(feature = "source-config", feature = "css-styles"))]
 fn source_theme_materialization_merges_array_sources_without_object_coercion() {
     for theme in ["base", "default"] {
         let config = json!({
@@ -609,6 +610,7 @@ fn unconditional_sequence_intermediates_feed_calculation_before_replay() {
 }
 
 #[test]
+#[cfg(all(feature = "source-config", feature = "css-styles"))]
 fn source_text_color_recalculates_scoped_sequence_but_preserves_unchanged_global_theme() {
     for (theme, initialized_signal, source_signal) in [
         (None, "#28253D", "#22c55e"),
@@ -669,6 +671,7 @@ Alice->>Bob: Hello
 }
 
 #[test]
+#[cfg(all(feature = "source-config", feature = "css-styles"))]
 fn dark_extended_themes_preserve_constructor_arrowhead_after_background_override() {
     const SOURCE: &str = "flowchart LR\nA --> B\n";
     let expected_arrowhead = theme_color::invert("#333").unwrap();
@@ -718,6 +721,7 @@ fn dark_extended_themes_preserve_constructor_arrowhead_after_background_override
 }
 
 #[test]
+#[cfg(all(feature = "source-config", feature = "css-styles"))]
 fn venn_color_dependencies_follow_non_default_calculation_and_default_snapshots() {
     const SOURCE: &str = "venn-beta\ntitle Ownership\nset A\n";
 
@@ -848,6 +852,7 @@ fn venn_color_dependencies_follow_non_default_calculation_and_default_snapshots(
 }
 
 #[test]
+#[cfg(all(feature = "source-config", feature = "css-styles"))]
 fn theme_dependencies_preserve_site_and_source_values() {
     const SOURCE: &str = "stateDiagram-v2\nReady --> Done: Finish\n";
     struct Case {
@@ -2432,6 +2437,7 @@ fn invalid_theme_colors_fail_at_direct_and_site_config_operation_boundaries() {
 }
 
 #[test]
+#[cfg(all(feature = "source-config", feature = "css-styles"))]
 fn invalid_frontmatter_theme_color_fails_at_parse_operation_boundary() {
     let engine =
         crate::MermaidEngine::new().with_site_config(SourcePresentationConfig::from_value(json!({

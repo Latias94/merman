@@ -257,7 +257,7 @@ impl<'ast> FlowchartBuildState<'ast> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
 mod tests {
     use super::super::tests::parse_ast;
     use super::*;

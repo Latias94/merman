@@ -12,7 +12,7 @@ use merman_model::families::sequence::{
 mod compat;
 mod model;
 mod parse;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 mod presentation;
 
 #[cfg(feature = "compat-json")]
@@ -24,7 +24,7 @@ use merman_model::families::sequence::{
     SequenceCentralDecoration, SequenceControlSemantics, SequenceMessage, SequenceMessageKind,
     SequenceMessagePayload, SequenceNotePlacement,
 };
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 use merman_model::families::sequence::{
     SequenceDiagramModel, SequenceMessageDirection, SequenceMessageMarker, SequenceMessageStroke,
 };
@@ -34,7 +34,7 @@ pub(crate) use parse::parse_sequence_semantic_model_controlled;
 pub(crate) use parse::{
     reset_sequence_syntax_construction_count, sequence_syntax_construction_count,
 };
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) use presentation::parse_sequence_model_for_render_controlled;
 
 #[cfg(test)]
@@ -50,13 +50,13 @@ mod tests {
         SequenceControlSemantics, SequenceMessage, SequenceMessageKind, SequenceMessagePayload,
         SequenceNotePlacement,
     };
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     use super::{SequenceMessageDirection, SequenceMessageMarker, SequenceMessageStroke};
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     use crate::{MermaidEngine, ParseOptions, RenderSemanticModel};
     use merman_model::families::sequence::{SequenceControlKind, SequenceControlRole};
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     #[test]
     fn parser_preserves_bracketed_block_titles_for_the_renderer() {
         let parsed = MermaidEngine::new()
@@ -120,7 +120,7 @@ Worker-->>Bob: Done"#;
         );
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     #[test]
     fn typed_render_model_resolves_add_message_lifecycle_ownership() {
         let parsed = MermaidEngine::new()
@@ -172,7 +172,7 @@ Worker-->>Bob: Done"#;
         }
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     #[test]
     fn consecutive_lifecycle_declarations_keep_only_the_latest_pending_actor() {
         for (source, consumed_actor, superseded_actor, created) in [
@@ -225,7 +225,7 @@ Worker-->>Bob: Done"#;
         }
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     #[test]
     fn typed_render_model_projects_pinned_signal_semantics() {
         let parsed = MermaidEngine::new()
@@ -327,7 +327,7 @@ A--//B: dotted open half bottom"#,
         }
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     #[test]
     fn typed_render_model_projects_every_pinned_half_arrow_semantic() {
         let cases = [
@@ -477,7 +477,7 @@ A--//B: dotted open half bottom"#,
         }
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     #[test]
     fn typed_render_model_classifies_central_marker_records_without_losing_decorations() {
         let parsed = MermaidEngine::new()

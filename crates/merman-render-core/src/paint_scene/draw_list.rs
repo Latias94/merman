@@ -1355,7 +1355,7 @@ impl Projection<'_> {
                 window: self.window(window)?,
             },
             SceneItem::Text(text) => DrawItem::Text(self.positioned_text(text)?),
-            #[cfg(feature = "text-layout")]
+            #[cfg(feature = "lean-text-layout")]
             SceneItem::TextWithFontStack { text, font_family } => DrawItem::Text(
                 with_scene_font_stack(text, font_family, self.meter, |text| {
                     self.positioned_text(text)
@@ -1464,7 +1464,7 @@ impl Projection<'_> {
     }
 
     fn style(&self, style: SceneTextStyle<'_>) -> Result<DrawTextStyle> {
-        FontFamilies::new(style.families)?;
+        validate_font_families(style.families)?;
         validate_font_weight(style.weight)?;
         self.meter.charge_emit_work(style.families.len())?;
         let families = style

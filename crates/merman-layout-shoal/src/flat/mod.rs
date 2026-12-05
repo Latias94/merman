@@ -3,6 +3,7 @@
 mod acyclic;
 mod bus;
 mod component_cache;
+#[cfg(feature = "orthogonal-refinement")]
 pub(crate) use component_cache::ComponentCache;
 mod corridor;
 mod crossings;
@@ -19,12 +20,15 @@ pub(crate) struct Columns<'a> {
     pub(crate) content: &'a [[f64; 2]],
 }
 pub(crate) mod simple;
+#[cfg(feature = "compound")]
 pub(crate) use corridor::route_corridor as corridor;
+#[cfg(feature = "lanes")]
 pub(crate) use extras::BoundaryRoutes;
 mod label_place;
 mod loops;
 mod order;
 pub(crate) use order::FlatOrder;
+#[cfg(feature = "compound")]
 pub(crate) use order::cache::LevelOrder;
 mod pack;
 mod ports;
@@ -41,6 +45,7 @@ use crate::work::{LayoutResult, Work, filled};
 use crate::{
     Axis, Direction, Graph, LayoutError, NodeSpec, Options, RankConstraint, Size, WorkError,
 };
+#[cfg(any(feature = "compound", test))]
 use std::borrow::Cow;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -282,6 +287,7 @@ mod tests;
 
 /// Footprint of owned allocations, including the individual paths and ranks.
 impl Expanded {
+    #[cfg(feature = "lanes")]
     pub(crate) fn empty_rank_slots(
         &self,
         a: u32,
@@ -307,10 +313,12 @@ impl Expanded {
         Ok(self.separated_proxies.binary_search(&ends).is_ok())
     }
 
+    #[cfg(any(feature = "compound", test))]
     pub(crate) fn order_ranks(&self) -> &[u32] {
         &self.rank
     }
 
+    #[cfg(any(feature = "compound", test))]
     pub(crate) fn order_chains(&self) -> &[Vec<u32>] {
         &self.chains
     }
@@ -353,14 +361,17 @@ impl Expanded {
         bytes
     }
 
+    #[cfg(feature = "lanes")]
     pub(crate) fn node_ranks(&self, count: usize) -> &[u32] {
         &self.rank[..count.min(self.rank.len())]
     }
 
+    #[cfg(feature = "lanes")]
     pub(crate) fn chain_edges(&self) -> &[u32] {
         &self.chain_edges
     }
 
+    #[cfg(feature = "lanes")]
     pub(crate) fn direct_chains(&self) -> &[bool] {
         &self.direct
     }
@@ -482,6 +493,7 @@ fn order_exterior(
     Ok(crossings)
 }
 
+#[cfg(any(feature = "compound", test))]
 pub(crate) fn compound_order(
     graph: &Graph,
     groups: &[Option<crate::GroupId>],
@@ -528,6 +540,7 @@ pub(crate) fn compound_order(
 }
 
 /// Weighted, span-bearing edge input for standalone level ranking.
+#[cfg(any(feature = "compound", test))]
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RankEdge {
     pub(crate) from: usize,
@@ -537,6 +550,7 @@ pub(crate) struct RankEdge {
 }
 
 /// Signed logical spans in physical edge order, including zero for physical self-loops.
+#[cfg(feature = "compound")]
 pub(crate) fn rank_edge_spans_with_constraints(
     nodes: &[NodeSpec],
     edges: &[RankEdge],
@@ -578,6 +592,7 @@ pub(crate) fn rank_spans_with_constraints(
     )
 }
 
+#[cfg(any(feature = "compound", test))]
 fn rank_spans_inner(
     nodes: &[NodeSpec],
     edge_count: usize,
@@ -709,7 +724,8 @@ pub(super) fn to_canonical_port(dir: Direction, hint: PortSideHint) -> PortSideH
     }
 }
 
-pub(super) fn from_canonical_port(dir: Direction, hint: PortSideHint) -> PortSideHint {
+#[cfg(feature = "adaptive")]
+fn from_canonical_port(dir: Direction, hint: PortSideHint) -> PortSideHint {
     let (canonical, offset) = match hint {
         PortSideHint::Auto => return hint,
         PortSideHint::Side(s) => (s, None),
@@ -728,6 +744,7 @@ pub(super) fn from_canonical_port(dir: Direction, hint: PortSideHint) -> PortSid
     }
 }
 
+#[cfg(feature = "adaptive")]
 pub(crate) fn turn_port(from: Direction, to: Direction, hint: PortSideHint) -> PortSideHint {
     if from == to {
         return hint;
@@ -737,6 +754,7 @@ pub(crate) fn turn_port(from: Direction, to: Direction, hint: PortSideHint) -> P
 
 /// Proven lower bound on the longitudinal span of a single-component horizontal graph's
 /// longest oriented chain (`sum(node.width) + gaps * spacing.rank`).
+#[cfg(feature = "lanes")]
 pub(crate) fn longitudinal_chain_floor(
     nodes: &[NodeSpec],
     edges: &[RankEdge],
@@ -856,6 +874,7 @@ pub(crate) fn run_with_detail(
     run_packed(graph, options, g, detail, None, work).map(|(drawing, _)| drawing)
 }
 
+#[cfg(feature = "compound")]
 pub(crate) fn run_with_order(
     graph: &Graph,
     options: &Options,
@@ -884,6 +903,7 @@ pub(crate) fn routed_crossings(
     crossings::pairs_output(&output.edges, limit, work)
 }
 
+#[cfg(feature = "adaptive")]
 pub(crate) fn longitudinal_width_floor(
     graph: &Graph,
     options: &Options,
@@ -939,6 +959,7 @@ pub(crate) fn longitudinal_width_floor(
     Ok(floor)
 }
 
+#[cfg(feature = "compound")]
 pub(crate) fn fold(
     graph: &Graph,
     options: &Options,
@@ -1018,8 +1039,13 @@ struct SolveMode {
 
 enum OrderSlot<'a> {
     None,
+    #[allow(dead_code, reason = "The compound solver uses the cached leaf order.")]
     Leaf(&'a mut Option<order::Prepared>),
     Validated(validate::ValidatedInput),
+    #[allow(
+        dead_code,
+        reason = "The compound and adaptive solvers reuse the flat order."
+    )]
     Flat(&'a mut Option<FlatOrder>),
 }
 

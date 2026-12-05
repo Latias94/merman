@@ -1,18 +1,22 @@
 //! Shared local geometry of accepted editor components and packed orthogonal routes.
 
 use super::{Component, Constraint, Drawing};
+#[cfg(any(feature = "orthogonal-refinement", test))]
+use crate::LayoutOutput;
+#[cfg(feature = "orthogonal-refinement")]
 use crate::orthogonal::Refinement;
 use crate::scratch::{RetainedWeight, capacity_bytes, retention_weights};
 use crate::work::{LayoutResult, Work, reserved};
 use crate::{
-    Axis, Direction, EdgeGeometry, EdgeSpec, Graph, LayoutError, LayoutOutput, LayoutStats, NodeId,
-    NodeSpec, Options, Point, PortSideHint, Rect, RoutePoint, Size,
+    Axis, Direction, EdgeGeometry, EdgeSpec, Graph, LayoutError, LayoutStats, NodeId, NodeSpec,
+    Options, Point, PortSideHint, Rect, RoutePoint, Size,
 };
 use std::ops::Range;
 
 const ENTRY_WEIGHT: usize = 96;
 const GEOMETRY_WEIGHT: usize = 440;
 const NODE_WEIGHT: usize = 296;
+#[cfg(feature = "orthogonal-refinement")]
 const EDGE_WEIGHT: usize = 296;
 const CONSTRAINT_WEIGHT: usize = 12;
 const ROUTE_POINT_WEIGHT: usize = 24;
@@ -22,11 +26,15 @@ retention_weights! {
     LocalGeometry => GEOMETRY_WEIGHT,
     Node => NODE_WEIGHT,
     Witness => 32,
-    Edge => EDGE_WEIGHT,
     LocalEdge => 312,
     Constraint => CONSTRAINT_WEIGHT,
     RoutePoint => ROUTE_POINT_WEIGHT,
     Rect => 32,
+}
+
+#[cfg(feature = "orthogonal-refinement")]
+retention_weights! {
+    Edge => EDGE_WEIGHT,
     Option<Vec<RoutePoint>> => 24,
 }
 
@@ -36,6 +44,7 @@ pub(crate) struct ComponentCache {
     pending: Entries,
     pending_limit: usize,
     active: bool,
+    #[cfg(feature = "orthogonal-refinement")]
     replayed_refinement: bool,
 }
 
@@ -54,7 +63,10 @@ impl ComponentCache {
     pub(crate) fn discard_pending(&mut self) {
         self.pause();
         self.pending = Entries::default();
-        self.replayed_refinement = false;
+        #[cfg(feature = "orthogonal-refinement")]
+        {
+            self.replayed_refinement = false;
+        }
     }
 
     pub(super) fn accepted_unmeasured(&self) -> bool {
@@ -79,6 +91,7 @@ impl ComponentCache {
                 };
             }
         }
+        #[cfg(feature = "orthogonal-refinement")]
         if self.replayed_refinement {
             self.pending.refinement = self.accepted.refinement.take();
         }
@@ -86,6 +99,7 @@ impl ComponentCache {
         self.pause();
     }
 
+    #[cfg(feature = "orthogonal-refinement")]
     pub(crate) fn replay_refinement(
         &mut self,
         graph: &Graph,
@@ -103,6 +117,7 @@ impl ComponentCache {
         Ok(replay)
     }
 
+    #[cfg(feature = "orthogonal-refinement")]
     pub(crate) fn remember_refinement(
         &mut self,
         graph: &Graph,
@@ -132,6 +147,7 @@ impl ComponentCache {
         if capacity_bytes(&self.accepted.rows) > limit {
             self.accepted = Entries::default();
         }
+        #[cfg(feature = "orthogonal-refinement")]
         if self.accepted.bytes() > limit {
             self.accepted.refinement = None;
         }
@@ -273,6 +289,7 @@ struct Entries {
     rows: Vec<Entry>,
     bytes: usize,
     unmeasured: bool,
+    #[cfg(feature = "orthogonal-refinement")]
     refinement: Option<RefinementSnapshot>,
 }
 
@@ -292,9 +309,10 @@ impl Entries {
     }
 
     fn bytes(&self) -> usize {
-        capacity_bytes(&self.rows)
-            .saturating_add(self.bytes)
-            .saturating_add(self.refinement.as_ref().map_or(0, |scene| scene.bytes))
+        let bytes = capacity_bytes(&self.rows).saturating_add(self.bytes);
+        #[cfg(feature = "orthogonal-refinement")]
+        let bytes = bytes.saturating_add(self.refinement.as_ref().map_or(0, |scene| scene.bytes));
+        bytes
     }
 
     fn remove_last(&mut self) {
@@ -403,6 +421,7 @@ pub(super) struct ReusedLayout {
     pub(super) edges: Vec<(u32, Vec<RoutePoint>)>,
 }
 
+#[cfg(feature = "orthogonal-refinement")]
 #[derive(Debug)]
 struct Edge {
     spec: EdgeSpec,
@@ -411,6 +430,7 @@ struct Edge {
 
 /// Global routing shares obstacles and prior routes across packed components. Replay requires
 /// the same packed scene, and the local routes remain available for packing and edited scenes.
+#[cfg(feature = "orthogonal-refinement")]
 #[derive(Debug)]
 struct RefinementSnapshot {
     bounds: Size,
@@ -422,6 +442,7 @@ struct RefinementSnapshot {
     bytes: usize,
 }
 
+#[cfg(feature = "orthogonal-refinement")]
 impl RefinementSnapshot {
     fn new(
         graph: &Graph,
@@ -861,6 +882,7 @@ fn same_edge(a: EdgeSpec, b: EdgeSpec) -> bool {
         && offset(a.target_port) == offset(b.target_port)
 }
 
+#[cfg(feature = "orthogonal-refinement")]
 fn same_route(a: &EdgeGeometry, b: &EdgeGeometry, work: &mut Work<'_>) -> LayoutResult<bool> {
     let labels = |e: &EdgeGeometry| {
         [e.label_center, e.start_label_center, e.end_label_center]
@@ -882,6 +904,7 @@ fn same_route(a: &EdgeGeometry, b: &EdgeGeometry, work: &mut Work<'_>) -> Layout
     }))
 }
 
+#[cfg(feature = "orthogonal-refinement")]
 fn copy_refinement(refinement: &Refinement, work: &mut Work<'_>) -> LayoutResult<Refinement> {
     work.charge(refinement.changes.len())?;
     let mut changes = reserved(refinement.changes.len())?;
@@ -895,6 +918,7 @@ fn copy_refinement(refinement: &Refinement, work: &mut Work<'_>) -> LayoutResult
     })
 }
 
+#[cfg(feature = "orthogonal-refinement")]
 fn copy_points(route: &[RoutePoint], work: &mut Work<'_>) -> LayoutResult<Vec<RoutePoint>> {
     work.charge(route.len())?;
     let mut points = reserved(route.len())?;
@@ -905,6 +929,7 @@ fn copy_points(route: &[RoutePoint], work: &mut Work<'_>) -> LayoutResult<Vec<Ro
     Ok(points)
 }
 
+#[cfg(feature = "orthogonal-refinement")]
 fn copy_edge(edge: &EdgeGeometry, work: &mut Work<'_>) -> LayoutResult<EdgeGeometry> {
     Ok(EdgeGeometry {
         points: copy_points(&edge.points, work)?,
@@ -1032,6 +1057,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "orthogonal-refinement")]
     #[test]
     fn unchanged_orthogonal_scene_replays_the_accepted_routes() {
         let mut graph = measured_graph(Direction::Down);

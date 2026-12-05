@@ -1,8 +1,8 @@
 use super::super::ast::SHAPE_DATA_CHECKPOINT_INTERVAL;
 use super::{Cow, Node, StatementEvent, StatementReplay, Stmt, TitleKind};
-use merman_core_preprocess::yaml::{
-    InlineGridNonfinite, parse_mermaid_inline_yaml_with_root_fields_controlled,
-};
+use merman_core_preprocess::grid_coordinate::InlineGridNonfinite;
+#[cfg(feature = "source-config")]
+use merman_core_preprocess::yaml::parse_mermaid_inline_yaml_with_root_fields_controlled;
 pub(super) use merman_model::config::inline_config_scalar_to_string as value_to_string;
 use merman_model::{
     OperationControl, OperationControlResult, families::flowchart::shapes::is_valid_pinned_shape,
@@ -29,7 +29,7 @@ pub(super) fn value_to_bool(v: &Value) -> Option<bool> {
     }
 }
 
-fn metadata_string(value: &Value) -> Option<String> {
+pub(super) fn metadata_string(value: &Value) -> Option<String> {
     match value {
         Value::Null | Value::Bool(false) => None,
         Value::Number(number) if number.as_f64() == Some(0.0) => None,
@@ -73,7 +73,7 @@ fn asset_dimension(v: &Value) -> std::result::Result<Option<f64>, String> {
     }
 }
 
-fn sanitize_shape_label_type(label_type: Option<&str>) -> TitleKind {
+pub(super) fn sanitize_shape_label_type(label_type: Option<&str>) -> TitleKind {
     match label_type {
         Some("text") => TitleKind::Text,
         Some("string") => TitleKind::String,
@@ -262,6 +262,7 @@ pub(super) fn prepare_flowchart_shape_data<Text: AsRef<str>>(
     Ok(documents)
 }
 
+#[cfg(feature = "source-config")]
 fn prepare_flowchart_shape_data_document(
     source: &str,
     use_grid: bool,
@@ -295,5 +296,20 @@ fn prepare_flowchart_shape_data_document(
         Err(error) => Err(error),
     };
     documents.insert(source.to_string(), document);
+    Ok(())
+}
+
+#[cfg(not(feature = "source-config"))]
+fn prepare_flowchart_shape_data_document(
+    source: &str,
+    _use_grid: bool,
+    control: &OperationControl,
+    documents: &mut HashMap<String, std::result::Result<ShapeDataDocument, String>>,
+) -> OperationControlResult<()> {
+    control.checkpoint()?;
+    documents.insert(
+        source.to_string(),
+        Err(merman_model::source::SourceCapability::SourceConfig.to_string()),
+    );
     Ok(())
 }

@@ -2,10 +2,8 @@
 
 use std::ops::Range;
 
-#[cfg(feature = "yaml")]
 #[path = "grid_config/admission.rs"]
 mod admission;
-#[cfg(feature = "yaml")]
 pub use admission::{
     GridSource, GridSourceError, GridSourceOrigin, merge_source_grid, sanitize_grid_section,
     validate_configured_grid,
@@ -41,6 +39,7 @@ pub struct GridPlacementFieldSource {
 }
 
 impl GridPlacementsSource {
+    #[cfg(any(feature = "directive-config", feature = "yaml"))]
     pub(crate) fn key_spans_mut(&mut self) -> impl Iterator<Item = &mut Option<Range<usize>>> {
         std::iter::once(&mut self.key_span).chain(self.entries.iter_mut().flat_map(|entry| {
             std::iter::once(&mut entry.key_span).chain(

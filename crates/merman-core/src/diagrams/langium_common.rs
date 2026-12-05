@@ -85,7 +85,7 @@ pub(crate) fn push_langium_common_recovery(
 /// A successful result consumes the terminal and its required `EOL` (`NEWLINE+ | EOF`). An
 /// unterminated block `accDescr` is returned as a recovered fact so editor projections can retain
 /// its prefix and partial payload; strict family parsers must reject results with a diagnostic.
-#[cfg(all(test, feature = "all-diagrams", feature = "presentation"))]
+#[cfg(all(test, feature = "all-diagrams", feature = "lean-presentation"))]
 mod tests {
     #[cfg(all(
         feature = "all-diagrams",
@@ -95,14 +95,14 @@ mod tests {
     use crate::EditorSemanticCompleteness;
     #[cfg(all(feature = "all-diagrams", feature = "compat-json"))]
     use crate::{Error, Result, SourceSpan};
-    #[cfg(all(feature = "all-diagrams", feature = "presentation"))]
+    #[cfg(all(feature = "all-diagrams", feature = "lean-presentation"))]
     use crate::{MermaidConfig, SourcePresentationMetadata};
     #[cfg(all(feature = "all-diagrams", feature = "compat-json"))]
     use serde_json::Value;
 
     #[cfg(all(feature = "all-diagrams", feature = "compat-json"))]
     type JsonParser = fn(&str, &SourcePresentationMetadata) -> Result<Value>;
-    #[cfg(all(feature = "all-diagrams", feature = "presentation"))]
+    #[cfg(all(feature = "all-diagrams", feature = "lean-presentation"))]
     struct FamilyCase {
         id: &'static str,
         header: &'static str,
@@ -115,7 +115,7 @@ mod tests {
         retains_title: bool,
     }
 
-    #[cfg(all(feature = "all-diagrams", feature = "presentation"))]
+    #[cfg(all(feature = "all-diagrams", feature = "lean-presentation"))]
     fn family_cases() -> [FamilyCase; 7] {
         [
             FamilyCase {
@@ -198,7 +198,7 @@ mod tests {
         ]
     }
 
-    #[cfg(all(feature = "all-diagrams", feature = "presentation"))]
+    #[cfg(all(feature = "all-diagrams", feature = "lean-presentation"))]
     fn metadata(id: &str) -> SourcePresentationMetadata {
         SourcePresentationMetadata {
             diagram_type: id.to_string(),
@@ -208,7 +208,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "all-diagrams", feature = "presentation"))]
+    #[cfg(all(feature = "all-diagrams", feature = "lean-presentation"))]
     fn common_family_source(case: &FamilyCase) -> String {
         format!(
             "{}\r\n  title First\r\n  title Final   title %% hidden\r\n  accTitle:  Accessible   map\r\n  accDescr {{\r\n    First   line\r\n\r\n    \tSecond\t\tline  \r\n  }}\r\n{}",
@@ -339,7 +339,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(all(feature = "all-diagrams", feature = "presentation"))]
+    #[cfg(all(feature = "all-diagrams", feature = "lean-presentation"))]
     fn importing_family_typed_models_receive_the_same_common_values() {
         let cases = family_cases();
         let source = |id: &str| {

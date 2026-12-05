@@ -10,14 +10,14 @@ use crate::{
     EditorSemanticSymbol,
 };
 use crate::{Error, SourceSpan};
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::{Result, SourcePresentationMetadata};
 #[cfg(feature = "editor-facts")]
 use merman_core_structured::treemap::{
     ItemType, SpannedText, TreemapRow, TreemapSyntaxEvent, TreemapSyntaxObserver,
     scan_treemap_with_observer_controlled,
 };
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use merman_core_structured::treemap::{TreemapParsedInput, TreemapSemanticSource};
 use merman_core_structured::treemap::{
     TreemapSyntax, scan_treemap_controlled, treemap_semantic_source_from_parsed_controlled,
@@ -30,7 +30,7 @@ use merman_model::families::treemap::TreemapClassDef;
 pub(crate) use merman_model::families::treemap::TreemapDiagramModel;
 #[cfg(test)]
 pub(crate) use merman_model::families::treemap::TreemapNode;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) use merman_model::families::treemap::{
     TreemapDiagramRenderModel, TreemapOutputPresence, TreemapVisuals,
 };
@@ -53,7 +53,7 @@ struct TreemapParseOutcome {
     editor_facts: EditorSemanticFacts,
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 impl TreemapParseOutcome {
     fn into_strict(self, diagram_type: &str) -> Result<TreemapParsedInput> {
         self.syntax
@@ -270,7 +270,7 @@ pub(crate) fn parse_treemap_json_and_editor_facts(
     Ok(parsed)
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) fn parse_treemap_model_for_render(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -282,7 +282,7 @@ pub(crate) fn parse_treemap_model_for_render(
     )
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_treemap_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -326,7 +326,7 @@ fn render_model_to_compat_json_controlled(
     .map_err(Into::into))
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 fn into_render_model_controlled(
     source: TreemapSemanticSource,
     control: &crate::OperationControl,
@@ -344,7 +344,7 @@ fn into_render_model_controlled(
     ))
 }
 
-#[cfg(any(feature = "compat-json", all(test, feature = "presentation")))]
+#[cfg(any(feature = "compat-json", all(test, feature = "lean-presentation")))]
 fn parse_treemap_semantic_source(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -352,7 +352,7 @@ fn parse_treemap_semantic_source(
     construct_treemap_semantic_source(code, meta)
 }
 
-#[cfg(any(feature = "compat-json", all(test, feature = "presentation")))]
+#[cfg(any(feature = "compat-json", all(test, feature = "lean-presentation")))]
 fn construct_treemap_semantic_source(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -417,7 +417,7 @@ fn treemap_error(
     }
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 mod presentation_data_tests {
     use super::*;
 

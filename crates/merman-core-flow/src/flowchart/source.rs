@@ -1,13 +1,16 @@
 //! Replays a parsed Flowchart or Swimlane and projects its canonical model.
 
+#[cfg(feature = "links")]
+use super::ClickAction;
 use super::statement_sink::StatementReplay;
 use super::{
-    ClickAction, EdgeAction, FlowchartAst, LinkToken, NodeAction, ShapeData, StatementEvent, Stmt,
+    EdgeAction, FlowchartAst, LinkToken, NodeAction, ShapeData, StatementEvent, Stmt,
     SubgraphBlock, TitleKind, is_ecmascript_trim_char, link, trim_flowdb_label_text,
 };
 use crate::flowchart::retained::RetainedMaterialization;
 use crate::grid::{InlineGridCoordinates, InlineGridReplay};
 use indexmap::IndexMap;
+#[cfg(feature = "rich-html")]
 use merman_markup::sanitize::{
     sanitize_text_as_html_fragment_controlled, sanitize_text_controlled,
 };
@@ -19,6 +22,7 @@ use merman_model::families::flowchart::{
     FlowchartRenderLabelSources, FlowchartSubgraphStyles, flowchart_svg_text_source,
 };
 use merman_model::grid::GridPlacementOwner;
+use merman_model::source::SourceParseFailure;
 use merman_model::warnings::{DiagramWarningFact, FLOWCHART_EXPLICIT_DIRECTION_WARNING_RULE_ID};
 use merman_model::{OperationControl, OperationControlResult, SourceSpan, config::MermaidConfig};
 use serde_json::Value;
@@ -26,6 +30,13 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 mod build;
+#[cfg(not(all(
+    feature = "rich-html",
+    feature = "links",
+    feature = "css-styles",
+    feature = "source-config"
+)))]
+mod capabilities;
 mod indexed;
 mod model;
 mod semantic;
@@ -33,7 +44,9 @@ mod shape_data;
 mod subgraph;
 
 use build::FlowchartBuildState;
-pub use indexed::{IndexedFlowchartParseError, parse_indexed_flowchart};
+pub use indexed::{
+    IndexedFlowchartParseError, parse_indexed_flowchart, parse_indexed_flowchart_checked,
+};
 use model::{Edge, EdgeDefaults, EdgeName, Node};
 use semantic::{FlowchartSemanticContext, apply_semantic_statements};
 use shape_data::{
@@ -43,6 +56,7 @@ use shape_data::{
 use subgraph::SubgraphBuilder;
 
 type Result<T> = std::result::Result<T, String>;
+type CheckedResult<T> = std::result::Result<T, SourceParseFailure<String>>;
 
 #[derive(Debug, Clone)]
 struct FlowSubGraph {
@@ -110,6 +124,27 @@ impl<Text: AsRef<str>> FlowchartAst<Text> {
         control: &OperationControl,
     ) -> OperationControlResult<Result<(FlowchartModel, InlineGridCoordinates)>> {
         Ok(self
+            .into_model_with_grid_coordinates_checked(
+                diagram_type,
+                config,
+                acc_title,
+                acc_descr,
+                control,
+            )?
+            .map_err(|error| error.into_legacy(|message| message)))
+    }
+
+    /// Retains structured input capability failures for the canonical parser.
+    #[doc(hidden)]
+    pub fn into_model_with_grid_coordinates_checked(
+        self,
+        diagram_type: &str,
+        config: &MermaidConfig,
+        acc_title: Option<String>,
+        acc_descr: Option<String>,
+        control: &OperationControl,
+    ) -> OperationControlResult<CheckedResult<(FlowchartModel, InlineGridCoordinates)>> {
+        Ok(self
             .build_model(diagram_type, config, acc_title, acc_descr, false, control)?
             .map(|projection| (projection.model, projection.grid_coordinates)))
     }
@@ -154,6 +189,34 @@ impl<Text: AsRef<str>> FlowchartAst<Text> {
         )>,
     > {
         Ok(self
+            .into_model_with_render_context_and_grid_coordinates_checked(
+                diagram_type,
+                config,
+                acc_title,
+                acc_descr,
+                control,
+            )?
+            .map_err(|error| error.into_legacy(|message| message)))
+    }
+
+    /// Retains structured input capability failures for typed render-model consumers.
+    #[cfg(feature = "presentation")]
+    #[doc(hidden)]
+    pub fn into_model_with_render_context_and_grid_coordinates_checked(
+        self,
+        diagram_type: &str,
+        config: &MermaidConfig,
+        acc_title: Option<String>,
+        acc_descr: Option<String>,
+        control: &OperationControl,
+    ) -> OperationControlResult<
+        CheckedResult<(
+            FlowchartModel,
+            FlowchartRenderContext,
+            InlineGridCoordinates,
+        )>,
+    > {
+        Ok(self
             .build_model(diagram_type, config, acc_title, acc_descr, true, control)?
             .map(|projection| {
                 (
@@ -174,7 +237,7 @@ impl<Text: AsRef<str>> FlowchartAst<Text> {
         acc_descr: Option<String>,
         collect_render_context: bool,
         control: &OperationControl,
-    ) -> OperationControlResult<Result<FlowchartModelProjection>> {
+    ) -> OperationControlResult<CheckedResult<FlowchartModelProjection>> {
         let source = match build_flowchart_source(
             &self,
             acc_title,
@@ -186,7 +249,9 @@ impl<Text: AsRef<str>> FlowchartAst<Text> {
             Ok(source) => source,
             Err(error) => return Ok(Err(error)),
         };
-        source.into_model_parts_controlled(diagram_type, config, collect_render_context, control)
+        Ok(source
+            .into_model_parts_controlled(diagram_type, config, collect_render_context, control)?
+            .map_err(SourceParseFailure::Parse))
     }
 }
 
@@ -197,9 +262,29 @@ fn build_flowchart_source<'ast, Text: AsRef<str> + 'ast>(
     config: &MermaidConfig,
     collect_render_context: bool,
     control: &OperationControl,
-) -> OperationControlResult<Result<FlowchartSemanticSource<'ast>>> {
+) -> OperationControlResult<CheckedResult<FlowchartSemanticSource<'ast>>> {
+    #[cfg(not(all(
+        feature = "rich-html",
+        feature = "links",
+        feature = "css-styles",
+        feature = "source-config"
+    )))]
+    if let Err(capability) = capabilities::validate_statements(ast, control)? {
+        return Ok(Err(SourceParseFailure::UnsupportedCapability {
+            capability,
+        }));
+    }
     let use_grid = config.get_str("layout") == Some("grid");
     let shape_data_documents = prepare_flowchart_shape_data(ast, use_grid, control)?;
+    #[cfg(all(
+        feature = "source-config",
+        not(all(feature = "rich-html", feature = "links"))
+    ))]
+    if let Err(capability) = capabilities::validate_shape_data(&shape_data_documents, control)? {
+        return Ok(Err(SourceParseFailure::UnsupportedCapability {
+            capability,
+        }));
+    }
     control.checkpoint()?;
     let inherit_dir = config
         .get_path(&["flowchart", "inheritDir"])
@@ -217,7 +302,7 @@ fn build_flowchart_source<'ast, Text: AsRef<str> + 'ast>(
 
     let mut build = FlowchartBuildState::new(subgraph_ids);
     if let Err(error) = build.add_statements(ast, control)? {
-        return Ok(Err(error));
+        return Ok(Err(SourceParseFailure::Parse(error)));
     }
     let FlowchartBuildState {
         mut nodes,
@@ -236,7 +321,9 @@ fn build_flowchart_source<'ast, Text: AsRef<str> + 'ast>(
     let mut vertex_calls = Vec::with_capacity(ast.arena().occurrences.len());
     let mut warning_facts = Vec::new();
     let mut grid_replay = use_grid.then(|| InlineGridReplay::new(collect_render_context));
-    let mut tooltips: HashMap<String, String> = HashMap::new();
+    let tooltips = HashMap::<String, String>::new();
+    #[cfg(feature = "links")]
+    let mut tooltips = tooltips;
     let mut edge_defaults = EdgeDefaults {
         style: Vec::new(),
         interpolate: None,
@@ -246,6 +333,7 @@ fn build_flowchart_source<'ast, Text: AsRef<str> + 'ast>(
     for _ in (0..nodes.len()).step_by(128) {
         control.checkpoint()?;
     }
+    #[cfg(feature = "links")]
     let security_level_loose = config.get_str("securityLevel") == Some("loose");
     {
         let mut semantic_ctx = FlowchartSemanticContext {
@@ -264,15 +352,18 @@ fn build_flowchart_source<'ast, Text: AsRef<str> + 'ast>(
             vertex_calls: &mut vertex_calls,
             warning_facts: &mut warning_facts,
             class_defs: &mut class_defs,
+            #[cfg(feature = "links")]
             tooltips: &mut tooltips,
             edge_defaults: &mut edge_defaults,
+            #[cfg(feature = "links")]
             security_level_loose,
+            #[cfg(feature = "links")]
             config,
             shape_data_documents: &shape_data_documents,
             control,
         };
         if let Err(error) = apply_semantic_statements(ast, &mut semantic_ctx)? {
-            return Ok(Err(error));
+            return Ok(Err(SourceParseFailure::Parse(error)));
         }
     }
 
@@ -791,8 +882,21 @@ fn sanitized_label(
     config: &MermaidConfig,
     control: &OperationControl,
 ) -> OperationControlResult<String> {
-    let decoded = decode_mermaid_hash_entities(raw);
-    sanitize_text_controlled(&decoded, config, control)
+    #[cfg(feature = "rich-html")]
+    {
+        let decoded = decode_mermaid_hash_entities(raw);
+        sanitize_text_controlled(&decoded, config, control)
+    }
+    #[cfg(not(feature = "rich-html"))]
+    {
+        // Tokenize authored breaks before decoding entities. An escaped spelling of a tag
+        // remains text even if decoding produces angle brackets.
+        control.checkpoint()?;
+        let label = flowchart_svg_text_source(raw, raw).unwrap_or_else(|| raw.to_owned());
+        let _ = config;
+        control.checkpoint()?;
+        Ok(label)
+    }
 }
 
 fn sanitized_render_label_source(
@@ -800,15 +904,21 @@ fn sanitized_render_label_source(
     config: &MermaidConfig,
     control: &OperationControl,
 ) -> OperationControlResult<String> {
-    let flow_db_label = sanitize_text_controlled(raw, config, control)?;
-    let decoded = merman_model::text::restore_mermaid_entity_spelling(&flow_db_label);
-    sanitize_text_as_html_fragment_controlled(decoded.as_ref(), config, control)
+    #[cfg(feature = "rich-html")]
+    {
+        let flow_db_label = sanitize_text_controlled(raw, config, control)?;
+        let decoded = merman_model::text::restore_mermaid_entity_spelling(&flow_db_label);
+        sanitize_text_as_html_fragment_controlled(decoded.as_ref(), config, control)
+    }
+    #[cfg(not(feature = "rich-html"))]
+    sanitized_label(raw, config, control)
 }
 
 fn render_label_source_needs_provenance(raw: &str) -> bool {
     raw.contains(['&', '#', 'ﬂ', '¶', '<', '>'])
 }
 
+#[cfg(feature = "rich-html")]
 fn decode_mermaid_hash_entities(input: &str) -> std::borrow::Cow<'_, str> {
     // Mermaid runs `encodeEntities(...)` before parsing and later decodes with browser
     // `entityDecode(...)`. In our headless pipeline we decode into Unicode during parsing so
@@ -853,8 +963,13 @@ fn project_subgraph_label(
     preserve_svg_text: bool,
     control: &OperationControl,
 ) -> OperationControlResult<EdgeLabelProjection> {
-    let sanitized_title = sanitize_text_controlled(&sg.title, config, control)?;
-    let title = decode_mermaid_hash_entities(&sanitized_title).into_owned();
+    #[cfg(feature = "rich-html")]
+    let title = {
+        let sanitized_title = sanitize_text_controlled(&sg.title, config, control)?;
+        decode_mermaid_hash_entities(&sanitized_title).into_owned()
+    };
+    #[cfg(not(feature = "rich-html"))]
+    let title = sanitized_label(&sg.title, config, control)?;
     let render_source = render_label_source_needs_provenance(&sg.title)
         .then(|| sanitized_render_label_source(&sg.title, config, control))
         .transpose()?
@@ -871,10 +986,10 @@ fn project_subgraph_label(
     })
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
 mod tests;
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
 #[test]
 fn semantic_label_projection_can_cancel_inside_a_single_label() {
     use merman_model::{CancelReason, OperationCancelled, OperationPhase};

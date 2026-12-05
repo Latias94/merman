@@ -1,8 +1,8 @@
 use super::prelude::*;
-use merman_render_core::{
-    number_format::canonicalize_number, resources::OperationWorkMeter,
-    theme_svg::NEO_SHADOW_OFFSET_PX,
-};
+use merman_render_core::number_format::canonicalize_number;
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
+use merman_render_core::{resources::OperationWorkMeter, theme_svg::NEO_SHADOW_OFFSET_PX};
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 pub(super) fn builtin_neo_rect_paint_bounds(
     rect: [f64; 4],
     stroke_width: f64,
@@ -23,6 +23,7 @@ pub(super) fn builtin_neo_rect_paint_bounds(
     }
 }
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 pub(super) fn builtin_actor_paint_bounds(
     nodes: &rustc_hash::FxHashMap<&str, &LayoutNode>,
     model: &super::model::SequenceSvgModel,

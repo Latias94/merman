@@ -30,6 +30,8 @@ export 'src/operation_metadata.dart'
         MermanPdfFilterImagesOutputPlan,
         MermanRasterOutputPlan,
         MermanUnknownOutputPlan;
+export 'src/svg_options.dart'
+    show MermanLayoutBackend, MermanSvgOptions, MermanSvgProfile;
 export 'src/merman_ffi.dart'
     show
         Merman,

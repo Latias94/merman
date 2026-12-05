@@ -9,11 +9,11 @@ use crate::{
     EditorSemanticFacts, EditorSemanticKind, EditorSemanticSymbol,
 };
 use crate::{Error, OperationControl, OperationControlResult, family};
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::{Result, SourcePresentationMetadata};
 #[cfg(feature = "editor-facts")]
 pub(crate) use merman_core_flow::agentflow::is_valid_editor_node_id;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use merman_core_flow::agentflow::parse_agentflow_source_for_render_controlled;
 #[cfg(feature = "editor-facts")]
 use merman_core_flow::agentflow::{
@@ -27,7 +27,7 @@ use merman_core_flow::agentflow::{
     agentflow_syntax_construction_count, reset_agentflow_syntax_construction_count,
 };
 use merman_model::families::agentflow::{AgentflowDiagnosticPosition, AgentflowDiagramModel};
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use merman_model::families::agentflow::{AgentflowDiagramRenderModel, AgentflowVisuals};
 #[cfg(test)]
 use merman_model::families::agentflow::{AgentflowEdgeSemantic, AgentflowVertexKind};
@@ -47,7 +47,7 @@ pub(crate) fn sanitize_common_db_fields(
 
 struct Construction {
     model: AgentflowDiagramModel,
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     visuals: Option<AgentflowVisuals>,
     #[cfg(feature = "editor-facts")]
     editor_facts: Option<EditorSemanticFacts>,
@@ -127,7 +127,7 @@ pub(crate) fn parse_agentflow_semantic_model_controlled(
     })
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_agentflow_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -245,9 +245,9 @@ fn finish_construction(
 ) -> OperationControlResult<std::result::Result<Construction, family::CombinedSemanticFailure>> {
     Ok(match result {
         Ok(parsed) => {
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             let capture_placements = parsed.node_dom_indices.is_some();
-            #[cfg(not(feature = "presentation"))]
+            #[cfg(not(feature = "lean-presentation"))]
             let capture_placements = false;
             match super::grid::validate_inline_grid(
                 config,
@@ -258,7 +258,7 @@ fn finish_construction(
             )? {
                 Ok(_placements) => Ok(Construction {
                     model: parsed.model,
-                    #[cfg(feature = "presentation")]
+                    #[cfg(feature = "lean-presentation")]
                     visuals: parsed.node_dom_indices.map(|indices| {
                         AgentflowVisuals::from_node_dom_indices(indices)
                             .with_grid_placements(_placements)
@@ -582,7 +582,7 @@ mod semantic_tests {
         #[cfg(feature = "editor-facts")]
         assert_eq!(crate::editor::test_work::read(), Default::default());
 
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             reset_agentflow_syntax_construction_count();
             let full = crate::MermaidEngine::new()
@@ -669,7 +669,7 @@ mod semantic_tests {
         assert_eq!(error.reason, crate::CancelReason::Requested);
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     #[test]
     fn full_agentflow_serialization_keeps_presentation_shape_and_dom_ordinals() {
         let source = SOURCE.replacen("agentflow-beta", "agentflow", 1);

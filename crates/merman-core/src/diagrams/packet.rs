@@ -20,7 +20,7 @@ use crate::{
     EditorSemanticSymbol, editor::ensure_editor_recovery_from_error,
 };
 use crate::{Error, MermaidConfig, ParseDiagnostic, ParseDiagnosticSpanKind, family};
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::{Result, SourcePresentationMetadata};
 #[cfg(feature = "editor-facts")]
 use merman_core_structured::packet::PacketField;
@@ -28,7 +28,7 @@ use merman_core_structured::packet::{
     PacketExpansionDiagnostic, PacketFieldError, PacketLexer, expand_fields,
 };
 use merman_model::families::packet::PacketDiagramModel;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use merman_model::families::packet::PacketOutputData;
 #[cfg(feature = "compat-json")]
 use serde_json::Value;
@@ -69,7 +69,7 @@ impl PacketParseOutput {
         }
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     fn into_render_parts(self) -> (PacketDiagramModel, PacketOutputData) {
         match self {
             Self::Empty => (PacketDiagramModel::default(), PacketOutputData::Empty),
@@ -126,7 +126,7 @@ fn packet_output_into_json(
     render_model_to_compat_json(&model, output_data, meta)
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) fn parse_packet_model_for_render(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -136,7 +136,7 @@ pub(crate) fn parse_packet_model_for_render(
         .into_render_parts())
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_packet_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -158,7 +158,7 @@ pub(crate) fn parse_packet_model_for_render_controlled(
     Ok(Ok(model))
 }
 
-#[cfg(any(feature = "compat-json", all(test, feature = "presentation")))]
+#[cfg(any(feature = "compat-json", all(test, feature = "lean-presentation")))]
 fn parse_packet_semantic_source(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -816,7 +816,7 @@ mod semantic_tests {
             crate::SemanticDiagramModel::Packet(_)
         ));
 
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let full = crate::MermaidEngine::new()
                 .with_site_config(crate::presentation::SourcePresentationConfig::from_config(
@@ -1452,7 +1452,7 @@ accDescr: Packet accDescription
     }
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 mod output_data_tests {
     use super::*;
 

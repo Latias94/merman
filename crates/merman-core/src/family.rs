@@ -4,7 +4,7 @@
 //! detectors and their order/effects, editor semantics, and parser callbacks. Its capability
 //! projection reports the source providers actually compiled into this crate.
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::SourcePresentationMetadata;
 use crate::detect::{BuiltinDetectorFn, DetectorConfigEffect};
 #[cfg(feature = "compat-json")]
@@ -26,7 +26,7 @@ use serde::Serialize;
 #[cfg(all(feature = "compat-json", feature = "editor-facts"))]
 use serde_json::Value;
 use std::sync::OnceLock;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use {
     crate::diagram::{BuiltInRenderSemanticParser, RenderSemanticParseOutput},
     merman_model::presentation::RenderSemanticModel,
@@ -42,6 +42,7 @@ pub(crate) enum EditorFactsDemand {
 
 #[cfg(feature = "editor-facts")]
 impl EditorFactsDemand {
+    #[allow(dead_code, reason = "used by feature-selected family adapters")]
     pub(crate) const fn needs_recovery(self) -> bool {
         !matches!(self, Self::Omit)
     }
@@ -50,6 +51,12 @@ impl EditorFactsDemand {
         matches!(self, Self::Capture)
     }
 
+    #[cfg(any(
+        feature = "diagram-agentflow",
+        feature = "diagram-gantt",
+        feature = "diagram-kanban",
+        feature = "diagram-xychart"
+    ))]
     pub(crate) fn finish_facts(
         self,
         facts: Option<EditorSemanticFacts>,
@@ -73,6 +80,7 @@ pub(crate) struct SemanticConstruction<M> {
 }
 
 impl<M> SemanticConstruction<M> {
+    #[allow(dead_code, reason = "used by feature-selected family adapters")]
     pub(crate) fn map_model<N>(self, project: impl FnOnce(M) -> N) -> SemanticConstruction<N> {
         SemanticConstruction {
             model: self.model.map(project),
@@ -93,7 +101,7 @@ pub(crate) type CombinedSemanticParser = fn(
 #[cfg(feature = "compat-json")]
 pub(crate) enum FamilySemanticModel {
     Json(ManagedSemanticJson),
-    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+    #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
     Flowchart(Box<merman_model::families::flowchart::FlowchartModel>),
     #[cfg(feature = "diagram-git-graph")]
     GitGraph(Box<merman_model::families::git_graph::GitGraphDiagramModel>),
@@ -116,7 +124,7 @@ impl FamilySemanticModel {
     pub(crate) fn warning_facts_mut(&mut self) -> &mut [DiagramWarningFact] {
         match self {
             Self::Json(_) => &mut [],
-            #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+            #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
             Self::Flowchart(model) => &mut model.warning_facts,
             #[cfg(feature = "diagram-git-graph")]
             Self::GitGraph(model) => &mut model.warning_facts,
@@ -131,7 +139,7 @@ impl FamilySemanticModel {
         let _ = config;
         match self {
             Self::Json(_) => {}
-            #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+            #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
             Self::Flowchart(model) => {
                 crate::diagrams::flowchart::sanitize_common_db_fields(model, config);
             }
@@ -169,7 +177,7 @@ impl FamilySemanticModel {
         let _ = meta;
         let (model, warning_facts) = match self {
             Self::Json(model) => (Ok(model), Vec::new()),
-            #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+            #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
             Self::Flowchart(model) => (
                 merman_model::families::flowchart::compat::project(&model, meta)
                     .map(ManagedSemanticJson::from),
@@ -495,7 +503,7 @@ pub(crate) struct SemanticParserFact {
 }
 
 #[derive(Clone, Copy)]
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) struct RenderParserFact {
     pub(crate) id: &'static str,
     pub(crate) metadata_id: Option<&'static str>,
@@ -545,7 +553,7 @@ impl DiagramFamilyCapability {
     /// Logical families may share a render model: Swimlane uses Flowchart's model, while
     /// metadata spellings such as `gitgraph` remain distinct from the detector's `gitGraph`.
     pub fn typed_render_family(&self) -> Option<&'static BuiltInTypedRenderFamily> {
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let parser = render_parser_facts()
                 .iter()
@@ -554,7 +562,7 @@ impl DiagramFamilyCapability {
                 .iter()
                 .find(|family| family.render_model_kind == parser.model_kind)
         }
-        #[cfg(not(feature = "presentation"))]
+        #[cfg(not(feature = "lean-presentation"))]
         {
             None
         }
@@ -576,7 +584,7 @@ struct FamilyCatalogProjection {
     detector_facts: Vec<DetectorFact>,
     #[cfg(feature = "compat-json")]
     semantic_parser_facts: Vec<SemanticParserFact>,
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     render_parser_facts: Vec<RenderParserFact>,
     #[cfg(all(feature = "compat-json", feature = "editor-facts"))]
     combined_parser_facts: Vec<CombinedParserFact>,
@@ -593,7 +601,7 @@ impl FamilyCatalogProjection {
         let mut detector_facts = Vec::<(u16, DetectorFact)>::new();
         #[cfg(feature = "compat-json")]
         let mut semantic_parser_facts = Vec::<(u16, SemanticParserFact)>::new();
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         let mut render_parser_facts = Vec::<(u16, RenderParserFact)>::new();
         #[cfg(all(feature = "compat-json", feature = "editor-facts"))]
         let mut combined_parser_facts = Vec::<(u16, CombinedParserFact)>::new();
@@ -634,7 +642,7 @@ impl FamilyCatalogProjection {
                     },
                 ));
             }
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             if let Some(ordered) = implementation.typed_render {
                 render_parser_facts.push((
                     ordered.order,
@@ -696,7 +704,7 @@ impl FamilyCatalogProjection {
         let detector_facts = ordered_values(detector_facts);
         #[cfg(feature = "compat-json")]
         let semantic_parser_facts = ordered_values(semantic_parser_facts);
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         let render_parser_facts = ordered_values(render_parser_facts);
         #[cfg(all(feature = "compat-json", feature = "editor-facts"))]
         let combined_parser_facts = ordered_values(combined_parser_facts);
@@ -712,11 +720,11 @@ impl FamilyCatalogProjection {
                     .any(|fact| fact.metadata_id == Some(*metadata_id) && fact.has_semantic_parser)
             })
             .collect::<Vec<&'static str>>();
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         let mut built_in_typed_render_families = Vec::<BuiltInTypedRenderFamily>::new();
-        #[cfg(not(feature = "presentation"))]
+        #[cfg(not(feature = "lean-presentation"))]
         let built_in_typed_render_families = Vec::new();
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         for metadata_id in metadata_facts {
             let Some(fact) = render_parser_facts
                 .iter()
@@ -739,7 +747,7 @@ impl FamilyCatalogProjection {
             detector_facts,
             #[cfg(feature = "compat-json")]
             semantic_parser_facts,
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             render_parser_facts,
             #[cfg(all(feature = "compat-json", feature = "editor-facts"))]
             combined_parser_facts,
@@ -770,7 +778,7 @@ pub(crate) fn semantic_parser_facts() -> &'static [SemanticParserFact] {
     family_catalog_projection().semantic_parser_facts.as_slice()
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn render_parser_facts() -> &'static [RenderParserFact] {
     family_catalog_projection().render_parser_facts.as_slice()
 }
@@ -810,7 +818,7 @@ pub(crate) fn built_in_typed_render_families() -> &'static [BuiltInTypedRenderFa
 }
 
 #[cfg(all(
-    feature = "presentation",
+    feature = "lean-presentation",
     feature = "compat-json",
     feature = "editor-facts"
 ))]
@@ -836,9 +844,9 @@ pub(crate) fn diagram_type_editor_semantics(diagram_type: &str) -> Option<Editor
     })
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 mod render;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use render::*;
 mod semantic;
 
@@ -874,7 +882,7 @@ struct FamilyImplementation {
     semantic: Option<Ordered<BuiltInDiagramSemanticParser>>,
     #[cfg(all(feature = "compat-json", feature = "editor-facts"))]
     combined: Option<Ordered<CombinedSemanticParser>>,
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     typed_render: Option<Ordered<BuiltInRenderSemanticParser>>,
 }
 
@@ -914,11 +922,11 @@ impl FamilyImplementation {
         }
     }
     fn has_render_parser(&self) -> bool {
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             self.typed_render.is_some()
         }
-        #[cfg(not(feature = "presentation"))]
+        #[cfg(not(feature = "lean-presentation"))]
         {
             false
         }
@@ -987,7 +995,7 @@ macro_rules! variant {
                         semantic: $semantic,
                         #[cfg(all(feature = "compat-json", feature = "editor-facts"))]
                         combined: $combined,
-                        #[cfg(feature = "presentation")]
+                        #[cfg(feature = "lean-presentation")]
                         typed_render: $typed,
                     }
                 }
@@ -1001,7 +1009,7 @@ macro_rules! variant {
                         semantic: None,
                         #[cfg(all(feature = "compat-json", feature = "editor-facts"))]
                         combined: None,
-                        #[cfg(feature = "presentation")]
+                        #[cfg(feature = "lean-presentation")]
                         typed_render: None,
                     }
                 })?
@@ -1048,7 +1056,7 @@ fn bind_variant(identity: &FamilyVariantIdentity) -> FamilyVariantDefinition {
             typed: Some(ordered(38, render_error)),
         },
         DiagramTypeId::FlowchartElk => variant! {
-            feature: "diagram-flowchart",
+            feature: "lean-flowchart",
             identity: *identity,
             detector: Some(ordered(2, crate::detect::detector_flowchart_elk)),
             detector_effect: DetectorConfigEffect::ElkLayout,
@@ -1058,7 +1066,7 @@ fn bind_variant(identity: &FamilyVariantIdentity) -> FamilyVariantDefinition {
             typed: Some(ordered(7, render_flowchart)),
         },
         DiagramTypeId::FlowchartV2 => variant! {
-            feature: "diagram-flowchart",
+            feature: "lean-flowchart",
             identity: *identity,
             detector: Some(ordered(17, crate::detect::detector_flowchart_v2)),
             canonical: semantic::canonical_flowchart,
@@ -1067,7 +1075,7 @@ fn bind_variant(identity: &FamilyVariantIdentity) -> FamilyVariantDefinition {
             typed: Some(ordered(5, render_flowchart)),
         },
         DiagramTypeId::Flowchart => variant! {
-            feature: "diagram-flowchart",
+            feature: "lean-flowchart",
             identity: *identity,
             detector: None,
             canonical: semantic::canonical_flowchart,
@@ -1112,7 +1120,7 @@ fn bind_variant(identity: &FamilyVariantIdentity) -> FamilyVariantDefinition {
             typed: Some(ordered(3, render_zenuml)),
         },
         DiagramTypeId::Sequence => variant! {
-            feature: "diagram-sequence",
+            feature: "lean-sequence",
             identity: *identity,
             detector: Some(ordered(15, crate::detect::detector_sequence)),
             canonical: semantic::canonical_sequence,
@@ -1463,7 +1471,7 @@ mod catalog_tests {
     }
 
     #[test]
-    #[cfg(not(feature = "diagram-flowchart"))]
+    #[cfg(not(feature = "lean-flowchart"))]
     fn shared_model_features_do_not_create_a_flowchart_source_provider() {
         for key in [
             DiagramTypeId::Flowchart,
@@ -1592,7 +1600,7 @@ mod catalog_tests {
         );
     }
 
-    #[cfg(all(feature = "presentation", feature = "diagram-swimlane"))]
+    #[cfg(all(feature = "lean-presentation", feature = "diagram-swimlane"))]
     #[test]
     fn parsed_swimlane_retains_layout_ownership_and_presentation_family() {
         let engine = crate::MermaidEngine::new();
@@ -1647,7 +1655,7 @@ mod catalog_tests {
                 .unwrap();
             if capability.has_render_parser {
                 let family = capability.typed_render_family().unwrap();
-                if detected != "swimlane" || cfg!(feature = "diagram-flowchart") {
+                if detected != "swimlane" || cfg!(feature = "lean-flowchart") {
                     assert_eq!(family.diagram_type, metadata);
                 } else {
                     assert_eq!(family.diagram_type, "swimlane");
@@ -1764,7 +1772,7 @@ mod catalog_tests {
             #[cfg(feature = "editor-facts")]
             assert!(projected.combined_parser_facts.is_empty());
         }
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         assert!(projected.render_parser_facts.is_empty());
         assert!(projected.supported_diagram_metadata_ids.is_empty());
         assert!(projected.built_in_typed_render_families.is_empty());
@@ -1800,8 +1808,8 @@ mod catalog_tests {
 
     #[test]
     #[cfg(all(
-        feature = "diagram-flowchart",
-        any(feature = "compat-json", feature = "presentation")
+        feature = "lean-flowchart",
+        any(feature = "compat-json", feature = "lean-presentation")
     ))]
     fn parser_and_typed_model_enumerations_follow_their_own_callbacks() {
         let (family, variant) = find_variant("flowchart-v2").unwrap();
@@ -1823,7 +1831,7 @@ mod catalog_tests {
             assert!(!projected.diagram_family_capabilities[0].has_render_parser);
         }
 
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let typed_only = FamilyVariantDefinition {
                 identity: variant.identity,
@@ -1848,7 +1856,7 @@ mod catalog_tests {
     }
 
     #[test]
-    #[cfg(all(feature = "diagram-swimlane", feature = "presentation"))]
+    #[cfg(all(feature = "diagram-swimlane", feature = "lean-presentation"))]
     fn shared_typed_models_do_not_admit_an_unavailable_logical_family() {
         let projected_variants = variants()
             .map(|(family, mut variant)| {
@@ -1889,7 +1897,7 @@ mod catalog_tests {
         #[cfg(feature = "compat-json")]
         #[cfg(feature = "editor-facts")]
         let mut combined_orders = BTreeSet::new();
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         let mut render_orders = BTreeSet::new();
         let mut metadata_orders = BTreeSet::new();
         let mut header_orders = BTreeSet::new();
@@ -1909,7 +1917,7 @@ mod catalog_tests {
                 "duplicate catalog order {}",
                 variant.identity.catalog_order
             );
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             assert!(
                 variant.implementation.typed_render.is_none()
                     || variant.identity.render_model_kind.is_some(),
@@ -1942,7 +1950,7 @@ mod catalog_tests {
             if let Some(fact) = variant.implementation.combined {
                 assert!(combined_orders.insert(fact.order));
             }
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             if let Some(fact) = variant.implementation.typed_render {
                 assert!(render_orders.insert(fact.order));
             }

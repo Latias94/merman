@@ -14,8 +14,9 @@ use merman::svg::SvgOutputProfile;
 use merman::svg::export::{ExportTreeSource, RasterOptions, svg_to_png_with_report};
 use merman::theme::Color;
 use merman::{
-    JpegRequest, OperationControl, OutlinedSvgRequest, PdfRequest, PngRequest, RasterOutput,
-    RenderOutput, RenderRequest, Renderer, SvgEnvironment, SvgRequest,
+    ExportPreparationStage, JpegRequest, OperationControl, OutlinedSvgRequest, PdfRequest,
+    PngRequest, RasterOutput, RenderError, RenderOutput, RenderRequest, RenderTarget, Renderer,
+    SvgEnvironment, SvgRequest,
 };
 use resvg::tiny_skia::Pixmap;
 
@@ -158,6 +159,96 @@ fn direct_export_flowchart_facade() {
 #[test]
 fn direct_export_sequence_facade() {
     assert_direct_exports(SEQUENCE);
+}
+
+#[test]
+fn fast_defaults_reach_all_four_encoders() {
+    let renderer = Renderer::builder()
+        .fast_defaults()
+        .with_background(Color::rgb(255, 255, 255))
+        .build()
+        .unwrap();
+    for source in [
+        "flowchart LR\nA[Alpha] --> B[Beta]",
+        "sequenceDiagram\nA->>B: Hello",
+    ] {
+        assert_eq!(
+            renderer
+                .render_png(source)
+                .unwrap()
+                .export_report()
+                .tree_source,
+            ExportTreeSource::DirectPaint
+        );
+        assert_eq!(
+            renderer
+                .render_jpeg(source)
+                .unwrap()
+                .export_report()
+                .tree_source,
+            ExportTreeSource::DirectPaint
+        );
+        assert_eq!(
+            renderer
+                .render_pdf(source)
+                .unwrap()
+                .export_report()
+                .tree_source,
+            ExportTreeSource::DirectPaint
+        );
+        assert_eq!(
+            renderer
+                .render_outlined_svg(source)
+                .unwrap()
+                .export_report()
+                .tree_source,
+            ExportTreeSource::DirectPaint
+        );
+    }
+}
+
+#[test]
+fn export_admission_observes_both_phases_and_can_cancel_before_encoding() {
+    let renderer = Renderer::new();
+    for (request, source) in [
+        (compact(), ExportTreeSource::DirectPaint),
+        (SvgRequest::default(), ExportTreeSource::SealedSvg),
+    ] {
+        let control = OperationControl::new();
+        let artifact = renderer
+            .prepare_presentation(FLOWCHART, control.clone())
+            .unwrap()
+            .unwrap();
+        let mut stages = 0;
+        let result: Result<_, RenderError> = artifact.render_encoded_with_admission(
+            RenderTarget::Png(PngRequest::default().with_svg(request)),
+            None,
+            |stage| {
+                stages += 1;
+                match (stages, stage) {
+                    (1, ExportPreparationStage::DirectPaint { scene_bytes, .. }) => {
+                        assert_eq!(source, ExportTreeSource::DirectPaint);
+                        assert!(scene_bytes > 0);
+                    }
+                    (1, ExportPreparationStage::SealedSvg(document)) => {
+                        assert_eq!(source, ExportTreeSource::SealedSvg);
+                        assert!(document.svg().starts_with("<svg"));
+                    }
+                    (2, ExportPreparationStage::Raster(report)) => {
+                        assert_eq!(report.tree_source, source);
+                        assert!(report.raster().width_px > 0);
+                        control.cancel();
+                    }
+                    _ => panic!("unexpected export stage"),
+                }
+                Ok(())
+            },
+        );
+        assert_eq!(stages, 2);
+        assert!(
+            matches!(result, Err(RenderError::Cancelled(cancelled)) if cancelled.reason == merman::CancelReason::Requested)
+        );
+    }
 }
 
 #[test]

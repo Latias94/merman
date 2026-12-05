@@ -147,7 +147,7 @@ impl FlowchartSvgLabelSidecarBuilder {
     #[cfg(any(
         feature = "layout-grid",
         feature = "layout-layered",
-        feature = "layout-shoal"
+        feature = "layout-shoal-flat"
     ))]
     pub(crate) fn check_prepared_label_errors(&self) -> Result<()> {
         if let Some(error) = self.prepared_work_error.borrow().as_ref() {
@@ -192,7 +192,7 @@ impl FlowchartSvgLabelSidecarBuilder {
         feature = "layout-elk",
         feature = "layout-grid",
         feature = "layout-layered",
-        feature = "layout-shoal"
+        feature = "layout-shoal-flat"
     ))]
     pub(crate) fn resolved_config(&self) -> Option<&ResolvedFlowConfig> {
         self.resolved_config.as_ref()
@@ -246,7 +246,7 @@ impl FlowchartSvgLabelSidecarBuilder {
         })
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     pub(crate) fn prepared_math_title_ink(&self) -> Option<&str> {
         self.math_backend
             .as_ref()
@@ -375,7 +375,7 @@ impl FlowchartSvgLabelSidecarBuilder {
         true
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     pub(crate) fn retain_shoal_svg_group_title(
         &self,
         ordinal: usize,

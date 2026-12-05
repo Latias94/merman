@@ -17,9 +17,10 @@ third-party-bundle = true
 
 [features]
 default = []
-directive-config = ["dep:json5", "dep:serde", "dep:serde_json"]
+directive-config = ["dep:json5", "dep:serde", "grid-config"]
+grid-config = ["dep:serde_json"]
 mermaid-unicode = []
-yaml = ["dep:granit-parser", "dep:serde_json"]
+yaml = ["dep:granit-parser", "grid-config"]
 yaml-editor = ["yaml", "granit-parser/comments"]
 test-support = []
 

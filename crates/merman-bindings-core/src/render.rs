@@ -1,11 +1,10 @@
 mod request;
-pub(crate) mod svg_options;
 
 #[cfg(test)]
 use crate::common::parse_options;
 use crate::common::{BindingError, BindingOptions, source_text};
+use crate::svg_options::ValidatedSvgOverrides;
 use request::RenderRequestPlan;
-use svg_options::ValidatedSvgOverrides;
 
 #[cfg(test)]
 thread_local! {
@@ -37,6 +36,8 @@ pub(crate) struct CachedRenderEngine {
 #[derive(Clone)]
 pub(crate) struct RenderOperationConfig {
     plan: request::RenderOperationConfig,
+    #[cfg(feature = "native-compact")]
+    pub(crate) web_compact_defaults: bool,
 }
 
 impl CachedRenderEngine {
@@ -230,6 +231,8 @@ impl RenderOperationConfig {
                 artifact,
                 theme,
             )?,
+            #[cfg(feature = "native-compact")]
+            web_compact_defaults: false,
         })
     }
 
@@ -240,9 +243,14 @@ impl RenderOperationConfig {
     ) -> CachedRenderEngine {
         #[cfg(test)]
         RENDER_ENGINE_MATERIALIZATIONS.with(|count| count.set(count.get() + 1));
-        CachedRenderEngine {
-            plan: self.plan.materialize(services, artifact),
-        }
+        let plan = self.plan.materialize(services, artifact);
+        #[cfg(feature = "native-compact")]
+        let plan = if self.web_compact_defaults {
+            plan.with_web_compact_defaults(artifact)
+        } else {
+            plan
+        };
+        CachedRenderEngine { plan }
     }
 }
 
@@ -1471,6 +1479,105 @@ Missing ref: id2,after missing,1d
                     assert_eq!(once, default_output);
                 }
             }
+        }
+    }
+
+    #[cfg(all(
+        feature = "draw-list",
+        any(
+            feature = "diagram-kanban",
+            feature = "diagram-packet",
+            feature = "diagram-quadrant-chart",
+            feature = "diagram-xychart"
+        )
+    ))]
+    #[test]
+    fn draw_list_json_v1_preserves_extended_family_geometry_and_owners() {
+        let engine = crate::BindingEngine::new(b"").unwrap();
+        let services = crate::BindingEngineServices::new();
+        for (family, source, owner, primitive, label, href) in [
+            #[cfg(feature = "diagram-kanban")]
+            (
+                "kanban",
+                "---\nconfig:\n  kanban:\n    ticketBaseUrl: https://example.com/#TICKET#\n---\nkanban\n  next[Next]\n    card[Ship]@{ ticket: OPS-12 }",
+                "card",
+                "rect",
+                "Ship",
+                Some("https://example.com/OPS-12"),
+            ),
+            #[cfg(feature = "diagram-packet")]
+            (
+                "packet",
+                "packet-beta\n0-7: \"Payload\"",
+                "row-0-field-0",
+                "rect",
+                "Payload",
+                None,
+            ),
+            #[cfg(feature = "diagram-quadrant-chart")]
+            (
+                "quadrantChart",
+                "quadrantChart\nSearch: [0.2, 0.7]",
+                "point-0",
+                "circle",
+                "Search",
+                None,
+            ),
+            #[cfg(feature = "diagram-xychart")]
+            (
+                "xychart",
+                "xychart\nx-axis [Q1, Q2]\ny-axis 0 --> 10\nbar [4, 8]",
+                "plot-bar-plot-0-0",
+                "rect",
+                "Q1",
+                None,
+            ),
+        ] {
+            let source = source.as_bytes();
+            let output =
+                draw_list_json(source, b"").unwrap_or_else(|error| panic!("{family}: {error:?}"));
+            let prepared = engine
+                .prepare_source(source, crate::OperationControl::new())
+                .unwrap();
+            assert_eq!(
+                output,
+                prepared
+                    .draw_list_json(b"", crate::OperationControl::new(), &services)
+                    .unwrap()
+            );
+
+            let json: Value = serde_json::from_slice(&output).unwrap();
+            assert_eq!(json["family"], family);
+            assert_eq!(json["schemaVersion"], 1);
+            let bounds = &json["viewport"]["viewBox"];
+            for axis in ["x", "y"] {
+                assert!(bounds[axis].as_f64().unwrap().is_finite(), "{family}");
+            }
+            for size in ["width", "height"] {
+                let size = bounds[size].as_f64().unwrap();
+                assert!(size.is_finite() && size > 0.0, "{family}");
+            }
+            let groups = json["groups"].as_array().unwrap();
+            let group = groups
+                .iter()
+                .find(|group| group["id"] == owner)
+                .expect(owner);
+            assert_eq!(group["role"], "node");
+            assert_eq!(group["items"][0]["kind"], primitive);
+            assert_eq!(group["interaction"]["href"].as_str(), href);
+            assert!(
+                groups
+                    .iter()
+                    .flat_map(|group| group["items"].as_array().unwrap())
+                    .any(|item| {
+                        item["kind"] == "text"
+                            && item["text"] == label
+                            && item["reservedBounds"]["width"]
+                                .as_f64()
+                                .is_some_and(|width| width > 0.0)
+                    }),
+                "{family}: {label}"
+            );
         }
     }
 

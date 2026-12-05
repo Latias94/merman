@@ -10,9 +10,9 @@ use rustc_hash::FxHashMap;
 
 use crate::{class_style::FlowchartClassDefStyles, theme::FlowchartCompatibilityBinding};
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use super::{node_wrapper_assigned_classes, node_wrapper_class_base, node_wrapper_class_for_look};
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use crate::{bpmn::BpmnShape, shapes::FlowchartShape, style::compiled::FlowchartCompiledStyles};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -188,7 +188,7 @@ impl NodeStrokeSources {
             join: resolve(self.join, Some(inherited.join)).unwrap_or(inherited.join),
             miter_limit: resolve(self.miter_limit, Some(inherited.miter_limit))
                 .unwrap_or(inherited.miter_limit),
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             authored: [
                 self.width.map(|(_, priority)| priority),
                 self.join.map(|(_, priority)| priority),
@@ -208,7 +208,7 @@ pub(crate) struct ResolvedNodeStroke {
     visible: bool,
     join: Join,
     miter_limit: f64,
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     authored: bool,
 }
 
@@ -219,7 +219,7 @@ impl Default for ResolvedNodeStroke {
             visible: false,
             join: Join::Miter,
             miter_limit: 4.0,
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             authored: false,
         }
     }
@@ -237,7 +237,7 @@ impl ResolvedNodeStroke {
             .with_miter_limit(self.miter_limit)
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     fn authored_pen(self, baked_width: bool) -> Option<Stroke> {
         let width = self.width?;
         ((self.authored || baked_width)
@@ -360,7 +360,7 @@ impl<'a> NodeStrokeClassStyles<'a> {
         })
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     pub(crate) fn shoal_pen(
         &mut self,
         node: &merman_model::families::flowchart::FlowNode,

@@ -17,23 +17,28 @@ third-party-bundle = true
 
 [features]
 default = []
-diagram-flowchart = [
+lean-flowchart = [
     "merman-model/diagram-flowchart", "merman-model/html-entities", "dep:indexmap",
-    "dep:merman-core-preprocess", "merman-core-preprocess/mermaid-unicode", "merman-core-preprocess/yaml",
-    "dep:merman-markup", "merman-markup/html", "merman-markup/url", "dep:rustc-hash",
-    "dep:serde_json", "dep:thiserror",
+    "dep:merman-core-preprocess", "merman-core-preprocess/mermaid-unicode", "merman-core-preprocess/grid-config",
+    "dep:merman-markup", "merman-markup/plain-text", "dep:rustc-hash",
+    "dep:serde_json", "dep:thiserror", "css-styles",
 ]
+diagram-flowchart = ["lean-flowchart", "rich-html", "links", "source-config"]
+rich-html = ["merman-markup?/html"]
+links = ["merman-markup?/url"]
+css-styles = [] # Retains Flowchart style statements in the model without a CSS parser.
+source-config = ["merman-core-preprocess?/yaml"]
 diagram-swimlane = [
     "merman-model/diagram-swimlane", "merman-model/html-entities", "dep:indexmap",
     "dep:merman-core-preprocess", "merman-core-preprocess/mermaid-unicode", "merman-core-preprocess/yaml",
     "dep:merman-markup", "merman-markup/html", "merman-markup/url", "dep:rustc-hash",
-    "dep:serde_json", "dep:thiserror",
+    "dep:serde_json", "dep:thiserror", "rich-html", "links", "css-styles", "source-config",
 ]
 diagram-agentflow = [
     "merman-model/diagram-agentflow", "dep:merman-core-preprocess",
     "merman-core-preprocess/mermaid-unicode", "merman-core-preprocess/yaml",
     "dep:merman-markup", "merman-markup/html", "merman-markup/url",
-    "dep:serde_json", "dep:thiserror",
+    "dep:serde_json", "dep:thiserror", "rich-html", "links", "css-styles", "source-config",
 ]
 editor-facts = []
 presentation = ["merman-model/presentation-data"]

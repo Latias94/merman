@@ -17,9 +17,9 @@ const FLOWCHART_STADIUM_HAND_DRAWN_FILL_WEIGHT: f32 = 1.5;
 const FLOWCHART_STADIUM_HAND_DRAWN_HACHURE_GAP: f32 = 1.5;
 
 fn silhouette(geometry: &NodeBodyGeometry<'_>, stadium: &StadiumGeometry) -> String {
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let arc_caps = geometry.compact_rough();
-    #[cfg(not(feature = "layout-shoal"))]
+    #[cfg(not(feature = "layout-shoal-flat"))]
     let arc_caps = {
         let _ = geometry;
         false

@@ -707,7 +707,11 @@ impl<'a> ParsePipeline<'a> {
                 Ok(model) => model,
                 Err(err) => {
                     if !self.options.suppress_errors
-                        || matches!(err, Error::OperationResourceTerminal(_))
+                        || matches!(
+                            err,
+                            Error::OperationResourceTerminal(_)
+                                | Error::UnsupportedCapability { .. }
+                        )
                     {
                         return Ok(Err(source_map
                             .source
@@ -888,7 +892,7 @@ impl<'a> ParsePipeline<'a> {
         }
 
         if let Some(ResolvedRenderParser::BuiltIn(parser)) = render {
-            #[cfg(feature = "diagram-flowchart")]
+            #[cfg(feature = "lean-flowchart")]
             if matches!(
                 meta.diagram_type.as_str(),
                 "flowchart" | "flowchart-v2" | "flowchart-elk"
@@ -919,7 +923,7 @@ impl<'a> ParsePipeline<'a> {
         }))
     }
 
-    #[cfg(feature = "diagram-flowchart")]
+    #[cfg(feature = "lean-flowchart")]
     fn parse_indexed_flowchart_render(
         code: &str,
         meta: &SourcePresentationMetadata,
@@ -1253,7 +1257,7 @@ struct ParseTimingSuccess<'a> {
     input_bytes: usize,
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "presentation"))]
 #[path = "parse_pipeline/editor_parse_source_map_tests.rs"]
 mod editor_parse_source_map_tests;
 #[cfg(test)]

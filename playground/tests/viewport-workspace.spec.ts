@@ -456,6 +456,7 @@ test("a current share hash is restored before the first visible publication", as
     themePresetId: null,
     themeDocumentJson: null,
     svgPipeline: "parity",
+    svgProfile: "parity",
     textMeasurementMode: "browser",
     diagramFont: "arial",
   });
@@ -499,6 +500,7 @@ test("a current issue link restores workspace, view, and SVG Bounds", async ({
     themePresetId: null,
     themeDocumentJson: null,
     svgPipeline: "parity" as const,
+    svgProfile: "parity" as const,
     textMeasurementMode: "browser" as const,
     diagramFont: "arial" as const,
   };

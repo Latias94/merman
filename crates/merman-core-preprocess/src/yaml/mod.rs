@@ -3,24 +3,22 @@
 #[cfg(feature = "yaml-editor")]
 mod editor;
 mod grid;
-#[path = "../grid_config.rs"]
-pub(crate) mod grid_config;
 mod ordered;
 mod scalar;
 
-#[cfg(feature = "yaml-editor")]
-pub use editor::{
-    YamlConfigKeyEvidence, YamlConfigReplacement, YamlInsertOrder, YamlInsertOrderRequest,
-};
-pub use grid::InlineGridNonfinite;
-pub use grid_config::{
+pub use crate::grid_config::{
     GridPlacementFieldSource, GridPlacementOccurrenceSource, GridPlacementSource,
     GridPlacementsSource,
 };
 #[doc(hidden)]
-pub use grid_config::{
+pub use crate::grid_config::{
     GridSource, GridSourceError, GridSourceOrigin, merge_source_grid, sanitize_grid_section,
     validate_configured_grid,
+};
+pub use crate::grid_coordinate::InlineGridNonfinite;
+#[cfg(feature = "yaml-editor")]
+pub use editor::{
+    YamlConfigKeyEvidence, YamlConfigReplacement, YamlInsertOrder, YamlInsertOrderRequest,
 };
 
 #[cfg(feature = "yaml-editor")]

@@ -118,6 +118,7 @@ export function projectHandoffMatchesWorkspace(snapshot: ProjectHandoffSnapshot,
     frozen.diagramTheme === workspace.diagramTheme && frozen.themePresetId === workspace.themePresetId &&
     frozen.themeDocumentJson === workspace.themeDocumentJson && frozen.diagramFont === workspace.diagramFont &&
     frozen.textMeasurementMode === workspace.textMeasurementMode && frozen.svgPipeline === workspace.svgPipeline &&
+    frozen.svgProfile === workspace.svgProfile &&
     frozen.themeDocumentLabel?.name === workspace.themeDocumentLabel?.name && frozen.themeDocumentLabel?.source === workspace.themeDocumentLabel?.source &&
     frozen.themeDocumentLabel?.derivedFrom === workspace.themeDocumentLabel?.derivedFrom &&
     (frozen.themeAppearance ?? "default") === (workspace.themeAppearance ?? "default") &&
@@ -175,7 +176,8 @@ export function generateProjectHandoff(
   if (target === "rust") {
     code = rustConsumer(operation, files);
     codeFilename = "src/main.rs";
-    files["Cargo.toml"] = `[package]\nname = "merman-project-use"\nversion = "0.1.0"\nedition = "2024"\n\n[workspace]\n\n[dependencies]\nmerman = { path = ${JSON.stringify(`${repo}/crates/merman`)}, features = ["math"] }\nserde_json = "1"\n`;
+    const features = operation.svgProfile === "auto" ? ["math", "native-compact"] : ["math"];
+    files["Cargo.toml"] = `[package]\nname = "merman-project-use"\nversion = "0.1.0"\nedition = "2024"\n\n[workspace]\n\n[dependencies]\nmerman = { path = ${JSON.stringify(`${repo}/crates/merman`)}, features = [${features.map((feature) => JSON.stringify(feature)).join(", ")}] }\nserde_json = "1"\n`;
     files[codeFilename] = code;
   } else if (target === "cli") {
     const args = cliArguments(operation, files);
@@ -230,6 +232,7 @@ export default defineConfig({
       consumer_text_measurement: target === "web" && browserMeasurement ? "browser" : "deterministic",
       diagram_font: operation.diagramFont,
       svg_pipeline: operation.svgPipeline,
+      svg_profile: operation.svgProfile,
       fonts_embedded: false,
       cli_screen_width: target === "cli" ? "container width fallback; no screen width flag" : null,
     },
@@ -285,6 +288,9 @@ function rustConsumer(operation: FrozenRenderOperation, files: Readonly<Record<s
     readable: "readable()",
     "resvg-safe": "resvg_safe()",
   }[operation.svgPipeline];
+  const svgRequest = operation.svgProfile === "auto"
+    ? "SvgRequest::default().with_auto_output_profile()"
+    : "SvgRequest::default()";
   const layout = operation.bindingOptions.layout;
   const { fixed_unix_millis: unixMillis, fixed_local_offset_minutes: localOffsetMinutes } = operation.bindingOptions;
   const runtime = [
@@ -292,7 +298,7 @@ function rustConsumer(operation: FrozenRenderOperation, files: Readonly<Record<s
     ...(unixMillis == null ? [] : [`.with_fixed_unix_millis(${unixMillis})`]),
     ...(localOffsetMinutes == null ? [] : [`.try_with_fixed_local_offset_minutes(${localOffsetMinutes})?`]),
   ].join("\n        ");
-  return `${imports}use merman::model::runtime::RuntimePolicy;\n${staticPipeline ? "use merman::svg::{SvgGeneration, SvgPipeline};" : "use merman::svg::SvgPipeline;"}\nuse merman::{MermaidEngine, OperationControl, RenderOutput, RenderRequest, Renderer, SvgRequest${files["site-config.json"] ? ", SourcePresentationConfig" : ""}};\n\nfn main() -> Result<(), Box<dyn std::error::Error>> {\n${theme}    let source = include_str!("../diagram.mmd");\n    let engine = ${site};\n    let runtime_policy = ${runtime};\n    let mut svg_request = SvgRequest::default();\n    svg_request.pipeline = Some(SvgPipeline::${pipeline});\n${layout ? `    svg_request.layout.container_width = ${rustFloat(layout.container_width ?? 800)};\n    svg_request.layout.container_height = ${rustFloat(layout.container_height ?? 600)};\n` : ""}${layout?.screen_available_width === undefined ? "" : `    svg_request.layout.screen_available_width = Some(${rustFloat(layout.screen_available_width)});\n`}    // Native consumers use deterministic measurement; browser fonts are external host resources.\n    let request = RenderRequest::svg(source, OperationControl::new(), svg_request)${document || preset ? ".with_native_theme(theme)" : ""};\n    let output = Renderer::new()\n        .with_presentation_engine(engine)\n        .with_runtime_policy(runtime_policy)\n        .render(request)?;\n    let RenderOutput::Svg(Some(svg)) = output else {\n        return Err("No Mermaid diagram detected".into());\n    };\n    std::fs::write(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("diagram.svg"), svg.svg())?;\n    Ok(())\n}\n`;
+  return `${imports}use merman::model::runtime::RuntimePolicy;\n${staticPipeline ? "use merman::svg::{SvgGeneration, SvgPipeline};" : "use merman::svg::SvgPipeline;"}\nuse merman::{MermaidEngine, OperationControl, RenderOutput, RenderRequest, Renderer, SvgRequest${files["site-config.json"] ? ", SourcePresentationConfig" : ""}};\n\nfn main() -> Result<(), Box<dyn std::error::Error>> {\n${theme}    let source = include_str!("../diagram.mmd");\n    let engine = ${site};\n    let runtime_policy = ${runtime};\n    let mut svg_request = ${svgRequest};\n    svg_request.pipeline = Some(SvgPipeline::${pipeline});\n${layout ? `    svg_request.layout.container_width = ${rustFloat(layout.container_width ?? 800)};\n    svg_request.layout.container_height = ${rustFloat(layout.container_height ?? 600)};\n` : ""}${layout?.screen_available_width === undefined ? "" : `    svg_request.layout.screen_available_width = Some(${rustFloat(layout.screen_available_width)});\n`}    // Native consumers use deterministic measurement; browser fonts are external host resources.\n    let request = RenderRequest::svg(source, OperationControl::new(), svg_request)${document || preset ? ".with_native_theme(theme)" : ""};\n    let output = Renderer::new()\n        .with_presentation_engine(engine)\n        .with_runtime_policy(runtime_policy)\n        .render(request)?;\n    let RenderOutput::Svg(Some(svg)) = output else {\n        return Err("No Mermaid diagram detected".into());\n    };\n    std::fs::write(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("diagram.svg"), svg.svg())?;\n    Ok(())\n}\n`;
 }
 
 function cliArguments(operation: FrozenRenderOperation, files: Readonly<Record<string, string>>): string[] {
@@ -305,6 +311,7 @@ function cliArguments(operation: FrozenRenderOperation, files: Readonly<Record<s
       : operation.themePresetId ? ["--theme", operation.themePresetId.trim()] : []),
     ...((files["theme.json"] !== undefined || operation.themePresetId) && operation.resolvedThemeAppearance
       ? ["--appearance", operation.resolvedThemeAppearance] : []),
+    "--svg-profile", operation.svgProfile,
     "--svg-pipeline", operation.svgPipeline,
     "--font-measurement", "deterministic", "--font-system", "off",
     ...(unixMillis == null ? [] : ["--fixed-unix-millis", String(unixMillis)]),

@@ -34,7 +34,7 @@ pub(crate) struct ConfiguredRenderer {
 #[cfg(all(feature = "svg", any(feature = "icons", feature = "native-fonts")))]
 impl ConfiguredRenderer {
     pub(crate) fn with_svg_environment(mut self, environment: SvgEnvironment) -> Self {
-        self.svg.environment = environment;
+        self.svg = self.svg.with_environment(environment);
         self
     }
 }
@@ -387,6 +387,18 @@ fn renderer_from_config(
         debug: Default::default(),
         pipeline: None,
         output_profile: Default::default(),
+    };
+    let svg_request = match render.svg_profile {
+        crate::cli::SvgProfileKind::Parity => svg_request,
+        crate::cli::SvgProfileKind::Compact => {
+            svg_request.with_output_profile(merman::svg::SvgOutputProfile::NativeCompact)
+        }
+        crate::cli::SvgProfileKind::Auto => svg_request.with_auto_output_profile(),
+    };
+    let svg_request = if render.fast {
+        svg_request.with_preferred_shoal_layout()
+    } else {
+        svg_request
     };
     ConfiguredRenderer {
         renderer,

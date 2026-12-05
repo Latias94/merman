@@ -132,7 +132,7 @@ pub(crate) fn primitive_paint_style(element: &BytesStart<'_>) -> Option<String> 
 #[cfg(feature = "math")]
 pub(super) struct RenderedFormula {
     pub(super) svg: String,
-    #[cfg(any(test, feature = "paint-scene", feature = "styled-html-labels"))]
+    #[cfg(any(test, feature = "lean-paint-scene", feature = "styled-html-labels"))]
     pub(super) view_box: [f64; 4],
     pub(super) width_em: f64,
     pub(super) height_em: f64,
@@ -306,7 +306,7 @@ fn fit_resolved_ink(
         svg: format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="{x} {y} {width_em} {height_em}" width="{width_em}em" height="{height_em}em" style="font-size:inherit!important">{body}</svg>"#,
         ),
-        #[cfg(any(test, feature = "paint-scene", feature = "styled-html-labels"))]
+        #[cfg(any(test, feature = "lean-paint-scene", feature = "styled-html-labels"))]
         view_box: [x, y, width_em, height_em],
         width_em,
         height_em,
@@ -407,7 +407,7 @@ fn own_primitive_paint(
     String::from_utf8(writer.into_inner()).ok()
 }
 
-#[cfg(all(feature = "math", any(feature = "paint-scene", test)))]
+#[cfg(all(feature = "math", any(feature = "lean-paint-scene", test)))]
 pub(super) fn decode_vector(
     svg: &str,
     view_box: [f64; 4],
@@ -475,7 +475,7 @@ pub(super) fn decode_vector(
     Ok(Some(vector))
 }
 
-#[cfg(all(feature = "math", any(feature = "paint-scene", test)))]
+#[cfg(all(feature = "math", any(feature = "lean-paint-scene", test)))]
 fn decode_primitive(
     node: roxmltree::Node<'_, '_>,
 ) -> Option<(super::PreparedMathVectorPrimitive, kurbo::Rect)> {

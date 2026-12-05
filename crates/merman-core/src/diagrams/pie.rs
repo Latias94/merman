@@ -10,7 +10,7 @@ use crate::{
     EditorSemanticSymbol,
 };
 use crate::{Error, family};
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::{Result, SourcePresentationMetadata};
 #[cfg(feature = "editor-facts")]
 use merman_core_structured::pie::PieObservation;
@@ -19,7 +19,7 @@ use merman_core_structured::pie::{PieBodyIssue, PieHeader, pie_body_start_contro
 use serde_json::Value;
 
 use merman_model::families::pie::PieDiagramModel;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use merman_model::families::pie::PieOutputData;
 
 pub(crate) fn sanitize_common_db_fields(
@@ -33,13 +33,13 @@ pub(crate) fn sanitize_common_db_fields(
 
 struct PieSemanticSource {
     model: PieDiagramModel,
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     output_data: PieOutputData,
     #[cfg(feature = "editor-facts")]
     editor_facts: Option<EditorSemanticFacts>,
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 impl PieSemanticSource {
     fn into_render_parts(self) -> (PieDiagramModel, PieOutputData) {
         (self.model, self.output_data)
@@ -96,7 +96,7 @@ pub(crate) fn render_model_to_compat_json(
     ))
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) fn parse_pie_model_for_render(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -104,7 +104,7 @@ pub(crate) fn parse_pie_model_for_render(
     Ok(parse_pie_semantic_source(code, meta)?.into_render_parts())
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_pie_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -177,7 +177,7 @@ pub(crate) fn parse_pie_semantic_model_controlled(
     })
 }
 
-#[cfg(any(feature = "compat-json", all(test, feature = "presentation")))]
+#[cfg(any(feature = "compat-json", all(test, feature = "lean-presentation")))]
 fn parse_pie_semantic_source(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -209,7 +209,7 @@ fn construct_pie_semantic_source_controlled(
         PieHeader::Empty => {
             return Ok(Ok(PieSemanticSource {
                 model: PieDiagramModel::default(),
-                #[cfg(feature = "presentation")]
+                #[cfg(feature = "lean-presentation")]
                 output_data: PieOutputData::Empty,
                 #[cfg(feature = "editor-facts")]
                 editor_facts: editor_demand
@@ -257,7 +257,7 @@ fn construct_pie_semantic_source_controlled(
     Ok(match parsed {
         Ok(model) => Ok(PieSemanticSource {
             model,
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             output_data: PieOutputData::Model,
             #[cfg(feature = "editor-facts")]
             editor_facts,
@@ -369,13 +369,13 @@ mod tests {
     #[cfg(feature = "editor-facts")]
     use crate::EditorSemanticCompleteness;
     use crate::MermaidConfig;
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     use crate::SourcePresentationMetadata;
     #[cfg(all(feature = "compat-json", feature = "editor-facts"))]
     use crate::{Error, MermaidEngine, ParseOptions, SourceSpan};
     use serde_json::json;
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     fn metadata() -> SourcePresentationMetadata {
         SourcePresentationMetadata {
             diagram_type: "pie".to_string(),
@@ -629,7 +629,7 @@ mod tests {
             ),
             (Some("Revenue"), Some("Accessible"), Some("Description"))
         );
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let (mut expected, _output_data) =
                 parse_pie_model_for_render(source, &metadata()).unwrap();
@@ -983,7 +983,7 @@ pie accDescr {
     }
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 mod output_data_tests {
     use super::*;
 

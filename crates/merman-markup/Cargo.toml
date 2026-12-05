@@ -17,6 +17,7 @@ artifact-profile-required = true
 
 [features]
 default = []
+plain-text = ["dep:merman-model"]
 html = ["dep:html5ever", "dep:htmlize", "dep:merman-model", "dep:serde_json"]
 url = ["dep:merman-model", "dep:url"]
 color = ["dep:merman-model", "dep:ryu-js"]

@@ -90,7 +90,7 @@ impl<'a> ContainerPalette<'a> {
         any(
             feature = "layout-dagre",
             feature = "layout-elk",
-            feature = "layout-shoal"
+            feature = "layout-shoal-flat"
         )
     ))]
     pub(crate) fn border_color(&self, slot: usize) -> Option<&str> {

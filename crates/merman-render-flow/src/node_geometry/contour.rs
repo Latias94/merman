@@ -38,7 +38,7 @@ pub fn decision(width: f64, height: f64) -> ShapePortProfile {
     )
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 pub fn horizontal_stroke_outsets(
     outline: &Outline,
     pen: &kurbo::Stroke,

@@ -52,6 +52,52 @@ pub struct Placement<'a> {
     pub constraints: Constraints<'a>,
 }
 
+/// Preserves analytic contours Shoal can route against directly.
+pub fn contour_hint(
+    profile: &super::contour::ShapePortProfile,
+    size: Size,
+) -> shoal::ShapeContourHint {
+    use super::contour::Outline;
+    use merman_layout_shoal::ShapeContourHint;
+
+    let (width, height) = (size.width / 2.0, size.height / 2.0);
+    match profile.outline() {
+        &Outline::Box {
+            cx: 0.0,
+            cy: 0.0,
+            hw,
+            hh,
+            rx,
+            ry,
+        } if hw == width && hh == height => {
+            if rx == hw && ry == hh {
+                ShapeContourHint::Ellipse
+            } else if rx == 0.0 || ry == 0.0 {
+                ShapeContourHint::Rectangle
+            } else if rx == ry && rx == hw.min(hh) {
+                ShapeContourHint::Stadium
+            } else {
+                ShapeContourHint::Rounded { rx, ry }
+            }
+        }
+        Outline::Polygon(points) => {
+            if let &[(x, top), (right, y), (bottom_x, bottom), (left, left_y)] = points.as_slice()
+                && [top, right, bottom, left, bottom_x, left_y]
+                    == [y - height, x + width, y + height, x - width, x, y]
+            {
+                if x == 0.0 && y == 0.0 {
+                    ShapeContourHint::Diamond
+                } else {
+                    ShapeContourHint::OffsetDiamond { x, y }
+                }
+            } else {
+                ShapeContourHint::Rectangle
+            }
+        }
+        _ => ShapeContourHint::Rectangle,
+    }
+}
+
 fn marker_metrics(marker: Marker) -> shoal::MarkerMetrics {
     shoal::MarkerMetrics {
         length: marker.trim + marker.depth,

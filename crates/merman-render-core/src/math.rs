@@ -193,21 +193,24 @@ use crate::resources::{RenderResourcePolicy, ResourceLimitId};
 use crate::text::split_mermaid_common_br_lines;
 use crate::text::{TextMetrics, TextStyle, WrapMode};
 use merman_model::presentation::PresentationConfig;
-#[cfg(test)]
+#[cfg(all(test, feature = "math-labels"))]
 use serde::{Deserialize, Serialize};
-#[cfg(any(feature = "math", test))]
+#[cfg(any(
+    feature = "math",
+    all(test, any(feature = "math-labels", feature = "svg-validation"))
+))]
 use std::borrow::Cow;
-#[cfg(test)]
+#[cfg(all(test, feature = "math-labels"))]
 use std::collections::HashMap;
-#[cfg(test)]
+#[cfg(all(test, feature = "math-labels"))]
 use std::fmt::Write as _;
-#[cfg(test)]
+#[cfg(all(test, feature = "math-labels"))]
 use std::io::Write as _;
-#[cfg(test)]
+#[cfg(all(test, feature = "math-labels"))]
 use std::path::{Path, PathBuf};
-#[cfg(test)]
+#[cfg(all(test, feature = "math-labels"))]
 use std::process::{Command, Stdio};
-#[cfg(test)]
+#[cfg(all(test, feature = "math-labels"))]
 use std::sync::Mutex;
 
 /// Optional math renderer used to transform label HTML and (optionally) provide measurements.
@@ -360,7 +363,7 @@ pub fn contains_delimited_math(text: &str) -> bool {
     })
 }
 
-#[cfg(any(test, feature = "math"))]
+#[cfg(any(feature = "math", all(test, feature = "math-labels")))]
 fn normalized_math_text(text: &str) -> Cow<'_, str> {
     if text.contains("\\\\") {
         Cow::Owned(text.replace("\\\\", "\\"))
@@ -548,6 +551,7 @@ pub fn math_label_metrics_for_layout(request: MathLabelMetricsRequest<'_>) -> Op
 }
 
 /// Renders, sanitizes, and XML-normalizes a shared Mermaid math label fragment.
+#[cfg(feature = "math-labels")]
 pub fn render_math_html_label(
     text: &str,
     config: &PresentationConfig,
@@ -845,7 +849,7 @@ impl MathRenderer for RatexMathRenderer {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "math-labels"))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct RenderCacheKey {
     text: String,
@@ -853,7 +857,7 @@ struct RenderCacheKey {
     force_legacy_mathml: bool,
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "math-labels"))]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct ProbeCacheKey {
     render: RenderCacheKey,
@@ -864,7 +868,7 @@ struct ProbeCacheKey {
     max_width_bits: u64,
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "math-labels"))]
 #[derive(Debug, Clone)]
 struct ProbeCacheValue {
     html: String,
@@ -873,7 +877,7 @@ struct ProbeCacheValue {
     line_count: usize,
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "math-labels"))]
 impl ProbeCacheValue {
     fn from_response(value: NodeProbeResponse) -> Option<Self> {
         if !value.width.is_finite() || !value.height.is_finite() {
@@ -895,14 +899,14 @@ impl ProbeCacheValue {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "math-labels"))]
 #[derive(Debug, Serialize)]
 struct NodeRenderRequest {
     text: String,
     config: NodeMathConfig,
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "math-labels"))]
 #[derive(Debug, Serialize)]
 struct NodeProbeRequest {
     text: String,
@@ -913,7 +917,7 @@ struct NodeProbeRequest {
     max_width_px: f64,
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "math-labels"))]
 #[derive(Debug, Serialize)]
 struct NodeMathConfig {
     #[serde(rename = "legacyMathML")]
@@ -922,13 +926,13 @@ struct NodeMathConfig {
     force_legacy_mathml: bool,
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "math-labels"))]
 #[derive(Debug, Deserialize)]
 struct NodeRenderResponse {
     html: String,
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "math-labels"))]
 #[derive(Debug, Deserialize)]
 struct NodeProbeResponse {
     html: String,
@@ -948,7 +952,7 @@ struct NodeProbeResponse {
 ///
 /// The backend is completely opt-in; if the configured Node.js environment is unavailable or the
 /// probe fails, it simply returns `None` and lets callers fall back to the default text path.
-#[cfg(test)]
+#[cfg(all(test, feature = "math-labels"))]
 #[derive(Debug)]
 pub(crate) struct NodeKatexMathRenderer {
     node_cwd: PathBuf,
@@ -957,7 +961,7 @@ pub(crate) struct NodeKatexMathRenderer {
     sequence_probe_cache: Mutex<HashMap<ProbeCacheKey, Option<ProbeCacheValue>>>,
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "math-labels"))]
 impl NodeKatexMathRenderer {
     pub(crate) fn new(node_cwd: impl Into<PathBuf>) -> Self {
         Self {
@@ -1193,7 +1197,7 @@ impl NodeKatexMathRenderer {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "math-labels"))]
 impl MathRenderer for NodeKatexMathRenderer {
     fn render_html_label(&self, text: &str, config: &PresentationConfig) -> Option<String> {
         if !text.contains("$$") {
@@ -1255,7 +1259,7 @@ impl MathRenderer for NodeKatexMathRenderer {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "math-labels"))]
 fn test_presentation_config(value: serde_json::Value) -> PresentationConfig {
     use merman_model::resources::{InputResourcePolicy, ResourceProfile};
     use merman_model::{MermaidConfig, OperationControl};
@@ -1269,7 +1273,7 @@ fn test_presentation_config(value: serde_json::Value) -> PresentationConfig {
     .unwrap()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "math-labels"))]
 mod tests {
     use super::*;
 

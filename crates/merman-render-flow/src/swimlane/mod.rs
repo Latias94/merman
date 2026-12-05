@@ -10,7 +10,7 @@ pub use merman_render_core::swimlane::{SwimlaneLayoutParts, lanes, working};
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 pub use prepare::{normalize_direction, synthetic_node};
 #[cfg(all(
-    feature = "layout-shoal",
+    feature = "layout-shoal-flat",
     any(feature = "diagram-flowchart", feature = "diagram-swimlane")
 ))]
 pub use source::{CanonicalFlowSwimlaneInput, layout_canonical_flow_swimlane};

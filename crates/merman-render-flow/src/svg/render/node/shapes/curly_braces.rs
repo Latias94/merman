@@ -7,14 +7,14 @@ use crate::{
 };
 
 use crate::svg::escape_attr;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use crate::svg::path_bounds::svg_path_bounds_from_d;
 use crate::svg::types::CurlyBracePaint;
 use crate::svg::{fmt, fmt_display};
 
 use super::super::geom::path_from_points;
 use super::super::roughjs::{RoughGeometryTarget, roughjs_prepare_stroke_path_for_svg_path};
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use merman_render_core::rough_svg::{append_minor_circular_arc, ops_to_compact_svg_path_d};
 
 pub(in crate::svg) struct CurlyBraceCommentGeometry {
@@ -28,7 +28,7 @@ pub(in crate::svg) struct CurlyBraceCommentPath {
     pub(in crate::svg) visible: bool,
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 impl CurlyBraceCommentPath {
     pub(in crate::svg) fn shoal_stroke_operations(
         &self,
@@ -42,7 +42,7 @@ impl CurlyBraceCommentPath {
     }
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 fn shoal_brace_path(legs: &[BraceLeg], radius: f64, negate: bool) -> String {
     use std::fmt::Write as _;
 
@@ -119,7 +119,7 @@ pub(in crate::svg) fn curly_brace_comment_geometry(
                 CurlyBracePaint::Mermaid => {
                     brace_path(&stroke.legs, geometry.radius, stroke.negate)
                 }
-                #[cfg(feature = "layout-shoal")]
+                #[cfg(feature = "layout-shoal-flat")]
                 CurlyBracePaint::ShoalHandDrawn => {
                     shoal_brace_path(&stroke.legs, geometry.radius, stroke.negate)
                 }
@@ -185,7 +185,7 @@ pub(in crate::svg::render::node) fn render_curly_brace_comment(
             )
             .as_ref()
             .map(merman_render_core::rough_svg::ops_to_svg_path_d),
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             CurlyBracePaint::ShoalHandDrawn => path
                 .shoal_stroke_operations(
                     RoughGeometryTarget::Svg,
@@ -206,7 +206,7 @@ pub(in crate::svg::render::node) fn render_curly_brace_comment(
         styles.group_attr(),
     );
     for path in geometry.paths {
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         if matches!(paint, CurlyBracePaint::ShoalHandDrawn) && !path.visible {
             // The contact polygon sets the hidden bounds. Only the braces need RoughJS paint.
             if let Some(bounds) = svg_path_bounds_from_d(&path.d) {
@@ -278,7 +278,7 @@ pub(super) fn advance_rough_geometry(
                     common.hand_drawn_seed,
                 );
             }
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             CurlyBracePaint::ShoalHandDrawn => {
                 if path.visible {
                     let _ = path.shoal_stroke_operations(

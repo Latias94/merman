@@ -72,17 +72,30 @@ pub(crate) fn execute_svg_typed(
     engine: &BindingEngine,
     source: &str,
     options: DirectSvgRequest<'_>,
+    profile: Option<&str>,
     control: OperationControl,
 ) -> Result<String, BindingError> {
     binding_boundary(|| {
-        validate_typed_svg_framing(source, options)?;
-        direct_svg_response(engine.render_svg_direct_typed(source.as_bytes(), options, control)?)
+        let profile = profile.or_else(|| {
+            options.output_profile.map(|profile| match profile {
+                SvgOutputProfileOption::Parity => "parity",
+                SvgOutputProfileOption::Compact => "compact",
+            })
+        });
+        validate_typed_svg_framing(source, options, profile)?;
+        direct_svg_response(engine.render_svg_direct_typed_with_profile(
+            source.as_bytes(),
+            options,
+            profile,
+            control,
+        )?)
     })
 }
 
 fn validate_typed_svg_framing(
     source: &str,
     options: DirectSvgRequest<'_>,
+    profile: Option<&str>,
 ) -> Result<(), BindingError> {
     #[derive(Serialize)]
     struct Options<'a> {
@@ -97,7 +110,7 @@ fn validate_typed_svg_framing(
         #[serde(skip_serializing_if = "Option::is_none")]
         diagram_id: Option<&'a str>,
         #[serde(skip_serializing_if = "Option::is_none")]
-        profile: Option<SvgOutputProfileOption>,
+        profile: Option<&'a str>,
     }
 
     #[derive(Serialize)]
@@ -112,7 +125,7 @@ fn validate_typed_svg_framing(
         .map(u32::try_from)
         .transpose()
         .map_err(|_| caller_options_error("invalid SVG timeout".to_owned()))?;
-    let has_svg = options.diagram_id.is_some() || options.output_profile.is_some();
+    let has_svg = options.diagram_id.is_some() || profile.is_some();
     let has_options = has_svg || options.layout.is_some();
     let frame_bytes = direct_svg_frame_bytes(has_options, timeout);
     let options_bound = if has_options {
@@ -138,7 +151,7 @@ fn validate_typed_svg_framing(
             &Options {
                 svg: has_svg.then_some(Svg {
                     diagram_id: options.diagram_id,
-                    profile: options.output_profile,
+                    profile,
                 }),
                 layout: options.layout.map(|backend| Layout { backend }),
             },

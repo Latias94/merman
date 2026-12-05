@@ -562,6 +562,7 @@ fn a_clearer_route_keeps_the_box_faces_and_rejects_an_obstacle_through_its_short
     }
 }
 
+#[cfg(feature = "compound")]
 #[test]
 fn compound_refinement_compares_with_the_current_route_crossings() {
     let mut graph = Graph {

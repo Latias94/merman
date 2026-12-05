@@ -1,0 +1,952 @@
+{
+  "schema": "scenario-tiers-v1",
+  "inputs": {
+    "cargo_lock_sha256": "dbd0d1d0f092292380f3490a1e71737e51eb1f75cddb3e307afd881ecc2623b6",
+    "corpus_sha256": "cb69484d375e9085a54128b80bed3184f7e475665ca225d14f8ab5561c3747f9",
+    "recipe_sha256": "cf44ce562848f77820291fa7a705ae47c4c8bf96c54777741860b095f5a121b7",
+    "native_target": "aarch64-apple-darwin",
+    "rustc": "1.100.0",
+    "sha256": "e52ef4b9d55508a3b10a70bfb25fca1e702f1348eca0d813bbad6e2c8e4a3e11"
+  },
+  "wasm_tools": {
+    "wasm-bindgen": "0.2.130",
+    "wasm-opt": "133",
+    "gzip": "487.40.2",
+    "brotli": "1.2.0",
+    "node": "26.11.0"
+  },
+  "tiers": {
+    "T0-analysis": {
+      "recipe": {
+        "package": "merman",
+        "target": "aarch64-apple-darwin",
+        "cargo_profile": "release",
+        "default_features": false,
+        "features": [
+          "all-diagrams",
+          "analysis"
+        ]
+      },
+      "dependencies": {
+        "runtime_crates": 76,
+        "normal_crates": 90,
+        "normal_build_crates": 96,
+        "third_party_runtime_crates": 66,
+        "runtime_licenses": [
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ],
+        "normal_build_licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ],
+        "forbidden_deps": {
+          "html5ever": true,
+          "cssparser": true,
+          "icu_normalizer": true,
+          "url": true,
+          "idna": true,
+          "quick-xml": false,
+          "pulldown-cmark": false,
+          "roughr-merman": false,
+          "merman-layout-elk": false
+        }
+      },
+      "artifact": {
+        "stripped_bytes": 7011600
+      },
+      "latency": {
+        "analyze/flowchart-20": {
+          "cold_median_ns": 6823958,
+          "warm_median_ns": 124584,
+          "warm_p95_ns": 130291
+        }
+      }
+    },
+    "T1a-tui-flowchart": {
+      "recipe": {
+        "package": "merman",
+        "target": "aarch64-apple-darwin",
+        "cargo_profile": "release",
+        "default_features": false,
+        "features": [
+          "diagram-flowchart",
+          "ascii"
+        ]
+      },
+      "dependencies": {
+        "runtime_crates": 80,
+        "normal_crates": 94,
+        "normal_build_crates": 100,
+        "third_party_runtime_crates": 68,
+        "runtime_licenses": [
+          "Apache-2.0 OR MIT",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ],
+        "normal_build_licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0 OR MIT",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ],
+        "forbidden_deps": {
+          "html5ever": true,
+          "cssparser": true,
+          "icu_normalizer": true,
+          "url": true,
+          "idna": true,
+          "quick-xml": false,
+          "pulldown-cmark": true,
+          "roughr-merman": false,
+          "merman-layout-elk": false
+        }
+      },
+      "artifact": {
+        "stripped_bytes": 6084080
+      },
+      "latency": {
+        "ascii/flowchart-20": {
+          "cold_median_ns": 11597792,
+          "warm_median_ns": 418354,
+          "warm_p95_ns": 531208
+        }
+      }
+    },
+    "T1b-tui-all": {
+      "recipe": {
+        "package": "merman",
+        "target": "aarch64-apple-darwin",
+        "cargo_profile": "release",
+        "default_features": false,
+        "features": [
+          "all-diagrams",
+          "ascii"
+        ]
+      },
+      "dependencies": {
+        "runtime_crates": 87,
+        "normal_crates": 101,
+        "normal_build_crates": 107,
+        "third_party_runtime_crates": 70,
+        "runtime_licenses": [
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ],
+        "normal_build_licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ],
+        "forbidden_deps": {
+          "html5ever": true,
+          "cssparser": true,
+          "icu_normalizer": true,
+          "url": true,
+          "idna": true,
+          "quick-xml": false,
+          "pulldown-cmark": true,
+          "roughr-merman": false,
+          "merman-layout-elk": false
+        }
+      },
+      "artifact": "not_measured",
+      "latency": {
+        "ascii/flowchart-20": {
+          "cold_median_ns": 10059417,
+          "warm_median_ns": 451521,
+          "warm_p95_ns": 481875
+        },
+        "ascii/sequence-50": {
+          "cold_median_ns": 4037208,
+          "warm_median_ns": 403833,
+          "warm_p95_ns": 419458
+        }
+      }
+    },
+    "T2a-vector-lean-flowchart": {
+      "recipe": {
+        "package": "merman",
+        "target": "aarch64-apple-darwin",
+        "cargo_profile": "release",
+        "default_features": false,
+        "features": [
+          "lean-flowchart",
+          "layout-shoal-flat",
+          "lean-draw-list"
+        ]
+      },
+      "dependencies": {
+        "runtime_crates": 34,
+        "normal_crates": 41,
+        "normal_build_crates": 44,
+        "third_party_runtime_crates": 22,
+        "runtime_licenses": [
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "Unlicense OR MIT"
+        ],
+        "normal_build_licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "Unlicense OR MIT"
+        ],
+        "forbidden_deps": {
+          "html5ever": false,
+          "cssparser": false,
+          "icu_normalizer": false,
+          "url": false,
+          "idna": false,
+          "quick-xml": false,
+          "pulldown-cmark": false,
+          "roughr-merman": false,
+          "merman-layout-elk": false
+        }
+      },
+      "artifact": {
+        "stripped_bytes": 4671584
+      },
+      "latency": {
+        "draw-list/flowchart-20": {
+          "cold_median_ns": 9826500,
+          "warm_median_ns": 119396,
+          "warm_p95_ns": 133083
+        },
+        "draw-list/flowchart-200": {
+          "cold_median_ns": 5197959,
+          "warm_median_ns": 622396,
+          "warm_p95_ns": 645958
+        }
+      }
+    },
+    "T2b-vector-core9": {
+      "recipe": {
+        "package": "merman",
+        "target": "aarch64-apple-darwin",
+        "cargo_profile": "release",
+        "default_features": false,
+        "features": [
+          "diagram-flowchart",
+          "diagram-sequence",
+          "diagram-class",
+          "diagram-state",
+          "diagram-er",
+          "diagram-kanban",
+          "diagram-packet",
+          "diagram-quadrant-chart",
+          "diagram-xychart",
+          "layout-shoal",
+          "draw-list"
+        ]
+      },
+      "dependencies": {
+        "runtime_crates": 109,
+        "normal_crates": 125,
+        "normal_build_crates": 132,
+        "third_party_runtime_crates": 89,
+        "runtime_licenses": [
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ],
+        "normal_build_licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ],
+        "forbidden_deps": {
+          "html5ever": true,
+          "cssparser": true,
+          "icu_normalizer": true,
+          "url": true,
+          "idna": true,
+          "quick-xml": true,
+          "pulldown-cmark": true,
+          "roughr-merman": true,
+          "merman-layout-elk": false
+        }
+      },
+      "artifact": {
+        "stripped_bytes": 16617312
+      },
+      "latency": {
+        "draw-list/flowchart-20-matched": {
+          "cold_median_ns": 9200250,
+          "warm_median_ns": 188938,
+          "warm_p95_ns": 250458
+        },
+        "draw-list/sequence-50-classic": {
+          "cold_median_ns": 4576917,
+          "warm_median_ns": 176312,
+          "warm_p95_ns": 192041
+        },
+        "draw-list/class": {
+          "cold_median_ns": 4240667,
+          "warm_median_ns": 70729,
+          "warm_p95_ns": 79083
+        },
+        "draw-list/state": {
+          "cold_median_ns": 4272541,
+          "warm_median_ns": 57458,
+          "warm_p95_ns": 63625
+        },
+        "draw-list/er": {
+          "cold_median_ns": 4028833,
+          "warm_median_ns": 51562,
+          "warm_p95_ns": 60041
+        },
+        "draw-list/kanban": {
+          "cold_median_ns": 3640583,
+          "warm_median_ns": 40438,
+          "warm_p95_ns": 43625
+        },
+        "draw-list/packet": {
+          "cold_median_ns": 3690666,
+          "warm_median_ns": 22187,
+          "warm_p95_ns": 27459
+        },
+        "draw-list/quadrant-chart": {
+          "cold_median_ns": 3517667,
+          "warm_median_ns": 27708,
+          "warm_p95_ns": 33375
+        },
+        "draw-list/xychart": {
+          "cold_median_ns": 3839417,
+          "warm_median_ns": 56666,
+          "warm_p95_ns": 63083
+        }
+      }
+    },
+    "T2c-vector-all34": {
+      "recipe": {
+        "package": "merman",
+        "target": "aarch64-apple-darwin",
+        "cargo_profile": "release",
+        "default_features": false,
+        "features": [
+          "all-diagrams",
+          "layout-shoal",
+          "draw-list"
+        ]
+      },
+      "dependencies": {
+        "runtime_crates": 111,
+        "normal_crates": 130,
+        "normal_build_crates": 135,
+        "third_party_runtime_crates": 91,
+        "runtime_licenses": [
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ],
+        "normal_build_licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ],
+        "forbidden_deps": {
+          "html5ever": true,
+          "cssparser": true,
+          "icu_normalizer": true,
+          "url": true,
+          "idna": true,
+          "quick-xml": true,
+          "pulldown-cmark": true,
+          "roughr-merman": true,
+          "merman-layout-elk": false
+        }
+      },
+      "artifact": "not_measured",
+      "latency": {
+        "draw-list/kanban": {
+          "cold_median_ns": 8885875,
+          "warm_median_ns": 53437,
+          "warm_p95_ns": 61458
+        },
+        "draw-list/xychart": {
+          "cold_median_ns": 4773041,
+          "warm_median_ns": 60750,
+          "warm_p95_ns": 67166
+        }
+      }
+    },
+    "T3a-compact-svg-lean-flowchart": {
+      "recipe": {
+        "package": "merman",
+        "target": "aarch64-apple-darwin",
+        "cargo_profile": "release",
+        "default_features": false,
+        "features": [
+          "lean-flowchart",
+          "layout-shoal-flat",
+          "lean-compact-svg"
+        ]
+      },
+      "dependencies": {
+        "runtime_crates": 34,
+        "normal_crates": 41,
+        "normal_build_crates": 44,
+        "third_party_runtime_crates": 22,
+        "runtime_licenses": [
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "Unlicense OR MIT"
+        ],
+        "normal_build_licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "Unlicense OR MIT"
+        ],
+        "forbidden_deps": {
+          "html5ever": false,
+          "cssparser": false,
+          "icu_normalizer": false,
+          "url": false,
+          "idna": false,
+          "quick-xml": false,
+          "pulldown-cmark": false,
+          "roughr-merman": false,
+          "merman-layout-elk": false
+        }
+      },
+      "artifact": {
+        "stripped_bytes": 4739296
+      },
+      "latency": {
+        "lean-svg/flowchart-20": {
+          "cold_median_ns": 11837000,
+          "warm_median_ns": 146583,
+          "warm_p95_ns": 163416
+        },
+        "lean-svg/flowchart-200": {
+          "cold_median_ns": 5202000,
+          "warm_median_ns": 737687,
+          "warm_p95_ns": 762125
+        }
+      }
+    },
+    "T3b-auto-fast-all34": {
+      "recipe": {
+        "package": "merman",
+        "target": "aarch64-apple-darwin",
+        "cargo_profile": "release",
+        "default_features": false,
+        "features": [
+          "all-diagrams",
+          "svg",
+          "layout-shoal",
+          "native-compact"
+        ]
+      },
+      "dependencies": {
+        "runtime_crates": 111,
+        "normal_crates": 130,
+        "normal_build_crates": 135,
+        "third_party_runtime_crates": 91,
+        "runtime_licenses": [
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ],
+        "normal_build_licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ],
+        "forbidden_deps": {
+          "html5ever": true,
+          "cssparser": true,
+          "icu_normalizer": true,
+          "url": true,
+          "idna": true,
+          "quick-xml": true,
+          "pulldown-cmark": true,
+          "roughr-merman": true,
+          "merman-layout-elk": false
+        }
+      },
+      "artifact": "not_measured",
+      "latency": {
+        "auto-svg/flowchart-20": {
+          "cold_median_ns": 8983625,
+          "warm_median_ns": 172792,
+          "warm_p95_ns": 187375
+        },
+        "auto-svg/flowchart-200": {
+          "cold_median_ns": 5696459,
+          "warm_median_ns": 1020396,
+          "warm_p95_ns": 1081042
+        },
+        "auto-svg/sequence-50": {
+          "cold_median_ns": 3889750,
+          "warm_median_ns": 181458,
+          "warm_p95_ns": 203458
+        },
+        "auto-parity-fallback/flowchart-20-html": {
+          "cold_median_ns": 4459917,
+          "warm_median_ns": 176062,
+          "warm_p95_ns": 191500
+        },
+        "compact-svg/flowchart-20-matched": {
+          "cold_median_ns": 4120250,
+          "warm_median_ns": 131271,
+          "warm_p95_ns": 138584
+        },
+        "parity-svg/flowchart-20-matched": {
+          "cold_median_ns": 4152250,
+          "warm_median_ns": 167562,
+          "warm_p95_ns": 252750
+        }
+      }
+    },
+    "T4-document-export-directpaint": {
+      "recipe": {
+        "package": "merman",
+        "target": "aarch64-apple-darwin",
+        "cargo_profile": "release",
+        "default_features": false,
+        "features": [
+          "all-diagrams",
+          "svg",
+          "layout-shoal",
+          "native-compact",
+          "png",
+          "jpeg",
+          "pdf",
+          "outlined-svg",
+          "bundled-fonts"
+        ]
+      },
+      "dependencies": {
+        "runtime_crates": 174,
+        "normal_crates": 194,
+        "normal_build_crates": 200,
+        "third_party_runtime_crates": 149,
+        "runtime_licenses": [
+          "(MIT OR Apache-2.0) AND BSD-2-Clause",
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "0BSD OR MIT OR Apache-2.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "BSD-2-Clause",
+          "BSD-3-Clause",
+          "BSD-3-Clause OR Apache-2.0",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT OR Apache-2.0 OR Zlib",
+          "MIT OR Zlib OR Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT",
+          "Zlib",
+          "Zlib OR Apache-2.0 OR MIT"
+        ],
+        "normal_build_licenses": [
+          "(MIT OR Apache-2.0) AND BSD-2-Clause",
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "0BSD OR MIT OR Apache-2.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "BSD-2-Clause",
+          "BSD-3-Clause",
+          "BSD-3-Clause OR Apache-2.0",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MIT OR Apache-2.0 OR Zlib",
+          "MIT OR Zlib OR Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT",
+          "Zlib",
+          "Zlib OR Apache-2.0 OR MIT"
+        ],
+        "forbidden_deps": {
+          "html5ever": true,
+          "cssparser": true,
+          "icu_normalizer": true,
+          "url": true,
+          "idna": true,
+          "quick-xml": true,
+          "pulldown-cmark": true,
+          "roughr-merman": true,
+          "merman-layout-elk": false
+        }
+      },
+      "artifact": "not_measured",
+      "latency": {
+        "direct-png/flowchart-20": {
+          "cold_median_ns": 16872917,
+          "warm_median_ns": 8071417,
+          "warm_p95_ns": 8322208
+        },
+        "direct-pdf/flowchart-20": {
+          "cold_median_ns": 7362459,
+          "warm_median_ns": 2068020,
+          "warm_p95_ns": 2231250
+        }
+      }
+    },
+    "T5a-web-slim-flowchart": {
+      "recipe": {
+        "package": "merman-wasm",
+        "target": "wasm32-unknown-unknown",
+        "cargo_profile": "wasm-size",
+        "default_features": false,
+        "features": [
+          "layout-shoal-flat",
+          "lean-compact-svg",
+          "lean-flowchart"
+        ]
+      },
+      "dependencies": {
+        "runtime_crates": 49,
+        "normal_crates": 58,
+        "normal_build_crates": 62,
+        "third_party_runtime_crates": 35,
+        "runtime_licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "Unlicense OR MIT"
+        ],
+        "normal_build_licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "Unlicense OR MIT"
+        ],
+        "forbidden_deps": {
+          "html5ever": false,
+          "cssparser": false,
+          "icu_normalizer": false,
+          "url": false,
+          "idna": false,
+          "quick-xml": false,
+          "pulldown-cmark": false,
+          "roughr-merman": false,
+          "merman-layout-elk": false
+        }
+      },
+      "artifact": {
+        "raw_bytes": 5109020,
+        "stripped_bytes": 2601495,
+        "gzip_bytes": 1028815,
+        "brotli_bytes": 807115,
+        "sha256": "67f1b51fd3f41d9b2875c57a1b393b81edbf1753e754323baf867e705e7eaa4d"
+      },
+      "latency": {
+        "lean-svg/flowchart-20": {
+          "cold_median_ns": 118615500,
+          "warm_median_ns": 549000,
+          "warm_p95_ns": 617792
+        }
+      }
+    },
+    "T5b-web-slim-sequence": {
+      "recipe": {
+        "package": "merman-wasm",
+        "target": "wasm32-unknown-unknown",
+        "cargo_profile": "wasm-size",
+        "default_features": false,
+        "features": [
+          "lean-compact-svg",
+          "lean-sequence"
+        ]
+      },
+      "dependencies": {
+        "runtime_crates": 55,
+        "normal_crates": 64,
+        "normal_build_crates": 68,
+        "third_party_runtime_crates": 42,
+        "runtime_licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "Unlicense OR MIT"
+        ],
+        "normal_build_licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "Unlicense OR MIT"
+        ],
+        "forbidden_deps": {
+          "html5ever": false,
+          "cssparser": false,
+          "icu_normalizer": false,
+          "url": false,
+          "idna": false,
+          "quick-xml": false,
+          "pulldown-cmark": false,
+          "roughr-merman": false,
+          "merman-layout-elk": false
+        }
+      },
+      "artifact": {
+        "raw_bytes": 3458172,
+        "stripped_bytes": 1585657,
+        "gzip_bytes": 628431,
+        "brotli_bytes": 496322,
+        "sha256": "177d3a698e914ae37eeea70c29e1bdc711d7e76fddd8a162a8c5bef5c527c437"
+      },
+      "latency": {
+        "lean-svg/sequence-50": {
+          "cold_median_ns": 109485333,
+          "warm_median_ns": 1089562,
+          "warm_p95_ns": 1305125
+        }
+      }
+    },
+    "T5c-web-full": {
+      "recipe": {
+        "package": "merman-wasm",
+        "target": "wasm32-unknown-unknown",
+        "cargo_profile": "wasm-size",
+        "default_features": false,
+        "features": [
+          "all-diagrams",
+          "analysis",
+          "ascii",
+          "draw-list",
+          "editor",
+          "fixes",
+          "layout-cytoscape",
+          "layout-dagre",
+          "layout-elk",
+          "layout-shoal",
+          "math",
+          "svg"
+        ]
+      },
+      "dependencies": {
+        "runtime_crates": 167,
+        "normal_crates": 191,
+        "normal_build_crates": 197,
+        "third_party_runtime_crates": 133,
+        "runtime_licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "EPL-2.0",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT",
+          "Zlib",
+          "Zlib OR Apache-2.0 OR MIT"
+        ],
+        "normal_build_licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "EPL-2.0",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT",
+          "Zlib",
+          "Zlib OR Apache-2.0 OR MIT"
+        ],
+        "forbidden_deps": {
+          "html5ever": true,
+          "cssparser": true,
+          "icu_normalizer": true,
+          "url": true,
+          "idna": true,
+          "quick-xml": true,
+          "pulldown-cmark": true,
+          "roughr-merman": true,
+          "merman-layout-elk": true
+        }
+      },
+      "artifact": {
+        "raw_bytes": 42526862,
+        "stripped_bytes": 22665920,
+        "gzip_bytes": 8745446,
+        "brotli_bytes": 6357615,
+        "sha256": "3e6598110cbaa0822062c9ae98b6d4460b8724d272b1489cadddd9d37ca085b6"
+      },
+      "latency": {
+        "parity-svg/flowchart-20": {
+          "cold_median_ns": 165372667,
+          "warm_median_ns": 1626270,
+          "warm_p95_ns": 1978792
+        },
+        "parity-svg/sequence-50": {
+          "cold_median_ns": 143555541,
+          "warm_median_ns": 740688,
+          "warm_p95_ns": 1215291
+        }
+      }
+    },
+    "T6-parity-default": {
+      "recipe": {
+        "package": "merman",
+        "target": "aarch64-apple-darwin",
+        "cargo_profile": "release",
+        "default_features": true,
+        "features": []
+      },
+      "dependencies": {
+        "runtime_crates": 115,
+        "normal_crates": 134,
+        "normal_build_crates": 139,
+        "third_party_runtime_crates": 91,
+        "runtime_licenses": [
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "EPL-2.0",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ],
+        "normal_build_licenses": [
+          "(MIT OR Apache-2.0) AND Unicode-3.0",
+          "Apache-2.0",
+          "Apache-2.0 OR BSL-1.0",
+          "Apache-2.0 OR MIT",
+          "EPL-2.0",
+          "MIT",
+          "MIT OR Apache-2.0",
+          "MPL-2.0",
+          "Unicode-3.0",
+          "Unlicense OR MIT"
+        ],
+        "forbidden_deps": {
+          "html5ever": true,
+          "cssparser": true,
+          "icu_normalizer": true,
+          "url": true,
+          "idna": true,
+          "quick-xml": true,
+          "pulldown-cmark": true,
+          "roughr-merman": true,
+          "merman-layout-elk": true
+        }
+      },
+      "artifact": {
+        "stripped_bytes": 26468208
+      },
+      "latency": {
+        "parity-svg/flowchart-20": {
+          "cold_median_ns": 8326250,
+          "warm_median_ns": 286583,
+          "warm_p95_ns": 315333
+        },
+        "parity-svg/flowchart-200": {
+          "cold_median_ns": 6393250,
+          "warm_median_ns": 1680500,
+          "warm_p95_ns": 1734667
+        },
+        "parity-svg/sequence-50": {
+          "cold_median_ns": 3811125,
+          "warm_median_ns": 157604,
+          "warm_p95_ns": 173500
+        }
+      }
+    }
+  },
+  "svg_delta": {
+    "compact_bytes": 5309,
+    "parity_bytes": 36808
+  }
+}

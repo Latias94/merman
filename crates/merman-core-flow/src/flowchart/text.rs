@@ -50,7 +50,7 @@ struct PlainDelimiterRange {
 }
 
 impl LabelScanner {
-    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+    #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
     pub(super) fn set_control(&mut self, control: &OperationControl) {
         self.control = Some(control.clone());
     }
@@ -335,7 +335,7 @@ pub(super) fn strip_wrapping_backticks(s: &str) -> (String, bool) {
 mod tests {
     use super::{LabelScanner, parse_edge_label_text, parse_label_text};
     use crate::flowchart::TitleKind;
-    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+    #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
     use merman_model::OperationControl;
 
     #[test]
@@ -422,7 +422,7 @@ mod tests {
         }
     }
 
-    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+    #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
     #[test]
     fn ordinary_label_scans_observe_cancellation_on_cached_results() {
         let source = format!("{}]", "x".repeat(256));
@@ -439,7 +439,7 @@ mod tests {
         assert!(scanner.work <= 4096);
     }
 
-    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+    #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
     #[test]
     fn ordinary_label_scans_observe_cancellation_while_recording_ranges() {
         let source = format!("{}]", "\"x\"".repeat(900));

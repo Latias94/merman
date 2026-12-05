@@ -1,5 +1,6 @@
 //! Shared math preparation and whole-document terminal evidence.
 
+#[cfg(feature = "parity-svg")]
 pub(crate) use merman_render_core::math::*;
 
 #[cfg(all(test, feature = "math", feature = "diagram-flowchart"))]

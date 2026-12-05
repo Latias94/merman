@@ -1,9 +1,9 @@
 //! Inline coordinate evidence from the final Flowchart and Agentflow DB owners.
 
 use merman_core_preprocess::grid_coordinate::{
-    GridCoordinateError, GridCoordinateField, GridCoordinateValue, validate_grid_coordinate,
+    GridCoordinateError, GridCoordinateField, GridCoordinateValue, InlineGridNonfinite,
+    validate_grid_coordinate,
 };
-use merman_core_preprocess::yaml::InlineGridNonfinite;
 use merman_model::grid::{
     GridCoordinate, GridHorizontalAlign, GridInlinePlacement, GridInlinePlacements,
     GridPlacementOwner, GridPlacementSpec, GridVerticalAlign,

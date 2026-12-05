@@ -4,14 +4,14 @@ use crate::hierarchy::swimlane::SwimlaneGroupKind;
 use merman_model::families::flowchart::{FlowEdgeMarker, FlowEdgeStroke, FlowEdgeVisibility};
 use rustc_hash::FxHashMap;
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 mod canonical_line_hops;
 mod cluster;
 mod endpoint_clip;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 pub(super) mod label_seating;
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 pub(super) use canonical_line_hops::apply_canonical_line_hops;
 
 pub(super) use crate::cluster_shell::swimlane_terminal_geometry;

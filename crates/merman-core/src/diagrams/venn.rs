@@ -8,7 +8,7 @@ use crate::{
     EditorExpectedSyntax, EditorExpectedSyntaxKind, EditorSemanticFacts, EditorSemanticKind,
     EditorSemanticRole, EditorSemanticSymbol,
 };
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::{Result, SourcePresentationMetadata};
 use merman_core_structured::venn::parse_venn_source_controlled;
 #[cfg(feature = "editor-facts")]
@@ -43,7 +43,7 @@ struct VennParseOutcome {
     first_error: Option<Error>,
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 impl VennParseOutcome {
     fn into_strict_source(self) -> Result<VennSemanticSource> {
         match self.first_error {
@@ -96,7 +96,7 @@ pub(crate) fn parse_venn_json_and_editor_facts(
     Ok(parsed)
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) fn parse_venn_model_for_render(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -104,7 +104,7 @@ pub(crate) fn parse_venn_model_for_render(
     Ok(parse_venn_semantic_source(code, meta)?.model)
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_venn_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -129,7 +129,7 @@ pub(crate) fn render_model_to_compat_json(
         .map_err(crate::Error::from)
 }
 
-#[cfg(any(feature = "compat-json", all(test, feature = "presentation")))]
+#[cfg(any(feature = "compat-json", all(test, feature = "lean-presentation")))]
 fn parse_venn_semantic_source(
     code: &str,
     meta: &SourcePresentationMetadata,

@@ -419,6 +419,7 @@ impl OrthoRouter {
     }
 
     /// Sets the hard obstacle halo independently of the accepted-route spacing.
+    #[cfg(feature = "grid")]
     pub(crate) fn with_node_clearance(
         obstacles: &[Rect],
         node_clearance: f64,
@@ -506,6 +507,10 @@ impl OrthoRouter {
     }
 
     /// Finds an alternate span without using any occupied parallel interval.
+    #[allow(
+        dead_code,
+        reason = "Grid and swimlane routing use parallel trail clearance."
+    )]
     pub(crate) fn route_clear_of_trails(
         &mut self,
         request: OrthoRequest,
@@ -517,6 +522,10 @@ impl OrthoRouter {
         Ok(result)
     }
 
+    #[allow(
+        dead_code,
+        reason = "Grid and swimlane routing set parallel trail spacing."
+    )]
     pub(crate) fn set_trail_spacing(&mut self, spacing: f64) {
         self.trails.spacing = spacing;
     }
@@ -897,6 +906,7 @@ impl OrthoRouter {
     }
 
     /// Returns the inclusive cross-axis range through which the entire segment can slide without entering a halo.
+    #[cfg(any(test, feature = "grid", feature = "orthogonal-refinement"))]
     pub(crate) fn channel(
         &self,
         segment: OrthoSegment,
@@ -939,6 +949,7 @@ impl OrthoRouter {
 
     /// Checks a fixed orthogonal trace in batches. A clearance-only query need
     /// not find the two obstacles limiting how far each leg could slide.
+    #[cfg(feature = "grid")]
     pub(crate) fn orthogonal_path_is_clear(
         &self,
         path: &[RoutePoint],
@@ -979,6 +990,7 @@ impl OrthoRouter {
     }
 
     /// Checks a guarded corner or terminal footprint against the scope's obstacle halos.
+    #[cfg(feature = "grid")]
     pub(crate) fn area_is_clear(
         &self,
         area: Bounds,

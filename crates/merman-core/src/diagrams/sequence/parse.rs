@@ -86,6 +86,11 @@ pub(super) enum SequenceSemanticFailure {
         #[cfg(feature = "editor-facts")]
         editor_facts: Option<EditorSemanticFacts>,
     },
+    UnsupportedCapability {
+        capability: crate::SourceCapability,
+        #[cfg(feature = "editor-facts")]
+        editor_facts: Option<EditorSemanticFacts>,
+    },
 }
 
 impl SequenceSemanticFailure {
@@ -101,6 +106,9 @@ impl SequenceSemanticFailure {
                 #[cfg(feature = "editor-facts")]
                     editor_facts: _editor_facts,
             } => Error::diagram_parse_fallback(diagram_type.to_string(), message),
+            Self::UnsupportedCapability { capability, .. } => {
+                Error::UnsupportedCapability { capability }
+            }
         }
     }
 
@@ -140,6 +148,14 @@ impl SequenceSemanticFailure {
                     None,
                 );
                 (parse_error, editor_facts)
+            }
+            Self::UnsupportedCapability {
+                capability,
+                editor_facts,
+            } => {
+                let mut editor_facts = editor_facts.unwrap_or_default();
+                editor_facts.mark_recovered();
+                (Error::UnsupportedCapability { capability }, editor_facts)
             }
         }
     }
@@ -207,20 +223,25 @@ pub(super) fn construct_sequence_semantic_source(
             control,
         )?),
     };
-    let model = match syntax.into_model(wrap_enabled, control)? {
+    let model = match syntax.into_model_checked(wrap_enabled, control)? {
         Ok(model) => model,
-        Err(SequenceModelError::Grammar(diagnostic)) => {
-            return Ok(Err(Box::new(SequenceSemanticFailure::Grammar {
-                diagnostic: sequence_parse_diagnostic(diagnostic),
-                #[cfg(feature = "editor-facts")]
-                editor_facts,
-            })));
-        }
-        Err(SequenceModelError::Db(message)) => {
-            return Ok(Err(Box::new(SequenceSemanticFailure::Db {
-                message,
-                #[cfg(feature = "editor-facts")]
-                editor_facts,
+        Err(error) => {
+            return Ok(Err(Box::new(match error.into_parse_error() {
+                Ok(SequenceModelError::Grammar(diagnostic)) => SequenceSemanticFailure::Grammar {
+                    diagnostic: sequence_parse_diagnostic(diagnostic),
+                    #[cfg(feature = "editor-facts")]
+                    editor_facts,
+                },
+                Ok(SequenceModelError::Db(message)) => SequenceSemanticFailure::Db {
+                    message,
+                    #[cfg(feature = "editor-facts")]
+                    editor_facts,
+                },
+                Err(capability) => SequenceSemanticFailure::UnsupportedCapability {
+                    capability,
+                    #[cfg(feature = "editor-facts")]
+                    editor_facts,
+                },
             })));
         }
     };

@@ -73,6 +73,7 @@ pub(super) struct Obstacles {
     seeds: Option<(Vec<Bounds>, usize)>,
     blocker_index: OnceCell<Bvh<Bounds>>,
     queried_blockers: Cell<bool>,
+    #[cfg(feature = "grid")]
     margin: f64,
 }
 
@@ -119,10 +120,12 @@ impl Obstacles {
             seeds,
             blocker_index: OnceCell::new(),
             queried_blockers: Cell::new(false),
+            #[cfg(feature = "grid")]
             margin,
         })
     }
 
+    #[cfg(feature = "grid")]
     pub(super) fn area_is_clear(
         &self,
         area: Bounds,
@@ -170,6 +173,7 @@ impl Obstacles {
             .is_continue())
     }
 
+    #[cfg(feature = "grid")]
     pub(super) fn orthogonal_legs_are_clear(
         &self,
         legs: &[Bounds],
@@ -252,6 +256,7 @@ impl Obstacles {
         }))
     }
 
+    #[cfg(any(test, feature = "grid", feature = "orthogonal-refinement"))]
     pub(super) fn free_span(
         &self,
         axis: Axis,

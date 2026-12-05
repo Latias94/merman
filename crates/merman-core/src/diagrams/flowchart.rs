@@ -1,4 +1,4 @@
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::SourcePresentationMetadata;
 #[cfg(feature = "editor-facts")]
 use crate::family::EditorFactsDemand;
@@ -28,6 +28,7 @@ use merman_core_flow::flowchart::{
 #[cfg(any(test, feature = "editor-facts"))]
 use merman_core_flow::flowchart::{FlowchartToken as Tok, StatementEvent, Stmt};
 use merman_core_flow::grid::InlineGridCoordinates;
+use merman_model::source::SourceParseFailure;
 #[cfg(feature = "editor-facts")]
 use merman_model::text::is_ecmascript_whitespace as is_ecmascript_trim_char;
 use serde_json::Value;
@@ -42,41 +43,41 @@ use std::collections::HashSet;
 pub(crate) use merman_model::families::flowchart::FlowEdgeStroke;
 #[cfg(test)]
 use merman_model::families::flowchart::FlowNodeProvenance;
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 use merman_model::families::flowchart::FlowSubgraph;
 pub(crate) use merman_model::families::flowchart::FlowchartModel;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) use merman_model::families::flowchart::FlowchartRenderContext;
 #[cfg(all(
     test,
-    feature = "diagram-flowchart",
+    feature = "lean-flowchart",
     feature = "compat-json",
     feature = "editor-facts"
 ))]
 pub(crate) use merman_model::families::flowchart::{FlowEdge, FlowEdgeMarker, FlowEdgeVisibility};
 
-#[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
+#[cfg(all(test, any(feature = "lean-flowchart", feature = "diagram-swimlane")))]
 thread_local! {
     static FLOWCHART_TOKEN_TRACE_CONSTRUCTION_COUNT: Cell<usize> = const { Cell::new(0) };
     static FLOWCHART_ACCESSIBILITY_SCAN_COUNT: Cell<usize> = const { Cell::new(0) };
 }
 
-#[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
+#[cfg(all(test, any(feature = "lean-flowchart", feature = "diagram-swimlane")))]
 pub(crate) fn reset_flowchart_token_trace_construction_count() {
     FLOWCHART_TOKEN_TRACE_CONSTRUCTION_COUNT.set(0);
 }
 
-#[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
+#[cfg(all(test, any(feature = "lean-flowchart", feature = "diagram-swimlane")))]
 pub(crate) fn flowchart_token_trace_construction_count() -> usize {
     FLOWCHART_TOKEN_TRACE_CONSTRUCTION_COUNT.get()
 }
 
-#[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
+#[cfg(all(test, any(feature = "lean-flowchart", feature = "diagram-swimlane")))]
 pub(crate) fn reset_flowchart_accessibility_scan_count() {
     FLOWCHART_ACCESSIBILITY_SCAN_COUNT.set(0);
 }
 
-#[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
+#[cfg(all(test, any(feature = "lean-flowchart", feature = "diagram-swimlane")))]
 pub(crate) fn flowchart_accessibility_scan_count() -> usize {
     FLOWCHART_ACCESSIBILITY_SCAN_COUNT.get()
 }
@@ -85,9 +86,15 @@ pub(crate) fn flowchart_accessibility_scan_count() -> usize {
 mod editor_rename;
 #[cfg(feature = "editor-facts")]
 pub(crate) use editor_rename::rename_preserves_targets;
-#[cfg(all(test, feature = "diagram-flowchart"))]
+#[cfg(all(test, feature = "lean-flowchart"))]
 mod link;
 #[cfg(test)]
+#[cfg(all(
+    feature = "rich-html",
+    feature = "links",
+    feature = "css-styles",
+    feature = "source-config"
+))]
 mod mermaid_12_3_tests;
 
 pub(crate) fn sanitize_common_db_fields(model: &mut FlowchartModel, config: &MermaidConfig) {
@@ -95,15 +102,15 @@ pub(crate) fn sanitize_common_db_fields(model: &mut FlowchartModel, config: &Mer
     crate::common_db::sanitize_optional_acc_descr(&mut model.acc_descr, config);
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 pub(crate) trait FlowchartMetadata {
     fn diagram_type(&self) -> &str;
     fn diagram_config(&self) -> &MermaidConfig;
 }
 
 #[cfg(all(
-    feature = "presentation",
-    any(feature = "diagram-flowchart", feature = "diagram-swimlane")
+    feature = "lean-presentation",
+    any(feature = "lean-flowchart", feature = "diagram-swimlane")
 ))]
 impl FlowchartMetadata for SourcePresentationMetadata {
     fn diagram_type(&self) -> &str {
@@ -115,7 +122,7 @@ impl FlowchartMetadata for SourcePresentationMetadata {
     }
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 impl FlowchartMetadata for crate::SemanticMetadata {
     fn diagram_type(&self) -> &str {
         &self.diagram_type
@@ -126,7 +133,7 @@ impl FlowchartMetadata for crate::SemanticMetadata {
     }
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "compat-json")]
 pub(crate) fn parse_flowchart_compatibility_model_controlled(
     code: &str,
@@ -138,7 +145,7 @@ pub(crate) fn parse_flowchart_compatibility_model_controlled(
     Ok(model.map(|model| crate::family::FamilySemanticModel::Flowchart(Box::new(model))))
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "compat-json")]
 #[cfg(feature = "editor-facts")]
 pub(crate) fn parse_flowchart_json_and_editor_facts(
@@ -162,7 +169,7 @@ pub(crate) fn parse_flowchart_json_and_editor_facts(
     Ok(parsed)
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn construct_flowchart_captured_semantic_model_controlled<M: FlowchartMetadata>(
     code: &str,
@@ -191,7 +198,7 @@ fn construct_flowchart_captured_semantic_model_controlled<M: FlowchartMetadata>(
                 }
                 let (acc_title, acc_descr) = flowchart_accessibility_metadata(&accessibility, code);
                 let model = finish_grid_validation(
-                    ast.into_model_with_grid_coordinates(
+                    ast.into_model_with_grid_coordinates_checked(
                         meta.diagram_type(),
                         meta.diagram_config(),
                         acc_title,
@@ -234,7 +241,7 @@ fn construct_flowchart_captured_semantic_model_controlled<M: FlowchartMetadata>(
     })
 }
 
-#[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
+#[cfg(all(test, any(feature = "lean-flowchart", feature = "diagram-swimlane")))]
 pub(crate) fn parse_flowchart_model_for_render<M: FlowchartMetadata>(
     code: &str,
     meta: &M,
@@ -243,8 +250,8 @@ pub(crate) fn parse_flowchart_model_for_render<M: FlowchartMetadata>(
         .expect("a private parse control cannot be cancelled")
 }
 
-#[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
-#[cfg(feature = "presentation")]
+#[cfg(all(test, any(feature = "lean-flowchart", feature = "diagram-swimlane")))]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_flowchart_model_with_render_context(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -253,8 +260,8 @@ pub(crate) fn parse_flowchart_model_with_render_context(
         .expect("a private parse control cannot be cancelled")
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
-#[cfg(feature = "presentation")]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_flowchart_model_with_render_context_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -267,7 +274,7 @@ pub(crate) fn parse_flowchart_model_with_render_context_controlled(
     };
     let (acc_title, acc_descr) = flowchart_accessibility_metadata(&accessibility, code);
     let (model, mut context, coordinates) = match ast
-        .into_model_with_render_context_and_grid_coordinates(
+        .into_model_with_render_context_and_grid_coordinates_checked(
             meta.diagram_type(),
             meta.diagram_config(),
             acc_title,
@@ -275,12 +282,7 @@ pub(crate) fn parse_flowchart_model_with_render_context_controlled(
             control,
         )? {
         Ok(parsed) => parsed,
-        Err(message) => {
-            return Ok(Err(Error::diagram_parse_fallback(
-                meta.diagram_type(),
-                message,
-            )));
-        }
+        Err(error) => return Ok(Err(flowchart_model_error(meta.diagram_type(), error))),
     };
     Ok(super::grid::validate_inline_grid(
         meta.diagram_config(),
@@ -295,7 +297,7 @@ pub(crate) fn parse_flowchart_model_with_render_context_controlled(
     }))
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 pub(crate) fn parse_semantic_model_controlled(
     code: &str,
     meta: &crate::SemanticMetadata,
@@ -328,7 +330,7 @@ pub(crate) fn parse_semantic_model_controlled(
     })
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(all(test, feature = "compat-json"))]
 pub(crate) fn render_model_to_compat_json(
     model: &FlowchartModel,
@@ -349,7 +351,7 @@ fn parse_flowchart_model_controlled<M: FlowchartMetadata>(
         Err(error) => return Ok(Err(error)),
     };
     let (acc_title, acc_descr) = flowchart_accessibility_metadata(&accessibility, code);
-    let parsed = ast.into_model_with_grid_coordinates(
+    let parsed = ast.into_model_with_grid_coordinates_checked(
         meta.diagram_type(),
         meta.diagram_config(),
         acc_title,
@@ -368,9 +370,11 @@ pub(crate) fn parse_indexed_flowchart_controlled(
     meta: &impl FlowchartMetadata,
     control: &OperationControl,
 ) -> OperationControlResult<Result<merman_model::families::flowchart::IndexedFlowchart>> {
-    use merman_core_flow::flowchart::{IndexedFlowchartParseError, parse_indexed_flowchart};
+    use merman_core_flow::flowchart::{
+        IndexedFlowchartParseError, parse_indexed_flowchart_checked,
+    };
 
-    let parsed = parse_indexed_flowchart(
+    let parsed = parse_indexed_flowchart_checked(
         code,
         meta.diagram_type(),
         meta.diagram_config(),
@@ -379,18 +383,17 @@ pub(crate) fn parse_indexed_flowchart_controlled(
     )?;
     let (mut graph, coordinates) = match parsed {
         Ok(graph) => graph,
-        Err(IndexedFlowchartParseError::Semantic(message)) => {
-            return Ok(Err(Error::diagram_parse_fallback(
-                meta.diagram_type(),
-                message,
-            )));
-        }
-        Err(IndexedFlowchartParseError::Syntax(error)) => {
-            let (diagnostic, _) = flowchart_parse_diagnostic(error);
-            return Ok(Err(Error::diagram_parse_diagnostic(
-                meta.diagram_type().to_owned(),
-                diagnostic,
-            )));
+        Err(error) => {
+            return Ok(Err(match error.into_parse_error() {
+                Ok(IndexedFlowchartParseError::Semantic(message)) => {
+                    Error::diagram_parse_fallback(meta.diagram_type(), message)
+                }
+                Ok(IndexedFlowchartParseError::Syntax(error)) => {
+                    let (diagnostic, _) = flowchart_parse_diagnostic(error);
+                    Error::diagram_parse_diagnostic(meta.diagram_type(), diagnostic)
+                }
+                Err(capability) => Error::UnsupportedCapability { capability },
+            }));
         }
     };
     let placements = match super::grid::validate_inline_grid(
@@ -414,18 +417,13 @@ pub(crate) fn parse_indexed_flowchart_controlled(
 }
 
 fn finish_grid_validation<T>(
-    parsed: std::result::Result<(T, InlineGridCoordinates), String>,
+    parsed: std::result::Result<(T, InlineGridCoordinates), SourceParseFailure<String>>,
     meta: &impl FlowchartMetadata,
     control: &OperationControl,
 ) -> OperationControlResult<Result<T>> {
     let (model, coordinates) = match parsed {
         Ok(parsed) => parsed,
-        Err(message) => {
-            return Ok(Err(Error::diagram_parse_fallback(
-                meta.diagram_type(),
-                message,
-            )));
-        }
+        Err(error) => return Ok(Err(flowchart_model_error(meta.diagram_type(), error))),
     };
     Ok(super::grid::validate_inline_grid(
         meta.diagram_config(),
@@ -437,7 +435,14 @@ fn finish_grid_validation<T>(
     .map(|_| model))
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+fn flowchart_model_error(diagram_type: &str, error: SourceParseFailure<String>) -> Error {
+    match error.into_parse_error() {
+        Ok(message) => Error::diagram_parse_fallback(diagram_type, message),
+        Err(capability) => Error::UnsupportedCapability { capability },
+    }
+}
+
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 fn parse_flowchart_ast_controlled<'source, M: FlowchartMetadata>(
     code: &'source str,
     meta: &M,
@@ -455,7 +460,7 @@ fn parse_flowchart_ast_controlled<'source, M: FlowchartMetadata>(
         }))
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 const DEFAULT_FLOWCHART_MAX_EDGES: usize = 500;
 
 fn flowchart_max_edges<M: FlowchartMetadata>(meta: &M) -> usize {
@@ -521,7 +526,7 @@ fn flowchart_parse_diagnostic(error: FlowchartSyntaxDiagnostic) -> (ParseDiagnos
     )
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(test)]
 fn parse_flowchart_ast<'source, M: FlowchartMetadata>(
     code: &'source str,
@@ -530,10 +535,10 @@ fn parse_flowchart_ast<'source, M: FlowchartMetadata>(
     parse_flowchart_ast_controlled(code, meta, &OperationControl::new())?.map(|(ast, _)| ast)
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 type FlowchartToken = (usize, Tok, usize);
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 enum FlowchartTracedItem {
     Token(FlowchartToken),
@@ -544,14 +549,14 @@ enum FlowchartTracedItem {
     LexerError(LexError),
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 struct FlowchartTokenTrace {
     items: Vec<FlowchartTracedItem>,
     accessibility: FlowchartAccessibility,
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 impl FlowchartTokenTrace {
     fn parser_items(&self) -> impl Iterator<Item = FlowchartLexicalEvent> + '_ {
@@ -599,13 +604,13 @@ impl FlowchartTokenTrace {
     }
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn construct_flowchart_token_trace(
     code: &str,
     control: &OperationControl,
 ) -> OperationControlResult<FlowchartTokenTrace> {
-    #[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
+    #[cfg(all(test, any(feature = "lean-flowchart", feature = "diagram-swimlane")))]
     FLOWCHART_TOKEN_TRACE_CONSTRUCTION_COUNT.set(
         FLOWCHART_TOKEN_TRACE_CONSTRUCTION_COUNT
             .get()
@@ -646,7 +651,7 @@ fn construct_flowchart_token_trace(
     })
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn editor_facts_from_flowchart_ast(
     ast: &FlowchartAst<impl AsRef<str>>,
@@ -657,7 +662,7 @@ fn editor_facts_from_flowchart_ast(
     Ok(facts)
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn recover_flowchart_editor_facts_from_tokens(
     code: &str,
@@ -728,7 +733,7 @@ fn recover_flowchart_editor_facts_from_tokens(
     Ok((facts, has_eof_expected))
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn flowchart_recovery_facts(
     parser_code: &str,
@@ -759,7 +764,7 @@ fn flowchart_recovery_facts(
     Ok((facts, eof_insertion))
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn flowchart_eof_recovery_insertion(
     diagnostic: &ParseDiagnostic,
@@ -773,7 +778,7 @@ fn flowchart_eof_recovery_insertion(
     (insertion < code.len() && has_eof_expected).then_some(insertion)
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn collect_expected_syntax_from_tokens(
     code: &str,
@@ -805,7 +810,7 @@ fn collect_expected_syntax_from_tokens(
 }
 
 #[derive(Debug, Default)]
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 struct FlowchartRecoveryFactCollector {
     pending_node_identifier: Option<FlowchartRecoveryTargetState>,
@@ -814,14 +819,14 @@ struct FlowchartRecoveryFactCollector {
 }
 
 #[derive(Debug, Clone, Copy)]
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 enum FlowchartRecoveryTargetState {
     Awaiting(SourceSpan),
     Sealed(SourceSpan),
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 impl FlowchartRecoveryFactCollector {
     fn accept(
@@ -914,7 +919,7 @@ impl FlowchartRecoveryFactCollector {
     }
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn collect_editor_fact_from_token(
     code: &str,
@@ -970,7 +975,7 @@ fn collect_editor_fact_from_token(
     }
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn collect_editor_facts_from_statements(
     ast: &FlowchartAst<impl AsRef<str>>,
@@ -991,7 +996,7 @@ fn collect_editor_facts_from_statements(
     )
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn collect_editor_facts_from_statements_with_seen_edges(
     ast: &FlowchartAst<impl AsRef<str>>,
@@ -1124,7 +1129,7 @@ fn collect_editor_facts_from_statements_with_seen_edges(
     control.checkpoint()
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn push_flowchart_node_symbol<Text: AsRef<str>>(
     #[cfg(feature = "editor-facts")] facts: &mut EditorSemanticFacts,
@@ -1168,14 +1173,14 @@ fn push_flowchart_node_symbol<Text: AsRef<str>>(
 }
 
 #[derive(Debug, Clone, Copy)]
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 enum FlowchartNodeOccurrence {
     Definition,
     RelationEndpoint,
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn push_flowchart_edge_label_symbol(
     #[cfg(feature = "editor-facts")] facts: &mut EditorSemanticFacts,
@@ -1201,7 +1206,7 @@ fn push_flowchart_edge_label_symbol(
     );
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn push_flowchart_style_stmt_facts(facts: &mut EditorSemanticFacts, stmt: &StyleStmt) {
     facts.push_directive_prefix("style");
@@ -1220,7 +1225,7 @@ fn push_flowchart_style_stmt_facts(facts: &mut EditorSemanticFacts, stmt: &Style
     }
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn push_flowchart_classdef_stmt_facts(facts: &mut EditorSemanticFacts, stmt: &ClassDefStmt) {
     facts.push_directive_prefix("classDef");
@@ -1248,7 +1253,7 @@ fn push_flowchart_classdef_stmt_facts(facts: &mut EditorSemanticFacts, stmt: &Cl
     }
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn push_flowchart_class_assign_stmt_facts(facts: &mut EditorSemanticFacts, stmt: &ClassAssignStmt) {
     facts.push_directive_prefix("class");
@@ -1275,7 +1280,7 @@ fn push_flowchart_class_assign_stmt_facts(facts: &mut EditorSemanticFacts, stmt:
     );
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn push_flowchart_click_stmt_facts(facts: &mut EditorSemanticFacts, stmt: &ClickStmt) {
     facts.push_directive_prefix("click");
@@ -1294,7 +1299,7 @@ fn push_flowchart_click_stmt_facts(facts: &mut EditorSemanticFacts, stmt: &Click
     }
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn push_flowchart_expected_syntax(
     #[cfg(feature = "editor-facts")] facts: &mut EditorSemanticFacts,
@@ -1321,7 +1326,7 @@ fn push_flowchart_expected_syntax(
     }
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn push_flowchart_span_symbol(
     #[cfg(feature = "editor-facts")] facts: &mut EditorSemanticFacts,
@@ -1357,7 +1362,7 @@ fn push_flowchart_span_symbol(
     );
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn push_flowchart_labeled_payload_symbol(
     #[cfg(feature = "editor-facts")] facts: &mut EditorSemanticFacts,
@@ -1375,7 +1380,7 @@ fn push_flowchart_labeled_payload_symbol(
     );
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn push_flowchart_payload_symbol(
     #[cfg(feature = "editor-facts")] facts: &mut EditorSemanticFacts,
@@ -1403,7 +1408,7 @@ fn push_flowchart_payload_symbol(
     ));
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn push_flowchart_shape_value_expected_syntax(
     code: &str,
@@ -1421,7 +1426,7 @@ fn push_flowchart_shape_value_expected_syntax(
     ));
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn push_flowchart_direction_value_expected_syntax(
     span: SourceSpan,
@@ -1433,7 +1438,7 @@ fn push_flowchart_direction_value_expected_syntax(
     ));
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn push_flowchart_shape_trigger_expected_syntax(span: SourceSpan, facts: &mut EditorSemanticFacts) {
     facts.push_expected_syntax(EditorExpectedSyntax::new(
@@ -1442,7 +1447,7 @@ fn push_flowchart_shape_trigger_expected_syntax(span: SourceSpan, facts: &mut Ed
     ));
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn collect_accessibility_directive_prefixes(
     statements: &[FlowchartAccessibilityStatement],
@@ -1464,13 +1469,13 @@ fn collect_accessibility_directive_prefixes(
     control.checkpoint()
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn push_flowchart_subgraph_symbol(facts: &mut EditorSemanticFacts, subgraph: &SubgraphBlock) {
     push_flowchart_header_symbol(facts, &subgraph.header);
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn push_flowchart_header_symbol(facts: &mut EditorSemanticFacts, header: &SubgraphHeader) {
     let Some(span) = header.header_span.or(header.raw_id_span) else {
@@ -1491,7 +1496,7 @@ fn push_flowchart_header_symbol(facts: &mut EditorSemanticFacts, header: &Subgra
     );
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn flowchart_subgraph_symbol_id(header: &SubgraphHeader) -> Option<(String, SourceSpan)> {
     if header.id_equals_title && header.raw_title.chars().any(is_ecmascript_trim_char) {
@@ -1517,7 +1522,7 @@ fn flowchart_subgraph_symbol_id(header: &SubgraphHeader) -> Option<(String, Sour
     ))
 }
 
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[cfg(feature = "editor-facts")]
 fn push_flowchart_token_symbol(
     #[cfg(feature = "editor-facts")] facts: &mut EditorSemanticFacts,
@@ -1546,11 +1551,17 @@ fn push_flowchart_token_symbol(
     );
 }
 
-#[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
+#[cfg(all(test, any(feature = "lean-flowchart", feature = "diagram-swimlane")))]
+#[cfg(all(
+    feature = "rich-html",
+    feature = "links",
+    feature = "css-styles",
+    feature = "source-config"
+))]
 mod tests {
     use super::*;
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     fn flowchart_test_meta(diagram_type: &str) -> SourcePresentationMetadata {
         SourcePresentationMetadata {
             diagram_type: diagram_type.to_string(),
@@ -2009,7 +2020,7 @@ mod tests {
             .find(|node| node.id == "G")
             .expect("subgraph endpoint node");
         assert_eq!(endpoint.provenance, FlowNodeProvenance::SubgraphAnchor);
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let (_, endpoint_context) = parse_flowchart_model_with_render_context(
                 endpoint_source,
@@ -2038,7 +2049,7 @@ mod tests {
                 .find(|node| node.id == "G")
                 .expect("authored G node");
             assert_eq!(node.provenance, FlowNodeProvenance::Authored, "{source}");
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             {
                 let (_, context) = parse_flowchart_model_with_render_context(
                     source,
@@ -2051,7 +2062,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     fn flowchart_subgraph_metadata_survives_render_model_projection() {
         // Mermaid 12 FlowDB forwards the shallow-merged metadata unchanged to group nodes.
         let meta = flowchart_test_meta("flowchart-v2");
@@ -2253,7 +2264,7 @@ mod tests {
             .expect("subgraph shapeData should parse");
 
         assert_eq!(model.vertex_calls, ["A", "G", "B"]);
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let (_, context) = parse_flowchart_model_with_render_context(
                 source,
@@ -2277,7 +2288,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     fn collapsed_subgraph_shape_data_is_retained_in_render_context() {
         let meta = flowchart_test_meta("flowchart-v2");
         let (model, context) = parse_flowchart_model_with_render_context(
@@ -2293,7 +2304,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     fn collapsed_subgraph_shape_data_in_chains_uses_subgraph_dispatch() {
         let meta = flowchart_test_meta("flowchart-v2");
         for source in [
@@ -2371,7 +2382,7 @@ mod tests {
             assert_eq!(vertex_styles, ["fill:#f00"], "{source}");
             assert!(model.contains_subgraph_vertex("G"));
 
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             {
                 let (full_model, context) = parse_flowchart_model_with_render_context(
                     source,
@@ -2417,7 +2428,7 @@ mod tests {
             (group.classes.as_slice(), group.styles.as_slice()),
             "a different declaration owner must retain the group's own CSS",
         );
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let (full_model, context) = parse_flowchart_model_with_render_context(
                 "flowchart TD\nsubgraph G\n A\nend\nclass G base\nstyle G fill:#f00\nclass G hot\n",
@@ -2547,7 +2558,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     fn flowchart_model_trims_parser_labels_before_entity_decode() {
         let nbsp = '\u{00a0}';
         let source = format!(
@@ -2743,9 +2754,9 @@ A -->|second &lt; owner| B
         );
     }
 
-    #[cfg(feature = "diagram-flowchart")]
+    #[cfg(feature = "lean-flowchart")]
     #[test]
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     fn flowchart_render_label_context_stays_out_of_the_public_model_contract() {
         let parsed = crate::MermaidEngine::new()
             .parse_diagram_for_render_model_sync(
@@ -2772,9 +2783,9 @@ A -->|second &lt; owner| B
         assert_eq!(roundtrip.edges[0].label, model.edges[0].label);
     }
 
-    #[cfg(feature = "diagram-flowchart")]
+    #[cfg(feature = "lean-flowchart")]
     #[test]
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     fn flowchart_render_label_context_applies_shape_sanitization_to_angle_text() {
         let parsed = crate::MermaidEngine::new()
             .parse_diagram_for_render_model_sync(

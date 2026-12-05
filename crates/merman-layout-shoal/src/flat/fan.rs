@@ -4,12 +4,14 @@ use super::{
     Component, Drawing, Expanded, crossings, draw_component, physical_side, prepare_component,
     route_scene, to_canonical_port, validate,
 };
+#[cfg(any(feature = "compound", test))]
+use crate::Endpoint;
 use crate::geom::Bounds;
 use crate::work::{LayoutResult, Work, filled, push, reserved};
 use crate::{
-    Axis, Direction, EdgeGeometry, EdgeSpec, Endpoint, Graph, LayoutError, MIN_MARKER_LEAD,
-    MarkerMetrics, NodeId, NodeSpec, Options, Point, PortSideHint, Rect, RoutePoint, RoutingStyle,
-    Side, Size, WorkError,
+    Axis, Direction, EdgeGeometry, EdgeSpec, Graph, LayoutError, MIN_MARKER_LEAD, MarkerMetrics,
+    NodeId, NodeSpec, Options, Point, PortSideHint, Rect, RoutePoint, RoutingStyle, Side, Size,
+    WorkError,
 };
 
 const PRECISION: LayoutError = LayoutError::Precision("folded fan exceeds coordinate precision");
@@ -100,6 +102,7 @@ fn facing_offset(direction: Direction, hint: PortSideHint, face: Side) -> Option
     }
 }
 
+#[cfg(any(feature = "compound", test))]
 pub(super) fn may_fold(graph: &Graph, work: &mut Work<'_>) -> LayoutResult<bool> {
     work.charge(graph.nodes.len())?;
     let mut degree = filled(graph.nodes.len(), 0u8)?;
@@ -984,6 +987,7 @@ mod tests {
         (component, expanded)
     }
 
+    #[cfg(feature = "adaptive")]
     #[test]
     fn folded_outgoing_rows_keep_rank_reading_order() {
         let mut graph = labelled_fan(false);
@@ -1152,6 +1156,7 @@ mod tests {
         assert_eq!(stem.corridor_clearance, 0.0);
     }
 
+    #[cfg(feature = "adaptive")]
     #[test]
     fn fit_width_regroups_s102_leaves_across_through_nodes_without_crossings() {
         // S102 has sixteen service branches, three onward to the sink, and two feedback edges.
@@ -1280,14 +1285,17 @@ mod tests {
             .expect("wide diamond fan should fold");
         assert_eq!(folded.drawing.nodes.len(), graph.nodes.len());
 
-        let out = layout(&graph, &options).unwrap();
-        assert!(out.nodes.iter().all(|r| r.x.is_finite() && r.y.is_finite()));
-        assert!(
-            out.edges
-                .iter()
-                .flat_map(|e| &e.points)
-                .all(|p| p.x.is_finite() && p.y.is_finite())
-        );
+        #[cfg(feature = "adaptive")]
+        {
+            let out = layout(&graph, &options).unwrap();
+            assert!(out.nodes.iter().all(|r| r.x.is_finite() && r.y.is_finite()));
+            assert!(
+                out.edges
+                    .iter()
+                    .flat_map(|e| &e.points)
+                    .all(|p| p.x.is_finite() && p.y.is_finite())
+            );
+        }
     }
 
     #[test]

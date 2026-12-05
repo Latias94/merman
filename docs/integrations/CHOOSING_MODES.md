@@ -1,269 +1,143 @@
 # Choosing Modes and Best Practices
 
-Merman exposes granular controls for layout engines, SVG output profiles, export pipelines, and
-transport APIs so advanced hosts can enforce strict contracts. Most applications do not need to tune
-individual switches. Start by choosing one of the **three recipes** below, and leave all other
-options at their defaults unless a specific requirement calls for them.
+Start with the [scenario tiers](SCENARIO_TIERS.md) for the measured Output × Input decision matrix,
+copyable Cargo recipes, dependency counts, artifact sizes, and latency. Choose the output your
+host consumes before choosing a layout or SVG producer.
 
-## Start with 3 recipes
+## Do I need Mermaid v12 Parity?
 
-| Recipe | Pick this when | Switches to set | What you get |
-| --- | --- | --- | --- |
-| **1. Mermaid v12 Parity** *(default)* | You are replacing Mermaid.js in docs, Markdown, or browsers and need HTML `<foreignObject>` labels, Mermaid CSS classes, or exact v12 DOM parity. | **None.** Use default `Renderer` / `MermanEngine` / `initMerman`. | Full 34-family Mermaid `12.4.1` compatibility and byte-stable v12 SVG structure. |
-| **2. Fast Compact SVG (`Shoal` + `compact`)** | You want the lowest latency and smallest SVG payload (`-81%` to `-96%` bytes) for servers, static-site generators, dashboards, AI/editor previews, or large Flowcharts / Sequence diagrams. | Layout `shoal` + SVG profile `compact` (with `look: classic`, `theme: default`, and `htmlLabels: false` in diagram or site config). | Lean SVG without `<foreignObject>` or Base64 `data-points`, `O(V + E)` chain/star fast paths, and sub-millisecond to ~1.57 ms 500-node renders. |
-| **3. Fast Native Export (`NativeCompact` + `DirectPaint`)** | You are generating **PNG**, **JPEG**, **PDF** (with selectable text), or **Outlined SVG** from Rust or native hosts. | Pass `SvgOutputProfile::NativeCompact` on `PngRequest`, `JpegRequest`, `PdfRequest`, or `OutlinedSvgRequest`. | Builds `usvg::Tree` directly from `PaintScene` (`ExportTreeSource::DirectPaint`), bypassing `ResvgSafe` XML serialization/parsing (`1.8x–2.9x` faster PDF & Outlined SVG, ~30 ms faster 500-node PNG), with automatic fallback to `SealedSvg` for unsupported constructs. |
+Mermaid v12 Parity preserves Mermaid 12.4.1 SVG wrapper classes, `<foreignObject>` HTML labels,
+`themeCSS` selectors, and legacy Dagre, ELK, and Cytoscape layouts. Use these four checks to decide
+whether your integration actually needs it:
 
-> **Compatibility promise:** Default rendering stays on **Recipe 1 (Mermaid v12 Parity)** until
-> Mermaid v13 GA. Opt into **Recipe 2** or **Recipe 3** explicitly whenever you want v13-class lean
-> output and maximum speed today.
+1. **Custom CSS selectors, JS DOM hooks, or snapshot tests tied to Mermaid v12 SVG markup**
+   (such as `.node`, `data-points`, `themeCSS`, or `<foreignObject>` HTML) → stay on **Parity**
+   (`Renderer::new()`, `svg.profile: "parity"`, T6 / T5c).
+2. **Arbitrary user-authored Markdown** (all 34 families, HTML labels, `click` directives, or
+   `handDrawn` look) where you just want fast, accurate visuals → use **Auto** (`Renderer::fast()`,
+   `--svg-profile auto`, `svg.profile: "auto"`, T3b / T4 / `@mermanjs/web/slim` + T5c).
+3. **Native GPU or vector canvas** (GPUI, egui, iced, Winc) with no browser SVG DOM → skip SVG
+   Parity and render [DrawList v1](../rendering/DRAW_LIST.md) (T2a–T2c).
+4. **Minimal dependency closure or no EPL-2.0 ELK** → avoid default T6 / T5c; use Lean tiers
+   (T2a, T3a, T5a + T5b: 0 audited heavy dependencies) or Shoal-only tiers (T2b, T3b, T4: no
+   EPL-2.0 ELK).
 
----
+> **When unsure:** choose **Auto** (`Renderer::fast()` / `svg.profile: "auto"`) for SVG, documents,
+> and web apps; **DrawList v1** for native vector canvases; and default **Parity** only when
+> replacing Mermaid v12 SVG output in place.
 
-## Which switch actually matters?
+## Quick routing by host
 
-Think of Merman's options in four layers instead of one flat bag of flags:
+| If you ship… | Start with… |
+| --- | --- |
+| Mermaid-compatible SVG or code that depends on the Mermaid v12 DOM | `Renderer::new()` or `svg.profile: "parity"` (T6) |
+| SVG for a static site, blog, or preview server | `Renderer::fast()` or `svg.profile: "auto"` (T3b). For flat Flowcharts only, use the strict lean Compact recipe (T3a). |
+| Native vector UI in GPUI, egui, iced, or Winc | [DrawList v1](../rendering/DRAW_LIST.md) (T2a–T2c) |
+| PNG, JPEG, PDF, or Outlined SVG | `Renderer::fast()` with the export features and a font context, or `merman-cli render --fast` (T4) |
+| Browser previews or AI chat | Lazy-load Slim Flowchart or Sequence, upgrading to Full when needed (T5a–T5c) |
+| Terminal diagrams or editor diagnostics | ASCII/Unicode (T1a/T1b) or the analysis API (T0) |
 
-| Layer | Switch | Default | Change it when |
-| --- | --- | --- | --- |
-| **1. Layout engine** | `layout.backend` (or frontmatter `layout:`) | Family default (`dagre` / `elk` / `cytoscape`) | Set `shoal` for large, cyclic, or compound Flowcharts, deterministic topology-order stability, or `FitWidth` adaptation. |
-| **2. SVG producer** | `svg.profile` (`SvgOutputProfile`) | `parity` (`MermaidV12Parity`) | Set `compact` (`NativeCompact`) for lean SVG payloads, typed N-API/WASM fast paths, or `DirectPaint` native PNG/JPEG/PDF/Outlined export. |
-| **3. SVG post-pipeline** | `svg.pipeline` (`SvgPipeline`) | `parity` | **Leave default** for browsers and `compact`. Set `static` for fixed illustrations without animation rules, or `resvg-safe` only when feeding parity SVG to a third-party `resvg`/`usvg` parser. Never use `readable` for browser display. |
-| **4. Host API & bundle** | Engine reuse, `Buffer`, `prepare()`, `renderBatch()`, `@mermanjs/web/slim` | One-shot async string / full WASM | Reuse one engine/session per worker; pick `renderSvgBufferSync`, `prepare()`, `renderBatch`, or `@mermanjs/web/slim` by workload shape (see host recipes below). |
+See [Feature support by mode](SCENARIO_TIERS.md#feature-support-by-mode) for the full
+capability breakdown across Lean, Auto, and Strict Parity (what runs natively, what falls back
+automatically, and what returns a typed error).
 
-### Prerequisites for `compact` (`NativeCompact`)
+## Automatic SVG with Parity fallback
 
-When opting into `svg.profile: "compact"` (Recipe 2 or Recipe 3), the source or shared `site_config`
-must satisfy the compact producer's admission rules:
-
-- **Flowchart:** `look: classic`, `htmlLabels: false`, `flowchart.htmlLabels: false`, and a
-  supported curve (`linear`, `basis`, or `rounded` with Shoal; `linear` with Dagre; `rounded` with
-  ELK). No `classDef`/authored `themeCSS`/HTML tags.
-- **Sequence:** `look: classic`, `theme: default` (actor palette disabled), no `box` frames, and no
-  authored `themeCSS`.
-
-If a diagram uses HTML labels, `themeCSS`, RoughJS (`look: handDrawn`), or a diagram family outside
-compact admission:
-
-- In **direct export (Recipe 3)**, Merman **automatically falls back** to `SealedSvg` (`ResvgSafe`)
-  and reports `ExportTreeSource::SealedSvg` in the export report.
-- In **`@mermanjs/web/slim`**, the progressive loader **automatically upgrades** to `full.wasm` and
-  reports the transition via `onUpgrade` — zero false rejections.
-- In **standalone SVG (`compact`)**, Merman returns a typed `UnsupportedSvgOutputProfile` error so
-  you can explicitly choose whether to retry with `parity` or enforce strict compact output.
-
----
-
-## Copy-paste recipes by host
-
-### Rust (`merman`)
-
-#### Recipe 1: Drop-in Mermaid v12 Parity
+With the T3b features, `Renderer::fast()` prefers Shoal where supported, applies the defaults
+needed for simple classic diagrams, and tries Compact before falling back to Parity for diagrams
+that require it. Explicit layout or styling still takes precedence. `Renderer::new()` keeps the
+previous defaults.
 
 ```rust
 use merman::Renderer;
 
-let renderer = Renderer::new(); // create once, reuse across diagrams
-let output = renderer.render_svg("flowchart LR\n  A[Start] --> B[End]")?;
-let svg: &str = output.svg();
+let renderer = Renderer::fast();
+let output = renderer.render_svg("flowchart LR\nA[Start] --> B[Finish]")?;
+let svg = output.svg();
+let producer = output.output_profile();
 ```
 
-#### Recipe 2: Fast Compact SVG with Shoal
+Use `svg.profile: "auto"` in [Options JSON v4](../bindings/OPTIONS_JSON.md). `layout.backend`
+sets a layout default independently of the SVG profile. Compact requires a compiled
+`native-compact` producer. When that capability is absent, bindings that support Parity use
+Parity for `auto`.
 
-Enable `features = ["diagram-flowchart", "layout-shoal", "native-compact"]` (or
-`layout-shoal-flat` if you only render flat Flowcharts without subgraphs/lanes/FitWidth):
-
-```rust
-use merman::svg::SvgOutputProfile;
-use merman::{LayoutBackend, Renderer};
-
-let renderer = Renderer::builder()
-    .with_default_layout(LayoutBackend::Shoal)
-    .with_output_profile(SvgOutputProfile::NativeCompact)
-    .build()?;
-
-let source = "---\nconfig:\n  look: classic\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n---\nflowchart LR\n  A[Start] --> B[End]\n";
-let output = renderer.render_svg(source)?;
-```
-
-#### Recipe 3: Fast Native PNG / JPEG / PDF / Outlined SVG (`DirectPaint`)
-
-```rust
-use merman::svg::SvgOutputProfile;
-use merman::theme::Color;
-use merman::{
-    LayoutBackend, OperationControl, PdfRequest, PngRequest, RenderOutput, RenderRequest,
-    Renderer, SvgRequest,
-};
-
-let renderer = Renderer::builder()
-    .with_default_layout(LayoutBackend::Shoal)
-    .build()?;
-
-let compact_svg = SvgRequest::default()
-    .with_output_profile(SvgOutputProfile::NativeCompact)
-    .with_background(Color::rgb(255, 255, 255));
-
-// Bypasses ResvgSafe XML serialization & XML/CSS parse on admitted scenes;
-// automatically falls back to SealedSvg for themeCSS, RoughJS, or other families.
-let png = renderer.render(RenderRequest::png(
-    source,
-    OperationControl::new(),
-    PngRequest::default().with_svg(compact_svg.clone()),
-))?;
-if let RenderOutput::Png(Some(out)) = png {
-    // Verify execution path if needed: out.export_report().tree_source
-    let bytes: Vec<u8> = out.into_bytes();
-}
-
-let pdf = renderer.render(RenderRequest::pdf(
-    source,
-    OperationControl::new(),
-    PdfRequest::default().with_svg(compact_svg),
-))?;
-```
-
-#### Choosing Rust Cargo layout features
-
-- Use **`layout-shoal`** for general applications (supports flat, compound subgraphs, lanes, grid,
-  card-grid, and `FitWidth` adaptation across all 11 Shoal families).
-- Use **`layout-shoal-flat`** only for size-constrained embedded/WASM targets that render flat
-  natural-width Flowcharts without compound subgraphs or adaptive folding.
-
----
-
-### Node.js (`@mermanjs/node` and `@mermanjs/node-wasm`)
-
-```js
-import { createNodeEngine } from "@mermanjs/node";
-
-// 1. Create ONCE per process/worker; eagerInit calls engine.warmup() before resolving.
-// Tip: putting `site_config` (`theme: "default"`, `look: "classic"`, `htmlLabels: false`,
-// `flowchart: { htmlLabels: false }`) in `bindingOptions` lets you pass raw Mermaid source
-// directly to compact mode without prepending YAML frontmatter to every diagram.
-const engine = await createNodeEngine({ eagerInit: true });
-
-try {
-  // 2. Drop-in Parity SVG (async for HTTP servers / concurrent workers)
-  const paritySvg = await engine.renderSvg("flowchart LR\nA --> B");
-
-  // 3. Fast Compact SVG via typed N-API shortcut (skips JSON encode/parse)
-  const compactSvg = engine.renderSvgSync(compactSource, {
-    layout: { backend: "shoal" },
-    svg: { profile: "compact" },
-  });
-
-  // 4. Zero UTF-8->UTF-16 V8 string decode when writing directly to HTTP responses or files
-  const compactBuf = engine.renderSvgBufferSync(compactSource, {
-    layout: { backend: "shoal" },
-    svg: { profile: "compact" },
-  });
-
-  // 5. Parse once, re-render many times (layout comes from source frontmatter or engine bindingOptions)
-  const prepared = engine.prepare(compactShoalSource);
-  try {
-    const first = prepared.renderSvgBufferSync({ svg: { profile: "compact" } });
-    const second = prepared.renderSvgBufferSync({
-      diagramId: "preview-2",
-      svg: { profile: "compact" },
-    });
-  } finally {
-    prepared.dispose();
-  }
-
-  // 6. Batch many diagrams in one boundary call (cooperative AbortSignal supported on N-API)
-  const batch = engine.renderBatchSync([
-    { source: compactSource, options: { layout: { backend: "shoal" }, svg: { profile: "compact" } } },
-    { source: "flowchart TD\nX --> Y", options: { layout: { backend: "shoal" } } },
-  ]);
-} finally {
-  await engine.dispose();
+```json
+{
+  "version": 4,
+  "layout": { "backend": "shoal" },
+  "svg": { "profile": "auto" }
 }
 ```
 
-**Choosing the right Node method:**
+For plain CLI rendering, select the SVG producer explicitly or use `--fast` to opt into the
+broader fast defaults.
 
-| Workload | Recommended method | Why |
-| --- | --- | --- |
-| Concurrent HTTP server / worker queue | `renderSvg()` or `renderBatch(reqs, { signal })` | Non-blocking libuv workers + cooperative `AbortSignal` cancellation. |
-| Synchronous SSG / CLI / build step | `renderSvgSync()` or `renderSvgBufferSync()` | Avoids Promise microtask overhead; `Buffer` skips UTF-8 → UTF-16 V8 string conversion. |
-| Repeated renders of the same diagram | `engine.prepare(source)` | Parses once; cuts 500-node Flowchart render time below `1.0–1.2 ms`. |
-| Need `metadata_json` (e.g. `theme_outcome`) | `executeOperation()` | Typed SVG helpers return raw SVG string/`Buffer` directly without metadata envelope. |
-
----
-
-### Browser (`@mermanjs/web` and `@mermanjs/web/slim`)
-
-#### Progressive loading with `@mermanjs/web/slim`
-
-If page load / First Diagram Paint matters and most diagrams are flat Flowcharts or standard
-Sequence diagrams, import the lightweight `@mermanjs/web/slim` orchestrator (`~3.2 KB` gzipped JS)
-and supply lazy loaders for your slim and full WASM artifacts:
-
-```ts
-import { createSlimEngine } from "@mermanjs/web/slim";
-
-const engine = createSlimEngine({
-  loadFlowchartSlim: async () => {
-    const mod = await import("./pkg/slim-flowchart/merman_wasm.js");
-    await mod.default();
-    return mod; // exposes `RenderSession`
-  },
-  loadSequenceSlim: async () => {
-    const mod = await import("./pkg/slim-sequence/merman_wasm.js");
-    await mod.default();
-    return mod;
-  },
-  loadFull: async () => {
-    const web = await import("@mermanjs/web");
-    await web.initMerman();
-    return web.createRenderSession();
-  },
-  onUpgrade: (event) => {
-    console.debug(`upgraded ${event.from} -> ${event.to}: ${event.reason}`);
-  },
-});
-
-// Flat Flowchart -> loads ONLY slim-flowchart (~2.21 MiB Brotli vs 6.11 MiB Brotli / 8.40 MiB gzip full)
-const fast = await engine.renderSvg("flowchart LR\n  A --> B");
-
-// Nested subgraphs, rich HTML labels, Gantt/Class/ER, or parity -> transparently upgrades to full
-const rich = await engine.renderSvg("flowchart TD\n  subgraph G\n    A[<b>Rich</b>] --> B\n  end");
+```sh
+merman-cli render diagram.mmd --svg-profile auto -o diagram.svg
+merman-cli render diagram.mmd --fast -o diagram.pdf
 ```
 
-#### Persistent `RenderSession` in WASM
+Specify `compact` instead of `auto` when your caller requires Compact output and can handle an
+unsupported-profile error. Compact does not preserve Mermaid HTML labels, wrapper classes, or
+`data-points` attributes. Keep the `parity` pipeline for Compact. Set `resvg-safe` when a
+third-party `resvg`/`usvg` consumer requires sealed Parity SVG. A request for this pipeline can
+also make Auto choose Parity.
 
-When calling `merman-wasm` directly, always construct **one `RenderSession`** and reuse it across
-renders instead of invoking one-shot top-level functions:
+## Native vector without an SVG viewer
 
-- `session.warmup()` initializes the cached `BindingEngine` once.
-- `session.renderSvgCompact(source, diagramId?, layout?)` takes the typed zero-JSON compact path.
-- Reusing `RenderSession` eliminates per-call engine construction (~5 ms saved on every call).
+DrawList v1 returns typed drawing commands for your own graphics backend. Use T2a for flat
+Flowcharts at **34 runtime crates** on the measured target, with `lean-flowchart`,
+`layout-shoal-flat`, and `lean-draw-list`. T2b adds Sequence, Class, State, ER, Kanban, Packet,
+QuadrantChart, and XYChart. T2c enables all 34 parsers while retaining the same nine DrawList
+families. Unsupported drawings return a typed error. See the [DrawList guide](../rendering/DRAW_LIST.md)
+for replay, interaction owners, and output limits.
 
----
+```rust
+use merman::Renderer;
 
-## Common anti-patterns to avoid
+let renderer = Renderer::new();
+let drawing = renderer.render_draw_list("flowchart LR\nA --> B")?;
+```
 
-1. **Recreating `Renderer` / `MermanEngine` / `RenderSession` per diagram.** Initialization pays
-   module load, engine setup, and font catalog compilation (~5–10 ms). Always reuse one instance per
-   process, worker, or browser realm.
-2. **Using `svg.pipeline: "resvg-safe"` for browser display.** `resvg-safe` strips browser HTML
-   labels and active elements for third-party vector engines; use `parity` or `compact` for browsers.
-3. **Using `renderSvgSync` inside concurrent Node.js HTTP handlers.** Synchronous calls block the V8
-   event loop; use async `renderSvg` or `renderBatch` for servers and reserve `*Sync` for build
-   pipelines and static-site generators.
-4. **Hand-encoding `optionsJson` strings for simple layout/profile switches.** Passing typed objects
-   (`{ layout: { backend: "shoal" }, svg: { profile: "compact" } }`) triggers the direct typed N-API
-   shortcut with zero JSON encode/parse overhead.
-5. **Assuming `compact` preserves Mermaid v12 DOM selectors.** `compact` intentionally omits
-   `<foreignObject>`, Base64 `data-points`, and v12 wrapper classes to shrink payloads by 81%–96%.
-   If downstream code queries Mermaid v12 DOM classes, stay on `parity`.
+Use full `layout-shoal` for compound layouts or supported `FitWidth` adaptation. The flat
+layout tier is for natural-width Flowcharts without compound groups.
 
----
+## Native document export
 
-## See also
+With the T4 features, prefer `DirectPaint` for admitted PNG, JPEG, PDF, or Outlined SVG.
+It builds the native output tree directly from the scene without serializing and reparsing SVG.
+Automatic export falls back to `SealedSvg` where needed. Read `export_report().tree_source` on
+the output when the actual execution path matters.
 
-- [Latest benchmark report (2026-12-05)](../performance/2026-12-05-dual-lane-and-node-comparison.md)
-- [Capability and Cargo feature guide](../FEATURES.md)
-- [Binding Options JSON v4 reference](../bindings/OPTIONS_JSON.md)
-- [Native Compact SVG and DrawList v1](../rendering/DRAW_LIST.md)
-- [SVG, Outlined SVG, PNG, JPEG, and PDF output](../rendering/RASTER_OUTPUT.md)
+```rust
+use merman::svg::export::{NativeFontContext, bundled_font_data};
+use merman::{OperationControl, Renderer};
+
+let fonts = NativeFontContext::from_font_bytes(
+    bundled_font_data(),
+    Default::default(),
+    &OperationControl::new(),
+)?;
+let renderer = Renderer::builder()
+    .fast_defaults()
+    .with_native_font_context(fonts)?
+    .build()?;
+let pdf = renderer.render_pdf("flowchart LR\nA --> B")?;
+```
+
+Reuse the renderer and font context for batches. The [export guide](../rendering/RASTER_OUTPUT.md)
+covers geometry, colors, fonts, and format options.
+
+## Headless and browser hosts
+
+- **Python, Flutter, Apple, Android, and Typst.** Pass the SVG profile through the existing
+  Options JSON argument or the Typst `svg-profile` control. Check the selected artifact's
+  capabilities before requiring Compact or a particular layout.
+- **Node.js.** Reuse a `createNodeEngine()` instance per worker. Pass
+  `{ svg: { profile: "auto" }, layout: { backend: "shoal" } }` for automatic output.
+  Prefer asynchronous `renderSvg()` in concurrent server handlers and `renderSvgBufferSync()`
+  for synchronous build pipelines that write bytes directly.
+- **Browser.** Use the [Slim loader recipe](SCENARIO_TIERS.md#recipes) for progressive
+  Flowchart and Sequence previews. Reuse a `RenderSession` when calling WASM directly. Full
+  supplies rich diagrams and Parity when the Slim artifact cannot produce the requested output.

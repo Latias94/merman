@@ -1,4 +1,4 @@
-#[cfg(all(test, feature = "diagram-flowchart"))]
+#[cfg(all(test, feature = "lean-flowchart"))]
 mod tests {
     use crate::{SemanticDiagramModel, SemanticParser};
     use merman_model::families::flowchart::FlowEdgeMarker::{Circle, Cross, None as Open, Point};

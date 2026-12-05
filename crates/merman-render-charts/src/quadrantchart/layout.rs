@@ -90,6 +90,17 @@ pub fn layout_quadrantchart_diagram_typed(
     theme: &QuadrantChartCssBinding,
     native_point_inks: Option<&[String]>,
 ) -> Result<QuadrantChartDiagramLayout> {
+    layout_quadrantchart_diagram_measured(model, diagram_title, cfg, theme, native_point_inks, None)
+}
+
+pub(super) fn layout_quadrantchart_diagram_measured(
+    model: &QuadrantChartDiagramModel,
+    diagram_title: Option<&str>,
+    cfg: &QuadrantChartLayoutSettings,
+    theme: &QuadrantChartCssBinding,
+    native_point_inks: Option<&[String]>,
+    measure: Option<&dyn Fn(&str, f64, bool) -> (f64, f64)>,
+) -> Result<QuadrantChartDiagramLayout> {
     cfg.validate()?;
     let title_text = model
         .title
@@ -115,7 +126,34 @@ pub fn layout_quadrantchart_diagram_typed(
         "bottom"
     };
 
-    let x_axis_space_calc = cfg.x_axis_label_padding * 2.0 + cfg.x_axis_label_font_size;
+    let dimensions = |text: &str, size: f64, title: bool| {
+        if text.trim().is_empty() {
+            (0.0, size)
+        } else {
+            measure.map_or((0.0, size), |measure| {
+                let (width, height) = measure(text, size, title);
+                (width, height.max(size))
+            })
+        }
+    };
+    let axis_dimensions = |labels: [&str; 2], size: f64| {
+        labels
+            .into_iter()
+            .map(|text| dimensions(text, size, false))
+            .fold((0.0_f64, size), |(width, height), (w, h)| {
+                (width.max(w), height.max(h))
+            })
+    };
+    let (x_label_width, x_label_height) = axis_dimensions(
+        [&model.axes.x_axis_left_text, &model.axes.x_axis_right_text],
+        cfg.x_axis_label_font_size,
+    );
+    let (y_label_width, y_label_height) = axis_dimensions(
+        [&model.axes.y_axis_bottom_text, &model.axes.y_axis_top_text],
+        cfg.y_axis_label_font_size,
+    );
+    let (title_width, title_height) = dimensions(title_text, cfg.title_font_size, true);
+    let x_axis_space_calc = cfg.x_axis_label_padding * 2.0 + x_label_height;
     let x_axis_space_top = if x_axis_position == "top" && show_x_axis {
         x_axis_space_calc
     } else {
@@ -127,7 +165,7 @@ pub fn layout_quadrantchart_diagram_typed(
         0.0
     };
 
-    let y_axis_space_calc = cfg.y_axis_label_padding * 2.0 + cfg.y_axis_label_font_size;
+    let y_axis_space_calc = cfg.y_axis_label_padding * 2.0 + y_label_height;
     let y_axis_space_left = if cfg.y_axis_position == "left" && show_y_axis {
         y_axis_space_calc
     } else {
@@ -140,7 +178,7 @@ pub fn layout_quadrantchart_diagram_typed(
     };
 
     let title_space_top = if show_title {
-        cfg.title_font_size + cfg.title_padding * 2.0
+        title_height + cfg.title_padding * 2.0
     } else {
         0.0
     };
@@ -152,13 +190,23 @@ pub fn layout_quadrantchart_diagram_typed(
         .max(2.0);
     let chart_width = cfg
         .chart_width
-        .max(cfg.quadrant_padding * 2.0 + y_axis_space_left + y_axis_space_right + plot_min);
+        .max(
+            cfg.quadrant_padding * 2.0
+                + y_axis_space_left
+                + y_axis_space_right
+                + plot_min.max(x_label_width * 2.0),
+        )
+        .max(if show_title && measure.is_some() {
+            title_width + 2.0 * cfg.title_padding
+        } else {
+            0.0
+        });
     let chart_height = cfg.chart_height.max(
         cfg.quadrant_padding * 2.0
             + x_axis_space_top
             + x_axis_space_bottom
             + title_space_top
-            + plot_min,
+            + plot_min.max(y_label_width * 2.0),
     );
     let quadrant_width =
         chart_width - cfg.quadrant_padding * 2.0 - y_axis_space_left - y_axis_space_right;
@@ -457,22 +505,26 @@ pub fn layout_quadrantchart_diagram_typed(
             (quadrant_height + quadrant_top, quadrant_top),
             p.y,
         );
+        let (_, label_height) = dimensions(&p.text, cfg.point_label_font_size, false);
         let (label_y, label_baseline) =
             if cfg.point_labels_follow_radius && y.is_finite() && binding.radius.is_finite() {
                 let offset = extent + cfg.point_text_padding;
                 let below = y + offset;
                 let above = y - offset;
-                if below + cfg.point_label_font_size > chart_height - x_axis_space_bottom
-                    && above >= quadrant_top + cfg.point_label_font_size
+                if below + label_height > chart_height - x_axis_space_bottom
+                    && above >= quadrant_top + label_height
                 {
                     (above, "bottom")
                 } else {
-                    painted_height =
-                        painted_height.max(below + cfg.point_label_font_size + x_axis_space_bottom);
+                    painted_height = painted_height.max(below + label_height + x_axis_space_bottom);
                     (below, "top")
                 }
             } else {
-                (y + cfg.point_text_padding, "top")
+                let below = y + cfg.point_text_padding;
+                if measure.is_some() && below.is_finite() {
+                    painted_height = painted_height.max(below + label_height + x_axis_space_bottom);
+                }
+                (below, "top")
             };
         require_geometry(
             (!p.x.is_finite()

@@ -1,13 +1,16 @@
 use super::prelude::*;
 use merman_render_core::number_format::canonicalize_number;
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 use std::cell::RefCell;
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 pub(super) struct SequenceControlPaint {
     width: Option<f32>,
     is_keyword: bool,
     pub(super) bounds: RefCell<Option<Bounds>>,
 }
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 impl SequenceControlPaint {
     pub(super) fn new(width: Option<f32>, is_keyword: bool) -> Self {
         Self {

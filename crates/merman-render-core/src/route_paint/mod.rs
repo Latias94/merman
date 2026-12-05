@@ -43,7 +43,7 @@ pub enum CurveTerminals {
 
 impl RouteStyle {
     /// Selects the base shaft. Families that support sketch strokes paint them over a polyline.
-    #[cfg(feature = "theme-svg")]
+    #[cfg(feature = "theme-geometry")]
     pub fn from_theme(style: merman_theme_contract::v2::EdgeStyle) -> Self {
         use merman_theme_contract::v2::EdgeStyle;
 

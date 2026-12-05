@@ -11,6 +11,7 @@ import type { ThemeAppearance, ThemeCatalog } from "@mermanjs/web";
 import type {
   MermanDomainFacade,
   MermanRenderFailureStage,
+  MermanSvgTelemetry,
 } from "./merman-core.ts";
 import type { MermaidCanvasTone } from "../lib/mermaid-canvas-tone.ts";
 import {
@@ -70,7 +71,7 @@ export interface MermanRenderSuccess {
   readonly metadata: SvgRenderMetadata | null;
   readonly engine: "merman";
   readonly presentedAt: number | null;
-  readonly renderTimeMs: number;
+  readonly telemetry: MermanSvgTelemetry;
   readonly status: "success";
 }
 
@@ -777,6 +778,7 @@ function sameScheduledOperationInput(
     (left.workspace.themeAppearance ?? "default") === (right.workspace.themeAppearance ?? "default") &&
     sameScheduledAppearance(left, right) &&
     left.workspace.svgPipeline === right.workspace.svgPipeline &&
+    left.workspace.svgProfile === right.workspace.svgProfile &&
     left.workspace.textMeasurementMode ===
       right.workspace.textMeasurementMode &&
     left.workspace.diagramFont === right.workspace.diagramFont
@@ -899,7 +901,7 @@ function renderMerman(
       artifact: result.artifact,
       ...(result.canvasTone === undefined ? {} : { canvasTone: result.canvasTone }),
       metadata: freezeRenderMetadata(metadata),
-      renderTimeMs: result.renderTime,
+      telemetry: Object.freeze({ ...result.telemetry }),
       presentedAt: null,
     }),
     ...(frame === undefined ? {} : { frame }),

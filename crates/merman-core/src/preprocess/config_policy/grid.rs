@@ -5,12 +5,14 @@ use crate::{
     Error, MermaidConfig, OperationControl, OperationControlResult, ParseDiagnostic,
     ParseDiagnosticSpanKind, SourceSpan,
 };
+use merman_core_preprocess::grid_config::{
+    self, GridPlacementsSource, GridSourceError, GridSourceOrigin,
+};
 use merman_core_preprocess::grid_coordinate::GridCoordinateError;
-use merman_core_preprocess::yaml::{self, GridPlacementsSource, GridSourceError, GridSourceOrigin};
 use serde_json::Value;
 
 #[derive(Default)]
-pub(in crate::preprocess) struct GridSource(yaml::GridSource);
+pub(in crate::preprocess) struct GridSource(grid_config::GridSource);
 
 impl GridSource {
     pub(in crate::preprocess) fn capture(
@@ -20,9 +22,11 @@ impl GridSource {
         construct: SourceSpan,
         control: &OperationControl,
     ) -> OperationControlResult<Self> {
-        yaml::GridSource::capture(source.mapped(), evidence, offset, construct, control).map(Self)
+        grid_config::GridSource::capture(source.mapped(), evidence, offset, construct, control)
+            .map(Self)
     }
 
+    #[cfg(feature = "source-config")]
     pub(in crate::preprocess) fn replace_init_entries(
         &mut self,
         config: &Value,
@@ -40,7 +44,7 @@ pub(in crate::preprocess) fn merge_source_grid(
     directive_origins: GridSource,
     control: &OperationControl,
 ) -> OperationControlResult<Option<Value>> {
-    yaml::merge_source_grid(
+    grid_config::merge_source_grid(
         frontmatter,
         &mut origins.0,
         directives,
@@ -54,7 +58,7 @@ pub(in crate::preprocess) fn sanitize_section(
     source: &GridSource,
     control: &OperationControl,
 ) -> OperationControlResult<crate::Result<()>> {
-    let result = yaml::sanitize_grid_section(config, &source.0, control)?;
+    let result = grid_config::sanitize_grid_section(config, &source.0, control)?;
     Ok(result.map_err(|GridSourceError { message, origin }| {
         let diagnostic = ParseDiagnostic::new(message).with_code(GridCoordinateError::CODE);
         let diagnostic = match origin {
@@ -103,7 +107,7 @@ pub(crate) fn validate_configured_grid(
     diagram_type: &str,
     control: &OperationControl,
 ) -> OperationControlResult<crate::Result<()>> {
-    let result = yaml::validate_configured_grid(config, control)?;
+    let result = grid_config::validate_configured_grid(config, control)?;
     Ok(result.map_err(|error| {
         Error::diagram_parse_diagnostic(
             diagram_type,
@@ -113,12 +117,13 @@ pub(crate) fn validate_configured_grid(
 }
 
 #[cfg(test)]
+#[cfg(feature = "source-config")]
 mod tests {
     use super::*;
-    #[cfg(feature = "diagram-flowchart")]
+    #[cfg(feature = "lean-flowchart")]
     use serde_json::json;
 
-    #[cfg(feature = "diagram-flowchart")]
+    #[cfg(feature = "lean-flowchart")]
     #[test]
     fn source_arrays_merge_by_slot_and_init_directives_replace_by_id() {
         let parser = crate::SemanticParser::new();
@@ -146,7 +151,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "diagram-flowchart")]
+    #[cfg(feature = "lean-flowchart")]
     #[test]
     fn grid_diagnostics_keep_the_winning_field_and_original_byte_span() {
         let source = concat!(
@@ -175,7 +180,7 @@ mod tests {
         };
         let parser = crate::SemanticParser::new();
         assert_error(parser.parse_diagram_sync(source).unwrap_err());
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         assert_error(
             crate::MermaidEngine::new()
                 .parse_metadata_sync(source)
@@ -188,7 +193,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "diagram-flowchart")]
+    #[cfg(feature = "lean-flowchart")]
     #[test]
     fn grid_source_validation_respects_single_and_multiple_init_detection_order() {
         let parser = crate::SemanticParser::new();
@@ -218,7 +223,7 @@ mod tests {
         ));
     }
 
-    #[cfg(feature = "diagram-flowchart")]
+    #[cfg(feature = "lean-flowchart")]
     #[test]
     fn grid_single_init_can_clear_frontmatter_overrides_before_admission() {
         let parser = crate::SemanticParser::new();
@@ -265,7 +270,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "diagram-flowchart")]
+    #[cfg(feature = "lean-flowchart")]
     #[test]
     fn grid_frontmatter_alias_preserves_nonfinite_coordinate_through_slot_merges() {
         let parser = crate::SemanticParser::new();
@@ -291,7 +296,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "diagram-flowchart")]
+    #[cfg(feature = "lean-flowchart")]
     #[test]
     fn configured_grid_validates_after_body_and_checks_row_before_column() {
         let parser = crate::SemanticParser::new().with_site_config(MermaidConfig::from_value(json!({
@@ -318,7 +323,7 @@ mod tests {
             parser.parse_diagram_sync("flowchart LR\nA").unwrap_err(),
             Some(GridCoordinateError::CODE),
         );
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let engine = crate::MermaidEngine::new().with_site_config(crate::presentation::SourcePresentationConfig::from_value(json!({
                 "layout": "grid", "grid": {"placements": {"unknown": [false, {"column": "x", "row": null}]}},

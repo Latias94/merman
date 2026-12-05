@@ -336,7 +336,7 @@ struct PreparedFlowchartGroupTitle {
     _reservation: Option<PreparedTextRetainedReservation>,
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 impl PendingFlowchartSvgLabels {
     pub(super) fn insert_group_title_markdown(
         &mut self,

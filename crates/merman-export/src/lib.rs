@@ -27,6 +27,23 @@ to share Merman's SVG parser types."
     )
 ))]
 mod font_selection;
+
+// Export selectors keep the font metadata dependency edge even when font lookup is disabled.
+#[cfg(all(
+    any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    ),
+    not(any(
+        feature = "native-fonts",
+        test,
+        all(feature = "system-fonts", not(target_family = "wasm"))
+    ))
+))]
+use {ttf_parser as _, unicase as _};
+
 #[cfg(any(
     feature = "native-fonts",
     all(

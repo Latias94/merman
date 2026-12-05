@@ -2,9 +2,11 @@ mod bvh;
 mod crossings;
 
 pub use bvh::{BoundsIndex, Bvh, BvhEntry};
-pub(crate) use crossings::{
-    CrossingLeg, CrossingSegment, count_crossing_pairs, push_crossing_segment,
-};
+#[cfg(any(test, feature = "orthogonal-refinement"))]
+pub(crate) use crossings::CrossingLeg;
+#[cfg(feature = "compound")]
+pub(crate) use crossings::CrossingSegment;
+pub(crate) use crossings::{count_crossing_pairs, push_crossing_segment};
 
 use crate::{LayoutError, MarkerMetrics, Point, Rect, Side, Size};
 use std::cmp::Ordering;
@@ -28,6 +30,7 @@ pub(crate) fn include_node_outsets(
 }
 
 /// A group marker can face into its frame when the route approaches from inside.
+#[cfg(any(feature = "compound", feature = "card-grid"))]
 pub(crate) fn group_lead_side(side: Side, port: Point, neighbor: Point) -> Side {
     match side {
         Side::Top if neighbor.y > port.y => Side::Bottom,

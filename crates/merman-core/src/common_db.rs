@@ -3,7 +3,7 @@ use crate::sanitize::{sanitize_text, sanitize_text_controlled};
 use crate::{MermaidConfig, OperationControl, OperationControlResult};
 #[cfg(feature = "diagram-packet")]
 pub(crate) use merman_core_preprocess::scan::langium::LangiumCommonDbFields;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use serde_json::{Map, Value};
 
 fn strip_leading_whitespace(s: &str) -> String {
@@ -25,7 +25,7 @@ fn collapse_newline_whitespace(s: &str) -> String {
     out
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 fn sanitize_string_field<F>(obj: &mut Map<String, Value>, key: &'static str, transform: F)
 where
     F: FnOnce(&str) -> String,
@@ -39,7 +39,7 @@ where
     *s = transform(s);
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn apply_common_db_sanitization(model: &mut Value, config: &MermaidConfig) {
     let Value::Object(obj) = model else {
         return;

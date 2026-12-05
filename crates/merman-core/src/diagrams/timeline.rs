@@ -1,4 +1,4 @@
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::SourcePresentationMetadata;
 #[cfg(feature = "editor-facts")]
 use crate::{
@@ -36,7 +36,7 @@ pub(crate) fn timeline_syntax_construction_count() -> usize {
 use merman_model::families::timeline::TimelineDiagramModel;
 #[cfg(test)]
 use merman_model::families::timeline::TimelineDirection;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use merman_model::families::timeline::TimelineOutputData;
 
 pub(crate) fn sanitize_common_db_fields(
@@ -50,13 +50,13 @@ pub(crate) fn sanitize_common_db_fields(
 
 struct TimelineSemanticSource {
     model: TimelineDiagramModel,
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     output_data: TimelineOutputData,
     #[cfg(feature = "editor-facts")]
     editor_facts: Option<EditorSemanticFacts>,
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 impl TimelineSemanticSource {
     fn into_render_parts(self) -> (TimelineDiagramModel, TimelineOutputData) {
         (self.model, self.output_data)
@@ -380,7 +380,7 @@ pub(crate) fn render_model_to_compat_json(
     ))
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) fn parse_timeline_model_for_render(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -390,7 +390,7 @@ pub(crate) fn parse_timeline_model_for_render(
         .map(TimelineSemanticSource::into_render_parts)
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_timeline_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -444,7 +444,7 @@ pub(crate) fn parse_timeline_semantic_model_controlled(
     }))
 }
 
-#[cfg(any(feature = "compat-json", all(test, feature = "presentation")))]
+#[cfg(any(feature = "compat-json", all(test, feature = "lean-presentation")))]
 fn construct_timeline_semantic_source(code: &str, diagram_type: &str) -> TimelineParseOutcome {
     construct_timeline_semantic_source_controlled(
         code,
@@ -515,7 +515,7 @@ fn construct_timeline_semantic_source_controlled(
     Ok(Ok(TimelineParseOutcome {
         source: TimelineSemanticSource {
             model: parsed.model,
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             output_data: if parsed.header_seen {
                 TimelineOutputData::Model
             } else {
@@ -2344,7 +2344,7 @@ task2: event2: event3\n";
         assert_eq!(semantic.tasks[1].events, ["API ready", "Tests green"]);
         assert_eq!(semantic.tasks[2].events, ["Release ready"]);
 
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let meta = crate::SourcePresentationMetadata {
                 diagram_type: "timeline".to_string(),
@@ -2388,7 +2388,7 @@ task2: event2: event3\n";
             ),
             (Some("Delivery"), Some("Accessible"), Some("Description"))
         );
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let meta = SourcePresentationMetadata {
                 diagram_type: "timeline".to_string(),
@@ -2688,7 +2688,7 @@ task2: event2: event3\n";
     }
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 mod output_data_tests {
     use super::*;
 

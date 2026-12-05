@@ -38,13 +38,17 @@ const NODE_OPERATIONS: &[OperationKey] = &[
     #[cfg(feature = "svg")]
     OperationKey::SvgPlanJson,
 ];
-const NODE_SUPPLEMENTAL_CAPABILITIES: &[CapabilityKey] = merman_bindings_core::mermaid_layout_capabilities![
+const NODE_SUPPLEMENTAL_CAPABILITIES: &[CapabilityKey] = &[
     #[cfg(feature = "layout-cytoscape")]
     CapabilityKey::LayoutCytoscape,
     #[cfg(feature = "layout-dagre")]
     CapabilityKey::LayoutDagre,
     #[cfg(feature = "layout-elk")]
     CapabilityKey::LayoutElk,
+    #[cfg(all(feature = "all-diagrams", feature = "layout-grid"))]
+    CapabilityKey::LayoutGrid,
+    #[cfg(all(feature = "all-diagrams", feature = "layout-layered"))]
+    CapabilityKey::LayoutLayered,
     #[cfg(feature = "layout-shoal")]
     CapabilityKey::LayoutShoal,
     #[cfg(feature = "math")]
@@ -601,7 +605,7 @@ fn ensure_object_id_array(
 
 #[cfg(test)]
 mod tests {
-    #[cfg(feature = "diagram-flowchart")]
+    #[cfg(feature = "all-diagrams")]
     use super::NODE_SUPPLEMENTAL_CAPABILITIES;
     use super::{
         NodeTransportKind, node_wire_contract, runtime_catalog_wire, transport_identity_wire,
@@ -686,18 +690,27 @@ mod tests {
         assert!(validate_runtime_catalog(&drifted).is_err());
     }
 
-    #[cfg(feature = "diagram-flowchart")]
+    #[cfg(feature = "all-diagrams")]
     #[test]
     fn explicit_mermaid_layouts_follow_node_owner_policy() {
         use crate::wire::{create_engine, execute_wire};
         use merman_bindings_core::CapabilityKey;
 
         let engine = create_engine("{}").unwrap();
-        for (layout, capability) in [
-            ("grid", CapabilityKey::LayoutGrid),
-            ("layered", CapabilityKey::LayoutLayered),
+        for (layout, capability, enabled) in [
+            (
+                "grid",
+                CapabilityKey::LayoutGrid,
+                cfg!(feature = "layout-grid"),
+            ),
+            (
+                "layered",
+                CapabilityKey::LayoutLayered,
+                cfg!(feature = "layout-layered"),
+            ),
         ] {
             let declared = NODE_SUPPLEMENTAL_CAPABILITIES.contains(&capability);
+            assert_eq!(declared, enabled, "{layout}");
             assert_eq!(
                 node_wire_contract()
                     .artifact

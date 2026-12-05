@@ -1,7 +1,7 @@
 use crate::Error;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::Result;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::SourcePresentationMetadata;
 #[cfg(any(test, feature = "editor-facts"))]
 use crate::SourceSpan;
@@ -81,7 +81,7 @@ pub(crate) fn render_model_to_compat_json(
         .map_err(crate::Error::from)
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) fn parse_eventmodeling_model_for_render(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -91,7 +91,7 @@ pub(crate) fn parse_eventmodeling_model_for_render(
         .into_render_model(meta))
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_eventmodeling_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -179,7 +179,7 @@ struct EventModelingParseFailure {
 }
 
 impl EventModelingSemanticSource {
-    #[cfg(any(feature = "compat-json", all(test, feature = "presentation")))]
+    #[cfg(any(feature = "compat-json", all(test, feature = "lean-presentation")))]
     fn into_render_model(self, meta: &SourcePresentationMetadata) -> EventModelingDiagramModel {
         self.into_render_model_controlled(meta, &crate::OperationControl::new())
             .expect("a private parse control cannot be cancelled")
@@ -195,7 +195,7 @@ impl EventModelingSemanticSource {
         Ok(model)
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     fn into_render_model_controlled(
         self,
         meta: &SourcePresentationMetadata,
@@ -237,7 +237,7 @@ impl EventModelingParseFailure {
     }
 }
 
-#[cfg(any(feature = "compat-json", all(test, feature = "presentation")))]
+#[cfg(any(feature = "compat-json", all(test, feature = "lean-presentation")))]
 fn construct_eventmodeling_semantic_source(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -1548,7 +1548,7 @@ mod semantic_tests {
         assert!(result.model.is_err());
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     #[test]
     fn render_sanitizes_common_db_fields_once() {
         let engine = crate::MermaidEngine::new().with_site_config(
@@ -1591,7 +1591,7 @@ mod semantic_tests {
         }
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     #[test]
     fn render_finalization_preserves_family_owned_common_db_fields() {
         use merman_model::presentation::RenderSemanticModel;
@@ -1665,7 +1665,7 @@ mod semantic_tests {
         assert_eq!(eventmodeling_syntax_construction_count(), 1);
         #[cfg(feature = "editor-facts")]
         assert_eq!(crate::editor::test_work::read(), Default::default());
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let full_metadata = crate::SourcePresentationMetadata {
                 diagram_type: metadata.diagram_type.clone(),

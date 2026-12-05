@@ -35,15 +35,26 @@ fn source_diagram_families(
         | "merman-bindings-core"
         | "merman-ffi"
         | "merman-uniffi"
-        | "merman-android-jni"
         | "merman-wasm"
         | "merman-wasi"
         | "merman-typst-plugin"
         | "merman-rustdoc" => Ok(merman::model::family::diagram_family_selectors()
             .iter()
-            .filter(|selector| enabled.contains(selector.feature))
+            .filter(|selector| {
+                enabled.contains(selector.feature)
+                    || (selector.feature == "diagram-flowchart"
+                        && enabled.contains("lean-flowchart"))
+                    || (selector.feature == "diagram-sequence" && enabled.contains("lean-sequence"))
+            })
             .map(|selector| selector.logical_family_kind)
             .collect()),
+        "merman-android-jni" | "merman-node-candidate" => {
+            Ok(merman::model::family::diagram_family_selectors()
+                .iter()
+                .filter(|_| enabled.contains("all-diagrams"))
+                .map(|selector| selector.logical_family_kind)
+                .collect())
+        }
         _ => Err(format!(
             "artifact root `{package}` has no declared source-parser ownership"
         )),
@@ -73,6 +84,8 @@ struct ArtifactProfile {
     id: String,
     description: String,
     semantic_target: String,
+    #[serde(default)]
+    build_only: bool,
     cargo: CargoRecipe,
     expected: ExpectedSurface,
 }
@@ -125,6 +138,7 @@ pub(crate) struct WasmArtifactProfile {
     pub(crate) diagram_families: Vec<String>,
     pub(crate) id: String,
     pub(crate) semantic_target: String,
+    pub(crate) build_only: bool,
     pub(crate) package: String,
     pub(crate) manifest_path: PathBuf,
     pub(crate) cargo_profile: String,
@@ -137,9 +151,9 @@ pub(crate) struct WasmArtifactProfile {
     pub(crate) outputs: Vec<String>,
 }
 
-/// A validated exact artifact recipe compiled for the executing Rust host.
+/// An exact artifact feature recipe checked on the host or a matrix target.
 #[derive(Debug, Clone)]
-pub(crate) struct HostArtifactProfile {
+pub(crate) struct ArtifactCheckProfile {
     pub(crate) diagram_families: Vec<String>,
     pub(crate) id: String,
     pub(crate) package: String,
@@ -148,14 +162,14 @@ pub(crate) struct HostArtifactProfile {
     pub(crate) features: Vec<String>,
     pub(crate) target_name: String,
     pub(crate) target_kinds: Vec<String>,
+    pub(crate) target_triple: Option<String>,
 }
 
 /// The validated artifact recipes projected from one descriptor load.
 #[derive(Debug)]
 pub(crate) struct ArtifactProfileCatalog {
     profile_count: usize,
-    host_profiles: Vec<HostArtifactProfile>,
-    wasm_profiles: Vec<WasmArtifactProfile>,
+    check_profiles: Vec<ArtifactCheckProfile>,
 }
 
 impl ArtifactProfileCatalog {
@@ -163,24 +177,12 @@ impl ArtifactProfileCatalog {
         self.profile_count
     }
 
-    pub(crate) fn into_profiles(self) -> (Vec<HostArtifactProfile>, Vec<WasmArtifactProfile>) {
-        (self.host_profiles, self.wasm_profiles)
+    pub(crate) fn into_check_profiles(self) -> Vec<ArtifactCheckProfile> {
+        self.check_profiles
     }
 }
 
-impl WasmArtifactProfile {
-    pub(crate) fn configure_cargo_command(&self, command: &mut Command) {
-        command.arg("--manifest-path").arg(&self.manifest_path);
-        if !self.default_features {
-            command.arg("--no-default-features");
-        }
-        if !self.features.is_empty() {
-            command.arg("--features").arg(self.features.join(","));
-        }
-    }
-}
-
-impl HostArtifactProfile {
+impl ArtifactCheckProfile {
     pub(crate) fn configure_cargo_command(&self, command: &mut Command) -> Result<(), String> {
         command
             .arg("--package")
@@ -198,7 +200,7 @@ impl HostArtifactProfile {
             command.arg("--lib");
         } else {
             return Err(format!(
-                "artifact profile `{}` has unsupported host target kinds {:?}",
+                "artifact profile `{}` has unsupported Cargo target kinds {:?}",
                 self.id, self.target_kinds
             ));
         }
@@ -207,6 +209,9 @@ impl HostArtifactProfile {
         }
         if !self.features.is_empty() {
             command.arg("--features").arg(self.features.join(","));
+        }
+        if let Some(target) = &self.target_triple {
+            command.arg("--target").arg(target);
         }
         Ok(())
     }
@@ -223,6 +228,8 @@ pub(super) struct CargoPackage {
     pub(super) id: String,
     pub(super) name: String,
     pub(super) manifest_path: PathBuf,
+    #[serde(default)]
+    pub(super) publish: Option<Vec<String>>,
     #[serde(default)]
     pub(super) features: BTreeMap<String, Vec<String>>,
     pub(super) targets: Vec<CargoMetadataTarget>,
@@ -539,6 +546,9 @@ fn validate_capability_feature_closure(
     if enabled.contains(NATIVE_RUNTIME_FEATURE) {
         enabled_feature_capabilities.extend(NATIVE_RUNTIME_CAPABILITIES);
     }
+    if package.name == "merman-render" && enabled.contains("parity-svg") {
+        enabled_feature_capabilities.insert("svg");
+    }
     let actual = fixed
         .union(&enabled_feature_capabilities)
         .copied()
@@ -692,6 +702,11 @@ fn validate_profile(
     path: &str,
 ) -> Result<(), String> {
     validate_kebab_id(&profile.id, &format!("{path}.id"))?;
+    if profile.build_only && profile.semantic_target != "web" {
+        return Err(format!(
+            "{path}.build_only: build-only profiles must target Web"
+        ));
+    }
     require_non_empty(&profile.description, &format!("{path}.description"))?;
     require_non_empty(&profile.cargo.package, &format!("{path}.cargo.package"))?;
     validate_repo_file(
@@ -1042,11 +1057,10 @@ fn artifact_profile_catalog(
     let profile_count = descriptor.profiles.len();
     let wasm_profiles = wasm_artifact_profiles(&descriptor)?;
     validate_wasm_owner_closures(&wasm_profiles)?;
-    let host_profiles = host_artifact_profiles(descriptor);
+    let check_profiles = artifact_check_profiles(descriptor);
     Ok(ArtifactProfileCatalog {
         profile_count,
-        host_profiles,
-        wasm_profiles,
+        check_profiles,
     })
 }
 
@@ -1061,20 +1075,34 @@ fn load_validated_descriptor(
     Ok((descriptor, context))
 }
 
-fn host_artifact_profiles(descriptor: ArtifactProfileDescriptor) -> Vec<HostArtifactProfile> {
+fn artifact_check_profiles(descriptor: ArtifactProfileDescriptor) -> Vec<ArtifactCheckProfile> {
     descriptor
         .profiles
         .into_iter()
-        .filter(|profile| matches!(&profile.cargo.build_target, BuildTarget::Host))
-        .map(|profile| HostArtifactProfile {
-            id: profile.id,
-            package: profile.cargo.package,
-            manifest_path: PathBuf::from(profile.cargo.manifest),
-            default_features: profile.cargo.default_features,
-            features: profile.cargo.features,
-            target_name: profile.cargo.target.name,
-            target_kinds: profile.cargo.target.kinds,
-            diagram_families: profile.expected.diagram_families,
+        .map(|profile| {
+            let target_triple = match &profile.cargo.build_target {
+                BuildTarget::Host => None,
+                BuildTarget::TargetSet { triples } => triples
+                    .iter()
+                    .find(|target| {
+                        matches!(
+                            target.as_str(),
+                            "aarch64-linux-android" | "wasm32-unknown-unknown" | "wasm32-wasip1"
+                        )
+                    })
+                    .cloned(),
+            };
+            ArtifactCheckProfile {
+                id: profile.id,
+                package: profile.cargo.package,
+                manifest_path: PathBuf::from(profile.cargo.manifest),
+                default_features: profile.cargo.default_features,
+                features: profile.cargo.features,
+                target_name: profile.cargo.target.name,
+                target_kinds: profile.cargo.target.kinds,
+                diagram_families: profile.expected.diagram_families,
+                target_triple,
+            }
         })
         .collect()
 }
@@ -1122,6 +1150,7 @@ fn wasm_artifact_profiles(
         profiles.push(WasmArtifactProfile {
             id: profile.id.clone(),
             semantic_target: profile.semantic_target.clone(),
+            build_only: profile.build_only,
             package: profile.cargo.package.clone(),
             manifest_path: PathBuf::from(&profile.cargo.manifest),
             cargo_profile: profile.cargo.profile.clone(),
@@ -1315,40 +1344,81 @@ mod tests {
     }
 
     #[test]
-    fn catalog_projects_host_and_wasm_profiles_from_one_validated_descriptor() {
+    fn catalog_projects_a_check_for_every_exact_artifact_feature_recipe() {
         let descriptor = committed_descriptor();
-        let expected_profile_count = descriptor.profiles.len();
-        let expected_host_ids = descriptor
-            .profiles
-            .iter()
-            .filter(|profile| matches!(&profile.cargo.build_target, BuildTarget::Host))
-            .map(|profile| profile.id.clone())
-            .collect::<BTreeSet<_>>();
-        let expected_wasm_ids = descriptor
-            .profiles
-            .iter()
-            .filter(|profile| matches!(profile.semantic_target.as_str(), "web" | "typst"))
-            .map(|profile| profile.id.clone())
-            .collect::<BTreeSet<_>>();
         validate_descriptor(&descriptor, context()).unwrap();
 
-        let catalog = artifact_profile_catalog(descriptor).unwrap();
-        assert_eq!(catalog.profile_count(), expected_profile_count);
-        let (host_profiles, wasm_profiles) = catalog.into_profiles();
-        assert_eq!(
-            host_profiles
-                .into_iter()
-                .map(|profile| profile.id)
-                .collect::<BTreeSet<_>>(),
-            expected_host_ids
-        );
-        assert_eq!(
-            wasm_profiles
-                .into_iter()
-                .map(|profile| profile.id)
-                .collect::<BTreeSet<_>>(),
-            expected_wasm_ids
-        );
+        let catalog = artifact_profile_catalog(descriptor.clone()).unwrap();
+        assert_eq!(catalog.profile_count(), descriptor.profiles.len());
+        let checks = catalog.into_check_profiles();
+        assert_eq!(checks.len(), descriptor.profiles.len());
+        for (check, profile) in checks.iter().zip(&descriptor.profiles) {
+            assert_eq!(check.id, profile.id);
+            assert_eq!(check.features, profile.cargo.features);
+            assert_eq!(check.default_features, profile.cargo.default_features);
+            assert_eq!(check.target_name, profile.cargo.target.name);
+            assert_eq!(check.target_kinds, profile.cargo.target.kinds);
+            let target = match profile.id.as_str() {
+                "android-native" | "flutter-android-native" => Some("aarch64-linux-android"),
+                id if id.starts_with("sdk-wasi-") => Some("wasm32-wasip1"),
+                id if id.starts_with("web-") || id == "typst-wasm" => {
+                    Some("wasm32-unknown-unknown")
+                }
+                _ => None,
+            };
+            assert_eq!(check.target_triple.as_deref(), target, "{}", profile.id);
+            let mut cargo = Command::new("cargo");
+            check.configure_cargo_command(&mut cargo).unwrap();
+            let arguments = cargo.get_args().collect::<Vec<_>>();
+            assert!(arguments.contains(&std::ffi::OsStr::new("--no-default-features")));
+            assert_eq!(
+                arguments.contains(&std::ffi::OsStr::new("--target")),
+                target.is_some()
+            );
+        }
+    }
+
+    #[test]
+    fn lean_profiles_use_direct_scene_outputs_without_legacy_runtime_capabilities() {
+        let descriptor = committed_descriptor();
+        for (id, family, features, build_only) in [
+            (
+                "rust-lean-flowchart-compact-svg",
+                "flowchart",
+                &["layout-shoal-flat", "lean-compact-svg", "lean-flowchart"][..],
+                false,
+            ),
+            (
+                "rust-lean-flowchart-draw-list",
+                "flowchart",
+                &["layout-shoal-flat", "lean-draw-list", "lean-flowchart"],
+                false,
+            ),
+            (
+                "web-slim-flowchart",
+                "flowchart",
+                &["layout-shoal-flat", "lean-compact-svg", "lean-flowchart"],
+                true,
+            ),
+            (
+                "web-slim-sequence",
+                "sequence",
+                &["lean-compact-svg", "lean-sequence"],
+                true,
+            ),
+        ] {
+            let profile = descriptor
+                .profiles
+                .iter()
+                .find(|profile| profile.id == id)
+                .unwrap();
+            assert_eq!(profile.cargo.features, features, "{id}");
+            assert_eq!(profile.build_only, build_only, "{id}");
+            assert_eq!(profile.expected.diagram_families, [family], "{id}");
+            assert!(profile.expected.capabilities.is_empty(), "{id}");
+            assert!(profile.expected.runtime_ids.is_empty(), "{id}");
+            assert!(profile.expected.outputs.is_empty(), "{id}");
+        }
     }
 
     #[test]

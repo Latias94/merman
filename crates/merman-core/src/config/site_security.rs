@@ -24,7 +24,7 @@ const HOST_THEME_LOCK_KEYS: &[&str] =
 pub(crate) enum SiteSecurityPolicy {
     #[default]
     Hardened,
-    #[cfg(all(feature = "presentation", feature = "compat-json"))]
+    #[cfg(all(feature = "lean-presentation", feature = "compat-json"))]
     UpstreamCompat,
 }
 
@@ -56,7 +56,7 @@ impl SiteSecurityPolicy {
         };
         let merged = match self {
             Self::Hardened => hardened_locks(previous, additional.iter().filter_map(Value::as_str)),
-            #[cfg(all(feature = "presentation", feature = "compat-json"))]
+            #[cfg(all(feature = "lean-presentation", feature = "compat-json"))]
             Self::UpstreamCompat => clone_value_nonrecursive(secure),
         };
         replace_value_nonrecursive(secure, clone_value_nonrecursive(&merged));

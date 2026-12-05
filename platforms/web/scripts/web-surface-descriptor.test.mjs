@@ -201,6 +201,33 @@ test("descriptor rejects an unowned Web math artifact recipe", () => {
   );
 });
 
+test("build-only slim recipes have no npm package owner", () => {
+  const artifactProfiles = loadWebArtifactProfiles();
+  for (const [id, features, family] of [
+    ["web-slim-flowchart", ["layout-shoal-flat", "lean-compact-svg", "lean-flowchart"], "flowchart"],
+    ["web-slim-sequence", ["lean-compact-svg", "lean-sequence"], "sequence"],
+  ]) {
+    const profile = artifactProfiles.get(id);
+    assert.equal(profile.build_only, true);
+    assert.deepEqual(profile.cargo.features, features);
+    assert.deepEqual(profile.expected.diagram_families, [family]);
+    assert.deepEqual(profile.expected.runtime_ids, []);
+    assert.ok(!webPackageDescriptors.some((item) => item.artifact_profile.id === id));
+  }
+  const descriptor = cloneDescriptor();
+  descriptor.packages[0].artifact_profile = "web-slim-flowchart";
+  assert.throws(
+    () => resolveWebPackages({ descriptor, artifactProfiles }),
+    /cannot publish build-only artifact profile/,
+  );
+  const profile = artifactProfiles.get("web-slim-flowchart");
+  artifactProfiles.set(profile.id, { ...profile, build_only: false });
+  assert.throws(
+    () => resolveWebPackages({ descriptor: webSurfaceDescriptor, artifactProfiles }),
+    /unowned: web-slim-flowchart/,
+  );
+});
+
 function assertPackageContract(
   id,
   { runtimeProfile, features, capabilities, runtimeIds, outputs },

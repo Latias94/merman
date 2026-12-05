@@ -2,6 +2,7 @@ use merman_model::presentation::PresentationConfig;
 use merman_render_core::text::TextStyle;
 
 pub(super) struct SequenceRenderSettings {
+    #[cfg(all(feature = "diagram-sequence", feature = "svg"))]
     pub(super) force_menus: bool,
     pub(super) mirror_actors: bool,
     pub(super) box_margin: f64,
@@ -12,13 +13,18 @@ pub(super) struct SequenceRenderSettings {
     pub(super) right_angles: bool,
     pub(super) wrap_padding: f64,
     pub(super) note_margin: f64,
+    #[cfg(all(feature = "diagram-sequence", feature = "svg"))]
     pub(super) sequence_width: f64,
     pub(super) activation_width: f64,
+    #[cfg(all(feature = "diagram-sequence", feature = "svg"))]
     pub(super) actor_wrap_width: f64,
     pub(super) rect_default_fill: String,
     pub(super) actor_text_style: TextStyle,
+    #[cfg(all(feature = "diagram-sequence", feature = "svg"))]
     pub(super) message_text_style: TextStyle,
+    #[cfg(all(feature = "diagram-sequence", feature = "svg"))]
     pub(super) loop_text_style: TextStyle,
+    #[cfg(all(feature = "diagram-sequence", feature = "svg"))]
     pub(super) note_text_style: TextStyle,
 }
 
@@ -29,6 +35,7 @@ impl SequenceRenderSettings {
     ) -> Self {
         let config = crate::preparation::SequenceConfigView::new(effective_config);
 
+        #[cfg(all(feature = "diagram-sequence", feature = "svg"))]
         let force_menus = config
             .sequence_config_bool("forceMenus")
             .or_else(|| config.root_bool("forceMenus"))
@@ -46,13 +53,16 @@ impl SequenceRenderSettings {
         let right_angles = config.sequence_bool("rightAngles", false);
         let wrap_padding = config.sequence_json_number("wrapPadding").unwrap_or(10.0);
         let note_margin = config.sequence_json_number("noteMargin").unwrap_or(10.0);
+        #[cfg(all(feature = "diagram-sequence", feature = "svg"))]
         let sequence_width = config.sequence_json_number_min("width", 150.0, 1.0);
         let activation_width = typography.compat_binding().svg_activation_width;
 
+        #[cfg(all(feature = "diagram-sequence", feature = "svg"))]
         let actor_wrap_width = (sequence_width - 2.0 * wrap_padding).max(1.0);
         let rect_default_fill = typography.compat_binding().rect_default_fill.clone();
 
         Self {
+            #[cfg(all(feature = "diagram-sequence", feature = "svg"))]
             force_menus,
             mirror_actors,
             box_margin,
@@ -63,13 +73,18 @@ impl SequenceRenderSettings {
             right_angles,
             wrap_padding,
             note_margin,
+            #[cfg(all(feature = "diagram-sequence", feature = "svg"))]
             sequence_width,
             activation_width,
+            #[cfg(all(feature = "diagram-sequence", feature = "svg"))]
             actor_wrap_width,
             rect_default_fill,
+            #[cfg(all(feature = "diagram-sequence", feature = "svg"))]
             message_text_style: typography.message().measurement_style().clone(),
+            #[cfg(all(feature = "diagram-sequence", feature = "svg"))]
             loop_text_style: typography.loop_label().measurement_style().clone(),
             actor_text_style: typography.actor().measurement_style().clone(),
+            #[cfg(all(feature = "diagram-sequence", feature = "svg"))]
             note_text_style: typography.note().measurement_style().clone(),
         }
     }
@@ -91,7 +106,7 @@ impl SequenceRenderSettings {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(all(test, feature = "diagram-sequence", feature = "svg"))]
     pub(super) fn from_effective_config(effective_config: &serde_json::Value) -> Self {
         let config = super::presentation_config(effective_config.clone());
         let typography = crate::preparation::SequenceTypographyPlan::resolve(&config);
@@ -100,6 +115,7 @@ impl SequenceRenderSettings {
 }
 
 /// Preserve CSSOM's rejected-family behavior while emitting the same size and weight we measure.
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 pub(super) fn sequence_text_style_attribute(style: &TextStyle) -> String {
     let mut css = String::new();
     if let Some(family) = crate::preparation::sequence_inline_font_family(style) {
@@ -116,7 +132,7 @@ pub(super) fn sequence_text_style_attribute(style: &TextStyle) -> String {
     css
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "diagram-sequence", feature = "svg"))]
 mod tests {
     use super::*;
     use serde_json::json;

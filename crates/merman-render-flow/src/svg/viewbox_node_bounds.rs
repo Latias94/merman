@@ -396,11 +396,11 @@ where
                                 &path.d,
                                 ctx.work_meter,
                             ),
-                            #[cfg(feature = "layout-shoal")]
+                            #[cfg(feature = "layout-shoal-flat")]
                             CurlyBracePaint::ShoalHandDrawn if !path.visible => {
                                 crate::svg::path_bounds::svg_path_bounds_from_d(&path.d)
                             }
-                            #[cfg(feature = "layout-shoal")]
+                            #[cfg(feature = "layout-shoal-flat")]
                             CurlyBracePaint::ShoalHandDrawn => path
                                 .shoal_stroke_operations(
                                     merman_render_core::rough_svg::paths::RoughGeometryTarget::Query,

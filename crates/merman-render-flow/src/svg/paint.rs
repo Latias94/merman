@@ -8,7 +8,7 @@ use merman_model::OperationPhase;
 
 use merman_render_core::theme_svg::viewport::ViewportSolver;
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use super::swimlane::label_seating as swimlane_label_seating;
 
 pub fn with_flowchart_paint_context<T>(
@@ -64,17 +64,17 @@ pub(super) fn with_flowchart_paint_context_in_phase<T>(
             message: "No such shape: ellipse. Please check your syntax.".to_string(),
         });
     }
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let svg_edges = layout.route_contract.flowchart_svg_edges();
     let validate_layout_edges = || layout.edge_owners.validate(layout.edges, &model.edges);
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let owner_occurrences = match svg_edges {
         Some(edges) => layout
             .edge_owners
             .validate_projected(edges.edges.len(), &model.edges)?,
         None => validate_layout_edges()?,
     };
-    #[cfg(not(feature = "layout-shoal"))]
+    #[cfg(not(feature = "layout-shoal-flat"))]
     let owner_occurrences = validate_layout_edges()?;
     #[cfg(feature = "layout-layered")]
     if let FlowchartSvgRoute::Layered(layered) = layout.route_contract
@@ -426,7 +426,7 @@ fn canonical_route_request_leaves_point_work_to_the_copy() {
         border_stitches: Vec::new(),
         clearance: Default::default(),
         routes: Vec::new(),
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         svg_edges: None,
     };
     let work = OperationWorkMeter::new(RenderResourcePolicy::default());
@@ -598,7 +598,7 @@ pub fn prepare_edge_routes(
     };
     let legacy_hops = matches!(ctx.layout.route_contract, FlowchartSvgRoute::Swimlane)
         || ctx.uses_elk_adapter_dom;
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     if ctx.swimlane_direction.is_some() && ctx.layout.route_contract.is_canonical_axis() {
         super::swimlane::apply_canonical_line_hops(
             &mut cache,
@@ -636,7 +636,7 @@ pub(super) fn paints_rough_edges_first(
     adaptive_edges: bool,
     cutout_labels: bool,
 ) -> bool {
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     if swimlane_label_seating::applies(ctx) {
         return true;
     }
@@ -780,7 +780,7 @@ impl FlowchartEdgeLabels {
                 .collect(),
         };
         result.update(ctx, hierarchy, cache, &ctx.edge_order)?;
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         if swimlane_label_seating::applies(ctx) && !result.positions.is_empty() {
             swimlane_label_seating::reseat(ctx, cache, &mut result.positions)?;
         }
@@ -1030,7 +1030,7 @@ pub fn edge_geometry(
 ) -> Result<Vec<merman_render_core::EdgePaintGeometry>> {
     with_flowchart_paint_context(request, services, |ctx, edges, hierarchy| {
         let mut routes = prepare_edge_routes(ctx, edges, hierarchy, false)?;
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         if swimlane_label_seating::applies(ctx) {
             prepare_rough_edge_paths(ctx, hierarchy.ordered_edges(), &mut routes)?;
         }

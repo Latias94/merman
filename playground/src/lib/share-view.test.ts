@@ -25,6 +25,7 @@ const WORKSPACE: WorkspaceSnapshot = {
   themePresetId: "future-theme",
   themeDocumentJson: null,
   svgPipeline: "readable",
+  svgProfile: "auto",
   textMeasurementMode: "headless",
 };
 

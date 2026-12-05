@@ -152,7 +152,7 @@ fn with_configured_fixture(
                 3,
             ),
         ],
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         svg_edges: None,
     };
     configure(&mut model, &mut nodes, &mut edges, &mut axis);

@@ -1,7 +1,9 @@
+#[cfg(feature = "adaptive")]
+use crate::WidthPolicy;
 use crate::{
     ComponentPacking, Direction, EdgeSpec, Graph, LayoutError, LayoutScratch, NodeId, NodeSpec,
-    Options, PackingPolicy, Point, PortSideHint, Side, Size, WidthPolicy, WorkControl, WorkError,
-    layout, layout_with_control,
+    Options, PackingPolicy, Point, PortSideHint, Side, Size, WorkControl, WorkError, layout,
+    layout_with_control,
 };
 
 const DIRECTIONS: [Direction; 4] = [
@@ -263,7 +265,7 @@ fn fragmented_skylines_have_bounded_work_and_keep_the_shelf_on_exhaustion() {
 }
 
 #[test]
-fn balanced_aspect_requires_a_positive_finite_ratio_and_fit_width_still_wraps() {
+fn balanced_aspect_requires_a_positive_finite_ratio() {
     let graph = graph(&[(20.0, 20.0); 6], &[]);
     for target_ratio in [0.0, -1.0, f64::INFINITY, f64::NEG_INFINITY, f64::NAN] {
         let options = options(ComponentPacking::BalancedAspect { target_ratio }, 8.0);
@@ -272,6 +274,12 @@ fn balanced_aspect_requires_a_positive_finite_ratio_and_fit_width_still_wraps() 
             Err(LayoutError::InvalidInput("invalid aspect target"))
         );
     }
+}
+
+#[cfg(feature = "adaptive")]
+#[test]
+fn fit_width_still_wraps_with_balanced_aspect_packing() {
+    let graph = graph(&[(20.0, 20.0); 6], &[]);
     let mut options = options(ComponentPacking::Standard(PackingPolicy::Strip), 8.0);
     options.width_policy = WidthPolicy::FitWidth(crate::FitWidthOptions {
         max_width: 48.0,

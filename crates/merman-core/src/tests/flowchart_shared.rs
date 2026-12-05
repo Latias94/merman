@@ -4,11 +4,11 @@ use serde_json::json;
 #[test]
 fn combined_flowchart_variants_construct_one_token_and_accessibility_trace() {
     let cases = [
-        #[cfg(feature = "diagram-flowchart")]
+        #[cfg(feature = "lean-flowchart")]
         ("flowchart-v2", "flowchart TD"),
-        #[cfg(feature = "diagram-flowchart")]
+        #[cfg(feature = "lean-flowchart")]
         ("flowchart", "graph TD"),
-        #[cfg(feature = "diagram-flowchart")]
+        #[cfg(feature = "lean-flowchart")]
         ("flowchart-elk", "flowchart-elk TD"),
         #[cfg(feature = "diagram-swimlane")]
         ("swimlane", "swimlane-beta LR"),
@@ -61,11 +61,11 @@ fn combined_flowchart_variants_construct_one_token_and_accessibility_trace() {
 fn warning_producing_flowchart_variants_preserve_warning_coordinates() {
     let engine = MermaidEngine::new();
     let cases = [
-        #[cfg(feature = "diagram-flowchart")]
+        #[cfg(feature = "lean-flowchart")]
         ("flowchart-elk", "flowchart-elk\nA-->B\n", "flowchart-elk"),
-        #[cfg(feature = "diagram-flowchart")]
+        #[cfg(feature = "lean-flowchart")]
         ("flowchart-v2", "flowchart\nA-->B\n", "flowchart"),
-        #[cfg(feature = "diagram-flowchart")]
+        #[cfg(feature = "lean-flowchart")]
         ("flowchart", "flowchart\nA-->B\n", "flowchart"),
         #[cfg(feature = "diagram-swimlane")]
         ("swimlane", "swimlane-beta\nA-->B\n", "swimlane-beta"),

@@ -283,6 +283,16 @@ impl MermaidEngine {
         self
     }
 
+    /// Supplies target defaults beneath explicit site and source configuration.
+    /// The engine retains its existing source configuration locks.
+    #[doc(hidden)]
+    pub fn with_site_config_defaults(mut self, defaults: SourcePresentationConfig) -> Self {
+        if self.site.prepend_defaults(defaults.into_config()) {
+            self.initialization = SiteConfigInitialization::new(&self.site);
+        }
+        self
+    }
+
     /// Replaces the complete site-config environment while preserving custom registries.
     ///
     /// `None` restores the pinned Mermaid defaults. An explicit config is merged onto those

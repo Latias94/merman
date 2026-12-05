@@ -146,7 +146,7 @@ fn with_er_svg_context<T>(
 }
 
 #[cfg(feature = "native-compact")]
-pub(in crate::svg::parity) fn with_native_compact_scene<T>(
+pub(crate) fn with_native_compact_scene<T>(
     artifact: &crate::family::ErFamilyArtifact<'_>,
     metadata: &merman_model::presentation::PresentationMetadata,
     execution: &SvgExecution<'_>,

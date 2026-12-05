@@ -94,7 +94,7 @@ pub(crate) fn parse_gantt_model_for_render(
     gantt_source_to_render_model(source)
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_gantt_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,

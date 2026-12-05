@@ -114,7 +114,7 @@ test("freezes one configured input for detection, parse, layout, and render", ()
       container_height: 600,
       screen_available_width: 1280,
     },
-    svg: { pipeline: "resvg-safe" },
+    svg: { profile: "parity", pipeline: "resvg-safe" },
   });
   assert.deepEqual(JSON.parse(input.bindingOptionsJson).site_config, input.bindingOptions.site_config);
   assert.equal("host_theme" in (input.bindingOptions ?? {}), false);
@@ -272,16 +272,19 @@ test("browser facade keeps each measured or headless SVG with its single executi
       const input = configuredMermanOperationInput(source, "forest", '{"flowchart":{"curve":"linear"}}', {
         textMeasurementMode: mode,
         themeDocumentJson: recipe,
+        svgProfile: "auto",
         runtimeSnapshot: { unixMillis: 1_794_633_825_678, localOffsetMinutes: 345 },
       });
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg"><text>${mode} 雪</text></svg>`;
       browserRenderFixture.result = {
-        svg: `<svg xmlns="http://www.w3.org/2000/svg"><text>${mode}</text></svg>`,
+        svg,
         metadata: {
           version: 1,
           operation_id: "svg",
           media_type: "image/svg+xml",
           runtime_policy: "default",
-          byte_length: 0,
+          byte_length: Buffer.byteLength(svg),
+          ...(mode === "browser" ? { svg_profile: "compact" } : {}),
           theme_outcome: { mode: "merman_native", appearance: "light", notices: [] },
         },
       };
@@ -290,10 +293,15 @@ test("browser facade keeps each measured or headless SVG with its single executi
       if (result.status !== "success") return;
       assert.equal(result.artifact.svg, browserRenderFixture.result.svg);
       assert.equal(result.metadata, browserRenderFixture.result.metadata);
+      assert.equal(result.telemetry.requestedSvgProfile, "auto");
+      assert.equal(result.telemetry.effectiveSvgProfile, mode === "browser" ? "compact" : "parity");
+      assert.equal(result.telemetry.svgBytes, Buffer.byteLength(svg));
+      assert.ok(Number.isFinite(result.telemetry.renderMs) && result.telemetry.renderMs >= 0);
       assert.equal(calls.length, 1);
       assert.equal(calls[0].mode, mode);
       assert.deepEqual(Buffer.from(calls[0].source, "utf8"), Buffer.from(source, "utf8"));
       assert.equal(calls[0].optionsJson, input.bindingOptionsJson);
+      assert.deepEqual(JSON.parse(calls[0].optionsJson!).svg, { profile: "auto" });
       assert.ok(calls[0].optionsJson?.includes(recipe));
       assert.deepEqual(JSON.parse(calls[0].optionsJson!).site_config, { flowchart: { curve: "linear" } });
       assert.equal(JSON.parse(calls[0].optionsJson!).fixed_unix_millis, 1_794_633_825_678);
@@ -502,7 +510,7 @@ test("sends Mermaid defaults and the UI font only as site settings", () => {
   assert.equal(input.bindingOptions.version, BINDING_OPTIONS_SCHEMA_VERSION);
   assert.equal(input.bindingOptions.site_config?.theme, "default");
   assert.equal(input.bindingOptions.theme, undefined);
-  assert.equal(input.bindingOptions.svg, undefined);
+  assert.deepEqual(input.bindingOptions.svg, { profile: "parity" });
 });
 
 test("default operation inputs inherit the theme font without adding site settings", () => {
@@ -593,9 +601,9 @@ test("keeps Mermaid theme, compiled theme preset, and SVG pipeline independent",
   );
 
   assert.equal(plain.bindingOptions.theme, undefined);
-  assert.equal(plain.bindingOptions.svg, undefined);
+  assert.deepEqual(plain.bindingOptions.svg, { profile: "parity" });
   assert.equal(themeOnly.bindingOptions.theme, "future-theme");
-  assert.deepEqual(pipelineOnly.bindingOptions.svg, { pipeline: "readable" });
+  assert.deepEqual(pipelineOnly.bindingOptions.svg, { profile: "parity", pipeline: "readable" });
   for (const [input, theme] of [[plain, "default"], [themeOnly, undefined], [pipelineOnly, "neutral"]] as const) {
     assert.equal(input.bindingOptions.version, BINDING_OPTIONS_SCHEMA_VERSION);
     assert.equal(input.bindingOptions.site_config?.theme, theme);
@@ -632,6 +640,7 @@ test("identity covers every render-operation axis", (context) => {
     operation({ workspace: { diagramFont: "arial" } }),
     operation({ workspace: { themePresetId: "preset" } }),
     operation({ workspace: { svgPipeline: "readable" } }),
+    operation({ workspace: { svgProfile: "auto" } }),
     operation({ workspace: { textMeasurementMode: "headless" } }),
     operation({
       layoutEnvironment: { containerWidth: 801, containerHeight: 600 },
@@ -655,9 +664,19 @@ test("identity covers every render-operation axis", (context) => {
 
   const resvg = renderOperationWithSvgPipeline(base, "resvg-safe");
   assert.equal(resvg.svgPipeline, "resvg-safe");
-  assert.deepEqual(resvg.bindingOptions.svg, { pipeline: "resvg-safe" });
+  assert.deepEqual(resvg.bindingOptions.svg, { profile: "parity", pipeline: "resvg-safe" });
   assert.equal(resvg.bindingOptions.site_config, base.bindingOptions.site_config);
   assert.equal(sameRenderOperation(base, resvg), false);
+});
+
+test("replacing the SVG pipeline preserves Auto through non-default and default pipelines", () => {
+  const auto = operation({ workspace: { svgProfile: "auto", svgPipeline: "readable" } });
+  const resvg = renderOperationWithSvgPipeline(auto, "resvg-safe");
+  assert.deepEqual(JSON.parse(resvg.bindingOptionsJson).svg, { profile: "auto", pipeline: "resvg-safe" });
+  assert.equal(resvg.svgProfile, "auto");
+  const parityPipeline = renderOperationWithSvgPipeline(resvg, "parity");
+  assert.deepEqual(JSON.parse(parityPipeline.bindingOptionsJson).svg, { profile: "auto" });
+  assert.deepEqual(auto.bindingOptions.svg, { profile: "auto", pipeline: "readable" });
 });
 
 test("coalesces callers and starts module import and WASM fetch together", async () => {

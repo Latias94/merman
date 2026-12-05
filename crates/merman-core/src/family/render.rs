@@ -64,13 +64,13 @@ render_parser_controlled!(
     crate::diagrams::zenuml::parse_zenuml_model_for_render_controlled,
     RenderSemanticModel::Zenuml
 );
-#[cfg(feature = "diagram-sequence")]
+#[cfg(feature = "lean-sequence")]
 render_parser_controlled!(
     render_sequence,
     crate::diagrams::sequence::parse_sequence_model_for_render_controlled,
     RenderSemanticModel::Sequence
 );
-#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 pub(super) fn render_flowchart(
     code: &str,
     meta: &SourcePresentationMetadata,

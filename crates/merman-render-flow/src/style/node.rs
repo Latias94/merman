@@ -9,18 +9,18 @@ use merman_render_core::{
 };
 use merman_theme_contract::v2::Color;
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 #[cfg(test)]
 use merman_model::presentation::PresentationConfig;
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use super::style_priority_can_replace;
 use super::{
     compiled::{FlowchartCompiledStyles, FlowchartNodeClassStyles},
     flowchart_split_mermaid_style_decls,
 };
 use crate::node_body::RectangleStyle;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use crate::theme::FlowchartPreparedTheme;
 use crate::{
     bpmn::BpmnShape,
@@ -272,14 +272,14 @@ fn native_rectangle_radius(
         .then_some(native_radius as f32)
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 #[derive(Default)]
 pub(crate) struct RectangleRadiusSources {
     axes: [Option<(Option<f64>, bool)>; 2],
     resets_geometry: bool,
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 impl RectangleRadiusSources {
     pub(crate) fn observe(&mut self, declaration: &mermaid_style::ParsedStyleDeclaration<'_>) {
         let slot = match declaration.property() {
@@ -310,7 +310,7 @@ impl RectangleRadiusSources {
     }
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 pub(crate) fn prepare_shoal_rectangle_radii(
     shape: FlowchartShape,
     sources: RectangleRadiusSources,
@@ -685,7 +685,7 @@ fn prepare_hand_drawn_shape_group_style(inline_styles: &[String]) -> String {
     }
 }
 
-#[cfg(all(test, feature = "layout-shoal"))]
+#[cfg(all(test, feature = "layout-shoal-flat"))]
 mod shoal_rectangle_radius_tests {
     use super::*;
     use crate::style::flowchart_node_layout_style_with_observer;

@@ -119,7 +119,7 @@ pub fn diagram_title_style<'a>(
     }
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 #[doc(hidden)]
 pub fn shoal_title_viewport_width(
     title: &str,
@@ -170,7 +170,7 @@ pub fn shoal_title_viewport_width(
 ///
 /// The connector allowance is shared. Authored node strokes are accounted for at their
 /// positions in each candidate.
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 #[doc(hidden)]
 pub fn shoal_viewport_x_insets(
     theme: &crate::theme::FlowchartPreparedTheme,

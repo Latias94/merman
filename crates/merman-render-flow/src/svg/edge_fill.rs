@@ -7,11 +7,11 @@ use kurbo::RoundedRect;
 
 #[cfg(all(
     feature = "diagram-flowchart",
-    feature = "layout-shoal",
+    feature = "layout-shoal-flat",
     feature = "native-compact"
 ))]
 pub(super) use shoal::FillRoute;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 pub(super) use shoal::{EdgeInk, segment_enters_surface, spatial_bounds};
 
 #[derive(Default)]
@@ -32,7 +32,7 @@ impl FlowchartEdgeFillPlan {
 
     #[cfg(all(
         feature = "diagram-flowchart",
-        feature = "layout-shoal",
+        feature = "layout-shoal-flat",
         feature = "native-compact"
     ))]
     pub(super) fn clips(&self) -> &[Option<RoundedRect>] {
@@ -78,12 +78,12 @@ impl FlowchartEdgeFillPlan {
         out.checkpoint()
     }
 
-    #[cfg(not(feature = "layout-shoal"))]
+    #[cfg(not(feature = "layout-shoal-flat"))]
     pub(super) fn applies(_ctx: &FlowchartRenderCtx<'_>) -> bool {
         false
     }
 
-    #[cfg(not(feature = "layout-shoal"))]
+    #[cfg(not(feature = "layout-shoal-flat"))]
     pub(super) fn prepare(
         _ctx: &FlowchartRenderCtx<'_>,
         _hierarchy: &FlowchartHierarchyPlan<'_>,
@@ -94,7 +94,7 @@ impl FlowchartEdgeFillPlan {
     }
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 mod shoal {
     use super::*;
     use kurbo::{BezPath, Line, ParamCurve, ParamCurveExtrema, PathSeg, Point, Rect, Shape, Vec2};

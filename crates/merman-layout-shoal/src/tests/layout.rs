@@ -1,10 +1,13 @@
 use crate::ComponentPacking;
+#[cfg(feature = "compound")]
+use crate::GroupSpec;
+#[cfg(feature = "adaptive")]
+use crate::WidthPolicy;
 use crate::{
-    Axis, CyclePolicy, Direction, EdgeGeometry, EdgeSpec, Endpoint, Graph, GroupId, GroupSpec,
-    LayoutError, LayoutGeometry, LayoutOutput, LayoutScratch, MarkerMetrics, NodeId, NodeSpec,
-    NoopWorkControl, Options, PackingPolicy, Point, PortSideHint, RankConstraint, Rect, RoutePoint,
-    RoutingStyle, Side, Size, WidthPolicy, WorkControl, WorkError, layout,
-    layout_geometry_with_control, layout_with_control,
+    Axis, CyclePolicy, Direction, EdgeGeometry, EdgeSpec, Endpoint, Graph, GroupId, LayoutError,
+    LayoutGeometry, LayoutOutput, LayoutScratch, MarkerMetrics, NodeId, NodeSpec, NoopWorkControl,
+    Options, PackingPolicy, Point, PortSideHint, RankConstraint, Rect, RoutePoint, RoutingStyle,
+    Side, Size, WorkControl, WorkError, layout, layout_geometry_with_control, layout_with_control,
 };
 
 const DIRECTIONS: [Direction; 4] = [
@@ -509,6 +512,7 @@ fn mixed_cycles_count_only_physical_reversals_and_keep_route_occurrences() {
     assert_eq!(layout(&g, &options).unwrap(), drawing);
 }
 
+#[cfg(feature = "adaptive")]
 #[test]
 fn fit_width_turn_preserves_rank_constraints_and_physical_contacts() {
     let mut g = graph(vec![size(140.0, 36.0); 4], vec![edge(0, 1), edge(2, 3)]);
@@ -944,7 +948,7 @@ fn terminal_labels_stay_with_their_semantic_ends_and_clear_all_marker_boxes() {
 #[test]
 fn invalid_endpoints_and_measurements_report_input_errors() {
     let options = Options::default();
-    let mut g = graph(vec![size(10.0, 8.0); 2], vec![edge(0, 1)]);
+    let g = graph(vec![size(10.0, 8.0); 2], vec![edge(0, 1)]);
     let invalid = |g: &Graph| {
         assert!(matches!(
             layout(g, &options),
@@ -1018,9 +1022,13 @@ fn invalid_endpoints_and_measurements_report_input_errors() {
         offset: 6.0,
     };
     invalid(&bad);
-    g.groups.push(GroupSpec::new(0));
-    g.edges[0].target = GroupId(1).into();
-    invalid(&g);
+    #[cfg(feature = "compound")]
+    {
+        let mut bad = g;
+        bad.groups.push(GroupSpec::new(0));
+        bad.edges[0].target = GroupId(1).into();
+        invalid(&bad);
+    }
 }
 #[derive(Default)]
 struct Meter {
@@ -1876,10 +1884,9 @@ fn explicit_same_side_port_hints_spread_without_stacking() {
     );
 }
 
+#[cfg(feature = "compound")]
 #[test]
 fn s63_agentflow_outer_cycle_keeps_user_prompt_at_top_above_planner() {
-    use crate::{GroupId, GroupSpec};
-
     // Mirrors `fixtures/_verification/shoal-stress/mmd/S63_agentflow_dense_parallel_tokyo.mmd`
     // in both agentflow connector ordering (User seq = 8 after cluster vertices) and flowchart
     // declaration ordering (User seq = 0 before cluster vertices).

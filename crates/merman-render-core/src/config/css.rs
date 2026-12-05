@@ -9,6 +9,7 @@ const MERMAID_DEFAULT_FONT_FAMILY_CONFIG: &str = r#""trebuchet ms", verdana, ari
 const MERMAID_DEFAULT_ROOT_FONT_FAMILY_CONFIG: &str =
     r#""trebuchet ms", verdana, arial, sans-serif;"#;
 
+#[cfg(feature = "css-style")]
 pub fn normalize_css_font_family(font_family: &str) -> String {
     let Some(parsed) = crate::mermaid_style::parse_css_font_family_value(font_family) else {
         return String::new();
@@ -50,6 +51,12 @@ pub fn normalize_css_font_family(font_family: &str) -> String {
     } else {
         String::new()
     }
+}
+
+#[cfg(not(feature = "css-style"))]
+pub fn normalize_css_font_family(font_family: &str) -> String {
+    crate::text::parse_css_font_stack(font_family.trim().trim_end_matches(';'))
+        .map_or_else(String::new, |stack| stack.as_css())
 }
 
 pub fn configured_font_family(
@@ -284,7 +291,7 @@ fn normalize_css_raw_value_text(text: &str) -> &str {
     text.trim().trim_end_matches(';').trim()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "css-style"))]
 mod tests {
     use super::*;
     use serde_json::json;

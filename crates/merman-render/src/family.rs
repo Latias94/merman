@@ -7,7 +7,6 @@ pub use capability::{RenderCapabilityPlan, plan_render, supports_diagram_type};
 pub use capability::{has_edge_geometry, plan_render_with_options, validate_layout_options};
 
 use crate::environment::{RenderSession, RenderSessionReport};
-use crate::layout_backend::GraphLayoutBackend;
 use crate::math::PreparedMathEvidenceLease;
 use crate::model::*;
 use crate::resources::ResourceLimitPhase;
@@ -30,6 +29,8 @@ use merman_model::presentation::PresentationContext;
 use merman_model::presentation::{
     BuiltinRenderSemantic, PresentationDiagram, PresentationMetadata, RenderSemanticModel,
 };
+#[doc(hidden)]
+pub use merman_render_core::layout_backend::GraphLayoutBackend;
 use std::sync::Arc;
 
 #[doc(hidden)]
@@ -63,8 +64,20 @@ pub fn validate_svg_output_profile(
     let class = cfg!(feature = "diagram-class") && family == Some(DiagramFamilyId::CLASS);
     let state = cfg!(feature = "diagram-state") && family == Some(DiagramFamilyId::STATE);
     let er = cfg!(feature = "diagram-er") && family == Some(DiagramFamilyId::ER);
+    let kanban = cfg!(feature = "diagram-kanban") && family == Some(DiagramFamilyId::KANBAN);
+    let packet = cfg!(feature = "diagram-packet") && family == Some(DiagramFamilyId::PACKET);
+    let quadrant =
+        cfg!(feature = "diagram-quadrant-chart") && family == Some(DiagramFamilyId::QUADRANT_CHART);
+    let xy = cfg!(feature = "diagram-xychart") && family == Some(DiagramFamilyId::XY_CHART);
     if cfg!(feature = "native-compact")
-        && (sequence || flowchart || (graph_layout && (class || state)) || er)
+        && (sequence
+            || flowchart
+            || (graph_layout && (class || state))
+            || er
+            || kanban
+            || packet
+            || quadrant
+            || xy)
     {
         Ok(())
     } else {
@@ -72,11 +85,55 @@ pub fn validate_svg_output_profile(
     }
 }
 
+/// Auto requires a preparation that both producers can consume. Compact math currently retains
+/// vector-only label artifacts, so math-bearing diagrams use the ordinary parity preparation.
+#[doc(hidden)]
+pub fn validate_auto_svg_output_profile(
+    parsed: &PresentationDiagram,
+    pipeline: Option<&SvgPipeline>,
+) -> Result<()> {
+    validate_svg_output_profile(
+        SvgOutputProfile::NativeCompact,
+        parsed.family_id(),
+        pipeline,
+    )?;
+    if capability::parsed_render_requires_math(parsed) {
+        return Err(Error::UnsupportedSvgOutputProfile {
+            profile: SvgOutputProfile::NativeCompact,
+            reason: "automatic producer selection requires shared math preparation",
+        });
+    }
+    Ok(())
+}
+
+/// Resolves the effective graph loader using the same family admission as preparation.
+#[doc(hidden)]
+pub fn resolve_layout_backend(
+    family: DiagramFamilyId,
+    diagram_type: &str,
+    config: &merman_model::presentation::PresentationConfig,
+) -> Result<GraphLayoutBackend> {
+    crate::layout_backend::resolve(family, diagram_type, config)
+}
+
+/// Whether the family accepts the Shoal loader when it is available.
+#[doc(hidden)]
+pub fn supports_shoal_layout(family: DiagramFamilyId, diagram_type: &str) -> bool {
+    crate::layout_backend::supports_shoal(family, diagram_type)
+}
+
 pub(crate) fn compact_family_unavailable() -> Error {
     Error::UnsupportedSvgOutputProfile {
         profile: SvgOutputProfile::NativeCompact,
         reason: "a compact renderer is not enabled for this diagram family",
     }
+}
+
+#[cfg(feature = "diagram-packet")]
+fn native_canvas_padding(session: &RenderSession) -> f64 {
+    session
+        .native_theme()
+        .map_or(0.0, |theme| theme.resolved().canvas().padding_px)
 }
 
 /// Borrowed paint vocabulary for terminal exporters of admitted compact scenes.
@@ -263,6 +320,7 @@ struct FamilyRenderContext {
     layout_backend: GraphLayoutBackend,
     family_id: DiagramFamilyId,
     session: RenderSession,
+    projected_metadata: Option<Box<PresentationMetadata>>,
     native_metadata: Option<Box<PresentationMetadata>>,
     fit_width: Option<f64>,
 }
@@ -323,13 +381,16 @@ impl FamilyRenderContext {
             layout_backend,
             family_id,
             session,
+            projected_metadata: None,
             native_metadata: None,
             fit_width: None,
         }
     }
 
     fn render_metadata<'a>(&'a self, parsed: &'a PresentationMetadata) -> &'a PresentationMetadata {
-        self.native_metadata.as_deref().unwrap_or(parsed)
+        self.native_metadata
+            .as_deref()
+            .unwrap_or_else(|| self.projected_metadata.as_deref().unwrap_or(parsed))
     }
 
     const fn family_id(&self) -> DiagramFamilyId {
@@ -1954,6 +2015,11 @@ impl<T> FamilyRenderCompletion<T> {
 }
 
 impl RenderedFamilySvg {
+    /// Identifies the producer that successfully emitted the SVG draft.
+    pub const fn output_profile(&self) -> SvgOutputProfile {
+        self.output_profile
+    }
+
     pub fn svg(&self) -> &str {
         &self.svg
     }
@@ -1984,7 +2050,9 @@ impl RenderedFamilySvg {
     pub fn apply_pipeline(mut self, pipeline: &SvgPipeline) -> Result<Self> {
         self.session.checkpoint(OperationPhase::Postprocess)?;
         pipeline.validate_output_profile(self.output_profile, Some(self.family_id()))?;
-        if self.output_profile == SvgOutputProfile::NativeCompact {
+        if self.output_profile == SvgOutputProfile::NativeCompact
+            && !pipeline.has_custom_postprocessors(Some(self.family_id()))
+        {
             return Ok(self);
         }
         let output_metadata = self.output_metadata()?;
@@ -2070,7 +2138,13 @@ impl RenderedFamilySvg {
         );
         if self.output_profile == SvgOutputProfile::NativeCompact {
             if let Some(pipeline) = pipeline {
-                pipeline.validate_output_profile(self.output_profile, Some(self.family_id))?;
+                let family = Some(self.family_id());
+                pipeline.validate_output_profile(self.output_profile, family)?;
+                if pipeline.has_custom_postprocessors(family) {
+                    return self
+                        .apply_pipeline(pipeline)?
+                        .finalize_exact_standalone(pipeline, false);
+                }
             }
             return self.finalize_exact_standalone(&SvgPipeline::parity(), false);
         }
@@ -2284,6 +2358,16 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
                         crate::LayoutAdaptationObservation::fit_width(requested_width, actual_width)
                     })
             }
+            #[cfg(feature = "diagram-packet")]
+            BuiltinFamilyArtifact::Packet(artifact) => {
+                self.context.fit_width.map(|requested_width| {
+                    crate::LayoutAdaptationObservation::fit_width(
+                        requested_width,
+                        artifact.pair().layout().width
+                            + 2.0 * native_canvas_padding(self.context.session()),
+                    )
+                })
+            }
             _ => self.graph_placement().and_then(|layout| layout.adaptation),
         }
     }
@@ -2313,7 +2397,10 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
     }
 
     pub fn metadata(&self) -> &PresentationMetadata {
-        self.metadata
+        self.context
+            .projected_metadata
+            .as_deref()
+            .unwrap_or(self.metadata)
     }
 
     fn paint_metadata(&self) -> &PresentationMetadata {
@@ -2613,6 +2700,27 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
         default_generation: crate::svg::SvgGeneration,
         output_profile: SvgOutputProfile,
     ) -> Result<RenderedFamilySvg> {
+        self.render_svg_for_target_with_fallback(
+            options,
+            debug,
+            pipeline,
+            default_generation,
+            output_profile,
+            false,
+        )
+    }
+
+    /// Attempts compact SVG and optionally falls back on the same prepared family and session.
+    #[doc(hidden)]
+    pub fn render_svg_for_target_with_fallback(
+        self,
+        options: &SvgRenderOptions,
+        debug: &SvgDebugOptions,
+        pipeline: Option<&SvgPipeline>,
+        default_generation: crate::svg::SvgGeneration,
+        mut output_profile: SvgOutputProfile,
+        allow_fallback: bool,
+    ) -> Result<RenderedFamilySvg> {
         #[cfg(feature = "benchmark-stages")]
         let _stage =
             merman_model::benchmark_stages::enter(merman_model::benchmark_stages::Stage::SvgEmit);
@@ -2642,12 +2750,35 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
                 message,
             });
         }
-        let (svg, output_mutated, _viewport_width) =
-            render_family_artifact_svg(&self, options, render_debug, generation, output_profile)?;
+        let draft =
+            render_family_artifact_svg(&self, options, render_debug, generation, output_profile);
+        let (svg, output_mutated, viewport_width) = match draft {
+            Err(Error::UnsupportedSvgOutputProfile { .. })
+                if allow_fallback && output_profile == SvgOutputProfile::NativeCompact =>
+            {
+                self.context.session().checkpoint(OperationPhase::Emit)?;
+                output_profile = SvgOutputProfile::MermaidV12Parity;
+                render_family_artifact_svg(
+                    &self,
+                    options,
+                    render_debug,
+                    generation,
+                    output_profile,
+                )?
+            }
+            result => result?,
+        };
         admit_rendered_svg_output(self.context.session(), &svg)?;
         let layout_adaptation = self.layout_adaptation();
-        #[cfg(feature = "layout-shoal-flat")]
-        let layout_adaptation = match (self.family_id(), layout_adaptation, _viewport_width) {
+        let layout_adaptation = match (self.family_id(), layout_adaptation, viewport_width) {
+            #[cfg(any(feature = "diagram-kanban", feature = "diagram-packet"))]
+            (DiagramFamilyId::KANBAN | DiagramFamilyId::PACKET, Some(observation), Some(width)) => {
+                Some(crate::LayoutAdaptationObservation::fit_width(
+                    observation.requested_width(),
+                    width,
+                ))
+            }
+            #[cfg(feature = "layout-shoal-flat")]
             (
                 DiagramFamilyId::CLASS
                 | DiagramFamilyId::ER
@@ -2688,7 +2819,7 @@ impl<'parsed> FamilyRenderArtifact<'parsed> {
             native_math_fallback_count: 0,
             family_id,
             output_mutated,
-            metadata: self.metadata.clone(),
+            metadata: self.metadata().clone(),
             required_capabilities: self.required_capabilities,
             session: self.context.session,
         })
@@ -2796,6 +2927,17 @@ pub fn prepare<'parsed>(
     prepare_for(parsed, options, session, FamilyPreparation::Render)
 }
 
+/// Prepares a rendering with operation-local defaults while borrowing the original semantic model.
+#[doc(hidden)]
+pub fn prepare_with_config<'parsed>(
+    parsed: &'parsed PresentationDiagram,
+    options: &LayoutOptions,
+    session: RenderSession,
+    config: Option<merman_model::presentation::PresentationConfig>,
+) -> Result<FamilyRenderArtifact<'parsed>> {
+    prepare_for_with_config(parsed, options, session, FamilyPreparation::Render, config)
+}
+
 /// Prepared geometry and its semantic projection. It cannot be used to emit SVG.
 #[doc(hidden)]
 pub struct FamilyLayoutArtifact<'parsed>(FamilyRenderArtifact<'parsed>);
@@ -2845,7 +2987,24 @@ fn prepare_for<'parsed>(
     session: RenderSession,
     preparation: FamilyPreparation,
 ) -> Result<FamilyRenderArtifact<'parsed>> {
-    let (plan, adaptation) = capability::plan_render_request(parsed, Some(options), &session)?;
+    prepare_for_with_config(parsed, options, session, preparation, None)
+}
+
+fn prepare_for_with_config<'parsed>(
+    parsed: &'parsed PresentationDiagram,
+    options: &LayoutOptions,
+    session: RenderSession,
+    preparation: FamilyPreparation,
+    config: Option<merman_model::presentation::PresentationConfig>,
+) -> Result<FamilyRenderArtifact<'parsed>> {
+    let (plan, adaptation) = capability::plan_render_request_with_config(
+        parsed,
+        Some(options),
+        &session,
+        config
+            .as_ref()
+            .unwrap_or(&parsed.metadata().effective_config),
+    )?;
     plan.ensure_available()?;
     let resolved;
     let options = if adaptation == options.adaptation {
@@ -2861,6 +3020,12 @@ fn prepare_for<'parsed>(
     let _stage =
         merman_model::benchmark_stages::enter(merman_model::benchmark_stages::Stage::LayoutPrepare);
     let mut context = FamilyRenderContext::resolve(session, expected_family, plan.backend());
+    context.projected_metadata = config.map(|effective_config| {
+        Box::new(PresentationMetadata {
+            effective_config,
+            ..parsed.metadata().clone()
+        })
+    });
     context.fit_width =
         (adaptation == crate::LayoutAdaptation::FitWidth).then_some(options.container_width);
     #[cfg(feature = "layout-shoal-flat")]
@@ -2878,7 +3043,7 @@ fn prepare_for<'parsed>(
         context.session.use_shoal_text_widths();
     }
     if let Some(theme) = context.session().native_theme() {
-        let metadata = parsed.metadata();
+        let metadata = context.render_metadata(parsed.metadata());
         let control = context.session().work_meter().control();
         if let Some(effective_config) =
             theme.render_config_for(&metadata.effective_config, expected_family, control)?

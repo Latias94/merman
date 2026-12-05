@@ -386,6 +386,7 @@ struct SvgPostprocessorEntry {
     preserves_prepared_math: bool,
     preserves_palette_slots: bool,
     publication: bool,
+    supports_compact: bool,
 }
 
 impl SvgPostprocessorEntry {
@@ -396,6 +397,7 @@ impl SvgPostprocessorEntry {
             preserves_prepared_math: false,
             preserves_palette_slots: false,
             publication: false,
+            supports_compact: false,
         }
     }
 
@@ -513,7 +515,10 @@ impl SvgPipeline {
                 && self.native_math_fallback == NativeMathFallbackPolicy::Strict)
                 || self.inline_contract.is_some()
                 || self.isolate_ids
-                || self.has_custom_postprocessors(family))
+                || self.postprocessors.iter().any(|entry| {
+                    entry.applies_to(family)
+                        && (!entry.supports_compact || self.preset != SvgPipelinePreset::Parity)
+                }))
         {
             return Err(Error::UnsupportedSvgOutputProfile {
                 profile,
@@ -777,19 +782,15 @@ impl SvgPipeline {
         });
     }
 
-    /// Registers a renderer-owned pass whose implementation is proven not to alter prepared-math
-    /// occurrence markers, native projection bytes, or palette participants. This is intentionally
-    /// crate-private: opaque host postprocessors use the public registration methods above.
-    pub(crate) fn push_postprocessor_preserving_prepared_math<P>(&mut self, postprocessor: P)
-    where
-        P: SvgPostprocessor + 'static,
-    {
+    /// Registers the built-in root paint pass for either standalone producer.
+    fn push_root_background(&mut self, postprocessor: RootBackgroundPostprocessor) {
         self.postprocessors.push(SvgPostprocessorEntry {
             processor: Arc::new(postprocessor),
             families: None,
             preserves_prepared_math: true,
             preserves_palette_slots: true,
             publication: false,
+            supports_compact: true,
         });
     }
 
@@ -807,6 +808,7 @@ impl SvgPipeline {
             preserves_prepared_math: true,
             preserves_palette_slots: true,
             publication: false,
+            supports_compact: false,
         });
     }
 
@@ -820,6 +822,7 @@ impl SvgPipeline {
             preserves_prepared_math: false,
             preserves_palette_slots: true,
             publication: false,
+            supports_compact: false,
         });
     }
 
@@ -1405,7 +1408,7 @@ impl SvgPipeline {
 }
 
 #[cfg(all(feature = "native-compact", debug_assertions))]
-pub(super) fn validate_native_compact_svg(svg: &str, session: &RenderSession) -> Result<()> {
+pub(crate) fn validate_native_compact_svg(svg: &str, session: &RenderSession) -> Result<()> {
     SvgPostprocessExecution::new(session)
         .validation()
         .validate_xml(svg)

@@ -31,6 +31,7 @@ const COMPLETE_SNAPSHOT: WorkspaceSnapshot = {
   themePresetId: "future-theme",
   themeDocumentJson: null,
   svgPipeline: "readable",
+  svgProfile: "auto",
   textMeasurementMode: "headless",
 };
 
@@ -38,7 +39,17 @@ test("round-trips one complete workspace snapshot through the s2 envelope", () =
   const hash = encodeShareHash(COMPLETE_SNAPSHOT);
   assert.match(hash, /^#s2:[A-Za-z0-9_-]+$/u);
   assert.deepEqual(decodeShareHash(hash), COMPLETE_SNAPSHOT);
+  assert.equal(decodeS2Payload(hash).svgProfile, "auto");
   assert.equal(Object.hasOwn(decodeS2Payload(hash), "renderViewportMode"), false);
+});
+
+test("historical fragments default to Parity and omit it when re-shared", () => {
+  const legacy = encodedPayload({ code: "flowchart TD\nA", theme: "default" });
+  const compressed = s2Payload({});
+  for (const hash of [legacy, ...[2, 3, 4, 5].map((version) => compressed.replace("#s2:", `#s${version}:`))]) {
+    assert.equal(decodeShareHash(hash, COMPLETE_SNAPSHOT)?.svgProfile, "parity");
+  }
+  assert.equal(Object.hasOwn(decodeS2Payload(encodeShareHash(DEFAULT_WORKSPACE_SNAPSHOT)), "svgProfile"), false);
 });
 
 const CUSTOM_THEME_DOCUMENT = JSON.stringify({ schema_version: 2, extends: "studio", seed: { accent: "#FF66AA" } });
@@ -330,6 +341,7 @@ test("rejects an invalid required or present optional field as one payload", () 
     { ...valid, theme: "future-mermaid-theme" },
     { ...valid, config: false },
     { ...valid, svgPipeline: "future-pipeline" },
+    { ...valid, svgProfile: "compact" },
     { ...valid, textMeasurementMode: "approximate" },
     { ...valid, diagramFont: "comic-sans" },
     { ...valid, renderViewportMode: "fluid" },
@@ -509,6 +521,7 @@ function legacySnapshotHash(snapshot: WorkspaceSnapshot): string {
     config: snapshot.mermaidConfig,
     themePresetId: snapshot.themePresetId,
     svgPipeline: snapshot.svgPipeline,
+    svgProfile: snapshot.svgProfile,
     textMeasurementMode: snapshot.textMeasurementMode,
     diagramFont: snapshot.diagramFont,
   });

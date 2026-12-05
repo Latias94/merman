@@ -2,13 +2,19 @@
 
 use merman_model::families::packet::PacketDiagramModel;
 
+#[cfg(feature = "native-compact")]
+mod compact;
 mod config;
 mod layout;
 mod model;
 mod style;
 mod svg;
 
-pub use layout::{layout_packet_diagram_typed, layout_packet_diagram_typed_controlled};
+#[cfg(feature = "native-compact")]
+pub use compact::with_packet_compact_scene;
+pub use layout::{
+    layout_packet_diagram_typed, layout_packet_diagram_typed_controlled, prepare_packet_diagram,
+};
 pub use model::{PacketBlockLayout, PacketDiagramLayout, PacketWordLayout};
 pub use style::PacketStyle;
 pub use svg::render_packet_svg;

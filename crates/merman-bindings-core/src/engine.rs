@@ -12,7 +12,7 @@ use semantic_analysis::{SemanticOperationConfig, SemanticOperationEngine};
 use crate::artifact_contract::{ValidatedArtifactContract, default_artifact_contract};
 use crate::operation::{AdmittedArtifactOperation, BindingOperationOutput};
 #[cfg(feature = "svg-slim")]
-use crate::render::svg_options::{SvgOverrides, ValidatedSvgOverrides};
+use crate::svg_options::{SvgOutputProfileSelection, SvgOverrides, ValidatedSvgOverrides};
 use crate::{
     BindingEngineServices, BindingError, BindingRuntimePolicy, RuntimePolicyExposure, common,
 };
@@ -244,6 +244,16 @@ impl BindingEngine {
         })
     }
 
+    /// Uses classic, plain-label defaults for source-based Compact SVG in a Web session.
+    #[cfg(feature = "native-compact")]
+    #[doc(hidden)]
+    pub fn with_web_session_compact_defaults(mut self) -> Self {
+        self.render_config.web_compact_defaults = true;
+        self.render.take();
+        self.wrapped_overlay_render.take();
+        self
+    }
+
     #[cfg(feature = "svg-slim")]
     pub(crate) fn session_render_config(
         &self,
@@ -257,7 +267,19 @@ impl BindingEngine {
         let (_, runtime_policy) = common::selected_runtime_policy(&options)?;
         let configs =
             BindingOperationConfigs::compile(&options, runtime_policy, &self.artifact_contract)?;
-        Ok(configs.render)
+        Ok(self.inherit_session_render_defaults(configs.render))
+    }
+
+    #[cfg(feature = "svg-slim")]
+    fn inherit_session_render_defaults(
+        &self,
+        #[allow(unused_mut)] mut config: crate::render::RenderOperationConfig,
+    ) -> crate::render::RenderOperationConfig {
+        #[cfg(feature = "native-compact")]
+        {
+            config.web_compact_defaults = self.render_config.web_compact_defaults;
+        }
+        config
     }
 
     #[cfg(feature = "svg-slim")]
@@ -308,8 +330,7 @@ impl BindingEngine {
                     &self.artifact_contract,
                 )?;
                 Ok(Box::new(
-                    configs
-                        .render
+                    self.inherit_session_render_defaults(configs.render)
                         .materialize(&self.services, &self.artifact_contract),
                 ))
             })
@@ -380,30 +401,28 @@ impl BindingEngine {
     pub(crate) fn prepare_direct_svg_request(
         &self,
         request: crate::DirectSvgRequest<'_>,
+        profile: Option<SvgOutputProfileSelection>,
     ) -> Result<PreparedRequestOverlay, BindingError> {
-        request.validate_options_budget()?;
+        request.validate_options_budget(profile)?;
         if request.layout.is_some() {
             common::require_option_group(
                 &self.artifact_contract,
                 crate::BindingOptionGroupKey::Layout,
             )?;
         }
-        if request.diagram_id.is_some() || request.output_profile.is_some() {
+        if request.diagram_id.is_some() || profile.is_some() {
             common::require_option_group(
                 &self.artifact_contract,
                 crate::BindingOptionGroupKey::Svg,
             )?;
         }
-        if request.diagram_id.is_none()
-            && request.layout.is_none()
-            && request.output_profile.is_none()
-        {
+        if request.diagram_id.is_none() && request.layout.is_none() && profile.is_none() {
             return self.prepare_unchanged_request();
         }
         self.prepare_svg_overrides(SvgOverrides {
             diagram_id: request.diagram_id.map(|id| Some(id.to_owned())),
             layout: request.layout.map(Some),
-            profile: request.output_profile,
+            profile,
         })
     }
 

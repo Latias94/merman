@@ -5,7 +5,7 @@ import { isMermaidThemeSelection } from "./mermaid-theme-name.ts";
 import { isDiagramFont } from "./diagram-font.ts";
 import { exceedsUtf8ByteBudget, utf8ByteLength } from "./utf8.ts";
 import type { ThemeDocumentLabel, WorkspaceSnapshot } from "./workspace-snapshot.ts";
-import { isMermanSvgPipeline } from "../runtime/merman-core.ts";
+import { isMermanSvgPipeline, isMermanSvgProfile } from "../runtime/merman-core.ts";
 import { isThemeAppearancePreference } from "./theme-appearance.ts";
 import { THEME_DOCUMENT_BYTE_LIMIT } from "../themes/v2.ts";
 
@@ -52,6 +52,7 @@ export const WORKSPACE_V2_DEFAULTS: Readonly<WorkspaceSnapshot> = Object.freeze(
   themePresetId: null,
   themeDocumentJson: null,
   svgPipeline: "parity",
+  svgProfile: "parity",
   textMeasurementMode: "browser",
   diagramFont: "trebuchet",
 });
@@ -68,6 +69,7 @@ export const WORKSPACE_V3_DEFAULTS: Readonly<WorkspaceSnapshot> = Object.freeze(
   themePresetId: null,
   themeDocumentJson: null,
   svgPipeline: "parity",
+  svgProfile: "parity",
   textMeasurementMode: "browser",
   diagramFont: "trebuchet",
 });
@@ -84,6 +86,7 @@ export const WORKSPACE_V4_DEFAULTS: Readonly<WorkspaceSnapshot> = Object.freeze(
   themePresetId: null,
   themeDocumentJson: null,
   svgPipeline: "parity",
+  svgProfile: "parity",
   textMeasurementMode: "browser",
   diagramFont: "inherit",
 });
@@ -100,6 +103,7 @@ const WORKSPACE_V2_KEYS = new Set([
   "config",
   "themePresetId",
   "svgPipeline",
+  "svgProfile",
   "textMeasurementMode",
   "diagramFont",
 ]);
@@ -215,6 +219,9 @@ function encodeWorkspacePayload(
   }
   if (data.svgPipeline !== defaults.svgPipeline) {
     payload.svgPipeline = data.svgPipeline;
+  }
+  if (data.svgProfile !== defaults.svgProfile) {
+    payload.svgProfile = data.svgProfile;
   }
   if (data.textMeasurementMode !== defaults.textMeasurementMode) {
     payload.textMeasurementMode = data.textMeasurementMode;
@@ -369,11 +376,7 @@ function decodeLegacyWorkspaceHash(
       return null;
     }
 
-    const renderOptions = ["themePresetId", "svgPipeline"].some((key) =>
-      Object.hasOwn(value, key)
-    )
-      ? decodeCurrentRenderOptions(value, defaults)
-      : selectDefaultRenderOptions(defaults);
+    const renderOptions = decodeCurrentRenderOptions(value, defaults);
     if (!renderOptions) return null;
 
     return {
@@ -451,7 +454,7 @@ function decodeBase64Url(value: string): Uint8Array {
 function decodeCurrentRenderOptions(
   value: Record<string, unknown>,
   defaults: Readonly<WorkspaceSnapshot>
-): Pick<WorkspaceSnapshot, "themePresetId" | "svgPipeline"> | null {
+): Pick<WorkspaceSnapshot, "themePresetId" | "svgPipeline" | "svgProfile"> | null {
   const themePresetId = optionalNullableString(
     value,
     "themePresetId",
@@ -464,21 +467,14 @@ function decodeCurrentRenderOptions(
     defaults.svgPipeline,
     isMermanSvgPipeline
   );
-  if (themePresetId === undefined || svgPipeline === null) {
+  const svgProfile = optionalEnum(value, "svgProfile", "parity", isMermanSvgProfile);
+  if (themePresetId === undefined || svgPipeline === null || svgProfile === null) {
     return null;
   }
   return {
     themePresetId,
     svgPipeline,
-  };
-}
-
-function selectDefaultRenderOptions(
-  defaults: Readonly<WorkspaceSnapshot>
-): Pick<WorkspaceSnapshot, "themePresetId" | "svgPipeline"> {
-  return {
-    themePresetId: defaults.themePresetId,
-    svgPipeline: defaults.svgPipeline,
+    svgProfile,
   };
 }
 
@@ -517,6 +513,7 @@ function isValidShareSnapshot(value: WorkspaceSnapshot): boolean {
     (value.themeDocumentLabel == null || (isThemeDocumentLabel(value.themeDocumentLabel, true) && value.themeDocumentJson !== null)) &&
     (value.themeDocumentJson === null || value.themePresetId === null) &&
     isMermanSvgPipeline(value.svgPipeline) &&
+    isMermanSvgProfile(value.svgProfile) &&
     isTextMeasurementMode(value.textMeasurementMode) &&
     isDiagramFontValue(value.diagramFont)
   );

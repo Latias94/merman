@@ -10,8 +10,8 @@ This guide covers `0.12.0`. Match source, generated bindings, and dependencies t
 
 ## Source Feature Migration
 
-The current checkout keeps empty default features and adds positive `diagram-*` selectors.
-Select `all-diagrams` to retain every built-in parser, or select only the families your host accepts:
+Select `all-diagrams` for every built-in parser, or use `diagram-*` selectors for the families
+your host accepts.
 
 ```toml
 merman-core = { path = "../merman/crates/merman-core", default-features = false, features = ["diagram-gantt"] }
@@ -23,6 +23,15 @@ identity catalog still recognizes disabled families, whose strict parse returns
 `diagram_family_capabilities()` retains complete identities with actual implementation flags.
 See the [feature guide](https://github.com/Latias94/merman/blob/main/docs/FEATURES.md#select-diagram-families) for custom registries,
 suppression, and Cargo feature-unification rules.
+
+### Lean Flowchart and Sequence
+
+Disable default features and select `lean-flowchart` or `lean-sequence` for plain labels and
+canonical models. Add `lean-presentation` to use `MermaidEngine` and obtain typed render models.
+Enable `rich-html` for rich labels, `links` for diagram interactions and URL handling,
+`css-styles` for authored styles, or `source-config` for directives, frontmatter and inline
+configuration. Unsupported source constructs return `Error::UnsupportedCapability` with a
+`SourceCapability` value. Direct frontmatter YAML parsing helpers require `source-config`.
 
 ### Semantic Editor Capture
 
@@ -103,10 +112,10 @@ fn main() -> Result<(), merman_core::Error> {
 - Deterministic runtime policy using shared civil and offset time contracts that preserve Mermaid's wide year domain.
 - Runtime-agnostic async APIs plus synchronous helpers.
 
-`merman-core` has no default Cargo features. Select `all-diagrams` or the required `diagram-*`
-families to compile built-in parsers and typed models. Configuration, sanitization, detection, and
-complete identity facts remain available without a family; optional `system-*` features make
-explicit host runtime adapters available.
+Default features retain the full Mermaid input capabilities. Select `all-diagrams` or the required
+`diagram-*` families to compile built-in parsers and typed models. These selectors also enable the
+full input capabilities. Configuration, sanitization, detection, and complete identity facts
+remain available without a family. Optional `system-*` features provide host runtime adapters.
 
 `presentation` enables the full `MermaidEngine`, theme evaluation, and paired render context.
 `compat-json` implies `presentation` because Mermaid's JSON includes presentation-derived fields.

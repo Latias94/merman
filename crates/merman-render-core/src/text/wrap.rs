@@ -504,7 +504,7 @@ pub fn wrap_label_like_mermaid_lines(
     }
 }
 
-#[cfg(feature = "svg-output")]
+#[cfg(feature = "resources")]
 #[doc(hidden)]
 pub fn wrap_label_like_mermaid_lines_with_checkpoint(
     label: &str,

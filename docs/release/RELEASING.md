@@ -143,10 +143,13 @@ before recovery. [npm Trusted Publisher expiry](https://docs.npmjs.com/trusted-p
    requirements are compatible except for the packages listed under
    `workspace.metadata.merman-release.exact-version-packages`.
 
-3. Refresh versioned CLI assets, the Playground catalog, legal material, and committed Rustdoc
-   fragments. When the lock changes, refresh its recorded SHA-256 in current native-memory
-   contracts under `docs/performance/contracts/` and update governed workspace dependency paths
-   in `docs/security/RUSTSEC_EXCEPTIONS.json`. Preserve measurement history and advisory policy.
+3. Refresh versioned CLI assets, the Playground catalog, legal material, committed Rustdoc
+   fragments, and the [scenario tiers](../integrations/SCENARIO_TIERS.md) receipt (full run without
+   skip flags using a dedicated external `CARGO_TARGET_DIR`, `CARGO_INCREMENTAL=0`,
+   `wasm32-unknown-unknown`, `wasm-bindgen`, `wasm-opt`, gzip, Brotli, and Node). When the lock
+   changes, refresh its recorded SHA-256 in current native-memory contracts under
+   `docs/performance/contracts/` and update governed workspace dependency paths in
+   `docs/security/RUSTSEC_EXCEPTIONS.json`. Preserve measurement history and advisory policy.
 
    ```sh
    python3 scripts/generate_cli_assets.py --write
@@ -159,6 +162,9 @@ before recovery. [npm Trusted Publisher expiry](https://docs.npmjs.com/trusted-p
    python3 scripts/verify_crate_package_legal_materials.py
    cargo run --locked -p merman-cli -- rustdoc build --config crates/merman/merman-rustdoc.toml
    cargo run --locked -p merman-cli -- rustdoc check --config crates/merman/merman-rustdoc.toml --quiet
+   python3 scripts/measure_scenario_tiers.py --measure \
+     --output-json docs/performance/scenario-tiers-latest.json \
+     --output-md docs/integrations/SCENARIO_TIERS.md
    python3 tools/bench/test_perf_contracts.py
    python3 scripts/verify_rustsec_exceptions.py
    ```
@@ -241,8 +247,16 @@ the original `--sha256` and `--source-sha`, and `--publication-repository Latias
 ## Release Preflight
 
 Run from the reviewed workflow revision with the full lowercase source SHA. Finish documentation
-and projections first. Record the version, commit, tree, run/attempt, and evidence artifact.
-Any source edit after qualification requires fresh evidence.
+and projections first, and verify the frozen [scenario tiers](../integrations/SCENARIO_TIERS.md)
+receipt (`scope=release` repeats this check and attaches the verified reference; `scope=bindings`
+does not require a tier refresh). Record the version, commit, tree, run/attempt, and evidence
+artifact. Any source edit after qualification requires fresh evidence.
+
+```sh
+python3 scripts/measure_scenario_tiers.py --check \
+  --json docs/performance/scenario-tiers-latest.json \
+  --md docs/integrations/SCENARIO_TIERS.md --check-closures --require-complete
+```
 
 ```sh
 SOURCE_SHA="$(git rev-parse HEAD)"

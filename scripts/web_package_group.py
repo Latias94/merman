@@ -424,6 +424,17 @@ def all_package_paths(root: Path, descriptor: dict[str, Any]) -> list[tuple[dict
     return [(entry, root / "platforms" / "web" / descriptor_package_path(entry)) for entry in descriptor["packages"]]
 
 
+def expected_package_exports(package_id: str) -> dict[str, Any]:
+    entrypoint = f"./dist/package-entries/{package_id}"
+    exports = {
+        ".": {"types": entrypoint + ".d.ts", "import": entrypoint + ".js"},
+        "./wasm": "./artifacts/wasm/merman_wasm_bg.wasm",
+    }
+    if package_id == "full":
+        exports["./slim"] = {"types": "./dist/slim.d.ts", "import": "./dist/slim.js"}
+    return exports
+
+
 def validate_package_manifest(entry: dict[str, Any], path: Path, *, expected_version: str | None) -> dict[str, Any]:
     manifest_path = path / "package.json"
     manifest = load_json(manifest_path)
@@ -444,13 +455,8 @@ def validate_package_manifest(entry: dict[str, Any], path: Path, *, expected_ver
 
     validate_package_file_surface(manifest, owner)
 
-    exports = manifest.get("exports")
-    if not isinstance(exports, dict) or set(exports) != {".", "./wasm"}:
-        raise PackageGroupError(f"{owner}: public API must export exactly '.' and './wasm'")
-    if exports["./wasm"] != "./artifacts/wasm/merman_wasm_bg.wasm":
-        raise PackageGroupError(f"{owner}: WASM asset must be the owned package artifact")
-    if any("pkg/" in str(target) for target in exports.values()):
-        raise PackageGroupError(f"{owner}: exports must not expose legacy pkg artifacts")
+    if manifest.get("exports") != expected_package_exports(entry["id"]):
+        raise PackageGroupError(f"{owner}: exports must expose exactly the owned package entrypoints")
     return manifest
 
 
@@ -754,15 +760,13 @@ def verify_tarball_entrypoints(
         raise PackageGroupError(f"{tarball_name}: main must point to {expected_main}")
     if package_manifest.get("types") != expected_types:
         raise PackageGroupError(f"{tarball_name}: types must point to {expected_types}")
-    expected_exports = {
-        ".": {"import": expected_main, "types": expected_types},
-        "./wasm": "./artifacts/wasm/merman_wasm_bg.wasm",
-    }
+    expected_exports = expected_package_exports(provenance["id"])
     if package_manifest.get("exports") != expected_exports:
-        raise PackageGroupError(f"{tarball_name}: exports must expose exactly the owned package entrypoint")
+        raise PackageGroupError(f"{tarball_name}: exports must expose exactly the owned package entrypoints")
     expected_members = {
-        "package/" + expected_main.removeprefix("./"),
-        "package/" + expected_types.removeprefix("./"),
+        "package/" + target.removeprefix("./")
+        for export in expected_exports.values()
+        for target in (export.values() if isinstance(export, dict) else [export])
     }
     missing = sorted(expected_members - member_names)
     if missing:

@@ -301,6 +301,7 @@ def valid_capabilities_payload(
             else {}
         ),
         "outlined_svg": "outlined-svg" in profile["cargo"]["features"],
+        "native_compact": "draw-list" in profile["cargo"]["features"],
         "native_fonts": {
             "default_policy_scope": "mermaid-svg-input",
             "default_measurement": "deterministic",
@@ -1372,7 +1373,10 @@ class RuntimeContractTests(unittest.TestCase):
                 capability_ids=set(profile["expected"]["capabilities"]),
                 cargo_features=set(profile["cargo"]["features"]),
             ),
-            {field: payload[field] for field in ("capabilities", "outputs", "native_fonts", "outlined_svg")},
+            {
+                field: payload[field]
+                for field in ("capabilities", "outputs", "native_fonts", "outlined_svg", "native_compact")
+            },
         )
 
     def test_release_requires_outlined_svg_capability_flag(self) -> None:
