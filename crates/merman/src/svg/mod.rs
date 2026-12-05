@@ -55,7 +55,8 @@ pub use merman_render::{
 
 /// Reports whether the Shoal layout backend is enabled on this facade.
 pub const fn layout_shoal_available() -> bool {
-    cfg!(feature = "layout-shoal") && merman_render::layout_shoal_available()
+    cfg!(any(feature = "layout-shoal", feature = "layout-shoal-flat"))
+        && merman_render::layout_shoal_available()
 }
 
 /// Reports whether this facade includes Mermaid Grid for any compiled family.

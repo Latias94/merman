@@ -298,7 +298,7 @@ impl SvgEnvironment {
         for (capability, available) in [
             (
                 RenderCapability::LayoutShoal,
-                cfg!(feature = "layout-shoal"),
+                crate::svg::layout_shoal_available(),
             ),
             (
                 RenderCapability::LayoutGrid,
@@ -352,7 +352,7 @@ impl SvgEnvironment {
 
     /// Reuses bounded row storage across independent Shoal layered layouts, including width fitting.
     /// Keep this environment alive and clone it into each request that should reuse storage.
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(any(feature = "layout-shoal", feature = "layout-shoal-flat"))]
     pub fn with_shoal_scratch_reuse(mut self) -> Self {
         self.backend = self.backend.with_shoal_scratch_reuse();
         self
