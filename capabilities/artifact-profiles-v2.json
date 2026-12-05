@@ -1165,7 +1165,7 @@
         "manifest": "crates/merman-typst-plugin/Cargo.toml",
         "profile": "wasm-size",
         "default_features": false,
-        "features": ["all-diagrams", "analysis", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "svg"],
+        "features": ["all-diagrams", "analysis", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "native-compact", "svg"],
         "target": {
           "name": "merman_typst_plugin",
           "kinds": ["cdylib", "rlib"],

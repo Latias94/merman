@@ -23,6 +23,20 @@
 )
 
 #assert(not "theme" in default-options)
+#assert(not "profile" in default-options.svg)
+#assert.eq(default-options.svg.pipeline, "resvg-safe")
+#for profile in ("parity", "compact", "auto") {
+  let options = render-config(svg-profile: profile, layout: (backend: "shoal")).binding_options
+  assert.eq(options.svg.profile, profile)
+  assert.eq(options.layout.backend, "shoal")
+  assert.eq(options.version, 4)
+}
+#let compact = mermaid-profile(svg-profile: "compact", layout: (backend: "shoal", adaptation: "none"))
+#assert.eq(render-config(profile: compact).binding_options.svg.profile, "compact")
+#let override = render-config(profile: compact, svg-profile: "auto", layout: (backend: "dagre")).binding_options
+#assert.eq(override.svg.profile, "auto")
+#assert.eq(override.layout, (backend: "dagre", adaptation: "none"))
+#assert.eq(render-config(profile: (svg_profile: "parity")).binding_options.svg.profile, "parity")
 #assert.eq(render-config(theme: "studio").binding_options.theme, "studio")
 
 #let dark-profile = mermaid-profile(theme: "studio", appearance: "dark")

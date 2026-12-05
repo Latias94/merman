@@ -14,6 +14,17 @@ themes by default; custom Merman themes are optional.
 
 [Try the Playground][Playground] · [Quick start](#quick-start) · [Ecosystem](#ecosystem) · [Documentation][documentation index]
 
+## Choose your tier
+
+**Native vector UI.** Replay [DrawList v1] in GPUI, egui, iced, or Winc. The ultra-lean
+Flowchart recipe uses **34 runtime crates** on the measured target. Enable the Core 9 tier
+for eight more drawing families.
+
+**Terminal, static sites, and browser editors.** Choose ASCII for a TUI, `Renderer::fast()`
+for SVG with Compact and Parity fallback, or Slim WASM for lazy browser previews. The Slim
+Flowchart module measures **788.2 KiB Brotli**. Find the exact feature sets and measurements
+in the [scenario tier matrix](docs/integrations/SCENARIO_TIERS.md).
+
 <p align="center">
   <img src="https://raw.githubusercontent.com/Latias94/merman/main/docs/assets/readme/default-flowchart.svg" width="680" alt="Default Mermaid styling: Mermaid source passes through Merman to an SVG string">
 </p>

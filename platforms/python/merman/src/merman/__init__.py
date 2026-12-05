@@ -20,6 +20,7 @@ from ._runtime_catalog import (
 )
 
 from ._resource_options import (
+    BINDING_OPTIONS_SCHEMA_VERSION as _OPTIONS_VERSION,
     ResourceLimitId,
     ResourceOverrideId,
     ResourceOptions,
@@ -74,6 +75,38 @@ except ModuleNotFoundError as exc:
             "--example generate_python_package -- --package-dir platforms/python/merman`."
         ) from exc
     raise
+
+
+def svg_options_json(
+    *,
+    profile: _Optional[_Literal["parity", "compact", "auto"]] = None,
+    layout_backend: _Optional[_Literal[
+        "dagre", "elk", "cose-bilkent", "cytoscape", "shoal", "grid", "layered"
+    ]] = None,
+    base_options_json: _Optional[str] = None,
+) -> str:
+    """Build an Options JSON v4 request while retaining other base options."""
+    options = {} if base_options_json is None else _json.loads(base_options_json)
+    if not isinstance(options, dict):
+        raise ValueError("base_options_json must be a JSON object")
+    version = options.setdefault("version", _OPTIONS_VERSION)
+    if type(version) is not int or version != _OPTIONS_VERSION:
+        raise ValueError(f"base_options_json must use Options JSON v{_OPTIONS_VERSION}")
+    if profile is not None and profile not in ("parity", "compact", "auto"):
+        raise ValueError("unknown SVG profile")
+    if layout_backend is not None and layout_backend not in (
+        "dagre", "elk", "cose-bilkent", "cytoscape", "shoal", "grid", "layered"
+    ):
+        raise ValueError("unknown layout backend")
+    for group, key, value in (("svg", "profile", profile), ("layout", "backend", layout_backend)):
+        if value is None:
+            continue
+        if options.get(group) is None:
+            options[group] = {}
+        if not isinstance(options[group], dict):
+            raise ValueError(f"base_options_json {group} must be a JSON object")
+        options[group][key] = value
+    return _json.dumps(options, allow_nan=False)
 
 
 NativeMathFallbackPolicy = _Literal["strict", "source-text", "drop"]
@@ -158,6 +191,7 @@ __all__ = [
     "NativeMathFallbackObservation",
     "get_native_math_fallback",
     "get_runtime_catalog",
+    "svg_options_json",
     "TEXT_MEASUREMENT_PROTOCOL_VERSION",
     "TextMeasurementProtocolVersionMismatch",
     "TEXT_MEASUREMENT_OPERATIONS",

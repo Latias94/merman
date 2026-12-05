@@ -2,6 +2,10 @@
 
 These reports show how released renderers and identified local builds handle selected Mermaid inputs. Start with the coverage table, then find the operation that matches your use case. A warm Node call, a fresh CLI export and a native layout-work probe answer different questions. Each report names the builds, machine, sample unit and scope of the evidence.
 
+For current build recipes, see the [scenario tiers](../../integrations/SCENARIO_TIERS.md)
+and their [machine-readable receipt](../scenario-tiers-latest.json). Workspace releases refresh
+this reference without changing the dated reports below.
+
 | Measurement date | Report | Coverage |
 | --- | --- | --- |
 | 2026-12-05 | [Dual-lane architecture, Node-to-Node sweep, direct `PaintScene` export, and slim WASM footprint](../2026-12-05-dual-lane-and-node-comparison.md) | [Measurements](../2026-12-05-dual-lane-and-node-comparison.json) — Same-host Apple M4 Pro `Node v26.11.0` rotating comparison (`@mermanjs/node` Parity, Compact String, Compact `Buffer`, and `prepare()` achieving a 9/9 one-shot sweep over `pele@1.13.0` and `mermaid@13.0.0-alpha.3` async/`renderSync` with cold start and peak RSS), native Rust `workloads`/stages/memory (`live_delta_bytes == 0`), `DirectPaint` vs. `SealedSvg` PNG/JPEG/PDF/Outlined export (`1.5x–2.9x`), and `--profile wasm-size` slim WASM (`2.21 MiB` / `1.27 MiB` Brotli) + `@mermanjs/web/slim` JS (`3.17 KiB` gzip). |
