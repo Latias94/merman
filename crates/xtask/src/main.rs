@@ -46,6 +46,8 @@ enum XtaskError {
     ResourceContract(String),
     #[error("capability surface descriptor is invalid: {0}")]
     CapabilitySurface(String),
+    #[error("architecture contract violation:\n{0}")]
+    ArchitectureViolation(String),
     #[error("artifact profile descriptor is invalid: {0}")]
     ArtifactProfiles(String),
     #[error("feature matrix is invalid: {0}")]
@@ -161,6 +163,7 @@ fn print_help(topic: Option<&str>) {
     println!("  verify-editor-language-contract");
     println!("  verify-binding-contract (requires --features render-parity)");
     println!("  verify-capability-surface");
+    println!("  verify-architecture");
     println!("  verify-artifact-profiles");
     println!("  verify-feature-matrix");
     println!("  verify-typst-profile-constants");
@@ -306,6 +309,7 @@ fn main() -> Result<(), XtaskError> {
             render_parity_command!(cmd_name, cmd::verify_binding_contract(args.collect()))
         }
         "verify-capability-surface" => cmd::verify_capability_surface(args.collect()),
+        "verify-architecture" => cmd::architecture::verify_architecture(args.collect()),
         "verify-artifact-profiles" => {
             cmd::verify_artifact_profiles(args.collect()).map_err(XtaskError::ArtifactProfiles)
         }

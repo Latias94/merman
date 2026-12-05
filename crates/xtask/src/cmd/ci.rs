@@ -152,6 +152,9 @@ fn run_plan(root: &Path, base_ref: &str) -> Result<(), XtaskError> {
 }
 
 fn run_lint(root: &Path, packages: &[String]) -> Result<(), XtaskError> {
+    println!("==> [ci] Checking architecture contracts");
+    super::architecture::verify_architecture(Vec::new())?;
+
     println!("==> [ci] Checking formatting");
     run_format_checks(root, &cargo_bin(), &mut |_, command| run_step(command))?;
 

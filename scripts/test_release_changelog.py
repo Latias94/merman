@@ -23,7 +23,11 @@ class ReleaseChangelogTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         with (root / "Cargo.toml").open("rb") as manifest:
             workspace = tomllib.load(manifest)
-        verify.verify_repository(root, workspace["workspace"]["package"]["version"])
+        self.assertEqual(
+            verify.workspace_version(root),
+            workspace["workspace"]["package"]["version"],
+        )
+        verify.verify_repository(root, verify.workspace_version(root))
 
     def test_python_uses_pep440_projection(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -118,6 +122,93 @@ class ReleaseChangelogTests(unittest.TestCase):
                 verify.ReleaseChangelogError,
                 "invalid release date/status",
             ):
+                verify.verify_repository(root, "0.8.0-alpha.6")
+
+    def test_mermaid_code_fence_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write_projection(root)
+            (root / "CHANGELOG.md").write_text(
+                "# Changelog\n\n## [Unreleased]\n\n```mermaid\nflowchart TD\nA-->B\n```\n\n"
+                "## [0.8.0-alpha.6] - 2026-09-02\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(verify.ReleaseChangelogError, "```mermaid"):
+                verify.verify_repository(root, "0.8.0-alpha.6")
+
+    def test_broken_relative_link_and_anchor_are_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write_projection(root)
+            docs = root / "docs"
+            docs.mkdir()
+            (docs / "guide.md").write_text("# Guide\n\n## Real Section\n", encoding="utf-8")
+
+            (root / "CHANGELOG.md").write_text(
+                "# Changelog\n\n## [Unreleased]\n\n- See [missing](docs/missing.md).\n\n"
+                "## [0.8.0-alpha.6] - 2026-09-02\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(verify.ReleaseChangelogError, "broken relative link"):
+                verify.verify_repository(root, "0.8.0-alpha.6")
+
+            (root / "CHANGELOG.md").write_text(
+                "# Changelog\n\n## [Unreleased]\n\n- See [bad anchor](docs/guide.md#nope).\n\n"
+                "## [0.8.0-alpha.6] - 2026-09-02\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(verify.ReleaseChangelogError, "broken anchor"):
+                verify.verify_repository(root, "0.8.0-alpha.6")
+
+            (root / "CHANGELOG.md").write_text(
+                "# Changelog\n\n## [Unreleased]\n\n- See [ok](docs/guide.md#real-section).\n\n"
+                "## [0.8.0-alpha.6] - 2026-09-02\n",
+                encoding="utf-8",
+            )
+            verify.verify_repository(root, "0.8.0-alpha.6")
+
+    def test_actions_run_url_in_unreleased_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write_projection(root)
+            (root / "CHANGELOG.md").write_text(
+                "# Changelog\n\n## [Unreleased]\n\n"
+                "- Uploaded in https://github.com/Latias94/merman/actions/runs/123456.\n\n"
+                "## [0.8.0-alpha.6] - 2026-09-02\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(verify.ReleaseChangelogError, "GitHub Actions run URL"):
+                verify.verify_repository(root, "0.8.0-alpha.6")
+
+    def test_empty_unreleased_section_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write_projection(root)
+            (root / "platforms/android/CHANGELOG.md").write_text(
+                "# Changelog\n\n## [Unreleased]\n\n## [0.8.0-alpha.6] - 2026-09-02\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(verify.ReleaseChangelogError, "empty \\[Unreleased\\]"):
+                verify.verify_repository(root, "0.8.0-alpha.6")
+
+    def test_internal_ci_heading_and_runner_churn_are_rejected_in_unreleased(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write_projection(root)
+            (root / "CHANGELOG.md").write_text(
+                "# Changelog\n\n## [Unreleased]\n\n### CI\n\n- Updated workflows.\n\n"
+                "## [0.8.0-alpha.6] - 2026-09-02\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(verify.ReleaseChangelogError, "internal `### CI`"):
+                verify.verify_repository(root, "0.8.0-alpha.6")
+
+            (root / "CHANGELOG.md").write_text(
+                "# Changelog\n\n## [Unreleased]\n\n- Moved runners to ubuntu-26.04.\n\n"
+                "## [0.8.0-alpha.6] - 2026-09-02\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(verify.ReleaseChangelogError, "internal CI detail"):
                 verify.verify_repository(root, "0.8.0-alpha.6")
 
 
