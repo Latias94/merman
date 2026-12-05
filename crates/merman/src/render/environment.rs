@@ -7,6 +7,7 @@ use merman_render::{
 };
 
 use super::RenderError;
+#[cfg(feature = "svg")]
 use super::profile::SvgOutputProfileSelection;
 
 #[cfg(all(

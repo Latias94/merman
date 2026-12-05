@@ -191,7 +191,7 @@ impl SvgDebugOptions {
 pub(crate) struct SvgExecution<'a> {
     request: &'a SvgRenderOptions,
     pub(crate) generation: super::SvgGeneration,
-    family: FamilyExecutionView<'a>,
+    pub(crate) family: FamilyExecutionView<'a>,
     text_measurer: RoutedTextMeasurer<'a>,
     validated_diagram_id: Option<SvgId<'a>>,
     diagram_id_projection: SvgDiagramIdProjection<'a>,
@@ -264,7 +264,7 @@ impl<'a> SvgExecution<'a> {
         )
     }
 
-    pub(super) fn diagram_id_or<'execution>(
+    pub(crate) fn diagram_id_or<'execution>(
         &'execution self,
         fallback: &'static str,
     ) -> SvgDiagramId<'execution> {
@@ -281,7 +281,7 @@ impl<'a> SvgExecution<'a> {
         self.validated_diagram_id.is_some()
     }
 
-    fn root_viewport<'execution>(
+    pub(crate) fn root_viewport<'execution>(
         &self,
         family: crate::DiagramFamilyId,
         diagram_id: SvgDiagramId<'execution>,
