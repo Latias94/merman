@@ -67,6 +67,25 @@ class LinuxBinaryCompatibilityTests(unittest.TestCase):
         self.assertIn("merman-cli: GLIBC_2.39 <= GLIBC_2.39", output.getvalue())
         self.assertIn("merman-lsp: GLIBC_2.35 <= GLIBC_2.39", output.getvalue())
 
+    def test_single_shared_library_argument_is_accepted(self) -> None:
+        output = io.StringIO()
+        with (
+            mock.patch.object(
+                compatibility.subprocess, "run",
+                return_value=subprocess.CompletedProcess([], 0, stdout=version_needs("2.34")),
+            ) as run,
+            contextlib.redirect_stdout(output),
+        ):
+            self.assertEqual(compatibility.main(["libmerman_ffi.so"]), 0)
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0], ["readelf", "--version-info", "--wide", "libmerman_ffi.so"])
+        self.assertIn("libmerman_ffi.so: GLIBC_2.34 <= GLIBC_2.39", output.getvalue())
+
+    def test_empty_arguments_are_rejected(self) -> None:
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as exited:
+            compatibility.main([])
+        self.assertNotEqual(exited.exception.code, 0)
+
     def test_higher_required_version_is_rejected(self) -> None:
         with (
             mock.patch.object(

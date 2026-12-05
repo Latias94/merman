@@ -293,6 +293,9 @@ class WorkflowSecurityBoundaries(unittest.TestCase):
         for job_name in ("build-android", "build-apple", "build-cross-desktop"):
             job = workflow_job(builder, job_name)
             self.assertIn("if: ${{ inputs.native_run_id == '' }}", job)
+        cross = workflow_job(builder, "build-cross-desktop")
+        self.assertIn('tar -xJf "$archive" --strip-components=1 -C "$install_dir"', cross)
+        self.assertIn('"$install_dir/cargo-zigbuild" --version', cross)
         for step_name in ("Download parallel native library slices", "Freeze target native assets"):
             step = builder.split(f"      - name: {step_name}\n", 1)[1].split("\n      - ", 1)[0]
             self.assertIn("if: ${{ inputs.native_run_id == '' }}", step)
@@ -510,6 +513,9 @@ class WorkflowSecurityBoundaries(unittest.TestCase):
             package.index("Set up Go for WASI qualification"),
             package.index("python scripts/sdk_qualify.py"),
         )
+        self.assertIn("path: target/workflow-tools", package)
+        self.assertIn("python3 target/workflow-tools/scripts/linux_binary_compatibility.py", package)
+        self.assertNotIn("path: .workflow-tools", package)
 
     def test_pull_request_orchestrator_and_reusable_owners_are_read_only(self) -> None:
         for path in [*PR_REACHABLE_WORKFLOWS, WORKFLOW_ROOT / "performance.yml"]:

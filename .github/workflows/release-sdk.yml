@@ -128,7 +128,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.workflow_sha }}
-          path: .workflow-tools
+          path: target/workflow-tools
           sparse-checkout: scripts/linux_binary_compatibility.py
           sparse-checkout-cone-mode: false
           persist-credentials: false
@@ -206,7 +206,7 @@ jobs:
               --work-dir "$work_dir" --output-dir "$output_dir" \
               --source-commit "$SOURCE_SHA"
             if [[ "$SDK_KIND" == "native" && "$SDK_TARGET" == *unknown-linux-gnu ]]; then
-              python3 .workflow-tools/scripts/linux_binary_compatibility.py \
+              python3 target/workflow-tools/scripts/linux_binary_compatibility.py \
                 "${CARGO_TARGET_DIR}/${SDK_TARGET}/native-sdk/libmerman_ffi.so"
             fi
             # Keep evidence/ for upload while reclaiming staged build artifacts between flavors.

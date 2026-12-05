@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check GNU CLI/LSP version needs against the Ubuntu 24.04 glibc baseline."""
+"""Check GNU ELF binaries and shared libraries against the Ubuntu 24.04 glibc baseline."""
 
 from __future__ import annotations
 
@@ -49,10 +49,9 @@ def verify_binary(binary: Path) -> tuple[int, ...]:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("cli_binary", type=Path)
-    parser.add_argument("lsp_binary", type=Path)
+    parser.add_argument("binaries", nargs="+", type=Path)
     args = parser.parse_args(argv)
-    for binary in (args.cli_binary, args.lsp_binary):
+    for binary in args.binaries:
         required = verify_binary(binary)
         print(f"{binary}: GLIBC_{'.'.join(map(str, required))} <= GLIBC_{GLIBC_CEILING_TEXT}")
     return 0
