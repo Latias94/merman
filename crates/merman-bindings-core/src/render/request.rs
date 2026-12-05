@@ -175,7 +175,9 @@ impl RenderRequestPlan {
                 self.input_resources,
             ),
         }
-        .map_err(|error| classify_render_error_for_target(error, self.resource_profile, is_svg_target))
+        .map_err(|error| {
+            classify_render_error_for_target(error, self.resource_profile, is_svg_target)
+        })
     }
 
     pub(super) fn render_svg_output(
