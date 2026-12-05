@@ -1569,7 +1569,7 @@ impl BindingEngine {
         control: OperationControl,
     ) -> Result<String, BindingError> {
         let profile = match profile {
-            Some(id) => Some(crate::render::svg_options::SvgOutputProfileSelection::from_id(id)?),
+            Some(id) => Some(crate::svg_options::SvgOutputProfileSelection::from_id(id)?),
             None => options.output_profile.map(Into::into),
         };
         let control = options.control(control)?;
