@@ -91,7 +91,7 @@ impl PreprocessedSource<'_> {
         control.checkpoint()
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "compat-json")]
     pub(crate) fn finish_editor_semantic_facts(
         &self,
         facts: EditorSemanticFacts,
@@ -143,7 +143,7 @@ impl PreprocessedSource<'_> {
     }
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 mod tests {
     use super::*;
     use crate::{EditorSemanticKind, EditorSemanticSymbol, SourceSpan};

@@ -1,5 +1,23 @@
 #![cfg(feature = "native-compact")]
 
+#[cfg(all(feature = "draw-list", feature = "diagram-sequence"))]
+#[test]
+fn published_draw_list_feature_still_exports_parity_svg() {
+    use merman::{OperationControl, Renderer, SvgRequest};
+
+    let source = "sequenceDiagram\nAlice->>Bob: Ready";
+    let renderer = Renderer::new();
+    let svg = renderer.render_svg(source).unwrap();
+    assert!(svg.svg().contains("Ready"));
+    assert_eq!(
+        renderer
+            .render_svg_with(source, SvgRequest::default(), OperationControl::new())
+            .unwrap()
+            .svg(),
+        svg.svg(),
+    );
+}
+
 #[cfg(feature = "diagram-sequence")]
 const SEQUENCE_CONFIG: &str = "---\nconfig:\n  look: classic\n  theme: default\n---\n";
 

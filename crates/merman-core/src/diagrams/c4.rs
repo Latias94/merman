@@ -11,7 +11,7 @@ use crate::{
     EditorSemanticSymbol,
 };
 use crate::{Error, MermaidConfig, OperationControl, OperationControlResult, Result};
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::{SourcePresentationMetadata, presentation::diagram::RenderSemanticParseOutput};
 use merman_core_graph::c4::{C4Diagnostic, C4DiagnosticLocation, parse_c4_model_controlled};
 #[cfg(feature = "editor-facts")]
@@ -221,7 +221,7 @@ pub(crate) fn parse_c4_model_for_render(
         .expect("a private parse control cannot be cancelled")
 }
 
-#[cfg(all(feature = "presentation", feature = "compat-json"))]
+#[cfg(all(feature = "lean-presentation", feature = "compat-json"))]
 pub(crate) fn parse_c4_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -235,7 +235,7 @@ pub(crate) fn parse_c4_model_for_render_controlled(
     )
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_c4_with_rows_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -581,7 +581,7 @@ mod semantic_tests {
         #[cfg(feature = "editor-facts")]
         assert_eq!(crate::editor::test_work::read(), Default::default());
 
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let full = crate::MermaidEngine::new()
                 .parse_diagram_for_render_model_with_type_sync(

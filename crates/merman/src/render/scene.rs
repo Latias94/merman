@@ -1,0 +1,153 @@
+//! Compact scene targets using the operation-owned presentation artifact.
+
+use super::*;
+#[cfg(all(feature = "lean-draw-list", not(feature = "native-compact")))]
+use {merman_model::OperationPhase, merman_render::resources::OperationWorkMeter};
+
+pub(super) fn compact_site_defaults() -> merman_core::presentation::SourcePresentationConfig {
+    merman_core::presentation::SourcePresentationConfig::from_value(serde_json::json!({
+        "layout": "shoal",
+        "theme": "default",
+        "look": "classic",
+        "htmlLabels": false,
+        "flowchart": { "htmlLabels": false, "curve": "linear" }
+    }))
+}
+
+/// Options and host services for typed Compact SVG output.
+#[cfg(feature = "lean-compact-svg")]
+#[derive(Debug, Clone, Default)]
+pub struct SceneRequest {
+    pub environment: SvgEnvironment,
+    pub layout: LayoutOptions,
+    pub options: SvgRenderOptions,
+}
+
+#[cfg(feature = "lean-compact-svg")]
+impl SceneRequest {
+    pub fn with_environment(mut self, environment: SvgEnvironment) -> Self {
+        self.environment = environment;
+        self
+    }
+
+    pub fn with_layout(mut self, layout: LayoutOptions) -> Self {
+        self.layout = layout;
+        self
+    }
+
+    pub fn with_options(mut self, options: SvgRenderOptions) -> Self {
+        self.options = options;
+        self
+    }
+
+    pub fn with_text_measurement_policy(
+        mut self,
+        policy: merman_render::environment::TextMeasurementPolicy,
+    ) -> Self {
+        self.environment = self.environment.with_text_measurement_policy(policy);
+        self
+    }
+
+    pub fn with_resource_policy(mut self, policy: merman_render::RenderResourcePolicy) -> Self {
+        self.environment = self.environment.with_resource_policy(policy);
+        self
+    }
+
+    pub fn with_diagram_id(mut self, diagram_id: impl Into<String>) -> Self {
+        self.options.diagram_id = Some(diagram_id.into());
+        self
+    }
+
+    pub fn with_background(mut self, background: merman_render::theme::Color) -> Self {
+        self.environment.background = Some(background);
+        self
+    }
+}
+
+#[cfg(feature = "lean-compact-svg")]
+impl RenderRequest<'_> {
+    pub fn compact_svg<'a>(
+        source: &'a str,
+        control: OperationControl,
+        request: SceneRequest,
+    ) -> RenderRequest<'a> {
+        RenderRequest::new(source, RenderTarget::CompactSvg(request), control)
+    }
+}
+
+#[cfg(feature = "lean-compact-svg")]
+impl Renderer {
+    /// Copies the bounded host services configured on this renderer.
+    pub fn default_compact_svg_request(&self) -> SceneRequest {
+        SceneRequest::default().with_environment(self.scene_environment())
+    }
+
+    /// Renders a classic, plain-text Flowchart or Sequence as typed Compact SVG.
+    pub fn render_compact_svg(&self, source: &str) -> Result<String, RenderError> {
+        self.render_compact_svg_with(
+            source,
+            self.default_compact_svg_request(),
+            OperationControl::new(),
+        )
+    }
+
+    /// Renders Compact SVG with explicit layout, measurement, limits, and cancellation.
+    pub fn render_compact_svg_with(
+        &self,
+        source: &str,
+        request: SceneRequest,
+        control: OperationControl,
+    ) -> Result<String, RenderError> {
+        let request = self
+            .with_ergonomic_input_defaults(RenderRequest::compact_svg(source, control, request));
+        match self.render(request)? {
+            RenderOutput::CompactSvg(svg) => svg.ok_or(RenderError::NoDiagram),
+            _ => Err(RenderError::UnsupportedTarget("compact-svg")),
+        }
+    }
+}
+
+#[cfg(feature = "lean-compact-svg")]
+pub(super) fn render_lean_compact_svg_target(
+    semantic: PresentationArtifact,
+    request: SceneRequest,
+) -> Result<String, RenderError> {
+    let (parsed, operation) = semantic.into_parts();
+    let session = request.environment.begin_session_in_context(
+        parsed.metadata(),
+        operation.context,
+        operation.control,
+    )?;
+    Ok(merman_render::render_lean_compact_svg(
+        parsed.parsed(),
+        &request.layout,
+        &request.options,
+        session,
+    )?)
+}
+
+#[cfg(all(feature = "lean-draw-list", not(feature = "native-compact")))]
+pub(super) fn render_draw_list_target<T>(
+    semantic: PresentationArtifact,
+    request: DrawListRequest,
+    project: impl FnOnce(DrawList, &OperationWorkMeter) -> Result<T, RenderError>,
+) -> Result<T, RenderError> {
+    let (parsed, operation) = semantic.into_parts();
+    let session = request.environment.begin_session_in_context(
+        parsed.metadata(),
+        operation.context,
+        operation.control,
+    )?;
+    let meter = session.work_meter().clone();
+    let draw_list = merman_render::render_lean_draw_list(
+        parsed.parsed(),
+        &request.layout,
+        &merman_render::SvgRenderOptions::default(),
+        &request.environment.draw_list_options,
+        session,
+    )?;
+    meter
+        .checkpoint(OperationPhase::Emit)
+        .map_err(merman_render::Error::from)?;
+    project(draw_list, &meter)
+}

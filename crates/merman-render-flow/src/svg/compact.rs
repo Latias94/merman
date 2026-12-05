@@ -9,7 +9,7 @@ use merman_model::{
 };
 #[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
 use merman_render_core::LayoutLabel;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use merman_render_core::route_paint::{RouteCommand, RoutePaintWork};
 use merman_render_core::{
     Error, Result,
@@ -49,7 +49,7 @@ use super::{
     paint::with_flowchart_paint_context_in_phase,
     types::{FlowchartEdgeDataPointsScratch, FlowchartRenderCtx},
 };
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use super::{
     edge_fill::FillRoute, edge_geom::paint_canonical_edge_commands,
     paint::charged_edge_route_request,
@@ -181,7 +181,7 @@ fn admit_request(
             curve == "rounded",
             "flowchart-requires-classic-elk-rounded-svg-labels",
         ),
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         FlowchartSvgRoute::CanonicalAxis(_) => (
             matches!(curve, "linear" | "basis" | "rounded"),
             "flowchart-requires-classic-shoal-svg-labels-and-supported-curve",
@@ -337,7 +337,7 @@ fn contain_painted_bounds(mut view: root_svg::DiagramBounds, ink: Rect) -> root_
 
 struct EdgeSpan {
     commands: Range<usize>,
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     tips: [Option<kurbo::Point>; 2],
     stroke_width: f64,
     dotted: bool,
@@ -530,7 +530,7 @@ fn append_linear_route(
     Ok((Rect::new(x0, y0, x1, y1), route.label))
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 fn append_shoal_command(
     command: RouteCommand,
     commands: &mut Vec<ScenePathCommand>,
@@ -732,7 +732,7 @@ fn render_scene<T>(
     };
     for &edge in ordered_edges {
         let start = commands.len();
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         let tips;
         let (translation, world_y) = if let Some(order) = &order {
             let placement = order.placement(hierarchy.edge_root(edge.key)?)?;
@@ -758,7 +758,7 @@ fn render_scene<T>(
         let (shaft, mut label) = match ctx.layout.route_contract {
             #[cfg(feature = "layout-dagre")]
             FlowchartSvgRoute::DagreParity => {
-                #[cfg(feature = "layout-shoal")]
+                #[cfg(feature = "layout-shoal-flat")]
                 {
                     tips = [None; 2];
                 }
@@ -768,7 +768,7 @@ fn render_scene<T>(
             }
             #[cfg(feature = "layout-elk")]
             FlowchartSvgRoute::ElkParity => {
-                #[cfg(feature = "layout-shoal")]
+                #[cfg(feature = "layout-shoal-flat")]
                 {
                     tips = [None; 2];
                 }
@@ -782,7 +782,7 @@ fn render_scene<T>(
                     .ok_or_else(|| unsupported(meter, "flowchart-elk-straight-painted-route"))?;
                 append_linear_route(route, &mut commands, meter, translation)?
             }
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             FlowchartSvgRoute::CanonicalAxis(axis) => {
                 let (request, offsets) = charged_edge_route_request(ctx, edge, hierarchy)?;
                 // Canonical scopes share one root coordinate space, including grouped diagrams.
@@ -877,7 +877,7 @@ fn render_scene<T>(
         }
         ranges.push(EdgeSpan {
             commands: start..commands.len(),
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             tips,
             stroke_width,
             dotted: edge.edge.stroke_kind == FlowEdgeStroke::Dotted,
@@ -900,7 +900,7 @@ fn render_scene<T>(
     } else {
         Vec::new()
     };
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let fills =
         FlowchartEdgeFillPlan::prepare_with_routes(ctx, hierarchy, services, |index, _| {
             let edge = &ranges[index];
@@ -913,9 +913,9 @@ fn render_scene<T>(
                 layout_offset: Vec2::new(-ctx.tx, -ctx.ty),
             }))
         })?;
-    #[cfg(not(feature = "layout-shoal"))]
+    #[cfg(not(feature = "layout-shoal-flat"))]
     let fills = FlowchartEdgeFillPlan::default();
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let clips: Vec<_> = fills
         .clips()
         .iter()
@@ -926,7 +926,7 @@ fn render_scene<T>(
             })
         })
         .collect();
-    #[cfg(not(feature = "layout-shoal"))]
+    #[cfg(not(feature = "layout-shoal-flat"))]
     let clips: Vec<Option<SceneSurfaceClip>> = Vec::new();
     meter.checkpoint(OperationPhase::Emit)?;
 
@@ -1247,7 +1247,7 @@ pub fn with_native_compact_scene<T>(
     )
 }
 
-#[cfg(all(test, feature = "layout-shoal"))]
+#[cfg(all(test, feature = "layout-shoal-flat"))]
 mod tests {
     use super::*;
     use merman_model::OperationLedgerError;

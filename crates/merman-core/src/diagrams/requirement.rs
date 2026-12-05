@@ -10,7 +10,7 @@ use crate::{
     EditorSemanticRole, EditorSemanticSymbol,
 };
 use crate::{Error, OperationControl, OperationControlResult, family::CombinedSemanticFailure};
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::{Result, SourcePresentationMetadata};
 use merman_core_graph::requirement::RequirementIssueLocation;
 #[cfg(not(feature = "editor-facts"))]
@@ -21,7 +21,7 @@ use merman_core_graph::requirement::{
     parse_requirement_source_observed_controlled as parse_requirement_source_controlled,
 };
 use merman_model::families::requirement::RequirementDiagramModel;
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) use merman_model::families::requirement::RequirementNode;
 #[cfg(feature = "compat-json")]
 use serde_json::Value;
@@ -57,7 +57,7 @@ pub(crate) fn parse_requirement(code: &str, meta: &SourcePresentationMetadata) -
     render_model_to_compat_json(&model, meta)
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) fn parse_requirement_model_for_render(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -65,7 +65,7 @@ pub(crate) fn parse_requirement_model_for_render(
     Ok(parse_requirement_semantic_source(code, meta)?.model)
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_requirement_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -176,7 +176,7 @@ pub(crate) fn render_model_to_compat_json(
         .map_err(crate::Error::from)
 }
 
-#[cfg(any(feature = "compat-json", all(test, feature = "presentation")))]
+#[cfg(any(feature = "compat-json", all(test, feature = "lean-presentation")))]
 fn parse_requirement_semantic_source(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -184,7 +184,7 @@ fn parse_requirement_semantic_source(
     construct_requirement_semantic_source(code, meta).map_err(CombinedSemanticFailure::into_error)
 }
 
-#[cfg(any(feature = "compat-json", all(test, feature = "presentation")))]
+#[cfg(any(feature = "compat-json", all(test, feature = "lean-presentation")))]
 fn construct_requirement_semantic_source(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -2056,7 +2056,7 @@ mod semantic_tests {
         assert_eq!(requirement_syntax_construction_count(), 1);
         #[cfg(feature = "editor-facts")]
         assert_eq!(crate::editor::test_work::read(), Default::default());
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let full_metadata = crate::SourcePresentationMetadata {
                 diagram_type: metadata.diagram_type.clone(),

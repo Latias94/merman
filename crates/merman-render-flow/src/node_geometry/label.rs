@@ -32,7 +32,7 @@ impl LabelMinimum {
         }
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     pub(crate) fn with_native_decision(self, native: bool) -> Self {
         match self {
             Self::Canonical {
@@ -46,16 +46,17 @@ impl LabelMinimum {
         }
     }
 
-    #[cfg_attr(
-        not(any(
-            feature = "layout-dagre",
-            feature = "layout-elk",
-            feature = "layout-shoal",
-            feature = "diagram-swimlane",
-            test
-        )),
-        allow(dead_code)
-    )]
+    #[cfg(any(
+        test,
+        feature = "layout-elk",
+        feature = "layout-grid",
+        feature = "layout-layered",
+        feature = "layout-shoal-flat",
+        all(
+            feature = "layout-swimlane",
+            any(feature = "diagram-flowchart", feature = "diagram-swimlane")
+        )
+    ))]
     pub(crate) fn dimension_floor(
         config: &PresentationConfig,
         configured: f64,

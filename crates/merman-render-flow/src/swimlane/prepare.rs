@@ -289,7 +289,7 @@ fn measure_content_node(
         ctx.svg_label_sidecar.zip(owner),
         |units| ctx.work_meter.charge(units).map_err(Into::into),
     )?;
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let (width, height) = if ctx.native
         && wrap_mode != WrapMode::HtmlLike
         && node

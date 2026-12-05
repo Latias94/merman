@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(feature = "diagram-sequence")]
+#[cfg(feature = "lean-sequence")]
 pub mod sequence;
 
 #[cfg(feature = "diagram-zenuml")]

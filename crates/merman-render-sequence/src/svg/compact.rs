@@ -16,7 +16,7 @@ use merman_render_core::{
     mermaid_style::resolve_explicit_css_absolute_font_size_px,
     number_format::canonicalize_number,
     paint_scene::{
-        self, PaintScene, SceneBox, SceneCircle, SceneColor, SceneEdgeLayers, SceneFontFamily,
+        PaintScene, SceneBox, SceneCircle, SceneColor, SceneEdgeLayers, SceneFontFamily,
         SceneGroup, SceneItem, SceneMarker, SceneMarkerOrient, SceneMarkerRef, SceneMarkerUnits,
         SceneMetadata, ScenePaint, ScenePath, ScenePathCommand, SceneRect, SceneRole, SceneStroke,
         SceneText, SceneTextAnchor, SceneTextBaseline, SceneTextStyle, SceneViewport,
@@ -884,6 +884,7 @@ fn allow_message(message: &SequenceMessage, meter: &OperationWorkMeter) -> Resul
 }
 
 /// Emits a complete compact Sequence SVG or rejects content outside the pilot.
+#[cfg(all(feature = "diagram-sequence", feature = "native-compact"))]
 pub fn render_compact(
     request: &SequenceSvgRequest<'_>,
     policy: SequenceCompactPolicy<'_>,
@@ -912,9 +913,15 @@ struct SequenceCompactPrepared<'a> {
 }
 
 impl SequenceCompactPrepared<'_> {
+    #[cfg(all(feature = "diagram-sequence", feature = "native-compact"))]
     fn write_svg(&self, diagram_id: SvgId<'_>) -> Result<String> {
         self.with_scene(diagram_id, |scene, layers, id| {
-            paint_scene::write_svg_with_edge_layers(scene, id, self.projected.meter, layers)
+            merman_render_core::paint_scene::write_svg_with_edge_layers(
+                scene,
+                id,
+                self.projected.meter,
+                layers,
+            )
         })
     }
 
@@ -1552,5 +1559,5 @@ fn scene_anchor(value: &str) -> SceneTextAnchor {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "diagram-sequence", feature = "native-compact"))]
 mod tests;

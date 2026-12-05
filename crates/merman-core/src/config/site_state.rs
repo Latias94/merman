@@ -6,6 +6,8 @@ use crate::{MermaidConfig, OperationControl, OperationControlResult, generated};
 pub(crate) struct SiteConfigState {
     overrides: MermaidConfig,
     policy: SiteSecurityPolicy,
+    #[cfg(feature = "lean-presentation")]
+    defaults: Option<MermaidConfig>,
 }
 
 impl SiteConfigState {
@@ -23,6 +25,30 @@ impl SiteConfigState {
         true
     }
 
+    #[cfg(feature = "lean-presentation")]
+    pub(crate) fn prepend_defaults(&mut self, mut layer: MermaidConfig) -> bool {
+        let Some(root) = layer.as_value_mut().as_object_mut() else {
+            return false;
+        };
+        if let Some(value) = root.remove("secure") {
+            crate::json_value::drop_value_nonrecursive(value);
+        }
+        if root.is_empty() {
+            return false;
+        }
+        let _ = self.policy.normalize_overrides(layer.as_value_mut(), None);
+        if let Some(previous) = &self.defaults {
+            Self::merge_into(previous, &mut layer, &mut |_| {});
+        }
+        self.defaults = Some(layer);
+        true
+    }
+
+    #[cfg(feature = "lean-presentation")]
+    pub(crate) fn defaults(&self) -> Option<&MermaidConfig> {
+        self.defaults.as_ref()
+    }
+
     pub(crate) fn exact(layer: Option<MermaidConfig>) -> Self {
         let mut state = Self::default();
         if let Some(layer) = layer {
@@ -31,7 +57,7 @@ impl SiteConfigState {
         state
     }
 
-    #[cfg(all(feature = "presentation", feature = "compat-json"))]
+    #[cfg(all(feature = "lean-presentation", feature = "compat-json"))]
     pub(crate) fn upstream_compat(layer: MermaidConfig) -> Self {
         let mut state = Self {
             policy: SiteSecurityPolicy::UpstreamCompat,
@@ -70,7 +96,7 @@ impl SiteConfigState {
         config
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     pub(super) fn presentation_overrides(&self) -> MermaidConfig {
         let mut overrides = self.overrides.clone();
         if super::legacy_font_family_for_mirroring(overrides.as_value()).is_some() {

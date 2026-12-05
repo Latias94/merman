@@ -69,9 +69,10 @@ pub(super) fn resolve_native_font_context(
 #[derive(Debug, Clone)]
 pub struct SvgEnvironment {
     backend: BackendRenderEnvironment,
+    #[cfg(feature = "svg")]
     pub(super) native_theme: Option<crate::theme::ThemeSelection>,
-    pub(super) background: Option<crate::theme::Color>,
-    #[cfg(feature = "native-compact")]
+    pub(super) background: Option<merman_render::theme::Color>,
+    #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
     pub(super) draw_list_options: crate::draw_list::DrawListOptions,
     #[cfg(feature = "native-compact")]
     pub(super) draw_list_math_fallback: crate::svg::NativeMathFallbackPolicy,
@@ -111,9 +112,10 @@ impl SvgEnvironment {
     /// Creates the deterministic default SVG service set.
     pub fn deterministic() -> Self {
         Self {
+            #[cfg(feature = "svg")]
             native_theme: None,
             background: None,
-            #[cfg(feature = "native-compact")]
+            #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
             draw_list_options: crate::draw_list::DrawListOptions::default(),
             #[cfg(feature = "native-compact")]
             draw_list_math_fallback: crate::svg::NativeMathFallbackPolicy::default(),
@@ -298,15 +300,16 @@ impl SvgEnvironment {
         for (capability, available) in [
             (
                 RenderCapability::LayoutShoal,
-                crate::svg::layout_shoal_available(),
+                cfg!(any(feature = "layout-shoal", feature = "layout-shoal-flat"))
+                    && merman_render::layout_shoal_available(),
             ),
             (
                 RenderCapability::LayoutGrid,
-                crate::svg::layout_grid_available(),
+                cfg!(feature = "layout-grid") && merman_render::layout_grid_available(),
             ),
             (
                 RenderCapability::LayoutLayered,
-                crate::svg::layout_layered_available(),
+                cfg!(feature = "layout-layered") && merman_render::layout_layered_available(),
             ),
         ] {
             if !available {
@@ -317,20 +320,24 @@ impl SvgEnvironment {
         self
     }
 
+    #[cfg(feature = "svg")]
     pub(super) const fn capability_policy(&self) -> RenderCapabilityPolicy {
         self.backend.capability_policy()
     }
 
+    #[cfg(feature = "svg")]
     pub fn with_compiled_math_renderer(mut self) -> Self {
         self.backend = self.backend.with_compiled_math_renderer();
         self
     }
 
+    #[cfg(feature = "svg")]
     pub fn without_math_renderer(mut self) -> Self {
         self.backend = self.backend.without_math_renderer();
         self
     }
 
+    #[cfg(feature = "svg")]
     pub fn with_icon_registry(mut self, registry: merman_render::svg::IconRegistry) -> Self {
         self.backend = self.backend.with_icon_registry(registry);
         self
@@ -388,6 +395,7 @@ impl SvgEnvironment {
         context: merman_model::runtime::OperationContext,
         control: OperationControl,
     ) -> Result<merman_render::environment::RenderSession, RenderError> {
+        #[cfg(feature = "svg")]
         let session = if let Some(selection) = &self.native_theme {
             let native = selection.resolve_svg(metadata)?;
             match native {
@@ -412,6 +420,11 @@ impl SvgEnvironment {
         } else {
             self.backend.begin_session_in_context(context, control)
         }?;
+        #[cfg(not(feature = "svg"))]
+        let session = {
+            let _ = metadata;
+            self.backend.begin_session_in_context(context, control)?
+        };
         Ok(match self.background {
             Some(color) => session.with_canvas_background(color),
             None => session,

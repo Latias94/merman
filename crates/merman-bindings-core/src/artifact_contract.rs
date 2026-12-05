@@ -112,7 +112,13 @@ macro_rules! native_sdk_artifact_contract {
             $crate::CapabilityKey::LayoutDagre,
             #[cfg(feature = "layout-elk")]
             $crate::CapabilityKey::LayoutElk,
-            #[cfg(any(feature = "layout-shoal", feature = "layout-shoal-flat"))]
+            #[cfg(any(
+                feature = "layout-shoal",
+                all(
+                    feature = "layout-shoal-flat",
+                    any(feature = "svg", feature = "svg-slim")
+                )
+            ))]
             $crate::CapabilityKey::LayoutShoal,
             #[cfg(feature = "math")]
             $crate::CapabilityKey::Math,

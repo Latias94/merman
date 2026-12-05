@@ -1,10 +1,10 @@
 //! Infallible measurement profiles shared by renderers.
 
-#[cfg(all(feature = "text-layout", feature = "svg-output"))]
+#[cfg(all(feature = "lean-text-layout", feature = "svg-output"))]
 use super::measurement::BuiltinSvgComputedLength;
-#[cfg(feature = "text-layout")]
+#[cfg(feature = "lean-text-layout")]
 use super::measurement::{BuiltinHtmlLineWidth, TrustedMeasurementQuery};
-#[cfg(all(feature = "text-layout", feature = "resources"))]
+#[cfg(all(feature = "lean-text-layout", feature = "resources"))]
 use super::measurement::{BuiltinTextMeasurementOperationCarrier, TextMeasurementOperation};
 use super::{TextMetrics, TextStyle, WrapMode};
 
@@ -42,7 +42,7 @@ pub trait TextMeasurer {
     /// the default `None`, while the operation-owned routed facade can validate an exact built-in
     /// profile, phase, and operation without exposing a replayable public token.
     #[doc(hidden)]
-    #[cfg(all(feature = "text-layout", feature = "resources"))]
+    #[cfg(all(feature = "lean-text-layout", feature = "resources"))]
     #[allow(private_interfaces)]
     fn builtin_operation_carrier(
         &self,
@@ -57,7 +57,7 @@ pub trait TextMeasurer {
     /// The return type is crate-private so external measurers cannot bypass their observable host
     /// callback order. They use the default `None` and continue receiving every complete request.
     #[doc(hidden)]
-    #[cfg(all(feature = "text-layout", feature = "svg-output"))]
+    #[cfg(all(feature = "lean-text-layout", feature = "svg-output"))]
     #[allow(private_interfaces)]
     fn begin_svg_text_computed_length(
         &self,
@@ -73,7 +73,7 @@ pub trait TextMeasurer {
     /// custom and host-backed measurers retain the default `None`, so each complete candidate
     /// remains an observable measurement request and may use non-additive text shaping.
     #[doc(hidden)]
-    #[cfg(feature = "text-layout")]
+    #[cfg(feature = "lean-text-layout")]
     #[allow(private_interfaces)]
     fn begin_html_line_width(
         &self,

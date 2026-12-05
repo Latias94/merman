@@ -102,7 +102,7 @@ impl PreparedMathVectorProjection {
     }
 }
 
-#[cfg(all(feature = "math", feature = "paint-scene"))]
+#[cfg(all(feature = "math", feature = "lean-paint-scene"))]
 impl PreparedMathColor {
     pub(super) fn scene_color(
         self,
@@ -120,7 +120,7 @@ impl PreparedMathColor {
     }
 }
 
-#[cfg(all(feature = "math", feature = "paint-scene"))]
+#[cfg(all(feature = "math", feature = "lean-paint-scene"))]
 impl PreparedMathVectorProjection {
     pub(super) fn append_scene<'a>(
         &self,

@@ -19,7 +19,7 @@
     {
       "id": "svg",
       "kind": "output",
-      "description": "Render Mermaid input as SVG.",
+      "description": "Render Mermaid input as SVG through the standard SVG API. The lean-compact-svg Cargo entry point independently exposes the direct Compact SVG writer.",
       "targets": ["native", "web", "typst"],
       "implications": [],
       "absence": {
@@ -151,7 +151,7 @@
     {
       "id": "layout-shoal",
       "kind": "engine",
-      "description": "Select the experimental Shoal layout for Flowchart, Agentflow, Architecture, C4, Class, State, ER, Requirement, Swimlane, and Usecase diagrams, or route Block edges on the existing grid.",
+      "description": "Select the experimental Shoal layout for Flowchart, Agentflow, Architecture, C4, Class, State, ER, Requirement, Swimlane, and Usecase diagrams, or route Block edges on the existing grid. The lean-flowchart Cargo entry point supports flat Shoal through layout-shoal-flat.",
       "targets": ["native", "typst", "web"],
       "implications": ["svg"],
       "absence": {
@@ -321,7 +321,7 @@
     {
       "id": "draw-list",
       "kind": "output",
-      "description": "Render supported Mermaid diagrams as a native draw list.",
+      "description": "Render supported Mermaid diagrams as a native draw list with the standard SVG capability. The lean-draw-list Cargo entry point independently exposes typed DrawList v1 output.",
       "targets": ["native", "web"],
       "implications": ["svg"],
       "absence": {

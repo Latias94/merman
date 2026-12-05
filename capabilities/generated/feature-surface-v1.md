@@ -2,7 +2,7 @@
 
 # Capability Surface v1
 
-Semantic digest: `sha256:af956e7eb107a5e80af473453c10dcc16725404551f199ced92f3c066f6fec4f`
+Semantic digest: `sha256:6755b6a5ae6ed6e5b8212766a310674c38dd47b9b4ca32c2920f4526acbb2325`
 
 ## Public Leaves
 
@@ -10,7 +10,7 @@ Semantic digest: `sha256:af956e7eb107a5e80af473453c10dcc16725404551f199ced92f3c0
 | --- | --- | --- | --- | --- |
 | `analysis` | `Api` | `native`, `web`, `typst` | none | Expose diagnostics and semantic analysis APIs. |
 | `ascii` | `Output` | `native`, `web` | none | Render supported Mermaid semantics as terminal text. |
-| `draw-list` | `Output` | `native`, `web` | `svg` | Render supported Mermaid diagrams as a native draw list. |
+| `draw-list` | `Output` | `native`, `web` | `svg` | Render supported Mermaid diagrams as a native draw list with the standard SVG capability. The lean-draw-list Cargo entry point independently exposes typed DrawList v1 output. |
 | `editor` | `Api` | `native`, `web` | none | Expose parser-backed editor intelligence APIs. |
 | `fixes` | `Api` | `native`, `web` | `analysis` | Generate diagnostic replacement edits when explicitly requested. |
 | `icons` | `Tool` | `native` | none | Compile CLI local Iconify pack loading. |
@@ -20,7 +20,7 @@ Semantic digest: `sha256:af956e7eb107a5e80af473453c10dcc16725404551f199ced92f3c0
 | `layout-elk` | `Engine` | `native`, `web`, `typst` | `svg` | Enable Mermaid ELK-backed layout behavior. |
 | `layout-grid` | `Engine` | `native`, `web` | `svg` | Select Mermaid Grid for Flowchart, Swimlane, Agentflow, Class, ER, Mindmap, Requirement, State, and Usecase SVG layout. |
 | `layout-layered` | `Engine` | `native`, `web` | `svg` | Select Mermaid Layered for Flowchart, Swimlane, Agentflow, Class, ER, Mindmap, Requirement, State, and Usecase SVG layout. |
-| `layout-shoal` | `Engine` | `native`, `typst`, `web` | `svg` | Select the experimental Shoal layout for Flowchart, Agentflow, Architecture, C4, Class, State, ER, Requirement, Swimlane, and Usecase diagrams, or route Block edges on the existing grid. |
+| `layout-shoal` | `Engine` | `native`, `typst`, `web` | `svg` | Select the experimental Shoal layout for Flowchart, Agentflow, Architecture, C4, Class, State, ER, Requirement, Swimlane, and Usecase diagrams, or route Block edges on the existing grid. The lean-flowchart Cargo entry point supports flat Shoal through layout-shoal-flat. |
 | `markdown` | `Tool` | `native` | none | Compile CLI Markdown batch conversion. |
 | `math` | `Engine` | `native`, `web` | `svg` | Render Mermaid math labels with the selected math engine. |
 | `native-fonts` | `Adapter` | `native` | none | Compile reusable native font measurement for shared graphical text, wrapping, bounds and computed lengths; CLI use requires runtime opt-in and shares selected font bytes with native painting while reporting unsupported or missing-glyph fallbacks. |
@@ -31,7 +31,7 @@ Semantic digest: `sha256:af956e7eb107a5e80af473453c10dcc16725404551f199ced92f3c0
 | `png` | `Output` | `native` | none | Export rendered diagrams as PNG. |
 | `rustdoc` | `Tool` | `native` | `layout-cytoscape`, `markdown` | Compile checked static Mermaid fragment generation for Rustdoc. |
 | `shell-completions` | `Tool` | `native` | none | Compile CLI shell completion generation. |
-| `svg` | `Output` | `native`, `web`, `typst` | none | Render Mermaid input as SVG. |
+| `svg` | `Output` | `native`, `web`, `typst` | none | Render Mermaid input as SVG through the standard SVG API. The lean-compact-svg Cargo entry point independently exposes the direct Compact SVG writer. |
 | `system-clock` | `Adapter` | `native` | none | Compile the native system clock adapter. |
 | `system-random` | `Adapter` | `native` | none | Compile the native system randomness adapter. |
 | `system-timezone` | `Adapter` | `native` | none | Compile the native system time-zone adapter. |

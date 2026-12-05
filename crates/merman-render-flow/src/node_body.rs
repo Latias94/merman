@@ -19,7 +19,6 @@ use merman_render_core::{
 use roughr::core::RoughRandomness;
 
 pub(crate) mod basic;
-mod cylinders;
 mod datastore;
 mod depth;
 pub mod document_shapes;
@@ -34,12 +33,12 @@ mod rough_paint;
 pub(crate) mod shapes;
 pub(crate) mod subroutine;
 
+pub use crate::cylinders::CylinderBody;
 pub use basic::{
     advance_basic_rough_geometry, advance_hexagon_rough_geometry, advance_odd_rough_geometry,
     advance_stadium_rough_geometry, write_circle, write_diamond, write_double_circle,
     write_hexagon, write_odd, write_stadium,
 };
-pub use cylinders::CylinderBody;
 pub use datastore::{advance_datastore, write_datastore};
 #[cfg(feature = "canonical-edge-paint")]
 pub(crate) use depth::CanonicalSilhouette;
@@ -71,13 +70,13 @@ pub struct NodeBodyGeometry<'a> {
 }
 
 impl NodeBodyGeometry<'_> {
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     fn compact_rough(&self) -> bool {
         self.canonical_axis && self.hand_drawn
     }
 
     fn hachure(&self, weight: f32, gap: f32, roughness: f32) -> RoughHachure {
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         if self.compact_rough() {
             // Keep the texture legible over the solid backing.
             return RoughHachure::backed(weight, gap.max(2.8), roughness);
@@ -116,7 +115,7 @@ impl NodeBodyGeometry<'_> {
     ) -> Option<RoughPathPair> {
         use merman_render_core::rough_svg::paths::roughjs_prepare_paths_for_circle_with_roughness;
 
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         if self.compact_rough() {
             return merman_render_core::rough_svg::paths::prepare_backed_circle(
                 target,
@@ -155,7 +154,10 @@ pub struct NodeBodySvg<'a> {
 }
 
 impl<'a> NodeBodySvg<'a> {
-    fn timed_rough<T>(&mut self, generate: impl FnOnce(&NodeBodyGeometry<'a>) -> T) -> T {
+    pub(crate) fn timed_rough<T>(
+        &mut self,
+        generate: impl FnOnce(&NodeBodyGeometry<'a>) -> T,
+    ) -> T {
         if let Some(start) = self.timing.start() {
             *self.rough_calls += 1;
             let result = generate(&self.geometry);
@@ -214,7 +216,7 @@ impl<'a> NodeBodySvg<'a> {
         );
     }
 
-    fn hand_drawn_group_style(&self) -> &'a str {
+    pub(crate) fn hand_drawn_group_style(&self) -> &'a str {
         if self.rough_backing.is_some() {
             self.style
         } else {
@@ -230,7 +232,13 @@ impl<'a> NodeBodySvg<'a> {
         }
     }
 
-    fn write_hachure(&self, out: &mut impl SvgOutput, outline: &str, hatch: &str, width: f64) {
+    pub(crate) fn write_hachure(
+        &self,
+        out: &mut impl SvgOutput,
+        outline: &str,
+        hatch: &str,
+        width: f64,
+    ) {
         write_hand_drawn_hachure(
             out,
             outline,
@@ -287,9 +295,9 @@ pub(crate) fn prepare_node_path(
     target: RoughGeometryTarget,
 ) -> Option<RoughPathPair> {
     if geometry.hand_drawn {
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         let hachure = RoughHachure::flowchart_path(geometry.compact_rough());
-        #[cfg(not(feature = "layout-shoal"))]
+        #[cfg(not(feature = "layout-shoal-flat"))]
         let hachure = RoughHachure::flowchart_path(false);
         prepare_hachure_svg_path(
             target,

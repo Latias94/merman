@@ -11,7 +11,7 @@ use crate::{
     EditorSemanticRole, EditorSemanticSymbol,
 };
 use crate::{Error, OperationControl, OperationControlResult, SemanticMetadata};
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::{Result, SourcePresentationMetadata};
 use merman_core_sequence::zenuml::SyntaxDiagnostic;
 #[cfg(not(feature = "editor-facts"))]
@@ -40,7 +40,7 @@ pub(crate) fn parse_zenuml(code: &str, meta: &SourcePresentationMetadata) -> Res
     model::render_model_to_compat_json(&source.model, meta)
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) fn parse_zenuml_model_for_render(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -48,7 +48,7 @@ pub(crate) fn parse_zenuml_model_for_render(
     Ok(parse_semantic_source(code, meta)?.model)
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_zenuml_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -106,7 +106,7 @@ pub(crate) fn parse_zenuml_json_and_editor_facts(
     Ok(parsed)
 }
 
-#[cfg(any(feature = "compat-json", all(test, feature = "presentation")))]
+#[cfg(any(feature = "compat-json", all(test, feature = "lean-presentation")))]
 fn parse_semantic_source(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -395,7 +395,7 @@ mod semantic_tests {
         );
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     #[test]
     fn typed_and_json_only_entrypoints_do_not_collect_editor_facts() {
         let meta = SourcePresentationMetadata {
@@ -424,7 +424,7 @@ mod semantic_tests {
     }
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 mod tests {
     use super::*;
     use crate::{MermaidConfig, RenderSemanticModel};

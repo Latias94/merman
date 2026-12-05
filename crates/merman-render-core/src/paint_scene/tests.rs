@@ -1,6 +1,6 @@
 use super::draw_list::{DrawItem, DrawList, DrawPathCommand};
 use super::*;
-use crate::resources::{RenderResourcePolicy, ResourceLimitId, ResourceLimitPhase};
+use crate::resources::{RenderResourcePolicy, ResourceLimitId};
 use crate::svg_css::SvgDiagramIdProjection;
 use merman_model::OperationControl;
 
@@ -24,7 +24,7 @@ const VIEW_BOX: SceneBox = SceneBox {
 };
 const LABEL: &str = "铅笔 <tag> &amp; ]]> \u{0}";
 
-fn scope() -> SvgId<'static> {
+pub(super) fn scope() -> SvgId<'static> {
     SvgId::new("seq-main").unwrap()
 }
 
@@ -686,7 +686,10 @@ fn owned_draw_list_observes_emit_work_and_prepublication_cancellation() {
     });
 }
 
-fn scene<'a>(markers: &'a [SceneMarker<'a>], groups: &'a [SceneGroup<'a>]) -> PaintScene<'a> {
+pub(super) fn scene<'a>(
+    markers: &'a [SceneMarker<'a>],
+    groups: &'a [SceneGroup<'a>],
+) -> PaintScene<'a> {
     PaintScene {
         viewport: SceneViewport {
             view_box: VIEW_BOX,
@@ -703,7 +706,7 @@ fn scene<'a>(markers: &'a [SceneMarker<'a>], groups: &'a [SceneGroup<'a>]) -> Pa
     }
 }
 
-fn with_sequence_paint<T>(run: impl FnOnce(&PaintScene<'_>) -> T) -> T {
+pub(super) fn with_sequence_paint<T>(run: impl FnOnce(&PaintScene<'_>) -> T) -> T {
     let arrow = [
         ScenePathCommand::MoveTo([0.0, 0.0]),
         ScenePathCommand::LineTo([10.0, 5.0]),
@@ -966,45 +969,6 @@ fn compact_scene_emits_typed_contours_under_the_element_and_work_limits() {
             Err(Error::ResourceLimitExceeded(error)) if error.limit == limit_name
         ));
     }
-}
-
-#[test]
-fn compact_scene_admits_exact_bytes_and_keeps_the_first_terminal() {
-    with_sequence_paint(|scene| {
-        let policy = RenderResourcePolicy::unbounded_for_trusted_input();
-        let golden_meter = OperationWorkMeter::new(policy);
-        let golden = write_svg(scene, scope(), &golden_meter).unwrap();
-        let exact_meter = OperationWorkMeter::new(
-            policy
-                .with_limit(ResourceLimitId::MaxSvgBytes, golden.len())
-                .unwrap(),
-        );
-        assert_eq!(write_svg(scene, scope(), &exact_meter).unwrap(), golden);
-        assert_eq!(exact_meter.projected_svg_bytes(), 0);
-
-        let control = OperationControl::new();
-        let short_meter = OperationWorkMeter::new_with_control(
-            policy
-                .with_limit(ResourceLimitId::MaxSvgBytes, golden.len() - 1)
-                .unwrap(),
-            control.clone(),
-        );
-        let mut writer = SceneSvgWriter::new(scope(), &short_meter, scene.markers.len());
-        writer.out.observe_operation().unwrap();
-        let Err(Error::ResourceLimitExceeded(first)) =
-            writer.root(scene, SceneEdgeLayers::default())
-        else {
-            panic!("expected the SVG byte ceiling");
-        };
-        assert_eq!(first.phase, ResourceLimitPhase::SvgOutput);
-        assert_eq!(first.limit, "max_svg_bytes");
-        assert_eq!((first.actual, first.max), (golden.len(), golden.len() - 1));
-        control.cancel();
-        assert!(matches!(
-            writer.out.finish(),
-            Err(Error::ResourceLimitExceeded(error)) if error == first
-        ));
-    });
 }
 
 #[test]
@@ -1501,34 +1465,6 @@ fn compact_scene_work_and_elements_use_the_existing_meter() {
                 if error.limit == "max_svg_elements" && error.actual == 12
         ));
     });
-}
-
-#[test]
-fn compact_scene_observes_cancellation_before_validation_and_inside_a_path() {
-    let control = OperationControl::new();
-    control.cancel();
-    let policy = RenderResourcePolicy::unbounded_for_trusted_input();
-    let meter = OperationWorkMeter::new_with_control(policy, control);
-    let mut invalid_view = scene(&[], &[]);
-    invalid_view.viewport.view_box.width = f64::NAN;
-    assert!(matches!(
-        write_svg(&invalid_view, scope(), &meter),
-        Err(Error::Cancelled(error)) if error.phase == OperationPhase::Emit
-    ));
-    assert_eq!(meter.used(), 0);
-
-    let control = OperationControl::new();
-    let meter = OperationWorkMeter::new_with_control(policy, control.clone());
-    let mut writer = SceneSvgWriter::new(scope(), &meter, 0);
-    writer.emit(format_args!("<svg>")).unwrap();
-    let mut commands = [ScenePathCommand::LineTo([1.0, 1.0]); 130];
-    commands[0] = ScenePathCommand::MoveTo([0.0, 0.0]);
-    control.cancel_after_checkpoints(2);
-    assert!(matches!(
-        writer.path_open(&commands),
-        Err(Error::Cancelled(error)) if error.phase == OperationPhase::Emit
-    ));
-    assert_eq!(writer.out.as_str().matches(['L', 'H']).count(), 63);
 }
 
 fn compact_group<'a>(items: &'a [SceneItem<'a>]) -> SceneGroup<'a> {

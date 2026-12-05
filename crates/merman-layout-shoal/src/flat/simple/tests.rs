@@ -223,6 +223,7 @@ fn unsupported_inputs_take_the_general_path() {
     graph.edges.pop();
     graph.groups.push(GroupSpec::new(0));
     assert!(!may_run(&graph, &options));
+    #[cfg(feature = "compound")]
     general(&graph, &options);
     graph.groups.clear();
     let fit_width = Options {
@@ -230,6 +231,7 @@ fn unsupported_inputs_take_the_general_path() {
         ..options
     };
     assert!(!may_run(&graph, &fit_width));
+    #[cfg(feature = "adaptive")]
     general(&graph, &fit_width);
 }
 

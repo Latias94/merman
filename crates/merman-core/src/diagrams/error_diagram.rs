@@ -1,9 +1,9 @@
 use crate::Error;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::{Result, SourcePresentationMetadata, diagram::ParsedDiagramRender};
 #[cfg(feature = "compat-json")]
 use crate::{common_db, diagram::ParsedDiagram};
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use merman_model::presentation::RenderSemanticModel;
 #[cfg(feature = "compat-json")]
 use serde_json::Value;
@@ -48,7 +48,7 @@ pub(crate) fn parse_error(_code: &str, meta: &SourcePresentationMetadata) -> Res
     render_model_to_compat_json(&ErrorDiagramModel::new(&meta.diagram_type), meta)
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_error_model_for_render(
     _code: &str,
     meta: &SourcePresentationMetadata,
@@ -75,7 +75,7 @@ pub(crate) fn suppressed_error_diagram(
     }
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn suppressed_error_render_diagram_controlled(
     source_meta: &merman_model::presentation::PresentationMetadata,
     error: &Error,
@@ -90,7 +90,7 @@ pub(crate) fn suppressed_error_render_diagram_controlled(
     )
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 fn suppressed_error_metadata(
     source_meta: &merman_model::presentation::PresentationMetadata,
 ) -> merman_model::presentation::PresentationMetadata {

@@ -84,6 +84,11 @@ def package_manifest(
         "merman": {"artifact_profile": entry["artifact_profile"]},
         "files": ["artifacts", "dist", "README.md", "LICENSE", "THIRD_PARTY_LICENSES", "THIRD_PARTY_NOTICES.md"],
     }
+    if package_id == "full":
+        result["exports"]["./slim"] = {
+            "types": "./dist/slim.d.ts",
+            "import": "./dist/slim.js",
+        }
     if private:
         result["private"] = True
     else:
@@ -139,6 +144,7 @@ def write_tarball(
     lifecycle_script: bool = False,
     publish_registry: bool = False,
     bundled_dependency: bool = False,
+    omit_slim_files: bool = False,
 ) -> None:
     artifact_id = artifact_entrypoint_id or entry["id"]
     artifact_files = [
@@ -158,6 +164,11 @@ def write_tarball(
     ]
     if entry["id"] == "full" or full_sized_dist:
         artifact_files.append(("package/dist/full-runtime.js", b"x" * 4_096))
+    if artifact_id == "full" and not omit_slim_files:
+        artifact_files.extend([
+            ("package/dist/slim.js", b"export {};"),
+            ("package/dist/slim.d.ts", b"export {};"),
+        ])
     provenance_files = [
         {
             "path": name.removeprefix("package/"),
@@ -364,6 +375,31 @@ class WebPackageDescriptorTests(unittest.TestCase):
                     expected_version=VERSION,
                 )
 
+    def test_slim_export_belongs_only_to_the_full_package(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            data = descriptor()
+            populate_workspace(root, data)
+            for entry in data["packages"]:
+                package_dir = root / "platforms/web" / entry["package_dir"]
+                manifest = web_package_group.validate_package_manifest(
+                    entry, package_dir, expected_version=VERSION,
+                )
+                if entry["id"] == "full":
+                    self.assertEqual(manifest["exports"]["./slim"], {
+                        "types": "./dist/slim.d.ts", "import": "./dist/slim.js",
+                    })
+                    manifest["exports"].pop("./slim")
+                else:
+                    manifest["exports"]["./slim"] = {
+                        "types": "./dist/slim.d.ts", "import": "./dist/slim.js",
+                    }
+                write_json(package_dir / "package.json", manifest)
+                with self.assertRaisesRegex(web_package_group.PackageGroupError, "owned package entrypoints"):
+                    web_package_group.validate_package_manifest(
+                        entry, package_dir, expected_version=VERSION,
+                    )
+
 
 class WebPackageArtifactTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -486,6 +522,16 @@ class WebPackageArtifactTests(unittest.TestCase):
         write_tarball(bad, entry, foreign_package_entry=True)
         with self.assertRaisesRegex(web_package_group.PackageGroupError, "exactly the owned wrapper"):
             web_package_group.inspect_tarball(bad)
+
+    def test_full_tarball_requires_exported_slim_files(self) -> None:
+        entry = self.data["packages"][0]
+        tarball = self.artifacts / "full.tgz"
+        write_tarball(tarball, entry)
+        web_package_group.inspect_tarball(tarball)
+
+        write_tarball(tarball, entry, omit_slim_files=True)
+        with self.assertRaisesRegex(web_package_group.PackageGroupError, "package entrypoint files are missing: .*slim"):
+            web_package_group.inspect_tarball(tarball)
 
     def test_tarball_rejects_wasm_files_or_directories_outside_the_runtime_allowlist(self) -> None:
         entry = web_package_group.public_packages(self.data)[0]

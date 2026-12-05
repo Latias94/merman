@@ -10,7 +10,7 @@ use crate::{
 use crate::{Error, MermaidConfig, OperationControl, OperationControlResult};
 #[cfg(test)]
 use crate::{MAX_DIAGRAM_NESTING_DEPTH, SourceSpan};
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::{Result, SourcePresentationMetadata};
 use merman_core_structured::tree_view::{
     ParsedTreeView, TreeViewParseIssue, parse_tree_view_source_controlled,
@@ -103,7 +103,7 @@ pub(crate) fn parse_tree_view_json_and_editor_facts(
     Ok(parsed)
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) fn parse_tree_view_model_for_render(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -112,7 +112,7 @@ pub(crate) fn parse_tree_view_model_for_render(
         .expect("a private parse control cannot be cancelled")
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_tree_view_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -322,7 +322,7 @@ mod semantic_tests {
                     assert_eq!(next.name, "next");
                     assert_eq!(next.level, level);
 
-                    #[cfg(feature = "presentation")]
+                    #[cfg(feature = "lean-presentation")]
                     {
                         let rendered = crate::MermaidEngine::new()
                             .parse_diagram_for_render_model_sync(
@@ -340,7 +340,7 @@ mod semantic_tests {
                             serde_json::to_value(render_model).unwrap()
                         );
                     }
-                    #[cfg(all(feature = "presentation", feature = "editor-facts"))]
+                    #[cfg(all(feature = "lean-presentation", feature = "editor-facts"))]
                     {
                         let facts = crate::MermaidEngine::new()
                             .parse_editor_semantic_facts_with_type_sync("treeView", &text)
@@ -421,7 +421,7 @@ mod semantic_tests {
                     .is_err(),
                 "{text:?}"
             );
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             assert!(
                 crate::MermaidEngine::new()
                     .parse_diagram_for_render_model_sync(text, crate::ParseOptions::strict())
@@ -458,7 +458,7 @@ mod semantic_tests {
                         };
                         assert!(diagnostic.message().contains("must precede every node"));
                         assert_eq!(diagnostic.span(), Some(expected));
-                        #[cfg(feature = "presentation")]
+                        #[cfg(feature = "lean-presentation")]
                         assert!(
                             crate::MermaidEngine::new()
                                 .parse_diagram_for_render_model_sync(
@@ -467,7 +467,7 @@ mod semantic_tests {
                                 )
                                 .is_err()
                         );
-                        #[cfg(all(feature = "presentation", feature = "editor-facts"))]
+                        #[cfg(all(feature = "lean-presentation", feature = "editor-facts"))]
                         {
                             let facts = crate::MermaidEngine::new()
                                 .parse_editor_semantic_facts_with_type_sync("treeView", &text)
@@ -508,7 +508,7 @@ mod semantic_tests {
 
     #[test]
     fn quoted_names_reject_annotation_prefixes_as_adjacent_bare_names() {
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         let metadata = SourcePresentationMetadata {
             diagram_type: "treeView".into(),
             config: crate::MermaidConfig::default(),
@@ -524,7 +524,7 @@ mod semantic_tests {
                     crate::SemanticParser::new()
                         .parse_diagram_sync(&source)
                         .expect_err("annotation prefixes cannot start bare names"),
-                    #[cfg(feature = "presentation")]
+                    #[cfg(feature = "lean-presentation")]
                     parse_tree_view_model_for_render(&source, &metadata)
                         .expect_err("typed rendering must reject the suffix"),
                     #[cfg(feature = "compat-json")]
@@ -603,7 +603,7 @@ mod semantic_tests {
                     assert!(outcome.syntax.is_ok());
                     let captures = [
                         outcome.editor_facts.unwrap(),
-                        #[cfg(feature = "presentation")]
+                        #[cfg(feature = "lean-presentation")]
                         crate::MermaidEngine::new()
                             .parse_editor_semantic_facts_with_type_sync("treeView", &text)
                             .unwrap()
@@ -712,7 +712,7 @@ mod semantic_tests {
             );
             assert_eq!(nodes[3].name, "after.txt");
 
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             {
                 let full = crate::MermaidEngine::new()
                     .parse_diagram_for_render_model_sync(&source, crate::ParseOptions::strict())
@@ -826,7 +826,7 @@ mod semantic_tests {
             1
         );
 
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let full = crate::MermaidEngine::new()
                 .parse_diagram_for_render_model_with_type_sync(

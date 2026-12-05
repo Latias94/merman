@@ -2,7 +2,7 @@
 // Source: capabilities/feature-surface-v1.json. Do not edit directly.
 
 export const CAPABILITY_DESCRIPTOR_SCHEMA_VERSION = 1;
-export const CAPABILITY_DESCRIPTOR_DIGEST = "sha256:af956e7eb107a5e80af473453c10dcc16725404551f199ced92f3c066f6fec4f";
+export const CAPABILITY_DESCRIPTOR_DIGEST = "sha256:6755b6a5ae6ed6e5b8212766a310674c38dd47b9b4ca32c2920f4526acbb2325";
 
 export const NODE_BINDING_OPERATIONS = [
   {

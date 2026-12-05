@@ -13,7 +13,7 @@ use crate::{TerminalDiagnostic, TerminalRuntimePolicyError};
 use merman_core::{ParseOptions, SemanticParser};
 #[cfg(any(feature = "ascii", feature = "svg"))]
 use merman_model::OperationPhase;
-#[cfg(all(feature = "ascii", feature = "presentation"))]
+#[cfg(all(feature = "ascii", feature = "lean-presentation"))]
 use merman_model::presentation::RenderSemanticModel;
 use merman_model::{
     OperationCancelled, OperationControl, OperationResourceDomain, OperationResourceOverride,
@@ -33,9 +33,21 @@ use merman_ascii::{
 use merman_export::ExportError;
 #[cfg(feature = "svg")]
 mod document;
-#[cfg(feature = "svg")]
+#[cfg(any(
+    feature = "svg",
+    feature = "lean-draw-list",
+    feature = "lean-compact-svg"
+))]
 mod environment;
 mod ergonomic;
+#[cfg(any(feature = "lean-draw-list", feature = "lean-compact-svg"))]
+mod scene;
+#[cfg(feature = "lean-compact-svg")]
+pub use scene::SceneRequest;
+#[cfg(all(feature = "lean-draw-list", not(feature = "native-compact")))]
+use scene::render_draw_list_target;
+#[cfg(feature = "lean-compact-svg")]
+use scene::render_lean_compact_svg_target;
 #[cfg(feature = "svg")]
 mod evidence;
 #[cfg(feature = "svg")]
@@ -78,14 +90,18 @@ pub use document::{OutlinedSvgOutput, PreparedOutlinedSvgExport};
 pub use document::{PdfOutput, PreparedPdfExport};
 #[cfg(feature = "svg")]
 pub use document::{RenderedDocument, SvgOutput};
-#[cfg(feature = "svg")]
+#[cfg(any(
+    feature = "svg",
+    feature = "lean-draw-list",
+    feature = "lean-compact-svg"
+))]
 pub use environment::SvgEnvironment;
 pub use ergonomic::{LayoutBackend, RendererBuilder, RendererBuilderError};
 #[cfg(feature = "native-fonts")]
 pub use evidence::NativeFontDiagnostics;
 #[cfg(feature = "svg")]
 pub use evidence::RenderEvidence;
-#[cfg(feature = "native-compact")]
+#[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
 pub use merman_render::draw_list::{DRAW_LIST_SCHEMA_VERSION, DrawList};
 
 /// Identifies the canonical facade path that produced a completed render artifact.
@@ -104,28 +120,34 @@ impl OperationExecutionPath {
         }
     }
 }
+#[cfg(all(feature = "lean-compact-svg", not(feature = "svg")))]
+use merman_render::SvgRenderOptions;
 #[cfg(feature = "svg")]
-use merman_render::{
-    LayoutOptions, ResourceLimitExceeded as SvgResourceLimitExceeded,
-    svg::{SvgDebugOptions, SvgOutputProfile, SvgPipeline, SvgRenderOptions},
-    theme::ThemePortabilityRequirement,
-};
+use merman_render::svg::{SvgDebugOptions, SvgOutputProfile, SvgPipeline, SvgRenderOptions};
+#[cfg(feature = "svg")]
+use merman_render::theme::ThemePortabilityRequirement;
+#[cfg(any(
+    feature = "svg",
+    feature = "lean-draw-list",
+    feature = "lean-compact-svg"
+))]
+use merman_render::{LayoutOptions, ResourceLimitExceeded as SvgResourceLimitExceeded};
 #[cfg(feature = "svg")]
 pub use target_admission::{
     DocumentPortabilityReport, RenderArtifactKind, TargetAdmissionError, TargetAdmissionReason,
     TargetAdmissionReceipt, TargetAdmissionStatus, TargetFontSource,
 };
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub use crate::operation_runner::PresentationArtifact;
 pub use crate::operation_runner::SemanticArtifact;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) mod prepared;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use merman_core::MermaidEngine;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub use prepared::{PrepareSourceRequest, PreparedSource};
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use std::sync::OnceLock;
 
 /// Successful SVG layout inspection output.
@@ -206,16 +228,28 @@ pub enum RenderError {
     RuntimePolicy(#[from] TerminalRuntimePolicyError),
     #[error(transparent)]
     ResourceLimitExceeded(#[from] ResourceLimitExceeded),
-    #[cfg(feature = "svg")]
+    #[cfg(any(
+        feature = "svg",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
     #[error(transparent)]
     Svg(merman_render::Error),
-    #[cfg(feature = "svg")]
+    #[cfg(any(
+        feature = "svg",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
     #[error(transparent)]
     SvgEnvironment(merman_render::environment::RenderEnvironmentError),
     #[cfg(feature = "svg")]
     #[error(transparent)]
     TargetAdmission(#[from] TargetAdmissionError),
-    #[cfg(feature = "svg")]
+    #[cfg(any(
+        feature = "svg",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
     #[error(
         "render target `{target}` does not support RequirePortable because it has no target portability admission"
     )]
@@ -256,11 +290,16 @@ impl From<merman_model::runtime::RuntimePolicyError> for RenderError {
     }
 }
 
-#[cfg(feature = "svg")]
+#[cfg(any(
+    feature = "svg",
+    feature = "lean-draw-list",
+    feature = "lean-compact-svg"
+))]
 impl From<merman_render::Error> for RenderError {
     fn from(error: merman_render::Error) -> Self {
         match error {
             merman_render::Error::Cancelled(cancelled) => Self::Cancelled(cancelled),
+            #[cfg(feature = "svg")]
             merman_render::Error::SemanticProjection(error) => {
                 let (diagram_type, message) = error.into_parts();
                 Self::from(merman_core::Error::diagram_parse_fallback(
@@ -400,7 +439,11 @@ impl ResourceLimitExceeded {
         }
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(any(
+        feature = "svg",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
     fn from_svg(error: SvgResourceLimitExceeded) -> Self {
         Self {
             id: error.limit,
@@ -457,7 +500,11 @@ impl ResourceLimitExceeded {
     }
 }
 
-#[cfg(feature = "svg")]
+#[cfg(any(
+    feature = "svg",
+    feature = "lean-draw-list",
+    feature = "lean-compact-svg"
+))]
 impl From<SvgResourceLimitExceeded> for ResourceLimitExceeded {
     fn from(error: SvgResourceLimitExceeded) -> Self {
         Self::from_svg(error)
@@ -480,7 +527,11 @@ impl From<AsciiError> for RenderError {
     }
 }
 
-#[cfg(feature = "svg")]
+#[cfg(any(
+    feature = "svg",
+    feature = "lean-draw-list",
+    feature = "lean-compact-svg"
+))]
 impl From<merman_render::environment::RenderEnvironmentError> for RenderError {
     fn from(error: merman_render::environment::RenderEnvironmentError) -> Self {
         match error {
@@ -545,12 +596,14 @@ fn map_export_error(error: ExportError) -> RenderError {
 #[non_exhaustive]
 pub enum RenderTarget {
     Semantic,
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     Presentation,
     #[cfg(feature = "svg")]
     Svg(SvgRequest),
-    #[cfg(feature = "native-compact")]
+    #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
     DrawListJson(DrawListRequest),
+    #[cfg(feature = "lean-compact-svg")]
+    CompactSvg(SceneRequest),
     #[cfg(feature = "svg")]
     Document(SvgRequest),
     #[cfg(feature = "svg")]
@@ -728,14 +781,28 @@ impl RenderTarget {
             .then_some(request)
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(any(feature = "lean-draw-list", feature = "lean-compact-svg"))]
+    fn uses_lean_scene_defaults(&self) -> bool {
+        match self {
+            #[cfg(feature = "lean-compact-svg")]
+            Self::CompactSvg(_) => true,
+            #[cfg(all(feature = "lean-draw-list", not(feature = "native-compact")))]
+            Self::DrawListJson(_) => true,
+            // Prepared sources in a lean-only build use the same appearance as direct output.
+            #[cfg(not(feature = "presentation"))]
+            Self::Presentation => true,
+            _ => false,
+        }
+    }
+
+    #[cfg(feature = "lean-presentation")]
     fn svg_input_resource_policy(&self) -> Option<InputResourcePolicy> {
         #[cfg(feature = "svg")]
         let input_policy =
             |request: &SvgRequest| *request.environment.resource_policy().input_policy();
         match self {
             Self::Semantic => None,
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             Self::Presentation => None,
             #[cfg(feature = "ascii")]
             Self::Ascii(_) => None,
@@ -746,8 +813,12 @@ impl RenderTarget {
             | Self::LayoutSnapshot(request)
             | Self::EdgeGeometryJson(request)
             | Self::SvgPlan(request) => Some(input_policy(request)),
-            #[cfg(feature = "native-compact")]
+            #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
             Self::DrawListJson(request) => {
+                Some(*request.environment.resource_policy().input_policy())
+            }
+            #[cfg(feature = "lean-compact-svg")]
+            Self::CompactSvg(request) => {
                 Some(*request.environment.resource_policy().input_policy())
             }
             #[cfg(feature = "png")]
@@ -884,7 +955,7 @@ impl SvgRequest {
 /// Layout and rendering inputs for a native DrawList render.
 ///
 /// The compact family renderer determines viewport bounds and padding.
-#[cfg(feature = "native-compact")]
+#[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
 #[derive(Debug, Clone)]
 pub struct DrawListRequest {
     /// Host services, theme selection, DrawList options, and resource limits.
@@ -893,17 +964,24 @@ pub struct DrawListRequest {
     pub layout: LayoutOptions,
 }
 
-#[cfg(feature = "native-compact")]
+#[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
 impl Default for DrawListRequest {
     fn default() -> Self {
-        SvgRequest::default().into()
+        Self {
+            environment: SvgEnvironment::default(),
+            layout: LayoutOptions::headless_svg_defaults(),
+        }
     }
 }
 
-#[cfg(feature = "native-compact")]
+#[cfg(all(
+    feature = "svg",
+    any(feature = "native-compact", feature = "lean-draw-list")
+))]
 impl From<SvgRequest> for DrawListRequest {
     fn from(request: SvgRequest) -> Self {
         let mut environment = request.environment;
+        #[cfg(feature = "native-compact")]
         if let Some(pipeline) = request.pipeline {
             environment.draw_list_math_fallback = pipeline.native_math_fallback_policy();
         }
@@ -914,7 +992,7 @@ impl From<SvgRequest> for DrawListRequest {
     }
 }
 
-#[cfg(feature = "native-compact")]
+#[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
 impl DrawListRequest {
     /// Selects the DrawList projection options.
     pub fn with_options(mut self, options: crate::draw_list::DrawListOptions) -> Self {
@@ -934,6 +1012,7 @@ impl DrawListRequest {
     }
 
     /// Selects the fallback policy for native math projection.
+    #[cfg(feature = "native-compact")]
     pub fn with_native_math_fallback(
         mut self,
         policy: crate::svg::NativeMathFallbackPolicy,
@@ -943,22 +1022,25 @@ impl DrawListRequest {
     }
 
     /// Returns the configured fallback policy for native math labels.
+    #[cfg(feature = "native-compact")]
     pub const fn native_math_fallback(&self) -> crate::svg::NativeMathFallbackPolicy {
         self.environment.draw_list_math_fallback
     }
 
     /// Selects a native theme for the drawing.
+    #[cfg(feature = "svg")]
     pub fn with_native_theme(mut self, theme: crate::theme::ThemeSelection) -> Self {
         self.environment.native_theme = Some(theme);
         self
     }
 
     /// Overrides the canvas background.
-    pub fn with_background(mut self, color: crate::theme::Color) -> Self {
+    pub fn with_background(mut self, color: merman_render::theme::Color) -> Self {
         self.environment.background = Some(color);
         self
     }
 
+    #[cfg(feature = "native-compact")]
     fn into_compact_request(self) -> SvgRequest {
         let mut request = SvgRequest::for_environment(self.environment)
             .with_output_profile(SvgOutputProfile::NativeCompact);
@@ -1170,7 +1252,7 @@ impl<'a> RenderRequest<'a> {
     }
 
     /// Selects full Mermaid presentation and its explicit handoff APIs.
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     pub fn presentation(source: &'a str, control: OperationControl) -> Self {
         Self::new(source, RenderTarget::Presentation, control)
     }
@@ -1181,7 +1263,7 @@ impl<'a> RenderRequest<'a> {
     }
 
     /// Requests bounded DrawList JSON for an admitted compact diagram.
-    #[cfg(feature = "native-compact")]
+    #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
     pub fn draw_list_json(
         source: &'a str,
         control: OperationControl,
@@ -1270,7 +1352,10 @@ impl<'a> RenderRequest<'a> {
     /// Selects a native theme for the graphical or terminal target.
     #[cfg(any(feature = "svg", feature = "ascii"))]
     pub fn with_native_theme(mut self, theme: crate::theme::ThemeSelection) -> Self {
-        #[cfg(feature = "native-compact")]
+        #[cfg(all(
+            feature = "svg",
+            any(feature = "native-compact", feature = "lean-draw-list")
+        ))]
         if let RenderTarget::DrawListJson(request) = &mut self.target {
             request.environment.native_theme = Some(theme);
             return self;
@@ -1297,12 +1382,14 @@ impl<'a> RenderRequest<'a> {
 )]
 pub enum RenderOutput {
     Semantic(Option<SemanticArtifact>),
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     Presentation(Option<PresentationArtifact>),
     #[cfg(feature = "svg")]
     Svg(Option<SvgOutput>),
-    #[cfg(feature = "native-compact")]
+    #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
     DrawListJson(Option<String>),
+    #[cfg(feature = "lean-compact-svg")]
+    CompactSvg(Option<String>),
     #[cfg(feature = "svg")]
     Document(Option<RenderedDocument>),
     #[cfg(feature = "svg")]
@@ -1327,16 +1414,23 @@ pub enum RenderOutput {
 #[derive(Debug, Clone)]
 pub struct Renderer {
     parser: SemanticParser,
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     presentation_engine: PresentationEngineSource,
+    #[cfg(any(feature = "lean-draw-list", feature = "lean-compact-svg"))]
+    scene_engine: OnceLock<MermaidEngine>,
     parse_options: ParseOptions,
     resources: InputResourcePolicy,
     resources_explicit: bool,
-    #[cfg(any(feature = "svg", feature = "ascii"))]
+    #[cfg(any(
+        feature = "svg",
+        feature = "ascii",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
     ergonomic_defaults: Option<std::sync::Arc<ergonomic::ErgonomicDefaults>>,
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 #[derive(Debug, Clone)]
 enum PresentationEngineSource {
     Inherited(OnceLock<MermaidEngine>),
@@ -1347,12 +1441,19 @@ impl Default for Renderer {
     fn default() -> Self {
         Self {
             parser: SemanticParser::new(),
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             presentation_engine: PresentationEngineSource::Inherited(OnceLock::new()),
+            #[cfg(any(feature = "lean-draw-list", feature = "lean-compact-svg"))]
+            scene_engine: OnceLock::new(),
             parse_options: ParseOptions::default(),
             resources: InputResourcePolicy::default(),
             resources_explicit: false,
-            #[cfg(any(feature = "svg", feature = "ascii"))]
+            #[cfg(any(
+                feature = "svg",
+                feature = "ascii",
+                feature = "lean-draw-list",
+                feature = "lean-compact-svg"
+            ))]
             ergonomic_defaults: None,
         }
     }
@@ -1369,7 +1470,11 @@ impl Renderer {
     /// Full-only adapters installed with `with_presentation_engine` are independent.
     pub fn with_semantic_parser(mut self, parser: SemanticParser) -> Self {
         self.parser = parser;
-        #[cfg(feature = "presentation")]
+        #[cfg(any(feature = "lean-draw-list", feature = "lean-compact-svg"))]
+        {
+            self.scene_engine = OnceLock::new();
+        }
+        #[cfg(feature = "lean-presentation")]
         if matches!(
             self.presentation_engine,
             PresentationEngineSource::Inherited(_)
@@ -1381,15 +1486,23 @@ impl Renderer {
 
     /// Installs a full-only Mermaid engine, including its custom adapters and configuration.
     /// Semantic and ASCII requests continue to use the explicitly selected canonical parser.
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     pub fn with_presentation_engine(mut self, engine: MermaidEngine) -> Self {
         self.presentation_engine = PresentationEngineSource::Explicit(engine);
+        #[cfg(any(feature = "lean-draw-list", feature = "lean-compact-svg"))]
+        {
+            self.scene_engine = OnceLock::new();
+        }
         self
     }
 
     pub fn with_runtime_policy(mut self, policy: merman_model::runtime::RuntimePolicy) -> Self {
         self.parser = self.parser.with_runtime_policy(policy.clone());
-        #[cfg(feature = "presentation")]
+        #[cfg(any(feature = "lean-draw-list", feature = "lean-compact-svg"))]
+        {
+            self.scene_engine = OnceLock::new();
+        }
+        #[cfg(feature = "lean-presentation")]
         match &mut self.presentation_engine {
             PresentationEngineSource::Inherited(cache) => {
                 if let Some(engine) = cache.get_mut() {
@@ -1421,7 +1534,7 @@ impl Renderer {
     }
 
     /// Initializes full presentation defaults only when a full operation requests them.
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     pub fn presentation_engine(&self) -> &MermaidEngine {
         match &self.presentation_engine {
             PresentationEngineSource::Explicit(engine) => engine,
@@ -1469,7 +1582,7 @@ impl Renderer {
                 let (artifact, target) = self.parse_semantic_request(request)?;
                 artifact.ok_or(RenderError::NoDiagram)?.render(target)
             }
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             _ => {
                 let (artifact, target) = self.parse_presentation_request(request)?;
                 match artifact {
@@ -1534,7 +1647,7 @@ impl Renderer {
     ///
     /// Returns [`RenderError::NoDiagram`] when no Mermaid diagram is detected, or a typed parse,
     /// layout, capability, resource, cancellation, or compact-admission error.
-    #[cfg(feature = "native-compact")]
+    #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
     pub fn render_draw_list(&self, source: &str) -> Result<DrawList, RenderError> {
         self.render_draw_list_with(
             source,
@@ -1544,7 +1657,7 @@ impl Renderer {
     }
 
     /// Renders a DrawList with explicit layout, theme, resources, and cancellation.
-    #[cfg(feature = "native-compact")]
+    #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
     pub fn render_draw_list_with(
         &self,
         source: &str,
@@ -1555,7 +1668,7 @@ impl Renderer {
     }
 
     /// Renders compact DrawList JSON under the configured layout JSON byte ceiling.
-    #[cfg(feature = "native-compact")]
+    #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
     pub fn render_draw_list_json(&self, source: &str) -> Result<String, RenderError> {
         self.render_draw_list_json_with(
             source,
@@ -1570,7 +1683,7 @@ impl Renderer {
     ///
     /// Returns [`RenderError::NoDiagram`] when no Mermaid diagram is detected, or a typed parse,
     /// layout, capability, resource, cancellation, or compact-admission error.
-    #[cfg(feature = "native-compact")]
+    #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
     pub fn render_draw_list_json_with(
         &self,
         source: &str,
@@ -1582,7 +1695,7 @@ impl Renderer {
 
     /// Writes compact JSON after byte admission and cancellation checks. Once writing starts,
     /// only a writer failure can interrupt publication. The writer is left unflushed.
-    #[cfg(feature = "native-compact")]
+    #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
     pub fn write_draw_list_json(
         &self,
         source: &str,
@@ -1595,7 +1708,7 @@ impl Renderer {
         })
     }
 
-    #[cfg(feature = "native-compact")]
+    #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
     fn with_draw_list<T>(
         &self,
         source: &str,
@@ -1654,7 +1767,7 @@ impl Renderer {
         })
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     fn parse_presentation_request(
         &self,
         request: RenderRequest<'_>,
@@ -1675,6 +1788,16 @@ impl Renderer {
             }
         });
         let operation_engine = self.presentation_engine();
+        #[cfg(any(feature = "lean-draw-list", feature = "lean-compact-svg"))]
+        let operation_engine = if target.uses_lean_scene_defaults() {
+            self.scene_engine.get_or_init(|| {
+                operation_engine
+                    .clone()
+                    .with_site_config_defaults(scene::compact_site_defaults())
+            })
+        } else {
+            operation_engine
+        };
         let operation = Operation::begin(
             operation_engine.runtime_policy(),
             source,
@@ -1721,7 +1844,7 @@ impl Renderer {
     }
 
     /// Prepares full Mermaid presentation for a later output in the same operation.
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     pub fn prepare_presentation(
         &self,
         source: &str,
@@ -1730,7 +1853,7 @@ impl Renderer {
         self.prepare_presentation_with(source, control, self.parse_options, self.resources)
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     pub fn prepare_presentation_with(
         &self,
         source: &str,
@@ -1804,7 +1927,7 @@ impl SemanticArtifact {
             RenderTarget::Ascii(request) => {
                 render_ascii_target(self, request).map(RenderOutput::Ascii)
             }
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             _ => Err(RenderError::UnsupportedTarget(
                 "graphical output requires full presentation",
             )),
@@ -1876,7 +1999,7 @@ fn render_ascii_target(
     render_ascii_target_with_outcome(semantic, request).map(|(output, _)| Some(output))
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 impl PresentationArtifact {
     /// Returns Mermaid's compatibility semantic JSON projection without exposing family internals.
     #[cfg(feature = "compat-json")]
@@ -2055,11 +2178,14 @@ impl PresentationArtifact {
             }
             #[cfg(feature = "svg")]
             RenderTarget::Svg(request) => render_svg_target(self, request).map(RenderOutput::Svg),
-            #[cfg(feature = "native-compact")]
+            #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
             RenderTarget::DrawListJson(request) => {
                 render_draw_list_target(self, request, project_draw_list_json)
                     .map(|json| RenderOutput::DrawListJson(Some(json)))
             }
+            #[cfg(feature = "lean-compact-svg")]
+            RenderTarget::CompactSvg(request) => render_lean_compact_svg_target(self, request)
+                .map(|svg| RenderOutput::CompactSvg(Some(svg))),
             #[cfg(feature = "svg")]
             RenderTarget::Document(request) => {
                 render_document_target(self, request).map(RenderOutput::Document)
@@ -2112,7 +2238,7 @@ impl PresentationArtifact {
     }
 }
 
-#[cfg(feature = "native-compact")]
+#[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
 fn project_draw_list_json(
     draw_list: DrawList,
     meter: &merman_render::resources::OperationWorkMeter,
@@ -2169,12 +2295,14 @@ impl RenderOutput {
     fn empty(target: RenderTarget) -> Self {
         match target {
             RenderTarget::Semantic => Self::Semantic(None),
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             RenderTarget::Presentation => Self::Presentation(None),
             #[cfg(feature = "svg")]
             RenderTarget::Svg(_) => Self::Svg(None),
-            #[cfg(feature = "native-compact")]
+            #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
             RenderTarget::DrawListJson(_) => Self::DrawListJson(None),
+            #[cfg(feature = "lean-compact-svg")]
+            RenderTarget::CompactSvg(_) => Self::CompactSvg(None),
             #[cfg(feature = "svg")]
             RenderTarget::Document(_) => Self::Document(None),
             #[cfg(feature = "svg")]
@@ -2622,7 +2750,7 @@ fn render_document_target(
     Ok(Some(document))
 }
 
-#[cfg(all(feature = "ascii", feature = "presentation"))]
+#[cfg(all(feature = "ascii", feature = "lean-presentation"))]
 fn ascii_diagram_from_full(model: &RenderSemanticModel) -> merman_ascii::AsciiDiagram<'_> {
     use merman_ascii::AsciiDiagram;
 
@@ -2686,7 +2814,7 @@ fn ascii_diagram_from_full(model: &RenderSemanticModel) -> merman_ascii::AsciiDi
     }
 }
 
-#[cfg(all(feature = "ascii", feature = "presentation"))]
+#[cfg(all(feature = "ascii", feature = "lean-presentation"))]
 fn render_presentation_ascii_target(
     semantic: PresentationArtifact,
     request: AsciiRequest,

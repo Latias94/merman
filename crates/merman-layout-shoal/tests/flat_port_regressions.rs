@@ -1,7 +1,10 @@
 use merman_layout_shoal::{
-    Direction, EdgeSpec, Graph, GroupId, GroupSpec, MarkerMetrics, NodeId, NodeSpec, Options,
-    PORT_INK_GAP, PortSideHint, RoutePoint, ShapeContourHint, Side, Size, layout,
+    Direction, EdgeSpec, Graph, LayoutScratch, MarkerMetrics, NodeId, NodeSpec, NoopWorkControl,
+    Options, PORT_INK_GAP, PortSideHint, RoutePoint, RoutingStyle, ShapeContourHint, Side, Size,
+    layout, layout_geometry_arena_with_control,
 };
+#[cfg(feature = "compound")]
+use merman_layout_shoal::{GroupId, GroupSpec};
 
 fn node(width: f64, height: f64, seq: u32) -> NodeSpec {
     NodeSpec::new(Size { width, height }, seq)
@@ -22,6 +25,56 @@ fn at_x(points: &[RoutePoint], x: f64) -> f64 {
             }
         })
         .expect("the route traverses the rank gap")
+}
+
+#[test]
+fn measured_flowchart_arena_keeps_the_caption_and_marker_clear_of_node_boxes() {
+    let mut decision = node(96.0, 52.0, 0);
+    decision.contour = ShapeContourHint::Diamond;
+    let mut wire = edge(0, 1);
+    let caption = Size {
+        width: 48.0,
+        height: 18.0,
+    };
+    wire.label = Some(caption);
+    wire.end_marker = MarkerMetrics {
+        length: 10.0,
+        width: 8.0,
+    };
+    let mut graph = Graph::default();
+    graph.direction = Direction::Right;
+    graph.nodes = vec![decision, node(80.0, 40.0, 1)];
+    graph.edges = vec![wire];
+
+    let mut scratch = LayoutScratch::default();
+    for routing in [RoutingStyle::Polyline, RoutingStyle::Orthogonal] {
+        let mut options = Options::default();
+        options.routing = routing;
+        let output = layout_geometry_arena_with_control(
+            &graph,
+            &options,
+            &mut scratch,
+            &mut NoopWorkControl,
+        )
+        .unwrap();
+        let [source, target] = output.geometry.nodes.as_slice() else {
+            panic!("expected two measured nodes");
+        };
+        let [route] = output.geometry.edges.as_slice() else {
+            panic!("expected one measured edge");
+        };
+        let knots = output.routes.get(route.points.clone()).unwrap();
+        let [first, .., last] = knots else {
+            panic!("expected source and target contacts");
+        };
+        assert_eq!(output.geometry.direction, Direction::Right);
+        assert_eq!(route.ports, (Side::Right, Side::Left));
+        assert_eq!(first.x, source.x + source.width);
+        assert_eq!(last.x, target.x);
+        let label_center = route.label_center.expect("measured edge caption");
+        assert!(label_center.x - caption.width * 0.5 >= first.x);
+        assert!(label_center.x + caption.width * 0.5 <= last.x - wire.end_marker.length);
+    }
 }
 
 #[test]
@@ -127,6 +180,7 @@ fn unmarked_parallel_fans_use_explicit_rectangular_contacts_instead_of_widening_
     }
 }
 
+#[cfg(feature = "compound")]
 #[test]
 fn zero_padding_concurrent_state_loop_keeps_ten_pixels_between_its_arms() {
     let mut graph = Graph::default();

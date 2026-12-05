@@ -4,7 +4,7 @@ use merman_render_core::Result;
 use crate::{
     bpmn::{BpmnShape, EVENT_DIAMETER, GATEWAY_SIZE},
     node_body::{
-        CylinderBody, OuterPathBody, RectangleWithDivider, basic,
+        CylinderBody, OuterPathBody, RectangleWithDivider,
         document_shapes::{LinedWaveDocumentBody, TaggedWaveDocumentBody, WaveDocumentBody},
         label_container::{hourglass_geometry, notched_rectangle_geometry},
         no_label::{SMALL_CIRCLE_DIAMETER, bolt_points, crossed_circle_lines},
@@ -12,21 +12,19 @@ use crate::{
             PAPER_TAPE_POINT_COUNT, PersonGeometry, StackedRectangleGeometry, paper_tape_points,
             tag_rect_points,
         },
-        subroutine,
     },
     node_geometry::{
-        CROSSED_CIRCLE_RADIUS, DelayGeometry, DisplayGeometry, DoubleCircleGeometry,
-        HexagonGeometry, LeanGeometry, LeanKind, OddGeometry, StackedDocumentGeometry,
-        StadiumGeometry, flowchart_stacked_document_geometry, fork_join_bar,
+        CROSSED_CIRCLE_RADIUS, DelayGeometry, DisplayGeometry, StackedDocumentGeometry,
+        flowchart_stacked_document_geometry, fork_join_bar,
     },
     shapes::{BANG_ARC_COUNT, CLOUD_ARC_COUNT, FlowchartShape, bang_geometry, cloud_geometry},
 };
 
-use super::details::*;
 use super::{
     FlowchartDecorationPaint as Decoration, FlowchartShapeBoundary as Boundary,
     FlowchartShapeCommand as Command, LocalShapeBuilder, LocalShapeInput, reserve_geometry,
 };
+use super::{classic, details::*};
 
 pub(super) fn prepare(
     input: LocalShapeInput<'_>,
@@ -40,71 +38,25 @@ pub(super) fn prepare(
     let center = |width, height| Rect::from_center_size(Point::ORIGIN, (width, height));
     let padding = input.padding;
     let neo = input.neo;
+    if classic::supports_classic_shape(input.shape) {
+        return classic::prepare(
+            classic::ClassicShapeInput {
+                shape: input.shape,
+                size,
+                label,
+                padding,
+                neo,
+                canonical: input.canonical,
+                rectangle: input.rectangle,
+                radii: input.radii,
+            },
+            build,
+        );
+    }
     let boundary = match input.shape {
-        Process | RoundedRectangle => {
-            return input
-                .radii
-                .map(|radii| build.rect(input.rectangle, radii))
-                .transpose();
-        }
-        Stadium => {
-            let stadium = if input.canonical {
-                StadiumGeometry { width, height }
-            } else {
-                StadiumGeometry::from_label(lw, lh, padding, neo)
-            };
-            build.rect(
-                center(stadium.width, stadium.height),
-                [stadium.height / 2.0; 2],
-            )?
-        }
-        Circle => build.circle(0.0, 0.0, basic::circle_radius(width, height))?,
-        Diamond => {
-            let width = width.max(1.0);
-            let height = height.max(1.0);
-            let [dx, dy] = basic::diamond_translation(width, height, input.canonical);
-            build.polygon(
-                &[
-                    (width / 2.0, 0.0),
-                    (width, -height / 2.0),
-                    (width / 2.0, -height),
-                    (0.0, -height / 2.0),
-                ],
-                (dx, dy),
-            )?
-        }
-        Hexagon => {
-            let hex = HexagonGeometry::from_bounds(width, height, neo);
-            build.polygon(&hex.points, (-hex.width / 2.0, hex.height / 2.0))?
-        }
-        DoubleCircle => {
-            let rings = DoubleCircleGeometry::from_outer_diameter(width.min(height), neo);
-            let outer = build.circle(0.0, 0.0, rings.outer_radius)?;
-            if rings.inner_radius > 0.0 {
-                build.decorate(
-                    Decoration::Layer {
-                        geometry: build.circle(0.0, 0.0, rings.inner_radius)?,
-                    },
-                    false,
-                )?;
-            }
-            outer
-        }
-        LeanLeft | LeanRight | Trapezoid | InvertedTrapezoid => {
-            let kind = match input.shape {
-                LeanLeft => LeanKind::Left,
-                LeanRight => LeanKind::Right,
-                Trapezoid => LeanKind::Trapezoid,
-                _ => LeanKind::InvertedTrapezoid,
-            };
-            let lean = LeanGeometry::from_bounds(kind, width, height);
-            build.polygon(&lean.points, (lean.translate_x, lean.translate_y))?
-        }
-        Odd => {
-            let odd = OddGeometry::from_bounds(width, height);
-            build.offset.x = odd.shift_x;
-            build.polygon(&odd.points, (odd.shift_x, 0.0))?
-        }
+        Process | RoundedRectangle | Stadium | Circle | Diamond | Hexagon | DoubleCircle
+        | LeanLeft | LeanRight | Trapezoid | InvertedTrapezoid | Odd | Cylinder | Subroutine
+        | Text => unreachable!("classic shapes are prepared above"),
         Delay => {
             build.meter.charge(DelayGeometry::OUTLINE_POINTS)?;
             let delay = DelayGeometry::from_label(lw, lh, padding, neo);
@@ -171,22 +123,15 @@ pub(super) fn prepare(
             ]);
             Boundary::Path { commands }
         }
-        Cylinder | LinedCylinder | HorizontalCylinder => {
-            let body = match input.shape {
-                Cylinder => {
-                    build.offset.y = CylinderBody::vertical_label_offset(padding);
-                    CylinderBody::vertical(width, height)
-                }
-                HorizontalCylinder => {
-                    let (body, dx) = CylinderBody::horizontal(lw, lh, padding, neo);
-                    build.offset = Vec2::new(dx, -input.bbox_y_offset);
-                    body
-                }
-                _ => {
-                    let (body, dy) = CylinderBody::lined(width, height);
-                    build.offset.y = dy;
-                    body
-                }
+        LinedCylinder | HorizontalCylinder => {
+            let body = if input.shape == HorizontalCylinder {
+                let (body, dx) = CylinderBody::horizontal(lw, lh, padding, neo);
+                build.offset = Vec2::new(dx, -input.bbox_y_offset);
+                body
+            } else {
+                let (body, dy) = CylinderBody::lined(width, height);
+                build.offset.y = dy;
+                body
             };
             let (silhouette, rims, rim_count) = body.commands();
             for rim in &rims[..rim_count] {
@@ -404,14 +349,6 @@ pub(super) fn prepare(
             build.stroke(build.line(from.into(), to.into())?)?;
             build.rect(Rect::new(left, top, right, bottom), [0.0; 2])?
         }
-        Subroutine => {
-            let inner = subroutine::inner_width(width.max(1.0));
-            let frame = center(inner + 2.0 * subroutine::FRAME_WIDTH, height.max(1.0));
-            for x in [inner / 2.0, -inner / 2.0] {
-                build.stroke(build.line([x, frame.y0], [x, frame.y1])?)?;
-            }
-            build.rect(frame, [0.0; 2])?
-        }
         WindowPane => {
             let pane = WindowPaneGeometry::new(size);
             let shift = pane.offset / 2.0;
@@ -558,7 +495,7 @@ pub(super) fn prepare(
                 _ => unreachable!("only label-less shapes use this branch"),
             }
         }
-        Text | Ellipse => return Ok(None),
+        Ellipse => return Ok(None),
         Icon | IconCircle | IconRounded | IconSquare | ImageSquare => return asset(input, build),
     };
     if matches!(

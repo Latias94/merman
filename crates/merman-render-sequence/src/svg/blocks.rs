@@ -1,15 +1,21 @@
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 use super::SequenceEmitCheckpoints;
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 use super::block_text::{
     LoopTextPlacement, LoopTextRenderContext, display_block_label, write_loop_text_lines,
     write_section_title_lines,
 };
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 use super::prelude::*;
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 use crate::frame::SequenceFrameLayout;
-use crate::preparation::{
-    sequence_block_label_wrap_width, sequence_drawn_text_first_y, sequence_drawn_text_y,
-};
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
+use crate::preparation::sequence_block_label_wrap_width;
+use crate::preparation::{sequence_drawn_text_first_y, sequence_drawn_text_y};
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 use rustc_hash::FxHashMap;
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 pub(super) struct SequenceBlockRenderContext<'a> {
     pub(super) is_neo: bool,
     pub(super) block_widths_by_id: &'a FxHashMap<String, f64>,
@@ -30,6 +36,7 @@ pub(super) struct SequenceBlockRenderContext<'a> {
     pub(super) checkpoints: SequenceEmitCheckpoints<'a>,
 }
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 impl<'a> SequenceBlockRenderContext<'a> {
     fn loop_text_context(&self) -> LoopTextRenderContext<'_> {
         LoopTextRenderContext {
@@ -51,6 +58,7 @@ impl<'a> SequenceBlockRenderContext<'a> {
     }
 }
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 fn write_control_structure_group_open(out: &mut impl SvgOutput, control_id: &str) {
     let _ = write!(
         out,
@@ -59,6 +67,7 @@ fn write_control_structure_group_open(out: &mut impl SvgOutput, control_id: &str
     );
 }
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 fn write_control_line(
     out: &mut impl SvgOutput,
     coordinates: [f64; 4],
@@ -137,6 +146,7 @@ impl BlockLabelBox {
     }
 }
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 pub(super) fn write_block_label_box(
     out: &mut impl SvgOutput,
     frame_x1: f64,
@@ -185,6 +195,7 @@ pub(super) fn write_block_label_box(
     Ok(())
 }
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 pub(super) fn render_sequence_block(
     out: &mut impl SvgOutput,
     control_id: &str,

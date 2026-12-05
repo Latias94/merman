@@ -1,6 +1,8 @@
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 use super::model::SequenceSvgModel;
 use super::prelude::*;
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn write_sequence_svg_root_open(
     out: &mut impl SvgOutput,

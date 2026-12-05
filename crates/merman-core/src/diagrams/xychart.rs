@@ -8,7 +8,7 @@ use crate::{
     EditorSemanticSymbol,
 };
 use crate::{Error, MermaidConfig, family::CombinedSemanticFailure};
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::{Result, SourcePresentationMetadata};
 #[cfg(feature = "editor-facts")]
 use merman_core_structured::xychart::{
@@ -312,7 +312,7 @@ pub(crate) fn parse_xychart_json_and_editor_facts(
     Ok(parsed)
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) fn parse_xychart_model_for_render(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -321,7 +321,7 @@ pub(crate) fn parse_xychart_model_for_render(
         .expect("a private parse control cannot be cancelled")
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_xychart_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -1515,7 +1515,7 @@ EditorFactsDemand::Omit, &crate::OperationControl::new(),
         assert_eq!(diagnostic.span(), Some(SourceSpan::new(offset, offset + 2)));
         #[cfg(feature = "editor-facts")]
         assert_eq!(crate::editor::test_work::read(), Default::default());
-        #[cfg(feature = "presentation")]
+        #[cfg(feature = "lean-presentation")]
         {
             let full = SourcePresentationMetadata {
                 diagram_type: "xychart".to_string(),

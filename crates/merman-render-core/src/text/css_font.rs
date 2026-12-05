@@ -50,12 +50,67 @@ impl GenericFontFamily {
         }
     }
 
-    #[cfg(feature = "text-layout")]
+    #[cfg(feature = "lean-text-layout")]
     pub(crate) fn from_css_keyword(value: &str) -> Option<Self> {
         Self::ALL
             .iter()
             .copied()
             .find(|family| family.id().eq_ignore_ascii_case(value))
+    }
+}
+
+#[cfg(any(feature = "lean-text-layout", feature = "css-style"))]
+pub fn font_family_css(families: &[String]) -> String {
+    let mut css = String::new();
+    for (index, family) in families.iter().enumerate() {
+        if index != 0 {
+            css.push_str(", ");
+        }
+        if GenericFontFamily::ALL
+            .iter()
+            .any(|generic| generic.id() == family)
+        {
+            css.push_str(family);
+        } else {
+            serialize_font_family_name(family, &mut css)
+                .expect("writing a CSS string to String cannot fail");
+        }
+    }
+    css
+}
+
+/// Serializes a logical font family as one quoted CSS string.
+/// The caller is responsible for escaping the serialized string in its output context.
+#[cfg(any(
+    feature = "lean-text-layout",
+    feature = "css-style",
+    feature = "scene-svg-writer"
+))]
+pub(crate) fn serialize_font_family_name(
+    value: &str,
+    out: &mut impl std::fmt::Write,
+) -> std::fmt::Result {
+    #[cfg(feature = "css-style")]
+    {
+        cssparser::serialize_string(value, out)
+    }
+    #[cfg(not(feature = "css-style"))]
+    {
+        out.write_char('"')?;
+        for character in value.chars() {
+            match character {
+                '\0' => out.write_char('\u{fffd}')?,
+                '"' | '\\' => {
+                    out.write_char('\\')?;
+                    out.write_char(character)?;
+                }
+                '\u{1}'..='\u{1f}' | '\u{7f}' => {
+                    write!(out, "\\{:x} ", character as u32)?;
+                }
+                _ => out.write_char(character)?,
+            }
+        }
+        out.write_char('"')
     }
 }
 

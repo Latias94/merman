@@ -9,7 +9,7 @@ pub(in crate::svg) mod node;
 mod root;
 
 pub(in crate::svg) use cluster::advance_rough_geometry as advance_flowchart_cluster_rough_geometry;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 pub(in crate::svg) use cluster::cluster_base_fill;
 pub(super) use edge_label::{render_flowchart_edge_label, resolve_flowchart_edge_label_position};
 pub(super) use edge_path::render_flowchart_edge_path;

@@ -26,6 +26,23 @@ impl GridCoordinateField {
     }
 }
 
+/// Numeric values that cannot be represented in the decoded inline JSON object.
+#[doc(hidden)]
+#[derive(Debug, Clone, Copy, Default)]
+pub struct InlineGridNonfinite {
+    pub(crate) row: Option<f64>,
+    pub(crate) column: Option<f64>,
+}
+
+impl InlineGridNonfinite {
+    pub fn get(self, field: GridCoordinateField) -> Option<f64> {
+        match field {
+            GridCoordinateField::Row => self.row,
+            GridCoordinateField::Column => self.column,
+        }
+    }
+}
+
 /// The JavaScript type and value needed for a coordinate diagnostic.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum GridCoordinateValue<'a> {

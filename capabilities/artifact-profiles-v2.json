@@ -4,7 +4,7 @@
   "capability_authority": {
     "path": "capabilities/feature-surface-v1.json",
     "schema_version": 1,
-    "digest": "sha256:af956e7eb107a5e80af473453c10dcc16725404551f199ced92f3c066f6fec4f"
+    "digest": "sha256:6755b6a5ae6ed6e5b8212766a310674c38dd47b9b4ca32c2920f4526acbb2325"
   },
   "profiles": [
     {
@@ -673,6 +673,60 @@
       }
     },
     {
+      "id": "rust-lean-flowchart-compact-svg",
+      "description": "Direct Compact SVG Flowchart output using flat Shoal layout and lean source preparation.",
+      "semantic_target": "native",
+      "cargo": {
+        "package": "merman",
+        "manifest": "crates/merman/Cargo.toml",
+        "profile": "release",
+        "default_features": false,
+        "features": ["layout-shoal-flat", "lean-compact-svg", "lean-flowchart"],
+        "target": {
+          "name": "merman",
+          "kinds": ["lib"],
+          "crate_types": ["lib"],
+          "required_features": []
+        },
+        "build_target": {
+          "kind": "host"
+        }
+      },
+      "expected": {
+        "diagram_families": ["flowchart"],
+        "capabilities": [],
+        "runtime_ids": [],
+        "outputs": []
+      }
+    },
+    {
+      "id": "rust-lean-flowchart-draw-list",
+      "description": "Direct typed Flowchart DrawList v1 output using flat Shoal layout and lean source preparation.",
+      "semantic_target": "native",
+      "cargo": {
+        "package": "merman",
+        "manifest": "crates/merman/Cargo.toml",
+        "profile": "release",
+        "default_features": false,
+        "features": ["layout-shoal-flat", "lean-draw-list", "lean-flowchart"],
+        "target": {
+          "name": "merman",
+          "kinds": ["lib"],
+          "crate_types": ["lib"],
+          "required_features": []
+        },
+        "build_target": {
+          "kind": "host"
+        }
+      },
+      "expected": {
+        "diagram_families": ["flowchart"],
+        "capabilities": [],
+        "runtime_ids": [],
+        "outputs": []
+      }
+    },
+    {
       "id": "rust-markup",
       "description": "Shared markup and style operations without Mermaid source parsing or an output backend.",
       "semantic_target": "native",
@@ -1271,6 +1325,64 @@
         "runtime_ids": ["draw-list", "layout-cytoscape", "layout-dagre", "layout-elk", "layout-shoal", "math", "svg"],
         "outputs": ["draw-list-json", "svg"]
       }
+    },
+    {
+      "id": "web-slim-flowchart",
+      "description": "Build-only browser WASM for direct Compact SVG Flowchart output using flat Shoal layout.",
+      "semantic_target": "web",
+      "cargo": {
+        "package": "merman-wasm",
+        "manifest": "crates/merman-wasm/Cargo.toml",
+        "profile": "wasm-size",
+        "default_features": false,
+        "features": ["layout-shoal-flat", "lean-compact-svg", "lean-flowchart"],
+        "target": {
+          "name": "merman_wasm",
+          "kinds": ["cdylib", "rlib"],
+          "crate_types": ["cdylib", "rlib"],
+          "required_features": []
+        },
+        "build_target": {
+          "kind": "target-set",
+          "triples": ["wasm32-unknown-unknown"]
+        }
+      },
+      "expected": {
+        "diagram_families": ["flowchart"],
+        "capabilities": [],
+        "runtime_ids": [],
+        "outputs": []
+      },
+      "build_only": true
+    },
+    {
+      "id": "web-slim-sequence",
+      "description": "Build-only browser WASM for direct Compact SVG Sequence output.",
+      "semantic_target": "web",
+      "cargo": {
+        "package": "merman-wasm",
+        "manifest": "crates/merman-wasm/Cargo.toml",
+        "profile": "wasm-size",
+        "default_features": false,
+        "features": ["lean-compact-svg", "lean-sequence"],
+        "target": {
+          "name": "merman_wasm",
+          "kinds": ["cdylib", "rlib"],
+          "crate_types": ["cdylib", "rlib"],
+          "required_features": []
+        },
+        "build_target": {
+          "kind": "target-set",
+          "triples": ["wasm32-unknown-unknown"]
+        }
+      },
+      "expected": {
+        "diagram_families": ["sequence"],
+        "capabilities": [],
+        "runtime_ids": [],
+        "outputs": []
+      },
+      "build_only": true
     }
   ]
 }

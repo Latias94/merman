@@ -129,7 +129,7 @@ fn with_class_svg_context<T>(
         feature = "layout-layered"
     )
 ))]
-pub(super) fn with_native_compact_scene<T>(
+pub(crate) fn with_native_compact_scene<T>(
     artifact: &ClassFamilyArtifact<'_>,
     metadata: &merman_model::presentation::PresentationMetadata,
     execution: &SvgExecution<'_>,

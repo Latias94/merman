@@ -1,9 +1,9 @@
 #![cfg(any(
     feature = "diagram-class",
     feature = "diagram-er",
-    feature = "diagram-flowchart",
+    feature = "lean-flowchart",
     feature = "diagram-swimlane",
-    feature = "diagram-sequence",
+    feature = "lean-sequence",
     feature = "diagram-state"
 ))]
 
@@ -14,7 +14,7 @@ pub(crate) fn unexpected_eof_message<'a>(expected: impl Iterator<Item = &'a str>
 #[cfg(any(
     feature = "diagram-class",
     feature = "diagram-er",
-    feature = "diagram-sequence",
+    feature = "lean-sequence",
     feature = "diagram-state"
 ))]
 pub(crate) fn unexpected_token_message<'a>(

@@ -270,7 +270,7 @@ fn scale_arc_component(component: f64, radius: f64, other_radius: f64) -> f64 {
 }
 
 impl ArcCenter {
-    #[cfg(feature = "paint-scene")]
+    #[cfg(feature = "lean-paint-scene")]
     pub(crate) fn tangent_angles(&self) -> [f64; 2] {
         let [rx, ry] = self.radii;
         let [cos_phi, sin_phi] = self.rotation;

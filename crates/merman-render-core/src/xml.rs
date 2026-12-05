@@ -1,10 +1,12 @@
 use std::borrow::Cow;
 
 mod attr;
+#[cfg(feature = "svg-output")]
 mod text;
 pub use attr::{
     EscapeAttrDisplay, escape_attr, escape_attr_display, escape_attr_into, escaped_attr_len,
 };
+#[cfg(feature = "svg-output")]
 pub use text::{
     EscapeXmlDisplay, escape_xml, escape_xml_display, escape_xml_into, escape_xml_raw_into,
     escape_xml_serialized_text_into, escaped_xml_len,
@@ -92,6 +94,7 @@ pub fn is_valid_xml_entity_reference(entity: &str) -> bool {
     matches!(entity, "amp" | "apos" | "gt" | "lt" | "quot")
 }
 
+#[cfg(feature = "svg-output")]
 fn push_xml_escaped(out: &mut String, value: &str) {
     for ch in value.chars().filter(|ch| is_xml_1_0_char(*ch)) {
         match ch {
@@ -105,6 +108,7 @@ fn push_xml_escaped(out: &mut String, value: &str) {
     }
 }
 
+#[cfg(feature = "svg-output")]
 fn html_entity_reference_end(value: &str, amp: usize) -> Option<usize> {
     let bytes = value.as_bytes();
     let mut cursor = amp.checked_add(1)?;
@@ -143,6 +147,7 @@ fn html_entity_reference_end(value: &str, amp: usize) -> Option<usize> {
 ///
 /// XML only defines five named entities. HTML entities such as `&nbsp;` are decoded to their
 /// Unicode value, while unknown references are preserved as literal text by escaping `&`.
+#[cfg(feature = "svg-output")]
 pub fn normalize_html_entities_for_xml(value: &str) -> Cow<'_, str> {
     let value = strip_forbidden_xml_1_0_chars(value);
     if !value.as_bytes().contains(&b'&') {
@@ -229,6 +234,7 @@ mod tests {
         assert_eq!(result, Err("cancelled"));
     }
 
+    #[cfg(feature = "svg-output")]
     #[test]
     fn html_entities_are_projected_to_xml_without_changing_text_semantics() {
         assert_eq!(

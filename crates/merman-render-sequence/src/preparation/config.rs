@@ -126,6 +126,11 @@ impl<'a> SequenceConfigView<'a> {
         mermaid_config::config_string(self.sequence_config, &[key])
     }
 
+    #[cfg(any(
+        feature = "diagram-sequence",
+        feature = "diagram-zenuml",
+        feature = "svg"
+    ))]
     fn parse_font_weight(value: &Value) -> Option<String> {
         use cssparser::ToCss;
 
@@ -160,6 +165,35 @@ impl<'a> SequenceConfigView<'a> {
             _ => return None,
         };
         parser.is_exhausted().then_some(css)
+    }
+
+    #[cfg(not(any(
+        feature = "diagram-sequence",
+        feature = "diagram-zenuml",
+        feature = "svg"
+    )))]
+    fn parse_font_weight(value: &Value) -> Option<String> {
+        let raw = match value {
+            Value::String(value) => value.trim().to_ascii_lowercase(),
+            Value::Number(value) => value.to_string(),
+            _ => return None,
+        };
+        if matches!(
+            raw.as_str(),
+            "normal"
+                | "bold"
+                | "bolder"
+                | "lighter"
+                | "inherit"
+                | "initial"
+                | "unset"
+                | "revert"
+                | "revert-layer"
+        ) {
+            return Some(raw);
+        }
+        let number = raw.parse::<f32>().ok()?;
+        (1.0..=1000.0).contains(&number).then(|| number.to_string())
     }
 
     fn sequence_compat_f64(&self, key: &str, default: f64) -> f64 {

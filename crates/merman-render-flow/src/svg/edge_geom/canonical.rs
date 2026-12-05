@@ -34,7 +34,7 @@ fn terminal_ports(
     route: &RouteTopology,
     edge: FlowchartLayoutEdgeRef<'_>,
 ) -> Option<[RoutePoint; 2]> {
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     if let Some([start, .., end]) = edge.route_points() {
         return Some([*start, *end]);
     }
@@ -388,9 +388,9 @@ where
     };
     let invalid = || edge_paint_error(&edge.id, route_paint::RoutePaintError::InvalidGeometry);
     let solved = ctx.layout_edge(key).ok_or_else(invalid)?;
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let solver_points = solved.route_points();
-    #[cfg(not(feature = "layout-shoal"))]
+    #[cfg(not(feature = "layout-shoal-flat"))]
     let solver_points: Option<&[RoutePoint]> = None;
     let len = solver_points.map_or_else(|| solved.points().len(), <[_]>::len);
     if len < 2 || (solver_points.is_none() && route.knots.len() != len) {
@@ -492,7 +492,7 @@ where
         if !crossbar {
             certified = Some(RoutePaintMode::CertifiedSweep);
         }
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         if crossbar
             && ctx.layout.clusters.is_empty()
             && ctx.swimlane_direction.is_none()
@@ -587,13 +587,13 @@ pub(in crate::svg) fn paint_into(
 ) -> Result<Option<ArenaEdgePath>> {
     let d_start = arena.d.len();
     let point_start = arena.points.len();
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let command_start = arena.commands.len();
     let result = paint_into_inner(request, axis, scratch, arena);
     if result.is_err() {
         arena.d.truncate(d_start);
         arena.points.truncate(point_start);
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         arena.commands.truncate(command_start);
     }
     result
@@ -656,16 +656,16 @@ fn paint_into_inner(
             RouteCommandError::Sink(error) => error,
         })?;
     let d_start = arena.d.len();
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let command_start = arena.commands.len();
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let retain_shaft = ctx.swimlane_direction.is_some();
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     if retain_shaft {
         paint.try_reserve(&mut arena.commands, scratch.canonical_commands.len())?;
     }
     for &command in &scratch.canonical_commands {
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         if retain_shaft {
             let (end, line) = match command {
                 RouteCommand::MoveTo(end)
@@ -713,7 +713,7 @@ fn paint_into_inner(
     Ok(Some(ArenaEdgePath {
         d: d_start..arena.d.len(),
         points: point_start..arena.points.len(),
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         commands: command_start..arena.commands.len(),
         details: EdgePathDetails {
             neo_length: scratch
@@ -801,7 +801,7 @@ fn append_command(
 
 #[cfg(all(
     feature = "diagram-flowchart",
-    feature = "layout-shoal",
+    feature = "layout-shoal-flat",
     feature = "native-compact"
 ))]
 pub(in crate::svg) struct CompactRouteGeometry<'a> {
@@ -812,7 +812,7 @@ pub(in crate::svg) struct CompactRouteGeometry<'a> {
 
 #[cfg(all(
     feature = "diagram-flowchart",
-    feature = "layout-shoal",
+    feature = "layout-shoal-flat",
     feature = "native-compact"
 ))]
 pub(in crate::svg) fn paint_commands<'a, T>(

@@ -1055,12 +1055,12 @@ mod tests {
         },
     };
     use merman_bindings_core::BindingStatus;
-    #[cfg(feature = "diagram-flowchart")]
+    #[cfg(feature = "all-diagrams")]
     use napi::Task;
     use std::sync::Arc;
 
     #[cfg(all(
-        feature = "diagram-flowchart",
+        feature = "all-diagrams",
         feature = "native-compact",
         feature = "layout-shoal"
     ))]
@@ -1108,7 +1108,7 @@ mod tests {
         assert!(compact.len() < parity.len());
     }
 
-    #[cfg(all(feature = "diagram-gantt", feature = "native-compact"))]
+    #[cfg(all(feature = "all-diagrams", feature = "native-compact"))]
     #[test]
     fn typed_compact_rejects_unsupported_families_without_falling_back() {
         use super::{DirectSvgRequest, OperationControl, SvgOutputProfileOption};
@@ -1166,7 +1166,7 @@ mod tests {
         assert!(retained.upgrade().is_none());
     }
 
-    #[cfg(feature = "diagram-flowchart")]
+    #[cfg(feature = "all-diagrams")]
     #[test]
     fn accepted_tasks_compute_after_dispose_with_independent_controls() {
         let mut engine = NativeEngine::from_wire_options("", None).expect("construct NativeEngine");

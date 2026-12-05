@@ -8,7 +8,7 @@ mod step_badges;
 
 #[cfg(feature = "canonical-edge-paint")]
 pub use axis_routes::{AxisRoutes, RouteTopology};
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 pub use axis_routes::{FlowchartRouteArena, FlowchartSvgEdgeGeometry, FlowchartSvgEdges};
 pub(crate) use emit::{FlowchartClusterPass, FlowchartGraph, FlowchartGraphTimings};
 pub use plan::{

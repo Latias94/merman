@@ -39,7 +39,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     #[test]
     fn detached_fallback_keeps_full_custom_shapes_sections_and_dimensions() {
         let mut model = MindmapDiagramRenderModel::default();
@@ -196,7 +196,7 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     fn terminal_render_view_borrows_detached_fields_without_node_scan_callbacks() {
         let parsed = crate::MermaidEngine::new()
             .parse_diagram_for_render_model_sync(

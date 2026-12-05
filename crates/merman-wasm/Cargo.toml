@@ -296,6 +296,9 @@ diagram-zenuml = [
     "merman-editor-core?/diagram-zenuml",
 ]
 default = []
+lean-flowchart = ["merman-bindings-core/lean-flowchart"]
+lean-sequence = ["merman-bindings-core/lean-sequence"]
+lean-compact-svg = ["merman-bindings-core/lean-compact-svg"]
 analysis = ["merman-bindings-core/analysis"]
 ascii = ["merman-bindings-core/ascii"]
 compat-json = ["merman-bindings-core/compat-json", "merman-core/compat-json"]
@@ -309,7 +312,7 @@ layout-elk = ["svg", "merman-bindings-core/layout-elk"]
 layout-grid = ["svg", "merman-bindings-core/layout-grid"]
 layout-layered = ["svg", "merman-bindings-core/layout-layered"]
 layout-shoal = ["svg", "merman-bindings-core/layout-shoal"]
-layout-shoal-flat = ["svg-slim", "merman-bindings-core/layout-shoal-flat"]
+layout-shoal-flat = ["merman-bindings-core/layout-shoal-flat"]
 editor = [
     "analysis",
     "dep:merman-analysis",

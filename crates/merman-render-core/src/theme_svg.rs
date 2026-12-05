@@ -5,18 +5,22 @@ use merman_theme_contract::v2::Color;
 
 use crate::number_format::canonical_number;
 
+#[cfg(feature = "theme-svg")]
 pub mod canvas;
 #[cfg(feature = "theme-label-background")]
 pub mod contrast;
 #[cfg(feature = "theme-label-background")]
 pub mod edge_label_background;
-#[cfg(feature = "theme-elevation")]
+#[cfg(feature = "theme-elevation-geometry")]
 pub mod elevation;
 pub mod marker;
+#[cfg(feature = "theme-svg")]
 pub mod pattern;
 pub mod viewport;
 
+#[cfg(feature = "theme-svg")]
 pub use canvas::{write_canvas, write_color};
+#[cfg(feature = "theme-svg")]
 pub use pattern::data_pattern;
 
 /// Mermaid Neo emits a zero-blur shadow translated by this distance on each axis.

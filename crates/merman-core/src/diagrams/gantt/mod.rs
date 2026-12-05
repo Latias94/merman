@@ -1,5 +1,5 @@
 use crate::Error;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::{Result, SourcePresentationMetadata};
 #[cfg(feature = "compat-json")]
 use serde_json::{Value, json};
@@ -11,9 +11,9 @@ pub(crate) use merman_model::families::gantt::GanttDiagramModel;
 pub(crate) use merman_model::families::gantt::GanttTaskEndConstraint;
 #[cfg(test)]
 pub(crate) use merman_model::families::gantt::GanttTaskStartConstraint;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) use merman_model::families::gantt::{GanttDiagramRenderModel, GanttOutputData};
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) use merman_model::families::gantt::{GanttRenderTask, GanttTask};
 
 #[cfg(test)]
@@ -24,7 +24,7 @@ pub(crate) use merman_core_structured::gantt::{
 pub(crate) use parse::parse_gantt_json_and_editor_facts;
 #[cfg(all(test, feature = "compat-json"))]
 pub(crate) use parse::parse_gantt_model_for_render;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) use parse::parse_gantt_model_for_render_controlled;
 pub(crate) use parse::parse_gantt_semantic_model_controlled;
 #[cfg(feature = "compat-json")]
@@ -342,7 +342,7 @@ mod semantic_tests {
         );
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     #[test]
     fn gantt_full_producer_retains_output_data_independently_of_json_projection() {
         let metadata = SourcePresentationMetadata {
@@ -366,7 +366,7 @@ mod semantic_tests {
         }
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     #[test]
     fn gantt_typed_projection_builds_visual_sidecar_without_editor_work() {
         let source = "gantt\ndateFormat YYYY-MM-DD\nexcludes weekends\nTask: task,2019-02-01,1d\n";

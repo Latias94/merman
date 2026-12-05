@@ -10,7 +10,7 @@
 //! 5. Sanitize the frontmatter title with cooperative cancellation checkpoints.
 
 use super::SiteConfigState;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use super::presentation::SourcePresentationConfig;
 #[cfg(feature = "editor-facts")]
 use crate::preprocess::SourceConfigEvidence;
@@ -22,7 +22,7 @@ pub(crate) enum ConfigResolutionMode<'a> {
     SemanticOnly {
         site_config: &'a MermaidConfig,
     },
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     Presentation {
         engine: &'a crate::MermaidEngine,
         builder: crate::presentation::engine::parse_pipeline::OperationConfigBuilder,
@@ -32,7 +32,7 @@ pub(crate) enum ConfigResolutionMode<'a> {
 /// Effective configuration produced by [`ConfigResolutionPipeline::resolve_operation_config`].
 pub(crate) enum ResolvedEffectiveConfig {
     Semantic(MermaidConfig),
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     Presentation(SourcePresentationConfig),
 }
 
@@ -40,7 +40,7 @@ impl ResolvedEffectiveConfig {
     fn as_config(&self) -> &MermaidConfig {
         match self {
             Self::Semantic(config) => config,
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             Self::Presentation(config) => config.as_config(),
         }
     }
@@ -48,14 +48,14 @@ impl ResolvedEffectiveConfig {
     pub(crate) fn into_semantic(self) -> MermaidConfig {
         match self {
             Self::Semantic(config) => config,
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             Self::Presentation(_) => {
                 unreachable!("semantic resolution mode produces semantic config")
             }
         }
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     pub(crate) fn into_presentation(self) -> SourcePresentationConfig {
         match self {
             Self::Presentation(config) => config,
@@ -131,7 +131,7 @@ impl<'a> ConfigResolutionPipeline<'a> {
                 crate::detect::builtin_config_effect(self.diagram_type).apply(&mut semantic_config);
                 ResolvedEffectiveConfig::Semantic(semantic_config)
             }
-            #[cfg(feature = "presentation")]
+            #[cfg(feature = "lean-presentation")]
             ConfigResolutionMode::Presentation { engine, builder } => {
                 #[cfg(feature = "editor-facts")]
                 if let Some(evidence) = source_evidence {

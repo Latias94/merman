@@ -163,7 +163,7 @@ pub(super) fn write_definitions(
             continue;
         }
         let outer = (viewport - origin).union(ink);
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         let separate_markers = {
             let (start, end) = ctx.marker_metrics(key, edge.edge)?;
             [
@@ -182,7 +182,7 @@ pub(super) fn write_definitions(
                     })
             })
         };
-        #[cfg(not(feature = "layout-shoal"))]
+        #[cfg(not(feature = "layout-shoal-flat"))]
         let separate_markers = false;
         if cutouts.is_empty() {
             out.push_str("<defs>");

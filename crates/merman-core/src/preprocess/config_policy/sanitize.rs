@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 
 #[derive(Clone, Copy)]
 enum SourceConfigLocation<'a> {
+    #[cfg_attr(not(feature = "source-config"), allow(dead_code))]
     Root,
     Section(&'a str),
     Nested,
@@ -23,6 +24,7 @@ enum SchemaState<'a> {
 #[derive(Clone, Copy)]
 enum SourceConfigSyntax<'a> {
     Directive,
+    #[cfg_attr(not(feature = "source-config"), allow(dead_code))]
     Frontmatter(&'a dyn Fn(&str) -> bool),
 }
 
@@ -32,13 +34,14 @@ enum SourceDictionaryKind {
     IconReferences,
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "source-config"))]
 pub(in crate::preprocess) fn sanitize_directive(value: &mut Value) {
     let control = OperationControl::new();
     sanitize_directive_controlled(value, &control)
         .expect("a private parse control cannot be cancelled");
 }
 
+#[cfg(feature = "source-config")]
 pub(in crate::preprocess) fn sanitize_directive_controlled(
     value: &mut Value,
     control: &OperationControl,
@@ -52,6 +55,7 @@ pub(in crate::preprocess) fn sanitize_directive_controlled(
     )
 }
 
+#[cfg(feature = "source-config")]
 pub(super) fn sanitize_frontmatter_config_controlled(
     config: &mut Value,
     admits_extension: &dyn Fn(&str) -> bool,

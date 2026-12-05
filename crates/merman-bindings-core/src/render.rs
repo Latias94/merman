@@ -1,11 +1,10 @@
 mod request;
-pub(crate) mod svg_options;
 
 #[cfg(test)]
 use crate::common::parse_options;
 use crate::common::{BindingError, BindingOptions, source_text};
+use crate::svg_options::ValidatedSvgOverrides;
 use request::RenderRequestPlan;
-use svg_options::ValidatedSvgOverrides;
 
 #[cfg(test)]
 thread_local! {
@@ -37,6 +36,8 @@ pub(crate) struct CachedRenderEngine {
 #[derive(Clone)]
 pub(crate) struct RenderOperationConfig {
     plan: request::RenderOperationConfig,
+    #[cfg(feature = "native-compact")]
+    pub(crate) web_compact_defaults: bool,
 }
 
 impl CachedRenderEngine {
@@ -230,6 +231,8 @@ impl RenderOperationConfig {
                 artifact,
                 theme,
             )?,
+            #[cfg(feature = "native-compact")]
+            web_compact_defaults: false,
         })
     }
 
@@ -240,9 +243,14 @@ impl RenderOperationConfig {
     ) -> CachedRenderEngine {
         #[cfg(test)]
         RENDER_ENGINE_MATERIALIZATIONS.with(|count| count.set(count.get() + 1));
-        CachedRenderEngine {
-            plan: self.plan.materialize(services, artifact),
-        }
+        let plan = self.plan.materialize(services, artifact);
+        #[cfg(feature = "native-compact")]
+        let plan = if self.web_compact_defaults {
+            plan.with_web_compact_defaults(artifact)
+        } else {
+            plan
+        };
+        CachedRenderEngine { plan }
     }
 }
 

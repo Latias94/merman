@@ -870,7 +870,7 @@ impl Marker {
         }
     }
 
-    #[cfg(feature = "shoal-bridge")]
+    #[cfg(feature = "lean-shoal-bridge")]
     pub(crate) fn smooth_runway(self) -> f64 {
         self.trim + self.lead(true)
     }

@@ -34,7 +34,7 @@ mod terminal_jogs;
 mod trace;
 #[cfg(all(
     feature = "diagram-flowchart",
-    feature = "layout-shoal",
+    feature = "layout-shoal-flat",
     feature = "native-compact"
 ))]
 pub(super) use canonical::paint_commands as paint_canonical_edge_commands;

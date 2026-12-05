@@ -25,6 +25,7 @@ pub mod block;
 pub mod c4;
 #[cfg(feature = "diagram-class")]
 pub mod class;
+#[cfg(feature = "parity-svg")]
 use merman_render_core::config;
 #[cfg(feature = "diagram-cynefin")]
 pub mod cynefin;
@@ -41,9 +42,11 @@ mod elk_options;
 pub mod environment;
 #[cfg(feature = "diagram-er")]
 pub mod er;
+#[cfg(feature = "parity-svg")]
 pub mod error;
 #[cfg(feature = "diagram-event-modeling")]
 pub mod eventmodeling;
+#[cfg(feature = "parity-svg")]
 pub mod family;
 #[cfg(any(
     feature = "diagram-flowchart",
@@ -53,6 +56,7 @@ pub mod family;
 pub mod flowchart;
 #[cfg(feature = "diagram-gantt")]
 pub mod gantt;
+#[cfg(feature = "parity-svg")]
 pub mod geom;
 #[cfg(feature = "diagram-git-graph")]
 pub mod gitgraph;
@@ -104,6 +108,7 @@ pub mod kanban;
         reason = "Shared rendering utilities have different callers in each diagram selection."
     )
 )]
+#[cfg(feature = "parity-svg")]
 mod layout_backend;
 mod layout_frame;
 pub use layout_frame::ShoalLayoutFrame;
@@ -116,6 +121,7 @@ pub use layout_frame::ShoalLayoutFrame;
         reason = "Shared rendering utilities have different callers in each diagram selection."
     )
 )]
+#[cfg(feature = "parity-svg")]
 mod layout_work;
 #[cfg_attr(
     not(feature = "all-diagrams"),
@@ -125,9 +131,11 @@ mod layout_work;
         reason = "Shared rendering utilities have different callers in each diagram selection."
     )
 )]
+#[cfg(feature = "parity-svg")]
 pub mod math;
 #[cfg(feature = "diagram-mindmap")]
 pub mod mindmap;
+#[cfg(feature = "parity-svg")]
 pub mod model;
 #[cfg(feature = "diagram-packet")]
 pub mod packet {
@@ -148,7 +156,9 @@ pub mod requirement;
 pub mod resources;
 #[cfg(feature = "diagram-state")]
 pub mod state;
+#[cfg(feature = "parity-svg")]
 pub mod svg;
+#[cfg(feature = "parity-svg")]
 pub use merman_render_core::svg_security;
 #[cfg(any(
     feature = "diagram-er",
@@ -180,6 +190,7 @@ pub mod usecase;
 pub mod venn;
 #[cfg(feature = "diagram-wardley")]
 pub mod wardley;
+#[cfg(feature = "parity-svg")]
 use merman_render_core::xml;
 #[cfg(test)]
 use roxmltree as xml_dom;
@@ -189,14 +200,35 @@ pub mod xychart;
 pub mod zenuml;
 
 pub use merman_model::family::DiagramFamilyId;
-#[cfg(feature = "native-compact")]
+#[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
 pub use merman_render_core::paint_scene::draw_list;
+#[cfg(any(
+    feature = "native-compact",
+    feature = "lean-draw-list",
+    feature = "lean-compact-svg"
+))]
+mod native_compact;
+#[cfg(feature = "lean-compact-svg")]
+pub use native_compact::render_lean_compact_svg;
+#[cfg(feature = "lean-draw-list")]
+pub use native_compact::render_lean_draw_list;
+#[cfg(any(feature = "lean-draw-list", feature = "lean-compact-svg"))]
+pub use native_compact::with_lean_family_scene;
+#[cfg(any(
+    feature = "parity-svg",
+    feature = "lean-draw-list",
+    feature = "lean-compact-svg"
+))]
+mod scene_options;
 pub use merman_render_core::{Error, RenderCapability, RenderCapabilityPolicy, Result};
+#[cfg(any(feature = "lean-draw-list", feature = "lean-compact-svg"))]
+pub use scene_options::SvgRenderOptions;
 
 /// Workspace-internal implementation seams with no compatibility promise.
 ///
 /// Bounded facade and actual-output projections may evolve independently of the public renderer API.
 #[doc(hidden)]
+#[cfg(feature = "parity-svg")]
 pub mod __private {
     pub use crate::family::native_typography::{
         unsupported_native_html_style, unsupported_native_html_style_with_config,
@@ -330,7 +362,9 @@ pub const fn math_available() -> bool {
 
 #[cfg(all(test, feature = "layout-elk", feature = "all-diagrams"))]
 use crate::environment::RenderSession;
+#[cfg(feature = "parity-svg")]
 use crate::environment::{RoutedTextMeasurer, TextMeasurementPhase};
+#[cfg(feature = "parity-svg")]
 use merman_model::OperationPhase;
 #[cfg(any(
     feature = "diagram-flowchart",
@@ -446,7 +480,7 @@ impl Default for LayoutOptions {
             screen_available_width: None,
             fold_wide_ranks: false,
             adaptation_if_supported: false,
-            svg_viewbox_padding: crate::svg::SvgRenderOptions::default().viewbox_padding,
+            svg_viewbox_padding: 8.0,
             capture_shoal_frame: false,
             previous_shoal_frame: None,
         }
@@ -522,6 +556,7 @@ impl LayoutOptions {
         reason = "Shared operation support has different consumers in each diagram selection."
     )
 )]
+#[cfg(feature = "parity-svg")]
 pub(crate) struct LayoutExecution<'a> {
     request: &'a LayoutOptions,
     family: crate::family::FamilyExecutionView<'a>,
@@ -537,6 +572,7 @@ pub(crate) struct LayoutExecution<'a> {
         reason = "Shared operation support has different consumers in each diagram selection."
     )
 )]
+#[cfg(feature = "parity-svg")]
 impl<'a> LayoutExecution<'a> {
     pub(crate) fn new(
         request: &'a LayoutOptions,
@@ -642,6 +678,7 @@ impl<'a> LayoutExecution<'a> {
     }
 }
 
+#[cfg(feature = "parity-svg")]
 impl std::ops::Deref for LayoutExecution<'_> {
     type Target = LayoutOptions;
 

@@ -16,13 +16,13 @@ use crate::{
     EditorSemanticRole, EditorSemanticSymbol, editor::ensure_editor_recovery_from_error,
 };
 use crate::{Error, family};
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::{Result, SourcePresentationMetadata};
 use merman_core_structured::radar::{RadarBodyIssue, RadarHeader, radar_body_start_controlled};
 #[cfg(feature = "editor-facts")]
 use merman_core_structured::radar::{RadarFieldKind, RadarFieldValue, RadarObservation};
 use merman_model::families::radar::RadarDiagramModel;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use merman_model::families::radar::RadarOutputData;
 #[cfg(feature = "compat-json")]
 use serde_json::Value;
@@ -44,7 +44,7 @@ struct RadarSemanticSource {
     editor_facts: Option<EditorSemanticFacts>,
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 impl RadarSemanticSource {
     fn into_render_parts(self) -> (RadarDiagramModel, RadarOutputData) {
         match self.model {
@@ -91,7 +91,7 @@ pub(crate) fn parse_radar_json_and_editor_facts(
     Ok(parsed)
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) fn parse_radar_model_for_render(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -99,7 +99,7 @@ pub(crate) fn parse_radar_model_for_render(
     parse_radar_semantic_source(code, meta).map(RadarSemanticSource::into_render_parts)
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_radar_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -132,7 +132,7 @@ pub(crate) fn render_model_to_compat_json(
     ))
 }
 
-#[cfg(any(feature = "compat-json", all(test, feature = "presentation")))]
+#[cfg(any(feature = "compat-json", all(test, feature = "lean-presentation")))]
 fn parse_radar_semantic_source(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -1116,7 +1116,7 @@ mod semantic_tests {
     }
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 mod output_data_tests {
     use super::*;
 

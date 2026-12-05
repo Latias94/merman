@@ -1,8 +1,8 @@
 //! Architecture diagnostics, editor facts, and public parse projections.
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::Result;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::SourcePresentationMetadata;
 #[cfg(test)]
 use crate::SourceSpan;
@@ -138,7 +138,7 @@ fn project_architecture_observation(
     }
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 fn parse_model_controlled(
     code: &str,
     diagram_type: &str,
@@ -276,7 +276,7 @@ pub(crate) fn render_model_to_compat_json_controlled(
     )
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) fn parse_architecture_model_for_render(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -285,7 +285,7 @@ pub(crate) fn parse_architecture_model_for_render(
         .expect("a private parse control cannot be cancelled")
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_architecture_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -2262,7 +2262,7 @@ service later [Later's \"title]";
             "elk"
         );
     }
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     #[test]
     fn architecture_typed_projection_omits_editor_observers() {
         let metadata = SourcePresentationMetadata {
@@ -2286,7 +2286,7 @@ service later [Later's \"title]";
     }
 
     #[test]
-    #[cfg(all(feature = "presentation", feature = "editor-facts"))]
+    #[cfg(all(feature = "lean-presentation", feature = "editor-facts"))]
     fn architecture_public_multiline_unicode_crlf_ranges_keep_authored_bytes() {
         let code = concat!(
             "architecture-beta\r\n",

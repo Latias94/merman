@@ -79,12 +79,15 @@ export function resolveWebPackages({
         `Web package ${item.id} references unknown artifact profile ${item.artifact_profile}.`,
       );
     }
+    if (artifactProfile.build_only) {
+      throw new Error(`Web package ${item.id} cannot publish build-only artifact profile ${artifactProfile.id}.`);
+    }
     return deepFreeze({ ...item, artifact_profile: artifactProfile });
   });
   const ownedProfileIds = new Set(packages.map((item) => item.artifact_profile.id));
-  const unownedProfileIds = [...artifactProfiles.keys()].filter(
-    (id) => !ownedProfileIds.has(id),
-  );
+  const unownedProfileIds = [...artifactProfiles.values()]
+    .filter((profile) => !profile.build_only && !ownedProfileIds.has(profile.id))
+    .map((profile) => profile.id);
   if (unownedProfileIds.length > 0) {
     throw new Error(
       `Web artifact profiles must each be owned by one package descriptor; unowned: ${unownedProfileIds.join(", ")}.`,
@@ -376,6 +379,10 @@ function parseWebArtifactProfile(value, index) {
   if (!id.startsWith("web-")) {
     throw new Error(`Web artifact profile ${id} must use the web-* namespace.`);
   }
+  if (profile.build_only !== undefined && typeof profile.build_only !== "boolean") {
+    throw new Error(`Artifact profile ${id} build_only must be boolean.`);
+  }
+  const buildOnly = profile.build_only === true;
   const cargo = expectRecord(profile.cargo, `Artifact profile ${id} cargo`);
   const expected = expectRecord(profile.expected, `Artifact profile ${id} expected`);
   if (cargo.package !== "merman-wasm") {
@@ -414,10 +421,11 @@ function parseWebArtifactProfile(value, index) {
     throw new Error(`Artifact profile ${id} diagram families must contain logical IDs excluding error.`);
   }
   assertSortedUnique(diagramFamilies, `Artifact profile ${id} diagram families`);
-  const runtimeIds = expectNameArray(expected.runtime_ids, `Artifact profile ${id} runtime IDs`);
+  const runtimeIds = expectNameArray(expected.runtime_ids, `Artifact profile ${id} runtime IDs`, buildOnly);
   const outputs = expectNameArray(expected.outputs, `Artifact profile ${id} outputs`, true);
   return {
     id,
+    ...(buildOnly ? { build_only: true } : {}),
     cargo: { default_features: false, features },
     expected: { capabilities, runtime_ids: runtimeIds, outputs, diagram_families: diagramFamilies },
   };

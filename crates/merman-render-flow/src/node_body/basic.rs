@@ -35,16 +35,7 @@ const FLOWCHART_DIAMOND_HAND_DRAWN_FILL_WEIGHT: f32 = 1.5;
 const FLOWCHART_DIAMOND_HAND_DRAWN_HACHURE_GAP: f32 = 1.5;
 const SUPPRESS_NEO_FILTER_STYLE: &str = ";filter:none !important";
 
-pub(crate) fn diamond_translation(width: f64, height: f64, centered: bool) -> [f64; 2] {
-    [
-        -width / 2.0 + if centered { 0.0 } else { 0.5 },
-        height / 2.0,
-    ]
-}
-
-pub(crate) fn circle_radius(width: f64, height: f64) -> f64 {
-    (width.max(1.0).min(height.max(1.0)) / 2.0).max(0.5)
-}
+pub(crate) use crate::classic_geometry::{circle_radius, diamond_translation};
 
 pub fn write_diamond(
     out: &mut impl SvgOutput,

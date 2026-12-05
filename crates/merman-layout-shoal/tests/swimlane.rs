@@ -1,3 +1,5 @@
+#![cfg(feature = "lanes")]
+
 use merman_layout_shoal::{
     Axis, Direction, EdgeGeometry, EdgeId, EdgeSpec, Endpoint, Graph, GroupId, GroupSpec, Insets,
     LayoutError, LayoutScratch, MarkerMetrics, NodeId, NodeSpec, Options, Point, PortSideHint,

@@ -10,7 +10,7 @@ use crate::{
 use crate::{
     Error, MermaidConfig, OperationControl, OperationControlResult, family::CombinedSemanticFailure,
 };
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::{Result, SourcePresentationMetadata};
 use merman_core_structured::quadrant_chart::QuadrantSourceIssue;
 #[cfg(not(feature = "editor-facts"))]
@@ -153,7 +153,7 @@ fn project_quadrant_observation(
     }
 }
 
-#[cfg(any(feature = "compat-json", all(test, feature = "presentation")))]
+#[cfg(any(feature = "compat-json", all(test, feature = "lean-presentation")))]
 fn construct_quadrant_chart_semantic_source(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -280,7 +280,7 @@ pub(crate) fn render_model_to_compat_json(
         .map_err(crate::Error::from)
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) fn parse_quadrant_chart_model_for_render(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -290,7 +290,7 @@ pub(crate) fn parse_quadrant_chart_model_for_render(
         .map_err(CombinedSemanticFailure::into_error)
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_quadrant_chart_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,

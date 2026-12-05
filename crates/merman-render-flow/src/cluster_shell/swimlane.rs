@@ -58,7 +58,7 @@ fn rect_stroke_outset(style: Option<&FlowchartCompiledStyles>) -> f64 {
         * 0.5
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 fn authored_rect_stroke_outset(style: Option<&FlowchartCompiledStyles>) -> f64 {
     if style
         .and_then(|style| style.stroke.as_deref())
@@ -74,7 +74,7 @@ fn authored_rect_stroke_outset(style: Option<&FlowchartCompiledStyles>) -> f64 {
         * 0.5
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 #[doc(hidden)]
 pub fn measure_shell_stroke_outsets<'a>(
     model: &FlowchartRenderModelRef<'_>,

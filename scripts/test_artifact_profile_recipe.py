@@ -77,6 +77,20 @@ class ArtifactProfileRecipeTests(unittest.TestCase):
                 self.assertEqual(actual["capabilities"], profile["expected"]["capabilities"])
                 self.assertEqual(actual["outputs"], profile["expected"]["outputs"])
                 self.assertEqual(actual["cargo"], profile["cargo"])
+                self.assertEqual(actual.get("build_only", False), profile.get("build_only", False))
+
+    def test_build_only_requires_a_boolean_web_profile_marker(self) -> None:
+        document = json.loads(artifact_profile_recipe.DEFAULT_DESCRIPTOR.read_text())
+        native = next(p for p in document["profiles"] if p["semantic_target"] == "native")
+        web = next(p for p in document["profiles"] if p["semantic_target"] == "web")
+        with tempfile.TemporaryDirectory() as temporary:
+            descriptor = Path(temporary) / "profiles.json"
+            for profile, marker in ((native, True), (web, "true"), (web, None)):
+                with self.subTest(profile=profile["id"], marker=marker):
+                    invalid = dict(profile, build_only=marker)
+                    descriptor.write_text(json.dumps(dict(document, profiles=[invalid])))
+                    with self.assertRaisesRegex(RuntimeError, "build_only"):
+                        artifact_profile_recipe.load_artifact_profiles(descriptor)
 
     def test_recommendation_matches_interface_before_target_and_output(self) -> None:
         requests = (

@@ -1452,7 +1452,7 @@ fn render_session_preserves_its_engine_and_one_shot_json_contract() {
 #[cfg(all(feature = "native-compact", feature = "diagram-sequence"))]
 #[test]
 fn render_session_typed_compact_is_smaller_and_checks_layout() {
-    let source = "---\nconfig:\n  look: classic\n  theme: default\n---\nsequenceDiagram\nAlice->>Bob: Hello\nBob-->>Alice: Hi";
+    let source = "sequenceDiagram\nAlice->>Bob: Hello\nBob-->>Alice: Hi";
     let session = WasmRenderSession::new(None).unwrap();
     let parity = session
         .render_svg(
@@ -1497,12 +1497,12 @@ fn render_session_typed_compact_reports_missing_profile_capability() {
 
 #[cfg(all(
     feature = "native-compact",
-    feature = "layout-shoal-flat",
+    any(feature = "layout-shoal", feature = "layout-shoal-flat"),
     feature = "diagram-flowchart"
 ))]
 #[test]
 fn flat_shoal_transport_renders_compact_flowcharts() {
-    let source = "---\nconfig:\n  look: classic\n  theme: default\n  htmlLabels: false\n---\nflowchart LR\nA[Start] --> B[Finish]";
+    let source = "flowchart LR\nA[Start] --> B[Finish]";
     let session = WasmRenderSession::new(None).unwrap();
     session.warmup().unwrap();
     let compact = session
@@ -1515,6 +1515,16 @@ fn flat_shoal_transport_renders_compact_flowcharts() {
             .unwrap()
     );
     assert!(compact.contains("<svg") && compact.contains("Finish"));
+    assert!(!compact.contains("foreignObject"));
+    assert_eq!(
+        compact,
+        session
+            .render_svg(
+                source,
+                Some(r#"{"svg":{"diagram_id":"flat-shoal","profile":"compact"}}"#.to_owned()),
+            )
+            .unwrap()
+    );
     let parity = session
         .render_svg(
             source,
@@ -1522,4 +1532,37 @@ fn flat_shoal_transport_renders_compact_flowcharts() {
         )
         .unwrap();
     assert!(compact.len() < parity.len());
+}
+
+#[cfg(all(
+    feature = "native-compact",
+    any(feature = "layout-shoal", feature = "layout-shoal-flat"),
+    feature = "diagram-flowchart"
+))]
+#[test]
+fn web_compact_defaults_preserve_explicit_source_and_site_settings() {
+    let session = WasmRenderSession::new(None).unwrap();
+    let source = "flowchart LR\nA --> B";
+    let configured_source = format!(
+        "---\nconfig:\n  htmlLabels: true\n  flowchart:\n    htmlLabels: true\n---\n{source}"
+    );
+    let source_error = session
+        .render_compact(&configured_source, None, None)
+        .unwrap_err();
+    let site_error = WasmRenderSession::svg_operation_result(
+        source,
+        Some(r#"{"site_config":{"htmlLabels":true,"flowchart":{"htmlLabels":true}},"svg":{"profile":"compact"}}"#),
+        session.binding_engine(),
+    )
+    .unwrap_err();
+    for error in [source_error, site_error] {
+        assert_eq!(
+            error.status(),
+            merman_bindings_core::BindingStatus::UnsupportedOperation
+        );
+        assert_eq!(
+            error.diagnostic_details().unwrap().code,
+            "merman.render.unsupported_svg_output_profile"
+        );
+    }
 }

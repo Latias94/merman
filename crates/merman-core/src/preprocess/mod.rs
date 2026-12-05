@@ -1,14 +1,14 @@
 mod comments;
 mod config_policy;
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 mod full;
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) use full::preprocess_diagram_with_known_type_and_directive_recovery_controlled;
-#[cfg(all(feature = "presentation", feature = "editor-facts"))]
+#[cfg(all(feature = "compat-json", feature = "editor-facts"))]
 pub(crate) use full::preprocess_diagram_with_known_type_and_directive_recovery_evidence_controlled;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub use full::{preprocess_diagram, preprocess_diagram_with_known_type};
 
 #[cfg(feature = "editor-facts")]
@@ -42,7 +42,7 @@ use config_policy::append_frontmatter_evidence;
 use config_policy::process_frontmatter_controlled;
 #[cfg(any(
     feature = "diagram-agentflow",
-    feature = "diagram-flowchart",
+    feature = "lean-flowchart",
     feature = "diagram-swimlane"
 ))]
 pub(crate) use config_policy::validate_configured_grid;
@@ -67,10 +67,21 @@ pub(crate) use merman_core_preprocess::directives::{
 };
 pub use merman_core_preprocess::frontmatter::{
     FrontmatterBlock, FrontmatterBlockLocation, FrontmatterByteSpan,
-    locate_frontmatter_block_controlled, parse_frontmatter_yaml_fields,
-    parse_frontmatter_yaml_fields_bounded_controlled, parse_frontmatter_yaml_fields_controlled,
-    split_frontmatter_block, split_frontmatter_block_controlled,
+    locate_frontmatter_block_controlled, split_frontmatter_block,
+    split_frontmatter_block_controlled,
 };
+#[cfg(feature = "source-config")]
+pub use merman_core_preprocess::frontmatter::{
+    parse_frontmatter_yaml_fields, parse_frontmatter_yaml_fields_bounded_controlled,
+    parse_frontmatter_yaml_fields_controlled,
+};
+#[cfg(not(feature = "source-config"))]
+pub use unavailable_yaml::{
+    parse_frontmatter_yaml_fields, parse_frontmatter_yaml_fields_bounded_controlled,
+    parse_frontmatter_yaml_fields_controlled,
+};
+#[cfg(not(feature = "source-config"))]
+mod unavailable_yaml;
 use merman_core_preprocess::text::{
     PreprocessMarkers, cleanup_text_controlled, encode_mermaid_entities_like_upstream_controlled,
     trim_source_start_controlled,
@@ -609,5 +620,5 @@ pub fn diagram_config_key_for_type(diagram_type: &str) -> &str {
     crate::family::config_namespace_for_diagram_type(diagram_type).unwrap_or(diagram_type)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "source-config"))]
 mod tests;

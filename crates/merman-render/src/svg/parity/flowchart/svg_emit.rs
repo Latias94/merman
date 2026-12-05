@@ -37,7 +37,7 @@ pub(in crate::svg::parity) fn flowchart_edge_geometry(
         feature = "layout-shoal-flat"
     )
 ))]
-pub(in crate::svg::parity) fn with_native_compact_flowchart_scene<T>(
+pub(crate) fn with_native_compact_flowchart_scene<T>(
     artifact: &crate::family::FlowchartFamilyArtifact<FlowchartLayout>,
     metadata: &merman_model::presentation::PresentationMetadata,
     execution: &SvgExecution<'_>,

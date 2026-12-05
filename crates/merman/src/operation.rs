@@ -1,12 +1,14 @@
 //! Internal operation ownership for the public rendering facade.
 
-#[cfg(feature = "presentation")]
-use merman_model::presentation::{PresentationDiagram, PresentationMetadata};
+#[cfg(any(feature = "svg", feature = "compat-json"))]
+use merman_model::presentation::PresentationDiagram;
+#[cfg(feature = "lean-presentation")]
+use merman_model::presentation::PresentationMetadata;
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::render::prepared::{OperationPreparedSource, PreparedSource, PreparedSourceState};
 use crate::render::{RenderError, ResourceLimitCause, ResourceLimitExceeded};
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use merman_core::MermaidEngine;
 use merman_core::{ParseOptions, SemanticParser};
 use merman_model::{
@@ -95,7 +97,7 @@ impl Operation {
         }))
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     pub(crate) fn resume_prepared(
         runtime: &RuntimePolicy,
         prepared: &PreparedSource,
@@ -111,7 +113,7 @@ impl Operation {
         })
     }
 
-    #[cfg(feature = "presentation")]
+    #[cfg(feature = "lean-presentation")]
     pub(crate) fn parse_presentation(
         self,
         engine: &MermaidEngine,
@@ -186,7 +188,12 @@ impl Operation {
     fn into_execution(self) -> OperationExecution {
         OperationExecution {
             control: self.control,
-            #[cfg(any(feature = "svg", feature = "ascii"))]
+            #[cfg(any(
+                feature = "svg",
+                feature = "ascii",
+                feature = "lean-draw-list",
+                feature = "lean-compact-svg"
+            ))]
             context: self.context,
         }
     }
@@ -252,7 +259,12 @@ pub(crate) fn operation_terminal_error(error: OperationLedgerError) -> RenderErr
 #[derive(Debug)]
 pub(crate) struct OperationExecution {
     pub(crate) control: OperationControl,
-    #[cfg(any(feature = "svg", feature = "ascii"))]
+    #[cfg(any(
+        feature = "svg",
+        feature = "ascii",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
     pub(crate) context: OperationContext,
 }
 
@@ -298,13 +310,13 @@ impl SemanticArtifact {
 /// This artifact retains the admitted configuration and can be handed off to a reusable
 /// full source. It cannot be created by promoting an already parsed semantic artifact.
 #[derive(Debug)]
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub struct PresentationArtifact {
     prepared: OperationPreparedSource,
     operation: OperationExecution,
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 impl PresentationArtifact {
     /// Returns metadata captured by the controlled parse operation.
     pub fn metadata(&self) -> &PresentationMetadata {
@@ -332,6 +344,7 @@ impl PresentationArtifact {
         self.prepared.model_complexity()
     }
 
+    #[cfg(any(feature = "svg", feature = "compat-json"))]
     pub(crate) fn parsed(&self) -> &PresentationDiagram {
         self.prepared.parsed()
     }
@@ -345,7 +358,12 @@ impl PresentationArtifact {
         self.prepared.retain()
     }
 
-    #[cfg(any(feature = "svg", feature = "ascii"))]
+    #[cfg(any(
+        feature = "svg",
+        feature = "ascii",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
     pub(crate) fn into_parts(self) -> (OperationPreparedSource, OperationExecution) {
         (self.prepared, self.operation)
     }
@@ -479,7 +497,7 @@ mod tests {
                         )
                         .unwrap_err(),
                 );
-                #[cfg(feature = "presentation")]
+                #[cfg(feature = "lean-presentation")]
                 verify(
                     new_operation()
                         .parse_presentation(

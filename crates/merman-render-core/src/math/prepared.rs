@@ -5,22 +5,27 @@
 //! browser/Parity writer; native geometry stays in a separate private payload transported by the
 //! evidence lease to the ResvgSafe pipeline.
 
-#[cfg(any(feature = "math", feature = "paint-scene"))]
+#[cfg(any(feature = "math", feature = "lean-paint-scene"))]
 use std::borrow::Cow;
-#[cfg(any(test, feature = "math", feature = "test-support"))]
+#[cfg(any(
+    feature = "math",
+    all(feature = "math-labels", any(test, feature = "test-support"))
+))]
 use std::cell::Cell;
 use std::fmt;
 #[cfg(feature = "math")]
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-#[cfg(any(test, feature = "math", feature = "test-support"))]
+#[cfg(any(
+    feature = "math",
+    all(feature = "math-labels", any(test, feature = "test-support"))
+))]
 use merman_markup::sanitize::{SanitizeFailure, SanitizeOutputSink};
 #[cfg(any(
-    test,
     feature = "math",
-    feature = "test-support",
-    feature = "paint-scene"
+    all(feature = "math-labels", any(test, feature = "test-support")),
+    feature = "lean-paint-scene"
 ))]
 use merman_model::OperationPhase;
 use merman_model::presentation::PresentationConfig;
@@ -28,7 +33,10 @@ use merman_model::presentation::PresentationConfig;
 use super::MathRenderer;
 #[cfg(feature = "math")]
 use super::{LegacyRatexBudget, RatexMathLineMetrics, ratex_source_work};
-#[cfg(any(test, feature = "math", feature = "test-support"))]
+#[cfg(any(
+    feature = "math",
+    all(feature = "math-labels", any(test, feature = "test-support"))
+))]
 use crate::html::{HtmlOutputError, HtmlSanitizeSink};
 use crate::resources::{
     OperationWorkError, OperationWorkMeter, RenderResourcePolicy, RenderResourceProfile,
@@ -37,7 +45,7 @@ use crate::resources::{
 use crate::text::trim_html_collapsible_ascii_whitespace;
 use crate::text::{TextMeasurer, TextMetrics, TextStyle, WrapMode};
 
-#[cfg(all(feature = "math", feature = "paint-scene"))]
+#[cfg(all(feature = "math", feature = "lean-paint-scene"))]
 mod compact;
 #[cfg(all(feature = "math", feature = "styled-html-labels"))]
 mod mixed_projection;
@@ -48,7 +56,10 @@ pub const PREPARED_MATH_OCCURRENCE_ATTRIBUTE: &str = "data-merman-prepared-math-
 pub const PREPARED_MATH_TERMINAL_SWITCH_ATTRIBUTE: &str =
     r#"data-merman-prepared-math-switch="v1""#;
 
-#[cfg(any(test, feature = "math", feature = "test-support"))]
+#[cfg(any(
+    feature = "math",
+    all(feature = "math-labels", any(test, feature = "test-support"))
+))]
 #[derive(Debug)]
 struct RawPreparedMathLabel {
     html: String,
@@ -58,9 +69,12 @@ struct RawPreparedMathLabel {
     native_projection: Option<Arc<PreparedMathNativeProjection>>,
 }
 
-#[cfg(any(test, feature = "math", feature = "test-support"))]
+#[cfg(any(
+    feature = "math",
+    all(feature = "math-labels", any(test, feature = "test-support"))
+))]
 impl RawPreparedMathLabel {
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(all(feature = "math-labels", any(test, feature = "test-support")))]
     fn new(html: impl Into<String>, metrics: TextMetrics) -> Self {
         let max_line_height_px = metrics.height / metrics.line_count.max(1) as f64;
         Self::with_max_line_height(html, metrics, max_line_height_px, None)
@@ -164,11 +178,11 @@ impl PreparedMathNativeProjection {
     }
 }
 
-#[cfg(feature = "paint-scene")]
+#[cfg(feature = "lean-paint-scene")]
 pub(super) type CompactMathSceneItem<'a> =
     (crate::paint_scene::SceneItem<'a>, std::ops::Range<usize>);
 
-#[cfg(feature = "paint-scene")]
+#[cfg(feature = "lean-paint-scene")]
 impl super::NativeMathFallbackPolicy {
     pub fn unavailable_source<'a>(
         self,
@@ -215,7 +229,10 @@ enum MathLabelShell {
 
 #[derive(Clone, Copy)]
 #[cfg_attr(
-    not(any(test, feature = "math", feature = "test-support")),
+    not(any(
+        feature = "math",
+        all(feature = "math-labels", any(test, feature = "test-support"))
+    )),
     allow(dead_code)
 )]
 pub struct PrepareMathLabelRequest<'a> {
@@ -225,7 +242,7 @@ pub struct PrepareMathLabelRequest<'a> {
     foreground: &'a str,
     text_measurer: Option<&'a dyn TextMeasurer>,
     max_width_px: Option<f64>,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(all(feature = "math-labels", any(test, feature = "test-support")))]
     wrap_mode: WrapMode,
     shell: MathLabelShell,
     occurrence_id: Option<&'a super::PreparedMathOccurrenceId>,
@@ -250,7 +267,7 @@ impl<'a> PrepareMathLabelRequest<'a> {
             foreground,
             text_measurer: None,
             max_width_px,
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(all(feature = "math-labels", any(test, feature = "test-support")))]
             wrap_mode: _wrap_mode,
             shell: MathLabelShell::Flowchart,
             occurrence_id: None,
@@ -306,7 +323,7 @@ impl<'a> PrepareMathLabelRequest<'a> {
             foreground,
             text_measurer: None,
             max_width_px: None,
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(all(feature = "math-labels", any(test, feature = "test-support")))]
             wrap_mode: WrapMode::HtmlLike,
             shell: MathLabelShell::Sequence,
             occurrence_id: None,
@@ -325,14 +342,14 @@ pub struct PreparedMathLabel {
     browser_xhtml: Arc<str>,
     occurrence_id: Option<super::PreparedMathOccurrenceId>,
     native_projection: Option<Arc<PreparedMathNativeProjection>>,
-    #[cfg(all(feature = "math", feature = "paint-scene"))]
+    #[cfg(all(feature = "math", feature = "lean-paint-scene"))]
     compact: Option<Box<compact::Label>>,
     fallback_source: Option<Arc<str>>,
     owns_fallback_source: bool,
 }
 
 impl PreparedMathLabel {
-    #[cfg(feature = "paint-scene")]
+    #[cfg(feature = "lean-paint-scene")]
     pub fn has_compact_parts(&self) -> bool {
         #[cfg(feature = "math")]
         return self.compact.is_some();
@@ -340,7 +357,7 @@ impl PreparedMathLabel {
         false
     }
 
-    #[cfg(feature = "paint-scene")]
+    #[cfg(feature = "lean-paint-scene")]
     pub fn compact_scene<'a>(
         &'a self,
         origin: [f64; 2],
@@ -368,7 +385,7 @@ impl PreparedMathLabel {
             browser_xhtml: Arc::from("<span/>"),
             occurrence_id: None,
             native_projection: None,
-            #[cfg(all(feature = "math", feature = "paint-scene"))]
+            #[cfg(all(feature = "math", feature = "lean-paint-scene"))]
             compact: None,
             fallback_source: None,
             owns_fallback_source: false,
@@ -396,7 +413,7 @@ impl PreparedMathLabel {
     }
 
     pub fn expectation(&self, expected_emissions: usize) -> Option<super::PreparedMathExpectation> {
-        #[cfg(all(feature = "math", feature = "paint-scene"))]
+        #[cfg(all(feature = "math", feature = "lean-paint-scene"))]
         if self.compact.is_some() {
             return None;
         }
@@ -428,9 +445,9 @@ impl PreparedMathLabel {
         std::mem::size_of::<Self>()
             .checked_add(self.browser_xhtml.len())
             .and_then(|bytes| {
-                #[cfg(all(feature = "math", feature = "paint-scene"))]
+                #[cfg(all(feature = "math", feature = "lean-paint-scene"))]
                 return bytes.checked_add(self.compact.as_deref().map_or(0, compact::Label::bytes));
-                #[cfg(not(all(feature = "math", feature = "paint-scene")))]
+                #[cfg(not(all(feature = "math", feature = "lean-paint-scene")))]
                 Some(bytes)
             })
             .and_then(|bytes| bytes.checked_add(fallback_source_bytes))
@@ -488,7 +505,7 @@ impl MathPreparationOutcome {
 pub enum ConfiguredMathBackend {
     #[cfg(feature = "math")]
     CompiledRatex,
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(all(feature = "math-labels", any(test, feature = "test-support")))]
     External(Arc<dyn MathRenderer + Send + Sync>),
 }
 
@@ -497,7 +514,7 @@ impl ConfiguredMathBackend {
         match *self {
             #[cfg(feature = "math")]
             Self::CompiledRatex => true,
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(all(feature = "math-labels", any(test, feature = "test-support")))]
             Self::External(_) => false,
         }
     }
@@ -507,7 +524,7 @@ impl ConfiguredMathBackend {
         Self::CompiledRatex
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(all(feature = "math-labels", any(test, feature = "test-support")))]
     pub fn external(renderer: Arc<dyn MathRenderer + Send + Sync>) -> Self {
         Self::External(renderer)
     }
@@ -528,7 +545,7 @@ impl ConfiguredMathBackend {
         match *self {
             #[cfg(feature = "math")]
             Self::CompiledRatex => &super::RatexMathRenderer,
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(all(feature = "math-labels", any(test, feature = "test-support")))]
             Self::External(ref renderer) => renderer.as_ref(),
         }
     }
@@ -554,7 +571,7 @@ impl ConfiguredMathBackend {
                 }
                 let classification = classify_math_label(
                     request.text,
-                    cfg!(feature = "paint-scene") && request.compact_math.is_some(),
+                    cfg!(feature = "lean-paint-scene") && request.compact_math.is_some(),
                     Some(work_meter.as_ref()),
                 )?;
                 if matches!(classification, MathLabelClassification::NotMath) {
@@ -576,7 +593,7 @@ impl ConfiguredMathBackend {
                 );
                 prepare_compiled_ratex(request, classification, color, work_meter)
             }
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(all(feature = "math-labels", any(test, feature = "test-support")))]
             Self::External(ref renderer) => {
                 if !charge_external_math_source(request.text, work_meter.as_ref())? {
                     return Ok(MathPreparationOutcome::Unavailable(
@@ -599,7 +616,7 @@ impl fmt::Debug for ConfiguredMathBackend {
         match *self {
             #[cfg(feature = "math")]
             Self::CompiledRatex => _formatter.write_str("ConfiguredMathBackend::CompiledRatex"),
-            #[cfg(any(test, feature = "test-support"))]
+            #[cfg(all(feature = "math-labels", any(test, feature = "test-support")))]
             Self::External(ref renderer) => _formatter
                 .debug_tuple("ConfiguredMathBackend::External")
                 .field(renderer)
@@ -701,7 +718,7 @@ fn classify_math_label(
     })
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(all(feature = "math-labels", any(test, feature = "test-support")))]
 fn charge_external_math_source(
     text: &str,
     work_meter: &OperationWorkMeter,
@@ -717,7 +734,7 @@ fn charge_external_math_source(
     Ok(saw_math)
 }
 
-#[cfg(any(test, feature = "test-support"))]
+#[cfg(all(feature = "math-labels", any(test, feature = "test-support")))]
 fn prepare_external(
     renderer: &(dyn MathRenderer + Send + Sync),
     request: PrepareMathLabelRequest<'_>,
@@ -778,7 +795,10 @@ fn prepare_external(
     })
 }
 
-#[cfg(any(test, feature = "math", feature = "test-support"))]
+#[cfg(any(
+    feature = "math",
+    all(feature = "math-labels", any(test, feature = "test-support"))
+))]
 fn finish_external_preparation(
     prepared: RawPreparedMathLabel,
     request: PrepareMathLabelRequest<'_>,
@@ -821,7 +841,7 @@ fn finish_external_preparation(
         browser_xhtml: Arc::from(browser_xhtml),
         occurrence_id: request.occurrence_id.cloned(),
         native_projection,
-        #[cfg(all(feature = "math", feature = "paint-scene"))]
+        #[cfg(all(feature = "math", feature = "lean-paint-scene"))]
         compact: None,
         fallback_source,
         owns_fallback_source,
@@ -834,7 +854,10 @@ fn finish_external_preparation(
     Ok(Some(artifact))
 }
 
-#[cfg(any(test, feature = "math", feature = "test-support"))]
+#[cfg(any(
+    feature = "math",
+    all(feature = "math-labels", any(test, feature = "test-support"))
+))]
 fn valid_metrics(metrics: &TextMetrics) -> bool {
     metrics.width.is_finite()
         && metrics.height.is_finite()
@@ -843,7 +866,10 @@ fn valid_metrics(metrics: &TextMetrics) -> bool {
         && metrics.line_count > 0
 }
 
-#[cfg(any(test, feature = "math", feature = "test-support"))]
+#[cfg(any(
+    feature = "math",
+    all(feature = "math-labels", any(test, feature = "test-support"))
+))]
 fn push_bounded(
     output: &mut String,
     value: &str,
@@ -857,7 +883,10 @@ fn push_bounded(
     Ok(())
 }
 
-#[cfg(any(test, feature = "math", feature = "test-support"))]
+#[cfg(any(
+    feature = "math",
+    all(feature = "math-labels", any(test, feature = "test-support"))
+))]
 fn resolve_output_error(
     error: HtmlOutputError,
     retained_prefix: usize,
@@ -876,7 +905,10 @@ fn resolve_output_error(
     }
 }
 
-#[cfg(any(test, feature = "math", feature = "test-support"))]
+#[cfg(any(
+    feature = "math",
+    all(feature = "math-labels", any(test, feature = "test-support"))
+))]
 fn browser_payload(
     rendered: &str,
     native_projection: Option<&PreparedMathNativeProjection>,
@@ -997,7 +1029,10 @@ fn browser_payload(
     Ok(Some(payload))
 }
 
-#[cfg(any(test, feature = "math", feature = "test-support"))]
+#[cfg(any(
+    feature = "math",
+    all(feature = "math-labels", any(test, feature = "test-support"))
+))]
 fn prepared_math_retained_prefix(request: PrepareMathLabelRequest<'_>) -> usize {
     request
         .owner_retained_bytes
@@ -1023,7 +1058,10 @@ fn preflight_raw_math_output(
     )
 }
 
-#[cfg(any(test, feature = "math", feature = "test-support"))]
+#[cfg(any(
+    feature = "math",
+    all(feature = "math-labels", any(test, feature = "test-support"))
+))]
 fn resolved_wrapper_style(
     style: &TextStyle,
     foreground: &str,
@@ -1069,7 +1107,10 @@ fn resolved_wrapper_style(
     Ok(declarations)
 }
 
-#[cfg(any(test, feature = "math", feature = "test-support"))]
+#[cfg(any(
+    feature = "math",
+    all(feature = "math-labels", any(test, feature = "test-support"))
+))]
 fn escape_xml_attribute(
     value: &str,
     sink: HtmlSanitizeSink<'_>,
@@ -1089,7 +1130,10 @@ fn escape_xml_attribute(
     Ok(escaped)
 }
 
-#[cfg(any(test, feature = "math", feature = "test-support"))]
+#[cfg(any(
+    feature = "math",
+    all(feature = "math-labels", any(test, feature = "test-support"))
+))]
 fn effective_font_size(requested: f64) -> f64 {
     if requested.is_finite() {
         requested.max(1.0)
@@ -1104,11 +1148,11 @@ pub(super) struct CompiledRatexFormula {
     pub(super) svg: String,
     pub(super) width_em: f64,
     pub(super) height_em: f64,
-    #[cfg(any(feature = "styled-html-labels", feature = "paint-scene"))]
+    #[cfg(any(feature = "styled-html-labels", feature = "lean-paint-scene"))]
     baseline_em: f64,
-    #[cfg(feature = "paint-scene")]
+    #[cfg(feature = "lean-paint-scene")]
     view_box: [f64; 4],
-    #[cfg(feature = "paint-scene")]
+    #[cfg(feature = "lean-paint-scene")]
     vector: Option<super::PreparedMathVectorProjection>,
 }
 
@@ -1208,11 +1252,11 @@ impl CompiledRatexDisplay {
             svg: rendered.svg,
             width_em: rendered.width_em,
             height_em: rendered.height_em,
-            #[cfg(any(feature = "styled-html-labels", feature = "paint-scene"))]
+            #[cfg(any(feature = "styled-html-labels", feature = "lean-paint-scene"))]
             baseline_em: self.display_list.height - rendered.view_box[1],
-            #[cfg(feature = "paint-scene")]
+            #[cfg(feature = "lean-paint-scene")]
             view_box: rendered.view_box,
-            #[cfg(feature = "paint-scene")]
+            #[cfg(feature = "lean-paint-scene")]
             vector: None,
         })
     }
@@ -1344,7 +1388,8 @@ fn prepare_compiled_ratex_formula(
         raw_browser_bytes.saturating_add(display.cost.minimum_svg_bytes),
     )?;
     let mut vector_source = None;
-    let include_native_vectors = cfg!(feature = "paint-scene") && request.compact_math.is_some();
+    let include_native_vectors =
+        cfg!(feature = "lean-paint-scene") && request.compact_math.is_some();
     let Some(rendered) = display.render(
         Some(color),
         include_native_vectors.then_some(&mut vector_source),
@@ -1353,9 +1398,9 @@ fn prepare_compiled_ratex_formula(
     };
     let svg_bytes = raw_browser_bytes.saturating_add(rendered.svg.len());
     preflight_raw_math_output(request, work_meter, svg_bytes)?;
-    #[cfg(feature = "paint-scene")]
+    #[cfg(feature = "lean-paint-scene")]
     let mut rendered = rendered;
-    #[cfg(feature = "paint-scene")]
+    #[cfg(feature = "lean-paint-scene")]
     if let Some(raw) = vector_source {
         rendered.vector =
             super::glyph_svg::decode_vector(&raw, rendered.view_box, work_meter, |bytes| {
@@ -1365,7 +1410,7 @@ fn prepare_compiled_ratex_formula(
     Ok(Some(rendered))
 }
 
-#[cfg(all(test, feature = "math", feature = "paint-scene"))]
+#[cfg(all(test, feature = "math", feature = "lean-paint-scene"))]
 #[test]
 fn parity_formula_preparation_uses_only_the_browser_budget() {
     use crate::resources::ResourceLimitId;
@@ -1422,7 +1467,7 @@ fn prepare_compiled_ratex(
     color: ratex_types::Color,
     work_meter: &Arc<OperationWorkMeter>,
 ) -> Result<MathPreparationOutcome, OperationWorkError> {
-    #[cfg(feature = "paint-scene")]
+    #[cfg(feature = "lean-paint-scene")]
     if let Some(policy) = request.compact_math {
         return compact::prepare(classification, request, color, policy, work_meter);
     }
@@ -1992,7 +2037,7 @@ fn format_number(n: f64) -> String {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "math-labels"))]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 

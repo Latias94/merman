@@ -1752,24 +1752,7 @@ fn function_is_forbidden(name: &str, policy: CssValuePolicy) -> bool {
 }
 
 /// Serializes a resolved native-theme font stack for CSS.
-pub fn font_family_css(families: &[String]) -> String {
-    let mut css = String::new();
-    for (index, family) in families.iter().enumerate() {
-        if index != 0 {
-            css.push_str(", ");
-        }
-        if matches!(
-            family.as_str(),
-            "serif" | "sans-serif" | "monospace" | "system-ui" | "cursive" | "fantasy"
-        ) {
-            css.push_str(family);
-        } else {
-            cssparser::serialize_string(family, &mut css)
-                .expect("writing a CSS string to String cannot fail");
-        }
-    }
-    css
-}
+pub use crate::text::font_family_css;
 
 #[cfg(test)]
 mod tests {

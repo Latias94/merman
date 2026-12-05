@@ -1,13 +1,25 @@
 use indexmap::IndexMap;
-use merman_markup::{sanitize::sanitize_text_controlled, url::format_url_with_checkpoints};
+#[cfg(all(feature = "links", not(feature = "rich-html")))]
+use merman_markup::plain::sanitize_text_controlled;
+#[cfg(all(feature = "links", feature = "rich-html"))]
+use merman_markup::sanitize::sanitize_text_controlled;
+#[cfg(feature = "links")]
+use merman_markup::url::format_url_with_checkpoints;
+#[cfg(any(
+    feature = "links",
+    all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane"))
+))]
+use merman_model::config::MermaidConfig;
 use merman_model::warnings::{DiagramWarningFact, FLOWCHART_UNKNOWN_STYLE_TARGET_WARNING_RULE_ID};
-use merman_model::{OperationControl, OperationControlResult, config::MermaidConfig};
+use merman_model::{OperationControl, OperationControlResult};
 use std::borrow::Cow;
 use std::collections::HashMap;
 
+#[cfg(feature = "links")]
+use super::ClickAction;
 use super::{
-    ClickAction, Edge, EdgeDefaults, EdgeName, FlowNodeProvenance, FlowSubGraph, Node, NodeAction,
-    Result, ShapeData, ShapeDataDocument, StatementEvent, StatementReplay, Stmt,
+    Edge, EdgeDefaults, EdgeName, FlowNodeProvenance, FlowSubGraph, Node, NodeAction, Result,
+    ShapeData, ShapeDataDocument, StatementEvent, StatementReplay, Stmt,
     apply_shape_data_value_to_node, value_to_bool, value_to_string,
 };
 use super::{FlowSubgraphVertexStyle, FlowchartSubgraphStyles};
@@ -32,9 +44,12 @@ pub(super) struct FlowchartSemanticContext<'a, 'ast> {
     pub(super) vertex_calls: &'a mut Vec<usize>,
     pub(super) warning_facts: &'a mut Vec<DiagramWarningFact>,
     pub(super) class_defs: &'a mut IndexMap<String, Vec<String>>,
+    #[cfg(feature = "links")]
     pub(super) tooltips: &'a mut HashMap<String, String>,
     pub(super) edge_defaults: &'a mut EdgeDefaults,
+    #[cfg(feature = "links")]
     pub(super) security_level_loose: bool,
+    #[cfg(feature = "links")]
     pub(super) config: &'a MermaidConfig,
     pub(super) shape_data_documents:
         &'a HashMap<String, std::result::Result<ShapeDataDocument, String>>,
@@ -162,6 +177,13 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
                         self.add_class_to_target(target, &c.class_name, &active_subgraphs)?;
                     }
                 }
+                #[cfg(not(feature = "links"))]
+                Stmt::Click(_) => {
+                    return Ok(Err(
+                        merman_model::source::SourceCapability::Links.to_string()
+                    ));
+                }
+                #[cfg(feature = "links")]
                 Stmt::Click(c) => {
                     if c.ids.is_empty() {
                         continue;
@@ -713,7 +735,7 @@ impl<'ast> FlowchartSemanticContext<'_, 'ast> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
 mod tests {
     use super::super::{FlowchartBuildState, tests::parse_ast};
     use super::*;
@@ -785,6 +807,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(all(feature = "css-styles", feature = "links"))]
     fn class_and_click_lists_and_inline_classes_cancel_during_target_projection() {
         let ids = (0..256)
             .map(|index| format!("n{index}"))

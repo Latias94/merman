@@ -1,6 +1,6 @@
 //! Structured Cargo feature-matrix verification.
 
-use super::artifact_profiles::CargoPackage;
+use super::artifact_profiles::{ArtifactCheckProfile, CargoPackage};
 use crate::XtaskError;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
@@ -33,7 +33,6 @@ const EMPTY_DEFAULT_PACKAGES: &[&str] = &[
     "merman-ascii-sequence",
     "merman-ascii-structured",
     "merman-bindings-core",
-    "merman-core",
     "merman-editor-core",
     "merman-export",
     "merman-ffi",
@@ -42,7 +41,6 @@ const EMPTY_DEFAULT_PACKAGES: &[&str] = &[
     "merman-lsp",
     "merman-model",
     "merman-markup",
-    "merman-render",
     "merman-typst-plugin",
     "merman-uniffi",
     "merman-wasi",
@@ -54,6 +52,21 @@ const ASCII_DIAGRAMS_PACKAGES: &[&str] = &[
     "merman-bindings-core",
     "merman-core",
     "merman-wasm",
+];
+const DIAGRAM_SINGLETON_OWNERS: &[&str] = &[
+    "merman",
+    "merman-render",
+    "merman-ascii",
+    "merman-analysis",
+    "merman-editor-core",
+    "merman-wasm",
+];
+const PRIVATE_DIAGRAM_AGGREGATES: &[(&str, &[&str])] = &[
+    ("merman-android-jni", &["merman-bindings-core"]),
+    (
+        "merman-node-candidate",
+        &["merman-bindings-core", "merman-core"],
+    ),
 ];
 const ASCII_DIAGRAMS_MEMBERS: &[&str] = &[
     "diagram-agentflow",
@@ -114,6 +127,11 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
             "complete-svg",
             "complete-svg-elk",
             "layout-shoal-flat",
+            "lean-flowchart",
+            "lean-sequence",
+            "lean-draw-list",
+            "lean-compact-svg",
+            "lean-presentation",
             "native-compact",
             "outlined-svg",
             "system-fonts",
@@ -133,6 +151,9 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
             "compat-json",
             "export-resource-metadata",
             "layout-shoal-flat",
+            "lean-flowchart",
+            "lean-sequence",
+            "lean-compact-svg",
             "native-compact",
             "native-runtime",
             "operation-deadlines",
@@ -158,9 +179,16 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
             "ascii-diagrams",
             "benchmark-stages",
             "compat-json",
+            "css-styles",
             "editor-facts",
+            "lean-flowchart",
+            "lean-presentation",
+            "lean-sequence",
+            "links",
             "operation-deadlines",
             "presentation",
+            "rich-html",
+            "source-config",
             "terminal-text",
             "test-support",
         ],
@@ -197,7 +225,7 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
             "operation-deadlines",
         ],
     ),
-    ("merman-markup", &["html", "url", "color"]),
+    ("merman-markup", &["html", "url", "color", "plain-text"]),
     (
         "merman-render",
         &[
@@ -206,6 +234,11 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
             "native-compact",
             "presets",
             "layout-shoal-flat",
+            "lean-flowchart",
+            "lean-sequence",
+            "lean-draw-list",
+            "lean-compact-svg",
+            "parity-svg",
         ],
     ),
     ("merman-rustdoc", &["complete-svg", "complete-svg-elk"]),
@@ -221,6 +254,9 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
             "ascii-diagrams",
             "compat-json",
             "layout-shoal-flat",
+            "lean-flowchart",
+            "lean-sequence",
+            "lean-compact-svg",
             "native-compact",
             "svg-slim",
         ],
@@ -275,6 +311,110 @@ const LOCAL_FONT_FEATURE_CONTRACTS: &[(&str, &str, &str)] = &[
 ];
 const PRODUCT_FEATURE_CONTRACTS: usize = 3;
 const CLI_RELEASE_ONLY_FEATURES: &[&str] = &["math", "network-icons"];
+const RICH_INPUT_FEATURES: &[&str] = &["rich-html", "links", "css-styles", "source-config"];
+
+const SCENE_FEATURE_REQUIREMENTS: &[(&str, &str, &[&str])] = &[
+    (
+        "merman",
+        "svg",
+        &[
+            "presentation",
+            "merman-render/parity-svg",
+            "merman-render/presets",
+        ],
+    ),
+    ("merman", "draw-list", &["native-compact", "svg"]),
+    ("merman", "layout-shoal", &["svg"]),
+    ("merman-core", "presentation", RICH_INPUT_FEATURES),
+    ("merman-core-flow", "diagram-flowchart", RICH_INPUT_FEATURES),
+    (
+        "merman-core-sequence",
+        "diagram-sequence",
+        RICH_INPUT_FEATURES,
+    ),
+    ("merman-core", "rich-html", &["merman-markup/html"]),
+    ("merman-core", "links", &["merman-markup/url"]),
+    ("merman-core", "css-styles", &["dep:cssparser"]),
+    (
+        "merman-core",
+        "source-config",
+        &[
+            "merman-core-preprocess/directive-config",
+            "merman-core-preprocess/yaml",
+        ],
+    ),
+    (
+        "merman-render",
+        "lean-draw-list",
+        &["merman-render-core/lean-paint-scene"],
+    ),
+    (
+        "merman-render",
+        "lean-compact-svg",
+        &["merman-render-core/scene-svg-writer"],
+    ),
+    (
+        "merman-render",
+        "layout-shoal-flat",
+        &[
+            "merman-render-core/lean-shoal-bridge",
+            "merman-layout-shoal/flat",
+        ],
+    ),
+    (
+        "merman-render",
+        "layout-shoal",
+        &["parity-svg", "merman-layout-shoal/default"],
+    ),
+    (
+        "merman-render",
+        "native-compact",
+        &[
+            "parity-svg",
+            "merman-render-core/paint-scene",
+            "merman-render-charts?/native-compact",
+            "merman-render-structured?/native-compact",
+        ],
+    ),
+    (
+        "merman-render-core",
+        "paint-scene",
+        &[
+            "lean-paint-scene",
+            "css-style",
+            "scene-svg-writer",
+            "svg-output",
+        ],
+    ),
+    (
+        "merman-render-core",
+        "text-layout",
+        &["lean-text-layout", "css-style"],
+    ),
+    (
+        "merman-render-core",
+        "shoal-bridge",
+        &["lean-shoal-bridge", "svg-output"],
+    ),
+    (
+        "merman-render-core",
+        "scene-svg-writer",
+        &["lean-paint-scene", "svg-sink"],
+    ),
+    (
+        "merman-layout-shoal",
+        "default",
+        &[
+            "flat",
+            "compound",
+            "lanes",
+            "grid",
+            "card-grid",
+            "adaptive",
+            "orthogonal-refinement",
+        ],
+    ),
+];
 
 fn transport_packages() -> impl Iterator<Item = &'static str> {
     TRANSPORT_TARGETS.iter().map(|(package, _)| *package)
@@ -297,7 +437,47 @@ const FEATURE_FORWARDING_CONTRACTS: &[FeatureForwardingContract] = &[
     FeatureForwardingContract {
         package: "merman",
         dependency: "merman-render",
-        features: &["layout-dagre", "layout-grid", "layout-layered"],
+        features: &[
+            "layout-dagre",
+            "layout-grid",
+            "layout-layered",
+            "layout-shoal-flat",
+            "lean-flowchart",
+            "lean-sequence",
+            "lean-draw-list",
+            "lean-compact-svg",
+            "native-compact",
+        ],
+    },
+    FeatureForwardingContract {
+        package: "merman",
+        dependency: "merman-core",
+        features: &[
+            "lean-flowchart",
+            "lean-sequence",
+            "lean-presentation",
+            "presentation",
+        ],
+    },
+    FeatureForwardingContract {
+        package: "merman-core",
+        dependency: "merman-core-flow",
+        features: &["lean-flowchart"],
+    },
+    FeatureForwardingContract {
+        package: "merman-core",
+        dependency: "merman-core-sequence",
+        features: &["lean-sequence"],
+    },
+    FeatureForwardingContract {
+        package: "merman-render",
+        dependency: "merman-render-flow",
+        features: &["lean-flowchart"],
+    },
+    FeatureForwardingContract {
+        package: "merman-render",
+        dependency: "merman-render-sequence",
+        features: &["lean-sequence"],
     },
     FeatureForwardingContract {
         package: "merman",
@@ -376,6 +556,10 @@ const FEATURE_FORWARDING_CONTRACTS: &[FeatureForwardingContract] = &[
             "layout-grid",
             "layout-layered",
             "layout-shoal",
+            "layout-shoal-flat",
+            "lean-flowchart",
+            "lean-sequence",
+            "lean-compact-svg",
             "math",
             "native-fonts",
             "outlined-svg",
@@ -491,6 +675,10 @@ const FEATURE_FORWARDING_CONTRACTS: &[FeatureForwardingContract] = &[
             "layout-elk",
             "layout-grid",
             "layout-layered",
+            "layout-shoal-flat",
+            "lean-flowchart",
+            "lean-sequence",
+            "lean-compact-svg",
             "math",
             "svg",
         ],
@@ -533,12 +721,40 @@ struct PublishedDefaultContract {
     expected_defaults: &'static [&'static str],
 }
 
-const PUBLISHED_DEFAULT_CONTRACTS: &[PublishedDefaultContract] = &[PublishedDefaultContract {
-    package: "roughr-merman",
-    expected_defaults: &["legacy-compat"],
-}];
+const PUBLISHED_DEFAULT_CONTRACTS: &[PublishedDefaultContract] = &[
+    PublishedDefaultContract {
+        package: "roughr-merman",
+        expected_defaults: &["legacy-compat"],
+    },
+    PublishedDefaultContract {
+        package: "merman-render",
+        expected_defaults: &["parity-svg"],
+    },
+    PublishedDefaultContract {
+        package: "merman-core",
+        expected_defaults: RICH_INPUT_FEATURES,
+    },
+];
 
 const DEPENDENCY_FEATURE_CONTRACTS: &[DependencyFeatureContract] = &[
+    DependencyFeatureContract {
+        package: "merman",
+        dependency: "merman-render",
+        expected_features: &[],
+        expected_uses_default_features: Some(false),
+    },
+    DependencyFeatureContract {
+        package: "merman-render",
+        dependency: "merman-render-core",
+        expected_features: &["config", "lean-text-layout", "resources"],
+        expected_uses_default_features: Some(false),
+    },
+    DependencyFeatureContract {
+        package: "merman-export",
+        dependency: "merman-render",
+        expected_features: &["parity-svg"],
+        expected_uses_default_features: Some(false),
+    },
     DependencyFeatureContract {
         package: "merman-bindings-core",
         dependency: "merman",
@@ -725,18 +941,23 @@ pub(crate) fn verify_feature_matrix(args: Vec<String>) -> Result<(), XtaskError>
         report.product_contracts
     );
 
-    let (host_artifacts, wasm_artifacts) = if options.strict {
-        artifact_profiles.into_profiles()
+    let artifact_cases = if options.strict {
+        artifact_profiles.into_check_profiles()
     } else {
-        (Vec::new(), Vec::new())
+        Vec::new()
     };
+    let cases = graph.build_cases(options.strict)?;
+    println!(
+        "feature-matrix {} build case(s), {} artifact recipe check(s)",
+        cases.len(),
+        artifact_cases.len()
+    );
     if options
         .shard
         .is_none_or(MatrixShard::runs_isolated_consumers)
     {
         run_isolated_diagram_consumers(&root, options.strict)?;
     }
-    let cases = graph.build_cases(options.strict, &wasm_artifacts)?;
     if let Some(shard) = options.shard {
         let selected_cases = cases
             .iter()
@@ -767,31 +988,19 @@ pub(crate) fn verify_feature_matrix(args: Vec<String>) -> Result<(), XtaskError>
         );
         run_build_case(&root, case)?;
     }
-    for (index, profile) in host_artifacts.iter().enumerate() {
+    for (index, profile) in artifact_cases.iter().enumerate() {
         if options.shard.is_some_and(|shard| !shard.includes(index)) {
             continue;
         }
         println!(
-            "feature-matrix artifact package={} profile={} target=host features={} diagram_families={}",
+            "feature-matrix artifact package={} profile={} target={} features={} diagram_families={}",
             profile.package,
             profile.id,
+            profile.target_triple.as_deref().unwrap_or("host"),
             display_features(&profile.features),
             profile.diagram_families.join(",")
         );
-        run_host_artifact_case(&root, profile)?;
-    }
-    for (index, profile) in wasm_artifacts.iter().enumerate() {
-        if options.shard.is_some_and(|shard| !shard.includes(index)) {
-            continue;
-        }
-        println!(
-            "feature-matrix artifact package={} profile={} target={} features={}",
-            profile.package,
-            profile.id,
-            profile.target_triple,
-            display_features(&profile.features)
-        );
-        run_wasm_artifact_case(&root, profile)?;
+        run_artifact_case(&root, profile)?;
     }
 
     Ok(())
@@ -826,14 +1035,12 @@ fn parse_options(args: Vec<String>) -> Result<FeatureMatrixOptions, XtaskError> 
                     "Always validates Cargo feature implications and a curated set of product and transport builds."
                 );
                 println!(
-                    "  --strict          build every public capability leaf and diagram singleton,"
+                    "  --strict          build every diagram singleton at library/WASM ownership boundaries,"
                 );
                 println!(
-                    "                    and every exact host plus Web/Typst WASM artifact recipe"
+                    "                    representative subsets elsewhere, and every artifact recipe on a matrix target"
                 );
-                println!(
-                    "                    finite native/release target sets remain with owner CI"
-                );
+                println!("                    full release target sets remain with owner CI");
                 println!("  --shard <N>/<M>   run deterministic 1-based shard N of M build cases");
                 return Err(XtaskError::Usage);
             }
@@ -895,6 +1102,7 @@ impl FeatureGraph {
         self.validate_diagram_selectors()?;
         self.validate_facade_cargo_aggregates()?;
         report.forwarding_edges = self.validate_feature_forwarding(FEATURE_FORWARDING_CONTRACTS)?
+            + self.validate_scene_feature_requirements()?
             + self.validate_native_runtime_feature_contract()?
             + self.validate_font_feature_contracts()?;
         report.dependency_feature_boundaries =
@@ -972,11 +1180,16 @@ impl FeatureGraph {
             "merman-export" | "merman-markup" | "roughr-merman"
         ) {
             allowed.insert("all-diagrams".to_string());
-            allowed.extend(
-                merman::model::family::diagram_family_selectors()
-                    .iter()
-                    .map(|selector| selector.feature.to_string()),
-            );
+            if !PRIVATE_DIAGRAM_AGGREGATES
+                .iter()
+                .any(|(name, _)| *name == package_name)
+            {
+                allowed.extend(
+                    merman::model::family::diagram_family_selectors()
+                        .iter()
+                        .map(|selector| selector.feature.to_string()),
+                );
+            }
         }
         allowed.insert("default".to_string());
         allowed.extend(extras.iter().map(|feature| (*feature).to_string()));
@@ -1052,6 +1265,13 @@ impl FeatureGraph {
                 continue;
             }
             let package = self.package(name)?;
+            if let Some((_, dependencies)) = PRIVATE_DIAGRAM_AGGREGATES
+                .iter()
+                .find(|(candidate, _)| candidate == name)
+            {
+                self.validate_private_diagram_aggregate(package, dependencies, &expected)?;
+                continue;
+            }
             if direct_feature_members(package, "all-diagrams")? != expected {
                 return Err(matrix_error(format!(
                     "{name}: all-diagrams must contain exactly the canonical selectors"
@@ -1059,6 +1279,12 @@ impl FeatureGraph {
             }
             for selector in selectors {
                 let members = direct_feature_members(package, selector.feature)?;
+                if *name == "merman-render" && !members.contains("parity-svg") {
+                    return Err(matrix_error(format!(
+                        "{name}: {} must retain parity-svg",
+                        selector.feature
+                    )));
+                }
                 if members
                     .iter()
                     .any(|member| expected.contains(member) || member == "all-diagrams")
@@ -1134,6 +1360,70 @@ impl FeatureGraph {
         Ok(())
     }
 
+    fn validate_private_diagram_aggregate(
+        &self,
+        package: &CargoPackage,
+        dependencies: &[&str],
+        selectors: &BTreeSet<String>,
+    ) -> Result<(), XtaskError> {
+        let name = &package.name;
+        if package.publish.as_deref() != Some(&[]) {
+            return Err(matrix_error(format!(
+                "{name}: aggregate-only diagram selection requires publish = false"
+            )));
+        }
+        if package
+            .features
+            .keys()
+            .any(|feature| selectors.contains(feature))
+        {
+            return Err(matrix_error(format!(
+                "{name}: private artifact owners must select families through `all-diagrams`"
+            )));
+        }
+        let expected = dependencies
+            .iter()
+            .map(|dependency| format!("{dependency}/all-diagrams"))
+            .collect::<BTreeSet<_>>();
+        if direct_feature_members(package, "all-diagrams")? != expected {
+            return Err(matrix_error(format!(
+                "{name}: all-diagrams must forward exactly {expected:?}"
+            )));
+        }
+        let mut forwarded = BTreeSet::new();
+        for dependency in package
+            .dependencies
+            .iter()
+            .filter(|dependency| dependency.kind.is_none())
+        {
+            let Some(owner) = self.packages.get(&dependency.name) else {
+                continue;
+            };
+            if !owner.features.contains_key("all-diagrams") {
+                continue;
+            }
+            if dependency.optional
+                || dependency.uses_default_features
+                || dependency
+                    .features
+                    .iter()
+                    .any(|feature| feature == "all-diagrams" || selectors.contains(feature))
+            {
+                return Err(matrix_error(format!(
+                    "{name}: dependency `{}` must retain explicit aggregate diagram selection",
+                    dependency.name
+                )));
+            }
+            forwarded.insert(dependency.name.as_str());
+        }
+        if forwarded != dependencies.iter().copied().collect() {
+            return Err(matrix_error(format!(
+                "{name}: aggregate diagram forwarding dependencies must equal {dependencies:?}; found {forwarded:?}"
+            )));
+        }
+        Ok(())
+    }
+
     fn validate_feature_forwarding(
         &self,
         contracts: &[FeatureForwardingContract],
@@ -1153,6 +1443,29 @@ impl FeatureGraph {
                         "{}: feature `{feature}` must forward `{feature}` to dependency `{}`",
                         package.manifest_path.display(),
                         contract.dependency
+                    )));
+                }
+                checked += 1;
+            }
+        }
+        Ok(checked)
+    }
+
+    fn validate_scene_feature_requirements(&self) -> Result<usize, XtaskError> {
+        let core_selectors = merman::model::family::diagram_family_selectors()
+            .iter()
+            .map(|selector| ("merman-core", selector.feature, RICH_INPUT_FEATURES));
+        let mut checked = 0;
+        for (package, feature, required) in SCENE_FEATURE_REQUIREMENTS
+            .iter()
+            .copied()
+            .chain(core_selectors)
+        {
+            let edges = self.transitive_feature_edges(package, feature)?;
+            for edge in required {
+                if !edges.contains(edge) {
+                    return Err(matrix_error(format!(
+                        "{package}: feature `{feature}` must include `{edge}`"
                     )));
                 }
                 checked += 1;
@@ -1490,11 +1803,7 @@ impl FeatureGraph {
             .collect())
     }
 
-    fn build_cases(
-        &self,
-        strict: bool,
-        wasm_artifacts: &[super::artifact_profiles::WasmArtifactProfile],
-    ) -> Result<Vec<BuildCase>, XtaskError> {
+    fn build_cases(&self, strict: bool) -> Result<Vec<BuildCase>, XtaskError> {
         let mut cases = BTreeSet::new();
         for (package, features, reason) in [
             ("merman-core", Vec::new(), "core-base"),
@@ -1572,6 +1881,20 @@ impl FeatureGraph {
             cases.insert(BuildCase::new(package, features, None, reason));
         }
         cases.insert(BuildCase::with_defaults("merman", None, "facade-default"));
+        for family in ["lean-flowchart", "lean-sequence"] {
+            for output in ["lean-draw-list", "lean-compact-svg"] {
+                let mut features = vec![family.to_string(), output.to_string()];
+                if family == "lean-flowchart" {
+                    features.push("layout-shoal-flat".to_string());
+                }
+                cases.insert(BuildCase::new(
+                    "merman",
+                    features,
+                    None,
+                    "lean-scene-output",
+                ));
+            }
+        }
         self.package("merman-rustdoc")?;
         cases.insert(BuildCase::with_defaults(
             "merman-rustdoc",
@@ -1654,7 +1977,7 @@ impl FeatureGraph {
                     "diagram-all",
                 ));
             }
-            if strict {
+            if strict && DIAGRAM_SINGLETON_OWNERS.contains(&package.name.as_str()) {
                 for selector in merman::model::family::diagram_family_selectors()
                     .iter()
                     .filter(|selector| package.features.contains_key(selector.feature))
@@ -1666,7 +1989,11 @@ impl FeatureGraph {
                         "diagram-singleton",
                     ));
                 }
-            } else if self.build_target_for(&package.name).is_none() {
+            } else if (strict || self.build_target_for(&package.name).is_none())
+                && ["diagram-flowchart", "diagram-gantt"]
+                    .iter()
+                    .all(|feature| package.features.contains_key(*feature))
+            {
                 cases.insert(BuildCase::new(
                     &package.name,
                     vec!["diagram-flowchart".to_string(), "diagram-gantt".to_string()],
@@ -1675,29 +2002,6 @@ impl FeatureGraph {
                 ));
             }
         }
-        if strict {
-            for package in self.packages.values() {
-                for feature in self.capability_features(package) {
-                    cases.insert(BuildCase::new(
-                        &package.name,
-                        vec![feature],
-                        self.build_target_for(&package.name),
-                        "capability-leaf",
-                    ));
-                }
-            }
-            for profile in wasm_artifacts {
-                for feature in &profile.features {
-                    cases.insert(BuildCase::new(
-                        &profile.package,
-                        vec![feature.clone()],
-                        Some(profile.target_triple.clone()),
-                        "wasm-artifact-leaf",
-                    ));
-                }
-            }
-        }
-
         Ok(cases.into_iter().collect())
     }
 
@@ -2375,34 +2679,9 @@ fn run_build_case(root: &std::path::Path, case: &BuildCase) -> Result<(), XtaskE
     }
 }
 
-fn run_wasm_artifact_case(
+fn run_artifact_case(
     root: &std::path::Path,
-    profile: &super::artifact_profiles::WasmArtifactProfile,
-) -> Result<(), XtaskError> {
-    let mut command = Command::new("cargo");
-    command
-        .args(["check", "--locked", "--target", &profile.target_triple])
-        .current_dir(root);
-    profile.configure_cargo_command(&mut command);
-    let status = command.status().map_err(|error| {
-        matrix_error(format!(
-            "cannot build exact WASM artifact profile `{}`: {error}",
-            profile.id
-        ))
-    })?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(matrix_error(format!(
-            "exact WASM artifact profile `{}` failed with {status}",
-            profile.id
-        )))
-    }
-}
-
-fn run_host_artifact_case(
-    root: &std::path::Path,
-    profile: &super::artifact_profiles::HostArtifactProfile,
+    profile: &ArtifactCheckProfile,
 ) -> Result<(), XtaskError> {
     let mut command = Command::new("cargo");
     command.args(["check", "--locked"]).current_dir(root);
@@ -2411,7 +2690,7 @@ fn run_host_artifact_case(
         .map_err(matrix_error)?;
     let status = command.status().map_err(|error| {
         matrix_error(format!(
-            "cannot build exact host artifact profile `{}`: {error}",
+            "cannot check artifact feature recipe `{}`: {error}",
             profile.id
         ))
     })?;
@@ -2419,7 +2698,7 @@ fn run_host_artifact_case(
         Ok(())
     } else {
         Err(matrix_error(format!(
-            "exact host artifact profile `{}` failed with {status}",
+            "artifact feature recipe `{}` failed with {status}",
             profile.id
         )))
     }
@@ -2552,6 +2831,7 @@ path = '../local crate'
             id: format!("{name} 0.0.0 (path+file:///workspace/{name})"),
             name: name.to_string(),
             manifest_path: PathBuf::from(format!("/workspace/{name}/Cargo.toml")),
+            publish: None,
             features: features
                 .iter()
                 .map(|(feature, edges)| {
@@ -2862,6 +3142,30 @@ path = '../local crate'
                 continue;
             }
             let mut package = package(name, &[]);
+            if let Some((_, dependencies)) = PRIVATE_DIAGRAM_AGGREGATES
+                .iter()
+                .find(|(candidate, _)| candidate == name)
+            {
+                package.publish = Some(Vec::new());
+                package.features.insert(
+                    "all-diagrams".to_string(),
+                    dependencies
+                        .iter()
+                        .map(|dependency| format!("{dependency}/all-diagrams"))
+                        .collect(),
+                );
+                package
+                    .dependencies
+                    .extend(dependencies.iter().map(|dependency| CargoDependency {
+                        name: (*dependency).to_string(),
+                        kind: None,
+                        uses_default_features: false,
+                        optional: false,
+                        features: Vec::new(),
+                    }));
+                packages.push(package);
+                continue;
+            }
             package.features.insert(
                 "all-diagrams".to_string(),
                 selectors
@@ -2870,9 +3174,14 @@ path = '../local crate'
                     .collect(),
             );
             for selector in selectors {
+                let members = if *name == "merman-render" {
+                    vec!["parity-svg".to_string()]
+                } else {
+                    Vec::new()
+                };
                 package
                     .features
-                    .insert(selector.feature.to_string(), Vec::new());
+                    .insert(selector.feature.to_string(), members);
             }
             packages.push(package);
         }
@@ -2989,6 +3298,71 @@ path = '../local crate'
                 .to_string()
                 .contains("merman-render/diagram-flowchart")
         );
+    }
+
+    #[test]
+    fn private_aggregate_requires_publish_false_and_explicit_family_forwarding() {
+        for &(name, _) in PRIVATE_DIAGRAM_AGGREGATES {
+            for (change, message) in [
+                ("publish", "requires publish = false"),
+                ("selector", "select families through `all-diagrams`"),
+                ("edge", "all-diagrams must forward exactly"),
+                (
+                    "default",
+                    "must retain explicit aggregate diagram selection",
+                ),
+            ] {
+                let mut graph = diagram_selector_contract_graph();
+                let package = graph.packages.get_mut(name).unwrap();
+                match change {
+                    "publish" => package.publish = None,
+                    "selector" => {
+                        package
+                            .features
+                            .insert("diagram-flowchart".to_string(), Vec::new());
+                    }
+                    "edge" => {
+                        package.features.get_mut("all-diagrams").unwrap().pop();
+                    }
+                    "default" => package.dependencies[0].uses_default_features = true,
+                    _ => unreachable!(),
+                }
+                let error = graph.validate_diagram_selectors().unwrap_err();
+                assert!(error.to_string().contains(message), "{error}");
+            }
+        }
+    }
+
+    #[test]
+    fn scene_feature_requirements_reject_legacy_input_and_weak_forwarding_regressions() {
+        for (package, feature, missing) in [
+            ("merman-core", "diagram-flowchart", "rich-html"),
+            ("merman-core", "diagram-gantt", "source-config"),
+            (
+                "merman-render",
+                "native-compact",
+                "merman-render-charts?/native-compact",
+            ),
+            ("merman-render-core", "paint-scene", "svg-output"),
+            ("merman-layout-shoal", "default", "orthogonal-refinement"),
+        ] {
+            let mut graph = workspace_feature_graph();
+            graph
+                .packages
+                .get_mut(package)
+                .unwrap()
+                .features
+                .get_mut(feature)
+                .unwrap()
+                .retain(|edge| edge != missing);
+            let error = graph.validate_scene_feature_requirements().unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains(&format!("must include `{missing}`")),
+                "{error}"
+            );
+        }
     }
 
     #[test]
@@ -3620,7 +3994,7 @@ path = '../local crate'
     }
 
     #[test]
-    fn strict_singletons_follow_declared_features_without_weakening_production_contracts() {
+    fn strict_singletons_are_owned_by_library_and_wasm_boundaries() {
         let mut graph = workspace_feature_graph();
         let partial = package(
             "private-partial-package",
@@ -3632,7 +4006,7 @@ path = '../local crate'
         );
         graph.packages.insert(partial.name.clone(), partial);
         graph.validate_diagram_selectors().unwrap();
-        let cases = graph.build_cases(true, &[]).unwrap();
+        let cases = graph.build_cases(true).unwrap();
         let singleton_features = |package_name: &str| {
             cases
                 .iter()
@@ -3646,20 +4020,48 @@ path = '../local crate'
         };
         assert_eq!(
             singleton_features("private-partial-package"),
-            BTreeSet::from(["diagram-flowchart".to_string(), "diagram-gantt".to_string()])
+            BTreeSet::new()
         );
         let expected = merman::model::family::diagram_family_selectors()
             .iter()
             .map(|selector| selector.feature.to_string())
             .collect::<BTreeSet<_>>();
-        for (package_name, _) in PUBLIC_FEATURE_ALLOWLIST_EXTRAS {
-            if matches!(
-                *package_name,
-                "merman-export" | "merman-markup" | "roughr-merman"
-            ) {
+        for package in graph.packages.values() {
+            if DIAGRAM_SINGLETON_OWNERS.contains(&package.name.as_str()) {
+                assert_eq!(
+                    singleton_features(&package.name),
+                    expected,
+                    "{}",
+                    package.name
+                );
+            } else {
+                assert!(
+                    singleton_features(&package.name).is_empty(),
+                    "{}",
+                    package.name
+                );
+            }
+            if !package.features.contains_key("all-diagrams") {
                 continue;
             }
-            assert_eq!(singleton_features(package_name), expected, "{package_name}");
+            let exists = |features: &[&str]| {
+                cases.iter().any(|case| {
+                    case.package == package.name
+                        && case.features == features
+                        && !case.default_features
+                })
+            };
+            assert!(exists(&[]) && exists(&["all-diagrams"]), "{}", package.name);
+            if !DIAGRAM_SINGLETON_OWNERS.contains(&package.name.as_str())
+                && package.features.contains_key("diagram-flowchart")
+                && package.features.contains_key("diagram-gantt")
+            {
+                assert!(
+                    exists(&["diagram-flowchart", "diagram-gantt"]),
+                    "{}",
+                    package.name
+                );
+            }
         }
 
         graph
@@ -3681,7 +4083,7 @@ path = '../local crate'
     fn markup_matrix_covers_empty_leaves_and_full_without_diagram_selectors() {
         let graph = workspace_feature_graph();
         graph.validate_diagram_selectors().unwrap();
-        let cases = graph.build_cases(false, &[]).unwrap();
+        let cases = graph.build_cases(false).unwrap();
         let markup = cases
             .iter()
             .filter(|case| case.package == "merman-markup")
@@ -3735,14 +4137,14 @@ path = '../local crate'
     #[test]
     fn wasi_build_cases_use_wasip1_without_expanding_the_representative_matrix() {
         let graph = workspace_feature_graph();
-        let representative = graph.build_cases(false, &[]).unwrap();
+        let representative = graph.build_cases(false).unwrap();
         assert!(
             !representative
                 .iter()
                 .any(|case| case.package == "merman-wasi")
         );
 
-        let strict = graph.build_cases(true, &[]).unwrap();
+        let strict = graph.build_cases(true).unwrap();
         let wasi = strict
             .iter()
             .filter(|case| case.package == "merman-wasi")
@@ -3754,9 +4156,8 @@ path = '../local crate'
         for features in [
             vec![],
             vec!["svg"],
-            vec!["native-fonts"],
-            vec!["png"],
             vec!["all-diagrams"],
+            vec!["diagram-flowchart", "diagram-gantt"],
         ] {
             assert!(
                 wasi.iter().any(|case| case.features == features),
@@ -3764,7 +4165,25 @@ path = '../local crate'
             );
         }
         for selector in merman::model::family::diagram_family_selectors() {
-            assert!(wasi.iter().any(|case| case.features == [selector.feature]));
+            assert!(!wasi.iter().any(|case| case.features == [selector.feature]));
+        }
+
+        let (catalog, _) = super::super::artifact_profiles::load_feature_matrix_inputs().unwrap();
+        let artifact_cases = catalog.into_check_profiles();
+        let wasi_artifacts = artifact_cases
+            .iter()
+            .filter(|case| case.package == "merman-wasi")
+            .collect::<Vec<_>>();
+        assert!(!wasi_artifacts.is_empty());
+        for case in wasi_artifacts {
+            assert_eq!(case.target_triple.as_deref(), Some("wasm32-wasip1"));
+            for feature in ["native-fonts", "png"] {
+                assert!(
+                    case.features.iter().any(|selected| selected == feature),
+                    "{} must select {feature}",
+                    case.id
+                );
+            }
         }
     }
 
@@ -3820,7 +4239,7 @@ path = '../local crate'
     #[test]
     fn outlined_svg_minimal_matrix_and_forwarding_are_enforced() {
         let graph = workspace_feature_graph();
-        let cases = graph.build_cases(false, &[]).unwrap();
+        let cases = graph.build_cases(false).unwrap();
         for (pkg, expected_features) in [
             ("merman-export", vec!["outlined-svg"]),
             ("merman-export", vec!["outlined-svg", "system-fonts"]),

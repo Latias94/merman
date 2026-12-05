@@ -17,6 +17,9 @@ compile_error!("the napi candidate cannot target wasm32");
 compile_error!("the Node-targeted WASM candidate must target wasm32");
 
 // A workspace build without a transport has no Node artifact to validate.
+#[cfg(not(any(feature = "transport-napi", feature = "transport-wasm")))]
+use merman_bindings_core as _;
+
 #[cfg(any(feature = "transport-napi", feature = "transport-wasm"))]
 mod wire;
 

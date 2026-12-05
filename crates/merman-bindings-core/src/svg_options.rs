@@ -1,4 +1,8 @@
-use crate::{BindingError, CapabilityKey, OperationControl, ValidatedArtifactContract};
+use crate::CapabilityKey;
+#[cfg(feature = "svg-slim")]
+use crate::ValidatedArtifactContract;
+use crate::{BindingError, OperationControl};
+#[cfg(feature = "svg-slim")]
 use merman::svg::SvgOutputProfile;
 use serde::{Deserialize, Serialize};
 #[cfg(any(
@@ -7,6 +11,7 @@ use serde::{Deserialize, Serialize};
 ))]
 use std::time::Duration;
 
+#[cfg(feature = "svg-slim")]
 pub(crate) const NATIVE_COMPACT_CAPABILITY_ID: &str = "native-compact";
 
 /// SVG producer selection in Options JSON v4 and the typed SVG request.
@@ -19,6 +24,7 @@ pub enum SvgOutputProfileOption {
 }
 
 impl SvgOutputProfileOption {
+    #[cfg(feature = "svg-slim")]
     pub(crate) fn resolve(
         self,
         artifact: &ValidatedArtifactContract,
@@ -91,7 +97,7 @@ impl LayoutBackendOption {
         }
     }
 
-    const fn capability(self) -> CapabilityKey {
+    pub(crate) const fn capability(self) -> CapabilityKey {
         match self {
             Self::Dagre => CapabilityKey::LayoutDagre,
             Self::Elk => CapabilityKey::LayoutElk,
@@ -102,10 +108,12 @@ impl LayoutBackendOption {
         }
     }
 
+    #[cfg(feature = "svg-slim")]
     pub(super) fn is_available(self, artifact: &ValidatedArtifactContract) -> bool {
         artifact.exposes_capability(self.capability())
     }
 
+    #[cfg(feature = "svg-slim")]
     pub(super) fn validate(
         self,
         artifact: &ValidatedArtifactContract,
@@ -207,6 +215,7 @@ impl DirectSvgRequest<'_> {
     }
 }
 
+#[cfg(feature = "svg-slim")]
 #[derive(Debug, Default)]
 pub(crate) struct SvgOverrides {
     // The outer option records presence. JSON null clears an inherited value.
@@ -215,6 +224,7 @@ pub(crate) struct SvgOverrides {
     pub(crate) profile: Option<SvgOutputProfileOption>,
 }
 
+#[cfg(feature = "svg-slim")]
 impl SvgOverrides {
     pub(crate) fn validate(
         self,
@@ -235,6 +245,7 @@ impl SvgOverrides {
 }
 
 /// The SVG overlay shared by the JSON and typed request paths after option admission.
+#[cfg(feature = "svg-slim")]
 pub(crate) struct ValidatedSvgOverrides {
     pub(super) diagram_id: Option<Option<String>>,
     pub(super) layout: Option<Option<LayoutBackendOption>>,

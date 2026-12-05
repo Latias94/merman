@@ -627,6 +627,7 @@ fn a_width_turn_transposes_lane_minima_and_resolves_ports_below_the_shell() {
     }
 }
 
+#[cfg(feature = "orthogonal-refinement")]
 #[test]
 fn an_unavailable_optional_refinement_does_not_charge_routing_work() {
     struct NoWork;

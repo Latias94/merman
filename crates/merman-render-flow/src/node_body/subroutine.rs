@@ -16,7 +16,7 @@ use merman_render_core::{
 
 use super::{NodeBodyGeometry, NodeBodySvg, OptionalStyleAttr, escape_attr};
 
-pub(crate) const FRAME_WIDTH: f64 = 8.0;
+use crate::classic_geometry::{FRAME_WIDTH, inner_width};
 const HAND_DRAWN_FILL_WEIGHT: f32 = 1.5;
 const HAND_DRAWN_HACHURE_GAP: f32 = 1.5;
 const HAND_DRAWN_ROUGHNESS: f32 = 0.7;
@@ -46,13 +46,13 @@ pub fn write_subroutine(out: &mut impl SvgOutput, mut body: NodeBodySvg<'_>) {
         // Mermaid generates the left rule first, then inserts the right rule ahead of it.
         for stroke in side_strokes.iter().rev() {
             out.push_str("<g>");
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             let d = if body.geometry.compact_rough() {
                 merman_render_core::rough_svg::ops_to_compact_svg_path_d(stroke)
             } else {
                 ops_to_svg_path_d(stroke)
             };
-            #[cfg(not(feature = "layout-shoal"))]
+            #[cfg(not(feature = "layout-shoal-flat"))]
             let d = ops_to_svg_path_d(stroke);
             write_outline(out, &body, &d);
             out.push_str("</g>");
@@ -92,10 +92,6 @@ pub fn write_subroutine(out: &mut impl SvgOutput, mut body: NodeBodySvg<'_>) {
         fmt_display(h / 2.0),
         OptionalStyleAttr(body.style)
     );
-}
-
-pub(crate) fn inner_width(total: f64) -> f64 {
-    (total - 2.0 * FRAME_WIDTH).max(1.0)
 }
 
 #[cfg(feature = "canonical-edge-paint")]

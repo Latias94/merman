@@ -4,7 +4,7 @@ use std::{fmt, sync::Arc};
 
 use super::is_css_wide_keyword;
 
-const MAX_FONT_STACK_ENTRIES: usize = 32;
+pub(super) const MAX_FONT_STACK_ENTRIES: usize = 32;
 const MAX_FONT_FAMILY_BYTES: usize = 256;
 
 /// Source from which a text or export backend may resolve a font face.
@@ -259,7 +259,7 @@ impl FontStack {
                     family.clone()
                 } else {
                     let mut serialized = String::new();
-                    cssparser::serialize_string(family, &mut serialized)
+                    super::serialize_font_family_name(family, &mut serialized)
                         .expect("serializing a CSS string into String cannot fail");
                     serialized
                 }
@@ -277,10 +277,11 @@ fn is_unquoted_css_font_family(value: &str) -> bool {
         return false;
     }
 
-    let mut serialized = String::new();
-    cssparser::serialize_identifier(value, &mut serialized)
-        .expect("serializing a CSS identifier into String cannot fail");
-    serialized == value
+    // The ASCII identifier subset above only needs the leading-token rules.
+    let bytes = value.as_bytes();
+    !bytes.is_empty()
+        && !bytes[0].is_ascii_digit()
+        && (bytes[0] != b'-' || (bytes.len() > 1 && !bytes[1].is_ascii_digit()))
 }
 
 fn is_css_generic_family(value: &str) -> bool {

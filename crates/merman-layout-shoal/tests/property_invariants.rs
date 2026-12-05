@@ -1,14 +1,23 @@
 #![forbid(unsafe_code)]
 
-use std::{fmt::Debug, num::NonZeroU32};
+use std::fmt::Debug;
+#[cfg(feature = "card-grid")]
+use std::num::NonZeroU32;
 
+#[cfg(feature = "card-grid")]
+use merman_layout_shoal::card_grid;
+#[cfg(feature = "grid")]
+use merman_layout_shoal::grid;
 use merman_layout_shoal::{
-    Axis, Direction, EdgeSpec, Endpoint, FitWidthOptions, Graph, GroupId, GroupSpec, Insets,
-    LayoutError, LayoutGeometry, LayoutOutput, LayoutScratch, MarkerMetrics, NodeId, NodeSpec,
-    NoopWorkControl, Options, Point, PortSideHint, Rect, RoutePoint, RoutingStyle,
-    ShapeContourHint, Side, Size, TitlePosition, WidthPolicy, WorkControl, WorkError, card_grid,
-    grid, layout_with_control, ortho,
+    Axis, Direction, EdgeSpec, Endpoint, Graph, Insets, LayoutError, LayoutGeometry, LayoutOutput,
+    LayoutScratch, MarkerMetrics, NodeId, NodeSpec, NoopWorkControl, Options, Point, PortSideHint,
+    Rect, RoutePoint, RoutingStyle, ShapeContourHint, Side, Size, WorkControl, WorkError,
+    layout_with_control, ortho,
 };
+#[cfg(any(feature = "adaptive", feature = "card-grid"))]
+use merman_layout_shoal::{FitWidthOptions, WidthPolicy};
+#[cfg(any(feature = "compound", feature = "grid"))]
+use merman_layout_shoal::{GroupId, GroupSpec, TitlePosition};
 
 const DIRECTIONS: [Direction; 4] = [
     Direction::Down,
@@ -143,6 +152,7 @@ fn flat(seed: u64, direction: Direction, loops: u32, scale: f64) -> Graph {
     graph
 }
 
+#[cfg(any(feature = "compound", feature = "grid"))]
 fn group(rng: &mut SplitMix64, seq: u32, parent: Option<GroupId>) -> GroupSpec {
     let mut group = GroupSpec::new(seq);
     group.parent = parent;
@@ -160,6 +170,7 @@ fn group(rng: &mut SplitMix64, seq: u32, parent: Option<GroupId>) -> GroupSpec {
     group
 }
 
+#[cfg(feature = "compound")]
 fn compound(seed: u64, direction: Direction, depth: u32, lanes: bool) -> Graph {
     let mut rng = SplitMix64(seed);
     let mut graph = Graph::default();
@@ -206,6 +217,7 @@ fn compound(seed: u64, direction: Direction, depth: u32, lanes: bool) -> Graph {
     graph
 }
 
+#[cfg(any(feature = "adaptive", feature = "card-grid"))]
 fn fit_width(options: &mut Options, graph: &mut Graph, width: f64, rng: &mut SplitMix64) {
     options.width_policy = WidthPolicy::FitWidth(
         FitWidthOptions::new(width)
@@ -416,12 +428,17 @@ fn seeded_flat_dags_cycles_parallel_edges_and_loop_hubs() {
     }
 }
 
+#[cfg(feature = "compound")]
 #[test]
 fn seeded_compound_scopes_and_ordered_swimlanes() {
     let mut scratch = LayoutScratch::default();
     for (index, direction) in DIRECTIONS.into_iter().enumerate() {
         for routing in ROUTINGS {
-            for lanes in [false, true] {
+            for lanes in [
+                false,
+                #[cfg(feature = "lanes")]
+                true,
+            ] {
                 let depth = index as u32 + 1;
                 let seed = 0xc0a0 + u64::from(depth) + if lanes { 16 } else { 0 };
                 let graph = compound(seed, direction, depth, lanes);
@@ -443,6 +460,7 @@ fn seeded_compound_scopes_and_ordered_swimlanes() {
     }
 }
 
+#[cfg(feature = "adaptive")]
 #[test]
 fn fit_width_cliffs_with_zero_spacing_and_extreme_measured_sizes() {
     let mut scratch = LayoutScratch::default();
@@ -505,6 +523,7 @@ fn fit_width_cliffs_with_zero_spacing_and_extreme_measured_sizes() {
     }
 }
 
+#[cfg(feature = "grid")]
 struct GridGraph {
     graph: Graph,
     alignments: [grid::Alignment; 2],
@@ -512,6 +531,7 @@ struct GridGraph {
     group_ports: Vec<[Option<grid::GroupPortAnchor>; 2]>,
 }
 
+#[cfg(feature = "grid")]
 impl GridGraph {
     fn new(seed: u64) -> Self {
         let mut rng = SplitMix64(seed);
@@ -609,6 +629,7 @@ impl GridGraph {
     }
 }
 
+#[cfg(feature = "card-grid")]
 fn cards(seed: u64) -> Graph {
     let mut rng = SplitMix64(seed);
     let mut graph = Graph::default();
@@ -644,6 +665,7 @@ fn cards(seed: u64) -> Graph {
     graph
 }
 
+#[cfg(feature = "card-grid")]
 fn placed(layout: card_grid::CardGridLayout, case: &str) -> card_grid::CardGridCandidate {
     match layout {
         card_grid::CardGridLayout::Placed(drawing) => drawing,
@@ -651,6 +673,7 @@ fn placed(layout: card_grid::CardGridLayout, case: &str) -> card_grid::CardGridC
     }
 }
 
+#[cfg(feature = "card-grid")]
 fn assert_cards_repeated(graph: &Graph, outputs: [card_grid::CardGridLayout; 2], case: &str) {
     let [first, second] = outputs.map(|output| placed(output, case));
     assert_eq!(first.geometry, second.geometry, "{case}");
@@ -666,6 +689,7 @@ fn assert_cards_repeated(graph: &Graph, outputs: [card_grid::CardGridLayout; 2],
     assert!(first.painted_width >= first.geometry.bounds.width, "{case}");
 }
 
+#[cfg(feature = "card-grid")]
 #[test]
 fn seeded_architecture_grids_and_card_grids() {
     for (index, width) in [None, Some(160.0), Some(240.0), Some(400.0)]
@@ -871,7 +895,9 @@ fn stepped_interruption_releases_scratch_and_leaves_inputs_reusable() {
     options.routing = RoutingStyle::Orthogonal;
     for (family, graph) in [
         ("flat", flat(0x1a0, Direction::Right, 5, 30.0)),
+        #[cfg(feature = "compound")]
         ("compound", compound(0x1a1, Direction::Right, 4, false)),
+        #[cfg(feature = "lanes")]
         ("swimlane", compound(0x1a2, Direction::Right, 3, true)),
     ] {
         let mut invalid = graph.clone();
@@ -919,17 +945,23 @@ fn stepped_interruption_releases_scratch_and_leaves_inputs_reusable() {
     }
 
     // The grid APIs own their scratch internally.
-    let grid = GridGraph::new(0x1a3);
-    let repeats = interruption_sweep("grid", |meter| grid.layout(&options, meter));
-    grid.assert_repeated(repeats, "grid interruption");
-    let graph = cards(0x1a4);
-    let repeats = interruption_sweep("card grid", |meter| {
-        card_grid::layout(
-            &graph,
-            &options,
-            card_grid::CardGridOptions::default(),
-            meter,
-        )
-    });
-    assert_cards_repeated(&graph, repeats, "card grid interruption");
+    #[cfg(feature = "grid")]
+    {
+        let grid = GridGraph::new(0x1a3);
+        let repeats = interruption_sweep("grid", |meter| grid.layout(&options, meter));
+        grid.assert_repeated(repeats, "grid interruption");
+    }
+    #[cfg(feature = "card-grid")]
+    {
+        let graph = cards(0x1a4);
+        let repeats = interruption_sweep("card grid", |meter| {
+            card_grid::layout(
+                &graph,
+                &options,
+                card_grid::CardGridOptions::default(),
+                meter,
+            )
+        });
+        assert_cards_repeated(&graph, repeats, "card grid interruption");
+    }
 }

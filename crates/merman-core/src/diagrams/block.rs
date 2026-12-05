@@ -11,7 +11,7 @@ use crate::{
     Error, MermaidConfig, OperationControl, OperationControlResult, ParseDiagnostic,
     ParseDiagnosticSpanKind, SourceSpan,
 };
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 use crate::{Result, SourcePresentationMetadata};
 #[cfg(feature = "editor-facts")]
 use merman_core_structured::block::{
@@ -30,7 +30,7 @@ pub(crate) use merman_core_structured::block::{
 use serde_json::{Value, json};
 
 pub(crate) use merman_model::families::block::BlockDiagramModel;
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) use merman_model::families::block::BlockDiagramRenderModel;
 
 struct BlockSemanticSource {
@@ -216,7 +216,7 @@ fn block_syntax_kind(kind: BlockFieldSyntax) -> EditorExpectedSyntaxKind {
     }
 }
 
-#[cfg(all(test, feature = "presentation"))]
+#[cfg(all(test, feature = "lean-presentation"))]
 pub(crate) fn parse_block_model_for_render(
     code: &str,
     meta: &SourcePresentationMetadata,
@@ -237,7 +237,7 @@ pub(crate) fn parse_block_model_for_render(
         .expect("a private conversion control cannot be cancelled"))
 }
 
-#[cfg(feature = "presentation")]
+#[cfg(feature = "lean-presentation")]
 pub(crate) fn parse_block_model_for_render_controlled(
     code: &str,
     meta: &SourcePresentationMetadata,

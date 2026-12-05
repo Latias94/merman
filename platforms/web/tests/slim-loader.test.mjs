@@ -91,12 +91,11 @@ for (const [options, reason] of optionClassifications) {
   });
 }
 
-test("the standard SVG path sends the flowchart compact configuration and preserves wire options", async () => {
+test("the standard SVG path sends the original flowchart and preserves wire options", async () => {
   const engine = createSlimEngine({
     loadFlowchartSlim: () => ({
       renderSvg(source, json) {
-        assert.match(source, /^---\nconfig:\n  look: classic\n  htmlLabels: false\n/);
-        assert.ok(source.endsWith(flow));
+        assert.equal(source, flow);
         assert.deepEqual(JSON.parse(json), {
           timeout_ms: 200,
           svg: { profile: "compact", diagram_id: "sample" },
@@ -122,8 +121,7 @@ test("the typed shortcut selects Shoal for flowcharts and keeps sequence layout 
   });
   const engine = createSlimEngine({ loadFlowchartSlim: makeSession, loadSequenceSlim: makeSession, loadFull: assert.fail });
   await engine.renderSvg(flow, { svg: { diagram_id: "sample" }, layout: { backend: "shoal" } });
-  assert.ok(calls[0][0].endsWith(flow));
-  assert.deepEqual(calls[0].slice(1), ["sample", "shoal"]);
+  assert.deepEqual(calls[0], [flow, "sample", "shoal"]);
   assert.deepEqual(await engine.renderSvg(sequence), {
     svg, tier: "slim-sequence", upgraded: false, reason: "basic-sequence",
   });
@@ -179,7 +177,7 @@ test("direct full routes report their classification reason without loading a sl
 });
 
 const unsupportedErrors = [
-  { code_name: "MERMAN_UNSUPPORTED_OPERATION", kind: "missing-capability" },
+  { code_name: "MERMAN_UNSUPPORTED_OPERATION", kind: "missing-capability", capability_id: "rich-html" },
   Object.assign(new Error("compact SVG is unavailable"), { name: "UnsupportedSvgOutputProfile" }),
   { kind: "UnsupportedConfiguration" },
   { code: "MERMAN_UNSUPPORTED_LAYOUT" },
@@ -210,6 +208,7 @@ for (const error of unsupportedErrors) {
 for (const error of [
   new SyntaxError("Unexpected token UnsupportedSvgOutputProfile"),
   { code_name: "MERMAN_PARSE_ERROR", message: "UnsupportedConfiguration: syntax error" },
+  { code_name: "MERMAN_CANCELLED", kind: "cancelled" },
   { code_name: "MERMAN_RESOURCE_LIMIT_EXCEEDED", kind: "resource-limit-exceeded" },
   { code: "MERMAN_RESOURCE_LIMIT_EXCEEDED", name: "UnsupportedConfiguration" },
   new Error("network connection was lost"),
@@ -224,6 +223,38 @@ for (const error of [
     engine.dispose();
   });
 }
+
+test("typed compact capability errors retry the original source, including its BOM", async () => {
+  const source = "\uFEFF" + flow;
+  const error = {
+    code_name: "MERMAN_UNSUPPORTED_OPERATION",
+    kind: "missing-capability",
+    capability_id: "css-styles",
+  };
+  const events = [];
+  const engine = createSlimEngine({
+    loadFlowchartSlim: () => ({
+      renderSvg: assert.fail,
+      renderSvgCompact(input, id, layout) {
+        assert.deepEqual([input, id, layout], [source, "diagram-id", "shoal"]);
+        throw error;
+      },
+    }),
+    loadFull: () => ({
+      renderSvg(input, json) {
+        assert.equal(input, source);
+        assert.deepEqual(JSON.parse(json), { svg: { diagram_id: "diagram-id" } });
+        return svg;
+      },
+    }),
+    onUpgrade: event => events.push(event),
+  });
+  assert.deepEqual(await engine.renderSvg(source, { svg: { diagram_id: "diagram-id" } }), {
+    svg, tier: "full", upgraded: true, reason: "runtime-fallback",
+  });
+  assert.deepEqual(events, [{ from: "slim-flowchart", to: "full", reason: "runtime-fallback", error }]);
+  engine.dispose();
+});
 
 test("a missing slim loader upgrades directly and a full binding error propagates", async () => {
   const error = Object.assign(new Error("UnsupportedConfiguration"), { code: "MERMAN_UNSUPPORTED_OPTION" });

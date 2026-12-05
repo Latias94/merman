@@ -6,9 +6,9 @@ use std::sync::Arc;
 
 use crate::artifact_contract::{DEFAULT_ARTIFACT_SNAPSHOT, ValidatedArtifactContract};
 use crate::option_contract::BindingOptionGroupKey;
-#[cfg(feature = "svg-slim")]
-use crate::render::svg_options::SvgOverrides;
 use crate::resource_contract::BindingResourceScope;
+#[cfg(feature = "svg-slim")]
+use crate::svg_options::SvgOverrides;
 
 use super::options_value::{OptionsValue, OptionsValueRef};
 use super::options_wire::{BindingAnalysisOptionsJson, BindingOptions, ResourceOptionsJson};

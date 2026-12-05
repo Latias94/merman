@@ -7,6 +7,8 @@ mod error;
 mod options;
 mod options_value;
 mod options_wire;
+#[cfg(any(feature = "svg-slim", feature = "lean-compact-svg"))]
+mod render_error;
 mod resources;
 
 pub use error::{
@@ -33,8 +35,16 @@ pub(crate) use options_wire::BindingOptions;
 pub(crate) use options_wire::NativeMathFallbackJson;
 #[cfg(feature = "pdf")]
 pub(crate) use options_wire::PdfPageOptionsJson;
-#[cfg(feature = "analysis")]
-use options_wire::ResourceOptionsJson;
+#[cfg(any(feature = "analysis", feature = "lean-compact-svg"))]
+pub(crate) use options_wire::ResourceOptionsJson;
+#[cfg(feature = "lean-compact-svg")]
+pub(crate) use options_wire::{LayoutOptionsJson, RenderEnvironmentOptionsJson, SvgOptionsJson};
+#[cfg(feature = "lean-compact-svg")]
+pub(crate) use render_error::classify_compact_render_error;
+#[cfg(feature = "svg-slim")]
+pub(crate) use render_error::{
+    classify_render_error, classify_render_error_for_target, unsupported_svg_output_profile,
+};
 #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
 pub(crate) use resources::BindingExportResourceOptions;
 #[cfg(feature = "ascii")]
@@ -48,6 +58,8 @@ pub(crate) use resources::binding_ascii_resource_policy;
 pub(crate) use resources::binding_export_resource_options;
 #[cfg(feature = "svg-slim")]
 pub(crate) use resources::binding_resource_policy;
+#[cfg(feature = "lean-compact-svg")]
+pub(crate) use resources::binding_resource_profile;
 #[cfg(feature = "analysis")]
 use resources::effective_resource_limits;
 #[cfg(feature = "analysis")]
@@ -104,8 +116,33 @@ impl BindingRuntimePolicy {
     allow(dead_code)
 )]
 pub(crate) fn parse_error(error: impl Into<merman::TerminalDiagnostic>) -> BindingError {
-    let error = error.into();
+    classify_parse_error(error.into(), false)
+}
+
+fn classify_parse_error(
+    error: merman::TerminalDiagnostic,
+    allow_family_fallback: bool,
+) -> BindingError {
     let message = error.terminal_safe_message();
+    let details = error.terminal_diagnostic_details();
+    if allow_family_fallback && details.code == "merman.parse.unsupported_diagram" {
+        return BindingError::unsupported_operation(message)
+            .with_diagnostic_details(binding_diagnostic_details(details));
+    }
+    if details.code == "merman.parse.unsupported_capability"
+        && let Some(capability) = [
+            merman::SourceCapability::RichHtml,
+            merman::SourceCapability::Links,
+            merman::SourceCapability::CssStyles,
+            merman::SourceCapability::SourceConfig,
+        ]
+        .into_iter()
+        .map(merman::SourceCapability::id)
+        .find(|id| details.field.as_deref() == Some(*id))
+    {
+        return BindingError::missing_capability(capability, message)
+            .with_diagnostic_details(binding_diagnostic_details(details));
+    }
     let status = match error.class() {
         merman::TerminalDiagnosticClass::Parse => BindingStatus::ParseError,
         merman::TerminalDiagnosticClass::ResourceLimit => BindingStatus::ResourceLimitExceeded,
@@ -114,9 +151,7 @@ pub(crate) fn parse_error(error: impl Into<merman::TerminalDiagnostic>) -> Bindi
         merman::TerminalDiagnosticClass::RuntimePolicy => BindingStatus::RenderError,
         _ => BindingStatus::InternalError,
     };
-    BindingError::new(status, message).with_diagnostic_details(binding_diagnostic_details(
-        error.terminal_diagnostic_details(),
-    ))
+    BindingError::new(status, message).with_diagnostic_details(binding_diagnostic_details(details))
 }
 
 pub(crate) fn binding_diagnostic_details(
@@ -565,7 +600,7 @@ pub(crate) fn internal_json_error(err: serde_json::Error) -> BindingError {
     )
 }
 
-#[cfg(feature = "svg-slim")]
+#[cfg(any(feature = "svg-slim", feature = "lean-compact-svg"))]
 pub(crate) fn finite_positive(value: f64, name: &'static str) -> Result<f64, BindingError> {
     if value.is_finite() && value > 0.0 {
         Ok(value)
@@ -577,12 +612,12 @@ pub(crate) fn finite_positive(value: f64, name: &'static str) -> Result<f64, Bin
     }
 }
 
-#[cfg(feature = "svg-slim")]
+#[cfg(any(feature = "svg-slim", feature = "lean-compact-svg"))]
 pub(crate) fn normalize_option(value: &str) -> String {
     value.trim().to_ascii_lowercase()
 }
 
-#[cfg(feature = "svg-slim")]
+#[cfg(any(feature = "svg-slim", feature = "lean-compact-svg"))]
 pub(crate) fn css_declaration_value(value: &str, name: &str) -> Result<String, BindingError> {
     let trimmed = value.trim();
     if trimmed.is_empty() {

@@ -1,26 +1,34 @@
 use super::SequenceEmitCheckpoints;
 use super::arrowhead::ARROWHEAD_REF_X;
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 use super::math_label::{sequence_katex_label, write_sequence_katex_foreign_object};
 use super::model::{SequenceSvgMessagePayload, SequenceSvgModel};
 use super::prelude::*;
 use crate::activation::sequence_activation_stack_bounds;
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 use crate::preparation::{
-    SEQUENCE_MESSAGE_WRAP_PADDING_SIDES, SEQUENCE_SELF_MESSAGE_CURVE_ACROSS_PX,
-    SequenceDrawnTextNode, SequenceMathHeightMode, SequenceNativeStyle, SequenceResolvedTypography,
-    measure_sequence_drawn_line_height, self_message_return_y, sequence_drawn_text_style,
+    SEQUENCE_MESSAGE_WRAP_PADDING_SIDES, SequenceDrawnTextNode, SequenceMathHeightMode,
+    SequenceResolvedTypography, measure_sequence_drawn_line_height, sequence_drawn_text_style,
     sequence_drawn_text_y,
 };
-use merman_model::families::sequence::{
-    SequenceCentralDecoration, SequenceMessage, SequenceMessageDirection, SequenceMessageKind,
-    SequenceMessageMarker, SequenceMessageStroke, SequenceSignalSemantics,
+use crate::preparation::{
+    SEQUENCE_SELF_MESSAGE_CURVE_ACROSS_PX, SequenceNativeStyle, self_message_return_y,
 };
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
+use merman_model::families::sequence::{SequenceCentralDecoration, SequenceMessageStroke};
+use merman_model::families::sequence::{
+    SequenceMessage, SequenceMessageDirection, SequenceMessageKind, SequenceMessageMarker,
+    SequenceSignalSemantics,
+};
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
+use merman_render_core::text::line_break::split_mermaid_common_br_lines;
 use merman_render_core::{
-    LayoutEdge, number_format::canonicalize_number,
-    text::line_break::split_mermaid_common_br_lines, theme_svg::marker::CanonicalMarkerSpec,
+    LayoutEdge, number_format::canonicalize_number, theme_svg::marker::CanonicalMarkerSpec,
 };
 use rustc_hash::FxHashMap;
 use std::collections::BTreeMap;
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 const CENTRAL_CONNECTION_CIRCLE_OFFSET: f64 = 16.5;
 
 /// Family-owned message geometry includes the line and its endpoint markers.
@@ -178,6 +186,7 @@ pub(super) fn self_message_points(
     }
 }
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 pub(super) struct SequenceMessageRenderContext<'a> {
     pub(super) model: &'a SequenceSvgModel,
     pub(super) nodes_by_id: &'a FxHashMap<&'a str, &'a LayoutNode>,
@@ -197,6 +206,7 @@ pub(super) struct SequenceMessageRenderContext<'a> {
     pub(super) checkpoints: SequenceEmitCheckpoints<'a>,
 }
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 fn marker_attr<'a>(
     attr_name: &'static str,
     diagram_id: SvgDiagramId<'a>,
@@ -238,6 +248,7 @@ fn endpoint_marker_local_id(
     }
 }
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 fn message_data_attrs<'a>(
     msg_id: &'a str,
     from: &'a str,
@@ -371,6 +382,7 @@ impl<'a> SequenceNumbering<'a> {
     }
 }
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 fn write_central_connection_circles(
     out: &mut impl SvgOutput,
     ctx: &SequenceMessageRenderContext<'_>,
@@ -453,6 +465,7 @@ fn write_central_connection_circles(
     out.push_str("</g>");
 }
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 pub(super) fn render_sequence_messages(
     out: &mut impl SvgOutput,
     ctx: &SequenceMessageRenderContext<'_>,
@@ -764,6 +777,7 @@ pub(super) fn sequence_number_font_size(text_bytes: usize) -> u8 {
 }
 
 #[derive(Clone, Copy)]
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 struct SequenceMessageTextLayout<'a> {
     label_y: f64,
     label_x: f64,
@@ -772,11 +786,13 @@ struct SequenceMessageTextLayout<'a> {
     measurer: &'a dyn TextMeasurer,
 }
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 struct SequenceMessageTextPaint {
     drawn_style: TextStyle,
     css: String,
 }
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 impl SequenceMessageTextPaint {
     fn new(
         style: &TextStyle,
@@ -792,6 +808,7 @@ impl SequenceMessageTextPaint {
     }
 }
 
+#[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 fn render_sequence_message_text_lines<'a>(
     out: &mut impl SvgOutput,
     raw_lines: impl IntoIterator<Item = &'a str>,
@@ -849,14 +866,14 @@ fn render_sequence_message_text_lines<'a>(
     checkpoints.checkpoint()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "diagram-sequence", feature = "svg"))]
 fn default_sequence_typography(
     config: &merman_model::presentation::PresentationConfig,
 ) -> crate::preparation::SequenceTypographyPlan {
     crate::preparation::SequenceTypographyPlan::resolve(config)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "diagram-sequence", feature = "svg"))]
 mod tests {
     use super::*;
     use merman_render_core::{
@@ -1090,7 +1107,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "diagram-sequence", feature = "svg"))]
 mod cancellation_tests {
     use super::{
         SequenceMessageTextPaint, default_sequence_typography, render_sequence_message_text_lines,

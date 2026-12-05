@@ -95,6 +95,7 @@ class ClosureClaim:
     required_packages: tuple[str, ...]
     forbidden_packages: tuple[str, ...]
     forbidden_features: tuple[PackageFeatureExclusion, ...] = ()
+    forbidden_package_prefixes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -202,6 +203,73 @@ def _sdk_claim(kind: str, variant: str) -> ClosureClaim:
         required_packages=tuple(required),
         forbidden_packages=tuple(forbidden),
         forbidden_features=tuple(exclusions),
+    )
+
+
+LEAN_PROFILE_IDS = frozenset({
+    "rust-lean-flowchart-compact-svg",
+    "rust-lean-flowchart-draw-list",
+    "web-slim-flowchart",
+    "web-slim-sequence",
+})
+
+LEAN_FORBIDDEN_PACKAGES = (
+    "cssparser", "granit-parser", "html5ever", "idna", "idna_adapter", "json5",
+    "markup5ever", "pulldown-cmark", "pulldown-cmark-escape", "quick-xml",
+    "roughr-merman", "serde-saphyr", "serde_yaml", "string_cache",
+    "string_cache_codegen", "unsafe-libyaml", "url", "web_atoms",
+    "yaml-rust", "yaml-rust2",
+    "merman-export", "merman-core-graph", "merman-core-structured",
+    "merman-render-charts", "merman-render-graph", "merman-render-structured",
+    *DAGRE_PACKAGES, "manatee", "merman-layout-elk", "merman-elk-layered",
+    *MATH_BACKEND_PACKAGES, *TREE_SITTER_FORBIDDEN_PACKAGES,
+)
+
+
+def _lean_claim(profile_id: str) -> ClosureClaim:
+    flowchart = profile_id != "web-slim-sequence"
+    draw_list = profile_id == "rust-lean-flowchart-draw-list"
+    family = "flow" if flowchart else "sequence"
+    other_family = "sequence" if flowchart else "flow"
+    required = [
+        "merman", "merman-core", "merman-core-preprocess", "merman-markup",
+        "merman-model", "merman-render", "merman-render-core", "merman-theme-contract",
+        f"merman-core-{family}", f"merman-render-{family}",
+    ]
+    forbidden = [*LEAN_FORBIDDEN_PACKAGES, f"merman-core-{other_family}", f"merman-render-{other_family}"]
+    exclusions = [
+        PackageFeatureExclusion("merman", ("svg", "native-compact", "draw-list", "presentation")),
+        PackageFeatureExclusion("merman-core", ("rich-html", "links", "css-styles", "source-config", "presentation")),
+        PackageFeatureExclusion("merman-core-preprocess", ("yaml", "yaml-editor", "directive-config")),
+        PackageFeatureExclusion("merman-markup", ("html", "url")),
+        PackageFeatureExclusion("merman-render", ("parity-svg", "native-compact", "markdown-labels", "presets", "layout-shoal")),
+        PackageFeatureExclusion("merman-render-core", (
+            "css-style", "svg-output", "svg-css-postprocess", "svg-fallback", "svg-validation",
+            "icon-registry", "rough-svg", "markdown-labels", "layout-swimlane", "paint-scene",
+            "text-layout", "shoal-bridge",
+            *(("scene-svg-writer",) if draw_list else ()),
+        )),
+        PackageFeatureExclusion("merman-theme-contract", ("presets",)),
+        PackageFeatureExclusion(f"merman-render-{family}", ("native-compact", "layout-swimlane", "svg")),
+    ]
+    if flowchart:
+        required.append("merman-layout-shoal")
+        exclusions.append(PackageFeatureExclusion("merman-layout-shoal", ("orthogonal-refinement",)))
+    else:
+        forbidden.append("merman-layout-shoal")
+    if profile_id.startswith("web-"):
+        required.extend(("merman-wasm", "merman-bindings-core"))
+        exclusions.extend(
+            PackageFeatureExclusion(package, ("svg", "svg-slim", "native-compact", "draw-list"))
+            for package in ("merman-wasm", "merman-bindings-core")
+        )
+    return ClosureClaim(
+        claim_id=f"{profile_id}-lean-scene-boundary",
+        profile_id=profile_id,
+        required_packages=tuple(required),
+        forbidden_packages=tuple(forbidden),
+        forbidden_features=tuple(exclusions),
+        forbidden_package_prefixes=("icu_",),
     )
 
 
@@ -416,7 +484,9 @@ SEMANTIC_CLAIMS = (
         ),
     ),
 ) + tuple(_sdk_claim(kind, variant)
-          for kind in ("native", "wasi") for variant in ("standard", "math", "full"))
+          for kind in ("native", "wasi") for variant in ("standard", "math", "full")) + tuple(
+    _lean_claim(profile_id) for profile_id in sorted(LEAN_PROFILE_IDS)
+)
 
 # These are production boundaries, including build dependencies and proc macros. Keep them
 # separate from runtime policy: a compiler-only tool is not a runtime dependency leak.
@@ -471,6 +541,8 @@ NORMAL_BUILD_CLAIMS = tuple(
         forbidden_features=(PackageFeatureExclusion("merman-analysis", ("fixes",)),),
     )
     for profile_id, root in DIAGNOSTICS_ONLY_PROFILES
+) + tuple(
+    _lean_claim(profile_id) for profile_id in sorted(LEAN_PROFILE_IDS)
 )
 
 
@@ -1072,7 +1144,7 @@ def check_case(
     if explicit_dagre:
         required.update((*DAGRE_PACKAGES, "merman-render"))
     if not normal_build:
-        if "layout-shoal" in recipe_features:
+        if recipe_features & {"layout-shoal", "layout-shoal-flat"}:
             required.add("merman-layout-shoal")
         else:
             forbidden.add("merman-layout-shoal")
@@ -1093,6 +1165,10 @@ def check_case(
         )
 
     packages = closure.packages
+    forbidden.update(
+        package for package in packages
+        if package.startswith(claim.forbidden_package_prefixes)
+    )
     missing = sorted(required - packages)
     if missing:
         failures.append("required packages missing: " + ", ".join(missing))

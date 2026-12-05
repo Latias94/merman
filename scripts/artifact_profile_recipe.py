@@ -82,6 +82,7 @@ class ArtifactProfile:
     capabilities: tuple[str, ...]
     runtime_ids: tuple[str, ...]
     outputs: tuple[str, ...]
+    build_only: bool = False
 
     def discovery_projection(self) -> dict[str, Any]:
         return {
@@ -90,6 +91,7 @@ class ArtifactProfile:
             "capabilities": list(self.capabilities),
             "runtime_ids": list(self.runtime_ids),
             "outputs": list(self.outputs),
+            **({"build_only": True} if self.build_only else {}),
         }
 
     def report_projection(self) -> dict[str, Any]:
@@ -339,6 +341,11 @@ def load_artifact_profiles(
         semantic_target = _required_string(
             profile, "semantic_target", profile_id
         )
+        build_only = profile.get("build_only", False)
+        if not isinstance(build_only, bool) or (build_only and semantic_target != "web"):
+            raise ArtifactProfileError(
+                f"artifact profile {profile_id!r} build_only must be a boolean and requires the Web target when enabled"
+            )
         parsed.append(
             ArtifactProfile(
                 profile_id=profile_id,
@@ -355,6 +362,7 @@ def load_artifact_profiles(
                 outputs=_required_string_list(
                     profile["expected"], "outputs", profile_id, allow_empty=True
                 ),
+                build_only=build_only,
             )
         )
     return tuple(parsed)

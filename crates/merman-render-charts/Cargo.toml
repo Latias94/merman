@@ -16,6 +16,7 @@ categories = ["visualization"]
 third-party-bundle = true
 
 [features]
+native-compact = ["merman-render-core/paint-scene"]
 default = []
 diagram-pie = [
     "dep:merman-model", "dep:merman-render-core", "dep:merman-theme-contract", "dep:ryu-js",

@@ -7,9 +7,9 @@ use {
 };
 
 #[cfg(all(
-    feature = "presentation",
+    feature = "lean-presentation",
     not(feature = "compat-json"),
-    not(feature = "diagram-sequence")
+    not(feature = "lean-sequence")
 ))]
 #[test]
 fn presentation_without_json_uses_compiled_parser_availability() {
@@ -69,7 +69,7 @@ fn unknown_input_retains_detection_and_suppression_semantics() {
     );
 }
 
-#[cfg(not(feature = "diagram-sequence"))]
+#[cfg(not(feature = "lean-sequence"))]
 #[cfg(feature = "compat-json")]
 #[test]
 fn disabled_sequence_retains_identity_errors_and_editor_diagnostics() {
@@ -119,7 +119,7 @@ fn disabled_sequence_retains_identity_errors_and_editor_diagnostics() {
     }
 }
 
-#[cfg(not(feature = "diagram-sequence"))]
+#[cfg(not(feature = "lean-sequence"))]
 #[cfg(feature = "compat-json")]
 #[test]
 fn disabled_builtin_accepts_custom_overlays_without_claiming_builtin_provenance() {
@@ -303,7 +303,7 @@ fn selected_gantt_preserves_typed_and_json_projections() {
 }
 
 #[cfg(any(
-    feature = "diagram-flowchart",
+    feature = "lean-flowchart",
     feature = "diagram-swimlane",
     feature = "diagram-agentflow"
 ))]
@@ -312,8 +312,8 @@ fn selected_gantt_preserves_typed_and_json_projections() {
 fn shared_flowchart_model_does_not_enable_the_other_language() {
     let engine = MermaidEngine::new();
     for (source, enabled) in [
-        ("flowchart TD\nA-->B\n", cfg!(feature = "diagram-flowchart")),
-        ("graph TD\nA-->B\n", cfg!(feature = "diagram-flowchart")),
+        ("flowchart TD\nA-->B\n", cfg!(feature = "lean-flowchart")),
+        ("graph TD\nA-->B\n", cfg!(feature = "lean-flowchart")),
         (
             "swimlane-beta LR\nA-->B\n",
             cfg!(feature = "diagram-swimlane"),
@@ -388,12 +388,12 @@ fn canonical_parsing_and_catalog_follow_selected_families_without_presentation()
         (
             "flowchart",
             "flowchart TD\nA-->B",
-            cfg!(feature = "diagram-flowchart"),
+            cfg!(feature = "lean-flowchart"),
         ),
         (
             "flowchart",
             "graph TD\nA-->B",
-            cfg!(feature = "diagram-flowchart"),
+            cfg!(feature = "lean-flowchart"),
         ),
         (
             "swimlane",
@@ -403,7 +403,7 @@ fn canonical_parsing_and_catalog_follow_selected_families_without_presentation()
         (
             "sequence",
             "sequenceDiagram\nAlice->>Bob: Hello",
-            cfg!(feature = "diagram-sequence"),
+            cfg!(feature = "lean-sequence"),
         ),
         (
             "gantt",
@@ -429,7 +429,7 @@ fn canonical_parsing_and_catalog_follow_selected_families_without_presentation()
         assert_eq!(capability.has_semantic_parser, enabled, "{family}");
         assert_eq!(
             capability.has_render_parser,
-            enabled && cfg!(feature = "presentation"),
+            enabled && cfg!(feature = "lean-presentation"),
             "{family}"
         );
         let result = parser.parse_diagram_sync(source);

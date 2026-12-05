@@ -2,33 +2,43 @@
 
 #![forbid(unsafe_code)]
 
-#[cfg(feature = "diagram-sequence")]
+#[cfg(any(feature = "diagram-sequence", feature = "lean-sequence"))]
 #[doc(hidden)]
 pub mod activation;
 
-#[cfg(feature = "diagram-sequence")]
+#[cfg(any(feature = "diagram-sequence", feature = "lean-sequence"))]
 #[doc(hidden)]
 pub mod actor;
 
-#[cfg(feature = "diagram-sequence")]
+#[cfg(any(feature = "diagram-sequence", feature = "lean-sequence"))]
 #[doc(hidden)]
 pub mod frame;
 
-#[cfg(feature = "diagram-sequence")]
+#[cfg(any(feature = "diagram-sequence", feature = "lean-sequence"))]
 #[doc(hidden)]
 pub mod model;
 
-#[cfg(feature = "diagram-sequence")]
+#[cfg(any(feature = "diagram-sequence", feature = "lean-sequence"))]
 #[doc(hidden)]
 pub mod preparation;
 
-#[cfg(feature = "diagram-sequence")]
+#[cfg(any(feature = "diagram-sequence", feature = "lean-sequence"))]
 #[doc(hidden)]
 pub mod rect_paint;
 
 #[cfg(all(feature = "diagram-sequence", feature = "svg"))]
 #[doc(hidden)]
 pub mod svg;
+
+#[cfg(all(
+    feature = "lean-sequence",
+    not(all(feature = "diagram-sequence", feature = "svg"))
+))]
+mod svg;
+
+#[cfg(feature = "lean-sequence")]
+#[doc(hidden)]
+pub mod lean;
 
 #[cfg(feature = "diagram-zenuml")]
 #[doc(hidden)]

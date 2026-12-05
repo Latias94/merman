@@ -1,5 +1,7 @@
 #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
 use crate::common::BindingExportResourceOptions;
+#[cfg(test)]
+use crate::common::BindingResourceLimitCause;
 #[cfg(any(
     feature = "png",
     feature = "jpeg",
@@ -9,10 +11,12 @@ use crate::common::BindingExportResourceOptions;
 use crate::common::binding_export_resource_options;
 #[cfg(test)]
 use crate::common::binding_runtime_policy_from;
+#[cfg(feature = "outlined-svg")]
+use crate::common::unsupported_svg_output_profile;
 use crate::common::{
-    BindingDiagnosticErrorDetails, BindingError, BindingOptions, BindingResourceLimitCause,
-    BindingStatus, binding_resource_policy, binding_site_config, css_declaration_value,
-    finite_positive, internal_json_error, no_diagram_error, normalize_option, runtime_policy_error,
+    BindingError, BindingOptions, BindingStatus, binding_resource_policy, binding_site_config,
+    classify_render_error, classify_render_error_for_target, css_declaration_value,
+    finite_positive, internal_json_error, no_diagram_error, normalize_option,
 };
 use crate::{LayoutBackendOption, ValidatedArtifactContract};
 use merman::SourcePresentationConfig;
@@ -23,13 +27,17 @@ use merman::svg::{
 use merman::{OperationControl, RenderOutput, RenderRequest, Renderer, SvgEnvironment, SvgRequest};
 use std::sync::OnceLock;
 
-use super::svg_options::ValidatedSvgOverrides;
+use crate::svg_options::ValidatedSvgOverrides;
 
 #[derive(Clone)]
 pub(super) struct RenderRequestPlan {
     renderer: Renderer,
     layout_backend: Option<LayoutBackendOption>,
     layout_renderers: [OnceLock<Box<Renderer>>; LayoutBackendOption::ALL.len()],
+    #[cfg(feature = "native-compact")]
+    web_compact: Option<OnceLock<Box<WebCompactRenderers>>>,
+    #[cfg(feature = "native-compact")]
+    web_compact_shoal: bool,
     runtime_policy: merman::model::runtime::RuntimePolicy,
     svg: SvgRequest,
     #[cfg(feature = "draw-list")]
@@ -56,6 +64,43 @@ pub(super) struct RenderRequestPlan {
     raster_options: merman::svg::export::RasterOptions,
     #[cfg(feature = "pdf")]
     pdf_options: merman::svg::export::PdfOptions,
+}
+
+#[cfg(feature = "native-compact")]
+#[derive(Clone)]
+struct WebCompactRenderers {
+    defaults: SourcePresentationConfig,
+    renderers: [OnceLock<Box<Renderer>>; LayoutBackendOption::ALL.len() + 1],
+}
+
+#[cfg(feature = "native-compact")]
+impl WebCompactRenderers {
+    fn new(allow_shoal: bool) -> Self {
+        let mut defaults = serde_json::json!({
+            "theme": "default",
+            "look": "classic",
+            "htmlLabels": false,
+            "flowchart": {"htmlLabels": false, "curve": "linear"},
+        });
+        if allow_shoal {
+            defaults["layout"] = LayoutBackendOption::Shoal.config_value().into();
+        }
+        Self {
+            defaults: SourcePresentationConfig::from_value(defaults),
+            renderers: Default::default(),
+        }
+    }
+
+    fn renderer_for(&self, backend: Option<LayoutBackendOption>, renderer: &Renderer) -> &Renderer {
+        let index = backend.map_or(LayoutBackendOption::ALL.len(), |backend| backend as usize);
+        self.renderers[index].get_or_init(|| {
+            let engine = renderer
+                .presentation_engine()
+                .clone()
+                .with_site_config_defaults(self.defaults.clone());
+            Box::new(renderer.clone().with_presentation_engine(engine))
+        })
+    }
 }
 
 #[derive(Clone)]
@@ -91,6 +136,16 @@ pub(super) enum RenderInput<'a> {
 }
 
 impl RenderRequestPlan {
+    #[cfg(feature = "native-compact")]
+    pub(super) fn with_web_compact_defaults(
+        mut self,
+        artifact: &ValidatedArtifactContract,
+    ) -> Self {
+        self.web_compact = Some(OnceLock::new());
+        self.web_compact_shoal = LayoutBackendOption::Shoal.is_available(artifact);
+        self
+    }
+
     fn renderer_for(&self, backend: Option<LayoutBackendOption>) -> &Renderer {
         let Some(backend) = backend else {
             return &self.renderer;
@@ -203,6 +258,13 @@ impl RenderRequestPlan {
         let renderer = match input {
             RenderInput::Source(_) => self.renderer_for(backend),
             RenderInput::Prepared(_) => &self.renderer,
+        };
+        #[cfg(feature = "native-compact")]
+        let renderer = match (&self.web_compact, input, request.output_profile) {
+            (Some(compact), RenderInput::Source(_), SvgOutputProfile::NativeCompact) => compact
+                .get_or_init(|| Box::new(WebCompactRenderers::new(self.web_compact_shoal)))
+                .renderer_for(backend, renderer),
+            _ => renderer,
         };
         #[cfg(feature = "outlined-svg")]
         if self.outlines {
@@ -970,6 +1032,10 @@ impl RenderOperationConfig {
                 .with_resource_policy(input_resources),
             layout_backend: self.layout_backend,
             layout_renderers: Default::default(),
+            #[cfg(feature = "native-compact")]
+            web_compact: None,
+            #[cfg(feature = "native-compact")]
+            web_compact_shoal: false,
             svg,
             #[cfg(feature = "draw-list")]
             expand_draw_list_markers: self.expand_draw_list_markers,
@@ -1190,147 +1256,6 @@ fn finite_nonnegative(value: f64, name: &'static str) -> Result<f64, BindingErro
             format!("{name} must be finite and non-negative"),
         ))
     }
-}
-
-fn classify_render_error(
-    err: merman::RenderError,
-    profile: merman::model::resources::ResourceProfile,
-) -> BindingError {
-    classify_render_error_for_target(err, profile, false)
-}
-
-fn classify_render_error_for_target(
-    err: merman::RenderError,
-    profile: merman::model::resources::ResourceProfile,
-    is_svg_target: bool,
-) -> BindingError {
-    match err {
-        #[cfg(feature = "native-fonts")]
-        merman::RenderError::NativeFont(merman::svg::export::NativeFontError::Operation(error)) => {
-            classify_render_error(
-                merman::svg::RenderError::OperationResourceTerminal(error).into(),
-                profile,
-            )
-        }
-        #[cfg(feature = "native-fonts")]
-        merman::RenderError::NativeFont(error) => {
-            if let Some((id, actual, limit)) = error.resource_limit() {
-                BindingError::resource_limit(
-                    "native-font-measurement",
-                    id,
-                    actual,
-                    limit,
-                    profile.id(),
-                    error.to_string(),
-                )
-            } else {
-                BindingError::new(BindingStatus::RenderError, error.to_string())
-            }
-        }
-        merman::RenderError::Cancelled(err) => BindingError::cancelled(err),
-        merman::RenderError::Parse(err) => crate::common::parse_error(err),
-        merman::RenderError::Theme(err) => crate::native_theme::compile_error("theme", err),
-        merman::RenderError::ResourceLimitExceeded(err) => BindingError::resource_limit_with_cause(
-            match err.cause {
-                merman::render::ResourceLimitCause::Ceiling => BindingResourceLimitCause::Ceiling,
-                merman::render::ResourceLimitCause::ArithmeticOverflow => {
-                    BindingResourceLimitCause::ArithmeticOverflow
-                }
-            },
-            err.phase,
-            err.id,
-            err.actual,
-            err.maximum,
-            err.provenance
-                .as_ref()
-                .and_then(|provenance| provenance.profile)
-                .unwrap_or(profile)
-                .id(),
-            err.to_string(),
-        ),
-        merman::RenderError::Svg(err @ merman::svg::RenderError::MissingCapability { .. }) => {
-            BindingError::missing_capability(
-                err.missing_capability()
-                    .expect("matched missing render capability")
-                    .id(),
-                err.to_string(),
-            )
-        }
-        merman::RenderError::Svg(
-            err @ (merman::svg::RenderError::UnsupportedLayoutBackend { .. }
-            | merman::svg::RenderError::UnsupportedLayoutConstruct { .. }),
-        ) => BindingError::unsupported_operation(err.to_string()),
-        merman::RenderError::Svg(
-            err @ merman::svg::RenderError::UnsupportedSvgOutputProfile { .. },
-        ) if is_svg_target => unsupported_svg_output_profile(err),
-        merman::RenderError::Svg(err @ merman::svg::RenderError::InvalidIconOutput { .. }) => {
-            BindingError::new(BindingStatus::InvalidArgument, err.to_string())
-        }
-        merman::RenderError::Svg(err @ merman::svg::RenderError::IconProcessing { .. }) => {
-            BindingError::internal(err.to_string())
-        }
-        merman::RenderError::Svg(err) => {
-            BindingError::new(BindingStatus::RenderError, err.to_string())
-        }
-        merman::RenderError::SvgEnvironment(err) => {
-            BindingError::new(BindingStatus::InvalidArgument, err.to_string())
-        }
-        merman::RenderError::TargetAdmission(err) => {
-            BindingError::new(BindingStatus::RenderError, err.to_string())
-        }
-        merman::RenderError::PortabilityUnavailableForTarget { target } => {
-            BindingError::invalid_argument(format!(
-                "render target `{target}` does not support RequirePortable portability admission"
-            ))
-        }
-        merman::RenderError::RuntimePolicy(err) => runtime_policy_error(err),
-        #[cfg(any(
-            feature = "png",
-            feature = "jpeg",
-            feature = "pdf",
-            feature = "outlined-svg"
-        ))]
-        merman::RenderError::Export(err) => match err.into_operation_terminal() {
-            Ok(terminal) => classify_render_error(
-                merman::svg::RenderError::OperationResourceTerminal(terminal).into(),
-                profile,
-            ),
-            Err(err) => match err.resource_limit_details() {
-                Some(details) => BindingError::resource_limit_with_cause(
-                    match details.cause {
-                        merman::svg::export::ExportResourceLimitCause::Ceiling => {
-                            BindingResourceLimitCause::Ceiling
-                        }
-                        merman::svg::export::ExportResourceLimitCause::ArithmeticOverflow => {
-                            BindingResourceLimitCause::ArithmeticOverflow
-                        }
-                        _ => BindingResourceLimitCause::Ceiling,
-                    },
-                    details.phase,
-                    details.limit_id,
-                    details.actual,
-                    details.max,
-                    err.resource_limit_provenance()
-                        .and_then(|provenance| provenance.profile)
-                        .unwrap_or(profile)
-                        .id(),
-                    err.to_string(),
-                ),
-                None => BindingError::new(BindingStatus::RenderError, err.to_string()),
-            },
-        },
-        merman::RenderError::UnsupportedTarget(target) => BindingError::internal(format!(
-            "renderer returned unsupported target `{target}` for an admitted binding operation"
-        )),
-        _ => BindingError::internal("unknown canonical renderer failure"),
-    }
-}
-
-fn unsupported_svg_output_profile(error: merman::svg::RenderError) -> BindingError {
-    BindingError::unsupported_operation(error.to_string()).with_diagnostic_details(
-        BindingDiagnosticErrorDetails::new("merman.render.unsupported_svg_output_profile")
-            .with_field("svg.profile"),
-    )
 }
 
 fn unexpected_render_output(target: &str) -> BindingError {

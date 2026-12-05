@@ -33,7 +33,7 @@ use merman_render_core::{
     text::TextMeasurer,
 };
 use merman_theme_contract::v2::Density;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use merman_theme_contract::v2::EdgeStyle;
 use std::{collections::HashMap, sync::Arc};
 
@@ -67,7 +67,7 @@ pub fn layout_flow_swimlane(request: FlowSwimlaneLayoutRequest<'_>) -> Result<Fl
     prepared.project()
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 pub struct CanonicalFlowSwimlaneInput<'layout, 'source> {
     pub working: &'layout mut WorkingLayout,
     pub render_model: FlowchartRenderModelRef<'source>,
@@ -78,7 +78,7 @@ pub struct CanonicalFlowSwimlaneInput<'layout, 'source> {
     pub default_curve: &'source str,
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 pub fn layout_canonical_flow_swimlane<'source, Routes>(
     request: FlowSwimlaneLayoutRequest<'source>,
     theme: &crate::theme::FlowchartPreparedTheme,
@@ -109,7 +109,7 @@ pub fn layout_canonical_flow_swimlane<'source, Routes>(
 #[derive(Clone, Copy)]
 enum SourceRouting {
     Legacy,
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     Canonical(Option<EdgeStyle>),
 }
 
@@ -139,12 +139,12 @@ struct PreparedFlowSwimlane<'a> {
     working: WorkingLayout,
     hierarchy: FlowSwimlaneHierarchy,
     config: SwimlaneConfig,
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     spacing: [ResolvedMetric; 2],
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     render_model: FlowchartRenderModelRef<'a>,
     visible_edges: Vec<(FlowchartEdgeKey, ProjectedFlowchartEdge<'a>)>,
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     rank_edges: Vec<(FlowchartEdgeKey, ProjectedFlowchartEdge<'a>)>,
     transport_plan: FlowchartEdgeTransportPlan<'a>,
     default_curve: &'a str,
@@ -162,7 +162,7 @@ impl<'a> PreparedFlowSwimlane<'a> {
 
         let canonical = match routing {
             SourceRouting::Legacy => false,
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             SourceRouting::Canonical(_) => true,
         };
         let config_view = FlowchartConfigView::new(effective_config);
@@ -194,7 +194,7 @@ impl<'a> PreparedFlowSwimlane<'a> {
             .and_then(|labels| labels.native_density());
         let (mut config, [node_explicit, rank_explicit]) =
             SwimlaneConfig::from_config_with_spacing_provenance(effective_config);
-        #[cfg_attr(not(feature = "layout-shoal"), allow(unused_variables))]
+        #[cfg_attr(not(feature = "layout-shoal-flat"), allow(unused_variables))]
         let spacing = if let Some(density) = native_density {
             apply_swimlane_density(&mut config, [node_explicit, rank_explicit], density)
         } else {
@@ -210,7 +210,7 @@ impl<'a> PreparedFlowSwimlane<'a> {
             .and_then(|defaults| defaults.interpolate.as_deref())
             .filter(|curve| !curve.is_empty());
         let default_curve = source_curve.or(config_curve).unwrap_or("basis");
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         let default_curve = match routing {
             SourceRouting::Legacy => default_curve,
             SourceRouting::Canonical(edge_style) => edge_style
@@ -251,12 +251,12 @@ impl<'a> PreparedFlowSwimlane<'a> {
             working,
             hierarchy,
             config,
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             spacing,
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             render_model,
             visible_edges,
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             rank_edges,
             transport_plan,
             default_curve,
