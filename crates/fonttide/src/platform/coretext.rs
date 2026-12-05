@@ -1,0 +1,704 @@
+//! Retained Core Text selections and bounded snapshots of their immutable tables.
+//! Fallback checks the selected font's Unicode mapping before snapshot admission.
+
+use std::{
+    collections::HashSet,
+    hash::{Hash, Hasher},
+    path::{Path, PathBuf},
+    ptr,
+};
+
+use objc2_core_foundation::{
+    CFArray, CFData, CFRange, CFRetained, CFString, CFURL, CFURLPathStyle,
+};
+use objc2_core_text::{
+    CTFont, CTFontDescriptor, CTFontOptions, CTFontTableOptions, kCTFontURLAttribute,
+};
+
+use crate::budget::FontByteBudget;
+use crate::control::{Checkpoint, Stage};
+use crate::error::{Error, source_changed, source_error};
+use crate::face::{
+    FaceMetadata, FontStretch as Stretch, FontStyle as Style, FontWeight as Weight, ResolvedFace,
+    Variation as FontVariation,
+};
+use crate::platform::{
+    family_names_match, matches_family, matches_post_script_name, post_script_name_matches, sfnt,
+};
+use crate::query::GlyphFallback;
+
+mod coverage;
+mod query;
+#[cfg(test)]
+mod tests;
+mod variations;
+
+const DSIG: u32 = u32::from_be_bytes(*b"DSIG");
+const FVAR: u32 = u32::from_be_bytes(*b"fvar");
+const HVGL: u32 = u32::from_be_bytes(*b"hvgl");
+const HEAD: u32 = u32::from_be_bytes(*b"head");
+const NAME: u32 = u32::from_be_bytes(*b"name");
+const REQUIRED_TABLES: [u32; 5] = [
+    HEAD,
+    NAME,
+    u32::from_be_bytes(*b"cmap"),
+    u32::from_be_bytes(*b"hhea"),
+    u32::from_be_bytes(*b"maxp"),
+];
+const LOCAL_FONT_OPTIONS: CTFontOptions =
+    CTFontOptions::PreventAutoActivation.union(CTFontOptions::PreventAutoDownload);
+
+type FontTables = Vec<(u32, CFRetained<CFData>)>;
+
+/// An immutable selection created exclusively through Core Text.
+///
+/// Keep the handle private: neither a raw CTFont nor its toll-free NSFont bridge may
+/// escape this adapter. Paths and names are metadata, not native object identity.
+#[derive(Clone, Debug)]
+pub(crate) struct NativeFace {
+    font: CFRetained<CTFont>,
+    pub(crate) path: Option<PathBuf>,
+    pub(crate) family: String,
+    pub(crate) post_script_name: String,
+    pub(crate) variations: Vec<FontVariation>,
+}
+
+// SAFETY: Apple's CTFont.h "Thread Safety Information" states that its functions
+// are thread safe unless otherwise specified. core-text 21.0.0's font.rs likewise
+// marks its retained CTFont wrapper Send + Sync. Here the guarantee is narrower:
+// only Core Text constructors create this private, immutable handle, and no API
+// exposes it to NSFont/AppKit or accepts a caller-owned (possibly bridged) CTFont.
+// CFRetain/CFRelease are thread safe; the remaining fields are owned Rust values.
+unsafe impl Send for NativeFace {}
+// SAFETY: The same closed-handle invariant applies to shared access. Every method
+// uses immutable Core Text/CF accessors; no mutable native aliases are exposed.
+unsafe impl Sync for NativeFace {}
+
+impl PartialEq for NativeFace {
+    fn eq(&self, other: &Self) -> bool {
+        // objc2-core-foundation forwards retained CTFont equality to CFEqual.
+        self.font == other.font
+            && self
+                .variations
+                .iter()
+                .map(variation_key)
+                .eq(other.variations.iter().map(variation_key))
+    }
+}
+
+impl Eq for NativeFace {}
+
+impl Hash for NativeFace {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        // The CTFont Hash implementation uses CFHash, consistent with CFEqual.
+        self.font.hash(state);
+        self.variations.len().hash(state);
+        for axis in &self.variations {
+            variation_key(axis).hash(state);
+        }
+    }
+}
+
+fn variation_key(axis: &FontVariation) -> ([u8; 4], u32) {
+    (axis.tag, axis.value.to_bits())
+}
+
+/// Matches a named family without reconstructing the selection from its name or URL.
+#[cfg(test)]
+pub(crate) fn named(
+    family: &str,
+    weight: Weight,
+    stretch: Stretch,
+    style: Style,
+) -> Option<NativeFace> {
+    query::match_family(
+        family,
+        (weight, stretch, style),
+        None,
+        Stage::Query,
+        |face| Ok(Some(face)),
+    )
+    .ok()
+    .flatten()
+}
+
+pub(super) fn named_candidates(
+    family: &str,
+    weight: Weight,
+    stretch: Stretch,
+    style: Style,
+    control: &dyn Checkpoint,
+) -> Result<Vec<NativeFace>, Error> {
+    let mut candidates = Vec::new();
+    query::match_family(
+        family,
+        (weight, stretch, style),
+        Some(control),
+        Stage::Query,
+        |face| {
+            candidates.push(face);
+            Ok(None::<()>)
+        },
+    )?;
+    Ok(candidates)
+}
+
+pub(super) fn system_ui(
+    weight: Weight,
+    stretch: Stretch,
+    style: Style,
+    language: Option<&str>,
+    control: &dyn Checkpoint,
+) -> Result<Option<NativeFace>, Error> {
+    query::system_ui((weight, stretch, style), language, Some(control))
+}
+
+impl NativeFace {
+    /// Accept only handles from this module's immutable Core Text constructors.
+    /// The original selection descriptor can retain explicit default-valued axes.
+    fn from_font(
+        font: CFRetained<CTFont>,
+        selection_descriptor: Option<&CTFontDescriptor>,
+        css_width: Option<f32>,
+        control: Option<&dyn Checkpoint>,
+        stage: Stage,
+    ) -> Result<Option<Self>, Error> {
+        checkpoint(control, stage)?;
+        // SAFETY: The font and its returned descriptor are retained through the test.
+        let resolved = unsafe { font.font_descriptor() };
+        if !query::descriptor_is_available(&resolved) {
+            return Ok(None);
+        }
+        // SAFETY: The retained font is live and both accessors return owned strings.
+        let (family, native_name) = unsafe { (font.family_name(), font.post_script_name()) };
+        let family = family.to_string();
+        let native_name = native_name.to_string();
+        if family.is_empty()
+            || native_name.is_empty()
+            || is_last_resort(&family)
+            || is_last_resort(&native_name)
+        {
+            return Ok(None);
+        }
+
+        let Some(tags) = table_tags(&font, control, stage)? else {
+            return Ok(None);
+        };
+        if tags.contains(&HVGL)
+            || !REQUIRED_TABLES.iter().all(|tag| tags.contains(tag))
+            || !coverage::has_minimum_tables(&font, control, stage)?
+        {
+            return Ok(None);
+        }
+
+        let name = read_table(&font, NAME, control, stage)?;
+        let Some(names) = name
+            .as_deref()
+            .map(table_bytes)
+            .and_then(ttf_parser::name::Table::parse)
+        else {
+            return Ok(None);
+        };
+        // A named variable instance can report its resolved name. Use a stable
+        // PostScript name from the physical face for snapshots and comparisons.
+        let Some(post_script_name) = sfnt_name(names, ttf_parser::name_id::POST_SCRIPT_NAME) else {
+            return Ok(None);
+        };
+        let family = if family_names_match(names, &family) {
+            family
+        } else {
+            // Some UI handles report a family alias that exists only in Core Text.
+            sfnt_name(names, ttf_parser::name_id::TYPOGRAPHIC_FAMILY)
+                .or_else(|| sfnt_name(names, ttf_parser::name_id::FAMILY))
+                .unwrap_or(family)
+        };
+        let css_width = css_width.filter(|_| tags.contains(&FVAR));
+        let Some(variations) =
+            variations::read(&font, selection_descriptor, css_width, control, stage)?
+        else {
+            return Ok(None);
+        };
+
+        Ok(Some(Self {
+            path: font_path(&font),
+            font,
+            family,
+            post_script_name,
+            variations,
+        }))
+    }
+
+    pub(crate) fn diagnostic_path(&self) -> &Path {
+        self.path
+            .as_deref()
+            .unwrap_or_else(|| Path::new(&self.post_script_name))
+    }
+
+    /// Returns the largest outline table available in the retained face.
+    pub(crate) fn largest_outline(
+        &self,
+        control: &dyn Checkpoint,
+    ) -> Result<Option<(ttf_parser::Tag, usize)>, Error> {
+        let mut largest = None;
+        for tag in [b"glyf", b"CFF ", b"CFF2"].map(ttf_parser::Tag::from_bytes) {
+            if let Some(table) = read_table(&self.font, tag.0, Some(control), Stage::Load)? {
+                let length = table.len();
+                if length > 0 && largest.is_none_or(|(_, previous)| length > previous) {
+                    largest = Some((tag, length));
+                }
+            }
+        }
+        Ok(largest)
+    }
+
+    /// Repackages this selection at index zero without opening its source file.
+    pub(crate) fn snapshot(
+        &self,
+        budget: FontByteBudget,
+        control: &dyn Checkpoint,
+    ) -> Result<Vec<u8>, Error> {
+        let path = self.diagnostic_path();
+        let tables = collect_tables(&self.font, path, budget, control)?;
+        sfnt::from_tables(
+            tables.iter().map(|(tag, data)| (*tag, table_bytes(data))),
+            budget,
+            control,
+            path,
+        )
+    }
+
+    #[cfg(test)]
+    pub(crate) fn covers_cluster(&self, request: GlyphFallback<'_>) -> bool {
+        coverage::check(&self.font, Some(request), false, None, Stage::Fallback).unwrap_or(false)
+    }
+
+    /// Applies the shared suitability policy to the selected face's small tables.
+    pub(crate) fn implicit_eligible(&self, fallback: Option<GlyphFallback<'_>>) -> bool {
+        self.check_eligibility_at(fallback, true, None, Stage::Query)
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn check_eligibility(
+        &self,
+        fallback: Option<GlyphFallback<'_>>,
+        implicit: bool,
+        control: &dyn Checkpoint,
+    ) -> Result<bool, Error> {
+        let stage = if fallback.is_some() {
+            Stage::Fallback
+        } else {
+            Stage::Admission
+        };
+        self.check_eligibility_at(fallback, implicit, Some(control), stage)
+    }
+
+    fn check_eligibility_at(
+        &self,
+        fallback: Option<GlyphFallback<'_>>,
+        implicit: bool,
+        control: Option<&dyn Checkpoint>,
+        stage: Stage,
+    ) -> Result<bool, Error> {
+        checkpoint(control, stage)?;
+        let eligible = coverage::check(&self.font, fallback, implicit, control, stage)?;
+        checkpoint(control, stage)?;
+        Ok(eligible)
+    }
+
+    /// Proves that already admitted bytes describe this selected physical face.
+    /// Collections may supply a nonzero index; only new snapshots use index zero.
+    pub(crate) fn matches_data(
+        &self,
+        data: &[u8],
+        index: u32,
+        control: &dyn Checkpoint,
+    ) -> Result<bool, Error> {
+        self.matches_data_at(data, index, control, Stage::Admission)
+    }
+
+    fn matches_data_at(
+        &self,
+        data: &[u8],
+        index: u32,
+        control: &dyn Checkpoint,
+        stage: Stage,
+    ) -> Result<bool, Error> {
+        control.check(stage)?;
+        let Ok(source) = ttf_parser::RawFace::parse(data, index) else {
+            return Ok(false);
+        };
+        let names = source
+            .table(ttf_parser::Tag(NAME))
+            .and_then(ttf_parser::name::Table::parse);
+        if !names.is_some_and(|names| post_script_name_matches(names, &self.post_script_name)) {
+            return Ok(false);
+        }
+        let source_count = source
+            .table_records
+            .into_iter()
+            .filter(|record| record.tag.0 != DSIG)
+            .count();
+        let path = self.diagnostic_path();
+        let tags = table_tags(&self.font, Some(control), stage)?
+            .ok_or_else(|| source_error(path, "selected Core Text face exposes no tables"))?;
+        if tags.contains(&HVGL) || tags.iter().filter(|&&tag| tag != DSIG).count() != source_count {
+            return Ok(false);
+        }
+        for tag in tags.into_iter().filter(|&tag| tag != DSIG) {
+            let Some(source_table) = source.table(ttf_parser::Tag(tag)) else {
+                return Ok(false);
+            };
+            // Compare one retained table at a time, without a second SFNT allocation.
+            let native_table = read_table(&self.font, tag, Some(control), stage)?
+                .ok_or_else(|| source_error(path, "Core Text omitted an advertised font table"))?;
+            if !table_matches_snapshot(tag, table_bytes(&native_table), source_table) {
+                return Ok(false);
+            }
+        }
+        control.check(stage)?;
+        Ok(true)
+    }
+
+    /// Checks metadata against admitted bytes, using their actual collection index.
+    /// The registry, which knows whether the data was rebuilt, owns the index-zero check.
+    pub(crate) fn validate(&self, face: &ResolvedFace) -> Result<(), Error> {
+        if !matches_post_script_name(face, &self.post_script_name)
+            || !matches_family(face, &self.family)
+        {
+            return Err(source_changed(
+                self.diagnostic_path(),
+                "font properties changed after Core Text lookup; retry the operation",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Tries the retained native origin first, then the ordered Core Text cascade.
+///
+/// `accept` owns admission and may return `Ok(None)` to reject one candidate and
+/// continue. Its errors, including cancellation and resource limits, stop the
+/// cascade and are returned unchanged. No system font directory is enumerated.
+pub(crate) fn fallback_candidates<T>(
+    request: GlyphFallback<'_>,
+    base: &FaceMetadata,
+    origin: Option<&NativeFace>,
+    control: &dyn Checkpoint,
+    accept: &mut dyn FnMut(NativeFace) -> Result<Option<T>, Error>,
+) -> Result<Option<T>, Error> {
+    let stage = Stage::Fallback;
+    control.check(stage)?;
+    if request.text.is_empty() {
+        return Ok(None);
+    }
+    let control = Some(control);
+    let style = request.style(base);
+    let default_base;
+    let base_font = if let Some(origin) = origin {
+        &origin.font
+    } else {
+        let name = CFString::from_str("Helvetica");
+        // SAFETY: The name is live and a null matrix requests identity. This
+        // font only supplies a cascade when no exact native origin is available.
+        default_base =
+            unsafe { CTFont::with_name_and_options(&name, 0.0, ptr::null(), LOCAL_FONT_OPTIONS) };
+        &default_base
+    };
+
+    let language = request.language.map(CFString::from_str);
+    let mut seen = HashSet::new();
+    let mut consider = |candidate: NativeFace| {
+        checkpoint(control, stage)?;
+        if seen.insert(CascadeAttempt::from(&candidate)) {
+            accept(candidate)
+        } else {
+            Ok(None)
+        }
+    };
+    checkpoint(control, stage)?;
+    let font = fallback_from_font(base_font, request.text, language.as_deref());
+    let direct = NativeFace::from_font(font.clone(), None, None, control, stage)?;
+    // Refine a static native result within its actual family when CSS calls for
+    // another style. Keep the native result as an alternative, including when
+    // it is the only covering face or Core Text selected a variable instance.
+    if direct
+        .as_ref()
+        .is_none_or(|face| face.variations.is_empty())
+        && let Some(family) = query::fallback_family(&font, style, direct.is_none())
+        && let Some(selected) = query::match_family(&family, style, control, stage, &mut consider)?
+    {
+        return Ok(Some(selected));
+    }
+    if let Some(candidate) = direct
+        && let Some(selected) = consider(candidate)?
+    {
+        return Ok(Some(selected));
+    }
+
+    checkpoint(control, stage)?;
+    let languages = language
+        .as_deref()
+        .map(|language| CFArray::from_objects(&[language]));
+    // SAFETY: A supplied language list contains only retained CFString objects.
+    let Some(cascade) = (unsafe {
+        base_font
+            .default_cascade_list_for_languages(languages.as_deref().map(|list| list.as_opaque()))
+    }) else {
+        checkpoint(control, stage)?;
+        return Ok(None);
+    };
+    checkpoint(control, stage)?;
+    // Core Text documents this result as an array of CTFontDescriptorRef values.
+    // The typed view lets CFArray retain each descriptor before its next iteration.
+    let cascade: CFRetained<CFArray<CTFontDescriptor>> =
+        unsafe { CFRetained::cast_unchecked(cascade) };
+    for index in 0..cascade.len() {
+        checkpoint(control, stage)?;
+        let Some(descriptor) = cascade.get(index) else {
+            continue;
+        };
+        let Some(font) = query::font_from_descriptor(&descriptor, control, stage)? else {
+            continue;
+        };
+        let Some(candidate) = NativeFace::from_font(font, Some(&descriptor), None, control, stage)?
+        else {
+            continue;
+        };
+        if let Some(selected) = consider(candidate)? {
+            return Ok(Some(selected));
+        }
+    }
+    checkpoint(control, stage)?;
+    Ok(None)
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum CascadeAttempt {
+    File(PathBuf, String, Vec<([u8; 4], u32)>),
+    TableOnly(NativeFace),
+}
+
+impl From<&NativeFace> for CascadeAttempt {
+    fn from(face: &NativeFace) -> Self {
+        // A registered file URL and physical SFNT name identify duplicate cascade
+        // entries across Core Text point sizes. The registry verifies the bytes.
+        match &face.path {
+            Some(path) => Self::File(
+                path.clone(),
+                face.post_script_name.clone(),
+                face.variations.iter().map(variation_key).collect(),
+            ),
+            None => Self::TableOnly(face.clone()),
+        }
+    }
+}
+
+/// Resolve a caller-owned base to a native handle only after proving table identity.
+/// The registry can cache this result by physical source and face index.
+pub(crate) fn registered_base(
+    base: &ResolvedFace,
+    control: &dyn Checkpoint,
+) -> Result<Option<NativeFace>, Error> {
+    let stage = Stage::Fallback;
+    control.check(stage)?;
+    let Some(font) = base
+        .metadata()
+        .post_script_name
+        .as_deref()
+        .and_then(registered_base_font)
+    else {
+        return Ok(None);
+    };
+    let Some(candidate) = NativeFace::from_font(font, None, None, Some(control), stage)? else {
+        return Ok(None);
+    };
+    // A caller's subset or replacement may share the registered PostScript name.
+    Ok(candidate
+        .matches_data_at(base.bytes(), base.face_index(), control, stage)?
+        .then_some(candidate))
+}
+
+fn registered_base_font(post_script_name: &str) -> Option<CFRetained<CTFont>> {
+    if post_script_name.is_empty() || post_script_name.starts_with('.') {
+        return None;
+    }
+    let name = CFString::from_str(post_script_name);
+    // SAFETY: The retained name is live and a null matrix requests identity.
+    let font =
+        unsafe { CTFont::with_name_and_options(&name, 0.0, ptr::null(), LOCAL_FONT_OPTIONS) };
+    // CTFontCreateWithName may substitute an unknown name. Check the result's identity.
+    // SAFETY: The retained font is live; the accessor returns an owned string.
+    let actual_name = unsafe { font.post_script_name() };
+    (actual_name.to_string() == post_script_name).then_some(font)
+}
+
+fn font_path(font: &CTFont) -> Option<PathBuf> {
+    // SAFETY: Core Text defines this attribute as a CFURL; downcast checks its type.
+    // Converting its URL to a path does not access or canonicalize the source file.
+    let url = unsafe { font.attribute(kCTFontURLAttribute) }?
+        .downcast::<CFURL>()
+        .ok()?;
+    if !url.scheme()?.to_string().eq_ignore_ascii_case("file")
+        || url.host_name().is_some_and(|host| {
+            let host = host.to_string();
+            !host.is_empty() && !host.eq_ignore_ascii_case("localhost")
+        })
+    {
+        return None;
+    }
+    url.file_system_path(CFURLPathStyle::CFURLPOSIXPathStyle)
+        .map(|path| PathBuf::from(path.to_string()))
+        .filter(|path| path.is_absolute())
+}
+
+fn sfnt_name(names: ttf_parser::name::Table<'_>, id: u16) -> Option<String> {
+    names
+        .names
+        .into_iter()
+        .filter(|record| record.name_id == id)
+        .find_map(|record| {
+            let name = record.to_string().or_else(|| {
+                if record.platform_id == ttf_parser::PlatformId::Macintosh
+                    && record.encoding_id == 0
+                    && record.name.is_ascii()
+                {
+                    Some(String::from_utf8_lossy(record.name).into_owned())
+                } else {
+                    None
+                }
+            });
+            name.filter(|name| !name.is_empty() && !is_last_resort(name))
+        })
+}
+
+fn table_matches_snapshot(tag: u32, native: &[u8], source: &[u8]) -> bool {
+    native == source
+        || (tag == HEAD
+            && native.len() == source.len()
+            && native.len() >= 12
+            // Only head.checkSumAdjustment changes when repackaging an SFNT.
+            && native[..8] == source[..8]
+            && native[12..] == source[12..])
+}
+
+/// Bounds retained table payloads before serialization.
+fn collect_tables(
+    font: &CTFont,
+    path: &Path,
+    budget: FontByteBudget,
+    control: &dyn Checkpoint,
+) -> Result<FontTables, Error> {
+    let stage = Stage::Repackage;
+    let control = Some(control);
+    checkpoint(control, stage)?;
+    budget.check(sfnt::HEADER_LEN as u64)?;
+    let tags = table_tags(font, control, stage)?
+        .ok_or_else(|| source_error(path, "selected Core Text face exposes no tables"))?;
+    if tags.contains(&HVGL) {
+        return Err(source_error(path, "selected Core Text face exposes hvgl"));
+    }
+    let count = tags.iter().filter(|&&tag| tag != DSIG).count();
+    // The serialized SFNT search fields cannot cover a directory larger than u16.
+    if count > sfnt::MAX_TABLES {
+        return Err(source_error(
+            path,
+            "SFNT directory search fields exceed u16",
+        ));
+    }
+    let mut total = sfnt::HEADER_LEN + count * sfnt::TABLE_RECORD_LEN;
+    budget.check(total as u64)?;
+    let mut tables = Vec::with_capacity(count);
+    for tag in tags.into_iter().filter(|&tag| tag != DSIG) {
+        let table = read_table(font, tag, control, stage)?
+            .ok_or_else(|| source_error(path, "Core Text omitted an advertised font table"))?;
+        let aligned = table.len().checked_add(3).map(|length| length & !3);
+        total = aligned
+            .and_then(|length| total.checked_add(length))
+            .ok_or_else(|| source_error(path, "selected font table sizes overflow"))?;
+        budget.check(total as u64)?;
+        tables.push((tag, table));
+    }
+    checkpoint(control, stage)?;
+    Ok(tables)
+}
+
+fn checkpoint(control: Option<&dyn Checkpoint>, stage: Stage) -> Result<(), Error> {
+    if let Some(control) = control {
+        control.check(stage)?;
+    }
+    Ok(())
+}
+
+fn table_tags(
+    font: &CTFont,
+    control: Option<&dyn Checkpoint>,
+    stage: Stage,
+) -> Result<Option<Vec<u32>>, Error> {
+    checkpoint(control, stage)?;
+    // SAFETY: The live font returns an owned array of unboxed tags.
+    let tags = unsafe { font.available_tables(CTFontTableOptions::NoOptions) };
+    checkpoint(control, stage)?;
+    let Some(tags) = tags else {
+        return Ok(None);
+    };
+    if u16::try_from(tags.count()).is_err() {
+        return Err(Error::Platform("Core Text table count exceeds u16".into()));
+    }
+    Ok((0..tags.count())
+        .map(|index| {
+            // SAFETY: The index is in bounds. The integer slot is never dereferenced.
+            u32::try_from(unsafe { tags.value_at_index(index) } as usize).ok()
+        })
+        .collect())
+}
+
+fn read_table(
+    font: &CTFont,
+    tag: u32,
+    control: Option<&dyn Checkpoint>,
+    stage: Stage,
+) -> Result<Option<CFRetained<CFData>>, Error> {
+    checkpoint(control, stage)?;
+    // SAFETY: The font is live; Core Text returns immutable retained table data.
+    let table = unsafe { font.table(tag, CTFontTableOptions::NoOptions) };
+    checkpoint(control, stage)?;
+    Ok(table)
+}
+
+fn read_tables<const N: usize>(
+    font: &CTFont,
+    tags: [&[u8; 4]; N],
+    control: Option<&dyn Checkpoint>,
+    stage: Stage,
+) -> Result<[Option<CFRetained<CFData>>; N], Error> {
+    let mut tables = [const { None }; N];
+    for (slot, tag) in tables.iter_mut().zip(tags) {
+        *slot = read_table(font, u32::from_be_bytes(*tag), control, stage)?;
+    }
+    Ok(tables)
+}
+
+fn table_bytes(table: &CFData) -> &[u8] {
+    // SAFETY: This adapter only reads immutable data returned by Core Text.
+    unsafe { table.as_bytes_unchecked() }
+}
+
+fn fallback_from_font(
+    base: &CTFont,
+    text: &str,
+    language: Option<&CFString>,
+) -> CFRetained<CTFont> {
+    let text = CFString::from_str(text);
+    let range = CFRange {
+        location: 0,
+        length: text.length(),
+    };
+    // SAFETY: The retained base and string are live and the range covers the complete
+    // CFString in UTF-16 code units, including both halves of a surrogate pair.
+    unsafe { CTFont::for_string_with_language(base, &text, range, language) }
+}
+
+fn is_last_resort(name: &str) -> bool {
+    let name = name.trim_start_matches('.');
+    name.eq_ignore_ascii_case("LastResort") || name.eq_ignore_ascii_case("Last Resort")
+}

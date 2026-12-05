@@ -42,6 +42,7 @@ members = [
     "crates/merman-render-structured",
     "crates/merman-unicode-linebreak",
     "crates/merman-export",
+    "crates/fonttide",
     "crates/merman-typst-plugin",
     "crates/merman-uniffi",
     "crates/merman-wasm",
@@ -88,6 +89,7 @@ exact-version-packages = [
     "merman-render-structured",
 ]
 independent-packages = [
+    "fonttide",
     "merman-krilla",
     "merman-krilla-svg",
     "merman-resvg",
@@ -190,6 +192,7 @@ tower-lsp-server = { version = "0.23.0", default-features = false, features = ["
 
 # Workspace crates (publishable). Keeping versions explicit makes `cargo publish` work without
 # duplicating version requirements across crates.
+fonttide = { path = "crates/fonttide", version = "0.1.0", default-features = false }
 merman = { path = "crates/merman", version = "0.12.0", default-features = false }
 merman-analysis = { path = "crates/merman-analysis", version = "0.12.0", default-features = false }
 merman-ascii = { path = "crates/merman-ascii", version = "0.12.0", default-features = false }

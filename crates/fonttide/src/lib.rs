@@ -1,0 +1,46 @@
+//! Bounded OpenType discovery and immutable, on-demand font snapshots.
+//!
+//! Build a [`Catalog`] from explicit [`FontSource`] values and opt into a system
+//! scanner or native service when needed. A [`FontRegistry`] resolves faces and
+//! pins its selections. [`FontRegistry::fork_snapshot`] shares selected bytes
+//! and records with a separate consumer of the same operation.
+
+#![doc = include_str!("../README.md")]
+
+pub mod budget;
+pub mod catalog;
+pub mod control;
+pub mod coverage;
+pub mod error;
+pub mod face;
+#[cfg(feature = "platform-query")]
+pub mod platform;
+pub mod query;
+pub mod registry;
+#[cfg(feature = "system-scan")]
+pub mod scan;
+pub mod source;
+
+mod names;
+
+#[cfg(test)]
+mod test_font;
+
+pub use budget::{FontLimits, LimitExceeded, ResourceKind};
+pub use catalog::{Catalog, CatalogBuilder, CatalogFace, CatalogStats};
+pub use control::{Abort, CancellationToken, Checkpoint, CheckpointFn, NoopCheckpoint, Stage};
+pub use error::{Error, ErrorKind};
+pub use face::{
+    ContentDigest, FaceKey, FaceMetadata, FaceProvenance, FamilyNameKind, FontClassification,
+    FontData, FontStretch, FontStyle, FontWeight, InstanceKey, LocalizedFamilyName, ResolvedFace,
+    Variation,
+};
+#[cfg(feature = "platform-query")]
+pub use platform::PlatformCatalog;
+pub use query::{
+    ClusterQuery, FamilyName, FontMatch, FontQuery, GenericFamily, MatchSource, TextDirection,
+};
+pub use registry::{FontRegistry, RegistryStats};
+#[cfg(feature = "system-scan")]
+pub use scan::SystemScanner;
+pub use source::FontSource;
