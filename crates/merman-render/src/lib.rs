@@ -131,11 +131,9 @@ mod layout_work;
         reason = "Shared rendering utilities have different callers in each diagram selection."
     )
 )]
-#[cfg(feature = "parity-svg")]
 pub mod math;
 #[cfg(feature = "diagram-mindmap")]
 pub mod mindmap;
-#[cfg(feature = "parity-svg")]
 pub mod model;
 #[cfg(feature = "diagram-packet")]
 pub mod packet {

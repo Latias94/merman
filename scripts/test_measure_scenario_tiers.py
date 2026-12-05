@@ -1,4 +1,5 @@
 import contextlib
+import copy
 import io
 import json
 from pathlib import Path
@@ -156,6 +157,43 @@ class ScenarioTierTests(unittest.TestCase):
             encoded = json.dumps(dict(self.receipt, leaked=secret)).replace("/", r"\u002f")
             receipt.write_text(encoded, encoding="utf-8")
             self.assertIn("Privacy audit", error_message())
+
+    def test_require_complete_rejects_not_measured_fields(self):
+        with tempfile.TemporaryDirectory() as directory:
+            receipt_path = Path(directory) / "receipt.json"
+            markdown_path = Path(directory) / "tiers.md"
+            args = ["--check", "--json", str(receipt_path), "--md", str(markdown_path), "--require-complete"]
+
+            complete = copy.deepcopy(self.receipt)
+            for tier in self.tiers:
+                if tier.short_id in scenario.NATIVE_SIZE_TIERS and complete["tiers"][tier.name]["artifact"] == scenario.NOT_MEASURED:
+                    complete["tiers"][tier.name]["artifact"] = {"stripped_bytes": 12345}
+            receipt_path.write_text(json.dumps(complete), encoding="utf-8")
+            markdown_path.write_bytes(scenario.render_markdown(complete).encode("utf-8"))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(scenario.main(args), 0)
+
+            missing_wasm = copy.deepcopy(complete)
+            missing_wasm["wasm_tools"] = scenario.NOT_MEASURED
+            for tier in self.tiers:
+                if tier.web_profile:
+                    missing_wasm["tiers"][tier.name]["artifact"] = scenario.NOT_MEASURED
+                    missing_wasm["tiers"][tier.name]["latency"] = scenario.NOT_MEASURED
+            receipt_path.write_text(json.dumps(missing_wasm), encoding="utf-8")
+            markdown_path.write_bytes(scenario.render_markdown(missing_wasm).encode("utf-8"))
+            logs = io.StringIO()
+            with contextlib.redirect_stderr(logs):
+                self.assertEqual(scenario.main(args), 1)
+            self.assertIn("Complete receipt requires measured WASM", logs.getvalue())
+
+            missing_native = copy.deepcopy(self.receipt)
+            missing_native["tiers"]["T0-analysis"]["artifact"] = scenario.NOT_MEASURED
+            receipt_path.write_text(json.dumps(missing_native), encoding="utf-8")
+            markdown_path.write_bytes(scenario.render_markdown(missing_native).encode("utf-8"))
+            logs = io.StringIO()
+            with contextlib.redirect_stderr(logs):
+                self.assertEqual(scenario.main(args), 1)
+            self.assertIn("Complete receipt requires measured native footprint", logs.getvalue())
 
 
 if __name__ == "__main__":

@@ -817,7 +817,7 @@ If the operation exceeds the limit, it returns a structured resource error witho
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `svg.diagram_id` | string | renderer default | Overrides the root SVG diagram id. |
-| `svg.profile` | `"parity"` or `"compact"` | `"parity"` | Selects the SVG producer. `"parity"` preserves Mermaid v12 DOM structure; `"compact"` emits lean native SVG without `<foreignObject>` or Base64 `data-points` (requires the `native-compact` capability and compact-admitted diagram config). See [Choosing modes and best practices](../integrations/CHOOSING_MODES.md). |
+| `svg.profile` | `"parity"`, `"compact"`, or `"auto"` | `"parity"` | Selects the SVG producer. `"parity"` preserves Mermaid v12 DOM structure; `"compact"` strictly requires lean native SVG without `<foreignObject>` or Base64 `data-points` (requires the `native-compact` capability and compact-admitted diagram config); `"auto"` projects compact-compatible defaults where unowned, uses Compact when admitted, and falls back to Parity on unsupported families, constructs, or missing `native-compact` capability. Standalone SVG results record the actual executed producer (`"compact"` or `"parity"`) in `metadata.svg_profile`. See [Choosing modes and best practices](../integrations/CHOOSING_MODES.md). |
 | `svg.viewbox_padding` / `svg.viewBoxPadding` | non-negative finite number | `8` | Extra CSS-pixel padding around the computed SVG viewBox. |
 | `svg.pipeline` | string | `parity` | `parity`, `static`, `readable`, or `resvg-safe`. |
 | `svg.outlines` | boolean | `false` | Convert SVG text to font-independent outlines. Requires the `outlined-svg` capability and selects `resvg-safe` when no pipeline is given. |

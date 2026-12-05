@@ -1680,7 +1680,8 @@ impl Renderer {
         render_svg_data_target(semantic, request).map(Some)
     }
 
-    /// Renders an owned DrawList for an admitted Flowchart, Sequence, Class, State, or ER diagram.
+    /// Renders an owned DrawList for an admitted Flowchart, Sequence, Class, State, ER, Kanban,
+    /// Packet, QuadrantChart, or XYChart diagram.
     ///
     /// # Errors
     ///

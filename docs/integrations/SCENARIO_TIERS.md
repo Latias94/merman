@@ -234,7 +234,14 @@ const engine = createSlimEngine({
   loadFull: async () => {
     const web = await import("@mermanjs/web");
     await web.initMerman();
-    return web.createRenderSession();
+    const session = web.createRenderSession();
+    return {
+      renderSvg: (source, optionsJson) => session.renderSvg(source, optionsJson),
+      renderSvgWithTextMeasurer: (source, optionsJson, measurer) =>
+        session.renderSvgWithTextMeasurer(source, measurer, optionsJson),
+      warmup: () => session.warmup(),
+      free: () => session.free(),
+    };
   },
 });
 

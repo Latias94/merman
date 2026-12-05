@@ -446,6 +446,7 @@ DOTTED_DOC_WORDS = {
     "scenario-tiers-latest.json", "choosing_modes.md", "draw_list.md", "options_json.md",
     "third_party_notices.md", "diagram.mmd", "diagram.svg", "diagram.pdf", "merman_wasm.js",
     "web.initmerman", "web.createrendersession", "engine.rendersvg", "module.default", "measure_scenario_tiers.py",
+    "session.rendersvg", "session.rendersvgwithtextmeasurer", "session.warmup", "session.free",
 }
 PRIVATE_MARKERS = re.compile(
     r"/(?:users|home|root|tmp|private/(?:tmp|var)|mnt)/|~[/\\]|(?<![\w-])[a-z]:[/\\]|"
@@ -524,7 +525,7 @@ def matches(pattern, text):
     return isinstance(text, str) and pattern.fullmatch(text) is not None
 
 
-def validate(data, tiers):
+def validate(data, tiers, *, require_complete=False):
     scan_json(data)
     require_object(data, ("schema", "inputs", "wasm_tools", "tiers", "svg_delta"), "receipt")
     if data["schema"] != SCHEMA:
@@ -539,6 +540,8 @@ def validate(data, tiers):
     if inputs != input_record(tiers, inputs["native_target"], inputs["rustc"]):
         raise ScenarioError("Input digest is stale. Rerun --measure against the current lockfile and corpus.")
     wasm_tools = data["wasm_tools"]
+    if require_complete and wasm_tools == NOT_MEASURED:
+        raise ScenarioError("Complete receipt requires measured WASM tool versions")
     if wasm_tools != NOT_MEASURED:
         require_object(wasm_tools, WASM_TOOLS, "WASM tools")
         if not all(matches(TOOL_VERSION, version) for version in wasm_tools.values()):
@@ -554,6 +557,8 @@ def validate(data, tiers):
         artifact = row["artifact"]
         latency = row["latency"]
         if tier.web_profile:
+            if require_complete and (artifact == NOT_MEASURED or latency == NOT_MEASURED):
+                raise ScenarioError(f"Complete receipt requires measured WASM footprint and latency for {tier.name}")
             if (artifact == NOT_MEASURED) != (wasm_tools == NOT_MEASURED) or (
                 (artifact == NOT_MEASURED) != (latency == NOT_MEASURED)
             ):
@@ -567,6 +572,8 @@ def validate(data, tiers):
             require_object(artifact, ("stripped_bytes",), "native footprint")
             if tier.short_id not in NATIVE_SIZE_TIERS or not positive_int(artifact["stripped_bytes"]):
                 raise ScenarioError(f"Invalid native footprint for {tier.name}")
+        elif require_complete and tier.short_id in NATIVE_SIZE_TIERS:
+            raise ScenarioError(f"Complete receipt requires measured native footprint for {tier.name}")
         if latency == NOT_MEASURED and tier.web_profile:
             continue
         require_object(latency, (case.key for case in tier.cases), "latency")
@@ -731,8 +738,18 @@ def render_markdown(data):
                   "const engine = createSlimEngine({",
                   '  loadFlowchartSlim: () => loadSlim(import("./wasm/flowchart/merman_wasm.js")),',
                   '  loadSequenceSlim: () => loadSlim(import("./wasm/sequence/merman_wasm.js")),',
-                  "  loadFull: async () => {", '    const web = await import("@mermanjs/web");',
-                  "    await web.initMerman();", "    return web.createRenderSession();", "  },", "});", "",
+                  "  loadFull: async () => {",
+                  '    const web = await import("@mermanjs/web");',
+                  "    await web.initMerman();",
+                  "    const session = web.createRenderSession();",
+                  "    return {",
+                  "      renderSvg: (source, optionsJson) => session.renderSvg(source, optionsJson),",
+                  "      renderSvgWithTextMeasurer: (source, optionsJson, measurer) =>",
+                  "        session.renderSvgWithTextMeasurer(source, measurer, optionsJson),",
+                  "      warmup: () => session.warmup(),",
+                  "      free: () => session.free(),",
+                  "    };",
+                  "  },", "});", "",
                   'const svg = await engine.renderSvg("flowchart LR\\nA --> B");', "```", "",
                   "[Options JSON v4](../bindings/OPTIONS_JSON.md) accepts `svg.profile` and `layout.backend`. "
                   "The [measurement receipt](../performance/scenario-tiers-latest.json) records the lockfile, corpus "
@@ -740,13 +757,13 @@ def render_markdown(data):
     return "\n".join(lines)
 
 
-def check(json_path, md_path, tiers, *, check_closures=False):
+def check(json_path, md_path, tiers, *, check_closures=False, require_complete=False):
     json_text = json_path.read_bytes().decode("utf-8")
     markdown = md_path.read_bytes().decode("utf-8")
     privacy_scan(json_text)
     privacy_scan(markdown)
     data = load_json(json_text)
-    validate(data, tiers)
+    validate(data, tiers, require_complete=require_complete)
     if render_markdown(data) != markdown:
         raise ScenarioError("Scenario-tier Markdown differs from the receipt")
     if check_closures:
@@ -768,9 +785,10 @@ def main(argv=None):
     parser.add_argument("--skip-native-size", action="store_true", help="skip stripping and reporting native probe sizes")
     parser.add_argument("--skip-wasm", action="store_true", help="report WASM artifacts and timing as not measured")
     parser.add_argument("--check-closures", action="store_true", help="rerun the locked Cargo tree and metadata queries")
+    parser.add_argument("--require-complete", action="store_true", help="reject not_measured entries on required native/WASM footprint and latency fields")
     args = parser.parse_args(argv)
     if args.measure:
-        if not (args.output_json and args.output_md) or args.json or args.md or args.check_closures:
+        if not (args.output_json and args.output_md) or args.json or args.md or args.check_closures or args.require_complete:
             parser.error("--measure requires --output-json and --output-md")
     elif not (args.json and args.md) or args.output_json or args.output_md or args.skip_native_size or args.skip_wasm:
         parser.error("--check requires --json and --md")
@@ -789,7 +807,13 @@ def main(argv=None):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(text.encode("utf-8"))
         else:
-            check(args.json, args.md, tiers, check_closures=args.check_closures)
+            check(
+                args.json,
+                args.md,
+                tiers,
+                check_closures=args.check_closures,
+                require_complete=args.require_complete,
+            )
     except (OSError, ValueError, subprocess.TimeoutExpired) as error:
         print(f"scenario tiers: {error}", file=sys.stderr)
         return 1

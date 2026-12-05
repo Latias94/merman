@@ -83,7 +83,7 @@ published ABI boundaries, historical evidence identities and unknown-version rej
 - For every workspace release, after version projection and before freezing the candidate 40-character
   commit SHA, refresh the orthogonal scenario-tier dependency, footprint, and latency reference by
   running `python3 scripts/measure_scenario_tiers.py --measure --output-json docs/performance/scenario-tiers-latest.json --output-md docs/integrations/SCENARIO_TIERS.md`,
-  commit both outputs, and verify `python3 scripts/measure_scenario_tiers.py --check --json docs/performance/scenario-tiers-latest.json --md docs/integrations/SCENARIO_TIERS.md`
+  commit both outputs, and verify `python3 scripts/measure_scenario_tiers.py --check --json docs/performance/scenario-tiers-latest.json --md docs/integrations/SCENARIO_TIERS.md --check-closures --require-complete`
   passes (schema, deterministic Markdown regeneration, privacy audit, and closure consistency). Link
   `docs/integrations/SCENARIO_TIERS.md` from the release notes for users selecting lean vs parity tiers,
   while leaving historical dated performance reports unchanged.
@@ -102,7 +102,7 @@ release-owned checks and exact dispatch in
 Resolve the candidate to a 40-character source commit and record its tree.
 
 Require successful immutable preflight for the selected workspace version and source before a
-workspace tag, including passing `scripts/measure_scenario_tiers.py --check` on the committed
+workspace tag, including passing `scripts/measure_scenario_tiers.py --check --check-closures --require-complete` on the committed
 scenario-tier receipt and guide. Independent owners use their documented source, compatibility,
 package and artifact checks. Inspect upload-size warnings even when a dry run exits zero. Preserve
 documented target coverage and measure the final compressed upload, including native/WASM artifacts.

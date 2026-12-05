@@ -416,6 +416,21 @@ test("full receives host services and binding options, including scoped packs an
   assert.deepEqual(freed, [JSON.stringify([pack]), undefined]);
 });
 
+test("explicit auto profile is preserved when routing to Full", async () => {
+  const seen = [];
+  const engine = createSlimEngine({
+    loadFull: () => ({
+      renderSvg(source, json) {
+        seen.push({ source, options: JSON.parse(json) });
+        return svg;
+      },
+    }),
+  });
+  await engine.renderSvg(flow, { svg: { profile: "auto" } });
+  await engine.renderSvg("gantt\n  title T\n  A :a1, 2024-01-01, 1d", { svg: { profile: "auto" } });
+  assert.deepEqual(seen.map(entry => entry.options.svg.profile), ["auto", "auto"]);
+});
+
 const dist = fileURLToPath(new URL("../dist/", import.meta.url));
 
 test("compiled slim runtime fits the 5 KB gzip -9 budget", t => {

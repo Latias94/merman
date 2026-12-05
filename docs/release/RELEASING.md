@@ -837,7 +837,7 @@ Before tagging or publishing, verify the scenario-tier receipt at the frozen wor
 ```sh
 python3 scripts/measure_scenario_tiers.py --check \
   --json docs/performance/scenario-tiers-latest.json \
-  --md docs/integrations/SCENARIO_TIERS.md --check-closures
+  --md docs/integrations/SCENARIO_TIERS.md --check-closures --require-complete
 ```
 
 The `scope=release` workflow repeats this check and attaches the verified tier reference.

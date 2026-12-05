@@ -167,10 +167,16 @@ function render(
       ...(themeVariables === undefined ? {} : { themeVariables }),
     },
   };
+  const fullProfile =
+    profile === "parity" || svg?.profile === "parity"
+      ? "parity"
+      : profile === "auto" || svg?.profile === "auto"
+        ? "auto"
+        : undefined;
   const optionsJson = JSON.stringify({
     ...wire,
     ...(siteConfig && (scope ? { [scope]: { ...site, ...siteConfig } } : siteConfig)),
-    svg: { ...svg, profile: tier !== "full" ? "compact" : profile === "parity" || svg?.profile === "parity" ? "parity" : undefined },
+    svg: { ...svg, profile: tier !== "full" ? "compact" : fullProfile },
     layout: (isFlowchart || layout || fitWidth) ? {
       ...layout,
       backend: isFlowchart ? "shoal" : backend,
