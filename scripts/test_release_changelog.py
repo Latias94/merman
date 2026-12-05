@@ -23,7 +23,11 @@ class ReleaseChangelogTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         with (root / "Cargo.toml").open("rb") as manifest:
             workspace = tomllib.load(manifest)
-        verify.verify_repository(root, workspace["workspace"]["package"]["version"])
+        self.assertEqual(
+            verify.workspace_version(root),
+            workspace["workspace"]["package"]["version"],
+        )
+        verify.verify_repository(root, verify.workspace_version(root))
 
     def test_python_uses_pep440_projection(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

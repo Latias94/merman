@@ -215,6 +215,9 @@ jobs:
       - name: Check repository and agent-doc hygiene
         run: python3 scripts/verify_repo_hygiene.py
 
+      - name: Verify release changelog projections
+        run: python3 scripts/verify_release_changelog.py
+
       - name: Verify release version projections
         run: python3 scripts/release-version.py
 
@@ -495,7 +498,9 @@ jobs:
 
       - name: Verify generated architecture contracts
         if: matrix.parity
-        run: target/debug/xtask verify-generated
+        run: |
+          target/debug/xtask verify-architecture
+          target/debug/xtask verify-generated
 
       - name: Test full workspace (Linux and safety-net lifecycles)
         if: runner.os == 'Linux' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'

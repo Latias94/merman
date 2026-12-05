@@ -7,6 +7,7 @@ import argparse
 from datetime import date
 import re
 import sys
+import tomllib
 from pathlib import Path
 
 try:
@@ -256,11 +257,24 @@ def verify_repository(
         _verify_changelog_content(root, relative_path, text)
 
 
+def workspace_version(root: Path) -> str:
+    manifest_path = root / "Cargo.toml"
+    with manifest_path.open("rb") as manifest:
+        data = tomllib.load(manifest)
+    version = data.get("workspace", {}).get("package", {}).get("version")
+    if not isinstance(version, str) or not version.strip():
+        raise ReleaseChangelogError(f"{manifest_path} is missing [workspace.package].version")
+    return version
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="Verify root and platform changelog projections for one release version."
     )
-    parser.add_argument("--version", required=True)
+    parser.add_argument(
+        "--version",
+        help="expected release version (defaults to [workspace.package].version in Cargo.toml)",
+    )
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
     parser.add_argument(
         "--require-date",
@@ -269,9 +283,11 @@ def main() -> int:
     )
     args = parser.parse_args()
     try:
-        canonical = parse_release_version(args.version, allow_v_prefix=False).canonical
+        resolved_root = args.root.resolve()
+        raw_version = args.version or workspace_version(resolved_root)
+        canonical = parse_release_version(raw_version, allow_v_prefix=False).canonical
         verify_repository(
-            args.root.resolve(),
+            resolved_root,
             canonical,
             require_date=args.require_date,
         )

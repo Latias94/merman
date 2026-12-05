@@ -780,8 +780,7 @@ fn production_lines(source: &str) -> Vec<(usize, &str)> {
             pending_cfg_test = true;
         }
 
-        let opens = code.chars().filter(|&c| c == '{').count() as i32;
-        let closes = code.chars().filter(|&c| c == '}').count() as i32;
+        let (opens, closes) = count_code_braces(code);
 
         if let Some(target_depth) = skipping_cfg_test_depth {
             brace_depth += opens - closes;
@@ -816,6 +815,102 @@ fn production_lines(source: &str) -> Vec<(usize, &str)> {
         brace_depth += opens - closes;
     }
     out
+}
+
+fn count_code_braces(code: &str) -> (i32, i32) {
+    let bytes = code.as_bytes();
+    let mut opens = 0i32;
+    let mut closes = 0i32;
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let b = bytes[i];
+
+        // Raw string literal: r"..." or r#"..."# (optionally preceded by b)
+        if b == b'r'
+            && (i == 0 || !bytes[i - 1].is_ascii_alphanumeric() && bytes[i - 1] != b'_')
+            && let Some(end) = skip_raw_string(bytes, i)
+        {
+            i = end;
+            continue;
+        }
+
+        // Ordinary string literal: "..."
+        if b == b'"' {
+            i += 1;
+            let mut escape = false;
+            while i < bytes.len() {
+                if escape {
+                    escape = false;
+                } else if bytes[i] == b'\\' {
+                    escape = true;
+                } else if bytes[i] == b'"' {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+
+        // Character literal: 'x' or '\x' (distinguished from lifetimes like `'a`)
+        if b == b'\'' {
+            if bytes.get(i + 1) == Some(&b'\\') {
+                // Escaped char literal like `'\''` or `'\{'` or `'\u{7b}'`
+                i += 2;
+                while i < bytes.len() && bytes[i] != b'\'' {
+                    i += 1;
+                }
+                if i < bytes.len() {
+                    i += 1;
+                }
+                continue;
+            }
+            // Single char literal `'{'` or multibyte char literal `'α'`
+            if let Some(ch) = code[i + 1..].chars().next() {
+                let after = i + 1 + ch.len_utf8();
+                if bytes.get(after) == Some(&b'\'') {
+                    i = after + 1;
+                    continue;
+                }
+            }
+        }
+
+        if b == b'{' {
+            opens += 1;
+        } else if b == b'}' {
+            closes += 1;
+        }
+        i += 1;
+    }
+
+    (opens, closes)
+}
+
+fn skip_raw_string(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut j = start + 1;
+    let mut hashes = 0usize;
+    while bytes.get(j) == Some(&b'#') {
+        hashes += 1;
+        j += 1;
+    }
+    if bytes.get(j) != Some(&b'"') {
+        return None;
+    }
+    j += 1;
+    while j < bytes.len() {
+        if bytes[j] == b'"' {
+            let mut matched = 0usize;
+            while matched < hashes && bytes.get(j + 1 + matched) == Some(&b'#') {
+                matched += 1;
+            }
+            if matched == hashes {
+                return Some(j + 1 + hashes);
+            }
+        }
+        j += 1;
+    }
+    Some(bytes.len())
 }
 
 fn strip_line_comment(line: &str) -> &str {
@@ -1048,5 +1143,37 @@ mod tests {
             1,
             "expected 1 production test-switch hit, got {switch_v:?}"
         );
+
+        // Braces inside string/char/raw-string literals must not skew cfg(test) brace tracking.
+        let literal_brace_src = r##"
+fn prod_with_literals<'a>(_s: &'a str) {
+    const OPEN: char = '{';
+    let _raw = r#"{{{"#;
+    let _esc = "{{";
+}
+#[cfg(test)]
+mod tests {
+    fn helper() {
+        let _ = std::env::var("OK_IN_TEST");
+    }
+}
+fn prod_after_tests() {
+    let _ = std::env::var("BAD_IN_PROD");
+}
+"##;
+        let mut lit_v = Vec::new();
+        scan_production_tokens(
+            "crates/merman-render/src/lit.rs",
+            literal_brace_src,
+            FORBIDDEN_PURITY_TOKENS,
+            "RenderEnvironment purity",
+            &mut lit_v,
+        );
+        assert_eq!(
+            lit_v.len(),
+            1,
+            "expected exactly 1 hit after test block, got {lit_v:?}"
+        );
+        assert!(lit_v[0].contains("BAD_IN_PROD") || lit_v[0].contains("lit.rs:14"));
     }
 }

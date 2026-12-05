@@ -11,7 +11,7 @@ cargo clippy --locked -p <crate> --all-targets -- -D warnings
 cargo run --locked -p xtask -- verify-architecture
 cargo run --locked -p xtask -- ci
 python3 scripts/verify_repo_hygiene.py
-python3 scripts/verify_release_changelog.py --version 0.12.0
+python3 scripts/verify_release_changelog.py
 ```
 
 ## Domain Judgment Calls
