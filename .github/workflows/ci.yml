@@ -1458,6 +1458,7 @@ jobs:
             scripts/android_package.py \
             scripts/apple_package.py \
             scripts/apple_qualify.py \
+            scripts/apple_simulator.py \
             scripts/flutter_native_assets.py \
             scripts/verify-platform-bindings.py \
             scripts/build-python-uniffi-wheel.py \
@@ -1773,6 +1774,11 @@ jobs:
             bash scripts/build-apple-xcframework.sh
           fi
 
+      - name: Pre-boot workflow-owned simulator
+        id: simulator-preboot
+        timeout-minutes: 3
+        run: python3 scripts/apple_simulator.py preboot --github-output "$GITHUB_OUTPUT"
+
       - name: Reject the complete published API 7 projection
         run: |
           git fetch --no-tags --depth=1 origin 580e39b69cc1b0ca35c4f8272683e622b2e9b8db
@@ -1789,6 +1795,8 @@ jobs:
       - name: Qualify installed SwiftPM package and simulator consumer
         env:
           SMOKE_SLICES: ${{ github.event_name == 'pull_request' || github.event_name == 'merge_group' }}
+          MERMAN_APPLE_SIMULATOR_UDID: ${{ steps.simulator-preboot.outputs.udid }}
+          MERMAN_APPLE_SIMULATOR_OWNED: ${{ steps.simulator-preboot.outputs.owned }}
         run: |
           version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')"
           if [[ "$SMOKE_SLICES" == "true" ]]; then
@@ -1800,6 +1808,18 @@ jobs:
             python3 scripts/apple_qualify.py --package-archive "$RUNNER_TEMP/apple-package/Merman-swiftpm-v$version.zip" \
               --work-dir "$RUNNER_TEMP/apple-qualification" --version "$version" --simulator --compare-original
           fi
+
+      - name: Shut down workflow-owned simulator without replacing qualification failures
+        if: ${{ !cancelled() && steps.simulator-preboot.outputs.owned == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 2
+        env:
+          SIMULATOR_UDID: ${{ steps.simulator-preboot.outputs.udid }}
+        run: >-
+          python3 scripts/apple_simulator.py shutdown
+          --udid "$SIMULATOR_UDID"
+          --report-path "$RUNNER_TEMP/apple-simulator-cleanup.json"
+          --github-warning
 
       - name: Retain Apple installed-consumer and size evidence
         uses: actions/upload-artifact@v7.0.2

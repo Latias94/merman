@@ -817,6 +817,11 @@ jobs:
           MERMAN_AUTO_INSTALL_RUST_TARGETS: "false"
         run: bash scripts/build-apple-xcframework.sh
 
+      - name: Pre-boot workflow-owned simulator
+        id: simulator-preboot
+        timeout-minutes: 3
+        run: python3 scripts/apple_simulator.py preboot --github-output "$GITHUB_OUTPUT"
+
       - name: Validate Swift package
         run: |
           swift package describe
@@ -825,31 +830,15 @@ jobs:
 
       - name: Boot workflow-owned simulator for both qualification paths
         id: simulator
-        timeout-minutes: 8
-        run: |
-          python3 - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-          import subprocess
-
-          devices = json.loads(subprocess.run(
-              ["xcrun", "simctl", "list", "devices", "available", "--json"],
-              check=True, capture_output=True, text=True, timeout=60).stdout)
-          available = [device for runtime, entries in devices["devices"].items() if ".iOS-" in runtime
-                       for device in entries if device.get("isAvailable")]
-          if not available:
-              raise RuntimeError("Apple qualification requires an installed iOS simulator runtime")
-          selected = next((device for device in available if device["state"] == "Booted"), available[0])
-          udid = selected["udid"]
-          owned = selected["state"] != "Booted"
-          with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
-              print(f"udid={udid}", file=output)
-              print(f"owned={str(owned).lower()}", file=output)
-          if owned:
-              subprocess.run(["xcrun", "simctl", "boot", udid], check=True, timeout=60)
-          subprocess.run(["xcrun", "simctl", "bootstatus", udid, "-b"], check=True, timeout=300)
-          PY
+        timeout-minutes: 20
+        env:
+          PREBOOT_SIMULATOR_UDID: ${{ steps.simulator-preboot.outputs.udid }}
+          PREBOOT_SIMULATOR_OWNED: ${{ steps.simulator-preboot.outputs.owned }}
+        run: >-
+          python3 scripts/apple_simulator.py boot
+          --udid "$PREBOOT_SIMULATOR_UDID"
+          --owned "$PREBOOT_SIMULATOR_OWNED"
+          --github-output "$GITHUB_OUTPUT"
 
       - name: Qualify installed package, simulator and matched distribution sizes
         env:
@@ -871,28 +860,16 @@ jobs:
             --xcframework platforms/apple/Merman.xcframework
 
       - name: Shut down workflow-owned simulator without replacing qualification failures
-        if: ${{ !cancelled() && steps.simulator.outputs.owned == 'true' }}
+        if: ${{ !cancelled() && (steps.simulator.outputs.owned == 'true' || (steps.simulator.outputs.owned == '' && steps.simulator-preboot.outputs.owned == 'true')) }}
         continue-on-error: true
         timeout-minutes: 2
         env:
-          SIMULATOR_UDID: ${{ steps.simulator.outputs.udid }}
-        run: |
-          python3 - <<'PY'
-          import json
-          import os
-          from pathlib import Path
-          import subprocess
-
-          udid = os.environ["SIMULATOR_UDID"]
-          report = {"udid": udid, "status": "stopped"}
-          try:
-              subprocess.run(["xcrun", "simctl", "shutdown", udid], check=True, timeout=60)
-          except (OSError, subprocess.SubprocessError) as error:
-              report.update(status="cleanup-warning", error=str(error))
-              print(f"::warning::Simulator cleanup failed after qualification: {error}")
-          (Path(os.environ["RUNNER_TEMP"]) / "apple-simulator-cleanup.json").write_text(
-              json.dumps(report, indent=2) + "\n")
-          PY
+          SIMULATOR_UDID: ${{ steps.simulator.outputs.udid || steps.simulator-preboot.outputs.udid }}
+        run: >-
+          python3 scripts/apple_simulator.py shutdown
+          --udid "$SIMULATOR_UDID"
+          --report-path "$RUNNER_TEMP/apple-simulator-cleanup.json"
+          --github-warning
 
       - name: Retain controlled HTTPS resolution and consumer evidence
         if: ${{ !cancelled() && (steps.qualify-https.outcome == 'success' || steps.qualify-https.outcome == 'failure') }}

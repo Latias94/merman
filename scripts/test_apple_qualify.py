@@ -11,13 +11,12 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import textwrap
 from types import SimpleNamespace
 import unittest
 from unittest import mock
 import zipfile
 
-from scripts import apple_qualify
+from scripts import apple_qualify, apple_simulator
 from scripts.artifact_profile_recipe import load_artifact_profiles
 from scripts.release_archive import ArchiveVerificationError
 
@@ -97,14 +96,41 @@ class AppleQualificationTests(unittest.TestCase):
 
 
 class WorkflowSimulatorLifecycleTests(unittest.TestCase):
-    def workflow_step(self, name):
-        workflow = (apple_qualify.REPO_ROOT / ".github/workflows/release-apple.yml").read_text()
-        step = workflow.split(f"      - name: {name}\n", 1)[1].split("\n      - name:", 1)[0]
-        command = textwrap.dedent(step.split("        run: |\n", 1)[1])
-        return command.split("python3 - <<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+    def workflow_text(self, name: str) -> str:
+        return (apple_qualify.REPO_ROOT / ".github/workflows" / name).read_text(encoding="utf-8")
 
-    def test_workflow_boots_selected_simulator_and_waits_for_runtime_readiness(self):
-        script = self.workflow_step("Boot workflow-owned simulator for both qualification paths")
+    def workflow_step(self, workflow_name: str, step_name: str) -> str:
+        workflow = self.workflow_text(workflow_name)
+        return workflow.split(f"      - name: {step_name}\n", 1)[1].split("\n      - name:", 1)[0]
+
+    def test_workflows_wire_shared_simulator_preboot_boot_and_shutdown(self):
+        ci_text = self.workflow_text("ci.yml")
+        self.assertIn("scripts/apple_simulator.py", ci_text)
+        for workflow_name in ("ci.yml", "release-apple.yml", "release-preflight.yml"):
+            with self.subTest(workflow=workflow_name):
+                text = self.workflow_text(workflow_name)
+                build_pos = text.index("      - name: Build Apple XCFramework\n")
+                preboot_pos = text.index("      - name: Pre-boot workflow-owned simulator\n")
+                self.assertGreater(preboot_pos, build_pos)
+                preboot_step = self.workflow_step(workflow_name, "Pre-boot workflow-owned simulator")
+                self.assertIn('scripts/apple_simulator.py preboot --github-output "$GITHUB_OUTPUT"', preboot_step)
+                shutdown_step = self.workflow_step(
+                    workflow_name, "Shut down workflow-owned simulator without replacing qualification failures"
+                )
+                self.assertIn("scripts/apple_simulator.py shutdown", shutdown_step)
+                self.assertIn('--report-path "$RUNNER_TEMP/apple-simulator-cleanup.json"', shutdown_step)
+                self.assertNotIn("target/apple-simulator-cleanup.json", shutdown_step)
+                if workflow_name in ("release-apple.yml", "release-preflight.yml"):
+                    boot_step = self.workflow_step(
+                        workflow_name, "Boot workflow-owned simulator for both qualification paths"
+                    )
+                    self.assertIn("timeout-minutes: 20", boot_step)
+                    self.assertIn("scripts/apple_simulator.py boot", boot_step)
+                    self.assertIn('--udid "$PREBOOT_SIMULATOR_UDID"', boot_step)
+                    self.assertIn('--owned "$PREBOOT_SIMULATOR_OWNED"', boot_step)
+                    self.assertIn("steps.simulator-preboot.outputs.owned == 'true'", shutdown_step)
+
+    def test_preboot_starts_without_blocking_on_bootstatus(self):
         for state in ("Shutdown", "Booted", "unavailable"):
             devices = [] if state == "unavailable" else [
                 {"udid": "workflow-simulator", "state": state, "isAvailable": True}]
@@ -112,39 +138,166 @@ class WorkflowSimulatorLifecycleTests(unittest.TestCase):
                 "com.apple.CoreSimulator.SimRuntime.iOS-26-0": devices}}))
             with self.subTest(state=state), tempfile.TemporaryDirectory() as directory:
                 output = Path(directory) / "output"
-                with (mock.patch.dict(os.environ, GITHUB_OUTPUT=str(output)),
-                      mock.patch.object(subprocess, "run", return_value=response) as run):
+                with (mock.patch.object(subprocess, "run", return_value=response) as run,
+                      redirect_stdout(io.StringIO()),
+                      redirect_stderr(io.StringIO())):
                     if state == "unavailable":
                         with self.assertRaisesRegex(RuntimeError, "installed iOS simulator"):
-                            exec(compile(script, "release-apple.yml:simulator", "exec"), {})
+                            apple_simulator.main(["preboot", "--github-output", str(output)])
                         self.assertFalse(output.exists())
                         continue
-                    exec(compile(script, "release-apple.yml:simulator", "exec"), {})
+                    self.assertEqual(apple_simulator.main(["preboot", "--github-output", str(output)]), 0)
                     self.assertIn("udid=workflow-simulator", output.read_text())
                     self.assertIn(f"owned={str(state == 'Shutdown').lower()}", output.read_text())
-                    run.assert_any_call(["xcrun", "simctl", "bootstatus", "workflow-simulator", "-b"],
-                                        check=True, timeout=300)
+                    commands = [call.args[0] for call in run.call_args_list]
+                    self.assertEqual(
+                        sum(1 for cmd in commands if cmd[:3] == ["xcrun", "simctl", "boot"]),
+                        int(state == "Shutdown"),
+                    )
+                    self.assertFalse(any(cmd[:3] == ["xcrun", "simctl", "bootstatus"] for cmd in commands))
+
+    def test_workflow_boots_selected_simulator_and_waits_for_runtime_readiness(self):
+        for state in ("Shutdown", "Booted", "unavailable"):
+            devices = [] if state == "unavailable" else [
+                {"udid": "workflow-simulator", "state": state, "isAvailable": True}]
+            response = SimpleNamespace(stdout=json.dumps({"devices": {
+                "com.apple.CoreSimulator.SimRuntime.iOS-26-0": devices}}))
+            with self.subTest(state=state), tempfile.TemporaryDirectory() as directory:
+                output = Path(directory) / "output"
+                with (mock.patch.object(subprocess, "run", return_value=response) as run,
+                      redirect_stdout(io.StringIO()),
+                      redirect_stderr(io.StringIO())):
+                    if state == "unavailable":
+                        with self.assertRaisesRegex(RuntimeError, "installed iOS simulator"):
+                            apple_simulator.main(["boot", "--github-output", str(output)])
+                        self.assertFalse(output.exists())
+                        continue
+                    self.assertEqual(apple_simulator.main(["boot", "--github-output", str(output)]), 0)
+                    self.assertIn("udid=workflow-simulator", output.read_text())
+                    self.assertIn(f"owned={str(state == 'Shutdown').lower()}", output.read_text())
+                    run.assert_any_call(
+                        ["xcrun", "simctl", "bootstatus", "workflow-simulator", "-b"],
+                        cwd=None,
+                        check=True,
+                        timeout=apple_simulator.BOOTSTATUS_TIMEOUT_SECONDS,
+                    )
                     boot_calls = [call for call in run.call_args_list if call.args[0][2] == "boot"]
                     self.assertEqual(len(boot_calls), int(state == "Shutdown"))
 
+    def test_boot_timeout_shuts_down_wedged_simulator_and_recovers_on_fallback_device(self):
+        devices = [
+            {"udid": "sim-primary", "state": "Booted", "isAvailable": True},
+            {"udid": "sim-fallback", "state": "Shutdown", "isAvailable": True},
+        ]
+        calls = []
+
+        def fake_run(command, *, cwd=None, check=True, **kwargs):
+            calls.append((list(command), kwargs))
+            if command[2:4] == ["list", "devices"]:
+                return SimpleNamespace(stdout=json.dumps({"devices": {
+                    "com.apple.CoreSimulator.SimRuntime.iOS-26-0": devices}}))
+            if command[:4] == ["xcrun", "simctl", "bootstatus", "sim-primary"]:
+                raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+            return SimpleNamespace(stdout="")
+
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            with (mock.patch.object(subprocess, "run", side_effect=fake_run),
+                  redirect_stdout(io.StringIO()) as stdout,
+                  redirect_stderr(io.StringIO())):
+                self.assertEqual(
+                    apple_simulator.main([
+                        "boot", "--udid", "sim-primary", "--owned", "true", "--github-output", str(output)
+                    ]),
+                    0,
+                )
+            text = output.read_text()
+            self.assertIn("udid=sim-fallback", text)
+            self.assertIn("owned=true", text)
+            payload = json.loads(stdout.getvalue())
+            self.assertEqual(payload["udid"], "sim-fallback")
+            self.assertEqual(payload["attempts"], 2)
+            self.assertTrue(payload["fallback_used"])
+            commands = [cmd for cmd, _ in calls]
+            self.assertIn(["xcrun", "simctl", "shutdown", "sim-primary"], commands)
+            self.assertIn(["xcrun", "simctl", "boot", "sim-fallback"], commands)
+            self.assertIn(["xcrun", "simctl", "bootstatus", "sim-fallback", "-b"], commands)
+
+    def test_boot_does_not_shutdown_unowned_booted_device_when_no_fallback_exists(self):
+        devices = [{"udid": "user-simulator", "state": "Booted", "isAvailable": True}]
+        calls = []
+
+        def fake_run(command, *, cwd=None, check=True, **kwargs):
+            calls.append(list(command))
+            if command[2:4] == ["list", "devices"]:
+                return SimpleNamespace(stdout=json.dumps({"devices": {
+                    "com.apple.CoreSimulator.SimRuntime.iOS-26-0": devices}}))
+            if command[:3] == ["xcrun", "simctl", "bootstatus"]:
+                raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+            return SimpleNamespace(stdout="")
+
+        with mock.patch.object(subprocess, "run", side_effect=fake_run), redirect_stderr(io.StringIO()):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                apple_simulator.ensure_simulator_ready(preferred_udid="user-simulator", workflow_owned=False)
+        self.assertFalse(any(cmd[:3] == ["xcrun", "simctl", "shutdown"] for cmd in calls))
+
+    def test_bootstatus_timeout_env_override_and_validation(self):
+        with mock.patch.dict(os.environ, {"MERMAN_APPLE_SIMULATOR_BOOTSTATUS_TIMEOUT": "600"}):
+            self.assertEqual(apple_simulator._bootstatus_timeout(), 600)
+        for invalid in ("0", "-10", "slow"):
+            with self.subTest(invalid=invalid), mock.patch.dict(
+                os.environ, {"MERMAN_APPLE_SIMULATOR_BOOTSTATUS_TIMEOUT": invalid}
+            ):
+                with self.assertRaisesRegex(ValueError, "MERMAN_APPLE_SIMULATOR_BOOTSTATUS_TIMEOUT"):
+                    apple_simulator._bootstatus_timeout()
+
     def test_workflow_cleanup_timeout_is_diagnostic_after_qualification(self):
-        script = self.workflow_step(
-            "Shut down workflow-owned simulator without replacing qualification failures")
         failure = subprocess.TimeoutExpired(["xcrun", "simctl", "shutdown", "workflow-simulator"], 60)
         with tempfile.TemporaryDirectory() as directory, chdir(directory):
             Path("target").mkdir()
             runner_temp = Path(directory) / "runner temp"
             runner_temp.mkdir()
-            with (mock.patch.dict(os.environ, SIMULATOR_UDID="workflow-simulator",
-                                  RUNNER_TEMP=str(runner_temp)),
-                  mock.patch.object(subprocess, "run", side_effect=failure),
-                  redirect_stdout(io.StringIO()) as diagnostic):
-                exec(compile(script, "release-apple.yml:simulator-cleanup", "exec"), {})
+            with (mock.patch.object(subprocess, "run", side_effect=failure),
+                  redirect_stdout(io.StringIO()) as diagnostic,
+                  redirect_stderr(io.StringIO())):
+                self.assertEqual(
+                    apple_simulator.main([
+                        "shutdown",
+                        "--udid", "workflow-simulator",
+                        "--report-path", str(runner_temp / "apple-simulator-cleanup.json"),
+                        "--github-warning",
+                    ]),
+                    0,
+                )
             report = json.loads((runner_temp / "apple-simulator-cleanup.json").read_text())
             self.assertEqual(report["status"], "cleanup-warning")
             self.assertEqual(report["error"], str(failure))
             self.assertIn("::warning::", diagnostic.getvalue())
             self.assertFalse(Path("target/apple-simulator-cleanup.json").exists())
+
+    def test_workflow_cleanup_treats_already_shutdown_simulator_as_stopped(self):
+        already_stopped = subprocess.CalledProcessError(
+            149,
+            ["xcrun", "simctl", "shutdown", "workflow-simulator"],
+            stderr="Unable to shutdown device in current state: Shutdown\n",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            report_path = Path(directory) / "apple-simulator-cleanup.json"
+            with (mock.patch.object(subprocess, "run", side_effect=already_stopped),
+                  redirect_stdout(io.StringIO()) as stdout,
+                  redirect_stderr(io.StringIO())):
+                self.assertEqual(
+                    apple_simulator.main([
+                        "shutdown",
+                        "--udid", "workflow-simulator",
+                        "--report-path", str(report_path),
+                        "--github-warning",
+                    ]),
+                    0,
+                )
+            report = json.loads(report_path.read_text())
+            self.assertEqual(report["status"], "already-stopped")
+            self.assertNotIn("::warning::", stdout.getvalue())
 
 
 class InstalledPackageFlowTests(unittest.TestCase):
@@ -162,6 +315,8 @@ class InstalledPackageFlowTests(unittest.TestCase):
         self.failure = None
         self.cleanup_failure = None
         self.simulator_state = "Shutdown"
+        self.extra_simulators = []
+        self.fail_bootstatus_udids = set()
         self.different_original = False
         self.remote_url = None
         self.remote_revision = "b" * 40
@@ -226,12 +381,16 @@ class InstalledPackageFlowTests(unittest.TestCase):
         if command[:2] == ["xcrun", "--sdk"]:
             return SimpleNamespace(stdout="/SDK/" + command[2])
         if command[0] == "xcrun" and command[2:4] == ["list", "devices"]:
-            return SimpleNamespace(stdout=json.dumps({"devices": {"com.apple.CoreSimulator.SimRuntime.iOS-26-0": [
-                {"udid": "task-simulator", "isAvailable": True, "state": self.simulator_state}]}}))
+            entries = [{"udid": "task-simulator", "isAvailable": True, "state": self.simulator_state},
+                       *self.extra_simulators]
+            return SimpleNamespace(stdout=json.dumps({"devices": {
+                "com.apple.CoreSimulator.SimRuntime.iOS-26-0": entries}}))
         if command[0] == "xcrun" and command[2] in {"boot", "bootstatus", "shutdown"}:
             self.assertGreater(options.get("timeout", 0), 0)
             if command[2] == "shutdown" and self.cleanup_failure is not None:
                 raise self.cleanup_failure
+            if command[2] == "bootstatus" and command[3] in self.fail_bootstatus_udids:
+                raise subprocess.TimeoutExpired(command, options["timeout"])
             if command[2] == self.failure:
                 raise subprocess.TimeoutExpired(command, options["timeout"])
             return SimpleNamespace(stdout="")
@@ -320,7 +479,7 @@ class InstalledPackageFlowTests(unittest.TestCase):
 
     def test_simulator_timeout_attempts_bounded_owned_cleanup(self):
         for failure in ("bootstatus", "spawn"):
-            with self.subTest(failure=failure):
+            with self.subTest(failure=failure), redirect_stderr(io.StringIO()):
                 self.failure = failure
                 self.calls.clear()
                 with self.assertRaises(subprocess.TimeoutExpired):
@@ -335,15 +494,41 @@ class InstalledPackageFlowTests(unittest.TestCase):
             package_dir=self.package, work_dir=self.root / "workflow-booted", version="0.9.3",
             simulator=True)
         self.assertEqual(report["simulator_runtime"], "passed")
+        self.assertTrue(any(command[2:4] == ["bootstatus", "task-simulator"]
+                            for command, _ in self.calls))
         self.assertTrue(any(command[2:4] == ["spawn", "task-simulator"]
                             for command, _ in self.calls))
         self.assertFalse(any(command[:2] == ["xcrun", "simctl"]
-                             and command[2] in {"boot", "bootstatus", "shutdown"}
+                             and command[2] in {"boot", "shutdown"}
                              for command, _ in self.calls))
+
+    def test_prebooted_simulator_timeout_recovers_with_fallback_device_and_cleans_up(self):
+        self.simulator_state = "Booted"
+        self.extra_simulators = [{"udid": "fallback-simulator", "isAvailable": True, "state": "Shutdown"}]
+        self.fail_bootstatus_udids = {"task-simulator"}
+        with (mock.patch.dict(os.environ, {
+                  "MERMAN_APPLE_SIMULATOR_UDID": "task-simulator",
+                  "MERMAN_APPLE_SIMULATOR_OWNED": "true",
+              }),
+              redirect_stderr(io.StringIO())):
+            report, _ = apple_qualify.qualify_package(
+                repo_root=apple_qualify.REPO_ROOT,
+                package_dir=self.package,
+                work_dir=self.root / "preboot-fallback",
+                version="0.9.3",
+                simulator=True,
+            )
+        self.assertEqual(report["simulator_runtime"], "passed")
+        self.assertEqual(report["simulator_boot_attempts"], 2)
+        commands = [command for command, _ in self.calls]
+        self.assertIn(["xcrun", "simctl", "shutdown", "task-simulator"], commands)
+        self.assertIn(["xcrun", "simctl", "boot", "fallback-simulator"], commands)
+        self.assertTrue(any(command[2:4] == ["spawn", "fallback-simulator"] for command in commands))
+        self.assertIn(["xcrun", "simctl", "shutdown", "fallback-simulator"], commands)
 
     def test_simulator_cleanup_failure_preserves_verified_consumer_result(self):
         command = ["xcrun", "simctl", "shutdown", "task-simulator"]
-        failures = (subprocess.TimeoutExpired(command, 30),
+        failures = (subprocess.TimeoutExpired(command, apple_simulator.SHUTDOWN_TIMEOUT_SECONDS),
                     subprocess.CalledProcessError(1, command))
         for index, failure in enumerate(failures):
             self.cleanup_failure = failure
@@ -363,7 +548,7 @@ class InstalledPackageFlowTests(unittest.TestCase):
     def test_simulator_cleanup_failure_does_not_mask_consumer_timeout(self):
         self.failure = "spawn"
         self.cleanup_failure = subprocess.TimeoutExpired(
-            ["xcrun", "simctl", "shutdown", "task-simulator"], 30)
+            ["xcrun", "simctl", "shutdown", "task-simulator"], apple_simulator.SHUTDOWN_TIMEOUT_SECONDS)
         work = self.root / "consumer-and-cleanup-failure"
         with redirect_stderr(io.StringIO()), self.assertRaises(subprocess.TimeoutExpired) as raised:
             apple_qualify.qualify_package(repo_root=apple_qualify.REPO_ROOT,
@@ -374,7 +559,7 @@ class InstalledPackageFlowTests(unittest.TestCase):
 
     def test_simulator_cleanup_failure_does_not_mask_invalid_runtime_output(self):
         self.cleanup_failure = subprocess.TimeoutExpired(
-            ["xcrun", "simctl", "shutdown", "task-simulator"], 30)
+            ["xcrun", "simctl", "shutdown", "task-simulator"], apple_simulator.SHUTDOWN_TIMEOUT_SECONDS)
         results = [consumer_payload(), ValueError("invalid simulator runtime output")]
         with (mock.patch.object(apple_qualify, "validate_consumer", side_effect=results),
               redirect_stderr(io.StringIO()),
