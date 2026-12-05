@@ -69,6 +69,7 @@ impl From<SvgOutputProfileOption> for SvgOutputProfileSelection {
 }
 
 impl SvgOutputProfileSelection {
+    #[cfg(feature = "svg-slim")]
     pub(crate) fn from_id(id: &str) -> Result<Self, BindingError> {
         match id {
             "parity" => Ok(Self::Parity),
@@ -88,6 +89,7 @@ impl SvgOutputProfileSelection {
         }
     }
 
+    #[cfg(feature = "svg-slim")]
     pub(crate) fn resolve(
         self,
         artifact: &ValidatedArtifactContract,
@@ -102,6 +104,7 @@ impl SvgOutputProfileSelection {
         }
     }
 
+    #[cfg(feature = "svg-slim")]
     pub(super) fn apply(self, request: merman::SvgRequest) -> merman::SvgRequest {
         match self {
             Self::Auto => request.with_auto_output_profile(),

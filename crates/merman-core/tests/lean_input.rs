@@ -161,6 +161,27 @@ fn flowchart_escapes_literal_text_and_retains_authored_breaks() {
     );
 }
 
+#[cfg(all(feature = "lean-flowchart", not(feature = "rich-html")))]
+#[test]
+fn flowchart_retains_style_statements_without_full_css() {
+    let parsed = MermaidEngine::new()
+        .with_site_config_defaults(compact_defaults())
+        .parse_diagram_for_render_model_sync(
+            "flowchart LR\nA:::hot --> B\nclass B hot\nclassDef hot fill:navy\nstyle A color:white\nlinkStyle 0 stroke:red",
+            ParseOptions::strict(),
+        )
+        .unwrap()
+        .unwrap();
+    let RenderSemanticModel::Flowchart(model) = parsed.model() else {
+        panic!("expected a Flowchart model");
+    };
+    assert_eq!(model.class_defs["hot"], ["fill:navy"]);
+    assert_eq!(model.nodes[0].classes, ["hot"]);
+    assert_eq!(model.nodes[0].styles, ["color:white"]);
+    assert_eq!(model.nodes[1].classes, ["hot"]);
+    assert_eq!(model.edges[0].style, ["stroke:red", "fill:none"]);
+}
+
 #[cfg(all(feature = "lean-sequence", not(feature = "rich-html")))]
 #[test]
 fn sequence_keeps_literal_text_for_the_typed_writer() {
@@ -237,11 +258,6 @@ fn flowchart_reports_missing_input_capabilities() {
     assert_missing_source_capability(
         "flowchart LR\nA --> B\nclick A href \"https://example.test\"",
         SourceCapability::Links,
-    );
-    #[cfg(not(feature = "css-styles"))]
-    assert_missing_source_capability(
-        "flowchart LR\nA --> B\nstyle A fill:#abc",
-        SourceCapability::CssStyles,
     );
     #[cfg(not(feature = "source-config"))]
     for source in [

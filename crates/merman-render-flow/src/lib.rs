@@ -14,6 +14,12 @@ pub mod bpmn;
 mod classic_geometry;
 
 #[cfg(any(
+    all(feature = "lean-flowchart", feature = "layout-shoal-flat"),
+    all(feature = "diagram-flowchart", feature = "native-compact")
+))]
+mod compact_style;
+
+#[cfg(any(
     feature = "lean-flowchart",
     feature = "diagram-agentflow",
     feature = "diagram-flowchart",

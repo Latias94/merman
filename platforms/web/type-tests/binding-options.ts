@@ -6,6 +6,7 @@ import {
 import { renderAscii, renderAsciiResult } from "../src/runtime-ascii.js";
 import { createEditorSession, editorDiagnostics } from "../src/runtime-editor.js";
 import { createRenderSession } from "../src/runtime-render-session.js";
+import { classifyDiagramForSlim } from "../src/slim.js";
 import {
   createBrowserTextMeasurementSession,
   drawListJson,
@@ -86,6 +87,14 @@ const themeDocument: ThemeDocument = {
 };
 const exportedPreset: ThemeDocument = exportThemePreset(preset.id);
 const source = "flowchart LR\nA --> B";
+renderSvgResult(source, { version: 4, svg: { profile: "auto" }, layout: { backend: "shoal" } });
+renderSvgResult(source, { svg: { profile: "parity" }, layout: { backend: "dagre" } });
+classifyDiagramForSlim(source, { svg: { profile: "compact" }, layout: { backend: "shoal" } });
+classifyDiagramForSlim(source, { profile: "auto" });
+// @ts-expect-error SVG producer IDs match Options JSON v4.
+renderSvgResult(source, { svg: { profile: "native-compact" } });
+// @ts-expect-error Layout backend IDs match Options JSON v4.
+renderSvgResult(source, { layout: { backend: "unknown" } });
 const documentUri = "file:///diagram.mmd";
 for (const analyzeSource of [analyze, analyzeJson, analysisFacts, detectDiagramFacts, validate]) {
   analyzeSource(source, { site_config: { layout: "dagre" } });

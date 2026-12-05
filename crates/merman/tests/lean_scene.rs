@@ -12,11 +12,23 @@ use merman::{
 
 #[cfg(all(feature = "lean-flowchart", feature = "layout-shoal-flat"))]
 const FLOWCHART: &str =
-    "flowchart LR\nA[\"Start & review<BR/>2 < 3 &lt;br&gt;\"] -->|next| B{Done}";
+    "flowchart LR\nA[\"雪 & review<BR/><br>2 < 3 &lt;br&gt;\"] -->|next| B{Done}";
 #[cfg(all(feature = "lean-flowchart", feature = "layout-shoal-flat"))]
-const FLOWCHART_TEXT: &[&str] = &["Start & review", "2 < 3 <br>", "next", "Done"];
+const FLOWCHART_TEXT: &[&str] = &["雪 & review", "2 < 3 <br>", "next", "Done"];
+#[cfg(all(feature = "lean-flowchart", feature = "layout-shoal-flat"))]
+const STYLED_FLOWCHART: &str = r#"flowchart LR
+accTitle: Release & review
+accDescr {Build and ship}
+A["雪<br/><br>café</BR >終"]:::hot -->|next| B[Ship]
+B -->|last| C[Done]
+classDef hot fill:#112233,stroke:navy,color:#443322,stroke-width:2px
+class B hot
+style A fill:rgb(18, 52, 86),stroke-width:4px,stroke-dasharray:6 2,rx:8px,ry:4
+linkStyle default stroke:navy,color:#224466
+linkStyle 0 stroke:#2468ac,stroke-width:5px,stroke-dasharray:7\,3,color:#aa1177
+"#;
 #[cfg(feature = "lean-sequence")]
-const SEQUENCE: &str = "sequenceDiagram\nAlice->>Bob: Hi & bye < 3";
+const SEQUENCE: &str = "sequenceDiagram\ntitle Release status\naccTitle: Status\naccDescr {A message}\nAlice->>Bob: Hi & bye < 3<br/>雪";
 
 #[cfg(feature = "lean-draw-list")]
 fn assert_draw_list(source: &str, family: &str, expected_text: &[&str]) {
@@ -77,7 +89,11 @@ fn flowchart_draw_list() {
 #[cfg(all(feature = "lean-sequence", feature = "lean-draw-list"))]
 #[test]
 fn sequence_draw_list() {
-    assert_draw_list(SEQUENCE, "sequence", &["Alice", "Bob", "Hi & bye < 3"]);
+    assert_draw_list(
+        SEQUENCE,
+        "sequence",
+        &["Alice", "Bob", "Hi & bye < 3", "雪", "Release status"],
+    );
 }
 
 #[cfg(feature = "lean-compact-svg")]
@@ -124,10 +140,110 @@ fn flowchart_compact_svg() {
     assert_compact_svg(FLOWCHART, FLOWCHART_TEXT);
 }
 
+#[cfg(all(
+    feature = "lean-flowchart",
+    feature = "layout-shoal-flat",
+    feature = "lean-compact-svg"
+))]
+#[test]
+fn flowchart_compact_svg_emits_accessibility_metadata() {
+    let svg = Renderer::new()
+        .render_compact_svg(STYLED_FLOWCHART)
+        .unwrap();
+    let dom = roxmltree::Document::parse(&svg).unwrap();
+    let root = dom.root_element();
+    for (tag, aria, label) in [
+        ("title", "aria-labelledby", "Release & review"),
+        ("desc", "aria-describedby", "Build and ship"),
+    ] {
+        let node = root.children().find(|node| node.has_tag_name(tag)).unwrap();
+        assert_eq!(node.text(), Some(label));
+        assert_eq!(node.attribute("id"), root.attribute(aria));
+    }
+}
+
+#[cfg(all(
+    feature = "lean-flowchart",
+    feature = "layout-shoal-flat",
+    feature = "lean-draw-list"
+))]
+#[test]
+fn flowchart_draw_list_projects_inline_class_and_link_paint() {
+    use merman::draw_list::{DrawItem, DrawPathCommand, DrawRole};
+
+    let draw = Renderer::new().render_draw_list(STYLED_FLOWCHART).unwrap();
+    let edge = draw
+        .groups()
+        .iter()
+        .find(|group| group.role == DrawRole::Edge)
+        .unwrap();
+    let [DrawItem::Path(edge)] = edge.items.as_slice() else {
+        panic!("missing edge path")
+    };
+    let stroke = edge.paint.stroke.unwrap();
+    let rgb = |color: merman::draw_list::DrawColor| [color.red, color.green, color.blue];
+    assert_eq!(rgb(stroke.color), [36.0, 104.0, 172.0]);
+    assert_eq!(stroke.width, 5.0);
+    assert_eq!(stroke.dash, Some([7.0, 3.0]));
+    let node = draw
+        .groups()
+        .iter()
+        .find(|group| group.role == DrawRole::Node)
+        .unwrap();
+    let node_path = node
+        .items
+        .iter()
+        .find_map(|item| match item {
+            DrawItem::Path(path) => Some(path),
+            _ => None,
+        })
+        .unwrap();
+    let stroke = node_path.paint.stroke.unwrap();
+    assert_eq!(stroke.width, 4.0);
+    assert_eq!(stroke.dash, Some([6.0, 2.0]));
+    assert_eq!(rgb(node_path.paint.fill.unwrap()), [18.0, 52.0, 86.0]);
+    assert!(node_path.commands.iter().any(
+        |command| matches!(command, DrawPathCommand::ArcTo { radii, .. } if *radii == [8.0, 4.0])
+    ));
+    let labels = |role| {
+        draw.groups()
+            .iter()
+            .filter(move |group| group.role == role)
+            .flat_map(|group| &group.items)
+            .filter_map(|item| match item {
+                DrawItem::Text(text) => Some(text),
+                _ => None,
+            })
+    };
+    let label = |name| {
+        labels(DrawRole::Node)
+            .find(|text| text.text == name)
+            .unwrap()
+    };
+    let y = |name| label(name).position[1];
+    assert!(((y("café") - y("雪")) - 2.0 * (y("終") - y("café"))).abs() < 1e-5);
+    assert_eq!(label("Ship").style.fill.red, 68.0);
+    let caption = labels(DrawRole::EdgeLabel)
+        .find(|text| text.text == "next")
+        .unwrap();
+    assert_eq!(caption.style.fill.red, 170.0);
+}
+
 #[cfg(all(feature = "lean-sequence", feature = "lean-compact-svg"))]
 #[test]
 fn sequence_compact_svg() {
-    assert_compact_svg(SEQUENCE, &["Alice", "Bob", "Hi & bye < 3"]);
+    assert_compact_svg(
+        SEQUENCE,
+        &[
+            "Alice",
+            "Bob",
+            "Hi & bye < 3",
+            "雪",
+            "Release status",
+            "Status",
+            "A message",
+        ],
+    );
 }
 
 #[cfg(all(feature = "lean-flowchart", feature = "layout-shoal-flat"))]
@@ -201,14 +317,43 @@ fn assert_unsupported(source: &str, capability: &str) {
 fn unsupported_flowchart_source_capabilities() {
     assert_unsupported("flowchart LR\nA[\"<b>Rich</b>\"] --> B", "rich-html");
     assert_unsupported(
+        "flowchart LR\nA[\"One<br class='x'>Two\"] --> B",
+        "rich-html",
+    );
+    assert_unsupported(
         "flowchart LR\nA --> B\nclick A \"https://example.com\"",
         "links",
     );
-    assert_unsupported("flowchart LR\nA --> B\nstyle A fill:#f00", "css-styles");
     assert_unsupported(
         "%%{init: {'theme': 'dark'}}%%\nflowchart LR\nA --> B",
         "source-config",
     );
+}
+
+#[cfg(all(feature = "lean-flowchart", feature = "layout-shoal-flat"))]
+#[test]
+fn rejects_unprojected_flowchart_styles() {
+    for body in [
+        "style A fill:#f00,filter:none",
+        "classDef hot background:red\nclass A hot",
+        "linkStyle 0 stroke-dasharray:1 2 3",
+        "linkStyle default background:red",
+    ] {
+        let source = format!("flowchart LR\nA --> B\n{body}");
+        #[cfg(feature = "lean-compact-svg")]
+        let result = Renderer::new().render_compact_svg(&source).map(|_| ());
+        #[cfg(not(feature = "lean-compact-svg"))]
+        let result = Renderer::new().render_draw_list(&source).map(|_| ());
+        assert!(
+            matches!(
+                result,
+                Err(RenderError::Svg(
+                    merman::scene::RenderError::UnsupportedSvgOutputProfile { .. }
+                ))
+            ),
+            "{source}: {result:?}"
+        );
+    }
 }
 
 #[cfg(feature = "lean-sequence")]

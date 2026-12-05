@@ -1452,7 +1452,7 @@ fn render_session_preserves_its_engine_and_one_shot_json_contract() {
 #[cfg(all(feature = "native-compact", feature = "diagram-sequence"))]
 #[test]
 fn render_session_typed_compact_is_smaller_and_checks_layout() {
-    let source = "sequenceDiagram\nAlice->>Bob: Hello\nBob-->>Alice: Hi";
+    let source = "sequenceDiagram\ntitle Build\naccTitle: Build status\naccDescr {A build pipeline}\nAlice->>Bob: Hi<br/>雪";
     let session = WasmRenderSession::new(None).unwrap();
     let parity = session
         .render_svg(
@@ -1464,6 +1464,9 @@ fn render_session_typed_compact_is_smaller_and_checks_layout() {
         .render_compact(source, Some("compact-test"), None)
         .unwrap();
     assert!(compact.starts_with("<svg") && compact.contains("compact-test"));
+    for text in ["Build status", "A build pipeline", ">Hi</", ">雪</"] {
+        assert!(compact.contains(text), "{compact}");
+    }
     assert!(
         compact.len() < parity.len(),
         "{} >= {}",
@@ -1502,7 +1505,7 @@ fn render_session_typed_compact_reports_missing_profile_capability() {
 ))]
 #[test]
 fn flat_shoal_transport_renders_compact_flowcharts() {
-    let source = "flowchart LR\nA[Start] --> B[Finish]";
+    let source = "flowchart LR\naccTitle: Build status\nA[\"Start<br/>雪\"]:::hot --> B[Finish]\nclassDef hot fill:#123456\nlinkStyle 0 stroke:navy";
     let session = WasmRenderSession::new(None).unwrap();
     session.warmup().unwrap();
     let compact = session
@@ -1514,7 +1517,17 @@ fn flat_shoal_transport_renders_compact_flowcharts() {
             .render_svg_compact(source, Some("flat-shoal".to_owned()), None)
             .unwrap()
     );
-    assert!(compact.contains("<svg") && compact.contains("Finish"));
+    for text in [
+        "<svg",
+        "Build status",
+        ">Start</",
+        ">雪</",
+        ">Finish</",
+        "#123456",
+        "#000080",
+    ] {
+        assert!(compact.contains(text), "{compact}");
+    }
     assert!(!compact.contains("foreignObject"));
     assert_eq!(
         compact,

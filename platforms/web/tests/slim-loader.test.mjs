@@ -25,20 +25,22 @@ const classifications = [
   ["500-node fan-out", `graph LR\n${Array.from({ length: 499 }, (_, i) => `Root-->N${i}`).join("\n")}`, "slim-flowchart", "flat-flowchart"],
   ["nested subgraph", "flowchart TD\nsubgraph outer\n subgraph inner\n A-->B\n end\nend", "full", "compound-subgraph"],
   ["inline subgraph", "flowchart TD;subgraph group; A-->B; end", "full", "compound-subgraph"],
-  ["HTML break", 'graph TD; A["x<br/>y"]', "full", "rich-html-label"],
+  ["plain Flowchart breaks", 'graph TD; A["x<BR /><br>y</br>z"]', "slim-flowchart", "flat-flowchart"],
+  ["attributed Flowchart break", `graph TD; A["x<br class='x'>y"]`, "full", "rich-html-label"],
   ["HTML emphasis", 'graph TD; A["<b>x</b>"]', "full", "rich-html-label"],
   ["HTML entity", 'graph TD; A["x &amp; y"]', "full", "html-entity"],
   ["markdown", 'graph TD; A["`bold`"]', "full", "markdown-label"],
   ["math", 'graph TD; A["$$x^2$$"]', "full", "math-label"],
-  ["classDef", `${flow}; classDef foo fill:red`, "full", "flowchart-styling-or-interaction"],
-  ["class", `${flow}\nclass A foo`, "full", "flowchart-styling-or-interaction"],
-  ["style", `${flow}; style A fill:red`, "full", "flowchart-styling-or-interaction"],
-  ["linkStyle", `${flow}\nlinkStyle 0 stroke:red`, "full", "flowchart-styling-or-interaction"],
+  ["classDef", `${flow}; classDef foo fill:red`, "slim-flowchart", "flat-flowchart"],
+  ["class", `${flow}\nclass A foo`, "slim-flowchart", "flat-flowchart"],
+  ["style", `${flow}; style A fill:red`, "slim-flowchart", "flat-flowchart"],
+  ["linkStyle", `${flow}\nlinkStyle 0 stroke:red`, "slim-flowchart", "flat-flowchart"],
   ["click", `${flow}\nclick A "https://example.test"`, "full", "flowchart-styling-or-interaction"],
   ["shape", 'flowchart TD\nA@{ shape: rect }', "full", "shape-syntax"],
   ["icon", 'flowchart TD\nA["icon:check"]', "full", "icon-label"],
-  ["accessible title", `${flow}\naccTitle: Test`, "full", "diagram-metadata"],
-  ["accessible description", `${flow}\naccDescr {Test}`, "full", "diagram-metadata"],
+  ["Flowchart title", `${flow}\ntitle Test`, "full", "diagram-metadata"],
+  ["Flowchart accessible title", `${flow}\naccTitle: Test`, "slim-flowchart", "flat-flowchart"],
+  ["Flowchart accessible description", `${flow}\naccDescr {Test}`, "slim-flowchart", "flat-flowchart"],
   ["YAML", `\uFEFF---\r\ntitle: Test\r\n---\r\n${flow}`, "full", "yaml-frontmatter"],
   ["classic init", `%%{init: {"look":"classic","htmlLabels":false}}%%\n${flow}`, "full", "config-directive"],
   ["basic sequence", sequence, "slim-sequence", "basic-sequence"],
@@ -47,8 +49,10 @@ const classifications = [
   ["sequence box", `${sequence}\nbox Red Team\nparticipant Bob\nend`, "full", "sequence-extension"],
   ["sequence actor", "sequenceDiagram\nactor Alice\nAlice->>Bob: Hello", "full", "sequence-extension"],
   ["sequence participant shape", "sequenceDiagram\nparticipant Alice@{ type: database }", "full", "shape-syntax"],
-  ["sequence title", `${sequence}\ntitle Status`, "full", "diagram-metadata"],
-  ["sequence HTML", `${sequence}\nBob->>Alice: Hello<br>World`, "full", "rich-html-label"],
+  ["sequence title", `${sequence}\ntitle Status`, "slim-sequence", "basic-sequence"],
+  ["sequence plain break", `${sequence}\nBob->>Alice: Hello<br/>World`, "slim-sequence", "basic-sequence"],
+  ["sequence attributed break", `${sequence}\nBob->>Alice: Hello<br class="x">World`, "full", "rich-html-label"],
+  ["sequence rich HTML", `${sequence}\nBob->>Alice: <span>Hello</span>`, "full", "rich-html-label"],
   ["sequence link", `${sequence}\nlink Alice: Docs @ https://example.test`, "full", "sequence-extension"],
   ["sequence links", `${sequence}\nlinks Alice: {}`, "full", "sequence-extension"],
   ["sequence properties", `${sequence}\nproperties Alice: {}`, "full", "sequence-extension"],
@@ -145,6 +149,41 @@ test("basic sequence loads only the sequence tier and passes unmodified source",
   engine.dispose();
 });
 
+test("styled Flowchart and titled Sequence render without frontmatter or Full loads", async () => {
+  const sources = [
+    `flowchart LR
+accTitle: Build status
+accDescr {A build pipeline}
+A["雪<br/>café"]:::hot -->|next| B[Done]
+classDef hot fill:#f00,stroke-width:2px
+style A stroke:navy
+linkStyle 0 stroke:#169,stroke-dasharray:5 3`,
+    `sequenceDiagram
+title Build status
+accTitle: Build messages
+accDescr {A build notification}
+Alice->>Bob: Hello<br/>雪`,
+  ];
+  const makeSession = (expected, backend) => () => ({
+    renderSvg: assert.fail,
+    renderSvgCompact(source, id, layout) {
+      assert.deepEqual([source, id, layout], [expected, undefined, backend]);
+      return svg;
+    },
+  });
+  using engine = createSlimEngine({
+    loadFlowchartSlim: makeSession(sources[0], "shoal"),
+    loadSequenceSlim: makeSession(sources[1], undefined),
+    loadFull: assert.fail,
+    onUpgrade: assert.fail,
+  });
+  for (const [index, tier] of ["slim-flowchart", "slim-sequence"].entries()) {
+    const result = await engine.renderSvg(sources[index], { svg: { profile: "auto" } });
+    assert.equal(result.tier, tier);
+    assert.equal(result.upgraded, false);
+  }
+});
+
 test("direct full routes report their classification reason without loading a slim tier", async () => {
   const events = [];
   const sources = [];
@@ -160,16 +199,25 @@ test("direct full routes report their classification reason without loading a sl
   });
   const subgraph = `${flow}\nsubgraph group\nA\nend`;
   const gantt = "gantt\ntitle Schedule";
+  const click = `${flow}\nclick A "https://example.test"`;
+  const rich = 'graph TD; A["<b>x</b>"]';
+  const attributedBreak = `graph TD; A["x<br class='x'>y"]`;
   for (const [source, options, reason] of [
     [subgraph, undefined, "compound-subgraph"],
+    [click, undefined, "flowchart-styling-or-interaction"],
+    [rich, undefined, "rich-html-label"],
+    [attributedBreak, undefined, "rich-html-label"],
     [flow, { profile: "parity" }, "parity-requested"],
     [gantt, undefined, "family:gantt"],
   ]) {
     assert.deepEqual(await engine.renderSvg(source, options), { svg, tier: "full", upgraded: true, reason });
   }
-  assert.deepEqual(sources, [subgraph, flow, gantt]);
+  assert.deepEqual(sources, [subgraph, click, rich, attributedBreak, flow, gantt]);
   assert.deepEqual(events, [
     { from: "slim-flowchart", to: "full", reason: "compound-subgraph" },
+    { from: "slim-flowchart", to: "full", reason: "flowchart-styling-or-interaction" },
+    { from: "slim-flowchart", to: "full", reason: "rich-html-label" },
+    { from: "slim-flowchart", to: "full", reason: "rich-html-label" },
     { from: "slim-flowchart", to: "full", reason: "parity-requested" },
     { from: null, to: "full", reason: "family:gantt" },
   ]);
@@ -225,11 +273,10 @@ for (const error of [
 }
 
 test("typed compact capability errors retry the original source, including its BOM", async () => {
-  const source = "\uFEFF" + flow;
+  const source = `\uFEFF${flow}\nstyle A fill:red,filter:drop-shadow(1px 2px 3px black)`;
   const error = {
     code_name: "MERMAN_UNSUPPORTED_OPERATION",
-    kind: "missing-capability",
-    capability_id: "css-styles",
+    details: { diagnostic: { code: "merman.render.unsupported_svg_output_profile", field: "svg.profile" } },
   };
   const events = [];
   const engine = createSlimEngine({
@@ -254,6 +301,19 @@ test("typed compact capability errors retry the original source, including its B
   });
   assert.deepEqual(events, [{ from: "slim-flowchart", to: "full", reason: "runtime-fallback", error }]);
   engine.dispose();
+});
+
+test("host-disallowed themeCSS propagates the Full renderer's structured error", async () => {
+  const error = { code_name: "MERMAN_RENDER_ERROR", message: "Untrusted theme CSS" };
+  using engine = createSlimEngine({
+    loadFlowchartSlim: assert.fail,
+    loadFull: () => ({ renderSvg(source, json) {
+      assert.equal(source, flow);
+      assert.equal(JSON.parse(json).site_config.themeCSS, ".node {} ");
+      throw error;
+    } }),
+  });
+  await assert.rejects(engine.renderSvg(flow, { themeCSS: ".node {} " }), failure => failure === error);
 });
 
 test("a missing slim loader upgrades directly and a full binding error propagates", async () => {
