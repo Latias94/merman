@@ -1296,10 +1296,10 @@ mod tests {
         };
         for start in [false, true] {
             let neutral = marker(start, None);
-            assert_eq!(marker(start, Some(default)), neutral);
-            let adapted = marker(start, Some(light));
+            assert_eq!(marker(start, Some(solid_color(default))), neutral);
+            let adapted = marker(start, Some(solid_color(light)));
             assert_ne!(adapted, neutral);
-            assert_eq!(marker(start, Some(light)), adapted);
+            assert_eq!(marker(start, Some(solid_color(light))), adapted);
         }
         assert_eq!(markers.definitions.len(), 4);
     }

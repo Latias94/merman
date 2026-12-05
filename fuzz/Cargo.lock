@@ -1035,6 +1035,7 @@ dependencies = [
  "cssparser",
  "indexmap",
  "merman-core-preprocess",
+ "merman-markup",
  "merman-model",
  "rustc-hash",
  "serde",

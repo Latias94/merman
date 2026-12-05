@@ -8,7 +8,7 @@ class MermanSvgOptionsTest {
     @Test
     fun profilesEmitOnlyTheSvgGroup() {
         val empty = JSONObject(MermanSvgOptions().toOptionsJson())
-        assertEquals(setOf("version"), empty.keySet())
+        assertEquals(setOf("version"), empty.keys().asSequence().toSet())
         assertEquals(4, empty.getInt("version"))
 
         val profiles = mapOf(
@@ -18,7 +18,7 @@ class MermanSvgOptionsTest {
         )
         for ((profile, id) in profiles) {
             val options = JSONObject(MermanSvgOptions(profile = profile).toOptionsJson())
-            assertEquals(setOf("version", "svg"), options.keySet())
+            assertEquals(setOf("version", "svg"), options.keys().asSequence().toSet())
             assertEquals(id, options.getJSONObject("svg").getString("profile"))
         }
     }
@@ -35,7 +35,7 @@ class MermanSvgOptionsTest {
         )
         for ((backend, id) in backends) {
             val options = JSONObject(MermanSvgOptions(layoutBackend = backend).toOptionsJson())
-            assertEquals(setOf("version", "layout"), options.keySet())
+            assertEquals(setOf("version", "layout"), options.keys().asSequence().toSet())
             assertEquals(id, options.getJSONObject("layout").getString("backend"))
         }
         val both = JSONObject(MermanSvgOptions(MermanSvgProfile.AUTO, MermanLayoutBackend.SHOAL).toOptionsJson())
