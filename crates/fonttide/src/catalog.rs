@@ -53,6 +53,8 @@ pub struct Catalog(pub(crate) Arc<CatalogInner>);
 
 pub(crate) struct CatalogInner {
     pub(crate) limits: FontLimits,
+    #[cfg(feature = "platform-query")]
+    pub(crate) primary_names: bool,
     pub(crate) initial: Vec<ResolvedFace>,
     pub(crate) blobs: HashMap<ContentDigest, FontData>,
     #[cfg(any(
@@ -115,6 +117,14 @@ impl Catalog {
     /// Native query results become visible through the registry that selected them.
     pub fn faces(&self) -> impl ExactSizeIterator<Item = CatalogFace<'_>> + Clone {
         (0..self.face_count()).map(|position| CatalogFace {
+            catalog: self,
+            position,
+        })
+    }
+
+    /// Gets a candidate by its position in [`Self::faces`].
+    pub fn face(&self, position: usize) -> Option<CatalogFace<'_>> {
+        (position < self.face_count()).then_some(CatalogFace {
             catalog: self,
             position,
         })
@@ -213,6 +223,9 @@ impl<'a> CatalogFace<'a> {
 pub struct CatalogBuilder {
     sources: Vec<FontSource>,
     limits: FontLimits,
+    primary_names: bool,
+    skip_explicit_cmap_preflight: bool,
+    retain_memory_sources: bool,
     #[cfg(feature = "system-scan")]
     scanner: Option<SystemScanner>,
     #[cfg(feature = "platform-query")]
@@ -239,6 +252,25 @@ impl CatalogBuilder {
         self
     }
 
+    /// Indexes the primary typographic or legacy family group of faces with a PostScript name.
+    /// A system scan in this mode can index names before the outline and metrics are validated.
+    pub fn with_primary_names(mut self) -> Self {
+        self.primary_names = true;
+        self
+    }
+
+    /// Controls cmap preflight on explicit inputs. Discovered faces keep their cmap ceilings.
+    pub fn with_explicit_cmap_preflight(mut self, enabled: bool) -> Self {
+        self.skip_explicit_cmap_preflight = !enabled;
+        self
+    }
+
+    /// Retains explicit memory blobs even when every face in them is shadowed by an earlier input.
+    pub fn with_retained_memory_sources(mut self) -> Self {
+        self.retain_memory_sources = true;
+        self
+    }
+
     #[cfg(feature = "system-scan")]
     pub fn with_system_scanner(mut self, scanner: SystemScanner) -> Self {
         self.scanner = Some(scanner);
@@ -252,10 +284,23 @@ impl CatalogBuilder {
     }
 
     pub fn build(self, control: &dyn Checkpoint) -> Result<Catalog, Error> {
+        self.build_with_sources(std::iter::empty::<FontSource>(), control)
+    }
+
+    /// Adds streaming sources after the configured sources, checking before each iterator item.
+    pub fn build_with_sources(
+        mut self,
+        sources: impl IntoIterator<Item = impl Into<FontSource>>,
+        control: &dyn Checkpoint,
+    ) -> Result<Catalog, Error> {
         control.check(Stage::Admission)?;
-        let mut loaded = Loader::new(&self.limits, control);
-        for source in self.sources {
+        let mut sources = std::mem::take(&mut self.sources)
+            .into_iter()
+            .chain(sources.into_iter().map(Into::into));
+        let mut loaded = Loader::new(&self, control);
+        loop {
             control.check(Stage::Admission)?;
+            let Some(source) = sources.next() else { break };
             match source {
                 FontSource::Bytes(bytes) => {
                     loaded.begin_source()?;
@@ -282,7 +327,7 @@ impl CatalogBuilder {
             }
         }
         #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
-        let (scanned, scan_fingerprint) = if let Some(scanner) = self.scanner {
+        let (scanned, scan_fingerprint) = if let Some(scanner) = &self.scanner {
             let (faces, fingerprint) = scanner.index(&mut loaded, control)?;
             (faces, Some(fingerprint))
         } else {
@@ -302,6 +347,8 @@ impl CatalogBuilder {
         }
         control.check(Stage::Admission)?;
         let catalog = CatalogInner {
+            #[cfg(feature = "platform-query")]
+            primary_names: loaded.primary_names,
             initial: loaded.faces,
             blobs: loaded.blobs,
             #[cfg(any(
@@ -329,12 +376,12 @@ impl CatalogBuilder {
             aliases: loaded.aliases,
             #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
             scanned,
+            stats: loaded.stats,
             #[cfg(feature = "platform-query")]
             platform: self.platform,
             initial_fingerprint,
             scan_fingerprint,
             fingerprint: combined.finalize().into(),
-            stats: loaded.stats,
             limits: self.limits,
         };
         Ok(Catalog(Arc::new(catalog)))
@@ -346,6 +393,9 @@ pub(crate) struct Loader<'a> {
     pub(crate) stats: CatalogStats,
     pub(crate) descriptors: HashSet<Descriptor>,
     pub(crate) blobs: HashMap<ContentDigest, FontData>,
+    pub(crate) primary_names: bool,
+    skip_explicit_cmap_preflight: bool,
+    retain_memory_sources: bool,
     control: &'a dyn Checkpoint,
     fingerprint: Sha256,
     faces: Vec<ResolvedFace>,
@@ -356,10 +406,13 @@ pub(crate) struct Loader<'a> {
 }
 
 impl<'a> Loader<'a> {
-    fn new(limits: &'a FontLimits, control: &'a dyn Checkpoint) -> Self {
+    fn new(builder: &'a CatalogBuilder, control: &'a dyn Checkpoint) -> Self {
         Self {
-            limits,
+            limits: &builder.limits,
             control,
+            primary_names: builder.primary_names,
+            skip_explicit_cmap_preflight: builder.skip_explicit_cmap_preflight,
+            retain_memory_sources: builder.retain_memory_sources,
             stats: CatalogStats::default(),
             descriptors: HashSet::new(),
             blobs: HashMap::new(),
@@ -439,37 +492,39 @@ impl<'a> Loader<'a> {
             self.faces.len().saturating_add(count as usize),
             self.limits.max_faces,
         )?;
+        let input_number = self.stats.input_files;
         let invalid = |message| Error::InvalidFont {
-            path: provenance.path().map(std::path::Path::to_owned),
+            path: Some(provenance.path().map_or_else(
+                || format!("<memory-font-{input_number}>").into(),
+                std::path::Path::to_owned,
+            )),
             message,
         };
         if bytes.starts_with(b"wOFF") || bytes.starts_with(b"wOF2") {
             return Err(invalid(
-                "WOFF/WOFF2 is unsupported. Supply the OpenType TTF or OTF font.".into(),
+                "WOFF/WOFF2 web font detected. Supply a TTF or OTF version of the same font for native rendering.".into(),
             ));
         }
         let initial_count = self.faces.len();
-        let retain_file = matches!(provenance, FaceProvenance::File(_));
+        let retain_source =
+            self.retain_memory_sources || matches!(provenance, FaceProvenance::File(_));
         let data = FontData::new(bytes, hash);
         let mut usable = false;
         for index in 0..count {
             self.control.check(Stage::Admission)?;
             let parsed = ttf_parser::Face::parse(data.as_bytes(), index)
-                .map_err(|error| invalid(format!("invalid OpenType face {index}: {error}")))?;
-            checked_cmap_bytes(
-                cmap_table(&parsed),
-                self.control,
-                Stage::Admission,
-                0,
-                self.limits,
-            )?;
-            let Some(metadata) = FaceMetadata::parse(
-                &parsed,
-                self.stats.metadata_bytes,
-                self.limits.max_metadata_bytes,
-                self.control,
-                Stage::Admission,
-            )?
+                .map_err(|error| invalid(format!("invalid OpenType face {index}: {error:?}")))?;
+            if !self.skip_explicit_cmap_preflight {
+                checked_cmap_bytes(
+                    cmap_table(&parsed),
+                    self.control,
+                    Stage::Admission,
+                    0,
+                    self.limits,
+                )?;
+            }
+            let Some(metadata) =
+                self.metadata(parsed.raw_face(), Some(&parsed), Stage::Admission)?
             else {
                 continue;
             };
@@ -487,14 +542,31 @@ impl<'a> Loader<'a> {
             }
         }
         if !usable {
-            return Err(invalid("font contains no usable OpenType faces".into()));
+            return Err(invalid("no usable OpenType font faces".into()));
         }
         self.stats.initial_faces = self.faces.len();
-        if retain_file || self.faces.len() != initial_count {
+        if retain_source || self.faces.len() != initial_count {
             self.stats.initial_resident_bytes += data.as_bytes().len();
             self.blobs.insert(hash, data.clone());
         }
         Ok(data)
+    }
+
+    pub(crate) fn metadata(
+        &self,
+        raw: &ttf_parser::RawFace<'_>,
+        face: Option<&ttf_parser::Face<'_>>,
+        stage: Stage,
+    ) -> Result<Option<FaceMetadata>, Error> {
+        let used = self.stats.metadata_bytes;
+        let limit = self.limits.max_metadata_bytes;
+        if self.primary_names {
+            FaceMetadata::parse_primary(raw, face, used, limit, self.control, stage)
+        } else if let Some(face) = face {
+            FaceMetadata::parse(face, used, limit, self.control, stage)
+        } else {
+            Ok(None)
+        }
     }
 }
 

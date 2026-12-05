@@ -5,8 +5,105 @@ use crate::control::{Checkpoint, Stage};
 use crate::error::Error;
 use crate::face::{FamilyNameKind, LocalizedFamilyName};
 use ttf_parser::name_id;
+use ttf_parser::{Language, PlatformId, name::Name};
 
 mod language_tags;
+
+fn mac_roman_name(name: &Name<'_>) -> bool {
+    name.platform_id == PlatformId::Macintosh && name.encoding_id == 0
+}
+
+/// Reads the primary family group and the first supported PostScript record.
+pub(crate) type PrimaryNames<'a> = (Vec<(Name<'a>, String)>, String);
+
+pub(crate) fn primary<'a>(
+    raw: &ttf_parser::RawFace<'a>,
+    control: &dyn Checkpoint,
+    stage: Stage,
+) -> Result<Option<PrimaryNames<'a>>, Error> {
+    let Some(table) = raw
+        .table(ttf_parser::Tag::from_bytes(b"name"))
+        .and_then(ttf_parser::name::Table::parse)
+    else {
+        return Ok(None);
+    };
+    let mut families = Vec::new();
+    for id in [name_id::TYPOGRAPHIC_FAMILY, name_id::FAMILY] {
+        let mut roman = None;
+        for (index, name) in table.names.into_iter().enumerate() {
+            if index % 64 == 0 {
+                control.check(stage)?;
+            }
+            if name.name_id != id {
+                continue;
+            }
+            if let Some(value) = name.to_string() {
+                families.push((name, value));
+            } else if roman.is_none() && mac_roman_name(&name) {
+                roman = Some(name);
+            }
+        }
+        let english = families
+            .iter()
+            .position(|(name, _)| name.language() == Language::English_UnitedStates);
+        if let Some(index) = english {
+            families.swap(0, index);
+        } else if let Some(name) = roman {
+            families.push((name, primary_mac_roman(name.name)));
+            if name.language() == Language::English_UnitedStates {
+                let last = families.len() - 1;
+                families.swap(0, last);
+            }
+        }
+        if !families.is_empty() {
+            break;
+        }
+    }
+    if families.is_empty() {
+        return Ok(None);
+    }
+    for (index, name) in table.names.into_iter().enumerate() {
+        if index % 64 == 0 {
+            control.check(stage)?;
+        }
+        if name.name_id == name_id::POST_SCRIPT_NAME {
+            if name.is_unicode() {
+                return Ok(name.to_string().map(|value| (families, value)));
+            }
+            if mac_roman_name(&name) {
+                return Ok(Some((families, primary_mac_roman(name.name))));
+            }
+        }
+    }
+    Ok(None)
+}
+
+pub(crate) fn primary_family(record: Name<'_>, name: String) -> LocalizedFamilyName {
+    let platform = match record.platform_id {
+        PlatformId::Macintosh => 1,
+        PlatformId::Windows => 3,
+        _ => 0,
+    };
+    LocalizedFamilyName {
+        name,
+        language: language_tags::legacy_tag(platform, record.language_id).map(str::to_owned),
+        kind: if record.name_id == name_id::TYPOGRAPHIC_FAMILY {
+            FamilyNameKind::Typographic
+        } else {
+            FamilyNameKind::Legacy
+        },
+    }
+}
+
+fn primary_mac_roman(data: &[u8]) -> String {
+    data.iter()
+        .map(|&byte| match byte {
+            0x11..=0x14 => ['⌘', '⇧', '⌥', '⌃'][usize::from(byte) - 0x11],
+            byte if byte.is_ascii() => char::from(byte),
+            byte => MAC_ROMAN[usize::from(byte) - 128],
+        })
+        .collect()
+}
 
 pub(crate) fn read(
     table: &[u8],

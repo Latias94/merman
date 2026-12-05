@@ -19,6 +19,8 @@ artifact-profile-required = true
 default = []
 bundled-fonts = ["native-fonts"]
 native-fonts = [
+    "dep:fonttide",
+    "fonttide/fs",
     "dep:merman-model",
     "dep:merman-render",
     "dep:rustybuzz",
@@ -28,21 +30,11 @@ native-fonts = [
     "dep:unicase",
     "dep:usvg",
 ]
-system-fonts = ["dep:usvg", "usvg/system-fonts"]
+system-fonts = ["dep:usvg", "usvg/system-fonts", "fonttide?/system-scan"]
 experimental-system-font-query = [
     "native-fonts",
     "system-fonts",
-    "dep:harfrust",
-    "dep:libloading",
-    "dep:objc2-core-foundation",
-    "dep:objc2-core-text",
-    "dep:read-fonts",
-    "dep:unicode-bidi-mirroring",
-    "dep:unicode-general-category",
-    "dep:unicode-normalization",
-    "dep:windows",
-    "dep:windows-core",
-    "dep:write-fonts",
+    "fonttide/platform-query",
 ]
 resource-metadata = ["dep:merman-model"]
 png = [
@@ -106,7 +98,7 @@ outlined-svg = [
 [dependencies]
 cssparser = { workspace = true, optional = true }
 data-url = { workspace = true, optional = true }
-harfrust = { version = "0.15.0", optional = true }
+fonttide = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
 krilla = { workspace = true, optional = true }
 krilla-svg = { workspace = true, optional = true }
@@ -114,7 +106,6 @@ merman-model = { workspace = true, optional = true }
 merman-render = { workspace = true, optional = true }
 png = { workspace = true, optional = true }
 quick-xml = { workspace = true, optional = true }
-read-fonts = { version = "0.46.0", default-features = false, optional = true }
 resvg = { workspace = true, optional = true, features = ["raster-images"] }
 rustybuzz = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
@@ -123,23 +114,7 @@ thiserror = { workspace = true, optional = true }
 tiny-skia = { workspace = true, optional = true }
 ttf-parser = { workspace = true, optional = true }
 unicase = { workspace = true, optional = true }
-unicode-bidi-mirroring = { version = "0.4.0", optional = true }
-unicode-general-category = { workspace = true, optional = true }
-unicode-normalization = { workspace = true, optional = true }
 usvg = { workspace = true, optional = true, features = ["text", "svgz"] }
-
-[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
-# System font queries can load Fontconfig when selected. Keep it out of the CLI's load-time ABI.
-libloading = { version = "0.8.9", optional = true }
-
-[target.'cfg(windows)'.dependencies]
-windows = { version = "0.62.2", optional = true, features = ["Win32_Graphics_DirectWrite"] }
-windows-core = { version = "0.62.2", optional = true }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-objc2-core-foundation = { version = "0.3.2", optional = true, default-features = false, features = ["CFBase", "CFArray", "CFString", "CFCharacterSet", "CFData", "CFURL"] }
-objc2-core-text = { version = "0.3.2", optional = true, default-features = false, features = ["CTFont", "CTFontCollection", "CTFontDescriptor", "CTFontTraits"] }
-write-fonts = { version = "0.48.1", optional = true, default-features = false }
 
 [dev-dependencies]
 base64.workspace = true

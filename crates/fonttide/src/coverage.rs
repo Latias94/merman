@@ -30,7 +30,8 @@ pub enum FontClassification {
 }
 
 impl FontClassification {
-    pub(crate) fn allows_implicit_text(self) -> bool {
+    /// Whether this classification is suitable for implicit text selection.
+    pub fn allows_implicit_text(self) -> bool {
         !matches!(
             self,
             Self::SymbolEncoding | Self::Symbolic | Self::LastResort
@@ -60,7 +61,8 @@ pub fn may_shape_cluster(face: &ResolvedFace, request: &crate::query::ClusterQue
         .is_some_and(|face| cluster::may_shape(face, request.glyph_fallback()))
 }
 
-pub(crate) fn covers_character(face: &ttf_parser::Face<'_>, character: char) -> bool {
+/// Checks whether an already parsed face maps a scalar to a valid Unicode glyph.
+pub fn covers_character(face: &ttf_parser::Face<'_>, character: char) -> bool {
     face.tables()
         .cmap
         .is_some_and(|cmap| cmap_covers_character(cmap, face.number_of_glyphs(), character))
@@ -79,7 +81,8 @@ pub(crate) fn cmap_covers_character(
     })
 }
 
-pub(crate) fn classify(face: &ttf_parser::Face<'_>) -> FontClassification {
+/// Classifies an already parsed face for implicit text selection.
+pub fn classify(face: &ttf_parser::Face<'_>) -> FontClassification {
     let table = |tag| face.raw_face().table(ttf_parser::Tag::from_bytes(tag));
     let class = classify_tables(table(b"head"), table(b"OS/2"), face.tables().cmap);
     if class.allows_implicit_text() && !face.is_monospaced() && has_fixed_latin_advances(face) {

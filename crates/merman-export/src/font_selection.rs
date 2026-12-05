@@ -3,6 +3,27 @@
 use std::collections::BTreeMap;
 use usvg::fontdb::{Database, FaceInfo, Family, ID, Query, Stretch, Style, Weight};
 
+#[cfg(feature = "native-fonts")]
+use fonttide::{FontClassification as FaceClass, coverage::covers_character};
+
+#[cfg(all(
+    feature = "native-fonts",
+    test,
+    any(
+        feature = "png",
+        feature = "jpeg",
+        feature = "pdf",
+        feature = "outlined-svg"
+    )
+))]
+fn classify(bytes: &[u8], index: u32) -> FaceClass {
+    ttf_parser::Face::parse(bytes, index)
+        .as_ref()
+        .map(fonttide::coverage::classify)
+        .unwrap_or_default()
+}
+
+#[cfg(not(feature = "native-fonts"))]
 #[derive(Clone, Copy, Default)]
 enum FaceClass {
     LastResort,
@@ -15,6 +36,7 @@ enum FaceClass {
     Unclassified,
 }
 
+#[cfg(not(feature = "native-fonts"))]
 impl FaceClass {
     fn allows_implicit_text(self) -> bool {
         !matches!(
@@ -48,11 +70,28 @@ impl FontSelectionPolicy {
     }
 
     /// Capture classification before bounded discovery releases the source bytes.
+    #[cfg(any(
+        not(feature = "native-fonts"),
+        all(
+            test,
+            any(
+                feature = "png",
+                feature = "jpeg",
+                feature = "pdf",
+                feature = "outlined-svg"
+            )
+        )
+    ))]
     pub(crate) fn admit(&mut self, id: ID, database: &Database, source_id: ID) {
         let class = database
             .with_face_data(source_id, classify)
             .unwrap_or_default();
         self.classes.insert(id, class);
+    }
+
+    #[cfg(feature = "native-fonts")]
+    pub(crate) fn admit_resolved(&mut self, id: ID, face: &fonttide::ResolvedFace) {
+        self.classes.insert(id, face.metadata().classification);
     }
 
     pub(crate) fn allows_implicit(&self, id: ID) -> bool {
@@ -236,12 +275,14 @@ pub(crate) fn fallback_style_matches(base: &FaceInfo, face: &FaceInfo) -> bool {
     base.style == face.style || base.weight == face.weight || base.stretch == face.stretch
 }
 
+#[cfg(not(feature = "native-fonts"))]
 pub(crate) fn covers_character(face: &ttf_parser::Face<'_>, character: char) -> bool {
     face.tables()
         .cmap
         .is_some_and(|cmap| cmap_covers_character(cmap, face.number_of_glyphs(), character))
 }
 
+#[cfg(not(feature = "native-fonts"))]
 pub(crate) fn cmap_covers_character(
     cmap: ttf_parser::cmap::Table<'_>,
     num_glyphs: u16,
@@ -255,198 +296,6 @@ pub(crate) fn cmap_covers_character(
     })
 }
 
-/// The same SFNT cmap subtable selection used by HarfRust.
-#[cfg(all(
-    feature = "experimental-system-font-query",
-    not(target_family = "wasm")
-))]
-pub(crate) struct PlatformCmap<'a> {
-    cmap: read_fonts::tables::cmap::Cmap<'a>,
-    nominal: Option<(
-        read_fonts::tables::cmap::EncodingRecord,
-        read_fonts::tables::cmap::CmapSubtable<'a>,
-    )>,
-    glyph_count: u32,
-    legacy_symbol: Option<harfrust::Font>,
-}
-
-#[cfg(all(
-    feature = "experimental-system-font-query",
-    not(target_family = "wasm")
-))]
-impl<'a> PlatformCmap<'a> {
-    pub(crate) fn parse(data: &'a [u8], glyph_count: u16) -> Option<Self> {
-        Self::parse_with_os2(data, None, glyph_count)
-    }
-
-    pub(crate) fn parse_with_os2(
-        data: &'a [u8],
-        os2: Option<&[u8]>,
-        glyph_count: u16,
-    ) -> Option<Self> {
-        use read_fonts::{FontData, FontRead, tables::cmap::Cmap};
-
-        let cmap = Cmap::read(FontData::new(data)).ok()?;
-        let nominal = cmap
-            .best_subtable()
-            .map(|(_, record, table)| (record, table));
-        let legacy_symbol = os2
-            .filter(|os2| Self::is_legacy_arabic_os2(os2))
-            .filter(|_| {
-                nominal
-                    .as_ref()
-                    .is_some_and(|(record, _)| record.is_symbol())
-            })
-            .and_then(|os2| Self::legacy_symbol_font(data, os2));
-        Some(Self {
-            cmap,
-            nominal,
-            glyph_count: u32::from(glyph_count),
-            legacy_symbol,
-        })
-    }
-
-    fn is_legacy_arabic_os2(os2: &[u8]) -> bool {
-        Self::legacy_arabic_page(os2).is_some()
-    }
-
-    fn legacy_symbol_font(cmap: &[u8], os2: &[u8]) -> Option<harfrust::Font> {
-        use harfrust::font::{Blob, TableFunction};
-
-        // The shaper's legacy maps are selected by OS/2 and are not part of cmap.
-        let cmap = Blob::from(cmap.to_vec());
-        let os2 = Blob::from(os2.to_vec());
-        let tables = TableFunction::new(std::sync::Arc::new(move |tag| match &tag.to_be_bytes() {
-            b"cmap" => Some(cmap.clone()),
-            b"OS/2" => Some(os2.clone()),
-            _ => None,
-        }));
-        harfrust::Font::new(tables, 0)
-    }
-
-    pub(crate) fn legacy_arabic_page(os2: &[u8]) -> Option<usize> {
-        // OS/2 version 0 stores the legacy symbol encoding in fsSelection.
-        if !os2.starts_with(&[0, 0]) {
-            return None;
-        }
-        match os2.get(62) {
-            Some(0xb2) => Some(0),
-            Some(0xb3) => Some(1),
-            _ => None,
-        }
-    }
-
-    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    pub(crate) fn legacy_arabic_alias(ch: char, page: usize) -> Option<char> {
-        use std::sync::OnceLock;
-
-        static FONTS: [OnceLock<Option<harfrust::Font>>; 2] = [const { OnceLock::new() }; 2];
-        if !Self::may_use_arabic_symbol_page(ch) {
-            return None;
-        }
-        let font = FONTS
-            .get(page)?
-            .get_or_init(|| {
-                // Fontconfig advertises the legacy PUA character. An identity
-                // symbol cmap lets HarfRust return that character as a glyph ID,
-                // using the same OS/2-dependent mapping as the production shaper.
-                const CMAP: [u8; 40] = [
-                    0, 0, 0, 1, 0, 3, 0, 0, 0, 0, 0, 12, // Microsoft Symbol
-                    0, 12, 0, 0, 0, 0, 0, 28, 0, 0, 0, 0, 0, 0, 0, 1, // format 12
-                    0, 0, 0xe0, 0, 0, 0, 0xf8, 0xff, 0, 0, 0xe0, 0, // PUA identity
-                ];
-                let mut os2 = [0; 78];
-                os2[62] = 0xb2 + page as u8;
-                Self::legacy_symbol_font(&CMAP, &os2)
-            })
-            .as_ref()?;
-        let glyph = harfrust::ShaperFont::new(font).default_nominal_glyph(u32::from(ch))?;
-        char::from_u32(glyph.to_u32()).filter(|ch| ('\u{e000}'..='\u{f8ff}').contains(ch))
-    }
-
-    pub(crate) fn is_symbol(&self) -> bool {
-        self.nominal
-            .as_ref()
-            .is_some_and(|(record, _)| record.is_symbol())
-    }
-
-    pub(crate) fn may_use_arabic_symbol_page(ch: char) -> bool {
-        matches!(ch, '\u{600}'..='\u{8ff}' | '\u{fb50}'..='\u{fdff}' | '\u{fe70}'..='\u{fefc}')
-    }
-
-    pub(crate) fn maps(&self, ch: char) -> bool {
-        self.nominal_glyph(ch)
-            .is_some_and(|glyph| self.valid_glyph(glyph))
-    }
-
-    fn nominal_glyph(&self, ch: char) -> Option<read_fonts::types::GlyphId> {
-        let (record, table) = self.nominal.as_ref()?;
-        let codepoint = if record.is_mac_roman() && !ch.is_ascii() {
-            u32::from(read_fonts::tables::name::MacRomanMapping.encode(ch)?)
-        } else {
-            u32::from(ch)
-        };
-        let map = |codepoint| {
-            table
-                .map_codepoint(codepoint)
-                .filter(|glyph| glyph.to_u32() != 0)
-        };
-        map(codepoint)
-            .or_else(|| {
-                if record.is_symbol() && codepoint <= 0xff {
-                    map(0xf000 + codepoint)
-                } else {
-                    None
-                }
-            })
-            .or_else(|| {
-                self.legacy_symbol.as_ref().and_then(|font| {
-                    harfrust::ShaperFont::new(font).default_nominal_glyph(codepoint)
-                })
-            })
-    }
-
-    fn directional_base(&self, ch: char, rtl: bool) -> char {
-        // HarfRust mirrors before looking up variations, provided the mirror
-        // has a nominal glyph in the preferred subtable.
-        if rtl
-            && let Some(mirror) = unicode_bidi_mirroring::get_mirrored(ch)
-            && self.nominal_glyph(mirror).is_some()
-        {
-            return mirror;
-        }
-        ch
-    }
-
-    pub(crate) fn maps_directional(&self, ch: char, rtl: bool) -> bool {
-        self.maps(self.directional_base(ch, rtl))
-    }
-
-    pub(crate) fn maps_variation(
-        &self,
-        rtl: bool,
-        allow_default: bool,
-    ) -> impl Fn((char, char)) -> bool + '_ {
-        use read_fonts::tables::cmap::MapVariant;
-
-        let table = self.cmap.uvs_subtable().map(|(_, subtable)| subtable);
-        move |(base, selector)| {
-            table.as_ref().is_some_and(|table| {
-                let base = self.directional_base(base, rtl);
-                match table.map_variant(base, selector) {
-                    Some(MapVariant::Variant(glyph)) => self.valid_glyph(glyph),
-                    Some(MapVariant::UseDefault) => allow_default && self.maps(base),
-                    None => false,
-                }
-            })
-        }
-    }
-
-    fn valid_glyph(&self, glyph: read_fonts::types::GlyphId) -> bool {
-        (1..self.glyph_count).contains(&glyph.to_u32())
-    }
-}
-
 #[cfg(test)]
 #[test]
 fn cmap_notdef_is_not_fallback_coverage() {
@@ -458,6 +307,7 @@ fn cmap_notdef_is_not_fallback_coverage() {
     assert!(covers_character(&face, 'A'));
 }
 
+#[cfg(not(feature = "native-fonts"))]
 fn classify(bytes: &[u8], index: u32) -> FaceClass {
     let Ok(face) = ttf_parser::Face::parse(bytes, index) else {
         return FaceClass::Unclassified;
@@ -470,6 +320,7 @@ fn classify(bytes: &[u8], index: u32) -> FaceClass {
     }
 }
 
+#[cfg(not(feature = "native-fonts"))]
 fn has_fixed_latin_advances(face: &ttf_parser::Face<'_>) -> bool {
     let mut expected = None;
     for character in b' '..=b'~' {
@@ -489,11 +340,13 @@ fn has_fixed_latin_advances(face: &ttf_parser::Face<'_>) -> bool {
     true
 }
 
+#[cfg(not(feature = "native-fonts"))]
 fn classify_family(face: &ttf_parser::Face<'_>) -> FaceClass {
     let table = |tag| face.raw_face().table(ttf_parser::Tag::from_bytes(tag));
     classify_tables(table(b"head"), table(b"OS/2"), face.tables().cmap)
 }
 
+#[cfg(not(feature = "native-fonts"))]
 fn classify_tables(
     head: Option<&[u8]>,
     os2: Option<&[u8]>,
@@ -534,128 +387,9 @@ fn classify_tables(
     }
 }
 
+#[cfg(not(feature = "native-fonts"))]
 pub(crate) fn is_last_resort_head(head: &[u8]) -> bool {
     head.get(16).is_some_and(|flags| flags & 0x40 != 0)
-}
-
-/// Eligibility for an implicit platform match, before acquiring its outlines.
-#[cfg(all(
-    feature = "experimental-system-font-query",
-    not(target_family = "wasm")
-))]
-pub(crate) fn allows_font_tables(
-    head: &[u8],
-    os2: Option<&[u8]>,
-    cmap_data: &[u8],
-    maxp: &[u8],
-    fallback: Option<(&str, bool)>,
-) -> bool {
-    use ttf_parser::{cmap, maxp};
-    use unicode_general_category::{GeneralCategory, get_general_category};
-
-    let Some(cmap) = cmap::Table::parse(cmap_data) else {
-        return false;
-    };
-    if is_last_resort_head(head) {
-        return false;
-    }
-    if os2.is_some_and(PlatformCmap::is_legacy_arabic_os2)
-        && fallback.is_some_and(|(text, rtl)| {
-            let Some(glyphs) = maxp::Table::parse(maxp) else {
-                return false;
-            };
-            PlatformCmap::parse_with_os2(cmap_data, os2, glyphs.number_of_glyphs.get()).is_some_and(
-                |cmap| {
-                    cmap.is_symbol()
-                        && text.chars().any(|ch| {
-                            PlatformCmap::may_use_arabic_symbol_page(ch)
-                                && cmap.maps_directional(ch, rtl)
-                        })
-                },
-            )
-        })
-    {
-        return true;
-    }
-    if !cmap
-        .subtables
-        .into_iter()
-        .any(|subtable| subtable.is_unicode())
-    {
-        return false;
-    }
-    match classify_tables(Some(head), os2, Some(cmap)) {
-        FaceClass::LastResort | FaceClass::SymbolEncoding => false,
-        FaceClass::Symbolic => fallback.is_some_and(|(text, rtl)| {
-            let Some(maxp) = maxp::Table::parse(maxp) else {
-                return false;
-            };
-            let Some(cmap) = PlatformCmap::parse(cmap_data, maxp.number_of_glyphs.get()) else {
-                return false;
-            };
-            let maps_variant = cmap.maps_variation(rtl, false);
-            let mut symbol = false;
-            let keycap = text.ends_with('\u{20e3}');
-            let mut chars = text.chars().peekable();
-            while let Some(ch) = chars.next() {
-                match get_general_category(ch) {
-                    GeneralCategory::MathSymbol
-                    | GeneralCategory::CurrencySymbol
-                    | GeneralCategory::ModifierSymbol
-                    | GeneralCategory::OtherSymbol => {}
-                    _ if keycap && matches!(ch, '0'..='9' | '#' | '*') => {}
-                    GeneralCategory::NonspacingMark
-                    | GeneralCategory::SpacingMark
-                    | GeneralCategory::EnclosingMark
-                    | GeneralCategory::Format => continue,
-                    _ => return false,
-                }
-                symbol |= cmap.maps(cmap.directional_base(ch, rtl))
-                    || chars
-                        .peek()
-                        .is_some_and(|&selector| maps_variant((ch, selector)));
-            }
-            symbol
-        }),
-        _ => true,
-    }
-}
-
-#[cfg(all(
-    test,
-    feature = "experimental-system-font-query",
-    not(target_family = "wasm")
-))]
-#[test]
-fn pictorial_face_is_eligible_for_its_unicode_dingbat_only() {
-    use ttf_parser::{RawFace, Tag};
-
-    let bytes = include_bytes!("../tests/fonts/MermanProbeFull.ttf");
-    let face = RawFace::parse(bytes, 0).unwrap();
-    let table = |tag| face.table(Tag::from_bytes(tag)).unwrap();
-    let mut os2 = table(b"OS/2").to_vec();
-    os2[30] = 12;
-    let mut head = table(b"head").to_vec();
-    let cmap = table(b"cmap");
-    let maxp = table(b"maxp");
-    for text in [None, Some(("f", false)), Some(("∑", false))] {
-        assert!(!allows_font_tables(&head, Some(&os2), cmap, maxp, text));
-    }
-    assert!(allows_font_tables(
-        &head,
-        Some(&os2),
-        cmap,
-        maxp,
-        Some(("✓", false))
-    ));
-    head[16] |= 0x40;
-    assert!(!allows_font_tables(
-        &head,
-        Some(&os2),
-        cmap,
-        maxp,
-        Some(("✓", false))
-    ));
 }
 
 pub(crate) fn query_named_font_family_case_insensitively(

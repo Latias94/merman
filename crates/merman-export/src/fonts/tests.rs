@@ -1,6 +1,7 @@
 use super::*;
 use merman_render::environment::TextMeasurementPhase;
 use merman_render::text::{TextStyle, WrapMode};
+use std::path::Path;
 
 #[test]
 fn acquisition_requires_an_explicit_nonempty_font_set() {
@@ -236,12 +237,6 @@ fn acquisition_replays_cancellation_before_io() {
 }
 
 #[test]
-fn directory_filter_is_case_insensitive_and_excludes_web_fonts() {
-    assert!(is_font_path(Path::new("font.TTC")));
-    assert!(!is_font_path(Path::new("font.woff2")));
-}
-
-#[test]
 fn measurement_budget_failure_is_sticky_at_the_fallible_boundary() {
     let limits = NativeFontLimits {
         max_label_bytes: 1,
@@ -250,10 +245,9 @@ fn measurement_budget_failure_is_sticky_at_the_fallible_boundary() {
     let context = NativeFontContext(Arc::new(FontContextInner {
         database: Arc::new(usvg::fontdb::Database::new()),
         selection: Arc::new(FontSelectionPolicy::default()),
+        registry: FontRegistry::new(Catalog::builder().build(&fonttide::NoopCheckpoint).unwrap()),
         #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-        discovery: None,
-        #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
-        sources: registry::FontSourceRegistry::new(BTreeMap::new(), BTreeMap::new(), 0, 0),
+        system_selection: None,
         default_family: "sans-serif".to_owned(),
         language: None,
         identity: "test".to_owned(),

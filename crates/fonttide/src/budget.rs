@@ -92,7 +92,14 @@ pub enum ResourceKind {
 
 impl fmt::Display for ResourceKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
+        f.write_str(self.as_str())
+    }
+}
+
+impl ResourceKind {
+    /// Stable identifier for this resource in diagnostics.
+    pub const fn as_str(self) -> &'static str {
+        match self {
             Self::Files => "files",
             Self::FontBytes => "font-bytes",
             Self::FontFaces => "font-faces",
@@ -115,7 +122,7 @@ impl fmt::Display for ResourceKind {
             Self::QueryBytes => "font-query-bytes",
             Self::SelectionEntries => "font-selections",
             Self::SelectionBytes => "font-selection-bytes",
-        })
+        }
     }
 }
 

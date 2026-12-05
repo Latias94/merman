@@ -146,23 +146,27 @@ impl Scan<'_, '_> {
         )?;
         for index in 0..count {
             self.control.check(Stage::Discovery)?;
-            let Ok(parsed) = ttf_parser::Face::parse(&self.buffer, index) else {
+            let parsed = ttf_parser::Face::parse(&self.buffer, index).ok();
+            let raw;
+            let raw = if let Some(face) = &parsed {
+                face.raw_face()
+            } else if let Ok(tables) = ttf_parser::RawFace::parse(&self.buffer, index) {
+                raw = tables;
+                &raw
+            } else {
                 continue;
             };
-            let Some(metadata) = FaceMetadata::parse(
-                &parsed,
-                stats.metadata_bytes,
-                limits.max_metadata_bytes,
-                self.control,
-                Stage::Discovery,
-            )?
+            let Some(metadata) = self
+                .loader
+                .metadata(raw, parsed.as_ref(), Stage::Discovery)?
             else {
                 continue;
             };
             if !self.loader.descriptors.insert(Descriptor::of(&metadata)) {
                 continue;
             }
-            let cmap = cmap_table(&parsed);
+            let cmap = parsed.as_ref().map(cmap_table).unwrap_or_default();
+            let stats = &mut self.loader.stats;
             stats.system_cmap_bytes = checked_cmap_bytes(
                 cmap,
                 self.control,
@@ -179,10 +183,11 @@ impl Scan<'_, '_> {
                 },
                 metadata: Arc::new(metadata),
                 cmap: cmap.to_vec(),
-                glyph_count: parsed.number_of_glyphs(),
+                glyph_count: parsed
+                    .as_ref()
+                    .map_or(0, ttf_parser::Face::number_of_glyphs),
                 #[cfg(feature = "cluster-fallback")]
-                os2: parsed
-                    .raw_face()
+                os2: raw
                     .table(ttf_parser::Tag::from_bytes(b"OS/2"))
                     .and_then(|table| table.first_chunk::<78>())
                     .copied(),

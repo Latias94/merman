@@ -188,14 +188,53 @@ impl FaceMetadata {
             monospaced: face.is_monospaced(),
             classification: coverage::classify(face),
         };
+        metadata.check_size(metadata_bytes, limit)?;
+        Ok(Some(metadata))
+    }
+
+    pub(crate) fn parse_primary(
+        raw: &ttf_parser::RawFace<'_>,
+        parsed: Option<&ttf_parser::Face<'_>>,
+        metadata_bytes: usize,
+        limit: usize,
+        control: &dyn Checkpoint,
+        stage: Stage,
+    ) -> Result<Option<Self>, Error> {
+        let Some((names, post_script_name)) = crate::names::primary(raw, control, stage)? else {
+            return Ok(None);
+        };
+        let os2 = raw.table(ttf_parser::Tag::from_bytes(b"OS/2"));
+        let os2 = os2.and_then(ttf_parser::os2::Table::parse);
+        let post = raw.table(ttf_parser::Tag::from_bytes(b"post"));
+        let mut style = os2.map_or(FontStyle::Normal, |table| table.style().into());
+        if style == FontStyle::Normal && post.is_some_and(|data| data.get(4..8) != Some(&[0; 4])) {
+            style = FontStyle::Italic;
+        }
+        let metadata = Self {
+            families: names
+                .into_iter()
+                .map(|(record, name)| crate::names::primary_family(record, name))
+                .collect(),
+            post_script_name: Some(post_script_name),
+            weight: os2.map_or(FontWeight::NORMAL, |table| {
+                FontWeight(table.weight().to_number())
+            }),
+            stretch: os2.map_or(FontStretch::Normal, |table| table.width().into()),
+            style,
+            monospaced: post.is_some_and(|data| data.get(12..16) != Some(&[0; 4])),
+            classification: parsed.map(coverage::classify).unwrap_or_default(),
+        };
+        metadata.check_size(metadata_bytes, limit)?;
+        Ok(Some(metadata))
+    }
+
+    fn check_size(&self, used: usize, limit: usize) -> Result<(), Error> {
         check_limit(
             ResourceKind::MetadataBytes,
-            metadata_bytes
-                .saturating_add(size_of::<Self>())
-                .saturating_add(metadata.heap_bytes()),
+            used.saturating_add(size_of::<Self>())
+                .saturating_add(self.heap_bytes()),
             limit,
-        )?;
-        Ok(Some(metadata))
+        )
     }
 }
 

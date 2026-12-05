@@ -245,13 +245,20 @@ impl State {
         face: &ttf_parser::Face<'_>,
         control: &dyn Checkpoint,
     ) -> Result<Arc<FaceMetadata>, Error> {
-        FaceMetadata::parse(
-            face,
-            self.stats.snapshot_metadata_bytes,
-            catalog.limits().max_metadata_bytes,
-            control,
-            Stage::Load,
-        )?
+        let used = self.stats.snapshot_metadata_bytes;
+        let limit = catalog.limits().max_metadata_bytes;
+        if catalog.0.primary_names {
+            FaceMetadata::parse_primary(
+                face.raw_face(),
+                Some(face),
+                used,
+                limit,
+                control,
+                Stage::Load,
+            )
+        } else {
+            FaceMetadata::parse(face, used, limit, control, Stage::Load)
+        }?
         .map(Arc::new)
         .ok_or_else(|| source_changed(path, "selected face has no usable family name"))
     }

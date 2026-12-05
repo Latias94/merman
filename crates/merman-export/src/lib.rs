@@ -41,12 +41,6 @@ mod font_selection;
     )
 ))]
 mod font_source;
-#[cfg(all(
-    feature = "experimental-system-font-query",
-    not(target_family = "wasm")
-))]
-use font_selection::{query_font_family, query_named_font_family_case_insensitively};
-
 #[cfg(feature = "native-fonts")]
 pub mod fonts;
 #[cfg(feature = "native-fonts")]
