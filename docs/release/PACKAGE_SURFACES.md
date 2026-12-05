@@ -27,9 +27,9 @@ and CLI uses contract `9`. Build wrappers and runtime artifacts from the same re
 [Theme v2 guide](../rendering/custom-diagram-themes.md)
 
 Independently versioned Cargo prerequisites include `roughr-merman 0.12.7`,
-`tree-sitter-mermaid 0.3.6`, and `fonttide 0.1.0` for `merman-export 0.12.1`. The Typst wrapper
-`@preview/merman` follows its own release track. See the [dependency policy](../DEPENDENCY_POLICY.md)
-and [Publish Order](PUBLISH_ORDER.md).
+`tree-sitter-mermaid 0.3.6`, `merman-usvg 0.50.3`, and `fonttide 0.1.0` for `merman-export 0.12.1`.
+The Typst wrapper `@preview/merman` follows its own release track. See the
+[dependency policy](../DEPENDENCY_POLICY.md) and [Publish Order](PUBLISH_ORDER.md).
 
 ## Choose A Surface
 

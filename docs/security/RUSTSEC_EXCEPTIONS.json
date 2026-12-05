@@ -10,26 +10,26 @@
       "reason": "Native font admission, Merman Krilla, and RaTeX still resolve ttf-parser 0.25.1. The Merman usvg runtime now uses Skrifa.",
       "dependency_paths": [
         [
-          "merman-export@0.12.0",
+          "merman-export@0.12.1",
           "merman-krilla@0.8.2",
           "rustybuzz@0.20.1",
           "ttf-parser@0.25.1"
         ],
         [
-          "merman-export@0.12.0",
+          "merman-export@0.12.1",
           "ttf-parser@0.25.1"
         ],
         [
-          "merman-render@0.12.0",
-          "merman-render-core@0.12.0",
+          "merman-render@0.12.1",
+          "merman-render-core@0.12.1",
           "ratex-svg@0.1.16",
           "ab_glyph@0.2.32",
           "owned_ttf_parser@0.25.1",
           "ttf-parser@0.25.1"
         ],
         [
-          "merman-render@0.12.0",
-          "merman-render-core@0.12.0",
+          "merman-render@0.12.1",
+          "merman-render-core@0.12.1",
           "ratex-svg@0.1.16",
           "ratex-unicode-font@0.1.16",
           "ttf-parser@0.25.1"
@@ -74,12 +74,12 @@
       "reason": "Native font coverage probes and Merman Krilla still resolve rustybuzz 0.20.1. The Merman usvg runtime now uses HarfRust.",
       "dependency_paths": [
         [
-          "merman-export@0.12.0",
+          "merman-export@0.12.1",
           "merman-krilla@0.8.2",
           "rustybuzz@0.20.1"
         ],
         [
-          "merman-export@0.12.0",
+          "merman-export@0.12.1",
           "rustybuzz@0.20.1"
         ]
       ],

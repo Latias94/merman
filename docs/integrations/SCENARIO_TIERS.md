@@ -21,12 +21,12 @@ Match what your application consumes (rows) against the variety of Mermaid input
 
 | Output target | Controlled simple diagrams (flat Flowchart / Sequence, `<br/>`, basic `style`) | Arbitrary user Markdown (all 34 families, subgraphs, HTML) | Strict Mermaid v12 drop-in (DOM classes, `themeCSS`, legacy layouts) |
 | --- | --- | --- | --- |
-| Native vector UI (GPUI, egui, iced, Winc) | **T2a** — DrawList v1 (34 runtime crates, 4.5 MiB stripped, 0.103 ms warm) | **T2b** (9 native families, 15.9 MiB stripped) or **T2c** (all 34 parsers, same 9 families) | No SVG DOM in DrawList; use **T4** raster or **T6** SVG |
-| Backend, SSG, or Markdown SVG | **T3a** — Lean Compact SVG (34 runtime crates, 4.6 MiB stripped, 0.099 ms warm, -85.6% SVG bytes) | **T3b** — `Renderer::fast()` / `auto` (0.140 ms Compact, auto Parity fallback) | **T6** — Default `Renderer::new()` (25.3 MiB stripped, 0.272 ms warm) |
-| Browser, AI chat, or live editor (WASM) | **T5a** Flowchart (792.7 KiB Brotli, 0.559 ms) + **T5b** Sequence (484.7 KiB Brotli) | `@mermanjs/web/slim` (**T5a** + **T5b**, lazy **T5c** 6.1 MiB Brotli fallback) | **T5c** — Full WASM (6.1 MiB Brotli, 1.873 ms) |
-| PDF, PNG, JPEG, or slides (`merman-export`) | **T4** with `--fast` / `DirectPaint` (2.416 ms PDF, 9.090 ms PNG) | **T4** with `--fast` (`DirectPaint` for 9 families, auto `SealedSvg` fallback) | **T4** with default `Renderer::new()` (`SealedSvg` Parity pipeline) |
-| Terminal, TUI, or agent CLI | **T1a** — Flowchart ASCII/Unicode (5.8 MiB stripped, 0.350 ms warm) | **T1b** — All 34 parsers + ASCII/Unicode (0.418 ms Flowchart, 0.420 ms Sequence) | Not applicable (terminal text output) |
-| Linter, LSP, or CI analysis | **T0** — Parser + diagnostics (76 runtime crates, 6.7 MiB stripped, 0.093 ms warm) | **T0** — Same tier covers all 34 families | **T0** — Same tier covers all 34 families |
+| Native vector UI (GPUI, egui, iced, Winc) | **T2a** — DrawList v1 (34 runtime crates, 4.5 MiB stripped, 0.096 ms warm) | **T2b** (9 native families, 15.9 MiB stripped) or **T2c** (all 34 parsers, same 9 families) | No SVG DOM in DrawList; use **T4** raster or **T6** SVG |
+| Backend, SSG, or Markdown SVG | **T3a** — Lean Compact SVG (34 runtime crates, 4.6 MiB stripped, 0.124 ms warm, -85.6% SVG bytes) | **T3b** — `Renderer::fast()` / `auto` (0.145 ms Compact, auto Parity fallback) | **T6** — Default `Renderer::new()` (25.3 MiB stripped, 0.233 ms warm) |
+| Browser, AI chat, or live editor (WASM) | **T5a** Flowchart (792.1 KiB Brotli, 0.574 ms) + **T5b** Sequence (485.0 KiB Brotli) | `@mermanjs/web/slim` (**T5a** + **T5b**, lazy **T5c** 6.1 MiB Brotli fallback) | **T5c** — Full WASM (6.1 MiB Brotli, 2.269 ms) |
+| PDF, PNG, JPEG, or slides (`merman-export`) | **T4** with `--fast` / `DirectPaint` (2.273 ms PDF, 8.664 ms PNG) | **T4** with `--fast` (`DirectPaint` for 9 families, auto `SealedSvg` fallback) | **T4** with default `Renderer::new()` (`SealedSvg` Parity pipeline) |
+| Terminal, TUI, or agent CLI | **T1a** — Flowchart ASCII/Unicode (5.8 MiB stripped, 0.402 ms warm) | **T1b** — All 34 parsers + ASCII/Unicode (0.419 ms Flowchart, 0.431 ms Sequence) | Not applicable (terminal text output) |
+| Linter, LSP, or CI analysis | **T0** — Parser + diagnostics (76 runtime crates, 6.7 MiB stripped, 0.120 ms warm) | **T0** — Same tier covers all 34 families | **T0** — Same tier covers all 34 families |
 
 ## Feature support by mode
 
@@ -95,7 +95,7 @@ WASM tools · wasm-bindgen 0.2.130 · wasm-opt 133 · gzip 487.40.2 · brotli 1.
 
 | Tier | Raw WASM KiB | Stripped KiB | gzip KiB | Brotli KiB |
 | --- | --- | --- | --- | --- |
-| T0 | — | 6,847.3 | — | — |
+| T0 | — | 6,847.2 | — | — |
 | T1a | — | 5,941.5 | — | — |
 | T1b | — | not_measured | — | — |
 | T2a | — | 4,595.1 | — | — |
@@ -104,10 +104,10 @@ WASM tools · wasm-bindgen 0.2.130 · wasm-opt 133 · gzip 487.40.2 · brotli 1.
 | T3a | — | 4,661.2 | — | — |
 | T3b | — | not_measured | — | — |
 | T4 | — | not_measured | — | — |
-| T5a | 5,017.8 | 2,553.0 | 1,011.5 | 792.7 |
-| T5b | 3,377.2 | 1,548.5 | 613.7 | 484.7 |
-| T5c | 41,548.8 | 22,146.9 | 8,547.6 | 6,212.1 |
-| T6 | — | 25,864.4 | — | — |
+| T5a | 5,017.1 | 2,552.0 | 1,010.9 | 792.1 |
+| T5b | 3,378.9 | 1,548.7 | 613.8 | 485.0 |
+| T5c | 41,536.2 | 22,144.3 | 8,546.1 | 6,210.9 |
+| T6 | — | 25,864.1 | — | — |
 
 ## Representative latency
 
@@ -115,40 +115,40 @@ Milliseconds on the measured host. Cold is the median of 5 fresh processes throu
 
 | Tier | Operation | Fixture | Cold median ms | Warm median ms | Warm p95 ms |
 | --- | --- | --- | --- | --- | --- |
-| T0 | analyze | flowchart-20 | 4.924 | 0.093 | 0.110 |
-| T1a | ascii | flowchart-20 | 5.476 | 0.350 | 0.505 |
-| T1b | ascii | flowchart-20 | 7.913 | 0.418 | 0.521 |
-| T1b | ascii | sequence-50 | 5.650 | 0.420 | 0.539 |
-| T2a | draw-list | flowchart-20 | 6.944 | 0.103 | 0.115 |
-| T2a | draw-list | flowchart-200 | 5.963 | 0.666 | 0.872 |
-| T2b | draw-list | flowchart-20-matched | 6.314 | 0.149 | 0.199 |
-| T2b | draw-list | sequence-50-classic | 5.754 | 0.198 | 0.242 |
-| T2b | draw-list | class | 5.387 | 0.077 | 0.115 |
-| T2b | draw-list | state | 5.506 | 0.059 | 0.067 |
-| T2b | draw-list | er | 6.106 | 0.052 | 0.209 |
-| T2b | draw-list | kanban | 5.883 | 0.040 | 0.047 |
-| T2b | draw-list | packet | 5.867 | 0.023 | 0.069 |
-| T2b | draw-list | quadrant-chart | 5.696 | 0.026 | 0.031 |
-| T2b | draw-list | xychart | 5.361 | 0.059 | 0.082 |
-| T2c | draw-list | kanban | 7.370 | 0.050 | 0.060 |
-| T2c | draw-list | xychart | 5.600 | 0.061 | 0.093 |
-| T3a | lean-svg | flowchart-20 | 5.673 | 0.099 | 0.106 |
-| T3a | lean-svg | flowchart-200 | 5.707 | 0.772 | 0.989 |
-| T3b | auto-svg | flowchart-20 | 6.319 | 0.140 | 0.152 |
-| T3b | auto-svg | flowchart-200 | 7.259 | 1.083 | 1.386 |
-| T3b | auto-svg | sequence-50 | 5.522 | 0.193 | 0.212 |
-| T3b | auto-parity-fallback | flowchart-20-html | 6.389 | 0.184 | 0.308 |
-| T3b | compact-svg | flowchart-20-matched | 6.388 | 0.142 | 0.152 |
-| T3b | parity-svg | flowchart-20-matched | 6.316 | 0.173 | 0.185 |
-| T4 | direct-png | flowchart-20 | 18.318 | 9.090 | 9.418 |
-| T4 | direct-pdf | flowchart-20 | 9.840 | 2.416 | 2.855 |
-| T5a | lean-svg | flowchart-20 | 137.425 | 0.559 | 0.772 |
-| T5b | lean-svg | sequence-50 | 124.802 | 1.052 | 1.357 |
-| T5c | parity-svg | flowchart-20 | 183.669 | 1.873 | 2.209 |
-| T5c | parity-svg | sequence-50 | 158.354 | 0.843 | 1.366 |
-| T6 | parity-svg | flowchart-20 | 7.813 | 0.272 | 0.466 |
-| T6 | parity-svg | flowchart-200 | 8.403 | 1.852 | 2.249 |
-| T6 | parity-svg | sequence-50 | 5.513 | 0.170 | 0.213 |
+| T0 | analyze | flowchart-20 | 6.323 | 0.120 | 0.138 |
+| T1a | ascii | flowchart-20 | 8.398 | 0.402 | 0.472 |
+| T1b | ascii | flowchart-20 | 7.016 | 0.419 | 0.531 |
+| T1b | ascii | sequence-50 | 4.729 | 0.431 | 0.525 |
+| T2a | draw-list | flowchart-20 | 5.954 | 0.096 | 0.112 |
+| T2a | draw-list | flowchart-200 | 6.042 | 0.662 | 0.778 |
+| T2b | draw-list | flowchart-20-matched | 6.712 | 0.171 | 0.231 |
+| T2b | draw-list | sequence-50-classic | 5.378 | 0.190 | 0.211 |
+| T2b | draw-list | class | 4.759 | 0.078 | 0.082 |
+| T2b | draw-list | state | 4.560 | 0.063 | 0.073 |
+| T2b | draw-list | er | 5.162 | 0.057 | 0.062 |
+| T2b | draw-list | kanban | 4.571 | 0.044 | 0.098 |
+| T2b | draw-list | packet | 4.329 | 0.025 | 0.029 |
+| T2b | draw-list | quadrant-chart | 4.466 | 0.030 | 0.035 |
+| T2b | draw-list | xychart | 4.267 | 0.061 | 0.074 |
+| T2c | draw-list | kanban | 7.228 | 0.050 | 0.059 |
+| T2c | draw-list | xychart | 5.322 | 0.060 | 0.069 |
+| T3a | lean-svg | flowchart-20 | 7.685 | 0.124 | 0.134 |
+| T3a | lean-svg | flowchart-200 | 5.555 | 0.778 | 0.836 |
+| T3b | auto-svg | flowchart-20 | 5.848 | 0.145 | 0.161 |
+| T3b | auto-svg | flowchart-200 | 6.553 | 1.090 | 1.231 |
+| T3b | auto-svg | sequence-50 | 4.716 | 0.189 | 0.226 |
+| T3b | auto-parity-fallback | flowchart-20-html | 5.521 | 0.186 | 0.221 |
+| T3b | compact-svg | flowchart-20-matched | 5.640 | 0.141 | 0.284 |
+| T3b | parity-svg | flowchart-20-matched | 5.682 | 0.180 | 0.208 |
+| T4 | direct-png | flowchart-20 | 17.267 | 8.664 | 8.922 |
+| T4 | direct-pdf | flowchart-20 | 8.431 | 2.273 | 2.584 |
+| T5a | lean-svg | flowchart-20 | 131.056 | 0.574 | 0.784 |
+| T5b | lean-svg | sequence-50 | 121.011 | 1.083 | 1.225 |
+| T5c | parity-svg | flowchart-20 | 179.070 | 2.269 | 2.676 |
+| T5c | parity-svg | sequence-50 | 156.068 | 0.782 | 1.212 |
+| T6 | parity-svg | flowchart-20 | 5.573 | 0.233 | 0.374 |
+| T6 | parity-svg | flowchart-200 | 7.319 | 1.725 | 1.898 |
+| T6 | parity-svg | sequence-50 | 4.718 | 0.166 | 0.180 |
 
 On the same 20-node Shoal Flowchart, Compact SVG was 5,309 bytes and Parity SVG was 36,808 bytes (85.6% reduction).
 
@@ -160,70 +160,70 @@ Analyzer (T0)
 
 ```toml
 [dependencies]
-merman = { version = "0.12.0", default-features = false, features = ["all-diagrams", "analysis"] }
+merman = { version = "0.12.1", default-features = false, features = ["all-diagrams", "analysis"] }
 ```
 
 Flowchart terminal (T1a)
 
 ```toml
 [dependencies]
-merman = { version = "0.12.0", default-features = false, features = ["diagram-flowchart", "ascii"] }
+merman = { version = "0.12.1", default-features = false, features = ["diagram-flowchart", "ascii"] }
 ```
 
 All-family parser with terminal output (T1b)
 
 ```toml
 [dependencies]
-merman = { version = "0.12.0", default-features = false, features = ["all-diagrams", "ascii"] }
+merman = { version = "0.12.1", default-features = false, features = ["all-diagrams", "ascii"] }
 ```
 
 Flowchart DrawList (T2a)
 
 ```toml
 [dependencies]
-merman = { version = "0.12.0", default-features = false, features = ["lean-flowchart", "layout-shoal-flat", "lean-draw-list"] }
+merman = { version = "0.12.1", default-features = false, features = ["lean-flowchart", "layout-shoal-flat", "lean-draw-list"] }
 ```
 
 Nine-family DrawList (T2b)
 
 ```toml
 [dependencies]
-merman = { version = "0.12.0", default-features = false, features = ["diagram-flowchart", "diagram-sequence", "diagram-class", "diagram-state", "diagram-er", "diagram-kanban", "diagram-packet", "diagram-quadrant-chart", "diagram-xychart", "layout-shoal", "draw-list"] }
+merman = { version = "0.12.1", default-features = false, features = ["diagram-flowchart", "diagram-sequence", "diagram-class", "diagram-state", "diagram-er", "diagram-kanban", "diagram-packet", "diagram-quadrant-chart", "diagram-xychart", "layout-shoal", "draw-list"] }
 ```
 
 DrawList with all parsers (T2c)
 
 ```toml
 [dependencies]
-merman = { version = "0.12.0", default-features = false, features = ["all-diagrams", "layout-shoal", "draw-list"] }
+merman = { version = "0.12.1", default-features = false, features = ["all-diagrams", "layout-shoal", "draw-list"] }
 ```
 
 Flowchart Compact SVG (T3a)
 
 ```toml
 [dependencies]
-merman = { version = "0.12.0", default-features = false, features = ["lean-flowchart", "layout-shoal-flat", "lean-compact-svg"] }
+merman = { version = "0.12.1", default-features = false, features = ["lean-flowchart", "layout-shoal-flat", "lean-compact-svg"] }
 ```
 
 Auto SVG (T3b)
 
 ```toml
 [dependencies]
-merman = { version = "0.12.0", default-features = false, features = ["all-diagrams", "svg", "layout-shoal", "native-compact"] }
+merman = { version = "0.12.1", default-features = false, features = ["all-diagrams", "svg", "layout-shoal", "native-compact"] }
 ```
 
 Document export (T4)
 
 ```toml
 [dependencies]
-merman = { version = "0.12.0", default-features = false, features = ["all-diagrams", "svg", "layout-shoal", "native-compact", "png", "jpeg", "pdf", "outlined-svg", "bundled-fonts"] }
+merman = { version = "0.12.1", default-features = false, features = ["all-diagrams", "svg", "layout-shoal", "native-compact", "png", "jpeg", "pdf", "outlined-svg", "bundled-fonts"] }
 ```
 
 Default parity (T6)
 
 ```toml
 [dependencies]
-merman = "0.12.0"
+merman = "0.12.1"
 ```
 
 Call `Analyzer::default().analyze(source)` for T0 and `Renderer::new().render_ascii(source)?` for T1. Call `Renderer::new().render_draw_list(source)?` for T2, `Renderer::new().render_compact_svg(source)?` for T3a, or `Renderer::fast().render_svg(source)?` for T3b. T6 uses `Renderer::new().render_svg(source)?`. See [Choosing modes](CHOOSING_MODES.md) for a native export example with bundled fonts.

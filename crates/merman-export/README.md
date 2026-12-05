@@ -189,8 +189,8 @@ crate's WebAssembly code paths; explicit file/directory requests return a source
 
 ```toml
 [dependencies]
-merman-export = { version = "0.12.0", default-features = false, features = ["png", "bundled-fonts"] }
-merman-model = { version = "0.12.0", default-features = false }
+merman-export = { version = "0.12.1", default-features = false, features = ["png", "bundled-fonts"] }
+merman-model = { version = "0.12.1", default-features = false }
 ```
 
 ```rust
@@ -250,7 +250,7 @@ required basic SVG path without Cytoscape, ELK, or math engines:
 
 ```toml
 [dependencies]
-merman = { version = "0.12.0", default-features = false, features = ["diagram-flowchart", "layout-dagre", "png", "system-fonts"] }
+merman = { version = "0.12.1", default-features = false, features = ["diagram-flowchart", "layout-dagre", "png", "system-fonts"] }
 ```
 
 ```rust
@@ -293,9 +293,9 @@ operation control:
 
 ```toml
 [dependencies]
-merman-model = { version = "0.12.0", default-features = false }
-merman-render = { version = "0.12.0", default-features = false }
-merman-export = { version = "0.12.0", default-features = false, features = ["png", "system-fonts"] }
+merman-model = { version = "0.12.1", default-features = false }
+merman-render = { version = "0.12.1", default-features = false }
+merman-export = { version = "0.12.1", default-features = false, features = ["png", "system-fonts"] }
 ```
 
 ```rust
