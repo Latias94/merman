@@ -2,7 +2,8 @@ use merman_model::presentation::PresentationConfig;
 
 use merman_render_core::{
     config::{FontFamilyPolicy, ResolvedRootConfig},
-    mermaid_style::font_family_css,
+    mermaid_style::{CssFontSizeContext, font_family_css, resolve_mermaid_font_size_px},
+    text::TextStyle,
 };
 use merman_theme_contract::v2::FamilyTheme;
 
@@ -96,5 +97,45 @@ impl PacketStyle {
 
     pub const fn use_max_width(&self) -> bool {
         self.use_max_width
+    }
+}
+
+/// The separately bound index, field, and title fonts.
+pub(super) struct PacketTextStyles {
+    pub(super) byte: TextStyle,
+    pub(super) label: TextStyle,
+    pub(super) title: TextStyle,
+}
+
+impl PacketStyle {
+    pub(super) fn text_styles(&self) -> PacketTextStyles {
+        let native = self.native_typography.as_deref();
+        let text = |size: &str, family: Option<&str>, weight: Option<u16>| TextStyle {
+            font_family: Some(family.unwrap_or(&self.font_family_css).to_owned()),
+            font_size: resolve_mermaid_font_size_px(
+                size,
+                CssFontSizeContext::uniform(self.root_font_size_px),
+            )
+            .unwrap_or(self.root_font_size_px),
+            font_weight: weight.map(|weight| weight.to_string()),
+            font_style: None,
+        };
+        PacketTextStyles {
+            byte: text(
+                &self.css_binding.byte_font_size,
+                native.and_then(|style| style.byte_font_family.as_deref()),
+                None,
+            ),
+            label: text(
+                &self.css_binding.label_font_size,
+                None,
+                native.map(|style| style.label_weight),
+            ),
+            title: text(
+                &self.css_binding.title_font_size,
+                native.and_then(|style| style.title_font_family.as_deref()),
+                native.map(|style| style.title_weight),
+            ),
+        }
     }
 }

@@ -329,7 +329,9 @@ fn supported_layout_adaptations(
     family: DiagramFamilyId,
     shoal: bool,
 ) -> &'static [LayoutAdaptation] {
-    if family == DiagramFamilyId::KANBAN || (shoal && family != DiagramFamilyId::BLOCK) {
+    if matches!(family, DiagramFamilyId::KANBAN | DiagramFamilyId::PACKET)
+        || (shoal && family != DiagramFamilyId::BLOCK)
+    {
         &[LayoutAdaptation::None, LayoutAdaptation::FitWidth]
     } else {
         &[LayoutAdaptation::None]

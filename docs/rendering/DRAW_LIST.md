@@ -19,6 +19,14 @@ return an explicit error rather than silently downgrading to partial output.
 | `class` | Class boxes (annotations, titles, dividers, attributes, methods, lollipops), namespaces, notes, plain titles, UML relation markers (extension, composition, aggregation, dependency, lollipop), edge and terminal cardinality labels, Theme v2 hard shadows, click/tooltip metadata. | Dagre, ELK, Shoal, Grid, Layered. | Hand-drawn/Neo looks, HTML/Markdown/math labels, authored CSS, blurred elevations, textured canvases. |
 | `state` | Simple and composite states, concurrent region dividers, start/end/fork/join/choice pseudostates, notes, plain titles, transition paths and labels, Theme v2 hard shadows. | Dagre, ELK, Shoal, Grid, Layered. | Hand-drawn/Neo looks, HTML/Markdown/math labels, authored CSS, blurred elevations, textured canvases. |
 | `er` | Entity boxes, 4-column attribute tables, swimlanes/subgraphs, relationship paths and labels, crow's-foot cardinality markers (including compound markers and circular cutouts for zero-cardinality rings on transparent canvases), Theme v2 hard shadows. | Dagre, ELK, Shoal, Grid, Layered. | Hand-drawn/Neo looks, HTML/Markdown/math labels, authored CSS, gradient/textured/blurred materials. |
+| `kanban` | Columns, cards, plain and wrapped labels, assignees, priority accents, ticket links, Theme v2 solid palettes. | Native board layout with optional `FitWidth` column wrapping. | Rich HTML or Markdown labels, icons, elevation effects. |
+| `packet` | Bitfield cells, ascending or descending bit indices, field labels, titles, Theme v2 solid palettes. | Native packet layout with optional `FitWidth` bit-width adaptation. | Unresolved CSS paints or font sizes. |
+| `quadrantChart` | Quadrants, borders, scatter points and labels, rotated axis labels, titles, Theme v2 solid palettes. | Native chart layout. | Non-finite point geometry, unresolved CSS paints. |
+| `xychart` | Chart background, bars, line series, axes and ticks, gridlines, legend, titles, outside bar labels, Theme v2 solid palettes. | Native chart layout. | Pattern-encoded bars, bar elevation effects, unresolved CSS paints. |
+
+The four native board, packet, and chart layouts accept host text measurement. They require
+the classic look and resolved solid paints for compact output. The `FitWidth` observation for
+Kanban and Packet reports the emitted viewport width, including Theme v2 canvas padding.
 
 A fully transparent canvas suppresses Theme v2 canvas textures so the host surface shows through.
 When `math` is enabled, Flowchart and Sequence delimited math expressions project into native
@@ -130,9 +138,9 @@ replaces the input suffix with `.json`. `--layout`, `--theme`, `--appearance`, `
 
 ## Schema v1 painting model
 
-JSON uses `schemaVersion: 1`, canonical family names (`flowchart`, `sequence`, `class`, `state`,
-`er`), and `camelCase` field names (`kind` discriminates drawing items; `op` discriminates path
-commands). All coordinates and font sizes are in diagram units (Y-down).
+JSON uses `schemaVersion: 1`, the canonical family names in the table above, and `camelCase`
+field names (`kind` discriminates drawing items, and `op` discriminates path commands).
+All coordinates and font sizes are in diagram units (Y-down).
 
 1. **Viewport and canvas:** read `viewport.viewBox`, `viewport.width`, `viewport.height`, and
    optional `viewport.canvas` (`red`/`green`/`blue` in `0..=255`, `alpha` in `0..=1`). Paint the

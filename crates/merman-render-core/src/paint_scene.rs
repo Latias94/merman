@@ -23,6 +23,10 @@ mod svg_writer;
 #[cfg(feature = "scene-svg-writer")]
 pub use svg_writer::{write_svg, write_svg_with_edge_layers};
 
+#[cfg(all(feature = "text-layout", feature = "root-svg"))]
+#[doc(hidden)]
+pub mod positioned;
+
 /// A view of already positioned paint in painter order. No part is raw SVG or CSS.
 #[derive(Debug)]
 pub struct PaintScene<'a> {

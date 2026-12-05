@@ -18,12 +18,13 @@ third-party-bundle = true
 [features]
 native-compact = ["merman-render-core/paint-scene"]
 default = []
+native-compact = ["merman-render-core?/paint-scene"]
 diagram-pie = [
     "dep:merman-model", "dep:merman-render-core", "dep:merman-theme-contract", "dep:ryu-js",
     "dep:serde", "dep:serde_json", "merman-model/diagram-pie", "merman-render-core/root-svg",
     "merman-render-core/text-layout", "merman-render-core/theme-svg",
 ]
-diagram-quadrant-chart = ["dep:merman-model", "dep:merman-render-core", "dep:merman-theme-contract", "dep:ryu-js", "dep:serde", "dep:serde_json", "merman-model/diagram-quadrant-chart", "merman-render-core/root-svg"]
+diagram-quadrant-chart = ["dep:merman-model", "dep:merman-render-core", "dep:merman-theme-contract", "dep:ryu-js", "dep:serde", "dep:serde_json", "merman-model/diagram-quadrant-chart", "merman-render-core/root-svg", "merman-render-core/text-layout"]
 diagram-radar = [
     "dep:cssparser", "dep:merman-model", "dep:merman-render-core", "dep:merman-theme-contract",
     "dep:ryu-js", "dep:serde", "dep:serde_json", "merman-model/diagram-radar",
@@ -55,6 +56,7 @@ diagram-xychart = [
     "dep:merman-theme-contract", "dep:rustc-hash", "dep:ryu-js", "dep:serde", "dep:serde_json",
     "dep:svgtypes", "merman-model/diagram-xychart", "merman-render-core/root-svg",
     "merman-render-core/theme-elevation",
+    "merman-render-core/text-layout",
 ]
 
 [dependencies]

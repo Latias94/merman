@@ -3,11 +3,14 @@ use merman_model::{
     families::packet::{PacketDiagramModel, checked_packet_label_bytes},
     presentation::PresentationConfig,
 };
-use merman_render_core::{Bounds, Error, Result};
+use merman_render_core::{
+    Bounds, Error, Result, entities::decode_mermaid_entities_for_render_text,
+    resources::OperationWorkMeter, text::TextMeasurer,
+};
 
 use super::{
-    PacketBlockLayout, PacketDiagramLayout, PacketWordLayout,
-    config::{PacketBitOrder, PacketConfigView},
+    PacketBlockLayout, PacketDiagramLayout, PacketStyle, PacketWordLayout,
+    config::{PacketBitOrder, PacketConfigView, PacketLayoutSettings},
     terminal_title,
 };
 
@@ -30,13 +33,54 @@ pub fn layout_packet_diagram_typed_controlled(
     effective_config: &PresentationConfig,
     control: &OperationControl,
 ) -> Result<PacketDiagramLayout> {
+    layout_packet_diagram_inner(model, diagram_title, effective_config, control, None)
+}
+
+/// Applies width and host typography before computing the native packet grid.
+pub fn prepare_packet_diagram(
+    model: &PacketDiagramModel,
+    diagram_title: Option<&str>,
+    effective_config: &PresentationConfig,
+    style: &PacketStyle,
+    measurer: Option<&dyn TextMeasurer>,
+    fit_width: Option<f64>,
+    meter: &OperationWorkMeter,
+) -> Result<PacketDiagramLayout> {
+    layout_packet_diagram_inner(
+        model,
+        diagram_title,
+        effective_config,
+        meter.control(),
+        Some(PacketAdaptation {
+            style,
+            measurer,
+            fit_width,
+            meter,
+        }),
+    )
+}
+
+struct PacketAdaptation<'a> {
+    style: &'a PacketStyle,
+    measurer: Option<&'a dyn TextMeasurer>,
+    fit_width: Option<f64>,
+    meter: &'a OperationWorkMeter,
+}
+
+fn layout_packet_diagram_inner(
+    model: &PacketDiagramModel,
+    diagram_title: Option<&str>,
+    effective_config: &PresentationConfig,
+    control: &OperationControl,
+    adaptation: Option<PacketAdaptation<'_>>,
+) -> Result<PacketDiagramLayout> {
     let checkpoint = || {
         control
             .terminal_checkpoint_at(OperationPhase::Layout)
             .map_err(packet_operation_error)
     };
     checkpoint()?;
-    let cfg = PacketConfigView::new(effective_config)
+    let mut cfg = PacketConfigView::new(effective_config)
         .layout_settings()
         .map_err(|error| Error::InvalidModel {
             message: error.to_string(),
@@ -56,6 +100,9 @@ pub fn layout_packet_diagram_typed_controlled(
         .map_err(packet_operation_error)?;
     }
 
+    if let Some(adaptation) = adaptation {
+        adaptation.apply(&mut cfg, model, terminal_title(model, diagram_title))?;
+    }
     let total_row_height = cfg.row_height + cfg.padding_y;
     let has_title = terminal_title(model, diagram_title).is_some();
 
@@ -149,6 +196,54 @@ pub fn layout_packet_diagram_typed_controlled(
         show_bits: cfg.show_bits,
         words,
     })
+}
+
+impl PacketAdaptation<'_> {
+    fn apply(
+        self,
+        cfg: &mut PacketLayoutSettings,
+        model: &PacketDiagramModel,
+        title: Option<&str>,
+    ) -> Result<()> {
+        if let Some(measurer) = self.measurer {
+            let styles = self.style.text_styles();
+            for block in model.packet.iter().flatten() {
+                self.meter.charge(1 + block.label.len().div_ceil(32))?;
+                let label = decode_mermaid_entities_for_render_text(&block.label);
+                let metrics = measurer.measure(&label, &styles.label);
+                let mut required_width = metrics.width + 2.0;
+                cfg.row_height = cfg.row_height.max(metrics.height + 2.0);
+                if cfg.show_bits {
+                    let mut buffer = ryu_js::Buffer::new();
+                    for bit in [block.start, block.end] {
+                        let text = buffer.format(bit);
+                        let metrics = measurer.measure(text, &styles.byte);
+                        // A multi-bit field has an index at both ends.
+                        required_width = required_width.max(metrics.width * 2.0 + 2.0);
+                        cfg.padding_y = cfg.padding_y.max(metrics.height + 2.0);
+                    }
+                }
+                let bits = block.end - block.start + 1.0;
+                if bits > 0.0 {
+                    cfg.bit_width = cfg.bit_width.max((required_width + cfg.padding_x) / bits);
+                }
+            }
+            if let Some(title) = title {
+                cfg.row_height = cfg
+                    .row_height
+                    .max(measurer.measure(title, &styles.title).height + 2.0);
+            }
+            self.meter.checkpoint(OperationPhase::Layout)?;
+        }
+        if let Some(width) = self.fit_width {
+            // Row membership comes from the parser. Fit the existing columns while retaining
+            // the same inclusive bit ranges and per-field spacing.
+            cfg.bit_width = cfg
+                .bit_width
+                .min(((width - 2.0) / cfg.bits_per_row).max(1.0));
+        }
+        Ok(())
+    }
 }
 
 fn packet_operation_error(error: OperationLedgerError) -> Error {

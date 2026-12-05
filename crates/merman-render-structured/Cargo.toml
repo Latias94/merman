@@ -18,6 +18,7 @@ third-party-bundle = true
 [features]
 native-compact = ["merman-render-core/paint-scene"]
 default = []
+native-compact = ["merman-render-core?/paint-scene"]
 layout-shoal = []
 diagram-block = [
     "dep:base64", "dep:indexmap", "dep:kurbo", "dep:merman-markup", "dep:merman-model",
@@ -42,7 +43,7 @@ diagram-kanban = [
     "dep:merman-theme-contract", "dep:serde", "dep:serde_json", "merman-model/diagram-kanban",
     "merman-render-core/markdown-labels", "merman-render-core/root-svg", "merman-render-core/theme-elevation",
 ]
-diagram-packet = ["dep:merman-markup", "dep:merman-model", "dep:merman-render-core", "dep:merman-theme-contract", "dep:ryu-js", "dep:serde", "dep:serde_json", "merman-model/diagram-packet", "merman-render-core/root-svg"]
+diagram-packet = ["dep:merman-markup", "dep:merman-model", "dep:merman-render-core", "dep:merman-theme-contract", "dep:ryu-js", "dep:serde", "dep:serde_json", "merman-model/diagram-packet", "merman-render-core/root-svg", "merman-render-core/text-layout"]
 diagram-railroad = ["dep:merman-model", "dep:merman-render-core", "dep:merman-theme-contract", "dep:serde", "dep:serde_json", "merman-model/diagram-railroad", "merman-render-core/root-svg"]
 diagram-timeline = ["dep:merman-model", "dep:merman-render-core", "dep:merman-theme-contract", "dep:serde", "dep:serde_json", "merman-model/diagram-timeline", "merman-render-core/root-svg"]
 diagram-tree-view = ["dep:merman-model", "dep:merman-render-core", "dep:merman-theme-contract", "dep:serde", "dep:serde_json", "merman-model/diagram-tree-view", "merman-render-core/icon-svg", "merman-render-core/root-svg", "merman-render-core/text-layout"]

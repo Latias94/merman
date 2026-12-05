@@ -765,13 +765,24 @@ fn prepare_quadrant_chart_family<'parsed>(
     meta: &PresentationMetadata,
     execution: &LayoutExecution<'_>,
 ) -> Result<BuiltinFamilyArtifact<'parsed>> {
-    let (layout, point_theme) = crate::quadrantchart::prepare_quadrantchart_diagram(
-        model,
-        meta.title.as_deref(),
-        &meta.effective_config,
-        execution.native_family_theme(),
-        execution.work_meter_ref(),
-    )?;
+    let (layout, point_theme) = if let Some(measurer) = custom_layout_measurer(execution) {
+        merman_render_charts::quadrantchart::prepare_quadrantchart_diagram_with_measurer(
+            model,
+            meta.title.as_deref(),
+            &meta.effective_config,
+            execution.native_family_theme(),
+            execution.work_meter_ref(),
+            Some(measurer),
+        )?
+    } else {
+        crate::quadrantchart::prepare_quadrantchart_diagram(
+            model,
+            meta.title.as_deref(),
+            &meta.effective_config,
+            execution.native_family_theme(),
+            execution.work_meter_ref(),
+        )?
+    };
     Ok(BuiltinFamilyArtifact::QuadrantChart(Box::new(
         QuadrantChartFamilyArtifact {
             pair: FamilyPair::new(model, layout),
@@ -858,18 +869,50 @@ fn prepare_packet_family<'parsed>(
 ) -> Result<BuiltinFamilyArtifact<'parsed>> {
     let native = execution.native_family_theme();
     let style = crate::packet::PacketStyle::resolve(native, &meta.effective_config);
-    let layout = crate::packet::layout_packet_diagram_typed_controlled(
-        model,
-        meta.title.as_deref(),
-        &meta.effective_config,
-        execution.work_meter_ref().control(),
-    )?;
+    let width = execution
+        .family
+        .fit_width()
+        .map(|width| (width - 2.0 * native_canvas_padding(execution.family.session())).max(1.0));
+    let measurer =
+        custom_layout_measurer(execution).or_else(|| width.map(|_| execution.text_measurer()));
+    let layout = if width.is_some() || measurer.is_some() {
+        merman_render_structured::packet::prepare_packet_diagram(
+            model,
+            meta.title.as_deref(),
+            &meta.effective_config,
+            &style,
+            measurer,
+            width,
+            execution.work_meter_ref(),
+        )?
+    } else {
+        crate::packet::layout_packet_diagram_typed_controlled(
+            model,
+            meta.title.as_deref(),
+            &meta.effective_config,
+            execution.work_meter_ref().control(),
+        )?
+    };
     Ok(BuiltinFamilyArtifact::Packet(Box::new(
         PacketFamilyArtifact {
             pair: FamilyPair::new(model, layout),
             style,
         },
     )))
+}
+
+#[cfg(any(feature = "diagram-packet", feature = "diagram-quadrant-chart"))]
+fn custom_layout_measurer<'a>(
+    execution: &'a LayoutExecution<'_>,
+) -> Option<&'a dyn crate::text::TextMeasurer> {
+    use crate::environment::{TextMeasurementPhase, TextMeasurementPolicy};
+    // Retain Mermaid's fixed-metric geometry for the default measurement profile.
+    let route = execution
+        .family
+        .session()
+        .text_measurement_route(TextMeasurementPhase::Layout);
+    let default = TextMeasurementPolicy::deterministic().route(TextMeasurementPhase::Layout);
+    (route != default).then(|| execution.text_measurer())
 }
 
 #[inline(never)]
@@ -1141,8 +1184,7 @@ pub(super) fn prepare_non_class_render<'parsed>(
         #[cfg(feature = "diagram-kanban")]
         RenderSemanticModel::Kanban(model) => {
             BuiltinFamilyArtifact::Kanban(prepare_pair(model, |model| {
-                let fit_width = (options.adaptation == crate::LayoutAdaptation::FitWidth)
-                    .then_some(options.container_width);
+                let fit_width = execution.family.fit_width();
                 crate::kanban::prepare_kanban_diagram(
                     model,
                     &meta.effective_config,
