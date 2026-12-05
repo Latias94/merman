@@ -67,6 +67,7 @@ jobs:
     name: Resolve fuzz plan
     if: ${{ !inputs.ci_only || inputs.run_runtime }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 10
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
       profile: ${{ steps.plan.outputs.profile }}
@@ -285,7 +286,9 @@ jobs:
         run: rustup toolchain install "$FUZZ_NIGHTLY" --profile minimal --component rust-src
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        env:
+          RUSTUP_TOOLCHAIN: ${{ env.FUZZ_NIGHTLY }}
         with:
           shared-key: fuzz-libfuzzer
           cache-bin: false
@@ -406,8 +409,12 @@ jobs:
         env:
           FUZZ_PROFILE: ${{ needs.resolve-fuzz-plan.outputs.profile }}
           FUZZ_MAX_LEN: ${{ matrix.max_len }}
+          FUZZ_TARGET: ${{ matrix.target }}
+          FUZZ_FEATURES: ${{ matrix.features }}
+          FUZZ_SEED: ${{ matrix.seed }}
+          FUZZ_DICTIONARY: ${{ matrix.dictionary }}
         run: |
-          mkdir -p fuzz/logs "fuzz/corpus/${{ matrix.target }}"
+          mkdir -p fuzz/logs "fuzz/corpus/$FUZZ_TARGET"
           case "$FUZZ_MAX_LEN" in
             16384|32768|65536|262144) ;;
             *)
@@ -435,15 +442,15 @@ jobs:
           cargo +"$FUZZ_NIGHTLY" fuzz run \
             --fuzz-dir fuzz \
             --target x86_64-unknown-linux-gnu \
-            --no-default-features --features "${{ matrix.features }}" \
+            --no-default-features --features "$FUZZ_FEATURES" \
             --sanitizer address \
             --jobs 1 \
-            "${{ matrix.target }}" \
-            "fuzz/corpus/${{ matrix.target }}" \
-            "${{ matrix.seed }}" \
+            "$FUZZ_TARGET" \
+            "fuzz/corpus/$FUZZ_TARGET" \
+            "$FUZZ_SEED" \
             -- \
-            "-dict=${{ matrix.dictionary }}" \
-            "${fuzz_args[@]}" 2>&1 | tee "fuzz/logs/${{ matrix.target }}.log"
+            "-dict=$FUZZ_DICTIONARY" \
+            "${fuzz_args[@]}" 2>&1 | tee "fuzz/logs/$FUZZ_TARGET.log"
 
       - name: Classify fuzz result
         if: always() && needs.resolve-fuzz-plan.outputs.profile != 'regression'

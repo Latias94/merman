@@ -33,6 +33,7 @@ jobs:
   ci-plan:
     name: ci-plan
     runs-on: ubuntu-26.04
+    timeout-minutes: 10
     outputs:
       # Keep cross-job data bounded; the detailed plan contains every changed path.
       owners: ${{ steps.plan.outputs.owners }}
@@ -127,6 +128,7 @@ jobs:
     needs: ci-plan
     if: ${{ needs.ci-plan.outputs.workflow == 'true' }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -184,6 +186,7 @@ jobs:
     needs: ci-plan
     if: ${{ needs.ci-plan.outputs.hygiene == 'true' }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -368,6 +371,7 @@ jobs:
     needs: ci-plan
     if: ${{ needs.ci-plan.outputs.core == 'true' }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -431,17 +435,6 @@ jobs:
         with:
           tool: nextest@0.9.151
 
-      - name: Free disk space (Ubuntu)
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          df -h
-          sudo rm -rf /usr/share/dotnet &
-          sudo rm -rf /usr/local/lib/android &
-          sudo rm -rf /opt/ghc /usr/local/.ghcup "$AGENT_TOOLSDIRECTORY/CodeQL" &
-          wait
-          df -h
-
       - name: Select lld for Linux host builds
         if: runner.os == 'Linux'
         run: echo 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld' >> "$GITHUB_ENV"
@@ -468,9 +461,11 @@ jobs:
           sudo apt-get update --error-on=any
           sudo apt-get install --no-install-recommends --yes libfontconfig1-dev lld pkg-config fonts-dejavu-core fonts-noto-cjk
 
-      - name: Verify pinned Mermaid reference before runtime install
+      - name: Build xtask and verify pinned Mermaid reference before runtime install
         if: matrix.parity
-        run: cargo run --locked -p xtask -- verify-mermaid-reference
+        run: |
+          cargo build --locked -p xtask --features render-parity
+          target/debug/xtask verify-mermaid-reference
 
       - name: Setup Node for generated Mermaid artifacts
         if: matrix.parity
@@ -478,10 +473,7 @@ jobs:
         with:
           node-version: "26.13.0"
           cache: npm
-          cache-dependency-path: |
-            platforms/node/package-lock.json
-            playground/tests/package-lock.json
-            tools/mermaid-cli/package-lock.json
+          cache-dependency-path: tools/mermaid-cli/package-lock.json
 
       - name: Install pinned npm
         if: matrix.parity
@@ -500,8 +492,7 @@ jobs:
 
       - name: Verify generated architecture contracts
         if: matrix.parity
-        run: |
-          cargo run --locked -p xtask --features render-parity -- verify-generated
+        run: target/debug/xtask verify-generated
 
       - name: Test full workspace (Linux and safety-net lifecycles)
         if: runner.os == 'Linux' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -517,9 +508,7 @@ jobs:
 
       - name: Compile workspace on ordinary host runners
         if: runner.os != 'Linux' && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
-        run: |
-          cargo check --locked -p xtask
-          cargo check --workspace --all-targets --locked --features dugong-graphlib/json,xtask/render-parity,merman-cli/network-icons
+        run: cargo check --workspace --all-targets --locked --features dugong-graphlib/json,xtask/render-parity,merman-cli/network-icons
 
       - name: Reclaim completed macOS workspace build artifacts
         if: runner.os == 'macOS' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
@@ -625,6 +614,18 @@ jobs:
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@1.100.0
 
+      - name: Prune non-pinned Rust toolchains for deterministic cache keys
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for tc in $(rustup toolchain list | awk '{print $1}'); do
+            case "$tc" in
+              1.100.0*) ;;
+              *) rustup toolchain uninstall "$tc" ;;
+            esac
+          done
+
       - name: Install cargo-nextest
         uses: taiki-e/install-action@v2.90.13
         with:
@@ -700,7 +701,7 @@ jobs:
           --test shoal_profiles_matrix --cargo-quiet
 
   feature-contracts:
-    name: feature-contracts (${{ matrix.shard }}/3)
+    name: feature-contracts (${{ matrix.shard }}/4)
     needs: ci-plan
     if: ${{ needs.ci-plan.outputs.feature_matrix == 'true' }}
     runs-on: ubuntu-26.04
@@ -708,7 +709,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        shard: [1, 2, 3, 4]
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -736,15 +737,14 @@ jobs:
         with:
           tool: nextest@0.9.151
 
-      - name: Free disk space (Ubuntu)
+      - name: Reclaim disk space when strict matrix disk is tight
+        if: env.STRICT_FEATURE_MATRIX == 'true'
         shell: bash
         run: |
-          df -h
-          sudo rm -rf /usr/share/dotnet &
-          sudo rm -rf /usr/local/lib/android &
-          sudo rm -rf /opt/ghc /usr/local/.ghcup "$AGENT_TOOLSDIRECTORY/CodeQL" &
-          wait
-          df -h
+          avail_gb="$(df --output=avail -BG / | tail -n 1 | tr -dc '0-9')"
+          if [[ "${avail_gb:-0}" -lt 35 ]]; then
+            sudo rm -rf /usr/local/lib/android
+          fi
 
       - name: Rust cache
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
@@ -768,9 +768,9 @@ jobs:
           FEATURE_MATRIX_SHARD: ${{ matrix.shard }}
         run: |
           if [[ "$STRICT_FEATURE_MATRIX" == "true" ]]; then
-            cargo run --locked -p xtask -- verify-feature-matrix --strict --shard "${FEATURE_MATRIX_SHARD}/3"
+            cargo run --locked -p xtask -- verify-feature-matrix --strict --shard "${FEATURE_MATRIX_SHARD}/4"
           else
-            cargo run --locked -p xtask -- verify-feature-matrix --shard "${FEATURE_MATRIX_SHARD}/3"
+            cargo run --locked -p xtask -- verify-feature-matrix --shard "${FEATURE_MATRIX_SHARD}/4"
           fi
 
       - name: Test standalone SVG producer profiles
@@ -796,40 +796,16 @@ jobs:
         if: matrix.shard == 1
         run: cargo run --locked -p merman-cli -- rustdoc check --config crates/merman/merman-rustdoc.toml --quiet
 
+      - name: Verify committed upstream alignment manifests
+        if: matrix.shard == 1
+        run: cargo run --locked -p xtask -- check-alignment
+
       - name: Test architecture compile-fail contracts
         if: matrix.shard == 2
         run: |
           cargo test --locked -p merman-core --no-default-features --features diagram-flowchart,diagram-sequence,diagram-state --doc
           cargo test -p merman-render --doc --features all-diagrams
           cargo test -p merman --doc --no-default-features --features all-diagrams,layout-cytoscape,layout-dagre,layout-elk,math,svg,system-clock,system-random,system-timezone,system-timing
-
-      - name: Test Rustdoc family subsets, math opt-in, and exact artifact recipe
-        if: matrix.shard == 3
-        run: |
-          cargo nextest run --locked -p merman-rustdoc --no-default-features \
-            --features svg --cargo-quiet
-          cargo nextest run --locked -p merman-rustdoc --no-default-features \
-            --features svg,diagram-gantt --cargo-quiet
-          cargo nextest run --locked -p merman-rustdoc --no-default-features \
-            --features svg,diagram-flowchart --cargo-quiet
-          cargo nextest run --locked -p merman-rustdoc --no-default-features \
-            --features svg,diagram-flowchart,layout-dagre --cargo-quiet
-          cargo nextest run --locked -p merman-rustdoc --test regressions \
-            -E 'test(rustdoc_math_requires_explicit_feature)' --cargo-quiet
-          cargo nextest run --locked -p merman-rustdoc --features math --test regressions \
-            -E 'test(rustdoc_math_requires_explicit_feature)' --cargo-quiet
-          cargo nextest run --locked -p merman-rustdoc --features math --test complete_svg_e2e --cargo-quiet
-          cargo nextest run --locked -p merman-cli --features math --test ratex_math --cargo-quiet
-          cargo nextest run --locked -p merman-cli --features math --lib \
-            -E 'test(rustdoc::document::tests::explicit_math_capability_renders_in_rustdoc_mode)' --cargo-quiet
-          cargo nextest run --locked -p merman --features math --test layout_work_calibration_contract --cargo-quiet
-          cargo nextest run --locked -p merman-render \
-            --features all-diagrams,layout-cytoscape,layout-dagre,layout-elk,math \
-            --test flowchart_svg_test --test sequence_svg_test --test usecase_svg_test \
-            -E 'test(flowchart_svg_renders_ratex_math_labels_end_to_end) | test(sequence_svg_renders_ratex_math_message_and_note_end_to_end) | test(usecase_math_labels_render_real_math_for_every_label_owner)' \
-            --cargo-quiet
-          features="$(python3 scripts/artifact_profile_recipe.py rustdoc-static-svg)"
-          cargo nextest run --locked -p merman-rustdoc --no-default-features --features "$features" --cargo-quiet
 
       - name: Test representative Cargo feature unification contract
         if: matrix.shard == 2
@@ -856,10 +832,6 @@ jobs:
             --lib --cargo-quiet \
             -E 'test(rustdoc_layout_requests_follow_the_owner_features) | test(rustdoc_math_follows_the_owner_feature)'
 
-      - name: Verify committed upstream alignment manifests
-        if: matrix.shard == 1
-        run: cargo run --locked -p xtask -- check-alignment
-
       - name: Test system adapter feature contracts
         if: matrix.shard == 2
         run: |
@@ -868,14 +840,46 @@ jobs:
             --test runtime_determinism --test render_timezone --cargo-quiet
 
       - name: Test C FFI artifact-profile contract
-        if: matrix.shard == 3
+        if: matrix.shard == 2
         run: |
           features="$(python3 scripts/artifact_profile_recipe.py c-abi-native)"
           cargo nextest run --locked -p merman-ffi --no-default-features \
             --features "$features" --cargo-quiet
 
-      - name: Check public ASCII feature closure
+      - name: Test Rustdoc family subsets and exact artifact recipe
         if: matrix.shard == 3
+        run: |
+          cargo nextest run --locked -p merman-rustdoc --no-default-features \
+            --features svg --cargo-quiet
+          cargo nextest run --locked -p merman-rustdoc --no-default-features \
+            --features svg,diagram-gantt --cargo-quiet
+          cargo nextest run --locked -p merman-rustdoc --no-default-features \
+            --features svg,diagram-flowchart --cargo-quiet
+          cargo nextest run --locked -p merman-rustdoc --no-default-features \
+            --features svg,diagram-flowchart,layout-dagre --cargo-quiet
+          cargo nextest run --locked -p merman-rustdoc --test regressions \
+            -E 'test(rustdoc_math_requires_explicit_feature)' --cargo-quiet
+          cargo nextest run --locked -p merman-rustdoc --features math --test regressions \
+            -E 'test(rustdoc_math_requires_explicit_feature)' --cargo-quiet
+          cargo nextest run --locked -p merman-rustdoc --features math --test complete_svg_e2e --cargo-quiet
+          features="$(python3 scripts/artifact_profile_recipe.py rustdoc-static-svg)"
+          cargo nextest run --locked -p merman-rustdoc --no-default-features --features "$features" --cargo-quiet
+
+      - name: Test math opt-in across CLI, facade, and renderer
+        if: matrix.shard == 4
+        run: |
+          cargo nextest run --locked -p merman-cli --features math --test ratex_math --cargo-quiet
+          cargo nextest run --locked -p merman-cli --features math --lib \
+            -E 'test(rustdoc::document::tests::explicit_math_capability_renders_in_rustdoc_mode)' --cargo-quiet
+          cargo nextest run --locked -p merman --features math --test layout_work_calibration_contract --cargo-quiet
+          cargo nextest run --locked -p merman-render \
+            --features all-diagrams,layout-cytoscape,layout-dagre,layout-elk,math \
+            --test flowchart_svg_test --test sequence_svg_test --test usecase_svg_test \
+            -E 'test(flowchart_svg_renders_ratex_math_labels_end_to_end) | test(sequence_svg_renders_ratex_math_message_and_note_end_to_end) | test(usecase_math_labels_render_real_math_for_every_label_owner)' \
+            --cargo-quiet
+
+      - name: Check public ASCII feature closure
+        if: matrix.shard == 4
         run: |
           cargo check -p merman-uniffi --no-default-features
           cargo check --locked --no-default-features --lib \
@@ -886,7 +890,7 @@ jobs:
             --no-default-features --features ascii
 
       - name: Test representative ASCII public contracts
-        if: matrix.shard == 3
+        if: matrix.shard == 4
         run: |
           cargo nextest run --locked -p merman --no-default-features --features all-diagrams,ascii \
             --test ascii_api -E 'test(renderer_renders_ascii_flowchart_from_mermaid_text)' \
@@ -981,6 +985,7 @@ jobs:
           save-if: false
           cache-on-failure: false
       - name: Install Linux font build dependencies
+        timeout-minutes: 10
         run: |
           sudo apt-get update --error-on=any
           sudo apt-get install --no-install-recommends --yes libfontconfig1-dev lld pkg-config
@@ -1057,13 +1062,20 @@ jobs:
         run: target/release/xtask compare-all-svgs --check-dom --dom-modes structure,parity,parity-root --dom-decimals 3 --diagnostic-browser-text-layout --report-root
       - name: Install root viewport oracle dependencies
         run: npm ci --prefix playground/tests
-      - name: Cache Playwright Chromium browser
-        uses: actions/cache@v6.1.0
+      - name: Restore Playwright Chromium browser cache
+        id: playwright-cache
+        uses: actions/cache/restore@v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-${{ runner.os }}-${{ hashFiles('playground/tests/package-lock.json') }}
       - name: Install Chromium for root viewport oracle
         run: npm run install:browser:chromium --prefix playground/tests
+      - name: Save Playwright Chromium browser cache on main
+        if: github.ref == 'refs/heads/main' && steps.playwright-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('playground/tests/package-lock.json') }}
       - name: Audit rendered SVG root viewports in Chromium
         run: |
           npm run oracle:root-viewport --prefix playground/tests -- \
@@ -1120,10 +1132,12 @@ jobs:
 
       - name: Rust cache for real Node candidates
         if: matrix.candidate == 'node-wasm'
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: ci-node-wasm
           cache-targets: true
+          cache-workspace-crates: false
+          cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: false
 
@@ -1133,9 +1147,10 @@ jobs:
         with:
           tool: wasm-pack@0.15.1
 
-      - name: Cache Cargo registry for Node N-API container
+      - name: Restore Cargo registry cache for Node N-API container
+        id: node-napi-cargo-cache
         if: matrix.candidate == 'napi'
-        uses: actions/cache@v6.1.0
+        uses: actions/cache/restore@v6.1.0
         with:
           path: |
             ~/.cargo/registry/index
@@ -1218,11 +1233,22 @@ jobs:
               node /work/platforms/node/scripts/smoke-installed-package.mjs --project "$smoke_root" --version "$version" --target linux-x64-gnu
             '
 
+      - name: Save Cargo registry cache for Node N-API container on main
+        if: matrix.candidate == 'napi' && github.ref == 'refs/heads/main' && steps.node-napi-cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: node-napi-cargo-registry-${{ runner.os }}-${{ hashFiles('Cargo.lock') }}
+
   typst-package:
     name: typst-package
     needs: ci-plan
     if: ${{ needs.ci-plan.outputs.typst == 'true' && github.event_name != 'push' }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -1263,6 +1289,8 @@ jobs:
 
       - name: Download Typst
         shell: bash
+        env:
+          TYPST_CLI_SHA256: "a6d077d0a95eed5a2eba715b2dae06be954f624ccbf85758a03f389ded33118c"
         run: |
           set -euo pipefail
           typst_asset="typst-x86_64-unknown-linux-musl.tar.xz"
@@ -1271,6 +1299,7 @@ jobs:
           curl -fsSL --retry 3 --retry-connrefused --retry-delay 2 \
             -o "${download_dir}/${typst_asset}" \
             "https://github.com/typst/typst/releases/download/v${TYPST_CLI_VERSION}/${typst_asset}"
+          printf '%s  %s\n' "${TYPST_CLI_SHA256}" "${download_dir}/${typst_asset}" | sha256sum -c -
           tar -xJf "${download_dir}/${typst_asset}" -C "${download_dir}"
           mkdir -p "${typst_root}"
           install -m 0755 "${download_dir}/typst-x86_64-unknown-linux-musl/typst" "${typst_root}/typst"
@@ -1322,6 +1351,7 @@ jobs:
     needs: ci-plan
     if: ${{ needs.ci-plan.outputs.typst == 'true' && github.event_name == 'push' }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -1372,6 +1402,8 @@ jobs:
 
       - name: Download Typst compatibility version
         shell: bash
+        env:
+          TYPST_COMPAT_CLI_SHA256: "59b207df01be2dab9f13e80f73d04d7ff8273ffd46b3dd1b9eef5c60f3eeabea"
         run: |
           set -euo pipefail
           typst_asset="typst-x86_64-unknown-linux-musl.tar.xz"
@@ -1380,6 +1412,7 @@ jobs:
           curl -fsSL --retry 3 --retry-connrefused --retry-delay 2 \
             -o "${download_dir}/${typst_asset}" \
             "https://github.com/typst/typst/releases/download/v${TYPST_COMPAT_CLI_VERSION}/${typst_asset}"
+          printf '%s  %s\n' "${TYPST_COMPAT_CLI_SHA256}" "${download_dir}/${typst_asset}" | sha256sum -c -
           tar -xJf "${download_dir}/${typst_asset}" -C "${download_dir}"
           mkdir -p "${typst_root}"
           install -m 0755 "${download_dir}/typst-x86_64-unknown-linux-musl/typst" "${typst_root}/typst"
@@ -1405,6 +1438,7 @@ jobs:
     needs: ci-plan
     if: ${{ needs.ci-plan.outputs.platform == 'true' }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -1442,6 +1476,7 @@ jobs:
     needs: ci-plan
     if: ${{ needs.ci-plan.outputs.platform == 'true' }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -1449,7 +1484,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
 
       - name: Install Rust toolchain
@@ -1459,10 +1493,12 @@ jobs:
           targets: aarch64-linux-android
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           shared-key: ci-platform-bindings
           cache-targets: true
+          cache-workspace-crates: false
+          cache-bin: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
           cache-on-failure: false
 
@@ -1471,7 +1507,7 @@ jobs:
         with:
           flutter-version: "3.47.9"
           channel: stable
-          cache: true
+          cache: false
 
       - name: Verify platform bindings
         run: python3 scripts/verify-platform-bindings.py
@@ -1485,6 +1521,7 @@ jobs:
     needs: ci-plan
     if: ${{ needs.ci-plan.outputs.platform == 'true' }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 60
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -1575,6 +1612,7 @@ jobs:
     needs: ci-plan
     if: ${{ needs.ci-plan.outputs.python == 'true' }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 45
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -1613,6 +1651,7 @@ jobs:
     needs: ci-plan
     if: ${{ needs.ci-plan.outputs.platform == 'true' }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -1654,6 +1693,7 @@ jobs:
     needs: ci-plan
     if: ${{ needs.ci-plan.outputs.platform == 'true' }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 20
     container:
       image: swift:5.9.2-jammy@sha256:006635153a77dfc9d096dfc954b362d9017f1560d74c357100b50429bf5174c7
     steps:
@@ -1688,6 +1728,7 @@ jobs:
     needs: ci-plan
     if: ${{ needs.ci-plan.outputs.platform == 'true' }}
     runs-on: macos-26
+    timeout-minutes: 90
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -1818,6 +1859,7 @@ jobs:
     needs: ci-plan
     if: ${{ needs.ci-plan.outputs.performance == 'true' }}
     runs-on: ubuntu-26.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -1864,6 +1906,7 @@ jobs:
       - native-runtime-owner
       - performance-contracts
     runs-on: ubuntu-26.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7.0.1
         with:

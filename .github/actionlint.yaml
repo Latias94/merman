@@ -2,5 +2,6 @@
 self-hosted-runner:
   labels:
     - macos-26
+    - macos-26-intel
     - ubuntu-26.04
     - ubuntu-26.04-arm

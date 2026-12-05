@@ -30,8 +30,181 @@ permissions:
   actions: read
 
 jobs:
+  build-android:
+    if: ${{ inputs.native_run_id == '' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.native_source_sha }}
+          persist-credentials: false
+
+      - name: Verify native source identity
+        env:
+          NATIVE_SOURCE_SHA: ${{ inputs.native_source_sha }}
+          NATIVE_SOURCE_TREE: ${{ inputs.native_source_tree }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$NATIVE_SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$NATIVE_SOURCE_TREE"
+
+      - name: Read Android toolchain versions
+        id: android-toolchain
+        run: echo "ndk=$(python3 platforms/android/build-android.py --print-version ndk)" >> "$GITHUB_OUTPUT"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          components: rustfmt, clippy, llvm-tools-preview
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-android-instrumentation
+          cache-targets: true
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
+          cache-on-failure: false
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: platform-tools
+
+      - name: Install Android NDK
+        env:
+          ANDROID_NDK_VERSION: ${{ steps.android-toolchain.outputs.ndk }}
+        run: |
+          set -euo pipefail
+          sdkmanager --install "ndk;${ANDROID_NDK_VERSION}"
+          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
+
+      - name: Build Android native libraries
+        run: python3 platforms/android/build-android.py --artifact-profile flutter-android-native --targets aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+
+      - name: Upload Android native libraries
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: flutter-native-slice-android
+          path: platforms/flutter/native/
+          if-no-files-found: error
+          retention-days: 1
+
+  build-apple:
+    if: ${{ inputs.native_run_id == '' }}
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.native_source_sha }}
+          persist-credentials: false
+
+      - name: Verify native source identity
+        env:
+          NATIVE_SOURCE_SHA: ${{ inputs.native_source_sha }}
+          NATIVE_SOURCE_TREE: ${{ inputs.native_source_tree }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$NATIVE_SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$NATIVE_SOURCE_TREE"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          components: rustfmt, clippy, llvm-tools-preview
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-apple-uniffi-smoke
+          cache-targets: true
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
+          cache-on-failure: false
+
+      - name: Build Apple native libraries
+        run: python3 platforms/flutter/build-native.py all-apple
+
+      - name: Upload Apple native libraries
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: flutter-native-slice-apple
+          path: platforms/flutter/native/
+          if-no-files-found: error
+          retention-days: 1
+
+  build-cross-desktop:
+    if: ${{ inputs.native_run_id == '' }}
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.native_source_sha }}
+          persist-credentials: false
+
+      - name: Verify native source identity
+        env:
+          NATIVE_SOURCE_SHA: ${{ inputs.native_source_sha }}
+          NATIVE_SOURCE_TREE: ${{ inputs.native_source_tree }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$NATIVE_SOURCE_SHA"
+          test "$(git rev-parse 'HEAD^{tree}')" = "$NATIVE_SOURCE_TREE"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.100.0
+        with:
+          components: rustfmt, clippy, llvm-tools-preview
+          targets: x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,x86_64-pc-windows-gnu
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-targets: false
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
+          cache-on-failure: false
+
+      - name: Install desktop cross tools
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          sudo apt-get update --error-on=any
+          sudo apt-get install --no-install-recommends --yes zig
+          archive="$RUNNER_TEMP/cargo-zigbuild-v0.24.1-x86_64-unknown-linux-musl.tar.xz"
+          curl --fail --location --silent --show-error \
+            --output "$archive" \
+            "https://github.com/rust-cross/cargo-zigbuild/releases/download/v0.24.1/cargo-zigbuild-x86_64-unknown-linux-musl.tar.xz"
+          printf '%s  %s\n' "f09b180a517af0e4dd4bffc921bb88e5ab705452a9dd948c61e489b3020c68c2" "$archive" | sha256sum -c -
+          install_dir="$RUNNER_TEMP/cargo-zigbuild-bin"
+          mkdir -p "$install_dir"
+          tar -xJf "$archive" -C "$install_dir"
+          echo "$install_dir" >> "$GITHUB_PATH"
+
+      - name: Build Linux and Windows native libraries
+        run: python3 platforms/flutter/build-native.py all-cross-desktop
+
+      - name: Upload Linux and Windows native libraries
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: flutter-native-slice-cross-desktop
+          path: platforms/flutter/native/
+          if-no-files-found: error
+          retention-days: 1
+
   build:
-    runs-on: macos-15
+    needs: [build-android, build-apple, build-cross-desktop]
+    if: ${{ !failure() && !cancelled() && (inputs.native_run_id != '' || (needs.build-android.result == 'success' && needs.build-apple.result == 'success' && needs.build-cross-desktop.result == 'success')) }}
+    runs-on: macos-26
+    timeout-minutes: 45
     steps:
       - name: Validate candidate inputs
         id: release
@@ -119,52 +292,13 @@ jobs:
           repository: ${{ github.repository }}
           run-id: ${{ inputs.native_run_id }}
 
-      - name: Read Android toolchain versions
-        id: android-toolchain
+      - name: Download parallel native library slices
         if: ${{ inputs.native_run_id == '' }}
-        run: echo "ndk=$(python3 platforms/android/build-android.py --print-version ndk)" >> "$GITHUB_OUTPUT"
-
-      - name: Install Rust toolchain
-        if: ${{ inputs.native_run_id == '' }}
-        uses: dtolnay/rust-toolchain@1.100.0
+        uses: actions/download-artifact@v8.0.2
         with:
-          components: llvm-tools-preview
-          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,aarch64-apple-ios,aarch64-apple-ios-sim,x86_64-apple-ios,aarch64-apple-darwin,x86_64-apple-darwin,x86_64-unknown-linux-gnu,aarch64-unknown-linux-gnu,x86_64-pc-windows-gnu
-
-      - name: Rust cache
-        if: ${{ inputs.native_run_id == '' }}
-        uses: Swatinem/rust-cache@v2.9.3
-
-      - name: Install desktop cross tools
-        if: ${{ inputs.native_run_id == '' }}
-        run: |
-          if ! command -v zig >/dev/null 2>&1; then
-            brew install zig
-          fi
-          cargo install cargo-zigbuild --version 0.24.1 --locked
-
-      - name: Setup Android SDK
-        if: ${{ inputs.native_run_id == '' }}
-        uses: android-actions/setup-android@v4.0.4
-        with:
-          packages: platform-tools
-
-      - name: Install Android NDK
-        if: ${{ inputs.native_run_id == '' }}
-        env:
-          ANDROID_NDK_VERSION: ${{ steps.android-toolchain.outputs.ndk }}
-        run: |
-          set -euo pipefail
-          sdkmanager --install "ndk;${ANDROID_NDK_VERSION}"
-          echo "ANDROID_NDK_HOME=${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}" >> "$GITHUB_ENV"
-
-      - name: Build Android native libraries
-        if: ${{ inputs.native_run_id == '' }}
-        run: python3 platforms/android/build-android.py --artifact-profile flutter-android-native --targets aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
-
-      - name: Build Apple and desktop native libraries
-        if: ${{ inputs.native_run_id == '' }}
-        run: python3 platforms/flutter/build-native.py all-desktop
+          pattern: flutter-native-slice-*
+          merge-multiple: true
+          path: platforms/flutter/native
 
       - name: Freeze target native assets
         if: ${{ inputs.native_run_id == '' }}
@@ -213,7 +347,7 @@ jobs:
         with:
           flutter-version: "3.47.9"
           channel: stable
-          cache: true
+          cache: false
 
       - name: Validate Flutter package
         working-directory: platforms/flutter

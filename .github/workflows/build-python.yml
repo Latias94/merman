@@ -23,7 +23,8 @@ permissions:
 jobs:
   validate-inputs:
     name: validate-inputs
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
     outputs:
       source_ref: ${{ steps.release.outputs.source_ref }}
       source_sha: ${{ steps.source.outputs.source_sha }}
@@ -100,9 +101,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: macos-15
+          - os: macos-26
             target: aarch64-apple-darwin
-          - os: macos-15-intel
+          - os: macos-26-intel
             target: x86_64-apple-darwin
           - os: windows-2025
             target: x86_64-pc-windows-msvc
@@ -159,7 +160,13 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-targets: false
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
+          cache-on-failure: false
 
       - name: Build wheel
         run: python scripts/build-python-uniffi-wheel.py --expected-target "$WHEEL_TARGET"
@@ -225,11 +232,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-24.04
+          - os: ubuntu-26.04
             target: x86_64-unknown-linux-gnu
             arch: x86_64
             image: quay.io/pypa/manylinux_2_28_x86_64:2026.11.01-2@sha256:7e41b1c7fd64dfc69703a1124b43c404382973ee06ec5d764b85c34d2221fded
-          - os: ubuntu-24.04-arm
+          - os: ubuntu-26.04-arm
             target: aarch64-unknown-linux-gnu
             arch: aarch64
             image: quay.io/pypa/manylinux_2_28_aarch64:2026.11.01-2@sha256:54b271d9562a3686298880df05367909e949ed317e7b1b79b59c696d75f78676
@@ -271,7 +278,13 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-targets: false
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
+          cache-on-failure: false
 
       - name: Build wheel at the declared baseline
         run: python scripts/build-python-uniffi-wheel.py --expected-target "$WHEEL_TARGET"
@@ -332,7 +345,8 @@ jobs:
       - validate-inputs
       - build
       - build-linux
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
     permissions:
       contents: read
     steps:

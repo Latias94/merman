@@ -35,7 +35,8 @@ concurrency:
 jobs:
   validate-inputs:
     name: validate-inputs
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
     outputs:
       source_ref: ${{ steps.release.outputs.source_ref }}
       source_sha: ${{ steps.source.outputs.source_sha }}
@@ -123,7 +124,8 @@ jobs:
 
   build:
     needs: validate-inputs
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
+    timeout-minutes: 180
     permissions:
       contents: read
     steps:
@@ -187,7 +189,14 @@ jobs:
           targets: aarch64-linux-android,x86_64-linux-android
 
       - name: Rust cache
-        uses: Swatinem/rust-cache@v2.9.3
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ci-android-instrumentation
+          cache-targets: true
+          cache-workspace-crates: false
+          cache-bin: false
+          save-if: false
+          cache-on-failure: false
 
       - name: Install Android NDK
         shell: bash
@@ -274,7 +283,8 @@ jobs:
   central-bundle:
     if: ${{ inputs.prepare_central_bundle }}
     needs: [validate-inputs, build]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
     environment: maven-central
     permissions:
       contents: read
@@ -365,7 +375,8 @@ jobs:
   upload-release:
     if: ${{ !cancelled() && inputs.publish && needs.validate-inputs.result == 'success' && needs.build.result == 'success' && ((!inputs.prepare_central_bundle && needs.central-bundle.result == 'skipped') || (inputs.prepare_central_bundle && needs.central-bundle.result == 'success')) }}
     needs: [validate-inputs, build, central-bundle]
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
     environment: github-release
     permissions:
       contents: write

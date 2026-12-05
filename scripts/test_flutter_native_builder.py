@@ -52,6 +52,29 @@ class FlutterNativeBuilderTests(unittest.TestCase):
                     )
                     self.assertFalse((package_root / "native/linux/arm64").exists())
 
+    def test_all_cross_desktop_builds_linux_and_windows_without_macos(self) -> None:
+        package_root = self.root / "cross-desktop"
+        with patch.object(builder, "PACKAGE_ROOT", package_root), patch.object(
+            builder.platform, "system", return_value="Linux"
+        ), patch.object(
+            builder, "parse_args", return_value=builder.argparse.Namespace(mode="all-cross-desktop")
+        ):
+            self.assertEqual(builder.main(), 0)
+        self.assertEqual(
+            self.build.call_args_list,
+            [
+                ((builder.DESKTOP_RECIPE, "aarch64-unknown-linux-gnu"), {"zig": True}),
+                ((builder.DESKTOP_RECIPE, "x86_64-unknown-linux-gnu"), {"zig": True}),
+                ((builder.DESKTOP_RECIPE, "x86_64-pc-windows-gnu"), {"zig": True}),
+            ],
+        )
+        for relative in (
+            "linux/aarch64/libmerman_ffi.so",
+            "linux/x86_64/libmerman_ffi.so",
+            "windows/x86_64/merman_ffi.dll",
+        ):
+            self.assertEqual((package_root / "native" / relative).read_bytes(), b"native fixture")
+
     def test_unsupported_hosts_fail_before_build(self) -> None:
         for system, machine in (
             ("Darwin", "unknown"), ("Linux", "unknown"), ("Windows", "unknown"),

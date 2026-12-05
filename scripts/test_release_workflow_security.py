@@ -290,8 +290,10 @@ class WorkflowSecurityBoundaries(unittest.TestCase):
         self.assertIn("--paginate --slurp", builder)
         self.assertIn("artifact-ids: ${{ steps.native-producer.outputs.artifact_id }}", builder)
         self.assertIn("scripts/flutter_native_assets.py materialize", builder)
-        for step_name in ("Install Rust toolchain", "Build Android native libraries",
-                          "Build Apple and desktop native libraries", "Freeze target native assets"):
+        for job_name in ("build-android", "build-apple", "build-cross-desktop"):
+            job = workflow_job(builder, job_name)
+            self.assertIn("if: ${{ inputs.native_run_id == '' }}", job)
+        for step_name in ("Download parallel native library slices", "Freeze target native assets"):
             step = builder.split(f"      - name: {step_name}\n", 1)[1].split("\n      - ", 1)[0]
             self.assertIn("if: ${{ inputs.native_run_id == '' }}", step)
 
@@ -478,7 +480,7 @@ class WorkflowSecurityBoundaries(unittest.TestCase):
         self.assertIn("python scripts/sdk_qualify.py", package)
         self.assertIn("if: matrix.platform.target != 'x86_64-apple-darwin'", package)
         self.assertIn(
-            "if: matrix.platform.target == 'x86_64-apple-darwin'\n"
+            "if: matrix.platform.target == 'x86_64-apple-darwin' && steps.cargo-about-cache.outputs.cache-hit != 'true'\n"
             "        run: cargo install --locked cargo-about --version 0.9.3 --features cli",
             package,
         )
@@ -1118,8 +1120,8 @@ jobs:
         for target, runner in (
             ("x86_64-unknown-linux-gnu", "ubuntu-24.04"),
             ("aarch64-unknown-linux-gnu", "ubuntu-24.04-arm"),
-            ("x86_64-apple-darwin", "macos-15-intel"),
-            ("aarch64-apple-darwin", "macos-15"),
+            ("x86_64-apple-darwin", "macos-26-intel"),
+            ("aarch64-apple-darwin", "macos-26"),
         ):
             self.assertIn(f"- target: {target}\n            runner: {runner}", native)
         self.assertIn("runs-on: ${{ matrix.runner }}", native)
@@ -1786,8 +1788,8 @@ jobs:
                     r"target: (linux-arm64-(?:gnu|musl))\n            runner: (\S+)", build,
                 )
                 self.assertEqual(sorted(arm), [
-                    ("linux-arm64-gnu", "ubuntu-24.04-arm"),
-                    ("linux-arm64-musl", "ubuntu-24.04-arm"),
+                    ("linux-arm64-gnu", "ubuntu-26.04-arm"),
+                    ("linux-arm64-musl", "ubuntu-26.04-arm"),
                 ])
                 self.assertIn('--platform "$DOCKER_PLATFORM"', build)
                 self.assertIn("/source/platforms/node/scripts/install-root-package.py", build)

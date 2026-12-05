@@ -14,7 +14,7 @@ on:
       - ".github/workflows/ci.yml"
       - ".github/workflows/update-caches.yml"
   schedule:
-    - cron: "17 1 * * 0"
+    - cron: "17 1 * * *"
   workflow_dispatch:
 
 permissions:
@@ -66,6 +66,18 @@ jobs:
         with:
           targets: ${{ matrix.pool == 'ci-typst-wasm' && 'wasm32-unknown-unknown' || '' }}
 
+      - name: Prune non-pinned Rust toolchains for deterministic cache keys
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for tc in $(rustup toolchain list | awk '{print $1}'); do
+            case "$tc" in
+              1.100.0*) ;;
+              *) rustup toolchain uninstall "$tc" ;;
+            esac
+          done
+
       - name: Install Linux core linker and font build dependencies
         if: matrix.lld
         timeout-minutes: 10
@@ -114,8 +126,8 @@ jobs:
           python3 scripts/artifact_profile_recipe.py typst-wasm --build --locked
           --target-triple wasm32-unknown-unknown
 
-      - name: Warm host workspace check dependency artifacts
+      - name: Warm host workspace check and test dependency artifacts
         if: matrix.pool == 'ci-build-test-host'
-        run: >-
-          cargo check --workspace --all-targets --locked
-          --features dugong-graphlib/json,xtask/render-parity,merman-cli/network-icons
+        run: |
+          cargo check --workspace --all-targets --locked --features dugong-graphlib/json,xtask/render-parity,merman-cli/network-icons
+          cargo test --no-run --locked -p merman-elk-layered -p merman-export -p merman-ffi -p merman-render -p merman -p merman-cli -p xtask --tests

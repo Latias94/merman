@@ -33,7 +33,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "mode",
-        choices=("host", "all-apple", "all-desktop"),
+        choices=("host", "all-apple", "all-cross-desktop", "all-desktop"),
         nargs="?",
         default="host",
     )
@@ -191,7 +191,7 @@ def main() -> int:
             build_ios("aarch64-apple-ios", "arm64")
             build_ios("aarch64-apple-ios-sim", "arm64-simulator")
             build_ios("x86_64-apple-ios", "x86_64-simulator")
-        if args.mode == "all-desktop":
+        if args.mode in {"all-cross-desktop", "all-desktop"}:
             build_linux("aarch64-unknown-linux-gnu", "aarch64")
             build_linux("x86_64-unknown-linux-gnu", "x86_64")
             build_windows()
