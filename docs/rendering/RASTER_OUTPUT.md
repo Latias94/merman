@@ -18,7 +18,7 @@ When a terminal `PngRequest`, `JpegRequest`, `PdfRequest`, or `OutlinedSvgReques
 `SvgOutputProfile::NativeCompact` (with the `native-compact` feature compiled), Merman constructs
 the `usvg::Tree` directly from the internal `PaintScene` (`ExportTreeSource::DirectPaint`),
 bypassing `ResvgSafe` XML serialization, XML/CSS parsing, and selector matching. Admitted scenes
-export significantly faster (`1.8x–3.0x` on PDF and Outlined SVG; see
+export significantly faster (`1.8x–2.9x` on PDF and Outlined SVG; see
 [Choosing modes and best practices](../integrations/CHOOSING_MODES.md)).
 
 Constructs outside direct-paint admission (such as `look: handDrawn`, HTML labels, `themeCSS`,

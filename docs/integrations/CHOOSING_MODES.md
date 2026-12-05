@@ -10,8 +10,8 @@ options at their defaults unless a specific requirement calls for them.
 | Recipe | Pick this when | Switches to set | What you get |
 | --- | --- | --- | --- |
 | **1. Mermaid v12 Parity** *(default)* | You are replacing Mermaid.js in docs, Markdown, or browsers and need HTML `<foreignObject>` labels, Mermaid CSS classes, or exact v12 DOM parity. | **None.** Use default `Renderer` / `MermanEngine` / `initMerman`. | Full 34-family Mermaid `12.4.1` compatibility and byte-stable v12 SVG structure. |
-| **2. Fast Compact SVG (`Shoal` + `compact`)** | You want the lowest latency and smallest SVG payload (`-63%` to `-96%` bytes) for servers, static-site generators, dashboards, AI/editor previews, or large Flowcharts / Sequence diagrams. | Layout `shoal` + SVG profile `compact` (with `look: classic` and `htmlLabels: false` in diagram or site config). | Lean SVG without `<foreignObject>` or Base64 `data-points`, `O(V + E)` chain/star fast paths, and sub-millisecond to ~1.6 ms 500-node renders. |
-| **3. Fast Native Export (`NativeCompact` + `DirectPaint`)** | You are generating **PNG**, **JPEG**, **PDF** (with selectable text), or **Outlined SVG** from Rust or native hosts. | Pass `SvgOutputProfile::NativeCompact` on `PngRequest`, `JpegRequest`, `PdfRequest`, or `OutlinedSvgRequest`. | Builds `usvg::Tree` directly from `PaintScene` (`ExportTreeSource::DirectPaint`), bypassing `ResvgSafe` XML serialization/parsing (`1.8x–3.0x` faster PDF & Outlined SVG, ~30 ms faster 500-node PNG), with automatic fallback to `SealedSvg` for unsupported constructs. |
+| **2. Fast Compact SVG (`Shoal` + `compact`)** | You want the lowest latency and smallest SVG payload (`-81%` to `-96%` bytes) for servers, static-site generators, dashboards, AI/editor previews, or large Flowcharts / Sequence diagrams. | Layout `shoal` + SVG profile `compact` (with `look: classic`, `theme: default`, and `htmlLabels: false` in diagram or site config). | Lean SVG without `<foreignObject>` or Base64 `data-points`, `O(V + E)` chain/star fast paths, and sub-millisecond to ~1.57 ms 500-node renders. |
+| **3. Fast Native Export (`NativeCompact` + `DirectPaint`)** | You are generating **PNG**, **JPEG**, **PDF** (with selectable text), or **Outlined SVG** from Rust or native hosts. | Pass `SvgOutputProfile::NativeCompact` on `PngRequest`, `JpegRequest`, `PdfRequest`, or `OutlinedSvgRequest`. | Builds `usvg::Tree` directly from `PaintScene` (`ExportTreeSource::DirectPaint`), bypassing `ResvgSafe` XML serialization/parsing (`1.8x–2.9x` faster PDF & Outlined SVG, ~30 ms faster 500-node PNG), with automatic fallback to `SealedSvg` for unsupported constructs. |
 
 > **Compatibility promise:** Default rendering stays on **Recipe 1 (Mermaid v12 Parity)** until
 > Mermaid v13 GA. Opt into **Recipe 2** or **Recipe 3** explicitly whenever you want v13-class lean
@@ -223,7 +223,7 @@ const engine = createSlimEngine({
   },
 });
 
-// Flat Flowchart -> loads ONLY slim-flowchart (~2.32 MB Brotli vs 7.27 MB gzip full)
+// Flat Flowchart -> loads ONLY slim-flowchart (~2.21 MiB Brotli vs 6.11 MiB Brotli / 8.40 MiB gzip full)
 const fast = await engine.renderSvg("flowchart LR\n  A --> B");
 
 // Nested subgraphs, rich HTML labels, Gantt/Class/ER, or parity -> transparently upgrades to full
@@ -255,7 +255,7 @@ renders instead of invoking one-shot top-level functions:
    (`{ layout: { backend: "shoal" }, svg: { profile: "compact" } }`) triggers the direct typed N-API
    shortcut with zero JSON encode/parse overhead.
 5. **Assuming `compact` preserves Mermaid v12 DOM selectors.** `compact` intentionally omits
-   `<foreignObject>`, Base64 `data-points`, and v12 wrapper classes to shrink payloads by 63%–96%.
+   `<foreignObject>`, Base64 `data-points`, and v12 wrapper classes to shrink payloads by 81%–96%.
    If downstream code queries Mermaid v12 DOM classes, stay on `parity`.
 
 ---
