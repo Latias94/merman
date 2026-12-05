@@ -64,6 +64,27 @@ class RepoHygieneTests(unittest.TestCase):
             violations = hygiene.check_skill_frontmatter(root)
             self.assertEqual(len(violations), 2)
 
+    def test_rejects_broken_markdown_anchors(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "docs/target.md"
+            target.parent.mkdir(parents=True)
+            target.write_text(
+                "# Title\n\n## Alpha\n\n## Alpha\n",
+                encoding="utf-8",
+            )
+            doc = root / "AGENTS.md"
+            doc.write_text(
+                "# Root\n\n"
+                "Valid: [ok](#root) [dup](docs/target.md#alpha-1).\n"
+                "Broken: [self](#missing-self) [cross](docs/target.md#nope).\n",
+                encoding="utf-8",
+            )
+            violations = hygiene.check_relative_markdown_links(root, [doc])
+            self.assertEqual(len(violations), 2)
+            self.assertIn("#missing-self", violations[0])
+            self.assertIn("#nope", violations[1])
+
 
 if __name__ == "__main__":
     unittest.main()

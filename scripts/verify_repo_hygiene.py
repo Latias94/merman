@@ -21,9 +21,16 @@ PRIVATE_LAN_IP_RE = re.compile(
     r"\b(?:192\.168\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})\b"
 )
 MARKDOWN_LINK_RE = re.compile(r"\[[^\]]*\]\((?P<target>[^)\s]+)(?:\s+[^)]*)?\)")
+MARKDOWN_HEADING_RE = re.compile(r"^#{1,6}\s+(?P<heading>.+?)\s*#*$")
 XTASK_CMD_RE = re.compile(r"xtask\s+(?:--[^\s]+\s+)*--\s+(?P<cmd>[a-z][a-z0-9-]+)")
 XTASK_MATCH_ARM_RE = re.compile(r'"(?P<cmd>[a-z][a-z0-9-]+)"\s*=>')
 FRONTMATTER_RE = re.compile(r"\A---\r?\n(?P<body>.*?)\r?\n---\r?\n", re.DOTALL)
+GOVERNED_OPERATOR_DOCS = (
+    "docs/development/CI.md",
+    "docs/performance/BENCHMARKING.md",
+    "docs/performance/RUNBOOK.md",
+    "docs/release/RELEASING.md",
+)
 
 
 def collect_xtask_commands(root: Path) -> set[str]:
@@ -71,29 +78,80 @@ def check_public_privacy(root: Path, files: list[Path]) -> list[str]:
     return violations
 
 
+def markdown_heading_slugs(text: str) -> set[str]:
+    slugs: set[str] = set()
+    counts: dict[str, int] = {}
+    in_fence = False
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith(("```", "~~~")):
+            in_fence = not in_fence
+            continue
+        if in_fence:
+            continue
+        match = MARKDOWN_HEADING_RE.match(line)
+        if match is None:
+            continue
+        heading = re.sub(r"`([^`]*)`", r"\1", match.group("heading"))
+        heading = re.sub(r"\[([^\]]+)\]\([^)]+\)", r"\1", heading)
+        heading = heading.lower().strip()
+        slug = re.sub(r"[^\w\s-]", "", heading)
+        slug = re.sub(r"\s+", "-", slug)
+        if slug in counts:
+            counts[slug] += 1
+            slug = f"{slug}-{counts[slug]}"
+        else:
+            counts[slug] = 0
+        slugs.add(slug)
+    return slugs
+
+
 def check_relative_markdown_links(root: Path, files: list[Path]) -> list[str]:
     violations: list[str] = []
+    slug_cache: dict[Path, set[str]] = {}
+
+    def get_slugs(target_path: Path) -> set[str]:
+        resolved_target = target_path.resolve()
+        if resolved_target not in slug_cache:
+            slug_cache[resolved_target] = markdown_heading_slugs(
+                resolved_target.read_text(encoding="utf-8", errors="replace")
+            )
+        return slug_cache[resolved_target]
+
     for path in files:
         if not path.is_file():
             continue
         rel = path.relative_to(root).as_posix()
         in_fence = False
         for line_no, line in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), start=1):
-            if line.lstrip().startswith("```"):
+            if line.lstrip().startswith(("```", "~~~")):
                 in_fence = not in_fence
                 continue
             if in_fence:
                 continue
             for match in MARKDOWN_LINK_RE.finditer(line):
                 target = match.group("target").strip()
-                if target.startswith(("http://", "https://", "mailto:", "#")):
+                if target.startswith(("http://", "https://", "mailto:")):
                     continue
-                rel_part = target.split("#", 1)[0]
+                if target.startswith("#"):
+                    anchor = target[1:]
+                    if anchor and anchor not in get_slugs(path):
+                        violations.append(
+                            f"[link] `{rel}:{line_no}` points to missing anchor `{target}`"
+                        )
+                    continue
+                rel_part, _, anchor = target.partition("#")
                 if not rel_part or "<" in rel_part or ">" in rel_part:
                     continue
                 resolved = (path.parent / rel_part).resolve()
                 if not resolved.exists():
                     violations.append(f"[link] `{rel}:{line_no}` points to missing `{target}`")
+                    continue
+                if anchor and resolved.is_file() and resolved.suffix.lower() == ".md":
+                    if anchor not in get_slugs(resolved):
+                        violations.append(
+                            f"[link] `{rel}:{line_no}` points to missing anchor `#{anchor}` in `{rel_part}`"
+                        )
     return violations
 
 
@@ -165,11 +223,16 @@ def verify_repository(root: Path, *, check_skill_commands: bool = True) -> list[
     root_agent_docs = [
         root / rel for rel in ("AGENTS.md", "CONTEXT.md", "docs/README.md") if (root / rel).is_file()
     ]
+    governed_operator_docs = [
+        root / rel for rel in GOVERNED_OPERATOR_DOCS if (root / rel).is_file()
+    ]
     skill_docs = sorted((root / ".agents").rglob("*.md")) if (root / ".agents").is_dir() else []
     docs_md = sorted((root / "docs").rglob("*.md")) if (root / "docs").is_dir() else []
 
     violations.extend(check_public_privacy(root, root_agent_docs + skill_docs + docs_md))
-    violations.extend(check_relative_markdown_links(root, root_agent_docs + skill_docs))
+    violations.extend(
+        check_relative_markdown_links(root, root_agent_docs + governed_operator_docs + skill_docs)
+    )
     violations.extend(check_skill_frontmatter(root))
 
     xtask_targets = list(root_agent_docs)
