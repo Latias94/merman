@@ -9,6 +9,104 @@ use merman::{
 #[path = "native_compact/paint.rs"]
 mod paint;
 
+#[cfg(feature = "native-compact")]
+fn inherited_attr<'tree>(node: roxmltree::Node<'tree, '_>, name: &str) -> Option<&'tree str> {
+    node.attribute(name).or_else(|| {
+        node.ancestors()
+            .skip(1)
+            .filter(|ancestor| ancestor.has_tag_name("g"))
+            .find_map(|group| group.attribute(name))
+    })
+}
+
+#[cfg(feature = "native-compact")]
+// Parse the absolute commands emitted by the SVG profiles, retaining the exact arc operands.
+fn path_segments(mut data: &str) -> Vec<(char, Vec<f64>)> {
+    let separator = |ch: char| ch == ',' || ch.is_ascii_whitespace();
+    let digits = |ch: char| ch.is_ascii_digit();
+    let mut segments = Vec::new();
+    let (mut pen, mut start) = ([0.0; 2], [0.0; 2]);
+    let mut command = ' ';
+    data = data.trim_start_matches(separator);
+    while let Some(first) = data.chars().next() {
+        if first.is_ascii_alphabetic() {
+            command = first;
+            data = &data[1..];
+        }
+        assert!(!segments.is_empty() || command == 'M', "expected MoveTo");
+        let count = match command {
+            'M' | 'L' => 2,
+            'H' | 'V' => 1,
+            'Q' => 4,
+            'C' => 6,
+            'A' => 7,
+            'Z' => 0,
+            _ => panic!("unexpected SVG command {command:?} near {data:?}"),
+        };
+        let mut args = Vec::with_capacity(count);
+        for index in 0..count {
+            data = data.trim_start_matches(separator);
+            let rest = if command == 'A' && matches!(index, 3 | 4) {
+                data.strip_prefix(['0', '1']).expect("expected arc flag")
+            } else {
+                let unsigned = data.strip_prefix(['+', '-']).unwrap_or(data);
+                let mut rest = unsigned.trim_start_matches(digits);
+                if let Some(fraction) = rest.strip_prefix('.') {
+                    rest = fraction.trim_start_matches(digits);
+                }
+                if let Some(exponent) = rest.strip_prefix(['e', 'E']) {
+                    rest = exponent
+                        .strip_prefix(['+', '-'])
+                        .unwrap_or(exponent)
+                        .trim_start_matches(digits);
+                }
+                rest
+            };
+            let (number, tail) = data.split_at(data.len() - rest.len());
+            args.push(
+                number
+                    .parse()
+                    .unwrap_or_else(|_| panic!("invalid SVG operand near {data:?}")),
+            );
+            data = tail;
+        }
+        match command {
+            'H' => args.push(pen[1]),
+            'V' => args.insert(0, pen[0]),
+            _ => {}
+        }
+        pen = if command == 'Z' {
+            start
+        } else {
+            args[args.len() - 2..].try_into().unwrap()
+        };
+        if command == 'M' {
+            start = pen;
+        }
+        let normalized = if matches!(command, 'H' | 'V') {
+            'L'
+        } else {
+            command
+        };
+        segments.push((normalized, args));
+        command = match command {
+            'M' => 'L',
+            'Z' => ' ',
+            other => other,
+        };
+        data = data.trim_start_matches(separator);
+    }
+    segments
+}
+
+#[cfg(feature = "native-compact")]
+fn assert_path(node: roxmltree::Node<'_, '_>, expected: &str) {
+    assert_eq!(
+        path_segments(node.attribute("d").unwrap()),
+        path_segments(expected)
+    );
+}
+
 const SEQUENCE: &str = r#"---
 config:
   look: classic
@@ -253,9 +351,12 @@ fn assert_no_css_or_html(root: roxmltree::Node<'_, '_>) {
 
 #[cfg(feature = "native-compact")]
 fn positive_attribute(node: roxmltree::Node<'_, '_>, name: &str) -> bool {
-    node.attribute(name)
-        .and_then(|value| value.parse::<f64>().ok())
-        .is_some_and(|value| value.is_finite() && value > 0.0)
+    match name {
+        "stroke-width" => inherited_attr(node, name),
+        _ => node.attribute(name),
+    }
+    .and_then(|value| value.parse::<f64>().ok())
+    .is_some_and(|value| value.is_finite() && value > 0.0)
 }
 
 #[cfg(feature = "native-compact")]
@@ -324,8 +425,11 @@ fn compact_sequence_projects_visible_title_separately_from_accessibility_metadat
             assert_eq!(visible.attribute(attribute), original.attribute(attribute));
         }
         let anchor = if native.is_some() { "middle" } else { "start" };
-        assert_eq!(visible.attribute("text-anchor"), Some(anchor));
-        assert_eq!(original.attribute("text-anchor").unwrap_or("start"), anchor);
+        assert_eq!(inherited_attr(visible, "text-anchor"), Some(anchor));
+        assert_eq!(
+            inherited_attr(original, "text-anchor").unwrap_or("start"),
+            anchor
+        );
         assert_eq!(visible.attribute("dominant-baseline"), Some("alphabetic"));
         let [family, size, weight, fill] = if native.is_some() {
             [r#""Display Serif", serif"#, "24px", "650", "#2468AC"]
@@ -338,7 +442,7 @@ fn compact_sequence_projects_visible_title_separately_from_accessibility_metadat
             ("font-weight", weight),
             ("fill", fill),
         ] {
-            assert_eq!(visible.attribute(attribute), Some(value));
+            assert_eq!(inherited_attr(visible, attribute), Some(value));
         }
     }
 }
@@ -451,8 +555,7 @@ fn compact_sequence_badges_keep_parity_counter_positions_and_paint() {
             .descendants()
             .filter(|node| {
                 node.has_tag_name("line")
-                    && node
-                        .attribute("marker-start")
+                    && inherited_attr(*node, "marker-start")
                         .is_some_and(|url| url.ends_with("-sequencenumber)"))
             })
             .collect::<Vec<_>>();
@@ -481,16 +584,22 @@ fn compact_sequence_badges_keep_parity_counter_positions_and_paint() {
             assert_eq!(circle.attribute("cx"), center.attribute("x1"));
             assert_eq!(circle.attribute("cy"), center.attribute("y1"));
             assert_eq!(circle.attribute("r"), Some("12"));
-            assert_eq!(circle.attribute("fill"), Some(badge));
+            assert_eq!(inherited_attr(*circle, "fill"), Some(badge));
             assert!(text.has_tag_name("text"));
             assert_eq!(text.text(), Some(number));
             assert_eq!(text.text(), original.text());
-            for attribute in ["x", "y", "font-size", "text-anchor"] {
+            for attribute in ["x", "y"] {
                 assert_eq!(text.attribute(attribute), original.attribute(attribute));
             }
-            assert_eq!(text.attribute("font-family"), Some(family));
-            assert_eq!(text.attribute("font-weight"), Some(weight));
-            assert_eq!(text.attribute("fill"), Some(ink));
+            for attribute in ["font-size", "text-anchor"] {
+                assert_eq!(
+                    inherited_attr(*text, attribute),
+                    inherited_attr(original, attribute)
+                );
+            }
+            assert_eq!(inherited_attr(*text, "font-family"), Some(family));
+            assert_eq!(inherited_attr(*text, "font-weight"), Some(weight));
+            assert_eq!(inherited_attr(*text, "fill"), Some(ink));
             if number == "10.01" {
                 assert_eq!(
                     circle.attribute("cx").unwrap().parse::<f64>().unwrap(),
@@ -597,30 +706,24 @@ fn compact_sequence_has_visible_svg_and_locally_scoped_markers() {
                 .find(|child| child.has_tag_name("rect"))
                 .unwrap_or_else(|| panic!("missing rectangle for {label}"));
             assert!(positive_attribute(rect, "width") && positive_attribute(rect, "height"));
-            assert!(rect.attribute("fill").is_some_and(|fill| fill != "none"));
+            assert!(inherited_attr(rect, "fill").is_some_and(|fill| fill != "none"));
         }
         find_text("Send request");
 
         let shaft = root
             .descendants()
-            .find(|node| node.has_tag_name("path") && node.attribute("marker-end").is_some())
+            .find(|node| node.has_tag_name("path") && inherited_attr(*node, "marker-end").is_some())
             .expect("expected the message shaft and its end marker");
         assert!(positive_attribute(shaft, "stroke-width"));
         let path = shaft.attribute("d").unwrap();
-        assert!(path.starts_with('M') && path.contains('L'));
-        let coordinates: Vec<f64> = path
-            .split(['M', 'L', ',', ' '])
-            .filter(|part| !part.is_empty())
-            .map(|part| part.parse().unwrap())
-            .collect();
-        let [start_x, start_y, end_x, end_y] = coordinates.as_slice() else {
+        let segments = path_segments(path);
+        let [('M', start), ('L', end)] = segments.as_slice() else {
             panic!("expected one straight message segment, got {path}");
         };
-        assert!(start_x < end_x);
-        assert_eq!(start_y, end_y);
+        assert!(start[0] < end[0]);
+        assert_eq!(start[1], end[1]);
 
-        let marker_id = shaft
-            .attribute("marker-end")
+        let marker_id = inherited_attr(shaft, "marker-end")
             .and_then(|url| url.strip_prefix("url(#"))
             .and_then(|url| url.strip_suffix(')'))
             .expect("expected a same-document marker reference");
@@ -690,10 +793,7 @@ fn compact_sequence_projects_standard_frames_in_close_order() {
         for (index, (path, line)) in paths.into_iter().zip(lines).enumerate() {
             let [x1, y1, x2, y2] =
                 ["x1", "y1", "x2", "y2"].map(|name| line.attribute(name).unwrap());
-            assert_eq!(
-                path.attribute("d").unwrap(),
-                format!("M{x1} {y1} L{x2} {y2}")
-            );
+            assert_path(path, &format!("M{x1} {y1} L{x2} {y2}"));
             assert_eq!(
                 path.attribute("stroke-dasharray"),
                 Some(if index < 4 { "2 2" } else { "3 3" }),
@@ -775,8 +875,8 @@ fn compact_sequence_paints_rects_and_native_frames_beneath_the_actors() {
             .zip(expected_fills)
         {
             assert!(rect.has_tag_name("rect"));
-            assert_eq!(rect.attribute("fill"), Some(fill));
-            assert_eq!(rect.attribute("stroke"), None);
+            assert_eq!(inherited_attr(rect, "fill"), Some(fill));
+            assert_eq!(inherited_attr(rect, "stroke"), None);
             assert_eq!(
                 rect.attribute("fill-opacity"),
                 (fill == "#ED1208").then_some("0.5")
@@ -799,10 +899,10 @@ fn compact_sequence_paints_rects_and_native_frames_beneath_the_actors() {
                 panic!("expected a frame outline and keyword box");
             };
             for path in [border, keyword_box] {
-                assert_eq!(path.attribute("stroke"), Some("#603254"));
-                assert_eq!(path.attribute("stroke-width"), Some("3.5"));
+                assert_eq!(inherited_attr(*path, "stroke"), Some("#603254"));
+                assert_eq!(inherited_attr(*path, "stroke-width"), Some("3.5"));
             }
-            assert_eq!(keyword_box.attribute("fill"), Some("#244466"));
+            assert_eq!(inherited_attr(*keyword_box, "fill"), Some("#244466"));
             for (label, fill) in [
                 ("critical", "#F0F1F2"),
                 ("[Nested]", "#143256"),
@@ -812,11 +912,11 @@ fn compact_sequence_paints_rects_and_native_frames_beneath_the_actors() {
                     .children()
                     .find(|node| node.has_tag_name("text") && node.text() == Some(label))
                     .unwrap();
-                assert_eq!(text.attribute("fill"), Some(fill));
-                assert_eq!(text.attribute("font-size"), Some("23px"));
-                assert_eq!(text.attribute("font-weight"), Some("650"));
+                assert_eq!(inherited_attr(text, "fill"), Some(fill));
+                assert_eq!(inherited_attr(text, "font-size"), Some("23px"));
+                assert_eq!(inherited_attr(text, "font-weight"), Some("650"));
                 assert_eq!(
-                    text.attribute("font-family"),
+                    inherited_attr(text, "font-family"),
                     Some(r#""Frame Mono", monospace"#)
                 );
             }
@@ -838,9 +938,9 @@ fn compact_sequence_paints_rects_and_native_frames_beneath_the_actors() {
             let [x1, y1, x2, y2, x3, y3, x4, y4, x5, y5] = coordinates.as_slice() else {
                 panic!("expected the five-point keyword box");
             };
-            assert_eq!(
-                keyword_box.attribute("d").unwrap(),
-                format!("M{x1} {y1} L{x2} {y2} L{x3} {y3} L{x4} {y4} L{x5} {y5} Z")
+            assert_path(
+                *keyword_box,
+                &format!("M{x1} {y1} L{x2} {y2} L{x3} {y3} L{x4} {y4} L{x5} {y5} Z"),
             );
         }
     }
@@ -893,8 +993,8 @@ end";
         .first_element_child()
         .unwrap();
     assert!(background.has_tag_name("rect"));
-    assert_eq!(background.attribute("fill"), Some("none"));
-    assert_eq!(background.attribute("stroke"), None);
+    assert_eq!(inherited_attr(background, "fill"), Some("none"));
+    assert_eq!(inherited_attr(background, "stroke"), None);
 }
 
 #[cfg(feature = "native-compact")]
@@ -931,20 +1031,18 @@ fn compact_sequence_admits_original_presets_on_a_transparent_canvas() {
                     .any(|node| node.has_tag_name("text") && node.text() == Some("Send request"))
             );
             let glyph = paint::endpoint_glyph(root);
-            assert_eq!(glyph.attribute("d"), Some(arrow_path));
-            let stroke = glyph
-                .attribute("stroke")
-                .expect("expected painted arrow outline");
+            assert_path(glyph, arrow_path);
+            let stroke = inherited_attr(glyph, "stroke").expect("expected painted arrow outline");
             assert_ne!(stroke, "none");
             if preset == BuiltinPreset::Blueprint {
-                assert_eq!(glyph.attribute("fill"), Some("none"));
+                assert_eq!(inherited_attr(glyph, "fill"), Some("none"));
                 assert!(
                     !root
                         .children()
                         .any(|node| node.attribute("data-scene-role") == Some("depth"))
                 );
             } else {
-                assert_eq!(glyph.attribute("fill"), Some(stroke));
+                assert_eq!(inherited_attr(glyph, "fill"), Some(stroke));
                 paint::assert_cyberpunk_shadows(root, 4);
             }
         }
@@ -1021,9 +1119,9 @@ fn compact_sequence_rejects_non_standalone_or_custom_pipeline() {
             compact_request(),
         ))
         .map(|_| ())
-        .expect_err("compact is not a graphical document export target");
+        .expect_err("compact is not a retained document profile");
     let reason = compact_unsupported(error);
-    assert!(reason.contains("standalone"), "{reason}");
+    assert!(reason.contains("retained document"), "{reason}");
 
     #[cfg(feature = "native-compact")]
     {
@@ -1100,7 +1198,8 @@ fn native_sequence_headless_signals_omit_the_open_marker() {
         .unwrap();
         let document = roxmltree::Document::parse(svg.svg()).unwrap();
         assert!(document.descendants().all(|node| {
-            node.attribute("marker-start").is_none() && node.attribute("marker-end").is_none()
+            inherited_attr(node, "marker-start").is_none()
+                && inherited_attr(node, "marker-end").is_none()
         }));
         assert!(
             document
@@ -1152,7 +1251,7 @@ sequenceDiagram
     A->>A: Retry
 "#;
     let theme = native_open_theme();
-    for (request, compact) in [(SvgRequest::default(), false), (compact_request(), true)] {
+    for request in [SvgRequest::default(), compact_request()] {
         let svg = standalone(
             source,
             request
@@ -1164,13 +1263,15 @@ sequenceDiagram
         let root = document.root_element();
         let shaft = root
             .descendants()
-            .find(|node| node.has_tag_name("path") && node.attribute("marker-end").is_some())
+            .find(|node| node.has_tag_name("path") && inherited_attr(*node, "marker-end").is_some())
             .unwrap();
         let path = shaft.attribute("d").unwrap();
-        let tokens = path.split_ascii_whitespace().collect::<Vec<_>>();
-        let end_y = if compact { tokens[7] } else { tokens[5] }
-            .parse::<f64>()
-            .unwrap();
+        let segments = path_segments(path);
+        let [('M', _), ('L', _), ('L', bend), ('L', end)] = segments.as_slice() else {
+            panic!("expected an orthogonal self-message path, got {path}");
+        };
+        let end_y = end[1];
+        assert_eq!(bend[1], end_y, "{path}");
         let [_, top, _, height] = paint::view_box(root);
         // The horizontal return's marker extends four glyph units plus a round cap in y.
         assert!(top + height + 1e-6 >= end_y + 4.0 * 1.2 + 1.5, "{path}");
@@ -1231,7 +1332,11 @@ fn compact_sequence_self_messages_keep_prepared_geometry_and_badges() {
                     .first_element_child()
                     .unwrap();
                 let number = |name| activation.attribute(name).unwrap().parse::<f64>().unwrap();
-                number("x") + number("width") + number("stroke-width") / 2.0
+                let stroke = inherited_attr(activation, "stroke-width")
+                    .unwrap()
+                    .parse::<f64>()
+                    .unwrap();
+                number("x") + number("width") + stroke / 2.0
             });
             if native.is_some() {
                 let full_marker = parity
@@ -1261,54 +1366,47 @@ fn compact_sequence_self_messages_keep_prepared_geometry_and_badges() {
                 assert_eq!(marker.attribute("markerWidth"), Some("12"));
                 assert_eq!(marker.attribute("overflow"), Some("visible"));
                 let tip = marker.first_element_child().unwrap();
-                assert_eq!(tip.attribute("fill"), Some("none"));
-                assert_eq!(tip.attribute("stroke"), Some("#345678"));
-                assert_eq!(tip.attribute("stroke-width"), Some("2.5"));
+                assert_eq!(inherited_attr(tip, "fill"), Some("none"));
+                assert_eq!(inherited_attr(tip, "stroke"), Some("#345678"));
+                assert_eq!(inherited_attr(tip, "stroke-width"), Some("2.5"));
                 assert_eq!(tip.attribute("stroke-linecap"), Some("round"));
                 assert_eq!(tip.attribute("stroke-linejoin"), Some("round"));
             }
             for (index, (edge, original)) in edges.iter().zip(loops).enumerate() {
                 let shaft = edge.first_element_child().unwrap();
                 let reference = original.attribute("d").unwrap();
-                let tokens = reference.split_ascii_whitespace().collect::<Vec<_>>();
-                let expected = match tokens.as_slice() {
-                    ["M", origin, "C", first, second, end] => format!(
-                        "M{} C{} {} {}",
-                        origin.replace(',', " "),
-                        first.replace(',', " "),
-                        second.replace(',', " "),
-                        end.replace(',', " "),
-                    ),
-                    ["M", origin, "H", outer_x, "V", end_y, "H", end_x] => {
-                        let (_, origin_y) = origin.split_once(',').unwrap();
-                        format!(
-                            "M{} L{outer_x} {origin_y} L{outer_x} {end_y} L{end_x} {end_y}",
-                            origin.replace(',', " "),
-                        )
+                let expected = path_segments(reference);
+                let ops: Vec<_> = expected.iter().map(|(op, _)| *op).collect();
+                match ops.as_slice() {
+                    ['M', 'C'] => {}
+                    ['M', 'L', 'L', 'L'] => {
+                        assert_eq!(expected[0].1[1], expected[1].1[1], "{reference}");
+                        assert_eq!(expected[1].1[0], expected[2].1[0], "{reference}");
+                        assert_eq!(expected[2].1[1], expected[3].1[1], "{reference}");
                     }
                     _ => panic!("unexpected parity self-message path {reference}"),
-                };
-                assert_eq!(shaft.attribute("d"), Some(expected.as_str()));
+                }
+                assert_eq!(path_segments(shaft.attribute("d").unwrap()), expected);
                 if let Some(contact_x) = activation_edge {
-                    let start_x = tokens[1].split_once(',').unwrap().0;
-                    let end = tokens.last().unwrap();
-                    let end_x = end.split_once(',').map_or(*end, |(x, _)| x);
+                    let start_x = expected[0].1[0];
+                    let end = &expected.last().unwrap().1;
+                    let end_x = end[end.len() - 2];
                     for (attr, x) in [("marker-start", start_x), ("marker-end", end_x)] {
-                        if original.attribute(attr).is_some() {
-                            assert_eq!(x.parse::<f64>().unwrap() - 1.5, contact_x);
+                        if inherited_attr(original, attr).is_some() {
+                            assert_eq!(x - 1.5, contact_x);
                         }
                     }
                 }
                 let width = if native.is_some() { "3" } else { "1.5" };
-                assert_eq!(shaft.attribute("stroke-width"), Some(width));
+                assert_eq!(inherited_attr(shaft, "stroke-width"), Some(width));
                 assert_eq!(
                     shaft.attribute("stroke-dasharray"),
                     (index == 1).then_some("3 3"),
                 );
                 for endpoint in ["marker-start", "marker-end"] {
                     assert_eq!(
-                        shaft.attribute(endpoint),
-                        original.attribute(endpoint).map(|_| marker_url.as_str()),
+                        inherited_attr(shaft, endpoint),
+                        inherited_attr(original, endpoint).map(|_| marker_url.as_str()),
                     );
                 }
                 let number = ["11", "11.5"].get(index).copied();
@@ -1324,9 +1422,13 @@ fn compact_sequence_self_messages_keep_prepared_geometry_and_badges() {
                                 && node.text() == number
                         })
                         .unwrap();
-                    for attr in ["x", "y", "font-size"] {
+                    for attr in ["x", "y"] {
                         assert_eq!(text.attribute(attr), parity_number.attribute(attr));
                     }
+                    assert_eq!(
+                        inherited_attr(text, "font-size"),
+                        inherited_attr(parity_number, "font-size")
+                    );
                     assert_eq!(
                         circle.unwrap().attribute("cx"),
                         parity_number.attribute("x")
@@ -1346,15 +1448,17 @@ fn compact_sequence_self_messages_keep_prepared_geometry_and_badges() {
             assert_eq!(labels.len(), parity_labels.len());
             for (label, parity_label) in labels.into_iter().zip(parity_labels) {
                 assert_eq!(label.text(), parity_label.text());
-                for attr in ["x", "y", "text-anchor", "dominant-baseline"] {
+                for attr in ["x", "y", "dominant-baseline"] {
                     assert_eq!(label.attribute(attr), parity_label.attribute(attr));
                 }
+                assert_eq!(
+                    inherited_attr(label, "text-anchor"),
+                    inherited_attr(parity_label, "text-anchor")
+                );
                 assert_eq!(parity_label.attribute("dy"), Some("1em"));
                 assert_eq!(
                     label.attribute("dy"),
-                    label
-                        .attribute("font-size")
-                        .and_then(|size| size.strip_suffix("px")),
+                    inherited_attr(label, "font-size").and_then(|size| size.strip_suffix("px")),
                 );
             }
         }

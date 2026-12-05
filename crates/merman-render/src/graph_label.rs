@@ -39,7 +39,7 @@ pub(crate) use merman_render_core::text::html_label_layout::flowchart_label_plai
 #[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
 use merman_render_flow::node_geometry::flowchart_node_label_min_width;
 
-#[cfg(any(feature = "layout-shoal", test))]
+#[cfg(any(feature = "layout-shoal-flat", test))]
 pub(crate) fn flowchart_label_is_empty_for_render(label: &str) -> bool {
     // Mermaid admits an edge label whenever FlowDB's already-trimmed label string is non-empty.
     // Do not infer emptiness from extracted text: image-, icon-, and math-only HTML labels still

@@ -161,7 +161,7 @@ pub(crate) struct Endpoint {
         test,
         feature = "diagram-agentflow",
         feature = "diagram-flowchart",
-        feature = "layout-shoal"
+        feature = "layout-shoal-flat"
     ))]
     marker_width: Option<f64>,
 }
@@ -178,7 +178,7 @@ impl Endpoint {
                 test,
                 feature = "diagram-agentflow",
                 feature = "diagram-flowchart",
-                feature = "layout-shoal"
+                feature = "layout-shoal-flat"
             ))]
             marker_width: None,
         }
@@ -972,7 +972,7 @@ mod state;
 mod usecase;
 
 #[cfg(all(
-    feature = "layout-shoal",
+    feature = "layout-shoal-flat",
     any(
         feature = "diagram-class",
         feature = "diagram-er",
@@ -998,7 +998,7 @@ fn svg_group_transform(node: roxmltree::Node<'_, '_>) -> Affine {
 }
 
 #[cfg(all(
-    feature = "layout-shoal",
+    feature = "layout-shoal-flat",
     any(
         feature = "diagram-er",
         feature = "diagram-requirement",
@@ -1020,7 +1020,7 @@ fn rect_face_normal(bounds: Rect, port: Point) -> Vec2 {
 }
 
 #[cfg(all(
-    feature = "layout-shoal",
+    feature = "layout-shoal-flat",
     any(
         feature = "diagram-er",
         feature = "diagram-requirement",
@@ -1036,7 +1036,7 @@ fn svg_box(node: roxmltree::Node<'_, '_>) -> Rect {
 }
 
 #[cfg(all(
-    feature = "layout-shoal",
+    feature = "layout-shoal-flat",
     any(
         feature = "diagram-er",
         feature = "diagram-requirement",
@@ -1049,7 +1049,7 @@ fn svg_number(node: roxmltree::Node<'_, '_>, attribute: &str) -> f64 {
 }
 
 #[cfg(all(
-    feature = "layout-shoal",
+    feature = "layout-shoal-flat",
     any(
         feature = "diagram-er",
         feature = "diagram-requirement",
@@ -1065,7 +1065,7 @@ fn svg_label_text(node: roxmltree::Node<'_, '_>) -> String {
 }
 
 #[cfg(all(
-    feature = "layout-shoal",
+    feature = "layout-shoal-flat",
     any(
         feature = "diagram-er",
         feature = "diagram-state",
@@ -1078,7 +1078,7 @@ fn svg_has_class(node: roxmltree::Node<'_, '_>, name: &str) -> bool {
 }
 
 #[cfg(all(
-    feature = "layout-shoal",
+    feature = "layout-shoal-flat",
     any(feature = "diagram-requirement", feature = "diagram-usecase")
 ))]
 fn svg_marker_scale(marker: roxmltree::Node<'_, '_>) -> f64 {
@@ -1093,7 +1093,7 @@ fn svg_marker_scale(marker: roxmltree::Node<'_, '_>) -> f64 {
 }
 
 #[cfg(all(
-    feature = "layout-shoal",
+    feature = "layout-shoal-flat",
     any(
         feature = "diagram-er",
         feature = "diagram-requirement",
@@ -1117,7 +1117,7 @@ fn assert_same_bounds(actual: Rect, expected: Rect) {
     test,
     feature = "diagram-agentflow",
     feature = "diagram-flowchart",
-    feature = "layout-shoal"
+    feature = "layout-shoal-flat"
 ))]
 mod aesthetic;
 

@@ -116,7 +116,7 @@ impl FlowchartSvgWrapping {
 
 #[derive(Debug)]
 pub struct FlowchartNodeSourceTypography {
-    style: Arc<TextStyle>,
+    style: TextStyle,
     _retained_reservation: Option<PreparedTextRetainedReservation>,
 }
 
@@ -125,35 +125,31 @@ impl FlowchartNodeSourceTypography {
         style: Cow<'_, TextStyle>,
         work: Option<&Arc<OperationWorkMeter>>,
     ) -> Result<Self, ResourceLimitExceeded> {
-        Self::prepare_with_shared(style, work, None)
+        Ok(Self {
+            _retained_reservation: Self::reserve(&style, work)?,
+            style: style.into_owned(),
+        })
     }
 
-    fn prepare_with_shared(
-        style: Cow<'_, TextStyle>,
+    fn reserve(
+        style: &TextStyle,
         work: Option<&Arc<OperationWorkMeter>>,
-        shared: Option<&Arc<TextStyle>>,
-    ) -> Result<Self, ResourceLimitExceeded> {
+    ) -> Result<Option<PreparedTextRetainedReservation>, ResourceLimitExceeded> {
         let retained_bytes =
             std::mem::size_of::<(TextStyle, Option<PreparedTextRetainedReservation>)>()
                 .saturating_add(style.font_family.as_ref().map_or(0, String::len))
                 .saturating_add(style.font_weight.as_ref().map_or(0, String::len))
                 .saturating_add(style.font_style.as_ref().map_or(0, String::len))
                 .saturating_add(FLOWCHART_PREPARED_OWNER_SLOT_BYTES);
-        let reservation = work
-            .map(|work| work.reserve_prepared_text_retained_bytes(retained_bytes))
-            .transpose()?;
-        Ok(Self {
-            style: match shared.filter(|shared| {
-                shared.font_size.to_bits() == style.font_size.to_bits()
-                    && shared.font_family == style.font_family
-                    && shared.font_weight == style.font_weight
-                    && shared.font_style == style.font_style
-            }) {
-                Some(shared) => Arc::clone(shared),
-                None => Arc::new(style.into_owned()),
-            },
-            _retained_reservation: reservation,
-        })
+        work.map(|work| work.reserve_prepared_text_retained_bytes(retained_bytes))
+            .transpose()
+    }
+
+    fn matches(&self, style: &TextStyle) -> bool {
+        self.font_size.to_bits() == style.font_size.to_bits()
+            && self.font_family == style.font_family
+            && self.font_weight == style.font_weight
+            && self.font_style == style.font_style
     }
 }
 
@@ -193,8 +189,8 @@ impl FlowchartSvgTextStyleKey {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct FlowchartSvgLabelBinding {
-    wrap_style: FlowchartSvgTextStyleKey,
-    metrics_style: FlowchartSvgTextStyleKey,
+    wrap_style: Arc<FlowchartSvgTextStyleKey>,
+    metrics_style: Arc<FlowchartSvgTextStyleKey>,
     max_width_bits: Option<u64>,
     wrapping: FlowchartSvgWrapping,
     width_mode: FlowchartSvgWidthMode,
@@ -283,10 +279,21 @@ impl<'a> FlowchartSvgLabelBindingRequest<'a> {
         self.wrapped_key.is_some()
     }
 
-    fn into_owned(self) -> FlowchartSvgLabelBinding {
+    fn into_owned(
+        self,
+        recent_style: &mut Option<Arc<FlowchartSvgTextStyleKey>>,
+    ) -> FlowchartSvgLabelBinding {
+        let mut retain_style = |style| {
+            if let Some(previous) = recent_style.as_ref().filter(|key| key.matches(style)) {
+                return Arc::clone(previous);
+            }
+            let key = Arc::new(FlowchartSvgTextStyleKey::new(style));
+            *recent_style = Some(Arc::clone(&key));
+            key
+        };
         FlowchartSvgLabelBinding {
-            wrap_style: FlowchartSvgTextStyleKey::new(self.wrap_style),
-            metrics_style: FlowchartSvgTextStyleKey::new(self.metrics_style),
+            wrap_style: retain_style(self.wrap_style),
+            metrics_style: retain_style(self.metrics_style),
             max_width_bits: self.max_width_bits,
             wrapping: self.wrapping,
             width_mode: self.width_mode,
@@ -526,6 +533,7 @@ impl MeasuredFlowchartSvgLabel<'_> {
     fn into_prepared(
         self,
         work: Option<&Arc<OperationWorkMeter>>,
+        recent_style: &mut Option<Arc<FlowchartSvgTextStyleKey>>,
     ) -> Result<Option<PreparedFlowchartSvgLabel>, OperationWorkError> {
         if let Some(work) = work {
             // The infallible measurement surface may have observed a terminal while building
@@ -537,6 +545,11 @@ impl MeasuredFlowchartSvgLabel<'_> {
         }
         let reservation = if let Some(work) = work {
             let mut bytes = std::mem::size_of::<PreparedFlowchartSvgLabel>()
+                // Preserve the per-owner charge for two style keys when storage is shared.
+                .saturating_add(
+                    2 * (std::mem::size_of::<FlowchartSvgTextStyleKey>()
+                        - std::mem::size_of::<Arc<FlowchartSvgTextStyleKey>>()),
+                )
                 .saturating_add(FLOWCHART_PREPARED_OWNER_SLOT_BYTES)
                 .saturating_add(flowchart_svg_label_rows_heap_bytes(&self.wrapped_lines));
             for style in [self.binding.wrap_style, self.binding.metrics_style] {
@@ -549,7 +562,7 @@ impl MeasuredFlowchartSvgLabel<'_> {
             None
         };
         Ok(Some(PreparedFlowchartSvgLabel {
-            binding: self.binding.into_owned(),
+            binding: self.binding.into_owned(recent_style),
             wrapped_lines: self.wrapped_lines,
             metrics: self.metrics,
             _retained_reservation: reservation,

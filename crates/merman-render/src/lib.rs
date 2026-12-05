@@ -14,10 +14,10 @@
 
 #[cfg(all(
     feature = "diagram-architecture",
-    any(feature = "layout-cytoscape", feature = "layout-shoal")
+    any(feature = "layout-cytoscape", feature = "layout-shoal-flat")
 ))]
 pub mod architecture;
-#[cfg(all(feature = "diagram-architecture", feature = "layout-shoal"))]
+#[cfg(all(feature = "diagram-architecture", feature = "layout-shoal-flat"))]
 pub(crate) use merman_render_graph::architecture::metrics as architecture_metrics;
 #[cfg(feature = "diagram-block")]
 pub mod block;
@@ -84,7 +84,7 @@ mod graph_label;
     feature = "diagram-usecase",
     all(
         any(feature = "diagram-architecture", feature = "diagram-c4"),
-        feature = "layout-shoal"
+        feature = "layout-shoal-flat"
     )
 ))]
 mod graph_layout;
@@ -107,7 +107,7 @@ pub mod kanban;
 mod layout_backend;
 mod layout_frame;
 pub use layout_frame::ShoalLayoutFrame;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 #[cfg_attr(
     not(feature = "all-diagrams"),
     allow(
@@ -320,7 +320,7 @@ pub const fn layout_layered_available() -> bool {
 
 /// Reports whether the experimental Shoal layout backend is compiled into this renderer.
 pub const fn layout_shoal_available() -> bool {
-    cfg!(feature = "layout-shoal")
+    cfg!(feature = "layout-shoal-flat")
 }
 
 /// Reports whether the built-in math renderer is present in this compiled renderer.
@@ -378,7 +378,11 @@ pub struct LayoutAdaptationObservation {
 impl Eq for LayoutAdaptationObservation {}
 
 impl LayoutAdaptationObservation {
-    #[cfg(any(feature = "diagram-kanban", feature = "layout-shoal"))]
+    #[cfg(any(
+        feature = "diagram-kanban",
+        feature = "layout-shoal-flat",
+        feature = "native-compact"
+    ))]
     #[allow(dead_code, reason = "Only width-adapting families build this.")]
     pub(crate) fn fit_width(requested_width: f64, actual_width: f64) -> Self {
         debug_assert!(requested_width.is_finite() && requested_width > 0.0);
@@ -521,7 +525,7 @@ impl LayoutOptions {
 pub(crate) struct LayoutExecution<'a> {
     request: &'a LayoutOptions,
     family: crate::family::FamilyExecutionView<'a>,
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     pub(crate) presentation_config: Option<&'a merman_model::presentation::PresentationConfig>,
     text_measurer: RoutedTextMeasurer<'a>,
 }
@@ -542,7 +546,7 @@ impl<'a> LayoutExecution<'a> {
         Self {
             request,
             family,
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             presentation_config: _config,
             text_measurer: family
                 .session()
@@ -581,7 +585,7 @@ impl<'a> LayoutExecution<'a> {
         self.family.native_theme()
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     pub(crate) fn canvas_padding(&self) -> f64 {
         self.family
             .session()
@@ -606,7 +610,7 @@ impl<'a> LayoutExecution<'a> {
     }
 
     /// Transfers scratch only from the preview frame selected by this operation.
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     pub(crate) fn shoal_preview_scratch(
         &self,
         previous: Option<&ShoalLayoutFrame>,
@@ -658,7 +662,7 @@ pub(crate) fn layout_flowchart_typed_by_engine(
         false,
         options.work_meter_ref(),
     )?;
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let prepared_theme = flowchart::FlowchartPreparedTheme::resolve(
         effective_config,
         options.native_family_theme(),
@@ -672,7 +676,7 @@ pub(crate) fn layout_flowchart_typed_by_engine(
         options,
         None,
         &edge_style_plan,
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         &prepared_theme,
         false,
     )
@@ -688,7 +692,7 @@ pub(crate) fn layout_flowchart_typed_by_engine(
         feature = "layout-dagre",
         feature = "layout-elk",
         feature = "layout-grid",
-        feature = "layout-shoal"
+        feature = "layout-shoal-flat"
     )),
     allow(
         unused_variables,
@@ -707,14 +711,14 @@ pub(crate) fn layout_flowchart_typed_with_render_labels_by_engine(
     options: &LayoutExecution<'_>,
     svg_label_sidecar: Option<&flowchart::FlowchartSvgLabelSidecarBuilder>,
     edge_style_plan: &crate::svg::FlowchartEdgeStylePlan,
-    #[cfg(feature = "layout-shoal")] prepared_theme: &flowchart::FlowchartPreparedTheme,
-    #[cfg_attr(not(feature = "layout-shoal"), allow(unused_variables))] prepare_for_svg: bool,
+    #[cfg(feature = "layout-shoal-flat")] prepared_theme: &flowchart::FlowchartPreparedTheme,
+    #[cfg_attr(not(feature = "layout-shoal-flat"), allow(unused_variables))] prepare_for_svg: bool,
 ) -> Result<model::FlowchartLayout> {
     #[cfg(any(
         feature = "layout-dagre",
         feature = "layout-elk",
         feature = "layout-grid",
-        feature = "layout-shoal"
+        feature = "layout-shoal-flat"
     ))]
     use layout_backend::GraphLayoutBackend;
 
@@ -735,7 +739,7 @@ pub(crate) fn layout_flowchart_typed_with_render_labels_by_engine(
             svg_label_sidecar,
             edge_style_plan,
         ),
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         GraphLayoutBackend::Shoal => flowchart::shoal::layout(
             model,
             render_label_sources,
@@ -1983,7 +1987,7 @@ pub use resources::ZenumlComplexity;
         all(feature = "diagram-class", feature = "layout-dagre"),
         all(
             feature = "diagram-requirement",
-            any(feature = "layout-dagre", feature = "layout-shoal"),
+            any(feature = "layout-dagre", feature = "layout-shoal-flat"),
         ),
     ),
 ))]

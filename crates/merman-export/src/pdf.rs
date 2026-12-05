@@ -1,22 +1,22 @@
 //! Bounded preparation and encoding for vector PDF.
 
+use crate::direct::{ExportInput, PaintCallback};
+use crate::{DirectPaintScene, ExportTreeSource};
 use merman_model::OperationControl;
 use merman_render::svg::ResvgCompatibleSvg;
 
 use crate::conversion::{
-    plan_embedded_data_resource_bytes, plan_embedded_images, plan_pdf_filter_images,
-    validate_embedded_image_limit,
+    plan_embedded_images, plan_pdf_filter_images, validate_embedded_image_limit,
 };
 use crate::operation::{
     RECURSIVE_SVG_BACKEND_STACK_BYTES, check_encoded_output_bytes, export_checkpoint,
     run_recursive_svg_backend,
 };
 use crate::resource_metadata::DEFAULT_MAX_PDF_FILTER_IMAGE_PIXELS;
-use crate::viewport::{parse_root_svg_metadata, svg_usvg_limits, svg_usvg_options};
+use crate::viewport::svg_usvg_limits;
 use crate::{
     EmbeddedImageLimit, EmbeddedImagePlan, ExportError, ExportFontPlan, ExportRgbaColor,
     ParsedExportSvg, Result, SvgConversionLimits, SvgConversionPlan, SvgExportFonts,
-    parse_svg_tree,
 };
 #[cfg(feature = "native-fonts")]
 use crate::{NativeFontContext, NativeFontError};
@@ -202,6 +202,8 @@ impl PdfPagePlan {
 /// Frozen resource, page, filter, font, and compositing evidence for one PDF export.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PdfExportReport {
+    /// Source used to construct the export tree.
+    pub tree_source: ExportTreeSource,
     directional_filter_transform_residual: bool,
     implicit_viewport_clipping_residual: bool,
     fallback_css_residual: bool,
@@ -367,7 +369,7 @@ pub fn prepare_pdf_controlled(
         #[cfg(feature = "native-fonts")]
         options.font_context.as_ref(),
     );
-    prepare_pdf_with_fonts(svg, options, control, fonts)
+    prepare_pdf_with_fonts(ExportInput::Svg(svg), options, control, fonts)
 }
 
 /// Prepares PDF export with a caller-supplied font policy instead of `options.font_context`.
@@ -386,15 +388,36 @@ pub fn prepare_pdf_with_font_loader_controlled(
     + Send,
 ) -> Result<PreparedPdf> {
     prepare_pdf_with_fonts(
-        svg,
+        ExportInput::Svg(svg),
         options,
         control,
         SvgExportFonts::Deferred(Box::new(load)),
     )
 }
 
+/// Prepares pdf export directly from admitted compact paint.
+pub fn prepare_direct_pdf_controlled<'a>(
+    scene: &'a DirectPaintScene<'a>,
+    options: &PdfOptions,
+
+    control: OperationControl,
+    paint: impl FnOnce(
+        &mut usvg::merman_builder::Builder<'_>,
+    ) -> std::result::Result<(), usvg::merman_builder::BuildError>
+    + Send
+    + 'a,
+) -> Result<PreparedPdf> {
+    let fonts = SvgExportFonts::from_direct(
+        scene,
+        #[cfg(feature = "native-fonts")]
+        options.font_context.as_ref(),
+    );
+    let paint: PaintCallback<'a> = Box::new(paint);
+    prepare_pdf_with_fonts(ExportInput::Direct(scene, paint), options, control, fonts)
+}
+
 fn prepare_pdf_with_fonts(
-    svg: &ResvgCompatibleSvg,
+    input: ExportInput<'_>,
     options: &PdfOptions,
     control: OperationControl,
     fonts: SvgExportFonts<'_>,
@@ -402,7 +425,7 @@ fn prepare_pdf_with_fonts(
     export_checkpoint(&control)?;
     let backend_control = control.clone();
     run_recursive_svg_backend(&control, move |control| {
-        prepare_pdf_on_backend_stack(svg, options, fonts, control).map(|mut prepared| {
+        prepare_pdf_on_backend_stack(input, options, fonts, control).map(|mut prepared| {
             prepared.control = backend_control;
             prepared
         })
@@ -410,40 +433,36 @@ fn prepare_pdf_with_fonts(
 }
 
 fn prepare_pdf_on_backend_stack(
-    svg: &ResvgCompatibleSvg,
+    input: ExportInput<'_>,
     options: &PdfOptions,
     fonts: SvgExportFonts<'_>,
     control: &OperationControl,
 ) -> Result<PreparedPdf> {
     export_checkpoint(control)?;
-    let source = svg.as_str();
     validate_pdf_options(options)?;
     let page_paint = options
         .page_paint
         .as_deref()
         .map(|text| ExportRgbaColor::parse(text).ok_or(ExportError::InvalidPdfPagePaint))
         .transpose()?;
-    let data_plan = plan_embedded_data_resource_bytes(
-        svg.inline_raster_sources(),
-        options.embedded_image_limit,
-        control,
-    )?;
-    let metadata = parse_root_svg_metadata(source, control)?;
+    let data_plan = input.data_plan(options.embedded_image_limit, control)?;
+    let metadata = input.root_metadata(control)?;
+    let tree_source = input.source();
+    let fallback_css_residual = input.fallback_css_residual();
+    let labels = input.labels();
     let ParsedExportSvg {
         tree,
         conversion_plan,
         font_plan,
         #[cfg(feature = "native-fonts")]
         font_context,
-    } = parse_svg_tree(
-        source,
-        svg_usvg_options(&metadata),
+    } = input.into_tree(
+        &metadata,
         &svg_usvg_limits(options.embedded_image_limit, control),
         fonts,
         options.conversion_limits,
         control,
     )?;
-    let fallback_css_residual = svg.finalization_report().fallback_css_residual();
     let implicit_viewport_clipping_residual = !metadata.has_view_box
         && !metadata.has_explicit_size
         && tree.root().abs_layer_bounding_box().is_some_and(|layer| {
@@ -465,6 +484,7 @@ fn prepare_pdf_on_backend_stack(
         control,
     )?;
     let report = PdfExportReport {
+        tree_source,
         directional_filter_transform_residual,
         implicit_viewport_clipping_residual,
         fallback_css_residual,
@@ -476,8 +496,8 @@ fn prepare_pdf_on_backend_stack(
         page_paint,
     };
 
-    let (title, _) = merman_render::svg::extract_svg_root_metadata(source);
     export_checkpoint(control)?;
+    let (title, _) = labels();
     Ok(PreparedPdf {
         encoded_output_limit: None,
         tree,

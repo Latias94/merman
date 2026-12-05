@@ -284,6 +284,47 @@ returns adjusted role colors in `resolved` and records each adjustment in `notic
 editable v2 document as the saved source of truth. Set `PreparedSourceOutputOptions.theme`
 on each output call to change the theme or appearance while reusing the same prepared source.
 
+## Progressive slim loading (`@mermanjs/web/slim`)
+
+For latency-sensitive pages whose diagrams are predominantly flat Flowcharts or standard Sequence
+diagrams, import the lightweight `@mermanjs/web/slim` orchestrator (`~3.2 KB` gzipped JS, zero
+static dependency on `@mermanjs/web`). It deterministically classifies each source before loading
+WASM, loads only the matching slim binary (`slim-flowchart` or `slim-sequence`) when admitted,
+deduplicates concurrent tier loads, and transparently upgrades to the full runtime (`onUpgrade`) on
+subgraphs, HTML labels, custom themes, other families, or runtime fallback errors — with zero false
+rejections.
+
+```ts
+import { createSlimEngine } from "@mermanjs/web/slim";
+
+const engine = createSlimEngine({
+  loadFlowchartSlim: async () => {
+    const mod = await import("./pkg/slim-flowchart/merman_wasm.js");
+    await mod.default();
+    return mod;
+  },
+  loadSequenceSlim: async () => {
+    const mod = await import("./pkg/slim-sequence/merman_wasm.js");
+    await mod.default();
+    return mod;
+  },
+  loadFull: async () => {
+    const web = await import("@mermanjs/web");
+    await web.initMerman();
+    return web.createRenderSession();
+  },
+  onUpgrade: (event) => console.debug("upgraded to full:", event.reason),
+});
+
+const { svg, tier, upgraded } = await engine.renderSvg("flowchart LR\n  A --> B");
+```
+
+When calling `merman-wasm` directly, reuse a single `RenderSession` across renders (calling
+`session.warmup()` upfront and `session.renderSvgCompact()` for compact renders) to keep the
+internal `BindingEngine` warm. See
+[Choosing modes and best practices](../../docs/integrations/CHOOSING_MODES.md) for the complete
+recipe guide.
+
 ## Choose an SVG pipeline
 
 Browser previews should keep the default `parity` pipeline, which preserves Mermaid HTML labels

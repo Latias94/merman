@@ -67,7 +67,7 @@ mod text;
 use captions::Captions;
 use clusters::Clusters;
 use layers::{GroupOffsets, LayerItems, scene_group};
-use nodes::PreparedNodes;
+use nodes::{NodeItems, PreparedNodes};
 use order::ProjectionOrder;
 
 const MAX_TOKEN_BYTES: usize = 8 * 1024;
@@ -347,12 +347,15 @@ struct EdgeSpan {
     caption: Option<Rect>,
 }
 
+type EdgeMarkerKey = (Option<[u8; 4]>, bool, FlowchartPointMarkerWidth);
+
 struct EdgeMarkers<'a> {
     mode: (MarkerStyle, bool),
     commands: [Option<&'a [ScenePathCommand]>; 2],
     base_color: SceneColor,
     definitions: Vec<SceneMarker<'a>>,
-    variants: FxHashMap<(Option<[u8; 4]>, bool, FlowchartPointMarkerWidth), SceneMarkerRef>,
+    variants: FxHashMap<EdgeMarkerKey, SceneMarkerRef>,
+    recent: [Option<(EdgeMarkerKey, SceneMarkerRef)>; 2],
 }
 
 impl<'a> EdgeMarkers<'a> {
@@ -367,6 +370,7 @@ impl<'a> EdgeMarkers<'a> {
             base_color,
             definitions: Vec::new(),
             variants: FxHashMap::default(),
+            recent: [None; 2],
         }
     }
 
@@ -382,7 +386,14 @@ impl<'a> EdgeMarkers<'a> {
         }
         let adapted = adapted.filter(|&color| solid_color(color) != self.base_color);
         let key = (adapted.map(|color| color.channels()), start, width);
+        let recent = &mut self.recent[usize::from(start)];
+        if let Some((previous, marker)) = *recent
+            && previous == key
+        {
+            return Ok(Some(marker));
+        }
         if let Some(&marker) = self.variants.get(&key) {
+            *recent = Some((key, marker));
             return Ok(Some(marker));
         }
         let marker = SceneMarkerRef(self.definitions.len());
@@ -398,6 +409,7 @@ impl<'a> EdgeMarkers<'a> {
             self.commands[usize::from(start)],
         ));
         self.variants.insert(key, marker);
+        *recent = Some((key, marker));
         Ok(Some(marker))
     }
 }
@@ -633,7 +645,17 @@ fn render_scene<T>(
     let start_viewport = compact_point_viewport(true, marker_mode, Default::default());
 
     let mut clusters = Clusters::new(cluster_count, text_style, math_policy)?;
-    let mut prepared_nodes = PreparedNodes::new(ctx, node_count, math_policy, services.work_meter)?;
+    let mut prepared_nodes = PreparedNodes::new(
+        ctx,
+        (node_count, (!grouped).then_some(root.dom_order())),
+        math_policy,
+        services.work_meter,
+    )?;
+    let mut node_items = NodeItems::default();
+    reserve(
+        &mut node_items.foreground,
+        node_count.saturating_mul(2).saturating_add(edges.len()),
+    )?;
     if let Some((order, offsets)) = order.as_ref().zip(group_offsets.as_mut()) {
         for &(cluster, world_y) in &order.clusters {
             clusters.push(
@@ -646,48 +668,41 @@ fn render_scene<T>(
             )?;
             offsets.titles.push(clusters.title_count());
         }
-        for &(id, world_y) in &order.nodes {
-            prepared_nodes.push(
+        for (slot, &(id, world_y)) in order.nodes.iter().enumerate() {
+            offsets.nodes.push(prepared_nodes.push(
                 ctx,
-                (id, world_y),
+                (slot, id, world_y),
                 text_style,
                 shadows,
-                &mut element_count,
+                (&mut element_count, &mut node_items),
                 interactions.contains_key(id),
-            )?;
+            )?);
         }
     } else {
-        for &id in root.dom_order() {
-            prepared_nodes.push(
+        for (slot, &id) in root.dom_order().iter().enumerate() {
+            let ends = prepared_nodes.push(
                 ctx,
-                (id, 0.0),
+                (slot, id, 0.0),
                 text_style,
                 shadows,
-                &mut element_count,
+                (&mut element_count, &mut node_items),
                 interactions.contains_key(id),
             )?;
+            if let Some(offsets) = &mut group_offsets {
+                offsets.nodes.push(ends);
+            }
         }
     }
-    let shadow_count = prepared_nodes.shadow_count();
+    let shadow_count = node_items.depth.len();
     if shadow_count != 0 && !grouped {
         element_count = element_count
             .checked_add(1)
             .ok_or_else(|| meter.arithmetic_overflow())?;
         meter.preflight_svg_element_count(element_count, OperationPhase::Emit)?;
     }
-    let mut items = Vec::new();
-    let foreground_count = prepared_nodes
-        .foreground_count()
-        .checked_add(edges.len())
-        .ok_or_else(|| meter.arithmetic_overflow())?;
-    reserve(&mut items, foreground_count)?;
-    let mut depth_items = Vec::new();
-    reserve(&mut depth_items, shadow_count)?;
-    prepared_nodes.append_to(&mut items, &mut depth_items, meter, |ends| {
-        if let Some(offsets) = &mut group_offsets {
-            offsets.nodes.push(ends);
-        }
-    })?;
+    node_items.bind(&prepared_nodes, meter)?;
+    let mut items = node_items.foreground;
+    let depth_items = node_items.depth;
     let node_bounds = prepared_nodes.extents();
     let edge_layer_start = items.len();
     let mut bounds = clusters
@@ -697,6 +712,7 @@ fn render_scene<T>(
         .reduce(|bounds, next| bounds.union(next))
         .ok_or_else(|| unsupported(meter, "flowchart-empty-node-paint"))?;
     let mut commands = Vec::new();
+    reserve(&mut commands, edges.len().saturating_mul(3))?;
     let mut ranges = Vec::new();
     let mut captions = Captions::new(!grouped, text_style, math_policy);
     let mut edge_ink: Option<Rect> = None;
@@ -789,15 +805,11 @@ fn render_scene<T>(
                     Vec2::new(offsets.origin_x - ctx.tx, offsets.origin_y - ctx.ty),
                 )?;
                 tips = geometry.tips;
-                let label = ctx
-                    .layout_edge(edge.key)
-                    .and_then(|edge| edge.label())
-                    .cloned()
-                    .map(|mut label| {
-                        label.x += ctx.tx - offsets.origin_x;
-                        label.y += ctx.ty - offsets.origin_y;
-                        label
-                    });
+                let label = geometry.label.cloned().map(|mut label| {
+                    label.x += ctx.tx - offsets.origin_x;
+                    label.y += ctx.ty - offsets.origin_y;
+                    label
+                });
                 let bounds = geometry.bounds;
                 (
                     Rect::new(bounds.min_x, bounds.min_y, bounds.max_x, bounds.max_y),

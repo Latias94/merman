@@ -62,7 +62,7 @@ pub(in crate::svg) fn resolve_flowchart_edge_label_position(
 
     let points = layout_edge.points();
     if let Some(midpoint) =
-        edge_geom::missing_section_label_position(ctx, key, points, origin_x, origin_y)
+        edge_geom::missing_section_label_position(ctx, key, points.len(), origin_x, origin_y)
     {
         return midpoint;
     }
@@ -75,7 +75,6 @@ pub(in crate::svg) fn resolve_flowchart_edge_label_position(
             .is_some_and(|edge| edge.to_cluster.is_some() || edge.from_cluster.is_some())
     {
         let points = points
-            .iter()
             .map(|point| merman_render_core::LayoutPoint {
                 x: point.x + ctx.tx - origin_x,
                 y: point.y + ctx.ty - origin_y,

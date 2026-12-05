@@ -416,16 +416,12 @@ fn cached_runtime_catalog() -> Result<&'static str, BindingError> {
 }
 
 fn runtime_catalog_wire_inner() -> Result<String, BindingError> {
-    let bytes = node_artifact_contract().runtime_catalog_json(NODE_TRANSPORT_API_VERSION)?;
-    let text = String::from_utf8(bytes).map_err(|error| {
-        BindingError::internal(format!("Node runtime catalog was not UTF-8: {error}"))
-    })?;
-    let catalog = deserialize_bounded_json::<Value>(
-        &text,
-        "runtime catalog",
-        node_wire_contract().documents.runtime_catalog,
-    )
-    .map_err(producer_error)?;
+    let catalog = node_artifact_contract().runtime_catalog(NODE_TRANSPORT_API_VERSION);
+    let limits = node_wire_contract().documents.runtime_catalog;
+    let text =
+        serialize_bounded_json(&catalog, "runtime catalog", limits).map_err(producer_error)?;
+    let catalog = deserialize_bounded_json::<Value>(&text, "runtime catalog", limits)
+        .map_err(producer_error)?;
     validate_runtime_catalog(&catalog).map_err(producer_error)?;
     Ok(text)
 }

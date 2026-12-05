@@ -48,6 +48,22 @@ pub(super) fn partition(
     all_nodes: bool,
     work: &mut Work<'_>,
 ) -> LayoutResult<(Vec<Component>, bool)> {
+    let input = validate_input(graph, options, work)?;
+    partition_validated(graph, options, all_nodes, input, work)
+}
+
+pub(super) struct ValidatedInput {
+    pub(super) endpoints: Vec<(u32, u32)>,
+    boundaries: bool,
+    pinned: bool,
+    has_editor_hints: bool,
+}
+
+pub(super) fn validate_input(
+    graph: &Graph,
+    options: &Options,
+    work: &mut Work<'_>,
+) -> LayoutResult<ValidatedInput> {
     work.check()?;
     let n = graph.nodes.len();
     let m = graph.edges.len();
@@ -104,6 +120,29 @@ pub(super) fn partition(
         work.visit(1)?;
         endpoints.push(constraint_endpoints(constraint, n)?);
     }
+    Ok(ValidatedInput {
+        endpoints,
+        boundaries,
+        pinned,
+        has_editor_hints,
+    })
+}
+
+pub(super) fn partition_validated(
+    graph: &Graph,
+    options: &Options,
+    all_nodes: bool,
+    input: ValidatedInput,
+    work: &mut Work<'_>,
+) -> LayoutResult<(Vec<Component>, bool)> {
+    let ValidatedInput {
+        endpoints,
+        boundaries,
+        pinned,
+        has_editor_hints,
+    } = input;
+    let n = graph.nodes.len();
+    let m = graph.edges.len();
     let whole = all_nodes || boundaries || pinned;
     let adjacency = if whole {
         work.charge(n)?;

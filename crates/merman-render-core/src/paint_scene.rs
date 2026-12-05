@@ -338,7 +338,7 @@ pub enum ScenePathCommand {
 }
 
 /// An index into the scene's marker table, not an authored fragment URL.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SceneMarkerRef(pub usize);
 
 #[derive(Debug, Clone, Copy)]
@@ -421,7 +421,7 @@ pub struct SceneMarkerPart<'a> {
     pub paint: ScenePaint,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SceneTextAnchor {
     Start,
     Middle,
@@ -435,7 +435,7 @@ pub enum SceneTextBaseline {
     Middle,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SceneFontFamily<'a> {
     Generic(GenericFontFamily),
     /// A logical family name, never an already-serialized CSS expression.
@@ -507,16 +507,10 @@ pub fn write_svg_with_edge_layers(
         .map(|group| group.items.len())
         .sum::<usize>()
         .saturating_add(scene.markers.len());
-    let mut out = BoundedSvgOutput::new(meter);
-    out.hint_additional_capacity(estimated_items.saturating_mul(200).saturating_add(512));
-    let mut writer = SceneSvgWriter {
-        out,
-        meter,
-        scope: diagram_id,
-        marker_count: scene.markers.len(),
-        elements: 0,
-        cached_font_families: None,
-    };
+    let mut writer = SceneSvgWriter::new(diagram_id, meter, scene.markers.len());
+    writer
+        .out
+        .hint_additional_capacity(estimated_items.saturating_mul(200).saturating_add(512));
     writer.out.observe_operation()?;
     writer.root(scene, layers)?;
     writer.out.finish()
@@ -567,6 +561,7 @@ struct SceneSvgWriter<'a, 'id> {
     marker_count: usize,
     elements: usize,
     cached_font_families: Option<CachedFontFamilies>,
+    numbers: [CachedDecimal; DECIMAL_CACHE_SIZE],
 }
 
 #[derive(Clone, Copy)]
@@ -576,7 +571,266 @@ struct WindowRef {
     has_mask: bool,
 }
 
-impl SceneSvgWriter<'_, '_> {
+struct AttributeVote<T> {
+    candidate: Option<T>,
+    balance: usize,
+    matches: usize,
+    total: usize,
+}
+
+impl<T> Default for AttributeVote<T> {
+    fn default() -> Self {
+        Self {
+            candidate: None,
+            balance: 0,
+            matches: 0,
+            total: 0,
+        }
+    }
+}
+
+impl<T: Copy + PartialEq> AttributeVote<T> {
+    fn observe<const VERIFY: bool>(&mut self, value: T) {
+        let matches = self.candidate == Some(value);
+        if VERIFY {
+            self.matches += usize::from(matches);
+        } else if self.balance == 0 {
+            self.candidate = Some(value);
+            self.balance = 1;
+        } else if matches {
+            self.balance += 1;
+        } else {
+            self.balance -= 1;
+        }
+        if !VERIFY {
+            self.total += 1;
+        }
+    }
+
+    fn unanimous(&self) -> bool {
+        self.balance == self.total
+    }
+
+    fn finish_unanimous(&mut self) {
+        self.matches = self.total;
+    }
+
+    fn shared(&self) -> Option<T> {
+        self.candidate
+            .filter(|_| self.matches >= 2 && self.matches >= self.total.div_ceil(2))
+    }
+}
+
+#[derive(Default)]
+struct GroupAttributes<'a> {
+    fill: AttributeVote<Option<SceneColor>>,
+    stroke: AttributeVote<Option<SceneColor>>,
+    width: AttributeVote<f64>,
+    families: AttributeVote<&'a [SceneFontFamily<'a>]>,
+    size: AttributeVote<f64>,
+    style: AttributeVote<FontStyle>,
+    weight: AttributeVote<Option<u16>>,
+    implicit_weight: bool,
+    anchor: AttributeVote<SceneTextAnchor>,
+    markers: [Option<SceneMarkerRef>; 2],
+}
+
+impl<'a> GroupAttributes<'a> {
+    fn collect(
+        items: &'a [SceneItem<'a>],
+        meter: &OperationWorkMeter,
+        allow_markers: bool,
+    ) -> Result<Self> {
+        let mut attributes = Self::default();
+        if items.len() < 2 {
+            return Ok(attributes);
+        }
+
+        // Windows emit inline clip and mask geometry whose paint must remain independent.
+        meter.charge_emit_work(items.len().saturating_mul(3))?;
+        if allow_markers && let SceneItem::Path(path) = items[0] {
+            attributes.markers = [path.start_marker, path.end_marker];
+        }
+        // Find majority candidates using constant storage, then verify their frequencies.
+        let independent_paint = attributes.scan::<false>(items, true, meter)?;
+        if independent_paint {
+            attributes.fill = AttributeVote::default();
+            attributes.stroke = AttributeVote::default();
+            attributes.width = AttributeVote::default();
+        }
+        if attributes.unanimous() {
+            // The balance reaches the total only if every observation matches the first.
+            // Unobserved attributes and single observations cannot produce a shared value.
+            for _ in (0..items.len()).step_by(64) {
+                meter.checkpoint(OperationPhase::Emit)?;
+            }
+            attributes.finish_unanimous();
+        } else {
+            attributes.scan::<true>(items, !independent_paint, meter)?;
+        }
+        Ok(attributes)
+    }
+
+    fn unanimous(&self) -> bool {
+        self.fill.unanimous()
+            && self.stroke.unanimous()
+            && self.width.unanimous()
+            && self.families.unanimous()
+            && self.size.unanimous()
+            && self.style.unanimous()
+            && self.weight.unanimous()
+            && self.anchor.unanimous()
+    }
+
+    fn finish_unanimous(&mut self) {
+        self.fill.finish_unanimous();
+        self.stroke.finish_unanimous();
+        self.width.finish_unanimous();
+        self.families.finish_unanimous();
+        self.size.finish_unanimous();
+        self.style.finish_unanimous();
+        self.weight.finish_unanimous();
+        self.anchor.finish_unanimous();
+    }
+
+    fn scan<const VERIFY: bool>(
+        &mut self,
+        items: &[SceneItem<'a>],
+        allow_paint: bool,
+        meter: &OperationWorkMeter,
+    ) -> Result<bool> {
+        let mut independent_paint = false;
+        for (index, item) in items.iter().enumerate() {
+            if index.is_multiple_of(64) {
+                meter.checkpoint(OperationPhase::Emit)?;
+            }
+            if !VERIFY {
+                independent_paint |= matches!(item, SceneItem::WindowedPath { .. });
+                if self.markers != [None; 2]
+                    && !matches!(item, SceneItem::Path(path)
+                        if [path.start_marker, path.end_marker] == self.markers)
+                {
+                    self.markers = [None; 2];
+                }
+            }
+            let paint = match *item {
+                SceneItem::Rect(rect) | SceneItem::ViewportRect { rect, .. } => rect.paint,
+                SceneItem::Circle(circle) => circle.paint,
+                SceneItem::Ellipse(ellipse) => ellipse.paint,
+                SceneItem::Polygon(polygon) => polygon.paint,
+                SceneItem::Path(path)
+                | SceneItem::ViewportPath { path, .. }
+                | SceneItem::WindowedPath { path, .. } => path.paint,
+                SceneItem::Text(text) => self.text::<VERIFY>(text.style, text.anchor, true),
+                SceneItem::TextRuns(text) => self.text::<VERIFY>(text.style, text.anchor, true),
+                #[cfg(feature = "text-layout")]
+                SceneItem::TextWithFontStack { text, .. } => {
+                    self.text::<VERIFY>(text.style, text.anchor, false)
+                }
+            };
+            if allow_paint {
+                self.fill.observe::<VERIFY>(paint.fill);
+                self.stroke
+                    .observe::<VERIFY>(paint.stroke.map(|stroke| stroke.color));
+                if let Some(stroke) = paint.stroke {
+                    self.width.observe::<VERIFY>(stroke.width);
+                }
+            }
+        }
+        Ok(independent_paint)
+    }
+
+    fn text<const VERIFY: bool>(
+        &mut self,
+        style: SceneTextStyle<'a>,
+        anchor: SceneTextAnchor,
+        typed_family: bool,
+    ) -> ScenePaint {
+        // Bound comparisons independently of the later serialization validation.
+        if typed_family
+            && style.families.len() <= 32
+            && style.families.iter().all(|family| match family {
+                SceneFontFamily::Generic(_) => true,
+                SceneFontFamily::Named(name) => name.len() <= 256,
+            })
+        {
+            self.families.observe::<VERIFY>(style.families);
+        }
+        self.size.observe::<VERIFY>(style.size);
+        self.style.observe::<VERIFY>(style.style);
+        self.weight.observe::<VERIFY>(style.weight);
+        self.implicit_weight |= style.weight.is_none();
+        self.anchor.observe::<VERIFY>(anchor);
+        ScenePaint {
+            fill: Some(style.fill),
+            stroke: None,
+        }
+    }
+
+    fn weight(&self) -> Option<u16> {
+        if self.implicit_weight {
+            None
+        } else {
+            self.weight.shared().flatten()
+        }
+    }
+}
+
+fn text_anchor_attribute(anchor: SceneTextAnchor) -> &'static str {
+    match anchor {
+        SceneTextAnchor::Start => "start",
+        SceneTextAnchor::Middle => "middle",
+        SceneTextAnchor::End => "end",
+    }
+}
+
+// On a layered diagram, many coordinates share a row or a column. Cache the
+// exact Display spelling for the duration of this document, with bounded storage.
+const DECIMAL_CACHE_SIZE: usize = 256;
+
+#[derive(Clone, Copy, Default)]
+struct CachedDecimal {
+    bits: u64,
+    bytes: [u8; 32],
+    len: usize,
+}
+
+impl fmt::Write for CachedDecimal {
+    fn write_str(&mut self, value: &str) -> fmt::Result {
+        let end = self.len + value.len();
+        self.bytes
+            .get_mut(self.len..end)
+            .ok_or(fmt::Error)?
+            .copy_from_slice(value.as_bytes());
+        self.len = end;
+        Ok(())
+    }
+}
+
+struct PathOperand(CanonicalNumber);
+
+impl fmt::Display for PathOperand {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if !self.0.is_negative() {
+            out.write_str(" ")?;
+        }
+        self.0.fmt(out)
+    }
+}
+
+impl<'a, 'id> SceneSvgWriter<'a, 'id> {
+    fn new(scope: SvgId<'id>, meter: &'a OperationWorkMeter, marker_count: usize) -> Self {
+        Self {
+            out: BoundedSvgOutput::new(meter),
+            meter,
+            scope,
+            marker_count,
+            elements: 0,
+            cached_font_families: None,
+            numbers: [CachedDecimal::default(); DECIMAL_CACHE_SIZE],
+        }
+    }
+
     fn output_error(&mut self) -> Error {
         self.out
             .checkpoint()
@@ -586,6 +840,9 @@ impl SceneSvgWriter<'_, '_> {
 
     #[inline]
     fn write_str(&mut self, text: &str) -> Result<()> {
+        if self.out.try_write_within_credit(text) {
+            return Ok(());
+        }
         self.out.write_str(text).map_err(|_| self.output_error())
     }
 
@@ -593,6 +850,52 @@ impl SceneSvgWriter<'_, '_> {
         self.out
             .write_fmt(arguments)
             .map_err(|_| self.output_error())
+    }
+
+    #[inline]
+    fn number(&mut self, number: CanonicalNumber) -> Result<()> {
+        let bits = number.value().to_bits();
+        let mixed = bits ^ (bits >> 14) ^ (bits >> 29) ^ (bits >> 48);
+        let slot = &mut self.numbers[mixed as usize & (DECIMAL_CACHE_SIZE - 1)];
+        if slot.len == 0 || slot.bits != bits {
+            slot.len = 0;
+            if number.write_decimal(slot).is_err() {
+                slot.len = 0;
+                return self.emit(format_args!("{number}"));
+            }
+            slot.bits = bits;
+        }
+        let text = std::str::from_utf8(&slot.bytes[..slot.len]).expect("decimal is UTF-8");
+        if self.out.try_write_within_credit(text) {
+            return Ok(());
+        }
+        self.out.write_str(text).map_err(|_| self.output_error())
+    }
+
+    #[inline]
+    fn path_operands(&mut self, operator: &str, operands: &[CanonicalNumber]) -> Result<()> {
+        self.write_str(operator)?;
+        for (index, &number) in operands.iter().enumerate() {
+            if index != 0 && !number.is_negative() {
+                self.write_str(" ")?;
+            }
+            self.number(number)?;
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn number_attributes(
+        &mut self,
+        element: &str,
+        attributes: &[(&str, CanonicalNumber)],
+    ) -> Result<()> {
+        self.write_str(element)?;
+        for &(prefix, number) in attributes {
+            self.write_str(prefix)?;
+            self.number(number)?;
+        }
+        self.write_str(r#"""#)
     }
 
     fn elements(&mut self, count: usize) -> Result<()> {
@@ -608,10 +911,12 @@ impl SceneSvgWriter<'_, '_> {
 
     fn text_content(&mut self, text: &str) -> Result<()> {
         self.meter.charge_emit_work(text.len().div_ceil(64))?;
-        if text
-            .as_bytes()
-            .iter()
-            .all(|&byte| (b' '..=b'~').contains(&byte) && !matches!(byte, b'&' | b'<' | b']'))
+        // Leave long runs to the XML writer's chunked cancellation checks.
+        if text.len() <= 128
+            && text
+                .as_bytes()
+                .iter()
+                .all(|&byte| (b' '..=b'~').contains(&byte) && !matches!(byte, b'&' | b'<' | b']'))
         {
             return self.write_str(text);
         }
@@ -636,18 +941,18 @@ impl SceneSvgWriter<'_, '_> {
                 r#" aria-describedby="{scope}-scene-description""#
             ))?;
         }
-        self.emit(format_args!(">"))?;
+        self.write_str(">")?;
         if let Some(title) = scene.metadata.title {
             self.elements(1)?;
             self.emit(format_args!(r#"<title id="{scope}-scene-title">"#))?;
             self.text_content(title)?;
-            self.emit(format_args!("</title>"))?;
+            self.write_str("</title>")?;
         }
         if let Some(description) = scene.metadata.description {
             self.elements(1)?;
             self.emit(format_args!(r#"<desc id="{scope}-scene-description">"#))?;
             self.text_content(description)?;
-            self.emit(format_args!("</desc>"))?;
+            self.write_str("</desc>")?;
         }
         if let Some(canvas) = viewport.canvas {
             let fill = checked_color(canvas)?;
@@ -657,11 +962,11 @@ impl SceneSvgWriter<'_, '_> {
                 r#"<rect {rect} aria-hidden="true" pointer-events="none" data-scene-role="canvas""#
             ))?;
             self.color("fill", fill)?;
-            self.emit(format_args!("/>"))?;
+            self.write_str("/>")?;
         }
         if !scene.markers.is_empty() || !layers.clips.is_empty() {
             self.elements(1)?;
-            self.emit(format_args!("<defs>"))?;
+            self.write_str("<defs>")?;
             for (index, marker) in scene.markers.iter().enumerate() {
                 self.marker(index, *marker)?;
             }
@@ -671,9 +976,9 @@ impl SceneSvgWriter<'_, '_> {
                     self.surface_clip(index, *clip)?;
                 }
             }
-            self.emit(format_args!("</defs>"))?;
+            self.write_str("</defs>")?;
         }
-        let mut edge_layers = (!layers.paths.is_empty()).then(|| layers.paths.iter().copied());
+        let mut edge_layers = (!layers.paths.is_empty()).then(|| layers.paths.iter());
         let mut index = 0;
         for_each_paint_group(scene, |group| {
             let group_layers = if matches!(group.role, SceneRole::Edge) {
@@ -688,15 +993,15 @@ impl SceneSvgWriter<'_, '_> {
         if edge_layers.is_some_and(|mut paths| paths.next().is_some()) {
             return Err(invalid("edge layers refer to absent paths"));
         }
-        self.emit(format_args!("</svg>"))
+        self.write_str("</svg>")
     }
 
-    fn group<'a>(
+    fn group(
         &mut self,
         index: usize,
         group: SceneGroup<'_>,
         clips: &[Option<SceneSurfaceClip>],
-        mut edge_layers: Option<&mut impl Iterator<Item = &'a [SceneEdgeLayer]>>,
+        mut edge_layers: Option<&mut std::slice::Iter<'_, &[SceneEdgeLayer]>>,
     ) -> Result<()> {
         if group.items.is_empty() {
             self.meter.charge_emit_work(1)?;
@@ -721,7 +1026,7 @@ impl SceneSvgWriter<'_, '_> {
         let role = group.role.as_str();
         self.emit(format_args!(r#"<g data-scene-role="{role}""#))?;
         if matches!(group.role, SceneRole::Depth) {
-            self.emit(format_args!(r#" aria-hidden="true" pointer-events="none""#))?;
+            self.write_str(r#" aria-hidden="true" pointer-events="none""#)?;
         }
         if let Some(id) = group.id {
             self.emit(format_args!(r#" id="{scope}-scene-group-{index}-{id}""#))?;
@@ -729,24 +1034,35 @@ impl SceneSvgWriter<'_, '_> {
         if let Some(effects) = group.effects {
             self.group_effect_attributes(index, effects)?;
         }
-        self.emit(format_args!(">"))?;
+        let allow_markers = group.effects.is_none_or(|effects| effects.clip.is_none())
+            && edge_layers.as_ref().is_none_or(|paths| {
+                paths
+                    .as_slice()
+                    .get(..group.items.len())
+                    .is_some_and(|rows| rows.iter().all(|row| row.is_empty()))
+            });
+        let attributes = GroupAttributes::collect(group.items, self.meter, allow_markers)?;
+        self.inherited_attributes(&attributes)?;
+        self.write_str(">")?;
         for (item_index, item) in group.items.iter().enumerate() {
             self.elements(1)?;
             let layers = if let Some(paths) = edge_layers.as_mut() {
-                paths
+                *paths
                     .next()
                     .ok_or_else(|| invalid("missing edge layer row"))?
             } else {
                 &[]
             };
             match *item {
-                SceneItem::Rect(rect) | SceneItem::ViewportRect { rect, .. } => self.rect(rect)?,
-                SceneItem::Circle(circle) => self.circle(circle)?,
-                SceneItem::Ellipse(ellipse) => self.ellipse(ellipse)?,
-                SceneItem::Polygon(polygon) => self.polygon(polygon)?,
+                SceneItem::Rect(rect) | SceneItem::ViewportRect { rect, .. } => {
+                    self.rect(rect, &attributes)?
+                }
+                SceneItem::Circle(circle) => self.circle(circle, &attributes)?,
+                SceneItem::Ellipse(ellipse) => self.ellipse(ellipse, &attributes)?,
+                SceneItem::Polygon(polygon) => self.polygon(polygon, &attributes)?,
                 SceneItem::Path(path) | SceneItem::ViewportPath { path, .. } => {
-                    self.path(path, None, false)?;
-                    self.edge_overlays(path, None, false, clips, layers)?;
+                    self.path(path, None, false, &attributes)?;
+                    self.edge_overlays(path, None, false, clips, layers, &attributes)?;
                     continue;
                 }
                 SceneItem::WindowedPath { path, window } => {
@@ -756,21 +1072,65 @@ impl SceneSvgWriter<'_, '_> {
                         has_mask: !window.circle_cutouts.is_empty(),
                     };
                     self.windowed_path(path, window, id)?;
-                    self.edge_overlays(path, Some(id), window.separate_markers, clips, layers)?;
+                    self.edge_overlays(
+                        path,
+                        Some(id),
+                        window.separate_markers,
+                        clips,
+                        layers,
+                        &attributes,
+                    )?;
                     continue;
                 }
-                SceneItem::Text(text) => self.text(text)?,
+                SceneItem::Text(text) => self.text(text, &attributes)?,
                 #[cfg(feature = "text-layout")]
                 SceneItem::TextWithFontStack { text, font_family } => {
-                    with_scene_font_stack(text, font_family, self.meter, |text| self.text(text))?;
+                    with_scene_font_stack(text, font_family, self.meter, |text| {
+                        self.text(text, &attributes)
+                    })?;
                 }
-                SceneItem::TextRuns(text) => self.text_runs(text)?,
+                SceneItem::TextRuns(text) => self.text_runs(text, &attributes)?,
             }
             if !layers.is_empty() {
                 return Err(invalid("edge layers require a path"));
             }
         }
-        self.emit(format_args!("</g>"))
+        self.write_str("</g>")
+    }
+
+    fn inherited_attributes(&mut self, attributes: &GroupAttributes<'_>) -> Result<()> {
+        match attributes.fill.shared() {
+            Some(Some(fill)) => self.color_rgb("fill", checked_color(fill)?)?,
+            Some(None) => self.write_str(r#" fill="none""#)?,
+            None => {}
+        }
+        if let Some(stroke) = attributes.stroke.shared().flatten() {
+            self.color_rgb("stroke", checked_color(stroke)?)?;
+        }
+        if let Some(width) = attributes.width.shared() {
+            nonnegative(width)?;
+            let width = canonical_number(width);
+            self.emit(format_args!(r#" stroke-width="{width}""#))?;
+        }
+        if let Some(families) = attributes.families.shared() {
+            self.font_families(families)?;
+        }
+        if let Some(size) = attributes.size.shared() {
+            let size = positive(size)?;
+            self.emit(format_args!(r#" font-size="{size}px""#))?;
+        }
+        if let Some(style) = attributes.style.shared() {
+            let style = style.id();
+            self.emit(format_args!(r#" font-style="{style}""#))?;
+        }
+        if let Some(weight) = attributes.weight() {
+            self.font_weight(weight)?;
+        }
+        if let Some(anchor) = attributes.anchor.shared() {
+            let anchor = text_anchor_attribute(anchor);
+            self.emit(format_args!(r#" text-anchor="{anchor}""#))?;
+        }
+        self.markers(attributes.markers, [None; 2])
     }
 
     fn group_clip(&mut self, index: usize, clip: SceneBox) -> Result<()> {
@@ -818,43 +1178,60 @@ impl SceneSvgWriter<'_, '_> {
         Ok(())
     }
 
-    fn rect(&mut self, rect: SceneRect) -> Result<()> {
+    fn rect(&mut self, rect: SceneRect, attributes: &GroupAttributes<'_>) -> Result<()> {
         validate_box(rect.bounds)?;
         nonnegative(rect.radius)?;
-        let bounds = RectAttributes(rect.bounds);
-        self.emit(format_args!("<rect {bounds}"))?;
+        let SceneBox {
+            x,
+            y,
+            width,
+            height,
+        } = rect.bounds;
+        self.number_attributes(
+            "<rect ",
+            &[
+                (r#"x=""#, canonical_number(x)),
+                (r#"" y=""#, canonical_number(y)),
+                (r#"" width=""#, canonical_number(width)),
+                (r#"" height=""#, canonical_number(height)),
+            ],
+        )?;
         if rect.radius > 0.0 {
             let radius = canonical_number(rect.radius);
             self.emit(format_args!(r#" rx="{radius}" ry="{radius}""#))?;
         }
-        self.paint(rect.paint)?;
-        self.emit(format_args!("/>"))
+        self.paint(rect.paint, attributes)?;
+        self.write_str("/>")
     }
 
-    fn circle(&mut self, circle: SceneCircle) -> Result<()> {
+    fn circle(&mut self, circle: SceneCircle, attributes: &GroupAttributes<'_>) -> Result<()> {
         let [cx, cy] = point(circle.center)?;
         let radius = positive(circle.radius)?;
         self.emit(format_args!(r#"<circle cx="{cx}" cy="{cy}" r="{radius}""#))?;
-        self.paint(circle.paint)?;
-        self.emit(format_args!("/>"))
+        self.paint(circle.paint, attributes)?;
+        self.write_str("/>")
     }
 
-    fn ellipse(&mut self, ellipse: SceneEllipse) -> Result<()> {
+    fn ellipse(&mut self, ellipse: SceneEllipse, attributes: &GroupAttributes<'_>) -> Result<()> {
         let [cx, cy] = point(ellipse.center)?;
         let [rx, ry] = positive_size(ellipse.radii[0], ellipse.radii[1])?;
         self.emit(format_args!(
             r#"<ellipse cx="{cx}" cy="{cy}" rx="{rx}" ry="{ry}""#
         ))?;
-        self.paint(ellipse.paint)?;
-        self.emit(format_args!("/>"))
+        self.paint(ellipse.paint, attributes)?;
+        self.write_str("/>")
     }
 
-    fn polygon(&mut self, polygon: ScenePolygon<'_>) -> Result<()> {
+    fn polygon(
+        &mut self,
+        polygon: ScenePolygon<'_>,
+        attributes: &GroupAttributes<'_>,
+    ) -> Result<()> {
         self.meter.charge_emit_work(polygon.points.len())?;
         if polygon.points.len() < 3 {
             return Err(invalid("polygon needs at least three points"));
         }
-        self.emit(format_args!(r#"<polygon points=""#))?;
+        self.write_str(r#"<polygon points=""#)?;
         let [dx, dy] = polygon.offset;
         for (index, &[point_x, point_y]) in polygon.points.iter().enumerate() {
             if index.is_multiple_of(64) {
@@ -864,9 +1241,9 @@ impl SceneSvgWriter<'_, '_> {
             let separator = if index == 0 { "" } else { " " };
             self.emit(format_args!("{separator}{translated_x},{translated_y}"))?;
         }
-        self.emit(format_args!(r#"""#))?;
-        self.paint(polygon.paint)?;
-        self.emit(format_args!("/>"))
+        self.write_str(r#"""#)?;
+        self.paint(polygon.paint, attributes)?;
+        self.write_str("/>")
     }
 
     fn path(
@@ -874,6 +1251,7 @@ impl SceneSvgWriter<'_, '_> {
         path: ScenePath<'_>,
         window_id: Option<WindowRef>,
         marker_carrier: bool,
+        attributes: &GroupAttributes<'_>,
     ) -> Result<()> {
         self.path_open(path.commands)?;
         if marker_carrier {
@@ -885,28 +1263,23 @@ impl SceneSvgWriter<'_, '_> {
                 self.emit(format_args!(r#" stroke-width="{width}""#))?;
             }
         } else {
-            self.paint(path.paint)?;
-        }
-        let scope = self.scope;
-        for (attribute, reference) in [
-            ("marker-start", path.start_marker),
-            ("marker-end", path.end_marker),
-        ] {
-            if let Some(SceneMarkerRef(index)) = reference {
-                if index >= self.marker_count {
-                    return Err(invalid("path refers to an absent marker"));
-                }
-                self.emit(format_args!(
-                    r##" {attribute}="url(#{scope}-scene-marker-{index})""##
-                ))?;
+            self.paint(path.paint, attributes)?;
+            if path.paint.stroke.is_none()
+                && (path.start_marker.is_some() || path.end_marker.is_some())
+                && attributes.width.shared().is_some_and(|width| width != 1.0)
+            {
+                // Even a stroke-free path can scale its markers by stroke width.
+                self.write_str(r#" stroke-width="1""#)?;
             }
         }
+        self.markers([path.start_marker, path.end_marker], attributes.markers)?;
         if let Some(WindowRef {
             group,
             item,
             has_mask,
         }) = window_id
         {
+            let scope = self.scope;
             self.emit(format_args!(
                 r##" clip-path="url(#{scope}-scene-window-{group}-{item})""##
             ))?;
@@ -916,7 +1289,32 @@ impl SceneSvgWriter<'_, '_> {
                 ))?;
             }
         }
-        self.emit(format_args!("/>"))
+        self.write_str("/>")
+    }
+
+    fn markers(
+        &mut self,
+        markers: [Option<SceneMarkerRef>; 2],
+        inherited: [Option<SceneMarkerRef>; 2],
+    ) -> Result<()> {
+        let scope = self.scope;
+        for ((attribute, reference), inherited) in ["marker-start", "marker-end"]
+            .into_iter()
+            .zip(markers)
+            .zip(inherited)
+        {
+            if reference != inherited
+                && let Some(SceneMarkerRef(index)) = reference
+            {
+                if index >= self.marker_count {
+                    return Err(invalid("path refers to an absent marker"));
+                }
+                self.emit(format_args!(
+                    r##" {attribute}="url(#{scope}-scene-marker-{index})""##
+                ))?;
+            }
+        }
+        Ok(())
     }
 
     fn windowed_path(
@@ -962,9 +1360,14 @@ impl SceneSvgWriter<'_, '_> {
                     r#"<circle cx="{cx}" cy="{cy}" r="{radius}" fill="black"/>"#
                 ))?;
             }
-            self.emit(format_args!("</mask></defs>"))?;
+            self.write_str("</mask></defs>")?;
         }
-        self.path_with_window(path, Some(id), window.separate_markers)
+        self.path_with_window(
+            path,
+            Some(id),
+            window.separate_markers,
+            &GroupAttributes::default(),
+        )
     }
 
     fn path_with_window(
@@ -972,15 +1375,16 @@ impl SceneSvgWriter<'_, '_> {
         mut path: ScenePath<'_>,
         id: Option<WindowRef>,
         separate_markers: bool,
+        attributes: &GroupAttributes<'_>,
     ) -> Result<()> {
         let carrier = separate_markers.then_some(path);
         if carrier.is_some() {
             path.start_marker = None;
             path.end_marker = None;
         }
-        self.path(path, id, false)?;
+        self.path(path, id, false, attributes)?;
         if let Some(carrier) = carrier {
-            self.path(carrier, None, true)?;
+            self.path(carrier, None, true, attributes)?;
         }
         Ok(())
     }
@@ -992,6 +1396,7 @@ impl SceneSvgWriter<'_, '_> {
         separate_markers: bool,
         clips: &[Option<SceneSurfaceClip>],
         layers: &[SceneEdgeLayer],
+        attributes: &GroupAttributes<'_>,
     ) -> Result<()> {
         let scope = self.scope;
         for layer in layers {
@@ -1010,8 +1415,8 @@ impl SceneSvgWriter<'_, '_> {
             self.emit(format_args!(
                 r##"<g aria-hidden="true" pointer-events="none" clip-path="url(#{scope}-scene-surface-{clip})">"##
             ))?;
-            self.path_with_window(path, id, separate_markers)?;
-            self.emit(format_args!("</g>"))?;
+            self.path_with_window(path, id, separate_markers, attributes)?;
+            self.write_str("</g>")?;
         }
         Ok(())
     }
@@ -1029,9 +1434,9 @@ impl SceneSvgWriter<'_, '_> {
             r#"<marker id="{scope}-scene-marker-{index}" markerWidth="{width}" markerHeight="{height}" refX="{reference_x}" refY="{reference_y}" markerUnits="{units}""#
         ))?;
         match marker.orient {
-            SceneMarkerOrient::Auto => self.emit(format_args!(r#" orient="auto""#))?,
+            SceneMarkerOrient::Auto => self.write_str(r#" orient="auto""#)?,
             SceneMarkerOrient::AutoStartReverse => {
-                self.emit(format_args!(r#" orient="auto-start-reverse""#))?;
+                self.write_str(r#" orient="auto-start-reverse""#)?;
             }
             SceneMarkerOrient::Angle(degrees) => {
                 let degrees = finite(degrees)?;
@@ -1043,9 +1448,9 @@ impl SceneSvgWriter<'_, '_> {
             self.emit(format_args!(r#" viewBox="{view_box}""#))?;
         }
         if marker.overflow_visible.unwrap_or(marker.round_stroke) {
-            self.emit(format_args!(r#" overflow="visible""#))?;
+            self.write_str(r#" overflow="visible""#)?;
         }
-        self.emit(format_args!(">"))?;
+        self.write_str(">")?;
         for (commands, mut paint) in std::iter::once((marker.commands, marker.paint)).chain(
             marker
                 .extra_parts
@@ -1059,15 +1464,15 @@ impl SceneSvgWriter<'_, '_> {
                 stroke.line_cap = SceneLineCap::Round;
                 stroke.line_join = SceneLineJoin::Round;
             }
-            self.paint(paint)?;
+            self.paint(paint, &GroupAttributes::default())?;
             if marker.round_stroke && paint.stroke.is_none() {
                 self.emit(format_args!(
                     r#" stroke-linecap="round" stroke-linejoin="round""#
                 ))?;
             }
-            self.emit(format_args!("/>"))?;
+            self.write_str("/>")?;
         }
-        self.emit(format_args!("</marker>"))
+        self.write_str("</marker>")
     }
 
     fn path_open(&mut self, commands: &[ScenePathCommand]) -> Result<()> {
@@ -1076,24 +1481,35 @@ impl SceneSvgWriter<'_, '_> {
             return Err(invalid("path must start with MoveTo"));
         }
         self.write_str(r#"<path d=""#)?;
+        let mut pen = [0.0; 2];
+        let mut subpath = pen;
         for (index, command) in commands.iter().enumerate() {
             if index.is_multiple_of(64) {
                 self.out.observe_operation()?;
             }
-            let separator = if index == 0 { "" } else { " " };
             match *command {
                 ScenePathCommand::MoveTo(position) => {
                     let [x, y] = point(position)?;
-                    self.emit(format_args!("{separator}M{x} {y}"))?;
+                    self.path_operands("M", &[x, y])?;
+                    subpath = position;
+                    pen = position;
                 }
                 ScenePathCommand::LineTo(position) => {
                     let [x, y] = point(position)?;
-                    self.emit(format_args!("{separator}L{x} {y}"))?;
+                    if position[1] == pen[1] {
+                        self.path_operands("H", &[x])?;
+                    } else if position[0] == pen[0] {
+                        self.path_operands("V", &[y])?;
+                    } else {
+                        self.path_operands("L", &[x, y])?;
+                    }
+                    pen = position;
                 }
                 ScenePathCommand::QuadTo { control, end } => {
                     let [cx, cy] = point(control)?;
                     let [end_x, end_y] = point(end)?;
-                    self.emit(format_args!("{separator}Q{cx} {cy} {end_x} {end_y}"))?;
+                    self.path_operands("Q", &[cx, cy, end_x, end_y])?;
+                    pen = end;
                 }
                 ScenePathCommand::CubicTo {
                     control1,
@@ -1103,7 +1519,8 @@ impl SceneSvgWriter<'_, '_> {
                     let [x1, y1] = point(control1)?;
                     let [x2, y2] = point(control2)?;
                     let [x, y] = point(end)?;
-                    self.emit(format_args!("{separator}C{x1} {y1} {x2} {y2} {x} {y}"))?;
+                    self.path_operands("C", &[x1, y1, x2, y2, x, y])?;
+                    pen = end;
                 }
                 ScenePathCommand::ArcTo {
                     radii: [rx, ry],
@@ -1115,32 +1532,32 @@ impl SceneSvgWriter<'_, '_> {
                     nonnegative(rx)?;
                     nonnegative(ry)?;
                     let [rx, ry] = [rx, ry].map(canonical_number);
-                    let rotation = finite(x_axis_rotation_deg)?;
-                    let [end_x, end_y] = point(end)?;
+                    let rotation = PathOperand(finite(x_axis_rotation_deg)?);
+                    let [end_x, end_y] = point(end)?.map(PathOperand);
                     let [large_arc, sweep] = [large_arc, clockwise].map(u8::from);
                     self.emit(format_args!(
-                        "{separator}A{rx} {ry} {rotation} {large_arc} {sweep} {end_x} {end_y}"
+                        "A{rx} {ry}{rotation} {large_arc} {sweep}{end_x}{end_y}"
                     ))?;
+                    pen = end;
                 }
                 ScenePathCommand::Close => {
-                    self.write_str(if index == 0 { "Z" } else { " Z" })?;
+                    self.write_str("Z")?;
+                    pen = subpath;
                 }
             }
         }
         self.write_str(r#"""#)
     }
 
-    fn paint(&mut self, paint: ScenePaint) -> Result<()> {
-        if let Some(fill) = paint.fill {
-            self.color("fill", checked_color(fill)?)?;
-        } else {
-            self.write_str(r#" fill="none""#)?;
-        }
+    fn paint(&mut self, paint: ScenePaint, attributes: &GroupAttributes<'_>) -> Result<()> {
+        self.fill(paint.fill, attributes.fill.shared())?;
         if let Some(stroke) = paint.stroke {
             nonnegative(stroke.width)?;
-            self.color("stroke", checked_color(stroke.color)?)?;
-            let width = canonical_number(stroke.width);
-            self.emit(format_args!(r#" stroke-width="{width}""#))?;
+            self.inherited_color("stroke", stroke.color, attributes.stroke.shared().flatten())?;
+            if attributes.width.shared() != Some(stroke.width) {
+                let width = canonical_number(stroke.width);
+                self.emit(format_args!(r#" stroke-width="{width}""#))?;
+            }
             if let Some([on, off]) = stroke.dash {
                 nonnegative(on)?;
                 nonnegative(off)?;
@@ -1161,11 +1578,47 @@ impl SceneSvgWriter<'_, '_> {
             } {
                 self.write_str(join)?;
             }
+        } else if attributes.stroke.shared().flatten().is_some() {
+            self.write_str(r#" stroke="none""#)?;
         }
         Ok(())
     }
 
+    fn fill(
+        &mut self,
+        fill: Option<SceneColor>,
+        inherited: Option<Option<SceneColor>>,
+    ) -> Result<()> {
+        if let Some(fill) = fill {
+            self.inherited_color("fill", fill, inherited.flatten())
+        } else if inherited != Some(None) {
+            self.write_str(r#" fill="none""#)
+        } else {
+            Ok(())
+        }
+    }
+
+    fn inherited_color(
+        &mut self,
+        attribute: &'static str,
+        color: SceneColor,
+        inherited: Option<SceneColor>,
+    ) -> Result<()> {
+        let color = checked_color(color)?;
+        if inherited.is_none_or(|inherited| {
+            [color.red, color.green, color.blue] != [inherited.red, inherited.green, inherited.blue]
+        }) {
+            self.color_rgb(attribute, color)?;
+        }
+        self.color_opacity(attribute, color)
+    }
+
     fn color(&mut self, attribute: &'static str, color: SceneColor) -> Result<()> {
+        self.color_rgb(attribute, color)?;
+        self.color_opacity(attribute, color)
+    }
+
+    fn color_rgb(&mut self, attribute: &'static str, color: SceneColor) -> Result<()> {
         const HEX: &[u8; 16] = b"0123456789ABCDEF";
         let rgb = [color.red, color.green, color.blue];
         if rgb.iter().all(|channel| channel.fract() == 0.0) {
@@ -1189,6 +1642,10 @@ impl SceneSvgWriter<'_, '_> {
             let [red, green, blue] = rgb.map(canonical_number);
             self.emit(format_args!(r#" {attribute}="rgb({red},{green},{blue})""#))?;
         }
+        Ok(())
+    }
+
+    fn color_opacity(&mut self, attribute: &'static str, color: SceneColor) -> Result<()> {
         if color.alpha != 1.0 {
             let alpha = canonical_number(color.alpha);
             self.emit(format_args!(r#" {attribute}-opacity="{alpha}""#))?;
@@ -1196,14 +1653,25 @@ impl SceneSvgWriter<'_, '_> {
         Ok(())
     }
 
-    fn text(&mut self, text: SceneText<'_>) -> Result<()> {
+    fn text(&mut self, text: SceneText<'_>, attributes: &GroupAttributes<'_>) -> Result<()> {
         let position = TextPosition(Some((point(text.position)?, finite(text.dy)?)));
-        self.open_text(position, text.anchor, text.baseline, text.style, None)?;
+        self.open_text(
+            position,
+            text.anchor,
+            text.baseline,
+            text.style,
+            None,
+            attributes,
+        )?;
         self.text_content(text.text)?;
         self.write_str("</text>")
     }
 
-    fn text_runs(&mut self, text: SceneTextRuns<'_>) -> Result<()> {
+    fn text_runs(
+        &mut self,
+        text: SceneTextRuns<'_>,
+        attributes: &GroupAttributes<'_>,
+    ) -> Result<()> {
         if text.runs.is_empty() {
             return Err(invalid("missing text runs"));
         }
@@ -1213,6 +1681,7 @@ impl SceneSvgWriter<'_, '_> {
             text.baseline,
             text.style,
             text.text_length,
+            attributes,
         )?;
         for run in text.runs {
             self.elements(1)?;
@@ -1232,44 +1701,78 @@ impl SceneSvgWriter<'_, '_> {
         baseline: SceneTextBaseline,
         text_style: SceneTextStyle<'_>,
         text_length: Option<f64>,
+        attributes: &GroupAttributes<'_>,
     ) -> Result<()> {
         let size = positive(text_style.size)?;
         let text_length = text_length.map(positive).transpose()?;
-        let anchor = match anchor {
-            SceneTextAnchor::Start => "start",
-            SceneTextAnchor::Middle => "middle",
-            SceneTextAnchor::End => "end",
-        };
-        let baseline = match baseline {
-            SceneTextBaseline::Alphabetic => "alphabetic",
-            SceneTextBaseline::Central => "central",
-            SceneTextBaseline::Middle => "middle",
-        };
-        let style = text_style.style.id();
-        self.emit(format_args!(
-            r#"<text{position} text-anchor="{anchor}" dominant-baseline="{baseline}" alignment-baseline="{baseline}" font-family=""#
-        ))?;
-        let families =
-            cached_font_families_attr(&mut self.cached_font_families, text_style.families)?;
-        if self.out.write_str(families).is_err() {
-            return Err(self.output_error());
-        }
-        self.emit(format_args!(
-            r#"" font-size="{size}px" font-style="{style}""#
-        ))?;
-        if let Some(weight) = text_style.weight {
-            if !(1..=1000).contains(&weight) {
-                return Err(invalid("invalid resolved font weight"));
+        let baseline_attributes = match baseline {
+            SceneTextBaseline::Alphabetic => {
+                r#" dominant-baseline="alphabetic" alignment-baseline="alphabetic""#
             }
-            self.emit(format_args!(r#" font-weight="{weight}""#))?;
+            SceneTextBaseline::Central => {
+                r#" dominant-baseline="central" alignment-baseline="central""#
+            }
+            SceneTextBaseline::Middle => {
+                r#" dominant-baseline="middle" alignment-baseline="middle""#
+            }
+        };
+        if let Some(([left, top], dy)) = position.0 {
+            self.number_attributes(
+                "<text",
+                &[(r#" x=""#, left), (r#"" y=""#, top), (r#"" dy=""#, dy)],
+            )?;
+        } else {
+            self.write_str("<text")?;
+        }
+        if attributes.anchor.shared() != Some(anchor) {
+            let anchor = text_anchor_attribute(anchor);
+            self.emit(format_args!(r#" text-anchor="{anchor}""#))?;
+        }
+        self.write_str(baseline_attributes)?;
+        if attributes.families.shared() != Some(text_style.families) {
+            self.font_families(text_style.families)?;
+        }
+        if attributes.size.shared() != Some(text_style.size) {
+            self.emit(format_args!(r#" font-size="{size}px""#))?;
+        }
+        if attributes.style.shared() != Some(text_style.style) {
+            let style = text_style.style.id();
+            self.emit(format_args!(r#" font-style="{style}""#))?;
+        }
+        if let Some(weight) = text_style.weight
+            && attributes.weight() != Some(weight)
+        {
+            self.font_weight(weight)?;
         }
         if let Some(length) = text_length {
             self.emit(format_args!(
                 r#" textLength="{length}" lengthAdjust="spacingAndGlyphs""#
             ))?;
         }
-        self.color("fill", checked_color(text_style.fill)?)?;
+        self.paint(
+            ScenePaint {
+                fill: Some(text_style.fill),
+                stroke: None,
+            },
+            attributes,
+        )?;
         self.write_str(">")
+    }
+
+    fn font_families(&mut self, families: &[SceneFontFamily<'_>]) -> Result<()> {
+        self.write_str(r#" font-family=""#)?;
+        let families = cached_font_families_attr(&mut self.cached_font_families, families)?;
+        if self.out.write_str(families).is_err() {
+            return Err(self.output_error());
+        }
+        self.write_str(r#"""#)
+    }
+
+    fn font_weight(&mut self, weight: u16) -> Result<()> {
+        if !(1..=1000).contains(&weight) {
+            return Err(invalid("invalid resolved font weight"));
+        }
+        self.emit(format_args!(r#" font-weight="{weight}""#))
     }
 }
 
@@ -1303,15 +1806,7 @@ fn cached_font_families_attr<'c>(
 
 struct TextPosition(Option<([CanonicalNumber; 2], CanonicalNumber)>);
 
-impl fmt::Display for TextPosition {
-    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if let Some(([left, top], dy)) = self.0 {
-            write!(out, r#" x="{left}" y="{top}" dy="{dy}""#)?;
-        }
-        Ok(())
-    }
-}
-
+#[cold]
 fn invalid(message: &'static str) -> Error {
     Error::InvalidModel {
         message: format!("compact paint scene: {message}"),
@@ -1370,8 +1865,9 @@ fn nonnegative(value: f64) -> Result<()> {
 }
 
 fn positive(value: f64) -> Result<CanonicalNumber> {
-    if value.is_finite() && canonicalize_number(value) > 0.0 {
-        Ok(canonical_number(value))
+    let number = canonical_number(value);
+    if number.value() > 0.0 {
+        Ok(number)
     } else {
         Err(invalid("nonpositive or non-finite dimension"))
     }
@@ -1388,9 +1884,11 @@ fn positive_size(width: f64, height: f64) -> Result<[CanonicalNumber; 2]> {
 fn validate_box(bounds: SceneBox) -> Result<()> {
     nonnegative(bounds.width)?;
     nonnegative(bounds.height)?;
-    finite(bounds.x + bounds.width)?;
-    finite(bounds.y + bounds.height)?;
-    Ok(())
+    if (bounds.x + bounds.width).is_finite() && (bounds.y + bounds.height).is_finite() {
+        Ok(())
+    } else {
+        Err(invalid("non-finite coordinate"))
+    }
 }
 
 struct ViewBox([CanonicalNumber; 4]);

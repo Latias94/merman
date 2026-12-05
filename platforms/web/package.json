@@ -20,7 +20,7 @@
     "build:packages": "node scripts/build-surface-packages.mjs --assemble",
     "verify:wasm-inputs": "node scripts/verify-wasm-inputs.mjs --all-packages",
     "verify:packages": "node scripts/prepack-check.mjs",
-    "test": "npm run test:wasm-inputs",
+    "test": "node --test scripts/*.test.mjs tests/slim-loader.test.mjs",
     "test:wasm-inputs": "node --test scripts/*.test.mjs",
     "check:contracts": "node scripts/check-contracts.mjs",
     "smoke:dom-safety": "tsc -p tsconfig.build.json && npm run smoke:dom-safety:built",

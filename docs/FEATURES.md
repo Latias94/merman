@@ -4,8 +4,10 @@ This guide describes the current `main` source, targeting Mermaid `12.4.1` (with
 Cytoscape `3.34.4`, and reference CLI `12.2.0`), [Theme v2](rendering/custom-diagram-themes.md),
 [Shoal layout](rendering/SHOAL_LAYOUT.md), [Outlined SVG](rendering/SVG_OUTPUT_PIPELINE.md#outlined-svg),
 and [DrawList v1](rendering/DRAW_LIST.md). Use the [host guide](release/PREBUILT_PRODUCTS.md) for
-published channel versions, the [upgrade index](release/README.md) for migration steps, and the
-[Rust embedding guide](rendering/RUST_EMBEDDING.md) for runnable Rust recipes.
+published channel versions, the [upgrade index](release/README.md) for migration steps,
+[Choosing modes and best practices](integrations/CHOOSING_MODES.md) to pick between parity, compact
+SVG, and direct native export, and the [Rust embedding guide](rendering/RUST_EMBEDDING.md) for
+runnable Rust recipes.
 
 There are four independent decisions:
 
@@ -36,6 +38,7 @@ Reproducible release build recipes live in [`capabilities/artifact-profiles-v2.j
 | `ascii` | Terminal ASCII / Unicode output | None |
 | `layout-dagre`, `layout-elk`, `layout-cytoscape` | Mermaid-compatible graph/mindmap/architecture layout engines | Each implies `svg` |
 | `layout-shoal` | Pure-Rust layered, swimlane, grid, card-grid, and Block orthogonal layout engine | Implies `svg` |
+| `layout-shoal-flat` | Lean flat-graph-only Shoal subset for size-constrained Flowchart/WASM builds (no compound subgraphs, lanes, grid, card-grid, or `FitWidth`) | Implies `svg` |
 | `layout-grid`, `layout-layered` | Mermaid 12.4 Grid and Layered engines (opt-in for source builds) | Each implies `svg` |
 | `math` | RaTeX mathematical-label rendering (opt-in on Rust facade/macro) | Implies `svg` |
 | `native-fonts`, `bundled-fonts`, `system-fonts` | Explicit font contexts, optional Cousine fallback bytes, and host font discovery | Facade/CLI forward `svg` |
@@ -201,6 +204,7 @@ Usecase, Agentflow, Swimlane) require at least one compiled graph layout engine:
 | `layout-dagre` | `layout: dagre`, or fallback when ELK is absent |
 | `layout-elk` | Mermaid 12 default (`layout: elk` / ELK algorithms; EPL-2.0) |
 | `layout-shoal` | Pure-Rust `layout: shoal` across 11 families |
+| `layout-shoal-flat` | Lean flat-graph-only `layout: shoal` subset for size-constrained Flowchart builds |
 | `layout-grid` | Mermaid 12.4 `layout: grid` (9 graph/mindmap families) |
 | `layout-layered` | Mermaid 12.4 `layout: layered` (9 graph/mindmap families) |
 | No graph engine | Default request reports missing `layout-elk`; explicit `layout: dagre` reports missing `layout-dagre` |

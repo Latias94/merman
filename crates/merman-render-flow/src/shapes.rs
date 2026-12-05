@@ -71,6 +71,9 @@ pub enum FlowchartShape {
 
 impl FlowchartShape {
     pub fn resolve(name: &str) -> Option<Self> {
+        if name == "squareRect" {
+            return Some(Self::Process);
+        }
         if let Some(shape) = BpmnShape::resolve(name) {
             return Some(Self::Bpmn(shape));
         }
@@ -128,7 +131,7 @@ impl FlowchartShape {
             "odd" | "rect_left_inv_arrow" => Self::Odd,
             "paper-tape" | "flag" => Self::PaperTape,
             "person" => Self::Person,
-            "squareRect" | "rect" | "proc" | "process" | "rectangle" => Self::Process,
+            "rect" | "proc" | "process" | "rectangle" => Self::Process,
             "roundedRect" | "rounded" | "event" => Self::RoundedRectangle,
             "lin-rect" | "lined-rectangle" | "lined-process" | "lin-proc" | "shaded-process" => {
                 Self::ShadedProcess

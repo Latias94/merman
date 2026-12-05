@@ -8,6 +8,9 @@ mod step;
 #[cfg(test)]
 mod tests;
 
+#[cfg(all(feature = "layout-shoal", any(test, feature = "test-support")))]
+#[doc(hidden)]
+pub use clearance::ClearanceStats;
 pub use clearance::{Clearance, EdgeClearance, ObstacleOwner, TerminalContact};
 pub use operation::RoutePaintWork;
 pub use step::{group_lead_side, marker_bounds, marker_lead, marker_obstacle};
@@ -230,6 +233,12 @@ pub enum RoutePaintMode {
     Strict,
     /// Recover a solved route with guarded polyline detours if its first paint is blocked.
     Solved,
+    /// Paint the certified nominal sweep without an obstacle inventory.
+    #[doc(hidden)]
+    CertifiedSweep,
+    /// Paint a single offset using its already certified, full-radius centered crossbar.
+    #[doc(hidden)]
+    CertifiedCenteredCrossbar,
 }
 
 impl RoutePaintRequest<'_> {

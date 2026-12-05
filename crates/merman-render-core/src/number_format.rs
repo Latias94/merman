@@ -19,6 +19,7 @@ pub fn stabilize_outline_coordinate(value: f64) -> f64 {
 ///
 /// Theme sizes originate as `f32`, while layout and rendering use `f64`. Values close to an
 /// integer must therefore converge before measurement, serialization, and receipts consume them.
+#[inline]
 pub fn canonicalize_number(mut value: f64) -> f64 {
     if !value.is_finite() {
         return 0.0;
@@ -36,6 +37,32 @@ pub fn canonicalize_number(mut value: f64) -> f64 {
 #[derive(Debug, Clone, Copy)]
 pub struct CanonicalNumber(f64);
 
+#[cfg(feature = "paint-scene")]
+impl CanonicalNumber {
+    pub(crate) fn is_negative(self) -> bool {
+        self.0 < 0.0
+    }
+
+    pub(crate) fn value(self) -> f64 {
+        self.0
+    }
+}
+
+impl CanonicalNumber {
+    #[inline]
+    pub(crate) fn write_decimal(self, out: &mut impl std::fmt::Write) -> std::fmt::Result {
+        let value = self.0;
+        if !value.is_finite() {
+            return out.write_str(ryu_js::Buffer::new().format(value));
+        }
+        if value.fract() == 0.0 && value.abs() <= MAX_SAFE_INTEGER_F64 {
+            return write_i64_decimal(out, value as i64);
+        }
+        write!(out, "{value}")
+    }
+}
+
+#[inline]
 pub fn canonical_number(value: f64) -> CanonicalNumber {
     CanonicalNumber(canonicalize_number(value))
 }
@@ -50,18 +77,11 @@ pub fn canonical_number_with_nonfinite(value: f64) -> CanonicalNumber {
 
 impl std::fmt::Display for CanonicalNumber {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let value = self.0;
-        if !value.is_finite() {
-            return formatter.write_str(ryu_js::Buffer::new().format(value));
-        }
-        if value.fract() == 0.0 && value.abs() <= MAX_SAFE_INTEGER_F64 {
-            return write_i64_decimal(formatter, value as i64);
-        }
-        write!(formatter, "{value}")
+        self.write_decimal(formatter)
     }
 }
 
-fn write_i64_decimal(formatter: &mut std::fmt::Formatter<'_>, value: i64) -> std::fmt::Result {
+fn write_i64_decimal(formatter: &mut impl std::fmt::Write, value: i64) -> std::fmt::Result {
     if value == 0 {
         return formatter.write_str("0");
     }

@@ -13,6 +13,8 @@ mod parser;
 mod shape_value;
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 mod source;
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+mod statement_sink;
 mod text;
 mod tokens;
 
@@ -44,6 +46,9 @@ use merman_model::families::flowchart::{FlowEdgeMarker, FlowEdgeStroke, FlowEdge
 pub use parser::{FlowchartExpectedTokens, FlowchartSyntaxDiagnostic, parse_flowchart};
 #[cfg(feature = "editor-facts")]
 pub use shape_value::shape_value_expected_span;
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+#[doc(hidden)]
+pub use source::{IndexedFlowchartParseError, parse_indexed_flowchart};
 #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
 pub use text::trim_flowdb_label_text;
 use text::{is_ecmascript_trim_char, parse_edge_label_text, parse_label_text};

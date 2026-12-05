@@ -1,7 +1,7 @@
 //! Widths of the host, the available content box, and the painted drawing.
 
 use crate::work::{LayoutResult, Work};
-use crate::{ComponentPacking, Graph, LayoutError, LayoutOutput};
+use crate::{ComponentPacking, Graph, LayoutOutput};
 
 #[derive(Clone, Copy)]
 pub(super) struct ContentBudget(f64);
@@ -36,6 +36,7 @@ impl PaintedWidth {
         Self(width)
     }
 
+    #[cfg(test)]
     pub(super) fn get(self) -> f64 {
         self.0
     }
@@ -50,15 +51,5 @@ pub(super) fn painted_width(
     drawing: &LayoutOutput,
     work: &mut Work<'_>,
 ) -> LayoutResult<PaintedWidth> {
-    let outsets = &graph.fit_width_node_outsets;
-    if outsets.is_empty() {
-        return Ok(PaintedWidth(drawing.bounds.width));
-    }
-    work.charge(outsets.len())?;
-    let width = crate::geom::width_with_node_outsets(drawing.bounds.width, &drawing.nodes, outsets);
-    if width.is_finite() {
-        Ok(PaintedWidth(width))
-    } else {
-        Err(LayoutError::Precision("non-finite painted layout width"))
-    }
+    crate::painted_width(graph, drawing, work).map(PaintedWidth::new)
 }

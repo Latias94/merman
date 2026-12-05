@@ -301,6 +301,8 @@ struct PreparedEdgeStyles {
 
 #[derive(Debug)]
 pub struct FlowchartEdgeStylePlan {
+    #[cfg(any(feature = "canonical-edge-paint", test))]
+    pub(crate) recent_point_metrics: std::cell::Cell<Option<super::super::svg::PointMetrics>>,
     typography_work: Option<Arc<resources::OperationWorkMeter>>,
     #[cfg(test)]
     edges: FxHashMap<String, PreparedEdgeStyles>,
@@ -468,6 +470,8 @@ impl FlowchartEdgeStylePlan {
         }
 
         Ok(Self {
+            #[cfg(any(feature = "canonical-edge-paint", test))]
+            recent_point_metrics: Default::default(),
             typography_work: None,
             #[cfg(test)]
             edges: prepared_edges,

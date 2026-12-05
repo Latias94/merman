@@ -133,6 +133,62 @@ pub(crate) fn solve_with_scratch<'id>(
     scratch: &mut LayoutScratch,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<(SolvedGraph, GraphPlacement)> {
+    solve_projected(
+        graph,
+        node_ids,
+        group_ids,
+        execution,
+        constraints,
+        (scratch, work),
+        shoal_bridge::solve,
+    )
+}
+
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-agentflow"))]
+pub(crate) fn solve_arena<'id>(
+    graph: &MeasuredGraph,
+    node_ids: impl ExactSizeIterator<Item = &'id str> + Clone,
+    group_ids: impl ExactSizeIterator<Item = &'id str> + Clone,
+    execution: &LayoutExecution<'_>,
+    constraints: Constraints<'_>,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<(
+    merman_render_core::graph_layout::shoal::ArenaSolvedGraph,
+    GraphPlacement,
+)> {
+    with_scratch(
+        Some(execution),
+        graph.groups.len(),
+        ScratchMode::Independent,
+        |scratch| {
+            solve_projected(
+                graph,
+                node_ids,
+                group_ids,
+                Some(execution),
+                constraints,
+                (scratch, work),
+                shoal_bridge::solve_arena,
+            )
+        },
+    )
+}
+
+fn solve_projected<'id, T: AsRef<SolvedGraph>>(
+    graph: &MeasuredGraph,
+    node_ids: impl ExactSizeIterator<Item = &'id str> + Clone,
+    group_ids: impl ExactSizeIterator<Item = &'id str> + Clone,
+    execution: Option<&LayoutExecution<'_>>,
+    constraints: Constraints<'_>,
+    (scratch, work): (&mut LayoutScratch, &mut OperationLayoutWorkControl),
+    solve: impl FnOnce(
+        &MeasuredGraph,
+        Placement<'_>,
+        shoal_bridge::ScopeHints<'_>,
+        &mut LayoutScratch,
+        &mut OperationLayoutWorkControl,
+    ) -> Result<T>,
+) -> Result<(T, GraphPlacement)> {
     let projected = BridgeConstraints {
         flow_relative_nodes: constraints.flow_relative_nodes,
         edge_ports: constraints.edge_ports,
@@ -155,7 +211,7 @@ pub(crate) fn solve_with_scratch<'id>(
             && !constraints.lane_order.is_empty(),
     };
     let Some(execution) = execution else {
-        let solved = shoal_bridge::solve(
+        let solved = solve(
             graph,
             Placement {
                 constraints: projected,
@@ -262,12 +318,18 @@ pub(crate) fn solve_with_scratch<'id>(
             .map_or(&[], anchors::Components::signatures),
         constraints: projected,
     };
-    let solved = shoal_bridge::solve(graph, placement, scope_hints, scratch, work)?;
+    let solved = solve(graph, placement, scope_hints, scratch, work)?;
     let placement = GraphPlacement {
-        adaptation: observe(&solved, work)?,
+        adaptation: observe(solved.as_ref(), work)?,
         frame: if capture {
             Some(Arc::new(frame(
-                graph, &solved, node_ids, group_ids, family, anchors, work,
+                graph,
+                solved.as_ref(),
+                node_ids,
+                group_ids,
+                family,
+                anchors,
+                work,
             )?))
         } else {
             None

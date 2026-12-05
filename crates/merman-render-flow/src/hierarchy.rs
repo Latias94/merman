@@ -1,6 +1,9 @@
 //! Metered physical and effective group ancestry for Flow SVG planning.
 
-use merman_model::{OperationPhase, families::flowchart::FlowchartModel};
+use merman_model::{
+    OperationPhase,
+    families::flowchart::{FlowchartModel, FlowchartRenderContext},
+};
 use merman_render_core::{Error, LayoutCluster, LayoutNode, Result, resources::OperationWorkMeter};
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -115,6 +118,19 @@ pub fn flowchart_node_dom_indices<'a>(model: &'a FlowchartModel) -> FxHashMap<&'
     }
 
     out
+}
+
+pub(crate) fn flowchart_inventory_dom_indices<'a>(
+    model: &'a FlowchartModel,
+    context: &FlowchartRenderContext,
+) -> FxHashMap<&'a str, usize> {
+    let mut indices = flowchart_node_dom_indices(model);
+    for node in &model.nodes {
+        if let Some(ordinal) = context.node_dom_index(&node.id) {
+            indices.insert(&node.id, ordinal);
+        }
+    }
+    indices
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

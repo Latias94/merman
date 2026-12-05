@@ -32,6 +32,20 @@ impl LabelMinimum {
         }
     }
 
+    #[cfg(feature = "layout-shoal")]
+    pub(crate) fn with_native_decision(self, native: bool) -> Self {
+        match self {
+            Self::Canonical {
+                natural_decision,
+                natural_triangles,
+            } => Self::Canonical {
+                natural_decision: native && natural_decision,
+                natural_triangles,
+            },
+            Self::Mermaid => self,
+        }
+    }
+
     #[cfg_attr(
         not(any(
             feature = "layout-dagre",
@@ -111,6 +125,9 @@ pub(crate) fn label_min_width_with_value(
     min_node_width: f64,
     minimum: LabelMinimum,
 ) -> f64 {
+    if min_node_width.to_bits() == 0 || raw_label.is_empty() {
+        return 0.0;
+    }
     let shape = FlowchartShape::resolve(layout_shape.unwrap_or("squareRect"));
     let natural_outline = match minimum {
         LabelMinimum::Mermaid => false,
@@ -126,8 +143,7 @@ pub(crate) fn label_min_width_with_value(
                 || (natural_decision && shape == Some(FlowchartShape::Diamond))
         }
     };
-    if raw_label.is_empty()
-        || natural_outline
+    if natural_outline
         || matches!(
             shape,
             Some(

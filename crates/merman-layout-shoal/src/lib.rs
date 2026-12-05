@@ -14,14 +14,29 @@
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
+#![cfg(feature = "flat")]
 
+#[cfg(feature = "adaptive")]
 mod adaptive;
+#[cfg(feature = "card-grid")]
 pub mod card_grid;
+#[cfg(not(feature = "card-grid"))]
+#[path = "card_grid_api.rs"]
+pub mod card_grid;
+#[cfg(feature = "card-grid")]
+mod card_grid_api;
+#[cfg(feature = "compound")]
 mod compound;
 mod flat;
 #[doc(hidden)]
 pub mod geom;
+#[cfg(feature = "grid")]
 pub mod grid;
+#[cfg(not(feature = "grid"))]
+#[path = "grid_api.rs"]
+pub mod grid;
+#[cfg(feature = "grid")]
+mod grid_api;
 mod model;
 mod options;
 pub mod ortho;
@@ -53,12 +68,27 @@ pub fn turn_graph_to_direction(
     target: Direction,
     work: &mut impl WorkControl,
 ) -> Result<(), LayoutError> {
-    let mut work = work::Work::new(work);
-    let (turned_graph, turned_options) = adaptive::stage_turn(graph, *options, target, &mut work)?;
-    work.finish()?;
-    *graph = turned_graph;
-    *options = turned_options;
-    Ok(())
+    #[cfg(not(feature = "adaptive"))]
+    {
+        let _ = options;
+        work.check()?;
+        if graph.direction == target {
+            return Ok(());
+        }
+        Err(LayoutError::Unsupported(
+            "direction turns without the `adaptive` feature",
+        ))
+    }
+    #[cfg(feature = "adaptive")]
+    {
+        let mut work = work::Work::new(work);
+        let (turned_graph, turned_options) =
+            adaptive::stage_turn(graph, *options, target, &mut work)?;
+        work.finish()?;
+        *graph = turned_graph;
+        *options = turned_options;
+        Ok(())
+    }
 }
 
 /// Lays out a graph using temporary scratch and unrestricted work control.
@@ -78,7 +108,15 @@ pub fn layout_with_control(
     scratch: &mut LayoutScratch,
     control: &mut impl WorkControl,
 ) -> Result<LayoutOutput, LayoutError> {
-    layout_impl(graph, options, scratch, control, LayoutDetail::Full)
+    layout_impl(
+        graph,
+        options,
+        scratch,
+        control,
+        LayoutDetail::Full,
+        false,
+        |solved, _| Ok(solved.into_general()),
+    )
 }
 
 /// Lays out a graph in input order and returns its geometry without statistics.
@@ -91,7 +129,69 @@ pub fn layout_geometry_with_control(
     scratch: &mut LayoutScratch,
     control: &mut impl WorkControl,
 ) -> Result<LayoutGeometry, LayoutError> {
-    layout_impl(graph, options, scratch, control, LayoutDetail::Geometry).map(LayoutGeometry::from)
+    layout_impl(
+        graph,
+        options,
+        scratch,
+        control,
+        LayoutDetail::Geometry,
+        false,
+        |solved, _| Ok(solved.into_general()),
+    )
+    .map(LayoutGeometry::from)
+}
+
+/// Lays out a graph with one immutable route point arena owned by the returned geometry.
+pub fn layout_geometry_arena_with_control(
+    graph: &Graph,
+    options: &Options,
+    scratch: &mut LayoutScratch,
+    control: &mut impl WorkControl,
+) -> Result<ArenaLayoutGeometry, LayoutError> {
+    layout_impl(
+        graph,
+        options,
+        scratch,
+        control,
+        LayoutDetail::Geometry,
+        true,
+        |solved, work| match solved {
+            LayoutSolution::Simple(geometry) => Ok(geometry),
+            LayoutSolution::General(output) => {
+                ArenaLayoutGeometry::from_owned(output.geometry, work)
+            }
+        },
+    )
+}
+
+enum LayoutSolution {
+    Simple(ArenaLayoutGeometry),
+    General(LayoutOutput),
+}
+
+trait SolvedNodes {
+    fn nodes(&self) -> &[Rect];
+}
+
+impl SolvedNodes for LayoutOutput {
+    fn nodes(&self) -> &[Rect] {
+        &self.nodes
+    }
+}
+
+impl SolvedNodes for ArenaLayoutGeometry {
+    fn nodes(&self) -> &[Rect] {
+        &self.geometry.nodes
+    }
+}
+
+impl LayoutSolution {
+    fn into_general(self) -> LayoutOutput {
+        match self {
+            Self::Simple(_) => unreachable!("legacy solve always uses the general kernel"),
+            Self::General(output) => output,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -138,7 +238,7 @@ impl Solved {
             let crossings = if graph.groups.is_empty() && graph.lane_order.is_empty() {
                 flat::routed_crossings(&self.output, limit, work)?
             } else {
-                compound::count_crossings(graph, &self.output, routing, limit, work)?
+                scoped_crossings(graph, &self.output, routing, limit, work)?
             };
             // Admit any pending visits before retaining a score from an optional trial.
             work.charge(0)?;
@@ -153,17 +253,20 @@ impl Solved {
     }
 }
 
-fn layout_impl(
+fn layout_impl<T: SolvedNodes>(
     graph: &Graph,
     options: &Options,
     scratch: &mut LayoutScratch,
     control: &mut impl WorkControl,
     detail: LayoutDetail,
-) -> Result<LayoutOutput, LayoutError> {
+    allow_simple: bool,
+    project: impl FnOnce(LayoutSolution, &mut work::Work<'_>) -> work::LayoutResult<T>,
+) -> Result<T, LayoutError> {
     let mut frame = scratch.frame();
     let mut work = work::Work::new(control);
     work.charge(1)?;
     validate::graph(graph, &mut work)?;
+    #[cfg_attr(not(feature = "adaptive"), allow(unused_mut))]
     let mut keep_components = options.reuse_unchanged_components
         && options.capture_node_ranks
         && options.width_policy == WidthPolicy::Natural
@@ -173,18 +276,47 @@ fn layout_impl(
         frame.begin_components();
     }
     let (mut solved, width_trial, effective_graph) = match options.width_policy {
+        WidthPolicy::Natural if allow_simple && flat::simple::may_run(graph, options) => {
+            let solved = match flat::simple::run(graph, options, frame.expanded, detail, &mut work)?
+            {
+                LayoutSolution::Simple(geometry) => {
+                    let output = project(LayoutSolution::Simple(geometry), &mut work)?;
+                    work.finish()?;
+                    return Ok(output);
+                }
+                LayoutSolution::General(output) => {
+                    Solved::flat_with_crossings(output, detail == LayoutDetail::Full)
+                }
+            };
+            (solved, None, std::borrow::Cow::Borrowed(graph))
+        }
+
         WidthPolicy::Natural => (
             solve(graph, options, frame.expanded, detail, &mut work)?,
             None,
             std::borrow::Cow::Borrowed(graph),
         ),
+        #[cfg(feature = "adaptive")]
         WidthPolicy::FitWidth(_) => {
             let (drawing, trial, measured) =
                 adaptive::run(graph, options, frame.expanded, &mut work)?;
             (drawing, Some(trial), measured)
         }
+        #[cfg(not(feature = "adaptive"))]
+        WidthPolicy::FitWidth(_) => {
+            return Err(LayoutError::Unsupported(
+                "fit-width layout without the `adaptive` feature",
+            ));
+        }
     };
+    #[cfg(not(feature = "adaptive"))]
+    let effective_options = {
+        let _: Option<()> = width_trial;
+        options
+    };
+    #[cfg(feature = "adaptive")]
     let effective_options = width_trial.as_ref().map_or(options, |trial| &trial.options);
+    #[cfg(feature = "adaptive")]
     if work.editor_choice && (!solved.exact_crossings || solved.has_crossings()) {
         if keep_components {
             frame.pause_components();
@@ -212,11 +344,12 @@ fn layout_impl(
         // Reporting a statistic must not change which optional geometry trials are admitted.
         solved.measure_crossings(&effective_graph, effective_options.routing, &mut work)?;
     }
+    let output = project(LayoutSolution::General(solved.output), &mut work)?;
     work.finish()?;
     if keep_components {
-        frame.commit_components(&solved.output);
+        frame.commit_components(output.nodes());
     }
-    Ok(solved.output)
+    Ok(output)
 }
 
 fn improves_crossings(candidate: &LayoutStats, current: &LayoutStats) -> bool {
@@ -236,6 +369,80 @@ fn solve(
         flat::run_with_detail(graph, options, expanded, detail, work)
             .map(|output| Solved::flat_with_crossings(output, detail == LayoutDetail::Full))
     } else {
-        compound::run(graph, options, expanded, work)
+        #[cfg(feature = "compound")]
+        {
+            if !cfg!(feature = "lanes") && !graph.lane_order.is_empty() {
+                return Err(LayoutError::Unsupported(
+                    "swimlane layout without the `lanes` feature",
+                ));
+            }
+            compound::run(graph, options, expanded, work)
+        }
+        #[cfg(not(feature = "compound"))]
+        Err(LayoutError::Unsupported(
+            "group layout without the `compound` feature",
+        ))
+    }
+}
+
+pub(crate) fn copy_graph(graph: &Graph, work: &mut work::Work<'_>) -> work::LayoutResult<Graph> {
+    fn copy<T: Copy>(items: &[T], work: &mut work::Work<'_>) -> work::LayoutResult<Vec<T>> {
+        work.charge(items.len())?;
+        let mut result = work::reserved(items.len())?;
+        for chunk in items.chunks(128) {
+            work.check()?;
+            result.extend_from_slice(chunk);
+        }
+        Ok(result)
+    }
+    Ok(Graph {
+        direction: graph.direction,
+        nodes: copy(&graph.nodes, work)?,
+        groups: copy(&graph.groups, work)?,
+        edges: copy(&graph.edges, work)?,
+        rank_constraints: if graph.rank_constraints.is_empty() {
+            Vec::new()
+        } else {
+            copy(&graph.rank_constraints, work)?
+        },
+        lane_order: copy(&graph.lane_order, work)?,
+        fit_width_node_outsets: copy(&graph.fit_width_node_outsets, work)?,
+    })
+}
+
+fn scoped_crossings(
+    graph: &Graph,
+    output: &LayoutOutput,
+    routing: RoutingStyle,
+    limit: u64,
+    work: &mut work::Work<'_>,
+) -> work::LayoutResult<u64> {
+    #[cfg(feature = "compound")]
+    return compound::count_crossings(graph, output, routing, limit, work);
+    #[cfg(not(feature = "compound"))]
+    {
+        let _ = (graph, output, routing, limit, work);
+        Err(LayoutError::Unsupported(
+            "group layout without the `compound` feature",
+        ))
+    }
+}
+
+#[cfg(feature = "compound")]
+fn painted_width(
+    graph: &Graph,
+    drawing: &LayoutOutput,
+    work: &mut work::Work<'_>,
+) -> work::LayoutResult<f64> {
+    let outsets = &graph.fit_width_node_outsets;
+    if outsets.is_empty() {
+        return Ok(drawing.bounds.width);
+    }
+    work.charge(outsets.len())?;
+    let width = crate::geom::width_with_node_outsets(drawing.bounds.width, &drawing.nodes, outsets);
+    if width.is_finite() {
+        Ok(width)
+    } else {
+        Err(LayoutError::Precision("non-finite painted layout width"))
     }
 }

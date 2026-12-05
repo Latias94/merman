@@ -2,13 +2,17 @@
 
 Choose a surface by host and workflow, not by Merman's internal crate layout. Browser packages are
 browser-only, the Node.js packages are scoped to deterministic rendering and geometry, and
-lint-only hosts do not need to carry rendering or editor-session code.
+lint-only hosts do not need to carry rendering or editor-session code. If you are deciding between
+default Mermaid v12 parity, fast compact SVG (`Shoal` + `compact`), direct native PNG/JPEG/PDF/Outlined
+export, or progressive slim browser loading, start with
+[Choosing modes and best practices](CHOOSING_MODES.md).
 
 ## Choose by host
 
 | Host or task | Start with | Boundary |
 | --- | --- | --- |
 | Browser SVG, DrawList, and layout rendering | [`@mermanjs/web-render`](../../platforms/web/packages/render/README.md) | Complete SVG, Shoal/ELK/Dagre/Cytoscape, math, Theme v2, and DrawList v1 without analysis, editor, or ASCII |
+| Browser progressive slim loading (Flowchart / Sequence fast path) | `@mermanjs/web/slim` ([browser guide](../../platforms/web/README.md#progressive-slim-loading-mermanjswebslim)) | ~3.2 KB gzipped JS orchestrator that loads slim WASM first and upgrades transparently to full WASM on demand |
 | Browser application with several workflows | [`@mermanjs/web`](../../platforms/web/packages/full/README.md) | Rendering, DrawList v1, analysis, ASCII, and editor APIs in one browser artifact |
 | Browser or Worker analysis | [`@mermanjs/web-analysis`](../../platforms/web/packages/analysis/README.md) | Detection, validation, facts, and diagnostics without rendering or auto-fix edits |
 | Native Node.js or static-site rendering | [`@mermanjs/node`](../../platforms/node/packages/node/README.md) or [`@mermanjs/node-wasm`](../../platforms/node/packages/node-wasm/README.md) | Node.js 22+ deterministic SVG, layout, edge geometry, DrawList v1, Shoal, Theme v2, and math (see [Astro / SSG guide](astro.md)) |

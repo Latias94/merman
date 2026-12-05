@@ -60,6 +60,41 @@ frozen parse facts. Dispose the returned snapshot when finished; see the
 For retained DOM updates and explicit Kanban width adaptation, use
 [`mountDiagram()`](https://github.com/Latias94/merman/blob/main/platforms/web/README.md#maintain-a-mounted-diagram).
 
+## Progressive SVG rendering
+
+Import `@mermanjs/web/slim` when you serve compact Flowchart or Sequence WASM artifacts alongside
+the full package. The entrypoint has no built-in WASM imports. Each loader returns an initialized
+WASM module with a `RenderSession` constructor or a dedicated session that the engine owns.
+
+```ts
+import { createSlimEngine } from "@mermanjs/web/slim";
+
+const engine = createSlimEngine({
+  loadFlowchartSlim: async () => {
+    const module = await import("./wasm/flowchart/merman_wasm.js");
+    await module.default();
+    return module;
+  },
+  loadFull: async () => (await import("@mermanjs/web")).initMerman(),
+  onUpgrade: ({ from, reason }) => console.debug("Merman loaded full SVG renderer", from, reason),
+});
+
+const { svg, tier, upgraded, reason } = await engine.renderSvg("flowchart TD; A --> B");
+// Reuse engine for subsequent renders and call engine.dispose() at teardown.
+```
+
+`classifyDiagramForSlim()` reports a tier and a machine-readable reason without loading WASM.
+The engine loads full directly when the diagram or options require it, or when the selected slim
+loader is absent. If a slim render reports a missing capability or unsupported output, the engine
+retries once with the original source and full parity SVG. Syntax and resource errors propagate.
+`onUpgrade` runs for each route to full. Its `from` field is `null` when there is no slim family.
+`warmup()` preloads the configured slim tiers. Pass `"full"` to explicitly preload full.
+
+Per-render `iconPacks` require the full loader to return a module so the engine can create a
+scoped session. Full rendering still applies the artifact's option policies, including theme CSS
+admission. If the project installs `@mermanjs/web` under the npm alias `@mermanjs/browser`, import
+this entrypoint as `@mermanjs/browser/slim`.
+
 ## Themes
 
 Use `themeCatalog()` to discover presets and appearances. Pass `{ theme: "paper-cut" }` to

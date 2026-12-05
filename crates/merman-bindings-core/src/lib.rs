@@ -15,7 +15,7 @@ mod key_set;
 mod lifecycle;
 mod metadata;
 mod metadata_registry;
-#[cfg(any(feature = "svg", feature = "ascii"))]
+#[cfg(any(feature = "svg-slim", feature = "ascii"))]
 mod native_theme;
 mod operation;
 mod operation_contract;
@@ -25,11 +25,11 @@ mod resource_contract;
 mod service_contract;
 mod services;
 mod svg_plan;
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 mod svg_viewport;
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 pub use svg_viewport::BindingSvgViewport;
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 mod text_measurement;
 #[doc(hidden)]
 pub mod transport_boundary;
@@ -39,7 +39,7 @@ pub mod transport_handles;
 
 #[cfg(feature = "ascii")]
 mod ascii;
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 mod render;
 
 pub use artifact_contract::{ArtifactContractSpec, ValidatedArtifactContract};
@@ -72,7 +72,7 @@ pub use common::{
     analysis_options_with_resource_ceiling, analysis_options_with_resource_ceiling_and_profile,
 };
 pub use engine::BindingEngine;
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 pub use engine::BindingPreparedSource;
 #[doc(hidden)]
 pub use lifecycle::BindingEngineSlot;
@@ -126,9 +126,9 @@ pub use service_contract::{
     TextMeasurementProviderSource,
 };
 pub use services::BindingEngineServices;
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 pub use services::{BindingIconRegistry, build_icon_registry, build_icon_registry_from_json};
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[doc(hidden)]
 pub use services::{preflight_icon_pack_json_bytes, preflight_icon_pack_registration_name_bytes};
 pub use svg_plan::{SVG_PLAN_SCHEMA_VERSION, SvgPlanPayload, svg_plan_json};
@@ -143,7 +143,7 @@ pub use merman_analysis::{ANALYSIS_FACTS_PAYLOAD_VERSION, ANALYSIS_PAYLOAD_VERSI
 
 #[cfg(feature = "ascii")]
 pub use ascii::render_ascii;
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 pub use merman::svg::{
     HostMeasurementResult, HostTextMeasurement, HostTextMeasurementError,
     HostTextMeasurementRequest, HostTextMeasurer, IconPack, IconRegistryResourceLimitDescriptor,
@@ -151,7 +151,7 @@ pub use merman::svg::{
     TextMeasurementPhase, TextMetrics, TextStyle, WrapMode,
     icon_registry_resource_limit_descriptors, validate_host_text_measurement,
 };
-#[cfg(any(feature = "svg", feature = "ascii"))]
+#[cfg(any(feature = "svg-slim", feature = "ascii"))]
 pub use native_theme::{export_theme_preset_json, resolve_theme_json, resolve_theme_request_json};
 #[cfg(feature = "draw-list")]
 pub use render::draw_list_json;
@@ -161,9 +161,11 @@ pub use render::render_jpeg;
 pub use render::render_pdf;
 #[cfg(feature = "png")]
 pub use render::render_png;
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
+pub use render::svg_options::{DirectSvgRequest, LayoutBackendOption, SvgOutputProfileOption};
+#[cfg(feature = "svg-slim")]
 pub use render::{edge_geometry_json, layout_json, render_svg};
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 pub use text_measurement::{
     HostTextMeasurementRecord, HostTextMeasurementResultKind, HostTextMeasurementTransportFields,
     HostTextWhiteSpaceCode, decode_host_text_measurement, host_text_measurement_transport_fields,
@@ -219,12 +221,12 @@ pub fn validate_json(source: &[u8], options_json: &[u8]) -> Result<Vec<u8>, Bind
     execute_once_data("validation-json", source, None, options_json)
 }
 
-#[cfg(not(feature = "svg"))]
+#[cfg(not(feature = "svg-slim"))]
 pub fn render_svg(source: &[u8], options_json: &[u8]) -> Result<Vec<u8>, BindingError> {
     execute_once_data("svg", source, None, options_json)
 }
 
-#[cfg(not(feature = "svg"))]
+#[cfg(not(feature = "svg-slim"))]
 pub fn layout_json(source: &[u8], options_json: &[u8]) -> Result<Vec<u8>, BindingError> {
     execute_once_data("layout-json", source, None, options_json)
 }
@@ -234,7 +236,7 @@ pub fn draw_list_json(source: &[u8], options_json: &[u8]) -> Result<Vec<u8>, Bin
     execute_once_data("draw-list-json", source, None, options_json)
 }
 
-#[cfg(not(feature = "svg"))]
+#[cfg(not(feature = "svg-slim"))]
 pub fn edge_geometry_json(source: &[u8], options_json: &[u8]) -> Result<Vec<u8>, BindingError> {
     execute_once_data("edge-geometry-json", source, None, options_json)
 }
@@ -291,7 +293,7 @@ fn execute_once_data(
 #[cfg(all(
     test,
     any(
-        not(feature = "svg"),
+        not(feature = "svg-slim"),
         not(feature = "ascii"),
         not(feature = "analysis")
     )
@@ -307,7 +309,7 @@ mod tests {
         assert_eq!(error.capability_id(), Some(capability_id));
     }
 
-    #[cfg(not(feature = "svg"))]
+    #[cfg(not(feature = "svg-slim"))]
     #[test]
     fn render_and_layout_entry_points_report_missing_svg_capability() {
         let err = render_svg(b"flowchart TD\nA", b"").unwrap_err();

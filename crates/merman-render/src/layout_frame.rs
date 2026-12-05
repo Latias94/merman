@@ -2,7 +2,7 @@ use serde::de::{MapAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 use std::sync::Arc;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use std::sync::Mutex;
 
 #[derive(Debug, Default, Clone)]
@@ -23,7 +23,7 @@ pub struct ShoalLayoutFrame {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) groups: Vec<String>,
     pub(crate) nodes: ShoalFrameNodes,
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     #[serde(skip)]
     pub(crate) scratch: Option<Arc<Mutex<Option<merman_layout_shoal::LayoutScratch>>>>,
 }
@@ -62,7 +62,7 @@ impl TryFrom<ShoalLayoutFrameWire> for ShoalLayoutFrame {
             family: wire.family,
             groups: wire.groups,
             nodes: wire.nodes,
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             scratch: None,
         })
     }
@@ -87,17 +87,17 @@ impl ShoalFrameNodes {
         Some(Self(entries))
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     pub(crate) fn len(&self) -> usize {
         self.0.len()
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     pub(crate) fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 
-    #[cfg(any(feature = "layout-shoal", test))]
+    #[cfg(any(feature = "layout-shoal-flat", test))]
     pub(crate) fn get(&self, id: &str) -> Option<&ShoalFrameNode> {
         self.0
             .binary_search_by(|(key, _)| key.as_str().cmp(id))
@@ -105,7 +105,7 @@ impl ShoalFrameNodes {
             .map(|index| &self.0[index].1)
     }
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     pub(crate) fn values(&self) -> impl Iterator<Item = &ShoalFrameNode> {
         self.0.iter().map(|(_, node)| node)
     }
@@ -164,7 +164,7 @@ impl PartialEq for ShoalLayoutFrame {
 
 impl Eq for ShoalLayoutFrame {}
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 impl ShoalLayoutFrame {
     pub(crate) fn take_scratch(&self) -> Option<merman_layout_shoal::LayoutScratch> {
         // Concurrent replays of the same frame can always compute a fresh layout.
@@ -206,7 +206,7 @@ pub(crate) struct ShoalFramePosition {
 #[serde(transparent)]
 pub(crate) struct FrameSignature([u32; 2]);
 
-#[cfg(any(feature = "layout-shoal", test))]
+#[cfg(any(feature = "layout-shoal-flat", test))]
 #[allow(dead_code, reason = "Used by Shoal position hints.")]
 impl FrameSignature {
     pub(crate) fn from_bits(bits: u64) -> Self {

@@ -1,6 +1,7 @@
 use super::hierarchy::LaneMembership;
+#[cfg(feature = "lanes")]
 use super::lanes;
-use super::solve::{Contact, along, cross, face, label_rects, point, routes::opposite, towards};
+use super::solve::{along, cross, face, label_rects, point, routes::opposite, towards};
 use crate::flat::node_envelope;
 use crate::geom::{Bounds, Bvh, BvhEntry, group_lead_side};
 use crate::work::{LayoutResult, Work, push, reserved};
@@ -102,7 +103,8 @@ fn assembled_walls(
                 ),
             };
             let inside = face(rect, opposite(side), cross(side, at));
-            if let Some(ink) = lanes::marker_envelope(Contact { at, side: lead }, marker, inside) {
+            if let Some(ink) = Bounds::marker_footprint(at, lead, marker) {
+                let ink = ink.union(Bounds::marker(inside, lead, marker));
                 push(&mut walls, (ink, Owner::Marker(id)))?;
             }
         }
@@ -122,7 +124,9 @@ pub(super) fn certify_assembled(
     graph: &Graph,
     drawing: &mut LayoutOutput,
     options: &Options,
-    membership: Option<&LaneMembership>,
+    #[cfg_attr(not(feature = "lanes"), allow(unused_variables))] membership: Option<
+        &LaneMembership,
+    >,
     work: &mut Work<'_>,
 ) -> LayoutResult<()> {
     if options.routing != RoutingStyle::Curved {
@@ -136,12 +140,17 @@ pub(super) fn certify_assembled(
         };
         let radius = std::mem::take(&mut drawing.edges[id].corridor_clearance);
         let shell = if radius <= 0.0 {
-            let Some(shell) = membership
-                .and_then(|lanes| lanes::interior_curve_shell(graph, lanes, [source, target]))
-            else {
-                continue;
-            };
-            Some(drawing.groups[shell.0 as usize].rect)
+            #[cfg(not(feature = "lanes"))]
+            continue;
+            #[cfg(feature = "lanes")]
+            {
+                let Some(shell) = membership
+                    .and_then(|lanes| lanes::interior_curve_shell(graph, lanes, [source, target]))
+                else {
+                    continue;
+                };
+                Some(drawing.groups[shell.0 as usize].rect)
+            }
         } else {
             None
         };

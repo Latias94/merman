@@ -14,7 +14,9 @@ use crate::graph_layout::ir::{
     Axis, Direction, Endpoint, MeasuredEdge, MeasuredGraph, MeasuredNode, Side, Size, SolvedGraph,
 };
 use crate::graph_layout::placement::layered as placement;
-use crate::graph_layout::{AxisRoutes, FlowchartSvgEdgeGeometry, RouteContract, RouteTopology};
+use crate::graph_layout::{
+    AxisRoutes, FlowchartSvgEdgeGeometry, FlowchartSvgEdges, RouteContract, RouteTopology,
+};
 use crate::layout_frame::GraphPlacement;
 use crate::layout_work::OperationLayoutWorkControl;
 use crate::model::{Bounds, FlowchartLayout, LayoutEdge, LayoutLabel, LayoutNode, LayoutPoint};
@@ -257,35 +259,57 @@ pub(crate) fn layout_with_title(
         } else {
             0.0
         };
-        let solve = |graph: &MeasuredGraph, work: &mut OperationLayoutWorkControl| {
-            placement::solve(
-                graph,
-                bindings.nodes.iter().map(|node| node.id.as_str()),
-                bindings
-                    .groups
-                    .iter()
-                    .map(|&i| view.semantic.subgraphs[i].id.as_str()),
-                Some(execution),
-                placement::Constraints {
-                    flow_relative_nodes: &bindings.flow_relative_nodes,
-                    rank_constraints: &bindings.rank_constraints,
-                    edge_shaft_widths: &bindings.edge_shaft_widths,
-                    allow_turn: true,
-                    viewport_x_outset,
-                    fit_width_node_outsets: &bindings.node_stroke_outsets,
-                    resolved_spacing: Some(resolved_spacing),
-                    ..Default::default()
-                },
-                work,
-            )
+        let node_ids = || bindings.nodes.iter().map(|node| node.id.as_str());
+        let group_ids = || {
+            bindings
+                .groups
+                .iter()
+                .map(|&i| view.semantic.subgraphs[i].id.as_str())
         };
-        let (mut solved, mut placement) = solve(&graph, work)?;
-        if view.keyword == "agentflow-beta"
-            && let Some(candidate) =
-                groups::protect_agentflow_titles(&mut graph, &solved, solve, work)?
-        {
-            (solved, placement) = candidate;
-        }
+        let constraints = || placement::Constraints {
+            flow_relative_nodes: &bindings.flow_relative_nodes,
+            rank_constraints: &bindings.rank_constraints,
+            edge_shaft_widths: &bindings.edge_shaft_widths,
+            allow_turn: true,
+            viewport_x_outset,
+            fit_width_node_outsets: &bindings.node_stroke_outsets,
+            resolved_spacing: Some(resolved_spacing),
+            ..Default::default()
+        };
+        let is_agentflow = view.keyword == "agentflow-beta";
+        let editor_solve =
+            execution.capture_shoal_frame || execution.previous_shoal_frame.is_some();
+        let ((solved, arena), mut placement) = if is_agentflow || editor_solve {
+            let solve = |graph: &MeasuredGraph, work: &mut OperationLayoutWorkControl| {
+                placement::solve(
+                    graph,
+                    node_ids(),
+                    group_ids(),
+                    Some(execution),
+                    constraints(),
+                    work,
+                )
+            };
+            let (mut solved, mut placement) = solve(&graph, work)?;
+            if is_agentflow
+                && let Some(candidate) =
+                    groups::protect_agentflow_titles(&mut graph, &solved, solve, work)?
+            {
+                (solved, placement) = candidate;
+            }
+            ((solved, None), placement)
+        } else {
+            let (solved, placement) = placement::solve_arena(
+                &graph,
+                node_ids(),
+                group_ids(),
+                execution,
+                constraints(),
+                work,
+            )?;
+            let (graph, arena, ranges) = solved.into_parts();
+            ((graph, Some((arena, ranges))), placement)
+        };
         if let (Some(observation), Some(title)) = (
             placement.adaptation,
             diagram_title
@@ -313,7 +337,7 @@ pub(crate) fn layout_with_title(
             view,
             &measurement,
             graph.nodes,
-            (solved, placement),
+            ((solved, arena), placement),
             prepare_for_svg,
             work,
         )
@@ -332,6 +356,22 @@ struct FlowchartBindings {
     edge_shaft_widths: Vec<f64>,
     edge_stroke_outset: f64,
     node_stroke_outsets: Vec<[f64; 2]>,
+}
+
+type SolvedRoutes = (merman_layout_shoal::RouteArena, Vec<std::ops::Range<usize>>);
+
+// Keep the solver allocation behind the renderer's arena interface. The SVG family crate can
+// consume RoutePoint through render-core without depending on the solver crate directly.
+#[derive(Debug)]
+struct ShoalRouteArena(merman_layout_shoal::RouteArena);
+
+impl merman_render_flow::graph::FlowchartRouteArena for ShoalRouteArena {
+    fn get(
+        &self,
+        range: std::ops::Range<usize>,
+    ) -> Option<&[merman_render_core::route_types::RoutePoint]> {
+        self.0.get(range)
+    }
 }
 
 fn direction(value: &str) -> Result<Direction> {
@@ -408,7 +448,7 @@ fn measure(
         inherit_crossed_group_direction: true,
         nodes: work.try_vec_with_capacity(view.nodes.len())?,
         groups: Vec::new(),
-        edges: Vec::new(),
+        edges: work.try_vec_with_capacity(view.edges.len())?,
     };
     let mut endpoints =
         work.try_hash_map(work.checked_add(view.nodes.len(), view.subgraphs.len())?)?;
@@ -425,7 +465,7 @@ fn measure(
         nodes: work.try_vec_with_capacity(view.nodes.len())?,
         profiles: work.try_vec_with_capacity(view.nodes.len())?,
         groups: groups.declarations,
-        edge_keys: Vec::new(),
+        edge_keys: work.try_vec_with_capacity(view.edges.len())?,
         rank_constraints: Vec::new(),
         flow_relative_nodes: Vec::new(),
         edge_shaft_widths: Vec::new(),
@@ -453,11 +493,9 @@ fn measure(
                 message: format!("Duplicate Shoal Flowchart node `{}`", node.id),
             });
         }
-        super::validate_flowchart_node_asset_dimensions(node)?;
+        let shape = merman_render_flow::node_geometry::validated_flowchart_node_shape(node)?;
         let parent = groups.parents.get(node.id.as_str()).copied();
         let dir = parent.map_or(direction, |group| groups.directions[group as usize]);
-        let shape =
-            super::resolve_flowchart_shape(node.layout_shape.as_deref().unwrap_or("squareRect"))?;
         let measured = measurement.shoal_node(
             node,
             FlowchartSvgLabelOwner::Node(ordinal),
@@ -476,8 +514,9 @@ fn measure(
         let profile = if shape == super::FlowchartShape::Diamond {
             flow_contour::decision(layout_node.width, layout_node.height)
         } else {
-            flow_contour::from_paint_metrics(
+            flow_contour::from_resolved_paint_metrics(
                 node,
+                shape,
                 &layout_node,
                 measurement.settings.node_padding,
                 look_is_neo,
@@ -669,14 +708,36 @@ impl FlowchartBindings {
             return Ok(());
         }
         let spacing = merman_layout_shoal::Spacing::default();
-        let mut pairs = FxHashMap::<[usize; 2], BundleDemand>::default();
         work.charge_adapter(graph.edges.len())?;
-        pairs
-            .try_reserve(graph.edges.len())
-            .map_err(|_| work.map_shoal_error(merman_layout_shoal::LayoutError::AllocationLimit))?;
+        let node_count = graph.nodes.len();
+        // A parallel bundle needs at least three edges between the same nodes.
+        // Prove its absence using dense incident counts before building pair demands.
+        if !has_wide_shaft && !faces.iter().flatten().any(|face| face.stadium) {
+            let mut degrees = work.try_filled(node_count, 0_u8)?;
+            let mut may_bundle = false;
+            for (ordinal, edge) in graph.edges.iter().enumerate() {
+                if ordinal.is_multiple_of(128) {
+                    work.charge_adapter(0)?;
+                }
+                if let (Endpoint::Node(a), Endpoint::Node(b)) = (edge.source, edge.target)
+                    && a != b
+                    && graph.nodes[a as usize].parent == graph.nodes[b as usize].parent
+                {
+                    for id in [a, b] {
+                        let degree = &mut degrees[id as usize];
+                        *degree = degree.saturating_add(1);
+                    }
+                    may_bundle |= degrees[a as usize] >= 3 && degrees[b as usize] >= 3;
+                }
+            }
+            if !may_bundle {
+                return Ok(());
+            }
+        }
+        let mut pairs: FxHashMap<[usize; 2], BundleDemand> =
+            work.try_hash_map(graph.edges.len())?;
         let mut has_bundle = false;
         let mut stadium_ports = Vec::new();
-        let node_count = graph.nodes.len();
         let endpoint_index = |endpoint| match endpoint {
             Endpoint::Node(id) => id as usize,
             Endpoint::Group(id) => node_count + id as usize,
@@ -920,7 +981,7 @@ impl FlowchartBindings {
         model: FlowchartRenderModelRef<'_>,
         measurement: &FlowchartMeasurement<'_>,
         measured_nodes: Vec<MeasuredNode>,
-        (solved, placement): (SolvedGraph, GraphPlacement),
+        ((solved, arena), placement): ((SolvedGraph, Option<SolvedRoutes>), GraphPlacement),
         prepare_for_svg: bool,
         work: &mut OperationLayoutWorkControl,
     ) -> Result<FlowchartLayout> {
@@ -960,37 +1021,54 @@ impl FlowchartBindings {
         let mut svg_edges = prepare_for_svg
             .then(|| work.try_vec_with_capacity(edge_count))
             .transpose()?;
+        let mut svg_points = Vec::new();
         let mut edges = work.try_vec_with_capacity(if prepare_for_svg { 0 } else { edge_count })?;
-        for (&key, route) in self.edge_keys.iter().zip(solved.edges) {
-            work.charge_adapter(route.points.len())?;
-            let mut points = work.try_vec_with_capacity(route.points.len())?;
-            let mut knots = work.try_vec_with_capacity(route.points.len())?;
-            for point in route.points {
-                points.push(LayoutPoint {
-                    x: point.x,
-                    y: point.y,
-                });
-                knots.push((point.axis, point.kind));
-            }
-            let index = key.semantic_index();
-            routes[index] = Some(RouteTopology {
-                endpoints: (route.source, route.target),
-                ports: route.ports,
-                knots,
-                corridor_clearance: route.corridor_clearance,
-            });
-            if let Some(svg_edges) = &mut svg_edges {
+        for (slot, (&key, route)) in self.edge_keys.iter().zip(solved.edges).enumerate() {
+            let arena_range = arena.as_ref().map(|(_, ranges)| ranges[slot].clone());
+            let solved_points = match (&arena, &arena_range) {
+                (Some((arena, _)), Some(range)) => {
+                    arena.get(range.clone()).expect("solver route range")
+                }
+                _ => route.points.as_slice(),
+            };
+            work.charge_adapter(solved_points.len())?;
+            let knots = if let Some(svg_edges) = &mut svg_edges {
+                let range = if let Some(range) = arena_range {
+                    range
+                } else {
+                    let start = svg_points.len();
+                    work.try_reserve_vec(&mut svg_points, solved_points.len())?;
+                    svg_points.extend_from_slice(solved_points);
+                    start..svg_points.len()
+                };
                 svg_edges.push(FlowchartSvgEdgeGeometry {
-                    points,
+                    range,
                     label: route.label,
                 });
+                Vec::new()
             } else {
+                let mut points = work.try_vec_with_capacity(solved_points.len())?;
+                let mut knots = work.try_vec_with_capacity(solved_points.len())?;
+                for point in solved_points {
+                    points.push(LayoutPoint {
+                        x: point.x,
+                        y: point.y,
+                    });
+                    knots.push((point.axis, point.kind));
+                }
                 edges.push(layout_edge(
                     project_owned_edge(model, key)?,
                     points,
                     route.label,
                 ));
-            }
+                knots
+            };
+            routes[key.semantic_index()] = Some(RouteTopology {
+                endpoints: (route.source, route.target),
+                ports: route.ports,
+                knots,
+                corridor_clearance: route.corridor_clearance,
+            });
         }
         let bounds = (!self.nodes.is_empty() || !clusters.is_empty()).then_some(Bounds {
             min_x: 0.0,
@@ -1033,7 +1111,13 @@ impl FlowchartBindings {
                     border_stitches,
                     clearance: AxisClearance::default(),
                     routes,
-                    svg_edges,
+                    svg_edges: svg_edges.map(|edges| FlowchartSvgEdges {
+                        arena: match arena {
+                            Some((arena, _)) => Box::new(ShoalRouteArena(arena)),
+                            None => Box::new(svg_points),
+                        },
+                        edges,
+                    }),
                 }
                 .into(),
             ),
@@ -1080,16 +1164,16 @@ fn project_owned_edge(
 pub(crate) struct BorrowedLayoutEdges<'a> {
     model: FlowchartRenderModelRef<'a>,
     owners: &'a FlowchartEdgeOwners,
-    geometry: &'a [FlowchartSvgEdgeGeometry],
+    geometry: &'a FlowchartSvgEdges,
 }
 
 impl<'a> BorrowedLayoutEdges<'a> {
     pub(crate) fn new(
         model: FlowchartRenderModelRef<'a>,
         owners: &'a FlowchartEdgeOwners,
-        geometry: &'a [FlowchartSvgEdgeGeometry],
+        geometry: &'a FlowchartSvgEdges,
     ) -> Result<Self> {
-        owners.validate_projected(geometry.len(), &model.edges)?;
+        owners.validate_projected(geometry.edges.len(), &model.edges)?;
         for key in owners.iter() {
             project_owned_edge(model, key)?;
         }
@@ -1108,7 +1192,7 @@ struct BorrowedLayoutEdge<'a> {
     to: &'a str,
     from_cluster: Option<&'a str>,
     to_cluster: Option<&'a str>,
-    points: &'a [LayoutPoint],
+    points: BorrowedRoutePoints<'a>,
     label: Option<&'a LayoutLabel>,
     start_label_left: Option<&'a LayoutLabel>,
     start_label_right: Option<&'a LayoutLabel>,
@@ -1119,10 +1203,22 @@ struct BorrowedLayoutEdge<'a> {
     stroke_dasharray: Option<&'a str>,
 }
 
+struct BorrowedRoutePoints<'a>(&'a [merman_render_core::route_types::RoutePoint]);
+
+impl Serialize for BorrowedRoutePoints<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.iter().map(|point| LayoutPoint {
+            x: point.x,
+            y: point.y,
+        }))
+    }
+}
+
 impl Serialize for BorrowedLayoutEdges<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        let mut sequence = serializer.serialize_seq(Some(self.geometry.len()))?;
-        for (key, geometry) in self.owners.iter().zip(self.geometry) {
+        let mut sequence = serializer.serialize_seq(Some(self.geometry.edges.len()))?;
+        for (slot, key) in self.owners.iter().enumerate() {
+            let (points, label) = self.geometry.edge(slot);
             let edge = project_owned_edge(self.model, key).map_err(serde::ser::Error::custom)?;
             sequence.serialize_element(&BorrowedLayoutEdge {
                 id: &edge.semantic.id,
@@ -1130,8 +1226,8 @@ impl Serialize for BorrowedLayoutEdges<'_> {
                 to: edge.to,
                 from_cluster: None,
                 to_cluster: None,
-                points: &geometry.points,
-                label: geometry.label.as_ref(),
+                points: BorrowedRoutePoints(points),
+                label,
                 start_label_left: None,
                 start_label_right: None,
                 end_label_left: None,

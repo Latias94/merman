@@ -10,7 +10,7 @@ use merman_render_core::{
     math::{NativeMathFallbackPolicy, contains_delimited_math},
     mermaid_style::parse_style_declaration,
     paint_scene::{
-        SceneCircle, SceneEllipse, SceneFontFamily, SceneItem, ScenePaint, ScenePath,
+        SceneCircle, SceneColor, SceneEllipse, SceneFontFamily, SceneItem, ScenePaint, ScenePath,
         ScenePathCommand, ScenePolygon, SceneRect, SceneStroke, SceneText, SceneTextAnchor,
         SceneTextBaseline, SceneTextStyle,
     },
@@ -37,29 +37,48 @@ use super::{
     layers::NodeItemEnds, reserve, resolved_color, scene_box, unsupported,
 };
 
-enum Part<'a> {
-    Item(SceneItem<'a>),
-    Path(Range<usize>, ScenePaint),
-    Math(usize, usize),
+#[derive(Default)]
+pub(super) struct NodeItems<'a> {
+    pub(super) foreground: Vec<SceneItem<'a>>,
+    pub(super) depth: Vec<SceneItem<'a>>,
+    foreground_paths: Vec<(usize, Range<usize>)>,
+    depth_paths: Vec<(usize, Range<usize>)>,
+    math: Vec<(usize, usize)>,
 }
 
-impl<'a> Part<'a> {
-    fn item<'scene>(
-        &'scene self,
-        commands: &'scene [ScenePathCommand],
-        math: &'scene [super::text::MathLabel<'a>],
-    ) -> SceneItem<'scene> {
-        match self {
-            Self::Item(item) => *item,
-            Self::Math(label, item) => math[*label].item(*item),
-            Self::Path(range, paint) => SceneItem::Path(ScenePath {
-                commands: &commands[range.clone()],
-                paint: *paint,
-                start_marker: None,
-                end_marker: None,
-            }),
+impl<'a> NodeItems<'a> {
+    pub(super) fn bind(
+        &mut self,
+        nodes: &'a PreparedNodes<'_>,
+        meter: &OperationWorkMeter,
+    ) -> Result<()> {
+        for (items, paths) in [
+            (&mut self.foreground, &self.foreground_paths),
+            (&mut self.depth, &self.depth_paths),
+        ] {
+            for (slot, range) in paths {
+                meter.checkpoint(OperationPhase::Emit)?;
+                items[*slot] = items[*slot].with_path_commands(&nodes.commands[range.clone()]);
+            }
         }
+        for &(start, label) in &self.math {
+            let label = &nodes.math[label];
+            for item in 0..label.len() {
+                meter.checkpoint(OperationPhase::Emit)?;
+                self.foreground[start + item] = label.item(item);
+            }
+        }
+        Ok(())
     }
+}
+
+fn unbound_path(paint: ScenePaint) -> SceneItem<'static> {
+    SceneItem::Path(ScenePath {
+        commands: &[],
+        paint,
+        start_marker: None,
+        end_marker: None,
+    })
 }
 
 pub(super) struct NodeExtents {
@@ -74,82 +93,135 @@ struct ContactPaint {
 }
 
 pub(super) struct PreparedNodes<'a> {
-    by_id: FxHashMap<&'a str, &'a FlowchartShapeGeometry>,
+    geometries: &'a [FlowchartShapeGeometry],
+    by_id: Option<FxHashMap<&'a str, usize>>,
     #[cfg(feature = "layout-shoal")]
-    contacts: FxHashMap<&'a str, ContactPaint>,
-    foreground: Vec<Part<'a>>,
-    depth: Vec<Part<'a>>,
+    layout_slots: Option<Vec<Option<usize>>>,
+    #[cfg(feature = "layout-shoal")]
+    contacts: Vec<Option<ContactPaint>>,
     commands: Vec<ScenePathCommand>,
     math: Vec<super::text::MathLabel<'a>>,
     math_policy: NativeMathFallbackPolicy,
     math_work: Arc<OperationWorkMeter>,
-    ends: Vec<NodeItemEnds>,
     extents: Option<NodeExtents>,
+    fill: Option<(&'a str, SceneColor)>,
+    stroke: Option<(&'a str, SceneColor)>,
+    compatibility_width: Option<f64>,
+}
+
+fn cached_color<'a>(
+    cache: &mut Option<(&'a str, SceneColor)>,
+    text: &'a str,
+    meter: &OperationWorkMeter,
+) -> Result<SceneColor> {
+    if let Some((previous, color)) = *cache
+        && previous == text
+    {
+        admit_token(text, meter)?;
+        meter.checkpoint(OperationPhase::Emit)?;
+        return Ok(color);
+    }
+    let color = resolved_color(text, meter)?;
+    *cache = Some((text, color));
+    Ok(color)
 }
 
 impl<'a> PreparedNodes<'a> {
     pub(super) fn new(
         ctx: &FlowchartRenderCtx<'a>,
-        count: usize,
+        (count, flat_order): (usize, Option<&[&str]>),
         math_policy: NativeMathFallbackPolicy,
         math_work: &Arc<OperationWorkMeter>,
     ) -> Result<Self> {
         let geometries = ctx.layout.shape_geometries;
         ctx.work_meter.charge_emit_work(geometries.len())?;
-        let mut by_id = FxHashMap::default();
-        by_id
-            .try_reserve(geometries.len())
-            .map_err(|_| invalid("Flowchart compact shape index capacity"))?;
-        for geometry in geometries {
-            ctx.work_meter.checkpoint(OperationPhase::Emit)?;
-            if by_id.insert(geometry.id.as_str(), geometry).is_some() {
-                return Err(invalid("duplicate Flowchart prepared shape geometry"));
-            }
-        }
-        ctx.work_meter.charge_emit_work(count)?;
-        let mut ends = Vec::new();
-        reserve(&mut ends, count)?;
-        #[cfg(feature = "layout-shoal")]
-        let contacts = if ctx.layout.route_contract.is_canonical_axis() {
-            let mut contacts = FxHashMap::default();
-            contacts
-                .try_reserve(count)
-                .map_err(|_| invalid("Flowchart compact stroke index capacity"))?;
-            contacts
+        // Equal IDs in both orders also establish uniqueness through the layout's ID index.
+        let dense = flat_order.is_some_and(|order| {
+            order.len() == geometries.len()
+                && ctx.layout.nodes.len() == geometries.len()
+                && ctx.layout_nodes_by_id.len() == geometries.len()
+                && geometries
+                    .iter()
+                    .zip(order)
+                    .zip(ctx.layout.nodes)
+                    .all(|((geometry, &id), node)| geometry.id == id && geometry.id == node.id)
+        });
+        let by_id = if dense {
+            None
         } else {
-            FxHashMap::default()
+            let mut slots = FxHashMap::default();
+            slots
+                .try_reserve(geometries.len())
+                .map_err(|_| invalid("Flowchart compact shape index capacity"))?;
+            for (slot, geometry) in geometries.iter().enumerate() {
+                ctx.work_meter.checkpoint(OperationPhase::Emit)?;
+                if slots.insert(geometry.id.as_str(), slot).is_some() {
+                    return Err(invalid("duplicate Flowchart prepared shape geometry"));
+                }
+            }
+            Some(slots)
+        };
+        ctx.work_meter.charge_emit_work(count)?;
+        #[cfg(feature = "layout-shoal")]
+        let (contacts, layout_slots) = if ctx.layout.route_contract.is_canonical_axis() {
+            let mut contacts = Vec::new();
+            reserve(&mut contacts, geometries.len())?;
+            contacts.resize_with(geometries.len(), || None);
+            let layout_slots = if let Some(by_id) = &by_id {
+                let mut slots = Vec::new();
+                reserve(&mut slots, ctx.layout.nodes.len())?;
+                for node in ctx.layout.nodes {
+                    ctx.work_meter.checkpoint(OperationPhase::Emit)?;
+                    slots.push(by_id.get(node.id.as_str()).copied());
+                }
+                Some(slots)
+            } else {
+                None
+            };
+            (contacts, layout_slots)
+        } else {
+            (Vec::new(), None)
         };
         Ok(Self {
+            geometries,
             by_id,
             #[cfg(feature = "layout-shoal")]
+            layout_slots,
+            #[cfg(feature = "layout-shoal")]
             contacts,
-            ends,
-            foreground: Vec::new(),
-            depth: Vec::new(),
             commands: Vec::new(),
             math: Vec::new(),
             math_policy,
             math_work: Arc::clone(math_work),
             extents: None,
+            fill: None,
+            stroke: None,
+            compatibility_width: None,
         })
     }
 
-    pub(super) fn push(
+    pub(super) fn push<'scene>(
         &mut self,
         ctx: &FlowchartRenderCtx<'a>,
-        (id, world_y): (&str, f64),
+        (paint_slot, id, world_y): (usize, &str, f64),
         font: SceneTextStyle<'a>,
         shadows: HardShadows<'_>,
-        element_count: &mut usize,
+        (element_count, output): (&mut usize, &mut NodeItems<'scene>),
         has_interaction: bool,
-    ) -> Result<()> {
+    ) -> Result<NodeItemEnds>
+    where
+        'a: 'scene,
+    {
         let meter = ctx.work_meter;
         meter.checkpoint(OperationPhase::Emit)?;
-        let (shape, shape_name, label, label_type) = admit_node(ctx, id, has_interaction)?;
-        let geometry = *self
-            .by_id
-            .get(id)
-            .ok_or_else(|| invalid("missing Flowchart prepared shape geometry"))?;
+        let (shape, shape_name, label, label_type, math) = admit_node(ctx, id, has_interaction)?;
+        let geometry_slot = match &self.by_id {
+            Some(slots) => *slots
+                .get(id)
+                .ok_or_else(|| invalid("missing Flowchart prepared shape geometry"))?,
+            None => paint_slot,
+        };
+        let geometry = &self.geometries[geometry_slot];
         if matches!(
             shape,
             FlowchartShape::Process | FlowchartShape::RoundedRectangle
@@ -172,7 +244,6 @@ impl<'a> PreparedNodes<'a> {
             return Err(unsupported(meter, "flowchart-node-geometry"));
         }
 
-        let math = contains_delimited_math(label);
         let owner = ctx
             .svg_label_sidecar
             .and_then(|sidecar| sidecar.node_owner(id, false));
@@ -231,12 +302,21 @@ impl<'a> PreparedNodes<'a> {
             return Err(unsupported(meter, "flowchart-literal-label"));
         }
         let compatibility = ctx.compatibility;
-        let fill = resolved_color(terminal.fill_color(compatibility), meter)?;
-        let border = resolved_color(terminal.stroke_color(compatibility), meter)?;
+        let fill = cached_color(&mut self.fill, terminal.fill_color(compatibility), meter)?;
+        let border = cached_color(
+            &mut self.stroke,
+            terminal.stroke_color(compatibility),
+            meter,
+        )?;
         let width = if compatibility.is_native() {
             f64::from(terminal.selection.stroke_width)
+        } else if let Some(width) = self.compatibility_width {
+            admit_token(&compatibility.stroke_width, meter)?;
+            width
         } else {
-            css_width(&compatibility.stroke_width, meter)?
+            let width = css_width(&compatibility.stroke_width, meter)?;
+            self.compatibility_width = Some(width);
+            width
         };
         let outline = SceneStroke::new(border, width);
         let mut surface = ScenePaint {
@@ -344,8 +424,8 @@ impl<'a> PreparedNodes<'a> {
             .ok_or_else(|| meter.arithmetic_overflow())?;
         meter.preflight_svg_element_count(*element_count, OperationPhase::Emit)?;
         meter.charge_emit_work(foreground + depth)?;
-        reserve(&mut self.foreground, foreground)?;
-        reserve(&mut self.depth, depth)?;
+        reserve(&mut output.foreground, foreground)?;
+        reserve(&mut output.depth, depth)?;
 
         #[cfg(feature = "layout-shoal")]
         if ctx.layout.route_contract.is_canonical_axis() {
@@ -354,26 +434,35 @@ impl<'a> PreparedNodes<'a> {
             } else {
                 Some(detail)
             };
-            self.contacts.insert(
-                geometry.id.as_str(),
-                ContactPaint {
-                    width: stroke
-                        .filter(|stroke| stroke.color.alpha > 0.0)
-                        .map_or(0.0, |stroke| stroke.width),
-                    preserve_fixed_rectangle_port: matches!(
-                        shape,
-                        FlowchartShape::Process | FlowchartShape::RoundedRectangle
-                    ),
-                },
-            );
+            self.contacts[geometry_slot] = Some(ContactPaint {
+                width: stroke
+                    .filter(|stroke| stroke.color.alpha > 0.0)
+                    .map_or(0.0, |stroke| stroke.width),
+                preserve_fixed_rectangle_port: matches!(
+                    shape,
+                    FlowchartShape::Process | FlowchartShape::RoundedRectangle
+                ),
+            });
         }
         if let Some(boundary) = &geometry.boundary {
             if casts_shadow {
                 for (offset, silhouette) in shadows.layers() {
-                    self.geometry(boundary, origin + offset, silhouette, true, meter)?;
+                    self.geometry(
+                        boundary,
+                        origin + offset,
+                        silhouette,
+                        (&mut output.depth, &mut output.depth_paths),
+                        meter,
+                    )?;
                 }
             }
-            self.geometry(boundary, origin, surface, false, meter)?;
+            self.geometry(
+                boundary,
+                origin,
+                surface,
+                (&mut output.foreground, &mut output.foreground_paths),
+                meter,
+            )?;
         }
         let mut math_label = math_label;
         for after_label in [false, true] {
@@ -381,8 +470,12 @@ impl<'a> PreparedNodes<'a> {
                 && let (Some(bounds), Some(math_label)) = (geometry.label_bounds, math_label.take())
             {
                 let label_index = self.math.len();
-                self.foreground
-                    .extend((0..math_label.len()).map(|item| Part::Math(label_index, item)));
+                reserve(&mut output.math, 1)?;
+                output.math.push((output.foreground.len(), label_index));
+                output.foreground.resize(
+                    output.foreground.len() + math_label.len(),
+                    unbound_path(ScenePaint::default()),
+                );
                 self.math.push(math_label);
                 self.add_bounds(bounds.rect() + origin, 0.0);
             }
@@ -393,7 +486,7 @@ impl<'a> PreparedNodes<'a> {
                 for (index, words) in wrapped.iter().enumerate() {
                     meter.checkpoint(OperationPhase::Emit)?;
                     let end = start + words.iter().map(|word| word.len() + 1).sum::<usize>() - 1;
-                    self.foreground.push(Part::Item(SceneItem::Text(SceneText {
+                    output.foreground.push(SceneItem::Text(SceneText {
                         text: &label[start..end],
                         position: [
                             origin.x + (bounds.x + bounds.width / 2.0),
@@ -409,7 +502,7 @@ impl<'a> PreparedNodes<'a> {
                             fill: text_fill,
                             ..font
                         },
-                    })));
+                    }));
                     start = end + 1;
                 }
                 self.add_bounds(bounds.rect() + origin, 0.0);
@@ -453,7 +546,7 @@ impl<'a> PreparedNodes<'a> {
                         position,
                         bounds,
                     } => {
-                        self.foreground.push(Part::Item(SceneItem::Text(SceneText {
+                        output.foreground.push(SceneItem::Text(SceneText {
                             text,
                             position: [origin.x + position[0], origin.y + position[1]],
                             dy: 0.0,
@@ -467,32 +560,40 @@ impl<'a> PreparedNodes<'a> {
                                 fill: accent,
                                 ..font
                             },
-                        })));
+                        }));
                         self.add_bounds(bounds.rect() + origin, 0.0);
                         continue;
                     }
                 };
-                self.geometry(geometry, origin, paint, false, meter)?;
+                self.geometry(
+                    geometry,
+                    origin,
+                    paint,
+                    (&mut output.foreground, &mut output.foreground_paths),
+                    meter,
+                )?;
             }
         }
-        self.ends.push(NodeItemEnds {
-            foreground: self.foreground.len(),
-            depth: self.depth.len(),
-        });
-        Ok(())
+        Ok(NodeItemEnds {
+            foreground: output.foreground.len(),
+            depth: output.depth.len(),
+        })
     }
 
-    fn geometry(
+    fn geometry<'scene>(
         &mut self,
         boundary: &'a Boundary,
         origin: Vec2,
         paint: ScenePaint,
-        shadow: bool,
+        (items, paths): (&mut Vec<SceneItem<'scene>>, &mut Vec<(usize, Range<usize>)>),
         meter: &OperationWorkMeter,
-    ) -> Result<()> {
+    ) -> Result<()>
+    where
+        'a: 'scene,
+    {
         if let Boundary::Compound { parts } = boundary {
             for part in parts {
-                self.geometry(part, origin, paint, shadow, meter)?;
+                self.geometry(part, origin, paint, (items, paths), meter)?;
             }
             return Ok(());
         }
@@ -512,45 +613,46 @@ impl<'a> PreparedNodes<'a> {
             half_stroke
         };
         self.add_bounds(bounds, outset);
-        let part = match boundary {
-            Boundary::Rect { rx, ry, .. } if rx == ry => Part::Item(SceneItem::Rect(SceneRect {
+        let mut path = |this: &mut Self, commands: &[Command]| -> Result<_> {
+            reserve(paths, 1)?;
+            let range = this.path(commands, origin)?;
+            paths.push((items.len(), range));
+            Ok(unbound_path(paint))
+        };
+        let item = match boundary {
+            Boundary::Rect { rx, ry, .. } if rx == ry => SceneItem::Rect(SceneRect {
                 bounds: scene_box(bounds),
                 radius: *rx,
                 paint,
-            })),
+            }),
             Boundary::Rect { bounds, rx, ry } => {
-                self.path(&rectangle_commands(bounds.rect(), *rx, *ry), origin, paint)?
+                path(self, &rectangle_commands(bounds.rect(), *rx, *ry))?
             }
-            Boundary::Circle { cx, cy, radius } => Part::Item(SceneItem::Circle(SceneCircle {
+            Boundary::Circle { cx, cy, radius } => SceneItem::Circle(SceneCircle {
                 center: [origin.x + cx, origin.y + cy],
                 radius: *radius,
                 paint,
-            })),
-            Boundary::Ellipse { cx, cy, rx, ry } => Part::Item(SceneItem::Ellipse(SceneEllipse {
+            }),
+            Boundary::Ellipse { cx, cy, rx, ry } => SceneItem::Ellipse(SceneEllipse {
                 center: [origin.x + cx, origin.y + cy],
                 radii: [*rx, *ry],
                 paint,
-            })),
-            Boundary::Polygon { points } => Part::Item(SceneItem::Polygon(ScenePolygon {
+            }),
+            Boundary::Polygon { points } => SceneItem::Polygon(ScenePolygon {
                 points,
                 offset: [origin.x, origin.y],
                 paint,
-            })),
-            Boundary::Path { commands } => self.path(commands, origin, paint)?,
+            }),
+            Boundary::Path { commands } => path(self, commands)?,
             Boundary::Compound { .. } => {
                 unreachable!("compound geometry is expanded before lowering")
             }
         };
-        if shadow {
-            &mut self.depth
-        } else {
-            &mut self.foreground
-        }
-        .push(part);
+        items.push(item);
         Ok(())
     }
 
-    fn path(&mut self, commands: &[Command], origin: Vec2, paint: ScenePaint) -> Result<Part<'a>> {
+    fn path(&mut self, commands: &[Command], origin: Vec2) -> Result<Range<usize>> {
         reserve(&mut self.commands, commands.len())?;
         let start = self.commands.len();
         let at = |[x, y]: [f64; 2]| [x + origin.x, y + origin.y];
@@ -587,7 +689,7 @@ impl<'a> PreparedNodes<'a> {
                 },
                 Command::Close => ScenePathCommand::Close,
             }));
-        Ok(Part::Path(start..self.commands.len(), paint))
+        Ok(start..self.commands.len())
     }
 
     fn add_bounds(&mut self, geometry: Rect, outset: f64) {
@@ -600,36 +702,8 @@ impl<'a> PreparedNodes<'a> {
         }
     }
 
-    pub(super) fn foreground_count(&self) -> usize {
-        self.foreground.len()
-    }
-
-    pub(super) fn shadow_count(&self) -> usize {
-        self.depth.len()
-    }
-
     pub(super) fn extents(&self) -> Option<&NodeExtents> {
         self.extents.as_ref()
-    }
-
-    pub(super) fn append_to<'scene>(
-        &'scene self,
-        foreground: &mut Vec<SceneItem<'scene>>,
-        depth: &mut Vec<SceneItem<'scene>>,
-        meter: &OperationWorkMeter,
-        mut node_items_end: impl FnMut(NodeItemEnds),
-    ) -> Result<()> {
-        for (parts, items) in [(&self.foreground, foreground), (&self.depth, depth)] {
-            for part in parts {
-                meter.checkpoint(OperationPhase::Emit)?;
-                items.push(part.item(&self.commands, &self.math));
-            }
-        }
-        for &ends in &self.ends {
-            meter.checkpoint(OperationPhase::Emit)?;
-            node_items_end(ends);
-        }
-        Ok(())
     }
 }
 
@@ -637,7 +711,7 @@ fn admit_node<'a>(
     ctx: &FlowchartRenderCtx<'a>,
     id: &str,
     has_interaction: bool,
-) -> Result<(FlowchartShape, &'a str, &'a str, &'a str)> {
+) -> Result<(FlowchartShape, &'a str, &'a str, &'a str, bool)> {
     let meter = ctx.work_meter;
     let rejected = || unsupported(meter, "flowchart-node-shape-style-or-interaction");
     let (shape_name, label, kind, classes, styles): (_, _, _, &[_], &[_]) =
@@ -707,7 +781,7 @@ fn admit_node<'a>(
     {
         return Err(unsupported(meter, "flowchart-literal-label"));
     }
-    Ok((shape, shape_name, label, label_type))
+    Ok((shape, shape_name, label, label_type, math))
 }
 
 #[cfg(feature = "layout-shoal")]
@@ -744,17 +818,19 @@ impl PreparedNodes<'_> {
                 .nodes
                 .get(index as usize)
                 .ok_or_else(|| invalid("missing Flowchart canonical node"))?;
-            let Some(geometry) = self.by_id.get(layout.id.as_str()) else {
-                return Err(unsupported(ctx.work_meter, "flowchart-shoal-node-contour"));
-            };
+            let geometry_slot = match &self.layout_slots {
+                None => Some(index as usize),
+                Some(slots) => slots[index as usize],
+            }
+            .ok_or_else(|| unsupported(ctx.work_meter, "flowchart-shoal-node-contour"))?;
+            let geometry = &self.geometries[geometry_slot];
             let point = tip + to_layout - Vec2::new(layout.x, layout.y);
             let touches = |boundary: &Boundary, stroke_width: f64| -> Result<bool> {
                 ctx.work_meter.charge_emit_work(boundary.work_units())?;
                 Ok(boundary.touches(point, (stroke_width / 2.0).max(1e-6)))
             };
-            let paint = self
-                .contacts
-                .get(layout.id.as_str())
+            let paint = self.contacts[geometry_slot]
+                .as_ref()
                 .ok_or_else(|| invalid("missing Flowchart compact node contact"))?;
             let attached = if let Some(boundary) = &geometry.boundary {
                 if touches(boundary, paint.width)? {

@@ -212,7 +212,7 @@ merman-icon-fetch = { path = "crates/merman-icon-fetch", version = "=0.12.0", de
 merman-editor-core = { path = "crates/merman-editor-core", version = "0.12.0", default-features = false }
 merman-elk-layered = { path = "crates/merman-elk-layered", version = "0.12.0", default-features = false }
 merman-layout-elk = { path = "crates/merman-layout-elk", version = "0.12.0" }
-merman-layout-shoal = { path = "crates/merman-layout-shoal", version = "0.12.0" }
+merman-layout-shoal = { path = "crates/merman-layout-shoal", version = "0.12.0", default-features = false }
 merman-render = { path = "crates/merman-render", version = "0.12.0", default-features = false }
 merman-render-charts = { path = "crates/merman-render-charts", version = "=0.12.0", default-features = false }
 merman-render-core = { path = "crates/merman-render-core", version = "=0.12.0", default-features = false }

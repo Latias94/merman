@@ -162,6 +162,7 @@ impl OperationWorkMeter {
     }
 
     /// Replays the operation's first cancellation, ceiling, or overflow terminal.
+    #[inline]
     pub fn checkpoint(&self, phase: OperationPhase) -> Result<(), OperationWorkError> {
         self.control
             .terminal_checkpoint_at(phase)
@@ -192,11 +193,13 @@ impl OperationWorkMeter {
     /// RoughJS generation happens during SVG emission, but it still consumes the same
     /// `max_layout_work_units` budget as other derived geometry. Keeping the operation phase as
     /// `Emit` makes cancellation and resource failures point at the stage that actually ran.
+    #[inline]
     pub fn charge_emit_work(&self, additional: usize) -> Result<(), OperationWorkError> {
         self.charge_work(additional, OperationPhase::Emit)
     }
 
     /// Charges the shared work ceiling while retaining the caller's operation phase.
+    #[inline]
     pub fn charge_work(
         &self,
         additional: usize,
@@ -205,6 +208,7 @@ impl OperationWorkMeter {
         self.charge_work_units(saturating_u64(additional), phase)
     }
 
+    #[inline]
     pub(crate) fn charge_work_units(
         &self,
         additional: u64,
@@ -222,6 +226,7 @@ impl OperationWorkMeter {
         self.charge_work_inner(additional, OperationPhase::Layout, Some(headroom))
     }
 
+    #[inline]
     fn charge_work_inner(
         &self,
         additional: u64,
@@ -272,6 +277,7 @@ impl OperationWorkMeter {
             .map(saturating_u64)
     }
 
+    #[inline]
     fn check_work_ceiling(
         &self,
         used: u64,
@@ -284,22 +290,34 @@ impl OperationWorkMeter {
         if let Some(limit) = self.work_ceiling()
             && next > limit
         {
-            let terminal = self
-                .control
-                .terminate_resource_limit(OperationResourceLimitExceeded {
-                    id: ResourceLimitId::MaxLayoutWorkUnits.as_str(),
-                    phase,
-                    resource_phase: ResourceLimitPhase::LayoutModel.as_str(),
-                    limit,
-                    consumed: used,
-                    requested: additional,
-                    provenance: self.operation_resource_provenance(),
-                });
-            return Err(self.map_terminal_error(terminal));
+            return Err(self.layout_work_limit(used, additional, limit, phase));
         }
         Ok(next)
     }
 
+    #[cold]
+    fn layout_work_limit(
+        &self,
+        used: u64,
+        additional: u64,
+        limit: u64,
+        phase: OperationPhase,
+    ) -> OperationWorkError {
+        let terminal = self
+            .control
+            .terminate_resource_limit(OperationResourceLimitExceeded {
+                id: ResourceLimitId::MaxLayoutWorkUnits.as_str(),
+                phase,
+                resource_phase: ResourceLimitPhase::LayoutModel.as_str(),
+                limit,
+                consumed: used,
+                requested: additional,
+                provenance: self.operation_resource_provenance(),
+            });
+        self.map_terminal_error(terminal)
+    }
+
+    #[cold]
     fn layout_work_overflow(&self, phase: OperationPhase) -> OperationWorkError {
         let terminal = self.control.terminate_resource_overflow(
             ResourceLimitId::MaxLayoutWorkUnits.as_str(),
@@ -661,6 +679,7 @@ impl OperationWorkMeter {
         )
     }
 
+    #[cold]
     fn map_terminal_error(&self, error: OperationLedgerError) -> OperationWorkError {
         match error {
             OperationLedgerError::Cancelled(error) => OperationWorkError::Cancelled(error),

@@ -1,5 +1,15 @@
 import { MermanDisposedError, MermanInvalidTransportError } from "../errors.mjs";
 
+const candidateTransports = new WeakSet();
+
+export function isCandidateEngineTransport(transport) {
+  return candidateTransports.has(transport);
+}
+
+export function inheritCandidateEngineTransport(wrapped, transport) {
+  if (candidateTransports.has(transport)) candidateTransports.add(wrapped);
+}
+
 export function wrapCandidateEngine(
   engine,
   label,
@@ -43,6 +53,44 @@ export function wrapCandidateEngine(
       }
     },
   };
+  candidateTransports.add(transport);
+  if (typeof engine.warmupEngine === "function") {
+    transport.warmupEngine = () => currentEngine().warmupEngine();
+  }
+  if (typeof engine.prepareSource === "function") {
+    transport.prepareSource = (source) => {
+      const prepared = currentEngine().prepareSource(source);
+      if (forwardsAbortSignal) return prepared;
+      return {
+        renderSvgSync: (options, timeoutMs) =>
+          wasmSvgResult(() => prepared.renderSvgSync(options, timeoutMs)),
+        dispose: () => {
+          try {
+            prepared.dispose();
+          } finally {
+            prepared.free();
+          }
+        },
+      };
+    };
+  }
+  if (typeof engine.executeBatchSync === "function") {
+    transport.executeBatchSync = forwardsAbortSignal
+      ? (requests) => currentEngine().executeBatchSync(requests)
+      : (requests) => currentEngine().executeBatchSync(requests).map((item) =>
+        item.startsWith("{") ? { errorJson: item } : item,
+      );
+  }
+  if (forwardsAbortSignal) {
+    for (const method of [
+      "executeSvgTypedSync", "executeSvgTyped", "executeSvgBufferTypedSync",
+      "executeSvgBufferSync", "executeBatch",
+    ]) {
+      if (typeof engine[method] === "function") {
+        transport[method] = (...args) => currentEngine()[method](...args);
+      }
+    }
+  }
   // wasm-bindgen installs the optional method directly on the engine's prototype.
   const wasmPrototype = directSvgResponse ? Object.getPrototypeOf(engine) : null;
   const responseMethod = wasmPrototype && wasmPrototype !== Object.prototype
@@ -50,16 +98,8 @@ export function wrapCandidateEngine(
     : undefined;
   if (responseMethod && Object.hasOwn(responseMethod, "value") && typeof responseMethod.value === "function") {
     const executeSvgResponseSync = responseMethod.value;
-    transport.executeSvgResponseSync = (requestJson, timeoutMs) => {
-      const engine = currentEngine();
-      try {
-        return executeSvgResponseSync.call(engine, requestJson, timeoutMs);
-      } catch (cause) {
-        // wasm-bindgen throws the Rust operation error envelope as a string.
-        if (typeof cause === "string") return { errorJson: cause };
-        throw cause;
-      }
-    };
+    transport.executeSvgResponseSync = (requestJson, timeoutMs) =>
+      wasmSvgResult(() => executeSvgResponseSync.call(currentEngine(), requestJson, timeoutMs));
   }
   if (directSvgAddon) {
     transport.executeSvg = (source, optionsJson, signal, timeoutMs) =>
@@ -81,4 +121,13 @@ export function wrapCandidateEngine(
     }
   }
   return transport;
+}
+
+function wasmSvgResult(render) {
+  try {
+    return render();
+  } catch (cause) {
+    if (typeof cause === "string") return { errorJson: cause };
+    throw cause;
+  }
 }

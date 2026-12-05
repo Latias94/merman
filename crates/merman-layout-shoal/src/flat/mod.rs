@@ -10,7 +10,15 @@ mod expand;
 mod extras;
 mod fan;
 mod hub;
+#[cfg(feature = "lanes")]
 pub(crate) mod lanes;
+
+#[derive(Clone, Copy)]
+pub(crate) struct Columns<'a> {
+    pub(crate) owners: &'a [usize],
+    pub(crate) content: &'a [[f64; 2]],
+}
+pub(crate) mod simple;
 pub(crate) use corridor::route_corridor as corridor;
 pub(crate) use extras::BoundaryRoutes;
 mod label_place;
@@ -203,6 +211,7 @@ pub(crate) struct Expanded {
     refine_scratch: refine::RefineScratch,
     routing_scratch: routing::RoutingScratch,
     hub_scratch: hub::HubScratch,
+    simple_incidence: Vec<simple::Incident>,
     pub(crate) component_cache: component_cache::ComponentCache,
     generation: u64,
 }
@@ -307,7 +316,10 @@ impl Expanded {
     }
 
     pub(crate) fn retain_empty_rows(&mut self, max_bytes: usize) {
-        let headers = bytes(&self.layers).saturating_add(bytes(&self.chains));
+        self.simple_incidence.clear();
+        let headers = bytes(&self.layers)
+            .saturating_add(bytes(&self.chains))
+            .saturating_add(bytes(&self.simple_incidence));
         // Check the row headers first so cleanup only scans rows that could fit the idle cap.
         let fits = max_bytes.checked_sub(headers).is_some_and(|remaining| {
             self.layers
@@ -326,6 +338,7 @@ impl Expanded {
         *self = Self {
             layers: std::mem::take(&mut self.layers),
             chains: std::mem::take(&mut self.chains),
+            simple_incidence: std::mem::take(&mut self.simple_incidence),
             ..Self::default()
         };
     }
@@ -356,6 +369,7 @@ impl Expanded {
         let nested = |v: &Vec<Vec<u32>>| bytes(v) + v.iter().map(bytes).sum::<usize>();
         let csr = |c: &Csr| bytes(&c.start) + bytes(&c.entries);
         bytes(&self.rank)
+            + bytes(&self.simple_incidence)
             + bytes(&self.logical_rank)
             + bytes(&self.inserted_ranks)
             + nested(&self.layers)
@@ -1005,6 +1019,7 @@ struct SolveMode {
 enum OrderSlot<'a> {
     None,
     Leaf(&'a mut Option<order::Prepared>),
+    Validated(validate::ValidatedInput),
     Flat(&'a mut Option<FlatOrder>),
 }
 
@@ -1095,14 +1110,20 @@ fn run_packed_with_order(
     order_slot: OrderSlot<'_>,
     work: &mut Work<'_>,
 ) -> LayoutResult<(LayoutOutput, bool)> {
-    let (components, _has_editor_hints) = validate::partition(graph, options, false, work)?;
+    let (components, order_slot) = match order_slot {
+        OrderSlot::Validated(input) => (
+            validate::partition_validated(graph, options, false, input, work)?.0,
+            OrderSlot::None,
+        ),
+        slot => (validate::partition(graph, options, false, work)?.0, slot),
+    };
     let single_component = components.len() == 1;
     let mode = SolveMode {
         fold_at,
         measure_crossings: detail == crate::LayoutDetail::Full,
     };
     let (mut leaf_slot, flat_slot, mut flat_reuse, mut flat_capture) = match order_slot {
-        OrderSlot::None => (None, None, None, None),
+        OrderSlot::None | OrderSlot::Validated(_) => (None, None, None, None),
         OrderSlot::Leaf(slot) => (single_component.then_some(slot), None, None, None),
         OrderSlot::Flat(slot) if fold_at.is_none() => {
             let hash = order::graph_hash(graph, work)?;

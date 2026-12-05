@@ -86,6 +86,28 @@ pub fn from_paint_metrics(
 ) -> Result<ShapePortProfile> {
     let name = node.layout_shape.as_deref().unwrap_or("squareRect");
     let shape = resolve_flowchart_shape(name)?;
+    from_resolved_paint_metrics(
+        node,
+        shape,
+        measured,
+        padding,
+        look_is_neo,
+        geometry,
+        rectangle_radii,
+    )
+}
+
+#[doc(hidden)]
+pub fn from_resolved_paint_metrics(
+    node: &FlowNode,
+    shape: S,
+    measured: &LayoutNode,
+    padding: f64,
+    look_is_neo: bool,
+    geometry: Option<PreparedFlowchartNodeGeometry>,
+    rectangle_radii: Option<(f64, f64)>,
+) -> Result<ShapePortProfile> {
+    let name = node.layout_shape.as_deref().unwrap_or("squareRect");
     if let Some(geometry) = geometry {
         return Ok(match geometry {
             PreparedFlowchartNodeGeometry::Rectangle(rectangle) => {

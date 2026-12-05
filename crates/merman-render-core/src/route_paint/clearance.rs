@@ -6,6 +6,8 @@ use crate::number_format::{SVG_INTEGER_SNAP_EPS, canonicalize_number};
 use crate::route_types::{Endpoint, RoutePoint, Side};
 use kurbo::{CubicBez, Line, ParamCurve, PathSeg, Point, Rect, SvgArc, Vec2};
 #[cfg(feature = "layout-shoal")]
+use merman_layout_shoal::PortContact;
+#[cfg(feature = "layout-shoal")]
 use merman_layout_shoal::geom::{Bounds, Bvh, BvhEntry};
 #[cfg(feature = "layout-shoal")]
 use merman_layout_shoal::{LayoutError, NoopWorkControl, WorkControl};
@@ -25,17 +27,31 @@ pub enum ObstacleOwner {
 /// The exact layout-space point where a route meets its node or group contour.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct TerminalContact {
-    endpoint: Endpoint,
-    coordinates: [u64; 2],
+    position: PortContact<Endpoint>,
     side: Option<Side>,
+}
+
+#[cfg(not(feature = "layout-shoal"))]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct PortContact<E> {
+    endpoint: E,
+    coordinates: [u64; 2],
+}
+
+#[cfg(not(feature = "layout-shoal"))]
+impl<E> PortContact<E> {
+    fn new(endpoint: E, x: f64, y: f64) -> Self {
+        Self {
+            endpoint,
+            coordinates: [x, y].map(|value| if value == 0.0 { 0 } else { value.to_bits() }),
+        }
+    }
 }
 
 impl TerminalContact {
     pub fn new(endpoint: Endpoint, point: RoutePoint) -> Self {
-        let coordinate_key = |value: f64| if value == 0.0 { 0 } else { value.to_bits() };
         Self {
-            endpoint,
-            coordinates: [point.x, point.y].map(coordinate_key),
+            position: PortContact::new(endpoint, point.x, point.y),
             side: None,
         }
     }
@@ -46,22 +62,22 @@ impl TerminalContact {
     }
 
     fn same_position(self, other: Self) -> bool {
-        self.endpoint == other.endpoint && self.coordinates == other.coordinates
+        self.position == other.position
     }
 
     fn point(self) -> Point {
-        let [x, y] = self.coordinates.map(f64::from_bits);
+        let [x, y] = self.position.coordinates.map(f64::from_bits);
         Point::new(x, y)
     }
 }
 
 impl Hash for TerminalContact {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        std::mem::discriminant(&self.endpoint).hash(state);
-        match self.endpoint {
+        std::mem::discriminant(&self.position.endpoint).hash(state);
+        match self.position.endpoint {
             Endpoint::Node(id) | Endpoint::Group(id) => id.hash(state),
         }
-        self.coordinates.hash(state);
+        self.position.coordinates.hash(state);
         self.side.map(|side| side as u8).hash(state);
     }
 }
@@ -74,6 +90,42 @@ type Obstacles = Vec<(Rect, ObstacleOwner)>;
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Clearance {
     obstacles: Option<Arc<Obstacles>>,
+}
+
+#[cfg(all(feature = "layout-shoal", any(test, feature = "test-support")))]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct ClearanceStats {
+    pub certified_direct: usize,
+    pub certified_crossbar: usize,
+    pub bvh_builds: usize,
+    pub bvh_queries: usize,
+}
+
+#[cfg(all(feature = "layout-shoal", any(test, feature = "test-support")))]
+thread_local! {
+    static STATS: std::cell::Cell<ClearanceStats> = const {
+        std::cell::Cell::new(ClearanceStats {
+            certified_direct: 0,
+            certified_crossbar: 0,
+            bvh_builds: 0,
+            bvh_queries: 0,
+        })
+    };
+}
+
+#[cfg(all(feature = "layout-shoal", any(test, feature = "test-support")))]
+impl ClearanceStats {
+    pub fn take() -> Self {
+        STATS.with(std::cell::Cell::take)
+    }
+
+    pub(super) fn update(update: impl FnOnce(&mut Self)) {
+        STATS.with(|stats| {
+            let mut counts = stats.get();
+            update(&mut counts);
+            stats.set(counts);
+        });
+    }
 }
 
 impl Clearance {
@@ -93,6 +145,8 @@ impl Clearance {
         if boxes.is_empty() {
             return Ok(Self::default());
         }
+        #[cfg(any(test, feature = "test-support"))]
+        ClearanceStats::update(|counts| counts.bvh_builds += 1);
         let boxes = Bvh::build_controlled(
             boxes,
             |(rect, _)| Bounds {
@@ -337,7 +391,7 @@ impl<'a> EdgeClearance<'a> {
                         ends.into_iter().any(|end| {
                             end.same_position(contact)
                                 || (matches!(self.recovery, Recovery::TerminalSiblings)
-                                    && end.endpoint == contact.endpoint
+                                    && end.position.endpoint == contact.position.endpoint
                                     && end.side == contact.side
                                     && contact.side.is_some()
                                     && rect.inflate(outset, outset).contains(end.point()))
@@ -404,6 +458,8 @@ impl<'a> EdgeClearance<'a> {
 
         #[cfg(feature = "layout-shoal")]
         {
+            #[cfg(any(test, feature = "test-support"))]
+            ClearanceStats::update(|counts| counts.bvh_queries += 1);
             let _ = obstacles.visit(|entry| match entry {
                 BvhEntry::Node(bounds) => {
                     let [x0, x1] = bounds.x;
@@ -463,6 +519,8 @@ impl<'a> EdgeClearance<'a> {
 
         #[cfg(feature = "layout-shoal")]
         {
+            #[cfg(any(test, feature = "test-support"))]
+            ClearanceStats::update(|counts| counts.bvh_queries += 1);
             let result = obstacles.visit(|entry| match entry {
                 BvhEntry::Node(bounds) => {
                     let [x0, x1] = bounds.x;

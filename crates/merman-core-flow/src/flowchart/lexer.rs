@@ -148,6 +148,21 @@ enum LinkFamily {
     Invisible,
 }
 
+fn plain_arrow(operator: &str) -> ArrowToken<&str> {
+    let semantics = destruct_end_link(operator);
+    ArrowToken {
+        link: LinkToken {
+            end: operator,
+            start_marker: semantics.start_marker,
+            end_marker: semantics.end_marker,
+            stroke_kind: semantics.stroke_kind,
+            visibility: semantics.visibility,
+            length: semantics.length,
+        },
+        recovery_error: None,
+    }
+}
+
 impl LinkFamily {
     fn from_start(bytes: &[u8]) -> Option<Self> {
         match bytes {
@@ -1502,11 +1517,77 @@ impl<'input> Lexer<'input> {
         Ok(is_odd)
     }
 
+    #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+    pub(super) fn lex_plain_arrow_statement(&mut self) -> Option<Lexeme<&'input str>> {
+        // An uppercase NODE_STRING cannot start a directive. The whole remainder
+        // of the line must be two such IDs and an unlabeled LINK, which rules out
+        // both greedy direction rules and the phase-sensitive label/edge-ID lexers.
+        fn identifier(bytes: &[u8], start: usize) -> Option<usize> {
+            bytes.get(start)?.is_ascii_uppercase().then(|| {
+                start
+                    + bytes[start..]
+                        .iter()
+                        .take_while(|&&byte| {
+                            byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_'
+                        })
+                        .count()
+            })
+        }
+
+        fn horizontal_space(bytes: &[u8], start: usize) -> usize {
+            start
+                + bytes[start..]
+                    .iter()
+                    .take_while(|&&byte| matches!(byte, b' ' | b'\t'))
+                    .count()
+        }
+
+        let bytes = self.input.as_bytes();
+        let start = self.pos;
+        if start < self.direction_checked_until {
+            return None;
+        }
+        let left = horizontal_space(bytes, start);
+        let left_end = identifier(bytes, left)?;
+        let operator = horizontal_space(bytes, left_end);
+        if operator == left_end || !bytes[operator..].starts_with(b"-->") {
+            return None;
+        }
+        let right = horizontal_space(bytes, operator + 3);
+        let right_end = identifier(bytes, right)?;
+        let line_end = horizontal_space(bytes, right_end);
+        if !matches!(&bytes[line_end..], [] | [b'\n', ..] | [b'\r', b'\n', ..]) {
+            return None;
+        }
+        self.pending.push_back(Ok((
+            left_end,
+            Tok::Arrow(plain_arrow(&self.input[operator..operator + 3])),
+            right,
+        )));
+        self.pending.push_back(Ok((
+            right,
+            Tok::Id(&self.input[right..right_end]),
+            right_end,
+        )));
+        self.pos = right_end;
+        Some((left, Tok::Id(&self.input[left..left_end]), left_end))
+    }
+
     pub(super) fn lex_arrow_and_label(&mut self) -> Option<FlowchartLexicalEvent<&'input str>> {
         let start = self.pos;
         let operator_start = self.link_operator_start()?;
         let input = self.input;
         let bytes = input.as_bytes();
+
+        if bytes[operator_start..].starts_with(b"-->") {
+            let operator_end = operator_start + 3;
+            let end = skip_ecmascript_whitespace(input, operator_end);
+            if bytes.get(end) != Some(&b'|') {
+                let operator = &input[operator_start..operator_end];
+                self.pos = end;
+                return Some(Ok((start, Tok::Arrow(plain_arrow(operator)), end)));
+            }
+        }
 
         struct LinkEndMatch<'source> {
             label_end: usize,
@@ -2388,6 +2469,24 @@ fn labeled_text_with_spans(
 mod tests {
     use super::super::{StatementEvent, Stmt, parse_flowchart};
     use super::*;
+
+    #[test]
+    fn plain_arrow_token_spans_match_general_lexer() {
+        for source in [
+            "flowchart TD\nA --> B\nB --> C",
+            "flowchart LR; A_1\t-->B2\r\n  B2 --> C \r\n",
+            "flowchart TD\nA --> B\n --> C\nC -->\n D",
+            "flowchart TD\nA --> |text| B\nA --> β\nB --> end",
+        ] {
+            let fast = Lexer::new(source).collect::<Result<Vec<_>, _>>().unwrap();
+            let mut general = Lexer::new(source);
+            // These sources contain no direction statements. Suppress the shared line
+            // lookahead to exercise ordinary tokenization with the same source offsets.
+            general.direction_checked_until = usize::MAX;
+            let general = general.collect::<Result<Vec<_>, _>>().unwrap();
+            assert_eq!(format!("{fast:?}"), format!("{general:?}"), "{source:?}");
+        }
+    }
 
     #[test]
     fn named_edges_keep_longest_matches_and_utf8_spans() {

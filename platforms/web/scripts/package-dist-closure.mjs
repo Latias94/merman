@@ -28,6 +28,9 @@ export function packageDistClosure(distRoot, packageId) {
   }
 
   const declarationModules = relativeModuleFiles(declarations);
+  if (packageId === "full") {
+    declarationModules.push(...slimModules(root, "declaration"));
+  }
   const moduleFiles = uniqueSorted([
     ...runtime.javascriptModules,
     ...declarationModules,
@@ -41,7 +44,7 @@ export function packageDistClosure(distRoot, packageId) {
   return Object.freeze({
     ...runtime,
     files: Object.freeze(uniqueSorted(files)),
-    declarationModules: Object.freeze(declarationModules),
+    declarationModules: Object.freeze(uniqueSorted(declarationModules)),
   });
 }
 
@@ -69,11 +72,24 @@ export function packageRuntimeDistClosure(distRoot, packageId) {
     );
   }
   const javascriptModules = relativeModuleFiles(javascript);
+  if (packageId === "full") {
+    javascriptModules.push(...slimModules(root, "runtime"));
+  }
   return Object.freeze({
     root,
     packageId,
-    javascriptModules: Object.freeze(javascriptModules),
+    javascriptModules: Object.freeze(uniqueSorted(javascriptModules)),
   });
+}
+
+function slimModules(root, mode) {
+  const entry = mode === "runtime" ? "slim.js" : "slim.d.ts";
+  const graph = collectStaticModuleGraph({ entry: path.join(root, entry), root, mode });
+  assertClosedPackageGraph(graph, "full", `slim ${mode}`);
+  if (graph.dynamicImports.length !== 0) {
+    throw new Error("The slim entry must receive WASM loaders from the host.");
+  }
+  return relativeModuleFiles(graph);
 }
 
 export function assertDeclaredSurfaceModuleGraph(graph, descriptor) {

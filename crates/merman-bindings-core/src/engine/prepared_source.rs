@@ -45,7 +45,7 @@ impl BindingEngine {
         let defaults = RenderOperationConfig::compile(
             &options,
             runtime_policy.clone(),
-            self.artifact_contract.render_capability_policy(),
+            &self.artifact_contract,
             self.base_theme.clone(),
         )?;
         control
@@ -153,7 +153,7 @@ impl BindingPreparedSource {
                 RenderOperationConfig::compile(
                     &options,
                     self.runtime_policy.clone(),
-                    self.artifact.render_capability_policy(),
+                    &self.artifact,
                     theme,
                 )?
             }

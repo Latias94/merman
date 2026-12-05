@@ -49,10 +49,10 @@ fn legacy_full_dtos_generate_fixes_only_for_the_declared_host() {
         );
     }
 }
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-#[cfg(all(feature = "svg", feature = "diagram-flowchart"))]
+#[cfg(all(feature = "svg-slim", feature = "diagram-flowchart"))]
 fn full_engine_materializations() -> (usize, usize) {
     (
         SEMANTIC_ENGINE_MATERIALIZATIONS.with(std::cell::Cell::get),
@@ -61,7 +61,7 @@ fn full_engine_materializations() -> (usize, usize) {
 }
 
 #[cfg(all(
-    feature = "svg",
+    feature = "svg-slim",
     feature = "diagram-flowchart",
     feature = "layout-dagre"
 ))]
@@ -128,7 +128,7 @@ fn diagram_id_overrides_reuse_the_render_engine() {
 
 #[cfg(all(
     feature = "analysis",
-    feature = "svg",
+    feature = "svg-slim",
     feature = "diagram-flowchart",
     feature = "layout-dagre"
 ))]
@@ -169,7 +169,7 @@ fn diagram_id_overrides_keep_the_full_projection_for_wrapped_constructors() {
         }
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn diagram_id_overrides_validate_options_before_rendering() {
     use crate::{BindingOperationRequest, BindingStatus};
@@ -203,7 +203,7 @@ fn diagram_id_overrides_validate_options_before_rendering() {
 }
 
 #[cfg(all(
-    feature = "svg",
+    feature = "svg-slim",
     feature = "diagram-flowchart",
     feature = "layout-dagre"
 ))]
@@ -245,7 +245,7 @@ fn diagram_id_overrides_preserve_resource_ceilings() {
 }
 
 #[cfg(all(
-    feature = "svg",
+    feature = "svg-slim",
     feature = "analysis",
     feature = "ascii",
     feature = "diagram-flowchart"
@@ -319,7 +319,7 @@ fn lean_binding_consumers_do_not_materialize_full_engines() {
     assert!(overlaid.render.get().is_none());
 }
 
-#[cfg(all(feature = "svg", feature = "diagram-flowchart"))]
+#[cfg(all(feature = "svg-slim", feature = "diagram-flowchart"))]
 #[test]
 fn full_binding_operations_materialize_only_the_requested_engine_once() {
     const OPTIONS: &[u8] = br#"{"site_config":{"themeVariables":{"primaryColor":"not-a-color"}}}"#;
@@ -380,7 +380,7 @@ fn full_binding_operations_materialize_only_the_requested_engine_once() {
     assert_eq!(full_engine_materializations(), (before.0 + 3, before.1 + 3));
 }
 
-#[cfg(all(feature = "svg", feature = "diagram-flowchart"))]
+#[cfg(all(feature = "svg-slim", feature = "diagram-flowchart"))]
 #[test]
 fn shared_cold_render_initialization_rechecks_request_deadlines_and_cancellation() {
     use std::sync::{atomic::AtomicBool, mpsc};
@@ -498,7 +498,7 @@ fn shared_cold_render_initialization_rechecks_request_deadlines_and_cancellation
     }
 }
 
-#[cfg(all(feature = "svg", feature = "diagram-flowchart"))]
+#[cfg(all(feature = "svg-slim", feature = "diagram-flowchart"))]
 #[test]
 fn delayed_render_engine_preserves_constructor_services_and_prepared_ownership() {
     let before = full_engine_materializations();
@@ -553,12 +553,12 @@ fn theme_evaluation_limits_keep_resource_status_at_the_binding_boundary() {
     assert_eq!(error.resource_details(), None);
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 struct CountingHostTextMeasurer {
     calls: AtomicUsize,
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 impl CountingHostTextMeasurer {
     fn new() -> Arc<Self> {
         Arc::new(Self {
@@ -596,7 +596,7 @@ fn semantic_parse_errors_are_terminal_safe_and_structured() {
     );
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 impl crate::HostTextMeasurer for CountingHostTextMeasurer {
     fn measure(
         &self,
@@ -607,10 +607,10 @@ impl crate::HostTextMeasurer for CountingHostTextMeasurer {
     }
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 struct PanicHostTextMeasurer;
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 impl crate::HostTextMeasurer for PanicHostTextMeasurer {
     fn measure(
         &self,
@@ -642,7 +642,7 @@ fn try_native_uses_the_exact_artifact_adapter_selection() {
     }
 }
 
-#[cfg(all(feature = "compat-json", not(feature = "svg")))]
+#[cfg(all(feature = "compat-json", not(feature = "svg-slim")))]
 #[test]
 fn semantic_parse_is_available_without_renderer() {
     let engine = BindingEngine::new(b"").expect("semantic bindings engine");
@@ -662,7 +662,7 @@ fn semantic_parse_enforces_model_item_budget() {
     assert_semantic_model_limit("max_model_items", b"flowchart TD\nA --> B");
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn constructor_owned_text_service_distinguishes_omitted_and_explicit_selectors() {
     for options in [b"".as_slice(), br#"{"environment":{}}"#.as_slice()] {
@@ -695,7 +695,7 @@ fn constructor_owned_text_service_distinguishes_omitted_and_explicit_selectors()
     assert_eq!(null_error.status(), crate::BindingStatus::InvalidArgument);
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn request_overlay_text_selector_conflicts_before_execution_work() {
     let counter = CountingHostTextMeasurer::new();
@@ -718,7 +718,7 @@ fn request_overlay_text_selector_conflicts_before_execution_work() {
     }
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn legacy_text_measurement_selectors_are_rejected() {
     for selector in ["vendored", "parity"] {
@@ -734,7 +734,7 @@ fn legacy_text_measurement_selectors_are_rejected() {
     }
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn cloned_services_share_one_callback_across_immutable_engines() {
     let counter = CountingHostTextMeasurer::new();
@@ -757,7 +757,7 @@ fn cloned_services_share_one_callback_across_immutable_engines() {
     assert!(counter.calls() > 0);
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn cloned_services_share_one_immutable_icon_registry_across_engines() {
     let pack = br#"{
@@ -786,7 +786,7 @@ fn cloned_services_share_one_immutable_icon_registry_across_engines() {
     assert_eq!(registry.len(), 1);
 }
 
-#[cfg(all(feature = "svg", feature = "layout-cytoscape"))]
+#[cfg(all(feature = "svg-slim", feature = "layout-cytoscape"))]
 #[test]
 fn empty_icon_registry_matches_no_service_svg_output() {
     let registry = crate::build_icon_registry(std::iter::empty::<crate::IconPack<'_>>())
@@ -957,7 +957,7 @@ fn assert_semantic_model_limit(limit: &str, source: &[u8]) {
     assert!(error.message().contains(limit), "{error:?}");
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn engine_reuses_options_for_rendering() {
     let engine = BindingEngine::new(
@@ -973,7 +973,7 @@ fn engine_reuses_options_for_rendering() {
     assert!(svg.contains("data-merman-foreignobject"));
 }
 
-#[cfg(all(feature = "svg", feature = "ascii"))]
+#[cfg(all(feature = "svg-slim", feature = "ascii"))]
 #[test]
 fn cached_engine_accepts_render_only_resource_limits() {
     let engine = BindingEngine::new(
@@ -1082,7 +1082,7 @@ fn engine_can_render_concurrently() {
         handles.push(std::thread::spawn(move || {
             for _ in 0..8 {
                 let svg = engine.render_svg(b"flowchart TD\nA[Hello] --> B[World]");
-                if cfg!(feature = "svg") {
+                if cfg!(feature = "svg-slim") {
                     let svg = String::from_utf8(svg.unwrap()).unwrap();
                     assert!(svg.contains("<svg"));
                 } else {
@@ -1096,4 +1096,319 @@ fn engine_can_render_concurrently() {
     for handle in handles {
         handle.join().unwrap();
     }
+}
+
+#[cfg(all(feature = "diagram-flowchart", feature = "layout-dagre"))]
+#[test]
+fn svg_profile_v4_defaults_to_parity() {
+    let source = b"flowchart LR\nA[Start] --> B[End]";
+    let options = br#"{"version":4,"site_config":{"layout":"dagre"},"svg":{"diagram_id":"probe"}}"#;
+    let explicit = br#"{"version":4,"site_config":{"layout":"dagre"},"svg":{"diagram_id":"probe","profile":"parity"}}"#;
+    let parity = crate::render_svg(source, options).unwrap();
+    assert_eq!(crate::render_svg(source, explicit).unwrap(), parity);
+    assert_eq!(crate::BINDING_OPTIONS_SCHEMA_VERSION, 4);
+    assert_eq!(
+        BindingEngine::new(options)
+            .unwrap()
+            .render_svg(source)
+            .unwrap(),
+        parity
+    );
+    assert!(
+        std::str::from_utf8(&parity)
+            .unwrap()
+            .contains("data-points")
+    );
+}
+
+#[cfg(feature = "svg-slim")]
+#[test]
+fn invalid_svg_profile_is_an_options_error() {
+    for options in [
+        br#"{"svg":{"profile":"bogus"}}"#.as_slice(),
+        br#"{"svg":{"porfile":"compact"}}"#,
+    ] {
+        let error = crate::render_svg(b"flowchart TD\nA", options).unwrap_err();
+        assert_eq!(error.status(), crate::BindingStatus::OptionsJsonError);
+    }
+}
+
+#[cfg(all(
+    feature = "native-compact",
+    feature = "layout-dagre",
+    feature = "diagram-flowchart",
+    feature = "diagram-sequence"
+))]
+#[test]
+fn compact_svg_uses_native_primitives_for_flowchart_and_sequence() {
+    use crate::BindingOperationRequest;
+
+    let engine = BindingEngine::new(b"").unwrap();
+    let compact = br#"{"version":4,"svg":{"profile":"compact"}}"#;
+    for source in [
+        b"---\nconfig:\n  layout: dagre\n  look: classic\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n    curve: linear\n---\nflowchart LR\nA[Start] -->|Notify| B[End]".as_slice(),
+        b"---\nconfig:\n  look: classic\n  theme: default\n---\nsequenceDiagram\nAlice->>Bob: Notify\nBob-->>Alice: Received",
+    ] {
+        let parity = engine.render_svg(source).unwrap();
+        let options = BindingOperationRequest::new("svg", source).with_options_json(compact);
+        let result = engine.execute(options.clone()).unwrap();
+        let svg = std::str::from_utf8(result.data()).unwrap();
+        assert!(svg.len() * 4 < parity.len() * 3, "compact {} bytes, parity {} bytes", svg.len(), parity.len());
+        let xml = roxmltree::Document::parse(svg).unwrap();
+        assert!(xml.root_element().has_tag_name("svg"));
+        assert!(svg.contains("Notify"));
+        assert!(xml.descendants().all(|node| !node.has_tag_name("foreignObject") && node.attribute("data-points").is_none()));
+        assert_eq!(engine.execute_data(options).unwrap(), result.data());
+        assert_eq!(crate::render_svg(source, compact).unwrap(), result.data());
+        let prepared = engine.prepare_source(source, OperationControl::new()).unwrap();
+        assert_eq!(prepared.render_svg(compact, OperationControl::new(), &BindingEngineServices::new()).unwrap(), result.data());
+    }
+}
+
+#[cfg(all(
+    feature = "native-compact",
+    feature = "layout-dagre",
+    feature = "diagram-flowchart",
+    feature = "diagram-gantt"
+))]
+#[test]
+fn compact_svg_rejects_unsupported_families_and_constructs() {
+    use crate::{BindingOperationRequest, BindingStatus, DirectSvgRequest, SvgOutputProfileOption};
+
+    let engine = BindingEngine::new(b"").unwrap();
+    let compact = br#"{"svg":{"profile":"compact"}}"#;
+    for source in [
+        b"gantt\ndateFormat YYYY-MM-DD\nsection Work\nFirst :a, 2026-01-01, 1d".as_slice(),
+        b"---\nconfig:\n  layout: dagre\n  look: handDrawn\n---\nflowchart LR\nA --> B",
+        b"---\nconfig:\n  layout: dagre\n  htmlLabels: true\n  flowchart:\n    htmlLabels: true\n---\nflowchart LR\nA[Start] --> B[End]",
+    ] {
+        assert!(engine.render_svg(source).is_ok());
+        let error = engine.execute_data(BindingOperationRequest::new("svg", source).with_options_json(compact)).unwrap_err();
+        assert_eq!(error.status(), BindingStatus::UnsupportedOperation, "{error:?}");
+        let details = error.diagnostic_details().unwrap();
+        assert_eq!(details.code, "merman.render.unsupported_svg_output_profile");
+        assert_eq!(details.field.as_deref(), Some("svg.profile"));
+        assert!(error.message().contains("native-compact"));
+        assert_eq!(crate::render_svg(source, compact).unwrap_err(), error);
+        assert_eq!(engine.render_svg_direct_typed(source, DirectSvgRequest {
+            output_profile: Some(SvgOutputProfileOption::Compact), ..Default::default()
+        }, OperationControl::new()).unwrap_err(), error);
+    }
+}
+
+#[cfg(all(feature = "svg-slim", not(feature = "native-compact")))]
+#[test]
+fn compact_svg_requires_the_compiled_capability() {
+    use crate::{
+        BindingErrorKind, BindingOperationRequest, BindingStatus, DirectSvgRequest,
+        SvgOutputProfileOption,
+    };
+
+    let engine = BindingEngine::new(b"").unwrap();
+    let source = b"flowchart TD\nA --> B";
+    let options = br#"{"version":4,"svg":{"profile":"compact"}}"#;
+    let error = crate::render_svg(source, options).unwrap_err();
+    assert_eq!(error.status(), BindingStatus::UnsupportedOperation);
+    assert_eq!(error.kind(), BindingErrorKind::MissingCapability);
+    assert_eq!(error.capability_id(), Some("native-compact"));
+    assert_eq!(
+        engine
+            .execute_data(BindingOperationRequest::new("svg", source).with_options_json(options))
+            .unwrap_err(),
+        error
+    );
+    assert_eq!(BindingEngine::new(options).err().unwrap(), error);
+    assert_eq!(
+        engine
+            .render_svg_direct_typed(
+                source,
+                DirectSvgRequest {
+                    output_profile: Some(SvgOutputProfileOption::Compact),
+                    ..Default::default()
+                },
+                OperationControl::new()
+            )
+            .unwrap_err(),
+        error
+    );
+    assert!(engine.render.get().is_none());
+}
+
+#[cfg(all(
+    feature = "native-compact",
+    feature = "layout-dagre",
+    feature = "layout-shoal",
+    feature = "diagram-flowchart"
+))]
+#[test]
+fn direct_svg_with_shoal_matches_json_and_reuses_warmed_renderers() {
+    use crate::{
+        BindingOperationRequest, DirectSvgRequest, LayoutBackendOption, SvgOutputProfileOption,
+    };
+
+    let base = br#"{"site_config":{"layout":"dagre","look":"classic","htmlLabels":false,"flowchart":{"htmlLabels":false,"curve":"linear"}},"svg":{"diagram_id":"base"}}"#;
+    let source =
+        b"flowchart LR\nA[Start] --> B[Branch] & C[Review] & D[Submit]\nB & C & D --> E[End]";
+    let expected = crate::render_svg(source, br#"{"site_config":{"layout":"shoal","look":"classic","htmlLabels":false,"flowchart":{"htmlLabels":false,"curve":"linear"}},"svg":{"diagram_id":"probe","profile":"compact"}}"#).unwrap();
+    let before = full_engine_materializations();
+    let engine = BindingEngine::new(base).unwrap();
+    assert_eq!(full_engine_materializations(), before);
+    engine.warmup().unwrap();
+    let warmed = full_engine_materializations();
+    assert!(warmed.1 > before.1);
+    engine.warmup().unwrap();
+    let typed = DirectSvgRequest {
+        diagram_id: Some("probe"),
+        timeout_ms: Some(u64::from(u32::MAX)),
+        layout: Some(LayoutBackendOption::Shoal),
+        output_profile: Some(SvgOutputProfileOption::Compact),
+    };
+    let json = br#"{"version":4,"svg":{"diagram_id":"probe","profile":"compact"},"layout":{"backend":"shoal"}}"#;
+    for _ in 0..3 {
+        let output = engine
+            .render_svg_direct_typed(source, typed, OperationControl::new())
+            .unwrap();
+        assert_eq!(output.as_bytes(), expected);
+        assert_eq!(
+            engine
+                .execute_data(BindingOperationRequest::new("svg", source).with_options_json(json))
+                .unwrap(),
+            expected
+        );
+        let dagre = engine
+            .render_svg_direct_typed(
+                source,
+                DirectSvgRequest {
+                    layout: Some(LayoutBackendOption::Dagre),
+                    ..typed
+                },
+                OperationControl::new(),
+            )
+            .unwrap();
+        assert_ne!(dagre, output);
+        assert!(output.contains("id=\"probe\""));
+        assert!(!output.contains("data-points"));
+        let default = engine.render_svg(source).unwrap();
+        assert!(
+            std::str::from_utf8(&default)
+                .unwrap()
+                .contains("id=\"base\"")
+        );
+        assert_ne!(default, expected);
+    }
+    assert_eq!(full_engine_materializations(), warmed);
+}
+
+#[cfg(all(feature = "layout-dagre", feature = "diagram-flowchart"))]
+#[test]
+fn direct_svg_preserves_shared_resource_admission_and_deadlines() {
+    use crate::{BindingOperationRequest, BindingStatus, DirectSvgRequest, LayoutBackendOption};
+
+    let engine = BindingEngine::new(
+        br#"{"site_config":{"layout":"dagre"},"resources":{"limits":{"max_svg_bytes":64}}}"#,
+    )
+    .unwrap();
+    let source = b"flowchart TD\nA --> B";
+    let render = |diagram_id: &str| {
+        engine.render_svg_direct_typed(
+            source,
+            DirectSvgRequest {
+                diagram_id: Some(diagram_id),
+                layout: Some(LayoutBackendOption::Dagre),
+                ..Default::default()
+            },
+            OperationControl::new(),
+        )
+    };
+    for id in [
+        "probe".to_string(),
+        "\0".repeat(crate::BINDING_OPTIONS_JSON_MAX_BYTES / 6),
+    ] {
+        let json = serde_json::to_vec(
+            &serde_json::json!({"layout":{"backend":"dagre"},"svg":{"diagram_id":id}}),
+        )
+        .unwrap();
+        let expected = engine
+            .execute_data(BindingOperationRequest::new("svg", source).with_options_json(&json))
+            .unwrap_err();
+        assert_eq!(expected.status(), BindingStatus::ResourceLimitExceeded);
+        assert_eq!(render(&id).unwrap_err(), expected);
+    }
+    let error = engine
+        .render_svg_direct_typed(
+            source,
+            DirectSvgRequest {
+                timeout_ms: Some(0),
+                ..Default::default()
+            },
+            OperationControl::new(),
+        )
+        .unwrap_err();
+    let control = OperationControl::new().with_deadline(std::time::Duration::ZERO);
+    let expected = engine
+        .execute_data(BindingOperationRequest::new("svg", source).with_control(control))
+        .unwrap_err();
+    assert_eq!(error, expected);
+    assert_eq!(error.status(), BindingStatus::Cancelled);
+    let error = engine
+        .render_svg_direct_typed(
+            source,
+            DirectSvgRequest {
+                timeout_ms: Some(u64::from(u32::MAX) + 1),
+                ..Default::default()
+            },
+            OperationControl::new(),
+        )
+        .unwrap_err();
+    assert_eq!(error.status(), BindingStatus::OptionsJsonError);
+    assert!(error.message().contains("timeout_ms"));
+}
+
+#[cfg(all(feature = "svg-slim", not(feature = "layout-shoal")))]
+#[test]
+fn direct_svg_and_json_agree_on_unavailable_layout_backends() {
+    use crate::{BindingOperationRequest, DirectSvgRequest, LayoutBackendOption};
+
+    let engine = BindingEngine::new(b"").unwrap();
+    let source = b"flowchart TD\nA --> B";
+    let expected = engine
+        .execute_data(
+            BindingOperationRequest::new("svg", source)
+                .with_options_json(br#"{"layout":{"backend":"shoal"}}"#),
+        )
+        .unwrap_err();
+    assert_eq!(expected.capability_id(), Some("layout-shoal"));
+    let request = DirectSvgRequest {
+        layout: Some(LayoutBackendOption::Shoal),
+        ..Default::default()
+    };
+    assert_eq!(
+        engine
+            .render_svg_direct_typed(source, request, OperationControl::new())
+            .unwrap_err(),
+        expected
+    );
+    assert!(engine.render.get().is_none());
+}
+
+#[cfg(all(feature = "svg-slim", feature = "diagram-sequence"))]
+#[test]
+fn session_render_defaults_materialize_the_renderer_only_once() {
+    let engine = BindingEngine::new(b"").unwrap();
+    let counter = &crate::render::RENDER_ENGINE_MATERIALIZATIONS;
+    engine.warmup().unwrap();
+    let warmed = counter.with(std::cell::Cell::get);
+    assert!(warmed > 0);
+    engine.warmup().unwrap();
+    let source = b"sequenceDiagram\nAlice->>Bob: Hello";
+    for operation in ["svg", "layout-json", "svg"] {
+        let request = crate::BindingOperationRequest::new(operation, source);
+        engine.execute_session_render_data(request).unwrap();
+    }
+    engine
+        .execute_session_render_result(
+            crate::BindingOperationRequest::new("svg", source).with_options_json(b"{}"),
+        )
+        .unwrap();
+    assert_eq!(counter.with(std::cell::Cell::get), warmed);
 }

@@ -299,14 +299,17 @@ default = []
 analysis = ["merman-bindings-core/analysis"]
 ascii = ["merman-bindings-core/ascii"]
 compat-json = ["merman-bindings-core/compat-json", "merman-core/compat-json"]
-svg = ["compat-json", "merman-bindings-core/svg", "merman-core/presentation"]
-draw-list = ["svg", "merman-bindings-core/draw-list"]
+svg = ["svg-slim", "compat-json", "merman-bindings-core/svg"]
+svg-slim = ["merman-bindings-core/svg-slim", "merman-core/presentation"]
+native-compact = ["svg-slim", "merman-bindings-core/native-compact"]
+draw-list = ["svg", "native-compact", "merman-bindings-core/draw-list"]
 layout-cytoscape = ["svg", "merman-bindings-core/layout-cytoscape"]
 layout-dagre = ["svg", "merman-bindings-core/layout-dagre"]
 layout-elk = ["svg", "merman-bindings-core/layout-elk"]
 layout-grid = ["svg", "merman-bindings-core/layout-grid"]
 layout-layered = ["svg", "merman-bindings-core/layout-layered"]
 layout-shoal = ["svg", "merman-bindings-core/layout-shoal"]
+layout-shoal-flat = ["svg-slim", "merman-bindings-core/layout-shoal-flat"]
 editor = [
     "analysis",
     "dep:merman-analysis",
@@ -319,7 +322,7 @@ math = ["svg", "merman-bindings-core/math"]
 console_error_panic_hook.workspace = true
 js-sys.workspace = true
 merman-analysis = { workspace = true, optional = true }
-merman-bindings-core.workspace = true
+merman-bindings-core = { workspace = true, features = ["operation-deadlines"] }
 merman-core = { workspace = true, features = ["operation-deadlines"] }
 merman-editor-core = { workspace = true, optional = true }
 serde.workspace = true

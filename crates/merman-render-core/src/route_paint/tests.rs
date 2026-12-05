@@ -1407,6 +1407,201 @@ fn crossbar_preflight_checks_the_sweep_after_marker_trimming() {
     ));
 }
 
+#[cfg(all(feature = "layout-shoal", feature = "resources"))]
+#[test]
+fn fan_500_certificates_skip_all_tree_walks_and_keep_guarded_geometry() {
+    use merman_layout_shoal as shoal;
+
+    for fan_in in [false, true] {
+        let marker = Marker {
+            trim: 4.0,
+            depth: 12.619_429_464_123_963,
+            width: 14.0,
+        };
+        let mut graph = shoal::Graph::default();
+        graph.nodes = (0..500)
+            .map(|id| {
+                let mut node = shoal::NodeSpec::new(
+                    shoal::Size {
+                        width: 56.0,
+                        height: 37.0,
+                    },
+                    id,
+                );
+                node.port_span = Some(0.0);
+                node
+            })
+            .collect();
+        graph.edges = (1..500)
+            .map(|id| {
+                let ends = if fan_in { [id, 0] } else { [0, id] }.map(shoal::NodeId);
+                let mut edge = shoal::EdgeSpec::new(ends[0].into(), ends[1].into());
+                edge.end_marker = shoal::MarkerMetrics {
+                    length: marker.trim + marker.depth,
+                    width: marker.width,
+                };
+                edge.set_marker_runways([0.0, marker.trim + marker.depth]);
+                edge
+            })
+            .collect();
+        let mut options = shoal::Options::default();
+        options.spacing.node = 140.0;
+        options.spacing.rank = 75.0;
+        let layout = shoal::layout(&graph, &options).unwrap();
+        let ends = |index: usize| {
+            if fan_in {
+                (Endpoint::Node(index as u32 + 1), Endpoint::Node(0))
+            } else {
+                (Endpoint::Node(0), Endpoint::Node(index as u32 + 1))
+            }
+        };
+        let mut obstacles: Vec<_> = layout
+            .nodes
+            .iter()
+            .enumerate()
+            .map(|(id, rect)| {
+                (
+                    Rect::new(rect.x, rect.y, rect.x + rect.width, rect.y + rect.height),
+                    ObstacleOwner::Node(id as u32),
+                )
+            })
+            .collect();
+        obstacles.extend(
+            layout
+                .edges
+                .iter()
+                .enumerate()
+                .filter_map(|(index, route)| {
+                    marker_obstacle(
+                        index,
+                        ends(index).1,
+                        *route.points.last().unwrap(),
+                        route.ports.1,
+                        marker,
+                    )
+                }),
+        );
+        ClearanceStats::take();
+        let tree = Clearance::new(obstacles).unwrap();
+        let mut scratch = RoutePaintScratch::default();
+        let mut certified_direct = 0;
+        let mut certified_crossbar = 0;
+        let mut bvh_queries = 0;
+        for (index, route) in layout.edges.iter().enumerate() {
+            assert!(
+                route.corridor_clearance > 1.0,
+                "{fan_in}, {index}: {route:?}"
+            );
+            let markers = (Marker::default(), marker);
+            let probe = may_use_rounded_crossbar(&route.points, route.ports, markers, &mut scratch);
+            let mode = if probe {
+                assert!(
+                    UNMETERED
+                        .centered_crossbar_is_certified(&route.points, route.ports, &scratch, 1e-6)
+                        .unwrap()
+                );
+                RoutePaintMode::CertifiedCenteredCrossbar
+            } else {
+                RoutePaintMode::CertifiedSweep
+            };
+            let bare = RoutePaintRequest {
+                points: &route.points,
+                sides: route.ports,
+                style: RouteStyle::Curved,
+                markers,
+                curve_terminals: CurveTerminals::Smooth,
+                stitches: &[],
+                clearance: None,
+            };
+            let guard = tree
+                .for_edge(index, ends(index), Vec2::ZERO, 1.0)
+                .with_terminal_contacts((route.points[0], *route.points.last().unwrap()));
+            let reference = RoutePaintRequest {
+                clearance: Some(guard),
+                ..bare
+            };
+            let baseline = reference
+                .paint_svg(&mut scratch, Strict, UNMETERED)
+                .unwrap();
+            let stats = ClearanceStats::take();
+            assert_eq!(stats.bvh_builds, usize::from(index == 0));
+            bvh_queries += stats.bvh_queries;
+            let fast = bare.paint_svg(&mut scratch, mode, UNMETERED).unwrap();
+            let stats = ClearanceStats::take();
+            assert_eq!((stats.bvh_builds, stats.bvh_queries), (0, 0));
+            certified_direct += stats.certified_direct;
+            certified_crossbar += stats.certified_crossbar;
+            assert_eq!(fast.d, baseline.d, "{fan_in}, {index}");
+            assert!(
+                segments(&fast).into_iter().all(|segment| match segment {
+                    PathSeg::Line(line) => !guard.blocks_line(line.p0, line.p1).unwrap(),
+                    PathSeg::Cubic(curve) => !guard.blocks_cubic(curve).unwrap(),
+                    PathSeg::Quad(_) => false,
+                }),
+                "{fan_in}, {index}: {}",
+                fast.d
+            );
+            ClearanceStats::take();
+        }
+        assert_eq!(certified_direct + certified_crossbar, 499);
+        assert!(certified_crossbar > 0);
+        assert!(bvh_queries >= 499);
+    }
+}
+
+#[cfg(feature = "layout-shoal")]
+#[test]
+fn an_obstacle_touching_only_a_crossbar_corner_keeps_the_guarded_candidate_order() {
+    let points = [v(0.0, 0.0), v(200.0, 80.0)];
+    let plain = RoutePaintRequest {
+        points: &points,
+        sides: (Side::Bottom, Side::Top),
+        style: RouteStyle::Curved,
+        markers: (Marker::default(), Marker::default()),
+        curve_terminals: CurveTerminals::Smooth,
+        stitches: &[],
+        clearance: None,
+    };
+    let mut scratch = RoutePaintScratch::default();
+    let fast = plain
+        .paint_svg(
+            &mut scratch,
+            RoutePaintMode::CertifiedCenteredCrossbar,
+            UNMETERED,
+        )
+        .unwrap();
+    let wall = Rect::new(6.0, 32.0, 9.0, 34.0);
+    assert!(samples_inside(&fast, wall));
+    assert!(!samples_inside(
+        &plain.paint_svg(&mut scratch, Strict, UNMETERED).unwrap(),
+        wall
+    ));
+    for owner in [
+        ObstacleOwner::EdgeLabel(1),
+        ObstacleOwner::Node(2),
+        ObstacleOwner::Marker(
+            1,
+            TerminalContact::new(Endpoint::Node(0), v(0.5, 0.0)).on_side(Side::Bottom),
+        ),
+    ] {
+        ClearanceStats::take();
+        let tree = Clearance::new(vec![(wall, owner)]).unwrap();
+        let guard = tree
+            .for_edge(0, (Endpoint::Node(0), Endpoint::Node(1)), Vec2::ZERO, 3.0)
+            .with_terminal_contacts((points[0], points[1]));
+        let guarded = RoutePaintRequest {
+            clearance: Some(guard),
+            ..plain
+        };
+        let actual = guarded.paint_svg(&mut scratch, Solved, UNMETERED).unwrap();
+        let stats = ClearanceStats::take();
+        assert_eq!(stats.bvh_builds, 1);
+        assert!(stats.bvh_queries > 0);
+        assert_ne!(actual.d, fast.d);
+        assert!(!samples_inside(&actual, wall.inflate(3.0, 3.0)));
+    }
+}
+
 #[test]
 fn crossbar_preflight_matches_painted_geometry_at_the_eligibility_limits() {
     let clearance = Clearance::default();

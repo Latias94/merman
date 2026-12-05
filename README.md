@@ -46,7 +46,8 @@ let svg = Renderer::new().render_svg("flowchart LR\nSource --> Merman --> SVG")?
 print!("{}", svg.svg());
 ```
 
-Choose formats and pipelines in the [Rust embedding guide] and [CLI guide].
+Choose formats and pipelines in the [Rust embedding guide] and [CLI guide], or pick a default,
+compact, or direct-export recipe in [Choosing modes and best practices].
 
 ### CLI
 
@@ -105,8 +106,10 @@ and SVG structure. Browse the [alignment dashboard] for diagram-family coverage 
 evidence, from Flowchart and Sequence to Class, ER, State, Gantt, Mindmap, and charts.
 
 Text measurement, host fonts, HTML labels, and hand-drawn paths can differ from browser output.
-The [SVG output guide] explains the output pipelines and viewer requirements. Read the
-[renderer benchmark results] for measured workloads and the [benchmark guide] for methodology.
+The [SVG output guide] explains the output pipelines and viewer requirements, and
+[Choosing modes and best practices] summarizes when to stay on default Mermaid v12 parity vs.
+opting into Shoal + compact SVG or direct native export. Read the [renderer benchmark results]
+for measured workloads and the [benchmark guide] for methodology.
 
 ## Documentation and contributing
 
@@ -143,6 +146,7 @@ project or its maintainers.
 [Shoal layout]: https://github.com/Latias94/merman/blob/main/docs/rendering/SHOAL_LAYOUT.md
 [benchmark guide]: https://github.com/Latias94/merman/blob/main/docs/performance/BENCHMARKING.md
 [renderer benchmark results]: https://github.com/Latias94/merman/blob/main/docs/performance/reports/README.md
+[Choosing modes and best practices]: https://github.com/Latias94/merman/blob/main/docs/integrations/CHOOSING_MODES.md
 [documentation index]: https://github.com/Latias94/merman/blob/main/docs/README.md
 [resource policy]: https://github.com/Latias94/merman/blob/main/docs/integrations/RESOURCE_POLICY.md
 [rendering security]: https://github.com/Latias94/merman/blob/main/docs/security/RENDERING_SECURITY.md

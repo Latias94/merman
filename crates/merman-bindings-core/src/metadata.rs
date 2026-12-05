@@ -17,7 +17,7 @@ static SUPPORTED_DIAGRAMS_JSON: OnceLock<Vec<u8>> = OnceLock::new();
 static ASCII_SUPPORTED_DIAGRAMS_JSON: OnceLock<Vec<u8>> = OnceLock::new();
 static ASCII_CAPABILITIES_JSON: OnceLock<Vec<u8>> = OnceLock::new();
 static SUPPORTED_THEMES_JSON: OnceLock<Vec<u8>> = OnceLock::new();
-#[cfg(any(feature = "svg", feature = "ascii"))]
+#[cfg(any(feature = "svg-slim", feature = "ascii"))]
 static NATIVE_THEME_CATALOG_JSON: OnceLock<Result<Vec<u8>, BindingError>> = OnceLock::new();
 static DIAGRAM_FAMILY_CAPABILITIES_JSON: OnceLock<Vec<u8>> = OnceLock::new();
 #[cfg(feature = "analysis")]
@@ -257,6 +257,13 @@ pub struct RuleCatalogEntry {
 }
 
 impl ValidatedArtifactContract {
+    #[cfg(feature = "svg-slim")]
+    pub(crate) fn supports_native_compact_svg(&self) -> bool {
+        cfg!(feature = "native-compact")
+            && self.exposes_operation(crate::OperationKey::Svg)
+            && self.exposes_option_group(crate::BindingOptionGroupKey::Svg)
+    }
+
     /// Produces the exact open-string capability DTO advertised by this transport.
     #[must_use]
     pub fn runtime_capabilities(&self) -> RuntimeCapabilities {
@@ -264,12 +271,12 @@ impl ValidatedArtifactContract {
             self.text_measurement_provider_keys(),
             crate::TextMeasurementProviderKey::id,
         );
-        #[cfg(feature = "svg")]
+        #[cfg(feature = "svg-slim")]
         let text_measurement = (!provider_ids.is_empty()).then_some(TextMeasurementCapabilities {
             protocol_version: merman::svg::TEXT_MEASUREMENT_PROTOCOL_VERSION,
             provider_ids,
         });
-        #[cfg(not(feature = "svg"))]
+        #[cfg(not(feature = "svg-slim"))]
         let text_measurement = {
             debug_assert!(provider_ids.is_empty());
             None
@@ -468,7 +475,7 @@ pub fn runtime_constructor_resource_limits(
     match service.spec().resource_catalog() {
         None => Vec::new(),
         Some(crate::service_contract::ConstructorServiceResourceCatalog::IconRegistry) => {
-            #[cfg(feature = "svg")]
+            #[cfg(feature = "svg-slim")]
             {
                 let mut limits = merman::svg::icon_registry_resource_limit_descriptors()
                     .iter()
@@ -483,7 +490,7 @@ pub fn runtime_constructor_resource_limits(
                 limits.sort_unstable_by_key(|limit| limit.id);
                 limits
             }
-            #[cfg(not(feature = "svg"))]
+            #[cfg(not(feature = "svg-slim"))]
             unreachable!("validated no-SVG artifacts cannot expose the icon registry service")
         }
     }
@@ -743,7 +750,7 @@ pub fn theme_catalog_json() -> Result<Vec<u8>, BindingError> {
 fn theme_catalog_json_for(
     artifact_contract: &ValidatedArtifactContract,
 ) -> Result<Vec<u8>, BindingError> {
-    #[cfg(any(feature = "svg", feature = "ascii"))]
+    #[cfg(any(feature = "svg-slim", feature = "ascii"))]
     if artifact_contract.exposes_option_group(crate::BindingOptionGroupKey::Theme) {
         return NATIVE_THEME_CATALOG_JSON
             .get_or_init(|| {
@@ -754,7 +761,7 @@ fn theme_catalog_json_for(
             })
             .clone();
     }
-    #[cfg(not(any(feature = "svg", feature = "ascii")))]
+    #[cfg(not(any(feature = "svg-slim", feature = "ascii")))]
     let _ = artifact_contract;
 
     serde_json::to_vec(&serde_json::json!({
@@ -948,7 +955,10 @@ mod tests {
     fn runtime_capabilities_follow_callable_feature_surface() {
         let capabilities = full_native_contract().runtime_capabilities();
 
-        assert_eq!(capabilities.has_capability("svg"), cfg!(feature = "svg"));
+        assert_eq!(
+            capabilities.has_capability("svg"),
+            cfg!(feature = "svg-slim")
+        );
         assert_eq!(
             capabilities.has_capability("native-fonts"),
             cfg!(feature = "native-fonts")
@@ -985,7 +995,7 @@ mod tests {
         );
         assert_eq!(capabilities.has_capability("math"), expected_math);
         assert!(!capabilities.has_capability("editor"));
-        assert_eq!(capabilities.has_output("svg"), cfg!(feature = "svg"));
+        assert_eq!(capabilities.has_output("svg"), cfg!(feature = "svg-slim"));
         assert_eq!(capabilities.has_output("png"), cfg!(feature = "png"));
         assert_eq!(capabilities.has_output("jpeg"), cfg!(feature = "jpeg"));
         assert_eq!(capabilities.has_output("pdf"), cfg!(feature = "pdf"));
@@ -1005,7 +1015,7 @@ mod tests {
         assert!(capabilities.has_operation("semantic-json"));
         assert_eq!(
             capabilities.has_operation("layout-json"),
-            cfg!(feature = "svg")
+            cfg!(feature = "svg-slim")
         );
         assert_eq!(
             capabilities.has_operation("validation-json"),
@@ -1025,7 +1035,7 @@ mod tests {
         assert_eq!(capabilities.operation_ids, compiled_operation_ids);
         assert!(!capabilities.has_capability("semantic"));
 
-        #[cfg(feature = "svg")]
+        #[cfg(feature = "svg-slim")]
         {
             let text_measurement = capabilities
                 .text_measurement
@@ -1044,7 +1054,7 @@ mod tests {
                 ]
             );
         }
-        #[cfg(not(feature = "svg"))]
+        #[cfg(not(feature = "svg-slim"))]
         assert!(capabilities.text_measurement.is_none());
     }
 
@@ -1257,7 +1267,7 @@ mod tests {
             .limits
             .iter()
             .find(|limit| limit.id == "max_layout_work_units");
-        #[cfg(feature = "svg")]
+        #[cfg(feature = "svg-slim")]
         {
             let expected_operation_ids = [
                 "draw-list-json",
@@ -1277,9 +1287,9 @@ mod tests {
                 expected_operation_ids
             );
         }
-        #[cfg(not(feature = "svg"))]
+        #[cfg(not(feature = "svg-slim"))]
         assert!(layout.is_none());
-        #[cfg(feature = "svg")]
+        #[cfg(feature = "svg-slim")]
         {
             assert_eq!(
                 interactive.limits["max_layout_work_units"],
@@ -1326,7 +1336,7 @@ mod tests {
         assert_eq!(json, serde_json::to_value(catalog).unwrap());
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     #[test]
     fn svg_catalog_projects_fixed_icon_registry_resources_without_cli_acquisition_ids() {
         const CLI_ICON_ACQUISITION_AND_NETWORK_RESOURCE_IDS: &[&str] = &[
@@ -1473,7 +1483,7 @@ mod tests {
         );
     }
 
-    #[cfg(all(feature = "svg", feature = "analysis"))]
+    #[cfg(all(feature = "svg-slim", feature = "analysis"))]
     #[test]
     fn transport_owned_projection_hides_svg_resources_but_keeps_semantic_limits() {
         const ANALYSIS_OPERATIONS: &[OperationKey] = &[
@@ -1640,7 +1650,7 @@ mod tests {
             })
         );
 
-        #[cfg(any(feature = "svg", feature = "ascii"))]
+        #[cfg(any(feature = "svg-slim", feature = "ascii"))]
         {
             let catalog: Value = serde_json::from_slice(&theme_catalog_json().unwrap()).unwrap();
             assert_eq!(

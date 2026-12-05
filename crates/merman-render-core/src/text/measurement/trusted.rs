@@ -396,7 +396,18 @@ impl BuiltinSvgComputedLength {
         #[cfg(feature = "benchmark-stages")]
         let _stage =
             merman_model::benchmark_stages::enter(merman_model::benchmark_stages::Stage::Measure);
-        let width = self.line.width_px();
+        Self::normalized_width(self.line.width_px())
+    }
+
+    /// Measures complete text without copying it into the streaming grapheme buffer.
+    pub(in crate::text) fn complete_width_px(&self, text: &str) -> f64 {
+        #[cfg(feature = "benchmark-stages")]
+        let _stage =
+            merman_model::benchmark_stages::enter(merman_model::benchmark_stages::Stage::Measure);
+        Self::normalized_width(self.line.model.width(text) * self.line.font_size)
+    }
+
+    fn normalized_width(width: f64) -> f64 {
         if width.is_finite() && width >= 0.0 {
             width
         } else {

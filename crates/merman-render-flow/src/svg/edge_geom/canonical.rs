@@ -13,7 +13,6 @@ use merman_render_core::{
     theme_svg::edge_label_background::backplate_footprint,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::borrow::Cow;
 
 fn group_contour(
     ctx: &FlowchartRenderCtx<'_>,
@@ -31,74 +30,140 @@ fn group_contour(
     ))
 }
 
-fn terminal_contacts(
-    ctx: &FlowchartRenderCtx<'_>,
-    axis: &AxisRoutes,
+fn terminal_ports(
     route: &RouteTopology,
-    points: &[merman_render_core::LayoutPoint],
-) -> Option<[(RoutePoint, Side); 2]> {
-    let [first, .., last] = points else {
-        return None;
-    };
+    edge: FlowchartLayoutEdgeRef<'_>,
+) -> Option<[RoutePoint; 2]> {
+    #[cfg(feature = "layout-shoal")]
+    if let Some([start, .., end]) = edge.route_points() {
+        return Some([*start, *end]);
+    }
+    let mut points = edge.points();
+    let [start, end] = [points.next()?, points.next_back()?];
     let (&(start_axis, start_kind), &(end_axis, end_kind)) =
         route.knots.first().zip(route.knots.last())?;
-    let mut contacts = [
+    Some([
         RoutePoint {
-            x: first.x,
-            y: first.y,
+            x: start.x,
+            y: start.y,
             axis: start_axis,
             kind: start_kind,
         },
         RoutePoint {
-            x: last.x,
-            y: last.y,
+            x: end.x,
+            y: end.y,
             axis: end_axis,
             kind: end_kind,
         },
-    ];
-    let terminal = |endpoint, side, port, next: &merman_render_core::LayoutPoint| {
+    ])
+}
+
+fn terminal_contacts(
+    ctx: &FlowchartRenderCtx<'_>,
+    axis: &AxisRoutes,
+    route: &RouteTopology,
+    edge: FlowchartLayoutEdgeRef<'_>,
+    ports: [RoutePoint; 2],
+) -> Option<[(RoutePoint, Side); 2]> {
+    let terminal = |endpoint, side, port, start| {
         Some(match endpoint {
             Endpoint::Node(id) => {
                 let node = ctx.layout.nodes.get(id as usize)?;
-                (
-                    Cow::Borrowed(axis.nodes.get(id as usize)?),
-                    merman_render_core::LayoutPoint {
-                        x: node.x,
-                        y: node.y,
-                    },
-                    side,
-                )
+                let profile = axis.nodes.get(id as usize)?;
+                let center = merman_render_core::LayoutPoint {
+                    x: node.x,
+                    y: node.y,
+                };
+                (profile.contact(&center, side, port), side)
             }
             Endpoint::Group(id) => {
                 let (profile, center) = group_contour(ctx, id)?;
+                let next = if start {
+                    edge.points().nth(1)?
+                } else {
+                    edge.points().nth_back(1)?
+                };
                 let neighbor = RoutePoint {
                     x: next.x,
                     y: next.y,
                     ..port
                 };
                 (
-                    Cow::Owned(profile),
-                    center,
+                    profile.contact(&center, side, port),
                     route_paint::group_lead_side(side, port, neighbor),
                 )
             }
         })
     };
-    let (source, source_center, source_lead) =
-        terminal(route.endpoints.0, route.ports.0, contacts[0], &points[1])?;
-    let (target, target_center, target_lead) = terminal(
-        route.endpoints.1,
-        route.ports.1,
-        contacts[1],
-        &points[points.len() - 2],
-    )?;
-    // Resolve in layout space so a marker and its owner share the same contour coordinates.
-    contour::inset_endpoints(
-        &mut contacts,
-        (&source, &source_center, route.ports.0),
-        (&target, &target_center, route.ports.1),
-    );
-    Some([(contacts[0], source_lead), (contacts[1], target_lead)])
+    Some([
+        terminal(route.endpoints.0, route.ports.0, ports[0], true)?,
+        terminal(route.endpoints.1, route.ports.1, ports[1], false)?,
+    ])
+}
+
+fn unchanged_box_contact(
+    ctx: &FlowchartRenderCtx<'_>,
+    axis: &AxisRoutes,
+    endpoint: Endpoint,
+    side: Side,
+    solved: RoutePoint,
+    contact: RoutePoint,
+) -> bool {
+    if (solved.x, solved.y) == (contact.x, contact.y) {
+        return true;
+    }
+    let Endpoint::Node(index) = endpoint else {
+        return false;
+    };
+    let Some((node, profile)) = ctx
+        .layout
+        .nodes
+        .get(index as usize)
+        .zip(axis.nodes.get(index as usize))
+    else {
+        return false;
+    };
+    let &contour::Outline::Box {
+        cx: 0.0,
+        cy: 0.0,
+        hw,
+        hh,
+        rx,
+        ry,
+    } = profile.outline()
+    else {
+        return false;
+    };
+    if hw != node.width / 2.0 || hh != node.height / 2.0 {
+        return false;
+    }
+    let (before, after, center, depth, lateral, half, corner) = match side {
+        Side::Top | Side::Bottom => (
+            solved.y,
+            contact.y,
+            node.y,
+            hh,
+            (solved.x - node.x).abs(),
+            hw,
+            rx,
+        ),
+        Side::Left | Side::Right => (
+            solved.x,
+            contact.x,
+            node.x,
+            hw,
+            (solved.y - node.y).abs(),
+            hh,
+            ry,
+        ),
+    };
+    let rounding = 8.0 * f64::EPSILON * center.abs().max(depth).max(1.0);
+    let flat = if rx == 0.0 || ry == 0.0 {
+        half
+    } else {
+        half - corner
+    };
+    lateral <= flat && (before - after).abs() <= rounding
 }
 
 fn native_label_footprint(ctx: &FlowchartRenderCtx<'_>, bounds: kurbo::Rect) -> kurbo::Rect {
@@ -256,8 +321,8 @@ fn obstacles(
             {
                 continue;
             }
-            let Some([(start, start_lead), (end, end_lead)]) =
-                terminal_contacts(ctx, axis, route, edge.points())
+            let Some([(start, start_lead), (end, end_lead)]) = terminal_ports(route, edge)
+                .and_then(|ports| terminal_contacts(ctx, axis, route, edge, ports))
             else {
                 continue;
             };
@@ -287,18 +352,22 @@ fn obstacles(
     Ok(boxes)
 }
 
-struct CanonicalEdgePaint<'a> {
-    route: route_paint::RoutePaintRequest<'a>,
+struct CanonicalEdgePaint<'a, 'route> {
+    route: route_paint::RoutePaintRequest<'route>,
     solved: FlowchartLayoutEdgeRef<'a>,
+    mode: RoutePaintMode,
 }
 
-fn prepare<'a>(
+fn prepare<'a, 'route>(
     request: FlowchartEdgePathGeomRequest<'a>,
-    axis: &'a AxisRoutes,
-    points: &'a mut Vec<RoutePoint>,
+    axis: &'route AxisRoutes,
+    points: &'route mut Vec<RoutePoint>,
     scratch: &mut route_paint::RoutePaintScratch,
     work: RoutePaintWork<'_>,
-) -> Result<Option<CanonicalEdgePaint<'a>>> {
+) -> Result<Option<CanonicalEdgePaint<'a, 'route>>>
+where
+    'a: 'route,
+{
     let FlowchartEdgePathGeomRequest {
         ctx,
         key,
@@ -319,39 +388,56 @@ fn prepare<'a>(
     };
     let invalid = || edge_paint_error(&edge.id, route_paint::RoutePaintError::InvalidGeometry);
     let solved = ctx.layout_edge(key).ok_or_else(invalid)?;
-    let solved_points = solved.points();
-    if route.knots.len() != solved_points.len() || solved_points.len() < 2 {
+    #[cfg(feature = "layout-shoal")]
+    let solver_points = solved.route_points();
+    #[cfg(not(feature = "layout-shoal"))]
+    let solver_points: Option<&[RoutePoint]> = None;
+    let len = solver_points.map_or_else(|| solved.points().len(), <[_]>::len);
+    if len < 2 || (solver_points.is_none() && route.knots.len() != len) {
         return Err(invalid());
     }
-    points.clear();
-    work.charge(solved_points.len())?;
-    work.try_reserve(points, solved_points.len())?;
-    points.extend(
-        solved_points
-            .iter()
-            .zip(&route.knots)
-            .map(|(point, &(axis, kind))| RoutePoint {
-                x: point.x + ctx.tx - origin_x,
-                y: point.y + ctx.ty - origin_y,
-                axis,
-                kind,
-            }),
-    );
     let translate = |point: RoutePoint| RoutePoint {
         x: point.x + ctx.tx - origin_x,
         y: point.y + ctx.ty - origin_y,
         ..point
     };
+    points.clear();
+    work.charge(len)?;
+    work.try_reserve(points, len)?;
+    if let Some(solver_points) = solver_points {
+        points.extend(solver_points.iter().copied().map(translate));
+    } else {
+        points.extend(
+            solved
+                .points()
+                .zip(&route.knots)
+                .map(|(point, &(axis, kind))| {
+                    translate(RoutePoint {
+                        x: point.x,
+                        y: point.y,
+                        axis,
+                        kind,
+                    })
+                }),
+        );
+    }
     let last = points.len() - 1;
-    let box_contacts = (points[0], points[last]);
+    let [first_port, last_port] = if let Some(solver_points) = solver_points {
+        [solver_points[0], solver_points[last]]
+    } else {
+        terminal_ports(route, solved).ok_or_else(invalid)?
+    };
     let [(source, source_lead), (target, target_lead)] =
-        terminal_contacts(ctx, axis, route, solved_points).ok_or_else(invalid)?;
+        terminal_contacts(ctx, axis, route, solved, [first_port, last_port]).ok_or_else(invalid)?;
     (points[0], points[last]) = (translate(source), translate(target));
     work.charge(stitches.len())?;
     for stitch in stitches {
         let (profile, center) = group_contour(ctx, stitch.group).ok_or_else(invalid)?;
         let port = points.get_mut(stitch.point as usize).ok_or_else(invalid)?;
-        let layout_point = &solved_points[stitch.point as usize];
+        let layout_point = solved
+            .points()
+            .nth(stitch.point as usize)
+            .ok_or_else(invalid)?;
         *port = translate(profile.contact(
             &center,
             stitch.side,
@@ -371,25 +457,68 @@ fn prepare<'a>(
     let stroke_outset = ctx.edge_style_plan.stroke_outset_for(key)?;
     let sides = (source_lead, target_lead);
     let markers = ctx.marker_metrics(key, edge)?;
-    let clearance = if style == route_paint::RouteStyle::Curved
-        && let Some(outset) = stroke_outset
-        && route.corridor_clearance > outset
-        && (points[0], points[last]) == box_contacts
+    let projection_scale = [
+        ctx.tx, ctx.ty, origin_x, origin_y, source.x, source.y, target.x, target.y,
+    ]
+    .into_iter()
+    .map(f64::abs)
+    .fold(1.0, f64::max);
+    let roundoff = 1.01e-6 + 128.0 * f64::EPSILON * projection_scale;
+    let mut certified = None;
+    if style == route_paint::RouteStyle::Curved
+        && let Some(outset) = stroke_outset.filter(|outset| outset.is_finite() && *outset >= 0.0)
+        && route.corridor_clearance > outset + roundoff
+        && unchanged_box_contact(
+            ctx,
+            axis,
+            route.endpoints.0,
+            route.ports.0,
+            first_port,
+            source,
+        )
+        && unchanged_box_contact(
+            ctx,
+            axis,
+            route.endpoints.1,
+            route.ports.1,
+            last_port,
+            target,
+        )
         && stitches.is_empty()
         && route.corridor_clearance
-            > outset + painted_obstacle_bounds(ctx, work)?.clearance_outset(occurrence)
-        && !work.may_use_rounded_crossbar(points, sides, markers, scratch)?
+            > outset + roundoff + painted_obstacle_bounds(ctx, work)?.clearance_outset(occurrence)
     {
+        let crossbar = work.may_use_rounded_crossbar(points, sides, markers, scratch)?;
+        if !crossbar {
+            certified = Some(RoutePaintMode::CertifiedSweep);
+        }
+        #[cfg(feature = "layout-shoal")]
+        if crossbar
+            && ctx.layout.clusters.is_empty()
+            && ctx.swimlane_direction.is_none()
+            && solved.label().is_none()
+            && work.centered_crossbar_is_certified(points, sides, scratch, roundoff)?
+        {
+            certified = Some(RoutePaintMode::CertifiedCenteredCrossbar);
+        }
+    }
+    let clearance = if certified.is_some() {
         None
     } else {
         let contacts = if ctx.swimlane_direction.is_some() {
             // Swimlane supplies an inventory keyed by the original box ports.
-            let at_port = |index: usize| RoutePoint {
-                x: solved_points[index].x,
-                y: solved_points[index].y,
-                ..points[index]
-            };
-            (at_port(0), at_port(last))
+            (
+                RoutePoint {
+                    x: first_port.x,
+                    y: first_port.y,
+                    ..points[0]
+                },
+                RoutePoint {
+                    x: last_port.x,
+                    y: last_port.y,
+                    ..points[last]
+                },
+            )
         } else {
             (source, target)
         };
@@ -431,6 +560,7 @@ fn prepare<'a>(
             clearance,
         },
         solved,
+        mode: certified.unwrap_or(RoutePaintMode::Solved),
     }))
 }
 
@@ -479,7 +609,11 @@ fn paint_into_inner(
         request.ctx.work_meter,
         super::super::paint::edge_paint_phase(request.ctx),
     );
-    let Some(CanonicalEdgePaint { route, solved }) = prepare(
+    let Some(CanonicalEdgePaint {
+        route,
+        solved,
+        mode,
+    }) = prepare(
         request,
         axis,
         &mut scratch.canonical_points,
@@ -508,7 +642,7 @@ fn paint_into_inner(
     let bounds = route
         .paint_commands(
             &mut scratch.canonical_paint,
-            RoutePaintMode::Solved,
+            mode,
             &mut scratch.canonical_commands,
             |command, commands| {
                 paint.try_reserve(commands, 1)?;
@@ -560,15 +694,10 @@ fn paint_into_inner(
         let mut base_points = Vec::new();
         paint.charge(solved.points().len())?;
         paint.try_reserve(&mut base_points, solved.points().len())?;
-        base_points.extend(
-            solved
-                .points()
-                .iter()
-                .map(|p| merman_render_core::LayoutPoint {
-                    x: p.x + ctx.tx - origin_x,
-                    y: p.y + ctx.ty - origin_y,
-                }),
-        );
+        base_points.extend(solved.points().map(|p| merman_render_core::LayoutPoint {
+            x: p.x + ctx.tx - origin_x,
+            y: p.y + ctx.ty - origin_y,
+        }));
         record_flowchart_edge_trace(FlowchartEdgeTraceInput {
             ctx,
             edge,
@@ -675,9 +804,10 @@ fn append_command(
     feature = "layout-shoal",
     feature = "native-compact"
 ))]
-pub(in crate::svg) struct CompactRouteGeometry {
+pub(in crate::svg) struct CompactRouteGeometry<'a> {
     pub bounds: merman_render_core::Bounds,
     pub tips: [Option<kurbo::Point>; 2],
+    pub label: Option<&'a merman_render_core::LayoutLabel>,
 }
 
 #[cfg(all(
@@ -685,13 +815,13 @@ pub(in crate::svg) struct CompactRouteGeometry {
     feature = "layout-shoal",
     feature = "native-compact"
 ))]
-pub(in crate::svg) fn paint_commands<T>(
-    request: FlowchartEdgePathGeomRequest<'_>,
+pub(in crate::svg) fn paint_commands<'a, T>(
+    request: FlowchartEdgePathGeomRequest<'a>,
     axis: &AxisRoutes,
     scratch: &mut FlowchartEdgeDataPointsScratch,
     commands: &mut Vec<T>,
     write: impl FnMut(route_paint::RouteCommand, &mut Vec<T>) -> Result<()>,
-) -> Result<Option<CompactRouteGeometry>> {
+) -> Result<Option<CompactRouteGeometry<'a>>> {
     let paint = RoutePaintWork::new(request.ctx.work_meter, merman_model::OperationPhase::Emit);
     let Some(prepared) = prepare(
         request,
@@ -710,7 +840,7 @@ pub(in crate::svg) fn paint_commands<T>(
         .route
         .paint_commands(
             &mut scratch.canonical_paint,
-            RoutePaintMode::Solved,
+            prepared.mode,
             commands,
             write,
             paint,
@@ -721,7 +851,11 @@ pub(in crate::svg) fn paint_commands<T>(
             }
             route_paint::RouteCommandError::Sink(error) => error,
         })?;
-    Ok(Some(CompactRouteGeometry { bounds, tips }))
+    Ok(Some(CompactRouteGeometry {
+        bounds,
+        tips,
+        label: prepared.solved.label(),
+    }))
 }
 
 #[cfg(test)]

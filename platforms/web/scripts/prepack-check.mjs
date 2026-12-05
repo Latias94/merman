@@ -129,8 +129,9 @@ export function assertPackageManifest(descriptor, manifest) {
   if (!exports || typeof exports !== "object" || Array.isArray(exports)) {
     throw new Error(`${descriptor.name} must declare a closed exports object.`);
   }
-  if (JSON.stringify(Object.keys(exports).sort()) !== JSON.stringify([".", "./wasm"])) {
-    throw new Error(`${descriptor.name} may export only its package root and WASM asset.`);
+  const expectedExports = descriptor.id === "full" ? [".", "./slim", "./wasm"] : [".", "./wasm"];
+  if (JSON.stringify(Object.keys(exports).sort()) !== JSON.stringify(expectedExports)) {
+    throw new Error(`${descriptor.name} may export only ${expectedExports.join(", ")}.`);
   }
   if (exports["./wasm"] !== "./artifacts/wasm/merman_wasm_bg.wasm") {
     throw new Error(`${descriptor.name} WASM asset export must point at its own packaged artifact.`);
@@ -140,16 +141,22 @@ export function assertPackageManifest(descriptor, manifest) {
   if (manifest.main !== entryJavaScript || manifest.types !== entryTypes) {
     throw new Error(`${descriptor.name} must point main and types at its own package entry.`);
   }
-  const rootExport = exports["."];
-  if (!rootExport || typeof rootExport !== "object" || Array.isArray(rootExport)) {
-    throw new Error(`${descriptor.name} package-root export must be an object.`);
+  assertEntryExport(exports["."], entryJavaScript, entryTypes, `${descriptor.name} package-root`);
+  if (descriptor.id === "full") {
+    assertEntryExport(exports["./slim"], "./dist/slim.js", "./dist/slim.d.ts", `${descriptor.name} slim`);
   }
-  const [first, second, ...extraConditions] = Object.keys(rootExport);
+}
+
+function assertEntryExport(entry, javascript, types, label) {
+  if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+    throw new Error(`${label} export must be an object.`);
+  }
+  const [first, second, ...extraConditions] = Object.keys(entry);
   if (first !== "types" || second !== "import" || extraConditions.length > 0) {
-    throw new Error(`${descriptor.name} package-root export must list types before import.`);
+    throw new Error(`${label} export must list types before import.`);
   }
-  if (rootExport.import !== entryJavaScript || rootExport.types !== entryTypes) {
-    throw new Error(`${descriptor.name} package-root export must point at its own package entry.`);
+  if (entry.import !== javascript || entry.types !== types) {
+    throw new Error(`${label} export must point at its own package entry.`);
   }
 }
 
@@ -242,6 +249,13 @@ function assertArtifactRoot(artifactRoot, label) {
 }
 
 function assertPackageEntryFiles(descriptor, packageRoot) {
+  if (descriptor.id === "full") {
+    for (const file of ["slim.js", "slim.d.ts"]) {
+      if (!existsSync(path.join(packageRoot, "dist", file))) {
+        throw new Error(`${descriptor.name} is missing the compiled ${file} entry.`);
+      }
+    }
+  }
   const entryRoot = path.join(packageRoot, "dist", "package-entries");
   const expected = [
     `${descriptor.id}.d.ts`,

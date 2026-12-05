@@ -55,7 +55,7 @@ fn transport_api_version_is_independent_from_host_measurement_protocol() {
     assert_eq!(WASM_TRANSPORT_API_VERSION, 12);
 }
 
-#[cfg(any(feature = "svg", feature = "ascii"))]
+#[cfg(any(feature = "svg-slim", feature = "ascii"))]
 #[test]
 fn text_result_json_preserves_literal_frame_node_ids() {
     let metadata = serde_json::json!({
@@ -190,7 +190,7 @@ fn wasm_timeout_preserves_raw_options_members_for_shared_admission() {
     assert!(wasm_options(br#"{"timeout_ms":1,"timeout_ms":2}"#).is_err());
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn wasm_timeout_does_not_hide_duplicate_theme_document_fields() {
     for document in [
@@ -281,7 +281,7 @@ fn wasm_zero_timeout_returns_structured_deadline_cancellation_at_admission() {
     assert_eq!(payload["details"]["cancellation"]["phase"], "admission");
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn host_measurement_operations_match_the_exact_wasm_protocol() {
     let operations = merman_bindings_core::TextMeasurementOperation::ALL
@@ -317,7 +317,7 @@ fn host_measurement_operations_match_the_exact_wasm_protocol() {
     );
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn wasm_host_request_preserves_tspan_whitespace_and_wrap_contract() {
     use merman_bindings_core::{
@@ -393,7 +393,7 @@ fn wasm_host_request_preserves_tspan_whitespace_and_wrap_contract() {
     }
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn wasm_checked_decoder_rejects_missing_fields_and_oversized_counts() {
     let style = merman_bindings_core::TextStyle::default();
@@ -420,16 +420,27 @@ fn wasm_checked_decoder_rejects_missing_fields_and_oversized_counts() {
     assert!(decode_wasm_host_text_measurement(request, result(Some(1.0), Some(3))).is_err());
 }
 
-#[cfg(feature = "svg")]
+#[cfg(all(
+    feature = "svg-slim",
+    any(
+        feature = "diagram-sequence",
+        all(
+            feature = "diagram-flowchart",
+            any(
+                feature = "layout-dagre",
+                feature = "layout-elk",
+                feature = "layout-shoal-flat"
+            )
+        )
+    )
+))]
 #[test]
 fn svg_plan_reports_the_owner_capability_payload() {
-    let result = execute_wasm_operation(
-        "svg-plan-json",
-        b"flowchart TD\nA[Hello] --> B[World]",
-        b"",
-        None,
-    )
-    .unwrap();
+    #[cfg(feature = "diagram-sequence")]
+    let source = b"sequenceDiagram\nAlice->>Bob: Hello";
+    #[cfg(not(feature = "diagram-sequence"))]
+    let source = b"flowchart TD\nA[Hello] --> B[World]";
+    let result = execute_wasm_operation("svg-plan-json", source, b"", None).unwrap();
     let plan: serde_json::Value = serde_json::from_slice(&result).unwrap();
 
     assert_eq!(plan["planned_operation_id"], "svg");
@@ -492,7 +503,7 @@ fn wasm_theme_catalog_and_operations_follow_the_artifact_capabilities() {
     for operation_id in ["resolve-theme", "export-theme-preset"] {
         assert_eq!(
             capabilities.operation_ids.contains(&operation_id),
-            cfg!(feature = "svg"),
+            cfg!(feature = "svg-slim"),
             "unexpected availability for {operation_id}"
         );
     }
@@ -509,7 +520,7 @@ fn wasm_theme_catalog_and_operations_follow_the_artifact_capabilities() {
     );
     let presets = catalog["presets"].as_array().unwrap();
     let families = catalog["families"].as_array().unwrap();
-    if cfg!(any(feature = "svg", feature = "ascii")) {
+    if cfg!(any(feature = "svg-slim", feature = "ascii")) {
         let studio = presets
             .iter()
             .find(|preset| preset["id"] == "studio")
@@ -522,7 +533,7 @@ fn wasm_theme_catalog_and_operations_follow_the_artifact_capabilities() {
     }
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn wasm_theme_authoring_operations_share_the_canonical_operation_surface() {
     let preset = execute_wasm_operation("export-theme-preset", b"studio", b"", None)
@@ -569,7 +580,12 @@ fn wasm_theme_authoring_operations_share_the_canonical_operation_surface() {
 }
 
 #[cfg(all(
-    feature = "svg",
+    feature = "svg-slim",
+    any(
+        feature = "diagram-architecture",
+        feature = "diagram-flowchart",
+        feature = "diagram-sequence"
+    ),
     not(feature = "layout-cytoscape"),
     not(feature = "layout-dagre"),
     not(feature = "layout-elk"),
@@ -581,14 +597,17 @@ fn ambient_render_dependencies_do_not_widen_the_wasm_owner_contract() {
     assert!(capabilities.has_capability("svg"));
 
     for (capability_id, source) in [
+        #[cfg(feature = "diagram-architecture")]
         (
             "layout-cytoscape",
             "architecture-beta\n  service api(server)[API]",
         ),
+        #[cfg(feature = "diagram-flowchart")]
         (
             "layout-dagre",
             "---\nconfig:\n  layout: dagre\n---\nflowchart TD\nA --> B",
         ),
+        #[cfg(feature = "diagram-sequence")]
         ("math", "sequenceDiagram\nA->>B: $$x^2$$"),
     ] {
         assert!(!capabilities.has_capability(capability_id));
@@ -922,9 +941,25 @@ fn wasm_error_payload_is_structured() {
     assert_eq!(json["details"]["diagnostic"]["diagram_type"], "flowchart");
 }
 
-#[cfg(feature = "svg")]
+#[cfg(all(
+    feature = "svg-slim",
+    any(
+        feature = "diagram-sequence",
+        all(
+            feature = "diagram-flowchart",
+            any(
+                feature = "layout-dagre",
+                feature = "layout-elk",
+                feature = "layout-shoal-flat"
+            )
+        )
+    )
+))]
 #[test]
 fn wasm_svg_data_and_result_share_bytes_and_errors() {
+    #[cfg(feature = "diagram-sequence")]
+    let source = b"sequenceDiagram\nAlice->>Bob: Hello";
+    #[cfg(not(feature = "diagram-sequence"))]
     let source = b"flowchart TD\nA --> B";
     for (options, expected) in [
         (
@@ -1013,9 +1048,12 @@ fn runtime_catalog_follows_the_wasm_feature_surface_and_local_relations() {
         wasm_ascii_supported_diagrams().is_empty(),
         !cfg!(feature = "ascii")
     );
-    assert_eq!(capabilities.has_capability("svg"), cfg!(feature = "svg"));
+    assert_eq!(
+        capabilities.has_capability("svg"),
+        cfg!(feature = "svg-slim")
+    );
     assert!(!capabilities.has_capability("embedded-fonts"));
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     {
         assert_eq!(
             capabilities.has_capability("layout-cytoscape"),
@@ -1031,7 +1069,7 @@ fn runtime_catalog_follows_the_wasm_feature_surface_and_local_relations() {
         );
         assert_eq!(
             capabilities.has_capability("layout-shoal"),
-            cfg!(feature = "layout-shoal")
+            cfg!(any(feature = "layout-shoal", feature = "layout-shoal-flat"))
         );
         assert_eq!(capabilities.has_capability("math"), cfg!(feature = "math"));
     }
@@ -1053,7 +1091,7 @@ fn runtime_catalog_follows_the_wasm_feature_surface_and_local_relations() {
         assert!(providers.contains(&"deterministic"));
         assert_eq!(
             providers.contains(&"host-callback"),
-            cfg!(all(feature = "svg", target_arch = "wasm32"))
+            cfg!(all(feature = "svg-slim", target_arch = "wasm32"))
         );
     } else {
         assert!(capabilities.text_measurement.is_none());
@@ -1123,7 +1161,7 @@ fn runtime_catalog_uses_the_wasm_transport_api_and_resource_catalog() {
 fn family_capabilities_expose_the_unique_catalog() {
     let capabilities = merman_bindings_core::diagram_family_capabilities();
     let expects_editor_parsers = cfg!(any(feature = "analysis", feature = "editor"));
-    let expects_render_parsers = cfg!(any(feature = "svg", feature = "compat-json"));
+    let expects_render_parsers = cfg!(any(feature = "svg-slim", feature = "compat-json"));
     let expects_combined_parsers = expects_editor_parsers && cfg!(feature = "compat-json");
     assert!(capabilities.iter().any(|capability| {
         capability.diagram_type == "flowchart"
@@ -1372,4 +1410,116 @@ fn wasm_ascii_operation_preserves_a_typed_exact_resource_boundary() {
     .expect_err("one-below WASM ASCII boundary must fail");
     let actual = assert_wasm_ascii_resource_error(error, &case.id, &case.phase, expected - 1);
     assert_eq!(actual, expected);
+}
+
+#[cfg(all(feature = "svg-slim", feature = "diagram-sequence"))]
+#[test]
+fn render_session_preserves_its_engine_and_one_shot_json_contract() {
+    let source = "sequenceDiagram\nAlice->>Bob: Hello";
+    let session = WasmRenderSession::new(None).unwrap();
+    let engine = session.binding_engine();
+    session.warmup().unwrap();
+    let svg = session.render_svg(source, None).unwrap();
+    let layout = session.layout_json(source, None).unwrap();
+    assert!(svg.starts_with("<svg"));
+    assert!(serde_json::from_str::<serde_json::Value>(&layout).is_ok());
+    for options in [
+        "",
+        "{}",
+        r#"{"svg":{"diagram_id":"session-id"},"runtime_policy":"deterministic"}"#,
+        r#"{"theme":{"preset":"studio","appearance":"dark"}}"#,
+        r#"{"timeout_ms":0}"#,
+        r#"{"layout":{"backend":"invalid"}}"#,
+        r#"{"svg":{"profile":"invalid"}}"#,
+    ] {
+        let persistent = WasmRenderSession::svg_operation_result(source, Some(options), engine);
+        let one_shot =
+            execute_wasm_operation_result("svg", source.as_bytes(), options.as_bytes(), None);
+        match (persistent, one_shot) {
+            (Ok(persistent), Ok(one_shot)) => {
+                assert_eq!(persistent.data(), one_shot.data());
+                assert_eq!(persistent.metadata_json(), one_shot.metadata_json());
+            }
+            (Err(persistent), Err(one_shot)) => assert_eq!(persistent, one_shot),
+            pair => panic!("session and one-shot SVG disagreed for {options}: {pair:?}"),
+        }
+    }
+    assert!(std::ptr::eq(engine, session.binding_engine()));
+    assert_eq!(session.render_svg(source, None).unwrap(), svg);
+    assert_eq!(session.layout_json(source, None).unwrap(), layout);
+}
+
+#[cfg(all(feature = "native-compact", feature = "diagram-sequence"))]
+#[test]
+fn render_session_typed_compact_is_smaller_and_checks_layout() {
+    let source = "---\nconfig:\n  look: classic\n  theme: default\n---\nsequenceDiagram\nAlice->>Bob: Hello\nBob-->>Alice: Hi";
+    let session = WasmRenderSession::new(None).unwrap();
+    let parity = session
+        .render_svg(
+            source,
+            Some(r#"{"svg":{"diagram_id":"compact-test"}}"#.to_owned()),
+        )
+        .unwrap();
+    let compact = session
+        .render_compact(source, Some("compact-test"), None)
+        .unwrap();
+    assert!(compact.starts_with("<svg") && compact.contains("compact-test"));
+    assert!(
+        compact.len() < parity.len(),
+        "{} >= {}",
+        compact.len(),
+        parity.len()
+    );
+    let error = session
+        .render_compact(source, None, Some("invalid"))
+        .unwrap_err();
+    assert_eq!(
+        error.status(),
+        merman_bindings_core::BindingStatus::OptionsJsonError
+    );
+    #[cfg(not(feature = "layout-elk"))]
+    assert_eq!(
+        session
+            .render_compact(source, None, Some("elk"))
+            .unwrap_err()
+            .capability_id(),
+        Some("layout-elk")
+    );
+}
+
+#[cfg(all(feature = "svg-slim", not(feature = "native-compact")))]
+#[test]
+fn render_session_typed_compact_reports_missing_profile_capability() {
+    let session = WasmRenderSession::new(None).unwrap();
+    let error = session.render_compact("", None, None).unwrap_err();
+    assert_eq!(error.capability_id(), Some("native-compact"));
+}
+
+#[cfg(all(
+    feature = "native-compact",
+    feature = "layout-shoal-flat",
+    feature = "diagram-flowchart"
+))]
+#[test]
+fn flat_shoal_transport_renders_compact_flowcharts() {
+    let source = "---\nconfig:\n  look: classic\n  theme: default\n  htmlLabels: false\n---\nflowchart LR\nA[Start] --> B[Finish]";
+    let session = WasmRenderSession::new(None).unwrap();
+    session.warmup().unwrap();
+    let compact = session
+        .render_compact(source, Some("flat-shoal"), Some("shoal"))
+        .unwrap();
+    assert_eq!(
+        compact,
+        session
+            .render_svg_compact(source, Some("flat-shoal".to_owned()), None)
+            .unwrap()
+    );
+    assert!(compact.contains("<svg") && compact.contains("Finish"));
+    let parity = session
+        .render_svg(
+            source,
+            Some(r#"{"layout":{"backend":"shoal"},"svg":{"diagram_id":"flat-shoal"}}"#.to_owned()),
+        )
+        .unwrap();
+    assert!(compact.len() < parity.len());
 }

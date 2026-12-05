@@ -1,20 +1,20 @@
 use crate::{BindingError, ConstructorServiceKey, common};
 #[cfg(feature = "native-fonts")]
 use merman::svg::export::{NativeFontContext, NativeFontError, NativeFontLimits};
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 use std::sync::Arc;
 
 /// Immutable binding-owned icon registry constructed through [`build_icon_registry`].
 ///
 /// The renderer registry stays behind a private field so every binding transport receives the
 /// same structured construction errors and cannot bypass the canonical admission seam.
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[derive(Clone)]
 pub struct BindingIconRegistry {
     inner: merman::svg::IconRegistry,
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 impl BindingIconRegistry {
     #[must_use]
     pub fn len(&self) -> usize {
@@ -31,7 +31,7 @@ impl BindingIconRegistry {
     }
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 impl std::fmt::Debug for BindingIconRegistry {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -49,22 +49,22 @@ impl std::fmt::Debug for BindingIconRegistry {
 #[derive(Clone, Default)]
 #[non_exhaustive]
 pub struct BindingEngineServices {
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     host_text_measurer: Option<Arc<dyn crate::HostTextMeasurer>>,
     #[cfg(feature = "native-fonts")]
     native_font_context: Option<NativeFontContext>,
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     icon_registry: Option<BindingIconRegistry>,
 }
 
 impl std::fmt::Debug for BindingEngineServices {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let mut debug = formatter.debug_struct("BindingEngineServices");
-        #[cfg(feature = "svg")]
+        #[cfg(feature = "svg-slim")]
         debug.field("host_text_measurer", &self.host_text_measurer.is_some());
         #[cfg(feature = "native-fonts")]
         debug.field("native_font_context", &self.native_font_context.is_some());
-        #[cfg(feature = "svg")]
+        #[cfg(feature = "svg-slim")]
         debug.field("icon_registry", &self.icon_registry.is_some());
         debug.finish_non_exhaustive()
     }
@@ -74,16 +74,16 @@ impl BindingEngineServices {
     #[must_use]
     pub const fn new() -> Self {
         Self {
-            #[cfg(feature = "svg")]
+            #[cfg(feature = "svg-slim")]
             host_text_measurer: None,
             #[cfg(feature = "native-fonts")]
             native_font_context: None,
-            #[cfg(feature = "svg")]
+            #[cfg(feature = "svg-slim")]
             icon_registry: None,
         }
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     #[must_use]
     pub fn with_host_text_measurer(mut self, measurer: Arc<dyn crate::HostTextMeasurer>) -> Self {
         self.host_text_measurer = Some(measurer);
@@ -114,7 +114,7 @@ impl BindingEngineServices {
         Ok(Self::new().with_native_font_context(context))
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     #[must_use]
     pub fn with_icon_registry(mut self, registry: BindingIconRegistry) -> Self {
         self.icon_registry = (!registry.is_empty()).then_some(registry);
@@ -123,14 +123,14 @@ impl BindingEngineServices {
 
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        #[cfg(feature = "svg")]
+        #[cfg(feature = "svg-slim")]
         {
             let empty = self.host_text_measurer.is_none() && self.icon_registry.is_none();
             #[cfg(feature = "native-fonts")]
             let empty = empty && self.native_font_context.is_none();
             empty
         }
-        #[cfg(not(feature = "svg"))]
+        #[cfg(not(feature = "svg-slim"))]
         {
             true
         }
@@ -153,18 +153,18 @@ impl BindingEngineServices {
                 ));
             }
         }
-        #[cfg(feature = "svg")]
+        #[cfg(feature = "svg-slim")]
         if self.host_text_measurer.is_some() && options.text_measurement_selector_explicit {
             return Err(BindingError::invalid_argument(
                 "constructor service `host-text-measurement` conflicts with explicit option `environment.text_measurement`",
             ));
         }
-        #[cfg(not(feature = "svg"))]
+        #[cfg(not(feature = "svg-slim"))]
         let _ = options;
         Ok(())
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     pub(crate) fn host_text_measurer(&self) -> Option<Arc<dyn crate::HostTextMeasurer>> {
         self.host_text_measurer.as_ref().map(Arc::clone)
     }
@@ -174,7 +174,7 @@ impl BindingEngineServices {
         self.native_font_context.clone()
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     pub(crate) fn icon_registry(&self) -> Option<merman::svg::IconRegistry> {
         self.icon_registry
             .as_ref()
@@ -182,7 +182,7 @@ impl BindingEngineServices {
     }
 
     pub(crate) fn service_keys(&self) -> impl Iterator<Item = ConstructorServiceKey> {
-        #[cfg(feature = "svg")]
+        #[cfg(feature = "svg-slim")]
         {
             [
                 self.host_text_measurer
@@ -199,7 +199,7 @@ impl BindingEngineServices {
             .into_iter()
             .flatten()
         }
-        #[cfg(not(feature = "svg"))]
+        #[cfg(not(feature = "svg-slim"))]
         {
             std::iter::empty()
         }
@@ -208,7 +208,7 @@ impl BindingEngineServices {
 
 /// Checks a transport's measured JSON length and returns the next aggregate byte count.
 /// The transport can validate the registration name before committing that count.
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 pub fn preflight_icon_pack_json_bytes(
     pack_index: usize,
     json_bytes: usize,
@@ -247,7 +247,7 @@ pub fn preflight_icon_pack_json_bytes(
 }
 
 /// Checks the registration-name byte length obtained by the transport.
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 pub fn preflight_icon_pack_registration_name_bytes(
     pack_index: usize,
     registration_name_bytes: usize,
@@ -267,7 +267,7 @@ pub fn preflight_icon_pack_registration_name_bytes(
 }
 
 /// Builds one immutable registry through the canonical binding error-mapping seam.
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 pub fn build_icon_registry<'a>(
     packs: impl IntoIterator<Item = crate::IconPack<'a>>,
 ) -> Result<BindingIconRegistry, BindingError> {
@@ -280,14 +280,14 @@ pub fn build_icon_registry<'a>(
 ///
 /// This transport envelope does not parse Iconify content or acquire pack sources. All pack
 /// content and fixed constructor limits remain owned by [`build_icon_registry`].
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 pub fn build_icon_registry_from_json(
     packs_json: &[u8],
 ) -> Result<BindingIconRegistry, BindingError> {
     icon_pack_wire::build(packs_json)
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 mod icon_pack_wire {
     use super::{BindingError, BindingIconRegistry, preflight_icon_pack_json_bytes};
     use crate::{BindingStatus, IconPack, IconRegistryResourceLimitId as Limit};
@@ -669,7 +669,7 @@ mod tests {
         assert!(services.clone().is_empty());
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     #[test]
     fn empty_icon_registry_is_normalized_to_no_service() {
         let registry = build_icon_registry(std::iter::empty::<crate::IconPack<'_>>())
@@ -681,7 +681,7 @@ mod tests {
         assert_eq!(services.service_keys().count(), 0);
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     #[test]
     fn json_icon_admission_rejects_envelope_shape_and_preserves_pack_errors() {
         for invalid in [
@@ -734,7 +734,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     #[test]
     fn json_icon_admission_bounds_pack_count_and_preserves_prefix_limits() {
         let maximum = crate::IconRegistryResourceLimitId::MaxPacks.fixed_value() as usize;
@@ -790,7 +790,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     #[test]
     fn json_icon_admission_bounds_decoded_pack_and_aggregate_bytes() {
         use crate::IconRegistryResourceLimitId::{MaxInputBytes, MaxPackBytes};
@@ -838,7 +838,7 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     #[test]
     fn json_icon_admission_reports_invalid_utf8() {
         for input in [b"\xff".as_slice(), b"[{\"json\":\"\xff\"}]", b"[]\xff"] {
@@ -848,7 +848,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "svg", feature = "diagram-flowchart"))]
+    #[cfg(all(feature = "svg-slim", feature = "diagram-flowchart"))]
     #[test]
     fn json_icon_services_render_with_registration_override_and_engine_isolation() {
         let json = r#"{"prefix":"original","icons":{"rocket":{"body":"<path data-icon=\"json-service\" d=\"M0 0H16V16H0z\"/>"}}}"#;
@@ -884,7 +884,7 @@ mod tests {
         assert!(!render(&plain, b"").contains("json-service"));
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     #[test]
     fn canonical_icon_factory_preserves_structured_limit_details() {
         let maximum =
@@ -928,7 +928,7 @@ mod tests {
         assert!(!payload.to_string().contains(&registration_name));
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     #[test]
     fn canonical_icon_factory_maps_content_and_allocation_failures_by_ownership() {
         let invalid = build_icon_registry([crate::IconPack::new(

@@ -5,7 +5,9 @@ use merman_render_core::graph_layout::{
     contour::ShapePortProfile,
 };
 #[cfg(feature = "layout-shoal")]
-use merman_render_core::{LayoutLabel, LayoutPoint};
+use merman_render_core::{LayoutLabel, route_types::RoutePoint};
+#[cfg(feature = "layout-shoal")]
+use std::ops::Range;
 
 /// Render-only metadata for coordinates in occurrence order.
 #[derive(Clone, Debug, PartialEq)]
@@ -19,8 +21,41 @@ pub struct RouteTopology {
 #[cfg(feature = "layout-shoal")]
 #[derive(Debug)]
 pub struct FlowchartSvgEdgeGeometry {
-    pub points: Vec<LayoutPoint>,
+    pub range: Range<usize>,
     pub label: Option<LayoutLabel>,
+}
+
+/// Immutable route backing storage supplied by the layout provider.
+#[cfg(feature = "layout-shoal")]
+pub trait FlowchartRouteArena: std::fmt::Debug + Send + Sync {
+    fn get(&self, range: Range<usize>) -> Option<&[RoutePoint]>;
+}
+
+#[cfg(feature = "layout-shoal")]
+impl FlowchartRouteArena for Vec<RoutePoint> {
+    fn get(&self, range: Range<usize>) -> Option<&[RoutePoint]> {
+        self.as_slice().get(range)
+    }
+}
+
+/// Flowchart edges in layout-owner order, sharing the layout provider's knot buffer.
+#[cfg(feature = "layout-shoal")]
+#[derive(Debug)]
+pub struct FlowchartSvgEdges {
+    pub arena: Box<dyn FlowchartRouteArena>,
+    pub edges: Vec<FlowchartSvgEdgeGeometry>,
+}
+
+#[cfg(feature = "layout-shoal")]
+impl FlowchartSvgEdges {
+    pub fn edge(&self, slot: usize) -> (&[RoutePoint], Option<&LayoutLabel>) {
+        let edge = &self.edges[slot];
+        let points = self
+            .arena
+            .get(edge.range.clone())
+            .expect("validated Flowchart route range");
+        (points, edge.label.as_ref())
+    }
 }
 
 /// Routes indexed by semantic occurrence, with holes for hidden edges.
@@ -34,5 +69,5 @@ pub struct AxisRoutes {
     pub routes: Vec<Option<RouteTopology>>,
     /// Geometry in Flowchart edge-owner order when preparing SVG without owned layout edges.
     #[cfg(feature = "layout-shoal")]
-    pub svg_edges: Option<Vec<FlowchartSvgEdgeGeometry>>,
+    pub svg_edges: Option<FlowchartSvgEdges>,
 }

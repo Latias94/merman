@@ -1,4 +1,5 @@
 import { BoundedExecutor } from "./bounded-executor.mjs";
+import { isCandidateEngineTransport } from "./candidates/wrap-engine.mjs";
 import {
   getInstalledWasmSvgResponseSync,
   supportsDirectNativeSvg,
@@ -7,6 +8,8 @@ import {
 import { nodeWireContract } from "./transport-contract.mjs";
 import {
   MermanInvalidTransportError,
+  MermanDisposedError,
+  MermanOperationError,
   NODE_TRANSPORT_FIELD_LIMITS,
   NODE_TRANSPORT_LIMITS,
   NODE_WIRE_CONTRACT,
@@ -18,6 +21,7 @@ import {
   decodeWireResponse,
   encodeTransportJson,
   jsonStringFieldBytes,
+  nestedJsonStringFieldBytes,
   normalizeOperationSignal,
   parseRuntimeCatalogJsonText,
   parseTransportJsonText,
@@ -117,6 +121,11 @@ const DRAW_LIST_REQUEST_FRAME_BYTES = '{"operation_id":"draw-list-json","source"
 const SVG_OPTIONS_FRAME_BYTES = ',"options_json":""'.length;
 const SVG_TIMEOUT_FRAME_BYTES = ',"operation_control":{"timeout_ms":}'.length;
 const SVG_ID_OPTIONS_BYTES = '{"svg":{"diagram_id":""}}'.length;
+const MAX_SVG_BATCH_ITEMS = 64;
+const SVG_LAYOUT_BACKENDS = new Set(["dagre", "elk", "cose-bilkent", "cytoscape", "shoal", "grid", "layered"]);
+const SVG_PROFILES = new Set(["parity", "compact"]);
+const SVG_TYPED_REQUEST_FIELDS = new Set(["diagramId", "timeoutMs", "svg", "layout", "signal", "options", "optionsJson"]);
+const SVG_EXPECTATION = OPERATION_EXPECTATION_BY_ID.get("svg");
 const ICON_PACK_ENTRY_JSON_FRAME_BYTES = '{"json":}'.length;
 const ICON_PACK_REGISTRATION_NAME_KEY_BYTES = ',"registrationName":'.length;
 const ICON_PACK_ENVELOPE_MIN_ENTRY_BYTES = '{"json":""}'.length;
@@ -139,12 +148,14 @@ export async function createNodeEngine(
     iconPacks,
     concurrency = 1,
     maxQueue = 64,
+    eagerInit = false,
   } = {},
   { loadTransport, localLayout = null, candidate = null } = {},
 ) {
   if (typeof loadTransport !== "function") {
     throw new MermanInvalidTransportError("A concrete Node candidate transport loader is required.");
   }
+  if (typeof eagerInit !== "boolean") throw new TypeError("eagerInit must be a boolean.");
   const normalizedOptions = normalizeBindingOptions(bindingOptions);
   const optionsJson = encodeTransportJson(
     normalizedOptions,
@@ -160,7 +171,7 @@ export async function createNodeEngine(
       parseRuntimeCatalogJsonText(catalogText);
     const runtimeCatalog = validateParsedRuntimeCatalog(catalog, { localLayout, candidate });
     const supportsSvg = runtimeCatalog.capabilities.operation_ids.includes("svg");
-    return new MermanEngine(
+    const engine = new MermanEngine(
       MERMAN_ENGINE_CONSTRUCTION_TOKEN,
       transport,
       runtimeCatalog,
@@ -168,6 +179,8 @@ export async function createNodeEngine(
       supportsSvg && supportsDirectNativeSvg(transport),
       supportsSvg ? getInstalledWasmSvgResponseSync(transport) : undefined,
     );
+    if (eagerInit) engine.warmup();
+    return engine;
   } catch (error) {
     await disposeUnusableTransport(transport);
     throw error;
@@ -351,6 +364,7 @@ export function normalizeBindingOptions(value = {}) {
 }
 
 export class MermanEngine {
+  #candidateTransport;
   #directSvg;
   #executeWasmSvgResponseSync;
   #disposePromise = null;
@@ -370,6 +384,7 @@ export class MermanEngine {
       );
     }
     this.#transport = transport;
+    this.#candidateTransport = isCandidateEngineTransport(transport) ? transport : null;
     this.#directSvg = directSvg;
     this.#executeWasmSvgResponseSync = executeWasmSvgResponseSync;
     this.#runtimeCatalog = runtimeCatalog;
@@ -389,23 +404,184 @@ export class MermanEngine {
   }
 
   async renderSvg(source, options = {}) {
+    const requestOptions = readSvgRequestOptions(options);
+    const { signal: callerSignal, timeoutMs } = options;
+    if (requestOptions.typed && this.#candidateTransport?.executeSvgTyped) {
+      this.#executor.assertOpen();
+      const signal = normalizeOperationSignal(callerSignal);
+      const args = prepareTypedSvg(source, requestOptions, timeoutMs, signal);
+      return this.#submitOperation(
+        (forwarded) => this.#transport.executeSvgTyped(...args, forwarded),
+        SVG_EXPECTATION,
+        { signal, timeoutMs, includeMetadata: false, directSvgResponse: true },
+      );
+    }
+    const { optionsJson, diagramId } = encodeSvgRequestOptions(requestOptions);
     return this.#execute(
-      { operationId: "svg", source, optionsJson: encodeRequestOptions(options) },
-      { signal: options.signal, timeoutMs: options.timeoutMs },
+      { operationId: "svg", source, optionsJson },
+      { signal: callerSignal, timeoutMs },
       false,
-      options.diagramId,
+      diagramId,
     );
   }
 
   renderSvgSync(source, options = {}) {
-    this.#executor.assertSyncAvailable("renderSvgSync");
-    return this.#executeSync(
-      { operationId: "svg", source, optionsJson: encodeRequestOptions(options) },
-      { timeoutMs: options.timeoutMs },
-      false,
-      options.diagramId,
-      "renderSvgSync",
-    );
+    return this.#renderSvgSync(source, options, false, "renderSvgSync");
+  }
+
+  renderSvgBufferSync(source, options = {}) {
+    return this.#renderSvgSync(source, options, true, "renderSvgBufferSync");
+  }
+
+  #renderSvgSync(source, options, buffer, method) {
+    this.#executor.assertSyncAvailable(method);
+    const requestOptions = readSvgRequestOptions(options);
+    const { timeoutMs } = options;
+    const typedMethod = buffer ? "executeSvgBufferTypedSync" : "executeSvgTypedSync";
+    if (requestOptions.typed && this.#candidateTransport?.[typedMethod]) {
+      const args = prepareTypedSvg(source, requestOptions, timeoutMs);
+      this.#executor.assertSyncAvailable(method);
+      return this.#invokeDirectSvg(() => this.#transport[typedMethod](...args), timeoutMs, buffer);
+    }
+    const { optionsJson, diagramId } = encodeSvgRequestOptions(requestOptions);
+    const request = { operationId: "svg", source, optionsJson };
+    if (buffer && this.#candidateTransport?.executeSvgBufferSync) {
+      const prepared = prepareOperationRequest(request, { timeoutMs, directSvg: true });
+      if (diagramId !== undefined) prepareSvgDiagramId(prepared, diagramId, timeoutMs, false);
+      const payload = prepareDirectOperationOptions(prepared, timeoutMs, SVG_REQUEST_FRAME_BYTES);
+      this.#executor.assertSyncAvailable(method);
+      return this.#invokeDirectSvg(
+        () => this.#transport.executeSvgBufferSync(source, payload, timeoutMs), timeoutMs, true,
+      );
+    }
+    const svg = this.#executeSync(request, { timeoutMs }, false, diagramId, method);
+    return buffer ? Buffer.from(svg, "utf8") : svg;
+  }
+
+  #invokeDirectSvg(invoke, timeoutMs, buffer = false) {
+    let response;
+    try {
+      response = invoke();
+    } catch (cause) {
+      throw decodeWireInvocationError(cause, "Merman operation");
+    }
+    return this.#decodeOperationResponse(response, SVG_EXPECTATION, {
+      includeMetadata: false, directSvgResponse: true, timeoutMs, buffer,
+    });
+  }
+
+  warmup() {
+    this.#executor.assertSyncAvailable("warmup");
+    const warmup = this.#candidateMethod("warmupEngine");
+    try {
+      warmup();
+    } catch (cause) {
+      throw decodeWireInvocationError(cause, "Merman renderer warmup");
+    }
+  }
+
+  prepare(source) {
+    this.#executor.assertSyncAvailable("prepare");
+    validateSvgSource(source);
+    const prepare = this.#candidateMethod("prepareSource");
+    let handle;
+    try {
+      handle = prepare(source);
+    } catch (cause) {
+      throw decodeWireInvocationError(cause, "Merman source preparation");
+    }
+    const render = (options, buffer) => {
+      if (!handle) throw new MermanDisposedError();
+      const timeoutMs = options.timeoutMs;
+      validateOperationTimeout(timeoutMs);
+      const { optionsJson, diagramId } = encodeSvgRequestOptions(readSvgRequestOptions(options));
+      const prepared = { request: { operation_id: "svg" }, value: { optionsJson }, sourceByteBound: 0 };
+      if (diagramId !== undefined) prepareSvgDiagramId(prepared, diagramId, timeoutMs, false);
+      const payload = prepareDirectOperationOptions(prepared, timeoutMs, SVG_REQUEST_FRAME_BYTES);
+      if (!handle) throw new MermanDisposedError();
+      if (buffer && typeof handle.renderSvgBufferSync === "function") {
+        return this.#invokeDirectSvg(() => handle.renderSvgBufferSync(payload, timeoutMs), timeoutMs, true);
+      }
+      const svg = this.#invokeDirectSvg(() => handle.renderSvgSync(payload, timeoutMs), timeoutMs);
+      return buffer ? Buffer.from(svg, "utf8") : svg;
+    };
+    const dispose = () => {
+      const owned = handle;
+      handle = null;
+      try {
+        owned?.dispose();
+      } finally {
+        owned?.free?.();
+      }
+    };
+    return Object.freeze({
+      renderSvgSync: (options = {}) => render(options, false),
+      renderSvgBufferSync: (options = {}) => render(options, true),
+      dispose,
+      [Symbol.dispose]: dispose,
+    });
+  }
+
+  #candidateMethod(method) {
+    const execute = this.#candidateTransport?.[method];
+    if (typeof execute !== "function") {
+      throw new MermanInvalidTransportError(`This Merman candidate does not implement ${method}().`);
+    }
+    return execute;
+  }
+
+  renderBatchSync(requests) {
+    this.#executor.assertSyncAvailable("renderBatchSync");
+    const batch = prepareSvgBatch(requests);
+    this.#executor.assertSyncAvailable("renderBatchSync");
+    return this.#decodeBatch(this.#invokeBatch(this.#candidateMethod("executeBatchSync"), batch), batch);
+  }
+
+  async renderBatch(requests, { signal: callerSignal } = {}) {
+    this.#executor.assertOpen();
+    const signal = normalizeOperationSignal(callerSignal);
+    if (signal?.aborted) throw abortError();
+    const batch = prepareSvgBatch(requests);
+    const asyncExecute = this.#candidateTransport?.executeBatch;
+    const execute = asyncExecute ?? this.#candidateMethod("executeBatchSync");
+    return this.#executor.submit(async () => {
+      if (signal?.aborted) throw abortError();
+      const result = await executeTransportOperation(
+        (forwarded) => this.#invokeBatch(execute, batch, asyncExecute ? forwarded : undefined), signal,
+      ).catch((cause) => { throw decodeWireInvocationError(cause, "Merman SVG batch"); });
+      return this.#decodeBatch(result, batch, asyncExecute ? signal : undefined);
+    }, { signal });
+  }
+
+  #invokeBatch(execute, batch, signal) {
+    try {
+      return execute(batch.payloads, signal);
+    } catch (cause) {
+      throw decodeWireInvocationError(cause, "Merman SVG batch");
+    }
+  }
+
+  #decodeBatch(response, { items, payloads }, signal) {
+    if (!Array.isArray(response)) {
+      this.#decodeOperationResponse(response, SVG_EXPECTATION, {
+        includeMetadata: false, directSvgResponse: true, signal,
+      });
+    }
+    if (!Array.isArray(response) || response.length !== payloads.length) {
+      throw new MermanInvalidTransportError("The SVG batch returned an invalid result count.");
+    }
+    return items.map((item) => {
+      if (item.error) return { ok: false, error: item.error };
+      try {
+        const svg = this.#decodeOperationResponse(response[item.index], SVG_EXPECTATION, {
+          includeMetadata: false, directSvgResponse: true, signal, timeoutMs: item.timeoutMs,
+        });
+        return { ok: true, svg };
+      } catch (error) {
+        if (!(error instanceof MermanOperationError)) throw error;
+        return { ok: false, error };
+      }
+    });
   }
 
   async svgPlanJson(source, options = {}) {
@@ -546,29 +722,26 @@ export class MermanEngine {
         const requestJson = operationRequestJson(prepared, includeMetadata);
         execute = (forwarded) => this.#transport.execute(requestJson, forwarded, timeoutMs);
       }
-      return this.#executor.submit(
-        async () => {
-          // A signal can flip after queue admission but before this start microtask runs. That work
-          // has not crossed the transport boundary, so preserve the established AbortError result.
-          if (signal?.aborted) throw abortError();
-          let response;
-          try {
-            response = await executeTransportOperation(execute, signal);
-          } catch (cause) {
-            throw decodeWireInvocationError(cause, "Merman operation");
-          }
-          return this.#decodeOperationResponse(response, expectation, {
-            includeMetadata,
-            directSvgResponse: directData,
-            signal,
-            timeoutMs,
-          });
-        },
-        { signal },
-      );
+      return this.#submitOperation(execute, expectation, {
+        includeMetadata, directSvgResponse: directData, signal, timeoutMs,
+      });
     } catch (error) {
       return Promise.reject(error);
     }
+  }
+
+  #submitOperation(execute, expectation, responseOptions) {
+    const { signal } = responseOptions;
+    return this.#executor.submit(async () => {
+      if (signal?.aborted) throw abortError();
+      let response;
+      try {
+        response = await executeTransportOperation(execute, signal);
+      } catch (cause) {
+        throw decodeWireInvocationError(cause, "Merman operation");
+      }
+      return this.#decodeOperationResponse(response, expectation, responseOptions);
+    }, { signal });
   }
 
   executeOperationSync(request, options = {}) {
@@ -629,9 +802,9 @@ export class MermanEngine {
       Boolean(sync ? this.#transport.executeDrawListSync : this.#transport.executeDrawList);
   }
 
-  #decodeOperationResponse(response, expectation, { includeMetadata, directSvgResponse, signal, timeoutMs }) {
+  #decodeOperationResponse(response, expectation, { includeMetadata, directSvgResponse, signal, timeoutMs, buffer }) {
     if (directSvgResponse) {
-      if (typeof response === "string") return response;
+      if (buffer ? Buffer.isBuffer(response) : typeof response === "string") return response;
       if (response === null || typeof response !== "object" || !Object.hasOwn(response, "errorJson")) {
         const label = expectation.operation_id === "svg" ? "SVG" : "DrawList";
         throw new MermanInvalidTransportError(`The direct ${label} operation returned an invalid result.`);
@@ -666,6 +839,154 @@ export class MermanEngine {
   }
 }
 
+function readSvgRequestOptions(value) {
+  const { options, optionsJson, diagramId, svg, layout } = value;
+  const profile = readSvgShorthand(svg, "svg", "profile", SVG_PROFILES);
+  const selectedBackend = readSvgShorthand(layout, "layout", "backend", SVG_LAYOUT_BACKENDS);
+  const backend = selectedBackend === "cytoscape" ? "cose-bilkent" : selectedBackend;
+  if ((profile !== undefined || backend !== undefined) &&
+      (options !== undefined || optionsJson !== undefined)) {
+    throw new TypeError("SVG shorthand cannot be used together with options or optionsJson.");
+  }
+  return {
+    options, optionsJson, diagramId, profile, backend,
+    typed: options === undefined && optionsJson === undefined &&
+      Object.keys(value).every((key) => SVG_TYPED_REQUEST_FIELDS.has(key)),
+  };
+}
+
+function readSvgShorthand(value, group, field, allowed) {
+  if (value === undefined) return undefined;
+  if (!isPlainObject(value) || Reflect.ownKeys(value).some((key) => key !== field)) {
+    throw new TypeError(`${group} must be a plain object accepting only ${field}.`);
+  }
+  const descriptor = Object.getOwnPropertyDescriptor(value, field);
+  if (descriptor === undefined) return undefined;
+  if (!Object.hasOwn(descriptor, "value") || !descriptor.enumerable) {
+    throw new TypeError(`${group}.${field} must be an enumerable data property.`);
+  }
+  const selected = descriptor.value;
+  if (selected === undefined) return undefined;
+  if (!allowed.has(selected)) {
+    throw new TypeError(`Invalid ${group}.${field}. Expected ${[...allowed].join(", ")}.`);
+  }
+  return selected;
+}
+
+function encodeSvgRequestOptions(request) {
+  const { diagramId, profile, backend } = request;
+  if (profile === undefined && backend === undefined) {
+    return { optionsJson: encodeRequestOptions(request), diagramId };
+  }
+  if (diagramId !== undefined && typeof diagramId !== "string") {
+    throw new TypeError("diagramId must be a string when provided.");
+  }
+  if (diagramId !== undefined) {
+    assertUtf8Field(diagramId, "operation request diagramId", NODE_TRANSPORT_FIELD_LIMITS.options_json_utf8_bytes);
+  }
+  const options = Object.create(null);
+  if (diagramId !== undefined || profile !== undefined) {
+    options.svg = Object.create(null);
+    if (diagramId !== undefined) options.svg.diagram_id = diagramId;
+    if (profile !== undefined) options.svg.profile = profile;
+  }
+  if (backend !== undefined) {
+    options.layout = Object.assign(Object.create(null), { backend });
+  }
+  return { optionsJson: encodeRequestOptions({ options }) };
+}
+
+function validateSvgSource(source) {
+  if (typeof source !== "string") throw new TypeError("source must be a string.");
+  if (source.length <= NODE_TRANSPORT_FIELD_LIMITS.source_utf8_bytes / 3 && source.isWellFormed()) return;
+  assertUtf8Field(source, "operation request source", NODE_TRANSPORT_FIELD_LIMITS.source_utf8_bytes);
+}
+
+function prepareTypedSvg(source, request, timeoutMs, signal) {
+  const { diagramId, profile, backend } = request;
+  const sourceBytes = measureDirectOperationSource(source);
+  validateOperationTimeout(timeoutMs);
+  if (signal?.aborted) throw abortError();
+  if (diagramId !== undefined && typeof diagramId !== "string") {
+    throw new TypeError("diagramId must be a string when provided.");
+  }
+  validateTypedSvgFraming(sourceBytes, request, timeoutMs);
+  return [source, diagramId, timeoutMs, backend, profile];
+}
+
+function validateTypedSvgFraming(sourceBytes, { diagramId, profile, backend }, timeoutMs) {
+  const requestLimit = NODE_TRANSPORT_LIMITS.request.max_utf8_bytes;
+  const frame = directSvgFrameBytes(sourceBytes, timeoutMs);
+  if (diagramId === undefined && profile === undefined && backend === undefined) {
+    if (frame > requestLimit) {
+      addJsonEnvelopeBytes({ label: "operation request", max: requestLimit, used: 0 }, frame);
+    }
+    return;
+  }
+  const optionsLimit = NODE_TRANSPORT_FIELD_LIMITS.options_json_utf8_bytes;
+  const optionsBound = 128 + (diagramId?.length ?? 0) * 6;
+  if (optionsBound <= optionsLimit && frame + SVG_OPTIONS_FRAME_BYTES + 2 * optionsBound <= requestLimit) {
+    if (diagramId !== undefined && !diagramId.isWellFormed()) {
+      assertUtf8Field(diagramId, "operation request diagramId", optionsLimit);
+    }
+    return;
+  }
+  const svgFields = [];
+  if (diagramId !== undefined) svgFields.push('"diagram_id":""');
+  if (profile !== undefined) svgFields.push(`"profile":"${profile}"`);
+  const groups = [];
+  if (svgFields.length) groups.push(`"svg":{${svgFields.join(",")}}`);
+  if (backend !== undefined) groups.push(`"layout":{"backend":"${backend}"}`);
+  const optionsFrame = `{${groups.join(",")}}`;
+  const optionsQuotes = optionsFrame.match(/"/g).length;
+  const id = diagramId === undefined ? { escaped: 0, nested: 0 } : nestedJsonStringFieldBytes(
+    diagramId, "operation request diagramId.svg.diagram_id", optionsLimit,
+  );
+  const optionsBudget = {
+    label: profile === undefined && backend === undefined ? "operation request diagramId" : "operation request options",
+    max: optionsLimit, used: 0,
+  };
+  addJsonEnvelopeBytes(optionsBudget, optionsFrame.length + id.escaped);
+  addJsonEnvelopeBytes(
+    { label: "operation request", max: requestLimit, used: 0 },
+    frame + SVG_OPTIONS_FRAME_BYTES + optionsFrame.length + optionsQuotes + id.nested,
+  );
+}
+
+function prepareSvgBatch(requests) {
+  if (!Array.isArray(requests)) throw new TypeError("SVG batch requests must be an array.");
+  const count = requests.length;
+  if (count > MAX_SVG_BATCH_ITEMS) {
+    throw new MermanInvalidTransportError(`Merman transport SVG batch exceeds the ${MAX_SVG_BATCH_ITEMS}-item limit.`);
+  }
+  const budget = { label: "SVG batch aggregate request", max: NODE_TRANSPORT_LIMITS.request.max_utf8_bytes, used: 0 };
+  const payloads = [];
+  const items = [];
+  for (let index = 0; index < count; index += 1) {
+    let payload;
+    let timeoutMs;
+    try {
+      const item = Object.getOwnPropertyDescriptor(requests, String(index))?.value;
+      if (!isPlainObject(item)) throw new TypeError(`SVG batch request ${index} must be a plain object.`);
+      const { source, options = {} } = item;
+      if (options.signal != null) throw new TypeError("Pass the AbortSignal to renderBatch(), not to a request.");
+      timeoutMs = options.timeoutMs;
+      const { optionsJson, diagramId } = encodeSvgRequestOptions(readSvgRequestOptions(options));
+      const request = { operationId: "svg", source, optionsJson };
+      const prepared = prepareOperationRequest(request, { timeoutMs, directSvg: false });
+      if (diagramId !== undefined) prepareSvgDiagramId(prepared, diagramId, timeoutMs, false);
+      payload = operationRequestJson(prepared, false);
+    } catch (error) {
+      items.push({ error: error instanceof Error ? error : new TypeError("Invalid SVG batch request.", { cause: error }) });
+      continue;
+    }
+    addJsonEnvelopeBytes(budget, Buffer.byteLength(payload, "utf8"));
+    items.push({ index: payloads.length, timeoutMs });
+    payloads.push(payload);
+  }
+  return { payloads, items };
+}
+
 function encodeRequestOptions({ options, optionsJson, diagramId }) {
   if (options === undefined) return optionsJson;
   if (optionsJson !== undefined) {
@@ -683,6 +1004,23 @@ function invocationCancellationReasons(signal, timeoutMs) {
   if (signal?.aborted) reasons.push("requested");
   if (timeoutMs !== undefined) reasons.push("deadline_exceeded");
   return reasons;
+}
+
+function validateOperationTimeout(timeoutMs) {
+  if (timeoutMs !== undefined &&
+      (!Number.isSafeInteger(timeoutMs) || timeoutMs < 0 || timeoutMs > MAX_OPERATION_TIMEOUT_MS)) {
+    throw new RangeError(
+      `operation timeoutMs must be an integer from 0 through ${MAX_OPERATION_TIMEOUT_MS}.`,
+    );
+  }
+}
+
+function measureDirectOperationSource(source) {
+  if (typeof source !== "string") throw new TypeError("source must be a string.");
+  if (source.length <= DIRECT_SVG_SOURCE_UNIT_BOUND && source.isWellFormed()) {
+    return source.length * 6;
+  }
+  return jsonStringFieldBytes(source, "operation request source", NODE_TRANSPORT_FIELD_LIMITS.source_utf8_bytes);
 }
 
 function prepareOperationRequest(value, { timeoutMs, directSvg }) {
@@ -718,18 +1056,9 @@ function prepareOperationRequest(value, { timeoutMs, directSvg }) {
     "operation request operationId",
     NODE_TRANSPORT_FIELD_LIMITS.operation_id_utf8_bytes,
   );
-  let sourceByteBound;
-  if (directSvg && source.length <= DIRECT_SVG_SOURCE_UNIT_BOUND && source.isWellFormed()) {
-    // Every admitted options or typed-ID frame still fits with this upper bound.
-    sourceByteBound = source.length * 6;
-  } else {
-    const measureSource = directSvg ? jsonStringFieldBytes : assertUtf8Field;
-    sourceByteBound = measureSource(
-      source,
-      "operation request source",
-      NODE_TRANSPORT_FIELD_LIMITS.source_utf8_bytes,
-    );
-  }
+  const sourceByteBound = directSvg
+    ? measureDirectOperationSource(source)
+    : assertUtf8Field(source, "operation request source", NODE_TRANSPORT_FIELD_LIMITS.source_utf8_bytes);
   if (normalizedUri !== null) {
     assertUtf8Field(
       normalizedUri,
@@ -742,16 +1071,8 @@ function prepareOperationRequest(value, { timeoutMs, directSvg }) {
     source,
     uri: normalizedUri,
   };
+  validateOperationTimeout(timeoutMs);
   if (timeoutMs !== undefined) {
-    if (
-      !Number.isSafeInteger(timeoutMs) ||
-      timeoutMs < 0 ||
-      timeoutMs > MAX_OPERATION_TIMEOUT_MS
-    ) {
-      throw new RangeError(
-        `operation timeoutMs must be an integer from 0 through ${MAX_OPERATION_TIMEOUT_MS}.`,
-      );
-    }
     request.operation_control = { timeout_ms: timeoutMs };
   }
   return { expectation, request, value, sourceByteBound, diagramIdOptionsJson: undefined };

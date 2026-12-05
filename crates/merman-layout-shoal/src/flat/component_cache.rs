@@ -61,13 +61,13 @@ impl ComponentCache {
         self.accepted.unmeasured
     }
 
-    pub(crate) fn commit(&mut self, output: &LayoutOutput) {
+    pub(crate) fn commit(&mut self, nodes: &[Rect]) {
         for entry in &mut self.pending.rows {
             let direction = match &entry.geometry {
                 Geometry::Owned(local) => local[0].direction,
                 Geometry::Shared(index) => self.accepted.geometry(*index).direction,
             };
-            entry.capture(output, direction);
+            entry.capture(nodes, direction);
         }
         self.pending.rows.sort_unstable_by_key(|entry| entry.key);
         for (index, entry) in self.pending.rows.iter_mut().enumerate() {
@@ -672,14 +672,14 @@ impl Entry {
             .saturating_add(capacity_bytes(&self.witnesses))
     }
 
-    fn capture(&mut self, output: &LayoutOutput, direction: Direction) {
+    fn capture(&mut self, nodes: &[Rect], direction: Direction) {
         let origin = self.witnesses.iter().fold(
             Point {
                 x: f64::INFINITY,
                 y: f64::INFINITY,
             },
             |origin, node| {
-                let rect = output.nodes[node.output_id];
+                let rect = nodes[node.output_id];
                 Point {
                     x: origin.x.min(rect.x),
                     y: origin.y.min(rect.y),
@@ -687,7 +687,7 @@ impl Entry {
             },
         );
         for node in &mut self.witnesses {
-            let center = output.nodes[node.output_id].center();
+            let center = nodes[node.output_id].center();
             node.relative = Point {
                 x: center.x - origin.x,
                 y: center.y - origin.y,

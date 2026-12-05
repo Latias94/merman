@@ -47,7 +47,7 @@ fn adapt_swimlane_layout(layout: &SwimlaneLayout) -> FlowchartLayout {
     );
 
     let route_contract = crate::graph_layout::RouteContract::Swimlane;
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let route_contract = layout
         .shoal
         .as_ref()

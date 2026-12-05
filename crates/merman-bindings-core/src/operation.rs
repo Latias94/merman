@@ -384,7 +384,7 @@ pub(crate) struct BindingOperationOutput {
 #[derive(Clone)]
 enum BindingOperationData {
     Bytes(Vec<u8>),
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     Svg(String),
 }
 
@@ -392,7 +392,7 @@ impl BindingOperationData {
     fn as_bytes(&self) -> &[u8] {
         match self {
             Self::Bytes(bytes) => bytes,
-            #[cfg(feature = "svg")]
+            #[cfg(feature = "svg-slim")]
             Self::Svg(svg) => svg.as_bytes(),
         }
     }
@@ -400,7 +400,7 @@ impl BindingOperationData {
     fn into_bytes(self) -> Vec<u8> {
         match self {
             Self::Bytes(bytes) => bytes,
-            #[cfg(feature = "svg")]
+            #[cfg(feature = "svg-slim")]
             Self::Svg(svg) => svg.into_bytes(),
         }
     }
@@ -408,7 +408,7 @@ impl BindingOperationData {
     fn as_text(&self) -> Result<&str, Utf8Error> {
         match self {
             Self::Bytes(bytes) => std::str::from_utf8(bytes),
-            #[cfg(feature = "svg")]
+            #[cfg(feature = "svg-slim")]
             Self::Svg(svg) => Ok(svg),
         }
     }
@@ -416,7 +416,7 @@ impl BindingOperationData {
     fn into_text(self) -> Result<String, Utf8Error> {
         match self {
             Self::Bytes(bytes) => String::from_utf8(bytes).map_err(|error| error.utf8_error()),
-            #[cfg(feature = "svg")]
+            #[cfg(feature = "svg-slim")]
             Self::Svg(svg) => Ok(svg),
         }
     }
@@ -454,7 +454,7 @@ impl BindingOperationExecution {
         self.output.into_data()
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     fn into_svg_text(self) -> Result<String, BindingError> {
         match self.output.data {
             BindingOperationData::Svg(svg) => Ok(svg),
@@ -485,7 +485,7 @@ fn execute_theme_output(
     control: &OperationControl,
 ) -> Result<BindingOperationOutput, BindingError> {
     execute_controlled_output(control, || {
-        #[cfg(any(feature = "svg", feature = "ascii"))]
+        #[cfg(any(feature = "svg-slim", feature = "ascii"))]
         {
             crate::native_theme::validate_operation_options(
                 admitted.operation().operation_id(),
@@ -502,7 +502,7 @@ fn execute_theme_output(
             };
             Ok(BindingOperationOutput::plain(data))
         }
-        #[cfg(not(any(feature = "svg", feature = "ascii")))]
+        #[cfg(not(any(feature = "svg-slim", feature = "ascii")))]
         {
             let _ = (admitted, source, options_json);
             Err(crate::common::feature_required_error(
@@ -612,7 +612,7 @@ impl BindingLayoutAdaptationObservation {
         self.overflowed
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     pub(crate) fn from_render(value: merman::svg::LayoutAdaptationObservation) -> Self {
         Self {
             mode: value.mode().id().to_owned(),
@@ -637,7 +637,7 @@ pub struct BindingOperationMetadata {
     native_math_fallback: Option<BindingNativeMathFallbackObservation>,
     theme_outcome: Option<Value>,
     shoal_layout_frame: Option<Value>,
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     svg_viewport: Option<crate::BindingSvgViewport>,
     json: Arc<[u8]>,
 }
@@ -756,7 +756,7 @@ impl BindingOperationMetadata {
             }
         };
 
-        #[cfg(feature = "svg")]
+        #[cfg(feature = "svg-slim")]
         let svg_viewport = object
             .get("svg_viewport")
             .filter(|value| !value.is_null())
@@ -778,7 +778,7 @@ impl BindingOperationMetadata {
             native_math_fallback,
             theme_outcome,
             shoal_layout_frame,
-            #[cfg(feature = "svg")]
+            #[cfg(feature = "svg-slim")]
             svg_viewport,
             json: Arc::from(json),
         })
@@ -789,7 +789,7 @@ impl BindingOperationMetadata {
         runtime_policy: &str,
         byte_length: u64,
         details: BindingOperationDetails,
-        #[cfg(feature = "svg")] svg_viewport: Option<crate::BindingSvgViewport>,
+        #[cfg(feature = "svg-slim")] svg_viewport: Option<crate::BindingSvgViewport>,
     ) -> Result<Self, BindingError> {
         #[cfg(test)]
         METADATA_SERIALIZATION_COUNT.with(|count| count.set(count.get() + 1));
@@ -811,7 +811,7 @@ impl BindingOperationMetadata {
             layout_adaptation: layout_adaptation.as_ref(),
             native_math_fallback: native_math_fallback.as_ref(),
             theme_outcome: theme_outcome.as_ref(),
-            #[cfg(feature = "svg")]
+            #[cfg(feature = "svg-slim")]
             svg_viewport,
             shoal_layout_frame: shoal_layout_frame.as_deref(),
         })
@@ -835,7 +835,7 @@ impl BindingOperationMetadata {
             native_math_fallback,
             theme_outcome,
             shoal_layout_frame,
-            #[cfg(feature = "svg")]
+            #[cfg(feature = "svg-slim")]
             svg_viewport,
             json: Arc::from(json),
         })
@@ -892,7 +892,7 @@ impl BindingOperationMetadata {
     }
 
     #[must_use]
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     pub const fn svg_viewport(&self) -> Option<crate::BindingSvgViewport> {
         self.svg_viewport
     }
@@ -909,7 +909,7 @@ impl BindingOperationMetadata {
 }
 
 impl BindingOperationOutput {
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     pub(crate) fn with_layout_adaptation(
         mut self,
         value: Option<merman::svg::LayoutAdaptationObservation>,
@@ -918,7 +918,7 @@ impl BindingOperationOutput {
         self
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     pub(crate) fn with_native_math_fallback(
         mut self,
         policy: merman::svg::NativeMathFallbackPolicy,
@@ -950,7 +950,7 @@ impl BindingOperationOutput {
         }
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     pub(crate) fn svg(data: String, theme_outcome: Option<Value>) -> Self {
         Self {
             data: BindingOperationData::Svg(data),
@@ -1046,7 +1046,7 @@ struct BindingOperationMetadataWire<'a> {
     native_math_fallback: Option<&'a BindingNativeMathFallbackObservation>,
     #[serde(skip_serializing_if = "Option::is_none")]
     theme_outcome: Option<&'a Value>,
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     #[serde(skip_serializing_if = "Option::is_none")]
     svg_viewport: Option<crate::BindingSvgViewport>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1348,6 +1348,80 @@ impl ValidatedArtifactContract {
 }
 
 impl BindingEngine {
+    /// Executes a session render request using one-shot JSON option semantics and without metadata.
+    #[doc(hidden)]
+    #[cfg(feature = "svg-slim")]
+    pub fn execute_session_render_data(
+        &self,
+        request: BindingOperationRequest<'_>,
+    ) -> Result<Vec<u8>, BindingError> {
+        self.execute_session_render(request, false)
+            .map(BindingOperationExecution::into_data)
+    }
+
+    /// Executes a session render request using one-shot JSON option semantics and with metadata.
+    #[doc(hidden)]
+    #[cfg(feature = "svg-slim")]
+    pub fn execute_session_render_result(
+        &self,
+        request: BindingOperationRequest<'_>,
+    ) -> Result<BindingOperationResult, BindingError> {
+        self.execute_session_render(request, true)
+            .and_then(|execution| execution.into_result(self.runtime_policy_id()))
+    }
+
+    #[cfg(feature = "svg-slim")]
+    fn execute_session_render(
+        &self,
+        request: BindingOperationRequest<'_>,
+        include_metadata: bool,
+    ) -> Result<BindingOperationExecution, BindingError> {
+        let (operation, control) = resolve_one_shot_request(&request)?;
+        let (_, config) = operation.prepare_with_admission(
+            || self.admit_operation(operation),
+            || {
+                crate::common::validate_one_shot_resource_options(
+                    request.options_json,
+                    operation.resource_scope(),
+                )?;
+                let config = match request.options_json {
+                    b"" | b"{}" => None,
+                    options => Some(self.session_render_config(options)?),
+                };
+                control
+                    .checkpoint_at(OperationPhase::Admission)
+                    .map_err(BindingError::cancelled)?;
+                Ok(config)
+            },
+        )?;
+        let override_renderer;
+        let render = if let Some(config) = config {
+            override_renderer = self.materialize_session_render(config, operation.key())?;
+            &override_renderer
+        } else {
+            self.validate_svg_outlines(operation.key())?;
+            self.render_engine()
+        };
+        let output = execute_controlled_output(&control, || match operation.key() {
+            OperationKey::Svg => {
+                render.render_svg_output(request.source, control.clone(), include_metadata, None)
+            }
+            OperationKey::LayoutJson => render
+                .layout_json(request.source, control.clone())
+                .map(BindingOperationOutput::plain),
+            OperationKey::DrawListJson => render
+                .draw_list_json(request.source, control.clone())
+                .map(BindingOperationOutput::plain),
+            OperationKey::EdgeGeometryJson => render
+                .edge_geometry_json(request.source, control.clone())
+                .map(BindingOperationOutput::plain),
+            _ => Err(BindingError::invalid_argument(
+                "unsupported render session operation",
+            )),
+        })?;
+        Ok(BindingOperationExecution { operation, output })
+    }
+
     /// Executes one operation against this immutable reusable engine.
     pub fn execute(
         &self,
@@ -1403,7 +1477,7 @@ impl BindingEngine {
     }
 
     /// Executes data-only SVG as owned text using options already decoded by the transport.
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     #[doc(hidden)]
     pub fn execute_svg_text_with_decoded_options<'a>(
         &self,
@@ -1418,7 +1492,7 @@ impl BindingEngine {
     }
 
     /// Executes data-only SVG with a request-local ID from a typed transport.
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     #[doc(hidden)]
     pub fn execute_svg_data_with_diagram_id(
         &self,
@@ -1431,7 +1505,7 @@ impl BindingEngine {
     }
 
     /// Executes data-only SVG as owned text with a request-local ID from a typed transport.
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     #[doc(hidden)]
     pub fn execute_svg_text_with_diagram_id(
         &self,
@@ -1439,10 +1513,30 @@ impl BindingEngine {
         diagram_id: &str,
         control: OperationControl,
     ) -> Result<String, BindingError> {
+        self.render_svg_direct_typed(
+            source,
+            crate::DirectSvgRequest {
+                diagram_id: Some(diagram_id),
+                ..Default::default()
+            },
+            control,
+        )
+    }
+
+    /// Renders SVG as owned UTF-8 text using a typed request and this engine's cached defaults.
+    /// A request timeout can shorten the supplied control's deadline.
+    #[cfg(feature = "svg-slim")]
+    pub fn render_svg_direct_typed(
+        &self,
+        source: &[u8],
+        options: crate::DirectSvgRequest<'_>,
+        control: OperationControl,
+    ) -> Result<String, BindingError> {
+        let control = options.control(control)?;
         let request =
             BindingOperationRequest::new(OperationKey::Svg.id(), source).with_control(control);
-        self.execute_request_with_options(request, false, |operation| {
-            self.prepare_svg_diagram_id(operation, diagram_id)
+        self.execute_request_with_options(request, false, |_| {
+            self.prepare_direct_svg_request(options)
         })
         .and_then(BindingOperationExecution::into_svg_text)
     }
@@ -1500,7 +1594,7 @@ impl BindingEngine {
                 control.clone(),
                 include_metadata,
             ),
-            #[cfg(feature = "svg")]
+            #[cfg(feature = "svg-slim")]
             crate::engine::PreparedRequestOverlay::Svg(overlay) => self.execute_svg_override(
                 overlay,
                 request.source,
@@ -1531,7 +1625,7 @@ impl BindingEngine {
         control: OperationControl,
         include_metadata: bool,
     ) -> Result<BindingOperationOutput, BindingError> {
-        #[cfg(feature = "svg")]
+        #[cfg(feature = "svg-slim")]
         self.validate_svg_outlines(admitted.operation().key())?;
         execute_controlled_output(&control, || match admitted.operation().key() {
             OperationKey::ExportThemePreset | OperationKey::ResolveTheme => {
@@ -1593,7 +1687,7 @@ pub(crate) fn operation_result(
     let byte_length = u64::try_from(data_bytes.len()).map_err(|_| {
         BindingError::internal("operation result byte length exceeds unsigned 64-bit range")
     })?;
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     let svg_viewport = if operation.key() == OperationKey::Svg {
         crate::svg_viewport::from_svg(data_bytes)?
     } else {
@@ -1604,7 +1698,7 @@ pub(crate) fn operation_result(
         runtime_policy_id,
         byte_length,
         details,
-        #[cfg(feature = "svg")]
+        #[cfg(feature = "svg-slim")]
         svg_viewport,
     )?;
 

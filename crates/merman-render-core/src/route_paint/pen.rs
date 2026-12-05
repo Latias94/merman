@@ -289,7 +289,18 @@ impl<'a, 'work, E> Pen<'a, 'work, E> {
         self.flush_line()?;
         let [a, b, emitted_end] = [a, b, end].map(svg_point);
         let curve = CubicBez::new(self.emitted_at, a, b, emitted_end);
-        self.include(curve.bounding_box())?;
+        // A sweep whose controls progress monotonically has no interior extrema.
+        let ordered = |p: f64, a: f64, b: f64, q: f64| {
+            (p <= a && a <= b && b <= q) || (p >= a && a >= b && b >= q)
+        };
+        let bounds = if ordered(curve.p0.x, a.x, b.x, emitted_end.x)
+            && ordered(curve.p0.y, a.y, b.y, emitted_end.y)
+        {
+            Rect::from_points(curve.p0, curve.p3)
+        } else {
+            curve.bounding_box()
+        };
+        self.include(bounds)?;
         self.output.write_command(
             RouteCommand::CubicTo {
                 control1: a,

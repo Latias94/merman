@@ -72,6 +72,15 @@ fn try_render(
     Ok((layout, svg))
 }
 
+fn inherited_attr<'tree>(node: Node<'tree, '_>, name: &str) -> Option<&'tree str> {
+    node.attribute(name).or_else(|| {
+        node.ancestors()
+            .skip(1)
+            .filter(|ancestor| ancestor.has_tag_name("g"))
+            .find_map(|group| group.attribute(name))
+    })
+}
+
 fn number(node: Node<'_, '_>, attribute: &str) -> f64 {
     node.attribute(attribute).unwrap().parse().unwrap()
 }
@@ -108,7 +117,9 @@ fn compact_stadium_uses_the_expanded_shoal_face_and_touches_its_arrow() {
 
         let (path, end) = doc
             .descendants()
-            .filter(|node| node.has_tag_name("path") && node.attribute("marker-end").is_some())
+            .filter(|node| {
+                node.has_tag_name("path") && inherited_attr(*node, "marker-end").is_some()
+            })
             .find_map(|node| {
                 let path = BezPath::from_svg(node.attribute("d").unwrap()).unwrap();
                 let last = path.segments().last().unwrap();
@@ -116,8 +127,7 @@ fn compact_stadium_uses_the_expanded_shoal_face_and_touches_its_arrow() {
                 ((end.x - start.x).abs() < 1e-6 && end.y < start.y).then_some((node, end))
             })
             .expect("the outer edge approaches the bottom of the Stadium");
-        let marker_id = path
-            .attribute("marker-end")
+        let marker_id = inherited_attr(path, "marker-end")
             .unwrap()
             .strip_prefix("url(#")
             .unwrap()
@@ -227,13 +237,15 @@ fn compact_hexagon_and_cylinder_shadows_follow_closed_outlines_and_expand_the_vi
     assert_eq!(compact_shadows.len(), 4);
     for (full, compact) in full_shadows.into_iter().zip(compact_shadows) {
         let full_shape = full.first_element_child().unwrap();
-        for attribute in ["fill", "fill-opacity"] {
-            assert_eq!(
-                compact.attribute(attribute),
-                full_shape.attribute(attribute)
-            );
-        }
-        assert!(compact.attribute("stroke").is_none());
+        assert_eq!(
+            inherited_attr(compact, "fill"),
+            inherited_attr(full_shape, "fill")
+        );
+        assert_eq!(
+            compact.attribute("fill-opacity"),
+            full_shape.attribute("fill-opacity")
+        );
+        assert!(inherited_attr(compact, "stroke").is_none());
         let actual = outline(compact);
         let reference = Affine::translate(translation(full)) * outline(full_shape);
         assert!(matches!(actual.elements().last(), Some(PathEl::ClosePath)));
@@ -380,7 +392,7 @@ fn compact_paints_every_crisp_shape_and_glyphless_bpmn_kind() {
             "{shape}"
         );
         if shape == "rect" {
-            assert_eq!(items[0].attribute("stroke-width"), Some("2"));
+            assert_eq!(inherited_attr(items[0], "stroke-width"), Some("2"));
         }
         if shape == "bpmn-boundary" {
             let rings: Vec<_> = items
@@ -551,7 +563,7 @@ fn compact_resolves_classic_stroke_and_px_radii_but_rejects_relative_radii() {
             assert!(
                 rects
                     .iter()
-                    .all(|rect| rect.attribute("stroke-width") == Some("3"))
+                    .all(|rect| inherited_attr(*rect, "stroke-width") == Some("3"))
             );
             assert_eq!(rects[1].attribute("rx"), Some("8"));
             assert_eq!(rects[1].attribute("ry"), Some("8"));
@@ -637,15 +649,20 @@ fn cloud_rotation_and_asymmetric_radii_survive_both_json_projections() {
             .filter_map(|node| node.attribute("d"))
             .collect();
         assert_eq!(paths.len(), 2);
-        let cloud_path = paths
+        let svg_rotations = paths
             .iter()
-            .find(|path| path.matches('A').count() == rotations.len())
+            .map(|path| {
+                svgtypes::PathParser::from(*path)
+                    .filter_map(|segment| match segment.unwrap() {
+                        svgtypes::PathSegment::EllipticalArc {
+                            x_axis_rotation, ..
+                        } => Some(x_axis_rotation),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .find(|arcs| arcs.len() == rotations.len())
             .unwrap();
-        let svg_rotations: Vec<f64> = cloud_path
-            .split('A')
-            .skip(1)
-            .map(|arc| arc.split_whitespace().nth(2).unwrap().parse().unwrap())
-            .collect();
         assert_eq!(rotations, svg_rotations);
         let Some(FlowchartShapeBoundary::Rect { rx, ry, .. }) = &geometry(&layout, "B").boundary
         else {

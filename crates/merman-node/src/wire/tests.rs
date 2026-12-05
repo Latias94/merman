@@ -15,6 +15,9 @@ use super::{
     node_artifact_contract, node_wire_contract, runtime_catalog_wire, success_data_envelope,
 };
 
+#[cfg(feature = "diagram-flowchart")]
+const COMPACT_SOURCE: &str = "---\nconfig:\n  look: classic\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n    curve: linear\n---\nflowchart LR\nA[你好] -->|Notify| B[End]";
+
 #[cfg(feature = "math")]
 #[test]
 fn math_feature_renders_formula_geometry_through_the_owned_transport_contract() {
@@ -57,11 +60,129 @@ fn loaded_icon_packs_render_with_request_overlays_and_isolated_engines() {
         result["result"]["data"].as_str().unwrap().to_owned()
     };
     let plain_svg = render(&plain);
-    assert_eq!(render(&empty), plain_svg);
+    assert_eq!(render(&empty.0), plain_svg);
     assert!(!plain_svg.contains("node-registry"));
-    assert!(render(&registered).contains("node-registry"));
+    assert!(render(&registered.0).contains("node-registry"));
+    let prepared = super::prepare_source(
+        &registered.0,
+        "flowchart TD\nA@{ icon: \"fleet:rocket\", label: \"A\" }",
+    )
+    .unwrap();
+    assert!(
+        super::render_prepared_svg(&prepared, &registered.1, None, None)
+            .unwrap()
+            .contains("node-registry")
+    );
     drop(registered);
     assert_eq!(render(&plain), plain_svg);
+}
+
+#[cfg(all(feature = "diagram-flowchart", feature = "native-compact"))]
+#[test]
+fn warmed_and_prepared_sources_reuse_defaults_and_apply_request_overlays() {
+    let (engine, services) = create_engine_with_icon_packs(
+        r#"{"version":4,"site_config":{"layout":"dagre"},"svg":{"diagram_id":"baseline"}}"#,
+        None,
+    )
+    .unwrap();
+    super::warmup(&engine).unwrap();
+    super::warmup(&engine).unwrap();
+    let prepared = super::prepare_source(&engine, COMPACT_SOURCE).unwrap();
+    let compact = r#"{"version":4,"svg":{"diagram_id":"preview","profile":"compact"}}"#;
+    for options in [None, Some(compact), None, Some(compact)] {
+        let mut request = serde_json::json!({
+            "operation_id": "svg",
+            "source": COMPACT_SOURCE,
+            "include_metadata": false,
+        });
+        if let Some(options) = options {
+            request["options_json"] = serde_json::json!(options);
+        }
+        let expected = execute_svg_response_with_admitted_control(
+            &engine,
+            &request.to_string(),
+            admitted_operation_control(None),
+            None,
+        )
+        .unwrap();
+        assert!(expected.contains(if options.is_some() {
+            "preview"
+        } else {
+            "baseline"
+        }));
+        assert_eq!(
+            super::render_prepared_svg(&prepared, &services, options, None).unwrap(),
+            expected
+        );
+    }
+    let expired = super::render_prepared_svg(&prepared, &services, None, Some(0)).unwrap_err();
+    assert_eq!(
+        expired.status(),
+        merman_bindings_core::BindingStatus::Cancelled
+    );
+}
+
+#[cfg(feature = "diagram-flowchart")]
+#[test]
+fn batch_preserves_order_and_isolates_failures_and_timeouts() {
+    use merman_bindings_core::{BindingStatus, OperationControl};
+
+    let engine = create_engine("").unwrap();
+    let request = |timeout: Option<u32>| {
+        let mut request = serde_json::json!({
+            "operation_id": "svg",
+            "source": COMPACT_SOURCE,
+            "include_metadata": false
+        });
+        if let Some(timeout_ms) = timeout {
+            request["operation_control"] = serde_json::json!({ "timeout_ms": timeout_ms });
+        }
+        request.to_string()
+    };
+    let requests = [
+        request(None),
+        request(Some(0)),
+        "invalid JSON".into(),
+        request(None),
+    ];
+    let control = OperationControl::new();
+    let result = super::execute_batch(&engine, &requests, control.clone()).unwrap();
+    assert_eq!(result[0].as_ref().unwrap(), result[3].as_ref().unwrap());
+    assert_eq!(
+        result[1].as_ref().unwrap_err().status(),
+        BindingStatus::Cancelled
+    );
+    assert_eq!(
+        result[2].as_ref().unwrap_err().status(),
+        BindingStatus::OptionsJsonError
+    );
+    control.cancel();
+    assert!(
+        super::execute_batch(&engine, &requests, control)
+            .unwrap()
+            .iter()
+            .all(|result| result.as_ref().unwrap_err().status() == BindingStatus::Cancelled)
+    );
+}
+
+#[test]
+fn batch_count_and_byte_budgets_enforce_exact_boundaries() {
+    super::validate_batch_count(super::MAX_BATCH_ITEMS as usize).unwrap();
+    super::validate_batch_count(super::MAX_BATCH_ITEMS as usize + 1).unwrap_err();
+    let input_limit = super::batch_input_limit();
+    let mut input_bytes = input_limit - 1;
+    super::add_batch_input_bytes(&mut input_bytes, 1).unwrap();
+    super::add_batch_input_bytes(&mut input_bytes, 1).unwrap_err();
+
+    let svg_limit = node_wire_contract().fields.data_utf8_bytes;
+    let mut svg_bytes = svg_limit - 2;
+    let error = super::add_batch_svg_bytes(&mut svg_bytes, 3).unwrap_err();
+    let details = error.resource_details().unwrap();
+    assert_eq!(details.limit_id, "max_batch_svg_bytes");
+    assert_eq!(details.actual, svg_limit as u64 + 1);
+    assert_eq!(details.max, svg_limit as u64);
+    super::add_batch_svg_bytes(&mut svg_bytes, 2).unwrap();
+    assert_eq!(svg_bytes, svg_limit);
 }
 
 #[test]

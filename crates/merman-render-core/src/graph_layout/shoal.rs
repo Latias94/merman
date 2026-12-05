@@ -1,8 +1,8 @@
 //! Solve a measured graph in its family's occurrence order.
 
 use super::{
-    Axis, BorderStitch, Endpoint, Marker, MeasuredGraph, Point, Size, SolvedEdge, SolvedGraph,
-    SolvedGroup,
+    Axis, BorderStitch, Endpoint, Marker, MeasuredGraph, Point, RoutePoint, Size, SolvedEdge,
+    SolvedGraph, SolvedGroup,
 };
 use crate::LayoutLabel;
 use crate::layout_work::OperationLayoutWorkControl;
@@ -273,6 +273,73 @@ pub fn project_output(
     solved: shoal::LayoutGeometry,
     work: &mut OperationLayoutWorkControl,
 ) -> Result<SolvedGraph> {
+    project_geometry(measured, solved, |points| points, work)
+}
+
+/// Graph metadata plus an immutable arena in measured edge order.
+pub struct ArenaSolvedGraph {
+    /// Nodes, groups and edge metadata. Use [`Self::points`] for edge knots.
+    pub graph: SolvedGraph,
+    routes: shoal::RouteArena,
+    ranges: Vec<std::ops::Range<usize>>,
+}
+
+impl ArenaSolvedGraph {
+    /// Borrows the complete route for one edge occurrence.
+    pub fn points(&self, edge: usize) -> &[RoutePoint] {
+        self.routes
+            .get(self.ranges[edge].clone())
+            .expect("solver route range")
+    }
+
+    /// Splits the graph metadata from its contiguous route storage.
+    pub fn into_parts(self) -> (SolvedGraph, shoal::RouteArena, Vec<std::ops::Range<usize>>) {
+        (self.graph, self.routes, self.ranges)
+    }
+}
+
+impl AsRef<SolvedGraph> for ArenaSolvedGraph {
+    fn as_ref(&self) -> &SolvedGraph {
+        &self.graph
+    }
+}
+
+impl AsRef<SolvedGraph> for SolvedGraph {
+    fn as_ref(&self) -> &SolvedGraph {
+        self
+    }
+}
+
+/// Transfers the arena without materializing the legacy per-edge point vectors.
+pub fn project_arena_output(
+    measured: &MeasuredGraph,
+    solved: shoal::ArenaLayoutGeometry,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<ArenaSolvedGraph> {
+    work.charge_adapter(solved.geometry.edges.len())?;
+    let mut ranges = work.try_vec_with_capacity(solved.geometry.edges.len())?;
+    let graph = project_geometry(
+        measured,
+        solved.geometry,
+        |range| {
+            ranges.push(range);
+            Vec::new()
+        },
+        work,
+    )?;
+    Ok(ArenaSolvedGraph {
+        graph,
+        routes: solved.routes,
+        ranges,
+    })
+}
+
+fn project_geometry<P>(
+    measured: &MeasuredGraph,
+    solved: shoal::LayoutGeometry<P>,
+    mut project_points: impl FnMut(P) -> Vec<RoutePoint>,
+    work: &mut OperationLayoutWorkControl,
+) -> Result<SolvedGraph> {
     if measured.nodes.len() != solved.nodes.len()
         || measured.groups.len() != solved.groups.len()
         || measured.edges.len() != solved.edges.len()
@@ -317,7 +384,7 @@ pub fn project_output(
             Ok(SolvedEdge {
                 source,
                 target,
-                points: route.points,
+                points: project_points(route.points),
                 ports: route.ports,
                 label: placed_label(edge.label, route.label_center, "edge label", index)?,
                 start_label: placed_label(

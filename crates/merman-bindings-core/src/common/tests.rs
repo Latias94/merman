@@ -1,4 +1,4 @@
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 use super::options::parse_options_value;
 use super::options::{parse_request_overlay, resolve_request_options};
 use super::options_wire::ResourceOptionsJson;
@@ -350,7 +350,7 @@ fn request_options_deeply_override_engine_options() {
     assert_eq!(resources.limits.get("max_model_items"), Some(&128));
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn request_options_replace_the_entire_previous_shoal_frame() {
     let base = br#"{
@@ -709,10 +709,10 @@ fn request_resource_ceiling_error_precedes_cross_document_alias_error() {
     assert!(!error.message().contains("duplicate field"));
 }
 
-#[cfg(any(feature = "svg", feature = "ascii"))]
+#[cfg(any(feature = "svg-slim", feature = "ascii"))]
 #[test]
 fn parse_options_accepts_analysis_wrapper_without_dropping_binding_options() {
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     let input = br#"{
             "parse": { "suppress_errors": true },
             "analysis": {
@@ -721,7 +721,7 @@ fn parse_options_accepts_analysis_wrapper_without_dropping_binding_options() {
             "version": 4,
             "svg": { "pipeline": "resvg-safe" }
         }"#;
-    #[cfg(all(not(feature = "svg"), feature = "ascii"))]
+    #[cfg(all(not(feature = "svg-slim"), feature = "ascii"))]
     let input = br#"{
             "parse": { "suppress_errors": true },
             "analysis": {
@@ -748,19 +748,19 @@ fn parse_options_accepts_analysis_wrapper_without_dropping_binding_options() {
             .and_then(|resources| resources.limits.get("max_source_bytes")),
         Some(&4)
     );
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     assert_eq!(
         binding_resource_policy(options.analysis.resources.as_ref())
             .unwrap()
             .value(merman::svg::ResourceLimitId::MaxSourceBytes),
         Some(4)
     );
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     assert_eq!(
         options.svg.as_ref().and_then(|svg| svg.pipeline.as_deref()),
         Some("resvg-safe")
     );
-    #[cfg(all(not(feature = "svg"), feature = "ascii"))]
+    #[cfg(all(not(feature = "svg-slim"), feature = "ascii"))]
     assert_eq!(
         options
             .ascii
@@ -933,7 +933,7 @@ fn source_order_reports_the_first_unsafe_theme_variable_in_a_wrapper() {
     );
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn source_order_for_prepared_output_uses_the_normalized_slots() {
     let overlay = parse_request_overlay(
@@ -983,7 +983,7 @@ fn options_schema_v4_accepts_current_theme_and_export_paint_fields() {
     );
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn theme_null_and_omission_leave_the_outer_theme_unset() {
     for input in [b"{}".as_slice(), br#"{"theme":null}"#.as_slice()] {
@@ -998,7 +998,7 @@ fn theme_null_and_omission_leave_the_outer_theme_unset() {
     );
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn options_schema_v4_rejects_removed_presentation_and_raw_css_fields() {
     for (input, rejected) in [
@@ -1041,22 +1041,22 @@ fn options_schema_v4_rejects_groups_not_compiled_into_the_artifact() {
         ),
         (
             "theme",
-            cfg!(any(feature = "svg", feature = "ascii")),
+            cfg!(any(feature = "svg-slim", feature = "ascii")),
             br#"{"version":4,"theme":{"preset":"studio"}}"#.as_slice(),
         ),
         (
             "layout",
-            cfg!(feature = "svg"),
+            cfg!(feature = "svg-slim"),
             br#"{"version":4,"layout":{}}"#.as_slice(),
         ),
         (
             "environment",
-            cfg!(feature = "svg"),
+            cfg!(feature = "svg-slim"),
             br#"{"version":4,"environment":{}}"#.as_slice(),
         ),
         (
             "svg",
-            cfg!(feature = "svg"),
+            cfg!(feature = "svg-slim"),
             br#"{"version":4,"svg":{}}"#.as_slice(),
         ),
         (
@@ -1350,7 +1350,7 @@ fn resource_ceiling_rejects_ambiguous_or_malformed_wrappers() {
     }
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn resource_ceiling_allowed_overrides_preserve_unspecified_defaults() {
     for input in [
@@ -1379,7 +1379,7 @@ fn resource_ceiling_allowed_overrides_preserve_unspecified_defaults() {
     }
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn resource_ceiling_allowed_layout_overrides_preserve_wrappers_and_other_limits() {
     for wrapper in [None, Some("analysis"), Some("merman")] {
@@ -1451,7 +1451,7 @@ fn resource_ceiling_allowed_overrides_keep_raw_options_byte_admission() {
     );
 }
 
-#[cfg(not(feature = "svg"))]
+#[cfg(not(feature = "svg-slim"))]
 #[test]
 fn resource_ceiling_allowlist_rejects_uncompiled_layout_limits() {
     let error = apply_resource_ceiling_json_with_allowed_overrides(
@@ -1465,7 +1465,7 @@ fn resource_ceiling_allowlist_rejects_uncompiled_layout_limits() {
     assert!(error.message().contains("not part of resource contract"));
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn original_resource_ceiling_helpers_still_reject_raised_layout_limits() {
     let input = br#"{"resources":{"limits":{"max_layout_work_units":125001}}}"#;
@@ -1481,7 +1481,7 @@ fn original_resource_ceiling_helpers_still_reject_raised_layout_limits() {
     }
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn resource_options_builder_uses_the_descriptor_and_rejects_invalid_overrides() {
     let json = resource_options_json(
@@ -1522,7 +1522,7 @@ fn export_backend_hard_caps_cannot_be_overridden() {
 }
 
 #[cfg(all(
-    not(feature = "svg"),
+    not(feature = "svg-slim"),
     not(feature = "analysis"),
     not(feature = "ascii")
 ))]
@@ -1538,7 +1538,11 @@ fn semantic_only_resource_options_accept_all_semantic_limits() {
     assert_eq!(value["resources"]["limits"]["max_model_items"], 1);
 }
 
-#[cfg(all(feature = "analysis", not(feature = "svg"), not(feature = "ascii")))]
+#[cfg(all(
+    feature = "analysis",
+    not(feature = "svg-slim"),
+    not(feature = "ascii")
+))]
 #[test]
 fn analysis_artifact_resource_options_include_semantic_model_limits() {
     let json = resource_options_json(
@@ -1552,7 +1556,7 @@ fn analysis_artifact_resource_options_include_semantic_model_limits() {
 }
 
 #[cfg(all(
-    not(feature = "svg"),
+    not(feature = "svg-slim"),
     not(feature = "analysis"),
     not(feature = "ascii")
 ))]

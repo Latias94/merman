@@ -1,11 +1,10 @@
 //! Schedule packing, spacing, direction, and fold trials.
 
 use super::evaluate::{CandidatePool, TrialInputs, WidthDrawing, WidthSolution};
-use super::turn::{
-    copy_graph, turn_down, turn_graph_to_direction, turned_options, validate_original_edges,
-};
+use super::turn::{turn_down, turn_graph_to_direction, turned_options, validate_original_edges};
 use super::widths::{ContentBudget, PaintedWidth, painted_width};
 use crate::compound;
+use crate::copy_graph;
 use crate::flat::{self, Expanded};
 use crate::validate;
 use crate::work::{LayoutResult, Work, reserved};

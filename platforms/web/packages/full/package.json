@@ -11,6 +11,10 @@
       "types": "./dist/package-entries/full.d.ts",
       "import": "./dist/package-entries/full.js"
     },
+    "./slim": {
+      "types": "./dist/slim.d.ts",
+      "import": "./dist/slim.js"
+    },
     "./wasm": "./artifacts/wasm/merman_wasm_bg.wasm"
   },
   "repository": {

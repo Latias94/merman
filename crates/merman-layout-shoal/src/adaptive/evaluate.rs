@@ -1,9 +1,9 @@
 //! Solve, replay, and compare width candidates using measured paint extents.
 
 use super::candidates::{WidthTrial, tighten_groups};
-use super::turn::copy_graph;
 use super::widths::{ContentBudget, PaintedWidth, painted_width};
 use crate::compound::{self, CandidateWidth, Topology};
+use crate::copy_graph;
 use crate::flat::{self, Expanded};
 use crate::work::{LayoutResult, Work};
 use crate::{

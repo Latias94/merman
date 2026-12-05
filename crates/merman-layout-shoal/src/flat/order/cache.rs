@@ -360,7 +360,7 @@ impl LevelOrder {
         }
         work.finish()?;
         let order_work = work.completed() - started;
-        let graph = crate::adaptive::copy_graph(graph, work)?;
+        let graph = crate::copy_graph(graph, work)?;
         let mut entry = Entry {
             key: reuse_key(options),
             graph,

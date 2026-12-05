@@ -1,9 +1,9 @@
 use merman_render_flow::class_style;
-#[cfg(any(feature = "layout-shoal", all(test, feature = "layout-elk")))]
+#[cfg(any(feature = "layout-shoal-flat", all(test, feature = "layout-elk")))]
 use merman_render_flow::layout_config as config;
 #[cfg(any(feature = "layout-grid", feature = "layout-layered"))]
 use merman_render_flow::style::FlowchartEdgeStylePlan;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 pub(crate) use merman_render_flow::theme as native_theme;
 #[cfg(test)]
 mod bpmn_layout_tests;
@@ -11,9 +11,9 @@ mod bpmn_layout_tests;
 pub(crate) mod dagre;
 #[cfg(feature = "layout-elk")]
 pub mod elk;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use merman_render_flow::measured;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 pub(crate) mod shoal;
 
 #[cfg(any(
@@ -28,19 +28,19 @@ pub(crate) use class_style::FlowchartClassDefinitions;
 #[cfg(any(
     feature = "diagram-flowchart",
     feature = "diagram-swimlane",
-    feature = "layout-shoal"
+    feature = "layout-shoal-flat"
 ))]
 pub(crate) use merman_render_flow::projection::project_flowchart_edge;
 pub(crate) use merman_render_flow::projection::{FlowchartEdgeOwners, FlowchartRenderModelRef};
 #[cfg(any(
-    feature = "layout-shoal",
+    feature = "layout-shoal-flat",
     all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane"))
 ))]
 pub(crate) use merman_render_flow::theme::FlowchartPreparedTheme;
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 pub(crate) use crate::graph_label::flowchart_label_is_empty_for_render;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 pub(crate) use config::FlowchartLayoutSettings;
 #[cfg(all(test, feature = "all-diagrams"))]
 pub(crate) use merman_render_core::text::literal_label::FlowchartSvgWidthMode;
@@ -51,19 +51,20 @@ pub(crate) use merman_render_core::text::{
 };
 #[cfg(all(test, feature = "diagram-flowchart", feature = "layout-elk"))]
 pub(crate) use merman_render_flow::node_geometry::flowchart_node_label_min_width;
-#[cfg(any(feature = "layout-shoal", all(test, feature = "diagram-flowchart")))]
+#[cfg(any(
+    feature = "layout-shoal-flat",
+    all(test, feature = "diagram-flowchart")
+))]
 pub(crate) use merman_render_flow::node_geometry::flowchart_node_render_dimensions;
-#[cfg(feature = "layout-shoal")]
-pub(crate) use merman_render_flow::node_geometry::{
-    resolve_flowchart_shape, validate_flowchart_node_asset_dimensions,
-};
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
+pub(crate) use merman_render_flow::node_geometry::resolve_flowchart_shape;
+#[cfg(feature = "layout-shoal-flat")]
 pub(crate) use merman_render_flow::shapes::FlowchartShape;
 #[cfg(all(
     test,
     feature = "diagram-flowchart",
     feature = "diagram-agentflow",
-    feature = "layout-shoal"
+    feature = "layout-shoal-flat"
 ))]
 pub(crate) use merman_render_flow::style::flowchart_effective_text_style_for_node_classes;
 #[cfg(all(test, feature = "all-diagrams"))]
@@ -71,7 +72,7 @@ pub(crate) use merman_render_flow::style::flowchart_swimlane_label_rect_text_sty
 #[cfg(test)]
 pub(crate) use merman_render_flow::svg_label::FlowchartPreparedLabelResolution;
 #[cfg(any(
-    feature = "layout-shoal",
+    feature = "layout-shoal-flat",
     all(test, any(feature = "all-diagrams", feature = "layout-elk"))
 ))]
 pub(crate) use merman_render_flow::svg_label::FlowchartSvgLabelOwner;
@@ -80,6 +81,22 @@ pub(crate) use merman_render_flow::svg_label::FlowchartSvgLabelRenderPlan;
 #[cfg(all(test, any(feature = "diagram-flowchart", feature = "diagram-swimlane")))]
 pub(crate) use merman_render_flow::svg_label::FlowchartSvgLabelSidecar;
 pub(crate) use merman_render_flow::svg_label::FlowchartSvgLabelSidecarBuilder;
+
+#[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
+pub(crate) fn presentation_context<'a>(
+    parsed: &'a merman_model::presentation::PresentationDiagram,
+    model: &merman_model::families::flowchart::FlowchartModel,
+) -> std::borrow::Cow<'a, merman_model::families::flowchart::FlowchartRenderContext> {
+    parsed
+        .render_context()
+        .flowchart_render_context()
+        .map(std::borrow::Cow::Borrowed)
+        .unwrap_or_else(|| {
+            std::borrow::Cow::Owned(
+                merman_model::families::flowchart::FlowchartRenderContext::from_model(model),
+            )
+        })
+}
 
 #[cfg(feature = "layout-grid")]
 pub(crate) fn grid_layout(

@@ -1332,7 +1332,7 @@ impl Gap {
         Ok(())
     }
 
-    fn place_after(
+    pub(super) fn place_after(
         &mut self,
         bottom: f64,
         options: &Options,
@@ -1662,7 +1662,7 @@ pub(super) fn face_separation(
     Ok(true)
 }
 
-pub(super) fn sweep_clearance_margin(
+pub(in crate::flat) fn sweep_clearance_margin(
     points: &[RoutePoint],
     separation: f64,
     [upper_face, lower_face]: [f64; 2],

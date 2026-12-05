@@ -1,24 +1,22 @@
 //! Bounded preparation and encoding shared by PNG and JPEG.
 
+use crate::direct::{ExportInput, PaintCallback};
+use crate::{DirectPaintScene, ExportTreeSource};
 use merman_model::OperationControl;
 use merman_render::svg::ResvgCompatibleSvg;
 
-use crate::conversion::{
-    directional_filter_transforms_supported, plan_embedded_data_resource_bytes,
-    plan_embedded_images,
-};
+use crate::conversion::{directional_filter_transforms_supported, plan_embedded_images};
 use crate::operation::{
     RECURSIVE_SVG_BACKEND_STACK_BYTES, check_encoded_output_bytes, export_checkpoint,
     run_recursive_svg_backend,
 };
 use crate::viewport::{
-    RasterFitBox, RasterGeometry, RasterSizeLimit, parse_root_svg_metadata,
-    raster_geometry_for_svg, raster_plan_for_geometry, svg_usvg_limits, svg_usvg_options,
+    RasterFitBox, RasterGeometry, RasterSizeLimit, raster_geometry_for_svg,
+    raster_plan_for_geometry, svg_usvg_limits,
 };
 use crate::{
     EmbeddedImageLimit, EmbeddedImagePlan, ExportError, ExportFontPlan, ExportRgbaColor,
     ParsedExportSvg, Result, SvgConversionLimits, SvgConversionPlan, SvgExportFonts,
-    parse_svg_tree,
 };
 #[cfg(feature = "native-fonts")]
 use crate::{NativeFontContext, NativeFontError};
@@ -147,6 +145,8 @@ pub enum RasterOutputKind {
 /// Frozen resource, allocation, font, and compositing evidence for one raster export.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RasterExportReport {
+    /// Source used to construct the export tree.
+    pub tree_source: ExportTreeSource,
     directional_filter_transform_residual: bool,
     fallback_css_residual: bool,
     output: RasterOutputKind,
@@ -208,6 +208,7 @@ impl RasterExportReport {
 
 #[derive(Debug, Clone, Copy)]
 struct RasterReportSeed {
+    tree_source: ExportTreeSource,
     directional_filter_transform_residual: bool,
     fallback_css_residual: bool,
     raster: RasterPlan,
@@ -277,6 +278,7 @@ impl PreparedRaster {
         matte_defaulted: bool,
     ) -> RasterExportReport {
         RasterExportReport {
+            tree_source: self.report.tree_source,
             directional_filter_transform_residual: self
                 .report
                 .directional_filter_transform_residual,
@@ -481,7 +483,7 @@ pub fn prepare_raster_controlled(
         #[cfg(feature = "native-fonts")]
         options.font_context.as_ref(),
     );
-    prepare_raster_with_fonts(svg, options, control, fonts)
+    prepare_raster_with_fonts(ExportInput::Svg(svg), options, control, fonts)
 }
 
 /// Prepares raster export with a caller-supplied font policy instead of `options.font_context`.
@@ -501,15 +503,36 @@ pub fn prepare_raster_with_font_loader_controlled(
     + Send,
 ) -> Result<PreparedRaster> {
     prepare_raster_with_fonts(
-        svg,
+        ExportInput::Svg(svg),
         options,
         control,
         SvgExportFonts::Deferred(Box::new(load)),
     )
 }
 
+/// Prepares raster export directly from admitted compact paint.
+pub fn prepare_direct_raster_controlled<'a>(
+    scene: &'a DirectPaintScene<'a>,
+    options: &RasterOptions,
+
+    control: OperationControl,
+    paint: impl FnOnce(
+        &mut usvg::merman_builder::Builder<'_>,
+    ) -> std::result::Result<(), usvg::merman_builder::BuildError>
+    + Send
+    + 'a,
+) -> Result<PreparedRaster> {
+    let fonts = SvgExportFonts::from_direct(
+        scene,
+        #[cfg(feature = "native-fonts")]
+        options.font_context.as_ref(),
+    );
+    let paint: PaintCallback<'a> = Box::new(paint);
+    prepare_raster_with_fonts(ExportInput::Direct(scene, paint), options, control, fonts)
+}
+
 fn prepare_raster_with_fonts(
-    svg: &ResvgCompatibleSvg,
+    input: ExportInput<'_>,
     options: &RasterOptions,
     control: OperationControl,
     fonts: SvgExportFonts<'_>,
@@ -517,7 +540,7 @@ fn prepare_raster_with_fonts(
     export_checkpoint(&control)?;
     let backend_control = control.clone();
     run_recursive_svg_backend(&control, move |control| {
-        prepare_raster_on_backend_stack(svg, options, fonts, control).map(|mut prepared| {
+        prepare_raster_on_backend_stack(input, options, fonts, control).map(|mut prepared| {
             prepared.control = backend_control;
             prepared
         })
@@ -525,7 +548,7 @@ fn prepare_raster_with_fonts(
 }
 
 fn prepare_raster_on_backend_stack(
-    svg: &ResvgCompatibleSvg,
+    input: ExportInput<'_>,
     options: &RasterOptions,
     fonts: SvgExportFonts<'_>,
     control: &OperationControl,
@@ -536,28 +559,24 @@ fn prepare_raster_on_backend_stack(
         .as_deref()
         .map(|text| ExportRgbaColor::parse(text).ok_or(ExportError::InvalidRasterMatte))
         .transpose()?;
-    let root_metadata = parse_root_svg_metadata(svg.as_str(), control)?;
-    let data_plan = plan_embedded_data_resource_bytes(
-        svg.inline_raster_sources(),
-        options.embedded_image_limit,
-        control,
-    )?;
+    let root_metadata = input.root_metadata(control)?;
+    let data_plan = input.data_plan(options.embedded_image_limit, control)?;
+    let tree_source = input.source();
+    let fallback_css_residual = input.fallback_css_residual();
     let ParsedExportSvg {
         tree,
         conversion_plan,
         font_plan,
         #[cfg(feature = "native-fonts")]
         font_context,
-    } = parse_svg_tree(
-        svg.as_str(),
-        svg_usvg_options(&root_metadata),
+    } = input.into_tree(
+        &root_metadata,
         &svg_usvg_limits(options.embedded_image_limit, control),
         fonts,
         options.conversion_limits,
         control,
     )?;
     let (geometry, translate_min_to_origin) = raster_geometry_for_svg(&root_metadata, &tree);
-    let fallback_css_residual = svg.finalization_report().fallback_css_residual();
     let directional_filter_transform_residual =
         !directional_filter_transforms_supported(tree.root(), control)?;
     let embedded_image_plan =
@@ -571,6 +590,7 @@ fn prepare_raster_on_backend_stack(
         geometry,
         translate_min_to_origin,
         report: RasterReportSeed {
+            tree_source,
             directional_filter_transform_residual,
             fallback_css_residual,
             raster: plan,

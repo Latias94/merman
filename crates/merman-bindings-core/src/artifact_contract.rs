@@ -80,24 +80,24 @@ macro_rules! native_sdk_artifact_contract {
             $crate::OperationKey::DocumentAnalysisJson,
             #[cfg(feature = "draw-list")]
             $crate::OperationKey::DrawListJson,
-            #[cfg(feature = "svg")]
+            #[cfg(any(feature = "svg", feature = "svg-slim"))]
             $crate::OperationKey::ExportThemePreset,
-            #[cfg(feature = "svg")]
+            #[cfg(any(feature = "svg", feature = "svg-slim"))]
             $crate::OperationKey::EdgeGeometryJson,
             #[cfg(feature = "jpeg")]
             $crate::OperationKey::Jpeg,
-            #[cfg(feature = "svg")]
+            #[cfg(any(feature = "svg", feature = "svg-slim"))]
             $crate::OperationKey::LayoutJson,
             #[cfg(feature = "pdf")]
             $crate::OperationKey::Pdf,
             #[cfg(feature = "png")]
             $crate::OperationKey::Png,
-            #[cfg(feature = "svg")]
+            #[cfg(any(feature = "svg", feature = "svg-slim"))]
             $crate::OperationKey::ResolveTheme,
             $crate::OperationKey::SemanticJson,
-            #[cfg(feature = "svg")]
+            #[cfg(any(feature = "svg", feature = "svg-slim"))]
             $crate::OperationKey::Svg,
-            #[cfg(feature = "svg")]
+            #[cfg(any(feature = "svg", feature = "svg-slim"))]
             $crate::OperationKey::SvgPlanJson,
             #[cfg(feature = "analysis")]
             $crate::OperationKey::ValidationJson,
@@ -112,7 +112,7 @@ macro_rules! native_sdk_artifact_contract {
             $crate::CapabilityKey::LayoutDagre,
             #[cfg(feature = "layout-elk")]
             $crate::CapabilityKey::LayoutElk,
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(any(feature = "layout-shoal", feature = "layout-shoal-flat"))]
             $crate::CapabilityKey::LayoutShoal,
             #[cfg(feature = "math")]
             $crate::CapabilityKey::Math,
@@ -127,28 +127,28 @@ macro_rules! native_sdk_artifact_contract {
                 $crate::ConstructorServiceKey::NativeFontContext,
             ],
             $crate::BindingTransportKey::Rust
-                if cfg!(feature = "svg")
+                if cfg!(any(feature = "svg", feature = "svg-slim"))
                     && $crate::ConstructorServiceKey::NativeFontContext.is_compiled() =>
             {
                 &[
-                    #[cfg(feature = "svg")]
+                    #[cfg(any(feature = "svg", feature = "svg-slim"))]
                     $crate::ConstructorServiceKey::HostTextMeasurement,
-                    #[cfg(feature = "svg")]
+                    #[cfg(any(feature = "svg", feature = "svg-slim"))]
                     $crate::ConstructorServiceKey::IconRegistry,
                     $crate::ConstructorServiceKey::NativeFontContext,
                 ]
             }
             $crate::BindingTransportKey::NativeC if cfg!(feature = "native-fonts") => &[
-                #[cfg(feature = "svg")]
+                #[cfg(any(feature = "svg", feature = "svg-slim"))]
                 $crate::ConstructorServiceKey::HostTextMeasurement,
-                #[cfg(feature = "svg")]
+                #[cfg(any(feature = "svg", feature = "svg-slim"))]
                 $crate::ConstructorServiceKey::IconRegistry,
                 $crate::ConstructorServiceKey::NativeFontContext,
             ],
             _ => &[
-                #[cfg(feature = "svg")]
+                #[cfg(any(feature = "svg", feature = "svg-slim"))]
                 $crate::ConstructorServiceKey::HostTextMeasurement,
-                #[cfg(feature = "svg")]
+                #[cfg(any(feature = "svg", feature = "svg-slim"))]
                 $crate::ConstructorServiceKey::IconRegistry,
             ],
         };
@@ -871,7 +871,7 @@ impl ValidatedArtifactContract {
         self.capabilities.contains(key)
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     pub(crate) fn render_capability_policy(&self) -> merman::svg::RenderCapabilityPolicy {
         let mut policy = merman::svg::RenderCapabilityPolicy::deny_all();
         for (owner_capability, render_capability) in [

@@ -1,7 +1,7 @@
 use serde::{Serialize, Serializer};
 
 use super::BINDING_JSON_SAFE_INTEGER_MAX;
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 use super::icon_registry_error_status;
 
 mod transport_envelope;
@@ -403,7 +403,7 @@ impl BindingError {
     }
 
     /// Creates the canonical structured failure for UTF-8 rejected before registry ingestion.
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     pub fn icon_registry_invalid_utf8(pack_index: usize, message: impl Into<String>) -> Self {
         Self::icon_registry_preflight_failure(
             merman::svg::IconRegistryBuildErrorKind::InvalidUtf8,
@@ -414,7 +414,7 @@ impl BindingError {
     }
 
     /// Creates the canonical structured failure for a registry limit rejected before ingestion.
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     pub fn icon_registry_resource_limit(
         limit: crate::IconRegistryResourceLimitId,
         actual: u64,
@@ -437,7 +437,7 @@ impl BindingError {
         )
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     fn icon_registry_preflight_failure(
         kind: merman::svg::IconRegistryBuildErrorKind,
         pack_index: Option<usize>,
@@ -526,7 +526,7 @@ impl BindingError {
     }
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 impl From<merman::svg::IconRegistryBuildError> for BindingError {
     fn from(error: merman::svg::IconRegistryBuildError) -> Self {
         let error_kind = error.kind();

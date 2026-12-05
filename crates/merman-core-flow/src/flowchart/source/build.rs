@@ -1,23 +1,28 @@
 use super::{
-    Edge, EdgeAction, EdgeId, FlowNodeProvenance, FlowchartAst, Node, NodeAction, Result,
-    StatementEvent, Stmt, TitleKind,
+    Edge, EdgeAction, EdgeName, FlowNodeProvenance, Node, NodeAction, Result, StatementEvent,
+    StatementReplay, Stmt,
 };
 use crate::flowchart::retained::RetainedMaterialization;
-use indexmap::{IndexMap, map::Entry};
 use merman_model::{OperationControl, OperationControlResult};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
-use std::fmt::Write as _;
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum EndpointKey<'ast> {
+    Vertex(usize),
+    Shadowed(&'ast str),
+}
 
 pub(super) struct FlowchartBuildState<'ast> {
-    pub(super) nodes: Vec<Node>,
+    pub(super) nodes: Vec<Node<'ast>>,
     pub(super) node_index: HashMap<&'ast str, usize>,
     pub(super) edges: Vec<Edge<'ast>>,
     pub(super) shared_edge_labels: Vec<(usize, usize)>,
     pub(super) retained: RetainedMaterialization,
-    pub(super) first_edge_indices: IndexMap<Cow<'ast, str>, usize>,
+    pub(super) first_edge_indices: HashMap<EdgeName<'ast>, usize>,
     pub(super) subgraph_ids: HashSet<String>,
-    edge_pair_counts: HashMap<(&'ast str, &'ast str), usize>,
+    edge_pair_counts: HashMap<[EndpointKey<'ast>; 2], usize>,
+    index_edge_names: bool,
 }
 
 impl<'ast> FlowchartBuildState<'ast> {
@@ -28,17 +33,33 @@ impl<'ast> FlowchartBuildState<'ast> {
             edges: Vec::new(),
             shared_edge_labels: Vec::new(),
             retained: RetainedMaterialization::default(),
-            first_edge_indices: IndexMap::new(),
+            first_edge_indices: HashMap::new(),
             subgraph_ids,
             edge_pair_counts: HashMap::new(),
+            index_edge_names: true,
         }
     }
 
-    pub(super) fn add_statements(
+    pub(super) fn add_statements<Text: AsRef<str> + 'ast>(
         &mut self,
-        ast: &'ast FlowchartAst<impl AsRef<str>>,
+        ast: &'ast impl StatementReplay<Text>,
         control: &OperationControl,
     ) -> OperationControlResult<Result<()>> {
+        let arena = ast.arena();
+        self.index_edge_names = ast.needs_edge_name_index(control)?;
+        // Occurrences bound ordinary vertex definitions. Grouped edges can expand far
+        // beyond the source, so reserve their lookup tables from the smaller count.
+        let occurrences = arena.occurrences.len();
+        let edge_hint = arena.edge_count.min(occurrences);
+        let _ = self.nodes.try_reserve(occurrences.div_ceil(2));
+        let _ = self.node_index.try_reserve(occurrences.div_ceil(2));
+        if self.index_edge_names {
+            let _ = self.first_edge_indices.try_reserve(edge_hint);
+        }
+        let _ = self.edge_pair_counts.try_reserve(edge_hint);
+        let _ = self.edges.try_reserve(arena.edge_count);
+        let mut from_nodes = Vec::new();
+        let mut to_nodes = Vec::new();
         for (visited, event) in ast.walk().enumerate() {
             if visited.is_multiple_of(128) {
                 control.checkpoint()?;
@@ -52,11 +73,11 @@ impl<'ast> FlowchartBuildState<'ast> {
                     node_groups,
                     edge_segments,
                 } => {
-                    let mut node_groups = ast.node_groups(node_groups.clone());
-                    let edge_segments = ast.edge_segments(edge_segments.clone());
+                    let mut node_groups = arena.node_groups(node_groups.clone());
+                    let edge_segments = arena.edge_segments(edge_segments.clone());
                     let has_edges = !edge_segments.is_empty();
                     let mut from = node_groups.next().expect("chain has a first group");
-                    self.reserve_group(from, has_edges, control)?;
+                    self.reserve_group(from, has_edges, &mut from_nodes, control)?;
                     for (to, segment) in node_groups.zip(edge_segments) {
                         if let Some(label) = &segment.label {
                             let count = segment.edge_count();
@@ -67,33 +88,49 @@ impl<'ast> FlowchartBuildState<'ast> {
                                 self.shared_edge_labels.push((self.edges.len(), count));
                             }
                         }
-                        self.reserve_group(to, true, control)?;
+                        self.reserve_group(to, true, &mut to_nodes, control)?;
                         control.checkpoint()?;
                         let _ = self.edges.try_reserve(segment.edge_count());
                         for (edge_index, edge) in segment.edges(from, to).enumerate() {
                             if edge_index != 0 && edge_index % 128 == 0 {
                                 control.checkpoint()?;
                             }
-                            self.push_edge(edge);
+                            self.push_edge(
+                                edge,
+                                [
+                                    from_nodes[edge_index / to.len()],
+                                    to_nodes[edge_index % to.len()],
+                                ],
+                            );
                         }
+                        std::mem::swap(&mut from_nodes, &mut to_nodes);
                         from = to;
                     }
                 }
                 Stmt::Node(index) => {
-                    let id = ast.node(*index).id.as_ref();
-                    if self.first_edge_indices.contains_key(id) {
+                    let id = arena.node(*index).id.as_ref();
+                    if self
+                        .first_edge_indices
+                        .contains_key(&EdgeName::Authored(id))
+                    {
                         continue;
                     }
                     self.reserve_node(id, FlowNodeProvenance::Authored);
                 }
                 Stmt::ShapeData { target, .. } => {
                     let target = target.as_ref();
-                    if !self.first_edge_indices.contains_key(target) {
+                    if !self
+                        .first_edge_indices
+                        .contains_key(&EdgeName::Authored(target))
+                    {
                         self.reserve_node(target, FlowNodeProvenance::Authored);
                     }
                 }
                 Stmt::Style(style) => {
-                    if !self.first_edge_indices.contains_key(style.target.as_str()) {
+                    if !self
+                        .first_edge_indices
+                        .contains_key(&EdgeName::Authored(&style.target))
+                    {
                         self.reserve_node(&style.target, FlowNodeProvenance::Authored);
                     }
                 }
@@ -113,14 +150,20 @@ impl<'ast> FlowchartBuildState<'ast> {
         &mut self,
         nodes: &'ast [NodeAction<impl AsRef<str>>],
         has_edges: bool,
+        slots: &mut Vec<Option<usize>>,
         control: &OperationControl,
     ) -> OperationControlResult<()> {
+        slots.clear();
         for (index, node) in nodes.iter().enumerate() {
             if index % 128 == 0 {
                 control.checkpoint()?;
             }
             let id = node.id.as_ref();
-            if self.first_edge_indices.contains_key(id) {
+            if self
+                .first_edge_indices
+                .contains_key(&EdgeName::Authored(id))
+            {
+                slots.push(self.node_index.get(id).copied());
                 continue;
             }
             let provenance = if has_edges && !node.is_explicit() && self.subgraph_ids.contains(id) {
@@ -128,45 +171,29 @@ impl<'ast> FlowchartBuildState<'ast> {
             } else {
                 FlowNodeProvenance::Authored
             };
-            self.reserve_node(id, provenance);
+            slots.push(Some(self.reserve_node(id, provenance)));
         }
         Ok(())
     }
 
-    fn reserve_node(&mut self, id: &'ast str, provenance: FlowNodeProvenance) {
-        if let Some(&idx) = self.node_index.get(id) {
+    fn reserve_node(&mut self, id: &'ast str, provenance: FlowNodeProvenance) -> usize {
+        let next = self.nodes.len();
+        let idx = *self.node_index.entry(id).or_insert(next);
+        if idx != next {
             if matches!(provenance, FlowNodeProvenance::Authored) {
                 self.nodes[idx].provenance = FlowNodeProvenance::Authored;
             }
-            return;
+        } else {
+            self.nodes.push(Node::new(Cow::Borrowed(id), provenance));
         }
-        // Reserve identity and provenance only. The existing semantic traversal owns every
-        // mutable definition, so an early metadata call cannot see a later label or shape.
-        let idx = self.nodes.len();
-        self.node_index.insert(id, idx);
-        self.nodes.push(Node {
-            id: id.to_string(),
-            seen: false,
-            provenance,
-            label: None,
-            label_type: TitleKind::Text,
-            shape: None,
-            icon: None,
-            form: None,
-            pos: None,
-            img: None,
-            constraint: None,
-            asset_width: None,
-            asset_height: None,
-            styles: Vec::new(),
-            classes: Vec::new(),
-            link: None,
-            link_target: None,
-            have_callback: false,
-        });
+        idx
     }
 
-    fn push_edge(&mut self, edge: EdgeAction<'ast, impl AsRef<str>>) {
+    fn push_edge(
+        &mut self,
+        edge: EdgeAction<'ast, impl AsRef<str>>,
+        endpoint_nodes: [Option<usize>; 2],
+    ) {
         let EdgeAction {
             from,
             to,
@@ -174,33 +201,34 @@ impl<'ast> FlowchartBuildState<'ast> {
             link,
             label,
         } = edge;
-        let count = self.edge_pair_counts.entry((from, to)).or_default();
+        let pair = [from, to];
+        let endpoints = std::array::from_fn(|index| {
+            endpoint_nodes[index].map_or(EndpointKey::Shadowed(pair[index]), EndpointKey::Vertex)
+        });
+        let count = self.edge_pair_counts.entry(endpoints).or_default();
         let edge_index = self.edges.len();
-        let id = id.filter(
-            |&id| match self.first_edge_indices.entry(Cow::Borrowed(id)) {
-                Entry::Vacant(entry) => {
-                    entry.insert(edge_index);
-                    true
-                }
-                Entry::Occupied(_) => false,
-            },
-        );
-        let (id, is_user_defined_id) = if id.is_some() {
-            (EdgeId::FirstInIndex, true)
-        } else {
-            let counter = if *count == 0 { 0 } else { *count + 1 };
-            let digits = counter.max(1).ilog10() as usize + 1;
-            let mut id = String::with_capacity(4 + from.len() + to.len() + digits);
-            write!(id, "L_{from}_{to}_{counter}").expect("writing to a String is infallible");
-            let id = match self.first_edge_indices.entry(Cow::Owned(id)) {
-                Entry::Vacant(entry) => {
-                    entry.insert(edge_index);
-                    EdgeId::FirstInIndex
-                }
-                Entry::Occupied(entry) => EdgeId::Duplicate(entry.key().as_ref().to_owned()),
-            };
-            (id, false)
+        let generated = || EdgeName::Generated {
+            from,
+            to,
+            counter: if *count == 0 { 0 } else { *count + 1 },
         };
+        let (id, first_id_ordinal) =
+            match id.map(|name| self.first_edge_indices.entry(EdgeName::Authored(name))) {
+                Some(std::collections::hash_map::Entry::Vacant(entry)) => {
+                    let id = *entry.key();
+                    entry.insert(edge_index);
+                    (id, edge_index)
+                }
+                _ => {
+                    let id = generated();
+                    let first = if self.index_edge_names {
+                        *self.first_edge_indices.entry(id).or_insert(edge_index)
+                    } else {
+                        edge_index
+                    };
+                    (id, first)
+                }
+            };
         *count += 1;
 
         let link = super::LinkToken {
@@ -214,13 +242,14 @@ impl<'ast> FlowchartBuildState<'ast> {
         self.edges.push(Edge {
             from,
             to,
+            endpoint_nodes,
             id,
+            first_id_ordinal,
             link,
             label,
             style: Vec::new(),
             classes: Vec::new(),
             interpolate: None,
-            is_user_defined_id,
             animate: None,
             animation: None,
             step: None,

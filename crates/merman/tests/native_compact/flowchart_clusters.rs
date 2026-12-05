@@ -341,9 +341,9 @@ fn compact_flowchart_subgraphs_keep_native_container_form_and_depth_order() {
             .descendants()
             .any(|word| word.attribute("font-weight") == Some("normal"))
     );
-    assert_eq!(title.attribute("font-weight"), Some("400"));
+    assert_eq!(inherited_attr(title, "font-weight"), Some("400"));
     assert_eq!(
-        text_element(root, "Plan").attribute("font-weight"),
+        inherited_attr(text_element(root, "Plan"), "font-weight"),
         Some("600")
     );
     assert_eq!(

@@ -219,7 +219,7 @@ fn architecture_admits_the_selected_backend_independently() {
         (
             format!("---\nconfig:\n  layout: shoal\n---\n{diagram}"),
             RenderCapability::LayoutShoal,
-            cfg!(feature = "layout-shoal"),
+            cfg!(feature = "layout-shoal-flat"),
         ),
     ] {
         let parsed = MermaidEngine::new()
@@ -422,7 +422,7 @@ fn shoal_admission_for_requirement_and_usecase_is_typed() {
         for (policy, ready) in [
             (
                 RenderCapabilityPolicy::unrestricted(),
-                cfg!(feature = "layout-shoal"),
+                cfg!(feature = "layout-shoal-flat"),
             ),
             (RenderCapabilityPolicy::deny_all(), false),
         ] {

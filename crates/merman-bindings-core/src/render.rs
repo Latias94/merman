@@ -1,9 +1,11 @@
 mod request;
+pub(crate) mod svg_options;
 
 #[cfg(test)]
 use crate::common::parse_options;
-use crate::common::{BindingError, BindingOptions, LightSvgOverride, source_text};
+use crate::common::{BindingError, BindingOptions, source_text};
 use request::RenderRequestPlan;
+use svg_options::ValidatedSvgOverrides;
 
 #[cfg(test)]
 thread_local! {
@@ -38,6 +40,10 @@ pub(crate) struct RenderOperationConfig {
 }
 
 impl CachedRenderEngine {
+    pub(crate) fn warmup(&self, artifact: &crate::ValidatedArtifactContract) {
+        self.plan.warmup(artifact);
+    }
+
     pub(crate) fn prepare_source(
         &self,
         source: &[u8],
@@ -85,7 +91,7 @@ impl CachedRenderEngine {
         source: &[u8],
         control: merman::OperationControl,
         include_metadata: bool,
-        overlay: Option<LightSvgOverride>,
+        overlay: Option<ValidatedSvgOverrides>,
     ) -> Result<crate::operation::BindingOperationOutput, BindingError> {
         let source = source_text(source)?;
         self.plan.render_svg_output(
@@ -214,14 +220,14 @@ impl RenderOperationConfig {
     pub(crate) fn compile(
         options: &BindingOptions,
         runtime_policy: merman::model::runtime::RuntimePolicy,
-        capability_policy: merman::svg::RenderCapabilityPolicy,
+        artifact: &crate::ValidatedArtifactContract,
         theme: Option<merman::theme::ThemeSelection>,
     ) -> Result<Self, BindingError> {
         Ok(Self {
             plan: request::RenderOperationConfig::compile(
                 options,
                 runtime_policy,
-                capability_policy,
+                artifact,
                 theme,
             )?,
         })
@@ -548,7 +554,7 @@ mod tests {
         assert!(!svg.contains("NaN"));
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     #[test]
     fn render_svg_flowchart_elk_does_not_follow_ambient_dependency_features() {
         if cfg!(feature = "layout-elk") {
@@ -574,7 +580,7 @@ mod tests {
         assert_eq!(fallback, dagre);
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     #[test]
     fn render_svg_architecture_does_not_follow_ambient_cytoscape_features() {
         if cfg!(feature = "layout-cytoscape") {
@@ -587,7 +593,7 @@ mod tests {
         assert_eq!(err.capability_id(), Some("layout-cytoscape"));
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     #[test]
     fn binding_math_renderer_follows_the_artifact_owner_feature() {
         let source = b"flowchart TD\nA[\"$$x^2$$\"] --> B[Done]";
@@ -644,7 +650,7 @@ mod tests {
         assert!(compact_style.len() < full_style.len());
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     fn assert_missing_math(error: BindingError) {
         assert_eq!(error.status(), BindingStatus::UnsupportedOperation);
         assert_eq!(error.kind(), crate::BindingErrorKind::MissingCapability);

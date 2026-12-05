@@ -30,7 +30,7 @@ pub(crate) use merman_render_flow::svg::flowchart_marker_metrics;
     any(
         feature = "layout-dagre",
         feature = "layout-elk",
-        feature = "layout-shoal"
+        feature = "layout-shoal-flat"
     )
 ))]
 pub(super) use svg_emit::with_native_compact_flowchart_scene;
@@ -71,7 +71,7 @@ fn svg_layout(layout: &FlowchartLayout) -> FlowchartSvgLayout<'_> {
         #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
         RouteContract::Swimlane => FlowchartSvgRoute::Swimlane,
         #[cfg(any(
-            feature = "layout-shoal",
+            feature = "layout-shoal-flat",
             all(test, feature = "diagram-flowchart", feature = "layout-dagre")
         ))]
         RouteContract::CanonicalAxis(routes) => FlowchartSvgRoute::CanonicalAxis(routes),

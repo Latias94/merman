@@ -114,10 +114,31 @@ artifacts.
 
 ## Performance best practices
 
-- **Reuse one `MermanEngine` instance:** Construct the engine once per worker or build run and reuse it across diagrams to amortize addon loading and engine setup (~9-10 ms), then call `await engine.dispose()` (or use `await using`) during teardown.
-- **Use typed convenience helpers when metadata is not needed:** On installed native addons, `renderSvg()`, `renderSvgSync()`, `drawListJson()`, and `drawListJsonSync()` use direct N-API string fast paths that avoid JSON-envelope wrapping, parsing, and JS-side response scanning. Reserve `executeOperation()` / `executeOperationSync()` for calls that need `metadata_json` (such as `theme_outcome`).
-- **Match sync vs. async to your host:** Use `renderSvgSync()` or `drawListJsonSync()` only in strictly synchronous static-site builds; use the async Promise methods for concurrent servers and queued workers.
-- **Choose the layout and output profile for the workload:** Pass `site_config: { layout: "shoal" }` (or diagram frontmatter `layout: shoal`) for large, cyclic, or compound Flowcharts, `svg: { pipeline: "static" }` for fixed SVG illustrations, and `drawListJson()` / `drawListJsonSync()` (with `htmlLabels: false` and `look: "classic"`, plus `curve: "linear"` when using Dagre) when feeding a native canvas or GPU renderer directly.
+Start with [Choosing modes and best practices](../../docs/integrations/CHOOSING_MODES.md) for the
+three recommended recipes (default Parity, Fast Compact SVG, and Direct Native Export). For Node.js
+hosts specifically:
+
+- **Reuse one `MermanEngine` instance and warm it upfront:** Construct the engine once per worker or
+  build run with `createNodeEngine({ eagerInit: true })` and call `engine.warmup()` before traffic
+  arrives so addon loading and engine setup happen once instead of on the first diagram. Call
+  `await engine.dispose()` (or use `await using`) during teardown.
+- **Pass typed options objects for layout and profile switches:** Passing
+  `{ layout: { backend: "shoal" }, svg: { profile: "compact" } }` on `renderSvg()`,
+  `renderSvgSync()`, or `renderSvgBufferSync()` takes the direct typed N-API fast path with zero
+  JSON serialization/parsing overhead. Reserve `executeOperation()` / `executeOperationSync()` for
+  calls that need `metadata_json` (such as `theme_outcome`).
+- **Use `renderSvgBufferSync()` when writing bytes directly:** Returns a UTF-8 `Buffer` directly
+  from Rust without decoding to a UTF-16 V8 string — ideal for HTTP responses, caches, and static
+  site generators writing SVG files to disk.
+- **Use `prepare(source)` for repeated renders of the same diagram:** Parses once and reuses the
+  frozen semantic model across `prepared.renderSvgSync()` / `prepared.renderSvgBufferSync()` calls
+  (dispose when done).
+- **Batch independent diagrams with `renderBatch()` / `renderBatchSync()`:** Renders up to 64
+  diagrams in one native boundary call, with cooperative `AbortSignal` support on async N-API.
+- **Match sync vs. async to your host:** Use `renderSvgSync()`, `renderSvgBufferSync()`, or
+  `renderBatchSync()` only in strictly synchronous static-site builds; use the async Promise methods
+  for concurrent servers and queued workers.
+- **Choose the layout and output profile for the workload:** Pass `{ layout: { backend: "shoal" }, svg: { profile: "compact" } }` (with `look: classic` and `htmlLabels: false` in diagram or site config) for the fastest, smallest SVG output; keep default `parity` when Mermaid v12 DOM selectors or HTML `<foreignObject>` labels are required.
 
 ## Loaded icon packs
 

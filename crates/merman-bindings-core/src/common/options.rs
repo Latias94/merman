@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 use crate::artifact_contract::{DEFAULT_ARTIFACT_SNAPSHOT, ValidatedArtifactContract};
 use crate::option_contract::BindingOptionGroupKey;
+#[cfg(feature = "svg-slim")]
+use crate::render::svg_options::SvgOverrides;
 use crate::resource_contract::BindingResourceScope;
 
 use super::options_value::{OptionsValue, OptionsValueRef};
@@ -32,11 +34,11 @@ const BINDING_ANALYSIS_OPTION_KEYS: [&str; 6] = [
 pub(crate) struct BaseBindingOptions {
     normalized_wire: Arc<OptionsValue>,
     resource_ceiling: ResourceOptionsJson,
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     has_analysis_wrapper: bool,
 }
 
-#[cfg(any(feature = "svg", feature = "ascii"))]
+#[cfg(any(feature = "svg-slim", feature = "ascii"))]
 #[derive(Debug)]
 pub(crate) enum BindingThemeOverlay {
     Inherit,
@@ -53,14 +55,11 @@ pub(crate) enum BindingRequestOverlay {
     Override {
         normalized_wire: OptionsValue,
         requested_resources: Option<ResourceOptionsJson>,
-        #[cfg(any(feature = "svg", feature = "ascii"))]
+        #[cfg(any(feature = "svg-slim", feature = "ascii"))]
         theme: BindingThemeOverlay,
+        #[cfg(feature = "svg-slim")]
+        svg_overrides: Option<SvgOverrides>,
     },
-}
-
-#[cfg(feature = "svg")]
-pub(crate) struct LightSvgOverride {
-    pub(crate) diagram_id: Option<String>,
 }
 
 #[cfg(test)]
@@ -97,11 +96,11 @@ pub(super) fn base_options_from_wire(
 ) -> BaseBindingOptions {
     let resource_ceiling = typed.analysis.resources.clone().unwrap_or_default();
     // Constructor decoding and overlay merging can see different fields from a wrapper.
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     let has_analysis_wrapper =
         wire.value.get("analysis").is_some() || wire.value.get("merman").is_some();
     let normalized_wire = normalize_analysis_wrapper(wire);
-    #[cfg(any(feature = "svg", feature = "ascii"))]
+    #[cfg(any(feature = "svg-slim", feature = "ascii"))]
     let normalized_wire = {
         let mut normalized_wire = normalized_wire;
         normalized_wire
@@ -113,7 +112,7 @@ pub(super) fn base_options_from_wire(
     BaseBindingOptions {
         normalized_wire: Arc::new(normalized_wire),
         resource_ceiling,
-        #[cfg(feature = "svg")]
+        #[cfg(feature = "svg-slim")]
         has_analysis_wrapper,
     }
 }
@@ -124,12 +123,12 @@ pub(super) fn parse_options_with_theme(
     artifact: &ValidatedArtifactContract,
 ) -> Result<BindingOptions, BindingError> {
     let options = parse_options_value_for_contract(wire, artifact)?;
-    #[cfg(any(feature = "svg", feature = "ascii"))]
+    #[cfg(any(feature = "svg-slim", feature = "ascii"))]
     let options = BindingOptions {
         theme: crate::native_theme::binding_theme(bytes, wire.value)?,
         ..options
     };
-    #[cfg(not(any(feature = "svg", feature = "ascii")))]
+    #[cfg(not(any(feature = "svg-slim", feature = "ascii")))]
     let _ = bytes;
     Ok(options)
 }
@@ -148,7 +147,7 @@ fn parse_options_value_for_contract(
     reject_removed_host_theme(value)?;
     reject_removed_presentation(value)?;
     reject_unavailable_option_groups(value, artifact_contract)?;
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     reject_removed_layout_fields(value)?;
     reject_untrusted_binding_css_options(wire)?;
     #[cfg(feature = "ascii")]
@@ -170,7 +169,7 @@ fn parse_options_value_for_contract(
         )
     })?;
     options.version = Some(BINDING_OPTIONS_SCHEMA_VERSION);
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     {
         options.text_measurement_selector_explicit = value
             .as_object()
@@ -233,7 +232,7 @@ fn reject_untrusted_binding_css_options(wire: OptionsValueRef<'_>) -> Result<(),
         })?;
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     let Some(svg) = wire
         .value
         .as_object()
@@ -243,7 +242,7 @@ fn reject_untrusted_binding_css_options(wire: OptionsValueRef<'_>) -> Result<(),
         return Ok(());
     };
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     for field in [
         "scoped_css",
         "scopedCss",
@@ -365,8 +364,14 @@ pub(crate) fn parse_request_overlay_for_artifact(
         request_value.view(),
         artifact_contract,
     )?;
+    #[cfg(feature = "svg-slim")]
+    let svg_overrides = if resource_scope == BindingResourceScope::Svg {
+        svg_only_overrides(&request_value.value, &options)
+    } else {
+        None
+    };
     let mut normalized_wire = normalize_analysis_wrapper(request_value);
-    #[cfg(any(feature = "svg", feature = "ascii"))]
+    #[cfg(any(feature = "svg-slim", feature = "ascii"))]
     let theme = if normalized_wire
         .object_mut()
         .expect("validated options normalize to an object")
@@ -377,7 +382,7 @@ pub(crate) fn parse_request_overlay_for_artifact(
     } else {
         BindingThemeOverlay::Inherit
     };
-    #[cfg(not(any(feature = "svg", feature = "ascii")))]
+    #[cfg(not(any(feature = "svg-slim", feature = "ascii")))]
     let _ = options;
     let resources = normalized_wire
         .object_mut()
@@ -390,38 +395,52 @@ pub(crate) fn parse_request_overlay_for_artifact(
     Ok(BindingRequestOverlay::Override {
         normalized_wire,
         requested_resources,
-        #[cfg(any(feature = "svg", feature = "ascii"))]
+        #[cfg(any(feature = "svg-slim", feature = "ascii"))]
         theme,
+        #[cfg(feature = "svg-slim")]
+        svg_overrides,
     })
 }
 
-#[cfg(any(feature = "svg", feature = "ascii"))]
+#[cfg(feature = "svg-slim")]
+fn svg_only_overrides(value: &Value, options: &BindingOptions) -> Option<SvgOverrides> {
+    let mut overrides = SvgOverrides::default();
+    for (key, value) in value.as_object()? {
+        match key.as_str() {
+            "version" => {}
+            "svg" => {
+                let svg = options.svg.as_ref()?;
+                for key in value.as_object()?.keys() {
+                    match key.as_str() {
+                        "diagram_id" => overrides.diagram_id = Some(svg.diagram_id.clone()),
+                        "profile" => overrides.profile = Some(svg.profile.unwrap_or_default()),
+                        _ => return None,
+                    }
+                }
+            }
+            "layout" => {
+                let layout = options.layout.as_ref()?;
+                for key in value.as_object()?.keys() {
+                    match key.as_str() {
+                        "backend" => overrides.layout = Some(layout.backend),
+                        _ => return None,
+                    }
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(overrides)
+}
+
+#[cfg(any(feature = "svg-slim", feature = "ascii"))]
 impl BindingRequestOverlay {
-    #[cfg(feature = "svg")]
-    pub(crate) fn take_light_svg_override(&mut self) -> Option<LightSvgOverride> {
-        let Self::Override {
-            normalized_wire,
-            requested_resources: None,
-            theme: BindingThemeOverlay::Inherit,
-        } = self
-        else {
-            return None;
-        };
-        let options = normalized_wire.value.as_object_mut()?;
-        if options.len() != 1 + usize::from(options.contains_key("version")) {
-            return None;
+    #[cfg(feature = "svg-slim")]
+    pub(crate) fn take_svg_overrides(&mut self) -> Option<SvgOverrides> {
+        match self {
+            Self::Override { svg_overrides, .. } => svg_overrides.take(),
+            Self::Unchanged => None,
         }
-        let svg = options.get_mut("svg")?.as_object_mut()?;
-        if svg.len() != 1 {
-            return None;
-        }
-        // The typed request was validated before constructing the overlay.
-        let diagram_id = match svg.get_mut("diagram_id")?.take() {
-            Value::String(id) => Some(id),
-            Value::Null => None,
-            _ => unreachable!("validated svg.diagram_id is a string or null"),
-        };
-        Some(LightSvgOverride { diagram_id })
     }
 
     pub(crate) fn select_theme(
@@ -437,12 +456,17 @@ impl BindingRequestOverlay {
         }
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     pub(crate) fn validate_prepared_output(&self) -> Result<(), BindingError> {
         if let Self::Override {
             normalized_wire, ..
         } = self
         {
+            if normalized_wire.value.pointer("/layout/backend").is_some() {
+                return Err(BindingError::invalid_options_json(
+                    "prepared output cannot set `layout.backend`. Prepare a new source to change the layout backend",
+                ));
+            }
             let disallowed = normalized_wire.view().entries().find(|(key, _)| {
                 !matches!(
                     *key,
@@ -460,12 +484,20 @@ impl BindingRequestOverlay {
 }
 
 impl BaseBindingOptions {
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
     pub(crate) const fn has_analysis_wrapper(&self) -> bool {
         self.has_analysis_wrapper
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(feature = "svg-slim")]
+    pub(crate) fn normalized_options(
+        &self,
+        artifact: &ValidatedArtifactContract,
+    ) -> Result<BindingOptions, BindingError> {
+        parse_options_value_for_contract(self.normalized_wire.view(), artifact)
+    }
+
+    #[cfg(feature = "svg-slim")]
     pub(crate) fn prepared_output_defaults(
         &self,
         artifact: &ValidatedArtifactContract,
@@ -617,18 +649,25 @@ pub(super) fn reject_unavailable_option_groups(
                         .and_then(Value::as_object)
                         .is_some_and(|nested| nested.contains_key(group))
                 }));
-        let available = artifact_contract.exposes_option_group(*key);
-        if present && !available {
-            return Err(BindingError::new(
-                BindingStatus::OptionsJsonError,
-                format!(
-                    "options group `{group}` is not available because it is not exposed by target `{}`",
-                    artifact_contract.target().id()
-                ),
-            ));
+        if present {
+            require_option_group(artifact_contract, *key)?;
         }
     }
     Ok(())
+}
+
+pub(crate) fn require_option_group(
+    artifact: &ValidatedArtifactContract,
+    group: BindingOptionGroupKey,
+) -> Result<(), BindingError> {
+    if artifact.exposes_option_group(group) {
+        return Ok(());
+    }
+    Err(BindingError::invalid_options_json(format!(
+        "options group `{}` is not available because it is not exposed by target `{}`",
+        group.id(),
+        artifact.target().id()
+    )))
 }
 
 pub(super) fn validate_output_options_for_scope(
@@ -751,7 +790,7 @@ fn normalize_analysis_wrapper(mut value: OptionsValue) -> OptionsValue {
     value
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 fn reject_removed_layout_fields(value: &Value) -> Result<(), BindingError> {
     let Some(layout) = value.get("layout").and_then(Value::as_object) else {
         return Ok(());

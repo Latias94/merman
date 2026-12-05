@@ -183,16 +183,6 @@ pub(super) fn marker_fp(
     Bounds::marker_footprint(at, c.side, m)
 }
 
-/// Bound a settled marker through any contour inset within its measured box.
-pub(in crate::compound) fn marker_envelope(
-    contact: Contact,
-    marker: MarkerMetrics,
-    inset_limit: Point,
-) -> Option<Bounds> {
-    let ink = marker_fp(contact, marker, None)?;
-    Some(ink.union(Bounds::marker(inset_limit, contact.side, marker)))
-}
-
 pub(super) fn build_knots(
     points: &[Point],
     source_axis: Axis,

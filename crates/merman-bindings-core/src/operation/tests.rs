@@ -369,7 +369,7 @@ fn draw_list_json_exposes_the_compact_render_resource_scope() {
 fn draw_list_json_reports_the_missing_capability_before_options() {
     let source = b"flowchart LR\nA --> B";
     let engine = BindingEngine::new(b"").unwrap();
-    #[cfg(all(feature = "svg", feature = "diagram-flowchart"))]
+    #[cfg(all(feature = "svg-slim", feature = "diagram-flowchart"))]
     let prepared = engine
         .prepare_source(source, OperationControl::new())
         .unwrap();
@@ -385,7 +385,7 @@ fn draw_list_json_reports_the_missing_capability_before_options() {
         assert_eq!(error.kind(), crate::BindingErrorKind::MissingCapability);
         assert_eq!(error.capability_id(), Some("draw-list"));
         assert_eq!(engine.execute(request).unwrap_err(), error);
-        #[cfg(all(feature = "svg", feature = "diagram-flowchart"))]
+        #[cfg(all(feature = "svg-slim", feature = "diagram-flowchart"))]
         assert_eq!(
             prepared
                 .draw_list_json(
@@ -446,7 +446,7 @@ A["Valid $$x^2$$ and broken $$\frac{1}{$$ end"] --> B
     }
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn layout_json_admits_only_its_own_output_budget() {
     let scope = BindingOperationKind::from_id("layout-json")
@@ -467,7 +467,7 @@ fn layout_json_admits_only_its_own_output_budget() {
     }
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn edge_geometry_json_is_scoped_to_its_actual_output_budget() {
     let operation = BindingOperationKind::from_id("edge-geometry-json").unwrap();
@@ -808,7 +808,7 @@ fn narrow_analysis_execution_preserves_results_and_diagnostics_without_metadata(
     }
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn svg_data_execution_matches_result_without_serializing_metadata() {
     let engine = BindingEngine::new(b"").unwrap();
@@ -844,7 +844,7 @@ fn svg_data_execution_matches_result_without_serializing_metadata() {
     }
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn svg_data_execution_preserves_source_and_resource_errors() {
     let engine = BindingEngine::new(b"").unwrap();
@@ -1054,7 +1054,7 @@ fn invalid_request_options_precede_invalid_document_uri_bytes() {
     assert_eq!(uri_error.status(), BindingStatus::Utf8Error);
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn semantic_request_preserves_render_option_validation_before_source_errors() {
     let engine = BindingEngine::from_options(b"").unwrap();
@@ -1078,7 +1078,7 @@ fn semantic_request_preserves_render_option_validation_before_source_errors() {
     );
 }
 
-#[cfg(all(feature = "analysis", feature = "svg"))]
+#[cfg(all(feature = "analysis", feature = "svg-slim"))]
 #[test]
 fn semantic_request_preserves_analysis_before_render_validation_order() {
     let engine = BindingEngine::from_options(b"").unwrap();
@@ -1245,7 +1245,7 @@ fn one_shot_pre_cancelled_request_precedes_invalid_options_after_operation_resol
     assert_eq!(unknown.kind(), crate::BindingErrorKind::UnknownOperation);
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn svg_request_propagates_caller_control_into_the_canonical_renderer() {
     assert_render_request_propagates_control("svg");
@@ -1274,7 +1274,7 @@ fn adaptive_ascii_requests_preserve_cancellation_across_transport_paths() {
     assert_eq!(execute_once_data(request).unwrap_err(), error);
 }
 
-#[cfg(any(feature = "svg", feature = "ascii"))]
+#[cfg(any(feature = "svg-slim", feature = "ascii"))]
 fn assert_render_request_propagates_control(operation_id: &'static str) {
     let engine = BindingEngine::from_options(b"").unwrap();
     let pre_cancelled = OperationControl::new();
@@ -1405,7 +1405,7 @@ fn every_analysis_operation_preserves_caller_deadline_reason() {
     }
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn one_shot_options_reject_limits_owned_by_another_operation() {
     let error = execute_once(BindingOperationRequest {
@@ -1422,7 +1422,7 @@ fn one_shot_options_reject_limits_owned_by_another_operation() {
     assert!(error.message().contains("semantic-model"));
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn one_shot_with_services_preserves_operation_resource_scope() {
     struct PanicHostTextMeasurer;
@@ -1547,7 +1547,7 @@ fn one_shot_operation_may_choose_a_nondefault_profile() {
     assert!(!result.data().is_empty());
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn reusable_constructor_accepts_artifact_union_but_request_scope_rejects_sibling_limit() {
     let engine = BindingEngine::from_options(
@@ -1658,7 +1658,7 @@ fn explicit_native_policy_follows_the_default_artifact_exposure() {
     }
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn generic_svg_operation_produces_versioned_metadata() {
     let engine = BindingEngine::new(b"").unwrap();
@@ -1709,7 +1709,7 @@ fn generic_svg_operation_produces_versioned_metadata() {
     assert_eq!(result.data_text().unwrap().as_ptr(), result.data().as_ptr());
 }
 
-#[cfg(all(feature = "svg", feature = "diagram-info"))]
+#[cfg(all(feature = "svg-slim", feature = "diagram-info"))]
 #[test]
 fn responsive_info_svg_remains_available_without_invented_viewport_metadata() {
     let engine = BindingEngine::new(b"").unwrap();
@@ -1732,7 +1732,7 @@ fn responsive_info_svg_remains_available_without_invented_viewport_metadata() {
     assert!(metadata.get("svg_viewport").is_none());
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn svg_byte_path_skips_serializing_metadata() {
     let source = b"flowchart TD\nA --> B";
@@ -1752,7 +1752,7 @@ fn svg_byte_path_skips_serializing_metadata() {
     assert!(result.metadata().theme_outcome().is_some());
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn generic_svg_plan_operation_reports_required_and_missing_capabilities() {
     let engine = BindingEngine::new(b"").unwrap();
@@ -1777,7 +1777,7 @@ fn generic_svg_plan_operation_reports_required_and_missing_capabilities() {
     assert!(metadata.get("theme_outcome").is_none());
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn layout_operation_omits_theme_outcome() {
     let result = execute_once(BindingOperationRequest::new(
@@ -1791,7 +1791,7 @@ fn layout_operation_omits_theme_outcome() {
     assert!(metadata.get("theme_outcome").is_none());
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn request_theme_inherits_clears_and_replaces_atomically() {
     let engine =
@@ -1834,7 +1834,7 @@ fn request_theme_inherits_clears_and_replaces_atomically() {
     assert_eq!(execute(b""), baseline);
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn native_theme_outcome_reports_source_precedence() {
     let source = b"%%{init: {theme: 'dark'}}%%\nflowchart TD\nA --> B";
@@ -1859,7 +1859,7 @@ fn native_theme_outcome_reports_source_precedence() {
     assert_eq!(parity.data(), render(b"").data());
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn output_background_applies_to_both_theme_modes() {
     for (options, mode) in [
@@ -1891,7 +1891,7 @@ fn output_background_applies_to_both_theme_modes() {
     );
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn theme_operations_return_editable_documents_and_resolution_diagnostics() {
     let engine = BindingEngine::new(b"").unwrap();
@@ -1923,7 +1923,7 @@ fn theme_operations_return_editable_documents_and_resolution_diagnostics() {
     assert!(diagnostic["column"].is_number());
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn request_options_override_nested_engine_options_without_mutating_the_baseline() {
     let engine = BindingEngine::new(
@@ -1959,7 +1959,7 @@ fn request_options_override_nested_engine_options_without_mutating_the_baseline(
     assert!(baseline_svg.contains("id=\"base-engine\""));
 }
 
-#[cfg(feature = "svg")]
+#[cfg(feature = "svg-slim")]
 #[test]
 fn elk_layout_request_follows_the_artifact_owner_feature() {
     let engine = BindingEngine::new(b"").unwrap();

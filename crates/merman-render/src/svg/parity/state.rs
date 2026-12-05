@@ -5,9 +5,9 @@ use crate::model::StateDiagramLayout;
 use crate::state::StateRoutes;
 use merman_model::{families::state::StateDiagramRenderModel, family::DiagramFamilyId};
 use merman_render_core::{config::ConfigLookup, root_svg::RootedSvg, text::TextMeasurer};
-#[cfg(not(feature = "layout-shoal"))]
+#[cfg(not(feature = "layout-shoal-flat"))]
 use merman_render_graph::state::render_state_diagram_svg_model as write_state_svg;
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 use merman_render_graph::state::render_state_diagram_svg_model_with_title_cutouts as write_state_svg;
 use merman_render_graph::state::{
     StateLabelSidecar, StateStylePlan, StateSvgContext, StateSvgRoute,
@@ -15,10 +15,10 @@ use merman_render_graph::state::{
 
 use super::SvgExecution;
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 pub(crate) use merman_render_graph::state::state_canonical_marker;
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 fn state_canonical_edge_painter<'a>(
     routes: &'a crate::graph_layout::canonical::CanonicalRoutes,
     edge_style: Option<merman_theme_contract::v2::EdgeStyle>,
@@ -90,15 +90,15 @@ pub(super) fn render_state_diagram_svg_model(
             diagram_title,
             measurer,
             context,
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(feature = "layout-shoal-flat")]
             _title_cutouts,
         )
     })
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(feature = "layout-shoal-flat")]
 type StateTitleCutouts<'a> = &'a [kurbo::Rect];
-#[cfg(not(feature = "layout-shoal"))]
+#[cfg(not(feature = "layout-shoal-flat"))]
 type StateTitleCutouts<'a> = &'a [()];
 
 fn with_state_svg_context<T>(
@@ -107,7 +107,7 @@ fn with_state_svg_context<T>(
     options: &SvgExecution<'_>,
     write: impl FnOnce(&StateSvgContext<'_>, StateTitleCutouts<'_>) -> Result<T>,
 ) -> Result<T> {
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(feature = "layout-shoal-flat")]
     let canonical_painter;
     let title_cutouts: StateTitleCutouts<'_>;
     let route = match routes {
@@ -115,7 +115,7 @@ fn with_state_svg_context<T>(
             title_cutouts = &[];
             StateSvgRoute::Prepared(plan)
         }
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(feature = "layout-shoal-flat")]
         StateRoutes::Canonical(routes) => {
             canonical_painter = state_canonical_edge_painter(
                 routes,
@@ -127,7 +127,7 @@ fn with_state_svg_context<T>(
         }
     };
 
-    #[cfg(not(feature = "layout-shoal"))]
+    #[cfg(not(feature = "layout-shoal-flat"))]
     let _ = style_plan;
 
     let diagram_id = options.diagram_id_or("merman");
@@ -151,7 +151,7 @@ fn with_state_svg_context<T>(
     any(
         feature = "layout-dagre",
         feature = "layout-elk",
-        feature = "layout-shoal",
+        feature = "layout-shoal-flat",
         feature = "layout-grid",
         feature = "layout-layered"
     )
@@ -205,7 +205,7 @@ pub(super) fn with_native_compact_scene<T>(
                 metadata.title.as_deref(),
                 execution.text_measurer(),
                 context,
-                #[cfg(feature = "layout-shoal")]
+                #[cfg(feature = "layout-shoal-flat")]
                 _title_cutouts,
                 session.canvas_background(),
                 textured_canvas,

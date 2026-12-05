@@ -10,7 +10,7 @@ import {
   parseRuntimeCatalogJsonText,
   validateTransportIdentityExport,
 } from "./errors.mjs";
-import { wrapCandidateEngine } from "./candidates/wrap-engine.mjs";
+import { inheritCandidateEngineTransport, wrapCandidateEngine } from "./candidates/wrap-engine.mjs";
 import { nodePackageLocalLayout } from "./transport-contract.mjs";
 
 const TARGET_PACKAGES = Object.freeze({
@@ -60,6 +60,7 @@ export function cacheRuntimeCatalog(transport) {
       return transport.dispose();
     },
   };
+  inheritCandidateEngineTransport(wrapped, transport);
   versionCheckedRuntimeCatalogs.set(wrapped, { text, catalog });
   return wrapped;
 }

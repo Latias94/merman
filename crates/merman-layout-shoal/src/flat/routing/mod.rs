@@ -1,10 +1,11 @@
 //! Route between occupied bands in canonical Down coordinates.
 
 mod compact;
-mod corridors;
+pub(super) mod corridors;
 pub(super) mod decision;
 mod emit;
 mod fanout;
+pub(super) mod simple_fan;
 
 use super::ports::SidePort;
 use super::{Component, Drawing, Expanded, acyclic::Orientation};
@@ -29,7 +30,7 @@ fn finite(value: f64) -> LayoutResult<f64> {
     }
 }
 
-fn advance(start: f64, distance: f64) -> LayoutResult<f64> {
+pub(super) fn advance(start: f64, distance: f64) -> LayoutResult<f64> {
     let end = finite(start + distance)?;
     if distance > 0.0 && end <= start {
         return Err(PRECISION);
@@ -264,7 +265,7 @@ pub(super) fn route_with_label_gaps(
     graph: &Graph,
     options: &Options,
     x: &mut [f64],
-    columns: Option<super::lanes::Columns<'_>>,
+    columns: Option<super::Columns<'_>>,
     work: &mut Work<'_>,
 ) -> LayoutResult<(Drawing, Vec<[f64; 2]>)> {
     let ports = seat_ports(g, c, orientation, graph, options, x, columns, work)?;

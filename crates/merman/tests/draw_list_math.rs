@@ -68,9 +68,13 @@ fn math_is_typed_in_all_supported_labels_and_survives_marker_expansion() {
             "{svg}"
         );
         assert!(
-            document
-                .descendants()
-                .any(|node| node.has_tag_name("path") && node.attribute("fill") == Some("#FF0000")),
+            document.descendants().any(|node| {
+                node.has_tag_name("path")
+                    && node
+                        .ancestors()
+                        .find_map(|ancestor| ancestor.attribute("fill"))
+                        == Some("#FF0000")
+            }),
             "missing explicit red glyphs for {source}"
         );
         for expand in [false, true] {

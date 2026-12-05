@@ -17,11 +17,11 @@
 )]
 mod icon_registry;
 mod parity;
-#[cfg(all(feature = "diagram-class", feature = "layout-shoal"))]
+#[cfg(all(feature = "diagram-class", feature = "layout-shoal-flat"))]
 pub(crate) use parity::class_canonical_marker;
-#[cfg(all(feature = "diagram-er", feature = "layout-shoal"))]
+#[cfg(all(feature = "diagram-er", feature = "layout-shoal-flat"))]
 pub(crate) use parity::er_canonical_marker;
-#[cfg(all(feature = "diagram-state", feature = "layout-shoal"))]
+#[cfg(all(feature = "diagram-state", feature = "layout-shoal-flat"))]
 pub(crate) use parity::state_canonical_marker;
 mod pipeline;
 
@@ -35,7 +35,7 @@ pub use merman_render_core::svg_output::SvgOutputProfile;
 pub use merman_render_core::svg_xml::extract_svg_root_metadata;
 #[cfg(all(
     feature = "diagram-architecture",
-    any(feature = "layout-cytoscape", feature = "layout-shoal")
+    any(feature = "layout-cytoscape", feature = "layout-shoal-flat")
 ))]
 pub(crate) use parity::render_architecture_family_artifact;
 #[cfg(any(feature = "diagram-radar", feature = "diagram-treemap"))]

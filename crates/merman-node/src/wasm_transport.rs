@@ -1,17 +1,25 @@
 use wasm_bindgen::prelude::*;
 
+use merman_bindings_core::{
+    BindingEngine, BindingEngineServices, BindingError, BindingPreparedSource, OperationControl,
+};
+
 use crate::wire;
 
 #[wasm_bindgen(js_name = "WasmEngine")]
 pub struct WasmEngine {
-    engine: Option<merman_bindings_core::BindingEngine>,
+    engine: Option<(BindingEngine, BindingEngineServices)>,
 }
 
 impl WasmEngine {
-    fn engine(&self) -> Result<&merman_bindings_core::BindingEngine, JsValue> {
+    fn engine(&self) -> Result<&BindingEngine, JsValue> {
+        self.state().map(|(engine, _)| engine)
+    }
+
+    fn state(&self) -> Result<&(BindingEngine, BindingEngineServices), JsValue> {
         self.engine
             .as_ref()
-            .ok_or_else(|| JsValue::from_str(&wire::error_envelope(&wire::disposed_error())))
+            .ok_or_else(|| wasm_binding_error(wire::disposed_error()))
     }
 }
 
@@ -84,9 +92,65 @@ impl WasmEngine {
         .map_err(|error| JsValue::from_str(&wire::error_envelope(&error)))
     }
 
+    #[wasm_bindgen(js_name = "warmupEngine")]
+    pub fn warmup_engine(&self) -> Result<(), JsValue> {
+        wire::warmup(self.engine()?).map_err(wasm_binding_error)
+    }
+
+    #[wasm_bindgen(js_name = "prepareSource")]
+    pub fn prepare_source(&self, source: String) -> Result<WasmPreparedSource, JsValue> {
+        let (engine, services) = self.state()?;
+        let prepared = wire::prepare_source(engine, &source).map_err(wasm_binding_error)?;
+        Ok(WasmPreparedSource {
+            prepared: Some((prepared, services.clone())),
+        })
+    }
+
+    #[wasm_bindgen(js_name = "executeBatchSync")]
+    pub fn execute_batch_sync(&self, requests: Vec<String>) -> Result<Vec<String>, JsValue> {
+        wire::execute_batch(self.engine()?, &requests, OperationControl::new())
+            .map_err(wasm_binding_error)
+            .map(|items| {
+                items
+                    .into_iter()
+                    .map(|item| item.unwrap_or_else(|error| wire::error_envelope(&error)))
+                    .collect()
+            })
+    }
+
     pub fn dispose(&mut self) {
         self.engine.take();
     }
+}
+
+#[wasm_bindgen]
+pub struct WasmPreparedSource {
+    prepared: Option<(BindingPreparedSource, BindingEngineServices)>,
+}
+
+#[wasm_bindgen]
+impl WasmPreparedSource {
+    #[wasm_bindgen(js_name = "renderSvgSync")]
+    pub fn render_svg_sync(
+        &self,
+        options_json: Option<String>,
+        timeout_ms: Option<u32>,
+    ) -> Result<String, JsValue> {
+        let (prepared, services) = self
+            .prepared
+            .as_ref()
+            .ok_or_else(|| wasm_binding_error(wire::disposed_error()))?;
+        wire::render_prepared_svg(prepared, services, options_json.as_deref(), timeout_ms)
+            .map_err(wasm_binding_error)
+    }
+
+    pub fn dispose(&mut self) {
+        self.prepared.take();
+    }
+}
+
+fn wasm_binding_error(error: BindingError) -> JsValue {
+    JsValue::from_str(&wire::error_envelope(&error))
 }
 
 #[wasm_bindgen(js_name = "transportIdentityJson")]

@@ -1,8 +1,8 @@
 //! Place all visible lane contents on one set of flat ranks.
 
 use super::{
-    Constraint, Drawing, Expanded, Link, bus, expand, extras, hub, order, pack, physical_side,
-    position, refine, routing, validate,
+    Columns, Constraint, Drawing, Expanded, Link, bus, expand, extras, hub, order, pack,
+    physical_side, position, refine, routing, validate,
 };
 use crate::geom::Bounds;
 use crate::work::{LayoutResult, Work, filled, reserved};
@@ -62,12 +62,6 @@ impl ColumnOrder {
         };
         self.active.get(neighbor).copied()
     }
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct Columns<'a> {
-    pub(super) owners: &'a [usize],
-    pub(super) content: &'a [[f64; 2]],
 }
 
 fn expanded_owners(

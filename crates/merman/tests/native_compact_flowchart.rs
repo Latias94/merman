@@ -89,6 +89,15 @@ fn compact_request() -> SvgRequest {
     SvgRequest::default().with_output_profile(SvgOutputProfile::NativeCompact)
 }
 
+fn inherited_attr<'tree>(node: roxmltree::Node<'tree, '_>, name: &str) -> Option<&'tree str> {
+    node.attribute(name).or_else(|| {
+        node.ancestors()
+            .skip(1)
+            .filter(|ancestor| ancestor.has_tag_name("g"))
+            .find_map(|group| group.attribute(name))
+    })
+}
+
 fn shaft_nodes<'a, 'input>(
     root: roxmltree::Node<'a, 'input>,
 ) -> impl Iterator<Item = roxmltree::Node<'a, 'input>> {
@@ -102,14 +111,105 @@ fn shaft_nodes<'a, 'input>(
     })
 }
 
+// Parse the absolute commands emitted by the SVG profiles, retaining the exact arc operands.
+fn path_segments(mut data: &str) -> Vec<(char, Vec<f64>)> {
+    let separator = |ch: char| ch == ',' || ch.is_ascii_whitespace();
+    let digits = |ch: char| ch.is_ascii_digit();
+    let mut segments = Vec::new();
+    let (mut pen, mut start) = ([0.0; 2], [0.0; 2]);
+    let mut command = ' ';
+    data = data.trim_start_matches(separator);
+    while let Some(first) = data.chars().next() {
+        if first.is_ascii_alphabetic() {
+            command = first;
+            data = &data[1..];
+        }
+        assert!(!segments.is_empty() || command == 'M', "expected MoveTo");
+        let count = match command {
+            'M' | 'L' => 2,
+            'H' | 'V' => 1,
+            'Q' => 4,
+            'C' => 6,
+            'A' => 7,
+            'Z' => 0,
+            _ => panic!("unexpected SVG command {command:?} near {data:?}"),
+        };
+        let mut args = Vec::with_capacity(count);
+        for index in 0..count {
+            data = data.trim_start_matches(separator);
+            let rest = if command == 'A' && matches!(index, 3 | 4) {
+                data.strip_prefix(['0', '1']).expect("expected arc flag")
+            } else {
+                let unsigned = data.strip_prefix(['+', '-']).unwrap_or(data);
+                let mut rest = unsigned.trim_start_matches(digits);
+                if let Some(fraction) = rest.strip_prefix('.') {
+                    rest = fraction.trim_start_matches(digits);
+                }
+                if let Some(exponent) = rest.strip_prefix(['e', 'E']) {
+                    rest = exponent
+                        .strip_prefix(['+', '-'])
+                        .unwrap_or(exponent)
+                        .trim_start_matches(digits);
+                }
+                rest
+            };
+            let (number, tail) = data.split_at(data.len() - rest.len());
+            args.push(
+                number
+                    .parse()
+                    .unwrap_or_else(|_| panic!("invalid SVG operand near {data:?}")),
+            );
+            data = tail;
+        }
+        match command {
+            'H' => args.push(pen[1]),
+            'V' => args.insert(0, pen[0]),
+            _ => {}
+        }
+        pen = if command == 'Z' {
+            start
+        } else {
+            args[args.len() - 2..].try_into().unwrap()
+        };
+        if command == 'M' {
+            start = pen;
+        }
+        let normalized = if matches!(command, 'H' | 'V') {
+            'L'
+        } else {
+            command
+        };
+        segments.push((normalized, args));
+        command = match command {
+            'M' => 'L',
+            'Z' => ' ',
+            other => other,
+        };
+        data = data.trim_start_matches(separator);
+    }
+    segments
+}
+
+fn assert_path(node: roxmltree::Node<'_, '_>, expected: &str) {
+    assert_eq!(
+        path_segments(node.attribute("d").unwrap()),
+        path_segments(expected)
+    );
+}
+
 fn shafts(root: roxmltree::Node<'_, '_>) -> Vec<Vec<f64>> {
     shaft_nodes(root)
         .map(|node| {
             let path = node.attribute("d").expect("expected a shaft path");
-            assert!(path.starts_with('M') && path.contains('L'), "{path}");
-            path.split(['M', 'L', ',', ' '])
-                .filter(|part| !part.is_empty())
-                .map(|part| part.parse().expect("expected a shaft coordinate"))
+            let segments = path_segments(path);
+            assert!(segments.iter().any(|(op, _)| *op == 'L'), "{path}");
+            segments
+                .into_iter()
+                .enumerate()
+                .flat_map(|(index, (op, point))| {
+                    assert_eq!(op, if index == 0 { 'M' } else { 'L' }, "{path}");
+                    point
+                })
                 .collect()
         })
         .collect()
@@ -120,7 +220,7 @@ fn referenced_marker<'a, 'input>(
     shaft: roxmltree::Node<'a, 'input>,
     attribute: &str,
 ) -> Option<roxmltree::Node<'a, 'input>> {
-    shaft.attribute(attribute).map(|reference| {
+    inherited_attr(shaft, attribute).map(|reference| {
         let id = reference
             .strip_prefix("url(#")
             .and_then(|fragment| fragment.strip_suffix(')'))
@@ -178,7 +278,11 @@ fn compact_flowchart_edge_strokes_and_double_points_keep_prepared_shafts() {
         let mut used_markers = std::collections::BTreeSet::new();
         for (index, (&actual, &expected)) in compact_edges.iter().zip(&parity_edges).enumerate() {
             let width = if index == 2 { "3.5" } else { normal_width };
-            assert_eq!(actual.attribute("stroke-width"), Some(width), "{backend}");
+            assert_eq!(
+                inherited_attr(actual, "stroke-width"),
+                Some(width),
+                "{backend}"
+            );
             assert_eq!(
                 actual.attribute("stroke-dasharray"),
                 (index == 1).then_some("2 2"),
@@ -211,7 +315,7 @@ fn compact_flowchart_edge_strokes_and_double_points_keep_prepared_shafts() {
                         "M0 0 L10 5 L0 10 Z"
                     };
                     used_markers.insert(actual.attribute("id").unwrap());
-                    assert_eq!(glyph.attribute("d"), Some(commands));
+                    assert_path(glyph, commands);
                 }
             }
         }
@@ -248,10 +352,13 @@ fn compact_flowchart_edge_strokes_mirror_the_native_open_start_marker() {
         assert_eq!(marker.attribute("refY"), Some("5"));
         assert_eq!(marker.attribute("orient"), Some("auto"));
         let glyph = marker.first_element_child().unwrap();
-        assert_eq!(glyph.attribute("d"), Some(commands));
-        assert_eq!(glyph.attribute("stroke"), shaft.attribute("stroke"));
-        assert_eq!(glyph.attribute("stroke-width"), Some("1"));
-        assert_eq!(glyph.attribute("fill"), Some("none"));
+        assert_path(glyph, commands);
+        assert_eq!(
+            inherited_attr(glyph, "stroke"),
+            inherited_attr(shaft, "stroke")
+        );
+        assert_eq!(inherited_attr(glyph, "stroke-width"), Some("1"));
+        assert_eq!(inherited_attr(glyph, "fill"), Some("none"));
         assert_eq!(glyph.attribute("stroke-linecap"), Some("round"));
         assert_eq!(glyph.attribute("stroke-linejoin"), Some("round"));
         assert_eq!(glyph.attribute("stroke-dasharray"), None);
@@ -316,7 +423,7 @@ fn shoal_open_point_markers_share_shaft_width_and_contact_in_both_profiles() {
                     .parse::<f64>()
                     .unwrap()
                     / 10.0;
-                let stroke = glyph.attribute("stroke-width").unwrap_or_else(|| {
+                let stroke = inherited_attr(glyph, "stroke-width").unwrap_or_else(|| {
                     glyph
                         .attribute("style")
                         .unwrap()
@@ -391,12 +498,10 @@ fn compact_flowchart_edge_strokes_keep_markerless_miter_ink_in_the_viewport() {
             .min_by(|(_, left), (_, right)| left[3].total_cmp(&right[3]))
             .unwrap();
         assert_eq!(shaft.attribute("stroke-dasharray"), dash);
-        for attribute in [
-            "marker-start",
-            "marker-end",
-            "stroke-linejoin",
-            "stroke-linecap",
-        ] {
+        for attribute in ["marker-start", "marker-end"] {
+            assert_eq!(inherited_attr(shaft, attribute), None);
+        }
+        for attribute in ["stroke-linejoin", "stroke-linecap"] {
             assert_eq!(shaft.attribute(attribute), None);
         }
         let [start_x, start_y, bend_x, bend_y, end_x, end_y] = points[..] else {
@@ -414,7 +519,10 @@ fn compact_flowchart_edge_strokes_keep_markerless_miter_ink_in_the_viewport() {
         }
         let miter_ratio = first_length / run;
         assert!(miter_ratio > 1.0 && miter_ratio < 4.0);
-        let stroke_width: f64 = shaft.attribute("stroke-width").unwrap().parse().unwrap();
+        let stroke_width: f64 = inherited_attr(shaft, "stroke-width")
+            .unwrap()
+            .parse()
+            .unwrap();
         let ink_top = bend_y - stroke_width / 2.0 * miter_ratio;
         let [_, top, _, _] = paint::view_box(root);
         assert!(top <= ink_top + 1e-6, "{operator}: {top} clips {ink_top}");
@@ -636,11 +744,13 @@ F --> G{{Prepare}}";
     let [cylinder, rim, caption] = figures["Store"] else {
         panic!("the cylinder must paint its silhouette, rim, and caption in order");
     };
-    assert_eq!(cylinder.attribute("d").unwrap().matches('A').count(), 2);
-    assert!(cylinder.attribute("d").unwrap().ends_with('Z'));
-    assert_eq!(rim.attribute("d").unwrap().matches('A').count(), 1);
-    assert_eq!(rim.attribute("fill"), Some("none"));
-    assert!(cylinder.attribute("marker-end").is_none());
+    let cylinder_path = path_segments(cylinder.attribute("d").unwrap());
+    let rim_path = path_segments(rim.attribute("d").unwrap());
+    assert_eq!(cylinder_path.iter().filter(|(op, _)| *op == 'A').count(), 2);
+    assert_eq!(cylinder_path.last().map(|(op, _)| *op), Some('Z'));
+    assert_eq!(rim_path.iter().filter(|(op, _)| *op == 'A').count(), 1);
+    assert_eq!(inherited_attr(*rim, "fill"), Some("none"));
+    assert!(inherited_attr(*cylinder, "marker-end").is_none());
     let label = store
         .children()
         .find(|node| node.attribute("class") == Some("label"))
@@ -680,7 +790,13 @@ fn compact_flowchart_zero_padding_keeps_the_circle_and_diamond_strokes() {
         check(shape, paint::view_box(root));
     };
     let number = |node: roxmltree::Node<'_, '_>, name| -> f64 {
-        node.attribute(name).unwrap().parse().unwrap()
+        match name {
+            "stroke-width" => inherited_attr(node, name),
+            _ => node.attribute(name),
+        }
+        .unwrap()
+        .parse()
+        .unwrap()
     };
     render_shape("flowchart LR\nA((X))", "circle", &|circle, view| {
         let center_x = number(circle, "cx");
@@ -758,13 +874,14 @@ fn compact_flowchart_hard_shadows_follow_circle_diamond_and_cylinder_contours() 
     assert!(
         shadows
             .iter()
-            .all(|shadow| shadow.attribute("stroke").is_none())
+            .all(|shadow| inherited_attr(*shadow, "stroke").is_none())
     );
     let circle = layer("node").first_element_child().unwrap();
     assert_eq!(circle.attribute("r"), shadows[0].attribute("r"));
     assert_ne!(circle.attribute("cx"), shadows[0].attribute("cx"));
     for shadow in &shadows[4..] {
-        assert!(shadow.attribute("d").unwrap().ends_with('Z'));
+        let path = path_segments(shadow.attribute("d").unwrap());
+        assert_eq!(path.last().map(|(op, _)| *op), Some('Z'));
     }
 
     let elements = document
@@ -889,7 +1006,7 @@ fn compact_flowchart_keeps_the_native_label_weight() {
         .descendants()
         .find(|node| node.has_tag_name("text") && node.text() == Some("Plan"))
         .expect("expected the compact label");
-    assert_eq!(label.attribute("font-weight"), Some("600"));
+    assert_eq!(inherited_attr(label, "font-weight"), Some("600"));
 }
 
 fn assert_compact_unsupported(result: Result<String, RenderError>, expected: &str) {
@@ -1046,13 +1163,11 @@ fn compact_flowchart_admits_original_presets_on_a_transparent_canvas() {
                     .any(|node| node.has_tag_name("text") && node.text() == Some("Ship"))
             );
             let glyph = paint::endpoint_glyph(root);
-            assert_eq!(glyph.attribute("d"), Some(arrow_path));
-            let stroke = glyph
-                .attribute("stroke")
-                .expect("expected painted arrow outline");
+            assert_path(glyph, arrow_path);
+            let stroke = inherited_attr(glyph, "stroke").expect("expected painted arrow outline");
             assert_ne!(stroke, "none");
             if preset == BuiltinPreset::Blueprint {
-                assert_eq!(glyph.attribute("fill"), Some("none"));
+                assert_eq!(inherited_attr(glyph, "fill"), Some("none"));
                 assert_eq!(glyph.attribute("stroke-linecap"), Some("round"));
                 assert_eq!(glyph.attribute("stroke-linejoin"), Some("round"));
                 assert!(
@@ -1061,7 +1176,7 @@ fn compact_flowchart_admits_original_presets_on_a_transparent_canvas() {
                         .any(|node| node.attribute("data-scene-role") == Some("depth"))
                 );
             } else {
-                assert_eq!(glyph.attribute("fill"), Some(stroke));
+                assert_eq!(inherited_attr(glyph, "fill"), Some(stroke));
                 paint::assert_cyberpunk_shadows(root, 2);
                 let [left, top, width, height] = paint::view_box(root);
                 let [flat_left, flat_top, flat_width, flat_height] = flat_view_box.unwrap();
@@ -1155,8 +1270,7 @@ fn compact_flowchart_places_caption_rows_at_the_parity_anchor() {
         assert_eq!(plate.attribute("fill-opacity"), Some("0.5"));
         let label = group.last_element_child().unwrap();
         assert!(label.has_tag_name("text"));
-        let size = label
-            .attribute("font-size")
+        let size = inherited_attr(label, "font-size")
             .unwrap()
             .strip_suffix("px")
             .unwrap()
@@ -1294,8 +1408,8 @@ fn compact_flowchart_elk_keeps_straight_shafts_and_marker_contacts() {
             );
         }
         for open in [parity_edges.next().unwrap(), compact_edges.next().unwrap()] {
-            assert!(open.attribute("marker-start").is_none());
-            assert!(open.attribute("marker-end").is_none());
+            assert!(inherited_attr(open, "marker-start").is_none());
+            assert!(inherited_attr(open, "marker-end").is_none());
         }
     }
 }
@@ -1317,10 +1431,11 @@ fn compact_flowchart_elk_refuses_rounded_bends_and_line_hops() {
     let bent = "flowchart TB\nA[Plan] --> Z[Ship]\nB[Check] --> Z\nC[Read] --> Z\nlinkStyle 0 interpolate rounded";
     let parity = render_with_config(ELK_CONFIG, bent, SvgRequest::default()).unwrap();
     let parity = roxmltree::Document::parse(&parity).unwrap();
-    assert!(
-        shaft_nodes(parity.root_element())
-            .any(|shaft| shaft.attribute("d").is_some_and(|path| path.contains('Q')))
-    );
+    assert!(shaft_nodes(parity.root_element()).any(|shaft| {
+        shaft
+            .attribute("d")
+            .is_some_and(|path| path_segments(path).iter().any(|(op, _)| *op == 'Q'))
+    }));
     for (config, body, expected) in [
         (ELK_CONFIG, bent, "flowchart-elk-straight-painted-route"),
         (
@@ -1425,10 +1540,7 @@ fn compact_flowchart_shoal_cuts_out_a_transparent_caption_with_exact_limits() {
         .unwrap();
     assert!(!label.children().any(|node| node.has_tag_name("rect")));
     assert_eq!(
-        label
-            .first_element_child()
-            .unwrap()
-            .attribute("font-weight"),
+        inherited_attr(label.first_element_child().unwrap(), "font-weight"),
         Some("600")
     );
     assert!(
@@ -1490,8 +1602,8 @@ fn compact_flowchart_shoal_uses_the_automatic_caption_plate_on_transparent_dark_
         .children()
         .find(|node| node.has_tag_name("text"))
         .unwrap();
-    let fill = Color::parse(plate.attribute("fill").unwrap()).unwrap();
-    let ink = Color::parse(text.attribute("fill").unwrap()).unwrap();
+    let fill = Color::parse(inherited_attr(plate, "fill").unwrap()).unwrap();
+    let ink = Color::parse(inherited_attr(text, "fill").unwrap()).unwrap();
     let opacity: f64 = plate.attribute("fill-opacity").unwrap().parse().unwrap();
     let radius: f64 = plate.attribute("rx").unwrap().parse().unwrap();
     assert_eq!(opacity, 0.88);
@@ -1547,7 +1659,7 @@ fn shoal_auto_caption_reserves_a_shaft_window_on_a_translucent_canvas() {
             assert!(
                 root.descendants().any(|node| {
                     node.has_tag_name("rect")
-                        && node.attribute("fill") == Some("#F1EEE2")
+                        && inherited_attr(node, "fill") == Some("#F1EEE2")
                         && node.attribute("fill-opacity") == expected_window.then_some("0.88")
                         && node.attribute("rx").is_some()
                 }),
@@ -1580,22 +1692,18 @@ fn compact_shoal_uses_surface_ink_for_shafts_and_markers() {
     assert_eq!(
         paths
             .iter()
-            .filter(|path| path.attribute("stroke") == Some("#FFFFFF"))
+            .filter(|&&path| inherited_attr(path, "stroke") == Some("#FFFFFF"))
             .count(),
         1
     );
     for &path in &paths {
-        let ink = path.attribute("stroke").unwrap();
+        let ink = inherited_attr(path, "stroke").unwrap();
         let glyph = referenced_marker(root, path, "marker-end")
             .unwrap()
             .first_element_child()
             .unwrap();
-        assert_eq!(glyph.attribute("fill"), Some(ink));
-        assert!(
-            glyph
-                .attribute("stroke")
-                .is_none_or(|stroke| stroke == "none")
-        );
+        assert_eq!(inherited_attr(glyph, "fill"), Some(ink));
+        assert!(inherited_attr(glyph, "stroke").is_none_or(|stroke| stroke == "none"));
     }
     let crossing = paths
         .iter()
@@ -1610,9 +1718,9 @@ fn compact_shoal_uses_surface_ink_for_shafts_and_markers() {
         .expect("expected a clipped copy of the crossing shaft");
     let (base, group, clip) = crossing;
     let layer = group.first_element_child().unwrap();
-    assert_eq!(base.attribute("stroke"), Some("#18202B"));
-    assert_eq!(layer.attribute("d"), base.attribute("d"));
-    assert_eq!(layer.attribute("stroke"), Some("#FFFFFF"));
+    assert_eq!(inherited_attr(base, "stroke"), Some("#18202B"));
+    assert_path(layer, base.attribute("d").unwrap());
+    assert_eq!(inherited_attr(layer, "stroke"), Some("#FFFFFF"));
     assert!(
         root.descendants().any(
             |node| node.has_tag_name("clipPath") && node.attribute("id") == Some(clip.as_str())
@@ -1622,7 +1730,7 @@ fn compact_shoal_uses_surface_ink_for_shafts_and_markers() {
         .unwrap()
         .first_element_child()
         .unwrap();
-    assert_eq!(glyph.attribute("fill"), Some("#FFFFFF"));
+    assert_eq!(inherited_attr(glyph, "fill"), Some("#FFFFFF"));
     assert_eq!(
         root.descendants()
             .filter(|node| node.has_tag_name("marker"))
@@ -1661,9 +1769,16 @@ fn compact_flowchart_elk_route_work_ceiling_records_emit() {
         .filter(|node| node.has_tag_name("text"))
         .map(|node| node.text().unwrap().len().div_ceil(64))
         .sum();
-    // After ELK's route batch, the open edge charges for collecting its shaft commands and
-    // serializing the scene's elements, path commands and labels.
-    let scene_work = elements + commands + text_work;
+    let group_attribute_work: usize = root
+        .children()
+        .filter(|node| node.has_tag_name("g"))
+        .map(|group| group.children().filter(roxmltree::Node::is_element).count())
+        .filter(|&items| items >= 2)
+        .map(|items| 3 * items)
+        .sum();
+    // After ELK's route batch, Compact collects the shaft commands, scans groups for
+    // shared attributes, and serializes elements, path commands and labels.
+    let scene_work = elements + commands + text_work + group_attribute_work;
     let work_after_route = baseline.evidence().layout_work_units() - commands - scene_work;
     let maximum = work_after_route - 1;
     let capped = resources
@@ -1745,8 +1860,11 @@ fn compact_flowchart_shoal_keeps_scoped_markers_and_viewport_in_all_directions()
         );
         let shafts: Vec<_> = shaft_nodes(root).collect();
         assert_eq!(shafts.len(), 2, "{direction}");
-        for shaft in &shafts {
-            assert!(shaft.attribute("marker-start").is_none(), "{direction}");
+        for &shaft in &shafts {
+            assert!(
+                inherited_attr(shaft, "marker-start").is_none(),
+                "{direction}"
+            );
         }
         let marker = root
             .descendants()
@@ -1755,8 +1873,14 @@ fn compact_flowchart_shoal_keeps_scoped_markers_and_viewport_in_all_directions()
         let marker_id = marker.attribute("id").unwrap();
         assert!(marker_id.starts_with("compact-flow-"));
         let marker_ref = format!("url(#{marker_id})");
-        assert_eq!(shafts[0].attribute("marker-end"), Some(marker_ref.as_str()));
-        assert!(shafts[1].attribute("marker-end").is_none(), "{direction}");
+        assert_eq!(
+            inherited_attr(shafts[0], "marker-end"),
+            Some(marker_ref.as_str())
+        );
+        assert!(
+            inherited_attr(shafts[1], "marker-end").is_none(),
+            "{direction}"
+        );
         assert!(!root.descendants().any(|node| {
             node.has_tag_name("foreignObject")
                 || node.has_tag_name("style")
@@ -1782,12 +1906,13 @@ fn compact_flowchart_shoal_keeps_parallel_occurrences_and_bent_shafts() {
     assert_eq!(
         shafts
             .iter()
-            .map(|shaft| shaft.attribute("marker-end").is_some())
+            .map(|&shaft| inherited_attr(shaft, "marker-end").is_some())
             .collect::<Vec<_>>(),
         [true, false, true, false]
     );
-    assert_ne!(shafts[0].attribute("d"), shafts[1].attribute("d"));
-    assert!(shafts[3].attribute("d").unwrap().matches('L').count() > 1);
+    let segments = |i: usize| path_segments(shafts[i].attribute("d").unwrap());
+    assert_ne!(segments(0), segments(1));
+    assert!(segments(3).iter().filter(|(op, _)| *op == 'L').count() > 1);
 }
 
 #[cfg(feature = "layout-shoal")]
@@ -1810,10 +1935,7 @@ fn compact_flowchart_shoal_combines_wrapped_rows_and_hard_shadows() {
     let root = compact_dom.root_element();
     paint::assert_transparent_scene(root);
     paint::assert_cyberpunk_shadows(root, 3);
-    assert_eq!(
-        paint::endpoint_glyph(root).attribute("d"),
-        Some("M0 1 L10 5 L0 9 L2.5 5 Z")
-    );
+    assert_path(paint::endpoint_glyph(root), "M0 1 L10 5 L0 9 L2.5 5 Z");
     let parity_shafts = shafts(parity.root_element());
     assert_eq!(parity_shafts.len(), 2);
     assert_eq!(shafts(root), parity_shafts);
@@ -1872,7 +1994,9 @@ fn compact_flowchart_shoal_refuses_sketch_shafts_with_no_authored_curve() {
     let parity = roxmltree::Document::parse(&parity).unwrap();
     assert!(shaft_nodes(parity.root_element()).any(|shaft| {
         shaft.attribute("data-points").is_some()
-            && shaft.attribute("d").is_some_and(|path| path.contains('C'))
+            && shaft
+                .attribute("d")
+                .is_some_and(|path| path_segments(path).iter().any(|(op, _)| *op == 'C'))
     }));
     assert_compact_unsupported(
         render_with_config(&inherited_curve, body, themed(compact_request())),
@@ -1897,14 +2021,8 @@ fn compact_flowchart_shoal_reuses_cubic_and_rounded_shafts() {
     let geometry = |root: roxmltree::Node<'_, '_>| {
         shaft_nodes(root)
             .map(|node| {
-                let path = node.attribute("d").unwrap();
-                let commands = path.matches(['M', 'L', 'C', 'A']).collect::<String>();
-                let numbers = path
-                    .split(['M', 'L', 'C', 'A', ',', ' '])
-                    .filter(|part| !part.is_empty())
-                    .map(|part| part.parse::<f64>().unwrap())
-                    .collect::<Vec<_>>();
-                (commands, numbers, node.attribute("marker-end").is_some())
+                let segments = path_segments(node.attribute("d").unwrap());
+                (segments, inherited_attr(node, "marker-end").is_some())
             })
             .collect::<Vec<_>>()
     };
@@ -1919,7 +2037,7 @@ fn compact_flowchart_shoal_reuses_cubic_and_rounded_shafts() {
         assert!(
             expected
                 .iter()
-                .any(|(commands, _, _)| commands.contains(command)),
+                .any(|(segments, _)| segments.iter().any(|(op, _)| *op == command)),
             "{curve} did not exercise {command} in parity: {expected:?}"
         );
         assert_eq!(actual, expected, "{curve}");
