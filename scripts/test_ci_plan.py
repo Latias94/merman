@@ -810,7 +810,12 @@ class PlannerTests(unittest.TestCase):
         }
         for profile in profiles:
             if profile["semantic_target"] == "web":
-                fixtures[f"{web_reports}/{profile['id']}.json"] = {"hygiene", "npm", "security", "web"}
+                expected_owners = (
+                    {"hygiene", "npm", "web"}
+                    if profile.get("build_only", False)
+                    else {"hygiene", "npm", "security", "web"}
+                )
+                fixtures[f"{web_reports}/{profile['id']}.json"] = expected_owners
         for path, expected in fixtures.items():
             with self.subTest(path=path):
                 plan = plan_changes(

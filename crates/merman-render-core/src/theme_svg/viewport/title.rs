@@ -192,7 +192,6 @@ impl MeasuredTitle {
 }
 
 #[cfg(feature = "theme-svg")]
-
 fn write_text_length(out: &mut dyn SvgOutput, width: f64) {
     if width.is_finite() && width > 0.0 {
         let _ = write!(

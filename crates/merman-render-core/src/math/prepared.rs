@@ -442,14 +442,13 @@ impl PreparedMathLabel {
         } else {
             0
         };
+        #[cfg(all(feature = "math", feature = "lean-paint-scene"))]
+        let compact_bytes = self.compact.as_deref().map_or(0, compact::Label::bytes);
+        #[cfg(not(all(feature = "math", feature = "lean-paint-scene")))]
+        let compact_bytes = 0usize;
         std::mem::size_of::<Self>()
             .checked_add(self.browser_xhtml.len())
-            .and_then(|bytes| {
-                #[cfg(all(feature = "math", feature = "lean-paint-scene"))]
-                return bytes.checked_add(self.compact.as_deref().map_or(0, compact::Label::bytes));
-                #[cfg(not(all(feature = "math", feature = "lean-paint-scene")))]
-                Some(bytes)
-            })
+            .and_then(|bytes| bytes.checked_add(compact_bytes))
             .and_then(|bytes| bytes.checked_add(fallback_source_bytes))
             .and_then(|bytes| {
                 bytes.checked_add(

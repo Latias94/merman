@@ -1,6 +1,8 @@
-use super::{DirectiveRecoveryMode, PreprocessResult, preprocess_source_capture_controlled};
+#[cfg(all(feature = "compat-json", feature = "editor-facts"))]
+use super::PreprocessCaptureOutcome;
 #[cfg(feature = "editor-facts")]
-use super::{PreprocessCaptureOutcome, SourceConfigCaptureMode};
+use super::SourceConfigCaptureMode;
+use super::{DirectiveRecoveryMode, PreprocessResult, preprocess_source_capture_controlled};
 use crate::presentation::SourcePresentationConfig;
 use crate::{DetectorRegistry, OperationControl, OperationControlResult, Result};
 

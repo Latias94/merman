@@ -41,10 +41,10 @@ pub(crate) use options_wire::ResourceOptionsJson;
 pub(crate) use options_wire::{LayoutOptionsJson, RenderEnvironmentOptionsJson, SvgOptionsJson};
 #[cfg(feature = "lean-compact-svg")]
 pub(crate) use render_error::classify_compact_render_error;
+#[cfg(all(feature = "svg-slim", feature = "outlined-svg"))]
+pub(crate) use render_error::unsupported_svg_output_profile;
 #[cfg(feature = "svg-slim")]
-pub(crate) use render_error::{
-    classify_render_error, classify_render_error_for_target, unsupported_svg_output_profile,
-};
+pub(crate) use render_error::{classify_render_error, classify_render_error_for_target};
 #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
 pub(crate) use resources::BindingExportResourceOptions;
 #[cfg(feature = "ascii")]
