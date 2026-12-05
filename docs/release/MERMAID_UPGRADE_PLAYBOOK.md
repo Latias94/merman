@@ -1,6 +1,6 @@
 # Mermaid Upgrade Playbook
 
-Use this playbook together with `.agents/skills/align-mermaid-release` when selecting a Mermaid
+Use this playbook when selecting a Mermaid
 release or changing any behavior-owning companion. A release is a pinned behavior graph, not a
 single npm version. Completion means parser, semantics, editor services, headless output, browser
 reference execution, examples, provenance, and package surfaces all describe the same graph.

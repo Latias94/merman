@@ -26,7 +26,7 @@ owners rather than being duplicated across Markdown files.
 | Debug SVG geometry, canonical XML, or Shoal stress cases | [Shoal aesthetic audit](rendering/SHOAL_AESTHETIC_AUDIT.md), [SVG comparison](rendering/COMPARE_ALL_SVGS.md), [canonical XML](rendering/SVG_CANONICAL_XML.md), and [debug SVG generation](rendering/DEBUG_SVG.md) |
 | Select or author a native theme | [Theme v2 guide](rendering/custom-diagram-themes.md), [Theme v1 to v2 migration](migrations/theme-v1-to-v2.md), and [family support](rendering/diagram-theme-coverage.md) |
 | Render terminal diagrams or inspect ASCII support and tradeoffs | [ASCII and Unicode rendering](rendering/ascii/README.md) and [support matrix](rendering/ASCII_SUPPORT_MATRIX.md) |
-| Understand current architecture | [Repository context](../CONTEXT.md), [model/source ownership](adr/0099-model-and-source-boundaries.md), [family/operation contract](adr/0073-family-owned-diagram-architecture.md), and [Shoal aesthetic core](adr/0106-shoal-aesthetic-core.md) |
+| Understand current architecture | [model/source ownership](adr/0099-model-and-source-boundaries.md), [family/operation contract](adr/0073-family-owned-diagram-architecture.md), and [Shoal aesthetic core](adr/0106-shoal-aesthetic-core.md) |
 | Follow workspace crate boundaries and facade design | [Vertical workspace ownership](adr/0103-vertical-workspace-crate-boundaries.md), [paint scenes and SVG profiles](adr/0104-paint-scene-ir-and-dual-output-profiles.md), and [Rust features and safe facade](adr/0105-ergonomic-feature-tiers-and-safe-facade-api.md) |
 | Review dependency selection or CI ownership | [Dependency policy](DEPENDENCY_POLICY.md) and [CI guide](development/CI.md) |
 | Read renderer benchmarks or investigate performance | [Reader-facing results](performance/reports/README.md), [benchmark contract](performance/BENCHMARKING.md), and [runbook](performance/RUNBOOK.md) |
@@ -41,7 +41,7 @@ owners rather than being duplicated across Markdown files.
 
 | Class | Meaning | Representative entries |
 | --- | --- | --- |
-| Current authority | Defines current architecture, policy, or supported behavior. | [`../CONTEXT.md`](../CONTEXT.md), [`adr/0099-model-and-source-boundaries.md`](adr/0099-model-and-source-boundaries.md), [`alignment/README.md`](alignment/README.md) |
+| Current authority | Defines current architecture, policy, or supported behavior. | [`adr/0099-model-and-source-boundaries.md`](adr/0099-model-and-source-boundaries.md), [`alignment/README.md`](alignment/README.md) |
 | Operator guide | Gives a maintained procedure for contributors or release operators. | [`release/RELEASING.md`](release/RELEASING.md), [`release/MERMAID_UPGRADE_PLAYBOOK.md`](release/MERMAID_UPGRADE_PLAYBOOK.md), [`rendering/UPSTREAM_SVG_BASELINES.md`](rendering/UPSTREAM_SVG_BASELINES.md) |
 | Machine input | Is consumed as structured data by code or automation at an owner path. | [`../capabilities/feature-surface-v1.json`](../capabilities/feature-surface-v1.json), [`../capabilities/artifact-profiles-v2.json`](../capabilities/artifact-profiles-v2.json), [`../tools/upstreams/REPOS.lock.json`](../tools/upstreams/REPOS.lock.json) |
 | Reproducible evidence | Supports a maintained compatibility, release, or performance contract. | Selected-source fixture manifests, admission receipts, and [`performance/contracts/`](performance/contracts/) |

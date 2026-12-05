@@ -1,7 +1,0 @@
-{
-  "schema_version": 2,
-  "extends": "studio",
-  "name": "Starter",
-  "seed": { "accent": "#0052CC" },
-  "form": { "radius": 8 }
-}

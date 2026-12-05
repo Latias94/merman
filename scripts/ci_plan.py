@@ -547,6 +547,8 @@ _SCRIPT_EXACT_OWNER_RULES: dict[str, tuple[frozenset[str], frozenset[str], froze
     "scripts/check_path_lengths.py": (frozenset({"hygiene"}), frozenset(), frozenset()),
     "scripts/test_check_path_lengths.py": (frozenset({"hygiene"}), frozenset(), frozenset()),
     "scripts/verify_release_changelog.py": (frozenset({"hygiene"}), frozenset(), frozenset()),
+    "scripts/verify_repo_hygiene.py": (frozenset({"hygiene"}), frozenset(), frozenset()),
+    "scripts/test_repo_hygiene.py": (frozenset({"hygiene"}), frozenset(), frozenset()),
     "scripts/ascii_capability_contract.py": (frozenset({"cli", "hygiene"}), frozenset(), frozenset()),
     "scripts/capability_surface_contract.py": (frozenset({"cli", "hygiene"}), frozenset(), frozenset()),
     "scripts/release_archive.py": (frozenset({"cli", "hygiene"}), frozenset(), frozenset()),
