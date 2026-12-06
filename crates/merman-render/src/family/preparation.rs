@@ -309,28 +309,25 @@ fn prepare_railroad_family<'parsed>(
     execution: &LayoutExecution<'_>,
     preparation: FamilyPreparation,
 ) -> Result<BuiltinFamilyArtifact<'parsed>> {
-    let prepared = match preparation {
-        FamilyPreparation::Layout => {
-            let (layout, _) = crate::railroad::prepare_railroad_diagram_with_work_meter(
-                model,
-                diagram_type,
-                &meta.effective_config,
-                execution.native_family_theme(),
-                execution.text_measurer(),
-                execution.work_meter_ref(),
-            )?;
-            RailroadPrepared::Layout(layout)
-        }
-        FamilyPreparation::Render => {
-            RailroadPrepared::Render(crate::railroad::prepare_railroad_render_with_work_meter(
-                model,
-                diagram_type,
-                &meta.effective_config,
-                execution.native_family_theme(),
-                execution.text_measurer(),
-                execution.work_meter_ref(),
-            )?)
-        }
+    let prepared = if matches!(preparation, FamilyPreparation::Layout) {
+        let (layout, _) = crate::railroad::prepare_railroad_diagram_with_work_meter(
+            model,
+            diagram_type,
+            &meta.effective_config,
+            execution.native_family_theme(),
+            execution.text_measurer(),
+            execution.work_meter_ref(),
+        )?;
+        RailroadPrepared::Layout(layout)
+    } else {
+        RailroadPrepared::Render(crate::railroad::prepare_railroad_render_with_work_meter(
+            model,
+            diagram_type,
+            &meta.effective_config,
+            execution.native_family_theme(),
+            execution.text_measurer(),
+            execution.work_meter_ref(),
+        )?)
     };
     Ok(BuiltinFamilyArtifact::Railroad(Box::new(
         RailroadFamilyArtifact {
