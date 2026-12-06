@@ -215,7 +215,7 @@ Each file is a runnable document:
 | [figure.typ](examples/figure.typ) | Typst figures and reusable figure defaults. |
 | [profile.typ](examples/profile.typ) | Shared settings for direct calls and raw blocks. |
 | [document-context.typ](examples/document-context.typ) | Opt-in document typography and layout width. |
-| [dagre.typ](examples/dagre.typ), [elk.typ](examples/elk.typ) | Explicit layout selection. |
+| [dagre.typ](examples/dagre.typ), [shoal.typ](examples/shoal.typ) | Explicit layout selection. |
 | [print.typ](examples/print.typ), [presentation.typ](examples/presentation.typ) | White-background print output and a dark slide. |
 | [options.typ](examples/options.typ) | Themes, stable IDs, result handling, and placeholder errors. |
 | [svg-export.typ](examples/svg-export.typ) | SVG strings and structured render payloads. |
@@ -386,9 +386,9 @@ The 20,000,000-unit override illustrates raising the allowance; it is not a meas
 
 ### Choose a Layout
 
-Dagre, ELK, and Shoal are bundled. Since Mermaid 12.0, Flowchart, State, Class, ER, Requirement, Usecase, and Agentflow default to ELK when available. Other families keep their own layout behavior. `flowchart LR` chooses a direction, not an algorithm.
+Cytoscape, Dagre, and Shoal are bundled in the published Typst Universe plugin. To keep the distributed WebAssembly module within Typst Universe size limits, the published package omits ELK (`layout-elk`). Flowchart, State, Class, ER, Requirement, Usecase, and Agentflow therefore default to Dagre (including Mermaid diagrams that omit `layout` or specify `layout: elk` in frontmatter), while Architecture and Mindmap retain Cytoscape and other families keep their own layout behavior. `flowchart LR` chooses a direction, not an algorithm.
 
-Select Shoal or Dagre with Mermaid site configuration, or explicitly select ELK through frontmatter:
+Select Shoal or Dagre explicitly with Mermaid site configuration or a reusable profile:
 
 ```typst
 #import "@preview/merman:0.7.0": mermaid, mermaid-profile
@@ -399,8 +399,6 @@ Select Shoal or Dagre with Mermaid site configuration, or explicitly select ELK 
 
 #let diagrams = mermaid-profile(site-config: (layout: "shoal"))
 #mermaid(source, profile: diagrams)
-
-#mermaid("---\nconfig:\n  layout: elk\n---\n" + source)
 ```
 
 Use the same profile in a raw-block handler for a document-wide Shoal or Dagre choice. A direct `site-config` replaces the profile's entire dictionary, so include `layout` there to retain it. To request the earlier theme and look too, use `site-config: (layout: "dagre", theme: "default", look: "classic")`; this does not promise identical historical output.
@@ -414,13 +412,15 @@ value from `mermaid-profile` for that call.
 #mermaid("flowchart LR\nA --> B", svg-profile: "auto", pipeline: "parity")
 ```
 
-The wrapper's top-level `layout` controls container geometry; use `site-config.layout` to select `"shoal"`, `"dagre"`, or `"elk"`. Runtime layout selection requires no custom build and does not remove ELK from the WASM. ELK is an embedded, modified Rust translation of Eclipse ELK with a separate [component license](#license).
+The wrapper's top-level `layout` controls container geometry; use `site-config.layout` to select `"shoal"` or `"dagre"`. Custom source builds of `merman-typst-plugin` can still opt into `layout-elk` if ELK layout is required.
 
 ## Upgrading
 
 ### Upgrading from 0.6.0
 
 Use `@preview/merman:0.7.0` with its bundled WebAssembly plugin (ABI 4). Set `version: 4` in explicitly versioned binding options. Theme documents and the theme catalog use schema 2. The minimum Typst version is `0.15.0`.
+
+The published `0.7.0` WASM plugin removes the bundled ELK backend (`layout-elk`) for package size: layered families (Flowchart, State, Class, ER, Requirement, Usecase, Agentflow) now default to Dagre and offer Shoal via `site-config: (layout: "shoal")`. Review layout snapshots if your documents previously relied on ELK defaults.
 
 #### Theme v2 migration
 
@@ -514,10 +514,10 @@ Source fixtures cover API, options, themes, environments, context, errors, figur
 
 The builder verifies artifact-recipe provenance in its private build directory, stages only the runtime wrapper, WASM, examples, and legal materials, then snapshots and verifies their complete file shape and contents. It rechecks live source identity before atomically replacing the version directory. Build receipts are not published.
 
-The sole package profile, `publish`, includes SVG rendering, analysis, the complete Mermaid language catalog, and the Cytoscape, Dagre, ELK, and Shoal layout engines. There are no alternate bridge-only or SVG-only profiles. ASCII, PNG, JPEG, and PDF operations are not compiled because this wrapper exposes none of them. Maintainer experiments use direct Cargo features without creating another package identity or release recipe.
+The sole package profile, `publish`, includes SVG rendering, analysis, the complete Mermaid language catalog, and the Cytoscape, Dagre, and Shoal layout engines (excluding ELK and RaTeX to stay within Typst Universe size budgets). There are no alternate bridge-only or SVG-only profiles. ASCII, PNG, JPEG, and PDF operations are not compiled because this wrapper exposes none of them. Maintainer experiments use direct Cargo features without creating another package identity or release recipe.
 
 ## License
 
-The wrapper and Merman-authored code are available under **MIT OR Apache-2.0**. The embedded ELK-derived implementation is a separate component under **EPL-2.0**; this does not relicense the rest of the package. Preserve `THIRD_PARTY_NOTICES.md` and the matching `THIRD_PARTY_LICENSES/` files when redistributing the package or a derivative artifact. They record exact source revisions, relationships, scopes, and applicable legal texts for embedded or translated components.
+The wrapper and Merman-authored code are available under **MIT OR Apache-2.0**. Preserve `THIRD_PARTY_NOTICES.md` and the matching `THIRD_PARTY_LICENSES/` files when redistributing the package or a derivative artifact. They record exact source revisions, relationships, scopes, and applicable legal texts for embedded or translated components.
 
 The machine-readable Cargo dependency report lives in the source repository's release evidence instead of being duplicated in the downloaded package.

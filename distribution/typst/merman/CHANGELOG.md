@@ -4,11 +4,12 @@ The Typst package has its own version axis; its bundled Merman version is record
 
 ## [Unreleased]
 
-The `0.7.0` source package bundles Merman `0.11.0` with Mermaid `12.4.1` behavior and the Cytoscape, Dagre, ELK, and experimental Shoal layout engines. The minimum compiler is Typst `0.15.0`.
+The `0.7.0` source package bundles Merman `0.12.1` with Mermaid `12.4.1` behavior and the Cytoscape, Dagre, and experimental Shoal layout engines. The minimum compiler is Typst `0.15.0`.
 
 ### Breaking changes
 
 - Update imports to `@preview/merman:0.7.0` and use the wrapper with its bundled plugin. The plugin advances from ABI `3` to `4` for the Theme v2 payloads and Binding Options JSON schema `4`. Set `version: 4` in explicitly versioned raw options. [Upgrading from 0.6.0](README.md#upgrading-from-060)
+- The published Typst Universe WASM plugin no longer bundles the Eclipse ELK layout engine (`layout-elk`) to keep package size under Typst Universe ceilings and remove the EPL-2.0 ELK component from the package. Flowchart, State, Class, ER, Requirement, Usecase, and Agentflow default to Dagre (including diagrams that omit `layout` or request `layout: elk` in Mermaid config), and support Shoal via `site-config: (layout: "shoal")`. Custom source builds of `merman-typst-plugin` can still enable `layout-elk`.
 - Use `theme` for a Merman preset, a Theme v2 document, or a classic Mermaid theme. Use `appearance` for the light or dark mode of a Merman theme. Move Mermaid variables to `site-config.themeVariables`. See [Theme v2 migration](README.md#theme-v2-migration).
 - Use `theme-catalog()` for schema 2 metadata, `export-theme-preset` for an editable Theme v2 document, and `resolve-theme` for validation and contrast notices.
 - Raw `options` and render shorthands are mutually exclusive. Move shorthand settings into the raw options dictionary or remove `options` to use the shorthand API.

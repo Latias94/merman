@@ -1146,16 +1146,15 @@ mod tests {
                 "analysis",
                 "layout-cytoscape",
                 "layout-dagre",
-                "layout-elk",
                 "layout-shoal",
                 "svg"
             ]
         );
         assert!(
-            !artifact
-                .capabilities
-                .iter()
-                .any(|capability| matches!(capability.as_str(), "draw-list" | "math"))
+            !artifact.capabilities.iter().any(|capability| matches!(
+                capability.as_str(),
+                "draw-list" | "layout-elk" | "math"
+            ))
         );
         assert_eq!(string_values(&artifact.outputs), vec!["svg"]);
         assert!(!artifact.default_features);

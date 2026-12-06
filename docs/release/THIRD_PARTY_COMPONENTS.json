@@ -180,8 +180,8 @@
     },
     {
       "id": "typst-publish",
-      "description": "The Typst WASM publish profile, including ELK and wasm-minimal-protocol but excluding RaTeX.",
-      "extends": ["elk-render"],
+      "description": "The Typst WASM publish profile with Cytoscape, Dagre, Shoal, and wasm-minimal-protocol, excluding ELK and RaTeX.",
+      "extends": ["rust-render-base"],
       "components": ["wasm-minimal-protocol"]
     },
     {
