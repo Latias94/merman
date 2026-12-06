@@ -7,17 +7,21 @@ use crate::core::{
 };
 use crate::curve_points::{curve_to_bezier, points_on_bezier_curves};
 use crate::geometry::{convert_bezier_quadratic_to_cubic, BezierQuadratic};
-use crate::points_on_path::{points_on_path, points_on_segments};
+use crate::points_on_path::{
+    normalized_path_with_control, normalized_segments, points_on_normalized_segments,
+    points_on_normalized_segments_with_control,
+};
 use crate::renderer::{
     bezier_cubic, bezier_quadratic, curve, ellipse_with_params, generate_ellipse_params, line,
-    linear_path, pattern_fill_arc, pattern_fill_polygons, rectangle, solid_fill_polygon, svg_path,
-    svg_segments, ArcParams, ArcRenderParams,
+    linear_path, pattern_fill_arc, pattern_fill_polygons, rectangle, solid_fill_polygon,
+    svg_normalized_segments, svg_normalized_segments_with_control, ArcParams, ArcRenderParams,
 };
 use crate::work::{WorkControl, WorkError};
 use crate::SvgPathSegment;
 use euclid::default::Point2D;
 use euclid::Trig;
 use num_traits::{Float, FromPrimitive};
+use svgtypes::{PathParser, PathSegment};
 
 pub struct Generator {
     default_options: Options,
@@ -182,40 +186,46 @@ impl Generator {
         control.charge(1)?;
         crate::renderer::validate_options(&options)?;
         if !path.is_empty() {
-            let simplified = options.simplification.is_some_and(|value| value < 1.0);
-            let distance = if simplified {
-                _c::<F>(4.0) - _c::<F>(4.0) * _c::<F>(options.simplification.unwrap())
+            let (simplified, distance) = path_sampling(&options);
+            let segments = normalized_path_with_control(path, control)?;
+            let direct_fill =
+                if options.fill.is_some() && options.fill_style == Some(FillStyle::Solid) {
+                    control.charge(segments.len())?;
+                    has_single_subpath(&segments)
+                } else {
+                    false
+                };
+            let mut sets = if !direct_fill || (simplified && options.stroke.is_some()) {
+                points_on_normalized_segments_with_control(
+                    &segments,
+                    Some(_c(1.0)),
+                    Some(distance),
+                    control,
+                )?
             } else {
-                (_c::<F>(1.0) + _c::<F>(options.roughness.unwrap_or(1.0))) / _c::<F>(2.0)
+                Vec::new()
             };
-            let segments = crate::points_on_path::normalized_path_with_control(path, control)?;
-            let sets = crate::points_on_path::points_on_normalized_segments_with_control(
-                &segments,
-                Some(_c(1.0)),
-                Some(distance),
-                control,
-            )?;
-            if options.fill.is_some() {
+
+            let outline = if direct_fill {
+                let (fill, outline) = solid_path_ops(&mut options, |options| {
+                    svg_normalized_segments_with_control(&segments, options, control)
+                })?;
+                paths.push(fill);
+                Some(outline)
+            } else if options.fill.is_some() {
                 paths.push(if options.fill_style == Some(FillStyle::Solid) {
                     crate::renderer::solid_fill_polygon_with_control(&sets, &mut options, control)?
                 } else {
-                    let mut polygons = Vec::new();
-                    for set in &sets {
-                        control.charge(1)?;
-                        let mut polygon = Vec::new();
-                        for point in set {
-                            control.charge(1)?;
-                            polygon.push(*point);
-                        }
-                        polygons.push(polygon);
-                    }
                     crate::renderer::hachure_fill_polygons_with_control(
-                        &mut polygons,
+                        &mut sets,
                         &mut options,
                         control,
                     )?
                 });
-            }
+                None
+            } else {
+                None
+            };
             if options.stroke.is_some() {
                 if simplified {
                     for set in &sets {
@@ -228,11 +238,12 @@ impl Generator {
                         )?);
                     }
                 } else {
-                    paths.push(crate::renderer::svg_normalized_segments_with_control(
-                        &segments,
-                        &mut options,
-                        control,
-                    )?);
+                    paths.push(match outline {
+                        Some(outline) => outline,
+                        None => {
+                            svg_normalized_segments_with_control(&segments, &mut options, control)?
+                        }
+                    });
                 }
             }
         }
@@ -562,37 +573,11 @@ impl Generator {
     where
         F: Float + Trig + FromPrimitive + MulAssign + Display,
     {
-        let mut options = options.clone().unwrap_or(self.default_options.clone());
-        let mut paths = vec![];
         if d.is_empty() {
-            self.d("path", &paths, &Some(options))
+            self.d("path", &[], options)
         } else {
-            let simplified = options.simplification.map(|a| a < 1.0).unwrap_or(false);
-            let distance = if simplified {
-                _c::<F>(4.0) - _c::<F>(4.0) * _c::<F>(options.simplification.unwrap())
-            } else {
-                (_c::<F>(1.0) + _c::<F>(options.roughness.unwrap_or(1.0))) / _c::<F>(2.0)
-            };
-
-            let sets = points_on_path(d.clone(), Some(_c(1.0)), Some(distance));
-            if options.fill.is_some() {
-                if options.fill_style == Some(FillStyle::Solid) {
-                    paths.push(solid_fill_polygon(&sets, &mut options));
-                } else {
-                    paths.push(pattern_fill_polygons(sets.clone(), &mut options));
-                }
-            }
-
-            if options.stroke.is_some() {
-                if simplified {
-                    sets.iter()
-                        .for_each(|s| paths.push(linear_path(s, false, &mut options)));
-                } else {
-                    paths.push(svg_path(d, &mut options));
-                }
-            }
-
-            self.d("path", &paths, &Some(options))
+            let segments: Vec<_> = PathParser::from(d.as_str()).flatten().collect();
+            self.path_from_normalized_segments(&normalized_segments(&segments), options)
         }
     }
 
@@ -604,38 +589,62 @@ impl Generator {
     where
         F: Float + Trig + FromPrimitive + MulAssign + Display,
     {
-        let mut options = options.clone().unwrap_or(self.default_options.clone());
-        let mut paths = vec![];
         if segments.is_empty() {
-            self.d("path", &paths, &Some(options))
+            self.d("path", &[], options)
         } else {
-            let simplified = options.simplification.map(|a| a < 1.0).unwrap_or(false);
-            let distance = if simplified {
-                _c::<F>(4.0) - _c::<F>(4.0) * _c::<F>(options.simplification.unwrap())
-            } else {
-                (_c::<F>(1.0) + _c::<F>(options.roughness.unwrap_or(1.0))) / _c::<F>(2.0)
-            };
-
-            let sets = points_on_segments(segments.clone(), Some(_c(1.0)), Some(distance));
-            if options.fill.is_some() {
-                if options.fill_style == Some(FillStyle::Solid) {
-                    paths.push(solid_fill_polygon(&sets, &mut options));
-                } else {
-                    paths.push(pattern_fill_polygons(sets.clone(), &mut options));
-                }
-            }
-
-            if options.stroke.is_some() {
-                if simplified {
-                    sets.iter()
-                        .for_each(|s| paths.push(linear_path(s, false, &mut options)));
-                } else {
-                    paths.push(svg_segments(segments, &mut options));
-                }
-            }
-
-            self.d("path", &paths, &Some(options))
+            self.path_from_normalized_segments(&normalized_segments(&segments), options)
         }
+    }
+
+    fn path_from_normalized_segments<F>(
+        &self,
+        segments: &[impl SvgPathSegment],
+        options: &Option<Options>,
+    ) -> Drawable<F>
+    where
+        F: Float + Trig + FromPrimitive + MulAssign + Display,
+    {
+        let mut options = options
+            .clone()
+            .unwrap_or_else(|| self.default_options.clone());
+        let mut paths = Vec::new();
+        let (simplified, distance) = path_sampling(&options);
+        let direct_fill = options.fill.is_some()
+            && options.fill_style == Some(FillStyle::Solid)
+            && has_single_subpath(segments);
+        let mut sets = if !direct_fill || (simplified && options.stroke.is_some()) {
+            points_on_normalized_segments(segments, Some(_c(1.0)), Some(distance))
+        } else {
+            Vec::new()
+        };
+
+        let outline = if direct_fill {
+            let (fill, outline) = solid_path_ops(&mut options, |options| {
+                Ok(svg_normalized_segments(segments, options))
+            })
+            .expect("invalid solid path geometry");
+            paths.push(fill);
+            Some(outline)
+        } else if options.fill.is_some() {
+            if options.fill_style == Some(FillStyle::Solid) {
+                paths.push(solid_fill_polygon(&sets, &mut options));
+            } else {
+                paths.push(pattern_fill_polygons(&mut sets, &mut options));
+            }
+            None
+        } else {
+            None
+        };
+        if options.stroke.is_some() {
+            if simplified {
+                paths.extend(sets.iter().map(|set| linear_path(set, false, &mut options)));
+            } else {
+                paths.push(
+                    outline.unwrap_or_else(|| svg_normalized_segments(segments, &mut options)),
+                );
+            }
+        }
+        self.d("path", &paths, &Some(options))
     }
 
     pub fn ops_to_path<F>(drawing: OpSet<F>, fixed_decimals: Option<u32>) -> String
@@ -643,22 +652,24 @@ impl Generator {
         F: Float + FromPrimitive + Trig + Display,
     {
         let mut path = String::new();
-        let scale = fixed_decimals
-            .and_then(|decimals| i32::try_from(decimals).ok())
-            .map(|decimals| 10_f64.powi(decimals))
-            .filter(|scale| scale.is_finite());
-        let round = |value: F| {
-            let Some((scale, coordinate)) = scale.zip(value.to_f64()) else {
+        let decimals = fixed_decimals
+            .filter(|digits| *digits <= 100)
+            .map(|digits| digits as u8);
+        let mut buffer = ryu_js::Buffer::new();
+        let mut round = |value: F| {
+            let Some((decimals, coordinate)) = decimals.zip(value.to_f64()) else {
                 return value;
             };
-            let scaled = coordinate * scale;
-            if scaled.abs() < f64::EPSILON.recip() {
-                F::from_f64(scaled.round() / scale)
-                    .filter(|rounded| rounded.is_finite())
-                    .unwrap_or(value)
-            } else {
-                value
+            // RoughJS converts the fixed decimal back to a number before serializing it.
+            let Ok(rounded) = buffer.format_to_fixed(coordinate, decimals).parse::<f64>() else {
+                return value;
+            };
+            if rounded == 0.0 {
+                return F::zero();
             }
+            F::from_f64(rounded)
+                .filter(|rounded| rounded.is_finite())
+                .unwrap_or(value)
         };
 
         for item in drawing.ops {
@@ -744,6 +755,52 @@ impl Generator {
     }
 }
 
+fn path_sampling<F: Float + FromPrimitive>(options: &Options) -> (bool, F) {
+    if let Some(value) = options
+        .simplification
+        .filter(|value| 0.0 < *value && *value < 1.0)
+    {
+        (true, _c::<F>(4.0) - _c::<F>(4.0) * _c::<F>(value))
+    } else {
+        (
+            false,
+            (_c::<F>(1.0) + _c::<F>(options.roughness.unwrap_or(1.0))) / _c::<F>(2.0),
+        )
+    }
+}
+
+fn has_single_subpath(segments: &[impl SvgPathSegment]) -> bool {
+    !segments.is_empty()
+        && !segments
+            .iter()
+            .skip(1)
+            .any(|segment| matches!(segment.into_current(), PathSegment::MoveTo { .. }))
+}
+
+fn solid_path_ops<F: Float + Trig + FromPrimitive>(
+    options: &mut Options,
+    mut draw_path: impl FnMut(&mut Options) -> Result<OpSet<F>, WorkError>,
+) -> Result<(OpSet<F>, OpSet<F>), WorkError> {
+    // RoughJS draws the outline before the fill and shares the randomizer across both.
+    let outline = draw_path(options)?;
+    let mut fill_options = options.clone();
+    fill_options.disable_multi_stroke = Some(true);
+    fill_options.roughness = options.roughness.map(|roughness| {
+        if roughness == 0.0 {
+            0.0
+        } else {
+            roughness + 0.8
+        }
+    });
+    let mut fill = draw_path(&mut fill_options)?;
+    options.randomizer = fill_options.randomizer;
+    fill.op_set_type = OpSetType::FillPath;
+    let mut first = true;
+    fill.ops
+        .retain(|op| std::mem::take(&mut first) || op.op != OpType::Move);
+    Ok((fill, outline))
+}
+
 #[cfg(test)]
 mod tests {
     use svgtypes::{PathParser, PathSegment};
@@ -754,6 +811,7 @@ mod tests {
         RoughMathRandom, RoughRandomness,
     };
     use crate::renderer::ArcParams;
+    use crate::work::{UnlimitedWork, WorkBudget, WorkError};
 
     fn zero_seed_solid_options() -> Options {
         zero_seed_solid_options_with_math_random(RoughMathRandom::new(7))
@@ -775,6 +833,114 @@ mod tests {
 
     fn parse_path(path: &str) -> Vec<PathSegment> {
         PathParser::from(path).collect::<Result<_, _>>().unwrap()
+    }
+
+    #[test]
+    fn ellipse_and_circle_limit_samples_at_the_actual_angular_increment() {
+        let generator = Generator::default();
+        for (roughness, steps) in [(0.0, 20_000.0), (1.0, 70_000.0)] {
+            let mut options = zero_seed_solid_options();
+            options.roughness = Some(roughness);
+            options.curve_step_count = Some(steps);
+            let options = Some(options);
+
+            for drawable in [
+                generator.circle(0.0_f64, 0.0, 10.0, &options),
+                generator.ellipse(0.0_f64, 0.0, 10.0, 15.0, &options),
+            ] {
+                assert_eq!(drawable.sets.len(), 2);
+                assert!(drawable.sets.iter().all(|set| set.ops.is_empty()));
+            }
+            for result in [
+                generator.circle_with_control(0.0_f64, 0.0, 10.0, &options, &mut WorkBudget(10)),
+                generator.ellipse_with_control(
+                    0.0_f64,
+                    0.0,
+                    10.0,
+                    15.0,
+                    &options,
+                    &mut WorkBudget(10),
+                ),
+            ] {
+                assert!(matches!(result, Err(WorkError::InvalidGeometry)));
+            }
+        }
+    }
+
+    #[test]
+    fn empty_curve_returns_empty_operations() {
+        let curve = Generator::default().curve::<f64>(&[], &None);
+        assert_eq!(curve.sets.len(), 1);
+        assert!(curve.sets[0].ops.is_empty());
+    }
+
+    #[test]
+    fn single_subpath_solid_fill_preserves_small_cubics_and_merges_moves() {
+        let path = "M0 0 C0 .1 .1 .1 .1 0 L.2 0";
+        let generator = Generator::default();
+        let mut options = zero_seed_solid_options();
+        options.roughness = Some(0.0);
+        let options = Some(options);
+        let legacy = generator.path::<f64>(path.into(), &options);
+        let from_segments = generator.path_from_segments::<f64>(parse_path(path), &options);
+        let controlled = generator
+            .path_with_control::<f64>(path, &options, &mut UnlimitedWork)
+            .unwrap();
+
+        for drawable in [legacy, from_segments, controlled] {
+            let fill = &drawable.sets[0];
+            assert_eq!(fill.op_set_type, OpSetType::FillPath);
+            assert_eq!(fill.ops.len(), 3);
+            assert_eq!(fill.ops[0].op, OpType::Move);
+            assert_eq!(fill.ops[1].op, OpType::BCurveTo);
+            assert_eq!(fill.ops[1].data, [0.0, 0.1, 0.1, 0.1, 0.1, 0.0]);
+            assert_eq!(fill.ops[2].op, OpType::BCurveTo);
+            assert_eq!(fill.ops[2].data[4..], [0.2, 0.0]);
+        }
+    }
+
+    #[test]
+    fn multi_subpath_solid_fill_keeps_separate_closed_polygons() {
+        let path = "M0 0 L10 0 L0 10 Z M20 0 L30 0 L20 10 Z";
+        let mut options = zero_seed_solid_options();
+        options.roughness = Some(0.0);
+        let drawable = Generator::default()
+            .path_with_control::<f64>(path, &Some(options), &mut UnlimitedWork)
+            .unwrap();
+        assert_eq!(
+            Generator::ops_to_path(drawable.sets[0].clone(), None),
+            "M0 0 L10 0 L0 10 L0 0 M20 0 L30 0 L20 10 L20 0"
+        );
+    }
+
+    #[test]
+    fn path_simplification_only_applies_in_the_open_unit_interval() {
+        let path = "M0 0 C0 10 10 10 10 0";
+        let generator = Generator::default();
+        let mut options = zero_seed_solid_options();
+        options.fill = None;
+        options.roughness = Some(0.0);
+        options.simplification = None;
+        let expected = generator.path::<f64>(path.into(), &Some(options.clone()));
+
+        for value in [0.0, -0.5, 1.0, 1.5] {
+            options.simplification = Some(value);
+            let options = Some(options.clone());
+            let legacy = generator.path::<f64>(path.into(), &options);
+            let from_segments = generator.path_from_segments::<f64>(parse_path(path), &options);
+            let controlled = generator
+                .path_with_control::<f64>(path, &options, &mut UnlimitedWork)
+                .unwrap();
+            for drawable in [legacy, from_segments, controlled] {
+                assert_eq!(drawable.sets, expected.sets, "simplification={value}");
+            }
+        }
+
+        options.simplification = Some(0.5);
+        assert_ne!(
+            generator.path::<f64>(path.into(), &Some(options)).sets,
+            expected.sets
+        );
     }
 
     #[test]
@@ -876,6 +1042,7 @@ mod tests {
             (2, "M1.23 -2.68"),
             (9, "M1.234567892 -2.675123457"),
             (32, "M1.2345678916 -2.6751234567"),
+            (100, "M1.2345678916 -2.6751234567"),
             (u32::MAX, "M1.2345678916 -2.6751234567"),
         ] {
             assert_eq!(
@@ -900,6 +1067,33 @@ mod tests {
                 original
             );
         }
+    }
+
+    #[test]
+    fn path_decimal_rounding_matches_javascript_to_fixed_at_binary_boundaries() {
+        let drawing = OpSet::<f64> {
+            op_set_type: OpSetType::Path,
+            ops: vec![
+                Op {
+                    op: OpType::Move,
+                    data: vec![2.675, -2.675],
+                },
+                Op {
+                    op: OpType::LineTo,
+                    data: vec![1.005, -0.001],
+                },
+                Op {
+                    op: OpType::BCurveTo,
+                    data: vec![1.0, 1.25, 2.685, -1.125, 0.1, 0.2],
+                },
+            ],
+            size: None,
+            path: None,
+        };
+        assert_eq!(
+            Generator::ops_to_path(drawing, Some(2)),
+            "M2.67 -2.67 L1 0 C1 1.25, 2.69 -1.13, 0.1 0.2"
+        );
     }
 
     #[test]

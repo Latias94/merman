@@ -5,7 +5,7 @@ use euclid::default::Point2D;
 use euclid::{point2, Trig};
 use num_traits::{Float, FloatConst, FromPrimitive};
 
-use super::scan_line_hachure::polygon_hachure_lines_with_gap;
+use super::scan_line_hachure::polygon_hachure_lines_with_overrides;
 use super::traits::PatternFiller;
 use crate::core::{_c, OpSet, OpSetType, Options};
 use crate::renderer::append_double_line_with_control_into;
@@ -49,7 +49,8 @@ impl<F: Float + Trig + FromPrimitive> ZigZagFiller<F> {
             .to_f32()
             .filter(|gap| gap.is_finite())
             .ok_or(WorkError::InvalidGeometry)?;
-        let lines = polygon_hachure_lines_with_gap(polygons, o, Some(scan_gap), control)?;
+        let lines =
+            polygon_hachure_lines_with_overrides(polygons, o, None, Some(scan_gap), control)?;
         let zig_zag_angle =
             (_c::<F>(f32::PI()) / _c::<F>(180.0)) * _c::<F>(o.hachure_angle.unwrap_or(0.0));
         let dgx = gap * _c::<F>(0.5) * Trig::cos(zig_zag_angle);

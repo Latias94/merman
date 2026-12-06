@@ -395,6 +395,55 @@ mod tests {
     }
 
     #[test]
+    fn dashed_and_zigzag_fills_use_the_fill_multi_stroke_switch() {
+        let generator = Generator::default();
+        for (style, fill_segments) in [(FillStyle::Dashed, 2), (FillStyle::ZigZagLine, 4)] {
+            for (single_outline, single_fill) in [(true, false), (false, true)] {
+                let mut options = options(1.0, style);
+                options.hachure_angle = Some(-90.0);
+                options.hachure_gap = Some(5.0);
+                options.dash_offset = Some(5.0);
+                options.dash_gap = Some(5.0);
+                options.zigzag_offset = Some(5.0);
+                options.disable_multi_stroke = Some(single_outline);
+                options.disable_multi_stroke_fill = Some(single_fill);
+                let drawable = generator
+                    .rectangle_with_control(
+                        0.0_f64,
+                        0.0,
+                        20.0,
+                        5.0,
+                        &Some(options),
+                        &mut UnlimitedWork,
+                    )
+                    .unwrap();
+
+                assert_eq!(drawable.sets[0].op_set_type, OpSetType::FillSketch);
+                assert_eq!(
+                    drawable.sets[0].ops.len(),
+                    fill_segments * if single_fill { 2 } else { 4 },
+                    "{style}"
+                );
+                assert_eq!(
+                    drawable.sets[1].ops.len(),
+                    if single_outline { 8 } else { 16 }
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn zigzag_fill_rounds_a_partial_period_to_one_zigzag() {
+        let mut options = options(1.0, FillStyle::ZigZagLine);
+        options.roughness = Some(0.0);
+        options.hachure_angle = Some(-90.0);
+        options.hachure_gap = Some(5.0);
+        options.zigzag_offset = Some(5.0);
+        let drawable = Generator::default().rectangle::<f64>(0.0, 0.0, 6.0, 5.0, &Some(options));
+        assert_eq!(drawable.sets[0].ops.len(), 8);
+    }
+
+    #[test]
     fn positive_dash_and_zigzag_periods_keep_repeat_counts_and_random_streams() {
         let generator = Generator::default();
         for (style, expected_ops) in [(FillStyle::Dashed, 100), (FillStyle::ZigZagLine, 320)] {
@@ -618,6 +667,83 @@ mod tests {
             assert_eq!(fill, legacy);
             assert_eq!(options.random(), legacy_options.random());
         }
+    }
+
+    #[test]
+    fn cross_hatch_uses_perpendicular_passes_without_changing_the_angle_or_stream() {
+        for angle in [None, Some(-41.0)] {
+            let mut cross_options = options(1.0, FillStyle::CrossHatch);
+            cross_options.hachure_angle = angle;
+            let mut single_options = cross_options.clone();
+            single_options.fill_style = Some(FillStyle::Hachure);
+            let mut first_pass = Counter::new(usize::MAX);
+            let mut expected = renderer::hachure_fill_polygons_with_control(
+                &mut [rectangle_points()],
+                &mut single_options,
+                &mut first_pass,
+            )
+            .unwrap();
+            single_options.hachure_angle = Some(angle.unwrap_or(0.0) + 90.0);
+            let second = renderer::hachure_fill_polygons_with_control(
+                &mut [rectangle_points()],
+                &mut single_options,
+                &mut UnlimitedWork,
+            )
+            .unwrap();
+            expected.ops.extend(second.ops);
+
+            let mut interrupted_options = cross_options.clone();
+            let interrupted = renderer::hachure_fill_polygons_with_control(
+                &mut [rectangle_points()],
+                &mut interrupted_options,
+                &mut WorkBudget(first_pass.used),
+            );
+            assert_eq!(interrupted, Err(WorkError::Interrupted));
+            assert_eq!(interrupted_options.hachure_angle, angle);
+
+            let actual = renderer::hachure_fill_polygons_with_control(
+                &mut [rectangle_points()],
+                &mut cross_options,
+                &mut UnlimitedWork,
+            )
+            .unwrap();
+            assert_eq!(cross_options.hachure_angle, angle);
+            assert!(actual == expected, "angle={angle:?}");
+            assert_eq!(cross_options.random(), single_options.random());
+        }
+    }
+
+    #[test]
+    fn dot_fill_uses_its_local_angle_without_changing_the_angle_or_stream() {
+        let mut dot_options = options(1.0, FillStyle::Dots);
+        let angle = dot_options.hachure_angle;
+        let mut vertical_options = dot_options.clone();
+        vertical_options.hachure_angle = Some(0.0);
+
+        let interrupted = renderer::hachure_fill_polygons_with_control(
+            &mut [rectangle_points()],
+            &mut dot_options,
+            &mut WorkBudget(0),
+        );
+        assert_eq!(interrupted, Err(WorkError::Interrupted));
+        assert_eq!(dot_options.hachure_angle, angle);
+
+        let expected = renderer::hachure_fill_polygons_with_control(
+            &mut [rectangle_points()],
+            &mut vertical_options,
+            &mut UnlimitedWork,
+        )
+        .unwrap();
+        let actual = renderer::hachure_fill_polygons_with_control(
+            &mut [rectangle_points()],
+            &mut dot_options,
+            &mut UnlimitedWork,
+        )
+        .unwrap();
+        assert_eq!(dot_options.hachure_angle, angle);
+        assert!(!actual.ops.is_empty());
+        assert!(actual == expected);
+        assert_eq!(dot_options.random(), vertical_options.random());
     }
 
     #[test]
