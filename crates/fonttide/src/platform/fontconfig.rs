@@ -10,14 +10,21 @@ use std::ptr::{self, NonNull};
 
 use ttf_parser::Tag;
 
+use crate::budget::FontLimits;
 use crate::control::{Checkpoint, Stage};
 use crate::coverage::{PlatformCmap, cluster};
 use crate::error::Error;
 use crate::face::{
     FontStretch as Stretch, FontStyle as Style, FontWeight as Weight, ResolvedFace, Variation,
 };
-use crate::platform::{AcceptFont, ExplicitFaces, FontCandidate, FontSelection, PlatformFace};
-use crate::query::{FamilyName, FontMatch, FontQuery, GenericFamily, GlyphFallback};
+use crate::platform::{
+    AcceptFallback, AcceptFont, ExplicitFaces, FontCandidate, FontSelection, MAX_FVAR_TABLE_BYTES,
+    PlatformFace, PlatformFaceInfo,
+};
+use crate::query::{
+    FamilyName, FontMatch, FontQuery, GenericFamily, GlyphFallback, missing_preferred_axes,
+};
+use crate::registry::platform_file::{OpenPlatformFont, Probe};
 
 mod config;
 mod ffi;
@@ -43,6 +50,7 @@ const FC_INDEX: &CStr = c"index";
 const FC_POSTSCRIPT_NAME: &CStr = c"postscriptname";
 const FC_FONTFORMAT: &CStr = c"fontformat";
 const FC_FONT_VARIATIONS: &CStr = c"fontvariations";
+const FC_VARIABLE: &CStr = c"variable";
 
 pub(super) struct Catalog {
     api: &'static Api,
@@ -62,6 +70,7 @@ pub(super) struct Query<'a> {
     pub(super) weight: Weight,
     pub(super) stretch: Stretch,
     pub(super) style: Style,
+    pub(super) preferred_axes: &'a [[u8; 4]],
     pub(super) text: Option<&'a str>,
     pub(super) language: Option<&'a str>,
     pub(super) rtl: bool,
@@ -202,7 +211,18 @@ impl Query<'_> {
                     (501.., candidate) if candidate >= weight => 2,
                     _ => 3,
                 };
+                let missing = missing_preferred_axes(self.preferred_axes, &metadata.variation_axes);
                 (
+                    if self.preferred_axes.is_empty() {
+                        false
+                    } else {
+                        style > 0
+                    },
+                    if self.preferred_axes.is_empty() {
+                        0
+                    } else {
+                        missing
+                    },
                     other_side,
                     stretch.abs_diff(candidate_stretch),
                     style,
@@ -245,6 +265,7 @@ impl Catalog {
             weight: Weight::NORMAL,
             stretch: Stretch::Normal,
             style: Style::Normal,
+            preferred_axes: &[],
             text: None,
             language: None,
             rtl: false,
@@ -273,25 +294,183 @@ impl Catalog {
         {
             return Ok(Some(face.family));
         }
-        self.search(query, control, MatchScope::Generic, |candidate, _| {
-            if let FontCandidate::File {
-                path,
-                expected: face,
-                ..
-            } = candidate
-                && !source_disappeared(&path)
-            {
-                return Ok(Some(face.family.clone()));
-            }
-            Ok(None)
-        })
+        let preflight = std::cell::Cell::new(0);
+        self.search(
+            query,
+            &FontLimits::default(),
+            &preflight,
+            control,
+            MatchScope::Generic,
+            |candidate, _| {
+                if let FontCandidate::File {
+                    path,
+                    expected: face,
+                    ..
+                } = candidate
+                    && !source_disappeared(&path)
+                {
+                    return Ok(Some(face.family.clone()));
+                }
+                Ok(None)
+            },
+        )
     }
 
+    pub(super) fn select_post_script_name(
+        &self,
+        post_script_name: &str,
+        control: &dyn Checkpoint,
+        accept: &mut AcceptFallback<'_>,
+    ) -> Result<Option<FontMatch>, Error> {
+        control.check(Stage::Query)?;
+        if post_script_name.is_empty() || post_script_name.contains('\0') {
+            return Ok(None);
+        }
+        let mut lock = self.api.lock();
+        let mut bases = InstanceBases::new();
+        let mut first_missing = None;
+        for face in self.scan_patterns() {
+            lock.outside(|| control.check(Stage::Query))?;
+            let Some(ps_name) = face
+                .get_string(FC_POSTSCRIPT_NAME, 0)
+                .and_then(|value| value.to_str().ok())
+            else {
+                continue;
+            };
+            if ps_name != post_script_name {
+                continue;
+            }
+            let Some((path, mut physical)) = self.file_face(face, &mut bases) else {
+                continue;
+            };
+            // Always validate the final physical face against the exact requested PostScript name.
+            physical.post_script_name = Some(post_script_name.to_owned());
+            let candidate = physical.into_file(path);
+            let matched = lock.outside(|| {
+                accept(candidate).or_else(|error| defer_missing_source(error, &mut first_missing))
+            })?;
+            if let Some(selected) = matched {
+                return Ok(Some(selected));
+            }
+        }
+        if let Some(error) = first_missing {
+            return Err(error);
+        }
+        Ok(None)
+    }
+
+    pub(super) fn family_face_infos(
+        &self,
+        family: &str,
+        limits: &FontLimits,
+        preflight_bytes: &mut usize,
+        control: &dyn Checkpoint,
+    ) -> Result<Vec<PlatformFaceInfo>, Error> {
+        control.check(Stage::Query)?;
+        if family.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut lock = self.api.lock();
+        let mut bases = InstanceBases::new();
+        let mut variable_faces = std::collections::HashSet::new();
+        let mut entries = Vec::new();
+        for face in self.scan_patterns() {
+            lock.outside(|| control.check(Stage::Query))?;
+            if !face.families().any(|name| eq_family(name, family)) {
+                continue;
+            }
+            let Some((path, physical)) = self.file_face(face, &mut bases) else {
+                continue;
+            };
+            if face.get_bool(FC_VARIABLE).unwrap_or(false) {
+                variable_faces.insert((path.clone(), physical.index));
+            }
+            let weight = face
+                .get_integer(FC_WEIGHT)
+                .map(fontconfig_weight_to_css)
+                .unwrap_or(Weight::NORMAL);
+            let stretch = face
+                .get_integer(FC_WIDTH)
+                .map(fontconfig_width_to_stretch)
+                .unwrap_or(Stretch::Normal);
+            let style = match face.get_integer(FC_SLANT).unwrap_or(0) {
+                100 => Style::Italic,
+                110 => Style::Oblique,
+                _ => Style::Normal,
+            };
+            entries.push((path, physical, weight, stretch, style));
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut probed_axes: HashMap<(PathBuf, u32), Vec<[u8; 4]>> = HashMap::new();
+        let mut infos = Vec::new();
+        for (path, physical, weight, stretch, style) in entries {
+            lock.outside(|| control.check(Stage::Query))?;
+            if !seen.insert((path.clone(), physical.index, physical.named_instance)) {
+                continue;
+            }
+            let key = (path.clone(), physical.index);
+            let variation_axes = if variable_faces.contains(&key) {
+                if let Some(cached) = probed_axes.get(&key) {
+                    cached.clone()
+                } else {
+                    let tags = lock.outside(|| {
+                        probe_fvar_axis_tags(
+                            &path,
+                            physical.index,
+                            limits,
+                            preflight_bytes,
+                            control,
+                        )
+                    })?;
+                    probed_axes.insert(key, tags.clone());
+                    tags
+                }
+            } else {
+                Vec::new()
+            };
+            infos.push(PlatformFaceInfo {
+                family: physical.family,
+                post_script_name: physical.post_script_name,
+                path: Some(path),
+                face_index: Some(physical.index),
+                weight,
+                stretch,
+                style,
+                variation_axes,
+            });
+        }
+        Ok(infos)
+    }
+
+    #[cfg(test)]
     pub(super) fn select(
         &self,
         font: &FontQuery,
         explicit: ExplicitFaces<'_>,
         fallback: Option<GlyphFallback<'_>>,
+        control: &dyn Checkpoint,
+        accept: &mut AcceptFont<'_>,
+    ) -> Result<Option<FontMatch>, Error> {
+        let preflight = std::cell::Cell::new(0);
+        self.select_with_limits(
+            font,
+            explicit,
+            fallback,
+            &FontLimits::default(),
+            &preflight,
+            control,
+            accept,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn select_with_limits(
+        &self,
+        font: &FontQuery,
+        explicit: ExplicitFaces<'_>,
+        fallback: Option<GlyphFallback<'_>>,
+        limits: &FontLimits,
+        preflight_bytes: &std::cell::Cell<usize>,
         control: &dyn Checkpoint,
         accept: &mut AcceptFont<'_>,
     ) -> Result<Option<FontMatch>, Error> {
@@ -315,10 +494,13 @@ impl Catalog {
                     weight: font.weight,
                     stretch: font.stretch,
                     style: font.style,
+                    preferred_axes: &font.preferred_axes,
                     text: fallback.map(|request| request.text),
                     language,
                     rtl: fallback.is_some_and(|request| request.rtl),
                 },
+                limits,
+                preflight_bytes,
                 control,
                 scope,
                 |candidate, exact_name| {
@@ -428,9 +610,30 @@ impl Catalog {
         Ok(None)
     }
 
+    #[cfg(test)]
     pub(super) fn candidates<T>(
         &self,
         query: Query<'_>,
+        control: &dyn Checkpoint,
+        named_sources: Option<&[ResolvedFace]>,
+        accept: impl FnMut(FontCandidate, bool) -> Result<Option<T>, Error>,
+    ) -> Result<Option<T>, Error> {
+        let preflight = std::cell::Cell::new(0);
+        self.candidates_with_limits(
+            query,
+            &FontLimits::default(),
+            &preflight,
+            control,
+            named_sources,
+            accept,
+        )
+    }
+
+    pub(super) fn candidates_with_limits<T>(
+        &self,
+        query: Query<'_>,
+        limits: &FontLimits,
+        preflight_bytes: &std::cell::Cell<usize>,
         control: &dyn Checkpoint,
         named_sources: Option<&[ResolvedFace]>,
         accept: impl FnMut(FontCandidate, bool) -> Result<Option<T>, Error>,
@@ -443,12 +646,14 @@ impl Catalog {
             None if query.text.is_some() => MatchScope::Fallback,
             None => MatchScope::Generic,
         };
-        self.search(query, control, scope, accept)
+        self.search(query, limits, preflight_bytes, control, scope, accept)
     }
 
     fn search<T>(
         &self,
         query: Query<'_>,
+        limits: &FontLimits,
+        preflight_bytes: &std::cell::Cell<usize>,
         control: &dyn Checkpoint,
         scope: MatchScope<'_>,
         mut accept: impl FnMut(FontCandidate, bool) -> Result<Option<T>, Error>,
@@ -514,20 +719,52 @@ impl Catalog {
             (false, _) => &[CoveragePass::Nominal],
         };
         let mut bases = InstanceBases::new();
+        let mut probed_axes: HashMap<(PathBuf, u32), Vec<[u8; 4]>> = HashMap::new();
         for &pass in passes {
+            let mut deferred_group: Option<(Option<usize>, c_int)> = None;
+            let mut deferred_without_axes: Vec<(usize, FontCandidate, bool)> = Vec::new();
             for face in single
                 .into_iter()
                 .chain(sorted.iter().flat_map(FontSet::iter))
             {
                 lock.outside(|| control.check(stage))?;
-                // Insert caller faces at their family positions while preserving the
-                // native order of system alternatives.
-                if let Some(names) = &preferred {
+                let face_family_rank = if let Some(names) = &preferred {
                     let Some(rank) = face.family_rank(names) else {
                         continue;
                     };
+                    Some(rank)
+                } else {
+                    None
+                };
+                let face_slant = face.get_integer(FC_SLANT).unwrap_or(0);
+                let current_group = (face_family_rank, face_slant);
+                if deferred_group.is_some_and(|group| group != current_group)
+                    && !deferred_without_axes.is_empty()
+                {
+                    deferred_without_axes.sort_by_key(|(missing, ..)| *missing);
+                    for (_, candidate, exact_name) in deferred_without_axes.drain(..) {
+                        lock.outside(|| control.check(stage))?;
+                        if let Some(id) = lock.outside(|| accept(candidate, exact_name))? {
+                            return Ok(Some(id));
+                        }
+                    }
+                    deferred_group = None;
+                }
+                // Insert caller faces at their family positions while preserving the
+                // native order of system alternatives.
+                if let Some(rank) = face_family_rank {
                     while let Some((_, caller)) = callers.next_if(|(position, _)| *position <= rank)
                     {
+                        if !deferred_without_axes.is_empty() {
+                            deferred_without_axes.sort_by_key(|(missing, ..)| *missing);
+                            for (_, candidate, exact_name) in deferred_without_axes.drain(..) {
+                                lock.outside(|| control.check(stage))?;
+                                if let Some(id) = lock.outside(|| accept(candidate, exact_name))? {
+                                    return Ok(Some(id));
+                                }
+                            }
+                            deferred_group = None;
+                        }
                         if let Some(id) = lock.outside(|| {
                             accept(FontCandidate::Loaded(caller.clone()), caller_exact)
                         })? {
@@ -582,9 +819,59 @@ impl Catalog {
                         .families
                         .iter()
                         .any(|wanted| face.families().any(|name| eq_family(name, wanted)));
+                if !query.preferred_axes.is_empty() && exact_name {
+                    let is_variable = face.get_bool(FC_VARIABLE).unwrap_or(false);
+                    let missing = if is_variable {
+                        let key = (path.clone(), physical.index);
+                        let tags = if let Some(cached) = probed_axes.get(&key) {
+                            cached.clone()
+                        } else {
+                            let tags = lock.outside(|| {
+                                let mut bytes = preflight_bytes.get();
+                                let res = probe_fvar_axis_tags(
+                                    &path,
+                                    physical.index,
+                                    limits,
+                                    &mut bytes,
+                                    control,
+                                );
+                                preflight_bytes.set(bytes);
+                                res
+                            })?;
+                            probed_axes.insert(key, tags.clone());
+                            tags
+                        };
+                        missing_preferred_axes(query.preferred_axes, &tags)
+                    } else {
+                        query.preferred_axes.len()
+                    };
+                    if missing > 0 {
+                        deferred_group = Some(current_group);
+                        deferred_without_axes.push((missing, physical.into_file(path), exact_name));
+                        continue;
+                    }
+                } else if !deferred_without_axes.is_empty() {
+                    deferred_without_axes.sort_by_key(|(missing, ..)| *missing);
+                    for (_, candidate, exact) in deferred_without_axes.drain(..) {
+                        lock.outside(|| control.check(stage))?;
+                        if let Some(id) = lock.outside(|| accept(candidate, exact))? {
+                            return Ok(Some(id));
+                        }
+                    }
+                    deferred_group = None;
+                }
                 let candidate = physical.into_file(path);
                 if let Some(id) = lock.outside(|| accept(candidate, exact_name))? {
                     return Ok(Some(id));
+                }
+            }
+            if !deferred_without_axes.is_empty() {
+                deferred_without_axes.sort_by_key(|(missing, ..)| *missing);
+                for (_, candidate, exact_name) in deferred_without_axes {
+                    lock.outside(|| control.check(stage))?;
+                    if let Some(id) = lock.outside(|| accept(candidate, exact_name))? {
+                        return Ok(Some(id));
+                    }
                 }
             }
         }
@@ -836,6 +1123,90 @@ fn family_rank(preferred: &[(&str, bool)], rank: usize, strong: bool) -> usize {
         rank
     } else {
         preferred.len() + 1 + rank
+    }
+}
+
+fn probe_fvar_axis_tags(
+    path: &Path,
+    index: u32,
+    limits: &FontLimits,
+    scan_bytes: &mut usize,
+    control: &dyn Checkpoint,
+) -> Result<Vec<[u8; 4]>, Error> {
+    let mut opened = match OpenPlatformFont::new(path, control) {
+        Ok(opened) => opened,
+        Err(error @ (Error::Aborted(_) | Error::Limit(_))) => return Err(error),
+        Err(_) => return Ok(Vec::new()),
+    };
+    let mut probe = Probe::new(&mut opened, limits, scan_bytes);
+    let Some(directory) = (match probe.directory(index) {
+        Ok(directory) => directory,
+        Err(error @ (Error::Aborted(_) | Error::Limit(_))) => return Err(error),
+        Err(_) => return Ok(Vec::new()),
+    }) else {
+        return Ok(Vec::new());
+    };
+    let Some(bytes) = (match probe.table(&directory, b"fvar", MAX_FVAR_TABLE_BYTES) {
+        Ok(bytes) => bytes,
+        Err(error @ (Error::Aborted(_) | Error::Limit(_))) => return Err(error),
+        Err(_) => return Ok(Vec::new()),
+    }) else {
+        return Ok(Vec::new());
+    };
+    let Some(table) = ttf_parser::fvar::Table::parse(&bytes) else {
+        return Ok(Vec::new());
+    };
+    if table.axes.len() > 256 {
+        return Ok(Vec::new());
+    }
+    Ok(table
+        .axes
+        .into_iter()
+        .map(|axis| axis.tag.to_bytes())
+        .collect())
+}
+
+fn fontconfig_weight_to_css(fc_weight: c_int) -> Weight {
+    // Upstream Fontconfig `FcWeightToOpenTypeDouble` piecewise-linear knot table.
+    const KNOTS: [(c_int, u16); 12] = [
+        (0, 100),
+        (40, 200),
+        (50, 300),
+        (55, 350),
+        (75, 380),
+        (80, 400),
+        (100, 500),
+        (180, 600),
+        (200, 700),
+        (205, 800),
+        (210, 900),
+        (215, 1000),
+    ];
+    if fc_weight <= KNOTS[0].0 {
+        return Weight(KNOTS[0].1);
+    }
+    for pair in KNOTS.windows(2) {
+        if fc_weight <= pair[1].0 {
+            let num = (fc_weight - pair[0].0) as f32;
+            let den = (pair[1].0 - pair[0].0) as f32;
+            let css = f32::from(pair[0].1) + (num / den) * f32::from(pair[1].1 - pair[0].1);
+            return Weight(css.round().clamp(1.0, 1000.0) as u16);
+        }
+    }
+    Weight(1000)
+}
+
+fn fontconfig_width_to_stretch(fc_width: c_int) -> Stretch {
+    match fc_width {
+        ..=56 => Stretch::UltraCondensed,
+        57..=68 => Stretch::ExtraCondensed,
+        69..=81 => Stretch::Condensed,
+        82..=93 => Stretch::SemiCondensed,
+        94..=106 => Stretch::Normal,
+        107..=118 => Stretch::SemiExpanded,
+        119..=137 => Stretch::Expanded,
+        138..=175 => Stretch::ExtraExpanded,
+        176.. => Stretch::UltraExpanded,
     }
 }
 
@@ -1122,13 +1493,16 @@ impl<'a> PatternRef<'a> {
         (status == FC_RESULT_MATCH).then_some(value)
     }
 
-    fn is_symbol(self) -> bool {
+    fn get_bool(self, key: &CStr) -> Option<bool> {
         let mut value = 0;
         // SAFETY: The pattern and output are live.
-        let status = unsafe {
-            (self.api.FcPatternGetBool)(self.raw.as_ptr(), FC_SYMBOL.as_ptr(), 0, &mut value)
-        };
-        status == FC_RESULT_MATCH && value != 0
+        let status =
+            unsafe { (self.api.FcPatternGetBool)(self.raw.as_ptr(), key.as_ptr(), 0, &mut value) };
+        (status == FC_RESULT_MATCH).then_some(value != 0)
+    }
+
+    fn is_symbol(self) -> bool {
+        self.get_bool(FC_SYMBOL).unwrap_or(false)
     }
 
     fn charset(self, index: c_int) -> Option<NonNull<FcCharSet>> {

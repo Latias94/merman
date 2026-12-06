@@ -42,6 +42,7 @@ use sha2::{Digest, Sha256};
 use std::{collections::HashSet, path::Path, sync::Arc};
 
 #[cfg(not(target_family = "wasm"))]
+#[derive(Clone)]
 pub(crate) struct ScannedFace {
     pub(crate) provenance: FaceProvenance,
     pub(crate) key: FaceKey,
@@ -80,11 +81,13 @@ impl SystemScanner {
             loader,
             control,
             faces: Vec::new(),
+            existing_scanned_faces: 0,
             fingerprint: Sha256::new(),
             buffer: Vec::new(),
         };
+        let skip_unreadable = self.roots.is_none();
         for root in self.roots() {
-            walk.visit_root(&root, true, |path| scan.file(path))?;
+            walk.visit_root(&root, true, skip_unreadable, |path| scan.file(path))?;
         }
         scan.loader.stats.system_directory_entries = walk.entries;
         scan.loader.stats.scanned_faces = scan.faces.len();
@@ -94,10 +97,43 @@ impl SystemScanner {
 }
 
 #[cfg(not(target_family = "wasm"))]
+pub(crate) fn scan_single_file(
+    path: &Path,
+    loader: &mut Loader<'_>,
+    existing_scanned: &[ScannedFace],
+    control: &dyn Checkpoint,
+) -> Result<Vec<ScannedFace>, Error> {
+    let meta =
+        std::fs::symlink_metadata(path).map_err(|error| crate::error::io_error(path, error))?;
+    if !meta.is_file() {
+        return Err(crate::error::source_error(
+            path,
+            "expected a regular font file",
+        ));
+    }
+    let canonical =
+        std::fs::canonicalize(path).map_err(|error| crate::error::io_error(path, error))?;
+    let mut hashes: HashSet<ContentDigest> = loader.blobs.keys().copied().collect();
+    hashes.extend(existing_scanned.iter().map(|face| face.key.content_digest));
+    let mut scan = Scan {
+        hashes,
+        loader,
+        control,
+        faces: Vec::new(),
+        existing_scanned_faces: existing_scanned.len(),
+        fingerprint: Sha256::new(),
+        buffer: Vec::new(),
+    };
+    scan.file(&canonical)?;
+    Ok(scan.faces)
+}
+
+#[cfg(not(target_family = "wasm"))]
 struct Scan<'a, 'loader> {
     loader: &'a mut Loader<'loader>,
     control: &'a dyn Checkpoint,
     faces: Vec<ScannedFace>,
+    existing_scanned_faces: usize,
     hashes: HashSet<ContentDigest>,
     fingerprint: Sha256,
     buffer: Vec<u8>,
@@ -117,19 +153,50 @@ impl Scan<'_, '_> {
         )?;
         verify_font_file(path, self.control, Stage::Discovery)?;
         let (mut file, len) = open_font_file(path)?;
-        read_bounded_file(
+        if len > limits.max_single_source_bytes as u64 {
+            stats.skipped_oversized_files = stats.skipped_oversized_files.saturating_add(1);
+            return Ok(());
+        }
+        let max_scan_remaining = limits
+            .max_system_scan_bytes
+            .saturating_sub(stats.system_scan_bytes);
+        let single_limit = limits.max_single_source_bytes.min(max_scan_remaining);
+        let single_capped = limits.max_single_source_bytes < max_scan_remaining;
+        let read_budget = FontByteBudget::new(
+            ResourceKind::SystemScanBytes,
+            if single_capped {
+                0
+            } else {
+                stats.system_scan_bytes
+            },
+            if single_capped {
+                single_limit
+            } else {
+                limits.max_system_scan_bytes
+            },
+        );
+        match read_bounded_file(
             path,
             &mut file,
             len,
-            FontByteBudget::new(
-                ResourceKind::SystemScanBytes,
-                stats.system_scan_bytes,
-                limits.max_system_scan_bytes,
-            ),
+            read_budget,
             self.control,
             Stage::Discovery,
             &mut self.buffer,
-        )?;
+        ) {
+            Ok(()) => {}
+            Err(Error::Limit(limit))
+                if single_capped
+                    && limit.resource == ResourceKind::SystemScanBytes
+                    && limit.limit == single_limit =>
+            {
+                // Charge any bytes already read before the growing file exceeded the single-file cap.
+                stats.system_scan_bytes = stats.system_scan_bytes.saturating_add(self.buffer.len());
+                stats.skipped_oversized_files = stats.skipped_oversized_files.saturating_add(1);
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        }
         stats.system_scan_bytes += self.buffer.len();
         let hash = digest(&self.buffer, self.control, Stage::Discovery)?;
         if !self.hashes.insert(hash) {
@@ -140,6 +207,7 @@ impl Scan<'_, '_> {
             ResourceKind::SystemFaces,
             stats
                 .initial_faces
+                .saturating_add(self.existing_scanned_faces)
                 .saturating_add(self.faces.len())
                 .saturating_add(count as usize),
             limits.max_system_faces,
@@ -222,13 +290,29 @@ fn standard_roots() -> Vec<PathBuf> {
         }
         roots
     }
+    #[cfg(all(
+        target_vendor = "apple",
+        not(target_os = "macos"),
+        not(target_family = "wasm")
+    ))]
+    {
+        vec![PathBuf::from("/System/Library/Fonts")]
+    }
     #[cfg(target_os = "android")]
     {
-        vec![PathBuf::from("/system/fonts")]
+        // Android 12+ updatable fonts live in `/data/fonts/files` ahead of `/system/fonts`;
+        // OEM partitions may supply additional system fonts. Missing roots are skipped.
+        vec![
+            PathBuf::from("/data/fonts/files"),
+            PathBuf::from("/system/fonts"),
+            PathBuf::from("/product/fonts"),
+            PathBuf::from("/system_ext/fonts"),
+            PathBuf::from("/vendor/fonts"),
+        ]
     }
     #[cfg(all(
         unix,
-        not(any(target_os = "macos", target_os = "android", target_family = "wasm"))
+        not(any(target_vendor = "apple", target_os = "android", target_family = "wasm"))
     ))]
     {
         // Custom fontconfig search paths are not interpreted; use explicit font directories.
@@ -257,6 +341,12 @@ fn standard_roots() -> Vec<PathBuf> {
 fn android_scans_the_system_font_directory() {
     assert_eq!(
         SystemScanner::standard_roots().roots(),
-        [PathBuf::from("/system/fonts")]
+        [
+            PathBuf::from("/data/fonts/files"),
+            PathBuf::from("/system/fonts"),
+            PathBuf::from("/product/fonts"),
+            PathBuf::from("/system_ext/fonts"),
+            PathBuf::from("/vendor/fonts"),
+        ]
     );
 }

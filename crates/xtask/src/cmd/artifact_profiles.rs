@@ -1081,15 +1081,26 @@ fn artifact_check_profiles(descriptor: ArtifactProfileDescriptor) -> Vec<Artifac
         .map(|profile| {
             let target_triple = match &profile.cargo.build_target {
                 BuildTarget::Host => None,
-                BuildTarget::TargetSet { triples } => triples
-                    .iter()
-                    .find(|target| {
-                        matches!(
-                            target.as_str(),
-                            "aarch64-linux-android" | "wasm32-unknown-unknown" | "wasm32-wasip1"
-                        )
-                    })
-                    .cloned(),
+                BuildTarget::TargetSet { triples } => {
+                    let cross_only = triples
+                        .iter()
+                        .all(|target| target.contains("-android") || target.starts_with("wasm32-"));
+                    cross_only
+                        .then(|| {
+                            triples
+                                .iter()
+                                .find(|target| {
+                                    matches!(
+                                        target.as_str(),
+                                        "aarch64-linux-android"
+                                            | "wasm32-unknown-unknown"
+                                            | "wasm32-wasip1"
+                                    )
+                                })
+                                .cloned()
+                        })
+                        .flatten()
+                }
             };
             ArtifactCheckProfile {
                 id: profile.id,

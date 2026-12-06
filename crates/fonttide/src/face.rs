@@ -134,11 +134,17 @@ pub struct FaceMetadata {
     pub style: FontStyle,
     pub monospaced: bool,
     pub classification: FontClassification,
+    /// OpenType `fvar` variation axis tags exposed by this physical face, in table order.
+    pub variation_axes: Vec<[u8; 4]>,
 }
 
 impl FaceMetadata {
     pub fn family(&self) -> Option<&str> {
         self.families.first().map(|family| family.name.as_str())
+    }
+
+    pub fn has_variation_axis(&self, tag: [u8; 4]) -> bool {
+        self.variation_axes.contains(&tag)
     }
 
     pub(crate) fn matches_family(&self, requested: &str) -> bool {
@@ -147,10 +153,17 @@ impl FaceMetadata {
             .any(|family| unicase::eq(family.name.as_str(), requested))
     }
 
+    pub(crate) fn matches_post_script_name(&self, requested: &str) -> bool {
+        self.post_script_name
+            .as_deref()
+            .is_some_and(|name| name == requested)
+    }
+
     pub(crate) fn heap_bytes(&self) -> usize {
         self.post_script_name
             .as_ref()
             .map_or(0, String::len)
+            .saturating_add(std::mem::size_of_val(self.variation_axes.as_slice()))
             .saturating_add(self.families.iter().fold(0usize, |total, family| {
                 total
                     .saturating_add(size_of::<LocalizedFamilyName>())
@@ -187,6 +200,7 @@ impl FaceMetadata {
             style,
             monospaced: face.is_monospaced(),
             classification: coverage::classify(face),
+            variation_axes: parse_variation_axes(face.raw_face()),
         };
         metadata.check_size(metadata_bytes, limit)?;
         Ok(Some(metadata))
@@ -216,7 +230,7 @@ impl FaceMetadata {
         if style == FontStyle::Normal && post.is_some_and(|data| data.get(4..8) != Some(&[0; 4])) {
             style = FontStyle::Italic;
         }
-        Ok(Some(Self {
+        let metadata = Self {
             families,
             post_script_name: Some(post_script_name),
             weight: os2.map_or(FontWeight::NORMAL, |table| {
@@ -226,7 +240,10 @@ impl FaceMetadata {
             style,
             monospaced: post.is_some_and(|data| data.get(12..16) != Some(&[0; 4])),
             classification: parsed.map(coverage::classify).unwrap_or_default(),
-        }))
+            variation_axes: parse_variation_axes(raw),
+        };
+        metadata.check_size(metadata_bytes, limit)?;
+        Ok(Some(metadata))
     }
 
     fn check_size(&self, used: usize, limit: usize) -> Result<(), Error> {
@@ -237,6 +254,24 @@ impl FaceMetadata {
             limit,
         )
     }
+}
+
+pub(crate) fn parse_variation_axes(raw: &ttf_parser::RawFace<'_>) -> Vec<[u8; 4]> {
+    const MAX_VARIATION_AXES: u16 = 256;
+    let Some(table) = raw
+        .table(ttf_parser::Tag::from_bytes(b"fvar"))
+        .and_then(ttf_parser::fvar::Table::parse)
+    else {
+        return Vec::new();
+    };
+    if table.axes.len() > MAX_VARIATION_AXES {
+        return Vec::new();
+    }
+    table
+        .axes
+        .into_iter()
+        .map(|axis| axis.tag.to_bytes())
+        .collect()
 }
 
 /// Where the registry obtained a physical face. The location is diagnostic.

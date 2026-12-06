@@ -352,7 +352,6 @@ const FONTTIDE_FEATURE_MEMBERS: &[(&str, &[&str])] = &[
             "dep:objc2-core-text",
             "dep:windows",
             "dep:windows-core",
-            "dep:write-fonts",
         ],
     ),
 ];

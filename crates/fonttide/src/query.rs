@@ -51,6 +51,9 @@ pub struct FontQuery {
     pub language: Option<String>,
     /// Optional generic family to try after the requested stack is exhausted.
     pub family_fallback: Option<GenericFamily>,
+    /// Optional OpenType variation axis tags (for example `*b"opsz"`, `*b"GRAD"`)
+    /// preferred when multiple faces in the same family match the requested style.
+    pub preferred_axes: Vec<[u8; 4]>,
 }
 
 impl FontQuery {
@@ -61,9 +64,18 @@ impl FontQuery {
         }
     }
 
+    /// Requests preference for faces that expose these OpenType variation axis tags.
+    pub fn with_preferred_axes(mut self, axes: impl IntoIterator<Item = [u8; 4]>) -> Self {
+        self.preferred_axes = axes.into_iter().collect();
+        self
+    }
+
     pub(crate) fn heap_bytes(&self) -> usize {
         self.families.iter().fold(
-            self.language.as_ref().map_or(0, String::len),
+            self.language
+                .as_ref()
+                .map_or(0, String::len)
+                .saturating_add(std::mem::size_of_val(self.preferred_axes.as_slice())),
             |sum, family| {
                 sum.saturating_add(size_of::<FamilyName>())
                     .saturating_add(match family {
@@ -117,9 +129,10 @@ impl<'a> ClusterQuery<'a> {
                 not(target_family = "wasm"),
                 any(
                     windows,
-                    target_os = "macos",
+                    target_vendor = "apple",
                     target_os = "linux",
-                    target_os = "freebsd"
+                    target_os = "freebsd",
+                    target_os = "android"
                 )
             ))]
             font: self.font,
@@ -140,9 +153,10 @@ pub(crate) struct GlyphFallback<'a> {
         not(target_family = "wasm"),
         any(
             windows,
-            target_os = "macos",
+            target_vendor = "apple",
             target_os = "linux",
-            target_os = "freebsd"
+            target_os = "freebsd",
+            target_os = "android"
         )
     ))]
     pub(crate) font: Option<&'a FontQuery>,
@@ -171,9 +185,10 @@ impl GlyphFallback<'_> {
         not(target_family = "wasm"),
         any(
             windows,
-            target_os = "macos",
+            target_vendor = "apple",
             target_os = "linux",
-            target_os = "freebsd"
+            target_os = "freebsd",
+            target_os = "android"
         )
     ))]
     pub(crate) fn style(self, base: Option<&FaceMetadata>) -> (FontWeight, FontStretch, FontStyle) {
@@ -255,18 +270,50 @@ pub(crate) fn style_rank(
     )
 }
 
+pub(crate) fn missing_preferred_axes(preferred_axes: &[[u8; 4]], available: &[[u8; 4]]) -> usize {
+    preferred_axes
+        .iter()
+        .filter(|tag| !available.contains(tag))
+        .count()
+}
+
 pub(crate) fn ranked_style(
     query: &FontQuery,
     metadata: &FaceMetadata,
-) -> (bool, u32, usize, u8, u32) {
-    style_rank(
+) -> (bool, usize, bool, u32, u8, u8, u32) {
+    let (other_direction, width_diff, style_rank, weight_group, weight_diff) = style_rank(
         f32::from(query.weight.0),
         query.stretch.percentage(),
         query.style,
         f32::from(metadata.weight.0),
         metadata.stretch.percentage(),
         metadata.style,
-    )
+    );
+    if query.preferred_axes.is_empty() {
+        // Exact CSS Fonts 4 ordering: width, style, weight.
+        (
+            false,
+            0,
+            other_direction,
+            width_diff,
+            style_rank as u8,
+            weight_group,
+            weight_diff,
+        )
+    } else {
+        // When custom OpenType axes are requested, preserve exact slant match before preferring
+        // faces that expose the requested axes, then tie-break in exact CSS Fonts 4 order.
+        let missing = missing_preferred_axes(&query.preferred_axes, &metadata.variation_axes);
+        (
+            style_rank > 0,
+            missing,
+            other_direction,
+            width_diff,
+            style_rank as u8,
+            weight_group,
+            weight_diff,
+        )
+    }
 }
 
 pub(crate) fn generic_rank(generic: GenericFamily, metadata: &FaceMetadata) -> Option<u8> {

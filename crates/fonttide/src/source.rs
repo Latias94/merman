@@ -196,12 +196,18 @@ impl DirectoryWalk<'_> {
         &mut self,
         root: &Path,
         skip_missing: bool,
+        skip_unreadable: bool,
         mut visit: impl FnMut(&Path) -> Result<(), Error>,
     ) -> Result<(), Error> {
         self.control.check(self.stage)?;
         match fs::canonicalize(root) {
-            Ok(path) => self.visit(&path, 0, &mut visit),
+            Ok(path) => self.visit(&path, 0, skip_unreadable, &mut visit),
             Err(error) if skip_missing && error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error)
+                if skip_unreadable && error.kind() == std::io::ErrorKind::PermissionDenied =>
+            {
+                Ok(())
+            }
             Err(error) => Err(io_error(root, error)),
         }
     }
@@ -210,6 +216,7 @@ impl DirectoryWalk<'_> {
         &mut self,
         path: &Path,
         depth: usize,
+        skip_unreadable_root: bool,
         visit: &mut impl FnMut(&Path) -> Result<(), Error>,
     ) -> Result<(), Error> {
         self.control.check(self.stage)?;
@@ -222,12 +229,33 @@ impl DirectoryWalk<'_> {
             (ResourceKind::DirectoryDepth, ResourceKind::DirectoryEntries)
         };
         check_limit(depth_kind, depth, self.max_depth)?;
-        let metadata = fs::symlink_metadata(path).map_err(|error| io_error(path, error))?;
+        let metadata = match fs::symlink_metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error)
+                if depth == 0
+                    && skip_unreadable_root
+                    && error.kind() == std::io::ErrorKind::PermissionDenied =>
+            {
+                return Ok(());
+            }
+            Err(error) => return Err(io_error(path, error)),
+        };
         if metadata.is_symlink() || !metadata.is_dir() {
             return Err(source_error(path, "expected a regular directory"));
         }
+        let read_dir = match fs::read_dir(path) {
+            Ok(read_dir) => read_dir,
+            Err(error)
+                if depth == 0
+                    && skip_unreadable_root
+                    && error.kind() == std::io::ErrorKind::PermissionDenied =>
+            {
+                return Ok(());
+            }
+            Err(error) => return Err(io_error(path, error)),
+        };
         let mut entries = Vec::new();
-        for entry in fs::read_dir(path).map_err(|error| io_error(path, error))? {
+        for entry in read_dir {
             self.control.check(self.stage)?;
             self.entries = self.entries.saturating_add(1);
             check_limit(entries_kind, self.entries, self.max_entries)?;
@@ -240,7 +268,7 @@ impl DirectoryWalk<'_> {
             let path = entry.path();
             let kind = entry.file_type().map_err(|error| io_error(&path, error))?;
             if kind.is_dir() {
-                self.visit(&path, depth.saturating_add(1), visit)?;
+                self.visit(&path, depth.saturating_add(1), false, visit)?;
             } else if kind.is_file() && is_font_path(&path) {
                 visit(&path)?;
             }

@@ -32,25 +32,27 @@ impl MatchingAxes {
         width: f32,
         control: Option<&dyn Checkpoint>,
         stage: Stage,
-    ) -> Result<Self, Error> {
+    ) -> Result<(Self, Vec<[u8; 4]>), Error> {
         let table = read_table(font, FVAR, control, stage)?;
         let Some(fvar) = table
             .as_deref()
             .map(table_bytes)
             .and_then(fvar::Table::parse)
         else {
-            return Ok(Self::default());
+            return Ok((Self::default(), Vec::new()));
         };
+        let axis_tags = axis_tags(fvar);
         // SAFETY: The retained font supplies its effective design coordinates.
         let selected = unsafe { font.variation() }.map(typed_axis_values);
         let requested = descriptor_axis_values(Some(descriptor));
-        Ok(Self::from_fvar(fvar, weight, width, |tag| {
+        let matching = Self::from_fvar(fvar, weight, width, |tag| {
             let key = CFNumber::new_i32(i32::from_be_bytes(tag));
             (
                 dictionary_axis_value(selected.as_deref(), &key),
                 dictionary_axis_value(requested.as_deref(), &key),
             )
-        }))
+        });
+        Ok((matching, axis_tags))
     }
 
     pub(super) fn from_fvar(
@@ -75,6 +77,17 @@ impl MatchingAxes {
         }
         axes
     }
+}
+
+pub(super) fn axis_tags(table: fvar::Table<'_>) -> Vec<[u8; 4]> {
+    if table.axes.len() > MAX_VARIATION_AXES {
+        return Vec::new();
+    }
+    table
+        .axes
+        .into_iter()
+        .map(|axis| axis.tag.to_bytes())
+        .collect()
 }
 
 /// Translate Core Text design coordinates using the selected physical face's fvar.

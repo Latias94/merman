@@ -95,6 +95,7 @@ fn native_queries_and_fallback_can_abort_before_entering_core_text() {
             Weight::NORMAL,
             Stretch::Normal,
             Style::Normal,
+            &[],
             &query
         ),
         Err(Error::Aborted(Abort::Cancelled))

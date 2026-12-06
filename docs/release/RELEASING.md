@@ -229,16 +229,15 @@ Publish the exact `tree-sitter-mermaid` Cargo prerequisite for `merman-lsp` thro
 
 ### Fonttide
 
-Publish `fonttide 0.1.0` before freezing the `merman-export 0.12.1` release candidate. For the
-first upload, follow the frozen-candidate maintainer-token procedure above with `--package fonttide`
-and `--version 0.1.0`. Both `preflight-independent` and `registry-independent --observe-only`
+Publish the required `fonttide` independent release (for example, `0.1.0` before `merman-export 0.12.1`,
+and `0.2.0` before the next workspace release that requires `^0.2.0`) before freezing the dependent
+workspace release candidate. `fonttide 0.1.0` was bootstrapped and bound to Trusted Publisher for
+`release-independent-crate.yml` in the `crates.io` environment; subsequent releases dispatch
+`release-independent-crate.yml` with the exact `package` (`fonttide`) and `version` in Fonttide's
+own concurrency group. Both `preflight-independent` and `registry-independent --observe-only`
 select the Fonttide consumer automatically. It runs the core API with defaults disabled and
 checks `platform-query` from an isolated Cargo project. The registry consumer verifies the exact
 version and checksum in its lockfile after the API and sparse index agree.
-
-After bootstrap, register the crate's Trusted Publisher for `release-independent-crate.yml` in
-the `crates.io` environment. Later dispatches use the exact `package` and `version` in Fonttide's
-own concurrency group and qualify compatibility against a published baseline.
 
 ### Independent Crate Publication And Recovery
 

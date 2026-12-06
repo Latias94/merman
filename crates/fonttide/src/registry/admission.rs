@@ -1,7 +1,7 @@
 //! Validates a discovered source and prepares immutable bytes before publishing it.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -12,9 +12,10 @@ use super::{CandidateRequest, Pending, RegistryStats, State};
     not(target_family = "wasm"),
     any(
         windows,
+        target_vendor = "apple",
         target_os = "linux",
         target_os = "freebsd",
-        target_os = "macos"
+        target_os = "android"
     )
 ))]
 use crate::platform::FontCandidate;
@@ -29,7 +30,12 @@ use crate::{
 #[cfg(all(
     feature = "platform-query",
     not(target_family = "wasm"),
-    any(windows, target_os = "linux", target_os = "freebsd")
+    any(
+        windows,
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "android"
+    )
 ))]
 use crate::{
     error::io_error,
@@ -40,7 +46,7 @@ use crate::{
 #[cfg(all(
     feature = "platform-query",
     not(target_family = "wasm"),
-    target_os = "macos"
+    target_vendor = "apple"
 ))]
 use crate::{
     platform::coretext::{self, NativeFace},
@@ -59,18 +65,31 @@ pub(super) struct Sources {
     aliases: HashMap<PathBuf, PathBuf>,
     files: HashMap<PathBuf, FileSnapshot>,
     path_faces: HashMap<(PathBuf, u32), PhysicalFace>,
+    snapshot_charged_bytes: usize,
     #[cfg(all(
         feature = "platform-query",
         not(target_family = "wasm"),
-        target_os = "macos"
+        target_vendor = "apple"
     ))]
-    native_faces: HashMap<(Option<PathBuf>, NativeFace), ResolvedFace>,
+    native_faces: HashMap<(Option<PathBuf>, NativeFace), NativeEntry>,
     #[cfg(all(
         feature = "platform-query",
         not(target_family = "wasm"),
-        target_os = "macos"
+        target_vendor = "apple"
     ))]
     registered: HashMap<FaceKey, Option<NativeFace>>,
+}
+
+#[cfg(all(
+    feature = "platform-query",
+    not(target_family = "wasm"),
+    target_vendor = "apple"
+))]
+#[derive(Clone)]
+struct NativeEntry {
+    face: ResolvedFace,
+    /// `(cmap_bytes, charged_bytes)` when this entry owns a repackaged single-face admission.
+    owned_repackaged: Option<(usize, usize)>,
 }
 
 #[derive(Clone)]
@@ -79,9 +98,23 @@ enum FileSnapshot {
     #[cfg(all(
         feature = "platform-query",
         not(target_family = "wasm"),
-        target_os = "macos"
+        target_vendor = "apple"
     ))]
     Repackaged,
+}
+
+impl FileSnapshot {
+    fn as_whole(&self) -> Option<&FontData> {
+        match self {
+            Self::Whole(data) => Some(data),
+            #[cfg(all(
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                target_vendor = "apple"
+            ))]
+            Self::Repackaged => None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -89,6 +122,7 @@ struct PhysicalFace {
     data: FontData,
     index: u32,
     metadata: Arc<FaceMetadata>,
+    cmap_bytes: usize,
 }
 
 impl PhysicalFace {
@@ -119,19 +153,19 @@ pub(super) struct Admission {
     #[cfg(all(
         feature = "platform-query",
         not(target_family = "wasm"),
-        target_os = "macos"
+        target_vendor = "apple"
     ))]
-    native: Option<((Option<PathBuf>, NativeFace), ResolvedFace)>,
+    native: Option<((Option<PathBuf>, NativeFace), NativeEntry)>,
     #[cfg(all(
         feature = "platform-query",
         not(target_family = "wasm"),
-        target_os = "macos"
+        target_vendor = "apple"
     ))]
     anonymous: bool,
     #[cfg(all(
         feature = "platform-query",
         not(target_family = "wasm"),
-        target_os = "macos"
+        target_vendor = "apple"
     ))]
     retained_probe_bytes: usize,
     charged_bytes: usize,
@@ -152,7 +186,7 @@ impl Sources {
         #[cfg(all(
             feature = "platform-query",
             not(target_family = "wasm"),
-            target_os = "macos"
+            target_vendor = "apple"
         ))]
         if admission.anonymous {
             stats.snapshot_files += 1;
@@ -172,20 +206,257 @@ impl Sources {
         #[cfg(all(
             feature = "platform-query",
             not(target_family = "wasm"),
-            target_os = "macos"
+            target_vendor = "apple"
         ))]
-        if let Some((key, face)) = admission.native {
-            self.native_faces.insert(key, face);
+        if let Some((key, entry)) = admission.native {
+            self.native_faces.insert(key, entry);
         }
         #[cfg(all(
             feature = "platform-query",
             not(target_family = "wasm"),
-            target_os = "macos"
+            target_vendor = "apple"
         ))]
         {
             stats.preflight_bytes -= admission.retained_probe_bytes;
         }
+        self.snapshot_charged_bytes = self
+            .snapshot_charged_bytes
+            .saturating_add(admission.charged_bytes);
         stats.resident_font_bytes += admission.charged_bytes;
+    }
+
+    pub(super) fn expand_aliases(&self, paths: &mut HashSet<PathBuf>) {
+        loop {
+            let before = paths.len();
+            for (alias, target) in &self.aliases {
+                if paths.contains(alias) || paths.contains(target) {
+                    paths.insert(alias.clone());
+                    paths.insert(target.clone());
+                }
+            }
+            if paths.len() == before {
+                break;
+            }
+        }
+    }
+
+    pub(super) fn invalidate_paths(
+        &mut self,
+        paths: &HashSet<PathBuf>,
+        stats: &mut RegistryStats,
+        catalog: &Catalog,
+    ) -> bool {
+        let matches = |candidate: &Path| {
+            paths.contains(candidate)
+                || crate::catalog::canonicalize_or_parent(candidate)
+                    .is_some_and(|canon| paths.contains(&canon))
+        };
+        let mut changed = false;
+
+        let alias_before = self.aliases.len();
+        self.aliases
+            .retain(|alias, target| !matches(alias) && !matches(target));
+        changed |= self.aliases.len() != alias_before;
+
+        let mut removed_file_bytes = 0usize;
+        let mut removed_whole_digests = HashSet::new();
+        let file_keys: Vec<PathBuf> = self
+            .files
+            .keys()
+            .filter(|file_path| matches(file_path))
+            .cloned()
+            .collect();
+        for file_path in file_keys {
+            if let Some(snapshot) = self.files.remove(&file_path) {
+                changed = true;
+                stats.snapshot_files = stats.snapshot_files.saturating_sub(1);
+                if let Some(data) = snapshot.as_whole() {
+                    removed_file_bytes = removed_file_bytes.saturating_add(data.as_bytes().len());
+                    removed_whole_digests.insert(data.content_digest());
+                }
+            }
+        }
+
+        let mut removed_path_face_keys = HashSet::new();
+        let path_face_keys: Vec<(PathBuf, u32)> = self
+            .path_faces
+            .keys()
+            .filter(|(file_path, _)| matches(file_path))
+            .cloned()
+            .collect();
+        for key in path_face_keys {
+            if let Some(face) = self.path_faces.remove(&key) {
+                changed = true;
+                removed_path_face_keys.insert(face.key());
+                stats.admitted_faces = stats.admitted_faces.saturating_sub(1);
+                stats.snapshot_cmap_bytes =
+                    stats.snapshot_cmap_bytes.saturating_sub(face.cmap_bytes);
+                stats.snapshot_metadata_bytes = stats.snapshot_metadata_bytes.saturating_sub(
+                    size_of::<FaceMetadata>().saturating_add(face.metadata.heap_bytes()),
+                );
+            }
+        }
+
+        #[cfg(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            target_vendor = "apple"
+        ))]
+        {
+            let native_keys: Vec<(Option<PathBuf>, NativeFace)> = self
+                .native_faces
+                .keys()
+                .filter(|(source_path, origin)| {
+                    source_path.as_deref().is_some_and(matches)
+                        || origin.path.as_deref().is_some_and(matches)
+                })
+                .cloned()
+                .collect();
+            let mut removed_native_entries = Vec::new();
+            for key in native_keys {
+                if let Some(entry) = self.native_faces.remove(&key) {
+                    changed = true;
+                    removed_native_entries.push(entry);
+                }
+            }
+            for entry in removed_native_entries {
+                if let Some((cmap_bytes, charged_bytes)) = entry.owned_repackaged {
+                    stats.admitted_faces = stats.admitted_faces.saturating_sub(1);
+                    stats.snapshot_cmap_bytes =
+                        stats.snapshot_cmap_bytes.saturating_sub(cmap_bytes);
+                    stats.snapshot_metadata_bytes = stats.snapshot_metadata_bytes.saturating_sub(
+                        size_of::<FaceMetadata>()
+                            .saturating_add(entry.face.metadata().heap_bytes()),
+                    );
+                    if !removed_whole_digests.contains(&entry.face.content_digest()) {
+                        removed_file_bytes = removed_file_bytes.saturating_add(charged_bytes);
+                    }
+                }
+            }
+            let registered_before = self.registered.len();
+            self.registered.retain(|_, origin| {
+                !origin
+                    .as_ref()
+                    .and_then(|native| native.path.as_deref())
+                    .is_some_and(matches)
+            });
+            changed |= self.registered.len() != registered_before;
+        }
+        #[cfg(not(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            target_vendor = "apple"
+        )))]
+        let _ = (&removed_path_face_keys, &removed_whole_digests);
+
+        let mut referenced_digests = HashSet::new();
+        for snapshot in self.files.values() {
+            if let Some(data) = snapshot.as_whole() {
+                referenced_digests.insert(data.content_digest());
+            }
+        }
+        for face in self.path_faces.values() {
+            referenced_digests.insert(face.data.content_digest());
+        }
+        #[cfg(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            target_vendor = "apple"
+        ))]
+        for entry in self.native_faces.values() {
+            referenced_digests.insert(entry.face.content_digest());
+        }
+        let mut removed_unique_bytes = 0usize;
+        self.blobs.retain(|digest, data| {
+            if referenced_digests.contains(digest) {
+                true
+            } else {
+                removed_unique_bytes = removed_unique_bytes.saturating_add(data.as_bytes().len());
+                false
+            }
+        });
+
+        self.snapshot_charged_bytes = self
+            .snapshot_charged_bytes
+            .saturating_sub(removed_file_bytes);
+        let floor = catalog.stats().initial_resident_bytes;
+        stats.resident_font_bytes = floor.saturating_add(self.snapshot_charged_bytes);
+        stats.unique_resident_font_bytes = stats
+            .unique_resident_font_bytes
+            .saturating_sub(removed_unique_bytes)
+            .max(floor);
+        let no_snapshot_faces = self.path_faces.is_empty() && {
+            #[cfg(all(
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                target_vendor = "apple"
+            ))]
+            {
+                self.native_faces.is_empty()
+            }
+            #[cfg(not(all(
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                target_vendor = "apple"
+            )))]
+            {
+                true
+            }
+        };
+        if no_snapshot_faces {
+            stats.snapshot_cmap_bytes = 0;
+        }
+        changed
+    }
+
+    pub(super) fn reconcile_catalog(
+        &mut self,
+        catalog: &Catalog,
+        stats: &mut RegistryStats,
+    ) -> Result<(), Error> {
+        let limits = catalog.limits();
+        self.blobs
+            .retain(|digest, _| !catalog.0.blobs.contains_key(digest));
+        let catalog_unique_bytes: usize = catalog
+            .0
+            .blobs
+            .values()
+            .map(|data| data.as_bytes().len())
+            .sum();
+        let snapshot_unique_bytes: usize =
+            self.blobs.values().map(|data| data.as_bytes().len()).sum();
+        stats.unique_resident_font_bytes =
+            catalog_unique_bytes.saturating_add(snapshot_unique_bytes);
+        stats.resident_font_bytes = catalog
+            .stats()
+            .initial_resident_bytes
+            .saturating_add(self.snapshot_charged_bytes);
+        check_limit(
+            ResourceKind::SystemSnapshotFiles,
+            stats.input_files.saturating_add(stats.snapshot_files),
+            limits.max_files,
+        )?;
+        check_limit(
+            ResourceKind::FontFaces,
+            stats.admitted_faces,
+            limits.max_faces,
+        )?;
+        check_limit(
+            ResourceKind::ResidentBytes,
+            stats.resident_font_bytes,
+            limits.max_bytes,
+        )?;
+        check_limit(
+            ResourceKind::MetadataBytes,
+            stats.snapshot_metadata_bytes,
+            limits.max_metadata_bytes,
+        )?;
+        check_limit(
+            ResourceKind::SystemCmapBytes,
+            stats.snapshot_cmap_bytes,
+            limits.max_system_cmap_bytes,
+        )?;
+        Ok(())
     }
 
     fn path_face(
@@ -208,9 +479,10 @@ impl Sources {
         not(target_family = "wasm"),
         any(
             windows,
+            target_vendor = "apple",
             target_os = "linux",
             target_os = "freebsd",
-            target_os = "macos"
+            target_os = "android"
         )
     ))]
     fn source_key(&self, catalog: &Catalog, path: &Path) -> std::io::Result<PathBuf> {
@@ -256,7 +528,7 @@ fn view_snapshot<'a>(
         #[cfg(all(
             feature = "platform-query",
             not(target_family = "wasm"),
-            target_os = "macos"
+            target_vendor = "apple"
         ))]
         FileSnapshot::Repackaged => None,
     })
@@ -297,9 +569,10 @@ impl State {
         not(target_family = "wasm"),
         any(
             windows,
+            target_vendor = "apple",
             target_os = "linux",
             target_os = "freebsd",
-            target_os = "macos"
+            target_os = "android"
         )
     ))]
     fn read_metadata(
@@ -331,7 +604,7 @@ impl State {
         &self,
         catalog: &Catalog,
         parsed: &ttf_parser::Face<'_>,
-        face: PhysicalFace,
+        mut face: PhysicalFace,
         admission: &mut Admission,
         control: &dyn Checkpoint,
     ) -> Result<(), Error> {
@@ -349,6 +622,9 @@ impl State {
             self.stats.snapshot_cmap_bytes,
             limits,
         )?;
+        face.cmap_bytes = admission
+            .cmap_bytes
+            .saturating_sub(self.stats.snapshot_cmap_bytes);
         admission.metadata_bytes =
             size_of::<FaceMetadata>().saturating_add(face.metadata.heap_bytes());
         check_limit(
@@ -475,6 +751,7 @@ impl State {
             data,
             index: record.key.face_index,
             metadata: Arc::clone(&record.metadata),
+            cmap_bytes: 0,
         };
         let face = physical.resolve(provenance);
         let parsed = face
@@ -497,9 +774,10 @@ impl State {
         not(target_family = "wasm"),
         any(
             windows,
+            target_vendor = "apple",
             target_os = "linux",
             target_os = "freebsd",
-            target_os = "macos"
+            target_os = "android"
         )
     ))]
     pub(super) fn prepare_native(
@@ -525,7 +803,12 @@ impl State {
             #[cfg(all(
                 feature = "platform-query",
                 not(target_family = "wasm"),
-                any(windows, target_os = "linux", target_os = "freebsd")
+                any(
+                    windows,
+                    target_os = "linux",
+                    target_os = "freebsd",
+                    target_os = "android"
+                )
             ))]
             FontCandidate::File {
                 path,
@@ -539,7 +822,7 @@ impl State {
                 family_fallback_used,
                 control,
             ),
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             FontCandidate::Native(face) => {
                 self.prepare_coretext(catalog, face, request, family_fallback_used, control)
             }
@@ -549,7 +832,12 @@ impl State {
     #[cfg(all(
         feature = "platform-query",
         not(target_family = "wasm"),
-        any(windows, target_os = "linux", target_os = "freebsd")
+        any(
+            windows,
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "android"
+        )
     ))]
     fn prepare_platform_file(
         &mut self,
@@ -652,6 +940,7 @@ impl State {
                     data: data.clone(),
                     index,
                     metadata: self.read_metadata(catalog, path, &parsed, control)?,
+                    cmap_bytes: 0,
                 };
                 let face = new.resolve(provenance);
                 physical = Some(new);
@@ -684,7 +973,7 @@ impl State {
     #[cfg(all(
         feature = "platform-query",
         not(target_family = "wasm"),
-        target_os = "macos"
+        target_vendor = "apple"
     ))]
     fn prepare_coretext(
         &mut self,
@@ -714,9 +1003,9 @@ impl State {
             Ok(pending)
         };
         let path = candidate.diagnostic_path();
-        if let Some(face) = self.sources.native_faces.get(&cache_key) {
-            return Ok(if request.supports(face) {
-                matched(face)?.eligible(request)
+        if let Some(entry) = self.sources.native_faces.get(&cache_key) {
+            return Ok(if request.supports(&entry.face) {
+                matched(&entry.face)?.eligible(request)
             } else {
                 None
             });
@@ -728,13 +1017,13 @@ impl State {
         let mut admission = Admission::default();
         let mut physical = None;
         let mut cached = None;
-        for ((source, origin), face) in &self.sources.native_faces {
+        for ((source, origin), entry) in &self.sources.native_faces {
             control.check(Stage::Load)?;
             if source == key
                 && origin.post_script_name == candidate.post_script_name
-                && candidate.matches_data(face.bytes(), face.face_index(), control)?
+                && candidate.matches_data(entry.face.bytes(), entry.face.face_index(), control)?
             {
-                cached = Some(face.clone());
+                cached = Some(entry.face.clone());
                 break;
             }
         }
@@ -835,6 +1124,7 @@ impl State {
                         data,
                         index,
                         metadata,
+                        cmap_bytes: 0,
                     };
                     let face = new.resolve(provenance);
                     physical = Some(new);
@@ -867,7 +1157,21 @@ impl State {
         if admission.physical.is_some()
             || self.sources.native_faces.len() < limits.max_faces.saturating_mul(2)
         {
-            admission.native = Some((cache_key, face));
+            let owned_repackaged = if admission.physical_path.is_none() {
+                admission
+                    .physical
+                    .as_ref()
+                    .map(|face| (face.cmap_bytes, admission.charged_bytes))
+            } else {
+                None
+            };
+            admission.native = Some((
+                cache_key,
+                NativeEntry {
+                    face,
+                    owned_repackaged,
+                },
+            ));
         }
         pending.admission = Some(admission);
         Ok(Some(pending))
@@ -876,7 +1180,7 @@ impl State {
     #[cfg(all(
         feature = "platform-query",
         not(target_family = "wasm"),
-        target_os = "macos"
+        target_vendor = "apple"
     ))]
     pub(super) fn native_origin(
         &mut self,
@@ -918,7 +1222,12 @@ fn initial_face<'a>(catalog: &'a Catalog, path: &Path, key: FaceKey) -> Option<&
 #[cfg(all(
     feature = "platform-query",
     not(target_family = "wasm"),
-    any(windows, target_os = "linux", target_os = "freebsd")
+    any(
+        windows,
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "android"
+    )
 ))]
 fn file_axes(
     expected: &PlatformFace,
@@ -937,7 +1246,7 @@ fn file_axes(
     test,
     feature = "platform-query",
     not(target_family = "wasm"),
-    target_os = "macos"
+    target_vendor = "apple"
 ))]
 mod tests {
     use super::*;

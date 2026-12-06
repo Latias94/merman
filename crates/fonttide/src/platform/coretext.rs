@@ -23,7 +23,7 @@ use crate::face::{
     Variation as FontVariation,
 };
 use crate::names::{Records, has_post_script_name};
-use crate::platform::{matches_family, matches_post_script_name, sfnt};
+use crate::platform::{PlatformFaceInfo, matches_family, matches_post_script_name, sfnt};
 use crate::query::GlyphFallback;
 use variations::MatchingAxes;
 
@@ -114,6 +114,7 @@ pub(crate) fn named(
     query::match_family(
         family,
         (weight, stretch, style),
+        &[],
         None,
         Stage::Query,
         |face| Ok(Some(face)),
@@ -127,12 +128,14 @@ pub(super) fn named_candidates(
     weight: Weight,
     stretch: Stretch,
     style: Style,
+    preferred_axes: &[[u8; 4]],
     control: &dyn Checkpoint,
 ) -> Result<Vec<NativeFace>, Error> {
     let mut candidates = Vec::new();
     query::match_family(
         family,
         (weight, stretch, style),
+        preferred_axes,
         Some(control),
         Stage::Query,
         |face| {
@@ -141,6 +144,20 @@ pub(super) fn named_candidates(
         },
     )?;
     Ok(candidates)
+}
+
+pub(super) fn post_script_candidate(
+    post_script_name: &str,
+    control: &dyn Checkpoint,
+) -> Result<Option<NativeFace>, Error> {
+    query::match_post_script_name(post_script_name, Some(control), Stage::Query)
+}
+
+pub(super) fn family_face_infos(
+    family: &str,
+    control: &dyn Checkpoint,
+) -> Result<Vec<PlatformFaceInfo>, Error> {
+    query::family_face_infos(family, control)
 }
 
 pub(super) fn system_ui(
@@ -427,7 +444,8 @@ pub(crate) fn fallback_candidates<T>(
         .as_ref()
         .is_none_or(|face| face.variations.is_empty())
         && let Some(family) = query::fallback_family(&font, style, direct.is_none())
-        && let Some(selected) = query::match_family(&family, style, control, stage, &mut consider)?
+        && let Some(selected) =
+            query::match_family(&family, style, &[], control, stage, &mut consider)?
     {
         return Ok(Some(selected));
     }

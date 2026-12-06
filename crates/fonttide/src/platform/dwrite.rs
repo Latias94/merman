@@ -10,9 +10,9 @@ use crate::face::{
 use crate::names::Records;
 use crate::platform::{
     AcceptFallback, DwriteFileIdentity, FamilyFace, FamilyQuery, MAX_FVAR_TABLE_BYTES,
-    PlatformFace, css_width, ranked_axis_faces,
+    PlatformFace, PlatformFaceInfo, css_width, ranked_axis_faces,
 };
-use crate::query::{FontMatch, GlyphFallback};
+use crate::query::{FontMatch, GlyphFallback, missing_preferred_axes, style_rank};
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashSet,
@@ -33,14 +33,15 @@ use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FONT_AXIS_TAG_SLANT, DWRITE_FONT_AXIS_TAG_WEIGHT, DWRITE_FONT_AXIS_TAG_WIDTH,
     DWRITE_FONT_AXIS_VALUE, DWRITE_FONT_FACE_TYPE_CFF, DWRITE_FONT_FACE_TYPE_OPENTYPE_COLLECTION,
     DWRITE_FONT_FACE_TYPE_TRUETYPE, DWRITE_FONT_FAMILY_MODEL_WEIGHT_STRETCH_STYLE,
-    DWRITE_FONT_STRETCH, DWRITE_FONT_STYLE, DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL,
+    DWRITE_FONT_PROPERTY, DWRITE_FONT_PROPERTY_ID_POSTSCRIPT_NAME, DWRITE_FONT_STRETCH,
+    DWRITE_FONT_STYLE, DWRITE_FONT_STYLE_ITALIC, DWRITE_FONT_STYLE_NORMAL,
     DWRITE_FONT_STYLE_OBLIQUE, DWRITE_FONT_WEIGHT, DWRITE_LOCALITY_LOCAL, DWRITE_READING_DIRECTION,
     DWRITE_READING_DIRECTION_LEFT_TO_RIGHT, DWRITE_READING_DIRECTION_RIGHT_TO_LEFT,
     DWriteCreateFactory, IDWriteFactory, IDWriteFactory2, IDWriteFactory3, IDWriteFactory6,
     IDWriteFont, IDWriteFont3, IDWriteFontCollection, IDWriteFontFace, IDWriteFontFace2,
     IDWriteFontFace5, IDWriteFontFaceReference1, IDWriteFontFallback, IDWriteFontFallback1,
-    IDWriteFontFamily1, IDWriteFontFamily2, IDWriteLocalFontFileLoader, IDWriteNumberSubstitution,
-    IDWriteTextAnalysisSource, IDWriteTextAnalysisSource_Impl,
+    IDWriteFontFamily1, IDWriteFontFamily2, IDWriteFontSet, IDWriteLocalFontFileLoader,
+    IDWriteNumberSubstitution, IDWriteTextAnalysisSource, IDWriteTextAnalysisSource_Impl,
 };
 use windows_core::{Error as WinError, Interface, OutRef, PCWSTR, Result as WinResult, implement};
 
@@ -149,6 +150,7 @@ impl Catalog {
                 stretch: query.stretch,
                 style: query.style,
             },
+            &query.preferred_axes,
             None,
             control,
             |native, path, face| {
@@ -164,10 +166,138 @@ impl Catalog {
         Ok(candidates)
     }
 
+    pub(super) fn post_script_candidates(
+        &self,
+        post_script_name: &str,
+        control: &dyn Checkpoint,
+    ) -> Result<Vec<FamilyFace>, FontError> {
+        control.check(Stage::Query)?;
+        if post_script_name.is_empty() || post_script_name.contains('\0') {
+            return Ok(Vec::new());
+        }
+        let Some(factory) = &self.factory else {
+            return Ok(Vec::new());
+        };
+        // SAFETY: `GetSystemFontSet` / `GetMatchingFonts2` borrow live COM interfaces and
+        // NUL-terminated UTF-16 property strings for the duration of each call.
+        let font_set: Option<IDWriteFontSet> = unsafe {
+            if let Ok(factory6) = factory.cast::<IDWriteFactory6>() {
+                match factory6.GetSystemFontSet(false) {
+                    Ok(set) => Some(set.into()),
+                    Err(error) if optional_api_unavailable(&error) => None,
+                    Err(error) => return Err(failed("opening the system font set", error)),
+                }
+            } else if let Ok(factory3) = factory.cast::<IDWriteFactory3>() {
+                match factory3.GetSystemFontSet() {
+                    Ok(set) => Some(set),
+                    Err(error) if optional_api_unavailable(&error) => None,
+                    Err(error) => return Err(failed("opening the system font set", error)),
+                }
+            } else {
+                None
+            }
+        };
+        let Some(font_set) = font_set else {
+            return Ok(Vec::new());
+        };
+        let wide: Vec<u16> = post_script_name.encode_utf16().chain([0]).collect();
+        let property = DWRITE_FONT_PROPERTY {
+            propertyId: DWRITE_FONT_PROPERTY_ID_POSTSCRIPT_NAME,
+            propertyValue: PCWSTR::from_raw(wide.as_ptr()),
+            localeName: PCWSTR::null(),
+        };
+        let matched = unsafe { font_set.GetMatchingFonts2(&[property]) }
+            .map_err(|error| failed("matching PostScript font name", error))?;
+        let mut seen = HashSet::new();
+        let mut candidates = Vec::new();
+        let count = unsafe { matched.GetFontCount() };
+        for index in 0..count {
+            control.check(Stage::Query)?;
+            let Some(reference) = candidate_result(
+                unsafe { matched.GetFontFaceReference(index) },
+                "reading a matched PostScript font reference",
+            )?
+            else {
+                continue;
+            };
+            if unsafe { reference.GetLocality() } != DWRITE_LOCALITY_LOCAL {
+                continue;
+            }
+            let face = if let Ok(reference1) = reference.cast::<IDWriteFontFaceReference1>() {
+                unsafe { reference1.CreateFontFace() }.map(MatchedFace::AxisMatched)
+            } else {
+                unsafe { reference.CreateFontFace() }.map(|face| MatchedFace::Classic(face.into()))
+            };
+            let Some(face) = candidate_result(face, "opening a matched PostScript font face")?
+            else {
+                continue;
+            };
+            let Some((path, platform_face)) = file_face(&face, 1.0, None) else {
+                continue;
+            };
+            let exact = platform_face.post_script_name.as_deref() == Some(post_script_name)
+                || FontTable::read(face.native(), b"name").is_some_and(|table| {
+                    crate::names::has_post_script_name(table.bytes(), post_script_name)
+                });
+            if !exact {
+                continue;
+            }
+            if seen.insert((
+                path.clone(),
+                platform_face.index,
+                variation_key(&platform_face.variations),
+            )) {
+                candidates.push(FamilyFace {
+                    candidate: platform_face.into_file(path),
+                    coverage: None,
+                });
+            }
+        }
+        Ok(candidates)
+    }
+
+    pub(super) fn family_face_infos(
+        &self,
+        family: &str,
+        control: &dyn Checkpoint,
+    ) -> Result<Vec<PlatformFaceInfo>, FontError> {
+        let mut seen = HashSet::new();
+        let mut infos = Vec::new();
+        self.family_faces(
+            family,
+            FaceStyle {
+                weight: Weight::NORMAL,
+                stretch: Stretch::Normal,
+                style: Style::Normal,
+            },
+            &[],
+            None,
+            control,
+            |native, path, face| {
+                if seen.insert((path.clone(), face.index)) {
+                    let (weight, width, style) = rendered_style(native, &face.variations);
+                    infos.push(PlatformFaceInfo {
+                        family: face.family,
+                        post_script_name: face.post_script_name,
+                        path: Some(path),
+                        face_index: Some(face.index),
+                        weight: Weight(weight.round().clamp(1.0, 1000.0) as u16),
+                        stretch: stretch_from_percentage(width),
+                        style,
+                        variation_axes: fvar_axis_tags(native),
+                    });
+                }
+                Ok(None)
+            },
+        )?;
+        Ok(infos)
+    }
+
     fn family_faces(
         &self,
         name: &str,
         style: FaceStyle,
+        preferred_axes: &[[u8; 4]],
         request: Option<GlyphFallback<'_>>,
         control: &dyn Checkpoint,
         mut visit: impl FnMut(
@@ -194,7 +324,12 @@ impl Catalog {
             control.check(stage)?;
             if let Some((path, face)) = file_face(&matched, 1.0, request) {
                 let (weight, width, slant) = rendered_style(matched.native(), &face.variations);
-                candidates.push(((matched, path, face), weight, width, slant));
+                let axis_tags = if preferred_axes.is_empty() {
+                    Vec::new()
+                } else {
+                    fvar_axis_tags(matched.native())
+                };
+                candidates.push(((matched, path, face, axis_tags), weight, width, slant));
             }
             Ok::<_, FontError>(())
         };
@@ -265,12 +400,31 @@ impl Catalog {
                 }
             }
         }
-        for (matched, path, face) in ranked_axis_faces(
-            candidates,
-            f32::from(style.weight.0),
-            css_width(style.stretch),
-            style.style,
-        ) {
+        let ordered: Vec<_> = if preferred_axes.is_empty() {
+            ranked_axis_faces(
+                candidates,
+                f32::from(style.weight.0),
+                css_width(style.stretch),
+                style.style,
+            )
+        } else {
+            let requested_weight = f32::from(style.weight.0);
+            let requested_width = css_width(style.stretch);
+            candidates.sort_by_key(|((_, _, _, axis_tags), weight, width, slant)| {
+                let rank = style_rank(
+                    requested_weight,
+                    requested_width,
+                    style.style,
+                    *weight,
+                    *width,
+                    *slant,
+                );
+                let missing = missing_preferred_axes(preferred_axes, axis_tags);
+                (rank.2 > 0, missing, rank)
+            });
+            candidates.into_iter().map(|(item, ..)| item).collect()
+        };
+        for (matched, path, face, _) in ordered {
             control.check(stage)?;
             if let Some(selection) = visit(matched.native(), path, face)? {
                 return Ok(Some(selection));
@@ -403,6 +557,7 @@ impl Catalog {
             self.family_faces(
                 family,
                 style,
+                &[],
                 Some(request),
                 control,
                 |native, path, face| match prepare(native, path, face)? {
@@ -543,6 +698,41 @@ fn variation_key(variations: &[FontVariation]) -> Vec<([u8; 4], u32)> {
         .iter()
         .map(|axis| (axis.tag, axis.value.to_bits()))
         .collect()
+}
+
+fn fvar_axis_tags(face: &IDWriteFontFace) -> Vec<[u8; 4]> {
+    let Some(table) = FontTable::read(face, b"fvar") else {
+        return Vec::new();
+    };
+    let Some(parsed) = fvar::Table::parse(table.bytes()) else {
+        return Vec::new();
+    };
+    if parsed.axes.len() > 256 {
+        return Vec::new();
+    }
+    parsed
+        .axes
+        .into_iter()
+        .map(|axis| axis.tag.to_bytes())
+        .collect()
+}
+
+fn stretch_from_percentage(width: f32) -> Stretch {
+    const TABLE: [(f32, Stretch); 9] = [
+        (50.0, Stretch::UltraCondensed),
+        (62.5, Stretch::ExtraCondensed),
+        (75.0, Stretch::Condensed),
+        (87.5, Stretch::SemiCondensed),
+        (100.0, Stretch::Normal),
+        (112.5, Stretch::SemiExpanded),
+        (125.0, Stretch::Expanded),
+        (150.0, Stretch::ExtraExpanded),
+        (200.0, Stretch::UltraExpanded),
+    ];
+    TABLE
+        .into_iter()
+        .min_by(|(a, _), (b, _)| (a - width).abs().total_cmp(&(b - width).abs()))
+        .map_or(Stretch::Normal, |(_, stretch)| stretch)
 }
 
 fn rendered_style(face: &IDWriteFontFace, variations: &[FontVariation]) -> (f32, f32, Style) {

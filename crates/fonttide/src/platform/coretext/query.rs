@@ -2,42 +2,50 @@
 
 use std::{collections::HashMap, ptr};
 
+#[cfg(target_os = "macos")]
+use objc2_core_foundation::CFNumber;
 use objc2_core_foundation::{
-    CFArray, CFBoolean, CFComparisonResult, CFDictionary, CFNumber, CFRetained, CFString,
+    CFArray, CFBoolean, CFComparisonResult, CFDictionary, CFRetained, CFString,
     CFStringCompareFlags, CFType,
 };
+#[cfg(target_os = "macos")]
+use objc2_core_text::kCTFontCollectionDisallowAutoActivationOption;
 use objc2_core_text::{
     CTFont, CTFontCollection, CTFontDescriptor, CTFontSymbolicTraits, CTFontUIFontType,
-    kCTFontCollectionDisallowAutoActivationOption, kCTFontDownloadableAttribute,
-    kCTFontDownloadedAttribute, kCTFontFamilyNameAttribute, kCTFontNameAttribute,
-    kCTFontSymbolicTrait, kCTFontTraitsAttribute, kCTFontWeightTrait, kCTFontWidthTrait,
+    kCTFontDownloadableAttribute, kCTFontDownloadedAttribute, kCTFontFamilyNameAttribute,
+    kCTFontNameAttribute, kCTFontSymbolicTrait, kCTFontTraitsAttribute, kCTFontWeightTrait,
+    kCTFontWidthTrait,
 };
 
 use crate::control::{Checkpoint, Stage};
 use crate::error::Error;
 use crate::face::{FontStretch as Stretch, FontStyle as Style, FontWeight as Weight};
 use crate::names::has_post_script_name;
-use crate::platform::{css_width, ranked_axis_faces, ranked_faces};
+use crate::platform::{PlatformFaceInfo, css_width, ranked_axis_faces, ranked_faces};
+use crate::query::{missing_preferred_axes, style_rank};
 
 use super::variations::MatchingAxes;
 use super::{
-    LOCAL_FONT_OPTIONS, NAME, NativeFace, checkpoint, is_last_resort, read_table, table_bytes,
+    LOCAL_FONT_OPTIONS, NAME, NativeFace, checkpoint, font_path, is_last_resort, read_table,
+    table_bytes,
 };
 
 type CssStyle = (Weight, Stretch, Style);
 type NativeStyle = (Option<Weight>, Stretch, Style);
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct FaceAttributes {
     table: Option<CssStyle>,
     native: NativeStyle,
     axes: MatchingAxes,
+    axis_tags: Vec<[u8; 4]>,
 }
 
 /// Offers the local family in CSS order, stopping when the caller accepts a face.
 pub(super) fn match_family<T>(
     family: &str,
     style: CssStyle,
+    preferred_axes: &[[u8; 4]],
     control: Option<&dyn Checkpoint>,
     stage: Stage,
     mut accept: impl FnMut(NativeFace) -> Result<Option<T>, Error>,
@@ -62,14 +70,17 @@ pub(super) fn match_family<T>(
                 table,
                 native,
                 axes: MatchingAxes::default(),
+                axis_tags: Vec::new(),
             },
         ));
     }
     let (weight, stretch, _) = style;
     let width = css_width(stretch);
     for ((font, descriptor), attributes) in &mut candidates {
-        attributes.axes =
+        let (axes, axis_tags) =
             MatchingAxes::for_font(font, descriptor, weight.0.into(), width, control, stage)?;
+        attributes.axes = axes;
+        attributes.axis_tags = axis_tags;
     }
     rank_family(
         candidates
@@ -79,6 +90,7 @@ pub(super) fn match_family<T>(
             })
             .collect(),
         style,
+        preferred_axes,
         |(font, descriptor, axes)| match NativeFace::from_font(
             font,
             Some(&descriptor),
@@ -92,9 +104,113 @@ pub(super) fn match_family<T>(
     )
 }
 
+/// Matches a single installed face by exact PostScript name (`kCTFontNameAttribute`)
+/// without auto-activation or directory scanning.
+pub(super) fn match_post_script_name(
+    post_script_name: &str,
+    control: Option<&dyn Checkpoint>,
+    stage: Stage,
+) -> Result<Option<NativeFace>, Error> {
+    checkpoint(control, stage)?;
+    let Some(descriptors) = post_script_descriptors(post_script_name) else {
+        return Ok(None);
+    };
+    checkpoint(control, stage)?;
+    for descriptor in descriptors.iter() {
+        checkpoint(control, stage)?;
+        let Some(font) = font_from_descriptor(&descriptor, control, stage)? else {
+            continue;
+        };
+        // Verify the physical `name` table carries the exact requested PostScript name ID 6
+        // rather than accepting a Core Text named-instance synthesis whose physical ID 6 differs.
+        let exact = read_table(&font, NAME, control, stage)?
+            .as_deref()
+            .map(table_bytes)
+            .is_some_and(|names| has_post_script_name(names, post_script_name));
+        if !exact {
+            continue;
+        }
+        if let Some(face) = NativeFace::from_font(
+            font,
+            Some(&descriptor),
+            MatchingAxes::default(),
+            control,
+            stage,
+        )? {
+            return Ok(Some(face));
+        }
+    }
+    Ok(None)
+}
+
+/// Enumerates lightweight metadata for every local face in `family` without snapshotting tables.
+pub(super) fn family_face_infos(
+    family: &str,
+    control: &dyn Checkpoint,
+) -> Result<Vec<PlatformFaceInfo>, Error> {
+    let stage = Stage::Query;
+    control.check(stage)?;
+    let Some(descriptors) = family_descriptors(family) else {
+        return Ok(Vec::new());
+    };
+    control.check(stage)?;
+    let mut infos = Vec::new();
+    for descriptor in descriptors.iter() {
+        control.check(stage)?;
+        let Some(font) = font_from_descriptor(&descriptor, Some(control), stage)? else {
+            continue;
+        };
+        // SAFETY: The font is live and both accessors return owned CFString values.
+        let (resolved_family, post_script_name) = unsafe {
+            (
+                font.family_name().to_string(),
+                font.post_script_name().to_string(),
+            )
+        };
+        if resolved_family.is_empty()
+            || is_last_resort(&resolved_family)
+            || is_last_resort(&post_script_name)
+        {
+            continue;
+        }
+        let native = descriptor_attributes(&descriptor).unwrap_or_else(|| native_attributes(&font));
+        let (table_weight, stretch, style) =
+            table_attributes(&font, native.1, native.2, Some(control), stage)?.unwrap_or((
+                native.0.unwrap_or(Weight::NORMAL),
+                native.1,
+                native.2,
+            ));
+        let (matching_axes, variation_axes) = MatchingAxes::for_font(
+            &font,
+            &descriptor,
+            f32::from(table_weight.0),
+            css_width(stretch),
+            Some(control),
+            stage,
+        )?;
+        let weight = matching_axes
+            .weight
+            .map(|value| Weight(value.round().clamp(1.0, 1000.0) as u16))
+            .or(native.0.filter(|_| !variation_axes.is_empty()))
+            .unwrap_or(table_weight);
+        infos.push(PlatformFaceInfo {
+            family: resolved_family,
+            post_script_name: (!post_script_name.is_empty()).then_some(post_script_name),
+            path: font_path(&font),
+            face_index: None,
+            weight,
+            stretch,
+            style,
+            variation_axes,
+        });
+    }
+    Ok(infos)
+}
+
 fn rank_family<T, R>(
     candidates: Vec<(T, FaceAttributes)>,
     (weight, stretch, style): CssStyle,
+    preferred_axes: &[[u8; 4]],
     mut accept: impl FnMut(T) -> Result<Option<R>, Error>,
 ) -> Result<Option<R>, Error> {
     let mut weight_groups = HashMap::new();
@@ -108,7 +224,7 @@ fn rank_family<T, R>(
     let has_axes = candidates
         .iter()
         .any(|(_, attributes)| attributes.axes.weight.is_some() || attributes.axes.width.is_some());
-    let candidates = candidates
+    let prepared: Vec<_> = candidates
         .into_iter()
         .map(|(candidate, attributes)| {
             let (native_weight, native_stretch, native_style) = attributes.native;
@@ -117,27 +233,97 @@ fn rank_family<T, R>(
                 native_stretch,
                 native_style,
             ));
-            let (mut weight, stretch, style) = css;
+            let (mut face_weight, face_stretch, face_style) = css;
             // Kaiti's Regular, Bold and Black all report OS/2 weight 400. Keep exact
             // table weights unless Core Text distinguishes faces in the same class.
             if weight_groups.get(&css).is_some_and(|(_, differs)| *differs) {
-                weight = native_weight.unwrap_or(weight);
+                face_weight = native_weight.unwrap_or(face_weight);
             }
-            let attainable = (
+            let attainable_weight = attributes.axes.weight.unwrap_or(face_weight.0.into());
+            let attainable_width = attributes
+                .axes
+                .width
+                .unwrap_or_else(|| css_width(face_stretch));
+            let missing_axes = missing_preferred_axes(preferred_axes, &attributes.axis_tags);
+            (
                 candidate,
-                attributes.axes.weight.unwrap_or(weight.0.into()),
-                attributes.axes.width.unwrap_or_else(|| css_width(stretch)),
-                style,
-            );
-            (attainable, weight, stretch, style)
+                face_weight,
+                face_stretch,
+                face_style,
+                attainable_weight,
+                attainable_width,
+                missing_axes,
+            )
         })
         .collect();
-    let ordered = ranked_faces(candidates, weight, stretch, style);
-    // Prefer the existing exact style (including named instances) on a range tie.
-    let ordered = if has_axes {
-        ranked_axis_faces(ordered, weight.0.into(), css_width(stretch), style)
+    let ordered: Vec<T> = if preferred_axes.is_empty() {
+        let candidates = prepared
+            .into_iter()
+            .map(
+                |(
+                    candidate,
+                    face_weight,
+                    face_stretch,
+                    face_style,
+                    attainable_weight,
+                    attainable_width,
+                    _,
+                )| {
+                    (
+                        (candidate, attainable_weight, attainable_width, face_style),
+                        face_weight,
+                        face_stretch,
+                        face_style,
+                    )
+                },
+            )
+            .collect();
+        let ordered = ranked_faces(candidates, weight, stretch, style);
+        // Prefer the existing exact style (including named instances) on a range tie.
+        if has_axes {
+            ranked_axis_faces(ordered, weight.0.into(), css_width(stretch), style)
+        } else {
+            ordered
+                .into_iter()
+                .map(|(candidate, ..)| candidate)
+                .collect()
+        }
     } else {
-        ordered
+        let mut ranked = prepared;
+        let requested_weight = f32::from(weight.0);
+        let requested_width = css_width(stretch);
+        ranked.sort_by_key(
+            |&(
+                _,
+                face_weight,
+                face_stretch,
+                face_style,
+                attainable_weight,
+                attainable_width,
+                missing_axes,
+            )| {
+                let attainable = style_rank(
+                    requested_weight,
+                    requested_width,
+                    style,
+                    attainable_weight,
+                    attainable_width,
+                    face_style,
+                );
+                let base = style_rank(
+                    requested_weight,
+                    requested_width,
+                    style,
+                    f32::from(face_weight.0),
+                    css_width(face_stretch),
+                    face_style,
+                );
+                // Preserve exact slant match first, then prefer faces exposing the requested custom
+                // axes (for example `opsz`, `GRAD`) over static faces, then tie-break in CSS order.
+                (attainable.2 > 0, missing_axes, attainable, base)
+            },
+        );
+        ranked
             .into_iter()
             .map(|(candidate, ..)| candidate)
             .collect()
@@ -231,6 +417,42 @@ pub(super) fn system_ui(
     Ok(None)
 }
 
+fn matching_descriptors(
+    request: &CTFontDescriptor,
+) -> Option<CFRetained<CFArray<CTFontDescriptor>>> {
+    let requests = CFArray::from_objects(&[request]);
+    #[cfg(target_os = "macos")]
+    let descriptors = {
+        // Match strictly against local installed fonts without auto-activation on macOS.
+        // SAFETY: This is an immutable Core Text CFString constant available on macOS.
+        let local_only_key = unsafe { kCTFontCollectionDisallowAutoActivationOption };
+        let enabled = CFNumber::new_i32(1);
+        let options = CFDictionary::from_slices(&[local_only_key], &[&*enabled]);
+        // SAFETY: The array contains retained descriptors and the option is a CFNumber.
+        unsafe {
+            let collection = CTFontCollection::with_font_descriptors(
+                Some(requests.as_opaque()),
+                Some(options.as_opaque()),
+            );
+            collection.matching_font_descriptors()
+        }
+    }?;
+    #[cfg(not(target_os = "macos"))]
+    let descriptors = {
+        // iOS/iPadOS/watchOS/tvOS/visionOS CoreText does not export
+        // `kCTFontCollectionDisallowAutoActivationOption`; local-only filtering is still
+        // enforced by `descriptor_is_available` and `LOCAL_FONT_OPTIONS` on `CTFont` creation.
+        // SAFETY: The array contains retained descriptors.
+        unsafe {
+            let collection =
+                CTFontCollection::with_font_descriptors(Some(requests.as_opaque()), None);
+            collection.matching_font_descriptors()
+        }
+    }?;
+    // SAFETY: Core Text returns an immutable CFArray of retained CTFontDescriptor objects.
+    Some(unsafe { CFRetained::cast_unchecked(descriptors) })
+}
+
 fn family_descriptors(family: &str) -> Option<CFRetained<CFArray<CTFontDescriptor>>> {
     if family.is_empty() {
         return None;
@@ -242,23 +464,22 @@ fn family_descriptors(family: &str) -> Option<CFRetained<CFArray<CTFontDescripto
         CFDictionary::<CFString, CFString>::from_slices(&[family_key], &[&family_name]);
     // SAFETY: The key and its retained CFString value are valid descriptor attributes.
     let request = unsafe { CTFontDescriptor::with_attributes(attributes.as_opaque()) };
+    matching_descriptors(&request)
+}
 
-    // Match the family without letting Core Text search for missing fonts.
+fn post_script_descriptors(
+    post_script_name: &str,
+) -> Option<CFRetained<CFArray<CTFontDescriptor>>> {
+    if post_script_name.is_empty() {
+        return None;
+    }
+    let ps_name = CFString::from_str(post_script_name);
     // SAFETY: This is an immutable Core Text CFString constant.
-    let local_only_key = unsafe { kCTFontCollectionDisallowAutoActivationOption };
-    let enabled = CFNumber::new_i32(1);
-    let options = CFDictionary::from_slices(&[local_only_key], &[&*enabled]);
-    let requests = CFArray::from_objects(&[&*request]);
-    // SAFETY: The array contains retained descriptors and the option is a CFNumber.
-    let descriptors = unsafe {
-        let collection = CTFontCollection::with_font_descriptors(
-            Some(requests.as_opaque()),
-            Some(options.as_opaque()),
-        );
-        collection.matching_font_descriptors()
-    }?;
-    // SAFETY: Core Text returns an immutable CFArray of retained CTFontDescriptor objects.
-    Some(unsafe { CFRetained::cast_unchecked(descriptors) })
+    let name_key = unsafe { kCTFontNameAttribute };
+    let attributes = CFDictionary::<CFString, CFString>::from_slices(&[name_key], &[&ps_name]);
+    // SAFETY: The key and its retained CFString value are valid descriptor attributes.
+    let request = unsafe { CTFontDescriptor::with_attributes(attributes.as_opaque()) };
+    matching_descriptors(&request)
 }
 
 pub(super) fn descriptor_is_available(descriptor: &CTFontDescriptor) -> bool {
@@ -645,6 +866,7 @@ mod tests {
                         table,
                         native,
                         axes: MatchingAxes::default(),
+                        axis_tags: Vec::new(),
                     },
                 )
             });
@@ -659,6 +881,7 @@ mod tests {
                 rank_family(
                     candidates.to_vec(),
                     (Weight(weight), Stretch::Normal, Style::Normal),
+                    &[],
                     |candidate| Ok(Some(candidate)),
                 )
                 .unwrap(),
@@ -671,6 +894,7 @@ mod tests {
         rank_family(
             candidates.to_vec(),
             (Weight::BOLD, Stretch::Normal, Style::Normal),
+            &[],
             |candidate| {
                 tried.push(candidate);
                 Ok(None::<()>)
@@ -699,6 +923,7 @@ mod tests {
                     table: Some((weight, stretch, style)),
                     native: (Some(weight), stretch, style),
                     axes,
+                    axis_tags: Vec::new(),
                 };
                 rank_family(
                     vec![
@@ -706,6 +931,7 @@ mod tests {
                         ("static", attributes(fixed, MatchingAxes::default())),
                     ],
                     request,
+                    &[],
                     |face| Ok(Some(face)),
                 )
                 .unwrap()

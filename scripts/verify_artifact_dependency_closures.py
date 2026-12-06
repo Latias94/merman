@@ -109,7 +109,9 @@ FONTTIDE_CLUSTER_PACKAGES = frozenset({
     "harfrust", "read-fonts", "unicode-bidi-mirroring", "unicode-general-category", "unicode-normalization",
 })
 FONTTIDE_PLATFORM_PACKAGES = {
-    "aarch64-apple-darwin": frozenset({"objc2-core-foundation", "objc2-core-text", "write-fonts"}),
+    "aarch64-apple-darwin": frozenset({"objc2-core-foundation", "objc2-core-text"}),
+    "aarch64-apple-ios": frozenset({"objc2-core-foundation", "objc2-core-text"}),
+    "aarch64-linux-android": frozenset({"libloading"}),
     "x86_64-pc-windows-msvc": frozenset({"windows", "windows-core"}),
     "x86_64-unknown-freebsd": frozenset({"libloading"}),
     "x86_64-unknown-linux-gnu": frozenset({"libloading"}),
@@ -315,7 +317,13 @@ FONTTIDE_CLAIMS = tuple(
         claim_id=f"{profile_id}-standalone-font-boundary",
         profile_id=profile_id,
         required_packages=("fonttide", *sorted(FONTTIDE_CORE_DEPENDENCIES)),
-        forbidden_packages=("merman", "fontdb", "rustybuzz", *TREE_SITTER_FORBIDDEN_PACKAGES),
+        forbidden_packages=(
+            "merman",
+            "fontdb",
+            "rustybuzz",
+            "write-fonts",
+            *TREE_SITTER_FORBIDDEN_PACKAGES,
+        ),
         forbidden_package_prefixes=("merman-",),
     )
     for profile_id in FONTTIDE_PROFILE_SELECTORS

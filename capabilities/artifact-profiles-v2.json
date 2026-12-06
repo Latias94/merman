@@ -699,7 +699,7 @@
     },
     {
       "id": "rust-fonttide-platform-query",
-      "description": "On-demand font queries through Core Text, DirectWrite, or Fontconfig with cluster candidate checks.",
+      "description": "On-demand font queries through Core Text, DirectWrite, Fontconfig, or Android's native font service with cluster candidate checks.",
       "semantic_target": "native",
       "cargo": {
         "package": "fonttide",
@@ -715,7 +715,7 @@
         },
         "build_target": {
           "kind": "target-set",
-          "triples": ["aarch64-apple-darwin", "x86_64-pc-windows-msvc", "x86_64-unknown-freebsd", "x86_64-unknown-linux-gnu"]
+          "triples": ["aarch64-apple-darwin", "aarch64-apple-ios", "aarch64-linux-android", "x86_64-pc-windows-msvc", "x86_64-unknown-freebsd", "x86_64-unknown-linux-gnu"]
         }
       },
       "expected": {

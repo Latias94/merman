@@ -12,9 +12,19 @@ use std::{
     path::Path,
 };
 
-#[cfg(any(windows, target_os = "linux", target_os = "freebsd"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "android"
+))]
 mod probe;
-#[cfg(any(windows, target_os = "linux", target_os = "freebsd"))]
+#[cfg(any(
+    windows,
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "android"
+))]
 pub(super) use probe::axes;
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 pub(super) use probe::matches_fontconfig_coverage;
@@ -47,13 +57,13 @@ impl<'a> OpenPlatformFont<'a> {
     }
 }
 
-pub(super) struct Probe<'a, 'file> {
+pub(crate) struct Probe<'a, 'file> {
     source: &'a mut OpenPlatformFont<'file>,
     limits: &'a FontLimits,
     scan_bytes: &'a mut usize,
 }
 
-pub(super) struct Directory(Vec<u8>);
+pub(crate) struct Directory(Vec<u8>);
 
 impl Directory {
     pub(super) fn entry(&self, tag: &[u8; 4]) -> Option<(u64, usize)> {
@@ -72,7 +82,7 @@ impl Directory {
 }
 
 impl<'a, 'file> Probe<'a, 'file> {
-    pub(super) fn new(
+    pub(crate) fn new(
         source: &'a mut OpenPlatformFont<'file>,
         limits: &'a FontLimits,
         scan_bytes: &'a mut usize,

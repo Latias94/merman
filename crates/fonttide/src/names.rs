@@ -223,12 +223,47 @@ impl<'a> Records<'a> {
         }))
     }
 
+    #[cfg(all(feature = "platform-query", target_os = "android"))]
+    pub(crate) fn all_family_names(
+        &self,
+        used: &mut usize,
+        limit: usize,
+    ) -> Result<Vec<String>, Error> {
+        let mut names = Vec::new();
+        for id in [
+            name_id::TYPOGRAPHIC_FAMILY,
+            name_id::FAMILY,
+            name_id::WWS_FAMILY,
+        ] {
+            for record in self.names {
+                if be_u16(&record[6..]) != id {
+                    continue;
+                }
+                let Some(text) = self.text(record) else {
+                    continue;
+                };
+                let mut candidate_used = used.saturating_add(size_of::<String>());
+                let Some(decoded) = text.decode_bounded(&mut candidate_used, limit)? else {
+                    continue;
+                };
+                if !names
+                    .iter()
+                    .any(|existing: &String| unicase::eq(existing, &decoded))
+                {
+                    *used = candidate_used;
+                    names.push(decoded);
+                }
+            }
+        }
+        Ok(names)
+    }
+
     #[cfg(any(
         test,
         all(
             feature = "platform-query",
             not(target_family = "wasm"),
-            any(windows, target_os = "macos")
+            any(windows, target_vendor = "apple", target_os = "android")
         )
     ))]
     pub(crate) fn find_name(
@@ -261,9 +296,10 @@ impl<'a> Records<'a> {
         not(target_family = "wasm"),
         any(
             windows,
-            target_os = "macos",
+            target_vendor = "apple",
             target_os = "linux",
-            target_os = "freebsd"
+            target_os = "freebsd",
+            target_os = "android"
         )
     ))]
     pub(crate) fn has_family_name(&self, expected: &str) -> bool {
@@ -345,7 +381,7 @@ impl<'a> Text<'a> {
         all(
             feature = "platform-query",
             not(target_family = "wasm"),
-            any(windows, target_os = "macos")
+            any(windows, target_vendor = "apple", target_os = "android")
         )
     ))]
     fn is_english_us(self) -> bool {
@@ -384,25 +420,16 @@ fn mac_roman_char(byte: u8) -> char {
     not(target_family = "wasm"),
     any(
         windows,
-        target_os = "macos",
+        target_vendor = "apple",
         target_os = "linux",
-        target_os = "freebsd"
+        target_os = "freebsd",
+        target_os = "android"
     )
 ))]
 pub(crate) fn has_family_name(table: &[u8], expected: &str) -> bool {
     Records::parse(table).is_some_and(|records| records.has_family_name(expected))
 }
 
-#[cfg(all(
-    feature = "platform-query",
-    not(target_family = "wasm"),
-    any(
-        windows,
-        target_os = "macos",
-        target_os = "linux",
-        target_os = "freebsd"
-    )
-))]
 pub(crate) fn has_post_script_name(table: &[u8], expected: &str) -> bool {
     Records::parse(table).is_some_and(|records| {
         records.names.iter().any(|record| {

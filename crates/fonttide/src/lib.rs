@@ -37,7 +37,7 @@ pub use face::{
     Variation,
 };
 #[cfg(feature = "platform-query")]
-pub use platform::PlatformCatalog;
+pub use platform::{PlatformCatalog, PlatformFaceInfo};
 pub use query::{
     ClusterQuery, FamilyName, FontMatch, FontQuery, GenericFamily, MatchSource, TextDirection,
 };

@@ -138,11 +138,14 @@ mod native_file {
 
     fn platform_candidate(platform: &crate::PlatformCatalog, family: &str) -> FontCandidate {
         let mut candidate = None;
+        let preflight = std::cell::Cell::new(0);
         platform
             .select(
                 &FontQuery::new([family]),
                 ExplicitFaces::new(&[], None),
                 None,
+                &crate::FontLimits::default(),
+                &preflight,
                 &NoopCheckpoint,
                 &mut |selection, _| {
                     candidate.get_or_insert(selection.candidate);

@@ -21,7 +21,7 @@ Stable coupled workspace crates use ordinary compatible requirements such as `0.
 | `tree-sitter-language` | Compatible 0.1.9 requirement | `LanguageFn` is a public function-pointer adapter, not the generated language ABI. Its API and representation are unchanged from 0.1.8; upstream Tree-sitter uses the compatible requirement too. `Cargo.lock` fixes the audited build at 0.1.9 without forcing other grammars to accept an exact shared adapter version. |
 | `ctrlc`, `granit-parser`, `serde-saphyr`, current `svgtypes` | Ordinary compatible requirements | Remove unexplained exact equality. YAML/parser crates select granit-parser 2.1.0 and serde-saphyr 2.1.1; `merman-core/editor-facts` enables `granit-parser/comments` and individual requests select capture so source-config rewrites retain comment evidence. Upgrades require their owning semantic and artifact checks. |
 | `roughr-merman` legacy `svgtypes` | Retain 0.11 public compatibility line | Public path types used by already-published Merman consumers must remain compatible. The `0.12.7` release preserves the legacy API and default features retained by `0.12.4`–`0.12.6`. Current Merman disables legacy defaults and retains explicit randomness. |
-| `fonttide` | Compatible 0.1.0 requirement, defaults disabled in Merman | Owns bounded font acquisition, discovery and the lazy registry. Its core has no workspace, renderer or proc-macro dependencies. The system-scan and platform-query profiles verify their respective filesystem, shaping and platform dependency sets. |
+| `fonttide` | Compatible 0.2.0 requirement, defaults disabled in Merman | Owns bounded font acquisition, discovery and the lazy registry. Its core has no workspace, renderer or proc-macro dependencies. The system-scan and platform-query profiles verify their respective filesystem, shaping and platform dependency sets (including forbidding `write-fonts` so `read-fonts`/`font-types` stay single-version). |
 | `merman-usvg` / `merman-resvg` | Compatible `0.50.3` / `0.50.0` requirements | Advance the forks together from the same upstream release. Qualify the PDF adapter, outlined-SVG exporter, and native font context against the shared tree and fontdb types at each upgrade. |
 
 The native font host, rasterizer, and PDF adapter share `merman-usvg` and fontdb 0.24. The
@@ -32,9 +32,10 @@ The [PDF adapter](../vendor/krilla-svg/UPSTREAM.md) advances with this tree and 
 [Merman's Krilla fork](../vendor/krilla/UPSTREAM.md) for distinct PDF CID subset names across
 variation instances. Workspace and registry builds use the same package identities.
 
-Fonttide queries requested families and missing clusters through DirectWrite on Windows and
-dynamically loaded Fontconfig on Linux and FreeBSD. On macOS, it retains Core Text selections
-and uses `write-fonts` to assemble bounded SFNT snapshots. The exporter supplies the resource
+Fonttide queries requested families and missing clusters through DirectWrite on Windows,
+dynamically loaded Fontconfig on Linux and FreeBSD, dynamically loaded `libandroid.so` on Android
+API 29+, and Core Text on Apple platforms (assembling bounded SFNT snapshots directly in Rust
+without `write-fonts`). The exporter supplies the resource
 policy and installs resolved faces in usvg, which applies their effective coordinates to shaping
 and outlines. The `native-fonts` feature enables file loading. `system-fonts` adds the bounded
 scanner when the exporter already uses `fonttide`, and `experimental-system-font-query` enables
