@@ -1,6 +1,11 @@
+use std::borrow::Cow;
+
+use merman_model::text::is_xml_1_0_char;
 use merman_render_core::{
     Result,
     config::ConfigLookup,
+    entities::decode_mermaid_entities_for_render_text,
+    mermaid_style::{CssFontSizeContext, resolve_mermaid_font_size_px},
     paint_scene::{SceneBox, SceneColor, SceneViewport, positioned::unsupported},
     resources::OperationWorkMeter,
     root_svg::{RootViewportContext, RootViewportSpec},
@@ -12,7 +17,7 @@ pub(crate) fn check_presentation(
 ) -> Result<()> {
     if let Some(css) = config.get("themeCSS").and_then(serde_json::Value::as_str) {
         meter.charge_emit_work(css.len().div_ceil(32))?;
-        if !css.trim().is_empty() {
+        if !matches!(css.trim(), "" | "{ /* ERROR: Unbalanced CSS */ }") {
             return Err(unsupported("custom theme CSS"));
         }
     }
@@ -23,6 +28,23 @@ pub(crate) fn check_presentation(
         }
     }
     Ok(())
+}
+
+/// Resolves a CSS font-size only when it does not depend on the host SVG/document root size
+/// (where browsers assume 16px while `usvg` assumes 12px).
+pub(crate) fn resolve_host_independent_font_size_px(
+    raw: &str,
+    parent_px: Option<f64>,
+) -> Option<f64> {
+    let at_16 = resolve_mermaid_font_size_px(
+        raw,
+        CssFontSizeContext::new(parent_px.unwrap_or(16.0), 16.0),
+    )?;
+    let at_12 = resolve_mermaid_font_size_px(
+        raw,
+        CssFontSizeContext::new(parent_px.unwrap_or(12.0), 12.0),
+    )?;
+    ((at_16 - at_12).abs() <= 1e-9).then_some(at_16)
 }
 
 pub(crate) fn scene_viewport(
@@ -47,18 +69,71 @@ pub(crate) fn scene_viewport(
     })
 }
 
-pub(crate) fn check_text(text: &str, meter: &OperationWorkMeter) -> Result<()> {
+pub(crate) fn normalize_svg_text<'a>(
+    text: &'a str,
+    meter: &OperationWorkMeter,
+) -> Result<Cow<'a, str>> {
     meter.charge_emit_work(1 + text.len().div_ceil(32))?;
-    if text.starts_with(' ')
-        || text.ends_with(' ')
-        || text.contains("  ")
-        || text
-            .chars()
-            .any(|ch| matches!(ch, '\0'..='\u{1f}' | '\u{fffe}' | '\u{ffff}'))
+    let decoded = decode_mermaid_entities_for_render_text(text);
+    if decoded
+        .chars()
+        .any(|ch| matches!(ch, '\0'..='\u{1f}') || !is_xml_1_0_char(ch))
     {
         return Err(unsupported("family SVG text whitespace normalization"));
     }
-    Ok(())
+    match decoded {
+        Cow::Borrowed(borrowed) => {
+            let trimmed = borrowed.trim_matches(' ');
+            if !trimmed.contains("  ") {
+                return Ok(Cow::Borrowed(trimmed));
+            }
+            Ok(Cow::Owned(collapse_spaces(trimmed)))
+        }
+        Cow::Owned(owned) => {
+            let trimmed = owned.trim_matches(' ');
+            if !trimmed.contains("  ") {
+                if trimmed.len() == owned.len() {
+                    return Ok(Cow::Owned(owned));
+                }
+                return Ok(Cow::Owned(trimmed.to_owned()));
+            }
+            Ok(Cow::Owned(collapse_spaces(trimmed)))
+        }
+    }
+}
+
+fn collapse_spaces(trimmed: &str) -> String {
+    let mut collapsed = String::with_capacity(trimmed.len());
+    let mut prev_space = false;
+    for ch in trimmed.chars() {
+        if ch == ' ' {
+            if !prev_space {
+                collapsed.push(' ');
+                prev_space = true;
+            }
+        } else {
+            collapsed.push(ch);
+            prev_space = false;
+        }
+    }
+    collapsed
+}
+
+pub(crate) fn normalize_metadata<'a>(
+    value: Option<&'a str>,
+    meter: &OperationWorkMeter,
+) -> Result<Option<Cow<'a, str>>> {
+    let Some(value) = value.filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    meter.charge_emit_work(1 + value.len().div_ceil(32))?;
+    let decoded = decode_mermaid_entities_for_render_text(value);
+    if decoded.chars().all(is_xml_1_0_char) {
+        Ok(Some(decoded).filter(|text| !text.is_empty()))
+    } else {
+        let filtered: String = decoded.chars().filter(|&ch| is_xml_1_0_char(ch)).collect();
+        Ok((!filtered.is_empty()).then_some(Cow::Owned(filtered)))
+    }
 }
 
 pub(crate) fn contains_markup(text: &str, allow_line_breaks: bool) -> bool {

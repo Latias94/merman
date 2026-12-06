@@ -136,7 +136,7 @@ fn treemap_matches_parity_viewport_paint_order_and_clip_coordinates() {
     let layout = layout();
     let config = presentation_config(json!({
         "themeVariables": { "fontSize": "24px", "cScale0": "rgba(32, 64, 96, .8)" },
-        "treemap": { "titleFontSize": "2rem", "titleColor": "#123456" }
+        "treemap": { "titleFontSize": "32px", "titleColor": "#123456" }
     }));
     let style = prepare(&layout, &config, None, None);
     let draw = draw_list(&layout, &style, None).unwrap();
@@ -348,7 +348,32 @@ fn native_treemap_uses_prepared_palette_ink_typography_and_leaf_radius() {
 }
 
 #[test]
-fn treemap_omits_tiny_and_f32_degenerate_leaf_clips() {
+fn treemap_rejects_root_relative_title_font_size_and_hidden_invalid_value_format() {
+    let layout = layout();
+    let rem_config = presentation_config(json!({
+        "themeVariables": { "fontSize": "24px" },
+        "treemap": { "titleFontSize": "2rem" }
+    }));
+    let style = prepare(&layout, &rem_config, None, None);
+    assert!(draw_list(&layout, &style, None).is_err());
+
+    // Even when a leaf is too small for its label (or text clip is empty), invalid
+    // `valueFormat` must still fail just like Parity when `showValues` is true.
+    let mut tiny_layout = layout;
+    tiny_layout.sections.clear();
+    tiny_layout.leaves = vec![leaf("Tiny", 0.0, 40.0, 4.0, 80.0)];
+    tiny_layout.value_format = ".2s".into();
+    let style = prepare(
+        &tiny_layout,
+        &PresentationConfig::empty_object(),
+        None,
+        None,
+    );
+    assert!(draw_list(&tiny_layout, &style, None).is_err());
+}
+
+#[test]
+fn treemap_keeps_visible_leaf_rects_when_text_clip_is_degenerate() {
     let mut layout = layout();
     layout.leaves.extend([
         leaf("Exact width", 0.0, 40.0, 4.0, 80.0),
@@ -359,8 +384,25 @@ fn treemap_omits_tiny_and_f32_degenerate_leaf_clips() {
     ]);
     let style = prepare(&layout, &PresentationConfig::empty_object(), None, None);
     let draw = draw_list(&layout, &style, None).unwrap();
-    assert_eq!(draw.groups().len(), 6);
-    assert_eq!(draw.groups()[5].id.as_deref(), Some("leaf-labels-0"));
+    let ids: Vec<_> = draw
+        .groups()
+        .iter()
+        .filter_map(|group| group.id.as_deref())
+        .collect();
+    // Leaf 1 (4x80), Leaf 2 (50x4), and Leaf 4 (4.0000001x80) have visible rectangles
+    // even though their inset text clips are empty/degenerate; Leaf 3 (0x80) is zero-area
+    // and Leaf 5 (1e9) lies outside the viewport. None of leaves 1..=5 should emit text groups.
+    assert!(ids.contains(&"leaf-0"));
+    assert!(ids.contains(&"leaf-labels-0"));
+    assert!(ids.contains(&"leaf-1"));
+    assert!(ids.contains(&"leaf-2"));
+    assert!(!ids.contains(&"leaf-3"));
+    assert!(ids.contains(&"leaf-4"));
+    assert!(!ids.contains(&"leaf-5"));
+    for idx in 1..=5 {
+        let label_id = format!("leaf-labels-{idx}");
+        assert!(!ids.contains(&label_id.as_str()), "unexpected {label_id}");
+    }
     for clip in draw
         .groups()
         .iter()

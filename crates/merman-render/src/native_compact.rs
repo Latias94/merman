@@ -300,6 +300,85 @@ pub(crate) fn with_native_compact_family_scene<T>(
                 |scene| visit(scene, Default::default(), id),
             )
         }
+        #[cfg(feature = "diagram-treemap")]
+        crate::family::BuiltinFamilyArtifact::Treemap(artifact) => {
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let id = execution.diagram_id_or("treemap");
+            let computed_length = execution
+                .text_measurer_for(crate::environment::TextMeasurementPhase::ComputedLength);
+            merman_render_charts::treemap::with_treemap_compact_scene(
+                artifact.pair().layout(),
+                artifact.style(),
+                execution.text_measurer(),
+                &computed_length,
+                &execution.root_viewport(execution.family_id(), id),
+                canvas,
+                execution.work_meter(),
+                |scene| visit(scene, Default::default(), id),
+            )
+        }
+        #[cfg(feature = "diagram-gantt")]
+        crate::family::BuiltinFamilyArtifact::Gantt(artifact) => {
+            use merman_render_structured::gantt::{GanttSvgContext, with_gantt_compact_scene};
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let id = execution.diagram_id_or("merman");
+            let context = GanttSvgContext {
+                diagram_id: id,
+                viewport: execution.root_viewport(execution.family_id(), id),
+                local_time_zone: execution.local_time_zone(),
+                unix_ms: execution.unix_ms(),
+                work_meter: execution.work_meter(),
+            };
+            with_gantt_compact_scene(
+                artifact.pair().layout(),
+                artifact.pair().semantic(),
+                artifact.style(),
+                artifact.task_source_indices(),
+                &metadata.effective_config,
+                &context,
+                canvas,
+                execution.text_measurer(),
+                |scene| visit(scene, Default::default(), id),
+            )
+        }
+        #[cfg(feature = "diagram-timeline")]
+        crate::family::BuiltinFamilyArtifact::Timeline(artifact) => {
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let id = execution.diagram_id_or("merman");
+            merman_render_structured::timeline::with_timeline_compact_scene(
+                artifact.pair().layout(),
+                artifact.pair().semantic(),
+                artifact.style(),
+                &metadata.effective_config,
+                execution.text_measurer(),
+                &execution.root_viewport(execution.family_id(), id),
+                canvas,
+                execution.work_meter(),
+                |scene| visit(scene, Default::default(), id),
+            )
+        }
+        #[cfg(feature = "diagram-git-graph")]
+        crate::family::BuiltinFamilyArtifact::GitGraph(artifact) => {
+            use merman_render_graph::gitgraph::{GitGraphSvgContext, with_gitgraph_compact_scene};
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let id = execution.diagram_id_or("merman");
+            let context = GitGraphSvgContext {
+                diagram_id: id,
+                viewport: execution.root_viewport(execution.family_id(), id),
+                work_meter: execution.work_meter(),
+            };
+            with_gitgraph_compact_scene(
+                artifact.pair().layout(),
+                artifact.pair().semantic(),
+                artifact.typography_theme(),
+                &metadata.effective_config,
+                metadata.title.as_deref(),
+                execution.text_measurer(),
+                &context,
+                canvas,
+                |scene| visit(scene, Default::default(), id),
+            )
+        }
         _ => Err(crate::family::compact_family_unavailable()),
     };
     execution.finish_diagram_id_projection()?;
@@ -316,7 +395,11 @@ pub(crate) fn with_native_compact_family_scene<T>(
         feature = "diagram-pie",
         feature = "diagram-radar",
         feature = "diagram-railroad",
-        feature = "diagram-tree-view"
+        feature = "diagram-tree-view",
+        feature = "diagram-treemap",
+        feature = "diagram-gantt",
+        feature = "diagram-timeline",
+        feature = "diagram-git-graph"
     )
 ))]
 fn compact_structured_canvas(

@@ -391,8 +391,17 @@ fn native_themes_keep_source_occurrence_paint_and_grid_setting() {
 }
 
 #[test]
-fn section_rem_uses_the_host_root_and_em_uses_the_diagram_font_size() {
-    for (raw, expected) in [("1.25rem", 20.0), ("1.25em", 30.0), ("125%", 30.0)] {
+fn section_em_uses_diagram_font_size_and_rem_falls_back() {
+    let rem_schedule = Schedule::new(
+        config(json!({
+            "themeVariables": {"fontSize": "24px"},
+            "gantt": {"sectionFontSize": "1.25rem"}
+        })),
+        None,
+    );
+    assert!(rem_schedule.visit::<()>(&meter(), |_| Ok(())).is_err());
+
+    for (raw, expected) in [("1.25em", 30.0), ("125%", 30.0)] {
         let schedule = Schedule::new(
             config(json!({
                 "themeVariables": {"fontSize": "24px"},
@@ -555,14 +564,18 @@ fn interactions_custom_css_and_unsupported_looks_fall_back() {
     rejects(&schedule);
     let class = &mut schedule.layout.tasks[0].bar.class;
     class.truncate(class.len() - " clickable".len());
-    for label in [
-        "<a href='/build'>Build</a>",
-        "Build  core",
-        "Build\tCore",
-        "Build ",
-    ] {
+    for label in ["<a href='/build'>Build</a>", "Build\tCore"] {
         schedule.layout.tasks[0].label.text = label.into();
         rejects(&schedule);
+    }
+    for (raw, expected) in [("Build ", "Build"), ("Build  core", "Build core")] {
+        schedule.layout.tasks[0].label.text = raw.into();
+        let svg = schedule
+            .visit(&meter(), |scene| {
+                write_svg(scene, SvgId::new("gantt").unwrap(), &meter())
+            })
+            .expect("SVG default ASCII space normalization should succeed");
+        assert!(svg.contains(expected), "missing normalized `{expected}`");
     }
 }
 

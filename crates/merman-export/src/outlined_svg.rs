@@ -127,7 +127,11 @@ impl PreparedOutlinedSvg {
             for (tag, text) in [("title", self.title), ("desc", self.desc)] {
                 export_checkpoint(control)?;
                 if let Some(text) = text {
-                    let escaped = quick_xml::escape::escape(&text);
+                    let sanitized: String = text
+                        .chars()
+                        .filter(|&ch| merman_model::text::is_xml_1_0_char(ch))
+                        .collect();
+                    let escaped = quick_xml::escape::escape(&sanitized);
                     let additional = tag.len() * 2 + 5 + escaped.len();
                     check_encoded_output_len(
                         (root_children.len() as u64).saturating_add(additional as u64),

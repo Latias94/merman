@@ -32,6 +32,8 @@ struct TreemapSourceTextStyle {
     visual: node_visual::TreemapNodeVisual,
     font_family: TreemapSourceTextOverride<Box<str>>,
     font_size_px: TreemapSourceTextOverride<f64>,
+    #[cfg(feature = "native-compact")]
+    font_size_depends_on_root: bool,
     inline_font_size: TreemapInlineFontSize,
     font_weight: TreemapSourceTextOverride<Box<str>>,
     font_style: TreemapSourceTextOverride<Box<str>>,
@@ -110,11 +112,6 @@ impl TreemapResolvedTextStyle {
         &self.style
     }
 
-    #[cfg(feature = "native-compact")]
-    pub(super) fn into_style(self) -> TextStyle {
-        self.style
-    }
-
     pub(crate) fn with_font_size_px(&self, font_size_px: f64) -> Self {
         let mut resolved = self.clone();
         resolved.style.font_size = font_size_px;
@@ -175,9 +172,11 @@ impl TreemapStyle {
                     if declaration.font_size_is_literal_zero() {
                         return Some(0.0);
                     }
-                    declaration.resolve_font_size_px(mermaid_style::CssFontSizeContext::new(
+                    if declaration.analysis().depends_on_root_font_size() {
+                        return None;
+                    }
+                    declaration.resolve_font_size_px(mermaid_style::CssFontSizeContext::uniform(
                         root_font_size_px,
-                        16.0,
                     ))
                 });
         }
@@ -255,6 +254,49 @@ impl TreemapStyle {
 
     fn font_family_css(&self) -> &str {
         self.css.common.font_family()
+    }
+
+    #[cfg(feature = "native-compact")]
+    pub(super) fn root_font_family_css(&self) -> &str {
+        self.font_family_css()
+    }
+
+    #[cfg(feature = "native-compact")]
+    pub(super) fn section_font_family_css(&self, index: usize) -> &str {
+        match self
+            .section_source_styles
+            .get(index)
+            .map(|source| &source.font_family)
+        {
+            Some(TreemapSourceTextOverride::Value(font_family)) => font_family.as_ref(),
+            _ => self.font_family_css(),
+        }
+    }
+
+    #[cfg(feature = "native-compact")]
+    pub(super) fn leaf_font_family_css(&self, index: usize) -> &str {
+        match self
+            .leaf_source_styles
+            .get(index)
+            .map(|source| &source.font_family)
+        {
+            Some(TreemapSourceTextOverride::Value(font_family)) => font_family.as_ref(),
+            _ => self.font_family_css(),
+        }
+    }
+
+    #[cfg(feature = "native-compact")]
+    pub(super) fn section_font_size_depends_on_root(&self, index: usize) -> bool {
+        self.section_source_styles
+            .get(index)
+            .is_some_and(|source| source.font_size_depends_on_root)
+    }
+
+    #[cfg(feature = "native-compact")]
+    pub(super) fn leaf_font_size_depends_on_root(&self, index: usize) -> bool {
+        self.leaf_source_styles
+            .get(index)
+            .is_some_and(|source| source.font_size_depends_on_root)
     }
 
     pub(crate) fn css_binding(&self) -> &TreemapCssBinding {
@@ -382,7 +424,8 @@ fn resolve_treemap_source_text_style(
     work_meter: &OperationWorkMeter,
 ) -> Result<TreemapSourceTextStyle> {
     let mut style = TreemapSourceTextStyle::default();
-    let font_size_context = mermaid_style::CssFontSizeContext::new(root_font_size_px, 16.0);
+    let font_size_context =
+        mermaid_style::CssFontSizeContext::new(root_font_size_px, root_font_size_px);
 
     for declaration_list in declaration_lists {
         work_meter.charge(1usize.saturating_add(declaration_list.len().div_ceil(64)))?;
@@ -441,8 +484,17 @@ fn resolve_treemap_source_text_style(
                             // Mermaid already folded this exact property to its final value.
                             // Invalid CSS leaves the generated inline size in effect.
                             style.font_size_px = TreemapSourceTextOverride::Generated;
+                            #[cfg(feature = "native-compact")]
+                            {
+                                style.font_size_depends_on_root = false;
+                            }
                             style.inline_font_size = TreemapInlineFontSize::Generated;
                             return Ok(true);
+                        }
+                        #[cfg(feature = "native-compact")]
+                        {
+                            style.font_size_depends_on_root =
+                                declaration.analysis().depends_on_root_font_size();
                         }
                         style.font_size_px = if declaration.important() {
                             TreemapSourceTextOverride::Unverified

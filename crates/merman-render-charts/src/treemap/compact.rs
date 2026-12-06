@@ -3,6 +3,7 @@ use std::borrow::Cow;
 use merman_model::{OperationPhase, text::is_xml_1_0_char};
 use merman_render_core::{
     Result,
+    entities::decode_mermaid_entities_for_render_text,
     mermaid_style::{
         ParsedStyleDeclaration, parse_css_absolute_length_px, parse_style_declaration,
         visit_style_declaration_boundaries_with_checkpoints,
@@ -10,7 +11,7 @@ use merman_render_core::{
     paint_scene::{positioned::*, *},
     resources::OperationWorkMeter,
     root_svg::{DiagramBounds, RootViewportContext, RootViewportSpec},
-    text::{TextMeasurer, TextStyle},
+    text::{FontStyle, TextMeasurer, TextStyle, resolve_css_font_weight},
 };
 
 use super::{
@@ -61,18 +62,18 @@ pub fn with_treemap_compact_scene<T>(
         if title.trim().is_empty() {
             (None, None)
         } else {
-            check_text(title, work_meter)?;
+            let decoded_title = decode_and_check_text(title, work_meter)?;
             if !style.title_font_size_px.is_some_and(svg_number) {
                 return Err(unsupported("Treemap title font size"));
             }
             let font = style.title_text_style();
             let title_bbox = bbox.title_bbox(title, &font)?;
             let label = CompactLabel {
-                text: Cow::Borrowed(title),
+                text: decoded_title,
                 at: Point::new(layout.width / 2.0, layout.title_height / 2.0),
                 anchor: SceneTextAnchor::Middle,
                 baseline: LabelBaseline::Middle,
-                font,
+                font: CompactLabelFont::from_style(style.root_font_family_css(), &font)?,
                 fill: &style.css_binding().title_color,
             };
             (Some(label), Some(title_bbox))
@@ -142,6 +143,9 @@ pub fn with_treemap_compact_scene<T>(
             0.4,
             work_meter,
         )?;
+        if style.section_font_size_depends_on_root(index) {
+            return Err(unsupported("Treemap root-relative font size"));
+        }
         let header = TreemapSectionHeader::new(width, height, style);
         let clip = cell.visible_clip(
             rect(
@@ -153,30 +157,38 @@ pub fn with_treemap_compact_scene<T>(
             view,
         );
         let center_y = header.height / 2.0;
-        check_text(&section.name, work_meter)?;
+        let _ = decode_and_check_text(&section.name, work_meter)?;
         if layout.show_values && section.value != 0.0 {
             work_meter.charge_emit_work(1 + layout.value_format.len().div_ceil(32))?;
         }
         let text = header.text(index, section, layout, style, measure)?;
+        let section_family = style.section_font_family_css(index);
         let label = text
             .label
             .filter(|_| clip.is_some())
-            .map(|label| CompactLabel {
-                text: Cow::Owned(label),
-                at: Point::new(SECTION_LABEL_INSET_X, center_y),
-                anchor: SceneTextAnchor::Start,
-                baseline: LabelBaseline::Middle,
-                font: text.label_style.into_style(),
-                fill: &visual.label_fill,
-            });
-        let value = (!text.hide_value && !text.value.is_empty()).then(|| CompactLabel {
-            text: Cow::Owned(text.value),
-            at: Point::new(width - TREEMAP_SECTION_INNER_PADDING_PX, center_y),
-            anchor: SceneTextAnchor::End,
-            baseline: LabelBaseline::Middle,
-            font: text.value_style.into_style(),
-            fill: &visual.value_fill,
-        });
+            .map(|label| -> Result<CompactLabel<'_>> {
+                Ok(CompactLabel {
+                    text: Cow::Owned(decode_and_check_text(&label, work_meter)?.into_owned()),
+                    at: Point::new(SECTION_LABEL_INSET_X, center_y),
+                    anchor: SceneTextAnchor::Start,
+                    baseline: LabelBaseline::Middle,
+                    font: CompactLabelFont::from_style(section_family, text.label_style.style())?,
+                    fill: &visual.label_fill,
+                })
+            })
+            .transpose()?;
+        let value = (!text.hide_value && !text.value.is_empty())
+            .then(|| -> Result<CompactLabel<'_>> {
+                Ok(CompactLabel {
+                    text: Cow::Owned(decode_and_check_text(&text.value, work_meter)?.into_owned()),
+                    at: Point::new(width - TREEMAP_SECTION_INNER_PADDING_PX, center_y),
+                    anchor: SceneTextAnchor::End,
+                    baseline: LabelBaseline::Middle,
+                    font: CompactLabelFont::from_style(section_family, text.value_style.style())?,
+                    fill: &visual.value_fill,
+                })
+            })
+            .transpose()?;
         sections.push((
             index,
             CompactCell {
@@ -199,12 +211,13 @@ pub fn with_treemap_compact_scene<T>(
             leaf.css_compiled_styles.as_deref(),
             work_meter,
         )?;
+        if style.leaf_font_size_depends_on_root(index) {
+            return Err(unsupported("Treemap root-relative font size"));
+        }
         let cell = CellGeometry::new(leaf.x0, leaf.y0, leaf.x1, leaf.y1, layout.title_height)?;
         let (width, height) = (cell.bounds.width(), cell.bounds.height());
         let (clip_width, clip_height) = leaf_clip_size(width, height);
-        let Some(clip) = cell.visible_clip(rect(0.0, 0.0, clip_width, clip_height)?, view) else {
-            continue;
-        };
+        let clip = cell.visible_clip(rect(0.0, 0.0, clip_width, clip_height)?, view);
         let visual = style
             .leaf_visual(index)
             .ok_or_else(|| unsupported("unpaired Treemap leaf visual"))?;
@@ -231,12 +244,22 @@ pub fn with_treemap_compact_scene<T>(
             1.0,
             work_meter,
         )?;
-        check_text(&leaf.name, work_meter)?;
+        let decoded_leaf_name = decode_and_check_text(&leaf.name, work_meter)?;
         let fitted_label =
             typography.fit_label(index, &leaf.name, (width, height), style, measure)?;
-        let value = if layout.show_values && leaf.value != 0.0 && !fitted_label.hidden {
+        // Always format non-zero leaf values when `showValues` is enabled so invalid
+        // `valueFormat` errors match Parity even when the text is hidden or clipped out.
+        let formatted_value = if layout.show_values && leaf.value != 0.0 {
             work_meter.charge_emit_work(1 + layout.value_format.len().div_ceil(32))?;
-            let value = format_treemap_value(leaf.value, &layout.value_format)?;
+            Some(format_treemap_value(leaf.value, &layout.value_format)?)
+        } else {
+            None
+        };
+        let leaf_family = style.leaf_font_family_css(index);
+        let value = if clip.is_some()
+            && !fitted_label.hidden
+            && let Some(value) = formatted_value
+        {
             let (fitted, value_y) = typography.fit_value(
                 index,
                 &value,
@@ -245,40 +268,48 @@ pub fn with_treemap_compact_scene<T>(
                 &fitted_label,
                 measure,
             )?;
-            (!fitted.hidden).then(|| CompactLabel {
-                text: Cow::Owned(value),
-                at: Point::new(width / 2.0, value_y.unwrap_or(0.0)),
-                anchor: SceneTextAnchor::Middle,
-                baseline: LabelBaseline::Hanging,
-                font: fitted.style.into_style(),
-                fill: if fitted.font_size_mutated {
-                    &visual.fitted_value_fill
-                } else {
-                    &visual.value_fill
-                },
-            })
+            (!fitted.hidden)
+                .then(|| -> Result<CompactLabel<'_>> {
+                    Ok(CompactLabel {
+                        text: Cow::Owned(decode_and_check_text(&value, work_meter)?.into_owned()),
+                        at: Point::new(width / 2.0, value_y.unwrap_or(0.0)),
+                        anchor: SceneTextAnchor::Middle,
+                        baseline: LabelBaseline::Hanging,
+                        font: CompactLabelFont::from_style(leaf_family, fitted.style.style())?,
+                        fill: if fitted.font_size_mutated {
+                            &visual.fitted_value_fill
+                        } else {
+                            &visual.value_fill
+                        },
+                    })
+                })
+                .transpose()?
         } else {
             None
         };
-        let label = (!fitted_label.hidden && !leaf.name.is_empty()).then(|| CompactLabel {
-            text: Cow::Borrowed(&leaf.name),
-            at: Point::new(width / 2.0, height / 2.0),
-            anchor: SceneTextAnchor::Middle,
-            baseline: LabelBaseline::Middle,
-            font: fitted_label.style.into_style(),
-            fill: if fitted_label.font_size_mutated {
-                &visual.fitted_label_fill
-            } else {
-                &visual.label_fill
-            },
-        });
+        let label = (clip.is_some() && !fitted_label.hidden && !decoded_leaf_name.is_empty())
+            .then(|| -> Result<CompactLabel<'_>> {
+                Ok(CompactLabel {
+                    text: decoded_leaf_name,
+                    at: Point::new(width / 2.0, height / 2.0),
+                    anchor: SceneTextAnchor::Middle,
+                    baseline: LabelBaseline::Middle,
+                    font: CompactLabelFont::from_style(leaf_family, fitted_label.style.style())?,
+                    fill: if fitted_label.font_size_mutated {
+                        &visual.fitted_label_fill
+                    } else {
+                        &visual.label_fill
+                    },
+                })
+            })
+            .transpose()?;
         leaves.push((
             index,
             CompactCell {
                 cell,
                 paint,
                 radius: radius.min(width.min(height) / 2.0),
-                clip: Some(clip),
+                clip,
                 label,
                 value,
             },
@@ -313,7 +344,12 @@ pub fn with_treemap_compact_scene<T>(
     }
     for (index, leaf) in &leaves {
         work_meter.charge_emit_work(1)?;
-        groups.push(leaf.body(format!("leaf-{index}"), SceneRole::Node));
+        if non_zero_clip(leaf.cell.bounds).is_some()
+            && non_zero_clip((leaf.cell.bounds + leaf.cell.origin.to_vec2()).intersect(view))
+                .is_some()
+        {
+            groups.push(leaf.body(format!("leaf-{index}"), SceneRole::Node));
+        }
         if leaf.label.is_some() || leaf.value.is_some() {
             let mut group =
                 PositionedGroup::new(format!("leaf-labels-{index}"), SceneRole::Annotation)
@@ -325,12 +361,14 @@ pub fn with_treemap_compact_scene<T>(
         }
     }
 
+    let acc_title = metadata(layout.acc_title.as_deref(), work_meter)?;
+    let acc_descr = metadata(layout.acc_descr.as_deref(), work_meter)?;
     with_scene(
         &groups,
         viewport,
         SceneMetadata {
-            title: metadata(layout.acc_title.as_deref(), work_meter)?,
-            description: metadata(layout.acc_descr.as_deref(), work_meter)?,
+            title: acc_title.as_deref(),
+            description: acc_descr.as_deref(),
         },
         work_meter,
         visit,
@@ -402,12 +440,46 @@ impl CompactCell<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
+struct CompactLabelFont<'a> {
+    family: &'a str,
+    size: f64,
+    weight: Option<u16>,
+    style: FontStyle,
+}
+
+impl<'a> CompactLabelFont<'a> {
+    fn from_style(family: &'a str, style: &TextStyle) -> Result<Self> {
+        let weight = style
+            .font_weight
+            .as_deref()
+            .map(|raw| {
+                resolve_css_font_weight(raw, 400)
+                    .ok_or_else(|| unsupported("unresolved Treemap font weight"))
+            })
+            .transpose()?;
+        let font_style = match style.font_style.as_deref().map(str::trim) {
+            None | Some("") => FontStyle::Normal,
+            Some(value) if value.eq_ignore_ascii_case("normal") => FontStyle::Normal,
+            Some(value) if value.eq_ignore_ascii_case("italic") => FontStyle::Italic,
+            Some(value) if value.eq_ignore_ascii_case("oblique") => FontStyle::Oblique,
+            Some(_) => return Err(unsupported("unresolved Treemap font style")),
+        };
+        Ok(Self {
+            family,
+            size: style.font_size,
+            weight,
+            style: font_style,
+        })
+    }
+}
+
 struct CompactLabel<'a> {
     text: Cow<'a, str>,
     at: Point,
     anchor: SceneTextAnchor,
     baseline: LabelBaseline,
-    font: TextStyle,
+    font: CompactLabelFont<'a>,
     fill: &'a str,
 }
 
@@ -418,13 +490,19 @@ impl CompactLabel<'_> {
         measure: TreemapTextMeasure<'_>,
     ) -> Result<()> {
         check_text(&self.text, measure.work_meter)?;
-        if ![self.at.x, self.at.y, self.font.font_size]
+        if ![self.at.x, self.at.y, self.font.size]
             .into_iter()
             .all(svg_number)
         {
             return Err(unsupported("Treemap text geometry"));
         }
-        let style = StyledLabelStyle::from_text_style(&self.font, checked_color(ink(self.fill)?)?)?;
+        let style = LabelStyle {
+            family: self.font.family,
+            size: self.font.size,
+            weight: self.font.weight,
+            fill: checked_color(ink(self.fill)?)?,
+        }
+        .with_font_style(self.font.style);
         if let Some(label) = label_styled(
             &self.text,
             self.at,
@@ -437,6 +515,13 @@ impl CompactLabel<'_> {
         }
         Ok(())
     }
+}
+
+fn decode_and_check_text<'a>(text: &'a str, work: &OperationWorkMeter) -> Result<Cow<'a, str>> {
+    work.charge_emit_work(1 + text.len().div_ceil(32))?;
+    let decoded = decode_mermaid_entities_for_render_text(text);
+    check_text(decoded.as_ref(), work)?;
+    Ok(decoded)
 }
 
 fn check_text(text: &str, work: &OperationWorkMeter) -> Result<()> {
@@ -453,15 +538,18 @@ fn check_text(text: &str, work: &OperationWorkMeter) -> Result<()> {
     Ok(())
 }
 
-fn metadata<'a>(value: Option<&'a str>, work: &OperationWorkMeter) -> Result<Option<&'a str>> {
-    let value = value.filter(|value| !value.is_empty());
-    if let Some(value) = value {
-        work.charge_emit_work(1 + value.len().div_ceil(32))?;
-        if !value.chars().all(is_xml_1_0_char) {
-            return Err(unsupported("Treemap accessible metadata"));
-        }
+fn metadata<'a>(value: Option<&'a str>, work: &OperationWorkMeter) -> Result<Option<Cow<'a, str>>> {
+    let Some(value) = value.filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    work.charge_emit_work(1 + value.len().div_ceil(32))?;
+    let decoded = decode_mermaid_entities_for_render_text(value);
+    if decoded.chars().all(is_xml_1_0_char) {
+        Ok(Some(decoded).filter(|text| !text.is_empty()))
+    } else {
+        let filtered: String = decoded.chars().filter(|&ch| is_xml_1_0_char(ch)).collect();
+        Ok((!filtered.is_empty()).then_some(Cow::Owned(filtered)))
     }
-    Ok(value)
 }
 
 fn svg_number(value: f64) -> bool {

@@ -74,18 +74,11 @@ impl GitGraphRoleFontSize {
         let used_px = resolved.filter(|size| {
             *size != 0.0 || css_font_size_is_zero(&raw) || (!fixed && base_font_size_px == 0.0)
         });
+        // Compact text must agree with the measured size used for label backplates,
+        // rotation offsets, and viewport bounds; reject multi-declaration CSS strings
+        // (`parsed.is_none()`) and positive `rem` sizes (where `used_px` is `None`).
         #[cfg(feature = "native-compact")]
-        let compact_px = parsed.as_ref().and_then(|declaration| {
-            // Admit a single size declaration. The existing source cascade also handles invalid
-            // sizes that inherit. Compact text resolves positive rem against the document root.
-            if declaration.analysis().depends_on_root_font_size() {
-                let context =
-                    mermaid_style::CssFontSizeContext::new(base_font_size_px, DEFAULT_FONT_SIZE_PX);
-                declaration.resolve_font_size_px(context)
-            } else {
-                used_px
-            }
-        });
+        let compact_px = parsed.as_ref().and(used_px);
         Self {
             css: raw.into_boxed_str(),
             measured_px: resolved.unwrap_or(DEFAULT_LABEL_FONT_SIZE_PX),

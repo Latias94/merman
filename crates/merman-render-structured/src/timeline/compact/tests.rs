@@ -427,13 +427,24 @@ fn native_cards_event_accents_markers_and_typography_match_svg() {
 }
 
 #[test]
-fn relative_font_size_positions_wrapped_lines_and_title() {
+fn explicit_font_size_positions_wrapped_lines_and_host_relative_root_falls_back() {
+    for raw in ["1.25rem", "125%"] {
+        let host_relative = Timeline::new(
+            model(),
+            presentation_config(json!({
+                "fontSize": 24, "themeVariables": {"fontSize": raw}
+            })),
+            None,
+        );
+        assert!(host_relative.visit::<()>(&meter(), |_| Ok(())).is_err());
+    }
+
     let mut model = model();
     model.tasks[1].task = "ABCDEFGHIJKLMNOPQRSTUVWX abcdefghijklmnopqrstuvwx".into();
     let timeline = Timeline::new(
         model,
         presentation_config(json!({
-            "fontSize": 24, "themeVariables": {"fontSize": "1.25rem"}
+            "fontSize": 24, "themeVariables": {"fontSize": "20px"}
         })),
         None,
     );
@@ -521,7 +532,6 @@ fn unsupported_direction_themes_and_html_fall_back() {
         ("fa:fa-user", "timeline label icons"),
         ("<strong>Ship</strong>", "timeline HTML label"),
         ("<foreignObject>Ship</foreignObject>", "timeline HTML label"),
-        ("Ship today", "family SVG text whitespace normalization"),
     ] {
         let mut model = model();
         model.tasks[1].events[0] = label.into();
@@ -530,6 +540,20 @@ fn unsupported_direction_themes_and_html_fall_back() {
             reason,
         );
     }
+    let mut control_title = model();
+    control_title.title = Some("Release\ttimeline".into());
+    rejects(
+        &Timeline::new(control_title, PresentationConfig::default(), None),
+        "family SVG text whitespace normalization",
+    );
+    // Multi-word labels collapsed by SVG whitespace rules must succeed and match Parity.
+    let mut spaced = model();
+    spaced.tasks[1].events[0] = "Ship today".into();
+    let timeline = Timeline::new(spaced, PresentationConfig::default(), None);
+    let compact = timeline
+        .visit(&meter(), |scene| write_svg(scene, Timeline::id(), &meter()))
+        .expect("multi-word timeline label should succeed");
+    assert!(compact.contains("Ship today"));
 }
 
 #[test]

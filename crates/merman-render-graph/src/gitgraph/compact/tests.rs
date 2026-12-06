@@ -643,10 +643,9 @@ fn classic_and_native_commit_and_label_paints_use_their_theme_roles() {
 }
 
 #[test]
-fn compact_uses_root_sixteen_for_rem_and_parent_size_for_em() {
+fn compact_uses_parent_size_for_em_and_rejects_positive_rem() {
     for (commit, tag, commit_size, tag_size) in [
-        ("1.25REM", "1.5em", 20.0, 36.0),
-        ("150%", "1.25rem", 36.0, 20.0),
+        ("150%", "1.5em", 36.0, 36.0),
         ("1e-999fr", "-1px", 24.0, 24.0),
     ] {
         let fixture = Fixture::new(
@@ -671,6 +670,16 @@ fn compact_uses_root_sixteen_for_rem_and_parent_size_for_em() {
                 size
             );
         }
+    }
+    for (commit, tag) in [("1.25REM", "1.5em"), ("150%", "1.25rem")] {
+        let fixture = Fixture::new(
+            history("LR"),
+            json!({"themeVariables": {
+                "fontSize": "24px", "commitLabelFontSize": commit, "tagLabelFontSize": tag
+            }}),
+            None,
+        );
+        assert_unsupported(&fixture, "font size");
     }
 }
 

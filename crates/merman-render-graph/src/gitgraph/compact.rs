@@ -87,12 +87,12 @@ pub fn with_gitgraph_compact_scene<T>(
         work.charge_emit_work(1 + text.len().div_ceil(32))?;
     }
     let title = resolve_gitgraph_title(model, diagram_title);
-    let decoded = decode_labels(layout, title, metadata, work)?;
+    let decoded = decode_labels(layout, title, work)?;
+    let acc_title = sanitize_metadata(metadata.title, work)?;
+    let acc_descr = sanitize_metadata(metadata.description, work)?;
     let metadata = SceneMetadata {
-        title: metadata.title.map(|text| decoded_text(&decoded, text)),
-        description: metadata
-            .description
-            .map(|text| decoded_text(&decoded, text)),
+        title: acc_title.as_deref(),
+        description: acc_descr.as_deref(),
     };
 
     let body_stack = font_stack(typography.css_binding().common.font_family(), work)?;
@@ -179,7 +179,7 @@ impl<'a> CompactGitGraph<'a> {
             GitGraphPaint::Begin(_) | GitGraphPaint::End => Ok(()),
             GitGraphPaint::Branch(branch) => self.branch(branch),
             GitGraphPaint::Arrow { slot, path } => self.arrow(slot, path),
-            GitGraphPaint::Glyph { slot, glyph, .. } => self.glyph(slot, glyph),
+            GitGraphPaint::Glyph { slot, glyph, id } => self.glyph(slot, glyph, id),
             GitGraphPaint::CommitLabel(label) => self.commit_label(label),
             GitGraphPaint::Tag(tag) => self.tag(tag),
         }
@@ -298,7 +298,13 @@ impl<'a> CompactGitGraph<'a> {
         Ok(())
     }
 
-    fn glyph(&mut self, slot: usize, glyph: CommitGlyph) -> Result<()> {
+    fn glyph(&mut self, slot: usize, glyph: CommitGlyph, id: &str) -> Result<()> {
+        if self.typography.native().is_none() && commit_id_collides_with_builtin_css(id, self.work)?
+        {
+            return Err(unsupported(
+                "GitGraph commit id collides with built-in CSS class",
+            ));
+        }
         let mut group = PositionedGroup::new("commit", SceneRole::Node);
         match glyph {
             CommitGlyph::Normal(outer) => {
@@ -718,12 +724,62 @@ fn push_text<'a>(
     Ok(())
 }
 
+fn commit_id_collides_with_builtin_css(id: &str, work: &OperationWorkMeter) -> Result<bool> {
+    work.charge_emit_work(1 + id.len().div_ceil(32))?;
+    Ok(id.split_ascii_whitespace().any(|token| {
+        if matches!(
+            token,
+            "commit"
+                | "commit-bullets"
+                | "commit-id"
+                | "commit-msg"
+                | "branch-label"
+                | "commit-merge"
+                | "commit-reverse"
+                | "commit-highlight-outer"
+                | "commit-highlight-inner"
+                | "tag-label"
+                | "tag-label-bkg"
+                | "commit-label"
+                | "commit-label-bkg"
+                | "arrow"
+        ) {
+            return true;
+        }
+        for prefix in [
+            "commit",
+            "commit-highlight",
+            "branch-label",
+            "label",
+            "arrow",
+        ] {
+            if let Some(rest) = token.strip_prefix(prefix)
+                && !rest.is_empty()
+                && rest.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                return true;
+            }
+        }
+        false
+    }))
+}
+
+fn sanitize_metadata(value: Option<&str>, work: &OperationWorkMeter) -> Result<Option<String>> {
+    let Some(value) = value.filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    work.charge_emit_work(1 + value.len().div_ceil(32))?;
+    let decoded = decode_mermaid_entities_for_render_text(value);
+    work.charge_emit_work(decoded.len().div_ceil(32))?;
+    let filtered: String = decoded.chars().filter(|&ch| is_xml_1_0_char(ch)).collect();
+    Ok((!filtered.is_empty()).then_some(filtered))
+}
+
 // Parity's escape_xml decodes Mermaid entities before writing XML. Keep only changed strings
 // alive for the borrowed scene, while measuring the same source labels as the SVG writer.
 fn decode_labels<'a>(
     layout: &'a GitGraphDiagramLayout,
     title: Option<&'a str>,
-    metadata: SceneMetadata<'a>,
     work: &OperationWorkMeter,
 ) -> Result<HashMap<&'a str, String>> {
     let mut decoded = HashMap::new();
@@ -736,10 +792,7 @@ fn decode_labels<'a>(
         }
         Ok(())
     };
-    for text in [title, metadata.title, metadata.description]
-        .into_iter()
-        .flatten()
-    {
+    if let Some(text) = title {
         retain(text)?;
     }
     if layout.show_branches {

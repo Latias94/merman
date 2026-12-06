@@ -31,29 +31,35 @@ pub(super) fn stroke(
         let declaration =
             parse_style_declaration(raw.strip_suffix(',').unwrap_or(raw)).ok_or_else(invalid)?;
         let value = declaration.value();
-        let mut wins = |property| {
+        let mut wins = |property| -> Result<bool> {
+            // `merman-usvg` currently preserves the first `!important` declaration on a property
+            // rather than overriding with later `!important` declarations; fall back to Parity when
+            // duplicate `!important` declarations appear on the same property.
+            if important & property != 0 && declaration.important() {
+                return Err(invalid());
+            }
             let wins = important & property == 0 || declaration.important();
             if declaration.important() {
                 important |= property;
             }
-            wins
+            Ok(wins)
         };
         match declaration.property() {
             "stroke" => {
                 let parsed = fill(value)?;
-                if wins(1 << 0) {
+                if wins(1 << 0)? {
                     color = parsed;
                 }
             }
             "stroke-width" => {
                 let parsed = declaration.svg_number_or_px().ok_or_else(invalid)?;
-                if wins(1 << 1) {
+                if wins(1 << 1)? {
                     width = parsed;
                 }
             }
             "stroke-dasharray" => {
                 let parsed = dash_array(value)?;
-                if wins(1 << 2) {
+                if wins(1 << 2)? {
                     dash = parsed;
                 }
             }
@@ -65,7 +71,7 @@ pub(super) fn stroke(
                     Some("square") => SceneLineCap::Square,
                     _ => return Err(invalid()),
                 };
-                if wins(1 << 3) {
+                if wins(1 << 3)? {
                     line_cap = parsed;
                 }
             }
@@ -76,7 +82,7 @@ pub(super) fn stroke(
                     Some("bevel") => SceneLineJoin::Bevel,
                     _ => return Err(invalid()),
                 };
-                if wins(1 << 4) {
+                if wins(1 << 4)? {
                     line_join = parsed;
                 }
             }
@@ -91,10 +97,10 @@ pub(super) fn stroke(
                     .filter(|number| (0.0..=1.0).contains(number))
                     .ok_or_else(invalid)?;
                 if declaration.property() == "opacity" {
-                    if wins(1 << 5) {
+                    if wins(1 << 5)? {
                         opacity = parsed;
                     }
-                } else if wins(1 << 6) {
+                } else if wins(1 << 6)? {
                     stroke_opacity = parsed;
                 }
             }

@@ -1,3 +1,5 @@
+use std::{borrow::Cow, collections::HashMap};
+
 use merman_model::{
     OperationPhase,
     families::timeline::{TimelineDiagramModel, TimelineDirection},
@@ -6,7 +8,7 @@ use merman_model::{
 use merman_render_core::{
     Result,
     config::{evaluate_mermaid_html_labels, value_at},
-    mermaid_style::{CssFontSizeContext, parse_svg_number_or_px, resolve_mermaid_font_size_px},
+    mermaid_style::parse_svg_number_or_px,
     number_format::canonicalize_number as svg_number,
     paint_scene::{positioned::*, *},
     resources::OperationWorkMeter,
@@ -14,7 +16,10 @@ use merman_render_core::{
     text::TextMeasurer,
 };
 
-use crate::compact::{check_presentation, check_text, contains_markup, scene_viewport};
+use crate::compact::{
+    check_presentation, contains_markup, normalize_metadata, normalize_svg_text,
+    resolve_host_independent_font_size_px, scene_viewport,
+};
 
 use super::{
     MERMAID_EVENT_RADIUS_PX, TimelineDiagramLayout, TimelineLineLayout, TimelineNodeLayout,
@@ -66,14 +71,8 @@ pub fn with_timeline_compact_scene<T>(
 
     let viewport = scene_viewport(context, root_viewport_spec(layout), canvas)?;
     let common = style.common_css();
-    // Timeline's top-level fontSize controls layout offsets. The emitted SVG's font-size
-    // inherits from the host's initial size before the diagram rule is applied.
-    let parent_size = 16.0;
-    let size = resolve_mermaid_font_size_px(
-        common.font_size_css(),
-        CssFontSizeContext::new(parent_size, 16.0),
-    )
-    .ok_or_else(|| unsupported("timeline font size"))?;
+    let size = resolve_host_independent_font_size_px(common.font_size_css(), None)
+        .ok_or_else(|| unsupported("timeline font size"))?;
     let mut node_style = LabelStyle::from_text_style(
         &style.layout_settings().node_text_style,
         ink(common.text_color())?,
@@ -94,6 +93,28 @@ pub fn with_timeline_compact_scene<T>(
                 .map_or("black", |section| section.c_scale_label.as_str());
             (ink(color)?, 2.0, 4.0, fill(common.text_color())?)
         };
+    let mut normalized_nodes = Vec::new();
+    for section in &layout.sections {
+        normalized_nodes.push(normalize_node_lines(&section.node, meter)?);
+        for task in &section.tasks {
+            normalized_nodes.push(normalize_node_lines(&task.node, meter)?);
+            for event in &task.events {
+                normalized_nodes.push(normalize_node_lines(event, meter)?);
+            }
+        }
+    }
+    for task in &layout.orphan_tasks {
+        normalized_nodes.push(normalize_node_lines(&task.node, meter)?);
+        for event in &task.events {
+            normalized_nodes.push(normalize_node_lines(event, meter)?);
+        }
+    }
+    let normalized_title = layout
+        .title
+        .as_deref()
+        .map(|title| normalize_svg_text(title, meter))
+        .transpose()?;
+
     let mut drop_stroke = SceneStroke::new(connector_color, drop_width);
     drop_stroke.dash = Some([5.0, 5.0]);
     let mut scene = TimelineScene {
@@ -101,6 +122,8 @@ pub fn with_timeline_compact_scene<T>(
         style,
         node_style,
         drop_stroke,
+        node_lines: normalized_nodes.iter(),
+        palette_cache: HashMap::new(),
         measurer,
         meter,
     };
@@ -118,11 +141,11 @@ pub fn with_timeline_compact_scene<T>(
         };
         scene.task(task, ordinal)?;
     }
-    if let Some(title) = layout.title.as_deref() {
-        check_text(title, meter)?;
-        if !title.is_empty() {
-            scene.title(layout, title)?;
-        }
+    if let Some(title) = normalized_title
+        .as_deref()
+        .filter(|title| !title.is_empty())
+    {
+        scene.title(layout, title)?;
     }
     scene.line(
         "activity-axis".into(),
@@ -151,14 +174,37 @@ pub fn with_timeline_compact_scene<T>(
         extra_parts: &[],
         overflow_visible: None,
     };
+    let acc_title = normalize_metadata(model.acc_title.as_deref(), meter)?;
+    let acc_descr = normalize_metadata(model.acc_descr.as_deref(), meter)?;
     let metadata = SceneMetadata {
-        title: model.acc_title.as_deref().filter(|text| !text.is_empty()),
-        description: model.acc_descr.as_deref().filter(|text| !text.is_empty()),
+        title: acc_title.as_deref(),
+        description: acc_descr.as_deref(),
     };
-    for text in [metadata.title, metadata.description].into_iter().flatten() {
-        meter.charge_emit_work(text.len().div_ceil(32))?;
-    }
     with_scene_and_markers(&scene.groups, &[marker], viewport, metadata, meter, visit)
+}
+
+fn normalize_node_lines<'a>(
+    node: &'a TimelineNodeLayout,
+    meter: &OperationWorkMeter,
+) -> Result<Vec<Cow<'a, str>>> {
+    node.label_lines
+        .iter()
+        .map(|line| normalize_svg_text(line, meter))
+        .collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum TimelinePaletteKey {
+    Root,
+    Section(usize),
+    Default,
+}
+
+#[derive(Clone, Copy)]
+struct CachedTimelinePalette {
+    fill: Option<SceneColor>,
+    label: SceneColor,
+    inv_stroke: Option<SceneColor>,
 }
 
 struct TimelineScene<'a> {
@@ -166,11 +212,60 @@ struct TimelineScene<'a> {
     style: &'a TimelineStyle,
     node_style: LabelStyle<'a>,
     drop_stroke: SceneStroke,
+    node_lines: std::slice::Iter<'a, Vec<Cow<'a, str>>>,
+    palette_cache: HashMap<TimelinePaletteKey, CachedTimelinePalette>,
     measurer: &'a dyn TextMeasurer,
     meter: &'a OperationWorkMeter,
 }
 
 impl<'a> TimelineScene<'a> {
+    fn resolve_classic_palette(&mut self, section_class: &str) -> Result<CachedTimelinePalette> {
+        let css = self.style.css_binding().expect("Mermaid timeline binding");
+        let key = if section_class == "section-root" {
+            TimelinePaletteKey::Root
+        } else if let Some(index) = section_class
+            .strip_prefix("section-")
+            .and_then(|value| value.parse::<i64>().ok())
+            .and_then(|index| index.checked_add(1))
+            .and_then(|index| usize::try_from(index).ok())
+            .filter(|&index| index < css.sections.len())
+        {
+            TimelinePaletteKey::Section(index)
+        } else {
+            TimelinePaletteKey::Default
+        };
+        if let Some(&cached) = self.palette_cache.get(&key) {
+            return Ok(cached);
+        }
+        let (fill_css, label_css, inv_css) = match key {
+            TimelinePaletteKey::Root => (css.root_fill.as_str(), css.root_label.as_str(), None),
+            TimelinePaletteKey::Section(index) => {
+                let section = &css.sections[index];
+                (
+                    section.c_scale.as_str(),
+                    section.c_scale_label.as_str(),
+                    Some(section.c_scale_inv.as_str()),
+                )
+            }
+            TimelinePaletteKey::Default => (
+                self.style.common_css().text_color(),
+                self.style.common_css().text_color(),
+                None,
+            ),
+        };
+        self.meter.charge_emit_work(
+            1 + fill_css.len().div_ceil(32)
+                + label_css.len().div_ceil(32)
+                + inv_css.map_or(0, |s| s.len().div_ceil(32)),
+        )?;
+        let parsed = CachedTimelinePalette {
+            fill: fill(fill_css)?,
+            label: ink(label_css)?,
+            inv_stroke: inv_css.map(fill).transpose()?.flatten(),
+        };
+        self.palette_cache.insert(key, parsed);
+        Ok(parsed)
+    }
     fn task(&mut self, task: &'a TimelineTaskLayout, ordinal: usize) -> Result<()> {
         self.node(&task.node, ordinal, SceneRole::Node, false)?;
         for connector in &task.connectors {
@@ -236,32 +331,19 @@ impl<'a> TimelineScene<'a> {
                 );
             }
         } else {
-            let css = self.style.css_binding().expect("Mermaid timeline binding");
-            let slot = node
-                .section_class
-                .strip_prefix("section-")
-                .and_then(|value| value.parse::<i64>().ok())
-                .and_then(|index| index.checked_add(1))
-                .and_then(|index| usize::try_from(index).ok())
-                .and_then(|index| css.sections.get(index));
-            let (color, text) = if node.section_class == "section-root" {
-                (css.root_fill.as_str(), css.root_label.as_str())
-            } else {
-                slot.map_or(
-                    (
-                        self.style.common_css().text_color(),
-                        self.style.common_css().text_color(),
-                    ),
-                    |section| (section.c_scale.as_str(), section.c_scale_label.as_str()),
-                )
-            };
-            let event_color = |color| if event { brighter(color) } else { color };
-            label_style.fill = event_color(ink(text)?);
-            let color = fill(color)?.map(event_color);
-            classic_surface(&mut group, origin, width, height, color);
-            if let Some(section) = slot
-                && let Some(stroke) = fill(&section.c_scale_inv)?
+            let palette = self.resolve_classic_palette(&node.section_class)?;
+            if event
+                && (palette.label.alpha < 1.0
+                    || palette.fill.is_some_and(|color| color.alpha < 1.0)
+                    || palette.inv_stroke.is_some_and(|color| color.alpha < 1.0))
             {
+                return Err(unsupported("timeline translucent event brightness filter"));
+            }
+            let event_color = |color| if event { brighter(color) } else { color };
+            label_style.fill = event_color(palette.label);
+            let color = palette.fill.map(event_color);
+            classic_surface(&mut group, origin, width, height, color);
+            if let Some(stroke) = palette.inv_stroke {
                 let y = origin[1] + svg_number(height);
                 group.line(
                     [origin[0], y],
@@ -272,8 +354,12 @@ impl<'a> TimelineScene<'a> {
         }
         let mut baseline = origin[1] + svg_number(node.padding / 2.0);
         let x = origin[0] + svg_number(width / 2.0);
-        for (index, text) in node.label_lines.iter().enumerate() {
-            check_text(text, self.meter)?;
+        let lines = self
+            .node_lines
+            .next()
+            .expect("pre-normalized timeline node lines");
+        for (index, text) in lines.iter().enumerate() {
+            let text = text.as_ref();
             check_label(text, false)?;
             if text.is_empty() {
                 continue;

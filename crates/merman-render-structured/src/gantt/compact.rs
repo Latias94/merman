@@ -1,4 +1,4 @@
-use std::{collections::HashMap, f64::consts::FRAC_1_SQRT_2};
+use std::{borrow::Cow, collections::HashMap, f64::consts::FRAC_1_SQRT_2};
 
 use merman_model::{
     OperationPhase,
@@ -7,7 +7,6 @@ use merman_model::{
 use merman_render_core::{
     Error, Result,
     config::ConfigLookup,
-    mermaid_style::{CssFontSizeContext, resolve_mermaid_font_size_px},
     number_format::canonicalize_number as svg_number,
     paint_scene::{positioned::*, *},
     resources::OperationWorkMeter,
@@ -15,7 +14,10 @@ use merman_render_core::{
 };
 use merman_theme_contract::v2::Color;
 
-use crate::compact::{check_presentation, check_text, contains_markup, scene_viewport};
+use crate::compact::{
+    check_presentation, contains_markup, normalize_metadata, normalize_svg_text,
+    resolve_host_independent_font_size_px, scene_viewport,
+};
 
 use super::{
     GanttAxisTickLayout, GanttCssBinding, GanttDiagramLayout, GanttRowLayout, GanttStyle,
@@ -73,12 +75,8 @@ pub fn with_gantt_compact_scene<T>(
     )?;
     let css = style.css_binding();
     let native = style.native();
-    let parent_size = resolve_mermaid_font_size_px(
-        css.common.font_size_css(),
-        CssFontSizeContext::new(16.0, 16.0),
-    )
-    .ok_or_else(|| unsupported("gantt root font size"))?;
-    let font_context = CssFontSizeContext::new(parent_size, 16.0);
+    let parent_size = resolve_host_independent_font_size_px(css.common.font_size_css(), None)
+        .ok_or_else(|| unsupported("gantt root font size"))?;
     let weight = native
         .map(|style| {
             resolve_css_font_weight(&style.label_weight, 400)
@@ -99,6 +97,44 @@ pub fn with_gantt_compact_scene<T>(
             generic.map_or(SceneFontFamily::Named(name), SceneFontFamily::Generic)
         })
         .collect();
+    let bottom_tick_labels = normalize_ticks(&layout.bottom_ticks, style, meter)?;
+    let top_tick_labels = if layout.top_axis {
+        normalize_ticks(&layout.top_ticks, style, meter)?
+    } else {
+        Vec::new()
+    };
+    let task_labels: Vec<Cow<'_, str>> = tasks
+        .iter()
+        .flatten()
+        .map(|(task, _)| normalize_svg_text(&task.label.text, meter))
+        .collect::<Result<_>>()?;
+    let section_title_lines: Vec<Vec<Cow<'_, str>>> = layout
+        .section_titles
+        .iter()
+        .map(|title| {
+            let multi = title.lines.len() > 1;
+            title
+                .lines
+                .iter()
+                .enumerate()
+                .map(|(index, line)| {
+                    if multi
+                        && ((index > 0 && line.starts_with(' '))
+                            || (index + 1 < title.lines.len() && line.ends_with(' ')))
+                    {
+                        return Err(unsupported("family SVG text whitespace normalization"));
+                    }
+                    normalize_svg_text(line, meter)
+                })
+                .collect::<Result<Vec<_>>>()
+        })
+        .collect::<Result<_>>()?;
+    let normalized_title = layout
+        .title
+        .as_deref()
+        .map(|title| normalize_svg_text(title, meter))
+        .transpose()?;
+
     let mut scene = GanttScene {
         groups: Vec::new(),
         style,
@@ -118,9 +154,9 @@ pub fn with_gantt_compact_scene<T>(
     if layout.has_excludes_layer {
         scene.excludes(layout)?;
     }
-    scene.axis(layout, &layout.bottom_ticks, true)?;
+    scene.axis(layout, &layout.bottom_ticks, &bottom_tick_labels, true)?;
     if layout.top_axis {
-        scene.axis(layout, &layout.top_ticks, false)?;
+        scene.axis(layout, &layout.top_ticks, &top_tick_labels, false)?;
     }
     if native.is_none() {
         scene.rows(&layout.rows)?;
@@ -136,12 +172,15 @@ pub fn with_gantt_compact_scene<T>(
     let task_size = css
         .task_font_size
         .used_px()
-        .or_else(|| resolve_mermaid_font_size_px(css.task_font_size.css(), font_context))
+        .or_else(|| {
+            resolve_host_independent_font_size_px(css.task_font_size.css(), Some(parent_size))
+        })
         .ok_or_else(|| unsupported("gantt task font size"))?;
-    for &(task, source) in tasks.iter().flatten() {
+    for (&(task, source), normalized) in tasks.iter().flatten().zip(&task_labels) {
         scene.task_label(
             task,
             source,
+            normalized.as_ref(),
             task_size,
             rows.get(&task.order).copied(),
             legacy_outside,
@@ -151,24 +190,55 @@ pub fn with_gantt_compact_scene<T>(
         let size = css
             .section_font_size
             .used_px()
-            .or_else(|| resolve_mermaid_font_size_px(css.section_font_size.css(), font_context))
+            .or_else(|| {
+                resolve_host_independent_font_size_px(
+                    css.section_font_size.css(),
+                    Some(parent_size),
+                )
+            })
             .ok_or_else(|| unsupported("gantt section font size"))?;
         let mut group = PositionedGroup::new("section-titles", SceneRole::Cluster);
-        scene.section_titles(layout, size, &section_families, &mut group)?;
+        scene.section_titles(
+            layout,
+            &section_title_lines,
+            size,
+            &section_families,
+            &mut group,
+        )?;
         scene.groups.push(group);
     }
     scene.today(layout, &model.today_marker, context.unix_ms)?;
-    if let Some(title) = layout.title.as_deref().filter(|title| !title.is_empty()) {
+    if let Some(title) = normalized_title
+        .as_deref()
+        .filter(|title| !title.is_empty())
+    {
         scene.title(layout, title)?;
     }
+    let acc_title = normalize_metadata(model.acc_title.as_deref(), meter)?;
+    let acc_descr = normalize_metadata(model.acc_descr.as_deref(), meter)?;
     let metadata = SceneMetadata {
-        title: model.acc_title.as_deref().filter(|text| !text.is_empty()),
-        description: model.acc_descr.as_deref().filter(|text| !text.is_empty()),
+        title: acc_title.as_deref(),
+        description: acc_descr.as_deref(),
     };
-    for text in [metadata.title, metadata.description].into_iter().flatten() {
-        meter.charge_emit_work(text.len().div_ceil(32))?;
-    }
     with_scene(&scene.groups, viewport, metadata, meter, visit)
+}
+
+fn normalize_ticks<'a>(
+    ticks: &'a [GanttAxisTickLayout],
+    style: &GanttStyle,
+    meter: &OperationWorkMeter,
+) -> Result<Vec<Option<Cow<'a, str>>>> {
+    ticks
+        .iter()
+        .enumerate()
+        .map(|(index, tick)| {
+            if style.axis_label_visibility().get(index) == Some(&false) {
+                Ok(None)
+            } else {
+                normalize_svg_text(&tick.label, meter).map(Some)
+            }
+        })
+        .collect()
 }
 
 fn invalid_task_indices() -> Error {
@@ -241,6 +311,7 @@ impl<'a> GanttScene<'a> {
         &mut self,
         layout: &GanttDiagramLayout,
         ticks: &'a [GanttAxisTickLayout],
+        tick_labels: &'a [Option<Cow<'a, str>>],
         bottom: bool,
     ) -> Result<()> {
         let css = self.style.css_binding();
@@ -303,18 +374,17 @@ impl<'a> GanttScene<'a> {
             if let Some(stroke) = stroke {
                 group.line([x, y], [x, y + svg_number(tick_size)], stroke);
             }
-            if self.style.axis_label_visibility().get(index) != Some(&false) {
-                check_text(&tick.label, self.meter)?;
-                if let Some(label) = label(
-                    &tick.label,
+            if let Some(tick_text) = tick_labels.get(index).and_then(|label| label.as_deref())
+                && let Some(label) = label(
+                    tick_text,
                     Point::new(x, y + label_offset),
                     SceneTextAnchor::Middle,
                     LabelBaseline::Alphabetic,
                     label_style,
                     self.measurer,
-                )? {
-                    group.push_label(label);
-                }
+                )?
+            {
+                group.push_label(label);
             }
             self.groups.push(group);
         }
@@ -372,13 +442,13 @@ impl<'a> GanttScene<'a> {
         &mut self,
         task: &'a GanttTaskLayout,
         source: &GanttRenderTask,
+        label_text: &'a str,
         size: f64,
         row: Option<&GanttRowLayout>,
         legacy_outside: Option<Color>,
     ) -> Result<()> {
         let label = &task.label;
-        check_text(&label.text, self.meter)?;
-        if contains_markup(&label.text, false) {
+        if contains_markup(label_text, false) {
             return Err(unsupported("gantt HTML task label"));
         }
         let outside_left = has_class(&label.class, "taskTextOutsideLeft");
@@ -436,7 +506,7 @@ impl<'a> GanttScene<'a> {
             fill,
         };
         if let Some(text) = label_styled(
-            &label.text,
+            label_text,
             Point::new(svg_number(label.x), svg_number(label.y)),
             anchor,
             LabelBaseline::Alphabetic,
@@ -458,12 +528,13 @@ impl<'a> GanttScene<'a> {
     fn section_titles(
         &self,
         layout: &'a GanttDiagramLayout,
+        normalized_lines: &'a [Vec<Cow<'a, str>>],
         size: f64,
         families: &'a [SceneFontFamily<'a>],
         group: &mut PositionedGroup<'a>,
     ) -> Result<()> {
         let css = self.style.css_binding();
-        for title in &layout.section_titles {
+        for (title, lines) in layout.section_titles.iter().zip(normalized_lines) {
             self.meter
                 .charge_emit_work(1 + title.class.len().div_ceil(32))?;
             check_coordinates([title.x, title.y, title.dy_em, size])?;
@@ -487,8 +558,8 @@ impl<'a> GanttScene<'a> {
                 fill: ink(color)?,
             };
             let mut y = svg_number(title.y);
-            for (index, line) in title.lines.iter().enumerate() {
-                check_text(line, self.meter)?;
+            for (index, line) in lines.iter().enumerate() {
+                let line = line.as_ref();
                 if contains_markup(line, false) {
                     return Err(unsupported("gantt HTML section title"));
                 }
@@ -517,9 +588,12 @@ impl<'a> GanttScene<'a> {
     }
 
     fn today(&mut self, layout: &GanttDiagramLayout, marker: &str, now: i64) -> Result<()> {
+        if layout.tasks.is_empty() {
+            return Ok(());
+        }
         self.meter.charge_emit_work(1 + marker.len())?;
         let marker = marker.trim();
-        if marker == "off" || (layout.tasks.is_empty() && marker.is_empty()) {
+        if marker == "off" {
             return Ok(());
         }
         let default_color = self.style.native().map_or(
@@ -529,9 +603,6 @@ impl<'a> GanttScene<'a> {
         let Some(stroke) = today_marker::stroke(default_color, marker, self.meter)? else {
             return Ok(());
         };
-        if layout.tasks.is_empty() {
-            return Ok(());
-        }
         let mut min_ms = i64::MAX;
         let mut max_ms = i64::MIN;
         for task in &layout.tasks {
@@ -555,7 +626,6 @@ impl<'a> GanttScene<'a> {
     }
 
     fn title(&mut self, layout: &GanttDiagramLayout, title: &'a str) -> Result<()> {
-        check_text(title, self.meter)?;
         if contains_markup(title, false) {
             return Err(unsupported("gantt HTML title"));
         }
