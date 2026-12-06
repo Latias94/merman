@@ -497,7 +497,7 @@ fn check_bare_feature_name_collisions(
             )
         })?;
     let cli_manifest = parse_toml_manifest(&cli_manifest_path)?;
-    let cli_features = feature_table_names(&cli_manifest);
+    let cli_features = effective_feature_names(&cli_manifest);
     for package in packages {
         let manifest = parse_toml_manifest(&package.manifest_path)?;
         check_bare_feature_name_collisions_in_manifest(
@@ -541,6 +541,17 @@ fn check_bare_feature_name_collisions_in_manifest(
     }
 }
 
+fn effective_feature_names(manifest: &toml::Value) -> BTreeSet<String> {
+    let mut names = feature_table_names(manifest);
+    let dep_referenced = dependency_names_referenced_via_dep(manifest);
+    for dependency in optional_dependency_names(manifest) {
+        if !dep_referenced.contains(&dependency) {
+            names.insert(dependency);
+        }
+    }
+    names
+}
+
 fn feature_table_names(manifest: &toml::Value) -> BTreeSet<String> {
     manifest
         .get("features")
@@ -551,14 +562,14 @@ fn feature_table_names(manifest: &toml::Value) -> BTreeSet<String> {
 
 fn dependency_sections(manifest: &toml::Value) -> Vec<&toml::Table> {
     let mut sections = Vec::new();
-    for key in ["dependencies", "dev-dependencies", "build-dependencies"] {
+    for key in ["dependencies", "build-dependencies"] {
         if let Some(table) = manifest.get(key).and_then(toml::Value::as_table) {
             sections.push(table);
         }
     }
     if let Some(targets) = manifest.get("target").and_then(toml::Value::as_table) {
         for target in targets.values() {
-            for key in ["dependencies", "dev-dependencies", "build-dependencies"] {
+            for key in ["dependencies", "build-dependencies"] {
                 if let Some(table) = target.get(key).and_then(toml::Value::as_table) {
                     sections.push(table);
                 }
@@ -578,13 +589,9 @@ fn optional_dependency_names(manifest: &toml::Value) -> BTreeSet<String> {
             if entry.get("optional") != Some(&toml::Value::Boolean(true)) {
                 continue;
             }
-            names.insert(
-                entry
-                    .get("package")
-                    .and_then(toml::Value::as_str)
-                    .unwrap_or(key.as_str())
-                    .to_string(),
-            );
+            // Cargo resolves `dep:<name>`, implicit features, and bare feature activation
+            // against the dependency's in-manifest TOML key, not its `package` rename target.
+            names.insert(key.clone());
         }
     }
     names
@@ -1224,6 +1231,51 @@ mod tests {
             &mut violations,
         );
         assert!(violations.is_empty());
+    }
+
+    #[test]
+    fn rejects_renamed_optional_dependency_colliding_by_manifest_key() {
+        let manifest: toml::Value = toml::from_str(
+            "[features]\nraster-images = [\"dep:png\"]\n\n[dependencies.png]\npackage = \"png-alt\"\nversion = \"0.18.1\"\noptional = true\n",
+        )
+        .expect("test manifest must parse");
+        let mut violations = Vec::new();
+        check_bare_feature_name_collisions_in_manifest(
+            "merman-krilla",
+            &cli_features(&["png"]),
+            &manifest,
+            &mut violations,
+        );
+        assert_eq!(violations.len(), 1);
+        assert!(violations[0].contains("optional dependency `png`"));
+    }
+
+    #[test]
+    fn ignores_renamed_optional_dependency_whose_package_name_only_matches() {
+        let manifest: toml::Value = toml::from_str(
+            "[features]\nraster-images = [\"dep:png_alt\"]\n\n[dependencies.png_alt]\npackage = \"png\"\nversion = \"0.18.1\"\noptional = true\n",
+        )
+        .expect("test manifest must parse");
+        let mut violations = Vec::new();
+        check_bare_feature_name_collisions_in_manifest(
+            "merman-krilla",
+            &cli_features(&["png"]),
+            &manifest,
+            &mut violations,
+        );
+        assert!(violations.is_empty());
+    }
+
+    #[test]
+    fn includes_implicit_cli_optional_dependency_features() {
+        let cli_manifest: toml::Value = toml::from_str(
+            "[features]\nsvg = []\nextra = [\"dep:hidden\"]\n\n[dependencies.png]\nversion = \"0.18.1\"\noptional = true\n\n[dependencies.hidden]\nversion = \"1.0\"\noptional = true\n",
+        )
+        .expect("test manifest must parse");
+        let cli_features = effective_feature_names(&cli_manifest);
+        assert!(cli_features.contains("svg"));
+        assert!(cli_features.contains("png"));
+        assert!(!cli_features.contains("hidden"));
     }
 
     #[test]
