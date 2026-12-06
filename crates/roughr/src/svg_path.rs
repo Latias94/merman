@@ -488,11 +488,15 @@ fn rotate(x: f64, y: f64, angle_rad: f64) -> (f64, f64) {
 fn normalized_arc_angle(ratio: f64) -> f64 {
     // path-data-parser normalizes each asin input with parseFloat(value.toFixed(9)).
     let mut buffer = ryu_js::Buffer::new();
-    buffer
+    let rounded = buffer
         .format_to_fixed(ratio, 9)
         .parse::<f64>()
-        .expect("ryu-js formats a valid floating-point value")
-        .asin()
+        .expect("ryu-js formats a valid floating-point value");
+    if rounded.is_finite() {
+        rounded.clamp(-1.0, 1.0).asin()
+    } else {
+        rounded.asin()
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -511,6 +515,7 @@ fn arc_to_cubic_curves(
     let angle_rad = angle.to_radians();
     let mut params: Vec<Vec<f64>> = vec![];
     let (mut f1, mut f2, cx, cy);
+    let mut recovered_endpoint = None;
 
     if let Some(rec) = recursive {
         f1 = rec[0];
@@ -518,6 +523,8 @@ fn arc_to_cubic_curves(
         cx = rec[2];
         cy = rec[3];
     } else {
+        let start = (x1, y1);
+        let end = (x2, y2);
         (x1, y1) = rotate(x1, y1, -angle_rad);
         (x2, y2) = rotate(x2, y2, -angle_rad);
         let x = (x1 - x2) / 2.0;
@@ -565,6 +572,17 @@ fn arc_to_cubic_curves(
         }
         if !sweep_flag && f2 > f1 {
             f2 -= PI * 2.0;
+        }
+
+        if large_arc_flag && f1 == f2 && start != end {
+            // Near an ellipse extremum the rounded sine can hide a nearly full turn.
+            // Scale the center-relative coordinates to recover the ellipse parameter.
+            f1 = ((y1 - cy) / r2).atan2((x1 - cx) / r1);
+            let end_angle = ((y2 - cy) / r2).atan2((x2 - cx) / r1);
+            let difference = (end_angle - f1).abs();
+            let sweep = difference.max(2.0 * PI - difference);
+            f2 = if sweep_flag { f1 + sweep } else { f1 - sweep };
+            recovered_endpoint = Some(end);
         }
     }
 
@@ -628,6 +646,10 @@ fn arc_to_cubic_curves(
             let r3 = rotate(ret_val[i + 2][0], ret_val[i + 2][1], angle_rad);
             curves.push(vec![r1.0, r1.1, r2.0, r2.1, r3.0, r3.1]);
         }
+        if let Some(((x, y), last)) = recovered_endpoint.zip(curves.last_mut()) {
+            last[4] = x;
+            last[5] = y;
+        }
         curves
     }
 }
@@ -637,6 +659,8 @@ mod tests {
     use svgtypes::{PathParser, PathSegment};
 
     use super::{absolutize, normalize, normalized_arc_angle};
+    use crate::points_on_path::normalized_path_with_control;
+    use crate::work::UnlimitedWork;
 
     #[test]
     fn absolutize_handles_relative_segments() {
@@ -759,6 +783,41 @@ mod tests {
             (-1.0 / 1024.0, -0.000976563),
         ] {
             assert_eq!(normalized_arc_angle(ratio), normalized.asin());
+        }
+    }
+
+    #[test]
+    fn normalize_clamps_rounded_arc_ratios_outside_the_asin_domain() {
+        let path = "M0 100000 A.01 .01 0 0 1 .01 100000.01";
+        let segments = normalized_path_with_control(path, &mut UnlimitedWork).unwrap();
+        assert!(matches!(
+            segments.as_slice(),
+            [
+                PathSegment::MoveTo { .. },
+                PathSegment::CurveTo {
+                    x: 0.01,
+                    y: 100000.01,
+                    ..
+                }
+            ]
+        ));
+    }
+
+    #[test]
+    fn normalize_keeps_near_full_arc_sweeps_and_exact_endpoints() {
+        for (path, end, direction) in [
+            ("M0 0 A100 100 0 1 1 .001 0", (0.001, 0.0), -1.0),
+            ("M0 0 A100 100 0 1 0 .001 0", (0.001, 0.0), 1.0),
+            ("M0 0 A100 70 45 1 1 .001 .001", (0.001, 0.001), -1.0),
+        ] {
+            let segments = normalized_path_with_control(path, &mut UnlimitedWork).unwrap();
+            let [PathSegment::MoveTo { .. }, PathSegment::CurveTo { y: first_y, .. }, PathSegment::CurveTo { .. }, PathSegment::CurveTo { x, y, .. }] =
+                segments.as_slice()
+            else {
+                panic!("expected three cubics for {path}, got {segments:?}");
+            };
+            assert!(first_y * direction > 100.0, "{path}");
+            assert_eq!((*x, *y), end, "{path}");
         }
     }
 

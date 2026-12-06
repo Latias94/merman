@@ -581,8 +581,17 @@ pub fn ellipse_with_params<F: Float + Trig + FromPrimitive>(
     o: &mut Options,
     ellipse_params: &EllipseParams<F>,
 ) -> EllipseResult<F> {
-    ellipse_with_params_with_control(x, y, o, ellipse_params, &mut UnlimitedWork)
-        .expect("invalid ellipse geometry")
+    ellipse_with_params_with_control(x, y, o, ellipse_params, &mut UnlimitedWork).unwrap_or_else(
+        |_| EllipseResult {
+            estimated_points: Vec::new(),
+            opset: OpSet {
+                op_set_type: OpSetType::Path,
+                ops: Vec::new(),
+                size: None,
+                path: None,
+            },
+        },
+    )
 }
 
 pub fn ellipse_with_params_with_control<F: Float + Trig + FromPrimitive>(
@@ -1164,6 +1173,9 @@ fn _curve_with_offset<F: Float + Trig + FromPrimitive>(
     offset: F,
     o: &mut Options,
 ) -> Vec<Op<F>> {
+    if points.is_empty() {
+        return Vec::new();
+    }
     let mut ps: Vec<Point2D<F>> = vec![
         Point2D::new(
             points[0].x + _offset_opt(offset, o, None),
@@ -1220,32 +1232,51 @@ fn compute_ellipse_points_with_control<F: Float + Trig + FromPrimitive>(
         return Err(WorkError::InvalidGeometry);
     }
     let core_only = o.roughness.unwrap_or(0.0) == 0.0;
+    let turn = _cc::<F>(std::f64::consts::TAU);
+    let sample_increment = if core_only {
+        increment / _c(4.0)
+    } else {
+        increment
+    };
+    let sample_count = if core_only {
+        (turn / sample_increment).floor() + F::one()
+    } else {
+        ((turn - _c(0.01)) / sample_increment).ceil()
+    };
+    if sample_count
+        .to_usize()
+        .is_none_or(|count| count > MAX_ARC_SAMPLES)
+    {
+        return Err(WorkError::InvalidGeometry);
+    }
     let mut core_points: Vec<Point2D<F>> = Vec::new();
     let mut all_points: Vec<Point2D<F>> = Vec::new();
 
     if core_only {
-        let increment_inner = increment / _c(4.0);
         all_points.push(Point2D::new(
-            cx + rx * Float::cos(-increment_inner),
-            cy + ry * Float::sin(-increment_inner),
+            cx + rx * Float::cos(-sample_increment),
+            cy + ry * Float::sin(-sample_increment),
         ));
 
         let mut angle = _c(0.0);
-        while angle <= _cc::<F>(std::f64::consts::PI * 2.0) {
+        while angle <= turn {
+            if core_points.len() == MAX_ARC_SAMPLES {
+                return Err(WorkError::InvalidGeometry);
+            }
             control.charge(2)?;
             let p = Point2D::new(cx + rx * Float::cos(angle), cy + ry * Float::sin(angle));
             finite(&[p.x, p.y])?;
             core_points.push(p);
             all_points.push(p);
-            angle = advance(angle, increment_inner)?;
+            angle = advance(angle, sample_increment)?;
         }
         all_points.push(Point2D::new(
             cx + rx * Float::cos(_c(0.0)),
             cy + ry * Float::sin(_c(0.0)),
         ));
         all_points.push(Point2D::new(
-            cx + rx * Float::cos(increment_inner),
-            cy + ry * Float::sin(increment_inner),
+            cx + rx * Float::cos(sample_increment),
+            cy + ry * Float::sin(sample_increment),
         ));
     } else {
         let rad_offset: F = _offset_opt::<F>(_c(0.5), o, None) - (_c::<F>(f32::PI()) / _c(2.0));
@@ -1257,9 +1288,12 @@ fn compute_ellipse_points_with_control<F: Float + Trig + FromPrimitive>(
                 + cy
                 + _c::<F>(0.9) * ry * Float::sin(rad_offset - increment),
         ));
-        let end_angle = _cc::<F>(std::f64::consts::PI * 2.0) + rad_offset - _c(0.01);
+        let end_angle = turn + rad_offset - _c(0.01);
         let mut angle = rad_offset;
         while angle < end_angle {
+            if core_points.len() == MAX_ARC_SAMPLES {
+                return Err(WorkError::InvalidGeometry);
+            }
             control.charge(2)?;
             let p = Point2D::new(
                 _offset_opt(offset, o, None) + cx + rx * Float::cos(angle),
