@@ -7,7 +7,7 @@ use crate::XtaskError;
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const FOUNDATION_ZERO_WS_DEPS: &[&str] = &[
@@ -214,6 +214,7 @@ struct MetadataPackage {
     license: Option<String>,
     repository: Option<String>,
     publish: Option<Vec<String>>,
+    manifest_path: PathBuf,
     dependencies: Vec<MetadataDependency>,
 }
 
@@ -231,7 +232,8 @@ pub(crate) fn verify_architecture(args: Vec<String>) -> Result<(), XtaskError> {
             println!(
                 "Verify workspace four-layer DAG boundaries, cluster isolation, dependency policy,"
             );
-            println!("ADR-0062 production fixture-override bans, and pure-crate isolation.");
+            println!("bare feature-name activation, ADR-0062 production fixture-override bans,");
+            println!("and pure-crate isolation.");
             return Ok(());
         }
         return Err(XtaskError::Usage);
@@ -257,6 +259,7 @@ pub(crate) fn verify_architecture(args: Vec<String>) -> Result<(), XtaskError> {
 
     let mut violations = Vec::new();
     check_workspace_dag_and_metadata(&metadata.packages, &mut violations);
+    check_bare_feature_name_collisions(&metadata.packages, &mut violations)?;
     check_dependency_policy_manifests(&root, &mut violations)?;
     check_icon_registry_single_xml_parser(&root, &mut violations)?;
     check_production_fixture_override_ban(&root, &mut violations)?;
@@ -470,6 +473,139 @@ fn check_workspace_dag_and_metadata(packages: &[MetadataPackage], violations: &m
             }
         }
     }
+}
+
+/// `cargo auditable` reconstructs the enabled binary features from rustc cfgs and re-passes
+/// them to `cargo metadata` as bare feature names, and `cargo metadata` activates every bare
+/// name on each workspace member that owns a feature or optional dependency of that name. A
+/// member whose optional dependency is referenced only through `dep:` (so it has no implicit
+/// feature) makes that activation fail, and with it every `cargo auditable` build of
+/// `merman-cli` that selects the colliding CLI feature (Nixpkgs, conda-forge, and any other
+/// packager running `cargo auditable` against this workspace; see
+/// `vendor/krilla/UPSTREAM.md`).
+fn check_bare_feature_name_collisions(
+    packages: &[MetadataPackage],
+    violations: &mut Vec<String>,
+) -> Result<(), XtaskError> {
+    let cli_manifest_path = packages
+        .iter()
+        .find(|package| package.name == "merman-cli")
+        .map(|package| package.manifest_path.clone())
+        .ok_or_else(|| {
+            XtaskError::ArchitectureViolation(
+                "workspace metadata is missing package `merman-cli`".to_string(),
+            )
+        })?;
+    let cli_manifest = parse_toml_manifest(&cli_manifest_path)?;
+    let cli_features = feature_table_names(&cli_manifest);
+    for package in packages {
+        let manifest = parse_toml_manifest(&package.manifest_path)?;
+        check_bare_feature_name_collisions_in_manifest(
+            &package.name,
+            &cli_features,
+            &manifest,
+            violations,
+        );
+    }
+    Ok(())
+}
+
+fn parse_toml_manifest(path: &Path) -> Result<toml::Value, XtaskError> {
+    let text = fs::read_to_string(path).map_err(|source| XtaskError::ReadFile {
+        path: path.display().to_string(),
+        source,
+    })?;
+    toml::from_str(&text).map_err(|error| {
+        XtaskError::ArchitectureViolation(format!("invalid manifest {}: {error}", path.display()))
+    })
+}
+
+fn check_bare_feature_name_collisions_in_manifest(
+    package_name: &str,
+    cli_features: &BTreeSet<String>,
+    manifest: &toml::Value,
+    violations: &mut Vec<String>,
+) {
+    let features = feature_table_names(manifest);
+    let dep_referenced = dependency_names_referenced_via_dep(manifest);
+    for dependency in optional_dependency_names(manifest) {
+        if !cli_features.contains(&dependency)
+            || features.contains(&dependency)
+            || !dep_referenced.contains(&dependency)
+        {
+            continue;
+        }
+        violations.push(format!(
+            "[FEATURE-ACTIVATION] optional dependency `{dependency}` of `{package_name}` is referenced only through `dep:` and has no explicit `{dependency}` feature, so `cargo auditable` re-passing the enabled `merman-cli` feature name `{dependency}` to `cargo metadata` fails bare-name activation; add an explicit `{dependency}` feature that activates it"
+        ));
+    }
+}
+
+fn feature_table_names(manifest: &toml::Value) -> BTreeSet<String> {
+    manifest
+        .get("features")
+        .and_then(toml::Value::as_table)
+        .map(|table| table.keys().cloned().collect())
+        .unwrap_or_default()
+}
+
+fn dependency_sections(manifest: &toml::Value) -> Vec<&toml::Table> {
+    let mut sections = Vec::new();
+    for key in ["dependencies", "dev-dependencies", "build-dependencies"] {
+        if let Some(table) = manifest.get(key).and_then(toml::Value::as_table) {
+            sections.push(table);
+        }
+    }
+    if let Some(targets) = manifest.get("target").and_then(toml::Value::as_table) {
+        for target in targets.values() {
+            for key in ["dependencies", "dev-dependencies", "build-dependencies"] {
+                if let Some(table) = target.get(key).and_then(toml::Value::as_table) {
+                    sections.push(table);
+                }
+            }
+        }
+    }
+    sections
+}
+
+fn optional_dependency_names(manifest: &toml::Value) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    for section in dependency_sections(manifest) {
+        for (key, entry) in section {
+            let Some(entry) = entry.as_table() else {
+                continue;
+            };
+            if entry.get("optional") != Some(&toml::Value::Boolean(true)) {
+                continue;
+            }
+            names.insert(
+                entry
+                    .get("package")
+                    .and_then(toml::Value::as_str)
+                    .unwrap_or(key.as_str())
+                    .to_string(),
+            );
+        }
+    }
+    names
+}
+
+fn dependency_names_referenced_via_dep(manifest: &toml::Value) -> BTreeSet<String> {
+    let mut names = BTreeSet::new();
+    let Some(features) = manifest.get("features").and_then(toml::Value::as_table) else {
+        return names;
+    };
+    for feature_items in features.values() {
+        let Some(items) = feature_items.as_array() else {
+            continue;
+        };
+        for item in items {
+            if let Some(name) = item.as_str().and_then(|item| item.strip_prefix("dep:")) {
+                names.insert(name.to_string());
+            }
+        }
+    }
+    names
 }
 
 fn check_dependency_policy_manifests(
@@ -1005,6 +1141,7 @@ mod tests {
             license: Some("MIT OR Apache-2.0".to_string()),
             repository: Some("https://github.com/Latias94/merman".to_string()),
             publish: None,
+            manifest_path: PathBuf::new(),
             dependencies: deps
                 .iter()
                 .map(|d| MetadataDependency {
@@ -1018,6 +1155,75 @@ mod tests {
     #[test]
     fn real_workspace_passes_architecture_contracts() {
         verify_architecture(Vec::new()).expect("current workspace must satisfy architecture rules");
+    }
+
+    fn bare_feature_manifest(features: &str) -> toml::Value {
+        let source =
+            format!("{features}\n\n[dependencies.png]\nversion = \"0.18.1\"\noptional = true\n");
+        toml::from_str(&source).expect("test manifest must parse")
+    }
+
+    fn cli_features(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn rejects_dep_only_optional_dependency_colliding_with_cli_feature_name() {
+        let manifest =
+            bare_feature_manifest("[features]\nraster-images = [\"dep:png\", \"dep:zune-jpeg\"]");
+        let mut violations = Vec::new();
+        check_bare_feature_name_collisions_in_manifest(
+            "merman-krilla",
+            &cli_features(&["png", "jpeg"]),
+            &manifest,
+            &mut violations,
+        );
+        assert_eq!(violations.len(), 1);
+        assert!(violations[0].contains("merman-krilla"));
+        assert!(violations[0].contains("add an explicit `png` feature"));
+    }
+
+    #[test]
+    fn accepts_explicit_feature_for_bare_name_activation() {
+        let manifest =
+            bare_feature_manifest("[features]\npng = [\"dep:png\"]\nraster-images = [\"dep:png\"]");
+        let mut violations = Vec::new();
+        check_bare_feature_name_collisions_in_manifest(
+            "merman-krilla",
+            &cli_features(&["png"]),
+            &manifest,
+            &mut violations,
+        );
+        assert!(violations.is_empty());
+    }
+
+    #[test]
+    fn accepts_unreferenced_optional_dependency_with_implicit_feature() {
+        let manifest = bare_feature_manifest("[features]");
+        let mut violations = Vec::new();
+        check_bare_feature_name_collisions_in_manifest(
+            "merman-krilla",
+            &cli_features(&["png"]),
+            &manifest,
+            &mut violations,
+        );
+        assert!(violations.is_empty());
+    }
+
+    #[test]
+    fn ignores_target_optional_dependency_outside_cli_feature_names() {
+        let manifest: toml::Value = toml::from_str(
+            "[features]\nraster-images = [\"dep:png\"]\n\n[target.'cfg(unix)'.dependencies.png]\nversion = \"0.18.1\"\noptional = true\n",
+        )
+        .expect("test manifest must parse");
+        let mut violations = Vec::new();
+        check_bare_feature_name_collisions_in_manifest(
+            "merman-krilla",
+            &cli_features(&["jpeg"]),
+            &manifest,
+            &mut violations,
+        );
+        assert!(violations.is_empty());
     }
 
     #[test]
