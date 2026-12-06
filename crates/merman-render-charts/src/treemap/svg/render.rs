@@ -17,20 +17,50 @@ use std::fmt::Write as _;
 
 use super::super::{
     TREEMAP_SECTION_HEADER_HEIGHT_PX, TREEMAP_SECTION_INNER_PADDING_PX, TREEMAP_TITLE_CLASS,
-    TreemapDiagramLayout, TreemapStyle, css::treemap_css, format_treemap_value, treemap_view_box,
+    TreemapDiagramLayout, TreemapSectionLayout, TreemapStyle, css::treemap_css,
+    format_treemap_value, theme::TreemapResolvedTextStyle, treemap_view_box,
 };
 use super::{
     TreemapLeafRectPaint, write_treemap_leaf_group_open, write_treemap_leaf_rect_and_clip,
 };
 
-fn measure_treemap_computed_length(
-    measurer: &dyn TextMeasurer,
-    text: &str,
-    style: &TextStyle,
-    work_meter: &OperationWorkMeter,
-) -> Result<f64> {
-    work_meter.charge(1usize.saturating_add(text.len().div_ceil(64)))?;
-    Ok(measurer.measure_svg_text_computed_length_px(text, style))
+#[derive(Clone, Copy)]
+pub(in crate::treemap) struct TreemapTextMeasure<'a> {
+    pub measurer: &'a dyn TextMeasurer,
+    pub work_meter: &'a OperationWorkMeter,
+    pub phase: OperationPhase,
+}
+
+impl TreemapTextMeasure<'_> {
+    fn charge(self, text: &str, measurements: usize) -> Result<()> {
+        let work = 1usize.saturating_add(text.len().div_ceil(64));
+        self.work_meter
+            .charge_work(work.saturating_mul(measurements), self.phase)?;
+        Ok(())
+    }
+
+    fn computed_length(self, text: &str, style: &TextStyle) -> Result<f64> {
+        self.charge(text, 1)?;
+        Ok(self
+            .measurer
+            .measure_svg_text_computed_length_px(text, style))
+    }
+
+    pub(in crate::treemap) fn title_bbox(
+        self,
+        title: &str,
+        style: &TextStyle,
+    ) -> Result<(f64, f64)> {
+        self.charge(title, 2)?;
+        Ok((
+            self.measurer
+                .measure_svg_raw_text_bbox_width_px(title, style)
+                .max(0.0),
+            self.measurer
+                .measure_svg_raw_text_bbox_height_px(title, style)
+                .max(0.0),
+        ))
+    }
 }
 
 fn fit_treemap_label_height(
@@ -76,18 +106,13 @@ fn fit_treemap_label_height(
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Text fitting needs the label, its style and the available geometry."
-)]
 fn fit_treemap_label_width(
     font_size: f64,
     available_width: f64,
     min_label_size: f64,
     text: &str,
     style: &mut TextStyle,
-    measurer: &dyn TextMeasurer,
-    work_meter: &OperationWorkMeter,
+    measure: TreemapTextMeasure<'_>,
 ) -> Result<f64> {
     const MAX_WIDTH_SEARCH_STEPS: usize = 2_048;
 
@@ -97,9 +122,7 @@ fn fit_treemap_label_width(
         });
     }
 
-    if measure_treemap_computed_length(measurer, text, style, work_meter)? <= available_width
-        || font_size <= min_label_size
-    {
+    if measure.computed_length(text, style)? <= available_width || font_size <= min_label_size {
         return Ok(font_size);
     }
 
@@ -109,13 +132,13 @@ fn fit_treemap_label_width(
     let mut fitting = min_label_size;
     let mut too_large = font_size;
     for _ in 0..MAX_WIDTH_SEARCH_STEPS {
-        work_meter.charge_emit_work(1)?;
+        measure.work_meter.charge_emit_work(1)?;
         let candidate = (fitting + (too_large - fitting) / 2.0).floor();
         if candidate <= fitting || candidate >= too_large {
             break;
         }
         style.font_size = candidate;
-        if measure_treemap_computed_length(measurer, text, style, work_meter)? <= available_width {
+        if measure.computed_length(text, style)? <= available_width {
             fitting = candidate;
         } else {
             too_large = candidate;
@@ -123,6 +146,315 @@ fn fit_treemap_label_width(
     }
     style.font_size = fitting;
     Ok(fitting)
+}
+
+pub(in crate::treemap) const SECTION_LABEL_INSET_X: f64 = 6.0;
+
+pub(in crate::treemap) struct TreemapSectionHeader {
+    pub width: f64,
+    pub height: f64,
+    pub collapsed: bool,
+    native: bool,
+    label_font_size: f64,
+    value_font_size: f64,
+}
+
+impl TreemapSectionHeader {
+    pub(in crate::treemap) fn new(width: f64, height: f64, style: &TreemapStyle) -> Self {
+        let native = style.native_base_size.is_some();
+        let height = if native {
+            TREEMAP_SECTION_HEADER_HEIGHT_PX.min(height)
+        } else {
+            TREEMAP_SECTION_HEADER_HEIGHT_PX
+        };
+        Self {
+            width,
+            height,
+            collapsed: native && (width <= 2.0 * SECTION_LABEL_INSET_X || height <= 0.0),
+            native,
+            label_font_size: style.native_base_size.unwrap_or(12.0),
+            value_font_size: style.native_base_size.map_or(10.0, |size| size * 0.8),
+        }
+    }
+
+    pub(in crate::treemap) fn clip_x(&self) -> Option<f64> {
+        self.native.then_some(SECTION_LABEL_INSET_X)
+    }
+
+    pub(in crate::treemap) fn clip_width(&self) -> f64 {
+        (self.width - 2.0 * SECTION_LABEL_INSET_X).max(0.0)
+    }
+
+    pub(in crate::treemap) fn text(
+        &self,
+        index: usize,
+        section: &TreemapSectionLayout,
+        layout: &TreemapDiagramLayout,
+        style: &TreemapStyle,
+        measure: TreemapTextMeasure<'_>,
+    ) -> Result<TreemapSectionText> {
+        const RESERVED_VALUE_WIDTH: f64 = 30.0;
+        const MIN_LABEL_WIDTH: f64 = 15.0;
+        let inner_padding = TREEMAP_SECTION_INNER_PADDING_PX;
+        let label_style = style.section_text_style(index, self.label_font_size, Some("bold"), None);
+        let value_style =
+            style.section_text_style(index, self.value_font_size, None, Some("italic"));
+        let mut label = String::new();
+        if section.depth != 0 {
+            measure.charge(&section.name, 1)?;
+            label.clone_from(&section.name);
+        }
+        let show_value = layout.show_values && section.value != 0.0;
+        let value = if show_value {
+            format_treemap_value(section.value, &layout.value_format)?
+        } else {
+            String::new()
+        };
+        let (label_room, hide_value) = if self.native {
+            let value_width = if section.depth != 0 && !self.collapsed && !value.is_empty() {
+                measure.computed_length(&value, value_style.style())?
+            } else {
+                0.0
+            };
+            let room = self.width - SECTION_LABEL_INSET_X - 2.0 * inner_padding - value_width;
+            let hide_value = self.collapsed
+                || room < MIN_LABEL_WIDTH
+                || self.height < value_style.style().font_size;
+            let label_room = if hide_value || value.is_empty() {
+                self.clip_width()
+            } else {
+                room
+            };
+            (label_room, hide_value)
+        } else {
+            let label_room = if show_value {
+                let value_end = self.width - inner_padding;
+                value_end - RESERVED_VALUE_WIDTH - inner_padding - SECTION_LABEL_INSET_X
+            } else {
+                self.width - SECTION_LABEL_INSET_X - SECTION_LABEL_INSET_X
+            };
+            (MIN_LABEL_WIDTH.max(label_room), false)
+        };
+        let label = if label.is_empty()
+            || self.collapsed
+            || (self.native && label_style.style().font_size > self.height)
+        {
+            None
+        } else {
+            Some(fit_section_label(
+                label,
+                label_room,
+                label_style.style(),
+                measure,
+            )?)
+        };
+        Ok(TreemapSectionText {
+            label,
+            value,
+            #[cfg(feature = "native-compact")]
+            label_style,
+            #[cfg(feature = "native-compact")]
+            value_style,
+            hide_value: section.depth == 0 || hide_value,
+        })
+    }
+}
+
+pub(in crate::treemap) struct TreemapSectionText {
+    pub label: Option<String>,
+    pub value: String,
+    #[cfg(feature = "native-compact")]
+    pub label_style: TreemapResolvedTextStyle,
+    #[cfg(feature = "native-compact")]
+    pub value_style: TreemapResolvedTextStyle,
+    pub hide_value: bool,
+}
+
+fn fit_section_label(
+    label: String,
+    available: f64,
+    style: &TextStyle,
+    measure: TreemapTextMeasure<'_>,
+) -> Result<String> {
+    // Mirror Mermaid's getComputedTextLength() truncation one character at a time.
+    if measure.computed_length(&label, style)? > available {
+        const ELLIPSIS: &str = "...";
+        measure.charge(&label, 1)?;
+        let capacity = label
+            .len()
+            .checked_add(ELLIPSIS.len())
+            .ok_or_else(|| measure.work_meter.arithmetic_overflow())?;
+        let mut candidate = String::with_capacity(capacity);
+        candidate.push_str(&label);
+        while candidate.pop().is_some() {
+            if candidate.is_empty() {
+                return if measure.computed_length(ELLIPSIS, style)? > available {
+                    Ok(String::new())
+                } else {
+                    Ok(ELLIPSIS.to_owned())
+                };
+            }
+            candidate.push_str(ELLIPSIS);
+            if measure.computed_length(&candidate, style)? <= available {
+                return Ok(candidate);
+            }
+            candidate.truncate(candidate.len() - ELLIPSIS.len());
+        }
+    }
+    Ok(label)
+}
+
+pub(in crate::treemap) struct TreemapLeafTypography {
+    complex: bool,
+    label_font_size: f64,
+    value_font_size: f64,
+    min_label_size: f64,
+    min_value_size: f64,
+    padding: f64,
+    min_display_threshold: f64,
+    spacing: f64,
+}
+
+pub(in crate::treemap) struct FittedLeafText {
+    pub style: TreemapResolvedTextStyle,
+    pub hidden: bool,
+    pub font_size_mutated: bool,
+}
+
+impl TreemapLeafTypography {
+    pub(in crate::treemap) fn new(leaf_count: usize, style: &TreemapStyle) -> Self {
+        let complex = leaf_count > 20;
+        Self {
+            complex,
+            label_font_size: style
+                .native_base_size
+                .unwrap_or(if complex { 16.0 } else { 38.0 }),
+            value_font_size: style
+                .native_base_size
+                .map_or(if complex { 14.0 } else { 28.0 }, |size| size * 0.8),
+            min_label_size: if complex { 4.0 } else { 8.0 },
+            min_value_size: if complex { 4.0 } else { 6.0 },
+            padding: if complex { 2.0 } else { 4.0 },
+            min_display_threshold: if complex { 8.0 } else { 10.0 },
+            spacing: if complex { 1.0 } else { 2.0 },
+        }
+    }
+
+    pub(in crate::treemap) fn fit_label(
+        &self,
+        index: usize,
+        text: &str,
+        cell: (f64, f64),
+        style: &TreemapStyle,
+        measure: TreemapTextMeasure<'_>,
+    ) -> Result<FittedLeafText> {
+        let (width, height) = cell;
+        let available_w = width - 2.0 * self.padding;
+        let available_h = height - 2.0 * self.padding;
+        let initial = style.leaf_text_style(index, self.label_font_size);
+        if available_w < self.min_display_threshold || available_h < self.min_display_threshold {
+            return Ok(FittedLeafText {
+                style: initial,
+                hidden: true,
+                font_size_mutated: false,
+            });
+        }
+
+        let mut measured_style = initial.style().clone();
+        let mut label_size = initial.fitting_font_size();
+        let mut font_size_mutated = false;
+        let style = if let Some(size) = label_size {
+            let size = fit_treemap_label_width(
+                size,
+                available_w,
+                self.min_label_size,
+                text,
+                &mut measured_style,
+                measure,
+            )?;
+            let size = fit_treemap_label_height(
+                size,
+                available_h,
+                self.min_label_size,
+                self.value_font_size,
+                self.min_value_size,
+                self.spacing,
+                measure.work_meter,
+            )?;
+            label_size = Some(size);
+            measured_style.font_size = size;
+            font_size_mutated = initial.accepts_font_size_assignment(size);
+            initial.with_font_size_px(size)
+        } else {
+            // CSSOM keywords make parseInt return NaN, so neither fitting loop runs.
+            measure.computed_length(text, &measured_style)?;
+            initial
+        };
+        let hidden = if self.complex {
+            label_size.is_some_and(|size| size < self.min_label_size)
+                || available_h < self.min_label_size
+        } else {
+            measure.computed_length(text, &measured_style)? > available_w
+                || label_size.is_some_and(|size| size < self.min_label_size || available_h < size)
+        };
+        Ok(FittedLeafText {
+            style,
+            hidden,
+            font_size_mutated,
+        })
+    }
+
+    pub(in crate::treemap) fn fit_value(
+        &self,
+        index: usize,
+        text: &str,
+        cell: (f64, f64),
+        style: &TreemapStyle,
+        label: &FittedLeafText,
+        measure: TreemapTextMeasure<'_>,
+    ) -> Result<(FittedLeafText, Option<f64>)> {
+        let (width, height) = cell;
+        let initial = style.leaf_text_style(index, self.value_font_size);
+        if label.hidden {
+            let value = FittedLeafText {
+                style: initial,
+                hidden: true,
+                font_size_mutated: false,
+            };
+            return Ok((value, Some(height / 2.0)));
+        }
+
+        // The value pass reads parseFloat from the label's final inline CSSOM value.
+        let label_size = label.style.inline_font_size_number();
+        let actual_size = label_size.map(|size| {
+            (size * 0.6)
+                .round()
+                .min(self.value_font_size)
+                .max(self.min_value_size)
+        });
+        let font_size_mutated =
+            actual_size.is_some_and(|size| initial.accepts_font_size_assignment(size));
+        let style = match actual_size {
+            Some(size) => initial.with_font_size_px(size),
+            None => initial,
+        };
+        let y = label_size
+            .map(|size| height / 2.0 + size / 2.0 + self.spacing)
+            .filter(|y| y.is_finite());
+        let value_width = measure.computed_length(text, style.style())?;
+        let hidden = value_width > width - 2.0 * self.padding
+            || actual_size.is_some_and(|size| {
+                y.is_some_and(|y| y + size > height - 4.0) || size < self.min_value_size
+            });
+        Ok((
+            FittedLeafText {
+                style,
+                hidden,
+                font_size_mutated,
+            },
+            y,
+        ))
+    }
 }
 
 /// Emits the complete Treemap SVG before host canvas and terminal admission.
@@ -139,20 +471,20 @@ pub fn render_treemap_diagram_svg(
     let has_acc_descr = layout.acc_descr.as_deref().is_some_and(|s| !s.is_empty());
 
     let title = layout.title.as_deref().filter(|t| !t.trim().is_empty());
-    let title_bbox = if let Some(title) = title {
-        let title_text_style = style.title_text_style();
-        let measurement_work = 1usize.saturating_add(title.len().div_ceil(64));
-        work_meter.charge(measurement_work.saturating_mul(2))?;
-        let w = bbox_measurer
-            .measure_svg_raw_text_bbox_width_px(title, &title_text_style)
-            .max(0.0);
-        let h = bbox_measurer
-            .measure_svg_raw_text_bbox_height_px(title, &title_text_style)
-            .max(0.0);
-        Some((w, h))
-    } else {
-        None
+    let measure = TreemapTextMeasure {
+        measurer: computed_length_measurer,
+        work_meter,
+        phase: OperationPhase::Layout,
     };
+    let title_bbox = title
+        .map(|title| {
+            TreemapTextMeasure {
+                measurer: bbox_measurer,
+                ..measure
+            }
+            .title_bbox(title, &style.title_text_style())
+        })
+        .transpose()?;
 
     let (vb_x, vb_y, vb_w, vb_h) = treemap_view_box(layout, title_bbox);
 
@@ -234,28 +566,14 @@ pub fn render_treemap_diagram_svg(
     );
     out.checkpoint()?;
 
-    let section_label_inset_x: f64 = 6.0;
-    let native_headers = style.native_base_size.is_some();
-    let section_label_font_size = style.native_base_size.unwrap_or(12.0);
-    let section_value_font_size = style.native_base_size.map_or(10.0, |size| size * 0.8);
-    let section_inner_padding = TREEMAP_SECTION_INNER_PADDING_PX;
-    let section_label_reserved_value_width: f64 = 30.0;
-    let section_label_min_visible_width: f64 = 15.0;
-
     for (i, section) in layout.sections.iter().enumerate() {
         let section_clip_id = format!("clip-section-{diagram_id}-{i}");
         work_meter.checkpoint(OperationPhase::Emit)?;
         work_meter.charge(1)?;
         let w = section.x1 - section.x0;
         let h = section.y1 - section.y0;
-        let section_header_height = if native_headers {
-            TREEMAP_SECTION_HEADER_HEIGHT_PX.min(h)
-        } else {
-            TREEMAP_SECTION_HEADER_HEIGHT_PX
-        };
-        let section_header_center_y = section_header_height / 2.0;
-        let collapsed_header =
-            native_headers && (w <= 2.0 * section_label_inset_x || section_header_height <= 0.0);
+        let header = TreemapSectionHeader::new(w, h, style);
+        let section_header_center_y = header.height / 2.0;
         let _ = write!(
             &mut out,
             r#"<g class="treemapSection" transform="translate({x},{y})">"#,
@@ -264,7 +582,7 @@ pub fn render_treemap_diagram_svg(
         );
         out.checkpoint()?;
 
-        let header_style = if section.depth == 0 || collapsed_header {
+        let header_style = if section.depth == 0 || header.collapsed {
             "display: none;"
         } else {
             ""
@@ -273,20 +591,20 @@ pub fn render_treemap_diagram_svg(
             &mut out,
             r#"<rect width="{w}" height="{hh}" class="treemapSectionHeader" fill="none" fill-opacity="0.6" stroke-width="0.6" style="{style}"/>"#,
             w = fmt(w),
-            hh = fmt(section_header_height),
+            hh = fmt(header.height),
             style = header_style
         );
         out.checkpoint()?;
 
         let _ = write!(&mut out, r#"<clipPath id="{section_clip_id}"><rect"#);
-        if native_headers {
-            let _ = write!(&mut out, r#" x="{}""#, fmt(section_label_inset_x));
+        if let Some(x) = header.clip_x() {
+            let _ = write!(&mut out, r#" x="{}""#, fmt(x));
         }
         let _ = write!(
             &mut out,
             r#" width="{w}" height="{h}"/></clipPath>"#,
-            w = fmt((w - 2.0 * section_label_inset_x).max(0.0)),
-            h = fmt(section_header_height)
+            w = fmt(header.clip_width()),
+            h = fmt(header.height)
         );
         out.checkpoint()?;
 
@@ -295,8 +613,6 @@ pub fn render_treemap_diagram_svg(
         })?;
         let fill = visual.fill.as_str();
         let stroke = visual.stroke.as_str();
-        let section_label_text_style =
-            style.section_text_style(i, section_label_font_size, Some("bold"), None);
         let section_style = visual.rect_style.as_str();
         let _ = write!(
             &mut out,
@@ -310,168 +626,55 @@ pub fn render_treemap_diagram_svg(
         );
         out.checkpoint()?;
 
-        let mut label_text = if section.depth == 0 {
-            String::new()
-        } else {
-            work_meter.charge(1usize.saturating_add(section.name.len().div_ceil(64)))?;
-            section.name.clone()
-        };
-
+        let text = header.text(i, section, layout, style, measure)?;
         let label_fill = visual.label_fill.as_str();
         let value_fill = visual.value_fill.as_str();
         let label_styles_suffix = visual.label_styles_suffix.as_str();
-        let value_text = if layout.show_values && section.value != 0.0 {
-            format_treemap_value(section.value, &layout.value_format)?
-        } else {
-            String::new()
-        };
-        let (native_label_room, hide_native_value) = if native_headers {
-            let width = (w - 2.0 * section_label_inset_x).max(0.0);
-            let value_style =
-                style.section_text_style(i, section_value_font_size, None, Some("italic"));
-            let value_width = if section.depth != 0 && !collapsed_header && !value_text.is_empty() {
-                measure_treemap_computed_length(
-                    computed_length_measurer,
-                    &value_text,
-                    value_style.style(),
-                    work_meter,
-                )?
-            } else {
-                0.0
-            };
-            let room = w - section_label_inset_x - 2.0 * section_inner_padding - value_width;
-            let hide_value = collapsed_header
-                || room < section_label_min_visible_width
-                || section_header_height < value_style.style().font_size;
-            (
-                if hide_value || value_text.is_empty() {
-                    width
-                } else {
-                    room
-                },
-                hide_value,
-            )
-        } else {
-            (0.0, false)
-        };
-        if collapsed_header
-            || (native_headers
-                && section_label_text_style.style().font_size > section_header_height)
-        {
-            label_text.clear();
-        }
 
-        if label_text.is_empty() {
-            let _ = write!(
-                &mut out,
-                r#"<text class="treemapSectionLabel" x="{x}" y="{y}" dominant-baseline="middle" font-weight="bold" clip-path="url(#{id})" style="display: none;"/>"#,
-                x = fmt(section_label_inset_x),
-                y = fmt(section_header_center_y),
-                id = section_clip_id.as_str(),
-            );
-            out.checkpoint()?;
-        } else {
-            // Mirror Mermaid's truncation loop in `renderer.ts` (uses `getComputedTextLength()`).
-            let total_header_width = w;
-            let label_x_position = section_label_inset_x;
-            let mut space_for_text_content =
-                total_header_width - label_x_position - section_label_inset_x;
-            if layout.show_values && section.value != 0.0 {
-                let value_ends_at_x_relative = total_header_width - section_inner_padding;
-                let estimated_value_text_actual_width = section_label_reserved_value_width;
-                let gap_between_label_and_value = section_inner_padding;
-                let label_must_end_before_x = value_ends_at_x_relative
-                    - estimated_value_text_actual_width
-                    - gap_between_label_and_value;
-                space_for_text_content = label_must_end_before_x - label_x_position;
-            }
-            let actual_available_width = if native_headers {
-                native_label_room
-            } else {
-                section_label_min_visible_width.max(space_for_text_content)
-            };
-
-            let style = section_label_text_style.style();
-            if measure_treemap_computed_length(
-                computed_length_measurer,
-                &label_text,
-                style,
-                work_meter,
-            )? > actual_available_width
-            {
-                let ellipsis = "...";
-                work_meter.charge(1usize.saturating_add(label_text.len().div_ceil(64)))?;
-                let candidate_capacity = label_text
-                    .len()
-                    .checked_add(ellipsis.len())
-                    .ok_or_else(|| work_meter.arithmetic_overflow())?;
-                let mut candidate = String::with_capacity(candidate_capacity);
-                candidate.push_str(&label_text);
-                while !candidate.is_empty() {
-                    candidate.pop();
-                    if candidate.is_empty() {
-                        if measure_treemap_computed_length(
-                            computed_length_measurer,
-                            ellipsis,
-                            style,
-                            work_meter,
-                        )? > actual_available_width
-                        {
-                            label_text.clear();
-                        } else {
-                            label_text = ellipsis.to_string();
-                        }
-                        break;
-                    }
-                    candidate.push_str(ellipsis);
-                    if measure_treemap_computed_length(
-                        computed_length_measurer,
-                        &candidate,
-                        style,
-                        work_meter,
-                    )? <= actual_available_width
-                    {
-                        label_text = candidate;
-                        break;
-                    }
-                    candidate.truncate(candidate.len() - ellipsis.len());
-                }
-            }
-
+        if let Some(label_text) = text.label {
             let section_label_style = format!(
                 "dominant-baseline: middle; font-size: {}px; fill:{fill}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;{suffix}",
-                fmt(section_label_font_size),
+                fmt(header.label_font_size),
                 fill = escape_attr(label_fill),
                 suffix = label_styles_suffix
             );
             let _ = write!(
                 &mut out,
                 r#"<text class="treemapSectionLabel" x="{x}" y="{y}" dominant-baseline="middle" font-weight="bold" clip-path="url(#{id})" style="{style}">{text}</text>"#,
-                x = fmt(section_label_inset_x),
+                x = fmt(SECTION_LABEL_INSET_X),
                 y = fmt(section_header_center_y),
                 id = section_clip_id.as_str(),
                 style = escape_attr(&section_label_style),
                 text = escape_xml(&label_text)
             );
             out.checkpoint()?;
+        } else {
+            let _ = write!(
+                &mut out,
+                r#"<text class="treemapSectionLabel" x="{x}" y="{y}" dominant-baseline="middle" font-weight="bold" clip-path="url(#{id})" style="display: none;"/>"#,
+                x = fmt(SECTION_LABEL_INSET_X),
+                y = fmt(section_header_center_y),
+                id = section_clip_id.as_str(),
+            );
+            out.checkpoint()?;
         }
 
         if layout.show_values {
-            let section_value_style = if section.depth == 0 || hide_native_value {
+            let section_value_style = if text.hide_value {
                 "display: none;".to_string()
             } else {
                 format!(
                     "text-anchor: end; dominant-baseline: middle; font-size: {}px; fill:{fill}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;{suffix}",
-                    fmt(section_value_font_size),
+                    fmt(header.value_font_size),
                     fill = escape_attr(value_fill),
                     suffix = label_styles_suffix
                 )
             };
-            if value_text.is_empty() {
+            if text.value.is_empty() {
                 let _ = write!(
                     &mut out,
                     r#"<text class="treemapSectionValue" x="{x}" y="{y}" text-anchor="end" dominant-baseline="middle" font-style="italic" style="{style}"/>"#,
-                    x = fmt(w - section_inner_padding),
+                    x = fmt(w - TREEMAP_SECTION_INNER_PADDING_PX),
                     y = fmt(section_header_center_y),
                     style = escape_attr(&section_value_style)
                 );
@@ -479,10 +682,10 @@ pub fn render_treemap_diagram_svg(
                 let _ = write!(
                     &mut out,
                     r#"<text class="treemapSectionValue" x="{x}" y="{y}" text-anchor="end" dominant-baseline="middle" font-style="italic" style="{style}">{text}</text>"#,
-                    x = fmt(w - section_inner_padding),
+                    x = fmt(w - TREEMAP_SECTION_INNER_PADDING_PX),
                     y = fmt(section_header_center_y),
                     style = escape_attr(&section_value_style),
-                    text = escape_xml(&value_text)
+                    text = escape_xml(&text.value)
                 );
             }
             out.checkpoint()?;
@@ -492,21 +695,7 @@ pub fn render_treemap_diagram_svg(
         out.checkpoint()?;
     }
 
-    let is_complex_treemap = layout.leaves.len() > 20;
-    let base_label_font_size =
-        style
-            .native_base_size
-            .unwrap_or(if is_complex_treemap { 16.0 } else { 38.0 });
-    let base_value_font_size = style
-        .native_base_size
-        .map_or(if is_complex_treemap { 14.0 } else { 28.0 }, |size| {
-            size * 0.8
-        });
-    let min_label_font_size = if is_complex_treemap { 4.0 } else { 8.0 };
-    let min_value_font_size = if is_complex_treemap { 4.0 } else { 6.0 };
-    let label_padding = if is_complex_treemap { 2.0 } else { 4.0 };
-    let min_display_threshold = if is_complex_treemap { 8.0 } else { 10.0 };
-    let spacing_between_label_and_value = if is_complex_treemap { 1.0 } else { 2.0 };
+    let typography = TreemapLeafTypography::new(layout.leaves.len(), style);
 
     for (i, leaf) in layout.leaves.iter().enumerate() {
         let leaf_clip_id = format!("clip-{diagram_id}-{i}");
@@ -559,86 +748,16 @@ pub fn render_treemap_diagram_svg(
             },
         )?;
 
-        let available_w = w - 2.0 * label_padding;
-        let available_h = h - 2.0 * label_padding;
+        let label = typography.fit_label(i, &leaf.name, (w, h), style, measure)?;
 
-        let leaf_label_initial_style = style.leaf_text_style(i, base_label_font_size);
-        let mut final_label_text_style = leaf_label_initial_style.clone();
-        let mut label_font_size = leaf_label_initial_style.fitting_font_size();
-        let value_scale_factor = 0.6;
-
-        let mut label_hidden = false;
-        let mut label_font_size_mutated = false;
-        if available_w < min_display_threshold || available_h < min_display_threshold {
-            label_hidden = true;
-        } else {
-            let mut style = leaf_label_initial_style.style().clone();
-            if let Some(size) = label_font_size {
-                let size = fit_treemap_label_width(
-                    size,
-                    available_w,
-                    min_label_font_size,
-                    &leaf.name,
-                    &mut style,
-                    computed_length_measurer,
-                    work_meter,
-                )?;
-                let size = fit_treemap_label_height(
-                    size,
-                    available_h,
-                    min_label_font_size,
-                    base_value_font_size,
-                    min_value_font_size,
-                    spacing_between_label_and_value,
-                    work_meter,
-                )?;
-                label_font_size = Some(size);
-                style.font_size = size;
-                final_label_text_style = leaf_label_initial_style.with_font_size_px(size);
-                label_font_size_mutated =
-                    leaf_label_initial_style.accepts_font_size_assignment(size);
-            } else {
-                // D3 reads the inline CSSOM keyword, so parseInt produces NaN. The width
-                // condition still measures the used style, but neither decrement loop runs.
-                measure_treemap_computed_length(
-                    computed_length_measurer,
-                    &leaf.name,
-                    &style,
-                    work_meter,
-                )?;
-            }
-
-            if is_complex_treemap {
-                if label_font_size.is_some_and(|size| size < min_label_font_size)
-                    || available_h < min_label_font_size
-                {
-                    label_hidden = true;
-                }
-            } else {
-                if measure_treemap_computed_length(
-                    computed_length_measurer,
-                    &leaf.name,
-                    &style,
-                    work_meter,
-                )? > available_w
-                    || label_font_size
-                        .is_some_and(|size| size < min_label_font_size || available_h < size)
-                {
-                    label_hidden = true;
-                }
-            }
-            // The final setProperty rejects NaNpx. Valid pixel assignments retain the writer's
-            // canonical serialization; rejected assignments preserve the authored spelling.
-        }
-
-        let label_style = if !label_font_size_mutated {
+        let label_style = if !label.font_size_mutated {
             let mut style = format!(
                 "text-anchor: middle; dominant-baseline: middle; font-size: {font_size}px;fill:{fill};{suffix}",
-                font_size = fmt(base_label_font_size),
+                font_size = fmt(typography.label_font_size),
                 fill = escape_attr(leaf_label_fill),
                 suffix = label_styles_suffix
             );
-            if label_hidden {
+            if label.hidden {
                 if !style.trim_end().ends_with(';') {
                     style.push(';');
                 }
@@ -649,10 +768,10 @@ pub fn render_treemap_diagram_svg(
             let fill = visual.fitted_label_fill.as_str();
             let mut s = format!(
                 "text-anchor: middle; dominant-baseline: middle; font-size: {fs}px; fill: {fill};",
-                fs = fmt(final_label_text_style.style().font_size),
+                fs = fmt(label.style.style().font_size),
                 fill = escape_attr(fill),
             );
-            if label_hidden {
+            if label.hidden {
                 s.push_str(" display: none;");
             }
             if !label_styles_without_font_size_suffix.is_empty() {
@@ -678,73 +797,32 @@ pub fn render_treemap_diagram_svg(
             } else {
                 String::new()
             };
-            let leaf_value_initial_style = style.leaf_text_style(i, base_value_font_size);
-            let mut final_value_text_style = leaf_value_initial_style.clone();
-            let mut value_font_size_mutated = false;
-            let mut value_y = Some(h / 2.0); // Source placeholder when the label is hidden.
-            let mut value_hidden = true;
-
-            if !label_hidden {
-                // Unlike the fitting loops, this pass uses parseFloat on the final inline
-                // CSSOM value. A retained keyword rejects NaNpx and keeps the value style.
-                let final_label_font_size = final_label_text_style.inline_font_size_number();
-                let actual_value_font_size = final_label_font_size.map(|size| {
-                    (size * value_scale_factor)
-                        .round()
-                        .min(base_value_font_size)
-                        .max(min_value_font_size)
-                });
-                if let Some(size) = actual_value_font_size {
-                    value_font_size_mutated =
-                        leaf_value_initial_style.accepts_font_size_assignment(size);
-                    final_value_text_style = leaf_value_initial_style.with_font_size_px(size);
-                }
-
-                let label_center_y = h / 2.0;
-                value_y = final_label_font_size
-                    .map(|size| label_center_y + size / 2.0 + spacing_between_label_and_value)
-                    .filter(|y| y.is_finite());
-
-                let cell_bottom_padding = 4.0;
-                let max_value_bottom_y = h - cell_bottom_padding;
-                let available_w_for_value = w - 2.0 * label_padding;
-
-                let value_w_px = measure_treemap_computed_length(
-                    computed_length_measurer,
-                    &value_text,
-                    final_value_text_style.style(),
-                    work_meter,
-                )?;
-                value_hidden = value_w_px > available_w_for_value
-                    || actual_value_font_size.is_some_and(|size| {
-                        value_y.is_some_and(|y| y + size > max_value_bottom_y)
-                            || size < min_value_font_size
-                    });
-            }
+            let (value, value_y) =
+                typography.fit_value(i, &value_text, (w, h), style, &label, measure)?;
 
             let value_fill = visual.value_fill.as_str();
-            let mut value_style = if value_font_size_mutated {
+            let mut value_style = if value.font_size_mutated {
                 let fill = visual.fitted_value_fill.as_str();
                 format!(
                     "text-anchor: middle; dominant-baseline: hanging; font-size: {fs}px; fill: {fill};",
-                    fs = fmt(final_value_text_style.style().font_size),
+                    fs = fmt(value.style.style().font_size),
                     fill = escape_attr(fill)
                 )
             } else {
                 format!(
                     "text-anchor: middle; dominant-baseline: hanging; font-size: {fs}px;fill:{fill};{suffix}",
-                    fs = fmt(base_value_font_size),
+                    fs = fmt(typography.value_font_size),
                     fill = escape_attr(value_fill),
                     suffix = label_styles_suffix,
                 )
             };
-            if value_hidden {
+            if value.hidden {
                 if !value_style.trim_end().ends_with(';') {
                     value_style.push(';');
                 }
                 value_style.push_str(" display: none;");
             }
-            if value_font_size_mutated && !label_styles_without_font_size_suffix.is_empty() {
+            if value.font_size_mutated && !label_styles_without_font_size_suffix.is_empty() {
                 value_style.push_str(label_styles_without_font_size_suffix);
             }
 
@@ -928,8 +1006,11 @@ mod tests {
                 8.0,
                 "over-wide",
                 &mut style,
-                &measurer,
-                &meter,
+                TreemapTextMeasure {
+                    measurer: &measurer,
+                    work_meter: &meter,
+                    phase: OperationPhase::Layout,
+                },
             )
             .unwrap();
 
