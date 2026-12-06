@@ -1,5 +1,5 @@
 use merman_render_core::{
-    mermaid_style::{CssFontSizeContext, resolve_mermaid_font_size_px},
+    mermaid_style::{CssFontSizeContext, parse_style_declaration, resolve_mermaid_font_size_px},
     paint_scene::{positioned::*, *},
     text::resolve_css_font_weight,
 };
@@ -40,6 +40,7 @@ pub fn with_xychart_compact_scene<T>(
             .ok_or_else(|| unsupported("XYChart root font size"))?;
     let mut projection = Projection {
         groups: Vec::new(),
+        last_coalesce: None,
         bounds,
         chart: rect(0.0, 0.0, layout.width, layout.height)?,
         family: css.font_family(),
@@ -60,8 +61,14 @@ pub fn with_xychart_compact_scene<T>(
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct CoalesceKey {
+    clipped: bool,
+}
+
 struct Projection<'a, 'context> {
     groups: Vec<PositionedGroup<'a>>,
+    last_coalesce: Option<(String, CoalesceKey)>,
     bounds: Rect,
     chart: Rect,
     family: &'a str,
@@ -78,6 +85,7 @@ impl<'a> Projection<'a, '_> {
         for (ordinal, &child) in element.children.iter().enumerate() {
             self.meter.charge_emit_work(1)?;
             if let Node::Element(element) = &arena[child] {
+                self.last_coalesce = None;
                 let name = element
                     .attrs
                     .iter()
@@ -91,6 +99,7 @@ impl<'a> Projection<'a, '_> {
                     format!("{prefix}-{name}")
                 };
                 self.children(arena, child, &path)?;
+                self.last_coalesce = None;
             } else {
                 self.primitive(&arena[child], prefix, ordinal)?;
             }
@@ -99,32 +108,59 @@ impl<'a> Projection<'a, '_> {
     }
 
     fn primitive(&mut self, node: &'a Node<'a>, prefix: &str, ordinal: usize) -> Result<()> {
-        let is_text = matches!(node, Node::Text { .. } | Node::BarLabel { .. });
-        let (id, role) = if matches!(node, Node::Background(_)) {
-            ("background".to_owned(), SceneRole::Cluster)
-        } else {
-            (
-                format!("{prefix}-{ordinal}"),
-                if prefix.starts_with("plot-") && !is_text {
-                    SceneRole::Node
-                } else {
-                    SceneRole::Annotation
-                },
-            )
-        };
-        let mut group = PositionedGroup::new(id, role);
-        // Keep the chart's original paint window even when an outside label extends the viewport.
-        // The layout already clamps bars to the value domain. Text labels own their own bounds.
-        if !is_text && !matches!(node, Node::Background(_)) {
-            group.effects = Some(SceneGroupEffects {
-                clip: Some(scene_box(self.chart)),
-                ..Default::default()
-            });
+        if let Node::Rectangle { data, .. } = node {
+            let body = rect(data.x, data.y, data.width, data.height)?;
+            // Missing and zero-valued bars have no painted rectangle in SVG.
+            if body.width() == 0.0 || body.height() == 0.0 {
+                return Ok(());
+            }
         }
+        let is_bg = matches!(node, Node::Background(_));
+        let is_text = matches!(node, Node::Text { .. } | Node::BarLabel { .. });
+        let is_rotated = matches!(node, Node::Text { data, .. } if data.rotation != 0.0);
+        let is_plot = prefix.starts_with("plot-");
+        let is_node = !is_bg && is_plot && !is_text;
+        let role = if is_bg {
+            SceneRole::Cluster
+        } else if is_node {
+            SceneRole::Node
+        } else {
+            SceneRole::Annotation
+        };
+        let clipped = !is_text && !is_bg;
+        // Preserve per-element DrawList v1 group identity on data-series plot items while
+        // coalescing repetitive non-plot chart chrome (axis ticks, labels, gridlines, legends).
+        let coalesce_key = (!is_bg && !is_rotated && !is_plot).then_some(CoalesceKey { clipped });
+        let reuse_group = coalesce_key.is_some_and(|key| {
+            self.last_coalesce
+                .as_ref()
+                .is_some_and(|(last_prefix, last_key)| last_prefix == prefix && *last_key == key)
+        });
+        if !reuse_group {
+            let id = if is_bg {
+                "background".to_owned()
+            } else if prefix.is_empty() {
+                format!("item-{ordinal}")
+            } else {
+                format!("{prefix}-{ordinal}")
+            };
+            let mut group = PositionedGroup::new(id, role);
+            // Keep the chart's original paint window even when an outside label extends the viewport.
+            // The layout already clamps bars to the value domain. Text labels own their own bounds.
+            if clipped {
+                group.effects = Some(SceneGroupEffects {
+                    clip: Some(scene_box(self.chart)),
+                    ..Default::default()
+                });
+            }
+            self.groups.push(group);
+            self.last_coalesce = coalesce_key.map(|key| (prefix.to_owned(), key));
+        }
+        let group_index = self.groups.len() - 1;
         match node {
             Node::Element(_) => unreachable!("chart groups are visited recursively"),
             Node::Background(layout) => {
-                group.push(SceneItem::Rect(SceneRect {
+                self.groups[group_index].push(SceneItem::Rect(SceneRect {
                     bounds: scene_box(self.chart),
                     radius: 0.0,
                     paint: paint(&layout.background_color, "none", 0.0)?,
@@ -139,10 +175,6 @@ impl<'a> Projection<'a, '_> {
                 ..
             } => {
                 let body = rect(data.x, data.y, data.width, data.height)?;
-                // Missing and zero-valued bars have no painted rectangle in SVG.
-                if body.width() == 0.0 || body.height() == 0.0 {
-                    return Ok(());
-                }
                 let mut paint = paint(fill, &data.stroke_fill, data.stroke_width)?;
                 if *wireframe && let Some(fill) = &mut paint.fill {
                     fill.alpha *= 0.12;
@@ -166,9 +198,9 @@ impl<'a> Projection<'a, '_> {
                             PathEl::ClosePath => ScenePathCommand::Close,
                         })
                         .collect();
-                    group.path(commands, paint);
+                    self.groups[group_index].path(commands, paint);
                 } else {
-                    group.push(SceneItem::Rect(SceneRect {
+                    self.groups[group_index].push(SceneItem::Rect(SceneRect {
                         bounds: scene_box(body),
                         radius: radius.max(0.0),
                         paint,
@@ -184,14 +216,15 @@ impl<'a> Projection<'a, '_> {
                 if *gridlines && let Some(stroke) = &mut paint.stroke {
                     stroke.dash = Some([3.0, 3.0]);
                 }
-                group.path(path_commands(&data.path, self.meter)?, paint);
+                let commands = path_commands(&data.path, self.meter)?;
+                self.groups[group_index].path(commands, paint);
             }
             Node::LineMarker {
                 center,
                 fill,
                 stroke,
             } => {
-                group.push(SceneItem::Circle(SceneCircle {
+                self.groups[group_index].push(SceneItem::Circle(SceneCircle {
                     center: point(*center),
                     radius: 3.2,
                     paint: paint(fill, stroke, 1.8)?,
@@ -204,13 +237,7 @@ impl<'a> Projection<'a, '_> {
                 family,
             } => {
                 let size = size
-                    .map(|size| {
-                        resolve_mermaid_font_size_px(
-                            size,
-                            CssFontSizeContext::uniform(self.root_size),
-                        )
-                        .ok_or_else(|| unsupported("XYChart label font size"))
-                    })
+                    .map(|size| resolve_xychart_label_font_size_px(size, self.root_size))
                     .transpose()?
                     .unwrap_or(data.font_size);
                 let weight = weight
@@ -226,7 +253,7 @@ impl<'a> Projection<'a, '_> {
                     fill: ink(&data.fill)?,
                 };
                 self.label(
-                    &mut group,
+                    group_index,
                     &data.text,
                     Point::new(data.x, data.y),
                     data.rotation,
@@ -248,7 +275,7 @@ impl<'a> Projection<'a, '_> {
                     fill: ink(fill)?,
                 };
                 self.label(
-                    &mut group,
+                    group_index,
                     text,
                     seat.at,
                     0.0,
@@ -258,14 +285,13 @@ impl<'a> Projection<'a, '_> {
                 )?;
             }
         }
-        self.groups.push(group);
         Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
     fn label(
         &mut self,
-        group: &mut PositionedGroup<'a>,
+        group_index: usize,
         text: &'a str,
         at: Point,
         degrees: f64,
@@ -292,13 +318,13 @@ impl<'a> Projection<'a, '_> {
                 bounds
             } else {
                 let (effects, transform) = rotation(at, degrees)?;
-                group.effects = Some(effects);
+                self.groups[group_index].effects = Some(effects);
                 transform.transform_rect_bbox(bounds)
             };
             self.bounds = self
                 .bounds
                 .union(bounds.inflate(BAR_LABEL_RASTER_OUTSET_PX, BAR_LABEL_RASTER_OUTSET_PX));
-            group.push_label(label);
+            self.groups[group_index].push_label(label);
         }
         Ok(())
     }
@@ -306,6 +332,19 @@ impl<'a> Projection<'a, '_> {
 
 fn point(point: Point) -> [f64; 2] {
     [point.x, point.y]
+}
+
+fn resolve_xychart_label_font_size_px(size: &str, root_size: f64) -> Result<f64> {
+    // XYChart layout (`typography.rs`) leaves root-relative (`rem`) font sizes unresolved and
+    // falls back to `root_size` for layout measurement, whereas CSS resolves `rem` against the
+    // document root. Decline Compact for root-relative declarations so Parity handles them.
+    if parse_style_declaration(&format!("font-size:{size}"))
+        .is_some_and(|declaration| declaration.analysis().depends_on_root_font_size())
+    {
+        return Err(unsupported("XYChart root-relative font size"));
+    }
+    resolve_mermaid_font_size_px(size, CssFontSizeContext::uniform(root_size))
+        .ok_or_else(|| unsupported("XYChart label font size"))
 }
 
 /// The layout's path data consists of native line runs, axis segments and circular arcs.

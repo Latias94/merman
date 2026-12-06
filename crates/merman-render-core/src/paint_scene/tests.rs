@@ -1392,7 +1392,8 @@ fn compact_scene_projects_group_effects_with_local_clip_and_exact_admission() {
                 ..effects
             },
             "non-finite group transform",
-            4,
+            // Reuses group 0's deduplicated <clipPath> (1 lookup work unit + 1 <g> element).
+            2,
         ),
         (
             SceneGroupEffects {
@@ -1400,7 +1401,7 @@ fn compact_scene_projects_group_effects_with_local_clip_and_exact_admission() {
                 ..effects
             },
             "invalid group opacity",
-            4,
+            2,
         ),
         (
             SceneGroupEffects {
@@ -1434,6 +1435,101 @@ fn compact_scene_projects_group_effects_with_local_clip_and_exact_admission() {
             assert_eq!(invalid_meter.used(), without_empty.used() + group_work);
         }
     }
+}
+
+#[test]
+fn svg_writer_deduplicates_identical_group_clips() {
+    let clip_a = SceneBox {
+        x: 0.0,
+        y: -0.0,
+        width: 700.0,
+        height: 500.0,
+    };
+    let clip_a_same = SceneBox {
+        x: -0.0,
+        y: 0.0,
+        width: 700.0,
+        height: 500.0,
+    };
+    let clip_b = SceneBox {
+        x: 10.0,
+        y: 10.0,
+        width: 300.0,
+        height: 200.0,
+    };
+    let effects_a = SceneGroupEffects {
+        clip: Some(clip_a),
+        ..Default::default()
+    };
+    let effects_a_same = SceneGroupEffects {
+        clip: Some(clip_a_same),
+        ..Default::default()
+    };
+    let effects_b = SceneGroupEffects {
+        clip: Some(clip_b),
+        ..Default::default()
+    };
+    let items = [SceneItem::Rect(SceneRect {
+        bounds: SceneBox {
+            x: 1.0,
+            y: 2.0,
+            width: 10.0,
+            height: 20.0,
+        },
+        radius: 0.0,
+        paint: ScenePaint {
+            fill: Some(INK),
+            stroke: None,
+        },
+    })];
+    let groups = [
+        SceneGroup {
+            id: SvgId::new("a0"),
+            role: SceneRole::Node,
+            effects: Some(&effects_a),
+            interaction: None,
+            items: &items,
+        },
+        SceneGroup {
+            id: SvgId::new("a1"),
+            role: SceneRole::Node,
+            effects: Some(&effects_a_same),
+            interaction: None,
+            items: &items,
+        },
+        SceneGroup {
+            id: SvgId::new("b0"),
+            role: SceneRole::Node,
+            effects: Some(&effects_b),
+            interaction: None,
+            items: &items,
+        },
+    ];
+    let meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
+    let svg = write_svg(&scene(&[], &groups), scope(), &meter).unwrap();
+    let doc = roxmltree::Document::parse(&svg).unwrap();
+    let clip_paths: Vec<_> = doc
+        .descendants()
+        .filter(|node| node.has_tag_name("clipPath"))
+        .collect();
+    assert_eq!(
+        clip_paths.len(),
+        2,
+        "identical clips must share one <clipPath>"
+    );
+    let g_clips: Vec<_> = doc
+        .descendants()
+        .filter(|node| node.has_tag_name("g"))
+        .map(|node| node.attribute("clip-path"))
+        .collect();
+    assert_eq!(
+        g_clips,
+        vec![
+            Some("url(#seq-main-scene-group-clip-0)"),
+            Some("url(#seq-main-scene-group-clip-0)"),
+            Some("url(#seq-main-scene-group-clip-2)"),
+        ]
+    );
 }
 
 #[test]

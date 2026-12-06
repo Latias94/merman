@@ -1,12 +1,15 @@
+use std::borrow::Cow;
+
 use merman_model::OperationPhase;
 
 use crate::Result;
 use crate::environment::RenderSession;
+use crate::math::PreparedMathEvidenceLease;
 use crate::theme::ThemePortabilityRequirement;
 
 use super::{
     ResvgCompatibleSvg, SvgFinalizationReport, SvgPipeline, SvgPipelinePreset,
-    SvgPostprocessExecution,
+    SvgPostprocessExecution, SvgPostprocessMetadata,
 };
 
 /// Native compatibility of the exact selected standalone SVG bytes.
@@ -30,10 +33,23 @@ impl StandaloneSvgTerminalStatus {
     }
 }
 
+/// Renderer-certified origin permanently bound to an immutable [`StandaloneSvgArtifact`].
+///
+/// Never exposed as a detached token, preventing untrusted SVG text from borrowing a family
+/// capability or prepared-math lease minted for a different document.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CertifiedSvgOrigin {
+    pub(crate) family_id: crate::DiagramFamilyId,
+    pub(crate) diagram_type: Option<String>,
+    pub(crate) diagram_title: Option<String>,
+    pub(crate) prepared_math_evidence: Option<PreparedMathEvidenceLease>,
+}
+
 /// Immutable SVG output, with native admission only when it was requested.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StandaloneSvgArtifact {
     inner: StandaloneSvgArtifactKind,
+    origin: Option<CertifiedSvgOrigin>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,9 +68,13 @@ struct StandaloneSvg {
 }
 
 impl StandaloneSvgArtifact {
-    pub(crate) fn from_resvg_compatible(svg: ResvgCompatibleSvg) -> Self {
+    pub(crate) fn from_resvg_compatible(
+        svg: ResvgCompatibleSvg,
+        origin: Option<CertifiedSvgOrigin>,
+    ) -> Self {
         Self {
             inner: StandaloneSvgArtifactKind::ResvgCompatible(svg),
+            origin,
         }
     }
 
@@ -62,6 +82,7 @@ impl StandaloneSvgArtifact {
         svg: String,
         pipeline: &SvgPipeline,
         family: Option<crate::DiagramFamilyId>,
+        origin: Option<CertifiedSvgOrigin>,
         split_publication: bool,
         session: &RenderSession,
         native_math_fallback_count: usize,
@@ -123,6 +144,7 @@ impl StandaloneSvgArtifact {
                 finalization_report,
                 native_math_fallback_count,
             }),
+            origin,
         })
     }
 
@@ -198,11 +220,77 @@ impl StandaloneSvgArtifact {
             StandaloneSvgArtifactKind::Standalone(svg) => svg.svg,
         }
     }
+
+    fn postprocess_metadata(
+        svg: &str,
+        origin: Option<&CertifiedSvgOrigin>,
+        session: &RenderSession,
+    ) -> Result<SvgPostprocessMetadata> {
+        let execution = SvgPostprocessExecution::new(session);
+        let mut metadata = SvgPostprocessMetadata::from_svg_with_execution(svg, execution)?;
+        if let Some(origin) = origin {
+            metadata = metadata.with_family_id(origin.family_id);
+            if let Some(diagram_type) = origin.diagram_type.as_deref() {
+                metadata = metadata.with_diagram_type(diagram_type);
+            }
+            metadata = metadata.with_optional_diagram_title(origin.diagram_title.clone());
+        }
+        Ok(metadata)
+    }
+
+    /// Runs an [`SvgPipeline`] over these immutable SVG bytes while preserving the renderer-owned
+    /// family identity, diagram metadata, and prepared-math evidence bound to this artifact.
+    pub fn process_with_pipeline(
+        &self,
+        pipeline: &SvgPipeline,
+        session: &RenderSession,
+    ) -> Result<String> {
+        let svg = self.as_str();
+        let metadata = Self::postprocess_metadata(svg, self.origin.as_ref(), session)?;
+        let math_evidence = self
+            .origin
+            .as_ref()
+            .and_then(|origin| origin.prepared_math_evidence.as_ref());
+        Ok(pipeline
+            .process_cow_with_metadata_and_math_evidence(
+                Cow::Borrowed(svg),
+                &metadata,
+                session,
+                math_evidence,
+            )?
+            .into_owned())
+    }
+
+    /// Consumes this artifact and runs an [`SvgPipeline`] while preserving the renderer-owned
+    /// family identity, diagram metadata, and prepared-math evidence bound to this artifact.
+    pub fn into_processed_with_pipeline(
+        self,
+        pipeline: &SvgPipeline,
+        session: &RenderSession,
+    ) -> Result<String> {
+        let Self { inner, origin } = self;
+        let svg = match inner {
+            StandaloneSvgArtifactKind::ResvgCompatible(svg) => svg.into_string(),
+            StandaloneSvgArtifactKind::Standalone(svg) => svg.svg,
+        };
+        let metadata = Self::postprocess_metadata(&svg, origin.as_ref(), session)?;
+        let math_evidence = origin
+            .as_ref()
+            .and_then(|origin| origin.prepared_math_evidence.as_ref());
+        Ok(pipeline
+            .process_cow_with_metadata_and_math_evidence(
+                Cow::Owned(svg),
+                &metadata,
+                session,
+                math_evidence,
+            )?
+            .into_owned())
+    }
 }
 
 impl From<ResvgCompatibleSvg> for StandaloneSvgArtifact {
     fn from(svg: ResvgCompatibleSvg) -> Self {
-        Self::from_resvg_compatible(svg)
+        Self::from_resvg_compatible(svg, None)
     }
 }
 
@@ -287,6 +375,7 @@ mod tests {
                 svg.clone(),
                 &SvgPipeline::parity(),
                 None,
+                None,
                 false,
                 &session,
                 0,
@@ -331,6 +420,7 @@ mod tests {
                 svg.clone(),
                 &SvgPipeline::parity(),
                 None,
+                None,
                 false,
                 &session,
                 0,
@@ -360,6 +450,7 @@ mod tests {
             let artifact = StandaloneSvgArtifact::finalize_exact(
                 svg.clone(),
                 &SvgPipeline::parity(),
+                None,
                 None,
                 false,
                 &session,

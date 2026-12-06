@@ -1,6 +1,7 @@
 //! Typed scene SVG serialization. Shared admission is owned by the scene and bounded sink.
 
 use super::*;
+use std::collections::HashMap;
 use std::fmt::Write;
 
 use crate::svg_output::{BoundedSvgOutput, SVG_TYPOGRAPHY_DEFAULTS, SvgOutput, XmlTextOutput};
@@ -86,6 +87,7 @@ struct SceneSvgWriter<'a, 'id> {
     marker_count: usize,
     elements: usize,
     cached_font_families: Option<CachedFontFamilies>,
+    group_clips: HashMap<[u64; 4], usize>,
     numbers: [CachedDecimal; DECIMAL_CACHE_SIZE],
 }
 
@@ -352,6 +354,7 @@ impl<'a, 'id> SceneSvgWriter<'a, 'id> {
             marker_count,
             elements: 0,
             cached_font_families: None,
+            group_clips: HashMap::new(),
             numbers: [CachedDecimal::default(); DECIMAL_CACHE_SIZE],
         }
     }
@@ -543,9 +546,11 @@ impl<'a, 'id> SceneSvgWriter<'a, 'id> {
             }
             return Ok(());
         }
-        if let Some(clip) = group.effects.and_then(|effects| effects.clip) {
-            self.group_clip(index, clip)?;
-        }
+        let clip_id = group
+            .effects
+            .and_then(|effects| effects.clip)
+            .map(|clip| self.group_clip(index, clip))
+            .transpose()?;
         self.elements(1)?;
         let scope = self.scope;
         let role = group.role.as_str();
@@ -557,7 +562,7 @@ impl<'a, 'id> SceneSvgWriter<'a, 'id> {
             self.emit(format_args!(r#" id="{scope}-scene-group-{index}-{id}""#))?;
         }
         if let Some(effects) = group.effects {
-            self.group_effect_attributes(index, effects)?;
+            self.group_effect_attributes(clip_id, effects)?;
         }
         let allow_markers = group.effects.is_none_or(|effects| effects.clip.is_none())
             && edge_layers.as_ref().is_none_or(|paths| {
@@ -658,15 +663,22 @@ impl<'a, 'id> SceneSvgWriter<'a, 'id> {
         self.markers(attributes.markers, [None; 2])
     }
 
-    fn group_clip(&mut self, index: usize, clip: SceneBox) -> Result<()> {
+    fn group_clip(&mut self, index: usize, clip: SceneBox) -> Result<usize> {
         validate_box(clip)?;
         let [left, top, width, height] =
             [clip.x, clip.y, clip.width, clip.height].map(normalize_zero);
+        let key = [left, top, width, height].map(f64::to_bits);
+        if let Some(&existing) = self.group_clips.get(&key) {
+            self.meter.charge_emit_work(1)?;
+            return Ok(existing);
+        }
         let scope = self.scope;
         self.elements(3)?;
+        self.group_clips.insert(key, index);
         self.emit(format_args!(
             r#"<defs><clipPath id="{scope}-scene-group-clip-{index}" clipPathUnits="userSpaceOnUse"><rect x="{left}" y="{top}" width="{width}" height="{height}"/></clipPath></defs>"#
-        ))
+        ))?;
+        Ok(index)
     }
 
     fn surface_clip(&mut self, index: usize, clip: SceneSurfaceClip) -> Result<()> {
@@ -681,7 +693,11 @@ impl<'a, 'id> SceneSvgWriter<'a, 'id> {
         ))
     }
 
-    fn group_effect_attributes(&mut self, index: usize, effects: &SceneGroupEffects) -> Result<()> {
+    fn group_effect_attributes(
+        &mut self,
+        clip_id: Option<usize>,
+        effects: &SceneGroupEffects,
+    ) -> Result<()> {
         if let Some(transform) = effects.transform {
             let [scale_x, skew_y, skew_x, scale_y, offset_x, offset_y] =
                 group_transform_values(transform)?.map(normalize_zero);
@@ -694,10 +710,10 @@ impl<'a, 'id> SceneSvgWriter<'a, 'id> {
             let opacity = normalize_zero(opacity);
             self.emit(format_args!(r#" opacity="{opacity}""#))?;
         }
-        if effects.clip.is_some() {
+        if let Some(clip_id) = clip_id {
             let scope = self.scope;
             self.emit(format_args!(
-                r##" clip-path="url(#{scope}-scene-group-clip-{index})""##
+                r##" clip-path="url(#{scope}-scene-group-clip-{clip_id})""##
             ))?;
         }
         Ok(())
