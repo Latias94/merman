@@ -1,6 +1,6 @@
 [package]
 name = "merman-resvg"
-version = "0.50.0"
+version = "0.50.1"
 edition = "2024"
 rust-version = "1.87.0"
 description = "Merman's SVG rasterizer, based on resvg."

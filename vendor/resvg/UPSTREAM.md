@@ -1,4 +1,4 @@
-# merman-resvg 0.50.0
+# merman-resvg 0.50.1
 
 The library source and the Apache-2.0 and MIT license files come from the crates.io `resvg`
 0.50.0 archive with SHA-256 `77bb4b284cf8a5c8ae721594af53387fb755d2196fddb32b2acfb4fa9251fa0c`.
@@ -6,7 +6,8 @@ The library source and the Apache-2.0 and MIT license files come from the crates
 The source revision is [resvg `5bdbae64eefadc4bf0caa56dcf91702037929086`](https://github.com/linebender/resvg/tree/5bdbae64eefadc4bf0caa56dcf91702037929086/crates/resvg).
 
 The Cargo manifest uses `merman-usvg` to share the SVG tree with Merman's font resolver and
-PDF adapter. The package includes the upstream library and its feature options.
+PDF adapter. The package includes the upstream library, its feature options, and post-0.50
+upstream layer-clipping and max-bbox translation fixes (`resvg` `#1238` and `#1239`).
 
 The IIR Gaussian blur in `src/filter/iir_blur.rs` credits Pascal Getreuer's implementation
 under the Simplified BSD License. [LICENSE-BSD-2-Clause](LICENSE-BSD-2-Clause) preserves the

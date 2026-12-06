@@ -1,4 +1,4 @@
-# merman-usvg 0.50.3
+# merman-usvg 0.50.4
 
 The crates.io `usvg` 0.50.0 archive has SHA-256
 `bdb896f04730b97805bbc3191fc57e4bf03face0f14577dd42e783c4d8c98802` and was built from
@@ -75,3 +75,10 @@ for decode budgeting while preserving the strike metrics used to place them.
 `merman_builder` adds a typed builder for constructing `usvg::Tree` directly from Merman's
 `PaintScene` IR (sharing marker endpoint transform geometry with `parser::marker`), enabling
 direct PNG/JPEG/PDF/outlined-SVG export without intermediate SVG XML serialization or CSS parsing.
+
+Version `0.50.4` backports post-0.50 upstream `resvg` fixes (`#1226`, `#1249`, `#1269`, `#1275`,
+and `#1276`) and hardens CSS at-rule/comment parsing, `ParseLimits` propagation through
+`ImageHrefResolver::default_string_resolver`, filter/geometry finite math, linear-time iterative
+writer traversal on shared mask/clip DAGs, `<clipPath>` transform/text serialization, `textPath`
+arc-length bounds, single-paragraph bidi, vertical `dx`, color glyph visibility, OpenType `SVG `
+cache-hit byte budgeting, and COLR `ParseBudget` enforcement.

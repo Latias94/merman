@@ -1120,7 +1120,7 @@ dependencies = [
 
 [[package]]
 name = "merman-krilla"
-version = "0.8.2"
+version = "0.8.3"
 dependencies = [
  "base64 0.22.1",
  "bumpalo",
@@ -1360,7 +1360,7 @@ dependencies = [
 
 [[package]]
 name = "merman-resvg"
-version = "0.50.0"
+version = "0.50.1"
 dependencies = [
  "bytemuck",
  "gif",
@@ -1389,7 +1389,7 @@ version = "0.12.1"
 
 [[package]]
 name = "merman-usvg"
-version = "0.50.3"
+version = "0.50.4"
 dependencies = [
  "base64 0.23.1",
  "data-url",
@@ -1952,7 +1952,7 @@ dependencies = [
 
 [[package]]
 name = "roughr-merman"
-version = "0.12.7"
+version = "0.12.8"
 dependencies = [
  "euclid",
  "num-traits",

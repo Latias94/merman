@@ -11,7 +11,7 @@
       "dependency_paths": [
         [
           "merman-export@0.12.1",
-          "merman-krilla@0.8.2",
+          "merman-krilla@0.8.3",
           "rustybuzz@0.20.1",
           "ttf-parser@0.25.1"
         ],
@@ -75,7 +75,7 @@
       "dependency_paths": [
         [
           "merman-export@0.12.1",
-          "merman-krilla@0.8.2",
+          "merman-krilla@0.8.3",
           "rustybuzz@0.20.1"
         ],
         [

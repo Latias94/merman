@@ -1,4 +1,4 @@
-# merman-krilla 0.8.2
+# merman-krilla 0.8.3
 
 The runtime source and ICC profiles come from the crates.io `krilla` 0.8.2
 archive with SHA-256 `27da593198b20eeba65caeb73c2bbeec3e53ab08fa549898312ce81c4fce5e33`.

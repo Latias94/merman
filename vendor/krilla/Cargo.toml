@@ -2,7 +2,7 @@
 edition = "2021"
 rust-version = "1.92"
 name = "merman-krilla"
-version = "0.8.2"
+version = "0.8.3"
 authors = ["Laurenz Stampfl <laurenz.stampfl@gmail.com>"]
 description = "Merman's PDF writer, based on Krilla."
 documentation = "https://docs.rs/merman-krilla"
