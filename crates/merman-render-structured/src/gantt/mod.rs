@@ -21,6 +21,8 @@ use merman_render_core::{
 };
 use merman_theme_contract::v2::FamilyTheme;
 
+#[cfg(feature = "native-compact")]
+mod compact;
 mod model;
 mod native_theme;
 mod svg;
@@ -31,6 +33,8 @@ use native_theme::GanttNativeStyle;
 use task_bar::{GanttTaskBarState, label_state_classes};
 use theme::GanttCssBinding;
 
+#[cfg(feature = "native-compact")]
+pub use compact::with_gantt_compact_scene;
 pub use model::{
     GanttAxisTickLayout, GanttDiagramLayout, GanttExcludeRangeLayout, GanttRowLayout,
     GanttSectionTitleLayout, GanttTaskBarLayout, GanttTaskLabelLayout, GanttTaskLayout,

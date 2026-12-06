@@ -19,18 +19,9 @@ mod css;
 use self::css::gantt_css;
 use super::{
     GanttAxisTickLayout, GanttDiagramLayout, GanttNativeStyle, GanttStyle,
-    gantt_section_class_suffix, label_state_classes, native_theme::literal_color, start_of_day_ms,
+    gantt_section_class_suffix, label_state_classes, native_theme::literal_color, scale_time,
+    start_of_day_ms,
 };
-
-fn gantt_scale_time_round(ms: i64, min_ms: i64, max_ms: i64, range: f64) -> f64 {
-    if max_ms <= min_ms {
-        // D3 scaleTime returns the midpoint of the range for degenerate domains.
-        return (range / 2.0).round();
-    }
-    let relative = i128::from(ms) - i128::from(min_ms);
-    let span = i128::from(max_ms) - i128::from(min_ms);
-    (relative as f64 / span as f64 * range).round()
-}
 
 fn fmt_allow_nan(v: f64) -> String {
     if v.is_nan() {
@@ -223,7 +214,7 @@ fn render_gantt_rows(
     out.checkpoint()
 }
 
-fn legacy_outside_ink(
+pub(super) fn legacy_outside_ink(
     css: &super::GanttCssBinding,
     config: &dyn ConfigLookup,
     canvas: Option<Color>,
@@ -247,6 +238,32 @@ pub struct GanttSvgContext<'a> {
     pub local_time_zone: &'a LocalTimeZone,
     pub unix_ms: i64,
     pub work_meter: &'a OperationWorkMeter,
+}
+
+pub(super) fn root_viewport_spec(
+    layout: &GanttDiagramLayout,
+    config: &dyn ConfigLookup,
+) -> root_svg::RootViewportSpec {
+    let width = layout.width.max(1.0);
+    let height = layout.height.max(1.0);
+    // The title can extend the viewport beyond the schedule's time scale and rows.
+    let bounds = layout.bounds.as_ref().map_or_else(
+        || root_svg::DiagramBounds::from_view_box(0.0, 0.0, width, height),
+        |bounds| {
+            root_svg::DiagramBounds::from_extents(
+                bounds.min_x,
+                bounds.min_y,
+                bounds.max_x.max(width),
+                bounds.max_y.max(height),
+                0.0,
+            )
+        },
+    );
+    let use_max_width = value_at(config, &["gantt", "useMaxWidth"])
+        .and_then(json_bool)
+        .unwrap_or(true);
+    root_svg::RootViewportSpec::mermaid(bounds, use_max_width)
+        .with_max_width(root_svg::RootMaxWidth::SvgNumber(bounds.width))
 }
 
 /// Emits a complete Gantt document for the shared terminal SVG pipeline.
@@ -274,24 +291,7 @@ pub fn render_gantt_svg(
     let aria_describedby = acc_descr
         .as_ref()
         .map(|_| format!("chart-desc-{diagram_id}"));
-    // The title can extend the viewport beyond the schedule's time scale and rows.
-    let root_bounds = layout.bounds.as_ref().map_or_else(
-        || root_svg::DiagramBounds::from_view_box(0.0, 0.0, w, h),
-        |bounds| {
-            root_svg::DiagramBounds::from_extents(
-                bounds.min_x,
-                bounds.min_y,
-                bounds.max_x.max(w),
-                bounds.max_y.max(h),
-                0.0,
-            )
-        },
-    );
-    let use_max_width = value_at(effective_config, &["gantt", "useMaxWidth"])
-        .and_then(json_bool)
-        .unwrap_or(true);
-    let root_spec = root_svg::RootViewportSpec::mermaid(root_bounds, use_max_width)
-        .with_max_width(root_svg::RootMaxWidth::SvgNumber(root_bounds.width));
+    let root_spec = root_viewport_spec(layout, effective_config);
     let mut root_chrome = root_svg::RootChrome::new(diagram_id, "gantt");
     root_chrome.aria_labelledby = aria_labelledby.as_deref();
     root_chrome.aria_describedby = aria_describedby.as_deref();
@@ -376,8 +376,8 @@ pub fn render_gantt_svg(
                 let start_raw_ms = start_day_start_ms.saturating_add(min_in_day_offset_ms);
                 let end_raw_ms = end_day_start_ms.saturating_add(min_in_day_offset_ms);
 
-                let start_x = gantt_scale_time_round(start_raw_ms, min_ms, max_ms, range);
-                let end_x = gantt_scale_time_round(end_raw_ms, min_ms, max_ms, range);
+                let start_x = scale_time(start_raw_ms, min_ms, max_ms, range);
+                let end_x = scale_time(end_raw_ms, min_ms, max_ms, range);
                 let cx = start_x + layout.left_padding + 0.5 * (end_x - start_x);
                 let cy = (i as f64) * gap + 0.5 * h;
                 let terminal_id = gantt_dom_id(diagram_id, &r.id);
@@ -484,8 +484,8 @@ pub fn render_gantt_svg(
                     fmt(-center_y),
                 );
             } else {
-                let start_x = gantt_scale_time_round(t.start_ms, min_ms, max_ms, range);
-                let end_x = gantt_scale_time_round(t.end_ms, min_ms, max_ms, range);
+                let start_x = scale_time(t.start_ms, min_ms, max_ms, range);
+                let end_x = scale_time(t.end_ms, min_ms, max_ms, range);
                 let center_x = start_x + layout.left_padding + 0.5 * (end_x - start_x);
                 let center_y =
                     (t.order as f64) * gap + layout.top_padding + 0.5 * layout.bar_height;
@@ -648,8 +648,7 @@ pub fn render_gantt_svg(
 
     let marker_style = model.today_marker.trim();
     if !layout.tasks.is_empty() && marker_style != "off" {
-        let today_x =
-            gantt_scale_time_round(context.unix_ms, min_ms, max_ms, range) + layout.left_padding;
+        let today_x = scale_time(context.unix_ms, min_ms, max_ms, range) + layout.left_padding;
         let y1 = layout.title_top_margin;
         let y2 = h - layout.title_top_margin;
         out.push_str(r#"<g class="today">"#);

@@ -205,6 +205,24 @@ fn write_timeline_activity_line(
     out.checkpoint()
 }
 
+pub(super) fn root_viewport_spec(layout: &TimelineDiagramLayout) -> root_svg::RootViewportSpec {
+    let bounds = layout.bounds.as_ref().cloned().unwrap_or(Bounds {
+        min_x: 0.0,
+        min_y: 0.0,
+        max_x: 100.0,
+        max_y: 100.0,
+    });
+    let root_bounds = root_svg::DiagramBounds::from_extents(
+        bounds.min_x,
+        bounds.min_y,
+        bounds.max_x,
+        bounds.max_y,
+        0.0,
+    );
+    root_svg::RootViewportSpec::mermaid(root_bounds, layout.use_max_width)
+        .with_max_width(root_svg::RootMaxWidth::CssSixSignificant(root_bounds.width))
+}
+
 /// Emits a balanced Timeline document for the host SVG pipeline.
 pub fn render_timeline_svg(
     layout: &TimelineDiagramLayout,
@@ -217,13 +235,6 @@ pub fn render_timeline_svg(
     let native = style.native();
     let is_redux_theme = mermaid.is_some_and(|theme| theme.is_redux_theme);
     let is_neo = style.layout_settings().is_neo;
-
-    let bounds = layout.bounds.clone().unwrap_or(Bounds {
-        min_x: 0.0,
-        min_y: 0.0,
-        max_x: 100.0,
-        max_y: 100.0,
-    });
 
     fn node_line_class(section_class: &str) -> String {
         let rest = section_class
@@ -517,20 +528,10 @@ pub fn render_timeline_svg(
         Ok(())
     }
 
-    let root_bounds = root_svg::DiagramBounds::from_extents(
-        bounds.min_x,
-        bounds.min_y,
-        bounds.max_x,
-        bounds.max_y,
-        0.0,
-    );
-    let root_spec = root_svg::RootViewportSpec::mermaid(root_bounds, layout.use_max_width)
-        .with_max_width(root_svg::RootMaxWidth::CssSixSignificant(root_bounds.width));
-
     let mut out = BoundedSvgOutput::new(work_meter);
     let root_document = viewport.write_open(
         &mut out,
-        root_spec,
+        root_viewport_spec(layout),
         root_svg::RootChrome {
             dom: root_svg::RootDomProfile {
                 fixed_height_placement: root_svg::SvgRootFixedHeightPlacement::AfterXmlns,
