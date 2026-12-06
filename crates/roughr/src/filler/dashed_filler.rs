@@ -8,7 +8,7 @@ use num_traits::{Float, FromPrimitive};
 use super::scan_line_hachure::polygon_hachure_lines_with_control;
 use super::traits::PatternFiller;
 use crate::core::{_c, OpSet, OpSetType, Options};
-use crate::renderer::line_with_control;
+use crate::renderer::append_double_line_with_control_into;
 use crate::work::{UnlimitedWork, WorkControl, WorkError};
 
 pub struct DashedFiller<F> {
@@ -101,7 +101,7 @@ impl<F: Float + Trig + FromPrimitive> DashedFiller<F> {
                     p1.y + (lend * num_traits::Float::sin(alpha))
                         + (start_offset * num_traits::Float::sin(alpha)),
                 );
-                ops.extend(line_with_control(start.x, start.y, end.x, end.y, o, control)?.ops);
+                append_double_line_with_control_into(&mut ops, start, end, o, true, control)?;
             }
         }
 

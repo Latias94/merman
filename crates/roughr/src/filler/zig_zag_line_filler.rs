@@ -5,10 +5,10 @@ use euclid::default::Point2D;
 use euclid::{point2, Trig};
 use num_traits::{Float, FloatConst, FromPrimitive};
 
-use super::scan_line_hachure::polygon_hachure_lines_with_gap;
+use super::scan_line_hachure::polygon_hachure_lines_with_overrides;
 use super::traits::PatternFiller;
 use crate::core::{_c, OpSet, OpSetType, Options};
-use crate::renderer::line_with_control;
+use crate::renderer::append_double_line_with_control_into;
 use crate::work::{finite, UnlimitedWork, WorkControl, WorkError};
 
 pub struct ZigZagLineFiller<F> {
@@ -67,13 +67,15 @@ impl<F: Float + Trig + FromPrimitive> ZigZagLineFiller<F> {
             .to_f32()
             .filter(|gap| gap.is_finite())
             .ok_or(WorkError::InvalidGeometry)?;
-        let lines = polygon_hachure_lines_with_gap(polygons, o, Some(scan_gap), control)?;
+        let lines =
+            polygon_hachure_lines_with_overrides(polygons, o, None, Some(scan_gap), control)?;
 
         let mut ops = vec![];
         for line in lines {
             control.charge(1)?;
             let length = line.length();
             let repeats = (length / period)
+                .round()
                 .to_isize()
                 .ok_or(WorkError::InvalidGeometry)?;
             let mut p1 = line.start_point;
@@ -101,10 +103,8 @@ impl<F: Float + Trig + FromPrimitive> ZigZagLineFiller<F> {
                     start.x + dz * num_traits::Float::cos(alpha + _c::<F>(f32::PI() / 4.0)),
                     start.y + dz * num_traits::Float::sin(alpha + _c::<F>(f32::PI() / 4.0)),
                 );
-                ops.extend(
-                    line_with_control(start.x, start.y, middle.x, middle.y, o, control)?.ops,
-                );
-                ops.extend(line_with_control(middle.x, middle.y, end.x, end.y, o, control)?.ops);
+                append_double_line_with_control_into(&mut ops, start, middle, o, true, control)?;
+                append_double_line_with_control_into(&mut ops, middle, end, o, true, control)?;
             }
         }
         Ok(OpSet {

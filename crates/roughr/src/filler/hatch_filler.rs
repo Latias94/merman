@@ -41,10 +41,13 @@ impl<F: Float + Trig + FromPrimitive> HatchFiller<F> {
         let mut first = self
             .hachure_filler
             .fill_polygons_with_control(polygons, options, control)?;
-        options.set_hachure_angle(options.hachure_angle.map(|angle| angle + 90.0));
-        let mut second = self
-            .hachure_filler
-            .fill_polygons_with_control(polygons, options, control)?;
+        let second_angle = options.hachure_angle.unwrap_or(0.0) + 90.0;
+        let mut second = self.hachure_filler.fill_polygons_at_angle(
+            polygons,
+            options,
+            Some(second_angle),
+            control,
+        )?;
         control.charge(second.ops.len())?;
         first.ops.append(&mut second.ops);
         Ok(first)

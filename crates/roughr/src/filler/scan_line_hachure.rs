@@ -50,19 +50,20 @@ pub fn polygon_hachure_lines_with_control<F: Float + FromPrimitive + Trig>(
     options: &Options,
     control: &mut impl WorkControl,
 ) -> Result<Vec<Line<F>>, WorkError> {
-    polygon_hachure_lines_with_gap(polygon_list, options, options.hachure_gap, control)
+    polygon_hachure_lines_with_overrides(polygon_list, options, None, None, control)
 }
 
-pub(super) fn polygon_hachure_lines_with_gap<F: Float + FromPrimitive + Trig>(
-    polygon_list: &mut [Vec<Point2D<F>>],
+pub(super) fn polygon_hachure_lines_with_overrides<F: Float + FromPrimitive + Trig>(
+    polygon_list: &[Vec<Point2D<F>>],
     options: &Options,
-    hachure_gap: Option<f32>,
+    angle_override: Option<f32>,
+    gap_override: Option<f32>,
     control: &mut impl WorkControl,
 ) -> Result<Vec<Line<F>>, WorkError> {
     control.charge(1)?;
     crate::renderer::validate_options(options)?;
-    let angle = options.hachure_angle.unwrap_or(0.0) + 90.0;
-    let mut gap = hachure_gap.unwrap_or(0.0);
+    let angle = angle_override.or(options.hachure_angle).unwrap_or(0.0) + 90.0;
+    let mut gap = gap_override.or(options.hachure_gap).unwrap_or(0.0);
     if gap < 0.0 {
         gap = options.stroke_width.unwrap_or(0.0) * 4.0;
     }
@@ -71,31 +72,25 @@ pub(super) fn polygon_hachure_lines_with_gap<F: Float + FromPrimitive + Trig>(
     finite(&[angle, gap])?;
 
     let center = Point2D::new(_c(0.0), _c(0.0));
-    if angle != 0.0 {
-        rotate_polygons(polygon_list, &center, _c(angle), control)?;
+    let mut polygons = Vec::new();
+    for polygon in polygon_list {
+        control.charge(1)?;
+        let vertices = if angle == 0.0 {
+            control.charge(polygon.len())?;
+            polygon.clone()
+        } else {
+            rotate_points_with_control(polygon, &center, _c(angle), control)?
+        };
+        polygons.push(vertices);
     }
 
-    let mut lines = straight_hachure_lines_with_control(polygon_list, _c(gap), control)?;
+    let mut lines = straight_hachure_lines_with_control(&mut polygons, _c(gap), control)?;
 
     if angle != 0.0 {
-        rotate_polygons(polygon_list, &center, _c(-angle), control)?;
         lines = rotate_lines_with_control(&lines, &center, _c(-angle), control)?;
     }
 
     Ok(lines)
-}
-
-fn rotate_polygons<F: Float + FromPrimitive + Trig>(
-    polygons: &mut [Vec<Point2D<F>>],
-    center: &Point2D<F>,
-    angle: F,
-    control: &mut impl WorkControl,
-) -> Result<(), WorkError> {
-    for polygon in polygons {
-        control.charge(1)?;
-        *polygon = rotate_points_with_control(polygon, center, angle, control)?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -193,10 +188,16 @@ fn straight_hachure_lines_with_control<F: Float + FromPrimitive + Trig>(
             if edges[next_edge].ymin > y {
                 break;
             }
-            active_edges.push(ActiveEdgeEntry {
-                edge: edges[next_edge].clone(),
-            });
+            let mut edge = edges[next_edge].clone();
             next_edge += 1;
+            if edge.ymax <= y {
+                continue;
+            }
+            if edge.ymin < y {
+                edge.x = edge.x + (y - edge.ymin) * edge.islope;
+                finite(&[edge.x])?;
+            }
+            active_edges.push(ActiveEdgeEntry { edge });
         }
 
         let mut retained = 0;
@@ -208,6 +209,9 @@ fn straight_hachure_lines_with_control<F: Float + FromPrimitive + Trig>(
             }
         }
         active_edges.truncate(retained);
+        if active_edges.is_empty() && next_edge >= edges.len() {
+            break;
+        }
 
         sort_by(
             &mut active_edges,
@@ -245,9 +249,6 @@ fn straight_hachure_lines_with_control<F: Float + FromPrimitive + Trig>(
             ae.edge.x = ae.edge.x + (gap * ae.edge.islope);
             finite(&[ae.edge.x])?;
         }
-        if next_edge == edges.len() && active_edges.is_empty() {
-            break;
-        }
     }
 
     Ok(lines)
@@ -275,7 +276,18 @@ impl<F: Float + Trig + FromPrimitive> ScanlineHachureFiller<F> {
         options: &mut Options,
         control: &mut impl WorkControl,
     ) -> Result<OpSet<F>, WorkError> {
-        let lines = polygon_hachure_lines_with_control(polygons, options, control)?;
+        self.fill_polygons_at_angle(polygons, options, None, control)
+    }
+
+    pub(super) fn fill_polygons_at_angle(
+        &self,
+        polygons: &[Vec<Point2D<F>>],
+        options: &mut Options,
+        angle_override: Option<f32>,
+        control: &mut impl WorkControl,
+    ) -> Result<OpSet<F>, WorkError> {
+        let lines =
+            polygon_hachure_lines_with_overrides(polygons, options, angle_override, None, control)?;
         let mut ops = Vec::new();
         for line in lines {
             control.charge(4)?;
@@ -320,7 +332,107 @@ impl<F: Float + Trig + FromPrimitive> Default for ScanlineHachureFiller<F> {
 mod test {
     use euclid::point2;
 
+    use super::polygon_hachure_lines_with_control;
+    use crate::core::{Options, OptionsBuilder, RoughJsSeed, RoughMathRandom, RoughRandomness};
     use crate::geometry::Line;
+    use crate::work::{UnlimitedWork, WorkBudget, WorkError};
+
+    fn hachure_options() -> Options {
+        OptionsBuilder::default()
+            .randomness(RoughRandomness::new(
+                RoughJsSeed::new(1.0),
+                RoughMathRandom::new(7),
+            ))
+            .roughness(0.0)
+            .hachure_angle(-90.0)
+            .hachure_gap(5.0)
+            .build()
+            .unwrap()
+    }
+
+    #[test]
+    fn scanline_leaves_open_polygons_untouched_on_success_and_interruption() {
+        let original = [vec![
+            point2(1.0_f64, 2.0),
+            point2(9.0, 2.0),
+            point2(9.0, 8.0),
+            point2(1.0, 8.0),
+        ]];
+        let mut polygons = original.clone();
+        let mut options = hachure_options();
+        options.hachure_angle = Some(-41.0);
+
+        let result =
+            polygon_hachure_lines_with_control(&mut polygons, &options, &mut WorkBudget(6));
+        assert_eq!(result, Err(WorkError::Interrupted));
+        assert_eq!(polygons, original);
+
+        let lines = polygon_hachure_lines_with_control(&mut polygons, &options, &mut UnlimitedWork)
+            .unwrap();
+        assert!(!lines.is_empty());
+        assert_eq!(polygons, original);
+    }
+
+    #[test]
+    fn scanline_activates_a_slanted_edge_at_its_current_intersection() {
+        let mut polygons = [vec![
+            point2(0.0_f64, 0.0),
+            point2(20.0, 2.0),
+            point2(0.0, 12.0),
+        ]];
+        let lines = polygon_hachure_lines_with_control(
+            &mut polygons,
+            &hachure_options(),
+            &mut UnlimitedWork,
+        )
+        .unwrap();
+        assert_eq!(
+            lines,
+            [
+                Line::from(&[point2(0.0, 0.0), point2(0.0, 0.0)]),
+                Line::from(&[point2(0.0, 5.0), point2(14.0, 5.0)]),
+                Line::from(&[point2(0.0, 10.0), point2(4.0, 10.0)]),
+            ]
+        );
+    }
+
+    #[test]
+    fn scanline_stops_at_the_f32_precision_ceiling_after_the_last_row() {
+        let first_y = 16_777_215.0_f32;
+        let last_y = 16_777_216.0_f32;
+        let mut polygons = [vec![
+            point2(0.0, first_y),
+            point2(10.0, first_y),
+            point2(10.0, last_y),
+            point2(0.0, last_y),
+        ]];
+        let mut options = hachure_options();
+        options.hachure_gap = Some(1.0);
+
+        let lines = polygon_hachure_lines_with_control(&mut polygons, &options, &mut UnlimitedWork)
+            .unwrap();
+        assert_eq!(
+            lines,
+            [Line::from(&[point2(0.0, first_y), point2(10.0, first_y)])]
+        );
+    }
+
+    #[test]
+    fn scanline_keeps_fractional_hachure_gap_spacing() {
+        let mut polygons = [vec![
+            point2(0.0_f64, 0.0),
+            point2(10.0, 0.0),
+            point2(10.0, 6.0),
+            point2(0.0, 6.0),
+        ]];
+        let mut options = hachure_options();
+        options.hachure_gap = Some(1.5);
+
+        let lines = polygon_hachure_lines_with_control(&mut polygons, &options, &mut UnlimitedWork)
+            .unwrap();
+        let rows: Vec<_> = lines.iter().map(|line| line.start_point.y).collect();
+        assert_eq!(rows, [0.0, 1.5, 3.0, 4.5]);
+    }
 
     #[test]
     fn straight_hachure_lines() {

@@ -135,6 +135,14 @@ where
     let mut current_points: Vec<Point2D<F>> = vec![];
     let mut start = Point2D::new(_c::<F>(0.0), _c::<F>(0.0));
     let mut pending_curve: Vec<Point2D<F>> = vec![];
+    let tolerance = tolerance.unwrap_or_else(|| _cc(0.15));
+
+    let checked_point = |x, y| {
+        let x = F::from_f64(x).ok_or(WorkError::InvalidGeometry)?;
+        let y = F::from_f64(y).ok_or(WorkError::InvalidGeometry)?;
+        finite(&[x, y])?;
+        Ok(Point2D::new(x, y))
+    };
 
     let append_pending_curve = |current_points: &mut Vec<Point2D<F>>,
                                 pending_curve: &mut Vec<Point2D<F>>,
@@ -143,7 +151,7 @@ where
         if pending_curve.len() >= 4 {
             current_points.append(&mut points_on_bezier_curves_with_control(
                 &pending_curve[..],
-                tolerance.unwrap_or(_c(0.0)),
+                tolerance,
                 None,
                 control,
             )?);
@@ -168,16 +176,15 @@ where
 
     for segment in normalized_segments {
         control.charge(4)?;
-        crate::svg_path::finite_segment(segment)?;
         match segment {
             PathSegment::MoveTo { abs: true, x, y } => {
                 append_pending_points(&mut current_points, &mut pending_curve, control)?;
-                start = Point2D::new(_cc::<F>(x), _cc::<F>(y));
+                start = checked_point(x, y)?;
                 current_points.push(start);
             }
             PathSegment::LineTo { abs: true, x, y } => {
                 append_pending_curve(&mut current_points, &mut pending_curve, control)?;
-                current_points.push(Point2D::new(_cc::<F>(x), _cc::<F>(y)));
+                current_points.push(checked_point(x, y)?);
             }
             PathSegment::CurveTo {
                 abs: true,
@@ -196,9 +203,9 @@ where
                     };
                     pending_curve.push(*last_point);
                 }
-                pending_curve.push(Point2D::new(_cc::<F>(x1), _cc::<F>(y1)));
-                pending_curve.push(Point2D::new(_cc::<F>(x2), _cc::<F>(y2)));
-                pending_curve.push(Point2D::new(_cc::<F>(x), _cc::<F>(y)));
+                pending_curve.push(checked_point(x1, y1)?);
+                pending_curve.push(checked_point(x2, y2)?);
+                pending_curve.push(checked_point(x, y)?);
             }
             PathSegment::ClosePath { abs: true } => {
                 append_pending_curve(&mut current_points, &mut pending_curve, control)?;
@@ -226,15 +233,74 @@ where
     }
 }
 
-#[cfg(all(test, feature = "legacy-compat"))]
+#[cfg(test)]
 mod tests {
-    use svgtypes_0_11::{PathParser, PathSegment};
+    use euclid::point2;
 
-    use super::normalized_segments;
-    use crate::core::OptionsBuilder;
+    use super::{
+        normalized_path_with_control, points_on_normalized_segments_with_control, points_on_path,
+        UnlimitedWork, WorkError,
+    };
 
     #[test]
+    fn default_tolerance_samples_curves_and_explicit_nonpositive_values_are_invalid() {
+        let path = "M0 0 C0 10 10 10 10 0";
+        let default_points = points_on_path::<f64>(path.into(), None, None);
+        assert_eq!(
+            default_points,
+            points_on_path::<f64>(path.into(), Some(0.15), None)
+        );
+        assert!(default_points[0].iter().any(|point| point.y > 0.0));
+        assert_eq!(default_points[0].last(), Some(&point2(10.0, 0.0)));
+
+        let segments = normalized_path_with_control(path, &mut UnlimitedWork).unwrap();
+        for tolerance in [0.0_f64, -0.1] {
+            assert_eq!(
+                points_on_normalized_segments_with_control(
+                    &segments,
+                    Some(tolerance),
+                    None,
+                    &mut UnlimitedWork,
+                ),
+                Err(WorkError::InvalidGeometry)
+            );
+        }
+    }
+
+    #[test]
+    fn sampling_rejects_coordinates_that_overflow_f32() {
+        for path in [
+            "M0 1e39",
+            "M0 0 L1e39 0",
+            "M0 0 C1e39 0 1 1 2 0",
+            "M0 0 C0 1 1 1e39 2 0",
+            "M0 0 C0 1 1 1 2 1e39",
+        ] {
+            let segments = normalized_path_with_control(path, &mut UnlimitedWork).unwrap();
+            assert_eq!(
+                points_on_normalized_segments_with_control::<f32>(
+                    &segments,
+                    Some(1.0),
+                    None,
+                    &mut UnlimitedWork,
+                ),
+                Err(WorkError::InvalidGeometry),
+                "{path}"
+            );
+        }
+        assert_eq!(
+            points_on_path::<f64>("M0 0 L1e39 0".into(), None, None),
+            vec![vec![point2(0.0, 0.0), point2(1e39, 0.0)]]
+        );
+    }
+
+    #[test]
+    #[cfg(feature = "legacy-compat")]
     fn legacy_svgtypes_segments_remain_renderable() {
+        use super::normalized_segments;
+        use crate::core::OptionsBuilder;
+        use svgtypes_0_11::{PathParser, PathSegment};
+
         let segments: Vec<PathSegment> = PathParser::from("M 1 2 l 3 4 z")
             .collect::<Result<_, _>>()
             .unwrap();

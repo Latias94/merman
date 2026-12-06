@@ -157,7 +157,7 @@
         "parity",
         "parity-root"
       ],
-      "local_svg_signature_sha256": "aa20a2a5dcf692dad0d8439f6e3df47e0ebfb9697518ee39e15e07e7b8e5ec9f",
+      "local_svg_signature_sha256": "0602b51673a3727683061fb00824c4b4e3c54cf87b34e86dc5d9dcc2f39a9029",
       "input_sha256": "f279d607d8871475a7214a1226b6f3105ba38a69e48a8354c258a3b4a80929f7",
       "upstream_svg_sha256": "334f51bfa02962b92030abf4896af764eabd968c534a9ab3d53abcde05f96ded"
     },
@@ -226,7 +226,7 @@
       ],
       "input_sha256": "e37d2bc5cfa26cefde0177a1c617384e8a8e6bf4de30269c5b35d9e1277ba8d1",
       "upstream_svg_sha256": "9af8bf52048b3cb969bc39f0fd231763abed382375bb781121c69f978edbe639",
-      "local_svg_signature_sha256": "950a73477c78acdcdb53f10693b540a67b1d0be72c46460a104878f932aba7d0"
+      "local_svg_signature_sha256": "35bfb4489cf61b1b906c13510e6e7bc47c67a85e25326772cd20a3c3b2b8984b"
     },
     {
       "diagram": "flowchart",

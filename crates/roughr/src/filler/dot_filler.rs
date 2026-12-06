@@ -5,7 +5,7 @@ use euclid::default::Point2D;
 use euclid::Trig;
 use num_traits::{Float, FromPrimitive};
 
-use super::scan_line_hachure::polygon_hachure_lines_with_control;
+use super::scan_line_hachure::polygon_hachure_lines_with_overrides;
 use super::traits::PatternFiller;
 use crate::core::{_c, _cc, OpSet, OpSetType, Options};
 use crate::renderer::ellipse_with_control;
@@ -59,8 +59,7 @@ impl<F: Float + Trig + FromPrimitive> DotFiller<F> {
             return Err(WorkError::InvalidGeometry);
         }
 
-        o.set_hachure_angle(Some(0.0));
-        let lines = polygon_hachure_lines_with_control(polygons, o, control)?;
+        let lines = polygon_hachure_lines_with_overrides(polygons, o, Some(0.0), None, control)?;
         let mut ops = Vec::new();
         let ro = gap / _c::<F>(4.0);
         for line in lines {
