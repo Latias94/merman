@@ -362,6 +362,34 @@ impl PositionedLabel<'_> {
         Ok(self)
     }
 
+    /// Overrides the reserved horizontal extents around the label center without applying SVG
+    /// `textLength` scaling (used when layout already measured the row with `measure_svg_text_bbox_x`).
+    pub fn with_reserved_horizontal_extents(mut self, left: f64, right: f64) -> Result<Self> {
+        let left = left.max(0.0);
+        let right = right.max(0.0);
+        if !left.is_finite() || !right.is_finite() {
+            return Err(unsupported("non-finite family text bounds"));
+        }
+        let center = self.run.position[0]
+            + match self.anchor {
+                SceneTextAnchor::Start => self.advance / 2.0,
+                SceneTextAnchor::Middle => 0.0,
+                SceneTextAnchor::End => -self.advance / 2.0,
+            };
+        let bounds = Rect::new(
+            center - left,
+            self.bounds.y0,
+            center + right,
+            self.bounds.y1,
+        );
+        if !bounds.is_finite() || bounds.width() < 0.0 {
+            return Err(unsupported("non-finite family text bounds"));
+        }
+        self.original_bounds = bounds;
+        self.bounds = bounds;
+        Ok(self)
+    }
+
     fn project<'a>(&'a self, families: &'a [SceneFontFamily<'a>]) -> SceneItem<'a> {
         let style = SceneTextStyle {
             families,

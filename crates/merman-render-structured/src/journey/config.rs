@@ -270,6 +270,15 @@ pub(crate) struct JourneyRenderSettings {
     pub(crate) title_color: String,
 }
 
+impl JourneyRenderSettings {
+    pub(super) fn task_font_family(&self) -> &str {
+        self.task_text_style
+            .font_family
+            .as_deref()
+            .unwrap_or(DEFAULT_TASK_FONT_FAMILY)
+    }
+}
+
 impl JourneyLayoutSettings {
     pub(super) fn section_width(&self, count: usize) -> f64 {
         self.cell_width * count as f64 + self.diagram_margin_x * count.saturating_sub(1) as f64

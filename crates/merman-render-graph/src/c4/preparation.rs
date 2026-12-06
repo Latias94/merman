@@ -17,11 +17,18 @@ pub struct C4PreparedArtifact {
     pub(super) typography_theme: C4TypographyThemePlan,
     pub(super) cluster_theme: C4ClusterThemePlan,
     pub(super) text_paint: C4TextPaintPlan,
+    #[cfg(all(feature = "native-compact", feature = "layout-shoal"))]
+    pub(super) uses_shoal: bool,
 }
 
 impl C4PreparedArtifact {
     pub const fn layout(&self) -> &C4DiagramLayout {
         &self.layout
+    }
+
+    #[cfg(all(test, feature = "native-compact"))]
+    pub(super) fn layout_mut_for_test(&mut self) -> &mut C4DiagramLayout {
+        &mut self.layout
     }
 }
 
@@ -203,6 +210,8 @@ impl C4Preparation<'_> {
                 typography_theme,
                 cluster_theme,
                 text_paint,
+                #[cfg(all(feature = "native-compact", feature = "layout-shoal"))]
+                uses_shoal,
             },
             routes,
         ))

@@ -17,12 +17,16 @@ use std::ops::Range;
 use unicode_segmentation::UnicodeSegmentation;
 
 mod boundary_tree;
+#[cfg(feature = "native-compact")]
+mod compact;
 mod config;
 mod geometry;
 mod native_theme;
 mod theme;
 
 pub use boundary_tree::C4BoundaryTree;
+#[cfg(feature = "native-compact")]
+pub use compact::with_c4_compact_scene;
 use config::{C4_DEFAULT_FONT_FAMILY, C4_ELEMENT_TYPES};
 pub use config::{C4ConfigView, C4LayoutSettings, C4Look};
 pub use geometry::{
@@ -141,6 +145,11 @@ fn keyword_shape(value: Option<&str>) -> Option<C4NodeShape> {
         "queue" | "pipe" => Some(C4NodeShape::HorizontalCylinder),
         _ => None,
     }
+}
+
+#[cfg(feature = "native-compact")]
+fn c4_sprite_is_shape(sprite: &Value) -> bool {
+    keyword_shape(value_string(Some(sprite))).is_some()
 }
 
 /// Resolves `$shape`, `$sprite`, `$tags`, and the legacy C4 element type in the
@@ -370,20 +379,23 @@ fn measure_c4_unified_text_with_work(
         builtin_width: measurement_reuse_key(measurer, TextMeasurementOperation::ComputedLength)
             .is_some(),
     };
-    let rows = c4_wrap_source_word_lines(source_lines, wrap, &probe)?;
+    let mut rows = c4_wrap_source_word_lines(source_lines, wrap, &probe)?;
     let mut left: f64 = 0.0;
     let mut right: f64 = 0.0;
     let mut top = f64::INFINITY;
     let mut bottom = f64::NEG_INFINITY;
-    for (index, row) in rows.iter().enumerate() {
+    for (index, row) in rows.iter_mut().enumerate() {
         work.checkpoint(OperationPhase::Layout)?;
         let row_text = c4_visible_row(&row.words);
         if row_text.is_empty() {
             continue;
         }
         let (row_left, row_right) = measurer.measure_svg_text_bbox_x(&row_text, style);
-        left = left.max(row_left.max(0.0));
-        right = right.max(row_right.max(0.0));
+        let row_left = row_left.max(0.0);
+        let row_right = row_right.max(0.0);
+        row.reserved_x = Some((row_left, row_right));
+        left = left.max(row_left);
+        right = right.max(row_right);
         work.checkpoint(OperationPhase::Layout)?;
         let y = measurer.measure_svg_create_text_bbox_y_offset_px(&row_text, style)
             + index as f64 * style.font_size.max(0.0) * 1.1;
@@ -567,7 +579,10 @@ fn c4_wrap_source_word_lines(
     if !wrap || !probe.max_width.is_finite() || probe.max_width <= 0.0 {
         return Ok(source_lines
             .into_iter()
-            .map(|words| C4TextRowLayout { words })
+            .map(|words| C4TextRowLayout {
+                words,
+                reserved_x: None,
+            })
             .collect());
     }
 
@@ -589,7 +604,10 @@ fn c4_wrap_source_word_lines(
             ranges.push(start..visible.len());
         }
         if words.is_empty() || probe.measure_fits(&visible)? {
-            wrapped.push(C4TextRowLayout { words });
+            wrapped.push(C4TextRowLayout {
+                words,
+                reserved_x: None,
+            });
             continue;
         }
 
@@ -633,11 +651,10 @@ fn c4_wrap_source_word_lines(
             if count == 0 && tail.is_none() {
                 let mut chunks = c4_split_long_word(std::mem::take(&mut words[start]), probe)?;
                 tail = chunks.pop();
-                wrapped.extend(
-                    chunks
-                        .into_iter()
-                        .map(|chunk| C4TextRowLayout { words: vec![chunk] }),
-                );
+                wrapped.extend(chunks.into_iter().map(|chunk| C4TextRowLayout {
+                    words: vec![chunk],
+                    reserved_x: None,
+                }));
                 start += 1;
             } else {
                 let end = start + count;
@@ -647,17 +664,24 @@ fn c4_wrap_source_word_lines(
                         .into_iter()
                         .chain(words[start..end].iter_mut().map(std::mem::take))
                         .collect(),
+                    reserved_x: None,
                 });
                 start = end;
             }
         }
         if let Some(word) = tail {
-            wrapped.push(C4TextRowLayout { words: vec![word] });
+            wrapped.push(C4TextRowLayout {
+                words: vec![word],
+                reserved_x: None,
+            });
         }
     }
 
     if wrapped.is_empty() {
-        wrapped.push(C4TextRowLayout { words: Vec::new() });
+        wrapped.push(C4TextRowLayout {
+            words: Vec::new(),
+            reserved_x: None,
+        });
     }
     Ok(wrapped)
 }

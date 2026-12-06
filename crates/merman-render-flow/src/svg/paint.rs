@@ -448,7 +448,7 @@ fn canonical_route_request_leaves_point_work_to_the_copy() {
 /// The caller owns the batch debit and final checkpoint. A missing shaft requires compact
 /// rendering to refuse the request.
 #[cfg(all(
-    feature = "diagram-flowchart",
+    any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
     feature = "layout-dagre",
     any(feature = "native-compact", feature = "test-support")
 ))]

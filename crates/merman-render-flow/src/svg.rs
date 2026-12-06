@@ -35,7 +35,7 @@ mod agentflow;
 mod cluster_geometry;
 #[cfg(all(
     feature = "native-compact",
-    feature = "diagram-flowchart",
+    any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
     any(
         feature = "layout-dagre",
         feature = "layout-elk",
@@ -88,7 +88,10 @@ pub mod test_support {
         FlowchartRenderDetails,
     };
 
-    #[cfg(all(feature = "diagram-flowchart", feature = "layout-dagre"))]
+    #[cfg(all(
+        any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
+        feature = "layout-dagre"
+    ))]
     pub use super::paint::prepare_dagre_linear_edge_route;
 
     pub struct TestEdgePathCache {
@@ -175,7 +178,7 @@ pub mod test_support {
 
 #[cfg(all(
     feature = "native-compact",
-    feature = "diagram-flowchart",
+    any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
     any(
         feature = "layout-dagre",
         feature = "layout-elk",

@@ -79,7 +79,15 @@ impl CompactStyle {
         self.fill.value()
     }
 
-    #[cfg(all(feature = "diagram-flowchart", feature = "native-compact"))]
+    #[cfg(all(
+        feature = "native-compact",
+        any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
+        any(
+            feature = "layout-dagre",
+            feature = "layout-elk",
+            feature = "layout-shoal-flat"
+        )
+    ))]
     pub(crate) fn stroke_color(self) -> Option<SceneColor> {
         self.stroke.value()
     }

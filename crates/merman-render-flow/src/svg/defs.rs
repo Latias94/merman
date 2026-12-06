@@ -12,7 +12,7 @@ use crate::projection::FlowchartEdgeKey;
 
 #[cfg(all(
     feature = "native-compact",
-    feature = "diagram-flowchart",
+    any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
     any(
         feature = "layout-dagre",
         feature = "layout-elk",
@@ -42,7 +42,7 @@ pub(super) fn compact_point_viewport(
 
 #[cfg(all(
     feature = "native-compact",
-    feature = "diagram-flowchart",
+    any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
     any(
         feature = "layout-dagre",
         feature = "layout-elk",

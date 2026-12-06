@@ -34,12 +34,12 @@ use merman_theme_contract::v2::EdgeLabelBackground;
 use merman_theme_contract::v2::{Color, EdgeStyle};
 
 use super::{
-    C4_FRAMED_FRAME_WIDTH, C4_ROUNDED_RADIUS, C4_TECHNOLOGY_GAP, C4BoundaryTree, C4ConfigView,
-    C4DiagramLayout, C4Look, C4NativeStyle, C4NodeShape, C4PersonOutline, C4PreparedArtifact,
-    C4ShapeLayout, C4TextBlockLayout, C4TypographyThemePlan,
+    C4_FRAMED_FRAME_WIDTH, C4_ROUNDED_RADIUS, C4_TECHNOLOGY_GAP, C4BoundaryLayout, C4BoundaryTree,
+    C4ConfigView, C4DiagramLayout, C4Look, C4NativeStyle, C4NodeShape, C4PersonOutline,
+    C4PreparedArtifact, C4RelLayout, C4ShapeLayout, C4TextBlockLayout, C4TypographyThemePlan,
     boundary_tree::{allocation_error, try_vec_with_capacity},
     c4_cap_radius, c4_node_shape, c4_relation_markers, c4_relation_offset, c4_text_row_offset,
-    geometry::C4TextRenderPlan,
+    geometry::{C4TextRenderPlan, C4UnifiedTextRows},
     theme::{classic_canvas, literal_color},
     typography::C4PreparedFont,
 };
@@ -54,7 +54,7 @@ mod routed;
 // C4 diagram SVG renderer implementation (split from parity.rs).
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum C4PaintItem {
+pub(super) enum C4PaintItem {
     Shape(usize),
     BoundaryBackground(usize),
     Boundary(usize),
@@ -66,7 +66,7 @@ enum C4PaintVisit {
     PaintBoundary(usize),
 }
 
-fn c4_paint_order(
+pub(super) fn c4_paint_order(
     tree: &C4BoundaryTree,
     layout: &C4DiagramLayout,
     work: &OperationWorkMeter,
@@ -254,7 +254,36 @@ fn c4_write_text_by_tspan(out: &mut impl SvgOutput, text: C4TspanText<'_>) -> Re
     Ok(())
 }
 
-fn c4_boundary_title_background_bounds(
+type C4BoundarySections<'a> = [(
+    Option<&'a C4TextBlockLayout>,
+    &'a C4PreparedFont,
+    &'static str,
+); 3];
+
+pub(super) fn c4_boundary_sections<'a>(
+    boundary: &'a C4BoundaryLayout,
+    typography: &'a C4TypographyThemePlan,
+) -> C4BoundarySections<'a> {
+    let fonts = typography.boundary_fonts();
+    [
+        (Some(&boundary.label), &fonts.name, "bold"),
+        (
+            boundary.ty.as_ref().filter(|b| !b.text.trim().is_empty()),
+            &fonts.ty,
+            "normal",
+        ),
+        (
+            boundary
+                .descr
+                .as_ref()
+                .filter(|b| !b.text.trim().is_empty()),
+            &fonts.descr,
+            "normal",
+        ),
+    ]
+}
+
+pub(super) fn c4_boundary_title_background_bounds(
     sections: &[(Option<&C4TextBlockLayout>, &C4PreparedFont, &str)],
     label_origin: Point2D<f64>,
     context: &C4SvgContext<'_>,
@@ -416,6 +445,66 @@ fn inset_relation_terminal(at: &LayoutPoint, toward: [f64; 2], inset: f64) -> La
     }
 }
 
+pub(super) enum C4RelationShaft {
+    Line([f64; 2], [f64; 2]),
+    Quadratic([f64; 2], [f64; 2], [f64; 2]),
+    Orthogonal([f64; 2], f64, [f64; 2]),
+}
+
+pub(super) fn c4_relation_shaft(
+    relation: &C4RelLayout,
+    index: usize,
+    edge_style: Option<EdgeStyle>,
+    trim: [f64; 2],
+) -> C4RelationShaft {
+    let start = &relation.start_point;
+    let end = &relation.end_point;
+    let inset = |a, b| {
+        let [a, b] = [
+            inset_relation_terminal(start, a, trim[0]),
+            inset_relation_terminal(end, b, trim[1]),
+        ];
+        ([a.x, a.y], [b.x, b.y])
+    };
+    let straight = match edge_style {
+        Some(EdgeStyle::Straight) => true,
+        Some(EdgeStyle::Curved | EdgeStyle::Orthogonal) => false,
+        Some(EdgeStyle::Sketch) | None => index == 0,
+    };
+    if straight {
+        let (a, b) = inset([end.x, end.y], [start.x, start.y]);
+        C4RelationShaft::Line(a, b)
+    } else if edge_style == Some(EdgeStyle::Orthogonal) {
+        let mid_x = (start.x + end.x) / 2.0;
+        let (first, last) = if start.x == end.x {
+            ([end.x, end.y], [start.x, start.y])
+        } else {
+            ([mid_x, start.y], [mid_x, end.y])
+        };
+        let (a, b) = inset(first, last);
+        C4RelationShaft::Orthogonal(a, mid_x, b)
+    } else {
+        let cx = start.x + (end.x - start.x) / 2.0 - (end.x - start.x) / 4.0;
+        let cy = start.y + (end.y - start.y) / 2.0;
+        let control = [cx, cy];
+        let (a, b) = inset(control, control);
+        C4RelationShaft::Quadratic(a, control, b)
+    }
+}
+
+pub(super) fn c4_relation_label_origin(relation: &C4RelLayout) -> [f64; 2] {
+    let start = &relation.start_point;
+    let end = &relation.end_point;
+    [
+        start.x.min(end.x)
+            + (end.x - start.x).abs() / 2.0
+            + c4_relation_offset(relation.offset_x.as_ref()),
+        start.y.min(end.y)
+            + (end.y - start.y).abs() / 2.0
+            + c4_relation_offset(relation.offset_y.as_ref()),
+    ]
+}
+
 fn write_c4_relation_defs(
     out: &mut impl SvgOutput,
     diagram_id: SvgId<'_>,
@@ -529,7 +618,7 @@ fn is_relation_index(index: &str) -> bool {
     !index.is_empty() && index.bytes().all(|b| b.is_ascii_digit())
 }
 
-fn c4_is_external(type_c4_shape: &str) -> bool {
+pub(super) fn c4_is_external(type_c4_shape: &str) -> bool {
     type_c4_shape.starts_with("external_")
 }
 
@@ -539,6 +628,68 @@ fn c4_shape_classes(type_c4_shape: &str) -> String {
         classes.push_str(" c4-external");
     }
     classes
+}
+
+pub(super) fn c4_node_label_sections(shape: &C4ShapeLayout) -> [Option<&C4TextBlockLayout>; 3] {
+    [
+        (!shape.label.text.trim().is_empty()).then_some(&shape.label),
+        Some(&shape.type_block),
+        shape.descr.as_ref(),
+    ]
+}
+
+pub(super) fn c4_node_label_geometry(
+    shape: &C4ShapeLayout,
+    kind: C4NodeShape,
+    padding: f64,
+    sections: &[Option<&C4TextBlockLayout>],
+) -> (f64, [f64; 2]) {
+    let width = sections
+        .iter()
+        .flatten()
+        .map(|block| block.width)
+        .fold(0.0, f64::max);
+    let height = sections
+        .iter()
+        .flatten()
+        .map(|block| block.height)
+        .sum::<f64>()
+        + 3.0 * sections.iter().flatten().count().saturating_sub(1) as f64;
+    let (dx, dy) = match kind {
+        C4NodeShape::Person => {
+            let head_radius = super::c4_person_head_radius(shape.width);
+            let overlap = head_radius * 0.27;
+            let body_height = (shape.height - 2.0 * head_radius + overlap).max(1.0);
+            let body_top = -shape.height / 2.0 + 2.0 * head_radius - overlap;
+            (0.0, body_top + body_height / 2.0)
+        }
+        C4NodeShape::Cylinder => (0.0, padding / 1.5),
+        C4NodeShape::HorizontalCylinder => (-c4_cap_radius(shape.height), 0.0),
+        C4NodeShape::Rounded | C4NodeShape::Framed => (0.0, 0.0),
+    };
+    // Keep the cylinder's padding addition after centering, as in the SVG label transform.
+    let y = if kind == C4NodeShape::Person {
+        dy - height / 2.0
+    } else {
+        -height / 2.0 + dy
+    };
+    (width, [-width / 2.0 + dx, y])
+}
+
+pub(super) fn c4_unified_section_offset(
+    block: &C4TextBlockLayout,
+    plan: &C4UnifiedTextRows,
+    total_width: f64,
+    section_y: f64,
+) -> [f64; 2] {
+    [
+        total_width / 2.0 - plan.bbox_x - block.width / 2.0,
+        section_y - plan.bbox_y,
+    ]
+}
+
+pub(super) fn c4_unified_row_y_em(index: usize) -> f64 {
+    index as f64 * 1.1 - 0.1
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -557,8 +708,7 @@ fn c4_write_unified_section(
         return;
     }
 
-    let section_x = total_width / 2.0 - plan.bbox_x - block.width / 2.0;
-    let section_y = section_y - plan.bbox_y;
+    let [section_x, section_y] = c4_unified_section_offset(block, plan, total_width, section_y);
     let _ = write!(
         out,
         r#"<g class="{}" transform="translate({}, {})"><g><rect class="background" style="stroke: none"/><text y="-10.1" style="fill:{} !important">"#,
@@ -568,7 +718,7 @@ fn c4_write_unified_section(
         escape_attr(color),
     );
     for (index, row) in plan.rows.iter().enumerate() {
-        let y = index as f64 * 1.1 - 0.1;
+        let y = c4_unified_row_y_em(index);
         let _ = write!(
             out,
             r#"<tspan class="text-outer-tspan row" x="0" y="{}em" dy="1.1em" text-anchor="middle">"#,
@@ -1095,11 +1245,11 @@ struct C4ShoalSvgContext<'a> {
 /// The projected SVG identity, root policy, and resources of the current operation.
 pub struct C4SvgContext<'a> {
     diagram_id: SvgId<'a>,
-    viewport: RootViewportContext<'a>,
-    canvas_background: Option<Color>,
-    work_meter: &'a OperationWorkMeter,
+    pub(super) viewport: RootViewportContext<'a>,
+    pub(super) canvas_background: Option<Color>,
+    pub(super) work_meter: &'a OperationWorkMeter,
     operation: &'a OperationContext,
-    legacy_boundary_measurer: Option<&'a dyn TextMeasurer>,
+    pub(super) legacy_boundary_measurer: Option<&'a dyn TextMeasurer>,
     #[cfg(feature = "layout-shoal")]
     shoal: Option<C4ShoalSvgContext<'a>>,
 }
@@ -1127,6 +1277,11 @@ impl<'a> C4SvgContext<'a> {
     pub fn with_legacy_boundary_measurer(mut self, text_measurer: &'a dyn TextMeasurer) -> Self {
         self.legacy_boundary_measurer = Some(text_measurer);
         self
+    }
+
+    #[cfg(all(feature = "layout-shoal", feature = "native-compact"))]
+    pub(super) fn has_shoal_routes(&self) -> bool {
+        self.shoal.is_some()
     }
 
     /// Supplies routed C4 geometry. A plain `&C4RoutedGeometry` uses the SVG path data.
@@ -1161,6 +1316,106 @@ impl<'a> C4SvgContext<'a> {
         }
         self
     }
+}
+
+pub(super) fn c4_title<'a>(
+    layout: &'a C4DiagramLayout,
+    model: &'a C4DiagramModel,
+    diagram_title: Option<&'a str>,
+) -> Option<&'a str> {
+    diagram_title
+        .or(layout.title.as_deref())
+        .or(model.title.as_deref())
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+}
+
+pub(super) fn c4_layout_bounds(layout: &C4DiagramLayout, [x, y]: [f64; 2]) -> Bounds {
+    layout.bounds.clone().unwrap_or(Bounds {
+        min_x: x,
+        min_y: y,
+        max_x: x + layout.width.max(1.0),
+        max_y: y + layout.height.max(1.0),
+    })
+}
+
+pub(super) fn c4_initial_viewport(
+    bounds: &Bounds,
+    [mx, my]: [f64; 2],
+    compatibility_title: bool,
+    use_bounds_min_y: bool,
+    clip_outset: f64,
+) -> (root_svg::DiagramBounds, [f64; 2]) {
+    let box_width = (bounds.max_x - bounds.min_x).max(1.0);
+    let box_height = (bounds.max_y - bounds.min_y).max(1.0);
+    let width = (box_width + 2.0 * mx).max(1.0);
+    let height = (box_height + 2.0 * my).max(1.0);
+    let extra_height = if compatibility_title { 60.0 } else { 0.0 };
+    let y = if use_bounds_min_y {
+        bounds.min_y - (my + extra_height)
+    } else {
+        -(my + extra_height)
+    };
+    (
+        root_svg::DiagramBounds::from_view_box(
+            bounds.min_x - mx - clip_outset,
+            y - clip_outset,
+            width + 2.0 * clip_outset,
+            height + extra_height + 2.0 * clip_outset,
+        ),
+        [(width - 2.0 * mx) / 2.0 - 4.0 * mx, bounds.min_y + my],
+    )
+}
+
+pub(super) fn c4_include_title_plate(
+    root: &mut root_svg::DiagramBounds,
+    plate: Box2D<f64>,
+    painted: Option<&mut ViewportSolver<'_>>,
+) -> Result<()> {
+    if let Some(viewport) = painted {
+        viewport.include(
+            Bounds {
+                min_x: plate.min.x,
+                min_y: plate.min.y,
+                max_x: plate.max.x,
+                max_y: plate.max.y,
+            },
+            0.0,
+        )?;
+    }
+    let viewport = Box2D::new(
+        Point2D::new(root.min_x, root.min_y),
+        Point2D::new(root.min_x + root.width, root.min_y + root.height),
+    );
+    if !viewport.contains_box(&plate) {
+        let merged = viewport.union(&plate);
+        *root = root_svg::DiagramBounds::from_view_box(
+            merged.min.x,
+            merged.min.y,
+            merged.width(),
+            merged.height(),
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn c4_root_spec(
+    mut root: root_svg::DiagramBounds,
+    painted: Option<ViewportSolver<'_>>,
+    [mx, my]: [f64; 2],
+    use_max_width: bool,
+) -> root_svg::RootViewportSpec {
+    if let Some(bounds) = painted.and_then(ViewportSolver::into_bounds) {
+        let [left, top, right, bottom] = [
+            root.min_x.min(bounds.min_x - mx),
+            root.min_y.min(bounds.min_y - my),
+            (root.min_x + root.width).max(bounds.max_x + mx),
+            (root.min_y + root.height).max(bounds.max_y + my),
+        ];
+        root = root_svg::DiagramBounds::from_view_box(left, top, right - left, bottom - top);
+    }
+    root_svg::RootViewportSpec::mermaid(root, use_max_width)
+        .with_max_width(root_svg::RootMaxWidth::SvgNumber(root.width))
 }
 
 /// Renders C4 with its prepared layout and terminal paint.
@@ -1206,29 +1461,14 @@ pub fn render_c4_diagram_svg_typed(
         .references_builtin_drop_shadow()
         || (is_shoal && look.is_neo());
 
-    let bounds = layout.bounds.clone().unwrap_or(Bounds {
-        min_x: diagram_margin_x,
-        min_y: diagram_margin_y,
-        max_x: diagram_margin_x + layout.width.max(1.0),
-        max_y: diagram_margin_y + layout.height.max(1.0),
-    });
-    let box_w = (bounds.max_x - bounds.min_x).max(1.0);
-    let box_h = (bounds.max_y - bounds.min_y).max(1.0);
-    let width = (box_w + 2.0 * diagram_margin_x).max(1.0);
-    let height = (box_h + 2.0 * diagram_margin_y).max(1.0);
-
-    let title = diagram_title
-        .map(|s| s.to_string())
-        .or_else(|| layout.title.clone())
-        .or_else(|| model.title.clone())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+    let margins = [diagram_margin_x, diagram_margin_y];
+    let bounds = c4_layout_bounds(layout, margins);
+    let title = c4_title(layout, model, diagram_title);
     let title_measurer = context.legacy_boundary_measurer;
     #[cfg(feature = "layout-shoal")]
     let title_measurer = shoal.map(|shoal| shoal.text_measurer).or(title_measurer);
     let hand_drawn_outset = look.hand_drawn_outset();
     let measured_title = title
-        .as_deref()
         .filter(|_| is_shoal || native.is_some())
         .map(|title| -> Result<_> {
             let style = typography_theme.title_text_style();
@@ -1246,30 +1486,13 @@ pub fn render_c4_diagram_svg_typed(
     if let Some(viewport) = &mut painted {
         viewport.include(bounds.clone(), 0.0)?;
     }
-    let compatibility_outset = if painted.is_none() {
-        hand_drawn_outset
-    } else {
-        0.0
-    };
-    let extra_vert_for_title = if title.is_some() && measured_title.is_none() {
-        60.0
-    } else {
-        0.0
-    };
-
-    let viewbox_x = bounds.min_x - diagram_margin_x;
-    let viewbox_y = if is_shoal || measured_title.is_some() {
-        bounds.min_y - (diagram_margin_y + extra_vert_for_title)
-    } else {
-        -(diagram_margin_y + extra_vert_for_title)
-    };
     // Keep hand-drawn wobble inside caption-cutout clip frames even when final viewBox uses `painted`.
-    let clip_outset = compatibility_outset.max(hand_drawn_outset);
-    let mut root_bounds = root_svg::DiagramBounds::from_view_box(
-        viewbox_x - clip_outset,
-        viewbox_y - clip_outset,
-        width + 2.0 * clip_outset,
-        height + extra_vert_for_title + 2.0 * clip_outset,
+    let (mut root_bounds, legacy_title_at) = c4_initial_viewport(
+        &bounds,
+        margins,
+        title.is_some() && measured_title.is_none(),
+        is_shoal || measured_title.is_some(),
+        hand_drawn_outset,
     );
 
     let aria_roledescription = "c4";
@@ -1294,10 +1517,6 @@ pub fn render_c4_diagram_svg_typed(
     };
 
     let mut out = BoundedSvgOutput::new(context.work_meter);
-    let root_spec = |bounds: root_svg::DiagramBounds| {
-        root_svg::RootViewportSpec::mermaid(bounds, use_max_width)
-            .with_max_width(root_svg::RootMaxWidth::SvgNumber(bounds.width))
-    };
     let mut root_chrome = root_svg::RootChrome::new(diagram_id, aria_roledescription);
     root_chrome.aria_labelledby = aria_labelledby.as_deref();
     root_chrome.aria_describedby = aria_describedby.as_deref();
@@ -1310,9 +1529,11 @@ pub fn render_c4_diagram_svg_typed(
             root_chrome,
         )?
     } else {
-        context
-            .viewport
-            .write_open(&mut out, root_spec(root_bounds), root_chrome)?
+        context.viewport.write_open(
+            &mut out,
+            c4_root_spec(root_bounds, None, margins, use_max_width),
+            root_chrome,
+        )?
     };
     context.work_meter.checkpoint(OperationPhase::Emit)?;
 
@@ -1518,64 +1739,19 @@ pub fn render_c4_diagram_svg_typed(
                     painted.as_mut(),
                 )?;
 
-                let sections = [
-                    (
-                        "c4-name",
-                        (!s.label.text.trim().is_empty()).then_some(&s.label),
-                    ),
-                    ("c4-type", Some(&s.type_block)),
-                    ("c4-descr", s.descr.as_ref()),
-                ];
-                let total_width = sections
-                    .iter()
-                    .filter_map(|(_, block)| block.as_ref())
-                    .map(|block| block.width)
-                    .fold(0.0, f64::max);
-                let total_height = sections
-                    .iter()
-                    .filter_map(|(_, block)| block.as_ref())
-                    .map(|block| block.height)
-                    .sum::<f64>()
-                    + 3.0
-                        * sections
-                            .iter()
-                            .filter(|(_, block)| block.is_some())
-                            .count()
-                            .saturating_sub(1) as f64;
-                let padding = c4_cfg.shape_padding();
-                let label_transform = match node_shape {
-                    C4NodeShape::Person => {
-                        let head_radius = (s.width * 0.23).clamp(16.0, 56.0);
-                        let overlap = head_radius * 0.27;
-                        let body_height = (s.height - 2.0 * head_radius + overlap).max(1.0);
-                        let body_top = -s.height / 2.0 + 2.0 * head_radius - overlap;
-                        (
-                            -total_width / 2.0,
-                            body_top + body_height / 2.0 - total_height / 2.0,
-                        )
-                    }
-                    C4NodeShape::Cylinder => {
-                        (-total_width / 2.0, -total_height / 2.0 + padding / 1.5)
-                    }
-                    C4NodeShape::HorizontalCylinder => {
-                        let ry = s.height / 2.0;
-                        let rx = ry / (2.5 + s.height / 50.0);
-                        (-total_width / 2.0 - rx, -total_height / 2.0)
-                    }
-                    C4NodeShape::Rounded | C4NodeShape::Framed => {
-                        (-total_width / 2.0, -total_height / 2.0)
-                    }
-                };
+                let sections = c4_node_label_sections(s);
+                let (total_width, [label_x, label_y]) =
+                    c4_node_label_geometry(s, node_shape, c4_cfg.shape_padding(), &sections);
                 let _ = write!(
                     &mut out,
                     r#"<g class="label" style="color:{} !important" transform="translate({}, {})"><rect/>"#,
                     escape_attr(font_color),
-                    fmt(label_transform.0),
-                    fmt(label_transform.1),
+                    fmt(label_x),
+                    fmt(label_y),
                 );
                 out.checkpoint()?;
                 let mut section_y = 0.0;
-                for (class, block) in sections {
+                for (class, block) in ["c4-name", "c4-type", "c4-descr"].into_iter().zip(sections) {
                     if let Some(block) = block {
                         c4_write_unified_section(
                             &mut out,
@@ -1686,22 +1862,7 @@ pub fn render_c4_diagram_svg_typed(
                 let title_ink: Option<Box2D<f64>> = None;
                 let title_left =
                     title_ink.map_or(b.x, |ink| 0.5 * (ink.min.x + ink.max.x) - b.width / 2.0);
-                let boundary_fonts = typography_theme.boundary_fonts();
-                let sections = [
-                    (Some(&b.label), &boundary_fonts.name, "bold"),
-                    (
-                        b.ty.as_ref().filter(|block| !block.text.trim().is_empty()),
-                        &boundary_fonts.ty,
-                        "normal",
-                    ),
-                    (
-                        b.descr
-                            .as_ref()
-                            .filter(|block| !block.text.trim().is_empty()),
-                        &boundary_fonts.descr,
-                        "normal",
-                    ),
-                ];
+                let sections = c4_boundary_sections(b, typography_theme);
                 if let Some(fill) = title_background
                     && let Some(plate) = if let Some(ink) = title_ink {
                         Some(ink)
@@ -1713,33 +1874,7 @@ pub fn render_c4_diagram_svg_typed(
                         )?
                     }
                 {
-                    if let Some(viewport) = &mut painted {
-                        viewport.include(
-                            Bounds {
-                                min_x: plate.min.x,
-                                min_y: plate.min.y,
-                                max_x: plate.max.x,
-                                max_y: plate.max.y,
-                            },
-                            0.0,
-                        )?;
-                    }
-                    let viewport = Box2D::new(
-                        Point2D::new(root_bounds.min_x, root_bounds.min_y),
-                        Point2D::new(
-                            root_bounds.min_x + root_bounds.width,
-                            root_bounds.min_y + root_bounds.height,
-                        ),
-                    );
-                    if !viewport.contains_box(&plate) {
-                        let merged = viewport.union(&plate);
-                        root_bounds = root_svg::DiagramBounds::from_view_box(
-                            merged.min.x,
-                            merged.min.y,
-                            merged.width(),
-                            merged.height(),
-                        );
-                    }
+                    c4_include_title_plate(&mut root_bounds, plate, painted.as_mut())?;
                     let _ = write!(
                         &mut out,
                         r#"<rect class="c4-boundary-title-background" x="{}" y="{}" width="{}" height="{}" rx="4" fill="{fill}" stroke="none"/>"#,
@@ -1988,15 +2123,6 @@ pub fn render_c4_diagram_svg_typed(
         } else {
             ""
         };
-        let offset_x = c4_relation_offset(rel.offset_x.as_ref());
-        let offset_y = c4_relation_offset(rel.offset_y.as_ref());
-        let edge_style = native.map(|theme| theme.edge_style);
-        let straight = !is_shoal
-            && match edge_style {
-                Some(EdgeStyle::Straight) => true,
-                Some(EdgeStyle::Curved | EdgeStyle::Orthogonal) => false,
-                Some(EdgeStyle::Sketch) | None => idx == 0,
-            };
 
         #[cfg(feature = "layout-shoal")]
         if let Some((route, captions)) = canonical.zip(caption_index.as_ref()) {
@@ -2018,76 +2144,56 @@ pub fn render_c4_diagram_svg_typed(
                 context.work_meter,
             )?;
         }
-        if straight {
-            let (start, end) = (&rel.start_point, &rel.end_point);
-            let trim = canonical_marker.map_or(0.0, |marker| marker.routing().trim);
-            let a = inset_relation_terminal(
-                start,
-                [end.x, end.y],
-                if marker_start { trim } else { 0.0 },
-            );
-            let b = inset_relation_terminal(
-                end,
-                [start.x, start.y],
-                if marker_end { trim } else { 0.0 },
-            );
-            let _ = write!(
-                &mut out,
-                r#"<line x1="{}" y1="{}" x2="{}" y2="{}" stroke-width="{}" stroke="{}""#,
-                fmt(a.x),
-                fmt(a.y),
-                fmt(b.x),
-                fmt(b.y),
-                fmt(connector_width),
-                escape_attr(stroke_color)
-            );
-            out.checkpoint()?;
-        } else if !is_shoal {
-            let (start, end) = (&rel.start_point, &rel.end_point);
-            let cx = start.x + (end.x - start.x) / 2.0 - (end.x - start.x) / 4.0;
-            let cy = start.y + (end.y - start.y) / 2.0;
+        if !is_shoal {
             let trim = canonical_marker.map_or(0.0, |marker| marker.routing().trim);
             let trim = [marker_start, marker_end].map(|marked| if marked { trim } else { 0.0 });
-            let d = if edge_style == Some(EdgeStyle::Orthogonal) {
-                let mid_x = (start.x + end.x) / 2.0;
-                let (a, b) = if start.x == end.x {
-                    ([end.x, end.y], [start.x, start.y])
-                } else {
-                    ([mid_x, start.y], [mid_x, end.y])
-                };
-                let a = inset_relation_terminal(start, a, trim[0]);
-                let b = inset_relation_terminal(end, b, trim[1]);
-                format!(
-                    "M{} {} H{} V{} H{}",
-                    fmt(a.x),
-                    fmt(a.y),
-                    fmt(mid_x),
-                    fmt(b.y),
-                    fmt(b.x)
-                )
-            } else {
-                let a = inset_relation_terminal(start, [cx, cy], trim[0]);
-                let b = inset_relation_terminal(end, [cx, cy], trim[1]);
-                format!(
-                    "M{} {} Q{} {} {} {}",
-                    fmt(a.x),
-                    fmt(a.y),
-                    fmt(cx),
-                    fmt(cy),
-                    fmt(b.x),
-                    fmt(b.y)
-                )
+            let edge_style = native.map(|theme| theme.edge_style);
+            let straight = match c4_relation_shaft(rel, idx, edge_style, trim) {
+                C4RelationShaft::Line([ax, ay], [bx, by]) => {
+                    let _ = write!(
+                        &mut out,
+                        r#"<line x1="{}" y1="{}" x2="{}" y2="{}" stroke-width="{}" stroke="{}""#,
+                        fmt(ax),
+                        fmt(ay),
+                        fmt(bx),
+                        fmt(by),
+                        fmt(connector_width),
+                        escape_attr(stroke_color),
+                    );
+                    true
+                }
+                shaft => {
+                    let d = match shaft {
+                        C4RelationShaft::Orthogonal([ax, ay], mid_x, [bx, by]) => format!(
+                            "M{} {} H{} V{} H{}",
+                            fmt(ax),
+                            fmt(ay),
+                            fmt(mid_x),
+                            fmt(by),
+                            fmt(bx),
+                        ),
+                        C4RelationShaft::Quadratic([ax, ay], [cx, cy], [bx, by]) => format!(
+                            "M{} {} Q{} {} {} {}",
+                            fmt(ax),
+                            fmt(ay),
+                            fmt(cx),
+                            fmt(cy),
+                            fmt(bx),
+                            fmt(by),
+                        ),
+                        C4RelationShaft::Line(..) => unreachable!(),
+                    };
+                    let _ = write!(
+                        &mut out,
+                        r#"<path fill="none" stroke-width="{}" stroke="{}" d="{}""#,
+                        fmt(connector_width),
+                        escape_attr(stroke_color),
+                        escape_attr(&d),
+                    );
+                    false
+                }
             };
-            let _ = write!(
-                &mut out,
-                r#"<path fill="none" stroke-width="{}" stroke="{}" d="{}""#,
-                fmt(connector_width),
-                escape_attr(stroke_color),
-                escape_attr(&d)
-            );
             out.checkpoint()?;
-        }
-        if !is_shoal {
             write_relation_markers(&mut out, diagram_id, markers)?;
             if straight {
                 out.push_str(r#" style="fill: none;"/>"#);
@@ -2116,19 +2222,10 @@ pub fn render_c4_diagram_svg_typed(
                 label_ink,
             )?;
         }
-        let midx = if is_shoal {
-            -rel.label.width / 2.0
+        let [midx, midy] = if is_shoal {
+            [-rel.label.width / 2.0, rel.label.y]
         } else {
-            rel.start_point.x.min(rel.end_point.x)
-                + (rel.end_point.x - rel.start_point.x).abs() / 2.0
-                + offset_x
-        };
-        let midy = if is_shoal {
-            rel.label.y
-        } else {
-            rel.start_point.y.min(rel.end_point.y)
-                + (rel.end_point.y - rel.start_point.y).abs() / 2.0
-                + offset_y
+            c4_relation_label_origin(rel)
         };
 
         let message_style = typography_theme.message_font();
@@ -2225,27 +2322,18 @@ pub fn render_c4_diagram_svg_typed(
         let _ = write!(
             &mut out,
             r#"<text x="{}" y="{}">{}</text>"#,
-            fmt((width - 2.0 * diagram_margin_x) / 2.0 - 4.0 * diagram_margin_x),
-            fmt(bounds.min_y + diagram_margin_y),
-            escape_xml(&title),
+            fmt(legacy_title_at[0]),
+            fmt(legacy_title_at[1]),
+            escape_xml(title),
         );
         out.checkpoint()?;
     }
 
-    if let Some(bounds) = painted.and_then(ViewportSolver::into_bounds) {
-        let [left, top, right, bottom] = [
-            root_bounds.min_x.min(bounds.min_x - diagram_margin_x),
-            root_bounds.min_y.min(bounds.min_y - diagram_margin_y),
-            (root_bounds.min_x + root_bounds.width).max(bounds.max_x + diagram_margin_x),
-            (root_bounds.min_y + root_bounds.height).max(bounds.max_y + diagram_margin_y),
-        ];
-        root_bounds = root_svg::DiagramBounds::from_view_box(left, top, right - left, bottom - top);
-    }
     if defer_viewport {
-        root_document =
-            context
-                .viewport
-                .finish_document(&mut out, root_document, root_spec(root_bounds))?;
+        let spec = c4_root_spec(root_bounds, painted, margins, use_max_width);
+        root_document = context
+            .viewport
+            .finish_document(&mut out, root_document, spec)?;
     }
     out.push_str("</svg>");
     context.work_meter.checkpoint(OperationPhase::Emit)?;

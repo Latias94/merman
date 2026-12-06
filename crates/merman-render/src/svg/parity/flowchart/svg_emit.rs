@@ -30,7 +30,7 @@ pub(in crate::svg::parity) fn flowchart_edge_geometry(
 
 #[cfg(all(
     feature = "native-compact",
-    feature = "diagram-flowchart",
+    any(feature = "diagram-flowchart", feature = "diagram-agentflow"),
     any(
         feature = "layout-dagre",
         feature = "layout-elk",

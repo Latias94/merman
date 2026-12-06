@@ -54,6 +54,14 @@ pub fn validate_svg_output_profile(
             feature = "layout-shoal-flat"
         )
     )) && family == Some(DiagramFamilyId::FLOWCHART);
+    let agentflow = cfg!(all(
+        feature = "diagram-agentflow",
+        any(
+            feature = "layout-dagre",
+            feature = "layout-elk",
+            feature = "layout-shoal-flat"
+        )
+    )) && family == Some(DiagramFamilyId::AGENTFLOW);
     let graph_layout = cfg!(any(
         feature = "layout-dagre",
         feature = "layout-elk",
@@ -79,9 +87,12 @@ pub fn validate_svg_output_profile(
     let timeline = cfg!(feature = "diagram-timeline") && family == Some(DiagramFamilyId::TIMELINE);
     let git_graph =
         cfg!(feature = "diagram-git-graph") && family == Some(DiagramFamilyId::GIT_GRAPH);
+    let journey = cfg!(feature = "diagram-journey") && family == Some(DiagramFamilyId::JOURNEY);
+    let c4 = cfg!(feature = "diagram-c4") && family == Some(DiagramFamilyId::C4);
     if cfg!(feature = "native-compact")
         && (sequence
             || flowchart
+            || agentflow
             || (graph_layout && (class || state))
             || er
             || kanban
@@ -95,7 +106,9 @@ pub fn validate_svg_output_profile(
             || treemap
             || gantt
             || timeline
-            || git_graph)
+            || git_graph
+            || journey
+            || c4)
     {
         Ok(())
     } else {

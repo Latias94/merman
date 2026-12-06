@@ -10,6 +10,9 @@ pub mod architecture;
 #[doc(hidden)]
 pub mod c4;
 
+#[cfg(all(feature = "diagram-c4", feature = "native-compact"))]
+pub use c4::with_c4_compact_scene;
+
 #[cfg(feature = "diagram-class")]
 #[doc(hidden)]
 pub mod class;

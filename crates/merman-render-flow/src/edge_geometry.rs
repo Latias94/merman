@@ -123,19 +123,38 @@ impl<'a> LegacyEdgeCurve<'a> {
     }
 
     /// Gives the compact Dagre caller the same post-offset points without serializing a path.
-    #[cfg(all(feature = "diagram-flowchart", feature = "layout-dagre"))]
+    #[cfg(all(
+        any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
+        feature = "layout-dagre"
+    ))]
     pub fn into_linear_points(self) -> Option<Vec<LayoutPoint>> {
         (self.interpolate == "linear").then_some(self.line_data)
     }
 
-    /// Both supported ELK curves emit a straight shaft when there is no interior point.
+    /// Both supported ELK curves emit a line for a shaft without corners. Agentflow's cutter
+    /// can retain additional collinear port contacts even for a two-point provider section.
     #[cfg(all(
-        feature = "diagram-flowchart",
+        any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
         feature = "layout-elk",
         feature = "native-compact"
     ))]
-    pub(crate) fn into_straight_elk_points(self) -> Option<Vec<LayoutPoint>> {
-        (matches!(self.interpolate, "rounded" | "linear") && self.line_data.len() == 2)
-            .then_some(self.line_data)
+    pub(crate) fn into_straight_elk_points(self, agentflow: bool) -> Option<Vec<LayoutPoint>> {
+        let straight = self.line_data.len() == 2
+            || agentflow
+                && self.line_data.windows(3).all(|points| {
+                    let incoming =
+                        kurbo::Vec2::new(points[1].x - points[0].x, points[1].y - points[0].y);
+                    let outgoing =
+                        kurbo::Vec2::new(points[2].x - points[1].x, points[2].y - points[1].y);
+                    // Match the straight-segment admission of the rounded curve emitter.
+                    let (before, after) = (incoming.hypot(), outgoing.hypot());
+                    before < 1e-5 || after < 1e-5 || {
+                        let angle = ((incoming / before).dot(outgoing / after))
+                            .clamp(-1.0, 1.0)
+                            .acos();
+                        angle < 1e-5 || (std::f64::consts::PI - angle).abs() < 1e-5
+                    }
+                });
+        (matches!(self.interpolate, "rounded" | "linear") && straight).then_some(self.line_data)
     }
 }

@@ -1,35 +1,80 @@
 //! Mermaid break tags and Unicode line-breaking primitives for HTML labels.
 
+fn opening_br_tag_len(text: &str, allow_closing: bool) -> Option<usize> {
+    let rest = text.strip_prefix('<')?;
+    let rest = if allow_closing {
+        rest.strip_prefix('/').unwrap_or(rest)
+    } else {
+        rest
+    };
+    if !rest
+        .get(..2)
+        .is_some_and(|name| name.eq_ignore_ascii_case("br"))
+    {
+        return None;
+    }
+    let rest = rest[2..].trim_start_matches(super::is_ecmascript_whitespace);
+    let rest = rest.strip_prefix('/').unwrap_or(rest);
+    let after_tag = rest.strip_prefix('>')?;
+    Some(text.len() - after_tag.len())
+}
+
 fn mermaid_br_ranges(text: &str, allow_closing: bool) -> impl Iterator<Item = (usize, usize)> {
     text.match_indices('<').filter_map(move |(start, _)| {
-        let rest = &text[start + 1..];
-        let rest = if allow_closing {
-            rest.strip_prefix('/').unwrap_or(rest)
-        } else {
-            rest
-        };
-        if !rest
-            .get(..2)
-            .is_some_and(|name| name.eq_ignore_ascii_case("br"))
-        {
-            return None;
-        }
-        let rest = rest[2..].trim_start_matches(super::is_ecmascript_whitespace);
-        let rest = rest.strip_prefix('/').unwrap_or(rest);
-        let after_tag = rest.strip_prefix('>')?;
-        Some((start, text.len() - after_tag.len()))
+        let len = opening_br_tag_len(&text[start..], allow_closing)?;
+        Some((start, start + len))
     })
 }
 
-fn split_br_lines(text: &str, allow_closing: bool) -> Vec<&str> {
-    let mut lines = Vec::new();
-    let mut copied_until = 0;
-    for (start, end) in mermaid_br_ranges(text, allow_closing) {
-        lines.push(&text[copied_until..start]);
-        copied_until = end;
+struct BrLines<'a> {
+    text: &'a str,
+    cursor: usize,
+    done: bool,
+    allow_closing: bool,
+}
+
+impl<'a> Iterator for BrLines<'a> {
+    type Item = &'a str;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
+        }
+        let rest = &self.text[self.cursor..];
+        if let Some((rel_start, rel_end)) = mermaid_br_ranges(rest, self.allow_closing).next() {
+            let line = &rest[..rel_start];
+            self.cursor += rel_end;
+            Some(line)
+        } else {
+            self.done = true;
+            Some(rest)
+        }
     }
-    lines.push(&text[copied_until..]);
-    lines
+}
+
+fn split_br_lines(text: &str, allow_closing: bool) -> Vec<&str> {
+    BrLines {
+        text,
+        cursor: 0,
+        done: false,
+        allow_closing,
+    }
+    .collect()
+}
+
+/// Returns whether `text` starts with an opening `<br>` tag matching `/<br\s*\/?>/i`.
+pub fn starts_with_html_br_tag(text: &str) -> bool {
+    opening_br_tag_len(text, false).is_some()
+}
+
+/// Lazily iterates lines split by opening `<br>` tags matching Mermaid's `/<br\s*\/?>/gi` rule.
+pub fn iter_html_br_lines(text: &str) -> impl Iterator<Item = &str> {
+    BrLines {
+        text,
+        cursor: 0,
+        done: false,
+        allow_closing: false,
+    }
 }
 
 /// Splits opening `<br>` tags using Mermaid's `/<br\s*\/?>/gi` rule.

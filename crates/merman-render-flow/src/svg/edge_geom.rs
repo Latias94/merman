@@ -33,13 +33,13 @@ mod line_with_offset;
 mod terminal_jogs;
 mod trace;
 #[cfg(all(
-    feature = "diagram-flowchart",
+    any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
     feature = "layout-shoal-flat",
     feature = "native-compact"
 ))]
 pub(super) use canonical::paint_commands as paint_canonical_edge_commands;
 #[cfg(all(
-    feature = "diagram-flowchart",
+    any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
     any(
         all(
             feature = "layout-dagre",
@@ -50,13 +50,13 @@ pub(super) use canonical::paint_commands as paint_canonical_edge_commands;
 ))]
 pub(super) use compute::LinearPaintedRoute;
 #[cfg(all(
-    feature = "diagram-flowchart",
+    any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
     feature = "layout-dagre",
     any(feature = "native-compact", feature = "test-support")
 ))]
 pub(super) use compute::dagre_linear_painted_route;
 #[cfg(all(
-    feature = "diagram-flowchart",
+    any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
     feature = "layout-elk",
     feature = "native-compact"
 ))]

@@ -69,6 +69,7 @@ pub(crate) fn scene_viewport(
     })
 }
 
+#[cfg(any(feature = "diagram-gantt", feature = "diagram-timeline"))]
 pub(crate) fn normalize_svg_text<'a>(
     text: &'a str,
     meter: &OperationWorkMeter,
@@ -102,6 +103,7 @@ pub(crate) fn normalize_svg_text<'a>(
     }
 }
 
+#[cfg(any(feature = "diagram-gantt", feature = "diagram-timeline"))]
 fn collapse_spaces(trimmed: &str) -> String {
     let mut collapsed = String::with_capacity(trimmed.len());
     let mut prev_space = false;

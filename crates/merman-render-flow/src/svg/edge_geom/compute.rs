@@ -394,7 +394,7 @@ pub(in crate::svg) fn finish_edge_route(
 
 /// The painted linear shaft in root-local coordinates, rounded as in the parity path.
 #[cfg(all(
-    feature = "diagram-flowchart",
+    any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
     any(
         all(
             feature = "layout-dagre",
@@ -411,7 +411,7 @@ pub struct LinearPaintedRoute {
 }
 
 #[cfg(all(
-    feature = "diagram-flowchart",
+    any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
     feature = "layout-dagre",
     any(feature = "native-compact", feature = "test-support")
 ))]
@@ -448,7 +448,7 @@ pub(in crate::svg) fn dagre_linear_painted_route(
 }
 
 #[cfg(all(
-    feature = "diagram-flowchart",
+    any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
     feature = "layout-elk",
     feature = "native-compact"
 ))]
@@ -466,9 +466,13 @@ pub(in crate::svg) fn elk_straight_painted_route(
         // The parity endpoint cutter can synthesize a path for a missing section.
         return None;
     };
-    let [start, end] = route.points.as_slice() else {
+    let agentflow = ctx.diagram_type == "agentflow";
+    let [start, interior @ .., end] = route.points.as_slice() else {
         return None;
     };
+    if !agentflow && !interior.is_empty() {
+        return None;
+    }
     let coordinates = |point: &merman_render_core::LayoutPoint| [point.x, point.y];
     if [port_start, port_end, start, end]
         .into_iter()
@@ -488,21 +492,21 @@ pub(in crate::svg) fn elk_straight_painted_route(
         }
     }
     let prepared = prepare_edge_paint(request, le, route, scratch);
-    let shaft = LinearPaintedRoute::from_line_data(prepared.curve.into_straight_elk_points()?)?
-        .with_label(
-            prepared.label,
-            &prepared.original_label_path_points,
-            &prepared.label_path_points,
-            prepared.is_cluster_edge,
-        );
-    let [start, end] = shaft.points.as_slice() else {
-        return None;
-    };
+    let shaft =
+        LinearPaintedRoute::from_line_data(prepared.curve.into_straight_elk_points(agentflow)?)?
+            .with_label(
+                prepared.label,
+                &prepared.original_label_path_points,
+                &prepared.label_path_points,
+                prepared.is_cluster_edge,
+            );
+    let start = shaft.points.first()?;
+    let end = shaft.points.last()?;
     (coordinates(start) != coordinates(end)).then_some(shaft)
 }
 
 #[cfg(all(
-    feature = "diagram-flowchart",
+    any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
     any(
         all(
             feature = "layout-dagre",
@@ -562,7 +566,7 @@ impl LinearPaintedRoute {
 }
 
 #[cfg(all(
-    feature = "diagram-flowchart",
+    any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
     any(
         all(
             feature = "layout-dagre",

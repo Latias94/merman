@@ -1,6 +1,6 @@
-//! NativeCompact projection of prepared Flowchart paint.
+//! NativeCompact projection of prepared Flowchart and Agentflow paint.
 
-use std::ops::Range;
+use std::{borrow::Cow, ops::Range};
 
 use kurbo::{Rect, Vec2};
 use merman_model::{
@@ -13,6 +13,7 @@ use merman_render_core::LayoutLabel;
 use merman_render_core::route_paint::{RouteCommand, RoutePaintWork};
 use merman_render_core::{
     Error, Result,
+    entities::decode_mermaid_entities_for_render_text,
     math::NativeMathFallbackPolicy,
     number_format::canonicalize_number,
     paint_scene::{
@@ -27,6 +28,7 @@ use merman_render_core::{
     svg_output::SvgOutputProfile,
     text::{FontStyle, parse_css_font_stack},
     theme_svg::{elevation::HardShadows, marker::arrow_commands},
+    xml::strip_forbidden_xml_1_0_chars_cow_with_checkpoints,
 };
 use merman_theme_contract::v2::{Color, Elevation, MarkerStyle, Paint, Texture};
 use rustc_hash::FxHashMap;
@@ -106,6 +108,14 @@ fn resolved_color(text: &str, meter: &OperationWorkMeter) -> Result<SceneColor> 
         .rgba;
     meter.checkpoint(OperationPhase::Emit)?;
     Ok(color)
+}
+
+fn resolved_fill(text: &str, meter: &OperationWorkMeter) -> Result<Option<SceneColor>> {
+    if text.len() <= MAX_TOKEN_BYTES && text.trim().eq_ignore_ascii_case("none") {
+        admit_token(text, meter)?;
+        return Ok(None);
+    }
+    resolved_color(text, meter).map(Some)
 }
 
 fn css_width(text: &str, meter: &OperationWorkMeter) -> Result<f64> {
@@ -559,6 +569,27 @@ fn append_shoal_command(
     Ok(())
 }
 
+fn accessible_text<'a>(
+    text: Option<&'a str>,
+    meter: &OperationWorkMeter,
+) -> Result<Option<Cow<'a, str>>> {
+    let Some(text) = text.filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    meter.charge_emit_work(1 + text.len().div_ceil(32))?;
+    let decoded = decode_mermaid_entities_for_render_text(text);
+    let text = strip_forbidden_xml_1_0_chars_cow_with_checkpoints(decoded, || {
+        meter.checkpoint(OperationPhase::Emit)
+    })?;
+    // Match XML 1.0 text content when the scene is consumed without an XML parser.
+    let text = if text.contains('\r') {
+        Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        text
+    };
+    Ok(Some(text))
+}
+
 fn render_scene<T>(
     request: FlowchartSvgModelRequest<'_>,
     ctx: &FlowchartRenderCtx<'_>,
@@ -574,9 +605,11 @@ fn render_scene<T>(
 ) -> Result<T> {
     let meter = ctx.work_meter;
     let styles = CompactStyles::new(request.model, meter, OperationPhase::Emit)?;
+    let title = accessible_text(request.model.acc_title.as_deref(), meter)?;
+    let description = accessible_text(request.model.acc_descr.as_deref(), meter)?;
     let metadata = SceneMetadata {
-        title: request.model.acc_title.as_deref(),
-        description: request.model.acc_descr.as_deref(),
+        title: title.as_deref(),
+        description: description.as_deref(),
     };
     let root = hierarchy.root(None)?;
     let grouped = !request.model.subgraphs.is_empty() || !request.layout.clusters.is_empty();
@@ -1149,6 +1182,7 @@ fn render_scene<T>(
         groups,
     };
     let overlay_paths: Vec<_> = overlays.iter().map(Vec::as_slice).collect();
+    meter.checkpoint(OperationPhase::Emit)?;
     visit(
         &scene,
         SceneEdgeLayers {
@@ -1159,7 +1193,7 @@ fn render_scene<T>(
     )
 }
 
-/// Render an admitted Flowchart with the native compact SVG profile.
+/// Render an admitted Flowchart or Agentflow diagram with the NativeCompact SVG profile.
 pub fn render_native_compact(
     request: FlowchartSvgModelRequest<'_>,
     services: &FlowchartSvgServices<'_>,
@@ -1179,7 +1213,9 @@ pub fn render_native_compact(
     )
 }
 
-/// Projects the same positioned and styled scene used by NativeCompact SVG.
+/// Visit the positioned Flowchart or Agentflow scene used by NativeCompact SVG.
+///
+/// The visitor can project a DrawList with the scene and its edge layers.
 pub fn with_native_compact_scene<T>(
     request: FlowchartSvgModelRequest<'_>,
     services: &FlowchartSvgServices<'_>,
@@ -1265,6 +1301,9 @@ pub fn with_native_compact_scene<T>(
         },
     )
 }
+
+#[cfg(all(test, feature = "diagram-agentflow"))]
+mod agentflow_tests;
 
 #[cfg(all(test, feature = "layout-shoal-flat"))]
 mod tests {

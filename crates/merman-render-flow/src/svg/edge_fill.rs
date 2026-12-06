@@ -6,7 +6,7 @@ use crate::projection::FlowchartEdgeKey;
 use kurbo::RoundedRect;
 
 #[cfg(all(
-    feature = "diagram-flowchart",
+    any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
     feature = "layout-shoal-flat",
     feature = "native-compact"
 ))]
@@ -31,7 +31,7 @@ impl FlowchartEdgeFillPlan {
     }
 
     #[cfg(all(
-        feature = "diagram-flowchart",
+        any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
         feature = "layout-shoal-flat",
         feature = "native-compact"
     ))]

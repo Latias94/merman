@@ -159,7 +159,10 @@ pub(super) fn admit_profile(
         {
             defaults.push(("htmlLabels", json!(false)));
         }
-        if family_id == DiagramFamilyId::FLOWCHART {
+        if matches!(
+            family_id,
+            DiagramFamilyId::FLOWCHART | DiagramFamilyId::AGENTFLOW
+        ) {
             if !frozen.explicit_config_owns_path("htmlLabels")
                 || frozen.get_bool("htmlLabels") == Some(false)
             {
@@ -177,13 +180,13 @@ pub(super) fn admit_profile(
                     ("flowchart.curve", json!("rounded")),
                     ("elk.lineHops", json!(false)),
                 ]),
-                GraphLayoutBackend::Shoal => {
+                GraphLayoutBackend::Shoal
                     if !matches!(
                         frozen.get_str("flowchart.curve"),
                         Some("basis" | "rounded" | "linear")
-                    ) {
-                        defaults.push(("flowchart.curve", json!("linear")));
-                    }
+                    ) =>
+                {
+                    defaults.push(("flowchart.curve", json!("linear")));
                 }
                 _ => {}
             }

@@ -364,7 +364,7 @@ impl<'a> Captions<'a> {
             .and_then(|paint| paint.backplate)
             .filter(|plate| plate.fill_opacity < 1.0)
             .map_or(gap, |plate| gap.union(plate.bounds));
-        let default_ink = &ctx.compatibility.text_color;
+        let default_ink = &ctx.compatibility.node_text_color;
         let edge_style = ctx.edge_style_plan.edge_for(edge.key)?;
         let (ink, plate) = if let Some(native) = native {
             let ink = adaptive_edge_label_ink(edge_style, Some(native.backdrop), default_ink)
