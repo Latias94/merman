@@ -700,21 +700,14 @@ fn variation_key(variations: &[FontVariation]) -> Vec<([u8; 4], u32)> {
         .collect()
 }
 
-fn fvar_axis_tags(face: &IDWriteFontFace) -> Vec<[u8; 4]> {
+fn fvar_axis_tags(face: &IDWriteFontFace) -> Vec<crate::face::VariationAxis> {
     let Some(table) = FontTable::read(face, b"fvar") else {
         return Vec::new();
     };
     let Some(parsed) = fvar::Table::parse(table.bytes()) else {
         return Vec::new();
     };
-    if parsed.axes.len() > 256 {
-        return Vec::new();
-    }
-    parsed
-        .axes
-        .into_iter()
-        .map(|axis| axis.tag.to_bytes())
-        .collect()
+    crate::face::parse_fvar_table_axes(parsed)
 }
 
 fn stretch_from_percentage(width: f32) -> Stretch {

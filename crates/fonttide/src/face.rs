@@ -106,6 +106,79 @@ impl Variation {
     }
 }
 
+/// An OpenType `fvar` variation axis tag and design-space range.
+#[derive(Debug, Clone, Copy)]
+pub struct VariationAxis {
+    pub tag: [u8; 4],
+    pub min_value: f32,
+    pub default_value: f32,
+    pub max_value: f32,
+}
+
+impl VariationAxis {
+    pub const fn new(tag: [u8; 4], min_value: f32, default_value: f32, max_value: f32) -> Self {
+        Self {
+            tag,
+            min_value,
+            default_value,
+            max_value,
+        }
+    }
+
+    /// Clamps `value` into this axis's `[min_value, max_value]` design-space range.
+    pub fn clamp(self, value: f32) -> f32 {
+        let (lo, hi) = self.ordered_bounds();
+        value.clamp(lo, hi)
+    }
+
+    /// Returns `true` when `value` lies within `[min_value, max_value]`.
+    pub fn contains(self, value: f32) -> bool {
+        let (lo, hi) = self.ordered_bounds();
+        value >= lo && value <= hi
+    }
+
+    fn ordered_bounds(self) -> (f32, f32) {
+        if self.min_value <= self.max_value {
+            (self.min_value, self.max_value)
+        } else {
+            (self.max_value, self.min_value)
+        }
+    }
+
+    pub(crate) fn canonical_key(self) -> ([u8; 4], u32, u32, u32) {
+        (
+            self.tag,
+            canonical_f32_bits(self.min_value),
+            canonical_f32_bits(self.default_value),
+            canonical_f32_bits(self.max_value),
+        )
+    }
+}
+
+fn canonical_f32_bits(value: f32) -> u32 {
+    if value.is_nan() {
+        f32::NAN.to_bits()
+    } else if value == 0.0 {
+        0
+    } else {
+        value.to_bits()
+    }
+}
+
+impl PartialEq for VariationAxis {
+    fn eq(&self, other: &Self) -> bool {
+        self.canonical_key() == other.canonical_key()
+    }
+}
+
+impl Eq for VariationAxis {}
+
+impl std::hash::Hash for VariationAxis {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.canonical_key().hash(state);
+    }
+}
+
 /// The name record from which a localized family was obtained.
 #[non_exhaustive]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -134,8 +207,8 @@ pub struct FaceMetadata {
     pub style: FontStyle,
     pub monospaced: bool,
     pub classification: FontClassification,
-    /// OpenType `fvar` variation axis tags exposed by this physical face, in table order.
-    pub variation_axes: Vec<[u8; 4]>,
+    /// OpenType `fvar` variation axes exposed by this physical face, in table order.
+    pub variation_axes: Vec<VariationAxis>,
 }
 
 impl FaceMetadata {
@@ -144,7 +217,14 @@ impl FaceMetadata {
     }
 
     pub fn has_variation_axis(&self, tag: [u8; 4]) -> bool {
-        self.variation_axes.contains(&tag)
+        self.variation_axes.iter().any(|axis| axis.tag == tag)
+    }
+
+    pub fn variation_axis(&self, tag: [u8; 4]) -> Option<VariationAxis> {
+        self.variation_axes
+            .iter()
+            .copied()
+            .find(|axis| axis.tag == tag)
     }
 
     pub(crate) fn matches_family(&self, requested: &str) -> bool {
@@ -256,21 +336,30 @@ impl FaceMetadata {
     }
 }
 
-pub(crate) fn parse_variation_axes(raw: &ttf_parser::RawFace<'_>) -> Vec<[u8; 4]> {
-    const MAX_VARIATION_AXES: u16 = 256;
+pub(crate) fn parse_variation_axes(raw: &ttf_parser::RawFace<'_>) -> Vec<VariationAxis> {
     let Some(table) = raw
         .table(ttf_parser::Tag::from_bytes(b"fvar"))
         .and_then(ttf_parser::fvar::Table::parse)
     else {
         return Vec::new();
     };
+    parse_fvar_table_axes(table)
+}
+
+pub(crate) fn parse_fvar_table_axes(table: ttf_parser::fvar::Table<'_>) -> Vec<VariationAxis> {
+    const MAX_VARIATION_AXES: u16 = 256;
     if table.axes.len() > MAX_VARIATION_AXES {
         return Vec::new();
     }
     table
         .axes
         .into_iter()
-        .map(|axis| axis.tag.to_bytes())
+        .map(|axis| VariationAxis {
+            tag: axis.tag.to_bytes(),
+            min_value: axis.min_value,
+            default_value: axis.def_value,
+            max_value: axis.max_value,
+        })
         .collect()
 }
 

@@ -34,7 +34,7 @@ pub use error::{Error, ErrorKind};
 pub use face::{
     ContentDigest, FaceKey, FaceMetadata, FaceProvenance, FamilyNameKind, FontClassification,
     FontData, FontStretch, FontStyle, FontWeight, InstanceKey, LocalizedFamilyName, ResolvedFace,
-    Variation,
+    Variation, VariationAxis,
 };
 #[cfg(feature = "platform-query")]
 pub use platform::{PlatformCatalog, PlatformFaceInfo};

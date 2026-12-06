@@ -38,7 +38,7 @@ struct FaceAttributes {
     table: Option<CssStyle>,
     native: NativeStyle,
     axes: MatchingAxes,
-    axis_tags: Vec<[u8; 4]>,
+    axis_tags: Vec<crate::face::VariationAxis>,
 }
 
 /// Offers the local family in CSS order, stopping when the caller accepts a face.

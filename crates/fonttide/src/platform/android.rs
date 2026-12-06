@@ -102,7 +102,7 @@ struct IndexedAndroidFace {
     style: Style,
     locale: Option<String>,
     variations: Vec<Variation>,
-    variation_axes: Vec<[u8; 4]>,
+    variation_axes: Vec<crate::face::VariationAxis>,
 }
 
 impl IndexedAndroidFace {
@@ -588,16 +588,8 @@ fn probe_android_face(
         Err(_) => None,
     };
     let variation_axes = fvar_bytes
-        .and_then(|bytes| {
-            let table = fvar::Table::parse(&bytes)?;
-            (table.axes.len() <= 256).then(|| {
-                table
-                    .axes
-                    .into_iter()
-                    .map(|axis| axis.tag.to_bytes())
-                    .collect::<Vec<_>>()
-            })
-        })
+        .and_then(|bytes| fvar::Table::parse(&bytes))
+        .map(crate::face::parse_fvar_table_axes)
         .unwrap_or_default();
     Ok(Some(IndexedAndroidFace {
         path: entry.path.clone(),

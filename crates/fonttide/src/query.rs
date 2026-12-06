@@ -270,10 +270,13 @@ pub(crate) fn style_rank(
     )
 }
 
-pub(crate) fn missing_preferred_axes(preferred_axes: &[[u8; 4]], available: &[[u8; 4]]) -> usize {
+pub(crate) fn missing_preferred_axes(
+    preferred_axes: &[[u8; 4]],
+    available: &[crate::face::VariationAxis],
+) -> usize {
     preferred_axes
         .iter()
-        .filter(|tag| !available.contains(tag))
+        .filter(|tag| !available.iter().any(|axis| axis.tag == **tag))
         .count()
 }
 
