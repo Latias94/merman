@@ -76,6 +76,9 @@ function createMockCanvasContext() {
     fillText(text, x, y, maxWidth) {
       ops.push(["fillText", text, x, y, maxWidth ?? null, state.font, state.textAlign, state.textBaseline]);
     },
+    drawImage(source, dx, dy) {
+      ops.push(["drawImage", source, dx, dy, state.globalAlpha]);
+    },
     measureText(text) {
       return {
         width: text.length * 8,
@@ -259,8 +262,265 @@ test("paintDrawListToCanvas replays all DrawItem variants, arcs, cutouts, clips,
   assert.ok(ops.some((op) => op[0] === "clip" && op[1] === "evenodd"));
   assert.ok(ops.some((op) => op[0] === "ellipse"));
   assert.ok(ops.some((op) => op[0] === "fillText" && op[1] === "Alpha" && op[3] === 22 && op[6] === "center" && op[7] === "middle"));
-  assert.ok(ops.some((op) => op[0] === "fillText" && op[1] === "Line 1" && op[4] === 48 && op[6] === "right" && op[7] === "alphabetic"));
+  assert.ok(ops.some((op) => op[0] === "transform" && op[1] === 1 && op[4] === 1 && op[5] === 40 && op[6] === 34));
+  assert.ok(ops.some((op) => op[0] === "fillText" && op[1] === "Line 1" && op[2] === 0 && op[3] === 0 && op[6] === "right" && op[7] === "alphabetic"));
   assert.ok(ops.some((op) => op[0] === "stroke" && op[1] === "rgb(255, 255, 255)"));
+});
+
+test("paintDrawListToCanvas composites translucent groups through an isolated layer once", () => {
+  const { ctx, ops } = createMockCanvasContext();
+  const layers = [];
+  const sample = {
+    schemaVersion: DRAW_LIST_SCHEMA_VERSION,
+    family: "pie",
+    viewport: {
+      viewBox: { x: 0, y: 0, width: 100, height: 100 },
+      width: 100,
+      height: 100,
+      canvas: null,
+    },
+    metadata: { title: null, description: null },
+    markers: [],
+    groups: [
+      {
+        id: "translucent",
+        role: "node",
+        effects: { transform: null, opacity: 0.5, clip: null },
+        interaction: null,
+        items: [
+          {
+            kind: "rect",
+            bounds: { x: 10, y: 10, width: 40, height: 40 },
+            radius: 0,
+            paint: { fill: { red: 255, green: 0, blue: 0, alpha: 1 }, stroke: null },
+          },
+          {
+            kind: "rect",
+            bounds: { x: 20, y: 20, width: 40, height: 40 },
+            radius: 0,
+            paint: { fill: { red: 255, green: 0, blue: 0, alpha: 1 }, stroke: null },
+          },
+        ],
+      },
+    ],
+    edgeLayers: { clips: [], paths: [] },
+  };
+
+  paintDrawListToCanvas(ctx, sample, {
+    createLayerCanvas(width, height) {
+      const layer = createMockCanvasContext();
+      layer.canvas.width = width;
+      layer.canvas.height = height;
+      layer.canvas.getContext = (kind) => (kind === "2d" ? layer.ctx : null);
+      layers.push(layer);
+      return layer.canvas;
+    },
+  });
+
+  assert.equal(layers.length, 1);
+  const layerFills = layers[0].ops.filter((op) => op[0] === "fill");
+  assert.equal(layerFills.length, 2);
+  // Both overlapping shapes draw at full opacity into the isolated layer, not 0.5 each.
+  assert.deepEqual(
+    layerFills.map((op) => op[2]),
+    [1, 1]
+  );
+  // The isolated layer is composited once onto the main canvas at group opacity 0.5.
+  const draws = ops.filter((op) => op[0] === "drawImage");
+  assert.equal(draws.length, 1);
+  assert.equal(draws[0][4], 0.5);
+});
+
+test("paintDrawListToCanvas scales textLength about the run anchor for both stretch and shrink", () => {
+  const { ctx, ops } = createMockCanvasContext();
+  const sample = {
+    schemaVersion: DRAW_LIST_SCHEMA_VERSION,
+    family: "c4",
+    viewport: {
+      viewBox: { x: 0, y: 0, width: 200, height: 100 },
+      width: 200,
+      height: 100,
+      canvas: null,
+    },
+    metadata: { title: null, description: null },
+    markers: [],
+    groups: [
+      {
+        id: "labels",
+        role: "label",
+        effects: null,
+        interaction: null,
+        items: [
+          {
+            kind: "textRuns",
+            // "ABCD" measures 4 * 8 = 32 -> stretch to 48 => scaleX = 1.5 around x=100
+            runs: [{ text: "ABCD", position: [100, 30], dy: 0 }],
+            anchor: "middle",
+            baseline: "alphabetic",
+            style: {
+              families: [{ kind: "generic", name: "sans-serif" }],
+              size: 14,
+              weight: null,
+              style: "normal",
+              fill: { red: 0, green: 0, blue: 0, alpha: 1 },
+            },
+            textLength: 48,
+            reservedBounds: null,
+          },
+          {
+            kind: "textRuns",
+            // "ABCDEFGH" measures 8 * 8 = 64 -> shrink to 32 => scaleX = 0.5 around x=50
+            runs: [{ text: "ABCDEFGH", position: [50, 60], dy: 2 }],
+            anchor: "start",
+            baseline: "alphabetic",
+            style: {
+              families: [{ kind: "generic", name: "sans-serif" }],
+              size: 14,
+              weight: null,
+              style: "normal",
+              fill: { red: 0, green: 0, blue: 0, alpha: 1 },
+            },
+            textLength: 32,
+            reservedBounds: null,
+          },
+        ],
+      },
+    ],
+    edgeLayers: { clips: [], paths: [] },
+  };
+
+  paintDrawListToCanvas(ctx, sample);
+  assert.ok(
+    ops.some((op) => op[0] === "transform" && op[1] === 1.5 && op[4] === 1 && op[5] === 100 && op[6] === 30),
+    "expected exact horizontal stretch around middle anchor"
+  );
+  assert.ok(
+    ops.some((op) => op[0] === "transform" && op[1] === 0.5 && op[4] === 1 && op[5] === 50 && op[6] === 62),
+    "expected exact horizontal shrink around start anchor"
+  );
+  assert.ok(ops.some((op) => op[0] === "fillText" && op[1] === "ABCD" && op[2] === 0 && op[3] === 0 && op[4] === null));
+  assert.ok(ops.some((op) => op[0] === "fillText" && op[1] === "ABCDEFGH" && op[2] === 0 && op[3] === 0 && op[4] === null));
+});
+
+test("paintDrawListToCanvas clears reused layers, respects resizeCanvas=false backing store, and scales multi-run textLength by total width", () => {
+  const { ctx, ops, canvas } = createMockCanvasContext();
+  canvas.width = 400;
+  canvas.height = 300;
+  const reused = createMockCanvasContext();
+  reused.canvas.getContext = (kind) => (kind === "2d" ? reused.ctx : null);
+  const requestedSizes = [];
+
+  const sample = {
+    schemaVersion: DRAW_LIST_SCHEMA_VERSION,
+    family: "flowchart",
+    viewport: {
+      viewBox: { x: 0, y: 0, width: 100, height: 100 },
+      width: 100,
+      height: 100,
+      canvas: null,
+    },
+    metadata: { title: null, description: null },
+    markers: [],
+    groups: [
+      {
+        id: "g1",
+        role: "node",
+        effects: {
+          transform: { columns: [[1, 0], [0, 1]], translation: [5, 7] },
+          opacity: 0.5,
+          clip: { x: 0, y: 0, width: 80, height: 80 },
+        },
+        interaction: null,
+        items: [
+          {
+            kind: "rect",
+            bounds: { x: 0, y: 0, width: 40, height: 40 },
+            radius: 0,
+            paint: { fill: { red: 10, green: 20, blue: 30, alpha: 1 }, stroke: null },
+          },
+        ],
+      },
+      {
+        id: "g2",
+        role: "edge",
+        effects: { transform: null, opacity: 0.4, clip: null },
+        interaction: null,
+        items: [
+          {
+            kind: "path",
+            commands: [
+              { op: "moveTo", end: [0, 10] },
+              { op: "lineTo", end: [60, 10] },
+            ],
+            paint: { fill: null, stroke: { color: { red: 0, green: 0, blue: 0, alpha: 1 }, width: 2, dash: null } },
+            startMarker: null,
+            endMarker: null,
+            clips: [],
+          },
+        ],
+      },
+      {
+        id: "multi-run",
+        role: "annotation",
+        effects: null,
+        interaction: null,
+        items: [
+          {
+            kind: "textRuns",
+            // "AB" (16) + "CDEF" (32) = 48 -> target 72 => shared scaleX = 1.5
+            runs: [
+              { text: "AB", position: [10, 20], dy: 0 },
+              { text: "CDEF", position: [30, 20], dy: 0 },
+            ],
+            anchor: "start",
+            baseline: "alphabetic",
+            style: {
+              families: [{ kind: "generic", name: "sans-serif" }],
+              size: 12,
+              weight: null,
+              style: "normal",
+              fill: { red: 0, green: 0, blue: 0, alpha: 1 },
+            },
+            textLength: 72,
+            reservedBounds: null,
+          },
+        ],
+      },
+    ],
+    edgeLayers: {
+      clips: [{ bounds: { x: 0, y: 0, width: 60, height: 20 }, radius: 0 }],
+      paths: [[{ clip: 0, color: { red: 255, green: 255, blue: 255, alpha: 1 }, startMarker: null, endMarker: null }]],
+    },
+  };
+
+  paintDrawListToCanvas(ctx, sample, {
+    resizeCanvas: false,
+    createLayerCanvas(width, height) {
+      requestedSizes.push([width, height]);
+      reused.canvas.width = width;
+      reused.canvas.height = height;
+      return reused.canvas;
+    },
+  });
+
+  // resizeCanvas=false uses target canvas backing store (400x300), not viewport (100x100).
+  assert.deepEqual(requestedSizes, [[400, 300], [400, 300]]);
+  // Reused layer is cleared at identity transform before each translucent group.
+  const clears = reused.ops.filter((op) => op[0] === "clearRect" && op[3] === 400 && op[4] === 300);
+  assert.equal(clears.length, 2);
+  // Group transform, clip, and edge overlay all executed inside the isolated layer.
+  assert.ok(reused.ops.some((op) => op[0] === "transform" && op[5] === 5 && op[6] === 7));
+  assert.ok(reused.ops.some((op) => op[0] === "clip"));
+  assert.ok(reused.ops.some((op) => op[0] === "stroke" && op[1] === "rgb(255, 255, 255)"));
+  // Multi-run textLength scales both runs by shared factor 72 / (16 + 32) = 1.5, not 72 / 16 and 72 / 32.
+  assert.ok(ops.some((op) => op[0] === "transform" && op[1] === 1.5 && op[5] === 10 && op[6] === 20));
+  assert.ok(ops.some((op) => op[0] === "transform" && op[1] === 1.5 && op[5] === 30 && op[6] === 20));
+
+  // Explicit layer factory returning null fails loudly instead of silently degrading to per-item alpha.
+  assert.throws(
+    () => paintDrawListToCanvas(ctx, sample, { createLayerCanvas: () => null }),
+    /isolated offscreen canvas/
+  );
 });
 
 test("paintDrawListToCanvas rejects unsupported schema versions and unexpanded markers by default", () => {
