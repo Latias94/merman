@@ -21,7 +21,7 @@ use super::{
     theme::{RadarSeriesPaintPlan, RadarTypographyThemePlan},
 };
 
-fn effective_title<'a>(
+pub(super) fn effective_title<'a>(
     model: &'a RadarDiagramModel,
     diagram_title: Option<&'a str>,
 ) -> Option<&'a str> {
@@ -156,36 +156,58 @@ where
     write_mermaid_base_css_root_rule(out, diagram_id, font_family_css)
 }
 
+pub(super) fn axis_label_placement(
+    axis: &RadarAxisLayout,
+) -> ([f64; 2], &'static str, &'static str) {
+    let cos_a = axis.angle.cos();
+    let sin_a = axis.angle.sin();
+    let text_anchor = if cos_a > 0.01 {
+        "start"
+    } else if cos_a < -0.01 {
+        "end"
+    } else {
+        "middle"
+    };
+    let dominant_baseline = if sin_a > 0.01 {
+        "hanging"
+    } else if sin_a < -0.01 {
+        "auto"
+    } else {
+        "central"
+    };
+    (
+        [
+            axis.label_x + AXIS_LABEL_GAP * cos_a,
+            axis.label_y + AXIS_LABEL_GAP * sin_a,
+        ],
+        text_anchor,
+        dominant_baseline,
+    )
+}
+
 fn write_radar_axes(out: &mut impl SvgOutput, axes: &[RadarAxisLayout]) -> Result<()> {
     for axis in axes {
-        let cos_a = axis.angle.cos();
-        let sin_a = axis.angle.sin();
-        let text_anchor = if cos_a > 0.01 {
-            "start"
-        } else if cos_a < -0.01 {
-            "end"
-        } else {
-            "middle"
-        };
-        let dominant_baseline = if sin_a > 0.01 {
-            "hanging"
-        } else if sin_a < -0.01 {
-            "auto"
-        } else {
-            "central"
-        };
+        let ([x, y], text_anchor, dominant_baseline) = axis_label_placement(axis);
         let _ = write!(
             out,
             r#"<line x1="0" y1="0" x2="{x2}" y2="{y2}" class="radarAxisLine"/><text x="{x}" y="{y}" text-anchor="{text_anchor}" dominant-baseline="{dominant_baseline}" class="radarAxisLabel">{label}</text>"#,
             x2 = fmt(axis.line_x2),
             y2 = fmt(axis.line_y2),
-            x = fmt(axis.label_x + AXIS_LABEL_GAP * cos_a),
-            y = fmt(axis.label_y + AXIS_LABEL_GAP * sin_a),
+            x = fmt(x),
+            y = fmt(y),
             label = escape_xml(&axis.label)
         );
         out.checkpoint()?;
     }
     Ok(())
+}
+
+pub(super) fn legend_label(model: &RadarDiagramModel, class_index: i64) -> &str {
+    model
+        .curves
+        .get(class_index as usize)
+        .map(|curve| curve.label.as_str())
+        .unwrap_or("")
 }
 
 /// Host-owned SVG ID, viewport, and work meter for a Radar render.
@@ -209,6 +231,7 @@ pub fn render_radar_svg(
     let RadarStyle {
         typography,
         series_paint,
+        ..
     } = style;
 
     let has_acc_title = model.acc_title.as_deref().is_some_and(|s| !s.is_empty());
@@ -342,11 +365,7 @@ pub fn render_radar_svg(
             idx = item.class_index
         );
         out.checkpoint()?;
-        let label = model
-            .curves
-            .get(item.class_index as usize)
-            .map(|curve| curve.label.as_str())
-            .unwrap_or("");
+        let label = legend_label(model, item.class_index);
         let _ = write!(
             &mut out,
             r#"<text x="{x}" y="{y}" class="radarLegendText">{text}</text>"#,

@@ -155,6 +155,11 @@ impl PieMermaidCss {
         &self.text_fills[role as usize]
     }
 
+    #[cfg(feature = "native-compact")]
+    pub(in crate::pie) fn compact_text_size(&self, role: PieTextRole) -> Option<f64> {
+        PieTextSize::resolve(self.text_size(role), self.inherited_font_size_px)
+    }
+
     pub(in crate::pie) fn legend_measurement_style(&self, font_family: &str) -> TextStyle {
         self.measurement_style(PieTextRole::Legend, font_family)
     }

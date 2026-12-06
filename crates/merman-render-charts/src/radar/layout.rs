@@ -131,24 +131,23 @@ fn polar_xy(radius: f64, angle: f64) -> LayoutPoint {
     }
 }
 
-fn closed_round_curve_path(
+pub(super) struct RadarCubicSegment {
+    pub(super) control1: LayoutPoint,
+    pub(super) control2: LayoutPoint,
+    pub(super) end: LayoutPoint,
+}
+
+pub(super) fn round_curve_segments(
     points: &[LayoutPoint],
     tension: f64,
     (center_x, center_y): (f64, f64),
-) -> Result<String> {
-    if points.is_empty() {
-        return Ok(String::new());
-    }
-    let mut out = String::new();
-    let p0 = points[0].clone();
-    out.push_str(&format!("M{},{}", fmt_number(p0.x), fmt_number(p0.y)));
-
+) -> impl Iterator<Item = Result<RadarCubicSegment>> + '_ {
     let n = points.len();
-    for i in 0..n {
-        let p0 = points[(i + n - 1) % n].clone();
-        let p1 = points[i].clone();
-        let p2 = points[(i + 1) % n].clone();
-        let p3 = points[(i + 2) % n].clone();
+    (0..n).map(move |i| {
+        let p0 = &points[(i + n - 1) % n];
+        let p1 = &points[i];
+        let p2 = &points[(i + 1) % n];
+        let p3 = &points[(i + 2) % n];
 
         // Mermaid's radar renderer uses a simple Catmull-Rom conversion:
         // - `cp1 = p1 + (p2 - p0) * tension`
@@ -176,14 +175,37 @@ fn closed_round_curve_path(
             "Radar curve control points",
         )?;
 
+        Ok(RadarCubicSegment {
+            control1: cp1,
+            control2: cp2,
+            end: p2.clone(),
+        })
+    })
+}
+
+fn closed_round_curve_path(
+    points: &[LayoutPoint],
+    tension: f64,
+    center: (f64, f64),
+) -> Result<String> {
+    let Some(first) = points.first() else {
+        return Ok(String::new());
+    };
+    let mut out = format!("M{},{}", fmt_number(first.x), fmt_number(first.y));
+    for segment in round_curve_segments(points, tension, center) {
+        let RadarCubicSegment {
+            control1,
+            control2,
+            end,
+        } = segment?;
         out.push_str(&format!(
             " C{},{} {},{} {},{}",
-            fmt_number(cp1.x),
-            fmt_number(cp1.y),
-            fmt_number(cp2.x),
-            fmt_number(cp2.y),
-            fmt_number(p2.x),
-            fmt_number(p2.y)
+            fmt_number(control1.x),
+            fmt_number(control1.y),
+            fmt_number(control2.x),
+            fmt_number(control2.y),
+            fmt_number(end.x),
+            fmt_number(end.y)
         ));
     }
     out.push_str(" Z");

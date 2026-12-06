@@ -23,6 +23,8 @@ const RADAR_COLOR_SCALE_KEYS: [&str; 12] = [
 pub struct RadarStyle {
     pub(super) typography: RadarTypographyThemePlan,
     pub(super) series_paint: RadarSeriesPaintPlan,
+    #[cfg(feature = "native-compact")]
+    pub(super) curve_tension: f64,
 }
 
 impl RadarStyle {
@@ -37,6 +39,11 @@ impl RadarStyle {
         Self {
             typography,
             series_paint,
+            #[cfg(feature = "native-compact")]
+            curve_tension: super::config::RadarLayoutSettings::from_effective_config(
+                config.as_value(),
+            )
+            .curve_tension,
         }
     }
 }

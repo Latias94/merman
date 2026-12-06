@@ -2,21 +2,28 @@
 
 use merman_model::families::tree_view::{TreeViewDiagramModel, TreeViewNode};
 use merman_model::presentation::PresentationConfig;
-use merman_model::{MAX_DIAGRAM_NESTING_DEPTH, ManagedJson, json::clone_value_nonrecursive};
+use merman_model::{
+    MAX_DIAGRAM_NESTING_DEPTH, ManagedJson, OperationPhase, json::clone_value_nonrecursive,
+};
 use merman_render_core::{
     Bounds, Error, Result,
+    resources::OperationWorkMeter,
     text::{TextMeasurer, TextStyle},
 };
 use merman_theme_contract::v2::FamilyTheme;
 use serde_json::Value;
 use std::collections::HashMap;
 
+#[cfg(feature = "native-compact")]
+mod compact;
 mod config;
 mod model;
 mod native_theme;
 mod svg;
 mod theme;
 
+#[cfg(feature = "native-compact")]
+pub use compact::with_tree_view_compact_scene;
 pub use model::{TreeViewDiagramLayout, TreeViewLineLayout, TreeViewNodeLayout};
 pub use svg::{TreeViewSvgContext, render_tree_view_diagram_svg_model};
 pub use theme::TreeViewCssBinding;
@@ -82,22 +89,8 @@ fn layout_tree_view_diagram_typed(
 ) -> Result<TreeViewDiagramLayout> {
     let cfg = TreeViewConfigView::new(effective_config).layout_settings(theme);
     validate_tree_view_render_depth(&model.root)?;
-    let label_style = TextStyle {
-        font_family: Some(cfg.font_family.clone()),
-        font_size: cfg.label_font_size,
-        font_weight: theme
-            .native
-            .as_ref()
-            .map(|style| style.label_weight.clone()),
-        ..Default::default()
-    };
-    let mut directory_label_style = label_style.clone();
-    directory_label_style.font_weight = Some(theme.native.as_ref().map_or_else(
-        || TREE_VIEW_DIRECTORY_FONT_WEIGHT.to_owned(),
-        |style| style.directory_weight.clone(),
-    ));
-    let mut description_style = label_style.clone();
-    description_style.font_style = Some(TREE_VIEW_DESCRIPTION_FONT_STYLE.to_string());
+    let [label_style, directory_label_style, description_style] =
+        tree_view_text_styles(&cfg.font_family, cfg.label_font_size, theme);
     let mut ctx = LayoutCtx {
         cfg: cfg.clone(),
         measurer,
@@ -114,7 +107,7 @@ fn layout_tree_view_diagram_typed(
 
     let min_x = -ctx.cfg.line_thickness / 2.0;
     align_tree_view_descriptions(&mut ctx);
-    let total_width = ctx.total_width.max(1.0) + highlight_allowance(&ctx.nodes, theme);
+    let total_width = ctx.total_width.max(1.0) + highlight_allowance_for_nodes(&ctx.nodes, theme);
     let total_height = ctx.total_height.max(1.0);
     let bounds = if theme.includes_guide_outset() {
         widened_tree_view_line_paint_bounds(
@@ -146,18 +139,87 @@ fn layout_tree_view_diagram_typed(
     })
 }
 
-fn highlight_allowance(nodes: &[TreeViewNodeLayout], theme: &TreeViewCssBinding) -> f64 {
-    let highlighted = || {
+fn tree_view_text_styles(
+    font_family: &str,
+    font_size: f64,
+    theme: &TreeViewCssBinding,
+) -> [TextStyle; 3] {
+    let label = TextStyle {
+        font_family: Some(font_family.to_owned()),
+        font_size,
+        font_weight: theme
+            .native
+            .as_ref()
+            .map(|style| style.label_weight.clone()),
+        ..Default::default()
+    };
+    let directory = TextStyle {
+        font_weight: Some(theme.native.as_ref().map_or_else(
+            || TREE_VIEW_DIRECTORY_FONT_WEIGHT.to_owned(),
+            |style| style.directory_weight.clone(),
+        )),
+        ..label.clone()
+    };
+    let description = TextStyle {
+        font_style: Some(TREE_VIEW_DESCRIPTION_FONT_STYLE.to_owned()),
+        ..label.clone()
+    };
+    [label, directory, description]
+}
+
+fn highlight_allowance_for_nodes(nodes: &[TreeViewNodeLayout], theme: &TreeViewCssBinding) -> f64 {
+    let highlight_count = if theme.native.is_some() {
+        usize::from(
+            nodes
+                .iter()
+                .any(|node| is_tree_view_highlight_class(node.css_class.as_deref())),
+        )
+    } else {
         nodes
             .iter()
             .filter(|node| is_tree_view_highlight_class(node.css_class.as_deref()))
+            .count()
     };
+    highlight_allowance(highlight_count, theme)
+}
+
+fn highlight_allowance_for_nodes_with_meter(
+    nodes: &[TreeViewNodeLayout],
+    theme: &TreeViewCssBinding,
+    work_meter: &OperationWorkMeter,
+) -> Result<f64> {
+    let mut highlight_count = 0usize;
+    for node in nodes {
+        work_meter.checkpoint(OperationPhase::Emit)?;
+        if is_tree_view_highlight_class(node.css_class.as_deref()) {
+            highlight_count += 1;
+            if theme.native.is_some() {
+                break;
+            }
+        }
+    }
+    Ok(highlight_allowance(highlight_count, theme))
+}
+
+fn highlight_allowance(highlight_count: usize, theme: &TreeViewCssBinding) -> f64 {
     let extensions = if theme.native.is_some() {
-        usize::from(highlighted().next().is_some())
+        usize::from(highlight_count > 0)
     } else {
-        highlighted().count()
+        highlight_count
     };
     extensions as f64 * TREE_VIEW_HIGHLIGHT_WIDTH_GROWTH
+}
+
+fn highlight_rect_width(
+    width_before_highlight: &mut f64,
+    node_x: f64,
+    theme: &TreeViewCssBinding,
+) -> f64 {
+    let width = (*width_before_highlight - node_x + TREE_VIEW_HIGHLIGHT_RECT_EXTENSION).max(0.0);
+    if theme.native.is_none() {
+        *width_before_highlight += TREE_VIEW_HIGHLIGHT_WIDTH_GROWTH;
+    }
+    width
 }
 
 fn widened_tree_view_line_paint_bounds(

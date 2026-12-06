@@ -12,6 +12,8 @@ use merman_render_core::{
 use merman_theme_contract::v2::FamilyTheme;
 use serde_json::Value;
 
+#[cfg(feature = "native-compact")]
+mod compact;
 mod config;
 mod css_binding;
 mod layout;
@@ -21,6 +23,8 @@ mod point_list;
 mod svg;
 mod theme;
 
+#[cfg(feature = "native-compact")]
+pub use compact::with_radar_compact_scene;
 pub use layout::layout_radar_diagram_typed_with_work_meter;
 pub use model::{
     RadarAxisLayout, RadarCurveLayout, RadarDiagramLayout, RadarGraticuleShapeLayout,

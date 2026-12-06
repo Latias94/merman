@@ -1049,15 +1049,15 @@ fn bounded_facade_json_rejects_before_writing_and_finishes_after_commit() {
 }
 
 #[cfg(any(
-    feature = "diagram-pie",
+    feature = "diagram-sankey",
     all(feature = "diagram-flowchart", feature = "layout-dagre")
 ))]
 #[test]
 fn rejects_unadmitted_families_and_flowchart_constructs() {
     let renderer = merman::Renderer::new();
     for source in [
-        #[cfg(feature = "diagram-pie")]
-        "pie\n\"One\": 1",
+        #[cfg(feature = "diagram-sankey")]
+        "sankey-beta\nA,B,10",
         #[cfg(all(feature = "diagram-flowchart", feature = "layout-dagre"))]
         "---\nconfig:\n  layout: dagre\n  htmlLabels: true\n  flowchart:\n    curve: linear\n---\nflowchart LR\nA --> B",
         #[cfg(all(feature = "diagram-flowchart", feature = "layout-dagre"))]

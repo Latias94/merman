@@ -32,7 +32,7 @@ pub(super) fn empty_pie_root_viewport_fallback(
     ))
 }
 
-pub(super) fn pie_viewport(
+pub(in crate::pie) fn pie_viewport(
     layout: &PieDiagramLayout,
     model: &PieDiagramModel,
 ) -> (root_svg::DiagramBounds, root_svg::RootMaxWidth) {

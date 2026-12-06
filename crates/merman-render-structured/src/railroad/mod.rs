@@ -11,11 +11,15 @@ use merman_render_core::{
 };
 use merman_theme_contract::v2::FamilyTheme;
 
+#[cfg(feature = "native-compact")]
+mod compact;
 mod layout;
 mod model;
 mod style;
 mod svg;
 
+#[cfg(feature = "native-compact")]
+pub use compact::with_railroad_compact_scene;
 pub use model::{
     RailroadDiagramLayout, RailroadElementLayout, RailroadPathLayout, RailroadRuleLayout,
 };
