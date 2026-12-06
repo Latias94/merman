@@ -1310,7 +1310,7 @@ fn compact_svg_uses_native_primitives_for_flowchart_and_sequence() {
     feature = "native-compact",
     feature = "layout-dagre",
     feature = "diagram-flowchart",
-    feature = "diagram-gantt"
+    feature = "diagram-sankey"
 ))]
 #[test]
 fn compact_svg_rejects_unsupported_families_and_constructs() {
@@ -1319,7 +1319,7 @@ fn compact_svg_rejects_unsupported_families_and_constructs() {
     let engine = BindingEngine::new(b"").unwrap();
     let compact = br#"{"svg":{"profile":"compact"}}"#;
     for source in [
-        b"gantt\ndateFormat YYYY-MM-DD\nsection Work\nFirst :a, 2026-01-01, 1d".as_slice(),
+        b"sankey-beta\nA,B,10".as_slice(),
         b"---\nconfig:\n  layout: dagre\n  look: handDrawn\n---\nflowchart LR\nA --> B",
         b"---\nconfig:\n  layout: dagre\n  htmlLabels: true\n  flowchart:\n    htmlLabels: true\n---\nflowchart LR\nA[Start] --> B[End]",
     ] {
