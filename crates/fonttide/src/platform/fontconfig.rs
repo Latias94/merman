@@ -610,6 +610,7 @@ impl Catalog {
         Ok(None)
     }
 
+    #[cfg(test)]
     pub(super) fn candidates<T>(
         &self,
         query: Query<'_>,
