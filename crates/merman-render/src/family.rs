@@ -779,7 +779,7 @@ impl<'parsed> BlockFamilyArtifact<'parsed> {
 #[cfg(feature = "diagram-railroad")]
 pub(crate) enum RailroadPrepared {
     Layout(RailroadDiagramLayout),
-    Render(crate::railroad::PreparedRailroadRender),
+    Render(Box<crate::railroad::PreparedRailroadRender>),
 }
 
 #[cfg(feature = "diagram-railroad")]
@@ -2087,19 +2087,24 @@ impl RenderedFamilySvg {
         self.session.checkpoint(OperationPhase::Postprocess)?;
         pipeline.validate_output_profile(self.output_profile, Some(self.family_id()))?;
         if self.output_profile == SvgOutputProfile::NativeCompact
-            && !pipeline.has_custom_postprocessors(Some(self.family_id()))
+            && !pipeline.has_any_postprocessors(Some(self.family_id()))
+            && !pipeline.requires_inline_or_id_processing()
         {
             return Ok(self);
         }
         let output_metadata = self.output_metadata()?;
         let source_svg = std::mem::take(&mut self.svg);
+        // NativeCompact already emitted or applied native math fallback directly in its scene;
+        // do not re-run HTML math fallback/projection against Parity placeholder markers.
+        let prepared_math_evidence = (self.output_profile != SvgOutputProfile::NativeCompact
+            && self.prepared_math_evidence_valid)
+            .then_some(&self.prepared_math_evidence);
         let (processed_svg, native_math_fallback_count) = pipeline
             .process_generated_with_metadata_and_math_evidence(
                 source_svg,
                 &output_metadata,
                 &self.session,
-                self.prepared_math_evidence_valid
-                    .then_some(&self.prepared_math_evidence),
+                prepared_math_evidence,
             )?;
         self.svg = processed_svg;
         if native_math_fallback_count != 0 {
@@ -2111,7 +2116,7 @@ impl RenderedFamilySvg {
             ResourceLimitPhase::SvgPostprocess,
             OperationPhase::Postprocess,
         )?;
-        self.output_mutated |= pipeline.has_custom_postprocessors(output_metadata.family_id());
+        self.output_mutated |= pipeline.has_host_postprocessors(output_metadata.family_id());
         self.session.checkpoint(OperationPhase::Postprocess)?;
         Ok(self)
     }
@@ -2151,13 +2156,15 @@ impl RenderedFamilySvg {
             OperationPhase::Export,
         )?;
         let output_mutated =
-            self.output_mutated || pipeline.has_custom_postprocessors(output_metadata.family_id());
+            self.output_mutated || pipeline.has_host_postprocessors(output_metadata.family_id());
         self.session.checkpoint(OperationPhase::Export)?;
         Ok(RenderedResvgCompatibleSvg {
             layout_adaptation: self.layout_adaptation,
             shoal_layout_frame: self.shoal_layout_frame,
             svg,
             family_id: self.family_id,
+            diagram_type: self.metadata.diagram_type,
+            diagram_title: self.metadata.title,
             output_mutated,
             session: self.session,
         })
@@ -2176,7 +2183,9 @@ impl RenderedFamilySvg {
             if let Some(pipeline) = pipeline {
                 let family = Some(self.family_id());
                 pipeline.validate_output_profile(self.output_profile, family)?;
-                if pipeline.has_custom_postprocessors(family) {
+                if pipeline.has_any_postprocessors(family)
+                    || pipeline.requires_inline_or_id_processing()
+                {
                     return self
                         .apply_pipeline(pipeline)?
                         .finalize_exact_standalone(pipeline, false);
@@ -2205,10 +2214,20 @@ impl RenderedFamilySvg {
         split_publication: bool,
     ) -> Result<RenderedStandaloneSvg> {
         self.session.checkpoint(OperationPhase::Postprocess)?;
+        let origin = (!self.output_mutated).then(|| crate::svg::pipeline::CertifiedSvgOrigin {
+            family_id: self.family_id,
+            diagram_type: Some(self.metadata.diagram_type),
+            diagram_title: self.metadata.title,
+            prepared_math_evidence: (self.output_profile != SvgOutputProfile::NativeCompact
+                && self.prepared_math_evidence_valid
+                && !self.prepared_math_evidence.is_empty())
+            .then_some(self.prepared_math_evidence),
+        });
         let artifact = StandaloneSvgArtifact::finalize_exact(
             self.svg,
             pipeline,
             Some(self.family_id),
+            origin,
             split_publication,
             &self.session,
             self.native_math_fallback_count,
@@ -2251,6 +2270,8 @@ pub struct RenderedResvgCompatibleSvg {
     shoal_layout_frame: Option<Arc<crate::ShoalLayoutFrame>>,
     svg: ResvgCompatibleSvg,
     family_id: DiagramFamilyId,
+    diagram_type: String,
+    diagram_title: Option<String>,
     output_mutated: bool,
     session: RenderSession,
 }
@@ -2278,10 +2299,18 @@ impl RenderedResvgCompatibleSvg {
     }
 
     fn into_standalone(self) -> RenderedStandaloneSvg {
+        let origin = (!self.output_mutated).then(|| crate::svg::pipeline::CertifiedSvgOrigin {
+            family_id: self.family_id,
+            diagram_type: Some(self.diagram_type),
+            diagram_title: self.diagram_title,
+            prepared_math_evidence: (self.svg.prepared_math_evidence_valid()
+                && self.svg.prepared_math_evidence_count() != 0)
+                .then(|| self.svg.prepared_math_evidence_lease().clone()),
+        });
         RenderedStandaloneSvg {
             layout_adaptation: self.layout_adaptation,
             shoal_layout_frame: self.shoal_layout_frame,
-            artifact: StandaloneSvgArtifact::from_resvg_compatible(self.svg),
+            artifact: StandaloneSvgArtifact::from_resvg_compatible(self.svg, origin),
             family_id: self.family_id,
             output_mutated: self.output_mutated,
             session: self.session,

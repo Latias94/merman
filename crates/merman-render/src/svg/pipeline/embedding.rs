@@ -3,21 +3,27 @@ use crate::DiagramFamilyId;
 use crate::Result;
 use std::borrow::Cow;
 
-/// Removes the redundant background ID emitted by Mermaid's default Mindmap node shape.
+/// Normalizes known renderer-owned upstream ID quirks before embedding admission and ID rebasing.
 ///
-/// Raw parity retains the upstream duplicate. Only renderer-certified Mindmap output receives
-/// this narrowly shaped repair before embedding admission; arbitrary duplicate IDs still fail.
+/// Raw parity retains Mermaid's exact upstream attributes. Only renderer-certified output receives
+/// these narrowly shaped repairs before embedding admission; arbitrary duplicate IDs or missing
+/// references still fail closed.
 pub(super) fn normalize_renderer_ids<'a>(
     svg: Cow<'a, str>,
     metadata: &SvgPostprocessMetadata,
     execution: SvgPostprocessExecution<'_>,
 ) -> Result<Cow<'a, str>> {
-    if metadata.family_id() != Some(DiagramFamilyId::MINDMAP) {
-        return Ok(svg);
+    match metadata.family_id() {
+        Some(DiagramFamilyId::MINDMAP) => execution
+            .validation()
+            .normalize_mindmap_ids_for_embedding(svg),
+        Some(DiagramFamilyId::TIMELINE) => {
+            super::builtin::timeline_marker::resolve_timeline_marker_references(
+                svg, metadata, execution,
+            )
+        }
+        _ => Ok(svg),
     }
-    execution
-        .validation()
-        .normalize_mindmap_ids_for_embedding(svg)
 }
 
 #[cfg(test)]
@@ -97,5 +103,54 @@ mod tests {
             .process_with_metadata(&source, &metadata, &session)
             .unwrap_err();
         assert!(error.to_string().contains("event attribute"), "{error}");
+    }
+
+    #[test]
+    fn renderer_certified_vertical_timeline_markers_are_resolved_for_embedding_modes() {
+        const TIMELINE: &str = concat!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" id="diagram" aria-roledescription="timeline">"#,
+            r#"<defs><marker id="undefined-arrowhead" refX="5" refY="2" markerWidth="6" markerHeight="4"><path d="M0,0V4L6,2Z"/></marker></defs>"#,
+            r#"<line x1="0" y1="0" x2="10" y2="10" marker-end="url(#arrowhead)"/></svg>"#,
+        );
+        let session = crate::environment::RenderEnvironment::deterministic()
+            .begin_session()
+            .unwrap();
+        let certified =
+            SvgPostprocessMetadata::from_svg(TIMELINE).with_family_id(DiagramFamilyId::TIMELINE);
+
+        let raw = SvgPipeline::parity()
+            .process_with_metadata(TIMELINE, &certified, &session)
+            .unwrap();
+        assert_eq!(raw, TIMELINE);
+
+        for pipeline in [
+            SvgPipeline::parity().with_browser_inline_contract("embed"),
+            SvgPipeline::parity().with_static_inline_contract("embed"),
+            SvgPipeline::parity().with_rebased_ids("embed"),
+        ] {
+            let output = pipeline
+                .process_with_metadata(TIMELINE, &certified, &session)
+                .unwrap();
+            assert!(
+                output.contains(r#"id="embed-undefined-arrowhead""#),
+                "{output}"
+            );
+            assert!(
+                output.contains(r##"marker-end="url(#embed-undefined-arrowhead)""##),
+                "{output}"
+            );
+        }
+
+        let inferred = SvgPostprocessMetadata::from_svg(TIMELINE).with_diagram_type("timeline");
+        let error = SvgPipeline::parity()
+            .with_browser_inline_contract("embed")
+            .process_with_metadata(TIMELINE, &inferred, &session)
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(r#"missing local id "arrowhead""#),
+            "{error}"
+        );
     }
 }

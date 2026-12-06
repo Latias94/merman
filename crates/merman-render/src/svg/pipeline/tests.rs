@@ -32,7 +32,55 @@ fn scoped_css_detection_reads_wrapped_passes_without_trusting_them() {
     for css in ["", "   ", ".node { font-family: Fixture; }"] {
         let pipeline = SvgPipeline::parity().with_postprocessor(ScopedCssPostprocessor::new(css));
         assert_eq!(pipeline.has_scoped_css(), !css.trim().is_empty());
-        assert!(pipeline.has_custom_postprocessors(Some(crate::DiagramFamilyId::FLOWCHART)));
+        assert!(pipeline.has_host_postprocessors(Some(crate::DiagramFamilyId::FLOWCHART)));
+    }
+}
+
+#[test]
+fn builtin_inline_and_rebase_passes_do_not_count_as_host_postprocessors() {
+    let family = Some(crate::DiagramFamilyId::MINDMAP);
+    for pipeline in [
+        SvgPipeline::parity().with_rebased_ids("iso"),
+        SvgPipeline::parity().with_static_inline_contract("embed"),
+        SvgPipeline::parity().with_static_inline_unrebased(),
+        SvgPipeline::parity().with_browser_inline_contract("browser"),
+        SvgOutputPolicy {
+            preset: SvgPipelinePreset::ResvgSafe,
+            ..SvgOutputPolicy::default()
+        }
+        .pipeline(),
+    ] {
+        assert!(
+            !pipeline.has_host_postprocessors(family),
+            "built-in pipeline should not mark output as host-mutated: {pipeline:?}"
+        );
+    }
+    assert!(
+        SvgPipeline::parity()
+            .with_rebased_ids("iso")
+            .has_any_postprocessors(family)
+    );
+}
+
+#[test]
+fn resvg_safe_with_inline_contract_does_not_presanitize_malformed_active_content() {
+    let session = render_session();
+    // Unquoted HTML entity `&colon;` makes XML validation fail; `onclick` is active content that
+    // `sanitize_element_attributes` would strip if allowed to run before inline admission.
+    let malformed_active = r#"<svg xmlns="http://www.w3.org/2000/svg"><a href="javascript&colon;alert(1)" onclick="evil()">x</a></svg>"#;
+    for pipeline in [
+        SvgPipeline::resvg_safe().with_static_inline_contract("embed"),
+        SvgPipeline::resvg_safe().with_browser_inline_contract("embed"),
+    ] {
+        let err = pipeline
+            .process_to_string(malformed_active, &session)
+            .expect_err("ResvgSafe + inline contract must fail on initial XML error");
+        assert!(
+            err.to_string().contains("XML")
+                || err.to_string().contains("entity")
+                || err.to_string().contains("validate"),
+            "expected XML validation failure before sanitization, got: {err}"
+        );
     }
 }
 
@@ -257,13 +305,14 @@ fn strict_parity_artifact_is_compatible_when_its_bytes_satisfy_the_terminal_cont
         .begin_session()
         .unwrap();
     let artifact = StandaloneSvgArtifact::finalize_exact(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><path d="M0 0h1v1z"/></svg>"#.to_owned(),
-            &SvgPipeline::parity(),
-            None,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"><path d="M0 0h1v1z"/></svg>"#.to_owned(),
+        &SvgPipeline::parity(),
+        None,
+        None,
         false,
-            &session,
-            0,
-        )
+        &session,
+        0,
+    )
         .unwrap();
 
     assert_eq!(

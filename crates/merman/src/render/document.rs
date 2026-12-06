@@ -37,7 +37,7 @@ pub struct SvgOutput {
     native_math_fallback_count: usize,
     layout_adaptation: Option<merman_render::LayoutAdaptationObservation>,
     shoal_layout_frame: Option<Arc<merman_render::ShoalLayoutFrame>>,
-    svg: String,
+    artifact: merman_render::svg::StandaloneSvgArtifact,
     theme_outcome: ThemeOutcome,
     evidence: RenderEvidence,
     admission: TargetAdmissionReceipt,
@@ -670,7 +670,7 @@ impl SvgOutput {
     }
 
     pub fn svg(&self) -> &str {
-        &self.svg
+        self.artifact.as_str()
     }
 
     pub fn evidence(&self) -> &RenderEvidence {
@@ -691,7 +691,30 @@ impl SvgOutput {
 
     /// Returns SVG text and evidence, deliberately discarding any target-admission receipt.
     pub fn into_parts(self) -> (String, RenderEvidence) {
-        (self.svg, self.evidence)
+        (self.artifact.into_string(), self.evidence)
+    }
+
+    /// Runs an [`SvgPipeline`](merman_render::svg::SvgPipeline) over this output while preserving
+    /// its renderer-certified family identity, diagram metadata, and prepared-math evidence (when
+    /// the output was not mutated by host passes).
+    pub fn process_with_pipeline(
+        &self,
+        pipeline: &merman_render::svg::SvgPipeline,
+        session: &merman_render::environment::RenderSession,
+    ) -> Result<String, merman_render::Error> {
+        self.artifact.process_with_pipeline(pipeline, session)
+    }
+
+    /// Consumes this output and runs an [`SvgPipeline`](merman_render::svg::SvgPipeline) while
+    /// preserving its renderer-certified family identity, diagram metadata, and prepared-math
+    /// evidence.
+    pub fn into_processed_with_pipeline(
+        self,
+        pipeline: &merman_render::svg::SvgPipeline,
+        session: &merman_render::environment::RenderSession,
+    ) -> Result<String, merman_render::Error> {
+        self.artifact
+            .into_processed_with_pipeline(pipeline, session)
     }
 }
 
@@ -918,7 +941,7 @@ pub(super) fn finish_standalone_svg_target(
         native_math_fallback_count: svg.native_math_fallback_count(),
         layout_adaptation,
         shoal_layout_frame,
-        svg: svg.into_string(),
+        artifact: svg,
         theme_outcome,
         evidence,
         admission,

@@ -22,6 +22,7 @@ pub use merman_render_core::svg_validation::{SvgReferencePlan, SvgResourceClosur
 pub(crate) use merman_render_core::svg_xml::SvgStructureMetrics;
 pub use policy::SvgOutputPolicy;
 pub use preset::SvgPipelinePreset;
+pub(crate) use standalone::CertifiedSvgOrigin;
 pub use standalone::{StandaloneSvgArtifact, StandaloneSvgTerminalStatus};
 
 /// Internal cross-crate adapter for rebasing ids in Merman-produced SVG.
@@ -287,6 +288,10 @@ impl ResvgCompatibleSvg {
         self.prepared_math_evidence_valid
     }
 
+    pub(crate) const fn prepared_math_evidence_lease(&self) -> &PreparedMathEvidenceLease {
+        &self.prepared_math_evidence
+    }
+
     /// Projects the sealed artifact to SVG text and discards its export resources and proofs.
     pub fn into_string(self) -> String {
         self.svg
@@ -387,6 +392,7 @@ struct SvgPostprocessorEntry {
     preserves_palette_slots: bool,
     publication: bool,
     supports_compact: bool,
+    builtin: bool,
 }
 
 impl SvgPostprocessorEntry {
@@ -398,6 +404,7 @@ impl SvgPostprocessorEntry {
             preserves_palette_slots: false,
             publication: false,
             supports_compact: false,
+            builtin: false,
         }
     }
 
@@ -494,15 +501,27 @@ impl SvgPipeline {
         }
     }
 
-    /// Returns whether a host-provided postprocessor applies to this output.
-    pub(crate) fn has_custom_postprocessors(&self, family: Option<crate::DiagramFamilyId>) -> bool {
+    /// Returns whether any registered postprocessor (built-in or host-supplied) applies to this output.
+    pub(crate) fn has_any_postprocessors(&self, family: Option<crate::DiagramFamilyId>) -> bool {
         self.postprocessors
             .iter()
             .any(|entry| entry.applies_to(family))
     }
 
+    /// Returns whether a host-provided postprocessor applies to this output.
+    pub(crate) fn has_host_postprocessors(&self, family: Option<crate::DiagramFamilyId>) -> bool {
+        self.postprocessors
+            .iter()
+            .any(|entry| !entry.builtin && entry.applies_to(family))
+    }
+
     pub fn preset(&self) -> SvgPipelinePreset {
         self.preset
+    }
+
+    /// Returns whether the pipeline enforces an inline embedding contract or ID isolation.
+    pub(crate) const fn requires_inline_or_id_processing(&self) -> bool {
+        self.inline_contract.is_some() || self.isolate_ids
     }
 
     pub(crate) fn validate_output_profile(
@@ -513,8 +532,6 @@ impl SvgPipeline {
         if profile == SvgOutputProfile::NativeCompact
             && ((self.preset != SvgPipelinePreset::Parity
                 && self.native_math_fallback == NativeMathFallbackPolicy::Strict)
-                || self.inline_contract.is_some()
-                || self.isolate_ids
                 || self.postprocessors.iter().any(|entry| {
                     entry.applies_to(family)
                         && (!entry.supports_compact || self.preset != SvgPipelinePreset::Parity)
@@ -673,11 +690,12 @@ impl SvgPipeline {
     pub fn with_rebased_ids(mut self, id_prefix: impl Into<String>) -> Self {
         self.isolate_ids = true;
         let processor = RebaseSvgIdsPostprocessor::new(id_prefix);
-        if self.inline_contract.is_some() {
-            self.push_publication_postprocessor(processor);
-        } else {
-            self.push_postprocessor(processor);
-        }
+        self.postprocessors.push(SvgPostprocessorEntry {
+            publication: self.inline_contract.is_some(),
+            supports_compact: true,
+            builtin: true,
+            ..SvgPostprocessorEntry::untrusted(Arc::new(processor))
+        });
         self
     }
 
@@ -778,6 +796,8 @@ impl SvgPipeline {
     fn push_publication_postprocessor<P: SvgPostprocessor + 'static>(&mut self, postprocessor: P) {
         self.postprocessors.push(SvgPostprocessorEntry {
             publication: true,
+            supports_compact: true,
+            builtin: true,
             ..SvgPostprocessorEntry::untrusted(Arc::new(postprocessor))
         });
     }
@@ -791,6 +811,7 @@ impl SvgPipeline {
             preserves_palette_slots: true,
             publication: false,
             supports_compact: true,
+            builtin: false,
         });
     }
 
@@ -809,6 +830,7 @@ impl SvgPipeline {
             preserves_palette_slots: true,
             publication: false,
             supports_compact: false,
+            builtin: true,
         });
     }
 
@@ -823,6 +845,7 @@ impl SvgPipeline {
             preserves_palette_slots: true,
             publication: false,
             supports_compact: false,
+            builtin: false,
         });
     }
 
@@ -868,12 +891,22 @@ impl SvgPipeline {
         metadata: &SvgPostprocessMetadata,
         session: &RenderSession,
     ) -> Result<Cow<'a, str>> {
+        self.process_cow_with_metadata_and_math_evidence(svg, metadata, session, None)
+    }
+
+    pub(super) fn process_cow_with_metadata_and_math_evidence<'a>(
+        &self,
+        svg: Cow<'a, str>,
+        metadata: &SvgPostprocessMetadata,
+        session: &RenderSession,
+        prepared_math_evidence: Option<&PreparedMathEvidenceLease>,
+    ) -> Result<Cow<'a, str>> {
         Ok(self
             .run(
                 svg,
                 metadata,
                 session,
-                None,
+                prepared_math_evidence,
                 PipelineTerminalValidation::Immediate,
             )?
             .svg)
@@ -920,7 +953,10 @@ impl SvgPipeline {
 
         let mut structure = match execution.validation().validate_xml(current.as_ref()) {
             Ok(structure) => structure,
-            Err(initial_error) if self.preset == SvgPipelinePreset::ResvgSafe => {
+            Err(initial_error)
+                if self.preset == SvgPipelinePreset::ResvgSafe
+                    && self.inline_contract.is_none() =>
+            {
                 // Browser-facing SVG may contain HTML named entities in serialized attribute
                 // values (for example `&colon;`). They are not XML entities, so run the same
                 // resource-aware attribute sanitizer once before retrying structural validation.

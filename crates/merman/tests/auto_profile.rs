@@ -315,4 +315,336 @@ mod compact {
             );
         }
     }
+
+    #[test]
+    fn auto_preserves_native_compact_with_inline_contracts_and_id_rebasing() {
+        let renderer = Renderer::builder()
+            .with_default_layout(LayoutBackend::Dagre)
+            .build()
+            .unwrap();
+        let session = merman::svg::RenderEnvironment::deterministic()
+            .begin_session()
+            .unwrap();
+        for (pipeline, expected_prefix) in [
+            (
+                SvgPipeline::parity().with_static_inline_contract("embed"),
+                "embed-",
+            ),
+            (
+                SvgPipeline::parity().with_browser_inline_contract("browser"),
+                "browser-",
+            ),
+            (SvgPipeline::parity().with_rebased_ids("iso"), "iso-"),
+        ] {
+            let output = render(&renderer, FLOWCHART, auto().with_pipeline(pipeline.clone()));
+            assert_eq!(
+                output.output_profile(),
+                NativeCompact,
+                "Auto must keep NativeCompact for inline/rebase pipelines"
+            );
+            assert!(
+                output.svg().contains(&format!(r#"id="{expected_prefix}"#)),
+                "expected rebased id prefix `{expected_prefix}` in {}",
+                output.svg()
+            );
+            if expected_prefix == "embed-" {
+                merman::svg::validate_static_inline_svg(output.svg(), &session)
+                    .expect("Compact static-inline output must satisfy static inline validation");
+            }
+            // Explicit NativeCompact with compatible source config and the same pipeline must also succeed identically.
+            let compact_source = format!(
+                "---\nconfig:\n  theme: default\n  look: classic\n  layout: dagre\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n    curve: linear\n---\n{FLOWCHART}"
+            );
+            let explicit = render(
+                &renderer,
+                &compact_source,
+                SvgRequest::default()
+                    .with_output_profile(NativeCompact)
+                    .with_pipeline(pipeline),
+            );
+            assert_eq!(explicit.output_profile(), NativeCompact);
+            assert_eq!(explicit.svg(), output.svg());
+        }
+    }
+
+    #[cfg(feature = "diagram-mindmap")]
+    #[test]
+    fn auto_and_certified_output_preserve_mindmap_family_for_static_inline_contract() {
+        let source = "%%{init: {'layout':'tidy-tree'}}%%\nmindmap\n  root((Central))\n    Branch A\n      Leaf 1\n    Branch B\n";
+        let renderer = Renderer::new();
+        let session = merman::svg::RenderEnvironment::deterministic()
+            .begin_session()
+            .unwrap();
+        let static_inline = SvgPipeline::parity().with_static_inline_contract("mind");
+
+        // 1. Direct single-pass Auto + with_static_inline_contract falls back to Parity
+        //    with certified MINDMAP identity so duplicate background IDs are normalized.
+        let direct = render(
+            &renderer,
+            source,
+            auto().with_pipeline(static_inline.clone()),
+        );
+        assert_eq!(direct.output_profile(), MermaidV12Parity);
+        merman::svg::validate_static_inline_svg(direct.svg(), &session)
+            .expect("Mindmap Auto + static inline contract must pass validation");
+        assert!(direct.svg().contains(r#"id="mind-"#));
+
+        // 2. Two-step render-then-postprocess via SvgOutput::process_with_pipeline preserves
+        //    the renderer-certified MINDMAP identity and produces identical sanitized SVG.
+        let unpipelined = render(&renderer, source, auto());
+        assert_eq!(unpipelined.output_profile(), MermaidV12Parity);
+        let certified_post = unpipelined
+            .process_with_pipeline(&static_inline, &session)
+            .expect("SvgOutput::process_with_pipeline must retain certified MINDMAP identity");
+        merman::svg::validate_static_inline_svg(&certified_post, &session).unwrap();
+        assert_eq!(certified_post, direct.svg());
+
+        // 3. Security boundary: passing the raw uncertified SVG string still fails closed on
+        //    duplicate background IDs.
+        let raw_err = static_inline
+            .process_to_string(unpipelined.svg(), &session)
+            .expect_err("raw uncertified SVG must still reject duplicate IDs");
+        assert!(
+            raw_err.to_string().contains("duplicate id"),
+            "unexpected error for raw mindmap SVG: {raw_err}"
+        );
+
+        let owned_post = unpipelined
+            .into_processed_with_pipeline(&static_inline, &session)
+            .expect("into_processed_with_pipeline must also preserve certified identity");
+        assert_eq!(owned_post, direct.svg());
+    }
+
+    #[cfg(feature = "diagram-xychart")]
+    #[test]
+    fn xychart_compact_svg_deduplicates_clips_and_stays_smaller_than_parity() {
+        let source = r#"xychart-beta
+    title "Sales Revenue"
+    x-axis [jan, feb, mar, apr, may, jun, jul, aug, sep, oct, nov, dec]
+    y-axis "Revenue (in $)" 4000 --> 11000
+    bar [5000, 6000, 7500, 8200, 9500, 10500, 11000, 10200, 9200, 8500, 7000, 6000]
+    line [5000, 6000, 7500, 8200, 9500, 10500, 11000, 10200, 9200, 8500, 7000, 6000]
+"#;
+        let renderer = Renderer::new();
+        let parity = render(&renderer, source, SvgRequest::default());
+        let compact = render(&renderer, source, auto());
+        assert_eq!(compact.output_profile(), NativeCompact);
+        let clip_count = compact.svg().matches("<clipPath").count();
+        assert_eq!(
+            clip_count, 1,
+            "XYChart Compact SVG should emit exactly one shared <clipPath>, got {clip_count}"
+        );
+        assert!(
+            compact.svg().len() < parity.svg().len(),
+            "XYChart Compact SVG ({} B) should be smaller than Parity SVG ({} B)",
+            compact.svg().len(),
+            parity.svg().len(),
+        );
+        // Also verify static inline contract works directly on XYChart Compact SVG.
+        let session = merman::svg::RenderEnvironment::deterministic()
+            .begin_session()
+            .unwrap();
+        let inline = render(
+            &renderer,
+            source,
+            auto().with_pipeline(SvgPipeline::parity().with_static_inline_contract("xy")),
+        );
+        assert_eq!(inline.output_profile(), NativeCompact);
+        merman::svg::validate_static_inline_svg(inline.svg(), &session).unwrap();
+
+        // DrawList v1 data-series bar items must keep their individual group IDs (`plot-bar-plot-0-{i}`).
+        let draw = renderer.render_draw_list(source).unwrap();
+        let bar_ids: Vec<&str> = draw
+            .groups()
+            .iter()
+            .filter_map(|group| group.id.as_deref())
+            .filter(|id| id.starts_with("plot-bar-plot-0-"))
+            .collect();
+        assert_eq!(
+            bar_ids.len(),
+            12,
+            "expected 12 individual bar groups, got {bar_ids:?}"
+        );
+        assert_eq!(bar_ids[0], "plot-bar-plot-0-0");
+        assert_eq!(bar_ids[11], "plot-bar-plot-0-11");
+    }
+
+    #[cfg(feature = "diagram-xychart")]
+    #[test]
+    fn xychart_root_relative_font_size_falls_back_to_parity() {
+        let source = r#"xychart-beta
+    title "Root Relative"
+    x-axis [a, b]
+    y-axis 0 --> 10
+    bar [3, 7]
+"#;
+        let renderer = Renderer::builder()
+            .with_site_config(MermaidConfig::from_value(json!({
+                "themeVariables": { "fontSize": "24px" },
+                "xyChart": { "titleFontSize": "1rem" },
+            })))
+            .build()
+            .unwrap();
+        let automatic = render(&renderer, source, auto());
+        assert_eq!(
+            automatic.output_profile(),
+            MermaidV12Parity,
+            "XYChart `rem` font sizes must decline Compact so layout and rendering never drift"
+        );
+    }
+
+    #[cfg(feature = "diagram-timeline")]
+    #[test]
+    fn vertical_timeline_supports_auto_and_two_step_inline_contracts() {
+        let source = "timeline TD\n  title Vertical Plan\n  section Work\n    Today : Ship\n";
+        let renderer = Renderer::new();
+        let session = merman::svg::RenderEnvironment::deterministic()
+            .begin_session()
+            .unwrap();
+        for (pipeline, prefix, check_static) in [
+            (
+                SvgPipeline::parity().with_static_inline_contract("tl"),
+                "tl-",
+                true,
+            ),
+            (
+                SvgPipeline::parity().with_browser_inline_contract("tlb"),
+                "tlb-",
+                false,
+            ),
+        ] {
+            let direct = render(&renderer, source, auto().with_pipeline(pipeline.clone()));
+            assert_eq!(direct.output_profile(), MermaidV12Parity);
+            assert!(
+                direct
+                    .svg()
+                    .contains(&format!(r#"id="{prefix}undefined-arrowhead""#)),
+                "{}",
+                direct.svg()
+            );
+            if check_static {
+                merman::svg::validate_static_inline_svg(direct.svg(), &session).unwrap();
+            }
+
+            let unpipelined = render(&renderer, source, auto());
+            let two_step = unpipelined
+                .process_with_pipeline(&pipeline, &session)
+                .unwrap();
+            assert_eq!(two_step, direct.svg());
+        }
+    }
+
+    #[cfg(feature = "diagram-mindmap")]
+    #[test]
+    fn builtin_rebased_output_retains_certified_origin_and_diagram_title() {
+        use std::borrow::Cow;
+        use std::sync::{Arc, Mutex};
+
+        struct CaptureMetadataPass {
+            captured: Arc<Mutex<(Option<merman::svg::DiagramFamilyId>, Option<String>)>>,
+        }
+
+        impl merman::svg::SvgPostprocessor for CaptureMetadataPass {
+            fn name(&self) -> &'static str {
+                "capture-metadata"
+            }
+
+            fn process<'a>(
+                &self,
+                svg: Cow<'a, str>,
+                ctx: &merman::svg::SvgPostprocessContext<'_>,
+            ) -> merman::svg::RenderResult<Cow<'a, str>> {
+                *self.captured.lock().unwrap() =
+                    (ctx.family_id(), ctx.diagram_title().map(str::to_owned));
+                Ok(svg)
+            }
+        }
+
+        let source = "---\ntitle: Roadmap Overview\n---\nmindmap\n  root((Central))\n    Leaf\n";
+        let renderer = Renderer::new();
+        let session = merman::svg::RenderEnvironment::deterministic()
+            .begin_session()
+            .unwrap();
+
+        // Built-in ID rebasing must not mark output as host-mutated or drop certified origin.
+        let rebased = render(
+            &renderer,
+            source,
+            auto().with_pipeline(SvgPipeline::parity().with_rebased_ids("iso")),
+        );
+        assert!(!rebased.evidence().output_mutated());
+
+        let captured = Arc::new(Mutex::new((None, None)));
+        let capture_pipeline = SvgPipeline::parity().with_postprocessor(CaptureMetadataPass {
+            captured: Arc::clone(&captured),
+        });
+        rebased
+            .process_with_pipeline(&capture_pipeline, &session)
+            .unwrap();
+        let (family_id, title) = captured.lock().unwrap().clone();
+        assert_eq!(family_id, Some(merman::svg::DiagramFamilyId::MINDMAP));
+        assert_eq!(title.as_deref(), Some("Roadmap Overview"));
+    }
+
+    #[cfg(all(feature = "math", feature = "diagram-sequence"))]
+    #[test]
+    fn two_step_postprocess_preserves_prepared_math_evidence_and_compact_unavailable_math_inline() {
+        use merman::svg::NativeMathFallbackPolicy;
+
+        let renderer = Renderer::new();
+        let session = merman::svg::RenderEnvironment::deterministic()
+            .begin_session()
+            .unwrap();
+
+        // 1. Two-step Parity -> static inline contract and ResvgSafe on a diagram with prepared math.
+        let parity_math_source =
+            "---\nconfig:\n  theme: redux-color\n---\nsequenceDiagram\nA->>B: $$x^2$$\n";
+        let parity_output = render(&renderer, parity_math_source, auto());
+        assert_eq!(parity_output.output_profile(), MermaidV12Parity);
+
+        let static_inline = SvgPipeline::parity().with_static_inline_contract("m");
+        let direct_inline = render(
+            &renderer,
+            parity_math_source,
+            auto().with_pipeline(static_inline.clone()),
+        );
+        let two_step_inline = parity_output
+            .process_with_pipeline(&static_inline, &session)
+            .expect("two-step static inline must retain prepared math evidence");
+        merman::svg::validate_static_inline_svg(&two_step_inline, &session).unwrap();
+        assert_eq!(two_step_inline, direct_inline.svg());
+
+        let two_step_resvg = parity_output
+            .into_processed_with_pipeline(&SvgPipeline::resvg_safe(), &session)
+            .expect("two-step ResvgSafe must retain prepared math evidence");
+        assert!(!two_step_resvg.contains("<foreignObject"));
+
+        // 2. Explicit NativeCompact Sequence with unavailable math + static inline contract + fallback.
+        let unavailable_math_source = concat!(
+            "---\nconfig:\n  look: classic\n  theme: default\n---\n",
+            "sequenceDiagram\n",
+            "A->>B: Valid $$x^2$$ and broken $$\\frac{1}{$$ end\n",
+        );
+        for policy in [
+            NativeMathFallbackPolicy::FallbackToSourceText,
+            NativeMathFallbackPolicy::Drop,
+        ] {
+            let pipeline = SvgPipeline::parity()
+                .with_static_inline_contract("cm")
+                .with_native_math_fallback(policy);
+            let compact = render(
+                &renderer,
+                unavailable_math_source,
+                SvgRequest::default()
+                    .with_output_profile(NativeCompact)
+                    .with_pipeline(pipeline),
+            );
+            assert_eq!(compact.output_profile(), NativeCompact);
+            merman::svg::validate_static_inline_svg(compact.svg(), &session).unwrap();
+            assert_eq!(
+                compact.svg().contains(r"$$\frac{1}{$$"),
+                policy == NativeMathFallbackPolicy::FallbackToSourceText
+            );
+        }
+    }
 }
