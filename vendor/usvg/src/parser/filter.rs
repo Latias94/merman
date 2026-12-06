@@ -11,7 +11,7 @@ use svgtypes::{AspectRatio, Length, LengthUnit as Unit};
 
 use crate::{
     ApproxZeroUlps, Color, Group, Node, NonEmptyString, NonZeroF32, NonZeroRect, Opacity, Size,
-    Transform, Units,
+    TextFontOmissions, Transform, Units,
     filter::{self, *},
 };
 
@@ -35,6 +35,8 @@ pub(crate) fn convert(
     state: &converter::State,
     object_bbox: Option<NonZeroRect>,
     cache: &mut converter::Cache,
+    missing_bbox_text: &dyn Fn() -> TextFontOmissions,
+    omissions: &mut TextFontOmissions,
 ) -> Result<Vec<Arc<Filter>>, ()> {
     let value = match node.attribute::<&str>(AId::Filter) {
         Some(v) => v,
@@ -68,7 +70,14 @@ pub(crate) fn convert(
                 }
             };
 
-            rect = rect.bbox_transform(object_bbox);
+            let Some(transformed) = super::checked_bbox_transform(rect, object_bbox) else {
+                log::warn!(
+                    "Filter '{}' has an invalid region. Skipped.",
+                    node.element_id()
+                );
+                return;
+            };
+            rect = transformed;
 
             filters.push(Arc::new(Filter {
                 id: cache.gen_filter_id(),
@@ -138,7 +147,14 @@ pub(crate) fn convert(
             }
             svgtypes::FilterValue::Url(url) => {
                 if let Some(link) = node.document().element_by_id(url) {
-                    if let Ok(res) = convert_url(link, state, object_bbox, cache) {
+                    if let Ok(res) = convert_url(
+                        link,
+                        state,
+                        object_bbox,
+                        cache,
+                        missing_bbox_text,
+                        omissions,
+                    ) {
                         if let Some(f) = res {
                             filters.push(f);
                         }
@@ -168,11 +184,20 @@ fn convert_url(
     state: &converter::State,
     object_bbox: Option<NonZeroRect>,
     cache: &mut converter::Cache,
+    missing_bbox_text: &dyn Fn() -> TextFontOmissions,
+    omissions: &mut TextFontOmissions,
 ) -> Result<Option<Arc<Filter>>, ()> {
     if !cache.enter_resource(state.opt.max_depth) {
         return Err(());
     }
-    let result = convert_url_guarded(node, state, object_bbox, cache);
+    let result = convert_url_guarded(
+        node,
+        state,
+        object_bbox,
+        cache,
+        missing_bbox_text,
+        omissions,
+    );
     cache.leave_resource();
     result
 }
@@ -182,6 +207,8 @@ fn convert_url_guarded(
     state: &converter::State,
     object_bbox: Option<NonZeroRect>,
     cache: &mut converter::Cache,
+    missing_bbox_text: &dyn Fn() -> TextFontOmissions,
+    omissions: &mut TextFontOmissions,
 ) -> Result<Option<Arc<Filter>>, ()> {
     let units = convert_units(node, AId::FilterUnits, Units::ObjectBoundingBox);
     let primitive_units = convert_units(node, AId::PrimitiveUnits, Units::UserSpaceOnUse);
@@ -243,8 +270,16 @@ fn convert_url_guarded(
 
     if units == Units::ObjectBoundingBox {
         if let Some(object_bbox) = object_bbox {
-            rect = rect.bbox_transform(object_bbox);
+            rect = super::checked_bbox_transform(rect, object_bbox)
+                .log_none(|| {
+                    log::warn!(
+                        "Filter '{}' has an invalid region. Skipped.",
+                        node.element_id()
+                    );
+                })
+                .ok_or(())?;
         } else {
+            omissions.merge(&missing_bbox_text());
             log::warn!("Filters on zero-sized shapes are not allowed.");
             return Err(());
         }
@@ -657,7 +692,11 @@ fn convert_convolve_matrix(fe: SvgNode, primitives: &[Primitive]) -> Option<Kind
 
     let mut matrix = Vec::new();
     if let Some(list) = fe.attribute::<Vec<f32>>(AId::KernelMatrix) {
-        if list.len() == (order_x * order_y) as usize {
+        if order_x
+            .checked_mul(order_y)
+            .and_then(|n| usize::try_from(n).ok())
+            == Some(list.len())
+        {
             matrix = list;
         }
     }
@@ -1002,10 +1041,13 @@ fn convert_morphology(fe: SvgNode, scale: Size, primitives: &[Primitive]) -> Kin
             ry = 1.0;
         }
 
-        // Both values must be positive.
-        if rx.is_sign_positive() && ry.is_sign_positive() {
-            radius_x = PositiveF32::new(rx * scale.width()).unwrap();
-            radius_y = PositiveF32::new(ry * scale.height()).unwrap();
+        // Both values must be positive and finite.
+        if let (Some(x), Some(y)) = (
+            PositiveF32::new(rx * scale.width()),
+            PositiveF32::new(ry * scale.height()),
+        ) {
+            radius_x = x;
+            radius_y = y;
         }
     }
 
@@ -1045,9 +1087,9 @@ fn convert_turbulence(fe: SvgNode) -> Kind {
             y = list[0]; // The same as `x`.
         }
 
-        if x.is_sign_positive() && y.is_sign_positive() {
-            base_frequency_x = PositiveF32::new(x).unwrap();
-            base_frequency_y = PositiveF32::new(y).unwrap();
+        if let (Some(fx), Some(fy)) = (PositiveF32::new(x), PositiveF32::new(y)) {
+            base_frequency_x = fx;
+            base_frequency_y = fy;
         }
     }
 

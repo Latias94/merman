@@ -456,7 +456,13 @@ impl ConvolveMatrixData {
         rows: u32,
         data: Vec<f32>,
     ) -> Option<Self> {
-        if (columns * rows) as usize != data.len() || target_x >= columns || target_y >= rows {
+        if columns
+            .checked_mul(rows)
+            .and_then(|n| usize::try_from(n).ok())
+            != Some(data.len())
+            || target_x >= columns
+            || target_y >= rows
+        {
             return None;
         }
 

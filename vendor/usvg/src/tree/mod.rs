@@ -1026,7 +1026,11 @@ impl Node {
     ///     }
     /// }
     /// ```
-    pub fn subroots<F: FnMut(&Group)>(&self, mut f: F) {
+    pub fn subroots<F: FnMut(&Group)>(&self, f: F) {
+        self.subroots_borrowed(f);
+    }
+
+    pub(crate) fn subroots_borrowed<'a, F: FnMut(&'a Group)>(&'a self, mut f: F) {
         match self {
             Node::Group(group) => group.subroots(&mut f),
             Node::Path(path) => path.subroots(&mut f),
@@ -1399,7 +1403,7 @@ impl Group {
         full_region.to_non_zero_rect()
     }
 
-    fn subroots(&self, f: &mut dyn FnMut(&Group)) {
+    fn subroots<'a>(&'a self, f: &mut dyn FnMut(&'a Group)) {
         for clip in std::iter::successors(self.clip_path(), |clip| clip.clip_path()) {
             f(clip.root());
         }
@@ -1632,7 +1636,7 @@ impl Path {
         None
     }
 
-    fn subroots(&self, f: &mut dyn FnMut(&Group)) {
+    fn subroots<'a>(&'a self, f: &mut dyn FnMut(&'a Group)) {
         if let Some(Paint::Pattern(patt)) = self.fill.as_ref().map(|f| &f.paint) {
             f(patt.root());
         }
@@ -1772,7 +1776,7 @@ impl Image {
         self.abs_bounding_box.to_rect()
     }
 
-    fn subroots(&self, f: &mut dyn FnMut(&Group)) {
+    fn subroots<'a>(&'a self, f: &mut dyn FnMut(&'a Group)) {
         if let ImageKind::SVG(ref tree) = self.kind {
             f(&tree.root);
         }
@@ -2597,5 +2601,165 @@ mod tests {
             </svg>"#,
         );
         assert_eq!(valid_quoted.masks().len(), 1);
+    }
+
+    #[test]
+    fn at_rule_braces_inside_parens_cannot_smuggle_rules() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+            <style>@media ({}) #g0 { mask: url(#m1); }</style>
+            <defs><mask id="m1"><rect width="100" height="100" fill="white"/></mask></defs>
+            <g id="g0"><rect width="100" height="100" fill="black"/></g>
+        </svg>"#;
+        let tree = parse(svg);
+        assert!(
+            tree.masks().is_empty(),
+            "braces inside at-rule parenthesized prelude must not prematurely terminate the at-rule"
+        );
+    }
+
+    #[test]
+    fn css_comments_preserve_compound_selectors_and_case_insensitive_important() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+            <style>
+                rect/*c*/.box { fill: #00ff00; }
+                g/*c*/rect { fill: #ff0000; }
+                #imp { fill: #112233 !IMPORTANT; }
+                #imp { fill: #445566; }
+            </style>
+            <g>
+                <rect id="r1" class="box" width="10" height="10"/>
+                <rect id="r2" width="10" height="10" fill="#0000ff"/>
+                <rect id="imp" width="10" height="10"/>
+            </g>
+        </svg>"##;
+        let tree = parse(svg);
+        let fill_color = |id: &str| {
+            let Some(Node::Path(path)) = tree.node_by_id(id) else {
+                panic!("missing path {id}");
+            };
+            match path.fill().map(|f| f.paint()) {
+                Some(Paint::Color(c)) => *c,
+                other => panic!("unexpected fill for {id}: {other:?}"),
+            }
+        };
+        assert_eq!(fill_color("r1"), Color::new_rgb(0x00, 0xff, 0x00));
+        assert_eq!(fill_color("r2"), Color::new_rgb(0x00, 0x00, 0xff));
+        assert_eq!(fill_color("imp"), Color::new_rgb(0x11, 0x22, 0x33));
+    }
+
+    #[test]
+    fn upstream_clip_mask_gradient_image_and_filter_hardening() {
+        // #1275: clip-path / mask pointing to non-clipPath / non-mask elements must be ignored.
+        let bad_refs = parse(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                <defs><rect id="not-clip" width="50" height="50"/></defs>
+                <rect id="a" width="100" height="100" clip-path="url(#not-clip)" mask="url(#not-clip)"/>
+            </svg>"#,
+        );
+        assert!(bad_refs.clip_paths().is_empty());
+        assert!(bad_refs.masks().is_empty());
+
+        // #1276: visibility="hidden" elements inside <clipPath> must be skipped.
+        let hidden_clip = parse(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                <defs>
+                    <clipPath id="cp">
+                        <rect width="10" height="10" visibility="hidden"/>
+                        <rect x="20" y="20" width="30" height="30"/>
+                    </clipPath>
+                </defs>
+                <rect width="100" height="100" clip-path="url(#cp)"/>
+            </svg>"#,
+        );
+        assert_eq!(hidden_clip.clip_paths().len(), 1);
+        assert_eq!(hidden_clip.clip_paths()[0].root().children().len(), 1);
+
+        // #1226: invalid gradientTransform on child inherits parent gradientTransform.
+        let grad_inherit = parse(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                <defs>
+                    <linearGradient id="g1" gradientUnits="userSpaceOnUse" gradientTransform="translate(15, 25)">
+                        <stop offset="0" stop-color="red"/>
+                        <stop offset="1" stop-color="blue"/>
+                    </linearGradient>
+                    <linearGradient id="g2" href="#g1" gradientTransform="invalid"/>
+                </defs>
+                <rect width="100" height="100" fill="url(#g2)"/>
+            </svg>"##,
+        );
+        assert_eq!(grad_inherit.linear_gradients().len(), 1);
+        assert_eq!(
+            grad_inherit.linear_gradients()[0].transform(),
+            Transform::from_translate(15.0, 25.0)
+        );
+
+        // #1249 + finite math guards: extreme image dimensions, filters, and objectBoundingBox
+        // coordinates must never panic.
+        let extreme = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+            <defs>
+                <filter id="f1">
+                    <feTurbulence baseFrequency="1e40"/>
+                    <feMorphology radius="1e40"/>
+                    <feConvolveMatrix order="100000 100000" kernelMatrix="1"/>
+                </filter>
+                <pattern id="p1" width="1" height="1"><rect width="1" height="1"/></pattern>
+                <mask id="m1"><rect width="1" height="1" fill="white"/></mask>
+            </defs>
+            <image width="1e-20" height="1e10" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAAAAAA6fptVAAAACklEQVR4nGNgAAAAAgABSK+kcQAAAABJRU5ErkJggg=="/>
+            <rect x="0" y="0" width="1e38" height="1e38" fill="url(#p1)" mask="url(#m1)" filter="url(#f1)"/>
+        </svg>"#;
+        let _ = parse(extreme);
+    }
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn default_object_bounding_box_filter_preserves_missing_font_omissions() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+            <defs><filter id="f"><feGaussianBlur stdDeviation="2"/></filter></defs>
+            <g filter="url(#f)">
+                <text x="10" y="50" font-family="NoSuchFontForOmissionTest">hello</text>
+            </g>
+        </svg>"#;
+        let opt = crate::Options::default();
+        let tree = Tree::from_str(svg, &opt).unwrap();
+        assert!(
+            tree.root.text_font_omissions().0,
+            "missing-font omission must be preserved when default objectBoundingBox filter prunes empty text group"
+        );
+    }
+
+    #[test]
+    fn default_string_resolver_enforces_parse_limits_on_file_svg() {
+        let dir = std::env::temp_dir().join(format!(
+            "merman-usvg-string-resolver-limit-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let child_path = dir.join("child.svg");
+        let child_svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><image width="10" height="10" href="data:image/png;base64,{}"/></svg>"#,
+            "AAAA".repeat(120)
+        );
+        std::fs::write(&child_path, &child_svg).unwrap();
+
+        let outer_svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">
+            <image width="10" height="10" href="child.svg"/>
+        </svg>"#;
+        let options = crate::Options {
+            resources_dir: Some(dir.clone()),
+            ..crate::Options::default()
+        };
+        let limits = crate::ParseLimits {
+            max_embedded_image_bytes: Some(128),
+            ..Default::default()
+        };
+        let result = Tree::from_str_with_limits(outer_svg, &options, &limits);
+        let _ = std::fs::remove_file(&child_path);
+        let _ = std::fs::remove_dir(&dir);
+
+        assert!(
+            matches!(result, Err(crate::Error::ElementsLimitReached)),
+            "expected ElementsLimitReached when nested file SVG exceeds ParseLimits, got {result:?}"
+        );
     }
 }

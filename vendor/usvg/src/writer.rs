@@ -879,13 +879,13 @@ fn convert<E>(
         )?;
     }
     xml.write_attribute_str("xmlns", "http://www.w3.org/2000/svg")?;
-    if has_xlink(&tree.root, opt.preserve_text) {
+    if has_xlink(&tree.root, opt.preserve_text, &mut xml)? {
         xml.write_attribute_str("xmlns:xlink", "http://www.w3.org/1999/xlink")?;
     }
 
     xml.write_raw_child(root_prefix_xml)?;
 
-    let has_text_paths = opt.preserve_text && has_text_paths(&tree.root);
+    let has_text_paths = opt.preserve_text && has_text_paths(&tree.root, &mut xml)?;
     if tree.has_defs_nodes() || has_text_paths {
         write_defs(tree, opt, &mut xml, has_text_paths)?;
     }
@@ -1201,6 +1201,7 @@ fn write_filters<E>(
                 filter::Kind::DiffuseLighting(ref light) => {
                     xml.start_svg_element(EId::FeDiffuseLighting)?;
                     xml.write_filter_primitive_attrs(filter.rect(), fe)?;
+                    xml.write_filter_input(AId::In, &light.input)?;
                     xml.write_svg_attribute_str(AId::Result, &fe.result)?;
 
                     xml.write_svg_attribute(AId::SurfaceScale, &light.surface_scale)?;
@@ -1213,6 +1214,7 @@ fn write_filters<E>(
                 filter::Kind::SpecularLighting(ref light) => {
                     xml.start_svg_element(EId::FeSpecularLighting)?;
                     xml.write_filter_primitive_attrs(filter.rect(), fe)?;
+                    xml.write_filter_input(AId::In, &light.input)?;
                     xml.write_svg_attribute_str(AId::Result, &fe.result)?;
 
                     xml.write_svg_attribute(AId::SurfaceScale, &light.surface_scale)?;
@@ -1257,6 +1259,9 @@ fn write_defs<E>(
         xml.write_svg_attribute(AId::R, &rg.r.get())?;
         xml.write_svg_attribute(AId::Fx, &rg.fx)?;
         xml.write_svg_attribute(AId::Fy, &rg.fy)?;
+        if rg.fr.get() != 0.0 {
+            xml.write_svg_attribute(AId::Fr, &rg.fr.get())?;
+        }
         write_base_grad(&rg.base, opt, xml)?;
         xml.end_element()?;
     }
@@ -1323,78 +1328,100 @@ fn write_defs<E>(
     xml.end_element() // end EId::Defs
 }
 
-fn has_text_paths(parent: &Group) -> bool {
-    for node in &parent.children {
-        if let Node::Group(group) = node {
-            if has_text_paths(group) {
-                return true;
-            }
-        } else if let Node::Text(text) = node {
-            for chunk in &text.chunks {
-                if let TextFlow::Path(_) = &chunk.text_flow {
-                    return true;
-                }
-            }
-        }
-        // Embedded SVG images are serialized as separate documents with their own defs.
-        if matches!(node, Node::Image(_)) {
+fn has_text_paths<E>(
+    root: &Group,
+    xml: &mut BoundedXmlWriter<'_, E>,
+) -> Result<bool, WriteError<E>> {
+    let mut visited = HashSet::<*const Group>::new();
+    let mut stack = vec![root];
+    while let Some(parent) = stack.pop() {
+        if !visited.insert(parent as *const Group) {
             continue;
         }
-        let mut need_path = false;
-        node.subroots(|subroot| {
-            if !need_path && has_text_paths(subroot) {
-                need_path = true;
+        xml.checkpoint()?;
+        for node in &parent.children {
+            match node {
+                Node::Group(group) => stack.push(group),
+                Node::Text(text) => {
+                    if text
+                        .chunks
+                        .iter()
+                        .any(|chunk| matches!(chunk.text_flow, TextFlow::Path(_)))
+                    {
+                        return Ok(true);
+                    }
+                }
+                // Embedded SVG images are serialized as separate documents with their own defs.
+                Node::Image(_) => continue,
+                Node::Path(_) => {}
             }
-        });
-        if need_path {
-            return true;
+            node.subroots_borrowed(|subroot| stack.push(subroot));
         }
     }
-    false
+    Ok(false)
 }
 
 /// Write the `path` elements for text paths.
 fn write_text_path_paths<E>(
-    parent: &Group,
+    root: &Group,
     opt: &WriteOptions,
     xml: &mut BoundedXmlWriter<'_, E>,
     written_ids: &mut HashSet<String>,
 ) -> Result<(), WriteError<E>> {
-    for node in &parent.children {
-        xml.checkpoint()?;
-        if let Node::Group(group) = node {
-            write_text_path_paths(group, opt, xml, written_ids)?;
-        } else if let Node::Text(text) = node {
-            for chunk in &text.chunks {
-                if let TextFlow::Path(text_path) = &chunk.text_flow {
-                    if !written_ids.contains(text_path.id()) {
-                        written_ids.insert(text_path.id().to_owned());
-                        let path = Path::new(
-                            text_path.id().into(),
-                            true,
-                            None,
-                            None,
-                            PaintOrder::default(),
-                            ShapeRendering::default(),
-                            text_path.path.clone(),
-                            Transform::default(),
-                        );
-                        write_path(&path, false, Transform::default(), None, opt, xml)?;
+    enum WorkItem<'a> {
+        Group(&'a Group),
+        Node(&'a Node),
+    }
+
+    let mut visited = HashSet::<*const Group>::new();
+    let mut stack = vec![WorkItem::Group(root)];
+    let mut subroots = Vec::new();
+    while let Some(item) = stack.pop() {
+        match item {
+            WorkItem::Group(group) => {
+                if !visited.insert(group as *const Group) {
+                    continue;
+                }
+                xml.checkpoint()?;
+                for child in group.children.iter().rev() {
+                    stack.push(WorkItem::Node(child));
+                }
+            }
+            WorkItem::Node(node) => {
+                xml.checkpoint()?;
+                if !matches!(node, Node::Image(_)) {
+                    subroots.clear();
+                    node.subroots_borrowed(|subroot| subroots.push(subroot));
+                    for subroot in subroots.iter().rev() {
+                        stack.push(WorkItem::Group(subroot));
                     }
+                }
+                match node {
+                    Node::Group(group) => stack.push(WorkItem::Group(group)),
+                    Node::Text(text) => {
+                        for chunk in &text.chunks {
+                            if let TextFlow::Path(text_path) = &chunk.text_flow {
+                                if !written_ids.contains(text_path.id()) {
+                                    written_ids.insert(text_path.id().to_owned());
+                                    let path = Path::new(
+                                        text_path.id().into(),
+                                        true,
+                                        None,
+                                        None,
+                                        PaintOrder::default(),
+                                        ShapeRendering::default(),
+                                        text_path.path.clone(),
+                                        Transform::default(),
+                                    );
+                                    write_path(&path, false, Transform::default(), None, opt, xml)?;
+                                }
+                            }
+                        }
+                    }
+                    Node::Image(_) | Node::Path(_) => {}
                 }
             }
         }
-
-        if matches!(node, Node::Image(_)) {
-            continue;
-        }
-        let mut result = Ok(());
-        node.subroots(|subroot| {
-            if result.is_ok() {
-                result = write_text_path_paths(subroot, opt, xml, written_ids);
-            }
-        });
-        result?;
     }
     Ok(())
 }
@@ -1456,61 +1483,77 @@ fn write_element<E>(
         Node::Group(g) => write_group_element(g, is_clip_path, opt, xml),
         Node::Text(text) => {
             if opt.preserve_text {
-                xml.start_svg_element(EId::Text)?;
-
-                if !text.id.is_empty() {
-                    xml.write_id_attribute(&text.id, opt)?;
-                }
-
-                xml.write_attribute_str("xml:space", "preserve")?;
-                if text.right_to_left {
-                    xml.write_svg_attribute_str(AId::Direction, "rtl")?;
-                }
-
-                match text.writing_mode {
-                    WritingMode::LeftToRight => {}
-                    WritingMode::TopToBottom => {
-                        xml.write_svg_attribute_str(AId::WritingMode, "tb")?;
-                    }
-                }
-
-                match text.rendering_mode {
-                    TextRendering::OptimizeSpeed => {
-                        xml.write_svg_attribute_str(AId::TextRendering, "optimizeSpeed")?;
-                    }
-                    TextRendering::GeometricPrecision => {
-                        xml.write_svg_attribute_str(AId::TextRendering, "geometricPrecision")?;
-                    }
-                    TextRendering::OptimizeLegibility => {}
-                }
-
-                if text.rotate.iter().any(|r| *r != 0.0) {
-                    xml.write_numbers(AId::Rotate, &text.rotate)?;
-                }
-
-                if text.dx.iter().any(|dx| *dx != 0.0) {
-                    xml.write_numbers(AId::Dx, &text.dx)?;
-                }
-
-                if text.dy.iter().any(|dy| *dy != 0.0) {
-                    xml.write_numbers(AId::Dy, &text.dy)?;
-                }
-
-                if let Some(adjustment) = text.length_adjustments.last().filter(|a| a.at_text_root)
-                {
-                    write_text_length(adjustment, xml)?;
-                }
-
-                xml.set_preserve_whitespaces(true);
-                write_text_chunks(text, is_clip_path, opt, xml)?;
-                xml.end_element()?;
-                xml.set_preserve_whitespaces(false);
-                Ok(())
+                write_text_element(text, is_clip_path, Transform::default(), None, opt, xml)
             } else {
                 write_group_element(text.flattened(), is_clip_path, opt, xml)
             }
         }
     }
+}
+
+fn write_text_element<E>(
+    text: &Text,
+    is_clip_path: bool,
+    transform: Transform,
+    clip_path: Option<&str>,
+    opt: &WriteOptions,
+    xml: &mut BoundedXmlWriter<'_, E>,
+) -> Result<(), WriteError<E>> {
+    xml.start_svg_element(EId::Text)?;
+
+    if !text.id.is_empty() {
+        xml.write_id_attribute(&text.id, opt)?;
+    }
+
+    if let Some(id) = clip_path {
+        xml.write_func_iri(AId::ClipPath, id, opt)?;
+    }
+
+    xml.write_transform(AId::Transform, transform, opt)?;
+
+    xml.write_attribute_str("xml:space", "preserve")?;
+    if text.right_to_left {
+        xml.write_svg_attribute_str(AId::Direction, "rtl")?;
+    }
+
+    match text.writing_mode {
+        WritingMode::LeftToRight => {}
+        WritingMode::TopToBottom => {
+            xml.write_svg_attribute_str(AId::WritingMode, "tb")?;
+        }
+    }
+
+    match text.rendering_mode {
+        TextRendering::OptimizeSpeed => {
+            xml.write_svg_attribute_str(AId::TextRendering, "optimizeSpeed")?;
+        }
+        TextRendering::GeometricPrecision => {
+            xml.write_svg_attribute_str(AId::TextRendering, "geometricPrecision")?;
+        }
+        TextRendering::OptimizeLegibility => {}
+    }
+
+    if text.rotate.iter().any(|r| *r != 0.0) {
+        xml.write_numbers(AId::Rotate, &text.rotate)?;
+    }
+
+    if text.dx.iter().any(|dx| *dx != 0.0) {
+        xml.write_numbers(AId::Dx, &text.dx)?;
+    }
+
+    if text.dy.iter().any(|dy| *dy != 0.0) {
+        xml.write_numbers(AId::Dy, &text.dy)?;
+    }
+
+    if let Some(adjustment) = text.length_adjustments.last().filter(|a| a.at_text_root) {
+        write_text_length(adjustment, xml)?;
+    }
+
+    xml.set_preserve_whitespaces(true);
+    write_text_chunks(text, is_clip_path, opt, xml)?;
+    xml.end_element()?;
+    xml.set_preserve_whitespaces(false);
+    Ok(())
 }
 
 fn write_text_length<E>(
@@ -1622,6 +1665,37 @@ fn write_text_chunks<E>(
     Ok(())
 }
 
+fn write_clip_path_group<E>(
+    g: &Group,
+    parent_transform: Transform,
+    parent_clip: Option<&str>,
+    opt: &WriteOptions,
+    xml: &mut BoundedXmlWriter<'_, E>,
+) -> Result<(), WriteError<E>> {
+    let transform = parent_transform.pre_concat(g.transform);
+    let clip_id = g.clip_path.as_ref().map(|cp| cp.id()).or(parent_clip);
+
+    for child in &g.children {
+        match child {
+            Node::Group(child_group) => {
+                write_clip_path_group(child_group, transform, clip_id, opt, xml)?;
+            }
+            Node::Path(child_path) => {
+                write_path(child_path, true, transform, clip_id, opt, xml)?;
+            }
+            Node::Text(text) => {
+                if opt.preserve_text {
+                    write_text_element(text, true, transform, clip_id, opt, xml)?;
+                } else {
+                    write_clip_path_group(text.flattened(), transform, clip_id, opt, xml)?;
+                }
+            }
+            Node::Image(_) => {}
+        }
+    }
+    Ok(())
+}
+
 fn write_group_element<E>(
     g: &Group,
     is_clip_path: bool,
@@ -1636,26 +1710,7 @@ fn write_group_element<E>(
         //
         // Same with text. Text elements will be converted into groups,
         // but only the group's children should be written.
-        for child in &g.children {
-            match child {
-                Node::Group(child_group) => {
-                    write_group_element(child_group, is_clip_path, opt, xml)?;
-                }
-                Node::Path(child_path) => {
-                    let clip_id = g.clip_path.as_ref().map(|cp| cp.id().to_string());
-                    write_path(
-                        child_path,
-                        is_clip_path,
-                        g.transform,
-                        clip_id.as_deref(),
-                        opt,
-                        xml,
-                    )?;
-                }
-                _ => {}
-            }
-        }
-        return Ok(());
+        return write_clip_path_group(g, Transform::default(), None, opt, xml);
     }
 
     xml.start_svg_element(EId::G)?;
@@ -1709,60 +1764,54 @@ fn write_group_element<E>(
     xml.end_element()
 }
 
-fn has_xlink(parent: &Group, preserve_text: bool) -> bool {
-    for node in &parent.children {
-        match node {
-            Node::Group(g) => {
-                for filter in &g.filters {
-                    if filter
-                        .primitives
-                        .iter()
-                        .any(|p| matches!(p.kind, filter::Kind::Image(_)))
-                    {
-                        return true;
-                    }
-                }
-
-                if let Some(mask) = &g.mask {
-                    if has_xlink(mask.root(), preserve_text) {
-                        return true;
-                    }
-
-                    if let Some(sub_mask) = &mask.mask {
-                        if has_xlink(&sub_mask.root, preserve_text) {
-                            return true;
+fn has_xlink<E>(
+    root: &Group,
+    preserve_text: bool,
+    xml: &mut BoundedXmlWriter<'_, E>,
+) -> Result<bool, WriteError<E>> {
+    let mut visited = HashSet::<*const Group>::new();
+    let mut stack = vec![root];
+    while let Some(parent) = stack.pop() {
+        if !visited.insert(parent as *const Group) {
+            continue;
+        }
+        xml.checkpoint()?;
+        for node in &parent.children {
+            match node {
+                Node::Group(g) => {
+                    for filter in &g.filters {
+                        if filter
+                            .primitives
+                            .iter()
+                            .any(|p| matches!(p.kind, filter::Kind::Image(_)))
+                        {
+                            return Ok(true);
                         }
                     }
-                }
 
-                if has_xlink(g, preserve_text) {
-                    return true;
+                    stack.push(g);
                 }
-            }
-            Node::Image(_) => {
-                return true;
-            }
-            Node::Text(text) => {
-                if preserve_text
-                    && text
-                        .chunks
-                        .iter()
-                        .any(|t| matches!(t.text_flow, TextFlow::Path(_)))
-                {
-                    return true;
+                Node::Image(_) => {
+                    return Ok(true);
                 }
+                Node::Text(text) => {
+                    if preserve_text
+                        && text
+                            .chunks
+                            .iter()
+                            .any(|t| matches!(t.text_flow, TextFlow::Path(_)))
+                    {
+                        return Ok(true);
+                    }
+                }
+                Node::Path(_) => {}
             }
-            _ => {}
-        }
 
-        let mut present = false;
-        node.subroots(|root| present |= has_xlink(root, preserve_text));
-        if present {
-            return true;
+            node.subroots_borrowed(|subroot| stack.push(subroot));
         }
     }
 
-    false
+    Ok(false)
 }
 
 fn write_base_grad<E>(
@@ -2145,15 +2194,26 @@ fn write_span<E>(
         FontFamily::Cursive => "cursive".to_string(),
         FontFamily::Fantasy => "fantasy".to_string(),
         FontFamily::Named(s) => {
-            // Only quote if absolutely necessary
-            match parse_font_families(s) {
-                Ok(_) => s.clone(),
-                Err(_) => {
-                    if opt.use_single_quote {
-                        format!("\"{}\"", s)
-                    } else {
-                        format!("'{}'", s)
-                    }
+            // Only omit quotes if the bare name round-trips to the exact same single named family.
+            let round_trips_bare = matches!(
+                parse_font_families(s).as_deref(),
+                Ok([FontFamily::Named(parsed)]) if parsed == s
+            );
+            if round_trips_bare {
+                s.clone()
+            } else {
+                let preferred = if opt.use_single_quote { '"' } else { '\'' };
+                let alternate = if preferred == '"' { '\'' } else { '"' };
+                let quote = if s.contains(preferred) && !s.contains(alternate) {
+                    alternate
+                } else {
+                    preferred
+                };
+                if s.contains(quote) {
+                    let escaped = s.replace(quote, &format!("\\{quote}"));
+                    format!("{quote}{escaped}{quote}")
+                } else {
+                    format!("{quote}{s}{quote}")
                 }
             }
         }
@@ -2563,5 +2623,167 @@ mod tests {
             if ticks >= 2 { Err("cancelled") } else { Ok(()) }
         });
         assert_eq!(aborted, Err(WriteError::Aborted("cancelled")));
+    }
+
+    #[test]
+    fn shared_mask_dag_writer_completes_linearly_and_honors_cancel() {
+        let mut defs = String::from(
+            r#"<mask id="m24" maskUnits="userSpaceOnUse"><rect width="10" height="10" fill="white"/></mask>"#,
+        );
+        for i in (0..24).rev() {
+            let next = i + 1;
+            defs.push_str(&format!(
+                r#"<mask id="m{i}" maskUnits="userSpaceOnUse"><g mask="url(#m{next})"><rect width="5" height="5" fill="white"/></g><g mask="url(#m{next})"><rect x="5" width="5" height="5" fill="white"/></g></mask>"#,
+            ));
+        }
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><defs>{defs}</defs><rect width="10" height="10" mask="url(#m0)"/></svg>"#,
+        );
+        let tree = Tree::from_str(&svg, &Options::default()).unwrap();
+        let opts = WriteOptions {
+            indent: Indent::None,
+            ..Default::default()
+        };
+        let written = tree.to_string(&opts);
+        assert!(written.contains("id=\"m24\""));
+
+        let mut calls = 0usize;
+        let aborted = tree.try_to_string_with(&opts, None, || {
+            calls += 1;
+            if calls >= 3 { Err("stop") } else { Ok(()) }
+        });
+        assert_eq!(aborted, Err(WriteError::Aborted("stop")));
+    }
+
+    #[test]
+    fn writer_preserves_nested_clip_transforms_radial_fr_and_lighting_in() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+            <defs>
+                <radialGradient id="rg" cx="50" cy="50" r="40" fx="50" fy="50" fr="12" gradientUnits="userSpaceOnUse">
+                    <stop offset="0" stop-color="white"/>
+                    <stop offset="1" stop-color="black"/>
+                </radialGradient>
+                <filter id="lf">
+                    <feDiffuseLighting in="SourceAlpha" result="d" surfaceScale="1" diffuseConstant="1">
+                        <feDistantLight azimuth="45" elevation="60"/>
+                    </feDiffuseLighting>
+                    <feSpecularLighting in="SourceAlpha" result="s" surfaceScale="1" specularConstant="1" specularExponent="20">
+                        <feDistantLight azimuth="45" elevation="60"/>
+                    </feSpecularLighting>
+                    <feMerge>
+                        <feMergeNode in="d"/>
+                        <feMergeNode in="s"/>
+                    </feMerge>
+                </filter>
+                <clipPath id="inner"><rect width="40" height="40"/></clipPath>
+                <rect id="clip-rect" transform="translate(5, 7)" clip-path="url(#inner)" width="20" height="20"/>
+                <clipPath id="outer">
+                    <use transform="translate(10, 20)" href="#clip-rect"/>
+                </clipPath>
+            </defs>
+            <rect width="100" height="100" fill="url(#rg)" filter="url(#lf)" clip-path="url(#outer)"/>
+        </svg>"##;
+        let tree = Tree::from_str(svg, &Options::default()).unwrap();
+        let output = tree.to_string(&WriteOptions::default());
+        let doc = roxmltree::Document::parse(&output).unwrap();
+
+        let rg = doc
+            .descendants()
+            .find(|n| n.has_tag_name("radialGradient"))
+            .unwrap();
+        assert_eq!(rg.attribute("fr"), Some("12"));
+
+        let diffuse = doc
+            .descendants()
+            .find(|n| n.has_tag_name("feDiffuseLighting"))
+            .unwrap();
+        assert_eq!(diffuse.attribute("in"), Some("SourceAlpha"));
+
+        let specular = doc
+            .descendants()
+            .find(|n| n.has_tag_name("feSpecularLighting"))
+            .unwrap();
+        assert_eq!(specular.attribute("in"), Some("SourceAlpha"));
+
+        let outer_clip = doc
+            .descendants()
+            .find(|n| n.has_tag_name("clipPath") && n.attribute("id") == Some("outer"))
+            .unwrap();
+        let clip_path_el = outer_clip
+            .descendants()
+            .find(|n| n.has_tag_name("path"))
+            .unwrap();
+        assert_eq!(
+            clip_path_el.attribute("transform"),
+            Some("matrix(1 0 0 1 15 27)")
+        );
+    }
+
+    #[cfg(feature = "text")]
+    #[test]
+    fn writer_preserves_transformed_clip_text_and_quotes_ambiguous_font_families() {
+        let mut fontdb = fontdb::Database::new();
+        fontdb.load_font_data(include_bytes!("../tests/fonts/slant-only.ttf").to_vec());
+        let family = fontdb.faces().next().unwrap().families[0].0.clone();
+        let opt = Options {
+            fontdb: std::sync::Arc::new(fontdb),
+            ..Options::default()
+        };
+        let svg = format!(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="100" height="100">
+                <defs>
+                    <clipPath id="text-clip">
+                        <text transform="translate(12, 18)" x="5" y="20" font-family="{family}" font-size="16">A</text>
+                    </clipPath>
+                </defs>
+                <rect width="100" height="100" clip-path="url(#text-clip)"/>
+                <text x="10" y="50" font-family="'serif', 'A, B', &quot;Foo'Bar&quot;, {family}" font-size="12">A</text>
+            </svg>"##,
+        );
+        let tree = Tree::from_str(&svg, &opt).unwrap();
+
+        let preserved = tree.to_string(&WriteOptions {
+            preserve_text: true,
+            ..Default::default()
+        });
+        let doc = roxmltree::Document::parse(&preserved).unwrap();
+        let clip_text = doc
+            .descendants()
+            .find(|n| n.has_tag_name("clipPath") && n.attribute("id") == Some("text-clip"))
+            .unwrap()
+            .descendants()
+            .find(|n| n.has_tag_name("text"))
+            .expect("transformed <text> inside <clipPath> must be preserved");
+        assert_eq!(
+            clip_text.attribute("transform"),
+            Some("matrix(1 0 0 1 12 18)")
+        );
+
+        let flattened = tree.to_string(&WriteOptions {
+            preserve_text: false,
+            ..Default::default()
+        });
+        let flat_doc = roxmltree::Document::parse(&flattened).unwrap();
+        let flat_clip_path = flat_doc
+            .descendants()
+            .find(|n| n.has_tag_name("clipPath") && n.attribute("id") == Some("text-clip"))
+            .unwrap()
+            .descendants()
+            .find(|n| n.has_tag_name("path"))
+            .expect("flattened transformed <text> inside <clipPath> must emit paths");
+        assert_eq!(
+            flat_clip_path.attribute("transform"),
+            Some("matrix(1 0 0 1 12 18)")
+        );
+
+        let font_family_attr = doc
+            .descendants()
+            .filter_map(|n| n.attribute("font-family"))
+            .find(|ff| ff.contains("Foo'Bar"))
+            .expect("expected serialized font-family attribute");
+        let parsed = parse_font_families(font_family_attr).unwrap();
+        assert_eq!(parsed[0], FontFamily::Named("serif".to_string()));
+        assert_eq!(parsed[1], FontFamily::Named("A, B".to_string()));
+        assert_eq!(parsed[2], FontFamily::Named("Foo'Bar".to_string()));
     }
 }

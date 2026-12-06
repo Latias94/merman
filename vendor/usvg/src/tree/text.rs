@@ -769,7 +769,7 @@ impl Text {
         &self.layouted
     }
 
-    pub(crate) fn subroots(&self, f: &mut dyn FnMut(&Group)) {
+    pub(crate) fn subroots<'a>(&'a self, f: &mut dyn FnMut(&'a Group)) {
         f(&self.flattened);
     }
 }

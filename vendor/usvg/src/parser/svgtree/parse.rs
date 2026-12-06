@@ -1090,14 +1090,30 @@ fn preprocess_css_for_usvg(css: &str) -> std::borrow::Cow<'_, str> {
         let b = bytes[i];
 
         if b == b'/' && i + 1 < len && bytes[i + 1] == b'*' {
+            let comment_end = scan_css_comment(bytes, i);
             if !in_at_rule {
                 out.push_str(&css[chunk_start..i]);
-                out.push(' ');
+                if !delim_stack.is_empty() {
+                    out.push(' ');
+                } else {
+                    let is_ident = |byte: u8| {
+                        byte.is_ascii_alphanumeric()
+                            || byte == b'-'
+                            || byte == b'_'
+                            || !byte.is_ascii()
+                    };
+                    if i > 0
+                        && is_ident(bytes[i - 1])
+                        && comment_end < len
+                        && is_ident(bytes[comment_end])
+                    {
+                        // Prevent adjacent identifiers from fusing without fabricating a combinator.
+                        out.push('/');
+                    }
+                }
+                chunk_start = comment_end;
             }
-            i = scan_css_comment(bytes, i);
-            if !in_at_rule {
-                chunk_start = i;
-            }
+            i = comment_end;
             continue;
         }
 
@@ -1121,8 +1137,10 @@ fn preprocess_css_for_usvg(css: &str) -> std::borrow::Cow<'_, str> {
                     chunk_start = i;
                 }
                 b'{' => {
+                    if at_stack.is_empty() {
+                        saw_at_block = true;
+                    }
                     at_stack.push(b'}');
-                    saw_at_block = true;
                     i += 1;
                 }
                 b'(' => {
@@ -1386,7 +1404,7 @@ fn parse_single_css_declaration<'a>(segment: &'a str) -> Option<Declaration<'a>>
 
     let (value, important) = if let Some(bang_pos) = last_top_bang {
         let suffix = raw_value[bang_pos + 1..].trim();
-        if suffix == "important" {
+        if suffix.eq_ignore_ascii_case("important") {
             (raw_value[..bang_pos].trim(), true)
         } else {
             return None;

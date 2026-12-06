@@ -108,7 +108,32 @@ impl ImageHrefResolver<'_> {
     /// Paths have to be absolute or relative to the input SVG file or relative to
     /// [Options::resources_dir](crate::Options::resources_dir).
     pub fn default_string_resolver() -> ImageHrefStringResolverFn<'static> {
-        Box::new(|href, opts| resolve_path(href, opts, |data| load_sub_svg(data, opts)))
+        Box::new(|href, opts| {
+            let scoped = STRING_RESOLVER_CONTEXT.with(|slot| {
+                slot.borrow()
+                    .as_ref()
+                    .filter(|context| context.href == href)
+                    .cloned()
+            });
+            let Some(context) = scoped else {
+                return resolve_path(href, opts, |data| load_sub_svg(data, opts));
+            };
+            resolve_path(href, opts, |data| {
+                let tree = load_nested(data, opts, &context.budget, false, |text, options| {
+                    Tree::from_str_with_budget(
+                        text,
+                        options,
+                        Rc::clone(&context.budget),
+                        #[cfg(feature = "text")]
+                        false,
+                    )
+                });
+                if tree.as_ref().is_err_and(Error::is_limit_exceeded) {
+                    context.limit_exceeded.set(true);
+                }
+                sub_svg_image(tree)
+            })
+        })
     }
 }
 
@@ -120,8 +145,15 @@ struct DataResolverContext {
     limit_exceeded: Cell<bool>,
 }
 
+struct StringResolverContext {
+    href: String,
+    budget: Rc<ParseBudget>,
+    limit_exceeded: Cell<bool>,
+}
+
 thread_local! {
     static DATA_RESOLVER_CONTEXT: RefCell<Option<Rc<DataResolverContext>>> = const { RefCell::new(None) };
+    static STRING_RESOLVER_CONTEXT: RefCell<Option<Rc<StringResolverContext>>> = const { RefCell::new(None) };
 }
 
 struct RestoreDataResolverContext(Option<Rc<DataResolverContext>>);
@@ -129,6 +161,14 @@ struct RestoreDataResolverContext(Option<Rc<DataResolverContext>>);
 impl Drop for RestoreDataResolverContext {
     fn drop(&mut self) {
         DATA_RESOLVER_CONTEXT.with(|slot| slot.replace(self.0.take()));
+    }
+}
+
+struct RestoreStringResolverContext(Option<Rc<StringResolverContext>>);
+
+impl Drop for RestoreStringResolverContext {
+    fn drop(&mut self) {
+        STRING_RESOLVER_CONTEXT.with(|slot| slot.replace(self.0.take()));
     }
 }
 
@@ -287,7 +327,8 @@ pub(crate) fn convert_inner(
     cache: &mut converter::Cache,
     parent: &mut Group,
 ) -> Option<()> {
-    let aligned_size = fit_view_box(actual_size, rect, aspect);
+    let aligned_size = fit_view_box(actual_size, rect, aspect)
+        .log_none(|| log::warn!("Image has an invalid size. Skipped."))?;
     let (aligned_x, aligned_y) = crate::aligned_pos(
         aspect.align,
         rect.x(),
@@ -295,7 +336,13 @@ pub(crate) fn convert_inner(
         rect.width() - aligned_size.width(),
         rect.height() - aligned_size.height(),
     );
-    let view_box = aligned_size.to_non_zero_rect(aligned_x, aligned_y);
+    let view_box = NonZeroRect::from_xywh(
+        aligned_x,
+        aligned_y,
+        aligned_size.width(),
+        aligned_size.height(),
+    )
+    .log_none(|| log::warn!("Image has an invalid size. Skipped."))?;
 
     let image_ts = Transform::from_row(
         view_box.width() / actual_size.width(),
@@ -411,6 +458,10 @@ pub(crate) fn get_href_data(
         let mut data = Vec::new();
         let mut limit_exceeded = false;
         let decode_result = url.decode(|chunk| {
+            if !cache.budget.should_continue() {
+                limit_exceeded = true;
+                return Err(());
+            }
             if let Some(max_per_image) = cache.budget.limits.max_embedded_image_bytes
                 && data.len().saturating_add(chunk.len()) > max_per_image
             {
@@ -466,7 +517,17 @@ pub(crate) fn get_href_data(
                 _ => None,
             };
         }
-        (state.opt.image_href_resolver.resolve_string)(href, state.opt)
+        let context = Rc::new(StringResolverContext {
+            href: href.to_owned(),
+            budget: Rc::clone(&cache.budget),
+            limit_exceeded: Cell::new(false),
+        });
+        let _restore = RestoreStringResolverContext(
+            STRING_RESOLVER_CONTEXT.with(|slot| slot.replace(Some(Rc::clone(&context)))),
+        );
+        let kind = (state.opt.image_href_resolver.resolve_string)(href, state.opt);
+        cache.limit_exceeded |= context.limit_exceeded.get();
+        kind
     }
 }
 
@@ -533,16 +594,33 @@ fn sub_svg_image(tree: Result<Tree, super::Error>) -> Option<ImageKind> {
     }
 }
 
-/// Fits size into a viewbox.
-fn fit_view_box(size: Size, rect: NonZeroRect, aspect: AspectRatio) -> Size {
+/// Fits size into a viewbox without panicking on extreme aspect ratios.
+fn fit_view_box(size: Size, rect: NonZeroRect, aspect: AspectRatio) -> Option<Size> {
     let s = rect.size();
 
     if aspect.align == svgtypes::Align::None {
-        s
-    } else if aspect.slice {
-        size.expand_to(s)
+        Some(s)
     } else {
-        size.scale_to(s)
+        let sw = f64::from(size.width());
+        let sh = f64::from(size.height());
+        let tw = f64::from(s.width());
+        let th = f64::from(s.height());
+        let (w, h) = if aspect.slice {
+            let scaled_h = (sh * tw) / sw;
+            if scaled_h >= th {
+                (tw, scaled_h)
+            } else {
+                ((sw * th) / sh, th)
+            }
+        } else {
+            let scaled_h = (sh * tw) / sw;
+            if scaled_h <= th {
+                (tw, scaled_h)
+            } else {
+                ((sw * th) / sh, th)
+            }
+        };
+        Size::from_wh(w as f32, h as f32)
     }
 }
 

@@ -177,8 +177,11 @@ impl<'a> Cache<'a> {
         if self.limit_exceeded {
             return false;
         }
+        let prev = self.conversion_work;
         self.conversion_work = self.conversion_work.saturating_add(units);
-        if self.conversion_work > Self::MAX_CONVERSION_WORK {
+        if self.conversion_work > Self::MAX_CONVERSION_WORK
+            || ((prev >> 8) != (self.conversion_work >> 8) && !self.budget.should_continue())
+        {
             self.limit_exceeded = true;
             return false;
         }
@@ -460,10 +463,9 @@ pub(super) fn convert_doc_with_cache(cache: &mut Cache, opt: &Options) -> Result
     let svg = svg_doc.root_element();
     let (size, restore_viewbox) = resolve_svg_size(&svg, opt);
     let size = size?;
+    let size_rect = super::size_to_non_zero_rect(size).ok_or(Error::InvalidSize)?;
     let view_box = ViewBox {
-        rect: svg
-            .parse_viewbox()
-            .unwrap_or_else(|| size.to_non_zero_rect(0.0, 0.0)),
+        rect: svg.parse_viewbox().unwrap_or(size_rect),
         aspect: svg.attribute(AId::PreserveAspectRatio).unwrap_or_default(),
     };
 
@@ -506,7 +508,7 @@ pub(super) fn convert_doc_with_cache(cache: &mut Cache, opt: &Options) -> Result
     // The root transform wraps the viewBox mapping, so its origin is resolved
     // against the viewport rather than the viewBox.
     let root_state = State {
-        view_box: size.to_non_zero_rect(0.0, 0.0),
+        view_box: size_rect,
         ..state.clone()
     };
     let svg_ts = svg.resolve_transform(AId::Transform, &root_state);
@@ -528,7 +530,7 @@ pub(super) fn convert_doc_with_cache(cache: &mut Cache, opt: &Options) -> Result
         tree.root.children.push(Node::Group(Box::new(g)));
     }
 
-    if cache.limit_exceeded {
+    if cache.limit_exceeded || !cache.budget.should_continue() {
         return Err(Error::ElementsLimitReached);
     }
 
@@ -550,7 +552,7 @@ pub(super) fn convert_doc_with_cache(cache: &mut Cache, opt: &Options) -> Result
         None,
         cache,
     );
-    if cache.limit_exceeded {
+    if cache.limit_exceeded || !cache.budget.should_continue() {
         return Err(Error::ElementsLimitReached);
     }
     tree.collect_paint_servers();
@@ -593,13 +595,15 @@ fn background_path(background_color: svgtypes::Color, area: Rect) -> Option<Path
 
 fn resolve_svg_size(svg: &SvgNode, opt: &Options) -> (Result<Size, Error>, bool) {
     let view_box = svg.parse_viewbox();
+    let default_rect = super::size_to_non_zero_rect(opt.default_size)
+        .unwrap_or_else(|| NonZeroRect::from_xywh(0.0, 0.0, 100.0, 100.0).unwrap());
     let state = State {
         parent_clip_path: None,
         context_element: None,
         context_path: None,
         inside_marker: false,
         fe_image_link: false,
-        view_box: view_box.unwrap_or_else(|| opt.default_size.to_non_zero_rect(0.0, 0.0)),
+        view_box: view_box.unwrap_or(default_rect),
         use_size: (None, None),
         opt,
     };
@@ -922,12 +926,20 @@ pub(crate) fn convert_group(
 
     // `mask` and `filter` cannot be set on `clipPath` children.
     // But `clip-path` can.
-    let clip_link = node.attribute::<SvgNode>(AId::ClipPath);
+    let clip_link = node
+        .attribute::<SvgNode>(AId::ClipPath)
+        .filter(|link| link.tag_name() == Some(EId::ClipPath));
     let mask_link = state
         .parent_clip_path
         .is_none()
-        .then(|| node.attribute::<SvgNode>(AId::Mask))
+        .then(|| {
+            node.attribute::<SvgNode>(AId::Mask)
+                .filter(|link| link.tag_name() == Some(EId::Mask))
+        })
         .flatten();
+    let has_filter_attr = state.parent_clip_path.is_none()
+        && node.has_attribute(AId::Filter)
+        && node.attribute(AId::Filter) != Some("none");
     let missing_bbox_text = || visible_group_omissions(&g);
 
     let mut clip_path = None;
@@ -942,7 +954,7 @@ pub(crate) fn convert_group(
             &mut omissions,
         );
         if clip_path.is_none() {
-            preserve_pruned_attachment(parent, &g, omissions);
+            preserve_pruned_attachment(parent, &g, omissions, has_filter_attr);
             return None;
         }
     }
@@ -959,34 +971,39 @@ pub(crate) fn convert_group(
             &mut omissions,
         );
         if mask.is_none() {
-            preserve_pruned_attachment(parent, &g, omissions);
+            preserve_pruned_attachment(parent, &g, omissions, has_filter_attr);
             return None;
         }
     }
 
     let filters = {
         let mut filters = Vec::new();
-        if state.parent_clip_path.is_none() {
-            if node.attribute(AId::Filter) == Some("none") {
-                // Do nothing.
-            } else if node.has_attribute(AId::Filter) {
-                if let Ok(f) = super::filter::convert(node, state, object_bbox(), cache) {
-                    filters = f;
-                } else {
-                    // A filter that not a link or a filter with a link to a non existing element.
-                    //
-                    // Unlike `clip-path` and `mask`, when a `filter` link is invalid
-                    // then the whole element should be ignored.
-                    //
-                    // This is kinda an undefined behaviour.
-                    // In most cases, Chrome, Firefox and rsvg will ignore such elements,
-                    // but in some cases Chrome allows it. Not sure why.
-                    // Inkscape (0.92) simply ignores such attributes, rendering element as is.
-                    // Batik (1.12) crashes.
-                    //
-                    // Test file: e-filter-051.svg
-                    return None;
-                }
+        if has_filter_attr {
+            let mut omissions = TextFontOmissions::default();
+            if let Ok(f) = super::filter::convert(
+                node,
+                state,
+                object_bbox(),
+                cache,
+                &missing_bbox_text,
+                &mut omissions,
+            ) {
+                filters = f;
+            } else {
+                // A filter that not a link or a filter with a link to a non existing element.
+                //
+                // Unlike `clip-path` and `mask`, when a `filter` link is invalid
+                // then the whole element should be ignored.
+                //
+                // This is kinda an undefined behaviour.
+                // In most cases, Chrome, Firefox and rsvg will ignore such elements,
+                // but in some cases Chrome allows it. Not sure why.
+                // Inkscape (0.92) simply ignores such attributes, rendering element as is.
+                // Batik (1.12) crashes.
+                //
+                // Test file: e-filter-051.svg
+                preserve_pruned_attachment(parent, &g, omissions, true);
+                return None;
             }
         }
 
@@ -1020,10 +1037,17 @@ pub(crate) fn convert_group(
     Some(g)
 }
 
-fn preserve_pruned_attachment(parent: &mut Group, consumer: &Group, omissions: TextFontOmissions) {
+fn preserve_pruned_attachment(
+    parent: &mut Group,
+    consumer: &Group,
+    omissions: TextFontOmissions,
+    has_filter: bool,
+) {
     // A missing glyph can invalidate a resource and remove its consumer from the tree.
     // Keep the evidence at the consumer's parent without retaining unpaintable geometry.
-    if omissions.any() && group_may_paint(consumer) {
+    if omissions.any()
+        && (group_may_paint(consumer) || (has_filter && consumer.opacity.get() != 0.0))
+    {
         parent
             .text_font_omissions
             .merge(&consumer.text_font_omissions);
@@ -1083,13 +1107,17 @@ fn convert_path(
         cache.limit_exceeded = true;
         return;
     }
+    let visibility: Visibility = node.find_attribute(AId::Visibility).unwrap_or_default();
+    if state.parent_clip_path.is_some() && visibility != Visibility::Visible {
+        return;
+    }
+
     let has_bbox = tiny_skia_path.bounds().width() > 0.0 && tiny_skia_path.bounds().height() > 0.0;
     let mut fill_omissions = TextFontOmissions::default();
     let mut stroke_omissions = TextFontOmissions::default();
     let mut fill = super::style::resolve_fill(node, has_bbox, state, cache, &mut fill_omissions);
     let mut stroke =
         super::style::resolve_stroke(node, has_bbox, state, cache, &mut stroke_omissions);
-    let visibility: Visibility = node.find_attribute(AId::Visibility).unwrap_or_default();
     let mut visible = visibility == Visibility::Visible;
     let rendering_mode: ShapeRendering = node
         .find_attribute(AId::ShapeRendering)

@@ -79,7 +79,9 @@ fn convert_guarded(
     let mut mask_all = false;
     if units == Units::ObjectBoundingBox {
         if let Some(bbox) = object_bbox() {
-            rect = rect.bbox_transform(bbox);
+            rect = super::checked_bbox_transform(rect, bbox).log_none(|| {
+                log::warn!("Mask '{}' has an invalid size. Skipped.", node.element_id())
+            })?;
         } else {
             // When mask units are `objectBoundingBox` and bbox is zero-sized - the whole
             // element should be masked.
@@ -109,7 +111,10 @@ fn convert_guarded(
 
     // Resolve linked mask.
     let mut mask = None;
-    if let Some(link) = node.attribute::<SvgNode>(AId::Mask) {
+    if let Some(link) = node
+        .attribute::<SvgNode>(AId::Mask)
+        .filter(|link| link.tag_name() == Some(EId::Mask))
+    {
         mask = convert(
             link,
             state,

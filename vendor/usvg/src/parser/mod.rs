@@ -99,6 +99,23 @@ impl Error {
     }
 }
 
+#[inline]
+pub(crate) fn checked_bbox_transform(
+    rect: crate::NonZeroRect,
+    bbox: crate::NonZeroRect,
+) -> Option<crate::NonZeroRect> {
+    let x = rect.x() * bbox.width() + bbox.x();
+    let y = rect.y() * bbox.height() + bbox.y();
+    let w = rect.width() * bbox.width();
+    let h = rect.height() * bbox.height();
+    crate::NonZeroRect::from_xywh(x, y, w, h)
+}
+
+#[inline]
+pub(crate) fn size_to_non_zero_rect(size: crate::Size) -> Option<crate::NonZeroRect> {
+    crate::NonZeroRect::from_xywh(0.0, 0.0, size.width(), size.height())
+}
+
 pub(crate) trait OptionLog {
     fn log_none<F: FnOnce()>(self, f: F) -> Self;
 }
@@ -134,6 +151,11 @@ impl ParseBudget {
             .should_continue
             .as_ref()
             .is_none_or(|check| check())
+    }
+
+    #[cfg(feature = "text")]
+    pub(crate) fn embedded_image_bytes(&self) -> usize {
+        self.embedded_image_bytes.get()
     }
 
     pub(crate) fn remaining_image_bytes(&self) -> Option<usize> {
@@ -201,6 +223,13 @@ impl crate::Tree {
         opt: &Options,
         limits: &ParseLimits,
     ) -> Result<Self, Error> {
+        if limits
+            .should_continue
+            .as_ref()
+            .is_some_and(|check| !check())
+        {
+            return Err(Error::ElementsLimitReached);
+        }
         let decoded = decode_svg_data(data, limits.max_svgz_bytes)?;
         let text = std::str::from_utf8(&decoded).map_err(|_| Error::NotAnUtf8Str)?;
         Self::from_str_with_limits(text, opt, limits)
