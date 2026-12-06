@@ -19,9 +19,9 @@ use merman_render_core::{
 
 use super::{
     TREE_VIEW_DESCRIPTION_FONT_STYLE, TREE_VIEW_DIRECTORY_FONT_WEIGHT,
-    TREE_VIEW_DIRECTORY_NODE_TYPE, TREE_VIEW_HIGHLIGHT_RECT_EXTENSION,
-    TREE_VIEW_HIGHLIGHT_WIDTH_GROWTH, TREE_VIEW_ICON_PREFIX, TREE_VIEW_ICON_SIZE,
-    TreeViewCssBinding, TreeViewDiagramLayout, TreeViewNodeLayout, is_tree_view_highlight_class,
+    TREE_VIEW_DIRECTORY_NODE_TYPE, TREE_VIEW_ICON_PREFIX, TREE_VIEW_ICON_SIZE, TreeViewCssBinding,
+    TreeViewDiagramLayout, TreeViewNodeLayout, highlight_allowance_for_nodes_with_meter,
+    highlight_rect_width, is_tree_view_highlight_class,
 };
 
 /// Host-owned SVG identity, viewport, icon registry, and portability policy.
@@ -49,37 +49,13 @@ pub fn render_tree_view_diagram_svg_model(
     effective_config: &PresentationConfig,
     context: &TreeViewSvgContext<'_>,
 ) -> Result<RootedSvg> {
-    if !theme.label_font_size_verified && context.require_portable {
-        return Err(Error::UnsupportedNativeThemeFeature {
-            family_id: DiagramFamilyId::TREE_VIEW,
-            message: "themeVariables.treeView.labelFontSize must resolve to a measurable size.",
-        });
-    }
+    check_portable_label_font_size(theme, context.require_portable)?;
     let diagram_id = context.diagram_id;
     let acc_title = model.acc_title.as_deref().filter(|t| !t.is_empty());
     let acc_descr = model.acc_descr.as_deref().filter(|d| !d.is_empty());
     let aria_labelledby = acc_title.map(|_| format!("chart-title-{diagram_id}"));
     let aria_describedby = acc_descr.map(|_| format!("chart-desc-{diagram_id}"));
-    let root_bounds = if theme.includes_guide_outset() {
-        let bounds = layout.bounds.as_ref().ok_or_else(|| Error::InvalidModel {
-            message: "Tree View themed paint bounds are missing".to_string(),
-        })?;
-        root_svg::DiagramBounds::from_extents(
-            bounds.min_x,
-            bounds.min_y,
-            bounds.max_x,
-            bounds.max_y,
-            0.0,
-        )
-    } else {
-        root_svg::DiagramBounds::from_view_box(
-            -layout.line_thickness / 2.0,
-            0.0,
-            layout.total_width,
-            layout.total_height,
-        )
-    };
-    let root_spec = root_svg::RootViewportSpec::mermaid(root_bounds, layout.use_max_width);
+    let root_spec = root_viewport_spec(layout, theme)?;
 
     let mut out = BoundedSvgOutput::new(context.work_meter);
     let mut root_chrome = root_svg::RootChrome::new(diagram_id, "treeView");
@@ -120,8 +96,8 @@ pub fn render_tree_view_diagram_svg_model(
     out.push_str(r#"<g class="tree-view">"#);
     out.checkpoint()?;
     let mut next_node = 0usize;
-    let mut width_before_highlight =
-        layout.total_width - super::highlight_allowance(&layout.nodes, theme);
+    let mut width_before_highlight = layout.total_width
+        - highlight_allowance_for_nodes_with_meter(&layout.nodes, theme, context.work_meter)?;
     let node_context = TreeViewNodeRenderContext {
         layout,
         diagram_id,
@@ -167,6 +143,48 @@ pub fn render_tree_view_diagram_svg_model(
     root_document.complete(out.finish()?)
 }
 
+pub(super) fn check_portable_label_font_size(
+    theme: &TreeViewCssBinding,
+    require_portable: bool,
+) -> Result<()> {
+    if !theme.label_font_size_verified && require_portable {
+        return Err(Error::UnsupportedNativeThemeFeature {
+            family_id: DiagramFamilyId::TREE_VIEW,
+            message: "themeVariables.treeView.labelFontSize must resolve to a measurable size.",
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn root_viewport_spec(
+    layout: &TreeViewDiagramLayout,
+    theme: &TreeViewCssBinding,
+) -> Result<root_svg::RootViewportSpec> {
+    let bounds = if theme.includes_guide_outset() {
+        let bounds = layout.bounds.as_ref().ok_or_else(|| Error::InvalidModel {
+            message: "Tree View themed paint bounds are missing".to_string(),
+        })?;
+        root_svg::DiagramBounds::from_extents(
+            bounds.min_x,
+            bounds.min_y,
+            bounds.max_x,
+            bounds.max_y,
+            0.0,
+        )
+    } else {
+        root_svg::DiagramBounds::from_view_box(
+            -layout.line_thickness / 2.0,
+            0.0,
+            layout.total_width,
+            layout.total_height,
+        )
+    };
+    Ok(root_svg::RootViewportSpec::mermaid(
+        bounds,
+        layout.use_max_width,
+    ))
+}
+
 fn push_tree_view_node(
     out: &mut impl SvgOutput,
     node: &TreeViewNodeLayout,
@@ -182,8 +200,7 @@ fn push_tree_view_node(
     }
     let label_classes = tree_view_label_classes(node);
     if highlighted {
-        let rect_width =
-            (*width_before_highlight - node.x + TREE_VIEW_HIGHLIGHT_RECT_EXTENSION).max(0.0);
+        let rect_width = highlight_rect_width(width_before_highlight, node.x, theme);
         let _ = write!(
             out,
             r#"<rect x="{}" y="{}" width="{}" height="{}" rx="3" class="treeView-highlight-bg"></rect>"#,
@@ -192,9 +209,6 @@ fn push_tree_view_node(
             fmt(rect_width),
             fmt((node.height - 2.0).max(0.0))
         );
-        if theme.native.is_none() {
-            *width_before_highlight += TREE_VIEW_HIGHLIGHT_WIDTH_GROWTH;
-        }
     } else if let Some(style) = &theme.native {
         let _ = write!(
             out,

@@ -15,7 +15,8 @@ use super::{
     RailroadStyle, RailroadWork,
     layout::{
         RailroadOffset, RailroadRenderDefinition, RailroadRenderNode, check_finite,
-        layout_render_definition, preflight_railroad_model, validate_style_geometry,
+        layout_render_definition, preflight_railroad_model, validate_rule_geometry,
+        validate_style_geometry,
     },
 };
 
@@ -156,20 +157,9 @@ fn write_svg_contents(
 
     for (rule_index, rule) in input.layout.rules.iter().enumerate() {
         work.charge(1)?;
-        check_finite([
-            rule.x,
-            rule.y,
-            rule.width,
-            rule.height,
-            rule.baseline_y,
-            rule.name_width,
-            rule.definition_x,
-            rule.start_marker_x,
-            rule.end_marker_x,
-            rule.marker_radius,
-        ])?;
+        validate_rule_geometry(rule)?;
         let rebuilt;
-        let (name, definition) =
+        let (name, node, up) =
             match input.definitions {
                 Definitions::FromModel(model, _) => {
                     let model_rule = model.rules.get(rule_index).ok_or_else(|| {
@@ -181,11 +171,14 @@ fn write_svg_contents(
                         }
                     })?;
                     rebuilt = layout_render_definition(&model_rule.definition, input.style, work)?;
-                    (&model_rule.name, &rebuilt)
+                    (&model_rule.name, &rebuilt.render_node, rebuilt.up)
                 }
-                Definitions::Prepared(definitions) => (&rule.name, &definitions[rule_index]),
+                Definitions::Prepared(definitions) => {
+                    let definition = &definitions[rule_index];
+                    (&rule.name, &definition.node, definition.up)
+                }
             };
-        let definition_y = rule.baseline_y - definition.up;
+        let definition_y = rule.baseline_y - up;
         let rule_offset = RailroadOffset::default().translated((rule.x, rule.y))?;
         let definition_offset = rule_offset.translated((rule.definition_x, definition_y))?;
         let _ = write!(
@@ -204,7 +197,7 @@ fn write_svg_contents(
         out.checkpoint()?;
         push_render_node(
             out,
-            &definition.node,
+            node,
             definition_offset,
             input.style.terminal_radius,
             work,
@@ -271,11 +264,14 @@ fn push_render_node(
                 out.checkpoint()?;
                 stack.push((children.iter(), offset));
             }
-            RailroadRenderNode::Element { layout, transform } => {
+            RailroadRenderNode::Element {
+                layout, transform, ..
+            } => {
                 offset.translated(transform.unwrap_or_default())?;
                 push_element(out, layout, *transform, terminal_radius)?;
             }
             RailroadRenderNode::Path(path) => {
+                let path = &path.layout;
                 offset.translated((path.x, path.y))?;
                 push_path(out, path)?;
             }

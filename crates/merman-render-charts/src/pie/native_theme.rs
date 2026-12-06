@@ -82,6 +82,30 @@ impl PieNativeStyle {
         self.data.pattern_encoding && !ordinal.is_multiple_of(6)
     }
 
+    #[cfg(feature = "native-compact")]
+    pub(super) fn compact_percentage_ink(
+        &self,
+        ordinal: usize,
+        canvas: Option<Color>,
+    ) -> Result<Color> {
+        let Some(canvas) =
+            canvas.filter(|canvas| !matches!(self.canvas, Paint::Solid(color) if color == *canvas))
+        else {
+            return Ok(self.data.fill_ink(ordinal));
+        };
+        let ink = |appearance| {
+            self.data
+                .fill_ink_for_canvas(ordinal, canvas, self.slice_opacity, appearance)
+        };
+        let light = ink(Appearance::Light);
+        if canvas.channels()[3] != 255 && ink(Appearance::Dark) != light {
+            return Err(merman_render_core::paint_scene::positioned::unsupported(
+                "Pie percentage ink requires the native backdrop",
+            ));
+        }
+        Ok(light)
+    }
+
     /// Selects the percentage-label ink using the host canvas and the native export backdrop.
     pub fn percentage_ink(
         &self,

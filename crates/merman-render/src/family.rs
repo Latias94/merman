@@ -69,6 +69,11 @@ pub fn validate_svg_output_profile(
     let quadrant =
         cfg!(feature = "diagram-quadrant-chart") && family == Some(DiagramFamilyId::QUADRANT_CHART);
     let xy = cfg!(feature = "diagram-xychart") && family == Some(DiagramFamilyId::XY_CHART);
+    let pie = cfg!(feature = "diagram-pie") && family == Some(DiagramFamilyId::PIE);
+    let radar = cfg!(feature = "diagram-radar") && family == Some(DiagramFamilyId::RADAR);
+    let railroad = cfg!(feature = "diagram-railroad") && family == Some(DiagramFamilyId::RAILROAD);
+    let tree_view =
+        cfg!(feature = "diagram-tree-view") && family == Some(DiagramFamilyId::TREE_VIEW);
     if cfg!(feature = "native-compact")
         && (sequence
             || flowchart
@@ -77,7 +82,11 @@ pub fn validate_svg_output_profile(
             || kanban
             || packet
             || quadrant
-            || xy)
+            || xy
+            || pie
+            || radar
+            || railroad
+            || tree_view)
     {
         Ok(())
     } else {

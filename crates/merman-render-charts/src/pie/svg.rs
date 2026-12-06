@@ -22,6 +22,7 @@ mod tests;
 
 pub use mermaid::{write_mermaid_css_rules, write_mermaid_svg_body};
 pub use native::{PieNativeSvgContext, write_native_svg_body};
+pub(super) use root::pie_viewport;
 
 /// Host scope and policy for the family document, before shared SVG finalization.
 pub struct PieSvgContext<'a> {
@@ -49,7 +50,7 @@ pub fn render_pie_svg(
         &mut out,
         model,
         context.diagram_id,
-        root::pie_viewport(layout, model),
+        pie_viewport(layout, model),
         settings.use_max_width,
         &context.viewport,
     )?;

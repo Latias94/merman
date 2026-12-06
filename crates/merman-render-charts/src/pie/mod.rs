@@ -1,5 +1,7 @@
 //! Pie layout, presentation bindings, and SVG emission.
 
+#[cfg(feature = "native-compact")]
+mod compact;
 mod config;
 mod geometry;
 mod layout;
@@ -9,6 +11,8 @@ mod preparation;
 mod svg;
 mod theme;
 
+#[cfg(feature = "native-compact")]
+pub use compact::{with_pie_compact_scene, with_pie_compact_scene_with_native_context};
 pub use config::{PieConfigView, PieLegendPosition, PieRenderSettings};
 pub use geometry::{native_pie_slice_path, pie_group_offset, pie_slice_class, pie_slice_path};
 pub use layout::{layout_mermaid_pie, native_legend_baseline_y, pie_legend_text};

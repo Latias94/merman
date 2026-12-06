@@ -219,6 +219,87 @@ pub(crate) fn with_native_compact_family_scene<T>(
                 |scene| visit(scene, Default::default(), id),
             )
         }
+        #[cfg(feature = "diagram-pie")]
+        crate::family::BuiltinFamilyArtifact::Pie(artifact) => {
+            use merman_render_charts::pie::{
+                PieNativeSvgContext, with_pie_compact_scene_with_native_context,
+            };
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let id = execution.diagram_id_or("merman");
+            let session = execution.family.session();
+            let native_context = PieNativeSvgContext {
+                title_vertical_extents:
+                    merman_render_core::text::svg_title_bbox_vertical_extents_px,
+                canvas_background: session.canvas_background(),
+                appearance_and_backdrop: session
+                    .native_theme()
+                    .map(|theme| (theme.resolved().appearance(), theme.export_backdrop())),
+            };
+            with_pie_compact_scene_with_native_context(
+                artifact.pair().layout(),
+                artifact.pair().semantic(),
+                artifact.appearance(),
+                &metadata.effective_config,
+                execution.text_measurer(),
+                &execution.root_viewport(execution.family_id(), id),
+                canvas,
+                Some(&native_context),
+                execution.work_meter(),
+                |scene| visit(scene, Default::default(), id),
+            )
+        }
+        #[cfg(feature = "diagram-radar")]
+        crate::family::BuiltinFamilyArtifact::Radar(artifact) => {
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let id = execution.diagram_id_or("radar");
+            merman_render_charts::radar::with_radar_compact_scene(
+                artifact.pair().layout(),
+                artifact.pair().semantic(),
+                artifact.style(),
+                metadata.title.as_deref(),
+                execution.text_measurer(),
+                &execution.root_viewport(execution.family_id(), id),
+                canvas,
+                execution.work_meter(),
+                |scene| visit(scene, Default::default(), id),
+            )
+        }
+        #[cfg(feature = "diagram-railroad")]
+        crate::family::BuiltinFamilyArtifact::Railroad(artifact) => {
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let id = execution.diagram_id_or("railroad");
+            let prepared = artifact
+                .prepared_render()
+                .ok_or_else(|| Error::InvalidModel {
+                    message: "railroad render definitions were not prepared".to_owned(),
+                })?;
+            merman_render_structured::railroad::with_railroad_compact_scene(
+                prepared,
+                &execution.root_viewport(execution.family_id(), id),
+                canvas,
+                execution.work_meter(),
+                |scene| visit(scene, Default::default(), id),
+            )
+        }
+        #[cfg(feature = "diagram-tree-view")]
+        crate::family::BuiltinFamilyArtifact::TreeView(artifact) => {
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let id = execution.diagram_id_or("treeView");
+            let require_portable = execution.family.session().portability_requirement()
+                == crate::theme::ThemePortabilityRequirement::RequirePortable;
+            merman_render_structured::tree_view::with_tree_view_compact_scene(
+                artifact.pair().layout(),
+                artifact.pair().semantic(),
+                artifact.theme(),
+                &metadata.effective_config,
+                require_portable,
+                execution.text_measurer(),
+                &execution.root_viewport(execution.family_id(), id),
+                canvas,
+                execution.work_meter(),
+                |scene| visit(scene, Default::default(), id),
+            )
+        }
         _ => Err(crate::family::compact_family_unavailable()),
     };
     execution.finish_diagram_id_projection()?;
@@ -231,7 +312,11 @@ pub(crate) fn with_native_compact_family_scene<T>(
         feature = "diagram-kanban",
         feature = "diagram-packet",
         feature = "diagram-quadrant-chart",
-        feature = "diagram-xychart"
+        feature = "diagram-xychart",
+        feature = "diagram-pie",
+        feature = "diagram-radar",
+        feature = "diagram-railroad",
+        feature = "diagram-tree-view"
     )
 ))]
 fn compact_structured_canvas(
