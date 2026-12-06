@@ -1090,7 +1090,14 @@ fn path_length(path: &tiny_skia_path::Path) -> f64 {
             }
         };
 
-        length += curve.arclen(0.5);
+        let poly_len =
+            curve.p0.distance(curve.p1) + curve.p1.distance(curve.p2) + curve.p2.distance(curve.p3);
+        if poly_len.is_finite() && poly_len > 0.0 {
+            let seg_len = curve.arclen(0.5_f64.max(poly_len * 1e-9));
+            if seg_len.is_finite() {
+                length += seg_len;
+            }
+        }
         prev_x = curve.p3.x as f32;
         prev_y = curve.p3.y as f32;
     }

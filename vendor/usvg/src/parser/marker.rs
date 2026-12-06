@@ -137,10 +137,7 @@ fn resolve_guarded(
     };
 
     let clip_path = if has_overflow {
-        let clip_rect = r
-            .size()
-            .to_non_zero_rect(0.0, 0.0)
-            .transform(view_box_ts.invert()?)?;
+        let clip_rect = super::size_to_non_zero_rect(r.size())?.transform(view_box_ts.invert()?)?;
 
         let mut clip_path = ClipPath::empty(cache.gen_clip_path_id());
 

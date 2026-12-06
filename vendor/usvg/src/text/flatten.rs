@@ -9,6 +9,21 @@ use tiny_skia_path::{NonZeroRect, Transform};
 use crate::text::cache::FontCache;
 use crate::*;
 
+fn set_group_visibility(group: &mut Group, visible: bool) {
+    for child in &mut group.children {
+        set_node_visibility(child, visible);
+    }
+}
+
+fn set_node_visibility(node: &mut Node, visible: bool) {
+    match node {
+        Node::Group(group) => set_group_visibility(group, visible),
+        Node::Path(path) => path.visible = visible,
+        Node::Image(image) => image.visible = visible,
+        Node::Text(text) => set_group_visibility(&mut text.flattened, visible),
+    }
+}
+
 fn resolve_rendering_mode(mode: TextRendering) -> ShapeRendering {
     match mode {
         TextRendering::OptimizeSpeed => ShapeRendering::CrispEdges,
@@ -85,7 +100,7 @@ pub(crate) fn flatten(
                 return None;
             }
             let colr = fonts.colr(glyph.font, glyph.id, variations, resource_options, budget);
-            if let Some(tree) = glyph_result(colr, limit_exceeded)? {
+            if let Some(mut tree) = glyph_result(colr, limit_exceeded)? {
                 push_outline_paths(
                     span,
                     &mut span_builder,
@@ -93,6 +108,9 @@ pub(crate) fn flatten(
                     rendering_mode,
                     abs_transform,
                 );
+                if !span.visible {
+                    set_group_visibility(&mut tree.root, false);
+                }
                 let mut group = Group {
                     transform: glyph.colr_transform(),
                     ..Group::empty()
@@ -104,7 +122,7 @@ pub(crate) fn flatten(
                 new_children.push(Node::Group(Box::new(group)));
             }
             // An SVG glyph. Will return the usvg node containing the glyph descriptions.
-            else if let Some(node) = glyph_result(
+            else if let Some(mut node) = glyph_result(
                 fonts.svg(glyph.font, glyph.id, resource_options, budget),
                 limit_exceeded,
             )? {
@@ -115,6 +133,9 @@ pub(crate) fn flatten(
                     rendering_mode,
                     abs_transform,
                 );
+                if !span.visible {
+                    set_node_visibility(&mut node, false);
+                }
 
                 let mut group = Group {
                     transform: glyph.svg_transform(),
@@ -125,7 +146,7 @@ pub(crate) fn flatten(
                 new_children.push(Node::Group(Box::new(group)));
             }
             // A bitmap glyph.
-            else if let Some(img) =
+            else if let Some(mut img) =
                 glyph_result(fonts.raster(glyph.font, glyph.id, budget), limit_exceeded)?
             {
                 push_outline_paths(
@@ -135,6 +156,7 @@ pub(crate) fn flatten(
                     rendering_mode,
                     abs_transform,
                 );
+                img.image.visible = span.visible;
 
                 let transform = if img.is_sbix {
                     glyph.sbix_transform(

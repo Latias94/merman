@@ -5,6 +5,8 @@ use crate::OptionLog;
 
 pub struct Context {
     pub max_bbox: tiny_skia::IntRect,
+    /// The part of the target pixmap that contributes to the final image.
+    pub needed_bbox: tiny_skia::IntRect,
 }
 
 pub fn render_nodes(
@@ -75,9 +77,11 @@ fn render_group(
     };
     let inv_rest = rest.invert()?;
 
-    let max_bbox = ctx.max_bbox.to_rect().transform(inv_rest)?.round_out()?;
-    let (layer, ibbox) =
-        render_layer(group, &Context { max_bbox }, inv_rest.pre_concat(transform))?;
+    let layer_ctx = Context {
+        max_bbox: ctx.max_bbox.to_rect().transform(inv_rest)?.round_out()?,
+        needed_bbox: ctx.needed_bbox.to_rect().transform(inv_rest)?.round_out()?,
+    };
+    let (layer, ibbox) = render_layer(group, &layer_ctx, inv_rest.pre_concat(transform))?;
 
     let paint = tiny_skia::Paint {
         shader: tiny_skia::Pattern::new(
@@ -129,10 +133,10 @@ fn render_layer(
         crate::geom::fit_to_rect(bbox, ctx.max_bbox)?
     };
 
-    // Make sure our layer is not bigger than 4x the canvas size.
-    // This is required to prevent huge layers.
+    // Without filters, every pixel of the layer only affects the same pixel of the target,
+    // so the parts that don't contribute to the final image can be skipped.
     if group.filters().is_empty() {
-        ibbox = crate::geom::fit_to_rect(ibbox, ctx.max_bbox)?;
+        ibbox = crate::geom::fit_to_rect(ibbox, ctx.needed_bbox)?;
     }
 
     let shift_ts = {
@@ -148,6 +152,10 @@ fn render_layer(
     };
 
     let transform = shift_ts.pre_concat(transform);
+    let ctx = &Context {
+        max_bbox: ctx.max_bbox.translate(-ibbox.x(), -ibbox.y())?,
+        needed_bbox: tiny_skia::IntRect::from_xywh(0, 0, ibbox.width(), ibbox.height())?,
+    };
 
     let mut sub_pixmap = tiny_skia::Pixmap::new(ibbox.width(), ibbox.height())
         .log_none(|| log::warn!("Failed to allocate a group layer for: {:?}.", ibbox))?;
@@ -209,5 +217,30 @@ mod tests {
             tiny_skia::Transform::identity(),
             &mut pixmap.as_mut(),
         );
+    }
+
+    #[test]
+    fn clipped_layer_and_translated_viewport_render_expected_pixels() {
+        // Exercises upstream #1238 and #1239: non-filtered layer clipped to viewport
+        // and translated viewport rendering of a semi-transparent group.
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400">
+            <g opacity="0.5">
+                <rect x="0" y="0" width="400" height="400" fill="#ff0000"/>
+                <rect x="100" y="100" width="50" height="50" fill="#0000ff"/>
+            </g>
+        </svg>"##;
+        let tree = usvg::Tree::from_str(svg, &usvg::Options::default()).unwrap();
+        let mut pixmap = tiny_skia::Pixmap::new(60, 60).unwrap();
+        crate::render(
+            &tree,
+            tiny_skia::Transform::from_translate(-95.0, -95.0),
+            &mut pixmap.as_mut(),
+        );
+        // Pixel (2, 2) maps to (97, 97) in SVG space => semi-transparent red.
+        let red_px = pixmap.pixel(2, 2).unwrap();
+        assert!(red_px.red() > 100 && red_px.blue() == 0 && red_px.alpha() > 100);
+        // Pixel (20, 20) maps to (115, 115) in SVG space => semi-transparent blue over red inside group.
+        let blue_px = pixmap.pixel(20, 20).unwrap();
+        assert!(blue_px.blue() > 100 && blue_px.red() == 0 && blue_px.alpha() > 100);
     }
 }

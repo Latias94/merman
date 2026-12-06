@@ -366,7 +366,15 @@ pub(crate) fn convert(
     probe_end_anchor: bool,
     omissions: &mut crate::TextFontOmissions,
 ) -> Option<Option<f32>> {
-    let (layout, end) = layout::layout_text(text, options, fonts, probe_end_anchor, omissions)?;
+    let (layout, end) = layout::layout_text(
+        text,
+        options,
+        budget,
+        limit_exceeded,
+        fonts,
+        probe_end_anchor,
+        omissions,
+    )?;
     text.layouted = layout.spans;
     text.bounding_box = layout.bbox.to_rect();
     text.abs_bounding_box = layout.bbox.transform(text.abs_transform)?.to_rect();

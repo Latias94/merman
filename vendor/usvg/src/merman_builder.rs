@@ -409,7 +409,7 @@ impl Builder<'_> {
         result?;
         if child.has_children() {
             self.group.children.push(Node::Group(Box::new(child)));
-        } else {
+        } else if child.opacity.get() != 0.0 {
             self.group
                 .text_font_omissions
                 .merge(&child.text_font_omissions);
@@ -551,9 +551,8 @@ impl Builder<'_> {
             None
         } else {
             let inverse = view_box.invert().ok_or(BuildError::InvalidGeometry)?;
-            let rect = marker
-                .size
-                .to_non_zero_rect(0.0, 0.0)
+            let rect = NonZeroRect::from_xywh(0.0, 0.0, marker.size.width(), marker.size.height())
+                .ok_or(BuildError::InvalidGeometry)?
                 .transform(inverse)
                 .ok_or(BuildError::InvalidGeometry)?;
             Some(rect.to_rect())

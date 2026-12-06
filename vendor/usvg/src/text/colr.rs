@@ -143,8 +143,22 @@ pub(crate) struct GlyphPainter<'a> {
 }
 
 impl<'a> GlyphPainter<'a> {
+    fn charge(&mut self, units: usize) -> bool {
+        if self.limit_exceeded
+            || !self.budget.should_continue()
+            || !self.budget.charge_glyph_outline(units)
+        {
+            self.limit_exceeded = true;
+            return false;
+        }
+        true
+    }
+
     fn write_gradient_stops(&mut self, stops: &[ColorStop]) {
         for stop in stops {
+            if !self.charge(1) {
+                return;
+            }
             let color = self.palette_index_to_color(stop.palette_index, stop.alpha);
             self.svg.start_element("stop");
             self.svg.write_attribute("offset", &stop.offset);
@@ -156,6 +170,9 @@ impl<'a> GlyphPainter<'a> {
     }
 
     fn paint_solid(&mut self, color: Color) {
+        if !self.charge(1) {
+            return;
+        }
         self.svg.start_element("path");
         self.svg.write_color_attribute("fill", color);
         let opacity = f32::from(color.alpha) / 255.0;
@@ -173,6 +190,9 @@ impl<'a> GlyphPainter<'a> {
         color_stops: &[ColorStop],
         extend: Extend,
     ) {
+        if !self.charge(2) {
+            return;
+        }
         let gradient_id = format!("lg{}", self.gradient_index);
         self.gradient_index += 1;
 
@@ -209,6 +229,9 @@ impl<'a> GlyphPainter<'a> {
         color_stops: &[ColorStop],
         extend: Extend,
     ) {
+        if !self.charge(2) {
+            return;
+        }
         let gradient_id = format!("rg{}", self.gradient_index);
         self.gradient_index += 1;
 
@@ -443,10 +466,16 @@ impl PaintSink for GlyphPainter<'_> {
         brush_transform: Option<Matrix<f32>>,
         brush: Brush<'_>,
     ) {
+        if self.limit_exceeded {
+            return;
+        }
         // Fill the glyph outline directly instead of the default
         // clip-then-fill decomposition. This avoids a redundant clip path
         // per fill and matches the output of the old ttf-parser based painter.
         self.outline_glyph(glyph_id);
+        if self.limit_exceeded {
+            return;
+        }
 
         if let Some(brush_transform) = brush_transform {
             self.push_transform(brush_transform);
@@ -458,7 +487,13 @@ impl PaintSink for GlyphPainter<'_> {
     }
 
     fn push_clip_glyph(&mut self, glyph_id: GlyphId) {
+        if self.limit_exceeded {
+            return;
+        }
         let bounds = self.outline_glyph(glyph_id);
+        if self.limit_exceeded {
+            return;
+        }
 
         // Clip with the outline. This must always open a clip group - even
         // when outlining failed (an empty path clips everything away) - since
@@ -472,6 +507,9 @@ impl PaintSink for GlyphPainter<'_> {
     }
 
     fn push_clip_box(&mut self, clip_box: BoundingBox<f32>) {
+        if !self.charge(5) {
+            return;
+        }
         let x_min = clip_box.x_min;
         let x_max = clip_box.x_max;
         let y_min = clip_box.y_min;
@@ -492,6 +530,9 @@ impl PaintSink for GlyphPainter<'_> {
     }
 
     fn pop_clip(&mut self) {
+        if self.limit_exceeded {
+            return;
+        }
         self.svg.end_element();
         self.clip_stack.pop();
     }
@@ -546,6 +587,9 @@ impl PaintSink for GlyphPainter<'_> {
     }
 
     fn push_layer(&mut self, composite_mode: CompositeMode) {
+        if !self.charge(1) {
+            return;
+        }
         // TODO: Need to figure out how to represent the other blend modes in SVG.
         let composite_mode = match composite_mode {
             CompositeMode::SrcOver => "normal",
@@ -580,6 +624,9 @@ impl PaintSink for GlyphPainter<'_> {
     }
 
     fn pop_layer(&mut self) {
+        if self.limit_exceeded {
+            return;
+        }
         self.svg.end_element();
     }
 }
