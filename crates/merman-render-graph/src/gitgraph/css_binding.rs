@@ -55,6 +55,21 @@ pub(super) struct GitGraphNamedPaint {
     pub(super) inverse: String,
 }
 
+pub(super) struct GitGraphNumberedPaint<'a> {
+    pub(super) branch_text: &'a str,
+    pub(super) commit_stroke: &'a str,
+    pub(super) commit_fill: Option<&'a str>,
+    pub(super) highlight_stroke: &'a str,
+    pub(super) highlight_fill: &'a str,
+    pub(super) card: Option<GitGraphCardPaint<'a>>,
+}
+
+pub(super) struct GitGraphCardPaint<'a> {
+    pub(super) fill: &'a str,
+    pub(super) stroke: Option<&'a str>,
+    pub(super) has_note_weight: bool,
+}
+
 #[derive(Debug)]
 pub(super) struct GitGraphCssBinding {
     pub(super) common: PreparedCommonCss,
@@ -181,6 +196,137 @@ impl GitGraphCssBinding {
             .as_deref()
             .or(self.secondary_border.as_deref())
             .unwrap_or(start)
+    }
+
+    pub(super) fn numbered_paint(&self, slot: usize) -> Option<GitGraphNumberedPaint<'_>> {
+        if slot >= self.theme_color_limit {
+            return None;
+        }
+        let source = self.sources;
+        let border = self.node_border.as_str();
+        let surface = self.main_bkg.as_str();
+        let paint = if !source.use_color_gen || (source.use_neo_theme && slot != 0) {
+            let named = &self.named[slot % self.named.len()];
+            GitGraphNumberedPaint {
+                branch_text: &named.branch_label,
+                commit_stroke: &named.git,
+                commit_fill: Some(&named.git),
+                highlight_stroke: &named.inverse,
+                highlight_fill: &named.inverse,
+                card: (!source.use_neo_theme).then_some(GitGraphCardPaint {
+                    fill: &named.git,
+                    stroke: None,
+                    has_note_weight: false,
+                }),
+            }
+        } else if source.use_neo_theme {
+            GitGraphNumberedPaint {
+                branch_text: border,
+                commit_stroke: border,
+                commit_fill: None,
+                highlight_stroke: border,
+                highlight_fill: border,
+                card: None,
+            }
+        } else if source.use_color_theme && slot != 0 {
+            let ink = if self.border_color_array.is_empty() {
+                border
+            } else {
+                &self.border_color_array[slot % self.border_color_array.len()]
+            };
+            GitGraphNumberedPaint {
+                branch_text: border,
+                commit_stroke: ink,
+                commit_fill: Some(ink),
+                highlight_stroke: ink,
+                highlight_fill: ink,
+                card: Some(GitGraphCardPaint {
+                    fill: if source.use_dark_theme { surface } else { ink },
+                    stroke: Some(ink),
+                    has_note_weight: false,
+                }),
+            }
+        } else {
+            GitGraphNumberedPaint {
+                branch_text: border,
+                commit_stroke: border,
+                commit_fill: None,
+                highlight_stroke: border,
+                highlight_fill: if source.use_color_theme {
+                    surface
+                } else {
+                    border
+                },
+                card: Some(GitGraphCardPaint {
+                    fill: surface,
+                    stroke: Some(border),
+                    has_note_weight: true,
+                }),
+            }
+        };
+        Some(paint)
+    }
+
+    pub(super) fn branch_stroke(&self) -> &str {
+        self.commit_line_color
+            .as_deref()
+            .unwrap_or(self.common.line_color())
+    }
+
+    pub(super) fn arrow_stroke_width(&self) -> &str {
+        if self.use_redux_geometry {
+            &self.stroke_width
+        } else {
+            "8"
+        }
+    }
+
+    pub(super) fn commit_label_fill(&self) -> &str {
+        if self.sources.use_color_gen {
+            &self.node_border
+        } else {
+            &self.commit_label_color
+        }
+    }
+
+    pub(super) fn commit_label_backplate(&self) -> (&str, Option<f64>) {
+        if self.sources.use_color_gen {
+            ("transparent", None)
+        } else {
+            (&self.commit_label_background, Some(0.5))
+        }
+    }
+
+    pub(super) fn tag_backplate(&self) -> (&str, &str) {
+        if self.sources.use_color_gen {
+            (&self.main_bkg, &self.node_border)
+        } else {
+            (&self.tag_label_background, &self.tag_label_border)
+        }
+    }
+
+    pub(super) fn commit_state_fill(&self) -> &str {
+        if self.sources.use_color_gen {
+            &self.main_bkg
+        } else {
+            &self.primary_color
+        }
+    }
+
+    pub(super) fn reverse_stroke_width(&self) -> &str {
+        if self.sources.use_color_gen {
+            &self.stroke_width
+        } else {
+            "3"
+        }
+    }
+
+    pub(super) fn cherry_pick_detail(&self) -> &'static str {
+        if self.sources.use_dark_theme {
+            "#000000"
+        } else {
+            "#fff"
+        }
     }
 }
 
