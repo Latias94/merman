@@ -810,7 +810,7 @@
         {
           "type": "pinned-file",
           "path": "vendor/krilla/UPSTREAM.md",
-          "sha256": "273e860272b1da17a80d6f766dd352dd60a8a54962be1e49beb4118a734cc773"
+          "sha256": "a556f62b1404534b6ef773dbfa5e9f023e4a1c4b1bdc0b2bfc7d252b8bbda258"
         }
       ],
       "notice": "Merman PDF builds link the Krilla 0.8.2 fork, which assigns distinct names to CID font subsets."
@@ -841,7 +841,7 @@
         {
           "type": "pinned-file",
           "path": "vendor/krilla/UPSTREAM.md",
-          "sha256": "273e860272b1da17a80d6f766dd352dd60a8a54962be1e49beb4118a734cc773"
+          "sha256": "a556f62b1404534b6ef773dbfa5e9f023e4a1c4b1bdc0b2bfc7d252b8bbda258"
         }
       ],
       "notice": "Krilla includes Compact ICC Profiles for grayscale and RGB PDF output, distributed under CC0-1.0."
