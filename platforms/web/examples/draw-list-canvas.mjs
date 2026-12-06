@@ -330,14 +330,15 @@ export function paintDrawListToCanvas(ctx, drawListOrJson, options = {}) {
 
     const scaleX = viewBox.width > 0 ? (viewport.width / viewBox.width) * scale : scale;
     const scaleY = viewBox.height > 0 ? (viewport.height / viewBox.height) * scale : scale;
-    ctx.setTransform(
+    const baseTransform = [
       scaleX,
       0,
       0,
       scaleY,
       padding * scale - viewBox.x * scaleX,
-      padding * scale - viewBox.y * scaleY
-    );
+      padding * scale - viewBox.y * scaleY,
+    ];
+    ctx.setTransform(...baseTransform);
 
     if (viewport.canvas) {
       ctx.fillStyle = formatDrawColor(viewport.canvas);
@@ -351,12 +352,35 @@ export function paintDrawListToCanvas(ctx, drawListOrJson, options = {}) {
     let itemCount = 0;
 
     for (const group of drawList.groups ?? []) {
-      ctx.save();
+      const groupOpacity =
+        group.effects?.opacity != null && Number.isFinite(group.effects.opacity)
+          ? clamp(group.effects.opacity, 0, 1)
+          : 1;
+      if (groupOpacity <= 0) {
+        if (group.role === "edge" && edgeRows.length > 0) {
+          edgeRowCursor += (group.items ?? []).length;
+        }
+        continue;
+      }
+
+      const layer =
+        groupOpacity < 1
+          ? createIsolatedLayer(ctx, pixelWidth, pixelHeight, options)
+          : null;
+      const paintCtx = layer ? layer.ctx : ctx;
+      paintCtx.save();
       try {
-        applyGroupEffects(ctx, group.effects);
+        if (layer) {
+          paintCtx.setTransform(1, 0, 0, 1, 0, 0);
+          paintCtx.clearRect(0, 0, layer.width, layer.height);
+          paintCtx.setTransform(...baseTransform);
+          applyGroupEffects(paintCtx, group.effects, false);
+        } else {
+          applyGroupEffects(paintCtx, group.effects, true);
+        }
         for (const item of group.items ?? []) {
           itemCount += 1;
-          paintDrawItem(ctx, item);
+          paintDrawItem(paintCtx, item);
 
           if (group.role === "edge" && edgeRows.length > 0 && edgeRowCursor < edgeRows.length) {
             const overlayRow = edgeRows[edgeRowCursor++];
@@ -365,46 +389,57 @@ export function paintDrawListToCanvas(ctx, drawListOrJson, options = {}) {
               : (item.kind === "path" ? item : null);
             const windowClip = item.kind === "windowedPath" ? item.window : null;
             if (basePath && Array.isArray(overlayRow) && overlayRow.length > 0) {
-              for (const layer of overlayRow) {
-                const surfaceClip = edgeClips[layer.clip];
+              for (const edgeOverlay of overlayRow) {
+                const surfaceClip = edgeClips[edgeOverlay.clip];
                 if (!surfaceClip) {
                   continue;
                 }
-                ctx.save();
+                paintCtx.save();
                 try {
-                  ctx.beginPath();
+                  paintCtx.beginPath();
                   traceRoundedRect(
-                    ctx,
+                    paintCtx,
                     surfaceClip.bounds.x,
                     surfaceClip.bounds.y,
                     surfaceClip.bounds.width,
                     surfaceClip.bounds.height,
                     surfaceClip.radius ?? 0
                   );
-                  ctx.clip();
+                  paintCtx.clip();
                   const overlayPath = {
                     ...basePath,
                     paint: {
                       ...basePath.paint,
                       stroke: basePath.paint.stroke
-                        ? { ...basePath.paint.stroke, color: layer.color }
+                        ? { ...basePath.paint.stroke, color: edgeOverlay.color }
                         : null,
                     },
                   };
                   if (windowClip) {
-                    paintWindowedPath(ctx, overlayPath, windowClip);
+                    paintWindowedPath(paintCtx, overlayPath, windowClip);
                   } else {
-                    paintPath(ctx, overlayPath);
+                    paintPath(paintCtx, overlayPath);
                   }
                 } finally {
-                  ctx.restore();
+                  paintCtx.restore();
                 }
               }
             }
           }
         }
       } finally {
-        ctx.restore();
+        paintCtx.restore();
+      }
+
+      if (layer) {
+        ctx.save();
+        try {
+          ctx.setTransform(1, 0, 0, 1, 0, 0);
+          ctx.globalAlpha *= groupOpacity;
+          ctx.drawImage(layer.canvas, 0, 0);
+        } finally {
+          ctx.restore();
+        }
       }
     }
 
@@ -423,11 +458,65 @@ export function paintDrawListToCanvas(ctx, drawListOrJson, options = {}) {
   }
 }
 
-function applyGroupEffects(ctx, effects) {
+function createIsolatedLayer(ctx, pixelWidth, pixelHeight, options) {
+  const customFactory = options.createLayerCanvas;
+  const requireLayer = Boolean(options.requireIsolatedOpacityLayers || typeof customFactory === "function");
+  const layerWidth =
+    options.resizeCanvas === false &&
+    Number.isFinite(ctx.canvas?.width) &&
+    ctx.canvas.width > 0
+      ? Math.ceil(ctx.canvas.width)
+      : pixelWidth;
+  const layerHeight =
+    options.resizeCanvas === false &&
+    Number.isFinite(ctx.canvas?.height) &&
+    ctx.canvas.height > 0
+      ? Math.ceil(ctx.canvas.height)
+      : pixelHeight;
+
+  if (typeof ctx.drawImage !== "function") {
+    if (requireLayer) {
+      throw new Error("Isolated opacity layer requires ctx.drawImage support");
+    }
+    return null;
+  }
+  let canvas = null;
+  if (typeof customFactory === "function") {
+    canvas = customFactory(layerWidth, layerHeight);
+  } else if (typeof OffscreenCanvas !== "undefined") {
+    canvas = new OffscreenCanvas(layerWidth, layerHeight);
+  } else if (typeof ctx.canvas?.ownerDocument?.createElement === "function") {
+    canvas = ctx.canvas.ownerDocument.createElement("canvas");
+    canvas.width = layerWidth;
+    canvas.height = layerHeight;
+  }
+  if (!canvas || typeof canvas.getContext !== "function") {
+    if (requireLayer) {
+      throw new Error("Failed to create an isolated offscreen canvas for translucent group compositing");
+    }
+    return null;
+  }
+  const layerCtx = canvas.getContext("2d");
+  if (!layerCtx) {
+    if (requireLayer) {
+      throw new Error("Failed to acquire a 2D context for isolated group opacity compositing");
+    }
+    return null;
+  }
+  if (canvas.width !== layerWidth) {
+    canvas.width = layerWidth;
+  }
+  if (canvas.height !== layerHeight) {
+    canvas.height = layerHeight;
+  }
+  return { canvas, ctx: layerCtx, width: layerWidth, height: layerHeight };
+}
+
+function applyGroupEffects(ctx, effects, applyOpacity = true) {
   if (!effects) {
     return;
   }
-  if (effects.opacity != null && Number.isFinite(effects.opacity)) {
+  if (applyOpacity && effects.opacity != null && Number.isFinite(effects.opacity)) {
     ctx.globalAlpha *= clamp(effects.opacity, 0, 1);
   }
   if (effects.transform) {
@@ -803,15 +892,36 @@ function paintTextRuns(ctx, item) {
   ctx.save();
   try {
     applyTextStyle(ctx, item.style, item.anchor, item.baseline);
-    const maxWidth = Number.isFinite(item.textLength) && item.textLength > 0
+    const targetLength = Number.isFinite(item.textLength) && item.textLength > 0
       ? item.textLength
       : undefined;
-    for (const run of runs) {
-      if (maxWidth !== undefined && runs.length === 1) {
-        ctx.fillText(run.text, run.position[0], run.position[1] + (run.dy ?? 0), maxWidth);
-      } else {
-        ctx.fillText(run.text, run.position[0], run.position[1] + (run.dy ?? 0));
+    let sharedScaleX = null;
+    if (targetLength !== undefined && typeof ctx.measureText === "function") {
+      let totalMeasured = 0;
+      for (const run of runs) {
+        const width = ctx.measureText(run.text)?.width;
+        if (Number.isFinite(width) && width > 0) {
+          totalMeasured += width;
+        }
       }
+      if (totalMeasured > 0) {
+        sharedScaleX = targetLength / totalMeasured;
+      }
+    }
+    for (const run of runs) {
+      const x = run.position[0];
+      const y = run.position[1] + (run.dy ?? 0);
+      if (sharedScaleX !== null) {
+        ctx.save();
+        try {
+          ctx.transform(sharedScaleX, 0, 0, 1, x, y);
+          ctx.fillText(run.text, 0, 0);
+        } finally {
+          ctx.restore();
+        }
+        continue;
+      }
+      ctx.fillText(run.text, x, y);
     }
   } finally {
     ctx.restore();

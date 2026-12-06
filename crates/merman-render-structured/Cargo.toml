@@ -17,7 +17,7 @@ third-party-bundle = true
 
 [features]
 default = []
-native-compact = ["merman-render-core?/paint-scene"]
+native-compact = ["merman-render-core?/paint-scene", "merman-render-core?/text-layout"]
 layout-shoal = []
 diagram-block = [
     "dep:base64", "dep:indexmap", "dep:kurbo", "dep:merman-markup", "dep:merman-model",

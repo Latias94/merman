@@ -307,18 +307,31 @@ fn prepare_railroad_family<'parsed>(
     diagram_type: &str,
     meta: &PresentationMetadata,
     execution: &LayoutExecution<'_>,
+    preparation: FamilyPreparation,
 ) -> Result<BuiltinFamilyArtifact<'parsed>> {
-    let (layout, style) = crate::railroad::prepare_railroad_diagram(
-        model,
-        diagram_type,
-        &meta.effective_config,
-        execution.native_family_theme(),
-        execution.text_measurer(),
-    )?;
+    let prepared = if matches!(preparation, FamilyPreparation::Layout) {
+        let (layout, _) = crate::railroad::prepare_railroad_diagram_with_work_meter(
+            model,
+            diagram_type,
+            &meta.effective_config,
+            execution.native_family_theme(),
+            execution.text_measurer(),
+            execution.work_meter_ref(),
+        )?;
+        RailroadPrepared::Layout(layout)
+    } else {
+        RailroadPrepared::Render(crate::railroad::prepare_railroad_render_with_work_meter(
+            model,
+            diagram_type,
+            &meta.effective_config,
+            execution.native_family_theme(),
+            execution.text_measurer(),
+            execution.work_meter_ref(),
+        )?)
+    };
     Ok(BuiltinFamilyArtifact::Railroad(Box::new(
         RailroadFamilyArtifact {
-            pair: FamilyPair::new(model, layout),
-            style,
+            pair: FamilyPair::new(model, prepared),
         },
     )))
 }
@@ -1185,7 +1198,7 @@ pub(super) fn prepare_non_class_render<'parsed>(
         RenderSemanticModel::Wardley(model) => prepare_wardley_family(model, meta, &execution)?,
         #[cfg(feature = "diagram-railroad")]
         RenderSemanticModel::Railroad(model) => {
-            prepare_railroad_family(model, diagram_type, meta, &execution)?
+            prepare_railroad_family(model, diagram_type, meta, &execution, preparation)?
         }
         #[cfg(feature = "diagram-kanban")]
         RenderSemanticModel::Kanban(model) => {

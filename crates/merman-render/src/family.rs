@@ -768,21 +768,48 @@ impl<'parsed> BlockFamilyArtifact<'parsed> {
 
 #[derive(Debug)]
 #[cfg(feature = "diagram-railroad")]
+pub(crate) enum RailroadPrepared {
+    Layout(RailroadDiagramLayout),
+    Render(crate::railroad::PreparedRailroadRender),
+}
+
+#[cfg(feature = "diagram-railroad")]
+impl RailroadPrepared {
+    pub(crate) fn layout(&self) -> &RailroadDiagramLayout {
+        match self {
+            Self::Layout(layout) => layout,
+            Self::Render(prepared) => prepared.layout(),
+        }
+    }
+
+    pub(crate) fn render(&self) -> Option<&crate::railroad::PreparedRailroadRender> {
+        match self {
+            Self::Layout(_) => None,
+            Self::Render(prepared) => Some(prepared),
+        }
+    }
+}
+
+#[derive(Debug)]
+#[cfg(feature = "diagram-railroad")]
 pub(crate) struct RailroadFamilyArtifact<'parsed> {
-    pair: FamilyPair<&'parsed diagrams::railroad::RailroadDiagramModel, RailroadDiagramLayout>,
-    style: crate::railroad::RailroadStyle,
+    pair: FamilyPair<&'parsed diagrams::railroad::RailroadDiagramModel, RailroadPrepared>,
 }
 
 #[cfg(feature = "diagram-railroad")]
 impl<'parsed> RailroadFamilyArtifact<'parsed> {
     pub(crate) const fn pair(
         &self,
-    ) -> &FamilyPair<&'parsed diagrams::railroad::RailroadDiagramModel, RailroadDiagramLayout> {
+    ) -> &FamilyPair<&'parsed diagrams::railroad::RailroadDiagramModel, RailroadPrepared> {
         &self.pair
     }
 
-    pub(crate) const fn style(&self) -> &crate::railroad::RailroadStyle {
-        &self.style
+    pub(crate) fn layout(&self) -> &RailroadDiagramLayout {
+        self.pair.layout().layout()
+    }
+
+    pub(crate) fn prepared_render(&self) -> Option<&crate::railroad::PreparedRailroadRender> {
+        self.pair.layout().render()
     }
 }
 
@@ -1765,7 +1792,7 @@ impl BuiltinFamilyArtifact<'_> {
             #[cfg(feature = "diagram-wardley")]
             Self::Wardley(artifact) => LayoutProjection::WardleyDiagram(artifact.pair().layout()),
             #[cfg(feature = "diagram-railroad")]
-            Self::Railroad(artifact) => LayoutProjection::RailroadDiagram(artifact.pair().layout()),
+            Self::Railroad(artifact) => LayoutProjection::RailroadDiagram(artifact.layout()),
             #[cfg(feature = "diagram-kanban")]
             Self::Kanban(pair) => LayoutProjection::KanbanDiagram(pair.layout().layout()),
             #[cfg(feature = "diagram-gantt")]

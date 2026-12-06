@@ -654,14 +654,17 @@ fn render_builtin_family_artifact_raw(
         #[cfg(feature = "diagram-railroad")]
         BuiltinFamilyArtifact::Railroad(artifact) => {
             let diagram_id = options.diagram_id_or("railroad");
-            crate::railroad::render_railroad_svg(
-                artifact.pair().layout(),
-                artifact.pair().semantic(),
-                artifact.style(),
+            let prepared =
+                artifact
+                    .prepared_render()
+                    .ok_or_else(|| crate::Error::InvalidModel {
+                        message: "railroad render definitions were not prepared".to_owned(),
+                    })?;
+            crate::railroad::render_prepared_railroad_svg(
+                prepared,
                 diagram_id,
                 &options.root_viewport(crate::DiagramFamilyId::RAILROAD, diagram_id),
                 options.work_meter(),
-                measurer,
             )
         }
         #[cfg(feature = "diagram-mindmap")]
