@@ -1,10 +1,10 @@
 # merman
 
-[![Typst Universe](https://img.shields.io/badge/Typst%20Universe-%40preview%2Fmerman-239dad.svg)](https://typst.app/universe/package/merman) [![Typst >= 0.15.0](https://img.shields.io/badge/Typst-%3E%3D0.15.0-59636e.svg)](https://typst.app/) [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](#license)
+[![Typst Universe](https://img.shields.io/badge/Typst%20Universe-%40preview%2Fmerman-239dad.svg)](https://typst.app/universe/package/merman) [![Typst >= 0.15.0](https://img.shields.io/badge/Typst-%3E%3D0.15.0-59636e.svg)](https://typst.app/) [![MIT or Apache-2.0 license](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](#license)
 
 Render Mermaid diagrams directly in your Typst documents. Write a diagram, choose a theme, and use it as an image, a numbered figure, or a Mermaid code block.
 
-This source tree builds the unreleased package **0.7.0** against Merman's current Rust renderer (Theme v2, Shoal layout, and Mermaid **12.4.1** behavior) as a WebAssembly plugin. It requires **Typst 0.15.0 or newer**. Install the source build to run the examples on this page. [Development](#development)
+Package **0.7.0** bundles the Merman **0.12.1** Rust renderer (Theme v2, Shoal layout, and Mermaid **12.4.1** behavior) as a WebAssembly plugin. Requires **Typst 0.15.0 or newer**.
 
 ## Quick Start
 
@@ -20,7 +20,7 @@ flowchart LR
 ")
 ```
 
-Compile it with `typst compile --package-path <package-root> document.typ document.pdf` after installing the local package.
+Compile it with `typst compile document.typ document.pdf`, or paste it into the Typst web app.
 
 Next: [choose a theme](#choose-a-theme), [use diagrams in documents](#use-diagrams-in-documents), or [edit a theme document](#edit-a-theme-document). For an existing document, see [Upgrading](#upgrading).
 
@@ -464,7 +464,7 @@ Package `0.5.0` bundled Merman `0.9.0`, keeping ABI 2, options schema 2, and Typ
 
 | Typst package | Merman source | Typst plugin ABI | Notes |
 | --- | --- | --- | --- |
-| `0.7.0` (unreleased) | `0.12.1` | `4` | Options 4 and Theme v2. |
+| `0.7.0` | `0.12.1` | `4` | Options 4, Theme v2, and Shoal layout (without ELK). |
 | `0.6.0` | `0.10.0` | `3` | Options 3 and the original theme API. |
 | `0.5.0` | `0.9.0` | `2` | Options 2 and Mermaid 12.1 rendering. |
 | `0.4.0` | `0.8.0` | `2` | Mermaid 12.1; requires Typst `0.15.0` or newer. |
@@ -510,7 +510,7 @@ cargo run --locked -p xtask --features wasm-host -- typst-package-smoke --profil
 
 Append `--typst /path/to/typst` when the CLI is outside `PATH`. Each run owns an independent temporary directory under `target/typst-package-smoke/`. Positive fixtures preserve nested output paths; `tests/compile-fail/` fixtures must fail with their adjacent `.error.txt` diagnostic. Successful runs remove artifacts unless `--keep-artifacts` is passed.
 
-Source fixtures cover API, options, themes, environments, context, errors, figures, raw blocks, README examples, historical issues, and visual smoke behavior. The package submission includes the examples. Find the fixtures in the [source repository](https://github.com/Latias94/merman/tree/main/distribution/typst/merman/tests).
+Source fixtures cover API, options, themes, environments, context, errors, figures, raw blocks, README examples, historical issues, and visual smoke behavior. The package submission includes the examples. Find the fixtures in the [source repository](https://github.com/Latias94/merman/tree/2e494feb5873d4b4f3f21f854480755408ce2381/distribution/typst/merman/tests).
 
 The builder verifies artifact-recipe provenance in its private build directory, stages only the runtime wrapper, WASM, examples, and legal materials, then snapshots and verifies their complete file shape and contents. It rechecks live source identity before atomically replacing the version directory. Build receipts are not published.
 
