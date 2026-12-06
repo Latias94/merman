@@ -307,6 +307,7 @@ fn base_metadata(weight: FontWeight) -> FaceMetadata {
         style: FontStyle::Normal,
         monospaced: false,
         classification: FontClassification::Unclassified,
+        variation_axes: Vec::new(),
     }
 }
 
@@ -507,6 +508,7 @@ fn registry_admits_the_complete_fallback_as_an_immutable_instance() {
     let platform = PlatformCatalog {
         dwrite: Arc::new(native),
         family_cache: Arc::default(),
+        post_script_cache: Arc::default(),
     };
     let base_family = "Fonttide Base";
     let catalog = CatalogBuilder::new()
@@ -563,6 +565,7 @@ fn admission_rejects_same_stamp_replacements_with_changed_metrics() {
     let platform = PlatformCatalog {
         dwrite: Arc::new(native),
         family_cache: Arc::default(),
+        post_script_cache: Arc::default(),
     };
     let catalog = CatalogBuilder::new()
         .with_platform(platform)

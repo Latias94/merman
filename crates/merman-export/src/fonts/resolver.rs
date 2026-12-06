@@ -282,6 +282,7 @@ fn font_query(font: &usvg::Font) -> FontQuery {
         style: super::style(font.style().into()),
         language: font.selection_language().map(str::to_owned),
         family_fallback: Some(Generic::Serif),
+        preferred_axes: Vec::new(),
     }
 }
 

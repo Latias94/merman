@@ -41,6 +41,7 @@ pub struct CatalogStats {
     pub initial_resident_bytes: usize,
     pub system_files: usize,
     pub system_scan_bytes: usize,
+    pub skipped_oversized_files: usize,
     pub system_directory_entries: usize,
     pub scanned_faces: usize,
     pub system_cmap_bytes: usize,
@@ -58,36 +59,53 @@ pub(crate) struct CatalogInner {
         not(target_family = "wasm"),
         any(
             windows,
-            target_os = "macos",
+            target_vendor = "apple",
             target_os = "linux",
-            target_os = "freebsd"
+            target_os = "freebsd",
+            target_os = "android"
         )
     ))]
     pub(crate) primary_names: bool,
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub(crate) refresh_primary_names: bool,
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub(crate) skip_explicit_cmap_preflight: bool,
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub(crate) retain_memory_sources: bool,
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    memory_blobs: HashMap<ContentDigest, FontData>,
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    file_input_bytes: HashMap<PathBuf, usize>,
     pub(crate) initial: Vec<ResolvedFace>,
     pub(crate) blobs: HashMap<ContentDigest, FontData>,
     #[cfg(any(
+        all(feature = "fs", not(target_family = "wasm")),
         all(feature = "system-scan", not(target_family = "wasm")),
         all(
             feature = "platform-query",
             not(target_family = "wasm"),
             any(
                 windows,
-                target_os = "macos",
+                target_vendor = "apple",
                 target_os = "linux",
-                target_os = "freebsd"
+                target_os = "freebsd",
+                target_os = "android"
             )
         )
     ))]
     pub(crate) files: HashMap<PathBuf, FontData>,
-    #[cfg(all(
-        feature = "platform-query",
-        not(target_family = "wasm"),
-        any(
-            windows,
-            target_os = "macos",
-            target_os = "linux",
-            target_os = "freebsd"
+    #[cfg(any(
+        all(feature = "fs", not(target_family = "wasm")),
+        all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            any(
+                windows,
+                target_vendor = "apple",
+                target_os = "linux",
+                target_os = "freebsd",
+                target_os = "android"
+            )
         )
     ))]
     pub(crate) aliases: HashMap<PathBuf, PathBuf>,
@@ -172,6 +190,324 @@ impl Catalog {
     #[cfg(feature = "platform-query")]
     pub fn platform(&self) -> Option<&PlatformCatalog> {
         self.0.platform.as_ref()
+    }
+
+    /// Finds the first explicit or scanned catalog face with the exact OpenType PostScript name.
+    pub fn face_by_post_script_name(&self, post_script_name: &str) -> Option<CatalogFace<'_>> {
+        if post_script_name.is_empty() {
+            return None;
+        }
+        self.faces().find(|candidate| {
+            candidate
+                .metadata()
+                .matches_post_script_name(post_script_name)
+                || candidate.initial_face().is_some_and(|face| {
+                    face.parser_face()
+                        .and_then(|parsed| {
+                            parsed
+                                .raw_face()
+                                .table(ttf_parser::Tag::from_bytes(b"name"))
+                        })
+                        .is_some_and(|table| {
+                            crate::names::has_post_script_name(table, post_script_name)
+                        })
+                })
+        })
+    }
+
+    /// Re-indexes a single font file path and returns an updated catalog without rescanning
+    /// untouched files.
+    ///
+    /// If `path` was removed from disk, its stale faces are dropped from the returned catalog.
+    /// Existing [`Catalog`] handles and admitted [`ResolvedFace`] snapshots remain immutable.
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub fn refresh_path(&self, path: &Path, control: &dyn Checkpoint) -> Result<Catalog, Error> {
+        control.check(Stage::Admission)?;
+        let canonical = canonicalize_or_parent(path);
+        let mut match_paths = HashSet::new();
+        match_paths.insert(path.to_path_buf());
+        if let Some(canon) = &canonical {
+            match_paths.insert(canon.clone());
+        }
+        for (alias, target) in &self.0.aliases {
+            if alias == path
+                || canonical.as_deref() == Some(target.as_path())
+                || target == path
+                || canonical.as_deref() == Some(alias.as_path())
+            {
+                match_paths.insert(alias.clone());
+                match_paths.insert(target.clone());
+            }
+        }
+        let matches = |candidate: Option<&Path>| {
+            candidate.is_some_and(|candidate| {
+                match_paths.contains(candidate)
+                    || canonicalize_or_parent(candidate)
+                        .is_some_and(|canon| match_paths.contains(&canon))
+            })
+        };
+
+        let mut had_explicit = false;
+        let mut first_explicit_pos = None;
+        let mut kept_initial = Vec::with_capacity(self.0.initial.len());
+        for face in &self.0.initial {
+            control.check(Stage::Admission)?;
+            if matches!(face.provenance(), FaceProvenance::File(_))
+                && matches(face.provenance().path())
+            {
+                had_explicit = true;
+                first_explicit_pos.get_or_insert(kept_initial.len());
+                continue;
+            }
+            kept_initial.push(face.clone());
+        }
+
+        #[cfg(feature = "system-scan")]
+        let mut had_scanned = false;
+        #[cfg(feature = "system-scan")]
+        let mut first_scanned_pos = None;
+        #[cfg(feature = "system-scan")]
+        let mut kept_scanned = Vec::with_capacity(self.0.scanned.len());
+        #[cfg(feature = "system-scan")]
+        for face in &self.0.scanned {
+            control.check(Stage::Admission)?;
+            if matches(face.provenance.path()) {
+                had_scanned = true;
+                first_scanned_pos.get_or_insert(kept_scanned.len());
+                continue;
+            }
+            kept_scanned.push(face.clone());
+        }
+
+        let mut removed_explicit_input_bytes = 0usize;
+        let mut file_input_bytes = HashMap::with_capacity(self.0.file_input_bytes.len());
+        for (file_path, bytes) in &self.0.file_input_bytes {
+            if matches(Some(file_path.as_path())) {
+                had_explicit = true;
+                removed_explicit_input_bytes = removed_explicit_input_bytes.saturating_add(*bytes);
+            } else {
+                file_input_bytes.insert(file_path.clone(), *bytes);
+            }
+        }
+        let mut files: HashMap<PathBuf, FontData> = self
+            .0
+            .files
+            .iter()
+            .filter(|(file_path, _)| !matches(Some(file_path.as_path())))
+            .map(|(file_path, data)| (file_path.clone(), data.clone()))
+            .collect();
+        let mut aliases: HashMap<PathBuf, PathBuf> = self
+            .0
+            .aliases
+            .iter()
+            .filter(|(alias, target)| {
+                !matches(Some(alias.as_path())) && !matches(Some(target.as_path()))
+            })
+            .map(|(alias, target)| (alias.clone(), target.clone()))
+            .collect();
+
+        let mut blobs = HashMap::new();
+        for face in &kept_initial {
+            blobs
+                .entry(face.content_digest())
+                .or_insert_with(|| face.data().clone());
+        }
+        for data in files.values() {
+            blobs
+                .entry(data.content_digest())
+                .or_insert_with(|| data.clone());
+        }
+        if self.0.retain_memory_sources {
+            for (digest_key, data) in &self.0.memory_blobs {
+                blobs.entry(*digest_key).or_insert_with(|| data.clone());
+            }
+        }
+
+        let mut descriptors = HashSet::new();
+        let mut metadata_bytes = 0usize;
+        for face in &kept_initial {
+            descriptors.insert(Descriptor::of(face.metadata()));
+            metadata_bytes = metadata_bytes
+                .saturating_add(size_of::<FaceMetadata>())
+                .saturating_add(face.metadata().heap_bytes());
+        }
+        #[cfg(feature = "system-scan")]
+        let mut system_cmap_bytes = 0usize;
+        #[cfg(feature = "system-scan")]
+        for face in &kept_scanned {
+            descriptors.insert(Descriptor::of(&face.metadata));
+            metadata_bytes = metadata_bytes
+                .saturating_add(size_of::<FaceMetadata>())
+                .saturating_add(face.metadata.heap_bytes());
+            system_cmap_bytes = system_cmap_bytes.saturating_add(face.cmap.len());
+        }
+
+        let initial_resident_bytes: usize = blobs.values().map(|data| data.as_bytes().len()).sum();
+        let prev_system_scan_bytes = self.0.stats.system_scan_bytes;
+        let mut stats = CatalogStats {
+            input_files: self
+                .0
+                .stats
+                .input_files
+                .saturating_sub(usize::from(had_explicit)),
+            input_bytes: self
+                .0
+                .stats
+                .input_bytes
+                .saturating_sub(removed_explicit_input_bytes),
+            explicit_directory_entries: self.0.stats.explicit_directory_entries,
+            initial_faces: kept_initial.len(),
+            initial_resident_bytes,
+            system_files: {
+                #[cfg(feature = "system-scan")]
+                {
+                    self.0
+                        .stats
+                        .system_files
+                        .saturating_sub(usize::from(had_scanned))
+                }
+                #[cfg(not(feature = "system-scan"))]
+                {
+                    self.0.stats.system_files
+                }
+            },
+            // Bound the single-file refresh read independently instead of double-charging previous scans.
+            system_scan_bytes: 0,
+            skipped_oversized_files: self.0.stats.skipped_oversized_files,
+            system_directory_entries: self.0.stats.system_directory_entries,
+            #[cfg(feature = "system-scan")]
+            scanned_faces: kept_scanned.len(),
+            #[cfg(not(feature = "system-scan"))]
+            scanned_faces: 0,
+            #[cfg(feature = "system-scan")]
+            system_cmap_bytes,
+            #[cfg(not(feature = "system-scan"))]
+            system_cmap_bytes: 0,
+            metadata_bytes,
+        };
+
+        let file_exists = match fs::symlink_metadata(path) {
+            Ok(_) => true,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+            Err(error) => return Err(io_error(path, error)),
+        };
+        if file_exists {
+            let kept_initial_len = kept_initial.len();
+            let mut loader = Loader {
+                limits: &self.0.limits,
+                stats,
+                descriptors,
+                blobs,
+                seen: HashSet::new(),
+                primary_names: self.0.refresh_primary_names,
+                skip_explicit_cmap_preflight: self.0.skip_explicit_cmap_preflight,
+                retain_memory_sources: self.0.retain_memory_sources,
+                memory_blobs: self.0.memory_blobs.clone(),
+                file_input_bytes,
+                control,
+                fingerprint: Sha256::new(),
+                faces: kept_initial,
+                reuse_paths: true,
+                files,
+                file_digests: HashMap::new(),
+                aliases,
+            };
+            for hash in loader.blobs.keys().copied() {
+                loader.seen.insert(hash);
+            }
+            for (file_path, data) in &loader.files {
+                loader
+                    .file_digests
+                    .insert(file_path.clone(), data.content_digest());
+            }
+            if had_explicit {
+                loader.file(path, false)?;
+                if let Some(pos) = first_explicit_pos
+                    && loader.faces.len() > kept_initial_len
+                {
+                    let added: Vec<_> = loader.faces.drain(kept_initial_len..).collect();
+                    loader.faces.splice(pos..pos, added);
+                }
+            } else {
+                #[cfg(feature = "system-scan")]
+                if had_scanned || self.0.scan_fingerprint.is_some() {
+                    let refreshed =
+                        crate::scan::scan_single_file(path, &mut loader, &kept_scanned, control)?;
+                    if let Some(pos) = first_scanned_pos {
+                        kept_scanned.splice(pos..pos, refreshed);
+                    } else {
+                        kept_scanned.extend(refreshed);
+                    }
+                    loader.stats.scanned_faces = kept_scanned.len();
+                }
+            }
+            stats = loader.stats;
+            kept_initial = loader.faces;
+            blobs = loader.blobs;
+            files = loader.files;
+            aliases = loader.aliases;
+            file_input_bytes = loader.file_input_bytes;
+        }
+        stats.system_scan_bytes = prev_system_scan_bytes.max(stats.system_scan_bytes);
+
+        let mut initial_fingerprint = Sha256::new();
+        for face in &kept_initial {
+            initial_fingerprint.update(face.content_digest());
+            initial_fingerprint.update(face.face_index().to_be_bytes());
+        }
+        let initial_digest: ContentDigest = initial_fingerprint.finalize().into();
+        #[cfg(feature = "system-scan")]
+        let scan_fingerprint = if self.0.scan_fingerprint.is_some() || !kept_scanned.is_empty() {
+            let mut hasher = Sha256::new();
+            for face in &kept_scanned {
+                hasher.update(face.key.content_digest);
+                hasher.update(face.key.face_index.to_be_bytes());
+            }
+            Some(hasher.finalize().into())
+        } else {
+            None
+        };
+        #[cfg(not(feature = "system-scan"))]
+        let scan_fingerprint = None;
+
+        let mut combined = Sha256::new();
+        combined.update(initial_digest);
+        if let Some(scanned_digest) = scan_fingerprint {
+            combined.update(scanned_digest);
+        }
+        control.check(Stage::Admission)?;
+        Ok(Catalog(Arc::new(CatalogInner {
+            limits: self.0.limits.clone(),
+            #[cfg(all(
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                any(
+                    windows,
+                    target_vendor = "apple",
+                    target_os = "linux",
+                    target_os = "freebsd",
+                    target_os = "android"
+                )
+            ))]
+            primary_names: self.0.primary_names,
+            refresh_primary_names: self.0.refresh_primary_names,
+            skip_explicit_cmap_preflight: self.0.skip_explicit_cmap_preflight,
+            retain_memory_sources: self.0.retain_memory_sources,
+            memory_blobs: self.0.memory_blobs.clone(),
+            file_input_bytes,
+            initial: kept_initial,
+            blobs,
+            files,
+            aliases,
+            #[cfg(feature = "system-scan")]
+            scanned: kept_scanned,
+            #[cfg(feature = "platform-query")]
+            platform: self.0.platform.clone(),
+            initial_fingerprint: initial_digest,
+            scan_fingerprint,
+            fingerprint: combined.finalize().into(),
+            stats,
+        })))
     }
 }
 
@@ -328,7 +664,7 @@ impl CatalogBuilder {
                         max_depth: self.limits.max_directory_depth,
                         entries: loaded.stats.explicit_directory_entries,
                     };
-                    walk.visit_root(&path, false, |path| loaded.file(path, true))?;
+                    walk.visit_root(&path, false, false, |path| loaded.file(path, true))?;
                     loaded.stats.explicit_directory_entries = walk.entries;
                 }
                 #[cfg(all(feature = "fs", target_family = "wasm"))]
@@ -363,42 +699,64 @@ impl CatalogBuilder {
                 not(target_family = "wasm"),
                 any(
                     windows,
-                    target_os = "macos",
+                    target_vendor = "apple",
                     target_os = "linux",
-                    target_os = "freebsd"
+                    target_os = "freebsd",
+                    target_os = "android"
                 )
             ))]
             primary_names: loaded.primary_names,
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            refresh_primary_names: loaded.primary_names,
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            skip_explicit_cmap_preflight: loaded.skip_explicit_cmap_preflight,
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            retain_memory_sources: loaded.retain_memory_sources,
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            memory_blobs: loaded.memory_blobs,
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            file_input_bytes: loaded.file_input_bytes,
             initial: loaded.faces,
             blobs: loaded.blobs,
             #[cfg(any(
+                all(feature = "fs", not(target_family = "wasm")),
                 all(feature = "system-scan", not(target_family = "wasm")),
                 all(
                     feature = "platform-query",
                     not(target_family = "wasm"),
                     any(
                         windows,
-                        target_os = "macos",
+                        target_vendor = "apple",
                         target_os = "linux",
-                        target_os = "freebsd"
+                        target_os = "freebsd",
+                        target_os = "android"
                     )
                 )
             ))]
             files: loaded.files,
-            #[cfg(all(
-                feature = "platform-query",
-                not(target_family = "wasm"),
-                any(
-                    windows,
-                    target_os = "macos",
-                    target_os = "linux",
-                    target_os = "freebsd"
+            #[cfg(any(
+                all(feature = "fs", not(target_family = "wasm")),
+                all(
+                    feature = "platform-query",
+                    not(target_family = "wasm"),
+                    any(
+                        windows,
+                        target_vendor = "apple",
+                        target_os = "linux",
+                        target_os = "freebsd",
+                        target_os = "android"
+                    )
                 )
             ))]
-            aliases: if loaded.reuse_paths {
-                loaded.aliases
-            } else {
-                HashMap::new()
+            aliases: {
+                #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+                {
+                    loaded.aliases
+                }
+                #[cfg(not(all(feature = "fs", not(target_family = "wasm"))))]
+                {
+                    HashMap::new()
+                }
             },
             #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
             scanned,
@@ -423,6 +781,10 @@ pub(crate) struct Loader<'a> {
     pub(crate) primary_names: bool,
     skip_explicit_cmap_preflight: bool,
     retain_memory_sources: bool,
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    memory_blobs: HashMap<ContentDigest, FontData>,
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    file_input_bytes: HashMap<PathBuf, usize>,
     control: &'a dyn Checkpoint,
     fingerprint: Sha256,
     faces: Vec<ResolvedFace>,
@@ -450,6 +812,10 @@ impl<'a> Loader<'a> {
             primary_names: builder.primary_names,
             skip_explicit_cmap_preflight: builder.skip_explicit_cmap_preflight,
             retain_memory_sources: builder.retain_memory_sources,
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            memory_blobs: HashMap::new(),
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            file_input_bytes: HashMap::new(),
             stats: CatalogStats::default(),
             descriptors: HashSet::new(),
             blobs: HashMap::new(),
@@ -504,6 +870,7 @@ impl<'a> Loader<'a> {
             Stage::Admission,
             &mut bytes,
         )?;
+        let file_len = bytes.len();
         let hash = self.bytes(bytes, FaceProvenance::File(path.to_owned()))?;
         let key = fs::canonicalize(path).map_err(|error| io_error(path, error))?;
         if self.aliases.get(path).is_some_and(|first| first != &key)
@@ -516,6 +883,8 @@ impl<'a> Loader<'a> {
         }
         self.aliases.insert(path.to_owned(), key.clone());
         self.file_digests.insert(key.clone(), hash);
+        let entry = self.file_input_bytes.entry(key.clone()).or_insert(0);
+        *entry = entry.saturating_add(file_len);
         if self.reuse_paths
             && let Some(data) = self.blobs.get(&hash)
         {
@@ -600,6 +969,10 @@ impl<'a> Loader<'a> {
         self.stats.initial_faces = self.faces.len();
         if retain_source || self.faces.len() != initial_count {
             self.stats.initial_resident_bytes += data.as_bytes().len();
+            #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+            if self.retain_memory_sources && matches!(provenance, FaceProvenance::Memory) {
+                self.memory_blobs.insert(hash, data.clone());
+            }
             self.blobs.insert(hash, data);
         }
         Ok(hash)
@@ -623,6 +996,19 @@ impl<'a> Loader<'a> {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn canonicalize_or_parent(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    if let Ok(canon) = std::fs::canonicalize(path) {
+        return Some(canon);
+    }
+    let name = path.file_name()?;
+    let parent = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => std::path::Path::new("."),
+    };
+    Some(std::fs::canonicalize(parent).ok()?.join(name))
+}
+
 pub(crate) fn face_count(bytes: &[u8]) -> u32 {
     ttf_parser::fonts_in_collection(bytes).unwrap_or(1)
 }
@@ -633,13 +1019,14 @@ pub(crate) fn cmap_table<'a>(face: &ttf_parser::Face<'a>) -> &'a [u8] {
         .unwrap_or_default()
 }
 
-/// Earlier inputs take precedence for equal family and style descriptors.
+/// Earlier inputs take precedence for equal family, style, and variation-axis descriptors.
 #[derive(PartialEq, Eq, Hash)]
 pub(crate) struct Descriptor {
     names: Vec<String>,
     weight: FontWeight,
     stretch: FontStretch,
     style: FontStyle,
+    variation_axes: Vec<[u8; 4]>,
 }
 
 impl Descriptor {
@@ -653,11 +1040,15 @@ impl Descriptor {
             .collect();
         names.sort_unstable();
         names.dedup();
+        let mut variation_axes = face.variation_axes.clone();
+        variation_axes.sort_unstable();
+        variation_axes.dedup();
         Self {
             names,
             weight: face.weight,
             stretch: face.stretch,
             style: face.style,
+            variation_axes,
         }
     }
 }

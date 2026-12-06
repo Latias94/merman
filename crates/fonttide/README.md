@@ -18,7 +18,7 @@ library or on a renderer.
 | `fs` | Explicit files and sorted, bounded directory traversal with discovered symlinks skipped |
 | `system-scan` (default) | `fs` and opt-in metadata/cmap indexing of standard or caller-provided roots |
 | `cluster-fallback` | Portable HarfRust-based preflight for caller-segmented clusters, including Unicode variation sequences |
-| `platform-query` | `fs`, `cluster-fallback`, and opt-in Core Text (macOS), DirectWrite (Windows), or dynamically loaded Fontconfig (Linux/FreeBSD) |
+| `platform-query` | `fs`, `cluster-fallback`, and opt-in Core Text (Apple platforms: macOS/iOS/iPadOS/watchOS/tvOS/visionOS), DirectWrite (Windows), dynamically loaded Fontconfig (Linux/FreeBSD), or dynamically loaded `libandroid.so` (Android API 29+) |
 
 Adding a feature never starts discovery. WASM consumers can supply byte sources,
 including when all features are enabled. File sources, system scanning, and native
@@ -69,10 +69,16 @@ fn snapshot_fonts(root: PathBuf) -> Result<FontRegistry, Error> {
 ```
 
 For native lookup, pass `PlatformCatalog::open(&checkpoint)?` to
-`CatalogBuilder::with_platform`. Use `FontLimits` to change ceilings and
-`CheckpointFn` to connect a host deadline or resource ledger. A registry's
-`stats()` separates admitted source charges from deduplicated blob bytes. `Catalog::faces`
-exposes metadata and scalar coverage without materializing scanned fonts. A host
-with its own matching rules can pass a catalog face to `FontRegistry::admit`.
+`CatalogBuilder::with_platform`. Use `FontRegistry::resolve_post_script_name` for
+exact PostScript name lookup without triggering directory scans, `FontQuery::with_preferred_axes`
+or `PlatformCatalog::family_faces` / `FontRegistry::platform_family_faces` to inspect
+and prefer variable-font axes within a family, `FontLimits::max_single_source_bytes` to
+skip oversized single files before reading them during scans, and `Catalog::refresh_path`
+/ `FontRegistry::refresh_path` / `FontRegistry::invalidate_path` to recover cleanly when
+an installed font file changes on disk. Use `CheckpointFn` to connect a host deadline or
+resource ledger. A registry's `stats()` separates admitted source charges from deduplicated
+blob bytes. `Catalog::faces` exposes metadata and scalar coverage without materializing
+scanned fonts. A host with its own matching rules can pass a catalog face to
+`FontRegistry::admit`.
 
 Dual licensed under MIT or Apache-2.0.

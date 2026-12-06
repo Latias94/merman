@@ -301,7 +301,7 @@ impl Probe<'_, '_> {
         Ok(())
     }
 
-    fn directory(&mut self, index: u32) -> Result<Option<Directory>, Error> {
+    pub(crate) fn directory(&mut self, index: u32) -> Result<Option<Directory>, Error> {
         if self.source.len < 12 {
             return Ok(None);
         }
@@ -344,7 +344,7 @@ impl Probe<'_, '_> {
         self.directory_from_header(offset, &header)
     }
 
-    fn prefix(
+    pub(crate) fn prefix(
         &mut self,
         directory: &Directory,
         tag: &[u8; 4],
@@ -517,7 +517,7 @@ impl Probe<'_, '_> {
         Ok(false)
     }
 
-    fn table(
+    pub(crate) fn table(
         &mut self,
         directory: &Directory,
         tag: &[u8; 4],

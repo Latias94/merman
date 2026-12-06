@@ -2,7 +2,6 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use write_fonts::{FontBuilder, types::Tag};
 
 use crate::budget::FontByteBudget;
 use crate::control::{Checkpoint, Stage};
@@ -12,13 +11,20 @@ pub(super) const HEADER_LEN: usize = 12;
 pub(super) const TABLE_RECORD_LEN: usize = 16;
 pub(super) const MAX_TABLES: usize = u16::MAX as usize / TABLE_RECORD_LEN;
 const DSIG: u32 = u32::from_be_bytes(*b"DSIG");
+const HEAD: u32 = u32::from_be_bytes(*b"head");
+const CFF: u32 = u32::from_be_bytes(*b"CFF ");
+const CFF2: u32 = u32::from_be_bytes(*b"CFF2");
+const SFNT_TRUETYPE: [u8; 4] = [0x00, 0x01, 0x00, 0x00];
+const SFNT_OTTO: [u8; 4] = *b"OTTO";
+const CHECKSUM_ADJUSTMENT_MAGIC: u32 = 0xB1B0_AFBA;
 
 /// Repackages one face at index zero, preserving opaque tables without subsetting.
 ///
 /// The budget includes the serialized directory and table padding.
 /// The returned buffer's capacity equals its serialized length.
 /// The caller owns the input buffers and validates the result before registration;
-/// neither this adapter nor `FontBuilder` validates table contents.
+/// this serializer writes the SFNT header, sorted directory, padding, and checksums
+/// without interpreting or altering table contents (other than `head.checkSumAdjustment`).
 pub(crate) fn from_tables<'a>(
     tables: impl IntoIterator<Item = (u32, &'a [u8])>,
     budget: FontByteBudget,
@@ -28,9 +34,9 @@ pub(crate) fn from_tables<'a>(
     control.check(Stage::Repackage)?;
     let mut size = HEADER_LEN;
     budget.check(size as u64)?;
-    let mut builder = FontBuilder::new();
+    let mut entries: Vec<(u32, &'a [u8])> = Vec::new();
     let mut seen = BTreeSet::new();
-    let mut table_count = 0;
+    let mut is_cff = false;
 
     for (tag, data) in tables {
         control.check(Stage::Repackage)?;
@@ -45,10 +51,9 @@ pub(crate) fn from_tables<'a>(
             continue;
         }
 
-        table_count += 1;
-        // write-fonts stores searchRange/rangeShift in u16 fields. With 16-byte
+        // OpenType stores searchRange/rangeShift in u16 fields. With 16-byte
         // records, 4096 tables overflow the search range.
-        if table_count > MAX_TABLES {
+        if entries.len() >= MAX_TABLES {
             return Err(source_error(
                 path,
                 "SFNT directory search fields exceed u16",
@@ -68,15 +73,95 @@ pub(crate) fn from_tables<'a>(
         // The total bounds every intermediate offset, regardless of table ordering.
         u32::try_from(size).map_err(|_| source_error(path, "SFNT size exceeds u32 offsets"))?;
         budget.check(size as u64)?;
-        builder.add_raw(Tag::from_be_bytes(tag.to_be_bytes()), data);
+        if tag == CFF || tag == CFF2 {
+            is_cff = true;
+        }
+        entries.push((tag, data));
     }
 
     control.check(Stage::Repackage)?;
-    // All size checks precede this synchronous build. FontBuilder writes the directory,
-    // padding and checksums, including head.checkSumAdjustment, without changing our inputs.
-    let bytes = builder.build().into_boxed_slice().into_vec();
+    entries.sort_unstable_by_key(|(tag, _)| *tag);
+
+    let num_tables = entries.len() as u16;
+    let (search_range, entry_selector, range_shift) = if num_tables == 0 {
+        (0u16, 0u16, 0u16)
+    } else {
+        let selector = num_tables.ilog2() as u16;
+        let range = (1u16 << selector) * (TABLE_RECORD_LEN as u16);
+        let shift = num_tables * (TABLE_RECORD_LEN as u16) - range;
+        (range, selector, shift)
+    };
+
+    let mut bytes = Vec::with_capacity(size);
+    bytes.extend_from_slice(if is_cff { &SFNT_OTTO } else { &SFNT_TRUETYPE });
+    bytes.extend_from_slice(&num_tables.to_be_bytes());
+    bytes.extend_from_slice(&search_range.to_be_bytes());
+    bytes.extend_from_slice(&entry_selector.to_be_bytes());
+    bytes.extend_from_slice(&range_shift.to_be_bytes());
+
+    let mut offset = HEADER_LEN + entries.len() * TABLE_RECORD_LEN;
+    let mut head_offset = None;
+    for &(tag, data) in &entries {
+        control.check(Stage::Repackage)?;
+        let checksum = if tag == HEAD {
+            if data.len() >= 12 {
+                head_offset = Some(offset);
+            }
+            head_table_checksum(data)
+        } else {
+            table_checksum(data)
+        };
+        bytes.extend_from_slice(&tag.to_be_bytes());
+        bytes.extend_from_slice(&checksum.to_be_bytes());
+        bytes.extend_from_slice(&(offset as u32).to_be_bytes());
+        bytes.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        offset += (data.len() + 3) & !3;
+    }
+
+    for &(tag, data) in &entries {
+        control.check(Stage::Repackage)?;
+        let start = bytes.len();
+        bytes.extend_from_slice(data);
+        if tag == HEAD && data.len() >= 12 {
+            bytes[start + 8..start + 12].fill(0);
+        }
+        let pad = (4 - (data.len() & 3)) & 3;
+        bytes.resize(bytes.len() + pad, 0);
+    }
+
+    debug_assert_eq!(bytes.len(), size);
+    debug_assert_eq!(bytes.capacity(), size);
+
+    if let Some(head_offset) = head_offset {
+        let whole_checksum = table_checksum(&bytes);
+        let adjustment = CHECKSUM_ADJUSTMENT_MAGIC.wrapping_sub(whole_checksum);
+        bytes[head_offset + 8..head_offset + 12].copy_from_slice(&adjustment.to_be_bytes());
+    }
+
     control.check(Stage::Repackage)?;
     Ok(bytes)
+}
+
+fn table_checksum(data: &[u8]) -> u32 {
+    let (chunks, remainder) = data.as_chunks::<4>();
+    let mut sum = chunks.iter().fold(0u32, |acc, chunk| {
+        acc.wrapping_add(u32::from_be_bytes(*chunk))
+    });
+    if !remainder.is_empty() {
+        let mut tail = [0u8; 4];
+        tail[..remainder.len()].copy_from_slice(remainder);
+        sum = sum.wrapping_add(u32::from_be_bytes(tail));
+    }
+    sum
+}
+
+fn head_table_checksum(data: &[u8]) -> u32 {
+    let mut sum = table_checksum(data);
+    if let Some(existing) = data.get(8..12) {
+        let adjustment = u32::from_be_bytes([existing[0], existing[1], existing[2], existing[3]]);
+        sum = sum.wrapping_sub(adjustment);
+    }
+    sum
 }
 
 #[cfg(test)]
@@ -308,5 +393,69 @@ mod tests {
         );
         assert!(matches!(result, Err(Error::Source { message, .. })
             if message.contains("SFNT size exceeds u32 offsets")));
+    }
+
+    #[test]
+    fn verifies_per_table_directory_checksums_and_read_fonts_round_trip() {
+        let source = font("Fonttide Checksum", 400, &[('A', 1), ('B', 2)]);
+        let mut tables = face_tables(&source, 0);
+        // Include an unaligned opaque table to exercise zero-padding in directory checksums.
+        tables.push((u32::from_be_bytes(*b"ODD1"), b"12345".as_slice()));
+        let bytes = from_tables(
+            tables,
+            budget(usize::MAX),
+            &NoopCheckpoint,
+            Path::new("selected-face"),
+        )
+        .unwrap();
+
+        let num_tables = usize::from(u16::from_be_bytes([bytes[4], bytes[5]]));
+        for index in 0..num_tables {
+            let record_start = HEADER_LEN + index * TABLE_RECORD_LEN;
+            let tag = u32::from_be_bytes(bytes[record_start..record_start + 4].try_into().unwrap());
+            let recorded_checksum = u32::from_be_bytes(
+                bytes[record_start + 4..record_start + 8]
+                    .try_into()
+                    .unwrap(),
+            );
+            let offset = u32::from_be_bytes(
+                bytes[record_start + 8..record_start + 12]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            let length = u32::from_be_bytes(
+                bytes[record_start + 12..record_start + 16]
+                    .try_into()
+                    .unwrap(),
+            ) as usize;
+            let padded_len = (length + 3) & !3;
+            let mut slice = bytes[offset..offset + padded_len].to_vec();
+            if tag == u32::from_be_bytes(*b"head") && slice.len() >= 12 {
+                slice[8..12].fill(0);
+            }
+            let (chunks, rem) = slice.as_chunks::<4>();
+            assert!(rem.is_empty());
+            let computed = chunks
+                .iter()
+                .fold(0u32, |acc, c| acc.wrapping_add(u32::from_be_bytes(*c)));
+            assert_eq!(recorded_checksum, computed, "table {tag:#010x}");
+        }
+
+        let parsed = read_fonts::FontRef::from_index(&bytes, 0).expect("read-fonts should parse");
+        assert_eq!(parsed.table_directory.num_tables() as usize, num_tables);
+    }
+
+    #[test]
+    fn writes_otto_sfnt_version_for_cff_and_cff2_tables() {
+        for tag in [b"CFF ", b"CFF2"] {
+            let bytes = from_tables(
+                [(u32::from_be_bytes(*tag), b"cff-payload".as_slice())],
+                budget(usize::MAX),
+                &NoopCheckpoint,
+                Path::new("selected-face"),
+            )
+            .unwrap();
+            assert_eq!(&bytes[..4], b"OTTO");
+        }
     }
 }

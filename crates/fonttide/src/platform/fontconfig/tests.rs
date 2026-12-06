@@ -97,6 +97,7 @@ fn query<'a>(families: &'a [&'a str], text: Option<&'a str>) -> Query<'a> {
         weight: Weight::NORMAL,
         stretch: Stretch::Normal,
         style: Style::Normal,
+        preferred_axes: &[],
         text,
         language: Some("en"),
         rtl: false,

@@ -1235,7 +1235,7 @@ dependencies = [
 
 [[package]]
 name = "fonttide"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "harfrust",
  "libloading 0.8.9",
@@ -1250,7 +1250,6 @@ dependencies = [
  "unicode-normalization",
  "windows",
  "windows-core",
- "write-fonts",
 ]
 
 [[package]]

@@ -58,6 +58,7 @@ impl HostSelectionPolicy for PlatformPolicy<'_> {
         let mut bytes = size_of::<(SelectionRequest, PinnedFont)>()
             .saturating_add(charge.native_origin_bytes)
             .saturating_add(charge.fallback_bytes)
+            .saturating_add(charge.post_script_bytes)
             .saturating_add(
                 charge
                     .excluded_instances

@@ -72,9 +72,10 @@ fn native_names_read_format_one_in_table_order_or_with_english_preferred() {
     not(target_family = "wasm"),
     any(
         windows,
-        target_os = "macos",
+        target_vendor = "apple",
         target_os = "linux",
-        target_os = "freebsd"
+        target_os = "freebsd",
+        target_os = "android"
     )
 ))]
 #[test]

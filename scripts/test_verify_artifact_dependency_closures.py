@@ -273,7 +273,9 @@ class VerificationCaseTests(unittest.TestCase):
             "unicode-normalization",
         ), ())
         backends = {
-            "aarch64-apple-darwin": ("objc2-core-foundation", "objc2-core-text", "write-fonts"),
+            "aarch64-apple-darwin": ("objc2-core-foundation", "objc2-core-text"),
+            "aarch64-apple-ios": ("objc2-core-foundation", "objc2-core-text"),
+            "aarch64-linux-android": ("libloading",),
             "x86_64-pc-windows-msvc": ("windows", "windows-core"),
             "x86_64-unknown-freebsd": ("libloading",),
             "x86_64-unknown-linux-gnu": ("libloading",),
@@ -305,7 +307,15 @@ class VerificationCaseTests(unittest.TestCase):
                         return check_case(current, closure, normal_build=normal_build)[0]
 
                     self.assertEqual(failures(baseline), [])
-                    for package in {"merman-future", "merman", "usvg", "fontdb", "resvg", "krilla"} | (optional - baseline.keys()):
+                    for package in {
+                        "merman-future",
+                        "merman",
+                        "usvg",
+                        "fontdb",
+                        "resvg",
+                        "krilla",
+                        "write-fonts",
+                    } | (optional - baseline.keys()):
                         self.assertIn(f"forbidden packages present: {package}", failures({**baseline, package: ()}))
                     for package in optional & baseline.keys():
                         self.assertIn(f"required packages missing: {package}",

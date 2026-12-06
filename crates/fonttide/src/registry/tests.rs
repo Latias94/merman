@@ -68,9 +68,9 @@ fn static_fallback_tries_the_authored_stack_and_style_before_other_faces() {
     assert_eq!(selected.face.metadata().weight, FontWeight(700));
 }
 
-#[cfg(all(feature = "platform-query", target_os = "macos"))]
+#[cfg(all(feature = "platform-query", target_vendor = "apple"))]
 #[test]
-#[ignore = "requires the macOS system Han fallback"]
+#[ignore = "requires the Apple system Han fallback"]
 fn default_cluster_query_uses_platform_without_an_authored_family_or_base() {
     let platform = crate::PlatformCatalog::open(&NoopCheckpoint).unwrap();
     let registry = FontRegistry::new(
@@ -91,10 +91,10 @@ fn default_cluster_query_uses_platform_without_an_authored_family_or_base() {
 #[cfg(all(
     feature = "platform-query",
     feature = "system-scan",
-    target_os = "macos"
+    target_vendor = "apple"
 ))]
 #[test]
-#[ignore = "requires the macOS Helvetica family"]
+#[ignore = "requires the Apple Helvetica family"]
 fn mixed_sources_follow_author_order_before_source_priority() {
     let root = crate::test_font::TempDir::new();
     std::fs::write(
@@ -566,9 +566,9 @@ fn fallback_does_not_exclude_other_instances_of_the_same_face() {
     assert_eq!(selected.face.metadata().family(), Some("Wave"));
 }
 
-#[cfg(all(feature = "platform-query", target_os = "macos"))]
+#[cfg(all(feature = "platform-query", target_vendor = "apple"))]
 #[test]
-#[ignore = "requires the macOS Helvetica and Courier families"]
+#[ignore = "requires the Apple Helvetica and Courier families"]
 fn primary_requests_keep_distinct_core_text_origins_in_the_fork() {
     use super::{Pending, SelectionKey};
     use crate::platform::coretext::named;
@@ -621,4 +621,488 @@ fn primary_requests_keep_distinct_core_text_origins_in_the_fork() {
         Ok(())
     })
     .unwrap();
+}
+
+fn variable_font(family: &str, weight: u16, post_script: &str, axes: &[[u8; 4]]) -> Vec<u8> {
+    use crate::test_font::{names, put_u16, put_u32, sfnt, tables};
+
+    let mut font_tables = tables(family, weight, &[('A', 1)]);
+    for (tag, data) in &mut font_tables {
+        if tag == b"name" {
+            *data = names(&[(1, family), (2, "Regular"), (4, family), (6, post_script)]);
+        }
+    }
+    let mut fvar = vec![0u8; 16 + axes.len() * 20];
+    put_u16(&mut fvar, 0, 1);
+    put_u16(&mut fvar, 4, 16);
+    put_u16(&mut fvar, 6, 2);
+    put_u16(&mut fvar, 8, axes.len() as u16);
+    put_u16(&mut fvar, 10, 20);
+    for (index, axis) in axes.iter().enumerate() {
+        let base = 16 + index * 20;
+        fvar[base..base + 4].copy_from_slice(axis);
+        put_u32(&mut fvar, base + 4, 0);
+        put_u32(&mut fvar, base + 8, 100 << 16);
+        put_u32(&mut fvar, base + 12, 200 << 16);
+        put_u16(&mut fvar, base + 18, 256);
+    }
+    font_tables.push((*b"fvar", fvar));
+    sfnt(&font_tables)
+}
+
+#[test]
+fn resolve_post_script_name_distinguishes_weights_and_caches_misses() {
+    let catalog = Catalog::builder()
+        .with_source(font("AvenirMock", 300, &[('A', 1)]))
+        .with_source(font("AvenirMock", 500, &[('A', 1)]))
+        .build(&NoopCheckpoint)
+        .unwrap();
+    let registry = FontRegistry::new(catalog);
+
+    let light = registry
+        .resolve_post_script_name("AvenirMock-300", &NoopCheckpoint)
+        .unwrap()
+        .expect("light PostScript face should resolve");
+    let medium = registry
+        .resolve_post_script_name("AvenirMock-500", &NoopCheckpoint)
+        .unwrap()
+        .expect("medium PostScript face should resolve");
+    assert_eq!(light.face.metadata().weight, FontWeight(300));
+    assert_eq!(medium.face.metadata().weight, FontWeight(500));
+    assert_ne!(light.face.face_key(), medium.face.face_key());
+
+    assert!(
+        registry
+            .resolve_post_script_name("UnknownXYZ-Missing", &NoopCheckpoint)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(registry.stats().cached_misses, 1);
+    // Repeated lookup hits the negative cache.
+    assert!(
+        registry
+            .resolve_post_script_name("UnknownXYZ-Missing", &NoopCheckpoint)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(registry.stats().cached_misses, 1);
+}
+
+#[test]
+fn preferred_axes_selects_variable_face_over_static_peer_at_same_style() {
+    let static_face = font("FlexSans", 400, &[('A', 1)]);
+    let variable_face = variable_font("FlexSans", 400, "FlexSans-Variable", &[*b"opsz", *b"GRAD"]);
+    let catalog = Catalog::builder()
+        .with_source(static_face)
+        .with_source(variable_face)
+        .build(&NoopCheckpoint)
+        .unwrap();
+    assert_eq!(catalog.initial_faces().len(), 2);
+    let registry = FontRegistry::new(catalog);
+
+    let default_selected = registry
+        .resolve(&FontQuery::new(["FlexSans"]), &NoopCheckpoint)
+        .unwrap()
+        .unwrap();
+    assert_eq!(default_selected.face.metadata().weight, FontWeight(400));
+    assert!(
+        !default_selected
+            .face
+            .metadata()
+            .has_variation_axis(*b"GRAD")
+    );
+
+    let axis_query = FontQuery::new(["FlexSans"]).with_preferred_axes([*b"GRAD", *b"opsz"]);
+    let axis_selected = registry
+        .resolve(&axis_query, &NoopCheckpoint)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        axis_selected.face.metadata().post_script_name.as_deref(),
+        Some("FlexSans-Variable")
+    );
+    assert!(axis_selected.face.metadata().has_variation_axis(*b"GRAD"));
+    assert!(axis_selected.face.metadata().has_variation_axis(*b"opsz"));
+}
+
+#[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+#[test]
+fn system_scanner_skips_files_exceeding_max_single_source_bytes_before_reading() {
+    use crate::FontLimits;
+    use crate::test_font::{TempDir, sfnt, tables};
+
+    let dir = TempDir::new();
+    let small_bytes = font("SmallFace", 400, &[('A', 1)]);
+    let mut big_tables = tables("BigEmojiMock", 400, &[('A', 1)]);
+    big_tables.push((*b"CBDT", vec![0xAA; 8192]));
+    let big_bytes = sfnt(&big_tables);
+    assert!(big_bytes.len() > small_bytes.len() + 4096);
+
+    std::fs::write(dir.path().join("01_big.ttf"), &big_bytes).unwrap();
+    std::fs::write(dir.path().join("02_small.ttf"), &small_bytes).unwrap();
+
+    let limits = FontLimits {
+        max_single_source_bytes: small_bytes.len() + 512,
+        ..FontLimits::default()
+    };
+    let catalog = Catalog::builder()
+        .with_limits(limits)
+        .with_system_scanner(crate::SystemScanner::from_roots([dir.path()]))
+        .build(&NoopCheckpoint)
+        .unwrap();
+
+    assert_eq!(catalog.stats().skipped_oversized_files, 1);
+    assert_eq!(catalog.stats().scanned_faces, 1);
+    assert!(catalog.stats().system_scan_bytes <= small_bytes.len());
+
+    let registry = FontRegistry::new(catalog);
+    assert!(
+        registry
+            .resolve(&FontQuery::new(["BigEmojiMock"]), &NoopCheckpoint)
+            .unwrap()
+            .is_none()
+    );
+    let small = registry
+        .resolve(&FontQuery::new(["SmallFace"]), &NoopCheckpoint)
+        .unwrap()
+        .expect("normal sibling face must still resolve");
+    assert_eq!(small.face.metadata().family(), Some("SmallFace"));
+}
+
+#[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+#[test]
+fn refresh_path_recovers_from_source_changed_without_rescanning_untouched_faces() {
+    use crate::test_font::TempDir;
+
+    let dir = TempDir::new();
+    let keep_path = dir.path().join("keep.ttf");
+    let hot_path = dir.path().join("hot.ttf");
+    std::fs::write(&keep_path, font("KeepFamily", 400, &[('A', 1)])).unwrap();
+    std::fs::write(&hot_path, font("HotFamily", 400, &[('A', 1)])).unwrap();
+
+    let catalog = Catalog::builder()
+        .with_system_scanner(crate::SystemScanner::from_roots([dir.path()]))
+        .build(&NoopCheckpoint)
+        .unwrap();
+    let registry = FontRegistry::new(catalog);
+
+    // Admit the untouched face before mutating `hot.ttf`.
+    let keep_before = registry
+        .resolve(&FontQuery::new(["KeepFamily"]), &NoopCheckpoint)
+        .unwrap()
+        .unwrap();
+
+    // Mutate `hot.ttf` on disk: stale digest triggers `SourceChanged`.
+    std::fs::write(&hot_path, font("HotFamily", 700, &[('A', 1), ('B', 2)])).unwrap();
+    let err = registry
+        .resolve(&FontQuery::new(["HotFamily"]), &NoopCheckpoint)
+        .unwrap_err();
+    assert_eq!(err.kind(), crate::ErrorKind::SourceChanged);
+
+    // Refresh only `hot.ttf`: `HotFamily` recovers with updated weight 700 while
+    // `KeepFamily` reuses the exact same resident bytes without reloading.
+    let refreshed = registry.refresh_path(&hot_path, &NoopCheckpoint).unwrap();
+    let hot_after = refreshed
+        .resolve(&FontQuery::new(["HotFamily"]), &NoopCheckpoint)
+        .unwrap()
+        .expect("refreshed path should resolve");
+    assert_eq!(hot_after.face.metadata().weight, FontWeight(700));
+    let keep_after = refreshed
+        .resolve(&FontQuery::new(["KeepFamily"]), &NoopCheckpoint)
+        .unwrap()
+        .unwrap();
+    assert!(Arc::ptr_eq(
+        &keep_before.face.data().shared_bytes(),
+        &keep_after.face.data().shared_bytes()
+    ));
+
+    // Deleting the file and refreshing drops it cleanly without erroring.
+    std::fs::remove_file(&hot_path).unwrap();
+    let pruned = refreshed.refresh_path(&hot_path, &NoopCheckpoint).unwrap();
+    assert!(
+        pruned
+            .resolve(&FontQuery::new(["HotFamily"]), &NoopCheckpoint)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        pruned
+            .resolve(&FontQuery::new(["KeepFamily"]), &NoopCheckpoint)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+#[test]
+fn refresh_path_preserves_retained_memory_sources_and_propagates_non_not_found_errors() {
+    use crate::test_font::TempDir;
+
+    let dir = TempDir::new();
+    let explicit_path = dir.path().join("explicit.ttf");
+    let scan_dir = dir.path().join("scan");
+    std::fs::create_dir(&scan_dir).unwrap();
+    let keep_path = scan_dir.join("keep.ttf");
+    let hot_path = scan_dir.join("hot.ttf");
+    std::fs::write(&explicit_path, font("ExplicitMem", 400, &[('A', 1)])).unwrap();
+    std::fs::write(&keep_path, font("KeepMem", 400, &[('A', 1)])).unwrap();
+    std::fs::write(&hot_path, font("HotMem", 400, &[('A', 1)])).unwrap();
+
+    let catalog = Catalog::builder()
+        .with_retained_memory_sources()
+        .with_source(font("MemoryOnly", 400, &[('A', 1)]))
+        .with_source(crate::FontSource::File(explicit_path.clone()))
+        .with_system_scanner(crate::SystemScanner::from_roots([&scan_dir]))
+        .build(&NoopCheckpoint)
+        .unwrap();
+    let initial_fp = catalog.initial_fingerprint();
+
+    // Refreshing an unchanged explicit file keeps both retained memory faces and the fingerprint intact.
+    let same = catalog
+        .refresh_path(&explicit_path, &NoopCheckpoint)
+        .unwrap();
+    assert_eq!(same.initial_fingerprint(), initial_fp);
+
+    // Replacing a scanned file updates its weight while keeping initial_fingerprint unchanged.
+    std::fs::write(&hot_path, font("HotMem", 700, &[('A', 1), ('C', 3)])).unwrap();
+    let scan_updated = same.refresh_path(&hot_path, &NoopCheckpoint).unwrap();
+    assert_eq!(scan_updated.initial_fingerprint(), initial_fp);
+
+    // Replacing an explicit file updates initial_fingerprint without dropping retained memory
+    // sources or colliding with the old file digest.
+    std::fs::write(&explicit_path, font("ExplicitMem", 600, &[('A', 1)])).unwrap();
+    let updated = scan_updated
+        .refresh_path(&explicit_path, &NoopCheckpoint)
+        .unwrap();
+    assert_ne!(updated.initial_fingerprint(), initial_fp);
+    let registry = FontRegistry::new(updated.clone());
+    assert!(
+        registry
+            .resolve(&FontQuery::new(["MemoryOnly"]), &NoopCheckpoint)
+            .unwrap()
+            .is_some()
+    );
+    let explicit = registry
+        .resolve(&FontQuery::new(["ExplicitMem"]), &NoopCheckpoint)
+        .unwrap()
+        .unwrap();
+    assert_eq!(explicit.face.metadata().weight, FontWeight(600));
+    let hot = registry
+        .resolve(&FontQuery::new(["HotMem"]), &NoopCheckpoint)
+        .unwrap()
+        .unwrap();
+    assert_eq!(hot.face.metadata().weight, FontWeight(700));
+
+    // A non-`NotFound` path error (passing a directory instead of a regular file) must fail
+    // rather than silently removing faces.
+    let err = updated
+        .refresh_path(dir.path(), &NoopCheckpoint)
+        .unwrap_err();
+    assert_eq!(err.kind(), crate::ErrorKind::InvalidSource);
+}
+
+#[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+#[test]
+fn registry_refresh_path_reconciles_limits_and_deduplicates_resident_bytes() {
+    use crate::FontLimits;
+    use crate::test_font::{TempDir, sfnt, tables};
+
+    let dir = TempDir::new();
+    let keep_path = dir.path().join("keep.ttf");
+    let hot_path = dir.path().join("hot.ttf");
+    let keep_bytes = font("KeepBudget", 400, &[('A', 1)]);
+    let hot_bytes = font("HotBudget", 400, &[('A', 1)]);
+    std::fs::write(&keep_path, &keep_bytes).unwrap();
+    std::fs::write(&hot_path, &hot_bytes).unwrap();
+
+    let limits = FontLimits {
+        max_bytes: keep_bytes.len() + hot_bytes.len() + 256,
+        ..FontLimits::default()
+    };
+    let catalog = Catalog::builder()
+        .with_limits(limits)
+        .with_source(crate::FontSource::File(keep_path.clone()))
+        .with_source(crate::FontSource::File(hot_path.clone()))
+        .build(&NoopCheckpoint)
+        .unwrap();
+    let registry = FontRegistry::new(catalog);
+    let before = registry.stats();
+    assert_eq!(
+        before.unique_resident_font_bytes,
+        keep_bytes.len() + hot_bytes.len()
+    );
+
+    // Replacing `hot.ttf` with a larger font that exceeds `max_bytes` must be rejected by
+    // `FontRegistry::refresh_path` rather than silently bypassing `max_bytes`.
+    let mut big_tables = tables("HotBudget", 700, &[('A', 1)]);
+    big_tables.push((*b"PAD0", vec![0x55; 2048]));
+    let big_bytes = sfnt(&big_tables);
+    std::fs::write(&hot_path, &big_bytes).unwrap();
+    let err = registry
+        .refresh_path(&hot_path, &NoopCheckpoint)
+        .err()
+        .expect("oversized refreshed file should exceed max_bytes");
+    assert_eq!(err.kind(), crate::ErrorKind::LimitExceeded);
+
+    // Replacing `hot.ttf` with a same-size updated font succeeds and keeps exact deduplicated accounting.
+    let small_updated = font("HotBudget", 700, &[('A', 1)]);
+    std::fs::write(&hot_path, &small_updated).unwrap();
+    let refreshed = registry.refresh_path(&hot_path, &NoopCheckpoint).unwrap();
+    let stats = refreshed.stats();
+    assert_eq!(
+        stats.unique_resident_font_bytes,
+        keep_bytes.len() + small_updated.len()
+    );
+}
+
+#[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+#[test]
+fn invalidate_path_prunes_authored_stacks_and_transfers_shared_stack_charge() {
+    use crate::test_font::TempDir;
+
+    let dir = TempDir::new();
+    let a_path = dir.path().join("a.ttf");
+    let b_path = dir.path().join("b.ttf");
+    std::fs::write(&a_path, font("AlphaStack", 400, &[('A', 1)])).unwrap();
+    std::fs::write(&b_path, font("BetaStack", 400, &[('B', 1)])).unwrap();
+
+    let catalog = Catalog::builder()
+        .with_system_scanner(crate::SystemScanner::from_roots([dir.path()]))
+        .build(&NoopCheckpoint)
+        .unwrap();
+    let registry = FontRegistry::new(catalog);
+
+    // Repeated miss + invalidate cycles must clear cached misses cleanly without accumulating
+    // stale entries or bytes.
+    let base_miss = registry.stats().cached_miss_bytes;
+    let base_sel = registry.stats().pinned_selection_bytes;
+    for _ in 0..8 {
+        assert!(
+            registry
+                .resolve(&FontQuery::new(["MissingStackFamily"]), &NoopCheckpoint)
+                .unwrap()
+                .is_none()
+        );
+        assert!(registry.stats().cached_miss_bytes > base_miss);
+        registry.invalidate_path(&a_path).unwrap();
+        assert_eq!(registry.stats().cached_miss_bytes, base_miss);
+        assert_eq!(registry.stats().pinned_selection_bytes, base_sel);
+    }
+
+    // Now test shared stack transfer: primary resolve hits AlphaStack ('A'), while glyph
+    // fallback with the exact same FontQuery hits BetaStack ('B'). Both share one entry in
+    // `authored_stacks`; invalidating `a_path` removes only AlphaStack's selection and must
+    // transfer the shared stack charge cleanly to BetaStack's surviving selection, and then
+    // invalidating `b_path` must return `pinned_selection_bytes` exactly to `base_sel`.
+    let shared_stack = FontQuery::new(["AlphaStack", "BetaStack"]);
+    let a_hit = registry
+        .resolve(&shared_stack, &NoopCheckpoint)
+        .unwrap()
+        .unwrap();
+    assert_eq!(a_hit.face.metadata().family(), Some("AlphaStack"));
+    let mut fallback_query = crate::ClusterQuery::new("B");
+    fallback_query.font = Some(&shared_stack);
+    fallback_query.base = Some(&a_hit.face);
+    let b_hit = registry
+        .resolve_fallback(&fallback_query, &NoopCheckpoint)
+        .unwrap()
+        .unwrap();
+    assert_eq!(b_hit.face.metadata().family(), Some("BetaStack"));
+    let after_both = registry.stats().pinned_selection_bytes;
+    assert!(after_both > base_sel);
+    registry.invalidate_path(&a_path).unwrap();
+    let after_a_invalidated = registry.stats().pinned_selection_bytes;
+    assert!(after_a_invalidated > base_sel);
+    assert!(after_a_invalidated < after_both);
+    registry.invalidate_path(&b_path).unwrap();
+    assert_eq!(registry.stats().pinned_selection_bytes, base_sel);
+}
+
+#[cfg(all(unix, feature = "fs"))]
+#[test]
+fn directory_walk_skips_unreadable_root_only_when_requested() {
+    use std::os::unix::fs::PermissionsExt;
+
+    use crate::source::DirectoryWalk;
+    use crate::test_font::TempDir;
+
+    // Root users bypass POSIX mode bits, so skip cleanly if running as uid 0.
+    let dir = TempDir::new();
+    let blocked = dir.path().join("blocked");
+    std::fs::create_dir(&blocked).unwrap();
+    std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let readable_anyway = std::fs::read_dir(&blocked).is_ok();
+    if readable_anyway {
+        let _ = std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700));
+        return;
+    }
+
+    let mut walk = DirectoryWalk {
+        control: &NoopCheckpoint,
+        stage: crate::Stage::Discovery,
+        max_entries: 64,
+        max_depth: 4,
+        entries: 0,
+    };
+    assert!(walk.visit_root(&blocked, true, true, |_| Ok(())).is_ok());
+    let err = walk
+        .visit_root(&blocked, true, false, |_| Ok(()))
+        .unwrap_err();
+    assert_eq!(err.kind(), crate::ErrorKind::Io);
+
+    let _ = std::fs::set_permissions(&blocked, std::fs::Permissions::from_mode(0o700));
+}
+
+#[cfg(all(feature = "platform-query", target_vendor = "apple"))]
+#[test]
+#[ignore = "requires Apple system Helvetica/Avenir fonts"]
+fn core_text_post_script_lookup_and_family_enumeration_are_exact_and_fast() {
+    let platform = crate::PlatformCatalog::open(&NoopCheckpoint).unwrap();
+    let registry = FontRegistry::new(
+        Catalog::builder()
+            .with_platform(platform.clone())
+            .build(&NoopCheckpoint)
+            .unwrap(),
+    );
+
+    // Nonexistent PostScript name must return None quickly without scanning directories.
+    let started = std::time::Instant::now();
+    assert!(
+        registry
+            .resolve_post_script_name("UnknownXYZ-FonttideMissing-9999", &NoopCheckpoint)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(250),
+        "native PostScript miss took {:?}",
+        started.elapsed()
+    );
+
+    // Family face enumeration inspects metadata without admitting any font bytes.
+    let faces = registry
+        .platform_family_faces("Helvetica", &NoopCheckpoint)
+        .unwrap();
+    assert!(!faces.is_empty());
+    assert_eq!(registry.stats().resident_font_bytes, 0);
+
+    // Distinct PostScript names in the same family must resolve to distinct faces.
+    if let (Some(light), Some(medium)) = (
+        registry
+            .resolve_post_script_name("Avenir-Light", &NoopCheckpoint)
+            .unwrap(),
+        registry
+            .resolve_post_script_name("Avenir-Medium", &NoopCheckpoint)
+            .unwrap(),
+    ) {
+        assert_eq!(
+            light.face.metadata().post_script_name.as_deref(),
+            Some("Avenir-Light")
+        );
+        assert_eq!(
+            medium.face.metadata().post_script_name.as_deref(),
+            Some("Avenir-Medium")
+        );
+        assert_ne!(light.face.face_key(), medium.face.face_key());
+    }
 }

@@ -1,6 +1,8 @@
 //! Operation-local lazy admission and atomic selection snapshots.
 
 use std::collections::{HashMap, HashSet};
+#[cfg(not(target_family = "wasm"))]
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use crate::budget::{ResourceKind, check_limit};
@@ -18,13 +20,14 @@ use crate::query::{
     not(target_family = "wasm"),
     any(
         windows,
+        target_vendor = "apple",
         target_os = "linux",
         target_os = "freebsd",
-        target_os = "macos"
+        target_os = "android"
     )
 ))]
 use crate::platform::PlatformCatalog;
-#[cfg(all(feature = "platform-query", target_os = "macos"))]
+#[cfg(all(feature = "platform-query", target_vendor = "apple"))]
 use crate::platform::{FontCandidate, coretext};
 
 #[cfg(any(
@@ -34,9 +37,10 @@ use crate::platform::{FontCandidate, coretext};
         not(target_family = "wasm"),
         any(
             windows,
+            target_vendor = "apple",
             target_os = "linux",
             target_os = "freebsd",
-            target_os = "macos"
+            target_os = "android"
         )
     )
 ))]
@@ -46,13 +50,14 @@ mod admission;
     not(target_family = "wasm"),
     any(
         windows,
+        target_vendor = "apple",
         target_os = "linux",
         target_os = "freebsd",
-        target_os = "macos"
+        target_os = "android"
     )
 ))]
-mod platform_file;
-#[cfg(all(feature = "platform-query", target_os = "macos"))]
+pub(crate) mod platform_file;
+#[cfg(all(feature = "platform-query", target_vendor = "apple"))]
 mod shared_collection;
 
 /// Resource counters for the registry and its initially supplied sources.
@@ -94,6 +99,7 @@ pub struct SelectionCharge<'a> {
     pub new_font: Option<&'a FontQuery>,
     pub new_face: bool,
     pub fallback_bytes: usize,
+    pub post_script_bytes: usize,
     pub excluded_instances: usize,
     pub native_origin_bytes: usize,
 }
@@ -106,17 +112,6 @@ pub struct FontRegistry {
     catalog: Catalog,
     operation: Mutex<()>,
     state: Mutex<PublishedState>,
-    #[cfg(all(
-        feature = "platform-query",
-        not(target_family = "wasm"),
-        any(
-            windows,
-            target_os = "linux",
-            target_os = "freebsd",
-            target_os = "macos"
-        )
-    ))]
-    platform: Option<PlatformCatalog>,
 }
 
 #[derive(Clone, Default)]
@@ -126,6 +121,18 @@ struct State {
     misses: HashSet<SelectionKey>,
     authored_stacks: HashSet<Arc<FontQuery>>,
     charged_faces: HashSet<(FaceKey, bool)>,
+    #[cfg(all(
+        feature = "platform-query",
+        not(target_family = "wasm"),
+        any(
+            windows,
+            target_vendor = "apple",
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "android"
+        )
+    ))]
+    platform: Option<PlatformCatalog>,
     #[cfg(any(
         all(feature = "system-scan", not(target_family = "wasm")),
         all(
@@ -133,9 +140,10 @@ struct State {
             not(target_family = "wasm"),
             any(
                 windows,
+                target_vendor = "apple",
                 target_os = "linux",
                 target_os = "freebsd",
-                target_os = "macos"
+                target_os = "android"
             )
         )
     ))]
@@ -175,13 +183,15 @@ impl Drop for ActiveState<'_> {
 #[derive(Clone)]
 struct SelectionRecord {
     selected: FontMatch,
-    #[cfg(all(feature = "platform-query", target_os = "macos"))]
+    own_bytes: usize,
+    stack_bytes: usize,
+    #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
     origin: Option<coretext::NativeFace>,
 }
 
 impl SelectionRecord {
     fn native_origin_bytes(&self) -> usize {
-        #[cfg(all(feature = "platform-query", target_os = "macos"))]
+        #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
         if let Some(origin) = &self.origin {
             return origin
                 .diagnostic_path()
@@ -195,9 +205,9 @@ impl SelectionRecord {
     }
 
     fn native_origin_size() -> usize {
-        #[cfg(all(feature = "platform-query", target_os = "macos"))]
+        #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
         return size_of::<Option<coretext::NativeFace>>();
-        #[cfg(not(all(feature = "platform-query", target_os = "macos")))]
+        #[cfg(not(all(feature = "platform-query", target_vendor = "apple")))]
         0
     }
 }
@@ -211,9 +221,10 @@ struct Pending {
             not(target_family = "wasm"),
             any(
                 windows,
+                target_vendor = "apple",
                 target_os = "linux",
                 target_os = "freebsd",
-                target_os = "macos"
+                target_os = "android"
             )
         )
     ))]
@@ -229,7 +240,9 @@ impl Pending {
                     source,
                     family_fallback_used,
                 },
-                #[cfg(all(feature = "platform-query", target_os = "macos"))]
+                own_bytes: 0,
+                stack_bytes: 0,
+                #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
                 origin: None,
             },
             #[cfg(any(
@@ -239,9 +252,10 @@ impl Pending {
                     not(target_family = "wasm"),
                     any(
                         windows,
+                        target_vendor = "apple",
                         target_os = "linux",
                         target_os = "freebsd",
-                        target_os = "macos"
+                        target_os = "android"
                     )
                 )
             ))]
@@ -324,18 +338,19 @@ impl<'a> CandidateRequest<'a> {
 impl FontRegistry {
     pub fn new(catalog: Catalog) -> Self {
         let stats = catalog.stats();
+        #[cfg(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            any(
+                windows,
+                target_vendor = "apple",
+                target_os = "linux",
+                target_os = "freebsd",
+                target_os = "android"
+            )
+        ))]
+        let platform = catalog.platform().cloned();
         Self {
-            #[cfg(all(
-                feature = "platform-query",
-                not(target_family = "wasm"),
-                any(
-                    windows,
-                    target_os = "linux",
-                    target_os = "freebsd",
-                    target_os = "macos"
-                )
-            ))]
-            platform: catalog.platform().cloned(),
             catalog,
             operation: Mutex::new(()),
             state: PublishedState::new(State {
@@ -347,6 +362,18 @@ impl FontRegistry {
                     unique_resident_font_bytes: stats.initial_resident_bytes,
                     ..RegistryStats::default()
                 },
+                #[cfg(all(
+                    feature = "platform-query",
+                    not(target_family = "wasm"),
+                    any(
+                        windows,
+                        target_vendor = "apple",
+                        target_os = "linux",
+                        target_os = "freebsd",
+                        target_os = "android"
+                    )
+                ))]
+                platform,
                 ..State::default()
             }),
         }
@@ -379,15 +406,28 @@ impl FontRegistry {
             not(target_family = "wasm"),
             any(
                 windows,
+                target_vendor = "apple",
                 target_os = "linux",
                 target_os = "freebsd",
-                target_os = "macos"
+                target_os = "android"
             )
         ))]
-        let registry = Self {
-            platform: self.platform.as_ref().map(PlatformCatalog::for_operation),
-            ..registry
-        };
+        {
+            let platform = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .state
+                .platform
+                .as_ref()
+                .map(PlatformCatalog::for_operation);
+            registry
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .state
+                .platform = platform;
+        }
         registry
     }
 
@@ -406,19 +446,214 @@ impl FontRegistry {
                 catalog: self.catalog.clone(),
                 operation: Mutex::new(()),
                 state: PublishedState::new(state.clone()),
-                #[cfg(all(
+            })
+        })
+    }
+
+    /// Evicts cached admissions, selections, misses, and native lookup generations referencing
+    /// `path` so subsequent queries re-read updated bytes from disk.
+    ///
+    /// Returns `true` if any cached entry or native platform generation was refreshed. When this
+    /// registry is backed by scanned or explicit file entries in [`Catalog`], prefer
+    /// [`Self::refresh_path`] to update the catalog metadata alongside the registry state.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn invalidate_path(&self, path: &Path) -> Result<bool, Error> {
+        self.with_state(|state| {
+            #[allow(unused_mut)]
+            let mut changed = state.invalidate_paths(&self.catalog, path);
+            #[cfg(all(
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                any(
+                    windows,
+                    target_vendor = "apple",
+                    target_os = "linux",
+                    target_os = "freebsd",
+                    target_os = "android"
+                )
+            ))]
+            if let Some(platform) = state.platform.as_ref() {
+                state.platform = Some(platform.for_operation());
+                changed = true;
+            }
+            Ok(changed)
+        })
+    }
+
+    /// Re-indexes `path` in the backing [`Catalog`] and returns an updated registry that retains
+    /// untouched admitted faces and selections while dropping stale entries for `path`.
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    pub fn refresh_path(&self, path: &Path, control: &dyn Checkpoint) -> Result<Self, Error> {
+        control.check(Stage::Admission)?;
+        let old_catalog_stats = self.catalog.stats();
+        let catalog = self.catalog.refresh_path(path, control)?;
+        let new_catalog_stats = catalog.stats();
+        self.with_state(|state| {
+            control.check(Stage::Admission)?;
+            let mut next = state.clone();
+            next.invalidate_paths(&self.catalog, path);
+            next.stats.input_files = new_catalog_stats.input_files;
+            next.stats.input_bytes = new_catalog_stats.input_bytes;
+            next.stats.admitted_faces = next
+                .stats
+                .admitted_faces
+                .saturating_sub(old_catalog_stats.initial_faces)
+                .saturating_add(new_catalog_stats.initial_faces);
+            #[cfg(any(
+                all(feature = "system-scan", not(target_family = "wasm")),
+                all(
                     feature = "platform-query",
                     not(target_family = "wasm"),
                     any(
                         windows,
+                        target_vendor = "apple",
                         target_os = "linux",
                         target_os = "freebsd",
-                        target_os = "macos"
+                        target_os = "android"
                     )
-                ))]
-                platform: self.platform.clone(),
+                )
+            ))]
+            next.sources.reconcile_catalog(&catalog, &mut next.stats)?;
+            #[cfg(not(any(
+                all(feature = "system-scan", not(target_family = "wasm")),
+                all(
+                    feature = "platform-query",
+                    not(target_family = "wasm"),
+                    any(
+                        windows,
+                        target_vendor = "apple",
+                        target_os = "linux",
+                        target_os = "freebsd",
+                        target_os = "android"
+                    )
+                )
+            )))]
+            {
+                next.stats.resident_font_bytes = new_catalog_stats.initial_resident_bytes;
+                next.stats.unique_resident_font_bytes = new_catalog_stats.initial_resident_bytes;
+                check_limit(
+                    ResourceKind::Files,
+                    next.stats.input_files,
+                    catalog.limits().max_files,
+                )?;
+                check_limit(
+                    ResourceKind::FontFaces,
+                    next.stats.admitted_faces,
+                    catalog.limits().max_faces,
+                )?;
+                check_limit(
+                    ResourceKind::ResidentBytes,
+                    next.stats.resident_font_bytes,
+                    catalog.limits().max_bytes,
+                )?;
+            }
+            #[cfg(all(
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                any(
+                    windows,
+                    target_vendor = "apple",
+                    target_os = "linux",
+                    target_os = "freebsd",
+                    target_os = "android"
+                )
+            ))]
+            {
+                next.platform = next.platform.as_ref().map(PlatformCatalog::for_operation);
+            }
+            Ok(Self {
+                catalog,
+                operation: Mutex::new(()),
+                state: PublishedState::new(next),
             })
         })
+    }
+
+    /// Resolves a face by its exact OpenType PostScript name (`name` ID 6) without falling back
+    /// to a directory scan on misses.
+    pub fn resolve_post_script_name(
+        &self,
+        post_script_name: &str,
+        control: &dyn Checkpoint,
+    ) -> Result<Option<FontMatch>, Error> {
+        self.resolve_post_script(post_script_name, control, None)
+    }
+
+    /// Resolves an exact PostScript name using the host's selection byte accounting policy.
+    pub fn resolve_post_script_name_with_policy(
+        &self,
+        post_script_name: &str,
+        control: &dyn Checkpoint,
+        policy: &dyn HostSelectionPolicy,
+    ) -> Result<Option<FontMatch>, Error> {
+        self.resolve_post_script(post_script_name, control, Some(policy))
+    }
+
+    fn resolve_post_script(
+        &self,
+        post_script_name: &str,
+        control: &dyn Checkpoint,
+        policy: Option<&dyn HostSelectionPolicy>,
+    ) -> Result<Option<FontMatch>, Error> {
+        control.check(Stage::Query)?;
+        if post_script_name.is_empty() {
+            return Ok(None);
+        }
+        self.check_query(post_script_name.len())?;
+        self.select(
+            SelectionKey::PostScript(post_script_name.into()),
+            Stage::Query,
+            control,
+            policy,
+            |state| self.post_script(state, post_script_name, control),
+        )
+    }
+
+    /// Enumerates lightweight native face metadata installed under `family` from the attached
+    /// platform service without reading full font files.
+    #[cfg(feature = "platform-query")]
+    pub fn platform_family_faces(
+        &self,
+        family: &str,
+        control: &dyn Checkpoint,
+    ) -> Result<Vec<crate::PlatformFaceInfo>, Error> {
+        control.check(Stage::Query)?;
+        if family.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.check_query(family.len())?;
+        #[cfg(all(
+            not(target_family = "wasm"),
+            any(
+                windows,
+                target_vendor = "apple",
+                target_os = "linux",
+                target_os = "freebsd",
+                target_os = "android"
+            )
+        ))]
+        return self.with_state(|state| {
+            let Some(platform) = state.platform.clone() else {
+                return Ok(Vec::new());
+            };
+            platform.family_faces_with_limits(
+                family,
+                self.catalog.limits(),
+                &mut state.stats.preflight_bytes,
+                control,
+            )
+        });
+        #[cfg(not(all(
+            not(target_family = "wasm"),
+            any(
+                windows,
+                target_vendor = "apple",
+                target_os = "linux",
+                target_os = "freebsd",
+                target_os = "android"
+            )
+        )))]
+        Ok(Vec::new())
     }
 
     /// Resolves a preferred family and pins the selected instance for this operation.
@@ -639,13 +874,13 @@ impl FontRegistry {
             let limits = self.catalog.limits();
             let mut bytes = key.heap_bytes();
             let mut new_stack = None;
+            let mut default_stack_bytes = 0usize;
             if let Some(font) = key.font() {
                 if let Some(interned) = state.authored_stacks.get(font) {
                     *font = Arc::clone(interned);
                 } else {
-                    bytes = bytes
-                        .saturating_add(size_of::<FontQuery>())
-                        .saturating_add(font.heap_bytes());
+                    default_stack_bytes = size_of::<FontQuery>().saturating_add(font.heap_bytes());
+                    bytes = bytes.saturating_add(default_stack_bytes);
                     new_stack = Some(Arc::clone(font));
                 }
             }
@@ -681,34 +916,44 @@ impl FontRegistry {
                 selected.face.face_key(),
                 selected.source == MatchSource::Explicit,
             );
-            bytes = if let Some(policy) = policy {
+            let (own_bytes, stack_bytes) = if let Some(policy) = policy {
                 let (fallback_bytes, excluded_instances) = key.fallback_charge();
-                policy.selection_bytes(
+                let post_script_bytes = key.post_script_charge();
+                let total_charge = policy.selection_bytes(
                     SelectionCharge {
                         selected,
                         new_font: new_stack.as_deref(),
                         new_face: !state.charged_faces.contains(&charge_key),
                         fallback_bytes,
+                        post_script_bytes,
                         excluded_instances,
                         native_origin_bytes: native_origin_bytes
                             + SelectionRecord::native_origin_size(),
                     },
                     control,
-                )?
+                )?;
+                (total_charge, 0)
             } else {
-                bytes
+                let total_charge = bytes
                     .saturating_add(size_of::<(SelectionKey, SelectionRecord)>())
                     .saturating_add(selected.face.instance_key().heap_bytes())
                     .saturating_add(std::mem::size_of_val(selected.face.variations()))
-                    .saturating_add(native_origin_bytes)
+                    .saturating_add(native_origin_bytes);
+                (
+                    total_charge.saturating_sub(default_stack_bytes),
+                    default_stack_bytes,
+                )
             };
+            bytes = own_bytes.saturating_add(stack_bytes);
             let total = state.stats.pinned_selection_bytes.saturating_add(bytes);
             check_limit(
                 ResourceKind::SelectionBytes,
                 total,
                 limits.max_selection_bytes,
             )?;
-            let record = state.publish(pending);
+            let mut record = state.publish(pending);
+            record.own_bytes = own_bytes;
+            record.stack_bytes = stack_bytes;
             let selected = record.selected.clone();
             state.selections.insert(key, record);
             state.authored_stacks.extend(new_stack);
@@ -750,7 +995,7 @@ impl FontRegistry {
         // With no scanned faces the native service ranks the complete pattern, including
         // aliases and language preferences. When a caller adds scan roots, exhaust each
         // authored family across the catalog and service before moving down the stack.
-        let platform = self.has_native_queries();
+        let platform = state.has_native_queries();
         if platform && self.catalog.stats().scanned_faces == 0 {
             return self.match_platform(state, font, request, false, control, policy);
         }
@@ -832,6 +1077,55 @@ impl FontRegistry {
         Ok(None)
     }
 
+    fn post_script(
+        &self,
+        state: &mut State,
+        post_script_name: &str,
+        control: &dyn Checkpoint,
+    ) -> Result<Option<Pending>, Error> {
+        let request = CandidateRequest::new(None, false);
+        if let Some(candidate) = self.catalog.face_by_post_script_name(post_script_name)
+            && let Some(pending) =
+                self.prepare_static(state, candidate, &request, false, control)?
+        {
+            return Ok(Some(pending));
+        }
+        #[cfg(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            any(
+                windows,
+                target_vendor = "apple",
+                target_os = "linux",
+                target_os = "freebsd",
+                target_os = "android"
+            )
+        ))]
+        if let Some(platform) = state.platform.clone() {
+            let mut pending = None;
+            let preflight = std::cell::Cell::new(state.stats.preflight_bytes);
+            let res = platform.select_post_script_name(
+                post_script_name,
+                self.catalog.limits(),
+                &preflight,
+                control,
+                &mut |candidate| {
+                    state.stats.preflight_bytes = preflight.get();
+                    let result = offer(
+                        &mut pending,
+                        state.prepare_native(&self.catalog, candidate, &request, false, control)?,
+                    );
+                    preflight.set(state.stats.preflight_bytes);
+                    result
+                },
+            );
+            state.stats.preflight_bytes = preflight.get();
+            res?;
+            return Ok(pending);
+        }
+        Ok(None)
+    }
+
     fn match_platform(
         &self,
         _state: &mut State,
@@ -846,20 +1140,25 @@ impl FontRegistry {
             not(target_family = "wasm"),
             any(
                 windows,
+                target_vendor = "apple",
                 target_os = "linux",
                 target_os = "freebsd",
-                target_os = "macos"
+                target_os = "android"
             )
         ))]
-        if let Some(platform) = &self.platform {
+        if let Some(platform) = _state.platform.clone() {
             let mut pending = None;
-            platform.select(
+            let preflight = std::cell::Cell::new(_state.stats.preflight_bytes);
+            let res = platform.select(
                 _font,
                 crate::platform::ExplicitFaces::new(self.catalog.initial_faces(), _policy),
                 _request.fallback,
+                self.catalog.limits(),
+                &preflight,
                 _control,
                 &mut |selection, implicit| {
-                    offer(
+                    _state.stats.preflight_bytes = preflight.get();
+                    let result = offer(
                         &mut pending,
                         _state.prepare_native(
                             &self.catalog,
@@ -868,9 +1167,13 @@ impl FontRegistry {
                             _family_fallback_used || selection.family_fallback_used,
                             _control,
                         )?,
-                    )
+                    );
+                    preflight.set(_state.stats.preflight_bytes);
+                    result
                 },
-            )?;
+            );
+            _state.stats.preflight_bytes = preflight.get();
+            res?;
             return Ok(pending);
         }
         Ok(None)
@@ -897,7 +1200,7 @@ impl FontRegistry {
                 continue;
             }
             let metadata = candidate.metadata();
-            if !self.has_native_queries()
+            if !state.has_native_queries()
                 && query.base.is_some_and(|base| {
                     let base = base.metadata();
                     base.style != metadata.style
@@ -916,59 +1219,64 @@ impl FontRegistry {
             not(target_family = "wasm"),
             any(
                 windows,
+                target_vendor = "apple",
                 target_os = "linux",
                 target_os = "freebsd",
-                target_os = "macos"
+                target_os = "android"
             )
         ))]
-        if let (Some(_platform), Some(fallback)) = (&self.platform, request.fallback) {
+        if let (Some(_platform), Some(fallback)) = (state.platform.clone(), request.fallback) {
             let mut pending = None;
             let base = query.base.map(ResolvedFace::metadata);
-            #[cfg(target_os = "macos")]
+            #[cfg(target_vendor = "apple")]
             let origin = match query.base {
                 Some(base) => state.native_origin(query.font, base, control)?,
                 None => None,
             };
-            let mut accept = |candidate| {
+            #[cfg(target_vendor = "apple")]
+            coretext::fallback_candidates(fallback, base, origin.as_ref(), control, &mut |face| {
                 offer(
                     &mut pending,
-                    state.prepare_native(&self.catalog, candidate, &request, false, control)?,
+                    state.prepare_native(
+                        &self.catalog,
+                        FontCandidate::Native(face),
+                        &request,
+                        false,
+                        control,
+                    )?,
                 )
-            };
-            #[cfg(target_os = "macos")]
-            coretext::fallback_candidates(fallback, base, origin.as_ref(), control, &mut |face| {
-                accept(FontCandidate::Native(face))
             })?;
-            #[cfg(not(target_os = "macos"))]
-            _platform.fallback(fallback, base, control, &mut accept)?;
+            #[cfg(not(target_vendor = "apple"))]
+            {
+                let preflight = std::cell::Cell::new(state.stats.preflight_bytes);
+                let res = _platform.fallback(
+                    fallback,
+                    base,
+                    self.catalog.limits(),
+                    &preflight,
+                    control,
+                    &mut |candidate| {
+                        state.stats.preflight_bytes = preflight.get();
+                        let result = offer(
+                            &mut pending,
+                            state.prepare_native(
+                                &self.catalog,
+                                candidate,
+                                &request,
+                                false,
+                                control,
+                            )?,
+                        );
+                        preflight.set(state.stats.preflight_bytes);
+                        result
+                    },
+                );
+                state.stats.preflight_bytes = preflight.get();
+                res?;
+            }
             return Ok(pending);
         }
         Ok(None)
-    }
-
-    fn has_native_queries(&self) -> bool {
-        #[cfg(all(
-            feature = "platform-query",
-            not(target_family = "wasm"),
-            any(
-                windows,
-                target_os = "linux",
-                target_os = "freebsd",
-                target_os = "macos"
-            )
-        ))]
-        return self.platform.is_some();
-        #[cfg(not(all(
-            feature = "platform-query",
-            not(target_family = "wasm"),
-            any(
-                windows,
-                target_os = "linux",
-                target_os = "freebsd",
-                target_os = "macos"
-            )
-        )))]
-        false
     }
 
     fn prepare_static(
@@ -1011,9 +1319,10 @@ impl FontRegistry {
     not(target_family = "wasm"),
     any(
         windows,
+        target_vendor = "apple",
         target_os = "linux",
         target_os = "freebsd",
-        target_os = "macos"
+        target_os = "android"
     )
 ))]
 fn offer(slot: &mut Option<Pending>, pending: Option<Pending>) -> Result<Option<FontMatch>, Error> {
@@ -1025,6 +1334,33 @@ fn offer(slot: &mut Option<Pending>, pending: Option<Pending>) -> Result<Option<
 }
 
 impl State {
+    fn has_native_queries(&self) -> bool {
+        #[cfg(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            any(
+                windows,
+                target_vendor = "apple",
+                target_os = "linux",
+                target_os = "freebsd",
+                target_os = "android"
+            )
+        ))]
+        return self.platform.is_some();
+        #[cfg(not(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            any(
+                windows,
+                target_vendor = "apple",
+                target_os = "linux",
+                target_os = "freebsd",
+                target_os = "android"
+            )
+        )))]
+        false
+    }
+
     fn publish(&mut self, mut pending: Pending) -> SelectionRecord {
         self.commit_admission(&mut pending);
         pending.record
@@ -1038,9 +1374,10 @@ impl State {
                 not(target_family = "wasm"),
                 any(
                     windows,
+                    target_vendor = "apple",
                     target_os = "linux",
                     target_os = "freebsd",
-                    target_os = "macos"
+                    target_os = "android"
                 )
             )
         ))]
@@ -1048,11 +1385,178 @@ impl State {
             self.sources.commit(admission, &mut self.stats);
         }
     }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn invalidate_paths(&mut self, catalog: &Catalog, path: &Path) -> bool {
+        let mut match_paths = HashSet::new();
+        match_paths.insert(path.to_path_buf());
+        if let Some(canon) = crate::catalog::canonicalize_or_parent(path) {
+            match_paths.insert(canon);
+        }
+        #[cfg(any(
+            all(feature = "fs", not(target_family = "wasm")),
+            all(
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                any(
+                    windows,
+                    target_vendor = "apple",
+                    target_os = "linux",
+                    target_os = "freebsd",
+                    target_os = "android"
+                )
+            )
+        ))]
+        loop {
+            let before = match_paths.len();
+            for (alias, target) in &catalog.0.aliases {
+                if match_paths.contains(alias) || match_paths.contains(target) {
+                    match_paths.insert(alias.clone());
+                    match_paths.insert(target.clone());
+                }
+            }
+            if match_paths.len() == before {
+                break;
+            }
+        }
+        #[cfg(any(
+            all(feature = "system-scan", not(target_family = "wasm")),
+            all(
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                any(
+                    windows,
+                    target_vendor = "apple",
+                    target_os = "linux",
+                    target_os = "freebsd",
+                    target_os = "android"
+                )
+            )
+        ))]
+        self.sources.expand_aliases(&mut match_paths);
+
+        let mut changed = false;
+        #[cfg(any(
+            all(feature = "system-scan", not(target_family = "wasm")),
+            all(
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                any(
+                    windows,
+                    target_vendor = "apple",
+                    target_os = "linux",
+                    target_os = "freebsd",
+                    target_os = "android"
+                )
+            )
+        ))]
+        {
+            changed |= self
+                .sources
+                .invalidate_paths(&match_paths, &mut self.stats, catalog);
+        }
+        #[cfg(not(any(
+            all(feature = "fs", not(target_family = "wasm")),
+            all(feature = "system-scan", not(target_family = "wasm")),
+            all(
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                any(
+                    windows,
+                    target_vendor = "apple",
+                    target_os = "linux",
+                    target_os = "freebsd",
+                    target_os = "android"
+                )
+            )
+        )))]
+        let _ = catalog;
+
+        let path_matches = |candidate: Option<&Path>| {
+            candidate.is_some_and(|candidate| {
+                match_paths.contains(candidate)
+                    || crate::catalog::canonicalize_or_parent(candidate)
+                        .is_some_and(|canon| match_paths.contains(&canon))
+            })
+        };
+        let mut removed_own_bytes = 0usize;
+        let mut evicted_stack_charges: Vec<(Arc<FontQuery>, usize)> = Vec::new();
+        let selections_before = self.selections.len();
+        self.selections.retain(|key, record| {
+            let provenance_match = path_matches(record.selected.face.provenance().path());
+            #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
+            let origin_match = record
+                .origin
+                .as_ref()
+                .and_then(|origin| origin.path.as_deref())
+                .is_some_and(|candidate| path_matches(Some(candidate)));
+            #[cfg(not(all(feature = "platform-query", target_vendor = "apple")))]
+            let origin_match = false;
+            if provenance_match || origin_match {
+                removed_own_bytes = removed_own_bytes.saturating_add(record.own_bytes);
+                if record.stack_bytes > 0
+                    && let Some(font) = key.font_ref()
+                {
+                    evicted_stack_charges.push((Arc::clone(font), record.stack_bytes));
+                }
+                false
+            } else {
+                true
+            }
+        });
+        if !self.misses.is_empty() {
+            changed = true;
+            self.misses.clear();
+            self.stats.cached_misses = 0;
+            self.stats.cached_miss_bytes = 0;
+        }
+        // Rebuild interned stacks from surviving selections only so repeated miss/invalidate cycles
+        // never retain stale FontQuery strings, and transfer shared stack charges to survivors.
+        let mut surviving_stacks: HashSet<Arc<FontQuery>> = HashSet::new();
+        for key in self.selections.keys() {
+            if let Some(font) = key.font_ref() {
+                surviving_stacks.insert(Arc::clone(font));
+            }
+        }
+        let mut removed_stack_bytes = 0usize;
+        for (font, stack_bytes) in evicted_stack_charges {
+            if surviving_stacks.contains(&font) {
+                if let Some((_, survivor)) = self
+                    .selections
+                    .iter_mut()
+                    .find(|(key, _)| key.font_ref() == Some(&font))
+                {
+                    survivor.stack_bytes = survivor.stack_bytes.saturating_add(stack_bytes);
+                } else {
+                    removed_stack_bytes = removed_stack_bytes.saturating_add(stack_bytes);
+                }
+            } else {
+                removed_stack_bytes = removed_stack_bytes.saturating_add(stack_bytes);
+            }
+        }
+        self.authored_stacks = surviving_stacks;
+        if self.selections.len() != selections_before {
+            changed = true;
+            self.stats.pinned_selections = self.selections.len();
+            self.stats.pinned_selection_bytes = self
+                .stats
+                .pinned_selection_bytes
+                .saturating_sub(removed_own_bytes.saturating_add(removed_stack_bytes));
+            self.charged_faces.retain(|(face_key, is_explicit)| {
+                self.selections.values().any(|record| {
+                    record.selected.face.face_key() == *face_key
+                        && (record.selected.source == MatchSource::Explicit) == *is_explicit
+                })
+            });
+        }
+        changed
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum SelectionKey {
     Primary(Arc<FontQuery>),
+    PostScript(Box<str>),
     Fallback {
         font: Option<Arc<FontQuery>>,
         text: Box<str>,
@@ -1082,16 +1586,34 @@ impl SelectionKey {
         (bytes, excluded.len())
     }
 
+    fn post_script_charge(&self) -> usize {
+        match self {
+            Self::PostScript(name) => name.len(),
+            _ => 0,
+        }
+    }
+
     fn font(&mut self) -> Option<&mut Arc<FontQuery>> {
         match self {
             Self::Primary(font) => Some(font),
+            Self::PostScript(_) => None,
             Self::Fallback { font, .. } => font.as_mut(),
+        }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn font_ref(&self) -> Option<&Arc<FontQuery>> {
+        match self {
+            Self::Primary(font) => Some(font),
+            Self::PostScript(_) => None,
+            Self::Fallback { font, .. } => font.as_ref(),
         }
     }
 
     fn heap_bytes(&self) -> usize {
         match self {
             Self::Primary(_) => 0,
+            Self::PostScript(name) => name.len(),
             Self::Fallback {
                 text,
                 language,

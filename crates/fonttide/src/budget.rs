@@ -28,6 +28,9 @@ pub struct FontLimits {
     pub max_system_files: usize,
     /// Bytes read during a system scan, and separately bytes read for native table preflight.
     pub max_system_scan_bytes: usize,
+    /// Maximum size of a single font file considered during a system scan.
+    /// Files larger than this ceiling are skipped before reserving or reading scan bytes.
+    pub max_single_source_bytes: usize,
     /// The system scan's face ceiling includes the initial explicit catalog.
     pub max_system_faces: usize,
     pub max_system_cmap_bytes: usize,
@@ -53,6 +56,7 @@ impl Default for FontLimits {
             max_query_bytes: 64 * 1024,
             max_system_files: 4096,
             max_system_scan_bytes: 2 * 1024 * 1024 * 1024,
+            max_single_source_bytes: 256 * 1024 * 1024,
             max_system_faces: 16_384,
             max_system_cmap_bytes: 64 * 1024 * 1024,
             max_system_cmap_table_bytes: 1024 * 1024,
