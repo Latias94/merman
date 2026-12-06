@@ -4,7 +4,7 @@
 
 Render Mermaid diagrams directly in your Typst documents. Write a diagram, choose a theme, and use it as an image, a numbered figure, or a Mermaid code block.
 
-This source tree builds the unreleased package **0.7.0** against Merman's current Rust renderer (Theme v2, Shoal layout, and Mermaid **12.4.1** behavior) as a WebAssembly plugin. It requires **Typst 0.15.0 or newer**. Install the source build to run the examples on this page. [Development](#development)
+Package **0.7.0** bundles the Merman **0.12.1** Rust renderer (Theme v2, Shoal layout, and Mermaid **12.4.1** behavior) as a WebAssembly plugin. Requires **Typst 0.15.0 or newer**.
 
 ## Quick Start
 
@@ -20,7 +20,7 @@ flowchart LR
 ")
 ```
 
-Compile it with `typst compile --package-path <package-root> document.typ document.pdf` after installing the local package.
+Compile it with `typst compile document.typ document.pdf`, or paste it into the Typst web app.
 
 Next: [choose a theme](#choose-a-theme), [use diagrams in documents](#use-diagrams-in-documents), or [edit a theme document](#edit-a-theme-document). For an existing document, see [Upgrading](#upgrading).
 
@@ -464,7 +464,7 @@ Package `0.5.0` bundled Merman `0.9.0`, keeping ABI 2, options schema 2, and Typ
 
 | Typst package | Merman source | Typst plugin ABI | Notes |
 | --- | --- | --- | --- |
-| `0.7.0` (unreleased) | `0.12.1` | `4` | Options 4 and Theme v2. |
+| `0.7.0` | `0.12.1` | `4` | Options 4, Theme v2, and Shoal layout (without ELK). |
 | `0.6.0` | `0.10.0` | `3` | Options 3 and the original theme API. |
 | `0.5.0` | `0.9.0` | `2` | Options 2 and Mermaid 12.1 rendering. |
 | `0.4.0` | `0.8.0` | `2` | Mermaid 12.1; requires Typst `0.15.0` or newer. |
