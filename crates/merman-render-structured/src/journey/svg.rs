@@ -398,24 +398,22 @@ fn journey_css(
     out
 }
 
-/// Emits a complete Journey document for the shared terminal SVG pipeline.
-pub fn render_journey_svg(
-    layout: &JourneyDiagramLayout,
-    model: &JourneyDiagramModel,
-    style: &JourneyStyle,
-    diagram_title: Option<&str>,
-    diagram_id: SvgId<'_>,
-    viewport: &root_svg::RootViewportContext<'_>,
-    work_meter: &OperationWorkMeter,
-) -> Result<root_svg::RootedSvg> {
-    let diagram_title = layout
+pub(super) fn terminal_title<'a>(
+    layout: &'a JourneyDiagramLayout,
+    diagram_title: Option<&'a str>,
+) -> Option<&'a str> {
+    layout
         .title
         .as_deref()
         .or(diagram_title)
         .map(str::trim)
-        .filter(|t| !t.is_empty());
-    let title_from_meta = layout.title.is_none() && diagram_title.is_some();
+        .filter(|t| !t.is_empty())
+}
 
+pub(super) fn root_viewport_spec(
+    layout: &JourneyDiagramLayout,
+    title_from_meta: bool,
+) -> root_svg::RootViewportSpec {
     let bounds = layout.bounds.clone().unwrap_or(Bounds {
         min_x: 0.0,
         min_y: -JOURNEY_VIEWBOX_TOP_PAD_PX,
@@ -433,17 +431,39 @@ pub fn render_journey_svg(
     if title_from_meta {
         vb_h += JOURNEY_TITLE_EXTRA_HEIGHT_PX;
     }
+    let svg_height = if vb_min_y < 0.0 {
+        vb_h - vb_min_y
+    } else {
+        vb_h
+    };
+    root_svg::RootViewportSpec::mermaid(
+        root_svg::DiagramBounds::from_view_box(vb_min_x, vb_min_y, vb_w, vb_h),
+        layout.use_max_width,
+    )
+    .with_mermaid_responsive_height(layout.use_max_width, svg_height)
+    .with_fixed_size(layout.width, svg_height)
+    .with_max_width(root_svg::RootMaxWidth::CssSixSignificant(layout.width))
+}
+
+/// Emits a complete Journey document for the shared terminal SVG pipeline.
+pub fn render_journey_svg(
+    layout: &JourneyDiagramLayout,
+    model: &JourneyDiagramModel,
+    style: &JourneyStyle,
+    diagram_title: Option<&str>,
+    diagram_id: SvgId<'_>,
+    viewport: &root_svg::RootViewportContext<'_>,
+    work_meter: &OperationWorkMeter,
+) -> Result<root_svg::RootedSvg> {
+    let diagram_title = terminal_title(layout, diagram_title);
+    let title_from_meta = layout.title.is_none() && diagram_title.is_some();
 
     let native = style.native();
     let native_text = style.native_text();
     let actor_outline = escape_attr(native.map_or("#000", |style| style.border.as_str()));
     let render_settings = style.render_settings();
     let task_font_size = render_settings.task_text_style.font_size;
-    let task_font_family = render_settings
-        .task_text_style
-        .font_family
-        .as_deref()
-        .unwrap_or("\"Open Sans\", sans-serif");
+    let task_font_family = render_settings.task_font_family();
     let title_font_size = render_settings.title_font_size.as_str();
     let title_font_family = render_settings.title_font_family.as_str();
     let title_color = &render_settings.title_color;
@@ -458,11 +478,6 @@ pub fn render_journey_svg(
         .as_deref()
         .map(|_| format!("chart-desc-{diagram_id}"));
 
-    let svg_height = if vb_min_y < 0.0 {
-        vb_h - vb_min_y
-    } else {
-        vb_h
-    };
     let preserve_aspect_ratio: [(&str, &str); 1] = [("preserveAspectRatio", "xMinYMin meet")];
     let mut root_chrome = root_svg::RootChrome::new(diagram_id, "journey");
     root_chrome.extra_attrs = &preserve_aspect_ratio;
@@ -477,13 +492,7 @@ pub fn render_journey_svg(
     };
     let root_document = viewport.write_open(
         &mut out,
-        root_svg::RootViewportSpec::mermaid(
-            root_svg::DiagramBounds::from_view_box(vb_min_x, vb_min_y, vb_w, vb_h),
-            layout.use_max_width,
-        )
-        .with_mermaid_responsive_height(layout.use_max_width, svg_height)
-        .with_fixed_size(layout.width, svg_height)
-        .with_max_width(root_svg::RootMaxWidth::CssSixSignificant(layout.width)),
+        root_viewport_spec(layout, title_from_meta),
         root_chrome,
     )?;
     work_meter.checkpoint(OperationPhase::Emit)?;

@@ -1,6 +1,6 @@
 //! Shared compact scene output dispatch.
 
-use crate::{Error, Result};
+use crate::Result;
 #[cfg(feature = "native-compact")]
 use crate::{
     family::FamilyExecutionView,
@@ -78,10 +78,12 @@ pub(crate) fn with_native_compact_family_scene<T>(
             )
             .map_err(|error| match error {
                 SequenceCompactError::Render(error) => error,
-                SequenceCompactError::Unsupported(reason) => Error::UnsupportedSvgOutputProfile {
-                    profile: crate::svg::SvgOutputProfile::NativeCompact,
-                    reason,
-                },
+                SequenceCompactError::Unsupported(reason) => {
+                    crate::Error::UnsupportedSvgOutputProfile {
+                        profile: crate::svg::SvgOutputProfile::NativeCompact,
+                        reason,
+                    }
+                }
             })
         }
         #[cfg(all(
@@ -95,6 +97,23 @@ pub(crate) fn with_native_compact_family_scene<T>(
         crate::family::BuiltinFamilyArtifact::Flowchart(artifact) => {
             crate::svg::parity::flowchart::with_native_compact_flowchart_scene(
                 artifact,
+                metadata,
+                &execution,
+                include_interactions,
+                visit,
+            )
+        }
+        #[cfg(all(
+            feature = "diagram-agentflow",
+            any(
+                feature = "layout-dagre",
+                feature = "layout-elk",
+                feature = "layout-shoal-flat"
+            )
+        ))]
+        crate::family::BuiltinFamilyArtifact::Agentflow { flow, .. } => {
+            crate::svg::parity::flowchart::with_native_compact_flowchart_scene(
+                flow,
                 metadata,
                 &execution,
                 include_interactions,
@@ -268,11 +287,12 @@ pub(crate) fn with_native_compact_family_scene<T>(
         crate::family::BuiltinFamilyArtifact::Railroad(artifact) => {
             let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
             let id = execution.diagram_id_or("railroad");
-            let prepared = artifact
-                .prepared_render()
-                .ok_or_else(|| Error::InvalidModel {
-                    message: "railroad render definitions were not prepared".to_owned(),
-                })?;
+            let prepared =
+                artifact
+                    .prepared_render()
+                    .ok_or_else(|| crate::Error::InvalidModel {
+                        message: "railroad render definitions were not prepared".to_owned(),
+                    })?;
             merman_render_structured::railroad::with_railroad_compact_scene(
                 prepared,
                 &execution.root_viewport(execution.family_id(), id),
@@ -379,6 +399,34 @@ pub(crate) fn with_native_compact_family_scene<T>(
                 |scene| visit(scene, Default::default(), id),
             )
         }
+        #[cfg(feature = "diagram-journey")]
+        crate::family::BuiltinFamilyArtifact::Journey(artifact) => {
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let id = execution.diagram_id_or("merman");
+            merman_render_structured::journey::with_journey_compact_scene(
+                artifact.pair().layout(),
+                artifact.pair().semantic(),
+                artifact.style(),
+                &metadata.effective_config,
+                metadata.title.as_deref(),
+                execution.text_measurer(),
+                &execution.root_viewport(execution.family_id(), id),
+                canvas,
+                execution.work_meter(),
+                |scene| visit(scene, Default::default(), id),
+            )
+        }
+        #[cfg(feature = "diagram-c4")]
+        crate::family::BuiltinFamilyArtifact::C4(artifact) => {
+            let _canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            crate::svg::parity::c4::with_native_compact_c4_scene(
+                artifact,
+                &metadata.effective_config,
+                metadata.title.as_deref(),
+                &execution,
+                visit,
+            )
+        }
         _ => Err(crate::family::compact_family_unavailable()),
     };
     execution.finish_diagram_id_projection()?;
@@ -399,7 +447,9 @@ pub(crate) fn with_native_compact_family_scene<T>(
         feature = "diagram-treemap",
         feature = "diagram-gantt",
         feature = "diagram-timeline",
-        feature = "diagram-git-graph"
+        feature = "diagram-git-graph",
+        feature = "diagram-journey",
+        feature = "diagram-c4"
     )
 ))]
 fn compact_structured_canvas(
@@ -436,7 +486,7 @@ fn compact_structured_canvas(
             return Err(if session.allows_trusted_theme_css() {
                 unsupported("authored theme CSS")
             } else {
-                Error::UntrustedThemeCss
+                crate::Error::UntrustedThemeCss
             });
         }
     }
@@ -491,8 +541,8 @@ use merman_render_core::{
 };
 
 #[cfg(any(feature = "lean-draw-list", feature = "lean-compact-svg"))]
-fn unsupported_compact(reason: &'static str) -> Error {
-    Error::UnsupportedSvgOutputProfile {
+fn unsupported_compact(reason: &'static str) -> crate::Error {
+    crate::Error::UnsupportedSvgOutputProfile {
         profile: SvgOutputProfile::NativeCompact,
         reason,
     }
@@ -513,7 +563,7 @@ pub fn with_lean_family_scene<T>(
     if session.portability_requirement()
         == crate::theme::ThemePortabilityRequirement::RequirePortable
     {
-        return Err(Error::PortabilityUnavailableForTarget {
+        return Err(crate::Error::PortabilityUnavailableForTarget {
             target: "lean-scene",
         });
     }
@@ -540,7 +590,7 @@ pub fn with_lean_family_scene<T>(
     let meter = session.work_meter();
     let projection = SvgDiagramIdProjection::new(meter.as_ref());
     let diagram_id = SvgId::new(options.diagram_id.as_deref().unwrap_or("merman"))
-        .ok_or_else(|| Error::InvalidModel {
+        .ok_or_else(|| crate::Error::InvalidModel {
             message: "invalid normalized diagram ID".into(),
         })?
         .with_projection(&projection);
@@ -553,7 +603,7 @@ pub fn with_lean_family_scene<T>(
         {
             Some(layout.container_width)
         }
-        LayoutAdaptation::FitWidth => return Err(Error::InvalidAdaptationWidth),
+        LayoutAdaptation::FitWidth => return Err(crate::Error::InvalidAdaptationWidth),
     };
     let result = match parsed.model() {
         #[cfg(all(feature = "lean-flowchart", feature = "layout-shoal-flat"))]
@@ -566,7 +616,7 @@ pub fn with_lean_family_scene<T>(
                 return Err(unsupported_compact("flowchart-requires-shoal"));
             }
             if !session.supports_capability(crate::RenderCapability::LayoutShoal) {
-                return Err(Error::MissingCapability {
+                return Err(crate::Error::MissingCapability {
                     capability: crate::RenderCapability::LayoutShoal,
                     diagram_type: metadata.diagram_type.clone(),
                 });
@@ -579,7 +629,7 @@ pub fn with_lean_family_scene<T>(
             let context = parsed
                 .render_context()
                 .flowchart_render_context()
-                .ok_or_else(|| Error::InvalidModel {
+                .ok_or_else(|| crate::Error::InvalidModel {
                     message: "missing flowchart render context".into(),
                 })?;
             merman_render_flow::lean::with_compact_scene(
@@ -596,14 +646,14 @@ pub fn with_lean_family_scene<T>(
             )
         }
         #[cfg(all(feature = "lean-flowchart", not(feature = "layout-shoal-flat")))]
-        RenderSemanticModel::Flowchart(_) => Err(Error::MissingCapability {
+        RenderSemanticModel::Flowchart(_) => Err(crate::Error::MissingCapability {
             capability: crate::RenderCapability::LayoutShoal,
             diagram_type: metadata.diagram_type.clone(),
         }),
         #[cfg(feature = "lean-sequence")]
         RenderSemanticModel::Sequence(model) => {
             if fit_width.is_some() && !layout.adaptation_if_supported {
-                return Err(Error::UnsupportedLayoutAdaptation {
+                return Err(crate::Error::UnsupportedLayoutAdaptation {
                     adaptation: "fit-width",
                     diagram_type: metadata.diagram_type.clone(),
                 });

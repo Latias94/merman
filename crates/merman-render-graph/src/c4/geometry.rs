@@ -8,6 +8,9 @@ pub(crate) struct C4TextRowLayout {
     /// Keeping the source words (rather than only a joined string) preserves the same
     /// whitespace/token boundaries for layout and SVG emission.
     pub(crate) words: Vec<String>,
+    /// Layout-measured `(left, right)` horizontal extents from `measure_svg_text_bbox_x`.
+    #[cfg_attr(not(feature = "native-compact"), allow(dead_code))]
+    pub(crate) reserved_x: Option<(f64, f64)>,
 }
 
 #[derive(Debug, Clone)]

@@ -431,7 +431,7 @@ pub(super) fn prepare(
                         [frame.left + 8.0, frame.separator_y],
                         [frame.left + frame.width - 8.0, frame.separator_y],
                     )?,
-                    width: Some(1.0),
+                    width: Some(if input.agentflow { 0.75 } else { 1.0 }),
                     dash: Some([3.0, 3.0]),
                     opacity: None,
                 },

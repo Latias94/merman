@@ -146,7 +146,17 @@ impl<'ctx> FlowchartClusterSvg<'ctx> {
         if pass == FlowchartClusterPass::Background {
             return self.write_background(out, shape, solid_backing);
         }
-        let styles = &shape.terminal.compiled;
+        let paint = self.title_paint(shape.terminal, canvas, shape.work_meter)?;
+        self.write_foreground(out, pass, shape, title, paint, solid_backing)
+    }
+
+    pub(crate) fn title_paint(
+        &self,
+        terminal: &FlowchartPreparedCluster,
+        canvas: Option<Color>,
+        work: &OperationWorkMeter,
+    ) -> Result<(Option<Color>, Option<&'static str>)> {
+        let styles = &terminal.compiled;
         let palette_fill = self.canonical_axis
             && self.is_agentflow()
             && self.native.is_none()
@@ -162,7 +172,7 @@ impl<'ctx> FlowchartClusterSvg<'ctx> {
         .then(|| literal_fill(&self.compatibility.title_color))
         .flatten();
         let surface = if self.struck || default_ink.is_some() {
-            self.title_surface(canvas, shape.work_meter)?
+            self.title_surface(canvas, work)?
         } else {
             None
         };
@@ -170,7 +180,7 @@ impl<'ctx> FlowchartClusterSvg<'ctx> {
         let ink = surface
             .zip(default_ink)
             .and_then(|(surface, ink)| adaptive_text_ink(surface, ink));
-        self.write_foreground(out, pass, shape, title, (halo, ink), solid_backing)
+        Ok((halo, ink))
     }
 
     fn is_agentflow(&self) -> bool {

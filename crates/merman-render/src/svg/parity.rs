@@ -17,7 +17,7 @@ mod architecture;
 #[cfg(feature = "diagram-block")]
 mod block;
 #[cfg(feature = "diagram-c4")]
-mod c4;
+pub(crate) mod c4;
 #[cfg(feature = "diagram-class")]
 pub(crate) mod class;
 #[cfg(all(feature = "diagram-class", feature = "layout-shoal-flat"))]
@@ -550,6 +550,7 @@ fn apply_root_canvas(
     diagram_id: Option<SvgId<'_>>,
     work_meter: &crate::resources::OperationWorkMeter,
 ) -> Result<root_svg::RootedSvg> {
+    let canvas_height = rooted_svg.canvas_height();
     rooted_svg.prepend_body(work_meter, |mut out, root_id, view_box| {
         let scope = match diagram_id {
             Some(id) => id,
@@ -557,8 +558,10 @@ fn apply_root_canvas(
                 message: "SVG canvas requires a normalized diagram ID".to_owned(),
             })?,
         };
-        let viewport =
-            view_box.map(|bounds| [bounds.min_x, bounds.min_y, bounds.width, bounds.height]);
+        let viewport = view_box.map(|bounds| {
+            let height = canvas_height.map_or(bounds.height, |height| bounds.height.max(height));
+            [bounds.min_x, bounds.min_y, bounds.width, height]
+        });
         let _ = crate::theme::canvas_svg::write_canvas(
             &mut out, scope, viewport, paint, textures, guide,
         );
@@ -1014,6 +1017,7 @@ fn render_builtin_family_artifact_raw(
                 "c4": {
                     "diagramMarginX": margin("diagramMarginX"),
                     "diagramMarginY": margin("diagramMarginY"),
+                    "c4ShapePadding": margin("c4ShapePadding"),
                 },
                 "themeVariables": {
                     "background": effective_config.get_str("themeVariables.background"),

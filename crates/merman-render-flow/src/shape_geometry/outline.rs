@@ -1,7 +1,7 @@
 #[cfg(all(
     feature = "layout-shoal-flat",
     feature = "native-compact",
-    feature = "diagram-flowchart"
+    any(feature = "diagram-agentflow", feature = "diagram-flowchart")
 ))]
 use kurbo::ParamCurveNearest;
 use kurbo::{Arc, CubicBez, Line, ParamCurve, Point, QuadBez, Rect, Shape, SvgArc, Vec2};
@@ -46,7 +46,7 @@ impl super::FlowchartShapeGeometry {
 impl Boundary {
     #[cfg(all(
         feature = "native-compact",
-        feature = "diagram-flowchart",
+        any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
         any(
             feature = "layout-dagre",
             feature = "layout-elk",
@@ -108,7 +108,7 @@ impl Boundary {
     #[cfg(all(
         feature = "layout-shoal-flat",
         feature = "native-compact",
-        feature = "diagram-flowchart"
+        any(feature = "diagram-agentflow", feature = "diagram-flowchart")
     ))]
     pub(crate) fn touches(&self, contact: Point, tolerance: f64) -> bool {
         match self {
@@ -169,7 +169,7 @@ const RECT_COMMANDS: usize = 10;
     all(feature = "lean-flowchart", feature = "layout-shoal-flat"),
     all(
         feature = "native-compact",
-        feature = "diagram-flowchart",
+        any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
         any(
             feature = "layout-dagre",
             feature = "layout-elk",
@@ -227,7 +227,7 @@ impl Segment {
     #[cfg(all(
         feature = "layout-shoal-flat",
         feature = "native-compact",
-        feature = "diagram-flowchart"
+        any(feature = "diagram-agentflow", feature = "diagram-flowchart")
     ))]
     fn touches(&self, point: Point, tolerance: f64) -> bool {
         if !self.bounds().inflate(tolerance, tolerance).contains(point) {

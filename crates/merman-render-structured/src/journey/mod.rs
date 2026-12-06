@@ -12,6 +12,8 @@ use merman_render_core::{
 };
 use merman_theme_contract::v2::FamilyTheme;
 
+#[cfg(feature = "native-compact")]
+mod compact;
 mod config;
 mod css_binding;
 mod model;
@@ -23,6 +25,8 @@ use config::JourneyTextPlacement;
 use css_binding::JourneyCssBinding;
 use native_theme::JourneyNativeStyle;
 
+#[cfg(feature = "native-compact")]
+pub use compact::with_journey_compact_scene;
 pub use model::{
     JourneyActorLegendItemLayout, JourneyActorLegendLineLayout, JourneyDiagramLayout,
     JourneyLineLayout, JourneyMouthKind, JourneySectionLayout, JourneyTaskActorCircleLayout,

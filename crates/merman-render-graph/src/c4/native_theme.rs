@@ -20,6 +20,10 @@ pub struct C4NativeStyle {
     pub(crate) title_weight: u16,
     pub(crate) text_ink: String,
     pub(crate) node_palette: Option<DataPalette>,
+    #[cfg(feature = "native-compact")]
+    pub(super) flat_elevation: bool,
+    #[cfg(feature = "native-compact")]
+    pub(super) gradient_canvas: bool,
     #[cfg(feature = "layout-shoal")]
     pub(crate) container_background: Color,
     #[cfg(feature = "layout-shoal")]
@@ -45,6 +49,13 @@ impl C4NativeStyle {
             title_weight: theme.typography.title_weight,
             text_ink: theme.roles.text_primary.to_string(),
             node_palette: theme.node_ordinal_palette.then(|| theme.data.clone()),
+            #[cfg(feature = "native-compact")]
+            flat_elevation: theme.elevation == merman_theme_contract::v2::Elevation::Flat,
+            #[cfg(feature = "native-compact")]
+            gradient_canvas: matches!(
+                theme.roles.canvas,
+                merman_theme_contract::v2::Paint::LinearGradient(_)
+            ),
             #[cfg(feature = "layout-shoal")]
             container_background: theme.roles.surface_container,
             #[cfg(feature = "layout-shoal")]

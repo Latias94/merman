@@ -185,7 +185,7 @@ fn placed_records<T>(
     Ok(records)
 }
 
-fn has_sprite(v: &Option<Value>) -> bool {
+pub(super) fn has_sprite(v: &Option<Value>) -> bool {
     v.as_ref().is_some_and(|v| match v {
         Value::Null => false,
         Value::Bool(b) => *b,

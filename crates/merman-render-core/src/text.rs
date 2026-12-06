@@ -80,9 +80,9 @@ pub use deterministic::{
     try_measure_wrapped_text_with_line_metrics,
 };
 #[cfg(feature = "lean-text-layout")]
-pub use line_break::split_html_br_lines;
-#[cfg(feature = "lean-text-layout")]
 pub(crate) use line_break::split_mermaid_common_br_lines;
+#[cfg(feature = "lean-text-layout")]
+pub use line_break::{iter_html_br_lines, split_html_br_lines, starts_with_html_br_tag};
 #[cfg(feature = "lean-text-layout")]
 pub use svg_metrics::{
     svg_text_vertical_extents_px, svg_title_bbox_vertical_extents_px,

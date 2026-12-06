@@ -75,7 +75,7 @@ impl<'a> ContainerPalette<'a> {
         self.borders.len()
     }
 
-    pub fn background_color(&self, slot: usize) -> Option<&str> {
+    pub fn background_color(&self, slot: usize) -> Option<&'a str> {
         slot.checked_rem(self.backgrounds.len())
             .and_then(|index| self.backgrounds[index].as_str())
     }
@@ -85,7 +85,7 @@ impl<'a> ContainerPalette<'a> {
     }
 
     #[cfg(all(
-        feature = "diagram-flowchart",
+        any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
         feature = "native-compact",
         any(
             feature = "layout-dagre",
@@ -93,8 +93,30 @@ impl<'a> ContainerPalette<'a> {
             feature = "layout-shoal-flat"
         )
     ))]
-    pub(crate) fn border_color(&self, slot: usize) -> Option<&str> {
-        self.borders.get(slot).and_then(Value::as_str)
+    pub(crate) fn border_color(&self, slot: usize) -> Option<&'a str> {
+        slot.checked_rem(self.borders.len())
+            .and_then(|index| self.borders[index].as_str())
+    }
+
+    #[cfg(all(
+        any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
+        feature = "native-compact",
+        any(
+            feature = "layout-dagre",
+            feature = "layout-elk",
+            feature = "layout-shoal-flat"
+        )
+    ))]
+    pub(crate) fn agentflow_node_slot(&self, classes: &[String]) -> Option<usize> {
+        if self.borders.is_empty() {
+            return None;
+        }
+        // Generated rules have equal specificity and follow KINDS order.
+        KINDS.iter().rposition(|kind| {
+            classes
+                .iter()
+                .any(|class| class.strip_prefix("af-kind-") == Some(*kind))
+        })
     }
 
     pub fn slot_for_ordinal(&self, diagram_type: &str, ordinal: usize) -> Option<usize> {

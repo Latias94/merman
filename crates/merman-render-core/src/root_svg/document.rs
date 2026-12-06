@@ -116,6 +116,7 @@ enum RootDocumentState {
     Ready {
         root_open: String,
         view_box: Option<ViewBox>,
+        canvas_height: Option<f64>,
     },
 }
 
@@ -137,6 +138,7 @@ pub struct RootedSvg {
     diagram_id: String,
     root_open_end: usize,
     view_box: Option<ViewBox>,
+    canvas_height: Option<f64>,
 }
 
 impl RootDiagramId<'_> {
@@ -364,6 +366,17 @@ impl RootViewportContext<'_> {
                 });
             }
         }
+        let canvas_height = plan
+            .height
+            .as_deref()
+            .and_then(|value| {
+                value
+                    .strip_suffix("px")
+                    .unwrap_or(value)
+                    .parse::<f64>()
+                    .ok()
+            })
+            .filter(|height| height.is_finite() && *height > 0.0);
         if let Some((width_range, height_range)) = dimension_ranges {
             let width = plan.width.ok_or_else(|| Error::InvalidModel {
                 message: "deferred root viewport did not resolve its width".to_string(),
@@ -397,6 +410,7 @@ impl RootViewportContext<'_> {
             state: RootDocumentState::Ready {
                 root_open,
                 view_box: Some(view_box),
+                canvas_height,
             },
         })
     }
@@ -471,12 +485,24 @@ impl RootViewportContext<'_> {
             },
         );
         out.checkpoint()?;
+        let canvas_height = plan
+            .height
+            .as_deref()
+            .and_then(|value| {
+                value
+                    .strip_suffix("px")
+                    .unwrap_or(value)
+                    .parse::<f64>()
+                    .ok()
+            })
+            .filter(|height| height.is_finite() && *height > 0.0);
         Ok(RootDocument {
             family: self.family,
             diagram_id: self.diagram_id.as_str().to_string(),
             state: RootDocumentState::Ready {
                 root_open: out.as_str().to_string(),
                 view_box: plan.view_box,
+                canvas_height,
             },
         })
     }
@@ -490,6 +516,7 @@ impl RootViewportContext<'_> {
         let RootDocumentState::Ready {
             root_open,
             view_box,
+            canvas_height,
         } = document.state
         else {
             return Err(Error::InvalidModel {
@@ -512,6 +539,7 @@ impl RootViewportContext<'_> {
             diagram_id: self.diagram_id.as_str().to_string(),
             root_open_end: root_open.len(),
             view_box,
+            canvas_height,
         })
     }
 
@@ -536,6 +564,10 @@ impl RootedSvg {
 
     pub const fn view_box(&self) -> Option<ViewBox> {
         self.view_box
+    }
+
+    pub const fn canvas_height(&self) -> Option<f64> {
+        self.canvas_height
     }
 
     /// Inserts a trusted fragment at the start of the existing root body under the same budget.

@@ -800,7 +800,7 @@ fn append_command(
 }
 
 #[cfg(all(
-    feature = "diagram-flowchart",
+    any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
     feature = "layout-shoal-flat",
     feature = "native-compact"
 ))]
@@ -811,7 +811,7 @@ pub(in crate::svg) struct CompactRouteGeometry<'a> {
 }
 
 #[cfg(all(
-    feature = "diagram-flowchart",
+    any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
     feature = "layout-shoal-flat",
     feature = "native-compact"
 ))]

@@ -30,6 +30,8 @@ pub struct C4TypographyThemePlan {
     message_font: C4PreparedFont,
     relationship_text_color: String,
     relationship_line_color: String,
+    #[cfg_attr(not(feature = "native-compact"), allow(dead_code))]
+    theme_font_size_overrides_root: bool,
     native: Option<Box<super::C4NativeStyle>>,
 }
 
@@ -101,6 +103,21 @@ impl C4PreparedFont {
     pub(crate) fn element_font_size_css(&self) -> Option<&str> {
         self.element_font_size.as_ref()?.css.as_deref()
     }
+
+    #[cfg(feature = "native-compact")]
+    pub(super) fn compact_element_size(&self) -> Option<f64> {
+        use merman_render_core::mermaid_style::CssValueAnalysis;
+
+        let size = self.element_font_size.as_ref()?;
+        if size
+            .css
+            .as_deref()
+            .is_some_and(CssValueAnalysis::font_size_depends_on_root)
+        {
+            return None;
+        }
+        size.used_px
+    }
 }
 
 #[derive(Debug)]
@@ -164,6 +181,9 @@ impl C4TypographyThemePlan {
 
         let configured_font_size =
             configured_theme_font_size_css_or_root_number_px(effective_config);
+        let theme_font_size_overrides_root = effective_config
+            .explicit_config_owns_path("themeVariables.fontSize")
+            && configured_font_size.is_some_and(|(_, path)| path == "themeVariables.fontSize");
         let configured_css = effective_config
             .get_str("themeVariables.fontSize")
             .filter(|raw| {
@@ -346,6 +366,7 @@ impl C4TypographyThemePlan {
             message_font: C4PreparedFont::resolve(message_font, root_family, font_size_px, true),
             relationship_text_color: relationship_color("relationship_text_color", false),
             relationship_line_color: relationship_color("relationship_line_color", true),
+            theme_font_size_overrides_root,
             native: native.map(|theme| {
                 Box::new(super::C4NativeStyle::resolve(
                     theme,
@@ -354,6 +375,11 @@ impl C4TypographyThemePlan {
                 ))
             }),
         }
+    }
+
+    #[cfg(feature = "native-compact")]
+    pub(super) fn theme_font_size_overrides_root(&self) -> bool {
+        self.theme_font_size_overrides_root
     }
 
     pub fn native_style(&self) -> Option<&super::C4NativeStyle> {

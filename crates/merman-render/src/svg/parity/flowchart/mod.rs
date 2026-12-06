@@ -26,7 +26,7 @@ pub(crate) use merman_render_flow::svg::flowchart_marker_metrics;
 
 #[cfg(all(
     feature = "native-compact",
-    feature = "diagram-flowchart",
+    any(feature = "diagram-flowchart", feature = "diagram-agentflow"),
     any(
         feature = "layout-dagre",
         feature = "layout-elk",

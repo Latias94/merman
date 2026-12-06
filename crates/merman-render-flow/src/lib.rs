@@ -15,7 +15,15 @@ mod classic_geometry;
 
 #[cfg(any(
     all(feature = "lean-flowchart", feature = "layout-shoal-flat"),
-    all(feature = "diagram-flowchart", feature = "native-compact")
+    all(
+        feature = "native-compact",
+        any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
+        any(
+            feature = "layout-dagre",
+            feature = "layout-elk",
+            feature = "layout-shoal-flat"
+        )
+    )
 ))]
 mod compact_style;
 

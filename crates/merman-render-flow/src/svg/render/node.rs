@@ -10,7 +10,7 @@ use crate::style::node::{
 };
 use merman_render_core::config::DiagramLook;
 use merman_render_core::svg_output::timing::RenderTiming;
-use merman_render_core::theme_svg::edge_label_background::{adaptive_text_ink, literal_fill};
+use merman_render_core::theme_svg::edge_label_background::literal_fill;
 
 mod depth;
 pub(in crate::svg) mod geom;
@@ -245,17 +245,8 @@ pub(in crate::svg) fn render_node_with_paint(
     let collapsed_agentflow =
         canonical_axis && ctx.diagram_type == "agentflow" && shape == "collapsedGroup";
     let over_fill = collapsed_agentflow || label_over_node_fill(canonical_shape);
-    let collapsed_palette_fill = if collapsed_agentflow
-        && ctx.native.is_none()
-        && compiled_styles.fill.is_none()
-        && !prepared.has_structural_fill
-        && !compiled_styles.resets_paint
-        && compiled_styles.known_fill_opacity == Some(1.0)
-        && !ctx.root.has_theme_css()
-    {
-        color_slot
-            .and_then(|slot| ctx.palette.background_color(slot))
-            .and_then(literal_fill)
+    let collapsed_palette_fill = if collapsed_agentflow {
+        super::super::agentflow::collapsed_palette_fill(ctx, prepared, color_slot)
     } else {
         None
     };
@@ -280,14 +271,12 @@ pub(in crate::svg) fn render_node_with_paint(
         None if over_fill => prepared
             .authored_fill_label_ink(default_ink)
             .or_else(|| {
-                let fill = collapsed_palette_fill?;
-                if prepared.has_structural_label_foreground
-                    || compiled_styles.has_source_label_foreground()
-                    || ctx.root.explicit().node_or_root_text_color()
-                {
-                    return None;
-                }
-                adaptive_text_ink(fill, literal_fill(default_ink)?)
+                super::super::agentflow::collapsed_palette_label_ink(
+                    ctx,
+                    prepared,
+                    collapsed_palette_fill?,
+                    default_ink,
+                )
             })
             .map(Cow::Borrowed),
         _ => None,

@@ -24,7 +24,7 @@ mod swimlane;
 
 #[cfg(all(
     feature = "native-compact",
-    feature = "diagram-flowchart",
+    any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
     any(
         feature = "layout-dagre",
         feature = "layout-elk",

@@ -12,7 +12,11 @@ pub mod cynefin;
 
 #[cfg(all(
     feature = "native-compact",
-    any(feature = "diagram-gantt", feature = "diagram-timeline")
+    any(
+        feature = "diagram-gantt",
+        feature = "diagram-journey",
+        feature = "diagram-timeline"
+    )
 ))]
 mod compact;
 
@@ -33,6 +37,9 @@ pub mod ishikawa;
 #[cfg(feature = "diagram-journey")]
 #[doc(hidden)]
 pub mod journey;
+#[cfg(all(feature = "diagram-journey", feature = "native-compact"))]
+#[doc(hidden)]
+pub use journey::with_journey_compact_scene;
 #[cfg(feature = "diagram-kanban")]
 #[doc(hidden)]
 pub mod kanban;

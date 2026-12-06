@@ -31,12 +31,15 @@ use crate::{
         scene as shape_scene,
     },
     shapes::FlowchartShape,
+    style::node::label_over_node_fill,
+    svg::agentflow::{collapsed_palette_fill, collapsed_palette_label_ink, container_color_slot},
     svg_label::{FlowchartSvgLabelRenderPlan, markdown_matches_non_markdown_svg_source},
 };
 
 use super::{
     FlowchartRenderCtx, SVG_DEFAULT_MITER_LIMIT, admit_token, css_width, invalid,
-    layers::NodeItemEnds, reserve, resolved_color, scene_box, text::RetainedRows, unsupported,
+    layers::NodeItemEnds, reserve, resolved_color, resolved_fill, scene_box, text::RetainedRows,
+    unsupported,
 };
 
 #[derive(Default)]
@@ -229,6 +232,7 @@ impl<'a> PreparedNodes<'a> {
             math,
             hard_breaks,
             style,
+            palette_slot,
         } = admit_node(ctx, styles, id, has_interaction)?;
         let geometry_slot = match &self.by_id {
             Some(slots) => *slots
@@ -262,10 +266,25 @@ impl<'a> PreparedNodes<'a> {
         let owner = ctx
             .svg_label_sidecar
             .and_then(|sidecar| sidecar.node_owner(id, false));
-        let text_fill = match (
-            style.text_color(),
-            terminal.selection.native_label_color.as_deref(),
-        ) {
+        let agentflow = ctx.diagram_type == "agentflow";
+        let collapsed = shape == FlowchartShape::CollapsedGroup;
+        let native_label_color = terminal.selection.native_label_color.as_deref();
+        let default_ink = native_label_color.unwrap_or(&ctx.compatibility.node_text_color);
+        let adaptive_ink = if agentflow
+            && ctx.layout.route_contract.is_canonical_axis()
+            && label_over_node_fill(Some(shape))
+        {
+            terminal.authored_fill_label_ink(default_ink).or_else(|| {
+                if !collapsed {
+                    return None;
+                }
+                let fill = collapsed_palette_fill(ctx, terminal, palette_slot)?;
+                collapsed_palette_label_ink(ctx, terminal, fill, default_ink)
+            })
+        } else {
+            None
+        };
+        let text_fill = match (style.text_color(), adaptive_ink.or(native_label_color)) {
             (Some(color), _) => color,
             (None, Some(color)) if geometry.label_bounds.is_some() && !label.is_empty() => {
                 resolved_color(color, meter)?
@@ -323,17 +342,25 @@ impl<'a> PreparedNodes<'a> {
             return Err(unsupported(meter, "flowchart-literal-label"));
         }
         let compatibility = ctx.compatibility;
+        let raw_border = match palette_slot {
+            Some(slot) => ctx
+                .palette
+                .border_color(slot)
+                .ok_or_else(|| unsupported(meter, "agentflow-node-palette"))?,
+            // The node stylesheet takes precedence over the collapsed rect's stroke attribute.
+            None if agentflow && collapsed => terminal
+                .selection
+                .agentflow_border()
+                .unwrap_or(&compatibility.node_border),
+            None => terminal.stroke_color(compatibility),
+        };
         let border = match style.stroke_color() {
             Some(stroke) => stroke,
-            None => cached_color(
-                &mut self.stroke,
-                terminal.stroke_color(compatibility),
-                meter,
-            )?,
+            None => cached_color(&mut self.stroke, raw_border, meter)?,
         };
         let width = if let Some(width) = style.stroke_width() {
             width
-        } else if compatibility.is_native() {
+        } else if compatibility.is_native() && !agentflow {
             f64::from(terminal.selection.stroke_width)
         } else if let Some(width) = self.compatibility_width {
             admit_token(&compatibility.stroke_width, meter)?;
@@ -344,14 +371,16 @@ impl<'a> PreparedNodes<'a> {
             width
         };
         let outline = SceneStroke::new(border, width);
+        let raw_fill = palette_slot
+            .and_then(|slot| ctx.palette.background_color(slot))
+            .unwrap_or_else(|| terminal.fill_color(compatibility));
         let mut surface = ScenePaint {
             fill: match style.fill() {
                 Some(fill) => fill,
-                None => Some(cached_color(
-                    &mut self.fill,
-                    terminal.fill_color(compatibility),
-                    meter,
-                )?),
+                None if agentflow && raw_fill.trim().eq_ignore_ascii_case("none") => {
+                    resolved_fill(raw_fill, meter)?
+                }
+                None => Some(cached_color(&mut self.fill, raw_fill, meter)?),
             },
             stroke: Some(outline),
         };
@@ -397,27 +426,17 @@ impl<'a> PreparedNodes<'a> {
                 });
             }
             FlowchartShape::CollapsedGroup => {
-                let agentflow = ctx.diagram_type == "agentflow";
-                detail.color = resolved_color(
-                    if agentflow {
-                        &compatibility.collapsed_agentflow_stroke
-                    } else {
-                        &compatibility.cluster_border
-                    },
-                    meter,
-                )?;
+                // The separator and indicators have their own `.node` rules in Parity.
+                detail.color = resolved_color(&compatibility.cluster_border, meter)?;
                 accent = detail.color;
-                surface = ScenePaint {
-                    fill: if agentflow {
-                        None
-                    } else {
-                        Some(resolved_color(&compatibility.cluster_bkg, meter)?)
-                    },
-                    stroke: Some(SceneStroke {
-                        width: if agentflow { 0.75 } else { width },
-                        ..detail
-                    }),
-                };
+                if agentflow {
+                    accent.alpha *= 0.6;
+                } else {
+                    surface = ScenePaint {
+                        fill: Some(resolved_color(&compatibility.cluster_bkg, meter)?),
+                        stroke: Some(detail),
+                    };
+                }
             }
             FlowchartShape::Bpmn(kind) => {
                 if let Some((_, width)) = kind.event_rings() {
@@ -709,6 +728,7 @@ struct AdmittedNode<'a> {
     math: bool,
     hard_breaks: bool,
     style: CompactStyle,
+    palette_slot: Option<usize>,
 }
 
 fn admit_node<'a>(
@@ -764,6 +784,21 @@ fn admit_node<'a>(
         return Err(rejected());
     }
     let style = stylesheet.node(shape, classes, styles)?;
+    let wrapped_in_a = !ctx.is_subgraph_collapsed(id)
+        && ctx.nodes_by_id.get(id).is_some_and(|node| {
+            crate::svg::navigation::resolve_node_navigation(node, ctx.security_level_loose)
+                .is_some()
+        });
+    let palette_slot = if ctx.diagram_type == "agentflow" && ctx.palette.color_count() > 0 {
+        meter.charge_emit_work(classes.len())?;
+        container_color_slot(ctx, id).or_else(|| {
+            (!wrapped_in_a)
+                .then(|| ctx.palette.agentflow_node_slot(classes))
+                .flatten()
+        })
+    } else {
+        None
+    };
     admit_token(label, meter)?;
     let mut hard_breaks = false;
     if !math {
@@ -806,6 +841,7 @@ fn admit_node<'a>(
         math,
         hard_breaks,
         style,
+        palette_slot,
     })
 }
 

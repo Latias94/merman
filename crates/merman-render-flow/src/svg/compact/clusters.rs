@@ -19,13 +19,16 @@ use merman_render_core::{
 };
 
 use crate::{
-    cluster_shell::{cluster_container_radius, cluster_title_origin},
-    svg::cluster_geometry::painted_cluster_frame,
+    cluster_shell::{FlowchartClusterShape, cluster_container_radius, cluster_title_origin},
+    svg::{
+        agentflow::container_color_slot, cluster_geometry::painted_cluster_frame,
+        render::cluster::cluster_svg,
+    },
     svg_label::FlowchartSvgLabelRenderPlan,
 };
 
 use super::{
-    FlowchartRenderCtx, admit_token, invalid, reserve, resolved_color, scene_box,
+    FlowchartRenderCtx, admit_token, invalid, reserve, resolved_color, resolved_fill, scene_box,
     text::{MathLabel, RetainedRows},
     unsupported,
 };
@@ -35,6 +38,7 @@ struct Title<'a> {
     math: Option<MathLabel<'a>>,
     origin: Point,
     size: f64,
+    ink: SceneColor,
     text_length: Option<f64>,
     reserved_bounds: SceneBox,
 }
@@ -117,33 +121,39 @@ impl<'a> Clusters<'a> {
         if !bounds.is_finite() || frame.size.width <= 0.0 || frame.size.height <= 0.0 {
             return Err(unsupported(work, "flowchart-cluster-frame"));
         }
-        let (palette_fill, raw_stroke) = match ctx
-            .model
-            .subgraph_color_ordinal(id)
-            .and_then(|ordinal| ctx.palette.slot_for_ordinal(ctx.diagram_type, ordinal))
-        {
-            Some(slot) => (
-                ctx.palette.background_color(slot).unwrap_or(&terminal.fill),
-                ctx.palette
-                    .border_color(slot)
-                    .ok_or_else(|| unsupported(work, "flowchart-cluster-palette"))?,
-            ),
-            None => (&terminal.fill[..], &terminal.stroke[..]),
+        let agentflow = ctx.diagram_type == "agentflow";
+        let color_slot = container_color_slot(ctx, id);
+        let raw_stroke = match color_slot {
+            Some(slot) => ctx
+                .palette
+                .border_color(slot)
+                .ok_or_else(|| unsupported(work, "flowchart-cluster-palette"))?,
+            // The classic Agentflow shell's presentation stroke is overridden by `.cluster rect`.
+            None if agentflow && ctx.native.is_none() => &ctx.compatibility.cluster_border,
+            None => &terminal.stroke,
         };
-        let raw_fill = if ctx
+        let raw_fill = if agentflow {
+            FlowchartClusterShape::agentflow_fill(&terminal.fill, &ctx.palette, color_slot)
+        } else if ctx
             .palette
             .inlines_flowchart_cluster_fill(ctx.layout.route_contract.is_canonical_axis())
         {
             &terminal.fill
         } else {
-            palette_fill
+            color_slot
+                .and_then(|slot| ctx.palette.background_color(slot))
+                .unwrap_or(&terminal.fill)
         };
-        let fill = resolved_color(raw_fill, work)?;
+        let fill = resolved_fill(raw_fill, work)?;
         let stroke = resolved_color(raw_stroke, work)?;
-        let width = ctx.native.map_or(1.0, |native| native.form.stroke_width);
+        let width = ctx
+            .native
+            .map_or(if agentflow { 0.75 } else { 1.0 }, |native| {
+                native.form.stroke_width
+            });
         let radius = cluster_container_radius(
             ctx.native.map(|native| native.form.container_radius),
-            false,
+            agentflow,
             frame.size,
         );
         include(&mut self.geometry, bounds);
@@ -154,7 +164,7 @@ impl<'a> Clusters<'a> {
             bounds: scene_box(bounds),
             radius,
             paint: ScenePaint {
-                fill: Some(fill),
+                fill,
                 stroke: Some(SceneStroke::new(stroke, width)),
             },
         }));
@@ -222,9 +232,24 @@ impl<'a> Clusters<'a> {
             self.title_cutouts.push(window + translation);
         }
         let reserved_bounds = scene_box(Rect::from_origin_size(origin, title));
-        if self.title_ink.is_none() {
-            self.title_ink = Some(resolved_color(&ctx.compatibility.title_color, work)?);
-        }
+        let adapted = if agentflow {
+            let svg = cluster_svg(ctx, id, classes, frame)?;
+            if svg.struck {
+                return Err(unsupported(work, "agentflow-cluster-title-halo"));
+            }
+            svg.title_paint(terminal, ctx.canvas, work)?.1
+        } else {
+            None
+        };
+        let ink = match (adapted, self.title_ink) {
+            (Some(ink), _) => resolved_color(ink, work)?,
+            (None, Some(ink)) => ink,
+            (None, None) => {
+                let ink = resolved_color(&ctx.compatibility.title_color, work)?;
+                self.title_ink = Some(ink);
+                ink
+            }
+        };
         if math {
             let math = MathLabel::prepare(
                 ctx,
@@ -235,7 +260,7 @@ impl<'a> Clusters<'a> {
                 SceneTextStyle {
                     size,
                     weight: Some(400),
-                    fill: self.title_ink.unwrap_or(self.font.fill),
+                    fill: ink,
                     ..self.font
                 },
                 (self.policy, work),
@@ -252,6 +277,7 @@ impl<'a> Clusters<'a> {
                 math: Some(math),
                 origin,
                 size,
+                ink,
                 text_length: None,
                 reserved_bounds,
             });
@@ -286,6 +312,7 @@ impl<'a> Clusters<'a> {
             math: None,
             origin,
             size,
+            ink,
             text_length,
             reserved_bounds,
         });
@@ -344,9 +371,6 @@ impl<'a> Clusters<'a> {
         font: SceneTextStyle<'scene>,
         work: &OperationWorkMeter,
     ) -> Result<Vec<SceneItem<'scene>>> {
-        let Some(ink) = self.title_ink else {
-            return Ok(Vec::new());
-        };
         work.charge_emit_work(self.title_items)?;
         let mut items = Vec::new();
         reserve(&mut items, self.title_items)?;
@@ -366,7 +390,7 @@ impl<'a> Clusters<'a> {
                 baseline: SceneTextBaseline::Alphabetic,
                 style: SceneTextStyle {
                     size: title.size,
-                    fill: ink,
+                    fill: title.ink,
                     weight: Some(400),
                     ..font
                 },

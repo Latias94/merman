@@ -158,6 +158,40 @@ pub(in crate::svg) fn cluster_base_fill<'a>(
     &terminal.fill
 }
 
+pub(in crate::svg) fn cluster_svg<'a>(
+    ctx: &'a FlowchartRenderCtx<'_>,
+    id: &'a str,
+    classes: &'a [String],
+    frame: crate::cluster_shell::PaintedClusterFrame,
+) -> Result<FlowchartClusterSvg<'a>> {
+    let document_id = ctx
+        .document_ids()
+        .cluster(id)
+        .ok_or_else(|| Error::InvalidModel {
+            message: format!("missing prepared Flowchart DOM id for cluster `{id}`"),
+        })?;
+    Ok(FlowchartClusterSvg {
+        semantic_id: id,
+        document_id,
+        classes,
+        model: ctx.model,
+        diagram_type: ctx.diagram_type,
+        root: &ctx.root,
+        compatibility: ctx.compatibility,
+        native: ctx.native,
+        palette: &ctx.palette,
+        canonical_axis: ctx.layout.route_contract.is_canonical_axis(),
+        struck: ctx
+            .layout
+            .route_contract
+            .struck_group_titles()
+            .is_some_and(|titles| titles.contains(id)),
+        frame,
+        prepared_nodes: ctx.prepared_nodes,
+        parent: &ctx.parent,
+    })
+}
+
 #[cfg(feature = "test-support")]
 pub fn render_flowchart_cluster(
     out: &mut impl crate::svg::SvgOutput,
@@ -222,14 +256,7 @@ pub(in crate::svg) fn render_flowchart_cluster_pass(
     let translation = kurbo::Vec2::new(ctx.tx, ctx.ty);
     let group_origin = kurbo::Point::new(origin_x, origin_y);
     let frame = painted_cluster_frame(ctx, cluster).in_root(translation, group_origin);
-    let Some(cluster_dom_id) = ctx.document_ids().cluster(cluster.id.as_str()) else {
-        return Err(merman_render_core::Error::InvalidModel {
-            message: format!(
-                "missing prepared Flowchart DOM id for cluster `{}`",
-                cluster.id
-            ),
-        });
-    };
+    let svg = cluster_svg(ctx, &cluster.id, classes, frame)?;
     ctx.checkpoint_emit()?;
 
     let label_type = sg.label_type.as_deref().unwrap_or("text");
@@ -256,27 +283,6 @@ pub(in crate::svg) fn render_flowchart_cluster_pass(
             )
         })
     });
-    let struck = ctx
-        .layout
-        .route_contract
-        .struck_group_titles()
-        .is_some_and(|titles| titles.contains(cluster.id.as_str()));
-    let svg = FlowchartClusterSvg {
-        semantic_id: &cluster.id,
-        document_id: cluster_dom_id,
-        classes,
-        model: ctx.model,
-        diagram_type: ctx.diagram_type,
-        root: &ctx.root,
-        compatibility: ctx.compatibility,
-        native: ctx.native,
-        palette: &ctx.palette,
-        canonical_axis: ctx.layout.route_contract.is_canonical_axis(),
-        struck,
-        frame,
-        prepared_nodes: ctx.prepared_nodes,
-        parent: &ctx.parent,
-    };
     let randomness = ctx.rough_shape_randomness(
         "flow.cluster",
         &cluster.id,

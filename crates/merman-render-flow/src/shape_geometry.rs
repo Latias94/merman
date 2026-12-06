@@ -38,7 +38,7 @@ pub(crate) mod details;
     feature = "canonical-edge-paint",
     all(
         feature = "native-compact",
-        feature = "diagram-flowchart",
+        any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
         any(
             feature = "layout-dagre",
             feature = "layout-elk",
@@ -51,7 +51,7 @@ mod outline;
     all(feature = "lean-flowchart", feature = "layout-shoal-flat"),
     all(
         feature = "native-compact",
-        feature = "diagram-flowchart",
+        any(feature = "diagram-agentflow", feature = "diagram-flowchart"),
         any(
             feature = "layout-dagre",
             feature = "layout-elk",
