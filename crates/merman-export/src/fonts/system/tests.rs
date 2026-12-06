@@ -622,6 +622,44 @@ fn discovery_and_snapshot_limits_are_independent() {
 }
 
 #[test]
+fn bounded_system_scan_skips_oversized_single_source_before_reading() {
+    let root = Root::new();
+    let small = root.copy("Cousine-Regular.ttf");
+    let small_bytes = usize::try_from(fs::metadata(&small).unwrap().len()).unwrap();
+    let oversized = root.0.join("AA-Oversized.ttf");
+    fs::write(&oversized, vec![0_u8; small_bytes + 8192]).unwrap();
+
+    let control = OperationControl::new();
+    let limits = NativeFontLimits {
+        max_single_source_bytes: small_bytes,
+        max_system_scan_bytes: small_bytes,
+        ..Default::default()
+    };
+    let fonts = context(&root, limits, &control)
+        .expect("oversized system file should be skipped before reserving scan bytes");
+    assert_eq!(fonts.face_count(), 1);
+    assert!(probe(&fonts, "AV").unwrap().is_some());
+    fonts.check().unwrap();
+
+    let all_skipped = NativeFontLimits {
+        max_single_source_bytes: small_bytes - 1,
+        ..Default::default()
+    };
+    assert!(matches!(
+        context(&root, all_skipped.clone(), &control),
+        Err(NativeFontError::EmptyFontSet)
+    ));
+
+    // Explicit inputs are bounded by `max_bytes`, not `max_single_source_bytes`.
+    let explicit = NativeFontOptions::default()
+        .with_font_file(&small)
+        .with_limits(all_skipped)
+        .load(&control)
+        .expect("explicit font file should ignore system-scan single-source cap");
+    assert_eq!(explicit.face_count(), 1);
+}
+
+#[test]
 fn cancellation_and_fatal_state_are_operation_local() {
     let root = Root::new();
     root.copy("Cousine-Regular.ttf");

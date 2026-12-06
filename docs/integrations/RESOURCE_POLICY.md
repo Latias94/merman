@@ -154,7 +154,8 @@ when updating an integration that relied on the old SVG-limit error.
 selected system font data combined in one native context. To override this budget
 independently of `RenderResourcePolicy`, pass the limits to `NativeFontOptions::with_limits`
 before loading the context. Bounded system discovery charges temporary reads to
-`max_system_scan_bytes`.
+`max_system_scan_bytes` and skips single files larger than `max_single_source_bytes`
+(default: 256 MiB) before reserving or reading scan bytes.
 
 ## Native font measurement budget
 
