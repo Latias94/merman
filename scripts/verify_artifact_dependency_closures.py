@@ -515,12 +515,14 @@ SEMANTIC_CLAIMS = (
     ClosureClaim(
         claim_id="typst-wasm-excludes-host-and-browser-adapters",
         profile_id="typst-wasm",
-        required_packages=("merman-typst-plugin",),
+        required_packages=("merman-typst-plugin", "merman-bindings-core", "merman", "merman-render"),
         forbidden_packages=(
             "chrono",
             "console_error_panic_hook",
             "getrandom",
             "js-sys",
+            "merman-elk-layered",
+            "merman-layout-elk",
             "pest",
             "roxmltree",
             "serde-wasm-bindgen",
@@ -530,6 +532,12 @@ SEMANTIC_CLAIMS = (
             "wasm-bindgen",
             "wasm-bindgen-futures",
             "web-time",
+        ),
+        forbidden_features=(
+            PackageFeatureExclusion("merman-typst-plugin", ("layout-elk",)),
+            PackageFeatureExclusion("merman-bindings-core", ("layout-elk",)),
+            PackageFeatureExclusion("merman", ("layout-elk",)),
+            PackageFeatureExclusion("merman-render", ("layout-elk",)),
         ),
     ),
 ) + FONTTIDE_CLAIMS + tuple(_sdk_claim(kind, variant)

@@ -7,8 +7,8 @@ The wrapper and Merman-authored code remain under the project license; each comp
 ## Artifact scope
 
 - ID: `typst-publish`
-- Description: The Typst WASM publish profile, including ELK and wasm-minimal-protocol but excluding RaTeX.
-- Components: `cose-base-v1`, `cose-base-v2`, `cytoscape`, `cytoscape-cose-bilkent`, `cytoscape-fcose`, `d3-hierarchy`, `d3-path`, `d3-sankey`, `d3-shape`, `dagre`, `dompurify`, `fmin`, `graphlib`, `layout-base-v1`, `layout-base-v2`, `mermaid`, `non-layered-tidy-tree-layout`, `rough-rs`, `roughjs`, `roxmltree-ego-tree`, `sanitize-url`, `unicode-linebreak`, `venn-js`, `zenuml-core`, `eclipse-elk`, `elkjs`, `wasm-minimal-protocol`
+- Description: The Typst WASM publish profile with Cytoscape, Dagre, Shoal, and wasm-minimal-protocol, excluding ELK and RaTeX.
+- Components: `cose-base-v1`, `cose-base-v2`, `cytoscape`, `cytoscape-cose-bilkent`, `cytoscape-fcose`, `d3-hierarchy`, `d3-path`, `d3-sankey`, `d3-shape`, `dagre`, `dompurify`, `fmin`, `graphlib`, `layout-base-v1`, `layout-base-v2`, `mermaid`, `non-layered-tidy-tree-layout`, `rough-rs`, `roughjs`, `roxmltree-ego-tree`, `sanitize-url`, `unicode-linebreak`, `venn-js`, `zenuml-core`, `wasm-minimal-protocol`
 
 ## Components
 
@@ -299,30 +299,6 @@ Merman's ZenUML grammar, model, renderer, emoji/icon data, and behavior probes f
 - License: `MIT`
 - Local evidence: `crates/merman-core-sequence/src/zenuml`, `crates/merman-render-sequence/assets/zenuml`, `crates/merman-render-sequence/src/zenuml`
 - Legal file: `THIRD_PARTY_LICENSES/zenuml-core/LICENSE`
-
-### Eclipse Layout Kernel
-
-The merman-elk-layered crate contains modified Rust source translations of Eclipse ELK layered, Box, Force, Stress, Mr. Tree, Radial, Rectangle Packing, and SPOrE overlap-removal algorithms, including common and core layout utilities. The historical derivation is v0.9.1 at 62d5909f96fad541bc101ad52dabaece6b7eab7e. Supported behavior ports from the v0.12.0 source comparison are documented in crates/merman-elk-layered/MERMAID_12_3_DELTA.md and checked against the published elkjs@0.12.0 behavior oracle. The Java tag is a source comparison point, not a proven unique Java build input of that npm package; elkjs CI checks out Eclipse ELK master. Merman retains its EPL-2.0 selection and preserves the current source license, including its conditional GPL-3.0-or-later secondary-license option.
-
-- Version: `0.12.0`
-- Source: https://github.com/eclipse-elk/elk.git @ `323312916048544e4e594eab3303cdb0d01e2929`
-- Source path: `plugins`
-- Relationship: `modified`, `translated`
-- License: `(EPL-2.0 OR GPL-3.0-or-later)`
-- Local evidence: `crates/merman-elk-layered`, `crates/merman-layout-elk`
-- Legal file: `THIRD_PARTY_LICENSES/eclipse-elk/LICENSE.md`
-
-### elkjs
-
-Mermaid's ELK adapter behavior is compared against the published elkjs@0.12.1 JavaScript distribution. Its source tag and npm publish gitHead identify the elkjs wrapper; the tag's CI checks out Eclipse ELK master and does not prove a unique Java source commit for the npm build. The separate Eclipse ELK v0.12.0 and v0.12.1 source comparisons and historical v0.9.1 port derivation are recorded in crates/merman-elk-layered/MERMAID_12_3_DELTA.md. Merman selects EPL-2.0 from the declared EPL-2.0 OR GPL-3.0-or-later options and preserves the exact license with its conditional secondary-license notice.
-
-- Version: `0.12.1`
-- Source: https://github.com/kieler/elkjs.git @ `624ae90aa37110033a8af59c5ccbb292708b4317`
-- Source path: `.`
-- Relationship: `behavior-reference`
-- License: `(EPL-2.0 OR GPL-3.0-or-later)`
-- Local evidence: `crates/merman-layout-elk`, `playground`
-- Legal file: `THIRD_PARTY_LICENSES/elkjs/LICENSE.md`
 
 ### wasm-minimal-protocol
 

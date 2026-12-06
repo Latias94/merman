@@ -294,7 +294,7 @@
 #let capabilities = merman-capabilities()
 #assert.eq(
   capabilities.package_version,
-  sys.inputs.at("merman-version", default: "0.11.0"),
+  sys.inputs.at("merman-version", default: "0.12.1"),
   message: "Typst package must bundle the expected Merman runtime",
 )
 #assert.eq(capabilities.schema_version, 1)
@@ -304,13 +304,19 @@
   message: "capabilities should stay exported",
 )
 #assert(
-  ("layout-cytoscape", "layout-dagre", "layout-elk").all(
+  ("layout-cytoscape", "layout-dagre", "layout-shoal").all(
     id => id in capabilities.capabilities.capability_ids,
   ),
-  message: "the packaged runtime should expose Cytoscape, Dagre, and ELK",
+  message: "the packaged runtime should expose Cytoscape, Dagre, and Shoal",
+)
+#assert(
+  not ("layout-elk" in capabilities.capabilities.capability_ids),
+  message: "the packaged runtime should exclude ELK to stay within Typst size budgets",
 )
 #let dagre-result = mermaid-result(source, site-config: (layout: "dagre"))
 #assert(dagre-result.ok, message: "the packaged runtime should render an explicit Dagre request")
+#let shoal-result = mermaid-result(source, site-config: (layout: "shoal"))
+#assert(shoal-result.ok, message: "the packaged runtime should render an explicit Shoal request")
 #assert.eq(
   capabilities.capabilities.operation_ids,
   (

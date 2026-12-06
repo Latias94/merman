@@ -115,9 +115,9 @@ Components: `monaqa-tree-sitter-mermaid`, `pappasam-tree-sitter-mermaid`, `singu
 
 ### `typst-publish`
 
-The Typst WASM publish profile, including ELK and wasm-minimal-protocol but excluding RaTeX.
+The Typst WASM publish profile with Cytoscape, Dagre, Shoal, and wasm-minimal-protocol, excluding ELK and RaTeX.
 
-Components: `cose-base-v1`, `cose-base-v2`, `cytoscape`, `cytoscape-cose-bilkent`, `cytoscape-fcose`, `d3-hierarchy`, `d3-path`, `d3-sankey`, `d3-shape`, `dagre`, `dompurify`, `eclipse-elk`, `elkjs`, `fmin`, `graphlib`, `layout-base-v1`, `layout-base-v2`, `mermaid`, `non-layered-tidy-tree-layout`, `rough-rs`, `roughjs`, `roxmltree-ego-tree`, `sanitize-url`, `unicode-linebreak`, `venn-js`, `wasm-minimal-protocol`, `zenuml-core`.
+Components: `cose-base-v1`, `cose-base-v2`, `cytoscape`, `cytoscape-cose-bilkent`, `cytoscape-fcose`, `d3-hierarchy`, `d3-path`, `d3-sankey`, `d3-shape`, `dagre`, `dompurify`, `fmin`, `graphlib`, `layout-base-v1`, `layout-base-v2`, `mermaid`, `non-layered-tidy-tree-layout`, `rough-rs`, `roughjs`, `roxmltree-ego-tree`, `sanitize-url`, `unicode-linebreak`, `venn-js`, `wasm-minimal-protocol`, `zenuml-core`.
 
 ### `web-analysis`
 
@@ -356,7 +356,7 @@ The merman-elk-layered crate contains modified Rust source translations of Eclip
 - Relationship: `modified`, `translated`
 - License expression: `(EPL-2.0 OR GPL-3.0-or-later)`
 - Selected license path: `EPL-2.0`
-- Artifact scopes: `cli-default`, `cli-release`, `elk-render`, `sdk-full`, `sdk-native-full`, `source-archive`, `typst-publish`, `web-full`, `web-render`
+- Artifact scopes: `cli-default`, `cli-release`, `elk-render`, `sdk-full`, `sdk-native-full`, `source-archive`, `web-full`, `web-render`
 - Local evidence: `crates/merman-elk-layered`, `crates/merman-layout-elk`
 - Legal files:
   - [`THIRD_PARTY_LICENSES/eclipse-elk/LICENSE.md`](THIRD_PARTY_LICENSES/eclipse-elk/LICENSE.md) (license, SHA-256 `22080908c4e8696d8ea137db9c51b0dd67c19a4440b3be689b9d06d397aa88fd`)
@@ -373,7 +373,7 @@ Mermaid's ELK adapter behavior is compared against the published elkjs@0.12.1 Ja
 - Relationship: `behavior-reference`
 - License expression: `(EPL-2.0 OR GPL-3.0-or-later)`
 - Selected license path: `EPL-2.0`
-- Artifact scopes: `cli-default`, `cli-release`, `elk-render`, `playground-reference`, `sdk-full`, `sdk-native-full`, `source-archive`, `typst-publish`, `web-full`, `web-render`
+- Artifact scopes: `cli-default`, `cli-release`, `elk-render`, `playground-reference`, `sdk-full`, `sdk-native-full`, `source-archive`, `web-full`, `web-render`
 - Local evidence: `crates/merman-layout-elk`, `playground`
 - Legal files:
   - [`THIRD_PARTY_LICENSES/elkjs/LICENSE.md`](THIRD_PARTY_LICENSES/elkjs/LICENSE.md) (license, SHA-256 `637e81f4a1b6b4079535c499fca05e238cf7605c1ff5b76d60d7da7ce96700c9`)

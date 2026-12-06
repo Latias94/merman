@@ -1328,7 +1328,7 @@ jobs:
         run: |
           cargo nextest run --locked -p merman-typst-plugin --no-default-features
           cargo nextest run --locked -p merman-typst-plugin --no-default-features \
-            --features all-diagrams,analysis,layout-cytoscape,layout-dagre,layout-elk,layout-shoal,svg
+            --features all-diagrams,analysis,layout-cytoscape,layout-dagre,layout-shoal,svg
 
       - name: Prefetch locked dependencies for offline metadata
         # Metadata loads cross-platform packages even with --filter-platform.

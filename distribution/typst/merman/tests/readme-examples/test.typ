@@ -20,6 +20,7 @@
 )
 
 #let layout-source = "flowchart LR\n  Source --> Layout\n  Layout --> SVG"
+#let shoal = mermaid-profile(site-config: (layout: "shoal"))
 #let dagre = mermaid-profile(site-config: (layout: "dagre"))
 #let default-svg = mermaid-svg(layout-source, id: "layout-check", pipeline: "readable")
 #let direct-dagre-svg = mermaid-svg(
@@ -28,15 +29,23 @@
   pipeline: "readable",
   site-config: (layout: "dagre"),
 )
-#let profile-dagre-svg = mermaid-svg(
+#let direct-shoal-svg = mermaid-svg(
   layout-source,
   id: "layout-check",
   pipeline: "readable",
-  profile: dagre,
+  site-config: (layout: "shoal"),
 )
-#assert(default-svg != direct-dagre-svg, message: "Dagre must change the default flowchart layout")
-#assert.eq(profile-dagre-svg, direct-dagre-svg, message: "profile must select Dagre just like site-config")
+#let profile-shoal-svg = mermaid-svg(
+  layout-source,
+  id: "layout-check",
+  pipeline: "readable",
+  profile: shoal,
+)
+#assert.eq(default-svg, direct-dagre-svg, message: "default flowchart layout must use Dagre when ELK is excluded")
+#assert(default-svg != direct-shoal-svg, message: "Shoal must change the default flowchart layout")
+#assert.eq(profile-shoal-svg, direct-shoal-svg, message: "profile must select Shoal just like site-config")
 
+#mermaid(layout-source, profile: shoal)
 #mermaid(layout-source, profile: dagre)
 
 #let diagram-style = mermaid-profile(

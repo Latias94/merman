@@ -69,7 +69,7 @@ Changing an imported or exported function, its WebAssembly signature, or one of 
 
 | Package profile | Capabilities |
 | --- | --- |
-| `publish` | Render, canonical analysis, and the Cytoscape, Dagre, ELK, and Shoal layout backends |
+| `publish` | Render, canonical analysis, and the Cytoscape, Dagre, and Shoal layout backends |
 
 There are no bridge-only or render-only package profiles. Maintainers can build direct Cargo feature leaves for local closure experiments, but those combinations are not named product identities, publication choices, or release evidence. The distributed recipe explicitly selects `all-diagrams`; source builds can select `diagram-*` families separately. Selected families preserve Mermaid configuration, sanitization, and semantic parsing; a missing layout backend produces a typed capability error only when a diagram requires it.
 
