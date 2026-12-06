@@ -9,40 +9,42 @@ the same release. Supported prebuilt installs need no Rust compiler. The
 
 ## Published Versions
 
-The versions below were verified on 2026-12-05 (Asia/Shanghai). Select an exact version for reproducible installs.
+The versions below were verified on 2026-12-06 (Asia/Shanghai). Select an exact version for reproducible installs.
 
 | Channel | Published version | Installation |
 | --- | --- | --- |
-| Rust | `0.12.0` | `cargo add merman@0.12.0` |
-| CLI / standalone LSP | `0.12.0` | [Installers and archives](https://github.com/Latias94/merman/releases/tag/v0.12.0) |
-| Browser / Worker | `0.12.0` | `npm install --save-exact @mermanjs/web@0.12.0` |
-| Native Node / Node-WASM | `0.12.0` | `npm install --save-exact @mermanjs/node@0.12.0` or `npm install --save-exact @mermanjs/node-wasm@0.12.0` |
-| Python | `0.12.0` | `python -m pip install --only-binary=:all: merman==0.12.0` |
-| Flutter / native Dart | `0.12.0` | `flutter pub add 'merman:0.12.0'` |
-| Android | `0.12.0` | [Local Maven ZIP or AAR](#android-installation) |
-| Apple | `0.12.0` | [Complete local SwiftPM / XCFramework](#swift-installation) |
-| Native C / WASI SDK | `0.12.0` | [SDK downloads](https://github.com/Latias94/merman/releases/tag/v0.12.0) and [flavor choices](#native-c-and-wasi-installation) |
+| Rust | `0.12.1` | `cargo add merman@0.12.1` |
+| CLI / standalone LSP | `0.12.1` | [Installers and archives](https://github.com/Latias94/merman/releases/tag/v0.12.1) |
+| Browser / Worker | `0.12.1` | `npm install --save-exact @mermanjs/web@0.12.1` |
+| Native Node / Node-WASM | `0.12.1` | `npm install --save-exact @mermanjs/node@0.12.1` or `npm install --save-exact @mermanjs/node-wasm@0.12.1` |
+| Python | `0.12.1` | `python -m pip install --only-binary=:all: merman==0.12.1` |
+| Flutter / native Dart | `0.12.1` | `flutter pub add 'merman:0.12.1'` |
+| Android | `0.12.1` | [Local Maven ZIP or AAR](#android-installation) |
+| Apple | `0.12.1` | [Complete local SwiftPM / XCFramework](#swift-installation) |
+| Native C / WASI SDK | `0.12.1` | [SDK downloads](https://github.com/Latias94/merman/releases/tag/v0.12.1) and [flavor choices](#native-c-and-wasi-installation) |
 
-The [0.11.0 to 0.12.0 upgrade guide](V0110_TO_V0120_UPGRADE_GUIDE.md) and
-[0.12.0 release notes](README.md#merman-0120) cover Theme v2, Shoal layout, DrawList v1,
-schema/ABI changes, and host font defaults. Use the [0.10.0 upgrade guide](V093_TO_V0100_UPGRADE_GUIDE.md)
+The [0.12.1 release notes](README.md#merman-0121) cover Auto fast mode, `DirectPaint` native export,
+ultra-lean Cargo closures, 9-family `DrawList v1`, progressive `@mermanjs/web/slim`, typed Node
+APIs, and `fonttide 0.1.0`, while keeping all `0.12.0` wire, schema, and ABI contracts intact. Use
+the [0.11.0 to 0.12.0 upgrade guide](V0110_TO_V0120_UPGRADE_GUIDE.md) for Theme v2, Shoal layout,
+schema/ABI changes, and host font defaults, or the [0.10.0 upgrade guide](V093_TO_V0100_UPGRADE_GUIDE.md)
 for earlier migrations from `0.9.x` and the `0.10.0` alphas. Each registry and package manager follows its own release schedule.
 
 ## Recommended Paths
 
 | Your application | Start here | Outputs and boundaries |
 | --- | --- | --- |
-| Browser or browser Worker | [Browser SDK](https://github.com/Latias94/merman/blob/v0.12.0/platforms/web/README.md) | Complete browser SDK or focused SVG, analysis, editor, and ASCII packages |
-| Node, static-site generation or server rendering | [`@mermanjs/node`](https://github.com/Latias94/merman/blob/v0.12.0/platforms/node/README.md) | Automatic native package selection with explicit Node-WASM available separately |
-| Python | [`merman` wheel](https://github.com/Latias94/merman/blob/v0.12.0/platforms/python/merman/README.md) | pip and uv select a matching native wheel |
-| Flutter or native Dart | [`merman` on pub.dev](https://pub.dev/packages/merman/versions/0.12.0) | Downloads and verifies the build target's library, with local assets for offline builds |
+| Browser or browser Worker | [Browser SDK](https://github.com/Latias94/merman/blob/v0.12.1/platforms/web/README.md) | Complete browser SDK (including `@mermanjs/web/slim`) or focused SVG, analysis, editor, and ASCII packages |
+| Node, static-site generation or server rendering | [`@mermanjs/node`](https://github.com/Latias94/merman/blob/v0.12.1/platforms/node/README.md) | Automatic native package selection with explicit Node-WASM available separately |
+| Python | [`merman` wheel](https://github.com/Latias94/merman/blob/v0.12.1/platforms/python/merman/README.md) | pip and uv select a matching native wheel |
+| Flutter or native Dart | [`merman` on pub.dev](https://pub.dev/packages/merman/versions/0.12.1) | Downloads and verifies the build target's library, with local assets for offline builds |
 | Kotlin on Android | [Local Maven repository](#android-installation) | Maven ZIP retains AAR metadata and transitive dependencies |
 | Swift on iOS or macOS | [Complete local SwiftPM package](#swift-installation) | ZIP includes the facade, resources, manifest, and XCFramework |
 | Native application with C/C++ interoperability | `sdk-native-full` for your target | SVG, PNG, JPEG, PDF and ASCII; math and ELK; caller-owned font bytes |
 | Go, Python or another non-JavaScript sandbox host | `sdk-wasi-full` | SVG and PNG; math and ELK; one WASI reactor with a separate ABI |
 | Rust, CLI/LSP, Rustdoc, Typst or editor integration | [Package surfaces](PACKAGE_SURFACES.md) | Source crates and independent task products keep their existing installation routes |
 
-The `0.12.0` Web full/render packages, both Node transports, and the Swift, Android, Python, and
+The `0.12.1` Web full/render packages, both Node transports, and the Swift, Android, Python, and
 Flutter products include SVG math. These native bindings do not include PNG/JPEG/PDF
 encoders or native C/WASI's memory-font service. Native C/WASI SDK flavors have their own output
 and font services. Dedicated analysis/editor/ASCII packages retain their task
@@ -62,19 +64,19 @@ operation IDs, text-measurement providers and constructor services.
 ## Swift Installation
 
 Download the complete
-[`Merman-swiftpm-v0.12.0.zip`](https://github.com/Latias94/merman/releases/download/v0.12.0/Merman-swiftpm-v0.12.0.zip)
+[`Merman-swiftpm-v0.12.1.zip`](https://github.com/Latias94/merman/releases/download/v0.12.1/Merman-swiftpm-v0.12.1.zip)
 and its
-[SHA-256 checksum](https://github.com/Latias94/merman/releases/download/v0.12.0/Merman-swiftpm-v0.12.0.zip.checksum).
+[SHA-256 checksum](https://github.com/Latias94/merman/releases/download/v0.12.1/Merman-swiftpm-v0.12.1.zip.checksum).
 Verify the checksum, extract the archive and add the resulting directory as a local package in
 Xcode. Link the `Merman` product. A Swift package can use:
 
 ```swift
-.package(path: "../Merman-swiftpm-v0.12.0")
+.package(path: "../Merman-swiftpm-v0.12.1")
 ```
 
 The archive includes matching Swift sources, resources, manifest, XCFramework and legal material.
 No source checkout or Rust compiler is needed. Do not substitute the separately named
-`Merman.xcframework-v0.12.0.zip`: that smaller archive supplies only the binary target.
+`Merman.xcframework-v0.12.1.zip`: that smaller archive supplies only the binary target.
 
 ```swift
 import Merman
@@ -95,22 +97,22 @@ math. Keep all inputs at `v0.9.3`.
 ## Android Installation
 
 Download the complete
-[`merman-android-0.12.0-maven.zip`](https://github.com/Latias94/merman/releases/download/v0.12.0/merman-android-0.12.0-maven.zip)
+[`merman-android-0.12.1-maven.zip`](https://github.com/Latias94/merman/releases/download/v0.12.1/merman-android-0.12.1-maven.zip)
 and its
-[SHA-256 sidecar](https://github.com/Latias94/merman/releases/download/v0.12.0/merman-android-0.12.0-maven.zip.sha256).
+[SHA-256 sidecar](https://github.com/Latias94/merman/releases/download/v0.12.1/merman-android-0.12.1-maven.zip.sha256).
 Verify the checksum and extract it to a local directory. The [Gradle example](../../platforms/android/README.md#resolve-a-candidate-maven-publication)
-resolves `io.merman:merman-android:0.12.0` with these properties:
+resolves `io.merman:merman-android:0.12.1` with these properties:
 
 ```text
 -PmermanRepository=/absolute/path/to/extracted/repository
 -PmermanGroup=io.merman
--PmermanVersion=0.12.0
+-PmermanVersion=0.12.1
 ```
 
 The repository path is the extraction root containing `io/merman/merman-android/`. Gradle reads
 the POM and module metadata to resolve the Kotlin dependency along with the AAR. For direct imports,
-download the [standalone AAR](https://github.com/Latias94/merman/releases/download/v0.12.0/merman-android-v0.12.0.aar)
-and its [SHA-256 sidecar](https://github.com/Latias94/merman/releases/download/v0.12.0/merman-android-v0.12.0.aar.sha256).
+download the [standalone AAR](https://github.com/Latias94/merman/releases/download/v0.12.1/merman-android-v0.12.1.aar)
+and its [SHA-256 sidecar](https://github.com/Latias94/merman/releases/download/v0.12.1/merman-android-v0.12.1.aar.sha256).
 
 ## Native C and WASI Installation
 
@@ -121,16 +123,16 @@ Python/wasmtime examples with pinned host dependencies.
 
 Native C applications requesting math should construct their engine with
 `{"resources":{"profile":"interactive"}}`. WASI selects interactive for omitted constructor
-options. Both `0.12.0` SDKs use Options JSON schema `4`. A WASI request with an explicitly
+options. Both `0.12.1` SDKs use Options JSON schema `4`. A WASI request with an explicitly
 constrained profile can reject math. Use matching C headers, wrappers, and modules for Native C
 ABI `4` and WASI ABI `1`.
 
-See the [0.12.0 SDK guide](https://github.com/Latias94/merman/blob/v0.12.0/distribution/sdk/README.md)
+See the [0.12.1 SDK guide](https://github.com/Latias94/merman/blob/v0.12.1/distribution/sdk/README.md)
 for commands, platform requirements, installed examples, and qualification.
 
 ## Fonts and Output Formats
 
-For CLI PNG, JPEG, and PDF, the official `0.12.0` archives use platform font discovery by default
+For CLI PNG, JPEG, and PDF, the official `0.12.1` archives use platform font discovery by default
 on Windows, macOS, and Linux, while ordinary Cargo installs default to bounded discovery. For a
 fixed font set and quicker startup, pass `--font-file` for each required file and `--font-system
 off`. Ordinary Mermaid-to-SVG rendering uses deterministic measurement by default. [CLI font guide](../../crates/merman-cli/README.md#explicit-fonts)
@@ -147,17 +149,17 @@ in every viewer. See [host text measurement](../bindings/HOST_TEXT_MEASUREMENT.m
 
 ## Platform and Download Choices
 
-Python `0.12.0` wheels cover GNU Linux ARM64/x86-64, macOS ARM64/x86-64, and Windows x86-64.
+Python `0.12.1` wheels cover GNU Linux ARM64/x86-64, macOS ARM64/x86-64, and Windows x86-64.
 GNU Linux wheels use manylinux 2.28 and require glibc `2.28+`. The Python guide documents
 the separate source-helper route for checkout builds.
 
 Node requires Node.js `22+`; GNU Linux native packages require glibc `2.31+`. Native packages
 distinguish glibc from musl and support Linux ARM64 and x86-64. Keep optional dependencies enabled
-and install on the deployment target. For the portable transport, install `@mermanjs/node-wasm@0.12.0`
-and follow the [Node-WASM guide](https://github.com/Latias94/merman/blob/v0.12.0/platforms/node/packages/node-wasm/README.md). The native
+and install on the deployment target. For the portable transport, install `@mermanjs/node-wasm@0.12.1`
+and follow the [Node-WASM guide](https://github.com/Latias94/merman/blob/v0.12.1/platforms/node/packages/node-wasm/README.md). The native
 loader does not switch transports on failure; Node-WASM is separate from the browser package.
 
-Flutter `0.12.0` requires Flutter `3.47.7+` or native Dart `3.10+`. Its thin facade verifies
+Flutter `0.12.1` requires Flutter `3.47.7+` or native Dart `3.10+`. Its thin facade verifies
 and downloads only the target library at build time, and the application bundles it for runtime.
 For offline builds, prepare the exact target assets or supply a local native directory; a cold
 cache cannot download offline. Mirrors retain manifest checksum verification. See the
