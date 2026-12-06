@@ -20,7 +20,7 @@ use super::{CandidateRequest, Pending, RegistryStats, State};
 ))]
 use crate::platform::FontCandidate;
 use crate::{
-    budget::{FontByteBudget, ResourceKind, check_limit, checked_cmap_bytes},
+    budget::{FontByteBudget, FontLimits, ResourceKind, check_limit, checked_cmap_bytes},
     catalog::{Catalog, cmap_table, face_count},
     control::{Checkpoint, Stage},
     error::{Error, source_changed},
@@ -90,11 +90,15 @@ struct NativeEntry {
     face: ResolvedFace,
     /// `(cmap_bytes, charged_bytes)` when this entry owns a repackaged single-face admission.
     owned_repackaged: Option<(usize, usize)>,
+    last_used: u64,
 }
 
 #[derive(Clone)]
 enum FileSnapshot {
-    Whole(FontData),
+    Whole {
+        data: FontData,
+        last_used: u64,
+    },
     #[cfg(all(
         feature = "platform-query",
         not(target_family = "wasm"),
@@ -104,9 +108,13 @@ enum FileSnapshot {
 }
 
 impl FileSnapshot {
+    fn whole(data: FontData) -> Self {
+        Self::Whole { data, last_used: 0 }
+    }
+
     fn as_whole(&self) -> Option<&FontData> {
         match self {
-            Self::Whole(data) => Some(data),
+            Self::Whole { data, .. } => Some(data),
             #[cfg(all(
                 feature = "platform-query",
                 not(target_family = "wasm"),
@@ -115,6 +123,11 @@ impl FileSnapshot {
             Self::Repackaged => None,
         }
     }
+}
+
+pub(super) struct EvictedSources {
+    pub(super) paths: HashSet<PathBuf>,
+    pub(super) faces: HashSet<FaceKey>,
 }
 
 #[derive(Clone)]
@@ -174,14 +187,17 @@ pub(super) struct Admission {
 }
 
 impl Sources {
-    pub(super) fn commit(&mut self, admission: Admission, stats: &mut RegistryStats) {
+    pub(super) fn commit(&mut self, admission: Admission, stats: &mut RegistryStats, tick: u64) {
         if let Some((alias, source)) = admission.alias {
             self.aliases.insert(alias, source);
         }
-        if let Some((path, snapshot)) = admission.new_file
-            && self.files.insert(path, snapshot).is_none()
-        {
-            stats.snapshot_files += 1;
+        if let Some((path, mut snapshot)) = admission.new_file {
+            if let FileSnapshot::Whole { last_used, .. } = &mut snapshot {
+                *last_used = tick;
+            }
+            if self.files.insert(path, snapshot).is_none() {
+                stats.snapshot_files += 1;
+            }
         }
         #[cfg(all(
             feature = "platform-query",
@@ -197,6 +213,9 @@ impl Sources {
         }
         if let Some(face) = admission.physical {
             if let Some(key) = admission.physical_path {
+                if let Some(FileSnapshot::Whole { last_used, .. }) = self.files.get_mut(&key.0) {
+                    *last_used = tick;
+                }
                 self.path_faces.insert(key, face);
             }
             stats.admitted_faces += 1;
@@ -208,7 +227,8 @@ impl Sources {
             not(target_family = "wasm"),
             target_vendor = "apple"
         ))]
-        if let Some((key, entry)) = admission.native {
+        if let Some((key, mut entry)) = admission.native {
+            entry.last_used = tick;
             self.native_faces.insert(key, entry);
         }
         #[cfg(all(
@@ -223,6 +243,294 @@ impl Sources {
             .snapshot_charged_bytes
             .saturating_add(admission.charged_bytes);
         stats.resident_font_bytes += admission.charged_bytes;
+    }
+
+    pub(super) fn touch_face(&mut self, face: &ResolvedFace, tick: u64) {
+        if let Some(path) = face.provenance().path() {
+            let target = self.aliases.get(path).map(PathBuf::as_path).unwrap_or(path);
+            if let Some(FileSnapshot::Whole { last_used, .. }) = self.files.get_mut(target) {
+                *last_used = tick;
+            }
+        }
+        #[cfg(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            target_vendor = "apple"
+        ))]
+        {
+            let face_key = face.face_key();
+            for entry in self.native_faces.values_mut() {
+                if entry.face.face_key() == face_key {
+                    entry.last_used = tick;
+                }
+            }
+        }
+    }
+
+    pub(super) fn clear(&mut self, stats: &mut RegistryStats, catalog: &Catalog) {
+        *self = Self::default();
+        let catalog_stats = catalog.stats();
+        stats.snapshot_files = 0;
+        stats.admitted_faces = catalog_stats.initial_faces;
+        stats.resident_font_bytes = catalog_stats.initial_resident_bytes;
+        stats.unique_resident_font_bytes = catalog_stats.initial_resident_bytes;
+        stats.snapshot_cmap_bytes = 0;
+        stats.snapshot_metadata_bytes = 0;
+    }
+
+    pub(super) fn evict_lru_to(
+        &mut self,
+        target_resident_bytes: usize,
+        stats: &mut RegistryStats,
+        catalog: &Catalog,
+    ) -> EvictedSources {
+        let mut evicted = EvictedSources {
+            paths: HashSet::new(),
+            faces: HashSet::new(),
+        };
+        let floor = catalog.stats().initial_resident_bytes;
+        if stats.resident_font_bytes <= target_resident_bytes || stats.resident_font_bytes <= floor
+        {
+            return evicted;
+        }
+
+        enum EvictUnit {
+            File(PathBuf),
+            #[cfg(all(
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                target_vendor = "apple"
+            ))]
+            Native((Option<PathBuf>, NativeFace)),
+        }
+
+        let mut units: Vec<(u64, String, EvictUnit)> = Vec::new();
+        for (path, snapshot) in &self.files {
+            if let FileSnapshot::Whole { last_used, .. } = snapshot {
+                units.push((
+                    *last_used,
+                    format!("f:{}", path.display()),
+                    EvictUnit::File(path.clone()),
+                ));
+            }
+        }
+        #[cfg(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            target_vendor = "apple"
+        ))]
+        for (key, entry) in &self.native_faces {
+            if entry.owned_repackaged.is_some() {
+                units.push((
+                    entry.last_used,
+                    format!(
+                        "n:{}:{}",
+                        key.0
+                            .as_deref()
+                            .map_or_else(String::new, |p| p.display().to_string()),
+                        key.1.post_script_name
+                    ),
+                    EvictUnit::Native(key.clone()),
+                ));
+            }
+        }
+        units.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+        for (_, _, unit) in units {
+            if stats.resident_font_bytes <= target_resident_bytes {
+                break;
+            }
+            match unit {
+                EvictUnit::File(path) => {
+                    let Some(snapshot) = self.files.remove(&path) else {
+                        continue;
+                    };
+                    stats.snapshot_files = stats.snapshot_files.saturating_sub(1);
+                    let mut removed_whole_digest = None;
+                    if let Some(data) = snapshot.as_whole() {
+                        self.snapshot_charged_bytes = self
+                            .snapshot_charged_bytes
+                            .saturating_sub(data.as_bytes().len());
+                        removed_whole_digest = Some(data.content_digest());
+                    }
+                    evicted.paths.insert(path.clone());
+                    let alias_keys: Vec<PathBuf> = self
+                        .aliases
+                        .iter()
+                        .filter(|(alias, target)| *alias == &path || *target == &path)
+                        .map(|(alias, _)| alias.clone())
+                        .collect();
+                    for alias in alias_keys {
+                        evicted.paths.insert(alias.clone());
+                        self.aliases.remove(&alias);
+                    }
+                    let face_keys: Vec<(PathBuf, u32)> = self
+                        .path_faces
+                        .keys()
+                        .filter(|(file_path, _)| file_path == &path)
+                        .cloned()
+                        .collect();
+                    for face_key in face_keys {
+                        if let Some(face) = self.path_faces.remove(&face_key) {
+                            evicted.faces.insert(face.key());
+                            stats.admitted_faces = stats.admitted_faces.saturating_sub(1);
+                            stats.snapshot_cmap_bytes =
+                                stats.snapshot_cmap_bytes.saturating_sub(face.cmap_bytes);
+                            stats.snapshot_metadata_bytes =
+                                stats.snapshot_metadata_bytes.saturating_sub(
+                                    size_of::<FaceMetadata>()
+                                        .saturating_add(face.metadata.heap_bytes()),
+                                );
+                        }
+                    }
+                    #[cfg(all(
+                        feature = "platform-query",
+                        not(target_family = "wasm"),
+                        target_vendor = "apple"
+                    ))]
+                    {
+                        let native_keys: Vec<(Option<PathBuf>, NativeFace)> = self
+                            .native_faces
+                            .keys()
+                            .filter(|(source_path, origin)| {
+                                source_path.as_deref() == Some(path.as_path())
+                                    || origin.path.as_deref() == Some(path.as_path())
+                            })
+                            .cloned()
+                            .collect();
+                        for native_key in native_keys {
+                            if let Some(entry) = self.native_faces.remove(&native_key) {
+                                evicted.faces.insert(entry.face.face_key());
+                                if let Some((cmap_bytes, charged_bytes)) = entry.owned_repackaged {
+                                    stats.admitted_faces = stats.admitted_faces.saturating_sub(1);
+                                    stats.snapshot_cmap_bytes =
+                                        stats.snapshot_cmap_bytes.saturating_sub(cmap_bytes);
+                                    stats.snapshot_metadata_bytes =
+                                        stats.snapshot_metadata_bytes.saturating_sub(
+                                            size_of::<FaceMetadata>()
+                                                .saturating_add(entry.face.metadata().heap_bytes()),
+                                        );
+                                    if removed_whole_digest != Some(entry.face.content_digest()) {
+                                        self.snapshot_charged_bytes = self
+                                            .snapshot_charged_bytes
+                                            .saturating_sub(charged_bytes);
+                                    }
+                                }
+                            }
+                        }
+                        self.registered.retain(|face_key, origin| {
+                            !evicted.faces.contains(face_key)
+                                && origin.as_ref().and_then(|native| native.path.as_deref())
+                                    != Some(path.as_path())
+                        });
+                    }
+                    #[cfg(not(all(
+                        feature = "platform-query",
+                        not(target_family = "wasm"),
+                        target_vendor = "apple"
+                    )))]
+                    let _ = removed_whole_digest;
+                }
+                #[cfg(all(
+                    feature = "platform-query",
+                    not(target_family = "wasm"),
+                    target_vendor = "apple"
+                ))]
+                EvictUnit::Native(key) => {
+                    let Some(entry) = self.native_faces.remove(&key) else {
+                        continue;
+                    };
+                    let face_key = entry.face.face_key();
+                    evicted.faces.insert(face_key);
+                    if let Some((cmap_bytes, charged_bytes)) = entry.owned_repackaged {
+                        stats.admitted_faces = stats.admitted_faces.saturating_sub(1);
+                        stats.snapshot_cmap_bytes =
+                            stats.snapshot_cmap_bytes.saturating_sub(cmap_bytes);
+                        stats.snapshot_metadata_bytes =
+                            stats.snapshot_metadata_bytes.saturating_sub(
+                                size_of::<FaceMetadata>()
+                                    .saturating_add(entry.face.metadata().heap_bytes()),
+                            );
+                        self.snapshot_charged_bytes =
+                            self.snapshot_charged_bytes.saturating_sub(charged_bytes);
+                    }
+                    if let Some(path) = &key.0 {
+                        let still_used = self
+                            .native_faces
+                            .keys()
+                            .any(|(source, _)| source.as_deref() == Some(path.as_path()))
+                            || self.path_faces.keys().any(|(p, _)| p == path);
+                        if !still_used
+                            && matches!(self.files.get(path), Some(FileSnapshot::Repackaged))
+                        {
+                            self.files.remove(path);
+                            stats.snapshot_files = stats.snapshot_files.saturating_sub(1);
+                            evicted.paths.insert(path.clone());
+                        }
+                    } else {
+                        stats.snapshot_files = stats.snapshot_files.saturating_sub(1);
+                    }
+                    self.registered.remove(&face_key);
+                }
+            }
+            stats.resident_font_bytes = floor.saturating_add(self.snapshot_charged_bytes);
+        }
+
+        let mut referenced_digests = HashSet::new();
+        for snapshot in self.files.values() {
+            if let Some(data) = snapshot.as_whole() {
+                referenced_digests.insert(data.content_digest());
+            }
+        }
+        for face in self.path_faces.values() {
+            referenced_digests.insert(face.data.content_digest());
+        }
+        #[cfg(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            target_vendor = "apple"
+        ))]
+        for entry in self.native_faces.values() {
+            referenced_digests.insert(entry.face.content_digest());
+        }
+        self.blobs
+            .retain(|digest, _| referenced_digests.contains(digest));
+        let catalog_unique_bytes: usize = catalog
+            .0
+            .blobs
+            .values()
+            .map(|data| data.as_bytes().len())
+            .sum();
+        let snapshot_unique_bytes: usize =
+            self.blobs.values().map(|data| data.as_bytes().len()).sum();
+        stats.unique_resident_font_bytes =
+            catalog_unique_bytes.saturating_add(snapshot_unique_bytes);
+        stats.resident_font_bytes = floor.saturating_add(self.snapshot_charged_bytes);
+
+        let no_snapshot_faces = self.path_faces.is_empty() && {
+            #[cfg(all(
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                target_vendor = "apple"
+            ))]
+            {
+                self.native_faces.is_empty()
+            }
+            #[cfg(not(all(
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                target_vendor = "apple"
+            )))]
+            {
+                true
+            }
+        };
+        if no_snapshot_faces {
+            stats.snapshot_cmap_bytes = 0;
+            stats.snapshot_metadata_bytes = 0;
+        }
+
+        evicted
     }
 
     pub(super) fn expand_aliases(&self, paths: &mut HashSet<PathBuf>) {
@@ -412,9 +720,9 @@ impl Sources {
     pub(super) fn reconcile_catalog(
         &mut self,
         catalog: &Catalog,
+        limits: &FontLimits,
         stats: &mut RegistryStats,
     ) -> Result<(), Error> {
-        let limits = catalog.limits();
         self.blobs
             .retain(|digest, _| !catalog.0.blobs.contains_key(digest));
         let catalog_unique_bytes: usize = catalog
@@ -524,7 +832,7 @@ fn view_snapshot<'a>(
     key: &Path,
 ) -> Option<&'a FontData> {
     catalog.0.files.get(key).or_else(|| match files.get(key)? {
-        FileSnapshot::Whole(data) => Some(data),
+        FileSnapshot::Whole { data, .. } => Some(data),
         #[cfg(all(
             feature = "platform-query",
             not(target_family = "wasm"),
@@ -535,7 +843,7 @@ fn view_snapshot<'a>(
 }
 
 impl State {
-    fn check_file_limit(&self, catalog: &Catalog, new: bool) -> Result<(), Error> {
+    fn check_file_limit(&self, new: bool) -> Result<(), Error> {
         let actual = self
             .stats
             .input_files
@@ -544,23 +852,23 @@ impl State {
         check_limit(
             ResourceKind::SystemSnapshotFiles,
             actual,
-            catalog.limits().max_files,
+            self.limits.max_files,
         )
     }
 
-    fn check_face_limit(&self, catalog: &Catalog) -> Result<(), Error> {
+    fn check_face_limit(&self) -> Result<(), Error> {
         check_limit(
             ResourceKind::FontFaces,
             self.stats.admitted_faces.saturating_add(1),
-            catalog.limits().max_faces,
+            self.limits.max_faces,
         )
     }
 
-    fn resident_budget(&self, catalog: &Catalog) -> FontByteBudget {
+    fn resident_budget(&self) -> FontByteBudget {
         FontByteBudget::new(
             ResourceKind::ResidentBytes,
             self.stats.resident_font_bytes,
-            catalog.limits().max_bytes,
+            self.limits.max_bytes,
         )
     }
 
@@ -583,7 +891,7 @@ impl State {
         control: &dyn Checkpoint,
     ) -> Result<Arc<FaceMetadata>, Error> {
         let used = self.stats.snapshot_metadata_bytes;
-        let limit = catalog.limits().max_metadata_bytes;
+        let limit = self.limits.max_metadata_bytes;
         if catalog.0.primary_names {
             FaceMetadata::parse_primary(
                 face.raw_face(),
@@ -602,19 +910,19 @@ impl State {
 
     fn set_new_face(
         &self,
-        catalog: &Catalog,
+        _catalog: &Catalog,
         parsed: &ttf_parser::Face<'_>,
         mut face: PhysicalFace,
         admission: &mut Admission,
         control: &dyn Checkpoint,
     ) -> Result<(), Error> {
-        let limits = catalog.limits();
+        let limits = &self.limits;
         check_limit(
             ResourceKind::CollectionFaces,
             face_count(face.data.as_bytes()) as usize,
             limits.max_faces,
         )?;
-        self.check_face_limit(catalog)?;
+        self.check_face_limit()?;
         admission.cmap_bytes = checked_cmap_bytes(
             cmap_table(parsed),
             control,
@@ -710,7 +1018,7 @@ impl State {
         let data = if let Some(data) = self.sources.known_data(catalog, path) {
             data
         } else {
-            self.check_file_limit(catalog, !self.sources.files.contains_key(path))?;
+            self.check_file_limit(!self.sources.files.contains_key(path))?;
             verify_font_file(path, control, Stage::Load).map_err(|error| match error {
                 Error::Source { .. } => {
                     source_changed(path, "indexed font or an ancestor is not a regular source")
@@ -723,7 +1031,7 @@ impl State {
                 path,
                 &mut file,
                 length,
-                self.resident_budget(catalog),
+                self.resident_budget(),
                 control,
                 Stage::Load,
                 &mut bytes,
@@ -738,7 +1046,7 @@ impl State {
             admission.charged_bytes = bytes.len();
             let (data, blob) = self.sources.intern(catalog, bytes, hash);
             admission.new_blob = blob;
-            admission.new_file = Some((path.to_owned(), FileSnapshot::Whole(data.clone())));
+            admission.new_file = Some((path.to_owned(), FileSnapshot::whole(data.clone())));
             data
         };
         if data.content_digest() != record.key.content_digest {
@@ -862,21 +1170,21 @@ impl State {
                 expected,
                 index,
                 request,
-                catalog.limits(),
+                &self.limits,
                 &mut self.stats.preflight_bytes,
             )?
             else {
                 return Ok(None);
             };
             preflight = Some(axes);
-            self.check_file_limit(catalog, true)?;
+            self.check_file_limit(true)?;
             let mut bytes = Vec::new();
             opened.rewind()?;
             crate::source::read_bounded_file(
                 path,
                 &mut opened.file,
                 opened.len,
-                self.resident_budget(catalog),
+                self.resident_budget(),
                 control,
                 Stage::Load,
                 &mut bytes,
@@ -887,7 +1195,7 @@ impl State {
             admission.charged_bytes = bytes.len();
             let (data, blob) = self.sources.intern(catalog, bytes, hash);
             admission.new_blob = blob;
-            admission.new_file = Some((key.clone(), FileSnapshot::Whole(data.clone())));
+            admission.new_file = Some((key.clone(), FileSnapshot::whole(data.clone())));
             data
         };
         let parsed = ttf_parser::Face::parse(data.as_bytes(), index)
@@ -1013,7 +1321,7 @@ impl State {
         if !candidate.check_eligibility(request.fallback, request.implicit, control)? {
             return Ok(None);
         }
-        let limits = catalog.limits();
+        let limits = self.limits.clone();
         let mut admission = Admission::default();
         let mut physical = None;
         let mut cached = None;
@@ -1049,14 +1357,14 @@ impl State {
                 let new_source = key
                     .as_ref()
                     .is_none_or(|key| !self.sources.files.contains_key(key));
-                self.check_file_limit(catalog, new_source)?;
-                let budget = self.resident_budget(catalog);
+                self.check_file_limit(new_source)?;
+                let budget = self.resident_budget();
                 let shared = if let Some(key) = key.as_ref().filter(|_| new_source) {
                     super::shared_collection::shared_collection(
                         candidate,
                         key,
                         budget,
-                        limits,
+                        &limits,
                         &mut self.stats.preflight_bytes,
                         control,
                     )?
@@ -1078,7 +1386,7 @@ impl State {
                 admission.anonymous = key.is_none();
                 if let Some(key) = key.as_ref().filter(|_| new_source) {
                     let snapshot = if is_collection {
-                        FileSnapshot::Whole(data.clone())
+                        FileSnapshot::whole(data.clone())
                     } else {
                         FileSnapshot::Repackaged
                     };
@@ -1170,6 +1478,7 @@ impl State {
                 NativeEntry {
                     face,
                     owned_repackaged,
+                    last_used: 0,
                 },
             ));
         }
@@ -1262,19 +1571,21 @@ mod tests {
                 ..Admission::default()
             },
             &mut stats,
+            1,
         );
         let data = FontData::new(vec![1, 2, 3], [42; 32]);
         sources.commit(
             Admission {
-                new_file: Some((path.clone(), FileSnapshot::Whole(data.clone()))),
+                new_file: Some((path.clone(), FileSnapshot::whole(data.clone()))),
                 ..Admission::default()
             },
             &mut stats,
+            2,
         );
         assert_eq!(stats.snapshot_files, 1);
         assert!(matches!(
             sources.files.get(&path),
-            Some(FileSnapshot::Whole(stored)) if stored.content_digest() == data.content_digest()
+            Some(FileSnapshot::Whole { data: stored, .. }) if stored.content_digest() == data.content_digest()
         ));
     }
 }
