@@ -294,18 +294,26 @@ impl Catalog {
         {
             return Ok(Some(face.family));
         }
-        self.search(query, control, MatchScope::Generic, |candidate, _| {
-            if let FontCandidate::File {
-                path,
-                expected: face,
-                ..
-            } = candidate
-                && !source_disappeared(&path)
-            {
-                return Ok(Some(face.family.clone()));
-            }
-            Ok(None)
-        })
+        let preflight = std::cell::Cell::new(0);
+        self.search(
+            query,
+            &FontLimits::default(),
+            &preflight,
+            control,
+            MatchScope::Generic,
+            |candidate, _| {
+                if let FontCandidate::File {
+                    path,
+                    expected: face,
+                    ..
+                } = candidate
+                    && !source_disappeared(&path)
+                {
+                    return Ok(Some(face.family.clone()));
+                }
+                Ok(None)
+            },
+        )
     }
 
     pub(super) fn select_post_script_name(
@@ -479,34 +487,33 @@ impl Catalog {
             accept(selection, implicit)
                 .or_else(|error| defer_missing_source(error, &mut first_missing))
         };
-        let mut query =
-            |names: &[&str], family_fallback_used, scope, accept: &mut AcceptFont<'_>| {
-                self.search(
-                    Query {
-                        families: names,
-                        weight: font.weight,
-                        stretch: font.stretch,
-                        style: font.style,
-                        preferred_axes: &font.preferred_axes,
-                        text: fallback.map(|request| request.text),
-                        language,
-                        rtl: fallback.is_some_and(|request| request.rtl),
-                    },
-                    limits,
-                    preflight_bytes,
-                    control,
-                    scope,
-                    |candidate, exact_name| {
-                        accept(
-                            FontSelection {
-                                candidate,
-                                family_fallback_used,
-                            },
-                            !exact_name,
-                        )
-                    },
-                )
-            };
+        let query = |names: &[&str], family_fallback_used, scope, accept: &mut AcceptFont<'_>| {
+            self.search(
+                Query {
+                    families: names,
+                    weight: font.weight,
+                    stretch: font.stretch,
+                    style: font.style,
+                    preferred_axes: &font.preferred_axes,
+                    text: fallback.map(|request| request.text),
+                    language,
+                    rtl: fallback.is_some_and(|request| request.rtl),
+                },
+                limits,
+                preflight_bytes,
+                control,
+                scope,
+                |candidate, exact_name| {
+                    accept(
+                        FontSelection {
+                            candidate,
+                            family_fallback_used,
+                        },
+                        !exact_name,
+                    )
+                },
+            )
+        };
         let family_fallback = font
             .family_fallback
             .filter(|_| fallback.is_none())
