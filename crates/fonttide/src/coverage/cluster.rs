@@ -388,7 +388,7 @@ pub(crate) fn may_shape_after_cmap(
     // The fallback request lacks the span's small-caps and spacing settings.
     if has_substitutions {
         let small_caps = Feature::new(Tag::new(b"smcp"), 1, ..);
-        let no_ligatures = [b"liga", b"clig", b"dlig", b"hlig", b"cala"]
+        let no_ligatures = [b"liga", b"clig", b"dlig", b"hlig", b"calt"]
             .map(|tag| Feature::new(Tag::new(tag), 0, ..));
         let mut both = [small_caps; 6];
         both[1..].copy_from_slice(&no_ligatures);

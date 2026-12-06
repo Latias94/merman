@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use crate::face::{FontStretch, FontStyle, FontWeight};
+use crate::face::{FontStretch, FontStyle, FontWeight, VariationAxis};
 use crate::{Checkpoint, Error, Stage};
 
 /// Lightweight metadata for a native face candidate discovered without reading full font bytes.
@@ -15,7 +15,21 @@ pub struct PlatformFaceInfo {
     pub weight: FontWeight,
     pub stretch: FontStretch,
     pub style: FontStyle,
-    pub variation_axes: Vec<[u8; 4]>,
+    /// OpenType `fvar` variation axes exposed by this face, in table order.
+    pub variation_axes: Vec<VariationAxis>,
+}
+
+impl PlatformFaceInfo {
+    pub fn has_variation_axis(&self, tag: [u8; 4]) -> bool {
+        self.variation_axes.iter().any(|axis| axis.tag == tag)
+    }
+
+    pub fn variation_axis(&self, tag: [u8; 4]) -> Option<VariationAxis> {
+        self.variation_axes
+            .iter()
+            .copied()
+            .find(|axis| axis.tag == tag)
+    }
 }
 
 /// A handle to the native font service.

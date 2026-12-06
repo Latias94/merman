@@ -401,7 +401,8 @@ impl Catalog {
             entries.push((path, physical, weight, stretch, style));
         }
         let mut seen = std::collections::HashSet::new();
-        let mut probed_axes: HashMap<(PathBuf, u32), Vec<[u8; 4]>> = HashMap::new();
+        let mut probed_axes: HashMap<(PathBuf, u32), Vec<crate::face::VariationAxis>> =
+            HashMap::new();
         let mut infos = Vec::new();
         for (path, physical, weight, stretch, style) in entries {
             lock.outside(|| control.check(Stage::Query))?;
@@ -719,7 +720,8 @@ impl Catalog {
             (false, _) => &[CoveragePass::Nominal],
         };
         let mut bases = InstanceBases::new();
-        let mut probed_axes: HashMap<(PathBuf, u32), Vec<[u8; 4]>> = HashMap::new();
+        let mut probed_axes: HashMap<(PathBuf, u32), Vec<crate::face::VariationAxis>> =
+            HashMap::new();
         for &pass in passes {
             let mut deferred_group: Option<(Option<usize>, c_int)> = None;
             let mut deferred_without_axes: Vec<(usize, FontCandidate, bool)> = Vec::new();
@@ -1132,7 +1134,7 @@ fn probe_fvar_axis_tags(
     limits: &FontLimits,
     scan_bytes: &mut usize,
     control: &dyn Checkpoint,
-) -> Result<Vec<[u8; 4]>, Error> {
+) -> Result<Vec<crate::face::VariationAxis>, Error> {
     let mut opened = match OpenPlatformFont::new(path, control) {
         Ok(opened) => opened,
         Err(error @ (Error::Aborted(_) | Error::Limit(_))) => return Err(error),
@@ -1156,14 +1158,7 @@ fn probe_fvar_axis_tags(
     let Some(table) = ttf_parser::fvar::Table::parse(&bytes) else {
         return Ok(Vec::new());
     };
-    if table.axes.len() > 256 {
-        return Ok(Vec::new());
-    }
-    Ok(table
-        .axes
-        .into_iter()
-        .map(|axis| axis.tag.to_bytes())
-        .collect())
+    Ok(crate::face::parse_fvar_table_axes(table))
 }
 
 fn fontconfig_weight_to_css(fc_weight: c_int) -> Weight {

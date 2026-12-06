@@ -6,7 +6,7 @@ use ttf_parser::fvar;
 
 use crate::control::{Checkpoint, Stage};
 use crate::error::Error;
-use crate::face::Variation as FontVariation;
+use crate::face::{Variation as FontVariation, VariationAxis, parse_fvar_table_axes};
 
 use super::{FVAR, checkpoint, read_table, table_bytes};
 
@@ -32,7 +32,7 @@ impl MatchingAxes {
         width: f32,
         control: Option<&dyn Checkpoint>,
         stage: Stage,
-    ) -> Result<(Self, Vec<[u8; 4]>), Error> {
+    ) -> Result<(Self, Vec<VariationAxis>), Error> {
         let table = read_table(font, FVAR, control, stage)?;
         let Some(fvar) = table
             .as_deref()
@@ -41,7 +41,7 @@ impl MatchingAxes {
         else {
             return Ok((Self::default(), Vec::new()));
         };
-        let axis_tags = axis_tags(fvar);
+        let variation_axes = parse_fvar_table_axes(fvar);
         // SAFETY: The retained font supplies its effective design coordinates.
         let selected = unsafe { font.variation() }.map(typed_axis_values);
         let requested = descriptor_axis_values(Some(descriptor));
@@ -52,7 +52,7 @@ impl MatchingAxes {
                 dictionary_axis_value(requested.as_deref(), &key),
             )
         });
-        Ok((matching, axis_tags))
+        Ok((matching, variation_axes))
     }
 
     pub(super) fn from_fvar(
@@ -77,17 +77,6 @@ impl MatchingAxes {
         }
         axes
     }
-}
-
-pub(super) fn axis_tags(table: fvar::Table<'_>) -> Vec<[u8; 4]> {
-    if table.axes.len() > MAX_VARIATION_AXES {
-        return Vec::new();
-    }
-    table
-        .axes
-        .into_iter()
-        .map(|axis| axis.tag.to_bytes())
-        .collect()
 }
 
 /// Translate Core Text design coordinates using the selected physical face's fvar.

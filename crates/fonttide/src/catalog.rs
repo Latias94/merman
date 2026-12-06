@@ -1026,7 +1026,7 @@ pub(crate) struct Descriptor {
     weight: FontWeight,
     stretch: FontStretch,
     style: FontStyle,
-    variation_axes: Vec<[u8; 4]>,
+    variation_axes: Vec<crate::face::VariationAxis>,
 }
 
 impl Descriptor {
@@ -1041,7 +1041,7 @@ impl Descriptor {
         names.sort_unstable();
         names.dedup();
         let mut variation_axes = face.variation_axes.clone();
-        variation_axes.sort_unstable();
+        variation_axes.sort_unstable_by_key(|axis| axis.canonical_key());
         variation_axes.dedup();
         Self {
             names,

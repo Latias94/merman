@@ -78,6 +78,9 @@ pub struct NativeFontLimits {
     pub max_system_files: usize,
     /// Cumulative temporary discovery reads; selected snapshots use `max_bytes` instead.
     pub max_system_scan_bytes: usize,
+    /// Maximum size of a single font file considered during bounded system discovery
+    /// (default: 256 MiB). Larger files are skipped before reserving or reading scan bytes.
+    pub max_single_source_bytes: usize,
     pub max_system_faces: usize,
     /// Cumulative character-map (`cmap`) bytes retained across bounded system font discovery
     /// (default: 64 MiB).
@@ -101,6 +104,7 @@ impl Default for NativeFontLimits {
             max_selection_bytes: 4 * 1024 * 1024,
             max_system_files: 4096,
             max_system_scan_bytes: 2 * 1024 * 1024 * 1024,
+            max_single_source_bytes: 256 * 1024 * 1024,
             max_system_faces: 16_384,
             max_system_cmap_bytes: 64 * 1024 * 1024,
             max_system_cmap_table_bytes: 1024 * 1024,
@@ -759,6 +763,7 @@ fn catalog_builder(limits: &NativeFontLimits) -> CatalogBuilder {
             max_selection_bytes: limits.max_selection_bytes,
             max_system_files: limits.max_system_files,
             max_system_scan_bytes: limits.max_system_scan_bytes,
+            max_single_source_bytes: limits.max_single_source_bytes,
             max_system_faces: limits.max_system_faces,
             max_system_cmap_bytes: limits.max_system_cmap_bytes,
             max_system_cmap_table_bytes: limits.max_system_cmap_table_bytes,

@@ -1106,3 +1106,251 @@ fn core_text_post_script_lookup_and_family_enumeration_are_exact_and_fast() {
         assert_ne!(light.face.face_key(), medium.face.face_key());
     }
 }
+
+fn variable_font_with_axes(
+    family: &str,
+    weight: u16,
+    post_script: &str,
+    axes: &[crate::VariationAxis],
+) -> Vec<u8> {
+    use crate::test_font::{names, put_u16, put_u32, sfnt, tables};
+
+    let fixed_16_16 = |value: f32| (value * 65536.0).round() as i32 as u32;
+    let mut font_tables = tables(family, weight, &[('A', 1)]);
+    for (tag, data) in &mut font_tables {
+        if tag == b"name" {
+            *data = names(&[(1, family), (2, "Regular"), (4, family), (6, post_script)]);
+        }
+    }
+    let mut fvar = vec![0u8; 16 + axes.len() * 20];
+    put_u16(&mut fvar, 0, 1);
+    put_u16(&mut fvar, 4, 16);
+    put_u16(&mut fvar, 6, 2);
+    put_u16(&mut fvar, 8, axes.len() as u16);
+    put_u16(&mut fvar, 10, 20);
+    for (index, axis) in axes.iter().enumerate() {
+        let base = 16 + index * 20;
+        fvar[base..base + 4].copy_from_slice(&axis.tag);
+        put_u32(&mut fvar, base + 4, fixed_16_16(axis.min_value));
+        put_u32(&mut fvar, base + 8, fixed_16_16(axis.default_value));
+        put_u32(&mut fvar, base + 12, fixed_16_16(axis.max_value));
+        put_u16(&mut fvar, base + 18, 256);
+    }
+    font_tables.push((*b"fvar", fvar));
+    sfnt(&font_tables)
+}
+
+#[test]
+fn variation_axis_metadata_exposes_design_space_ranges_and_helpers() {
+    use crate::VariationAxis;
+
+    let light_var = variable_font_with_axes(
+        "RangeSans",
+        400,
+        "RangeSans-LightVar",
+        &[VariationAxis::new(*b"wght", 100.0, 300.0, 400.0)],
+    );
+    let heavy_var = variable_font_with_axes(
+        "RangeSans",
+        400,
+        "RangeSans-HeavyVar",
+        &[
+            VariationAxis::new(*b"wght", 300.0, 400.0, 700.0),
+            VariationAxis::new(*b"GRAD", -200.0, 0.0, 150.0),
+        ],
+    );
+    let catalog = Catalog::builder()
+        .with_source(light_var)
+        .with_source(heavy_var)
+        .build(&NoopCheckpoint)
+        .unwrap();
+    assert_eq!(
+        catalog.initial_faces().len(),
+        2,
+        "variable faces with different axis ranges must not collapse during deduplication"
+    );
+
+    let heavy = catalog
+        .face_by_post_script_name("RangeSans-HeavyVar")
+        .expect("heavy variable face");
+    let meta = heavy.metadata();
+    assert_eq!(
+        meta.variation_axes,
+        vec![
+            VariationAxis::new(*b"wght", 300.0, 400.0, 700.0),
+            VariationAxis::new(*b"GRAD", -200.0, 0.0, 150.0),
+        ]
+    );
+    assert!(meta.has_variation_axis(*b"wght"));
+    assert!(meta.has_variation_axis(*b"GRAD"));
+    assert!(!meta.has_variation_axis(*b"opsz"));
+
+    let wght = meta.variation_axis(*b"wght").expect("wght axis");
+    assert_eq!(wght.clamp(900.0), 700.0);
+    assert_eq!(wght.clamp(100.0), 300.0);
+    assert!(wght.contains(400.0));
+    assert!(!wght.contains(900.0));
+
+    let grad = meta.variation_axis(*b"GRAD").expect("GRAD axis");
+    assert_eq!(grad.min_value, -200.0);
+    assert_eq!(grad.default_value, 0.0);
+    assert_eq!(grad.max_value, 150.0);
+    assert_eq!(
+        VariationAxis::new(*b"GRAD", -200.0, -0.0, 150.0),
+        VariationAxis::new(*b"GRAD", -200.0, 0.0, 150.0)
+    );
+}
+
+#[test]
+fn runtime_set_cache_limits_evicts_least_recently_used_misses() {
+    let registry = FontRegistry::new(Catalog::builder().build(&NoopCheckpoint).unwrap());
+    for name in ["MissA", "MissB", "MissC"] {
+        assert!(
+            registry
+                .resolve(&FontQuery::new([name]), &NoopCheckpoint)
+                .unwrap()
+                .is_none()
+        );
+    }
+    // Touch MissA so LRU order becomes [MissB, MissC, MissA].
+    assert!(
+        registry
+            .resolve(&FontQuery::new(["MissA"]), &NoopCheckpoint)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(registry.stats().cached_misses, 3);
+    assert!(registry.stats().cached_miss_bytes > 0);
+
+    registry.set_cache_limits(2, usize::MAX);
+    assert_eq!(registry.limits().max_cache_entries, 2);
+    assert_eq!(registry.stats().cached_misses, 2);
+    registry
+        .with_state(|state| {
+            let cached: Vec<&str> = state
+                .misses
+                .keys()
+                .filter_map(|key| match key {
+                    super::SelectionKey::Primary(query) => {
+                        query.families.first().and_then(|f| match f {
+                            crate::FamilyName::Named(name) => Some(name.as_str()),
+                            _ => None,
+                        })
+                    }
+                    _ => None,
+                })
+                .collect();
+            assert!(!cached.contains(&"MissB"), "oldest miss must be evicted");
+            assert!(cached.contains(&"MissA"), "re-touched miss must stay");
+            assert!(cached.contains(&"MissC"), "newest miss must stay");
+            Ok(())
+        })
+        .unwrap();
+
+    registry.set_cache_limits(2, 0);
+    assert_eq!(registry.stats().cached_misses, 0);
+    assert_eq!(registry.stats().cached_miss_bytes, 0);
+}
+
+#[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+#[test]
+fn runtime_resident_limit_and_trim_caches_evict_lru_without_invalidating_held_faces() {
+    use crate::test_font::TempDir;
+
+    let dir = TempDir::new();
+    let explicit_bytes = font("ExplicitBase", 400, &[('A', 1)]);
+    let alpha_bytes = font("AlphaDyn", 400, &[('A', 1)]);
+    let beta_bytes = font("BetaDyn", 400, &[('B', 1)]);
+    let gamma_bytes = font("GammaDyn", 400, &[('C', 1)]);
+    std::fs::write(dir.path().join("AlphaDyn.ttf"), &alpha_bytes).unwrap();
+    std::fs::write(dir.path().join("BetaDyn.ttf"), &beta_bytes).unwrap();
+    std::fs::write(dir.path().join("GammaDyn.ttf"), &gamma_bytes).unwrap();
+
+    let catalog = Catalog::builder()
+        .with_source(explicit_bytes.clone())
+        .with_system_scanner(crate::SystemScanner::from_roots([dir.path().to_path_buf()]))
+        .build(&NoopCheckpoint)
+        .unwrap();
+    let initial_floor = catalog.stats().initial_resident_bytes;
+    assert_eq!(initial_floor, explicit_bytes.len());
+
+    let registry = FontRegistry::new(catalog);
+    let _alpha = registry
+        .resolve(&FontQuery::new(["AlphaDyn"]), &NoopCheckpoint)
+        .unwrap()
+        .expect("AlphaDyn");
+    let held_beta = registry
+        .resolve(&FontQuery::new(["BetaDyn"]), &NoopCheckpoint)
+        .unwrap()
+        .expect("BetaDyn");
+    let _gamma = registry
+        .resolve(&FontQuery::new(["GammaDyn"]), &NoopCheckpoint)
+        .unwrap()
+        .expect("GammaDyn");
+    // Re-touch AlphaDyn so dynamic LRU order is [BetaDyn, GammaDyn, AlphaDyn].
+    let _ = registry
+        .resolve(&FontQuery::new(["AlphaDyn"]), &NoopCheckpoint)
+        .unwrap()
+        .expect("AlphaDyn cache hit");
+    // Also populate a negative miss cache entry.
+    assert!(
+        registry
+            .resolve(&FontQuery::new(["MissingDyn"]), &NoopCheckpoint)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(registry.stats().snapshot_files, 3);
+    assert_eq!(registry.stats().cached_misses, 1);
+
+    // Lower resident ceiling to fit Explicit + Alpha + Gamma; BetaDyn (oldest) must be evicted.
+    let two_dynamic_limit = initial_floor + alpha_bytes.len() + gamma_bytes.len();
+    registry.set_resident_byte_limit(two_dynamic_limit);
+    assert_eq!(registry.limits().max_bytes, two_dynamic_limit);
+    assert_eq!(registry.stats().snapshot_files, 2);
+    assert_eq!(registry.stats().resident_font_bytes, two_dynamic_limit);
+    assert_eq!(registry.stats().pinned_selections, 2);
+
+    // Caller-held ResolvedFace for BetaDyn remains completely valid and parseable.
+    assert_eq!(held_beta.face.bytes(), beta_bytes.as_slice());
+    assert!(held_beta.face.parser_face().is_some());
+
+    // Re-resolving BetaDyn while the tightened limit is active fails with ResidentBytes.
+    let err = registry
+        .resolve(&FontQuery::new(["BetaDyn"]), &NoopCheckpoint)
+        .unwrap_err();
+    assert_eq!(
+        err.resource_limit().map(|limit| limit.resource),
+        Some(ResourceKind::ResidentBytes)
+    );
+
+    // Gentle trim clears misses and halves remaining dynamic resident bytes (evicting GammaDyn,
+    // leaving the more-recently-used AlphaDyn).
+    registry.trim_caches(false);
+    assert_eq!(registry.stats().cached_misses, 0);
+    assert_eq!(registry.stats().cached_miss_bytes, 0);
+    assert_eq!(registry.stats().snapshot_files, 1);
+    assert_eq!(
+        registry.stats().resident_font_bytes,
+        initial_floor + alpha_bytes.len()
+    );
+
+    // Aggressive clear drops all dynamic font bytes and selection pins while retaining Catalog
+    // metadata so subsequent lookups can re-admit on demand.
+    registry.set_resident_byte_limit(256 * 1024 * 1024);
+    registry.clear_caches();
+    let stats = registry.stats();
+    assert_eq!(stats.snapshot_files, 0);
+    assert_eq!(stats.admitted_faces, 1);
+    assert_eq!(stats.resident_font_bytes, initial_floor);
+    assert_eq!(stats.unique_resident_font_bytes, initial_floor);
+    assert_eq!(stats.pinned_selections, 0);
+    assert_eq!(stats.pinned_selection_bytes, 0);
+    assert_eq!(stats.cached_misses, 0);
+    assert_eq!(stats.cached_miss_bytes, 0);
+
+    let reloaded = registry
+        .resolve(&FontQuery::new(["BetaDyn"]), &NoopCheckpoint)
+        .unwrap()
+        .expect("Catalog metadata survives clear_caches and allows re-admission");
+    assert_eq!(reloaded.face.face_key(), held_beta.face.face_key());
+}
