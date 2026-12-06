@@ -74,6 +74,11 @@ pub fn validate_svg_output_profile(
     let railroad = cfg!(feature = "diagram-railroad") && family == Some(DiagramFamilyId::RAILROAD);
     let tree_view =
         cfg!(feature = "diagram-tree-view") && family == Some(DiagramFamilyId::TREE_VIEW);
+    let treemap = cfg!(feature = "diagram-treemap") && family == Some(DiagramFamilyId::TREEMAP);
+    let gantt = cfg!(feature = "diagram-gantt") && family == Some(DiagramFamilyId::GANTT);
+    let timeline = cfg!(feature = "diagram-timeline") && family == Some(DiagramFamilyId::TIMELINE);
+    let git_graph =
+        cfg!(feature = "diagram-git-graph") && family == Some(DiagramFamilyId::GIT_GRAPH);
     if cfg!(feature = "native-compact")
         && (sequence
             || flowchart
@@ -86,7 +91,11 @@ pub fn validate_svg_output_profile(
             || pie
             || radar
             || railroad
-            || tree_view)
+            || tree_view
+            || treemap
+            || gantt
+            || timeline
+            || git_graph)
     {
         Ok(())
     } else {

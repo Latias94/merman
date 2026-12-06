@@ -281,10 +281,28 @@ fn direct_export_falls_back_for_trusted_theme_css_and_roughjs() {
     }
 }
 
+#[cfg(feature = "diagram-sankey")]
+#[test]
+fn direct_export_falls_back_for_unadmitted_sankey() {
+    let sankey = "sankey-beta\nA,B,10\nB,C,6\n";
+    let renderer = Renderer::new();
+    let requested = png(&renderer, sankey, compact());
+    assert_eq!(
+        requested.export_report().tree_source,
+        ExportTreeSource::SealedSvg
+    );
+    let parity = png(
+        &renderer,
+        sankey,
+        compact().with_output_profile(SvgOutputProfile::MermaidV12Parity),
+    );
+    assert_eq!(requested.bytes(), parity.bytes());
+}
+
 #[cfg(feature = "diagram-gantt")]
 #[test]
-fn direct_export_falls_back_for_gantt() {
-    let gantt = "gantt\n dateFormat YYYY-MM-DD\n section Work\n Alpha :a, 2026-01-01, 2d";
+fn direct_export_falls_back_for_gantt_unsupported_today_marker() {
+    let gantt = "gantt\n dateFormat YYYY-MM-DD\n todayMarker stroke-dasharray:1 2 3\n section Work\n Alpha :a, 2026-01-01, 2d";
     let renderer = Renderer::new();
     let requested = png(&renderer, gantt, compact());
     assert_eq!(

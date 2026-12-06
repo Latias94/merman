@@ -14,6 +14,8 @@ use merman_render_core::{
 };
 use merman_theme_contract::v2::FamilyTheme;
 
+#[cfg(feature = "native-compact")]
+mod compact;
 mod config;
 mod css_binding;
 mod model;
@@ -27,6 +29,8 @@ use css_binding::TimelineCssBinding;
 use native_theme::TimelineNativeStyle;
 use task_index::TimelineTaskIndex;
 
+#[cfg(feature = "native-compact")]
+pub use compact::with_timeline_compact_scene;
 pub use model::{
     TimelineDiagramLayout, TimelineLineLayout, TimelineNodeLayout, TimelineSectionLayout,
     TimelineTaskLayout,

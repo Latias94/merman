@@ -7,6 +7,8 @@ use merman_render_core::{Result, resources::OperationWorkMeter};
 use merman_theme_contract::v2::{Color, FamilyTheme};
 use std::sync::Arc;
 
+#[cfg(feature = "native-compact")]
+mod compact;
 mod config;
 mod css;
 mod css_binding;
@@ -17,6 +19,8 @@ mod theme;
 mod value_format;
 mod viewport;
 
+#[cfg(feature = "native-compact")]
+pub use compact::with_treemap_compact_scene;
 pub use layout::{
     TREEMAP_SECTION_HEADER_HEIGHT_PX, TREEMAP_SECTION_INNER_PADDING_PX,
     layout_treemap_diagram_typed_with_work_meter,

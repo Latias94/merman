@@ -208,12 +208,12 @@ mod compact {
         );
     }
 
-    #[cfg(all(feature = "diagram-gantt", feature = "diagram-mindmap"))]
+    #[cfg(all(feature = "diagram-sankey", feature = "diagram-mindmap"))]
     #[test]
     fn unsupported_families_use_parity_without_compatible_default_projection() {
         let renderer = Renderer::new();
         for source in [
-            "gantt\n dateFormat YYYY-MM-DD\n section Work\n Alpha :a, 2026-01-01, 2d",
+            "sankey-beta\nA,B,10\nB,C,6\n",
             "mindmap\n root((Plan))\n  Ship",
         ] {
             let automatic = render(&renderer, source, auto());

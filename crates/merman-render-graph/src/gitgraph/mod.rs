@@ -1,4 +1,4 @@
-//! GitGraph preparation, layout, styling, and complete SVG emission.
+//! GitGraph preparation, layout, styling, and rendering.
 
 use merman_model::{families::git_graph::GitGraphDiagramModel, presentation::PresentationConfig};
 use merman_render_core::{
@@ -8,6 +8,8 @@ use merman_render_core::{
 };
 use merman_theme_contract::v2::FamilyTheme;
 
+#[cfg(feature = "native-compact")]
+mod compact;
 mod css_binding;
 mod layout;
 mod model;
@@ -19,6 +21,8 @@ mod typography;
 use css_binding::GitGraphCssBinding;
 use native_theme::GitGraphNativeStyle;
 
+#[cfg(feature = "native-compact")]
+pub use compact::with_gitgraph_compact_scene;
 pub use model::{
     GitGraphArrowLayout, GitGraphBranchLayout, GitGraphCommitLayout, GitGraphDiagramLayout,
 };
