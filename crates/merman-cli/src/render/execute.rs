@@ -1118,7 +1118,7 @@ pub(crate) struct ExecutedMetadata {
     feature = "draw-list",
     feature = "diagram-flowchart",
     feature = "diagram-sequence",
-    feature = "diagram-gantt",
+    feature = "diagram-sankey",
     feature = "diagram-mindmap",
     feature = "layout-dagre",
     feature = "png",
@@ -1237,10 +1237,7 @@ mod profile_tests {
         for (source, overrides) in [
             (CLASSIC_FLOWCHART, vec![]),
             (CLASSIC_FLOWCHART, vec!["--svg-profile", "parity"]),
-            (
-                "gantt\n dateFormat YYYY-MM-DD\n section Work\n Alpha :a, 2026-01-01, 2d",
-                vec!["--svg-profile", "auto"],
-            ),
+            ("sankey-beta\nA,B,10", vec!["--svg-profile", "auto"]),
             (
                 "mindmap\n root((Plan))\n  Ship",
                 vec!["--svg-profile", "compact"],
