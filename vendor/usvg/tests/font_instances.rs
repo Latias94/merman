@@ -1708,3 +1708,81 @@ fn lazy_fonts_configured_image_resolvers_own_their_result() {
     assert!(tree.node_by_id("image").is_none());
     assert!(tree.node_by_id("custom").is_some());
 }
+
+#[test]
+fn text_path_extreme_scale_and_huge_cubic_do_not_panic_or_stall() {
+    let mut options = Options::default();
+    let id = static_face(options.fontdb_mut());
+    let options = scalar_options(&options.fontdb, id);
+
+    let scaled = Tree::from_str(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200">
+            <defs><path id="p" d="M 0 0 C 10 0 10 10 20 10"/></defs>
+            <g transform="scale(1e16)">
+                <text font-size="10"><textPath href="#p">AX</textPath></text>
+            </g>
+        </svg>"##,
+        &options,
+    )
+    .unwrap();
+    let _ = scaled.root().children().len();
+
+    let huge = render_on_path(
+        &options,
+        "M 0 0 C 1e20 0 1e20 1e20 0 1e20",
+        0.0,
+        "font-size='12'",
+        "AX",
+    );
+    let _ = huge.root().children().len();
+
+    let large = render_on_path(
+        &options,
+        "M 0 0 C 1e8 0 1e8 1e8 0 1e8",
+        0.0,
+        "font-size='12'",
+        "AX",
+    );
+    assert!(glyphs(&large).count() >= 1);
+}
+
+#[test]
+fn bidi_chunk_with_embedded_paragraph_separator_preserves_trailing_text() {
+    let mut options = Options::default();
+    let id = static_face(options.fontdb_mut());
+    let options = scalar_options(&options.fontdb, id);
+
+    let tree = render(
+        &options,
+        "xml:space='preserve' font-size='16'",
+        "A&#x2029;X",
+    );
+    let rendered: String = glyphs(&tree).map(|g| g.text.as_str()).collect();
+    assert!(
+        rendered.contains('A') && rendered.contains('X'),
+        "expected both A and X around U+2029, got {rendered:?}"
+    );
+}
+
+#[test]
+fn vertical_writing_mode_dx_advances_next_chunk_in_positive_x() {
+    let mut options = Options::default();
+    let id = static_face(options.fontdb_mut());
+    let options = scalar_options(&options.fontdb, id);
+
+    let tree = render(
+        &options,
+        "writing-mode='tb' font-size='16'",
+        "<tspan dx='20'>A</tspan><tspan y='100'>X</tspan>",
+    );
+    let gs: Vec<_> = glyphs(&tree).collect();
+    assert_eq!(gs.len(), 2);
+    // Initial text x=20 + dx=20 => both A and the following chunk X (which inherits x)
+    // share the same shifted vertical axis in +x rather than flipping dx to -x.
+    assert_near(gs[1].transform().tx, gs[0].transform().tx);
+    assert!(
+        gs[1].transform().tx > 30.0,
+        "expected vertical dx=+20 to shift x positively past 30, got {}",
+        gs[1].transform().tx
+    );
+}

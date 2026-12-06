@@ -265,13 +265,20 @@ struct UnpositionedChunk {
     next_chunk_offset: f32,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn layout_text(
     text_node: &Text,
     options: &crate::Options,
+    budget: &std::rc::Rc<crate::parser::ParseBudget>,
+    limit_exceeded: &mut bool,
     fonts: &mut FontCache,
     probe_end_anchor: bool,
     omissions: &mut crate::TextFontOmissions,
 ) -> Option<(TextLayout, Option<TextLayout>)> {
+    if *limit_exceeded || !budget.should_continue() {
+        *limit_exceeded = true;
+        return None;
+    }
     let mut fonts_cache: FontsCache = HashMap::new();
     let mut primary_miss = false;
 
@@ -331,42 +338,68 @@ pub(crate) fn layout_text(
         }
     }
 
-    let mut unpositioned = text_node.chunks.iter().scan(0, |char_offset, chunk| {
-        let mut clusters = process_chunk(chunk, &fonts_cache, options, fonts);
-        apply_writing_mode(text_node.writing_mode, &mut clusters);
-        apply_letter_spacing(chunk, &mut clusters);
-        apply_word_spacing(chunk, &mut clusters);
-        let shifts = resolve_relative_shifts(text_node, chunk, *char_offset, &clusters);
-        *char_offset += chunk.text.chars().count();
-        Some(UnpositionedChunk {
-            clusters,
-            shifts,
-            next_chunk_offset: 0.0,
-        })
-    });
+    let mut char_offset = 0usize;
     let mut adjusted = Vec::new();
     // Keep shaping and placement streaming when there is no element-wide length to resolve.
     if !text_node.length_adjustments.is_empty() {
-        adjusted.extend(unpositioned.by_ref());
+        for chunk in &text_node.chunks {
+            if *limit_exceeded || !budget.should_continue() {
+                *limit_exceeded = true;
+                return None;
+            }
+            let mut clusters =
+                process_chunk(chunk, &fonts_cache, options, budget, limit_exceeded, fonts);
+            if *limit_exceeded {
+                return None;
+            }
+            apply_writing_mode(text_node.writing_mode, &mut clusters);
+            apply_letter_spacing(chunk, &mut clusters);
+            apply_word_spacing(chunk, &mut clusters);
+            let shifts = resolve_relative_shifts(text_node, chunk, char_offset, &clusters);
+            char_offset += chunk.text.chars().count();
+            adjusted.push(UnpositionedChunk {
+                clusters,
+                shifts,
+                next_chunk_offset: 0.0,
+            });
+        }
         apply_length_adjust(text_node, &mut adjusted);
     }
 
+    let mut adjusted = adjusted.into_iter();
     let mut geometry = TextGeometry::default();
     let mut end_layout = None;
     let mut last_x = 0.0;
     let mut last_y = 0.0;
-    for (
-        chunk,
-        UnpositionedChunk {
+    for chunk in &text_node.chunks {
+        let UnpositionedChunk {
             mut clusters,
             shifts,
             next_chunk_offset,
-        },
-    ) in text_node
-        .chunks
-        .iter()
-        .zip(adjusted.into_iter().chain(unpositioned))
-    {
+        } = match adjusted.next() {
+            Some(unpositioned) => unpositioned,
+            None => {
+                if *limit_exceeded || !budget.should_continue() {
+                    *limit_exceeded = true;
+                    return None;
+                }
+                let mut clusters =
+                    process_chunk(chunk, &fonts_cache, options, budget, limit_exceeded, fonts);
+                if *limit_exceeded {
+                    return None;
+                }
+                apply_writing_mode(text_node.writing_mode, &mut clusters);
+                apply_letter_spacing(chunk, &mut clusters);
+                apply_word_spacing(chunk, &mut clusters);
+                let shifts = resolve_relative_shifts(text_node, chunk, char_offset, &clusters);
+                char_offset += chunk.text.chars().count();
+                UnpositionedChunk {
+                    clusters,
+                    shifts,
+                    next_chunk_offset: 0.0,
+                }
+            }
+        };
         if clusters.is_empty() {
             continue;
         }
@@ -414,12 +447,17 @@ pub(crate) fn layout_text(
         if let TextFlow::Linear = chunk.text_flow {
             curr_pos.0 += inline_advance(chunk, next_chunk_offset);
             if text_node.writing_mode == WritingMode::TopToBottom {
-                std::mem::swap(&mut curr_pos.0, &mut curr_pos.1);
+                // Local vertical coordinates are rotated +90 deg into user space: (lx, ly) -> (-ly, lx).
+                curr_pos = (-curr_pos.1, curr_pos.0);
             }
         }
 
         last_x = x + curr_pos.0;
         last_y = y + curr_pos.1;
+    }
+
+    if *limit_exceeded {
+        return None;
     }
 
     Some((geometry.finish()?, end_layout))
@@ -1148,9 +1186,16 @@ fn collect_normals(
     offsets.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
     let mut offsets = offsets.into_iter().peekable();
 
-    // Increase the accuracy for paths that are scaled up.
+    // Increase the accuracy for paths that are scaled up, while bounding it so
+    // extreme transforms or huge coordinates cannot cause `inv_arclen` to stall
+    // or panic on sub-ULP tolerances.
     let (sx, sy) = text.abs_transform.get_scale();
-    let accuracy = 0.5 / f64::from((sx * sy).sqrt().max(1.0));
+    let scale = (f64::from(sx).abs() * f64::from(sy).abs()).sqrt();
+    let base_accuracy = if scale.is_finite() {
+        0.5 / scale.clamp(1.0, 1e6)
+    } else {
+        0.5 / 1e6
+    };
     let point = |p: tiny_skia_path::Point| kurbo::Point::new(f64::from(p.x), f64::from(p.y));
     let mut current = kurbo::Point::ZERO;
     let mut subpath_start = current;
@@ -1173,22 +1218,45 @@ fn collect_normals(
         };
         current = curve.end();
 
-        let curve_len = curve.arclen(accuracy);
+        let poly_len = match curve {
+            kurbo::PathSeg::Line(line) => line.p0.distance(line.p1),
+            kurbo::PathSeg::Quad(quad) => quad.p0.distance(quad.p1) + quad.p1.distance(quad.p2),
+            kurbo::PathSeg::Cubic(cubic) => {
+                cubic.p0.distance(cubic.p1)
+                    + cubic.p1.distance(cubic.p2)
+                    + cubic.p2.distance(cubic.p3)
+            }
+        };
+        if !poly_len.is_finite() || poly_len <= 0.0 {
+            continue;
+        }
+        let seg_accuracy = base_accuracy.max(poly_len * 1e-9);
+        let curve_len = curve.arclen(seg_accuracy);
         if !curve_len.is_finite() || curve_len <= 0.0 {
             continue;
         }
+        let inv_accuracy = seg_accuracy.max(curve_len * 1e-9);
         let end = length + curve_len;
+        if !end.is_finite() {
+            break;
+        }
         while let Some((distance, index)) = offsets.next_if(|&(distance, _)| distance <= end) {
             let t = curve
-                .inv_arclen(distance - length, accuracy)
+                .inv_arclen(distance - length, inv_accuracy)
                 .clamp(0.0, 1.0);
             let pos = curve.eval(t);
             let tangent = path_tangent(curve, t);
-            normals[index] = Some(PathNormal {
-                x: pos.x as f32,
-                y: pos.y as f32,
-                angle: tangent.atan2().to_degrees() as f32,
-            });
+            if pos.x.is_finite()
+                && pos.y.is_finite()
+                && tangent.x.is_finite()
+                && tangent.y.is_finite()
+            {
+                normals[index] = Some(PathNormal {
+                    x: pos.x as f32,
+                    y: pos.y as f32,
+                    angle: tangent.atan2().to_degrees() as f32,
+                });
+            }
         }
         if offsets.peek().is_none() {
             break;
@@ -1226,19 +1294,23 @@ fn process_chunk(
     chunk: &TextChunk,
     fonts_cache: &FontsCache,
     options: &crate::Options,
+    budget: &std::rc::Rc<crate::parser::ParseBudget>,
+    limit_exceeded: &mut bool,
     fonts: &mut FontCache,
 ) -> Vec<GlyphCluster> {
-    // Reorder the full chunk once, then shape each script in its own context.
+    if chunk.text.is_empty() {
+        return Vec::new();
+    }
+    // Reorder the full chunk as a single bidi paragraph so embedded paragraph
+    // separators (e.g. `\n` under `xml:space="preserve"` or U+2029) never truncate
+    // the remainder of the chunk.
     let level = if chunk.right_to_left {
         unicode_bidi::Level::rtl()
     } else {
         unicode_bidi::Level::ltr()
     };
-    let bidi = unicode_bidi::BidiInfo::new(&chunk.text, Some(level));
-    let Some(paragraph) = bidi.paragraphs.first() else {
-        return Vec::new();
-    };
-    let (levels, runs) = bidi.visual_runs(paragraph, paragraph.range.clone());
+    let bidi = unicode_bidi::ParagraphBidiInfo::new(&chunk.text, Some(level));
+    let (levels, runs) = bidi.visual_runs(0..chunk.text.len());
     let default_language = options.text_fallback.language.as_deref();
     let initial_face_count = fonts.fontdb.len();
     let mut scalar_fallbacks = (options.text_fallback.fallback_instance.is_none()
@@ -1248,6 +1320,10 @@ fn process_chunk(
     let mut styles: Vec<(&TextSpan, &Arc<ResolvedFont>, Range<usize>)> = Vec::new();
     let mut glyphs = Vec::new();
     for run in runs.into_iter().filter(|run| !run.is_empty()) {
+        if *limit_exceeded || !budget.should_continue() {
+            *limit_exceeded = true;
+            return Vec::new();
+        }
         let ltr = levels[run.start].is_ltr();
         let mut script_runs = script_runs(&chunk.text, run);
         if !ltr {
@@ -1777,16 +1853,17 @@ fn resolve_font(
         },
     );
 
-    // Match the upstream fallback for fonts with no OS/2 script offsets.
+    // Match CSS Inline 3 / upstream resvg (#1269) fallback for fonts with no OS/2 script offsets:
+    // subscript = 1/5 em, superscript = 1/3 em.
     let em = units_per_em.get() as f32;
     let subscript_offset = style
         .subscript
-        .map_or((em / 0.2).round() as i16, |metrics| {
+        .map_or((em / 5.0).round() as i16, |metrics| {
             metrics.y_offset.to_f32().round() as i16
         });
     let superscript_offset = style
         .superscript
-        .map_or((em / 0.4).round() as i16, |metrics| {
+        .map_or((em / 3.0).round() as i16, |metrics| {
             metrics.y_offset.to_f32().round() as i16
         });
 
@@ -2258,25 +2335,33 @@ impl<'a> ShapingRun<'a> {
         }
         if self.disable_optional_ligatures {
             features.extend(
-                [b"liga", b"clig", b"dlig", b"hlig", b"cala"]
+                [b"liga", b"clig", b"dlig", b"hlig", b"calt"]
                     .map(|tag| Feature::new(Tag::new(tag), 0, ..)),
             );
         }
 
+        const MAX_CACHED_SHAPE_PLANS: usize = 32;
         let key = ShapePlanKey::new(instance, buffer.script(), direction)
             .language(buffer.language())
             .features(&features);
+        let uncached_plan;
         let plan = match plans.iter().position(|plan| key.matches(plan)) {
             Some(index) => &plans[index],
             None => {
-                plans.push(ShapePlan::new(
+                let plan = ShapePlan::new(
                     instance,
                     direction,
                     buffer.script(),
                     buffer.language(),
                     &features,
-                ));
-                plans.last()?
+                );
+                if plans.len() < MAX_CACHED_SHAPE_PLANS {
+                    plans.push(plan);
+                    plans.last()?
+                } else {
+                    uncached_plan = plan;
+                    &uncached_plan
+                }
             }
         };
         harfrust::shape(
