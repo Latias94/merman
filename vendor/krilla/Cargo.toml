@@ -22,6 +22,12 @@ default = [
     "simple-text",
 ]
 pdf = ["dep:hayro-write"]
+# Merman fork addition: expose the dependency name as a feature so bare feature
+# activation across the workspace (for example `cargo auditable` re-passing the
+# enabled `merman-cli` features to `cargo metadata`) never collides with this
+# `dep:`-only optional dependency. It only enables the `png` dependency; raster
+# decoding stays gated behind `raster-images`.
+png = ["dep:png"]
 raster-images = [
     "dep:png",
     "dep:zune-jpeg",
