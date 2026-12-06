@@ -14,3 +14,16 @@ the same glyph indices.
 
 The integration test in `crates/merman-export/tests/platform_font_context.rs` verifies the
 tags, outline geometry, advances and text mappings of two instances on one page.
+
+The fork's manifest diverges from the upstream 0.8.2 archive with one additive feature:
+`png = ["dep:png"]` mirrors the optional dependency name so workspace-wide bare feature
+activation cannot fail the build. `cargo auditable` reconstructs the enabled CLI features
+from rustc cfgs and re-passes them to `cargo metadata` as bare names (as the
+[conda-forge feedstock](https://github.com/conda-forge/merman-cli-feedstock) does), and
+`cargo metadata` activates each bare name on every workspace member that owns a feature or
+optional dependency of that name. Because upstream keeps `png` referenced only through
+`dep:png` inside `raster-images`, the package has no implicit `png` feature and the bare
+name fails activation, breaking every `cargo auditable` build of `merman-cli` that selects
+the CLI's `png` feature. Enabling `merman-krilla/png` only activates the `png` dependency
+(which `raster-images` enables anyway in the CLI closure) and keeps raster decoding behind
+`raster-images`. `xtask verify-architecture` enforces the workspace-wide invariant.

@@ -6,6 +6,14 @@ Merman selects dependencies by the consumer contract they participate in. Compat
 
 Stable coupled workspace crates use ordinary compatible requirements such as `0.9.0`. Prereleases use exact coupled requirements and the existing fresh-consumer admission probe. Internal path dependencies and a green workspace build do not prove registry resolution; use the release owner's consumer checks.
 
+Every workspace member keeps an explicit feature for any optional dependency whose name
+matches a `merman-cli` feature name, even when the dependency stays `dep:`-only.
+`cargo auditable` re-passes the enabled CLI features to `cargo metadata` as bare names, and
+`cargo metadata` activates each bare name on every member that owns a matching feature or
+optional dependency; a `dep:`-only optional dependency with no same-named feature fails
+that activation and breaks packagers such as conda-forge and Nixpkgs.
+`cargo run --locked -p xtask -- verify-architecture` enforces the invariant mechanically.
+
 `fonttide`, `roughr-merman`, the SVG and PDF implementation crates, Tree-sitter Mermaid, Typst, and VS Code keep independent version axes. Prepare and publish required independent Cargo packages before the workspace dependents. A patch on a pre-1.0 minor line must preserve its public API; private implementation upgrades do not justify removing types or methods accepted by already-published consumers.
 
 ## Exact and compatible requirements
