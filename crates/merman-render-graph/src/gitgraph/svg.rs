@@ -1,11 +1,11 @@
 use std::fmt::Write as _;
 
-use euclid::{default::Point2D, point2, vec2};
+use euclid::default::Point2D;
 use merman_model::{OperationPhase, families::git_graph::GitGraphDiagramModel};
 use merman_render_core::{
     Bounds, Result,
     config::{ConfigLookup, config_f64, json_bool, value_at},
-    number_format::{canonical_number as fmt, canonicalize_number},
+    number_format::canonical_number as fmt,
     resources::OperationWorkMeter,
     root_svg,
     svg_css::{
@@ -17,21 +17,16 @@ use merman_render_core::{
     xml::{escape_attr, escape_attr_display, escape_xml},
 };
 
+pub(super) mod paint;
 mod viewport;
 
 use super::{
-    GitGraphCommitLayout, GitGraphCssBinding, GitGraphDiagramLayout, GitGraphNativeStyle,
-    GitGraphTypographyThemePlan,
-    layout::{
-        COMMIT_RADIUS, REDUX_BRANCH_LABEL_PADDING_Y, gitgraph_branch_label_rows,
-        gitgraph_lr_branch_spine_y, resolve_gitgraph_title,
-    },
-    tags::{
-        GitGraphTagSize, LR_TAG_OFFSET, PADDING_X as PX, PADDING_Y as PY, TAG_STACK_STEP,
-        VERTICAL_TAG_TRANSLATION, gitgraph_commit_tag_label_height_px,
-        gitgraph_commit_tag_label_width_px,
-    },
-    typography::{gitgraph_commit_label_is_visible, gitgraph_tags_in_output_order},
+    GitGraphCssBinding, GitGraphDiagramLayout, GitGraphNativeStyle, GitGraphTypographyThemePlan,
+    layout::resolve_gitgraph_title,
+};
+use paint::{
+    BranchPaint, CommitGlyph, CommitLabelPaint, GitGraphPaint, Layer, NATIVE_REVERSE_STROKE_WIDTH,
+    PaintCircle, TAG_HOLE_RADIUS, TagPaint, paint_gitgraph_geometry,
 };
 use viewport::{GitGraphViewport, LabelTransform};
 
@@ -46,37 +41,6 @@ pub struct GitGraphSvgContext<'a> {
 struct GitGraphCss {
     css: String,
     defs: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum GitGraphCommitKind {
-    Normal,
-    Reverse,
-    Highlight,
-    Merge,
-    CherryPick,
-}
-
-impl GitGraphCommitKind {
-    fn from_layout(commit: &GitGraphCommitLayout) -> Self {
-        match commit.custom_type.unwrap_or(commit.commit_type) {
-            1 => Self::Reverse,
-            2 => Self::Highlight,
-            3 => Self::Merge,
-            4 => Self::CherryPick,
-            _ => Self::Normal,
-        }
-    }
-
-    const fn class_name(self) -> &'static str {
-        match self {
-            Self::Normal => "commit-normal",
-            Self::Reverse => "commit-reverse",
-            Self::Highlight => "commit-highlight",
-            Self::Merge => "commit-merge",
-            Self::CherryPick => "commit-cherry-pick",
-        }
-    }
 }
 
 enum GitGraphBranchLabelStyle<'a> {
@@ -98,11 +62,6 @@ impl std::fmt::Display for GitGraphBranchLabelStyle<'_> {
         }
     }
 }
-
-const GITGRAPH_NAMED_COLOR_COUNT: usize = 8;
-const DEFAULT_SVG_STROKE_OUTSET: f64 = 0.5;
-const NATIVE_REVERSE_STROKE_WIDTH: f64 = 2.0;
-const TAG_HOLE_RADIUS: f64 = 1.5;
 
 fn gitgraph_defs<I>(
     diagram_id: I,
@@ -152,9 +111,7 @@ fn gitgraph_css(
         .common
         .write_root(&mut root_rule, diagram_id, diagram_id)?;
     let use_redux_geometry = binding.use_redux_geometry;
-    let use_color_theme = binding.sources.use_color_theme;
     let use_neo_theme = binding.sources.use_neo_theme;
-    let use_dark_theme = binding.sources.use_dark_theme;
     let use_color_gen = binding.sources.use_color_gen;
 
     let commit_label_font_size = typography_theme.commit_label_font_size_css();
@@ -162,10 +119,6 @@ fn gitgraph_css(
     let tag_label_color = &binding.tag_label_color;
     let theme_color_limit = binding.theme_color_limit;
     let stroke_width = &binding.stroke_width;
-    let commit_line_color = binding
-        .commit_line_color
-        .as_deref()
-        .unwrap_or(binding.common.line_color());
     let node_border = &binding.node_border;
     let main_bkg = &binding.main_bkg;
     let note_font_weight = &binding.note_font_weight;
@@ -196,232 +149,93 @@ fn gitgraph_css(
     out.checkpoint()?;
     for i in 0..theme_color_limit {
         work.charge_emit_work(1)?;
-        let ci = i % GITGRAPH_NAMED_COLOR_COUNT;
-        if use_color_gen {
-            if use_neo_theme {
-                if i == 0 {
-                    let _ = write!(
-                        &mut out,
-                        r#"#{} .branch-label{}{{fill:{};}}#{} .commit{}{{stroke:{};}}#{} .commit-highlight{}{{stroke:{};fill:{};}}#{} .arrow{}{{stroke:{};}}#{} .commit-bullets{{fill:{};}}#{} .commit-cherry-pick{}{{stroke:{};}}"#,
-                        id,
-                        i,
-                        node_border,
-                        id,
-                        i,
-                        node_border,
-                        id,
-                        i,
-                        node_border,
-                        node_border,
-                        id,
-                        i,
-                        node_border,
-                        id,
-                        node_border,
-                        id,
-                        i,
-                        node_border
-                    );
-                    out.checkpoint()?;
-                    if use_gradient {
-                        for label_i in 0..theme_color_limit {
-                            work.charge_emit_work(1)?;
-                            let _ = write!(
-                                &mut out,
-                                r#"#{} .label{}{{fill:{};stroke:url(#{}-gradient);stroke-width:{};}}"#,
-                                id, label_i, main_bkg, fragment_id, stroke_width
-                            );
-                            out.checkpoint()?;
-                        }
-                    }
+        let paint = binding
+            .numbered_paint(i)
+            .expect("slot is within the GitGraph palette");
+        let _ = write!(
+            &mut out,
+            "#{id} .branch-label{i}{{fill:{};{note_font_weight_decl}}}#{id} .commit{i}{{stroke:{};",
+            paint.branch_text, paint.commit_stroke,
+        );
+        if let Some(fill) = paint.commit_fill {
+            let _ = write!(&mut out, "fill:{fill};");
+        }
+        let _ = write!(
+            &mut out,
+            "}}#{id} .commit-highlight{i}{{stroke:{};fill:{};}}",
+            paint.highlight_stroke, paint.highlight_fill,
+        );
+        if let Some(card) = paint.card {
+            let _ = write!(&mut out, "#{id} .label{i}{{fill:{};", card.fill);
+            if let Some(stroke) = card.stroke {
+                let weight = if card.has_note_weight {
+                    &note_font_weight_decl
                 } else {
-                    let git = binding.named[ci].git.clone();
-                    let branch_label = binding.named[ci].branch_label.clone();
-                    let git_inv = binding.named[ci].inverse.clone();
-                    let _ = write!(
-                        &mut out,
-                        r#"#{} .branch-label{}{{fill:{};}}#{} .commit{}{{stroke:{};fill:{};}}#{} .commit-highlight{}{{stroke:{};fill:{};}}#{} .arrow{}{{stroke:{};}}"#,
-                        id, i, branch_label, id, i, git, git, id, i, git_inv, git_inv, id, i, git
-                    );
-                    out.checkpoint()?;
-                }
-            } else if !use_color_theme {
-                let _ = write!(
-                    &mut out,
-                    r#"#{} .branch-label{}{{fill:{};{}}}#{} .commit{}{{stroke:{};}}#{} .commit-highlight{}{{stroke:{};fill:{};}}#{} .label{}{{fill:{};stroke:{};stroke-width:{};{}}}#{} .arrow{}{{stroke:{};}}#{} .commit-bullets{{fill:{};}}#{} .commit-cherry-pick{}{{stroke:{};}}"#,
-                    id,
-                    i,
-                    node_border,
-                    note_font_weight_decl,
-                    id,
-                    i,
-                    node_border,
-                    id,
-                    i,
-                    node_border,
-                    node_border,
-                    id,
-                    i,
-                    main_bkg,
-                    node_border,
-                    stroke_width,
-                    note_font_weight_decl,
-                    id,
-                    i,
-                    node_border,
-                    id,
-                    node_border,
-                    id,
-                    i,
-                    node_border
-                );
-                out.checkpoint()?;
-            } else if i == 0 {
-                let _ = write!(
-                    &mut out,
-                    r#"#{} .branch-label{}{{fill:{};{}}}#{} .commit{}{{stroke:{};}}#{} .commit-highlight{}{{stroke:{};fill:{};}}#{} .label{}{{fill:{};stroke:{};stroke-width:{};{}}}#{} .arrow{}{{stroke:{};}}#{} .commit-bullets{{fill:{};}}"#,
-                    id,
-                    i,
-                    node_border,
-                    note_font_weight_decl,
-                    id,
-                    i,
-                    node_border,
-                    id,
-                    i,
-                    node_border,
-                    main_bkg,
-                    id,
-                    i,
-                    main_bkg,
-                    node_border,
-                    stroke_width,
-                    note_font_weight_decl,
-                    id,
-                    i,
-                    node_border,
-                    id,
-                    node_border
-                );
-                out.checkpoint()?;
-            } else {
-                let border_color = if binding.border_color_array.is_empty() {
-                    node_border
-                } else {
-                    &binding.border_color_array[i % binding.border_color_array.len()]
-                };
-                let label_fill = if use_dark_theme {
-                    main_bkg
-                } else {
-                    border_color
+                    ""
                 };
                 let _ = write!(
                     &mut out,
-                    r#"#{} .branch-label{}{{fill:{};{}}}#{} .commit{}{{stroke:{};fill:{};}}#{} .commit-highlight{}{{stroke:{};fill:{};}}#{} .label{}{{fill:{};stroke:{};stroke-width:{};}}#{} .arrow{}{{stroke:{};}}"#,
-                    id,
-                    i,
-                    node_border,
-                    note_font_weight_decl,
-                    id,
-                    i,
-                    border_color,
-                    border_color,
-                    id,
-                    i,
-                    border_color,
-                    border_color,
-                    id,
-                    i,
-                    label_fill,
-                    border_color,
-                    stroke_width,
-                    id,
-                    i,
-                    border_color
+                    "stroke:{stroke};stroke-width:{stroke_width};{weight}"
+                );
+            }
+            out.push('}');
+        }
+        let _ = write!(
+            &mut out,
+            "#{id} .arrow{i}{{stroke:{};}}",
+            paint.commit_stroke
+        );
+        let generated_bullets =
+            use_color_gen && (i == 0 || (!use_neo_theme && !binding.sources.use_color_theme));
+        if generated_bullets {
+            let _ = write!(&mut out, "#{id} .commit-bullets{{fill:{node_border};}}");
+            if !binding.sources.use_color_theme {
+                let _ = write!(
+                    &mut out,
+                    "#{id} .commit-cherry-pick{i}{{stroke:{node_border};}}"
+                );
+            }
+        }
+        out.checkpoint()?;
+        if use_color_gen && use_neo_theme && i == 0 && use_gradient {
+            for label_i in 0..theme_color_limit {
+                work.charge_emit_work(1)?;
+                let _ = write!(
+                    &mut out,
+                    "#{id} .label{label_i}{{fill:{main_bkg};stroke:url(#{fragment_id}-gradient);stroke-width:{stroke_width};}}",
                 );
                 out.checkpoint()?;
             }
-        } else {
-            let git = binding.named[ci].git.clone();
-            let branch_label = binding.named[ci].branch_label.clone();
-            let git_inv = binding.named[ci].inverse.clone();
-            let _ = write!(
-                &mut out,
-                r#"#{} .branch-label{}{{fill:{};}}#{} .commit{}{{stroke:{};fill:{};}}#{} .commit-highlight{}{{stroke:{};fill:{};}}#{} .label{}{{fill:{};}}#{} .arrow{}{{stroke:{};}}"#,
-                id,
-                i,
-                branch_label,
-                id,
-                i,
-                git,
-                git,
-                id,
-                i,
-                git_inv,
-                git_inv,
-                id,
-                i,
-                git,
-                id,
-                i,
-                git
-            );
-            out.checkpoint()?;
         }
     }
     let branch_dasharray = if use_color_gen { "4 2" } else { "2" };
-    let commit_label_fill = if use_color_gen {
-        node_border
-    } else {
-        &binding.commit_label_color
-    };
     let commit_label_weight = typography_theme
         .commit_label_font_weight_css()
         .map(|weight| format!("font-weight:{weight};"))
         .unwrap_or_default();
-    let (commit_label_bkg_fill, commit_label_bkg_opacity) = if use_color_gen {
-        ("transparent", "")
-    } else {
-        (binding.commit_label_background.as_str(), "opacity:0.5;")
-    };
-    let tag_label_bkg_fill = if use_color_gen {
-        main_bkg
-    } else {
-        &binding.tag_label_background
-    };
-    let tag_label_bkg_stroke = if use_color_gen {
-        node_border
-    } else {
-        &binding.tag_label_border
-    };
+    let (commit_label_bkg_fill, opacity) = binding.commit_label_backplate();
+    let commit_label_bkg_opacity = opacity
+        .map(|opacity| format!("opacity:{opacity};"))
+        .unwrap_or_default();
+    let (tag_label_bkg_fill, tag_label_bkg_stroke) = binding.tag_backplate();
     let tag_label_bkg_filter = if use_color_gen {
         format!("filter:{};", scoped_drop_shadow(fragment_id, drop_shadow))
     } else {
         String::new()
     };
-    let state_fill = if use_color_gen {
-        main_bkg
-    } else {
-        &binding.primary_color
-    };
-    let reverse_stroke_width = if use_color_gen { stroke_width } else { "3" };
-    let arrow_stroke_width = if use_redux_geometry {
-        stroke_width
-    } else {
-        "8"
-    };
+    let state_fill = binding.commit_state_fill();
     let _ = write!(
         &mut out,
         r#"#{} .branch{{stroke-width:{};stroke:{};stroke-dasharray:{};}}#{} .arrow{{stroke-width:{};stroke-linecap:round;fill:none;}}#{} .commit-label{{font-size:{};fill:{};{}}}#{} .commit-label-bkg{{font-size:{};fill:{};{}}}#{} .tag-label{{font-size:{};fill:{};}}#{} .tag-label-bkg{{fill:{};stroke:{};{}}}#{} .tag-hole{{fill:{};}}#{} .commit-merge{{stroke:{};fill:{};}}#{} .commit-reverse{{stroke:{};fill:{};stroke-width:{};}}#{} .commit-highlight-outer{{}}#{} .commit-highlight-inner{{stroke:{};fill:{};}}#{} .gitTitleText{{text-anchor:middle;font-size:{}px;fill:{};}}"#,
         id,
         stroke_width,
-        commit_line_color,
+        binding.branch_stroke(),
         branch_dasharray,
         id,
-        arrow_stroke_width,
+        binding.arrow_stroke_width(),
         id,
         commit_label_font_size,
-        commit_label_fill,
+        binding.commit_label_fill(),
         commit_label_weight,
         id,
         commit_label_font_size,
@@ -442,7 +256,7 @@ fn gitgraph_css(
         id,
         state_fill,
         state_fill,
-        reverse_stroke_width,
+        binding.reverse_stroke_width(),
         id,
         id,
         state_fill,
@@ -571,11 +385,7 @@ fn render_gitgraph_diagram_svg_with_accessibility(
     let aria_title_id = acc_title.map(|_| format!("chart-title-{diagram_id}"));
     let aria_desc_id = acc_descr.map(|_| format!("chart-desc-{diagram_id}"));
 
-    let use_max_width = value_at(effective_config, &["gitGraph", "useMaxWidth"])
-        .and_then(json_bool)
-        .unwrap_or(true);
-    let diagram_padding =
-        config_f64(effective_config, &["gitGraph", "diagramPadding"]).unwrap_or(8.0);
+    let use_max_width = gitgraph_use_max_width(effective_config);
     let mut out = BoundedSvgOutput::new(context.work_meter);
     let aria_describedby = aria_desc_id.as_deref();
     let aria_labelledby = aria_title_id.as_deref();
@@ -613,17 +423,7 @@ fn render_gitgraph_diagram_svg_with_accessibility(
 
     let binding = typography_theme.css_binding();
     let use_redux_geometry = binding.use_redux_geometry;
-    let use_dark_theme = binding.sources.use_dark_theme;
-    let title = diagram_title
-        .map(str::trim)
-        .filter(|title| !title.is_empty());
     let native = typography_theme.native();
-    let mut viewport = GitGraphViewport::new(context.work_meter, native.is_some());
-    let identity = LabelTransform::default();
-    let connector_outset = native.map_or(0.0, |theme| {
-        canonicalize_number(theme.connector_width) / 2.0
-    });
-    let tag_outset = native.map_or(0.0, |theme| canonicalize_number(theme.stroke_width) / 2.0);
     let css = if native.is_some() {
         GitGraphCss::default()
     } else {
@@ -651,19 +451,6 @@ fn render_gitgraph_diagram_svg_with_accessibility(
     out.push_str(r#"<g class="commit-labels"/>"#);
     out.checkpoint()?;
 
-    let mut branch_idx: std::collections::HashMap<&str, i64> = std::collections::HashMap::new();
-    for b in &layout.branches {
-        branch_idx.insert(b.name.as_str(), b.index);
-    }
-
-    let direction = layout.direction.as_str();
-    let branch_border_radius = if use_redux_geometry { 0.0 } else { 4.0 };
-    let branch_label_padding_x = if use_redux_geometry { 16.0 } else { 0.0 };
-    let branch_label_padding_y = if use_redux_geometry {
-        REDUX_BRANCH_LABEL_PADDING_Y
-    } else {
-        0.0
-    };
     let branch_label_style = if binding.look_is_neo && native.is_none() {
         if use_redux_geometry {
             GitGraphBranchLabelStyle::ScopedDropShadow(diagram_id)
@@ -678,568 +465,284 @@ fn render_gitgraph_diagram_svg_with_accessibility(
     } else {
         ""
     };
-    if layout.show_branches {
-        out.push_str("<g>");
-        for b in &layout.branches {
-            let color_index = native.map_or_else(
-                || binding.color_indices.branch_index(b.index),
-                |theme| theme.slot(b.index) as f64,
-            );
-            let idx = if let Some(theme) = native {
-                Some(theme.slot(b.index))
-            } else {
-                binding.color_indices.branch_slot(b.index)
-            };
-            let pos = b.pos;
-            let branch_class = format!("branch branch{color_index}");
-            let spine_y = gitgraph_lr_branch_spine_y(pos, use_redux_geometry);
-            let ends = match direction {
-                "TB" => [point2(pos, 30.0), point2(pos, layout.max_pos)],
-                "BT" => [point2(pos, layout.max_pos), point2(pos, 30.0)],
-                _ => [point2(0.0, spine_y), point2(layout.max_pos, spine_y)],
-            };
-            let [start, end] = ends;
-            let _ = write!(
-                &mut out,
-                r#"<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" class="{branch_class}"/>"#,
-                x1 = fmt(start.x),
-                y1 = fmt(start.y),
-                x2 = fmt(end.x),
-                y2 = fmt(end.y),
-            );
-            out.checkpoint()?;
-            viewport.branch_line(ends, connector_outset)?;
-            let rows = gitgraph_branch_label_rows(&b.name);
-            let (bbox_w, bbox_h) = if use_redux_geometry {
-                // Numbered branch classes acquire noteFontWeight only after prelayout.
-                let style = typography_theme.rendered_branch_label_style(idx);
-                let visible_rows = rows.iter().filter(|row| !row.is_empty());
-                let row_span = visible_rows.clone().count().saturating_sub(1);
-                (
-                    visible_rows
-                        .clone()
-                        .map(|row| {
-                            measurer.measure_svg_preserved_tspan_text_bbox_width_px(row, &style)
-                        })
-                        .fold(0.0_f64, f64::max),
-                    visible_rows
-                        .map(|row| measurer.measure_svg_tspan_text_bbox_height_px(row, &style))
-                        .fold(0.0_f64, f64::max)
-                        + row_span as f64 * style.font_size,
-                )
-            } else {
-                (b.bbox_width.max(0.0), b.bbox_height.max(0.0))
-            };
-
-            let bkg_class = format!(r#"branchLabelBkg label{color_index}"#);
-            let label_class = format!(r#"label branch-label{color_index}"#);
-
-            let (rect_origin, bkg_translation, label_origin) = if direction == "TB" {
-                let x = pos - bbox_w / 2.0 - 10.0;
-                let translation = use_redux_geometry.then(|| {
-                    vec2(
-                        -branch_label_padding_x / 2.0 - 3.0,
-                        -branch_label_padding_y - 10.0,
-                    )
-                });
-                let ty = if use_redux_geometry {
-                    -branch_label_padding_y * 2.0 + 7.0
-                } else {
-                    0.0
-                };
-                (
-                    point2(x, 0.0),
-                    translation,
-                    Point2D::new(pos - bbox_w / 2.0 - 5.0, ty),
-                )
-            } else if direction == "BT" {
-                let x = pos - bbox_w / 2.0 - 10.0;
-                let translation = use_redux_geometry.then(|| {
-                    vec2(
-                        -branch_label_padding_x / 2.0 - 3.0,
-                        branch_label_padding_y + 10.0,
-                    )
-                });
-                let ty = if use_redux_geometry {
-                    layout.max_pos + branch_label_padding_y * 2.0 + 4.0
-                } else {
-                    layout.max_pos
-                };
-                (
-                    point2(x, layout.max_pos),
-                    translation,
-                    Point2D::new(pos - bbox_w / 2.0 - 5.0, ty),
-                )
-            } else {
-                let rotate_pad = if layout.rotate_commit_label {
-                    30.0
-                } else {
-                    0.0
-                };
-                let x = -bbox_w - 4.0 - rotate_pad;
-                let y = -bbox_h / 2.0 + 10.0;
-                let tx = -bbox_w - 14.0 - rotate_pad + branch_label_padding_x / 2.0;
-                (
-                    point2(x, y),
-                    Some(vec2(-19.0, spine_y - 12.0 - branch_label_padding_y / 2.0)),
-                    Point2D::new(tx, spine_y - bbox_h / 2.0 - 2.0),
-                )
-            };
-            let rect_size = vec2(
-                bbox_w + 18.0 + branch_label_padding_x,
-                bbox_h + 4.0 + branch_label_padding_y,
-            );
-            let bkg_transform = bkg_translation
-                .map(|t| format!(r#" transform="translate({}, {})""#, fmt(t.x), fmt(t.y)))
-                .unwrap_or_default();
-            let _ = write!(
-                &mut out,
-                r#"<rect{branch_data_look} class="{bkg_class}" style="{branch_label_style}" rx="{radius}" ry="{radius}" x="{x}" y="{y}" width="{w}" height="{h}"{bkg_transform}/>"#,
-                radius = fmt(branch_border_radius),
-                x = fmt(rect_origin.x),
-                y = fmt(rect_origin.y),
-                w = fmt(rect_size.x),
-                h = fmt(rect_size.y),
-            );
-            viewport.rect(
-                rect_origin,
-                rect_size,
-                LabelTransform::translate(bkg_translation.unwrap_or_default()),
-                0.0,
-            )?;
-            let _ = write!(
-                &mut out,
-                r#"<g class="branchLabel"><g class="{cls}" transform="translate({x}, {y})"><text"#,
-                cls = label_class,
-                x = fmt(label_origin.x),
-                y = fmt(label_origin.y),
-            );
-            out.push('>');
-            for row in rows {
-                let _ = write!(
-                    &mut out,
-                    r#"<tspan xml:space="preserve" dy="1em" x="0" class="row">{}</tspan>"#,
-                    escape_xml(row),
-                );
-                out.checkpoint()?;
+    let vertical = matches!(layout.direction.as_str(), "TB" | "BT");
+    let viewport = paint_gitgraph_geometry(
+        layout,
+        typography_theme,
+        measurer,
+        context.work_meter,
+        |part| {
+            match part {
+                GitGraphPaint::Begin(layer) => out.push_str(match layer {
+                    Layer::Branches => "<g>",
+                    Layer::Arrows => r#"<g class="commit-arrows">"#,
+                    Layer::Glyphs => r#"<g class="commit-bullets">"#,
+                    Layer::Labels => r#"<g class="commit-labels">"#,
+                }),
+                GitGraphPaint::End => out.push_str("</g>"),
+                GitGraphPaint::Branch(branch) => {
+                    write_branch(&mut out, branch, branch_data_look, &branch_label_style)?
+                }
+                GitGraphPaint::Arrow { slot, path } => {
+                    let d = escape_attr(path);
+                    let _ = write!(&mut out, r#"<path d="{d}" class="arrow arrow{slot}"/>"#);
+                }
+                GitGraphPaint::Glyph { slot, id, glyph } => {
+                    write_glyph(&mut out, glyph, id, slot, typography_theme)
+                }
+                GitGraphPaint::CommitLabel(label) => write_commit_label(&mut out, label, vertical),
+                GitGraphPaint::Tag(tag) => write_tag(&mut out, tag),
             }
-            out.push_str("</text></g></g>");
-            out.checkpoint()?;
-        }
-        out.push_str("</g>");
+            out.checkpoint()
+        },
+    )?;
+    let (root_spec, title) = finish_gitgraph_viewport(
+        viewport,
+        layout,
+        typography_theme,
+        effective_config,
+        diagram_title,
+        measurer,
+    )?;
+    let root_document = root_context.finish_document(&mut out, root_document, root_spec)?;
+    if let Some(title) = title {
+        let [x, y] = title.position;
+        let _ = write!(
+            &mut out,
+            r#"<text text-anchor="middle" x="{x}" y="{y}" class="gitTitleText" xmlns="http://www.w3.org/2000/svg">{title}</text>"#,
+            x = fmt(x),
+            y = fmt(y),
+            title = escape_xml(title.text),
+        );
+    }
+    out.push_str("</svg>\n");
+    root_document.complete(out.finish()?)
+}
+
+fn write_branch(
+    out: &mut impl SvgOutput,
+    branch: BranchPaint<'_>,
+    data_look: &str,
+    style: &GitGraphBranchLabelStyle<'_>,
+) -> Result<()> {
+    let [start, end] = branch.ends;
+    let index = branch.color_index;
+    let _ = write!(
+        out,
+        r#"<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" class="branch branch{index}"/>"#,
+        x1 = fmt(start.x),
+        y1 = fmt(start.y),
+        x2 = fmt(end.x),
+        y2 = fmt(end.y),
+    );
+    out.checkpoint()?;
+    let transform = branch
+        .translation
+        .map(|t| format!(r#" transform="translate({}, {})""#, fmt(t.x), fmt(t.y)))
+        .unwrap_or_default();
+    let _ = write!(
+        out,
+        r#"<rect{data_look} class="branchLabelBkg label{index}" style="{style}" rx="{radius}" ry="{radius}" x="{x}" y="{y}" width="{w}" height="{h}"{transform}/>"#,
+        radius = fmt(branch.radius),
+        x = fmt(branch.rect.origin.x),
+        y = fmt(branch.rect.origin.y),
+        w = fmt(branch.rect.size.x),
+        h = fmt(branch.rect.size.y),
+    );
+    let _ = write!(
+        out,
+        r#"<g class="branchLabel"><g class="label branch-label{index}" transform="translate({x}, {y})"><text>"#,
+        x = fmt(branch.text_origin.x),
+        y = fmt(branch.text_origin.y),
+    );
+    for row in branch.rows {
+        let _ = write!(
+            out,
+            r#"<tspan xml:space="preserve" dy="1em" x="0" class="row">{}</tspan>"#,
+            escape_xml(row),
+        );
         out.checkpoint()?;
     }
+    out.push_str("</text></g></g>");
+    Ok(())
+}
 
-    out.push_str(r#"<g class="commit-arrows">"#);
-    for a in &layout.arrows {
-        let idx = native.map_or_else(
-            || a.class_index.rem_euclid(GITGRAPH_NAMED_COLOR_COUNT as i64) as usize,
-            |theme| theme.slot(a.class_index),
-        );
-        let d = escape_attr(&a.d);
-        let _ = write!(&mut out, r#"<path d="{d}" class="arrow arrow{idx}"/>"#);
-        out.checkpoint()?;
-        viewport.arrow(if native.is_some() { &a.d } else { &d }, connector_outset)?;
-    }
-    out.push_str("</g>");
-
-    out.push_str(r#"<g class="commit-bullets">"#);
-    for c in &layout.commits {
-        let branch_i = branch_idx.get(c.branch.as_str()).copied().unwrap_or(0);
-        let commit_kind = GitGraphCommitKind::from_layout(c);
-        let type_class = commit_kind.class_name();
-        let idx = native.map_or_else(
-            || binding.color_indices.commit_slot(branch_i),
-            |theme| theme.slot(branch_i),
-        );
-        let id = escape_attr(&c.id);
-        let center = point2(c.x, c.y);
-
-        if commit_kind == GitGraphCommitKind::Highlight {
-            let outer_half_size = if use_redux_geometry {
-                7.0
-            } else {
-                COMMIT_RADIUS
-            };
-            let inner_half_size = if use_redux_geometry { 4.0 } else { 6.0 };
-            let outer = center - vec2(outer_half_size, outer_half_size);
-            let inner = center - vec2(inner_half_size, inner_half_size);
-            let outer_size = outer_half_size * 2.0;
-            let inner_size = inner_half_size * 2.0;
+fn write_glyph<Output: SvgOutput>(
+    out: &mut Output,
+    glyph: CommitGlyph,
+    id: &str,
+    slot: usize,
+    typography: &GitGraphTypographyThemePlan,
+) {
+    let id = escape_attr(id);
+    let circle =
+        |out: &mut Output, circle: PaintCircle, class: std::fmt::Arguments<'_>, fill: &str| {
             let _ = write!(
-                &mut out,
-                r#"<rect x="{x}" y="{y}" width="{size}" height="{size}" class="commit {id} commit-highlight{idx} {type_class}-outer"/>"#,
-                x = fmt(outer.x),
-                y = fmt(outer.y),
-                size = fmt(outer_size),
+                out,
+                r#"<circle cx="{x}" cy="{y}" r="{r}" class="commit {class}"{fill}/>"#,
+                x = fmt(circle.center.x),
+                y = fmt(circle.center.y),
+                r = fmt(circle.radius),
             );
-            let _ = write!(
-                &mut out,
-                r#"<rect x="{x}" y="{y}" width="{size}" height="{size}" class="commit {id} commit{idx} {type_class}-inner"/>"#,
-                x = fmt(inner.x),
-                y = fmt(inner.y),
-                size = fmt(inner_size),
-            );
-            viewport.rect(
-                outer,
-                vec2(outer_size, outer_size),
-                identity,
-                DEFAULT_SVG_STROKE_OUTSET,
-            )?;
-            viewport.rect(
+        };
+    match glyph {
+        CommitGlyph::Normal(outer) => circle(out, outer, format_args!("{id} commit{slot}"), ""),
+        CommitGlyph::Merge(outer, inner) => {
+            circle(out, outer, format_args!("{id} commit{slot}"), "");
+            circle(
+                out,
                 inner,
-                vec2(inner_size, inner_size),
-                identity,
-                DEFAULT_SVG_STROKE_OUTSET,
-            )?;
-        } else if commit_kind == GitGraphCommitKind::CherryPick {
-            let outer_radius = if use_redux_geometry {
-                7.0
-            } else {
-                COMMIT_RADIUS
-            };
-            let inner_radius = if use_redux_geometry { 2.5 } else { 2.75 };
-            let native_ink = native.map(|theme| theme.data.ink(idx).to_string());
-            let native_detail = native.map(|theme| theme.node.to_string());
-            let cherry_pick_detail_color =
-                native_detail
-                    .as_deref()
-                    .unwrap_or(if use_dark_theme { "#000000" } else { "#fff" });
-            let fill_attr = native_ink
-                .as_deref()
-                .map(|color| format!(r#" fill="{color}""#))
-                .unwrap_or_default();
-            let _ = write!(
-                &mut out,
-                r#"<circle cx="{x}" cy="{y}" r="{r}" class="commit {id} {type_class}"{fill_attr}/>"#,
-                x = fmt(center.x),
-                y = fmt(center.y),
-                r = fmt(outer_radius),
+                format_args!("commit-merge {id} commit{slot}"),
+                "",
             );
-            viewport.circle(center, outer_radius, identity, 0.0)?;
-            for dx in [-3.0, 3.0] {
-                let dot = center + vec2(dx, 2.0);
+        }
+        CommitGlyph::Reverse(outer, [first, second]) => {
+            circle(out, outer, format_args!("{id} commit{slot}"), "");
+            let _ = write!(
+                out,
+                r#"<path d="M {},{}L{},{}M {},{}L{},{}" class="commit commit-reverse {id} commit{slot}"/>"#,
+                fmt(first[0].x),
+                fmt(first[0].y),
+                fmt(first[1].x),
+                fmt(first[1].y),
+                fmt(second[0].x),
+                fmt(second[0].y),
+                fmt(second[1].x),
+                fmt(second[1].y),
+            );
+        }
+        CommitGlyph::Highlight(outer, inner) => {
+            for (rect, class) in [
+                (
+                    outer,
+                    format!("commit-highlight{slot} commit-highlight-outer"),
+                ),
+                (inner, format!("commit{slot} commit-highlight-inner")),
+            ] {
                 let _ = write!(
-                    &mut out,
-                    r#"<circle cx="{x}" cy="{y}" r="{r}" fill="{cherry_pick_detail_color}" class="commit {id} {type_class}"/>"#,
-                    x = fmt(dot.x),
-                    y = fmt(dot.y),
-                    r = fmt(inner_radius),
+                    out,
+                    r#"<rect x="{x}" y="{y}" width="{size}" height="{size}" class="commit {id} {class}"/>"#,
+                    x = fmt(rect.origin.x),
+                    y = fmt(rect.origin.y),
+                    size = fmt(rect.size.x),
                 );
-                viewport.circle(dot, inner_radius, identity, 0.0)?;
             }
-            let tip = center - vec2(0.0, 5.0);
-            for dx in [3.0, -3.0] {
-                let start = center + vec2(dx, 1.0);
+        }
+        CommitGlyph::CherryPick(outer, dots, lines) => {
+            let native = typography.native();
+            let native_detail = native.map(|theme| theme.node.to_string());
+            let detail = native_detail
+                .as_deref()
+                .unwrap_or_else(|| typography.css_binding().cherry_pick_detail());
+            let fill = native
+                .map(|theme| format!(r#" fill="{}""#, theme.data.ink(slot)))
+                .unwrap_or_default();
+            circle(out, outer, format_args!("{id} commit-cherry-pick"), &fill);
+            for dot in dots {
                 let _ = write!(
-                    &mut out,
-                    r#"<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="{cherry_pick_detail_color}" class="commit {id} {type_class}"/>"#,
+                    out,
+                    r#"<circle cx="{x}" cy="{y}" r="{r}" fill="{detail}" class="commit {id} commit-cherry-pick"/>"#,
+                    x = fmt(dot.center.x),
+                    y = fmt(dot.center.y),
+                    r = fmt(dot.radius),
+                );
+            }
+            for [start, tip] in lines {
+                let _ = write!(
+                    out,
+                    r#"<line x1="{x1}" y1="{y1}" x2="{x2}" y2="{y2}" stroke="{detail}" class="commit {id} commit-cherry-pick"/>"#,
                     x1 = fmt(start.x),
                     y1 = fmt(start.y),
                     x2 = fmt(tip.x),
                     y2 = fmt(tip.y),
                 );
-                viewport.line([start, tip], DEFAULT_SVG_STROKE_OUTSET)?;
             }
+        }
+    }
+}
+
+fn write_commit_label(out: &mut impl SvgOutput, label: CommitLabelPaint<'_>, vertical: bool) {
+    let transform = label.transform.rotation.map(|(degrees, pivot)| {
+        let rotate = format!("rotate({degrees}, {}, {})", fmt(pivot.x), fmt(pivot.y));
+        if vertical {
+            rotate
         } else {
-            let r = if use_redux_geometry {
-                7.0
-            } else {
-                COMMIT_RADIUS
-            };
-            let _ = write!(
-                &mut out,
-                r#"<circle cx="{x}" cy="{y}" r="{r}" class="commit {id} commit{idx}"/>"#,
-                x = fmt(center.x),
-                y = fmt(center.y),
-                r = fmt(r),
-            );
-            viewport.circle(center, r, identity, DEFAULT_SVG_STROKE_OUTSET)?;
-            if commit_kind == GitGraphCommitKind::Merge {
-                let inner_radius = if use_redux_geometry { 5.0 } else { 6.0 };
-                let _ = write!(
-                    &mut out,
-                    r#"<circle cx="{x}" cy="{y}" r="{r}" class="commit {type_class} {id} commit{idx}"/>"#,
-                    x = fmt(center.x),
-                    y = fmt(center.y),
-                    r = fmt(inner_radius),
-                );
-                viewport.circle(center, inner_radius, identity, DEFAULT_SVG_STROKE_OUTSET)?;
-            }
-            if commit_kind == GitGraphCommitKind::Reverse {
-                let cross_offset = if use_redux_geometry { 4.0 } else { 5.0 };
-                let first = [
-                    center - vec2(cross_offset, cross_offset),
-                    center + vec2(cross_offset, cross_offset),
-                ];
-                let second = [
-                    center + vec2(-cross_offset, cross_offset),
-                    center + vec2(cross_offset, -cross_offset),
-                ];
-                let d = format!(
-                    "M {},{}L{},{}M {},{}L{},{}",
-                    fmt(first[0].x),
-                    fmt(first[0].y),
-                    fmt(first[1].x),
-                    fmt(first[1].y),
-                    fmt(second[0].x),
-                    fmt(second[0].y),
-                    fmt(second[1].x),
-                    fmt(second[1].y),
-                );
-                let _ = write!(
-                    &mut out,
-                    r#"<path d="{d}" class="commit {type_class} {id} commit{idx}"/>"#,
-                    d = escape_attr(&d),
-                );
-                viewport.line(first, NATIVE_REVERSE_STROKE_WIDTH / 2.0)?;
-                viewport.line(second, NATIVE_REVERSE_STROKE_WIDTH / 2.0)?;
-            }
+            let t = label.transform.translation;
+            format!("translate({}, {}) {rotate}", fmt(t.x), fmt(t.y))
         }
-        out.checkpoint()?;
-    }
-    out.push_str("</g>");
+    });
+    let attr = transform
+        .as_ref()
+        .map(|t| format!(r#" transform="{t}""#))
+        .unwrap_or_default();
+    let (group_transform, item_transform) = if vertical {
+        ("", attr.as_str())
+    } else {
+        (attr.as_str(), "")
+    };
+    let _ = write!(
+        out,
+        r#"<g{group_transform}><rect class="commit-label-bkg" x="{x}" y="{y}" width="{w}" height="{h}"{item_transform}/><text class="commit-label" x="{tx}" y="{ty}"{item_transform}>{text}</text></g>"#,
+        x = fmt(label.rect.origin.x),
+        y = fmt(label.rect.origin.y),
+        w = fmt(label.rect.size.x),
+        h = fmt(label.rect.size.y),
+        tx = fmt(label.position.x),
+        ty = fmt(label.position.y),
+        text = escape_xml(label.text),
+    );
+}
 
-    out.push_str(r#"<g class="commit-labels">"#);
-    let commit_label_style = typography_theme.commit_label_style();
-    let tag_label_style = typography_theme.tag_label_style();
-    for c in &layout.commits {
-        if gitgraph_commit_label_is_visible(layout, c) {
-            let bbox_w = gitgraph_commit_tag_label_width_px(measurer, &c.id, &commit_label_style);
-            let bbox_h = gitgraph_commit_tag_label_height_px(measurer, &c.id, &commit_label_style);
+fn write_tag(out: &mut impl SvgOutput, tag: TagPaint<'_>) {
+    let attr = |transform: LabelTransform| {
+        transform
+            .rotation
+            .map(|(degrees, pivot)| {
+                let t = transform.translation;
+                format!(
+                    r#" transform="translate({},{}) rotate({degrees}, {},{})""#,
+                    fmt(t.x),
+                    fmt(t.y),
+                    fmt(pivot.x),
+                    fmt(pivot.y),
+                )
+            })
+            .unwrap_or_default()
+    };
+    let t = attr(tag.transform);
+    let tt = attr(tag.text_transform);
+    let _ = write!(
+        out,
+        r#"<polygon class="tag-label-bkg" points="{pts}"{t}/><circle cy="{cy}" cx="{cx}" r="{r}" class="tag-hole"{t}/><text y="{y}" class="tag-label" x="{x}"{tt}>{text}</text>"#,
+        pts = tag_polygon_points(tag.points),
+        cy = fmt(tag.hole.y),
+        cx = fmt(tag.hole.x),
+        r = fmt(TAG_HOLE_RADIUS),
+        y = fmt(tag.position.y),
+        x = fmt(tag.position.x),
+        text = escape_xml(tag.text),
+    );
+}
 
-            let mut wrapper_transform: Option<String> = None;
-            let mut rect_transform: Option<String> = None;
-            let mut text_transform: Option<String> = None;
-            let mut label_transform = identity;
+fn gitgraph_use_max_width(config: &dyn ConfigLookup) -> bool {
+    value_at(config, &["gitGraph", "useMaxWidth"])
+        .and_then(json_bool)
+        .unwrap_or(true)
+}
 
-            let mut rect_x = c.pos_with_offset - bbox_w / 2.0 - PY;
-            let mut rect_y = c.y + 13.5;
-            let rect_w = bbox_w + 2.0 * PY;
-            let rect_h = bbox_h + 2.0 * PY;
-            let mut text_x = c.pos_with_offset - bbox_w / 2.0;
-            let mut text_y = c.y + 25.0;
+pub(super) struct TitlePaint<'a> {
+    pub(super) text: &'a str,
+    pub(super) position: [f64; 2],
+}
 
-            if direction == "TB" || direction == "BT" {
-                rect_x = c.x - (bbox_w + 4.0 * PX + 5.0);
-                rect_y = c.y - 12.0;
-                text_x = c.x - (bbox_w + 4.0 * PX);
-                text_y = c.y + bbox_h - 12.0;
-            }
-
-            if layout.rotate_commit_label {
-                if direction == "TB" || direction == "BT" {
-                    let t = format!("rotate(-45, {}, {})", fmt(c.x), fmt(c.y));
-                    rect_transform = Some(t.clone());
-                    text_transform = Some(t);
-                    label_transform =
-                        LabelTransform::rotate(-45.0, point2(c.x, c.y), vec2(0.0, 0.0));
-                } else {
-                    let r_x = -7.5 - ((bbox_w + 10.0) / 25.0) * 9.5;
-                    let r_y = 10.0 + (bbox_w / 25.0) * 8.5;
-                    wrapper_transform = Some(format!(
-                        "translate({}, {}) rotate(-45, {}, {})",
-                        fmt(r_x),
-                        fmt(r_y),
-                        fmt(c.pos),
-                        fmt(c.y)
-                    ));
-                    label_transform =
-                        LabelTransform::rotate(-45.0, point2(c.pos, c.y), vec2(r_x, r_y));
-                }
-            }
-            viewport.label_ink(
-                measurer,
-                &c.id,
-                &commit_label_style,
-                point2(text_x, text_y),
-                bbox_w,
-                label_transform,
-            )?;
-
-            out.push_str("<g");
-            if let Some(t) = &wrapper_transform {
-                let _ = write!(&mut out, r#" transform="{}""#, escape_attr(t));
-            }
-            out.push('>');
-
-            out.push_str(r#"<rect class="commit-label-bkg""#);
-            let _ = write!(
-                &mut out,
-                r#" x="{}" y="{}" width="{}" height="{}""#,
-                fmt(rect_x),
-                fmt(rect_y),
-                fmt(rect_w),
-                fmt(rect_h)
-            );
-            if let Some(t) = &rect_transform {
-                let _ = write!(&mut out, r#" transform="{}""#, escape_attr(t));
-            }
-            out.push_str("/>");
-            viewport.rect(
-                point2(rect_x, rect_y),
-                vec2(rect_w, rect_h),
-                label_transform,
-                0.0,
-            )?;
-
-            out.push_str(r#"<text class="commit-label""#);
-            let _ = write!(&mut out, r#" x="{}" y="{}""#, fmt(text_x), fmt(text_y));
-            if let Some(t) = &text_transform {
-                let _ = write!(&mut out, r#" transform="{}""#, escape_attr(t));
-            }
-            let _ = write!(&mut out, ">{}</text>", escape_xml(&c.id));
-            out.push_str("</g>");
-            out.checkpoint()?;
-        }
-
-        if !c.tags.is_empty() {
-            let mut stack_size = GitGraphTagSize::default();
-            let mut tags = Vec::with_capacity(c.tags.len());
-            for tag_value in gitgraph_tags_in_output_order(c) {
-                let size = typography_theme
-                    .native_tag_size(tag_value)
-                    .unwrap_or_else(|| {
-                        GitGraphTagSize::measure(measurer, tag_value, &tag_label_style)
-                    });
-                stack_size = stack_size.union(size);
-                tags.push((tag_value, size.width));
-            }
-
-            let vertical = direction == "TB" || direction == "BT";
-            let max_w = stack_size.width;
-            let h2 = stack_size.height / 2.0;
-            let stack_step = native.map_or(TAG_STACK_STEP, |theme| {
-                stack_size.stack_step(theme.stroke_width)
-            });
-            let lr_vertical_offset = native.map_or(LR_TAG_OFFSET, |theme| {
-                stack_size.lr_vertical_offset(theme.stroke_width)
-            });
-            for (i, (tag_value, bbox_w)) in tags.into_iter().enumerate() {
-                let y_off = i as f64 * stack_step;
-
-                if vertical {
-                    // Native tags stay below the horizontal departure from the commit.
-                    let y_origin = if native.is_some() {
-                        c.pos
-                    } else {
-                        c.pos + y_off
-                    };
-                    let translation = native.map_or(
-                        vec2(VERTICAL_TAG_TRANSLATION, VERTICAL_TAG_TRANSLATION),
-                        |theme| stack_size.native_vertical_translation(theme, c.y - c.pos, i),
-                    );
-                    let points = stack_size.vertical_outline(point2(c.x, y_origin));
-                    let pivot = point2(c.x, c.pos);
-                    let poly_t = format!(
-                        "translate({},{}) rotate(45, {},{})",
-                        fmt(translation.x),
-                        fmt(translation.y),
-                        fmt(pivot.x),
-                        fmt(pivot.y)
-                    );
-                    let text_translation = translation + vec2(PY, PY);
-                    let text_t = format!(
-                        "translate({},{}) rotate(45, {},{})",
-                        fmt(text_translation.x),
-                        fmt(text_translation.y),
-                        fmt(pivot.x),
-                        fmt(pivot.y)
-                    );
-                    let polygon_transform = LabelTransform::rotate(45.0, pivot, translation);
-                    let hole = point2(c.x + PX / 2.0, y_origin);
-                    let text_origin = point2(c.x + 5.0, y_origin + 3.0);
-
-                    let _ = write!(
-                        &mut out,
-                        r#"<polygon class="tag-label-bkg" points="{pts}" transform="{t}"/>"#,
-                        pts = tag_polygon_points(points),
-                        t = escape_attr(&poly_t)
-                    );
-                    viewport.tag(points, polygon_transform, tag_outset)?;
-                    let _ = write!(
-                        &mut out,
-                        r#"<circle cy="{cy}" cx="{cx}" r="{r}" class="tag-hole" transform="{t}"/>"#,
-                        cy = fmt(hole.y),
-                        cx = fmt(hole.x),
-                        r = fmt(TAG_HOLE_RADIUS),
-                        t = escape_attr(&poly_t)
-                    );
-                    viewport.circle(hole, TAG_HOLE_RADIUS, polygon_transform, 0.0)?;
-                    let _ = write!(
-                        &mut out,
-                        r#"<text y="{y}" class="tag-label" x="{x}" transform="{t}">{txt}</text>"#,
-                        y = fmt(text_origin.y),
-                        x = fmt(text_origin.x),
-                        t = escape_attr(&text_t),
-                        txt = escape_xml(tag_value)
-                    );
-                    viewport.label_ink(
-                        measurer,
-                        tag_value,
-                        &tag_label_style,
-                        text_origin,
-                        bbox_w,
-                        LabelTransform::rotate(45.0, pivot, text_translation),
-                    )?;
-                } else {
-                    let ly = c.y - lr_vertical_offset - y_off;
-                    let text_y = c.y - 16.0 - y_off - (lr_vertical_offset - LR_TAG_OFFSET);
-                    let tip_x = if native.is_some() {
-                        c.pos - stack_size.lr_tip_offset()
-                    } else {
-                        c.pos - max_w / 2.0 - PX / 2.0
-                    };
-                    let right = stack_size.lr_right_edge(c.pos_with_offset);
-                    let left = c.pos_with_offset - max_w / 2.0 - PX;
-                    let points = [
-                        point2(tip_x, ly + PY),
-                        point2(tip_x, ly - PY),
-                        point2(left, ly - h2 - PY),
-                        point2(right, ly - h2 - PY),
-                        point2(right, ly + h2 + PY),
-                        point2(left, ly + h2 + PY),
-                    ];
-                    let hole = point2(c.pos - max_w / 2.0 + PX / 2.0, ly);
-                    let text_origin = point2(c.pos_with_offset - bbox_w / 2.0, text_y);
-                    let _ = write!(
-                        &mut out,
-                        r#"<polygon class="tag-label-bkg" points="{pts}"/>"#,
-                        pts = tag_polygon_points(points),
-                    );
-                    viewport.tag(points, identity, tag_outset)?;
-                    let _ = write!(
-                        &mut out,
-                        r#"<circle cy="{cy}" cx="{cx}" r="{r}" class="tag-hole"/>"#,
-                        cy = fmt(hole.y),
-                        cx = fmt(hole.x),
-                        r = fmt(TAG_HOLE_RADIUS),
-                    );
-                    viewport.circle(hole, TAG_HOLE_RADIUS, identity, 0.0)?;
-                    let _ = write!(
-                        &mut out,
-                        r#"<text y="{y}" class="tag-label" x="{x}">{txt}</text>"#,
-                        y = fmt(text_origin.y),
-                        x = fmt(text_origin.x),
-                        txt = escape_xml(tag_value)
-                    );
-                    viewport.label_ink(
-                        measurer,
-                        tag_value,
-                        &tag_label_style,
-                        text_origin,
-                        bbox_w,
-                        identity,
-                    )?;
-                }
-                out.checkpoint()?;
-            }
-        }
-        out.checkpoint()?;
-    }
-    out.push_str("</g>");
-    out.checkpoint()?;
-
+pub(super) fn finish_gitgraph_viewport<'a>(
+    viewport: GitGraphViewport<'_>,
+    layout: &GitGraphDiagramLayout,
+    typography_theme: &GitGraphTypographyThemePlan,
+    effective_config: &dyn ConfigLookup,
+    title: Option<&'a str>,
+    measurer: &dyn TextMeasurer,
+) -> Result<(root_svg::RootViewportSpec, Option<TitlePaint<'a>>)> {
     let title_top_margin =
         config_f64(effective_config, &["gitGraph", "titleTopMargin"]).unwrap_or(25.0);
     let mut fallback = layout.bounds.clone().unwrap_or(Bounds {
@@ -1268,29 +771,21 @@ fn render_gitgraph_diagram_svg_with_accessibility(
     });
     let (b, title_anchor) = viewport.finish(fallback, title_ink, title_top_margin)?;
 
+    let diagram_padding =
+        config_f64(effective_config, &["gitGraph", "diagramPadding"]).unwrap_or(8.0);
     let root_bounds = root_svg::DiagramBounds::from_view_box(
         b.min_x - diagram_padding,
         b.min_y - diagram_padding,
         b.max_x - b.min_x + 2.0 * diagram_padding,
         b.max_y - b.min_y + 2.0 * diagram_padding,
     );
-    let root_document = root_context.finish_document(
-        &mut out,
-        root_document,
-        root_svg::RootViewportSpec::mermaid(root_bounds, use_max_width)
-            .with_max_width(root_svg::RootMaxWidth::SvgNumber(root_bounds.width)),
-    )?;
-    if let Some((title, [x, y])) = title.zip(title_anchor) {
-        let _ = write!(
-            &mut out,
-            r#"<text text-anchor="middle" x="{x}" y="{y}" class="gitTitleText" xmlns="http://www.w3.org/2000/svg">{title}</text>"#,
-            x = fmt(x),
-            y = fmt(y),
-            title = escape_xml(title),
-        );
-    }
-    out.push_str("</svg>\n");
-    root_document.complete(out.finish()?)
+    let spec =
+        root_svg::RootViewportSpec::mermaid(root_bounds, gitgraph_use_max_width(effective_config))
+            .with_max_width(root_svg::RootMaxWidth::SvgNumber(root_bounds.width));
+    let title = title
+        .zip(title_anchor)
+        .map(|(text, position)| TitlePaint { text, position });
+    Ok((spec, title))
 }
 
 #[cfg(test)]
@@ -1298,7 +793,10 @@ mod tests {
     use super::*;
     use merman_model::family::DiagramFamilyId;
 
-    use crate::gitgraph::{GitGraphArrowLayout, GitGraphBranchLayout};
+    use crate::gitgraph::{
+        GitGraphArrowLayout, GitGraphBranchLayout, GitGraphCommitLayout,
+        tags::{gitgraph_commit_tag_label_height_px, gitgraph_commit_tag_label_width_px},
+    };
     use merman_render_core::Error;
     use merman_render_core::resources::{
         RenderResourcePolicy, ResourceLimitCause, ResourceLimitId, ResourceLimitPhase,

@@ -110,6 +110,11 @@ impl TreemapResolvedTextStyle {
         &self.style
     }
 
+    #[cfg(feature = "native-compact")]
+    pub(super) fn into_style(self) -> TextStyle {
+        self.style
+    }
+
     pub(crate) fn with_font_size_px(&self, font_size_px: f64) -> Self {
         let mut resolved = self.clone();
         resolved.style.font_size = font_size_px;
@@ -133,10 +138,12 @@ impl TreemapResolvedTextStyle {
 #[derive(Debug)]
 pub struct TreemapStyle {
     css: TreemapCssBinding,
-    title_font_size_px: f64,
+    pub(super) title_font_size_px: Option<f64>,
     pub(crate) native_radius: Option<f64>,
     pub(crate) native_base_size: Option<f64>,
     pub(crate) native_patterns: Option<DataPalette>,
+    #[cfg(feature = "native-compact")]
+    pub(super) compact_unsupported: Option<&'static str>,
     section_source_styles: Box<[TreemapSourceTextStyle]>,
     leaf_source_styles: Box<[TreemapSourceTextStyle]>,
     _retained_reservation: PreparedTextRetainedReservation,
@@ -155,7 +162,7 @@ impl TreemapStyle {
         let font = config::config_font_family_css(config);
         let mut css = TreemapCssBinding::new(config, &font, fallback_c_scale)?;
         let root_font_size_px = css.root_font_size_px();
-        let mut title_font_size_px = 14.0;
+        let mut title_font_size_px = None;
         if layout
             .title
             .as_deref()
@@ -163,19 +170,16 @@ impl TreemapStyle {
         {
             work.charge(1usize.saturating_add(css.title_font_size.len().div_ceil(64)))?;
             let declaration = format!("font-size:{}", css.title_font_size);
-            title_font_size_px = mermaid_style::parse_style_declaration(&declaration)
-                .and_then(|declaration| {
+            title_font_size_px =
+                mermaid_style::parse_style_declaration(&declaration).and_then(|declaration| {
                     if declaration.font_size_is_literal_zero() {
                         return Some(0.0);
                     }
-                    if declaration.analysis().depends_on_root_font_size() {
-                        return None;
-                    }
-                    declaration.resolve_font_size_px(mermaid_style::CssFontSizeContext::uniform(
+                    declaration.resolve_font_size_px(mermaid_style::CssFontSizeContext::new(
                         root_font_size_px,
+                        16.0,
                     ))
-                })
-                .unwrap_or(14.0);
+                });
         }
         let native_base_size = native.map(|theme| theme.typography.base_size_px);
         if let Some(theme) = native {
@@ -186,8 +190,9 @@ impl TreemapStyle {
                 PreparedCommonCss::with_resolved_typography(config, font, format!("{size}px"))
                     .with_text_color(&theme.roles.text_primary.to_string());
             css.set_root_font_size_px(size);
-            title_font_size_px = size * 1.35;
-            css.title_font_size = format!("{title_font_size_px}px");
+            let title_size = size * 1.35;
+            title_font_size_px = Some(title_size);
+            css.title_font_size = format!("{title_size}px");
             css.title_color = theme.roles.text_title.to_string();
         }
 
@@ -228,6 +233,18 @@ impl TreemapStyle {
             native_patterns: native
                 .filter(|theme| theme.data.pattern_encoding)
                 .map(|theme| theme.data.clone()),
+            #[cfg(feature = "native-compact")]
+            compact_unsupported: if config::mermaid_config_diagram_look(config).as_str()
+                != "classic"
+            {
+                Some("Treemap SVG look")
+            } else if native.is_some_and(|theme| {
+                !matches!(theme.elevation, merman_theme_contract::v2::Elevation::Flat)
+            }) {
+                Some("native Treemap elevation")
+            } else {
+                None
+            },
             section_source_styles: section_source_styles.into_boxed_slice(),
             leaf_source_styles: leaf_source_styles.into_boxed_slice(),
             _retained_reservation: retained_reservation,
@@ -259,7 +276,7 @@ impl TreemapStyle {
     pub(crate) fn title_text_style(&self) -> TextStyle {
         TextStyle {
             font_family: Some(self.font_family_css().to_owned()),
-            font_size: self.title_font_size_px,
+            font_size: self.title_font_size_px.unwrap_or(14.0),
             ..TextStyle::default()
         }
     }
@@ -365,8 +382,7 @@ fn resolve_treemap_source_text_style(
     work_meter: &OperationWorkMeter,
 ) -> Result<TreemapSourceTextStyle> {
     let mut style = TreemapSourceTextStyle::default();
-    let font_size_context =
-        mermaid_style::CssFontSizeContext::new(root_font_size_px, root_font_size_px);
+    let font_size_context = mermaid_style::CssFontSizeContext::new(root_font_size_px, 16.0);
 
     for declaration_list in declaration_lists {
         work_meter.charge(1usize.saturating_add(declaration_list.len().div_ceil(64)))?;

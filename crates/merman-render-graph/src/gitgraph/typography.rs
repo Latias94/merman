@@ -31,6 +31,8 @@ struct GitGraphRoleFontSize {
     css: Box<str>,
     measured_px: f64,
     used_px: Option<f64>,
+    #[cfg(feature = "native-compact")]
+    compact_px: Option<f64>,
 }
 
 impl GitGraphRoleFontSize {
@@ -72,10 +74,24 @@ impl GitGraphRoleFontSize {
         let used_px = resolved.filter(|size| {
             *size != 0.0 || css_font_size_is_zero(&raw) || (!fixed && base_font_size_px == 0.0)
         });
+        #[cfg(feature = "native-compact")]
+        let compact_px = parsed.as_ref().and_then(|declaration| {
+            // Admit a single size declaration. The existing source cascade also handles invalid
+            // sizes that inherit. Compact text resolves positive rem against the document root.
+            if declaration.analysis().depends_on_root_font_size() {
+                let context =
+                    mermaid_style::CssFontSizeContext::new(base_font_size_px, DEFAULT_FONT_SIZE_PX);
+                declaration.resolve_font_size_px(context)
+            } else {
+                used_px
+            }
+        });
         Self {
             css: raw.into_boxed_str(),
             measured_px: resolved.unwrap_or(DEFAULT_LABEL_FONT_SIZE_PX),
             used_px,
+            #[cfg(feature = "native-compact")]
+            compact_px,
         }
     }
 
@@ -293,6 +309,16 @@ impl GitGraphTypographyThemePlan {
 
     pub(super) fn tag_label_style(&self) -> TextStyle {
         self.text_style(self.tag_label_font_size.measured_px)
+    }
+
+    #[cfg(feature = "native-compact")]
+    pub(super) fn compact_commit_label_size(&self) -> Option<f64> {
+        self.commit_label_font_size.compact_px
+    }
+
+    #[cfg(feature = "native-compact")]
+    pub(super) fn compact_tag_label_size(&self) -> Option<f64> {
+        self.tag_label_font_size.compact_px
     }
 
     pub(super) fn title_style(&self) -> TextStyle {

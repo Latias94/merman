@@ -10,6 +10,12 @@ pub mod block;
 #[doc(hidden)]
 pub mod cynefin;
 
+#[cfg(all(
+    feature = "native-compact",
+    any(feature = "diagram-gantt", feature = "diagram-timeline")
+))]
+mod compact;
+
 #[cfg(feature = "diagram-event-modeling")]
 #[doc(hidden)]
 pub mod eventmodeling;

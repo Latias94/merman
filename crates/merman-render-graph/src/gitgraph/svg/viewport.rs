@@ -12,9 +12,9 @@ use merman_render_core::{
 };
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct LabelTransform {
-    rotation: Option<(f64, Point2D<f64>)>,
-    translation: Vector2D<f64>,
+pub(in crate::gitgraph) struct LabelTransform {
+    pub(super) rotation: Option<(f64, Point2D<f64>)>,
+    pub(super) translation: Vector2D<f64>,
 }
 
 impl LabelTransform {
@@ -32,9 +32,8 @@ impl LabelTransform {
         }
     }
 
-    fn apply_to_emitted(self) -> impl Fn(Point2D<f64>) -> Point2D<f64> {
-        let translate = self.translation.map(canonicalize_number);
-        let rotate = self.rotation.map(|(degrees, pivot)| {
+    fn emitted_rotation(self) -> Option<(f64, f64, f64, f64)> {
+        self.rotation.map(|(degrees, pivot)| {
             let pivot = pivot.map(canonicalize_number);
             let radians = degrees * std::f64::consts::PI / 180.0;
             let (cos, sin) = (radians.cos(), radians.sin());
@@ -42,7 +41,12 @@ impl LabelTransform {
             let e = pivot.x - pivot.x * cos + pivot.y * sin;
             let f = pivot.y - pivot.x * sin - pivot.y * cos;
             (cos, sin, e, f)
-        });
+        })
+    }
+
+    fn apply_to_emitted(self) -> impl Fn(Point2D<f64>) -> Point2D<f64> {
+        let translate = self.translation.map(canonicalize_number);
+        let rotate = self.emitted_rotation();
         move |point| {
             let point = if let Some((cos, sin, e, f)) = rotate {
                 point2(
@@ -54,6 +58,40 @@ impl LabelTransform {
             };
             point + translate
         }
+    }
+
+    #[cfg(feature = "native-compact")]
+    pub(in crate::gitgraph) fn scene_effects(
+        self,
+    ) -> Result<Option<merman_render_core::paint_scene::SceneGroupEffects>> {
+        use merman_render_core::paint_scene::{
+            SceneGroupEffects, SceneGroupTransform, positioned::unsupported,
+        };
+
+        let finite = |value: f64| (value as f32).is_finite();
+        if !self.translation.to_array().into_iter().all(finite)
+            || self.rotation.is_some_and(|(degrees, pivot)| {
+                !finite(degrees) || !pivot.to_array().into_iter().all(finite)
+            })
+        {
+            return Err(unsupported("GitGraph label transform"));
+        }
+        let [x, y] = self.translation.map(canonicalize_number).to_array();
+        if self.rotation.is_none() && x == 0.0 && y == 0.0 {
+            return Ok(None);
+        }
+        let (cos, sin, e, f) = self.emitted_rotation().unwrap_or((1.0, 0.0, 0.0, 0.0));
+        let translation = [e + x, f + y];
+        if !translation.into_iter().all(finite) {
+            return Err(unsupported("GitGraph label transform"));
+        }
+        Ok(Some(SceneGroupEffects {
+            transform: Some(SceneGroupTransform {
+                columns: [[cos, sin], [-sin, cos]],
+                translation,
+            }),
+            ..Default::default()
+        }))
     }
 
     fn apply_to_classic_ink(self) -> Transform2D<f64> {
@@ -74,7 +112,7 @@ enum PaintBounds<'a> {
     Native(ViewportSolver<'a>),
 }
 
-pub(super) struct GitGraphViewport<'a> {
+pub(in crate::gitgraph) struct GitGraphViewport<'a> {
     paint: PaintBounds<'a>,
     work: &'a OperationWorkMeter,
 }

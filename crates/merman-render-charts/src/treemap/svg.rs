@@ -5,7 +5,7 @@ use merman_render_core::{
     xml::{escape_attr, escape_attr_display},
 };
 
-mod render;
+pub(super) mod render;
 
 pub use render::render_treemap_diagram_svg;
 
@@ -32,6 +32,10 @@ fn write_treemap_leaf_group_open(
         y = fmt(y)
     );
     out.checkpoint()
+}
+
+pub(super) fn leaf_clip_size(width: f64, height: f64) -> (f64, f64) {
+    ((width - 4.0).max(0.0), (height - 4.0).max(0.0))
 }
 
 /// Writes the leaf rectangle and label clip before the caller writes fitted text.
@@ -66,12 +70,13 @@ fn write_treemap_leaf_rect_and_clip(
     );
     out.checkpoint()?;
 
+    let (clip_width, clip_height) = leaf_clip_size(width, height);
     let _ = write!(
         out,
         r#"<clipPath id="{id}"><rect width="{w}" height="{h}"/></clipPath>"#,
         id = escape_attr_display(clip_id),
-        w = fmt((width - 4.0).max(0.0)),
-        h = fmt((height - 4.0).max(0.0))
+        w = fmt(clip_width),
+        h = fmt(clip_height)
     );
     out.checkpoint()
 }
