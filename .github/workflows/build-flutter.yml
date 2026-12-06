@@ -186,7 +186,8 @@ jobs:
           printf '%s  %s\n' "f09b180a517af0e4dd4bffc921bb88e5ab705452a9dd948c61e489b3020c68c2" "$archive" | sha256sum -c -
           install_dir="$RUNNER_TEMP/cargo-zigbuild-bin"
           mkdir -p "$install_dir"
-          tar -xJf "$archive" -C "$install_dir"
+          tar -xJf "$archive" --strip-components=1 -C "$install_dir"
+          "$install_dir/cargo-zigbuild" --version
           echo "$install_dir" >> "$GITHUB_PATH"
 
       - name: Build Linux and Windows native libraries
