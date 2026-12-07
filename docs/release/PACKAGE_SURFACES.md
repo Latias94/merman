@@ -26,8 +26,9 @@ uses ABI `1`, Typst plugin uses ABI `4`, Web uses transport API `12`, Node uses 
 and CLI uses contract `9`. Build wrappers and runtime artifacts from the same revision.
 [Theme v2 guide](../rendering/custom-diagram-themes.md)
 
-Independently versioned Cargo prerequisites include `roughr-merman 0.12.7`,
-`tree-sitter-mermaid 0.3.6`, `merman-usvg 0.50.3`, and `fonttide 0.1.0` for `merman-export 0.12.1`.
+Independently versioned Cargo prerequisites include `roughr-merman 0.12.8`,
+`tree-sitter-mermaid 0.3.6`, `merman-usvg 0.50.4`, `merman-resvg 0.50.1`,
+`merman-krilla 0.8.3`, and `fonttide 0.2.0` for `merman-export 0.12.2`.
 The Typst wrapper `@preview/merman` follows its own release track. See the
 [dependency policy](../DEPENDENCY_POLICY.md) and [Publish Order](PUBLISH_ORDER.md).
 

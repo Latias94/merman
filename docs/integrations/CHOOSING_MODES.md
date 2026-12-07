@@ -89,8 +89,9 @@ also make Auto choose Parity.
 DrawList v1 returns typed drawing commands for your own graphics backend. Use T2a for flat
 Flowcharts at **34 runtime crates** on the measured target, with `lean-flowchart`,
 `layout-shoal-flat`, and `lean-draw-list`. T2b adds Sequence, Class, State, ER, Kanban, Packet,
-QuadrantChart, and XYChart. T2c enables all 34 parsers while retaining the same nine DrawList
-families. Unsupported drawings return a typed error. See the [DrawList guide](../rendering/DRAW_LIST.md)
+QuadrantChart, and XYChart. T2c enables all 34 parsers and expands DrawList v1 to 20 native
+families (adding Pie, Radar, Railroad, TreeView, Treemap, Gantt, Timeline, GitGraph, Agentflow,
+Journey, and C4). Unsupported drawings return a typed error. See the [DrawList guide](../rendering/DRAW_LIST.md)
 for replay, interaction owners, and output limits.
 
 ```rust

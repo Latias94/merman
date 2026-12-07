@@ -20,12 +20,12 @@ Not sure whether you need Mermaid v12 SVG parity? Pick by what consumes Merman's
 
 - **Blogs, docs, servers, AI chat, PDF/PNG** — Start with **Auto fast mode** (`Renderer::fast()`,
   `--svg-profile auto`, or `@mermanjs/web/slim`): compact or direct-paint fast path whenever
-  possible (**788.2 KiB** Slim Flowchart Brotli, **-85.6%** SVG bytes), with automatic Mermaid v12
+  possible (**793.5 KiB** Slim Flowchart Brotli, **-85.6%** SVG bytes), with automatic Mermaid v12
   Parity fallback for all 34 families and HTML labels.
 - **Native GPU or vector UI** (GPUI, egui, iced, Winc) — Replay [DrawList v1] directly with no SVG
-  DOM (**34 runtime crates** for lean flat Flowchart, or Core 9 native families).
+  DOM (**34 runtime crates** for lean flat Flowchart, Core 9 in `T2b`, or **20 native families** in `T2c`).
 - **Strict Mermaid v12 drop-in** (custom CSS selectors, `themeCSS`, `<foreignObject>` HTML, legacy
-  layouts) — Keep default **Parity** (`Renderer::new()` / `merman = "0.12.1"`).
+  layouts) — Keep default **Parity** (`Renderer::new()` / `merman = "0.12.2"`).
 
 See [Choosing modes and best practices] for the 10-second Parity self-check and runtime APIs, and
 the [scenario tier matrix] for the Output × Input decision table, feature support matrix, measured
@@ -43,7 +43,7 @@ Rendered by Merman with Mermaid's default theme on a white canvas.
 
 ## Quick start
 
-The examples below use `0.12.1`. For release selection and prebuilt downloads, start with the
+The examples below use `0.12.2`. For release selection and prebuilt downloads, start with the
 [host installation guide][host guide].
 
 ### Rust
@@ -52,7 +52,7 @@ With Rust 1.95 or later, add Merman to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-merman = "0.12.1"
+merman = "0.12.2"
 ```
 
 Use this in a function that returns `Result`.
@@ -71,7 +71,7 @@ compact, or direct-export recipe in [Choosing modes and best practices].
 Install from Cargo and render a first diagram:
 
 ```sh
-cargo install merman-cli --version 0.12.1 --locked
+cargo install merman-cli --version 0.12.2 --locked
 printf 'flowchart LR\n  Source --> Merman --> SVG\n' | merman-cli render - --output diagram.svg
 ```
 

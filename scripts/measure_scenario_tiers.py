@@ -745,7 +745,7 @@ def render_markdown(data):
         (
             "Native vector UI (GPUI, egui, iced, Winc)",
             f"**T2a** — DrawList v1{t2a_note}",
-            f"**T2b**{t2b_note} or **T2c** (all 34 parsers, same 9 families)",
+            f"**T2b**{t2b_note} or **T2c** (all 34 parsers, 20 native families)",
             "No SVG DOM in DrawList; use **T4** raster or **T6** SVG",
         ),
         (
@@ -763,7 +763,7 @@ def render_markdown(data):
         (
             "PDF, PNG, JPEG, or slides (`merman-export`)",
             f"**T4** with `--fast` / `DirectPaint`{t4_fast_note}",
-            "**T4** with `--fast` (`DirectPaint` for 9 families, auto `SealedSvg` fallback)",
+            "**T4** with `--fast` (`DirectPaint` for 20 families, auto `SealedSvg` fallback)",
             "**T4** with default `Renderer::new()` (`SealedSvg` Parity pipeline)",
         ),
         (
@@ -809,13 +809,19 @@ def render_markdown(data):
             "Supported",
         ),
         (
+            "Pie, Radar, Railroad, TreeView, Treemap, Gantt, Timeline, GitGraph, Agentflow, Journey, C4",
+            "Unsupported in lean tiers (use **T2c** for 20-family DrawList)",
+            "Native fast (DrawList / Compact / DirectPaint; Full WASM on web)",
+            "Supported",
+        ),
+        (
             "Nested `subgraph`, compound edges, and `FitWidth` adaptation",
             "Unsupported (`layout-shoal-flat` is flat-only)",
             "Native fast (`layout-shoal` in T3b / T4; Full WASM on web)",
             "Supported",
         ),
         (
-            "Remaining 25 Mermaid families (Gantt, Mindmap, GitGraph, Sankey, Timeline, C4, and more)",
+            "Remaining 14 Mermaid families (Mindmap, Sankey, Block, Architecture, Swimlane, Requirement, Usecase, ZenUML, and more)",
             "Unsupported (typed error)",
             "Auto fallback to Parity SVG / `SealedSvg`",
             "Supported",
@@ -901,7 +907,7 @@ def render_markdown(data):
                   "**Rust.** Pick one `Cargo.toml` entry. For native UI, "
                   "replay [DrawList v1](../rendering/DRAW_LIST.md) through your own drawing API. "
                   "T2b adds Sequence, Class, State, ER, Kanban, Packet, QuadrantChart and XYChart. "
-                  "T2c adds parser coverage alongside the nine DrawList families."])
+                  "T2c enables all 34 parsers and expands DrawList v1 to 20 native families."])
     for key, label in (("T0", "Analyzer"), ("T1a", "Flowchart terminal"), ("T1b", "All-family parser with terminal output"),
                        ("T2a", "Flowchart DrawList"), ("T2b", "Nine-family DrawList"), ("T2c", "DrawList with all parsers"),
                        ("T3a", "Flowchart Compact SVG"), ("T3b", "Auto SVG"), ("T4", "Document export"), ("T6", "Default parity")):
