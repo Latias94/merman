@@ -1,6 +1,6 @@
 {
   "name": "@mermanjs/web-ascii",
-  "version": "0.12.1",
+  "version": "0.12.2",
   "description": "Browser-only Merman WebAssembly SDK for ASCII diagram output.",
   "type": "module",
   "sideEffects": false,

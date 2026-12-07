@@ -28,13 +28,13 @@ In encoder-enabled builds, `render` infers SVG from `.svg` filenames. Use `--inp
 Install the CLI from crates.io:
 
 ```sh
-cargo install merman-cli --version 0.12.1 --locked
+cargo install merman-cli --version 0.12.2 --locked
 ```
 
 Install the matching prebuilt archive with cargo-binstall:
 
 ```sh
-cargo binstall merman-cli@0.12.1
+cargo binstall merman-cli@0.12.2
 ```
 
 Merman's cargo-binstall metadata uses the repository's cargo-dist archive, disables third-party QuickInstall artifacts, and retains `cargo install` as a fallback when an official archive is unavailable. Check `merman-cli --version` before relying on the API or output schema in this guide.
@@ -693,7 +693,7 @@ The source defaults to the standard diagram CLI with `all-diagrams` and the Rust
 Install a lint-only binary:
 
 ```sh
-cargo install merman-cli --version 0.12.1 --locked \
+cargo install merman-cli --version 0.12.2 --locked \
   --no-default-features --features all-diagrams,analysis
 ```
 

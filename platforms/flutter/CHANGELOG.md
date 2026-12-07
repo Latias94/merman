@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.12.2] - 2026-12-07
+
+### Added
+
+- Expand `drawListJson()` (`DrawList v1`) and `MermanSvgProfile.compact` / `MermanSvgProfile.auto` from 9 to **20 native diagram families**, adding Pie, Radar, Railroad, TreeView, Treemap, Gantt, Timeline, GitGraph, Agentflow, Journey, and C4 alongside Flowchart, Sequence, Class, State, ER, Kanban, Packet, QuadrantChart, and XYChart (`schemaVersion: 1` unchanged). [DrawList v1 guide](../../docs/rendering/DRAW_LIST.md), [Scenario tiers](../../docs/integrations/SCENARIO_TIERS.md), [#568](https://github.com/Latias94/merman/pull/568), [#569](https://github.com/Latias94/merman/pull/569), [#572](https://github.com/Latias94/merman/pull/572), [#574](https://github.com/Latias94/merman/pull/574)
+
+### Changed and fixed
+
+- Preserve certified SVG origin metadata across `MermanSvgProfile.auto` and inline pipelines, deduplicate `XYChart` compact clips, and align hand-drawn slanted hachures, pattern fillers, near-360° SVG arcs, solid paths, and ellipse bounds with RoughJS `4.6.6` (`roughr-merman 0.12.8`) while retaining Native C / Flutter ABI `4` and Options JSON schema `4`. [#570](https://github.com/Latias94/merman/pull/570), [#577](https://github.com/Latias94/merman/pull/577)
+
 ## [0.12.1] - 2026-12-06
 
 ### Added

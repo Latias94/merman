@@ -65,8 +65,9 @@ to supply font files and share explicit shaping across layout and binary outputs
 ### Platform font discovery in development
 
 The development source targets the next breaking release. When upgrading from
-`0.11.0`, add `max_selection_entries` and `max_selection_bytes` to complete
-`NativeFontLimits` struct literals. Literals using `..NativeFontLimits::default()`
+`0.11.0`, add `max_selection_entries`, `max_selection_bytes`, and `max_single_source_bytes`
+to complete `NativeFontLimits` struct literals (upgrading from `0.12.1` only requires adding
+`max_single_source_bytes`). Literals using `..NativeFontLimits::default()`
 continue to compile. Exhaustive `NativeFontError` matches must also handle
 `PlatformDiscoveryUnavailable { .. }`, and exhaustive `ExportError` matches must update unit
 variants `SvgParse`, `PngEncode`, `JpegEncode`, and `PdfConvert` to tuple variants carrying the
@@ -189,8 +190,8 @@ crate's WebAssembly code paths; explicit file/directory requests return a source
 
 ```toml
 [dependencies]
-merman-export = { version = "0.12.1", default-features = false, features = ["png", "bundled-fonts"] }
-merman-model = { version = "0.12.1", default-features = false }
+merman-export = { version = "0.12.2", default-features = false, features = ["png", "bundled-fonts"] }
+merman-model = { version = "0.12.2", default-features = false }
 ```
 
 ```rust
@@ -250,7 +251,7 @@ required basic SVG path without Cytoscape, ELK, or math engines:
 
 ```toml
 [dependencies]
-merman = { version = "0.12.1", default-features = false, features = ["diagram-flowchart", "layout-dagre", "png", "system-fonts"] }
+merman = { version = "0.12.2", default-features = false, features = ["diagram-flowchart", "layout-dagre", "png", "system-fonts"] }
 ```
 
 ```rust
@@ -293,9 +294,9 @@ operation control:
 
 ```toml
 [dependencies]
-merman-model = { version = "0.12.1", default-features = false }
-merman-render = { version = "0.12.1", default-features = false }
-merman-export = { version = "0.12.1", default-features = false, features = ["png", "system-fonts"] }
+merman-model = { version = "0.12.2", default-features = false }
+merman-render = { version = "0.12.2", default-features = false }
+merman-export = { version = "0.12.2", default-features = false, features = ["png", "system-fonts"] }
 ```
 
 ```rust

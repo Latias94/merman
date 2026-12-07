@@ -6,7 +6,7 @@
 
 Most applications that want rendered output should use the `merman` facade instead.
 
-This guide covers `0.12.1`. Match source, generated bindings, and dependencies to the same release or source revision. See the [0.11.0 to 0.12.0 upgrade guide](https://github.com/Latias94/merman/blob/main/docs/release/V0110_TO_V0120_UPGRADE_GUIDE.md) when upgrading from `0.11.0`, the [0.10 migration](https://github.com/Latias94/merman/blob/main/docs/migrations/model-source-boundaries.md) from `0.9.x`, and the [host guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md) for available versions and installation channels.
+This guide covers `0.12.2`. Match source, generated bindings, and dependencies to the same release or source revision. See the [0.11.0 to 0.12.0 upgrade guide](https://github.com/Latias94/merman/blob/main/docs/release/V0110_TO_V0120_UPGRADE_GUIDE.md) when upgrading from `0.11.0`, the [0.10 migration](https://github.com/Latias94/merman/blob/main/docs/migrations/model-source-boundaries.md) from `0.9.x`, and the [host guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md) for available versions and installation channels.
 
 ## Source Feature Migration
 
@@ -201,7 +201,7 @@ operations. Full custom detectors and compatibility adapters remain full-only. S
 
 Semantic JSON uses `merman_model::ManagedJson`; keep its managed owner for deep clone, equality, destruction, and output. Direct State, Block, Treemap, and Ishikawa model users must migrate to canonical document/child indices. See the [0.8.0 to 0.9.0 migration](https://github.com/Latias94/merman/blob/main/docs/release/V080_TO_V090_UPGRADE_GUIDE.md#rust-models-and-json) for the original lifecycle change and the [model/source migration](https://github.com/Latias94/merman/blob/main/docs/migrations/model-source-boundaries.md) for current development imports and output handoffs.
 
-`0.12.1` targets Mermaid `12.4.1` (published `0.11.0` targets `12.3.0`; `0.9.x` retains `12.1.0`). Use the matching source revision or published release tag for parser behavior. Family parsers are organized across `merman-core-preprocess`, `merman-core-flow`, `merman-core-graph`, `merman-core-sequence`, and `merman-core-structured` behind `merman-core`. The selected pinned upstream behavior graph is the compatibility authority.
+`0.12.2` targets Mermaid `12.4.1` (published `0.11.0` targets `12.3.0`; `0.9.x` retains `12.1.0`). Use the matching source revision or published release tag for parser behavior. Family parsers are organized across `merman-core-preprocess`, `merman-core-flow`, `merman-core-graph`, `merman-core-sequence`, and `merman-core-structured` behind `merman-core`. The selected pinned upstream behavior graph is the compatibility authority.
 
 Compatibility semantic JSON is the public serialized parser projection. It is not a second
 successful grammar or the master built-in render input. Typed render models and editor facts
