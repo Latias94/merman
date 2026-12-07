@@ -810,7 +810,7 @@
         {
           "type": "pinned-file",
           "path": "vendor/krilla/UPSTREAM.md",
-          "sha256": "a556f62b1404534b6ef773dbfa5e9f023e4a1c4b1bdc0b2bfc7d252b8bbda258"
+          "sha256": "0d2cab7fcd440e484cbdc6610df84f9ecf07073078e78f6be9c2b83578529dc9"
         }
       ],
       "notice": "Merman PDF builds link the Krilla 0.8.2 fork, which assigns distinct names to CID font subsets."
@@ -841,7 +841,7 @@
         {
           "type": "pinned-file",
           "path": "vendor/krilla/UPSTREAM.md",
-          "sha256": "a556f62b1404534b6ef773dbfa5e9f023e4a1c4b1bdc0b2bfc7d252b8bbda258"
+          "sha256": "0d2cab7fcd440e484cbdc6610df84f9ecf07073078e78f6be9c2b83578529dc9"
         }
       ],
       "notice": "Krilla includes Compact ICC Profiles for grayscale and RGB PDF output, distributed under CC0-1.0."
@@ -1143,7 +1143,7 @@
         {
           "type": "pinned-file",
           "path": "vendor/resvg/UPSTREAM.md",
-          "sha256": "475102e9ebf242337e20a19195cec7d3e4fdbc91db8fdc28e8f8a36b5b5216c0"
+          "sha256": "ba2956c7f3aa593e13594b54658ac51e7c999bd19fe4837b4b0ff6fbc7608457"
         }
       ],
       "notice": "The Merman SVG rasterizer links the Merman usvg fork to share SVG tree and font identities."
@@ -1805,7 +1805,7 @@
         {
           "type": "pinned-file",
           "path": "vendor/usvg/UPSTREAM.md",
-          "sha256": "c506dfb338e597389c04bedebccc5a2c4b0955c1e8d2723f2960516c661256f3"
+          "sha256": "0674b0963895def3d9683b353a098dae286bba0f286b37d614fba5c359f0f275"
         }
       ],
       "notice": "The Merman SVG parser retains the selected native font instance in shaping, outlines, and export evidence."

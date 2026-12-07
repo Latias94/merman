@@ -33,6 +33,8 @@ Version `0.12.6` adds bounded work accounting and cancellation to curve/path pro
 
 Version `0.12.7` hardens arc loops, SVG path commands, filler edge cases, and decimal rounding, and appends line, Bezier, and filler operations directly into destination operation sets to cut allocations while preserving the existing public API and legacy defaults.
 
+Version `0.12.8` aligns slanted scanline hachures, `CrossHatch`/`Dots`/`Dashed`/`ZigZagLine` fillers, single-subpath `Solid` paths, near-360° SVG arc recovery, and JS-compatible fixed-decimal rounding with RoughJS 4.6.6, and guards ellipse sample bounds and `f64 -> F` coordinate overflows while preserving the existing public API and legacy defaults.
+
 ## Scope
 
 The crate produces operation sets for lines, curves, arcs, polygons, ellipses, and SVG paths. It does not choose a canvas, raster backend, or UI framework, and this repository does not ship the old upstream Piet gallery adapter.
