@@ -114,7 +114,7 @@
     "version": "0.9.3",
     "command_profile": "artifact-profile-target-union",
     "offline": true,
-    "third_party_cargo_lock_sha256": "1f570c95e39c6a3437b21130b90788c37be5f3b8811d02884aa568d710c08977",
+    "third_party_cargo_lock_sha256": "d24d35aa59714d7cda90fb06b627af67055648ad175f8b369777407d5704f5de",
     "configuration_sha256": "50ee414d81334fe54e34465a8441d8ee5ec237518b06b3759c794056aa3e26a4",
     "artifact_bundle_sha256": "4791bba47d8342e9e3b429bc0de156f223fc296cc4268013d781c068fe098a0e"
   },
@@ -123,36 +123,36 @@
       "artifact_profile_id": "apple-uniffi-native",
       "target": "aarch64-apple-darwin",
       "package_count": 168,
-      "packages_sha256": "cd0736cade1dadf0a14faab6cac537532b88af39392e7e55a39d936402815cde"
+      "packages_sha256": "ec8c1e9226ae90ba8aab6dce3bb6737527a17e4fac28d1263a33e81543223003"
     },
     {
       "artifact_profile_id": "apple-uniffi-native",
       "target": "aarch64-apple-ios",
-      "package_count": 170,
-      "packages_sha256": "f616cf3b098e38233c55a88845bf40bd947b787ba3994ca1d75c1d8be879221c"
+      "package_count": 169,
+      "packages_sha256": "39f834cbadacad1cd836cdb6762c96d2bc67ed60989efd7d36528f8665ff39e7"
     },
     {
       "artifact_profile_id": "apple-uniffi-native",
       "target": "aarch64-apple-ios-sim",
-      "package_count": 170,
-      "packages_sha256": "f616cf3b098e38233c55a88845bf40bd947b787ba3994ca1d75c1d8be879221c"
+      "package_count": 169,
+      "packages_sha256": "39f834cbadacad1cd836cdb6762c96d2bc67ed60989efd7d36528f8665ff39e7"
     },
     {
       "artifact_profile_id": "apple-uniffi-native",
       "target": "x86_64-apple-darwin",
       "package_count": 168,
-      "packages_sha256": "cd0736cade1dadf0a14faab6cac537532b88af39392e7e55a39d936402815cde"
+      "packages_sha256": "ec8c1e9226ae90ba8aab6dce3bb6737527a17e4fac28d1263a33e81543223003"
     },
     {
       "artifact_profile_id": "apple-uniffi-native",
       "target": "x86_64-apple-ios",
-      "package_count": 170,
-      "packages_sha256": "f616cf3b098e38233c55a88845bf40bd947b787ba3994ca1d75c1d8be879221c"
+      "package_count": 169,
+      "packages_sha256": "39f834cbadacad1cd836cdb6762c96d2bc67ed60989efd7d36528f8665ff39e7"
     }
   ],
   "dependency_closure": {
-    "package_count": 170,
-    "packages_sha256": "f616cf3b098e38233c55a88845bf40bd947b787ba3994ca1d75c1d8be879221c"
+    "package_count": 169,
+    "packages_sha256": "39f834cbadacad1cd836cdb6762c96d2bc67ed60989efd7d36528f8665ff39e7"
   },
   "licenses": [
     {
@@ -306,7 +306,7 @@
         },
         {
           "name": "rustc-hash",
-          "version": "2.1.3",
+          "version": "2.1.4",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "Apache-2.0 OR MIT",
           "authors": [
@@ -360,7 +360,7 @@
         },
         {
           "name": "serde_json",
-          "version": "1.0.154",
+          "version": "1.0.157",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [],
@@ -951,16 +951,6 @@
         },
         {
           "name": "roxmltree",
-          "version": "0.20.0",
-          "source": "registry+https://github.com/rust-lang/crates.io-index",
-          "license_expression": "MIT OR Apache-2.0",
-          "authors": [
-            "Yevhenii Reizner <razrfalcon@gmail.com>"
-          ],
-          "repository": "https://github.com/RazrFalcon/roxmltree"
-        },
-        {
-          "name": "roxmltree",
           "version": "0.21.2",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
@@ -1149,7 +1139,7 @@
       "packages": [
         {
           "name": "block-buffer",
-          "version": "0.12.1",
+          "version": "0.12.2",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [
@@ -1227,7 +1217,7 @@
       "packages": [
         {
           "name": "getrandom",
-          "version": "0.4.3",
+          "version": "0.4.4",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [
@@ -1463,7 +1453,7 @@
         },
         {
           "name": "memchr",
-          "version": "2.8.3",
+          "version": "2.8.4",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "Unlicense OR MIT",
           "authors": [
@@ -1471,22 +1461,6 @@
             "bluss"
           ],
           "repository": "https://github.com/BurntSushi/memchr"
-        }
-      ]
-    },
-    {
-      "id": "MIT",
-      "name": "MIT License",
-      "text_sha256": "1f90908c18012716ff9965086920050b7d31ad2a9da41e3473a6a5a46e9c908f",
-      "text": "MIT License\r\n\r\nCopyright (c) 2021 Riey\r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy\r\nof this software and associated documentation files (the \"Software\"), to deal\r\nin the Software without restriction, including without limitation the rights\r\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\r\ncopies of the Software, and to permit persons to whom the Software is\r\nfurnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all\r\ncopies or substantial portions of the Software.\r\n\r\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\r\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\r\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\r\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\r\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\r\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\r\nSOFTWARE.\r\n",
-      "packages": [
-        {
-          "name": "fontconfig-parser",
-          "version": "0.5.8",
-          "source": "registry+https://github.com/rust-lang/crates.io-index",
-          "license_expression": "MIT",
-          "authors": [],
-          "repository": "https://github.com/Riey/fontconfig-parser"
         }
       ]
     },
@@ -1543,24 +1517,6 @@
             "Robin Stocker <robin@nibor.org>"
           ],
           "repository": "https://github.com/fancy-regex/fancy-regex"
-        }
-      ]
-    },
-    {
-      "id": "MIT",
-      "name": "MIT License",
-      "text_sha256": "436637bd4909fde7e14c899e9ff2cdd440b5968df12d431f1651f11db19bc2ef",
-      "text": "MIT License\r\n\r\nCopyright (c) 2017 Maiddog\r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy\r\nof this software and associated documentation files (the \"Software\"), to deal\r\nin the Software without restriction, including without limitation the rights\r\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\r\ncopies of the Software, and to permit persons to whom the Software is\r\nfurnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all\r\ncopies or substantial portions of the Software.\r\n\r\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\r\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\r\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\r\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\r\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\r\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\r\nSOFTWARE.\r\n",
-      "packages": [
-        {
-          "name": "imagesize",
-          "version": "0.14.0",
-          "source": "registry+https://github.com/rust-lang/crates.io-index",
-          "license_expression": "MIT",
-          "authors": [
-            "Maid Dog <maiddogsrl@gmail.com>"
-          ],
-          "repository": "https://github.com/Roughsketch/imagesize"
         }
       ]
     },
@@ -1802,6 +1758,22 @@
     {
       "id": "MIT",
       "name": "MIT License",
+      "text_sha256": "f421b8e542226295b847c1503204b08051bfd48150c645f065a41b06b60671ad",
+      "text": "MIT License\n\nCopyright (c) 2021 Riey\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n",
+      "packages": [
+        {
+          "name": "fontconfig-parser",
+          "version": "0.5.9",
+          "source": "registry+https://github.com/rust-lang/crates.io-index",
+          "license_expression": "MIT",
+          "authors": [],
+          "repository": "https://github.com/Riey/fontconfig-parser"
+        }
+      ]
+    },
+    {
+      "id": "MIT",
+      "name": "MIT License",
       "text_sha256": "f7715d38a3fa1b4ac97c5729740752505a39cb92ee83ab5b102aeb5eaa7cdea4",
       "text": "Copyright (c) 2015 Jonathan Reem\n\nPermission is hereby granted, free of charge, to any\nperson obtaining a copy of this software and associated\ndocumentation files (the \"Software\"), to deal in the\nSoftware without restriction, including without\nlimitation the rights to use, copy, modify, merge,\npublish, distribute, sublicense, and/or sell copies of\nthe Software, and to permit persons to whom the Software\nis furnished to do so, subject to the following\nconditions:\n\nThe above copyright notice and this permission notice\nshall be included in all copies or substantial portions\nof the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF\nANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED\nTO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A\nPARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT\nSHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY\nCLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION\nOF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR\nIN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER\nDEALINGS IN THE SOFTWARE.\n",
       "packages": [
@@ -1815,6 +1787,24 @@
             "Matt Brubeck <mbrubeck@limpet.net>"
           ],
           "repository": "https://github.com/mbrubeck/rust-debug-unreachable"
+        }
+      ]
+    },
+    {
+      "id": "MIT",
+      "name": "MIT License",
+      "text_sha256": "fa0d694967d5c279e70a5c7b7e4b9929e4c1c8c1b8506998e66fc2f1547b200a",
+      "text": "MIT License\n\nCopyright (c) 2017 Maiddog\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n",
+      "packages": [
+        {
+          "name": "imagesize",
+          "version": "0.15.0",
+          "source": "registry+https://github.com/rust-lang/crates.io-index",
+          "license_expression": "MIT",
+          "authors": [
+            "Maid Dog <maiddogsrl@gmail.com>"
+          ],
+          "repository": "https://github.com/Roughsketch/imagesize"
         }
       ]
     },

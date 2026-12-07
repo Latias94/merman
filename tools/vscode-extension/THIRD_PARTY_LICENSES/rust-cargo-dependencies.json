@@ -5,7 +5,7 @@
     "version": "0.9.3",
     "command_profile": "workspace-all-features-runtime",
     "offline": true,
-    "third_party_cargo_lock_sha256": "1f570c95e39c6a3437b21130b90788c37be5f3b8811d02884aa568d710c08977",
+    "third_party_cargo_lock_sha256": "d24d35aa59714d7cda90fb06b627af67055648ad175f8b369777407d5704f5de",
     "configuration_sha256": "50ee414d81334fe54e34465a8441d8ee5ec237518b06b3759c794056aa3e26a4"
   },
   "licenses": [
@@ -428,7 +428,7 @@
         },
         {
           "name": "r-efi",
-          "version": "6.0.0",
+          "version": "7.2.0",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0 OR LGPL-2.1-or-later",
           "authors": [],
@@ -467,7 +467,7 @@
         },
         {
           "name": "rustc-hash",
-          "version": "2.1.3",
+          "version": "2.1.4",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "Apache-2.0 OR MIT",
           "authors": [
@@ -557,7 +557,7 @@
         },
         {
           "name": "serde_json",
-          "version": "1.0.154",
+          "version": "1.0.157",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [],
@@ -626,7 +626,7 @@
         },
         {
           "name": "sync_wrapper",
-          "version": "1.0.2",
+          "version": "1.0.3",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "Apache-2.0",
           "authors": [
@@ -1086,7 +1086,7 @@
       "packages": [
         {
           "name": "ctrlc",
-          "version": "3.5.3",
+          "version": "3.5.4",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [],
@@ -2198,16 +2198,6 @@
         },
         {
           "name": "roxmltree",
-          "version": "0.20.0",
-          "source": "registry+https://github.com/rust-lang/crates.io-index",
-          "license_expression": "MIT OR Apache-2.0",
-          "authors": [
-            "Yevhenii Reizner <razrfalcon@gmail.com>"
-          ],
-          "repository": "https://github.com/RazrFalcon/roxmltree"
-        },
-        {
-          "name": "roxmltree",
           "version": "0.21.2",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
@@ -2702,7 +2692,7 @@
       "packages": [
         {
           "name": "block-buffer",
-          "version": "0.12.1",
+          "version": "0.12.2",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [
@@ -2790,7 +2780,7 @@
       "packages": [
         {
           "name": "getrandom",
-          "version": "0.4.3",
+          "version": "0.4.4",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [
@@ -3471,7 +3461,7 @@
         },
         {
           "name": "brotli",
-          "version": "9.1.3",
+          "version": "9.1.5",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "BSD-3-Clause AND MIT",
           "authors": [
@@ -3482,7 +3472,7 @@
         },
         {
           "name": "brotli-decompressor",
-          "version": "6.4.1",
+          "version": "6.4.2",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "BSD-3-Clause OR MIT",
           "authors": [
@@ -3828,7 +3818,7 @@
         },
         {
           "name": "memchr",
-          "version": "2.8.3",
+          "version": "2.8.4",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "Unlicense OR MIT",
           "authors": [
@@ -3873,22 +3863,6 @@
             "maxbachmann <oss@maxbachmann.de>"
           ],
           "repository": "https://github.com/rapidfuzz/strsim-rs"
-        }
-      ]
-    },
-    {
-      "id": "MIT",
-      "name": "MIT License",
-      "text_sha256": "1f90908c18012716ff9965086920050b7d31ad2a9da41e3473a6a5a46e9c908f",
-      "text": "MIT License\r\n\r\nCopyright (c) 2021 Riey\r\n\r\nPermission is hereby granted, free of charge, to any person obtaining a copy\r\nof this software and associated documentation files (the \"Software\"), to deal\r\nin the Software without restriction, including without limitation the rights\r\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\r\ncopies of the Software, and to permit persons to whom the Software is\r\nfurnished to do so, subject to the following conditions:\r\n\r\nThe above copyright notice and this permission notice shall be included in all\r\ncopies or substantial portions of the Software.\r\n\r\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\r\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\r\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\r\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\r\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\r\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\r\nSOFTWARE.\r\n",
-      "packages": [
-        {
-          "name": "fontconfig-parser",
-          "version": "0.5.8",
-          "source": "registry+https://github.com/rust-lang/crates.io-index",
-          "license_expression": "MIT",
-          "authors": [],
-          "repository": "https://github.com/Riey/fontconfig-parser"
         }
       ]
     },
@@ -4024,7 +3998,7 @@
       "packages": [
         {
           "name": "hyper",
-          "version": "1.13.0",
+          "version": "1.13.1",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT",
           "authors": [
@@ -4127,7 +4101,7 @@
       "packages": [
         {
           "name": "brotli",
-          "version": "9.1.3",
+          "version": "9.1.5",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "BSD-3-Clause AND MIT",
           "authors": [
@@ -5224,6 +5198,22 @@
             "Milo Moisson <milo@wiro.world>"
           ],
           "repository": "https://github.com/tower-lsp-community/ls-types"
+        }
+      ]
+    },
+    {
+      "id": "MIT",
+      "name": "MIT License",
+      "text_sha256": "f421b8e542226295b847c1503204b08051bfd48150c645f065a41b06b60671ad",
+      "text": "MIT License\n\nCopyright (c) 2021 Riey\n\nPermission is hereby granted, free of charge, to any person obtaining a copy\nof this software and associated documentation files (the \"Software\"), to deal\nin the Software without restriction, including without limitation the rights\nto use, copy, modify, merge, publish, distribute, sublicense, and/or sell\ncopies of the Software, and to permit persons to whom the Software is\nfurnished to do so, subject to the following conditions:\n\nThe above copyright notice and this permission notice shall be included in all\ncopies or substantial portions of the Software.\n\nTHE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR\nIMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,\nFITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE\nAUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER\nLIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,\nOUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE\nSOFTWARE.\n",
+      "packages": [
+        {
+          "name": "fontconfig-parser",
+          "version": "0.5.9",
+          "source": "registry+https://github.com/rust-lang/crates.io-index",
+          "license_expression": "MIT",
+          "authors": [],
+          "repository": "https://github.com/Riey/fontconfig-parser"
         }
       ]
     },
