@@ -28,7 +28,7 @@ and CLI uses contract `9`. Build wrappers and runtime artifacts from the same re
 
 Independently versioned Cargo prerequisites include `roughr-merman 0.12.8`,
 `tree-sitter-mermaid 0.3.6`, `merman-usvg 0.50.4`, `merman-resvg 0.50.1`,
-`merman-krilla 0.8.3`, and `fonttide 0.2.0` for `merman-export 0.12.2`.
+`merman-krilla 0.8.3`, and `fonttide 0.2.1` for `merman-export 0.12.3`.
 The Typst wrapper `@preview/merman` follows its own release track. See the
 [dependency policy](../DEPENDENCY_POLICY.md) and [Publish Order](PUBLISH_ORDER.md).
 

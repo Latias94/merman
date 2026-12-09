@@ -2,6 +2,12 @@
 
 All notable changes to the `@mermanjs/node` package group will be documented in this file.
 
+## [0.12.3] - 2026-12-09
+
+### Changed and fixed
+
+- Harden JSON options and theme deserialization across `@mermanjs/node`, `@mermanjs/node-wasm`, and all native platform packages by upgrading the bundled Rust runtime to `serde_json 1.0.157` ([RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html), [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html)) and refreshing compatible runtime dependencies (`serde 1.0.230`, `unicode-segmentation 1.14.0`, `imagesize 0.15.0`). Node transport API remains `3` and Options JSON schema remains `4`. [#582](https://github.com/Latias94/merman/pull/582), [#585](https://github.com/Latias94/merman/pull/585)
+
 ## [0.12.2] - 2026-12-07
 
 ### Added

@@ -1,6 +1,6 @@
 {
   "name": "@mermanjs/web-editor",
-  "version": "0.12.2",
+  "version": "0.12.3",
   "description": "Browser-only Merman WebAssembly SDK for parser-backed editor intelligence.",
   "type": "module",
   "sideEffects": false,

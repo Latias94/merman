@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.12.3] - 2026-12-09
+
+### Changed and fixed
+
+- Harden JSON options and theme deserialization across all eleven prebuilt Flutter native assets by upgrading the Rust runtime to `serde_json 1.0.157` ([RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html), [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html)), adopting `fonttide 0.2.1` (fixing iOS and Android platform-query builds), and refreshing compatible runtime dependencies while retaining Native C / Flutter ABI `4` and Options JSON schema `4`. [#582](https://github.com/Latias94/merman/pull/582), [#585](https://github.com/Latias94/merman/pull/585), [#586](https://github.com/Latias94/merman/pull/586)
+
 ## [0.12.2] - 2026-12-07
 
 ### Added

@@ -1,6 +1,6 @@
 {
   "name": "@mermanjs/web-render",
-  "version": "0.12.2",
+  "version": "0.12.3",
   "description": "Browser SVG renderer with Cytoscape and ELK layouts.",
   "type": "module",
   "sideEffects": false,

@@ -4,19 +4,19 @@
 
 Parse, analyze, lay out, and render Mermaid diagrams in Flutter or standalone Dart without a browser or JavaScript runtime. The package uses Merman's size-tagged native function table and Native Assets to bundle libraries for supported targets.
 
-The installation commands below pin `0.12.2` ([Mermaid `12.4.1` baseline](https://github.com/Latias94/merman/blob/main/docs/release/PACKAGE_SURFACES.md#release-versions)). Check the [host installation guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md#published-versions) for verified versions and channel availability. Use the [0.11.0 to 0.12.0 upgrade guide](https://github.com/Latias94/merman/blob/main/docs/release/V0110_TO_V0120_UPGRADE_GUIDE.md) when migrating from `0.11.0`.
+The installation commands below pin `0.12.3` ([Mermaid `12.4.1` baseline](https://github.com/Latias94/merman/blob/main/docs/release/PACKAGE_SURFACES.md#release-versions)). Check the [host installation guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md#published-versions) for verified versions and channel availability. Use the [0.11.0 to 0.12.0 upgrade guide](https://github.com/Latias94/merman/blob/main/docs/release/V0110_TO_V0120_UPGRADE_GUIDE.md) when migrating from `0.11.0`.
 
-> `0.12.2` requires the complete native ABI `4` table and Options JSON schema `4` (facts schema `3`, ASCII output schema `4`). `Merman.open()` requires the exact native package version recorded by the Dart package. `Merman.openPath(...)` accepts a different package version when it provides the complete matching ABI and runtime schemas. Published `0.11.0` uses native ABI `3` and Options JSON schema `3`.
+> `0.12.3` requires the complete native ABI `4` table and Options JSON schema `4` (facts schema `3`, ASCII output schema `4`). `Merman.open()` requires the exact native package version recorded by the Dart package. `Merman.openPath(...)` accepts a different package version when it provides the complete matching ABI and runtime schemas. Published `0.11.0` uses native ABI `3` and Options JSON schema `3`.
 
 ## Install
 
 Pin the exact package version when pairing the Dart facade with its Native Assets libraries:
 
 ```sh
-flutter pub add 'merman:0.12.2'
+flutter pub add 'merman:0.12.3'
 ```
 
-For source development, use the matching `0.12.2` source revision and a local path dependency:
+For source development, use the matching `0.12.3` source revision and a local path dependency:
 
 ```yaml
 dependencies:
@@ -52,7 +52,7 @@ and included in that facade; it pins the package version, source commit/tree, co
 and library SHA-256 digests. Downloads and existing cache files are verified before bundling.
 There is no runtime download or automatic Cargo build.
 
-The `0.12.2` native assets belong to workspace release `v0.12.2`, with filenames such as `merman-flutter-native-0.12.2-macos-arm64.gz`. Keep the facade, manifest, and target assets from the same release together. Check the [host installation guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md#published-versions) for verified download availability.
+The `0.12.3` native assets belong to workspace release `v0.12.3`, with filenames such as `merman-flutter-native-0.12.3-macos-arm64.gz`. Keep the facade, manifest, and target assets from the same release together. Check the [host installation guide](https://github.com/Latias94/merman/blob/main/docs/release/PREBUILT_PRODUCTS.md#published-versions) for verified download availability.
 
 The `0.10.0-alpha.1` package retains its original download base `https://github.com/Latias94/merman/releases/download/flutter-v0.10.0-alpha.1/`. The hook always follows the manifest packaged with the installed version; historical packages keep their original URLs.
 
@@ -90,7 +90,7 @@ An HTTPS mirror can host the same versioned asset filenames:
 hooks:
   user_defines:
     merman:
-      mirror: https://artifacts.example.org/merman/v0.12.2/
+      mirror: https://artifacts.example.org/merman/v0.12.3/
 ```
 
 The mirror changes the download location only; package-pinned digests remain mandatory.

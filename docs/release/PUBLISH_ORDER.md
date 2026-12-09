@@ -1,13 +1,31 @@
 # Publish Order
 
 Status: maintained workspace publish order, with explicitly dated historical channel snapshots.
-Last updated: 2026-12-07 (Asia/Shanghai)
+Last updated: 2026-12-09 (Asia/Shanghai)
 
 Use the [versioned upgrade index](README.md#workspace-upgrades) for consumer migrations and [Releasing](RELEASING.md) for current publication and recovery procedures. Snapshot sections below preserve the versions and observations from their stated dates; they are not instructions to repeat those uploads.
 
 ## Version Decision
 
-The latest published main-line workspace release is `0.12.2` (published `2026-12-07`, Asia/Shanghai). See the [host guide](PREBUILT_PRODUCTS.md#published-versions) for verified published versions by channel and the dated records below for publication evidence and earlier snapshots.
+The latest published main-line workspace release is `0.12.2` (published `2026-12-07`, Asia/Shanghai). Stable `0.12.3` is prepared on `main` (see [0.12.3 preparation](#0123-preparation) below). See the [host guide](PREBUILT_PRODUCTS.md#published-versions) for verified published versions by channel and the dated records below for publication evidence and earlier snapshots.
+
+## 0.12.3 preparation
+
+On 2026-12-09 (Asia/Shanghai), stable `0.12.3` is prepared with intended tag date `2026-12-09`. Workspace manifests and locks are projected through `scripts/release-version.py` from `[workspace.package].version = "0.12.3"` with pinned `npm@12.2.2`, and the root changelog and five governed SDK changelogs are stamped `0.12.3 - 2026-12-09`. All public wire/ABI contracts remain unchanged from `0.12.0`–`0.12.2` (Mermaid `12.4.1`, Theme v2 schema `2`, Options JSON schema `4`, CLI contract `9`, Web transport `12`, Node transport `3`, Native C / Flutter ABI `4`, UniFFI API `8`, Android JNI `2`, and ASCII output schema `4`). [DrawList v1](../rendering/DRAW_LIST.md) · [Scenario tiers](../integrations/SCENARIO_TIERS.md) · [Choosing modes](../integrations/CHOOSING_MODES.md)
+
+The sole changed independent crate prerequisite (`fonttide 0.2.1`, containing the iOS and Android `platform-query` build fixes and `libloading 0.9.1` upgrade from [PR #585](https://github.com/Latias94/merman/pull/585)) was bumped in [PR #586](https://github.com/Latias94/merman/pull/586) (`3e5774ed63`) and published to crates.io via `release-independent-crate.yml` Trusted Publishing ahead of workspace freeze:
+
+| Delivery surface | Planned `0.12.3` scope | Prerequisite / observed status (2026-12-09) |
+| --- | --- | --- |
+| Independent `fonttide 0.2.1` | Selected prerequisite for `merman-export 0.12.3` | **Published & verified on crates.io** via Trusted Publishing ([48222938980](https://github.com/Latias94/merman/actions/runs/48222938980), attempt 1; sparse index SHA-256 `9d94988f6e32cedc...`). `merman-usvg 0.50.4`, `merman-resvg 0.50.1`, `merman-krilla 0.8.3`, `merman-krilla-svg 0.8.1`, `roughr-merman 0.12.8`, and `tree-sitter-mermaid 0.3.6` are unchanged and reused from crates.io. |
+| Cargo workspace (44 coupled crates at `0.12.3`) | Selected | **Prepared.** All 44 crate names already exist on crates.io at `0.12.2` with Trusted Publishers on `release-crates.yml`, and `fonttide 0.2.1` is already visible on crates.io; publish after `release-preflight.yml` (`scope=release`) passes on merged `main`. |
+| CLI and standalone LSP | Selected (`v0.12.3` tag -> `release.yml`) | **Prepared.** Pending immutable `release-preflight.yml` (`scope=release`) pass on final merged `main` SHA. |
+| Web npm (5 packages at `0.12.3` under `latest`) | Selected (`release-web.yml`) | **Prepared.** All 5 package names already exist on npm with `0.12.2`. |
+| Node npm (9 packages at `0.12.3` under `latest`) | Selected (`release-node.yml`) | **Prepared.** All 9 package names already exist on npm with `0.12.2`. |
+| Native C / WASI SDK (18 archives + 18 sidecars) | Selected (`release-sdk-publish.yml` reusing source-matched `release-preflight.yml` run) | **Prepared.** Pending source-matched preflight run and primary `v0.12.3` GitHub Release. |
+| Swift (`release-apple.yml`), Android (`release-android.yml`), Python / PyPI (`release-python.yml`) | Selected (manual dispatch with `publish=true` after primary Release exists) | **Prepared.** Pending primary `v0.12.3` Release. |
+| Flutter / pub.dev (`flutter-v0.12.3` tag -> `release-flutter.yml`) | Selected (push authentication tag after primary Release exists) | **Prepared.** Pending primary `v0.12.3` Release. |
+| Typst (`0.7.0`), VSIX, CLI container, Pages, external package managers | Separately scoped / deferred until workspace `v0.12.3` is available | Existing published channels remain the verified references until updated. |
 
 ## 0.12.2 publication
 

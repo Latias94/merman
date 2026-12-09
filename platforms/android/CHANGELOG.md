@@ -4,6 +4,12 @@ All notable changes to the Android JNI package will be documented in this file.
 
 The format is based on Keep a Changelog, and this package follows the merman workspace version.
 
+## [0.12.3] - 2026-12-09
+
+### Changed and fixed
+
+- Harden JSON options and theme deserialization in the Android AAR by upgrading the bundled Rust runtime to `serde_json 1.0.157` ([RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html), [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html)), refreshing `simd_cesu8` (`1.2.1`) and compatible runtime dependencies, and adopting `fonttide 0.2.1` (fixing Android `platform-query` builds for custom source builds) while retaining Android JNI transport `2` and Options JSON schema `4`. [#582](https://github.com/Latias94/merman/pull/582), [#585](https://github.com/Latias94/merman/pull/585), [#586](https://github.com/Latias94/merman/pull/586)
+
 ## [0.12.2] - 2026-12-07
 
 ### Added
