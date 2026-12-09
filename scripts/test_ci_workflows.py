@@ -319,6 +319,17 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         )
         self.assertIn("diagram-flowchart,layout-dagre,png,platform-system-font-query --test native_fonts_contract", fontconfig)
         self.assertIn("test(=fontconfig_availability_controls_automatic_fallback)", fontconfig)
+        android_font_query = feature.split("- name: Check Android platform font query compilation\n", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("if: matrix.shard == 3", android_font_query)
+        self.assertIn("rustup target add aarch64-linux-android", android_font_query)
+        self.assertIn("-p fonttide --all-features --lib --tests --target aarch64-linux-android", android_font_query)
+        self.assertIn("-p merman --features experimental-system-font-query --target aarch64-linux-android", android_font_query)
+        ios_font_query = core.split("- name: Check iOS platform font query compilation on macOS\n", 1)[1].split("\n      - ", 1)[0]
+        self.assertIn("if: runner.os == 'macOS'", ios_font_query)
+        self.assertIn("rustup target add aarch64-apple-ios aarch64-apple-ios-sim", ios_font_query)
+        self.assertIn("-p fonttide --all-features --lib --tests --target aarch64-apple-ios", ios_font_query)
+        self.assertIn("-p fonttide --all-features --lib --tests --target aarch64-apple-ios-sim", ios_font_query)
+        self.assertIn("-p merman --features experimental-system-font-query --target aarch64-apple-ios", ios_font_query)
         self.assertIn("verify_v2_presets.py --check-colors", theme)
         self.assertIn("-p merman-theme-contract --test theme_v2", theme)
         self.assertIn("Test native theme consumers", theme)

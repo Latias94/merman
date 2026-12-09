@@ -2,10 +2,8 @@
 
 use std::{collections::HashMap, ptr};
 
-#[cfg(target_os = "macos")]
-use objc2_core_foundation::CFNumber;
 use objc2_core_foundation::{
-    CFArray, CFBoolean, CFComparisonResult, CFDictionary, CFRetained, CFString,
+    CFArray, CFBoolean, CFComparisonResult, CFDictionary, CFNumber, CFRetained, CFString,
     CFStringCompareFlags, CFType,
 };
 #[cfg(target_os = "macos")]

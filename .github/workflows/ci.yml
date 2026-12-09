@@ -584,6 +584,15 @@ jobs:
           cargo nextest run --locked -p merman-export --no-default-features --features experimental-system-font-query,png,jpeg,pdf --test linux_fontconfig --cargo-quiet
           cargo nextest run --locked -p merman-cli --no-default-features --features diagram-flowchart,layout-dagre,png,platform-system-font-query --test native_fonts_contract -E 'test(=fontconfig_availability_controls_automatic_fallback) | test(=fontconfig_availability_controls_raw_svg_automatic_fallback)' --cargo-quiet
 
+      - name: Check iOS platform font query compilation on macOS
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          rustup target add aarch64-apple-ios aarch64-apple-ios-sim
+          cargo check --locked -p fonttide --all-features --lib --tests --target aarch64-apple-ios
+          cargo check --locked -p fonttide --all-features --lib --tests --target aarch64-apple-ios-sim
+          cargo check --locked -p merman --features experimental-system-font-query --target aarch64-apple-ios
+
       - name: Test host-sensitive contracts on ordinary runs
         if: runner.os != 'Linux' && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
         shell: bash
@@ -878,6 +887,14 @@ jobs:
           cargo nextest run --locked -p merman-rustdoc --features math --test complete_svg_e2e --cargo-quiet
           features="$(python3 scripts/artifact_profile_recipe.py rustdoc-static-svg)"
           cargo nextest run --locked -p merman-rustdoc --no-default-features --features "$features" --cargo-quiet
+
+      - name: Check Android platform font query compilation
+        if: matrix.shard == 3
+        shell: bash
+        run: |
+          rustup target add aarch64-linux-android
+          cargo check --locked -p fonttide --all-features --lib --tests --target aarch64-linux-android
+          cargo check --locked -p merman --features experimental-system-font-query --target aarch64-linux-android
 
       - name: Test math opt-in across CLI, facade, and renderer
         if: matrix.shard == 4

@@ -22,6 +22,8 @@ use crate::face::FaceMetadata;
 ))]
 use crate::face::ResolvedFace;
 use crate::face::{FontStretch, FontStyle, FontWeight};
+#[cfg(any(windows, target_vendor = "apple"))]
+use crate::query::style_rank;
 #[cfg(any(
     windows,
     target_vendor = "apple",
@@ -48,7 +50,7 @@ use crate::{error::source_changed, face::Variation};
 #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
 use crate::{
     face::{FontStretch as Stretch, FontStyle as Style, FontWeight as Weight},
-    query::{GenericFamily, style_rank},
+    query::GenericFamily,
 };
 #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
 use std::collections::HashMap;
