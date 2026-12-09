@@ -298,7 +298,7 @@
     "version": "0.9.3",
     "command_profile": "artifact-profile-target-union",
     "offline": true,
-    "third_party_cargo_lock_sha256": "d24d35aa59714d7cda90fb06b627af67055648ad175f8b369777407d5704f5de",
+    "third_party_cargo_lock_sha256": "91073fc558cae2b667bc98a0971afdef30a88b923eea18d6ee7b40d1c33d5e58",
     "configuration_sha256": "50ee414d81334fe54e34465a8441d8ee5ec237518b06b3759c794056aa3e26a4",
     "artifact_bundle_sha256": "ef6dd5a12c4aa3ddafa7a2793c8f0ac6f7f141c3bb856158a72cf7c463aa9cc5"
   },
@@ -307,72 +307,72 @@
       "artifact_profile_id": "flutter-android-native",
       "target": "aarch64-linux-android",
       "package_count": 145,
-      "packages_sha256": "4a3549e5ab3bbb50b0be6b25b3cd5ccbcb3725e30efea5ef79af094814e6f409"
+      "packages_sha256": "ea1ff6d8b4d483084ec2b4b5d80282b36ed3ebe400162c29e825cec9706b24a9"
     },
     {
       "artifact_profile_id": "flutter-android-native",
       "target": "armv7-linux-androideabi",
       "package_count": 144,
-      "packages_sha256": "fe9f4df0da39d2d9a0c04e53a67466d9098d74ad59d3e4cfd5c2e53a8f13d816"
+      "packages_sha256": "9c8f59d47aa9f4fd5a675e84bd7935f50bdd7519bd3b640ed544034543413211"
     },
     {
       "artifact_profile_id": "flutter-android-native",
       "target": "x86_64-linux-android",
       "package_count": 145,
-      "packages_sha256": "4a3549e5ab3bbb50b0be6b25b3cd5ccbcb3725e30efea5ef79af094814e6f409"
+      "packages_sha256": "ea1ff6d8b4d483084ec2b4b5d80282b36ed3ebe400162c29e825cec9706b24a9"
     },
     {
       "artifact_profile_id": "flutter-desktop-native",
       "target": "aarch64-apple-darwin",
       "package_count": 145,
-      "packages_sha256": "4a3549e5ab3bbb50b0be6b25b3cd5ccbcb3725e30efea5ef79af094814e6f409"
+      "packages_sha256": "ea1ff6d8b4d483084ec2b4b5d80282b36ed3ebe400162c29e825cec9706b24a9"
     },
     {
       "artifact_profile_id": "flutter-desktop-native",
       "target": "aarch64-unknown-linux-gnu",
       "package_count": 146,
-      "packages_sha256": "2d861a8e7d4c847a1bcaf61a8772dbdd07501faaf9d5f52d5fed61687b21d4f2"
+      "packages_sha256": "95534ab7ce46a6fc6ed1723bfad4934196c1f0bae4a13ba0175c9bb04cce94aa"
     },
     {
       "artifact_profile_id": "flutter-desktop-native",
       "target": "x86_64-apple-darwin",
       "package_count": 145,
-      "packages_sha256": "4a3549e5ab3bbb50b0be6b25b3cd5ccbcb3725e30efea5ef79af094814e6f409"
+      "packages_sha256": "ea1ff6d8b4d483084ec2b4b5d80282b36ed3ebe400162c29e825cec9706b24a9"
     },
     {
       "artifact_profile_id": "flutter-desktop-native",
       "target": "x86_64-pc-windows-gnu",
       "package_count": 145,
-      "packages_sha256": "9d3d61192fd33beddcbea97d9e60b602f21075ec7c674831a28ea2f51851b75c"
+      "packages_sha256": "2f8b204fac24252a7212ec0d922e9069d72c5442933d0fe7d8370c9f381560cc"
     },
     {
       "artifact_profile_id": "flutter-desktop-native",
       "target": "x86_64-unknown-linux-gnu",
       "package_count": 146,
-      "packages_sha256": "2d861a8e7d4c847a1bcaf61a8772dbdd07501faaf9d5f52d5fed61687b21d4f2"
+      "packages_sha256": "95534ab7ce46a6fc6ed1723bfad4934196c1f0bae4a13ba0175c9bb04cce94aa"
     },
     {
       "artifact_profile_id": "flutter-ios-native",
       "target": "aarch64-apple-ios",
       "package_count": 146,
-      "packages_sha256": "2d861a8e7d4c847a1bcaf61a8772dbdd07501faaf9d5f52d5fed61687b21d4f2"
+      "packages_sha256": "95534ab7ce46a6fc6ed1723bfad4934196c1f0bae4a13ba0175c9bb04cce94aa"
     },
     {
       "artifact_profile_id": "flutter-ios-native",
       "target": "aarch64-apple-ios-sim",
       "package_count": 146,
-      "packages_sha256": "2d861a8e7d4c847a1bcaf61a8772dbdd07501faaf9d5f52d5fed61687b21d4f2"
+      "packages_sha256": "95534ab7ce46a6fc6ed1723bfad4934196c1f0bae4a13ba0175c9bb04cce94aa"
     },
     {
       "artifact_profile_id": "flutter-ios-native",
       "target": "x86_64-apple-ios",
       "package_count": 146,
-      "packages_sha256": "2d861a8e7d4c847a1bcaf61a8772dbdd07501faaf9d5f52d5fed61687b21d4f2"
+      "packages_sha256": "95534ab7ce46a6fc6ed1723bfad4934196c1f0bae4a13ba0175c9bb04cce94aa"
     }
   ],
   "dependency_closure": {
     "package_count": 147,
-    "packages_sha256": "9c8bb8c0506ce48a0fb7f807fbca74c598f01531e3d462f486e380d01c3f6fb8"
+    "packages_sha256": "a542bd59828ba2d27d7d2f6d8d5d88bec2cc2ef375b492d81e4daf4c1363e755"
   },
   "licenses": [
     {
@@ -537,7 +537,7 @@
         },
         {
           "name": "serde",
-          "version": "1.0.229",
+          "version": "1.0.230",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [
@@ -548,7 +548,7 @@
         },
         {
           "name": "serde_core",
-          "version": "1.0.229",
+          "version": "1.0.230",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [
@@ -559,7 +559,7 @@
         },
         {
           "name": "serde_derive",
-          "version": "1.0.229",
+          "version": "1.0.230",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [
@@ -1148,7 +1148,7 @@
         },
         {
           "name": "unicode-segmentation",
-          "version": "1.13.3",
+          "version": "1.14.0",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [

@@ -40,11 +40,11 @@ math = ["svg", "merman-bindings-core/math"]
 [target.'cfg(target_os = "android")'.dependencies]
 merman-bindings-core.workspace = true
 jni = { version = "0.22.4", default-features = false }
-simd_cesu8 = "1.2.0"
+simd_cesu8 = "1.2.1"
 
 [dev-dependencies]
 merman-bindings-core.workspace = true
 
 [target.'cfg(not(target_os = "android"))'.dev-dependencies]
 jni = { version = "0.22.4", default-features = false }
-simd_cesu8 = "1.2.0"
+simd_cesu8 = "1.2.1"

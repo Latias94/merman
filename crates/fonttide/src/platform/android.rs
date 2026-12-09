@@ -588,7 +588,8 @@ fn probe_android_face(
         Err(_) => None,
     };
     let variation_axes = fvar_bytes
-        .and_then(|bytes| fvar::Table::parse(&bytes))
+        .as_deref()
+        .and_then(fvar::Table::parse)
         .map(crate::face::parse_fvar_table_axes)
         .unwrap_or_default();
     Ok(Some(IndexedAndroidFace {

@@ -123,6 +123,30 @@ impl FileSnapshot {
             Self::Repackaged => None,
         }
     }
+
+    fn last_used(&self) -> Option<u64> {
+        match self {
+            Self::Whole { last_used, .. } => Some(*last_used),
+            #[cfg(all(
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                target_vendor = "apple"
+            ))]
+            Self::Repackaged => None,
+        }
+    }
+
+    fn touch(&mut self, tick: u64) {
+        match self {
+            Self::Whole { last_used, .. } => *last_used = tick,
+            #[cfg(all(
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                target_vendor = "apple"
+            ))]
+            Self::Repackaged => {}
+        }
+    }
 }
 
 pub(super) struct EvictedSources {
@@ -192,9 +216,7 @@ impl Sources {
             self.aliases.insert(alias, source);
         }
         if let Some((path, mut snapshot)) = admission.new_file {
-            if let FileSnapshot::Whole { last_used, .. } = &mut snapshot {
-                *last_used = tick;
-            }
+            snapshot.touch(tick);
             if self.files.insert(path, snapshot).is_none() {
                 stats.snapshot_files += 1;
             }
@@ -213,8 +235,8 @@ impl Sources {
         }
         if let Some(face) = admission.physical {
             if let Some(key) = admission.physical_path {
-                if let Some(FileSnapshot::Whole { last_used, .. }) = self.files.get_mut(&key.0) {
-                    *last_used = tick;
+                if let Some(snapshot) = self.files.get_mut(&key.0) {
+                    snapshot.touch(tick);
                 }
                 self.path_faces.insert(key, face);
             }
@@ -248,8 +270,8 @@ impl Sources {
     pub(super) fn touch_face(&mut self, face: &ResolvedFace, tick: u64) {
         if let Some(path) = face.provenance().path() {
             let target = self.aliases.get(path).map(PathBuf::as_path).unwrap_or(path);
-            if let Some(FileSnapshot::Whole { last_used, .. }) = self.files.get_mut(target) {
-                *last_used = tick;
+            if let Some(snapshot) = self.files.get_mut(target) {
+                snapshot.touch(tick);
             }
         }
         #[cfg(all(
@@ -306,9 +328,9 @@ impl Sources {
 
         let mut units: Vec<(u64, String, EvictUnit)> = Vec::new();
         for (path, snapshot) in &self.files {
-            if let FileSnapshot::Whole { last_used, .. } = snapshot {
+            if let Some(last_used) = snapshot.last_used() {
                 units.push((
-                    *last_used,
+                    last_used,
                     format!("f:{}", path.display()),
                     EvictUnit::File(path.clone()),
                 ));
