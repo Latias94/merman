@@ -114,7 +114,7 @@
     "version": "0.9.3",
     "command_profile": "artifact-profile-target-union",
     "offline": true,
-    "third_party_cargo_lock_sha256": "d24d35aa59714d7cda90fb06b627af67055648ad175f8b369777407d5704f5de",
+    "third_party_cargo_lock_sha256": "91073fc558cae2b667bc98a0971afdef30a88b923eea18d6ee7b40d1c33d5e58",
     "configuration_sha256": "50ee414d81334fe54e34465a8441d8ee5ec237518b06b3759c794056aa3e26a4",
     "artifact_bundle_sha256": "4791bba47d8342e9e3b429bc0de156f223fc296cc4268013d781c068fe098a0e"
   },
@@ -123,36 +123,36 @@
       "artifact_profile_id": "apple-uniffi-native",
       "target": "aarch64-apple-darwin",
       "package_count": 168,
-      "packages_sha256": "ec8c1e9226ae90ba8aab6dce3bb6737527a17e4fac28d1263a33e81543223003"
+      "packages_sha256": "754700375e455b3a55273e9b20f982be40857620b8315bbb6e47a78a5304078a"
     },
     {
       "artifact_profile_id": "apple-uniffi-native",
       "target": "aarch64-apple-ios",
       "package_count": 169,
-      "packages_sha256": "39f834cbadacad1cd836cdb6762c96d2bc67ed60989efd7d36528f8665ff39e7"
+      "packages_sha256": "bf2878b76504680ed2f33430a99e7c7295f4e290dbe7eb72ba193e296f25ee1a"
     },
     {
       "artifact_profile_id": "apple-uniffi-native",
       "target": "aarch64-apple-ios-sim",
       "package_count": 169,
-      "packages_sha256": "39f834cbadacad1cd836cdb6762c96d2bc67ed60989efd7d36528f8665ff39e7"
+      "packages_sha256": "bf2878b76504680ed2f33430a99e7c7295f4e290dbe7eb72ba193e296f25ee1a"
     },
     {
       "artifact_profile_id": "apple-uniffi-native",
       "target": "x86_64-apple-darwin",
       "package_count": 168,
-      "packages_sha256": "ec8c1e9226ae90ba8aab6dce3bb6737527a17e4fac28d1263a33e81543223003"
+      "packages_sha256": "754700375e455b3a55273e9b20f982be40857620b8315bbb6e47a78a5304078a"
     },
     {
       "artifact_profile_id": "apple-uniffi-native",
       "target": "x86_64-apple-ios",
       "package_count": 169,
-      "packages_sha256": "39f834cbadacad1cd836cdb6762c96d2bc67ed60989efd7d36528f8665ff39e7"
+      "packages_sha256": "bf2878b76504680ed2f33430a99e7c7295f4e290dbe7eb72ba193e296f25ee1a"
     }
   ],
   "dependency_closure": {
     "package_count": 169,
-    "packages_sha256": "39f834cbadacad1cd836cdb6762c96d2bc67ed60989efd7d36528f8665ff39e7"
+    "packages_sha256": "bf2878b76504680ed2f33430a99e7c7295f4e290dbe7eb72ba193e296f25ee1a"
   },
   "licenses": [
     {
@@ -327,7 +327,7 @@
         },
         {
           "name": "serde",
-          "version": "1.0.229",
+          "version": "1.0.230",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [
@@ -338,7 +338,7 @@
         },
         {
           "name": "serde_core",
-          "version": "1.0.229",
+          "version": "1.0.230",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [
@@ -349,7 +349,7 @@
         },
         {
           "name": "serde_derive",
-          "version": "1.0.229",
+          "version": "1.0.230",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [
@@ -1089,7 +1089,7 @@
         },
         {
           "name": "unicode-segmentation",
-          "version": "1.13.3",
+          "version": "1.14.0",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [

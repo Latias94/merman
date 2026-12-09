@@ -73,13 +73,13 @@
     "version": "0.9.3",
     "command_profile": "artifact-profile-runtime",
     "offline": true,
-    "third_party_cargo_lock_sha256": "d24d35aa59714d7cda90fb06b627af67055648ad175f8b369777407d5704f5de",
+    "third_party_cargo_lock_sha256": "91073fc558cae2b667bc98a0971afdef30a88b923eea18d6ee7b40d1c33d5e58",
     "configuration_sha256": "50ee414d81334fe54e34465a8441d8ee5ec237518b06b3759c794056aa3e26a4",
     "artifact_profile_sha256": "6df7e0c7cbf10d0517c21bdb69af517bf6ecdbda75043d1f1ef2e86992b6a15c"
   },
   "dependency_closure": {
-    "package_count": 93,
-    "packages_sha256": "285741be6f62050017fa97544974242ca6b7dd5b5bff6a38e9aa3eb41cd6f8f0"
+    "package_count": 92,
+    "packages_sha256": "8da86be00ac0b57085d7d40f1585860981d0f193866d4b252463405ac0325784"
   },
   "licenses": [
     {
@@ -194,7 +194,7 @@
         },
         {
           "name": "serde",
-          "version": "1.0.229",
+          "version": "1.0.230",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [
@@ -205,7 +205,7 @@
         },
         {
           "name": "serde_core",
-          "version": "1.0.229",
+          "version": "1.0.230",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [
@@ -216,7 +216,7 @@
         },
         {
           "name": "serde_derive",
-          "version": "1.0.229",
+          "version": "1.0.230",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [
@@ -232,16 +232,6 @@
           "license_expression": "MIT OR Apache-2.0",
           "authors": [],
           "repository": "https://github.com/serde-rs/json"
-        },
-        {
-          "name": "syn",
-          "version": "2.0.119",
-          "source": "registry+https://github.com/rust-lang/crates.io-index",
-          "license_expression": "MIT OR Apache-2.0",
-          "authors": [
-            "David Tolnay <dtolnay@gmail.com>"
-          ],
-          "repository": "https://github.com/dtolnay/syn"
         },
         {
           "name": "syn",
@@ -585,7 +575,7 @@
         },
         {
           "name": "unicode-segmentation",
-          "version": "1.13.3",
+          "version": "1.14.0",
           "source": "registry+https://github.com/rust-lang/crates.io-index",
           "license_expression": "MIT OR Apache-2.0",
           "authors": [
