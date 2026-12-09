@@ -1,6 +1,6 @@
 {
   "name": "@mermanjs/web-analysis",
-  "version": "0.12.2",
+  "version": "0.12.3",
   "description": "Browser-only Merman WebAssembly SDK for semantic analysis and detection.",
   "type": "module",
   "sideEffects": false,

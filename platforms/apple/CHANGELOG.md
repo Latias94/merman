@@ -4,6 +4,12 @@ All notable changes to the Apple Swift package will be documented in this file.
 
 The format is based on Keep a Changelog, and this package follows the merman workspace version.
 
+## [0.12.3] - 2026-12-09
+
+### Changed and fixed
+
+- Harden JSON options and theme deserialization in the Apple XCFramework and SwiftPM package by upgrading the bundled Rust runtime to `serde_json 1.0.157` ([RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html), [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html)), adopting `fonttide 0.2.1` (fixing iOS Core Text `platform-query` compilation for source consumers), and refreshing compatible runtime dependencies while retaining UniFFI binding API `8` and Options JSON schema `4`. [#582](https://github.com/Latias94/merman/pull/582), [#583](https://github.com/Latias94/merman/issues/583), [#584](https://github.com/Latias94/merman/issues/584), [#585](https://github.com/Latias94/merman/pull/585), [#586](https://github.com/Latias94/merman/pull/586)
+
 ## [0.12.2] - 2026-12-07
 
 ### Added

@@ -4,6 +4,12 @@ All notable changes to the Python package will be documented in this file.
 
 The format is based on Keep a Changelog, and this package follows the merman workspace version.
 
+## [0.12.3] - 2026-12-09
+
+### Changed and fixed
+
+- Harden JSON options and theme deserialization across all five prebuilt Python wheels by upgrading the bundled Rust runtime to `serde_json 1.0.157` ([RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649.html), [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650.html)) and refreshing compatible runtime dependencies (`serde 1.0.230`, `unicode-segmentation 1.14.0`, `imagesize 0.15.0`) while retaining UniFFI binding API `8` and Options JSON schema `4`. [#582](https://github.com/Latias94/merman/pull/582), [#585](https://github.com/Latias94/merman/pull/585)
+
 ## [0.12.2] - 2026-12-07
 
 ### Added
