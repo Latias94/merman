@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.1
+
+- Fix Apple Core Text `platform-query` compilation on iOS, iPadOS, tvOS, watchOS, and visionOS (`aarch64-apple-ios`, `aarch64-apple-ios-sim`) by importing `objc2_core_foundation::CFNumber` across all Apple targets rather than gating it to `target_os = "macos"`.
+- Fix Android `platform-query` compilation (`aarch64-linux-android`) by borrowing `fvar` table bytes before parsing variation axes (`fvar_bytes.as_deref().and_then(fvar::Table::parse)`) and eliminating platform-specific import and pattern warnings on non-Apple targets.
+- Upgrade `libloading` on Linux, FreeBSD, and Android `platform-query` targets from `0.8.9` to `0.9.1`, avoiding duplicate lockfile versions with modern `libloading` consumers.
+
 ## 0.2.0
 
 - Add exact PostScript name lookup (`Catalog::face_by_post_script_name`, `FontRegistry::resolve_post_script_name`, `FontRegistry::resolve_post_script_name_with_policy`) backed natively by Core Text (`kCTFontNameAttribute`), DirectWrite (`DWRITE_FONT_PROPERTY_ID_POSTSCRIPT_NAME`), Fontconfig (`FC_POSTSCRIPT_NAME`), and Android (`ASystemFontIterator`), avoiding slow directory fallback scans on misses.
