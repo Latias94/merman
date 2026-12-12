@@ -2,6 +2,12 @@
 
 All notable changes to the `@mermanjs/node` package group will be documented in this file.
 
+## [0.12.4] - 2026-12-12
+
+### Changed and fixed
+
+- Enrich parse diagnostics across `@mermanjs/node`, `@mermanjs/node-wasm`, and all native platform packages with source-backed related opener spans for unclosed blocks and inline delimiters, actionable recovery help hints, and enabled-header typo suggestions while keeping Node transport API `3` and Options JSON schema `4`.
+
 ## [0.12.3] - 2026-12-09
 
 ### Changed and fixed

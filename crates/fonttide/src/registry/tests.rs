@@ -1354,3 +1354,305 @@ fn runtime_resident_limit_and_trim_caches_evict_lru_without_invalidating_held_fa
         .expect("Catalog metadata survives clear_caches and allows re-admission");
     assert_eq!(reloaded.face.face_key(), held_beta.face.face_key());
 }
+
+fn cmap_with_format14(nominal: &[(char, u16)], format14: Option<&[u8]>) -> Vec<u8> {
+    let subtables = if format14.is_some() { 2u16 } else { 1u16 };
+    let nominal_offset = 4u32 + u32::from(subtables) * 8;
+    let mut groups: Vec<(u32, u16)> = nominal
+        .iter()
+        .map(|&(ch, gid)| (u32::from(ch), gid))
+        .collect();
+    groups.sort_unstable_by_key(|&(cp, _)| cp);
+    let format12_len = 16u32 + (groups.len() as u32) * 12;
+    let f14_offset = nominal_offset + format12_len;
+
+    let mut out = Vec::new();
+    out.extend_from_slice(&0u16.to_be_bytes());
+    out.extend_from_slice(&subtables.to_be_bytes());
+    if format14.is_some() {
+        out.extend_from_slice(&[0, 0, 0, 5]);
+        out.extend_from_slice(&f14_offset.to_be_bytes());
+    }
+    out.extend_from_slice(&[0, 3, 0, 10]);
+    out.extend_from_slice(&nominal_offset.to_be_bytes());
+
+    out.extend_from_slice(&12u16.to_be_bytes());
+    out.extend_from_slice(&0u16.to_be_bytes());
+    out.extend_from_slice(&format12_len.to_be_bytes());
+    out.extend_from_slice(&0u32.to_be_bytes());
+    out.extend_from_slice(&(groups.len() as u32).to_be_bytes());
+    for (cp, gid) in groups {
+        out.extend_from_slice(&cp.to_be_bytes());
+        out.extend_from_slice(&cp.to_be_bytes());
+        out.extend_from_slice(&u32::from(gid).to_be_bytes());
+    }
+    if let Some(f14) = format14 {
+        out.extend_from_slice(f14);
+    }
+    out
+}
+
+fn font_with_uvs(family: &str, nominal: &[(char, u16)], format14: Option<&[u8]>) -> Vec<u8> {
+    let mut parts = tables(family, 400, &[('A', 1), ('B', 2), ('C', 3)]);
+    parts.iter_mut().find(|(tag, _)| tag == b"cmap").unwrap().1 =
+        cmap_with_format14(nominal, format14);
+    sfnt(&parts)
+}
+
+#[test]
+fn public_variation_coverage_distinguishes_exact_default_degraded_and_unsupported() {
+    // Format 14: U+FE00 default(。), U+FE01 non-default(。-> 2), U+E0100 non-default(葛 -> 3).
+    let mut f14 = Vec::new();
+    // header: format(2) + length(4) + numVarSelectorRecords(4) + 3 * 11 = 43
+    let default_fe00_off = 43u32; // 4 + 4 = 8 bytes -> ends at 51
+    let nondefault_fe01_off = 51u32; // 4 + 5 = 9 bytes -> ends at 60
+    let nondefault_e0100_off = 60u32; // 4 + 5 = 9 bytes -> ends at 69
+    f14.extend_from_slice(&14u16.to_be_bytes());
+    f14.extend_from_slice(&69u32.to_be_bytes());
+    f14.extend_from_slice(&3u32.to_be_bytes());
+    // U+FE00
+    f14.extend_from_slice(&[0x00, 0xfe, 0x00]);
+    f14.extend_from_slice(&default_fe00_off.to_be_bytes());
+    f14.extend_from_slice(&0u32.to_be_bytes());
+    // U+FE01
+    f14.extend_from_slice(&[0x00, 0xfe, 0x01]);
+    f14.extend_from_slice(&0u32.to_be_bytes());
+    f14.extend_from_slice(&nondefault_fe01_off.to_be_bytes());
+    // U+E0100
+    f14.extend_from_slice(&[0x0e, 0x01, 0x00]);
+    f14.extend_from_slice(&0u32.to_be_bytes());
+    f14.extend_from_slice(&nondefault_e0100_off.to_be_bytes());
+    // Default table for U+FE00: count=1, U+3002 + 0
+    f14.extend_from_slice(&1u32.to_be_bytes());
+    f14.extend_from_slice(&[0x00, 0x30, 0x02, 0]);
+    // Non-default table for U+FE01: count=1, U+3002 -> gid 2
+    f14.extend_from_slice(&1u32.to_be_bytes());
+    f14.extend_from_slice(&[0x00, 0x30, 0x02, 0, 2]);
+    // Non-default table for U+E0100: count=1, U+845B (葛) -> gid 3
+    f14.extend_from_slice(&1u32.to_be_bytes());
+    f14.extend_from_slice(&[0x00, 0x84, 0x5b, 0, 3]);
+
+    let bytes = font_with_uvs("Tide IVS", &[('。', 1), ('葛', 1)], Some(&f14));
+    let catalog = Catalog::builder()
+        .with_source(bytes)
+        .build(&NoopCheckpoint)
+        .unwrap();
+    let face = &catalog.initial_faces()[0];
+
+    assert_eq!(
+        crate::coverage::variation_coverage(face, '。', '\u{fe00}'),
+        crate::VariationCoverage::DefaultSequence
+    );
+    assert_eq!(
+        crate::coverage::variation_coverage(face, '。', '\u{fe01}'),
+        crate::VariationCoverage::ExactVariant
+    );
+    assert_eq!(
+        crate::coverage::variation_coverage(face, '葛', '\u{e0100}'),
+        crate::VariationCoverage::ExactVariant
+    );
+    assert_eq!(
+        crate::coverage::variation_coverage(face, '葛', '\u{e0101}'),
+        crate::VariationCoverage::DegradedBase
+    );
+    assert_eq!(
+        crate::coverage::variation_coverage(face, '漢', '\u{e0100}'),
+        crate::VariationCoverage::Unsupported
+    );
+}
+
+#[cfg(feature = "cluster-fallback")]
+#[test]
+fn fallback_prefers_exact_uvs_and_ivs_before_degraded_base_and_reports_quality() {
+    let mut f14 = Vec::new();
+    // Header: 10 + 2 * 11 = 32 bytes
+    // U+FE00 default(。) at 32 (len 8 -> 40)
+    // U+E0100 non-default(葛 -> 2) at 40 (len 9 -> 49)
+    f14.extend_from_slice(&14u16.to_be_bytes());
+    f14.extend_from_slice(&49u32.to_be_bytes());
+    f14.extend_from_slice(&2u32.to_be_bytes());
+    f14.extend_from_slice(&[0x00, 0xfe, 0x00]);
+    f14.extend_from_slice(&32u32.to_be_bytes());
+    f14.extend_from_slice(&0u32.to_be_bytes());
+    f14.extend_from_slice(&[0x0e, 0x01, 0x00]);
+    f14.extend_from_slice(&0u32.to_be_bytes());
+    f14.extend_from_slice(&40u32.to_be_bytes());
+    f14.extend_from_slice(&1u32.to_be_bytes());
+    f14.extend_from_slice(&[0x00, 0x30, 0x02, 0]);
+    f14.extend_from_slice(&1u32.to_be_bytes());
+    f14.extend_from_slice(&[0x00, 0x84, 0x5b, 0, 2]);
+
+    let nominal = font_with_uvs("Nominal CJK", &[('。', 1), ('葛', 1)], None);
+    let ivs = font_with_uvs("IVS CJK", &[('。', 1), ('葛', 1)], Some(&f14));
+    let catalog = Catalog::builder()
+        .with_source(nominal)
+        .with_source(ivs)
+        .build(&NoopCheckpoint)
+        .unwrap();
+    let registry = FontRegistry::new(catalog);
+    let stack = FontQuery::new(["Nominal CJK", "IVS CJK"]);
+
+    let exact_ivs = registry
+        .resolve_fallback(
+            &ClusterQuery {
+                font: Some(&stack),
+                ..ClusterQuery::new("葛\u{e0100}")
+            },
+            &NoopCheckpoint,
+        )
+        .unwrap()
+        .expect("IVS CJK should win Pass 1");
+    assert_eq!(exact_ivs.face.metadata().family(), Some("IVS CJK"));
+    assert_eq!(
+        exact_ivs.variation_match,
+        Some(crate::VariationMatch::ExactVariant)
+    );
+
+    let default_uvs = registry
+        .resolve_fallback(
+            &ClusterQuery {
+                font: Some(&stack),
+                ..ClusterQuery::new("。\u{fe00}")
+            },
+            &NoopCheckpoint,
+        )
+        .unwrap()
+        .expect("IVS CJK should win DefaultSequence in Pass 1");
+    assert_eq!(default_uvs.face.metadata().family(), Some("IVS CJK"));
+    assert_eq!(
+        default_uvs.variation_match,
+        Some(crate::VariationMatch::DefaultSequence)
+    );
+
+    let degraded = registry
+        .resolve_fallback(
+            &ClusterQuery {
+                font: Some(&stack),
+                ..ClusterQuery::new("葛\u{e0101}")
+            },
+            &NoopCheckpoint,
+        )
+        .unwrap()
+        .expect("Nominal CJK should be used in Pass 2 degraded fallback");
+    assert_eq!(degraded.face.metadata().family(), Some("Nominal CJK"));
+    assert_eq!(
+        degraded.variation_match,
+        Some(crate::VariationMatch::DegradedBase)
+    );
+
+    let plain = registry
+        .resolve_fallback(
+            &ClusterQuery {
+                font: Some(&stack),
+                ..ClusterQuery::new("葛")
+            },
+            &NoopCheckpoint,
+        )
+        .unwrap()
+        .expect("Nominal CJK handles plain scalar");
+    assert_eq!(plain.face.metadata().family(), Some("Nominal CJK"));
+    assert_eq!(plain.variation_match, None);
+}
+
+#[test]
+fn registry_generation_is_monotonic_across_invalidation_refresh_and_clear() {
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    let dir = crate::test_font::TempDir::new();
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    let alpha_path = dir.path().join("alpha.ttf");
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    std::fs::write(&alpha_path, font("GenAlpha", 400, &[('A', 1)])).unwrap();
+
+    #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+    let catalog = Catalog::builder()
+        .with_system_scanner(crate::SystemScanner::from_roots([dir.path()]))
+        .build(&NoopCheckpoint)
+        .unwrap();
+    #[cfg(not(all(feature = "system-scan", not(target_family = "wasm"))))]
+    let catalog = Catalog::builder()
+        .with_source(font("GenAlpha", 400, &[('A', 1)]))
+        .build(&NoopCheckpoint)
+        .unwrap();
+
+    let registry = FontRegistry::new(catalog);
+    assert_eq!(registry.generation(), 1);
+    assert!(!registry.refresh_platform(&NoopCheckpoint).unwrap());
+    assert_eq!(registry.generation(), 1);
+
+    let forked = registry.fork_snapshot().unwrap();
+    assert_eq!(forked.generation(), 1);
+    let op = registry.for_operation();
+    assert_eq!(op.generation(), 1);
+
+    // Populate a negative miss cache and verify clear_caches bumps generation.
+    assert!(
+        registry
+            .resolve(&FontQuery::new(["MissingGen"]), &NoopCheckpoint)
+            .unwrap()
+            .is_none()
+    );
+    registry.clear_caches();
+    assert_eq!(registry.generation(), 2);
+
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    {
+        assert!(
+            registry
+                .resolve(&FontQuery::new(["MissingGen2"]), &NoopCheckpoint)
+                .unwrap()
+                .is_none()
+        );
+        let invalidated = registry.invalidate_path(&alpha_path).unwrap();
+        assert!(invalidated);
+        assert_eq!(registry.generation(), 3);
+
+        let refreshed = registry.refresh_path(&alpha_path, &NoopCheckpoint).unwrap();
+        assert_eq!(refreshed.generation(), 4);
+        assert_eq!(refreshed.for_operation().generation(), 4);
+    }
+}
+
+#[cfg(all(feature = "platform-query", target_vendor = "apple"))]
+#[test]
+fn macos_refresh_platform_is_idempotent_and_preserves_warm_admissions() {
+    let platform = crate::PlatformCatalog::open(&NoopCheckpoint).unwrap();
+    let catalog = Catalog::builder()
+        .with_platform(platform)
+        .build(&NoopCheckpoint)
+        .unwrap();
+    let registry = FontRegistry::new(catalog);
+    assert_eq!(registry.generation(), 1);
+
+    let matched = registry
+        .resolve(&FontQuery::new(["Helvetica"]), &NoopCheckpoint)
+        .unwrap()
+        .expect("macOS provides Helvetica");
+    let before_bytes = registry.resident_font_bytes();
+    assert!(before_bytes > 0);
+    assert!(
+        registry
+            .resolve(
+                &FontQuery::new(["FonttideDefinitelyMissingFamily-91827364"]),
+                &NoopCheckpoint,
+            )
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(registry.stats().cached_misses, 1);
+
+    // Without OS font changes, refresh_platform returns Ok(false) and preserves everything.
+    let changed = registry.refresh_platform(&NoopCheckpoint).unwrap();
+    assert!(!changed);
+    assert_eq!(registry.generation(), 1);
+    assert_eq!(registry.resident_font_bytes(), before_bytes);
+    assert_eq!(registry.stats().cached_misses, 1);
+    assert_eq!(
+        registry
+            .resolve(&FontQuery::new(["Helvetica"]), &NoopCheckpoint)
+            .unwrap()
+            .unwrap()
+            .face
+            .face_key(),
+        matched.face.face_key()
+    );
+}

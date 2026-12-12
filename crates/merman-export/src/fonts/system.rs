@@ -206,7 +206,7 @@ pub(super) fn accepts_fallback(
     eligible
         && (base.style == style || base.weight.0 == face.weight.0 || base.stretch == stretch)
         && !excluded.iter().any(|used| {
-            used.index == candidate.face_key().face_index
+            used.index == candidate.face_index()
                 && Some(used.post_script_name.as_str()) == face.post_script_name.as_deref()
                 && used.style == style
                 && used.stretch == stretch

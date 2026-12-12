@@ -134,6 +134,7 @@ impl OpenPlatformFont<'_> {
                 glyph_count,
                 fallback.text,
                 fallback.rtl,
+                fallback.require_exact_variation,
             ) {
                 return Ok(None);
             }

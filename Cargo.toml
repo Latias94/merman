@@ -61,7 +61,7 @@ members = [
 exclude = ["repo-ref"]
 
 [workspace.package]
-version = "0.12.3"
+version = "0.12.4"
 edition = "2024"
 authors = ["Mingzhen Zhuang <superfrankie621@gmail.com>"]
 license = "MIT OR Apache-2.0"
@@ -176,7 +176,7 @@ tiny-skia = "0.12.0"
 krilla = { package = "merman-krilla", path = "vendor/krilla", version = "0.8.3", default-features = false }
 krilla-svg = { package = "merman-krilla-svg", path = "vendor/krilla-svg", version = "0.8.1", default-features = false }
 unicode-width = { version = "0.2.3", default-features = false }
-unicode-linebreak = { package = "merman-unicode-linebreak", path = "crates/merman-unicode-linebreak", version = "0.12.3" }
+unicode-linebreak = { package = "merman-unicode-linebreak", path = "crates/merman-unicode-linebreak", version = "0.12.4" }
 unicode-segmentation = { version = "1.14.0", default-features = false }
 unicode-general-category = "1.1.0"
 unicode-normalization = "0.1.26"
@@ -192,42 +192,42 @@ tower-lsp-server = { version = "0.23.0", default-features = false, features = ["
 
 # Workspace crates (publishable). Keeping versions explicit makes `cargo publish` work without
 # duplicating version requirements across crates.
-fonttide = { path = "crates/fonttide", version = "0.2.1", default-features = false }
-merman = { path = "crates/merman", version = "0.12.3", default-features = false }
-merman-analysis = { path = "crates/merman-analysis", version = "0.12.3", default-features = false }
-merman-ascii = { path = "crates/merman-ascii", version = "0.12.3", default-features = false }
-merman-ascii-core = { path = "crates/merman-ascii-core", version = "=0.12.3", default-features = false }
-merman-ascii-graph = { path = "crates/merman-ascii-graph", version = "=0.12.3", default-features = false }
-merman-ascii-sequence = { path = "crates/merman-ascii-sequence", version = "=0.12.3", default-features = false }
-merman-ascii-structured = { path = "crates/merman-ascii-structured", version = "=0.12.3", default-features = false }
-merman-bindings-core = { path = "crates/merman-bindings-core", version = "0.12.3", default-features = false }
-merman-core = { path = "crates/merman-core", version = "0.12.3", default-features = false }
-merman-core-flow = { path = "crates/merman-core-flow", version = "=0.12.3", default-features = false }
-merman-core-graph = { path = "crates/merman-core-graph", version = "=0.12.3", default-features = false }
-merman-core-preprocess = { path = "crates/merman-core-preprocess", version = "=0.12.3" }
-merman-core-sequence = { path = "crates/merman-core-sequence", version = "=0.12.3", default-features = false }
-merman-core-structured = { path = "crates/merman-core-structured", version = "=0.12.3", default-features = false }
-merman-model = { path = "crates/merman-model", version = "0.12.3", default-features = false }
-merman-markup = { path = "crates/merman-markup", version = "0.12.3", default-features = false }
-merman-doc = { path = "crates/merman-doc", version = "0.12.3", default-features = false }
-merman-fs-tx = { path = "crates/merman-fs-tx", version = "=0.12.3", default-features = false }
-merman-icon-fetch = { path = "crates/merman-icon-fetch", version = "=0.12.3", default-features = false }
-merman-editor-core = { path = "crates/merman-editor-core", version = "0.12.3", default-features = false }
-merman-elk-layered = { path = "crates/merman-elk-layered", version = "0.12.3", default-features = false }
-merman-layout-elk = { path = "crates/merman-layout-elk", version = "0.12.3" }
-merman-layout-shoal = { path = "crates/merman-layout-shoal", version = "0.12.3", default-features = false }
-merman-render = { path = "crates/merman-render", version = "0.12.3", default-features = false }
-merman-render-charts = { path = "crates/merman-render-charts", version = "=0.12.3", default-features = false }
-merman-render-core = { path = "crates/merman-render-core", version = "=0.12.3", default-features = false }
-merman-render-flow = { path = "crates/merman-render-flow", version = "=0.12.3", default-features = false }
-merman-render-graph = { path = "crates/merman-render-graph", version = "=0.12.3", default-features = false }
-merman-render-sequence = { path = "crates/merman-render-sequence", version = "=0.12.3", default-features = false }
-merman-render-structured = { path = "crates/merman-render-structured", version = "=0.12.3", default-features = false }
-merman-export = { path = "crates/merman-export", version = "0.12.3", default-features = false }
-dugong = { path = "crates/dugong", version = "0.12.3" }
-dugong-graphlib = { path = "crates/dugong-graphlib", version = "0.12.3" }
-manatee = { path = "crates/manatee", version = "0.12.3" }
-merman-theme-contract = { path = "crates/merman-theme-contract", version = "0.12.3" }
+fonttide = { path = "crates/fonttide", version = "0.3.0", default-features = false }
+merman = { path = "crates/merman", version = "0.12.4", default-features = false }
+merman-analysis = { path = "crates/merman-analysis", version = "0.12.4", default-features = false }
+merman-ascii = { path = "crates/merman-ascii", version = "0.12.4", default-features = false }
+merman-ascii-core = { path = "crates/merman-ascii-core", version = "=0.12.4", default-features = false }
+merman-ascii-graph = { path = "crates/merman-ascii-graph", version = "=0.12.4", default-features = false }
+merman-ascii-sequence = { path = "crates/merman-ascii-sequence", version = "=0.12.4", default-features = false }
+merman-ascii-structured = { path = "crates/merman-ascii-structured", version = "=0.12.4", default-features = false }
+merman-bindings-core = { path = "crates/merman-bindings-core", version = "0.12.4", default-features = false }
+merman-core = { path = "crates/merman-core", version = "0.12.4", default-features = false }
+merman-core-flow = { path = "crates/merman-core-flow", version = "=0.12.4", default-features = false }
+merman-core-graph = { path = "crates/merman-core-graph", version = "=0.12.4", default-features = false }
+merman-core-preprocess = { path = "crates/merman-core-preprocess", version = "=0.12.4" }
+merman-core-sequence = { path = "crates/merman-core-sequence", version = "=0.12.4", default-features = false }
+merman-core-structured = { path = "crates/merman-core-structured", version = "=0.12.4", default-features = false }
+merman-model = { path = "crates/merman-model", version = "0.12.4", default-features = false }
+merman-markup = { path = "crates/merman-markup", version = "0.12.4", default-features = false }
+merman-doc = { path = "crates/merman-doc", version = "0.12.4", default-features = false }
+merman-fs-tx = { path = "crates/merman-fs-tx", version = "=0.12.4", default-features = false }
+merman-icon-fetch = { path = "crates/merman-icon-fetch", version = "=0.12.4", default-features = false }
+merman-editor-core = { path = "crates/merman-editor-core", version = "0.12.4", default-features = false }
+merman-elk-layered = { path = "crates/merman-elk-layered", version = "0.12.4", default-features = false }
+merman-layout-elk = { path = "crates/merman-layout-elk", version = "0.12.4" }
+merman-layout-shoal = { path = "crates/merman-layout-shoal", version = "0.12.4", default-features = false }
+merman-render = { path = "crates/merman-render", version = "0.12.4", default-features = false }
+merman-render-charts = { path = "crates/merman-render-charts", version = "=0.12.4", default-features = false }
+merman-render-core = { path = "crates/merman-render-core", version = "=0.12.4", default-features = false }
+merman-render-flow = { path = "crates/merman-render-flow", version = "=0.12.4", default-features = false }
+merman-render-graph = { path = "crates/merman-render-graph", version = "=0.12.4", default-features = false }
+merman-render-sequence = { path = "crates/merman-render-sequence", version = "=0.12.4", default-features = false }
+merman-render-structured = { path = "crates/merman-render-structured", version = "=0.12.4", default-features = false }
+merman-export = { path = "crates/merman-export", version = "0.12.4", default-features = false }
+dugong = { path = "crates/dugong", version = "0.12.4" }
+dugong-graphlib = { path = "crates/dugong-graphlib", version = "0.12.4" }
+manatee = { path = "crates/manatee", version = "0.12.4" }
+merman-theme-contract = { path = "crates/merman-theme-contract", version = "0.12.4" }
 
 # The profile that 'dist' will build with
 [profile.dist]

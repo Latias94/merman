@@ -27,11 +27,12 @@ pub(crate) fn primary(
     let Some(records) = Records::parse(table) else {
         return Ok(None);
     };
-    let mut families = Vec::new();
+    let mut families: Vec<LocalizedFamilyName> = Vec::new();
     for (id, kind) in [
         (name_id::TYPOGRAPHIC_FAMILY, FamilyNameKind::Typographic),
         (name_id::FAMILY, FamilyNameKind::Legacy),
     ] {
+        let had_typographic = !families.is_empty();
         let mut roman = None;
         for (index, record) in records.names.iter().enumerate() {
             if index % 64 == 0 {
@@ -43,26 +44,55 @@ pub(crate) fn primary(
             let Some(text) = records.text(record) else {
                 continue;
             };
-            if matches!(text, Text::MacRoman(_)) {
+            if had_typographic {
+                // Keep localized legacy aliases whose language is absent from the typographic
+                // group (common in CJK fonts where ID 16 is en-US only and localized names live
+                // in ID 1).
+                if matches!(text, Text::MacRoman(_)) {
+                    continue;
+                }
+                let Some(language) = records
+                    .language(record)
+                    .and_then(|tag| tag.decode(tag.min_len()))
+                else {
+                    continue;
+                };
+                if families.iter().any(|existing| {
+                    existing
+                        .language
+                        .as_deref()
+                        .is_some_and(|tag| tag.eq_ignore_ascii_case(&language))
+                }) {
+                    continue;
+                }
+                let Some(family) = records.family(record, kind, text, &mut used, limit)? else {
+                    continue;
+                };
+                if !families
+                    .iter()
+                    .any(|existing| unicase::eq(existing.name.as_str(), family.name.as_str()))
+                {
+                    families.push(family);
+                }
+            } else if matches!(text, Text::MacRoman(_)) {
                 roman.get_or_insert((record, text));
             } else if let Some(family) = records.family(record, kind, text, &mut used, limit)? {
                 families.push(family);
             }
         }
-        if let Some(index) = families.iter().position(is_english_us) {
-            families.swap(0, index);
-        } else if let Some((record, text)) = roman
-            && let Some(family) = records.family(record, kind, text, &mut used, limit)?
-        {
-            let english = is_english_us(&family);
-            let index = families.len();
-            families.push(family);
-            if english {
+        if !had_typographic {
+            if let Some(index) = families.iter().position(is_english_us) {
                 families.swap(0, index);
+            } else if let Some((record, text)) = roman
+                && let Some(family) = records.family(record, kind, text, &mut used, limit)?
+            {
+                let english = is_english_us(&family);
+                let index = families.len();
+                families.push(family);
+                if english {
+                    families.swap(0, index);
+                }
             }
-        }
-        if !families.is_empty() {
-            break;
         }
     }
     if families.is_empty() {
@@ -289,6 +319,68 @@ impl<'a> Records<'a> {
             return Some(name);
         }
         find(false)
+    }
+
+    #[cfg(all(
+        feature = "platform-query",
+        not(target_family = "wasm"),
+        any(windows, target_vendor = "apple")
+    ))]
+    pub(crate) fn localized_families_bounded(
+        &self,
+        mut used: usize,
+        limit: usize,
+        control: Option<&dyn Checkpoint>,
+        stage: Stage,
+    ) -> Result<(Vec<LocalizedFamilyName>, usize), Error> {
+        let mut families = Vec::new();
+        let mut seen: std::collections::HashSet<(
+            FamilyNameKind,
+            Option<String>,
+            unicase::UniCase<String>,
+        )> = std::collections::HashSet::new();
+        for (index, record) in self.names.iter().enumerate() {
+            if index.is_multiple_of(32)
+                && let Some(control) = control
+            {
+                control.check(stage)?;
+            }
+            let Some(kind) = family_kind(be_u16(&record[6..])) else {
+                continue;
+            };
+            let Some(text) = self.text(record) else {
+                continue;
+            };
+            let Some(name) = text.decode(text.min_len()) else {
+                continue;
+            };
+            let language = self
+                .language(record)
+                .and_then(|tag| tag.decode(tag.min_len()));
+            let key = (kind, language.clone(), unicase::UniCase::new(name.clone()));
+            if !seen.insert(key) {
+                continue;
+            }
+            let cost = size_of::<LocalizedFamilyName>()
+                .saturating_add(name.len())
+                .saturating_add(language.as_deref().map_or(0, str::len));
+            used = used.saturating_add(cost);
+            check_limit(ResourceKind::MetadataBytes, used, limit)?;
+            families.push(LocalizedFamilyName {
+                name,
+                language,
+                kind,
+            });
+        }
+        families.sort_by_key(|family| {
+            let rank = match family.kind {
+                FamilyNameKind::Typographic => 0,
+                FamilyNameKind::Legacy => 1,
+                FamilyNameKind::WeightStretchStyle => 2,
+            };
+            (rank, !is_english_us(family))
+        });
+        Ok((families, used))
     }
 
     #[cfg(all(

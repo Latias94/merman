@@ -15,7 +15,7 @@ use objc2_core_text::{
     CTFont, CTFontDescriptor, CTFontOptions, CTFontTableOptions, kCTFontURLAttribute,
 };
 
-use crate::budget::{FontByteBudget, ResourceKind, check_limit};
+use crate::budget::{FontByteBudget, FontLimits, ResourceKind, check_limit};
 use crate::control::{Checkpoint, Stage};
 use crate::error::{Error, source_changed, source_error};
 use crate::face::{
@@ -23,8 +23,11 @@ use crate::face::{
     Variation as FontVariation,
 };
 use crate::names::{Records, has_post_script_name};
-use crate::platform::{PlatformFaceInfo, matches_family, matches_post_script_name, sfnt};
-use crate::query::GlyphFallback;
+use crate::platform::{
+    PlatformFaceInfo, family_names, matches_family, matches_post_script_name, requested_generic,
+    sfnt,
+};
+use crate::query::{FamilyName, GenericFamily, GlyphFallback};
 use variations::MatchingAxes;
 
 mod coverage;
@@ -103,6 +106,8 @@ fn variation_key(axis: &FontVariation) -> ([u8; 4], u32) {
     (axis.tag, axis.value.to_bits())
 }
 
+pub(super) use query::LocalizedAliasIndex;
+
 /// Matches a named family without reconstructing the selection from its name or URL.
 #[cfg(test)]
 pub(crate) fn named(
@@ -116,6 +121,7 @@ pub(crate) fn named(
         (weight, stretch, style),
         &[],
         None,
+        None,
         Stage::Query,
         |face| Ok(Some(face)),
     )
@@ -123,6 +129,7 @@ pub(crate) fn named(
     .flatten()
 }
 
+#[cfg(test)]
 pub(super) fn named_candidates(
     family: &str,
     weight: Weight,
@@ -131,11 +138,32 @@ pub(super) fn named_candidates(
     preferred_axes: &[[u8; 4]],
     control: &dyn Checkpoint,
 ) -> Result<Vec<NativeFace>, Error> {
+    named_candidates_with_aliases(
+        family,
+        weight,
+        stretch,
+        style,
+        preferred_axes,
+        None,
+        control,
+    )
+}
+
+pub(super) fn named_candidates_with_aliases(
+    family: &str,
+    weight: Weight,
+    stretch: Stretch,
+    style: Style,
+    preferred_axes: &[[u8; 4]],
+    aliases: Option<&LocalizedAliasIndex>,
+    control: &dyn Checkpoint,
+) -> Result<Vec<NativeFace>, Error> {
     let mut candidates = Vec::new();
     query::match_family(
         family,
         (weight, stretch, style),
         preferred_axes,
+        aliases,
         Some(control),
         Stage::Query,
         |face| {
@@ -155,9 +183,16 @@ pub(super) fn post_script_candidate(
 
 pub(super) fn family_face_infos(
     family: &str,
+    aliases: Option<&LocalizedAliasIndex>,
+    limits: &FontLimits,
+    preflight_bytes: &mut usize,
     control: &dyn Checkpoint,
 ) -> Result<Vec<PlatformFaceInfo>, Error> {
-    query::family_face_infos(family, control)
+    query::family_face_infos(family, aliases, limits, preflight_bytes, control)
+}
+
+pub(super) fn inventory_stamp(control: &dyn Checkpoint) -> Result<u64, Error> {
+    query::inventory_stamp(control)
 }
 
 pub(super) fn system_ui(
@@ -168,6 +203,19 @@ pub(super) fn system_ui(
     control: &dyn Checkpoint,
 ) -> Result<Option<NativeFace>, Error> {
     query::system_ui((weight, stretch, style), language, Some(control))
+}
+
+pub(super) fn is_admittable_font(
+    font: &CTFont,
+    control: Option<&dyn Checkpoint>,
+    stage: Stage,
+) -> Result<bool, Error> {
+    let Some(tags) = table_tags(font, control, stage)? else {
+        return Ok(false);
+    };
+    Ok(!tags.contains(&HVGL)
+        && REQUIRED_TABLES.iter().all(|tag| tags.contains(tag))
+        && coverage::has_minimum_tables(font, control, stage)?)
 }
 
 impl NativeFace {
@@ -401,6 +449,7 @@ pub(crate) fn fallback_candidates<T>(
     request: GlyphFallback<'_>,
     base: Option<&FaceMetadata>,
     origin: Option<&NativeFace>,
+    hant_region: Option<&str>,
     control: &dyn Checkpoint,
     accept: &mut dyn FnMut(NativeFace) -> Result<Option<T>, Error>,
 ) -> Result<Option<T>, Error> {
@@ -411,19 +460,14 @@ pub(crate) fn fallback_candidates<T>(
     }
     let control = Some(control);
     let style = request.style(base);
+    let language = request.language.map(CFString::from_str);
     let default_base;
     let base_font = if let Some(origin) = origin {
         &origin.font
     } else {
-        let name = CFString::from_str("Helvetica");
-        // SAFETY: The name is live and a null matrix requests identity. This
-        // font only supplies a cascade when no exact native origin is available.
-        default_base =
-            unsafe { CTFont::with_name_and_options(&name, 0.0, ptr::null(), LOCAL_FONT_OPTIONS) };
+        default_base = cascade_base_font(request, style, hant_region, control)?;
         &default_base
     };
-
-    let language = request.language.map(CFString::from_str);
     let mut seen = HashSet::new();
     let mut consider = |candidate: NativeFace| {
         checkpoint(control, stage)?;
@@ -445,7 +489,7 @@ pub(crate) fn fallback_candidates<T>(
         .is_none_or(|face| face.variations.is_empty())
         && let Some(family) = query::fallback_family(&font, style, direct.is_none())
         && let Some(selected) =
-            query::match_family(&family, style, &[], control, stage, &mut consider)?
+            query::match_family(&family, style, &[], None, control, stage, &mut consider)?
     {
         return Ok(Some(selected));
     }
@@ -517,6 +561,43 @@ impl From<&NativeFace> for CascadeAttempt {
             None => Self::TableOnly(face.clone()),
         }
     }
+}
+
+fn cascade_base_font(
+    request: GlyphFallback<'_>,
+    style: (Weight, Stretch, Style),
+    hant_region: Option<&str>,
+    control: Option<&dyn Checkpoint>,
+) -> Result<CFRetained<CTFont>, Error> {
+    let generic = requested_generic(request.font).unwrap_or(GenericFamily::SansSerif);
+    if generic == GenericFamily::SystemUi
+        && let Some(face) = query::system_ui(style, request.language, control)?
+    {
+        return Ok(face.font);
+    }
+    for family in family_names(&FamilyName::Generic(generic), request.language, hant_region) {
+        if family == "system-ui" {
+            if let Some(face) = query::system_ui(style, request.language, control)? {
+                return Ok(face.font);
+            }
+            continue;
+        }
+        if let Some(face) =
+            query::match_family(family, style, &[], None, control, Stage::Fallback, |face| {
+                Ok(Some(face))
+            })?
+        {
+            return Ok(face.font);
+        }
+    }
+    let fallback_name = match generic {
+        GenericFamily::Serif => "Times",
+        GenericFamily::Monospace => "Menlo",
+        _ => "Helvetica",
+    };
+    let name = CFString::from_str(fallback_name);
+    // SAFETY: The name is live and a null matrix requests identity.
+    Ok(unsafe { CTFont::with_name_and_options(&name, 0.0, ptr::null(), LOCAL_FONT_OPTIONS) })
 }
 
 /// Resolve a caller-owned base to a native handle only after proving table identity.

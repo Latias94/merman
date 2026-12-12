@@ -122,6 +122,25 @@ fn generation_refactor_preserves_independent_public_diagnostics_json() {
         })
         .collect::<Vec<_>>();
 
+    let mut actual_cases = actual_cases;
+    // Diagnostic context enrichment intentionally adds actionable `help` hints to parse errors
+    // (for example, missing closing brackets) while keeping the historical baseline JSON frozen.
+    for case in &mut actual_cases {
+        let name = case["name"].as_str().unwrap_or_default().to_owned();
+        if matches!(
+            name.as_str(),
+            "recovered_flowchart_default" | "recovered_flowchart_warning_override"
+        ) {
+            let diag = &mut case["diagnostics"]["diagnostics"][0];
+            assert_eq!(
+                diag["help"].as_str(),
+                Some("Add a matching `]` to close this `[`."),
+                "expected bracket-closing help on {name}"
+            );
+            diag["help"] = Value::Null;
+        }
+    }
+
     let expected_cases = expected_cases.clone();
     #[cfg(not(feature = "fixes"))]
     let expected_cases = expected_cases

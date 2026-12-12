@@ -148,16 +148,24 @@ impl<'source> PreprocessedSource<'source> {
                 diagram_type,
                 diagnostic,
             } => {
+                let diagnostic = crate::diagnostic_context::enrich_parse_diagnostic_controlled(
+                    &diagram_type,
+                    self.text(),
+                    diagnostic,
+                    control,
+                )?;
+                let needs_mapping = diagnostic.span().is_some() || !diagnostic.related().is_empty();
+                if needs_mapping {
+                    self.prepare_span_mapping_controlled(control)?;
+                }
                 let diagnostic = match diagnostic.span() {
-                    Some(span) => {
-                        self.prepare_span_mapping_controlled(control)?;
-                        match self.try_map_span(span) {
-                            Some(remapped) => diagnostic.map_span(|_| remapped),
-                            None => diagnostic.without_span(),
-                        }
-                    }
+                    Some(span) => match self.try_map_span(span) {
+                        Some(remapped) => diagnostic.map_span(|_| remapped),
+                        None => diagnostic.without_span(),
+                    },
                     None => diagnostic,
                 };
+                let diagnostic = diagnostic.remap_related_spans(|span| self.try_map_span(span));
                 crate::Error::DiagramParse {
                     diagram_type,
                     diagnostic,

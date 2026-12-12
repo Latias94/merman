@@ -519,7 +519,7 @@ impl DeterministicTextMeasurer {
         })
     }
 
-    fn collapse_svg_text_whitespace(text: &str) -> String {
+    pub(crate) fn collapse_svg_text_whitespace(text: &str) -> String {
         let mut collapsed = String::with_capacity(text.len());
         let mut pending_space = false;
 

@@ -35,18 +35,40 @@ pub enum ParseDiagnosticSpanKind {
     Fallback,
 }
 
-/// Structured parser diagnostic carried by [`Error::DiagramParse`] or [`Error::SourceConfig`].
-///
-/// `message()` is the human-readable text that older callers previously matched through a
-/// top-level `Error::DiagramParse { message, .. }` field. Prefer the structured accessors when an
-/// integration can use spans or stable diagnostic codes.
+/// Secondary source location linked to a [`ParseDiagnostic`], such as the opening keyword or
+/// delimiter of an unclosed block, label, or quoted string.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ParseDiagnostic {
+pub struct ParseDiagnosticRelated {
+    pub message: String,
+    pub span: SourceSpan,
+}
+
+impl ParseDiagnosticRelated {
+    pub fn new(message: impl Into<String>, span: SourceSpan) -> Self {
+        Self {
+            message: message.into(),
+            span,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ParseDiagnosticInner {
     message: String,
     span: Option<SourceSpan>,
     span_kind: ParseDiagnosticSpanKind,
     code: Option<String>,
+    help: Option<String>,
+    related: Vec<ParseDiagnosticRelated>,
 }
+
+/// Structured parser diagnostic carried by [`Error::DiagramParse`] or [`Error::SourceConfig`].
+///
+/// `message()` is the human-readable text that older callers previously matched through a
+/// top-level `Error::DiagramParse { message, .. }` field. Prefer the structured accessors when an
+/// integration can use spans, related locations, actionable help text, or stable diagnostic codes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParseDiagnostic(Box<ParseDiagnosticInner>);
 
 #[cfg(test)]
 mod tests {
@@ -111,50 +133,95 @@ mod tests {
 
 impl ParseDiagnostic {
     pub fn new(message: impl Into<String>) -> Self {
-        Self {
+        Self(Box::new(ParseDiagnosticInner {
             message: message.into(),
             span: None,
             span_kind: ParseDiagnosticSpanKind::Fallback,
             code: None,
-        }
+            help: None,
+            related: Vec::new(),
+        }))
     }
 
     pub fn with_span(mut self, span: SourceSpan, span_kind: ParseDiagnosticSpanKind) -> Self {
-        self.span = Some(span);
-        self.span_kind = span_kind;
+        self.0.span = Some(span);
+        self.0.span_kind = span_kind;
         self
     }
 
     pub fn with_code(mut self, code: impl Into<String>) -> Self {
-        self.code = Some(code.into());
+        self.0.code = Some(code.into());
+        self
+    }
+
+    pub fn with_help(mut self, help: impl Into<String>) -> Self {
+        self.0.help = Some(help.into());
+        self
+    }
+
+    pub fn with_related(mut self, message: impl Into<String>, span: SourceSpan) -> Self {
+        self.0
+            .related
+            .push(ParseDiagnosticRelated::new(message, span));
+        self
+    }
+
+    pub fn with_related_locations(
+        mut self,
+        related: impl IntoIterator<Item = ParseDiagnosticRelated>,
+    ) -> Self {
+        self.0.related.extend(related);
         self
     }
 
     pub fn map_span(mut self, map: impl FnOnce(SourceSpan) -> SourceSpan) -> Self {
-        self.span = self.span.map(map);
+        self.0.span = self.0.span.map(map);
+        self
+    }
+
+    pub(crate) fn remap_related_spans(
+        mut self,
+        mut map: impl FnMut(SourceSpan) -> Option<SourceSpan>,
+    ) -> Self {
+        let mut remapped = Vec::with_capacity(self.0.related.len());
+        for mut item in std::mem::take(&mut self.0.related) {
+            if let Some(span) = map(item.span) {
+                item.span = span;
+                remapped.push(item);
+            }
+        }
+        self.0.related = remapped;
         self
     }
 
     pub(crate) fn without_span(mut self) -> Self {
-        self.span = None;
-        self.span_kind = ParseDiagnosticSpanKind::Fallback;
+        self.0.span = None;
+        self.0.span_kind = ParseDiagnosticSpanKind::Fallback;
         self
     }
 
     pub fn message(&self) -> &str {
-        &self.message
+        &self.0.message
     }
 
     pub fn span(&self) -> Option<SourceSpan> {
-        self.span
+        self.0.span
     }
 
     pub fn span_kind(&self) -> ParseDiagnosticSpanKind {
-        self.span_kind
+        self.0.span_kind
     }
 
     pub fn code(&self) -> Option<&str> {
-        self.code.as_deref()
+        self.0.code.as_deref()
+    }
+
+    pub fn help(&self) -> Option<&str> {
+        self.0.help.as_deref()
+    }
+
+    pub fn related(&self) -> &[ParseDiagnosticRelated] {
+        &self.0.related
     }
 }
 

@@ -1,5 +1,8 @@
 //! Character mappings used for shaping preflight.
 
+use crate::coverage::VariationCoverage;
+use crate::query::VariationMatch;
+
 /// The same SFNT cmap subtable selection used by HarfRust.
 pub(crate) struct PlatformCmap<'a> {
     cmap: read_fonts::tables::cmap::Cmap<'a>,
@@ -121,23 +124,68 @@ impl<'a> PlatformCmap<'a> {
         self.maps(self.directional_base(ch, rtl))
     }
 
+    pub(crate) fn variation_coverage(
+        &self,
+        base: char,
+        selector: char,
+        rtl: bool,
+    ) -> VariationCoverage {
+        use read_fonts::tables::cmap::MapVariant;
+
+        let base = self.directional_base(base, rtl);
+        if let Some((_, table)) = self.cmap.uvs_subtable() {
+            match table.map_variant(base, selector) {
+                Some(MapVariant::Variant(glyph)) if self.valid_glyph(glyph) => {
+                    return VariationCoverage::ExactVariant;
+                }
+                Some(MapVariant::UseDefault) if self.maps(base) => {
+                    return VariationCoverage::DefaultSequence;
+                }
+                Some(MapVariant::UseDefault) => return VariationCoverage::Unsupported,
+                Some(MapVariant::Variant(_)) | None => {}
+            }
+        }
+        if self.maps(base) {
+            VariationCoverage::DegradedBase
+        } else {
+            VariationCoverage::Unsupported
+        }
+    }
+
+    pub(crate) fn cluster_variation_match(&self, text: &str, rtl: bool) -> Option<VariationMatch> {
+        let mut saw_sequence = false;
+        let mut saw_exact_variant = false;
+        let mut saw_degraded = false;
+        for (base, selector) in super::cluster::variation_sequences(text) {
+            saw_sequence = true;
+            match self.variation_coverage(base, selector, rtl) {
+                VariationCoverage::ExactVariant => saw_exact_variant = true,
+                VariationCoverage::DefaultSequence => {}
+                VariationCoverage::DegradedBase => saw_degraded = true,
+                VariationCoverage::Unsupported => return None,
+            }
+        }
+        if !saw_sequence {
+            return None;
+        }
+        Some(if saw_degraded {
+            VariationMatch::DegradedBase
+        } else if saw_exact_variant {
+            VariationMatch::ExactVariant
+        } else {
+            VariationMatch::DefaultSequence
+        })
+    }
+
     pub(crate) fn maps_variation(
         &self,
         rtl: bool,
         allow_default: bool,
     ) -> impl Fn((char, char)) -> bool + '_ {
-        use read_fonts::tables::cmap::MapVariant;
-
-        let table = self.cmap.uvs_subtable().map(|(_, subtable)| subtable);
-        move |(base, selector)| {
-            table.as_ref().is_some_and(|table| {
-                let base = self.directional_base(base, rtl);
-                match table.map_variant(base, selector) {
-                    Some(MapVariant::Variant(glyph)) => self.valid_glyph(glyph),
-                    Some(MapVariant::UseDefault) => allow_default && self.maps(base),
-                    None => false,
-                }
-            })
+        move |(base, selector)| match self.variation_coverage(base, selector, rtl) {
+            VariationCoverage::ExactVariant => true,
+            VariationCoverage::DefaultSequence => allow_default,
+            VariationCoverage::DegradedBase | VariationCoverage::Unsupported => false,
         }
     }
 

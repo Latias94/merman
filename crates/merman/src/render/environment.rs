@@ -215,6 +215,27 @@ impl SvgEnvironment {
         self
     }
 
+    /// Configures a simplified single-line host text measurer across all render phases, falling
+    /// back to deterministic measurement when a line measurement is declined.
+    pub fn with_line_text_measurer(
+        self,
+        measurer: impl merman_render::environment::LineTextMeasurer + 'static,
+    ) -> Self {
+        self.with_text_measurement_policy(TextMeasurementPolicy::line_measurer(measurer))
+    }
+
+    /// Configures a single-line width callback `Fn(&str, &TextStyle) -> Option<f64>` across all
+    /// render phases, deriving vertical extents proportionally from `TextStyle::font_size`.
+    pub fn with_line_width_measurer(
+        self,
+        measure_width: impl Fn(&str, &merman_render::text::TextStyle) -> Option<f64>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        self.with_text_measurement_policy(TextMeasurementPolicy::line_width_fn(measure_width))
+    }
+
     /// Selects reusable font assets for measurement and painting in subsequent operations.
     #[cfg(feature = "native-fonts")]
     pub fn with_native_font_context(

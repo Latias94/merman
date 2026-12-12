@@ -390,9 +390,9 @@ fn family_lookup_ranks_collection_members_and_bounds_cmap_copies() {
         assert_eq!(face.index, expected_index);
         check_file_identity(&file, &face);
         let coverage = candidate.coverage.unwrap();
-        assert!(coverage.may_cover("A", false));
-        assert_eq!(coverage.may_cover("B", false), expected_index == 1);
-        assert!(!coverage.may_cover("中", false));
+        assert!(coverage.may_cover("A", false, false));
+        assert_eq!(coverage.may_cover("B", false, false), expected_index == 1);
+        assert!(!coverage.may_cover("中", false, false));
         copied += coverage.cmap.len();
     }
     assert_eq!(remaining, 4096 - copied);
@@ -408,6 +408,7 @@ fn family_lookup_ranks_collection_members_and_bounds_cmap_copies() {
         .fallback(
             "A".into(),
             Some(&base_metadata(FontWeight::BOLD)),
+            None,
             &NoopCheckpoint,
             &mut |candidate| {
                 let (file, face) = physical_file(candidate);
@@ -452,24 +453,30 @@ fn modern_and_classic_fallback_probe_the_suffix_after_a_partial_utf16_mapping() 
     let base = base_metadata(FontWeight::NORMAL);
     for classic in [false, true] {
         if classic {
-            catalog.modern_fallback = None;
-        } else if catalog.modern_fallback.is_none() {
+            catalog.disable_modern_fallback();
+        } else if !catalog.has_modern_fallback() {
             continue;
         }
         let mut attempts = Vec::new();
         catalog
-            .fallback(request, Some(&base), &NoopCheckpoint, &mut |candidate| {
-                let (path, face) = physical_file(candidate);
-                let bytes = fs::read(path).unwrap();
-                let parsed = Face::parse(&bytes, face.index).unwrap();
-                assert!(parsed.glyph_index('𠮷').is_some());
-                attempts.push((
-                    face.family,
-                    face.fallback_scale,
-                    parsed.glyph_index('A').is_some(),
-                ));
-                Ok(None)
-            })
+            .fallback(
+                request,
+                Some(&base),
+                None,
+                &NoopCheckpoint,
+                &mut |candidate| {
+                    let (path, face) = physical_file(candidate);
+                    let bytes = fs::read(path).unwrap();
+                    let parsed = Face::parse(&bytes, face.index).unwrap();
+                    assert!(parsed.glyph_index('𠮷').is_some());
+                    attempts.push((
+                        face.family,
+                        face.fallback_scale,
+                        parsed.glyph_index('A').is_some(),
+                    ));
+                    Ok(None)
+                },
+            )
             .unwrap();
         assert_eq!(
             attempts,
@@ -487,7 +494,7 @@ fn modern_and_classic_fallback_probe_the_suffix_after_a_partial_utf16_mapping() 
         _ => panic!("unexpected fallback stage: {stage:?}"),
     });
     assert!(matches!(
-        catalog.fallback(request, Some(&base), &stop, &mut |_| panic!(
+        catalog.fallback(request, Some(&base), None, &stop, &mut |_| panic!(
             "cancelled admission"
         )),
         Err(Error::Aborted(Abort::Cancelled)),
@@ -509,6 +516,7 @@ fn registry_admits_the_complete_fallback_as_an_immutable_instance() {
         dwrite: Arc::new(native),
         family_cache: Arc::default(),
         post_script_cache: Arc::default(),
+        hant_region: None,
     };
     let base_family = "Fonttide Base";
     let catalog = CatalogBuilder::new()
@@ -566,6 +574,7 @@ fn admission_rejects_same_stamp_replacements_with_changed_metrics() {
         dwrite: Arc::new(native),
         family_cache: Arc::default(),
         post_script_cache: Arc::default(),
+        hant_region: None,
     };
     let catalog = CatalogBuilder::new()
         .with_platform(platform)
@@ -623,7 +632,7 @@ fn modern_and_classic_selections_bind_the_native_variable_resource() {
     let path = windows_fonts().join("bahnschrift.ttf");
     let family = "Bahnschrift";
     let mut catalog = fixture_catalog(&[&path], &[('A', family, 1.125)]).unwrap();
-    assert!(catalog.modern_fallback.is_some());
+    assert!(catalog.has_modern_fallback());
     let request = FontQuery {
         weight: FontWeight(625),
         ..FontQuery::default()
@@ -651,7 +660,7 @@ fn modern_and_classic_selections_bind_the_native_variable_resource() {
 
     for classic in [false, true] {
         if classic {
-            catalog.modern_fallback = None;
+            catalog.disable_modern_fallback();
         }
         let base = base_metadata(if classic {
             FontWeight::NORMAL
@@ -660,17 +669,23 @@ fn modern_and_classic_selections_bind_the_native_variable_resource() {
         });
         let mut attempts = 0;
         catalog
-            .fallback("A".into(), Some(&base), &NoopCheckpoint, &mut |candidate| {
-                let face = check(candidate);
-                assert_eq!(face.fallback_scale, 1.125);
-                if classic {
-                    assert!(face.variations.is_empty());
-                } else {
-                    assert_weight(&face);
-                }
-                attempts += 1;
-                Ok(None)
-            })
+            .fallback(
+                "A".into(),
+                Some(&base),
+                None,
+                &NoopCheckpoint,
+                &mut |candidate| {
+                    let face = check(candidate);
+                    assert_eq!(face.fallback_scale, 1.125);
+                    if classic {
+                        assert!(face.variations.is_empty());
+                    } else {
+                        assert_weight(&face);
+                    }
+                    attempts += 1;
+                    Ok(None)
+                },
+            )
             .unwrap();
         assert_eq!(attempts, 1);
     }
@@ -694,6 +709,7 @@ fn native_fallback_orders_text_and_emoji_presentation() {
             .fallback(
                 text.into(),
                 Some(&base),
+                None,
                 &NoopCheckpoint,
                 &mut |candidate| {
                     attempts.push(physical_file(candidate).1.family);

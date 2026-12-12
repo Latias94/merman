@@ -39,10 +39,15 @@ pub(crate) fn unexpected_token_name_message<'a>(
 }
 
 fn with_expectations<'a>(mut message: String, expected: impl Iterator<Item = &'a str>) -> String {
-    let expected = expected.map(humanize_expected_token).collect::<Vec<_>>();
-    if !expected.is_empty() {
+    let mut seen = Vec::new();
+    for item in expected.map(humanize_expected_token) {
+        if !seen.contains(&item) {
+            seen.push(item);
+        }
+    }
+    if !seen.is_empty() {
         message.push_str("; expected ");
-        message.push_str(&expected.join(", "));
+        message.push_str(&seen.join(", "));
     }
     message
 }
@@ -55,6 +60,13 @@ fn humanize_expected_token(token: &str) -> String {
         "AlphaNumToken" => "identifier".to_string(),
         "Text" | "NoteText" | "Descr" | "RestOfLine" => "text".to_string(),
         "StringLit" => "string literal".to_string(),
+        "LBracket" => "`[`".to_string(),
+        "RBracket" => "`]`".to_string(),
+        "LParen" => "`(`".to_string(),
+        "RParen" => "`)`".to_string(),
+        "LBrace" => "`{`".to_string(),
+        "RBrace" => "`}`".to_string(),
+        "Semi" => "`;`".to_string(),
         other => humanize_token_name(other),
     }
 }
@@ -67,6 +79,14 @@ fn format_found_token(variant: &str) -> String {
         "Comma" => "`,`".to_string(),
         "Plus" => "`+`".to_string(),
         "Minus" => "`-`".to_string(),
+        "LBracket" => "`[`".to_string(),
+        "RBracket" => "`]`".to_string(),
+        "LParen" => "`(`".to_string(),
+        "RParen" => "`)`".to_string(),
+        "LBrace" => "`{`".to_string(),
+        "RBrace" => "`}`".to_string(),
+        "Colon" => "`:`".to_string(),
+        "Semi" => "`;`".to_string(),
         "Arrow" => "edge operator".to_string(),
         "SignalType" => "message operator".to_string(),
         "Id" | "Actor" | "StyledId" => "identifier".to_string(),

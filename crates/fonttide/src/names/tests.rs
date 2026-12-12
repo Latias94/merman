@@ -194,3 +194,36 @@ fn primary_names_check_repeated_strings_before_reading_later_records() {
     ));
     assert_eq!(checks.get(), 1);
 }
+
+#[test]
+fn primary_names_retain_localized_legacy_aliases_absent_from_typographic_group() {
+    // Common CJK layout: ID 16 has en-US only, while localized zh-CN lives in ID 1.
+    let mut table = names(&[
+        (name_id::TYPOGRAPHIC_FAMILY, "SimSun"),
+        (name_id::FAMILY, "SimSun"),
+        (name_id::FAMILY, "宋体"),
+        (name_id::POST_SCRIPT_NAME, "SimSun"),
+    ]);
+    // Set language ID on record 2 ("宋体") to Windows zh-CN (0x0804).
+    put_u16(&mut table, 6 + 2 * 12 + 4, 0x0804);
+    let bytes = sfnt(&[(*b"name", table)]);
+    let raw = RawFace::parse(&bytes, 0).unwrap();
+    let metadata =
+        FaceMetadata::parse_primary(&raw, None, 0, usize::MAX, &NoopCheckpoint, Stage::Admission)
+            .unwrap()
+            .unwrap();
+    let families: Vec<_> = metadata
+        .families
+        .iter()
+        .map(|f| (f.name.as_str(), f.language.as_deref(), f.kind))
+        .collect();
+    assert_eq!(
+        families,
+        [
+            ("SimSun", Some("en-US"), FamilyNameKind::Typographic),
+            ("宋体", Some("zh-Hans-CN"), FamilyNameKind::Legacy),
+        ]
+    );
+    assert!(metadata.matches_family("SimSun"));
+    assert!(metadata.matches_family("宋体"));
+}

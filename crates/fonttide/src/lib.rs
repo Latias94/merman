@@ -30,6 +30,7 @@ mod test_font;
 pub use budget::{FontLimits, LimitExceeded, ResourceKind};
 pub use catalog::{Catalog, CatalogBuilder, CatalogFace, CatalogStats};
 pub use control::{Abort, CancellationToken, Checkpoint, CheckpointFn, NoopCheckpoint, Stage};
+pub use coverage::VariationCoverage;
 pub use error::{Error, ErrorKind};
 pub use face::{
     ContentDigest, FaceKey, FaceMetadata, FaceProvenance, FamilyNameKind, FontClassification,
@@ -40,6 +41,7 @@ pub use face::{
 pub use platform::{PlatformCatalog, PlatformFaceInfo};
 pub use query::{
     ClusterQuery, FamilyName, FontMatch, FontQuery, GenericFamily, MatchSource, TextDirection,
+    VariationMatch,
 };
 pub use registry::{FontRegistry, RegistryStats};
 #[cfg(feature = "system-scan")]

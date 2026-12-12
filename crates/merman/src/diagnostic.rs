@@ -8,6 +8,13 @@
 
 pub use merman_model::text::terminal::{normalize_terminal_diagnostic, normalize_terminal_text};
 
+/// Sanitized secondary source location attached to [`TerminalDiagnosticDetails`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalDiagnosticRelated {
+    pub message: String,
+    pub span: merman_model::SourceSpan,
+}
+
 /// Machine-readable context for a terminal-safe core diagnostic.
 ///
 /// Authored string fields are terminal-safe and bounded. Byte spans remain separate from the
@@ -21,6 +28,10 @@ pub struct TerminalDiagnosticDetails {
     pub span: Option<merman_model::SourceSpan>,
     /// Semantic kind of `span` when available (token, directive, frontmatter, etc.).
     pub span_kind: Option<merman_core::ParseDiagnosticSpanKind>,
+    /// Actionable, terminal-safe recovery hint associated with the diagnostic, if any.
+    pub help: Option<String>,
+    /// Secondary source locations linked to the diagnostic (such as unclosed block or delimiter openers).
+    pub related: Vec<TerminalDiagnosticRelated>,
     /// Sanitized configuration or directive field name associated with the error, if any.
     pub field: Option<String>,
     /// Canonical diagram type identifier detected before failure, if any.
@@ -292,6 +303,8 @@ fn safe_parse_details(error: &merman_core::Error) -> TerminalDiagnosticDetails {
         code: "merman.parse".to_string(),
         span: None,
         span_kind: None,
+        help: None,
+        related: Vec::new(),
         field: None,
         diagram_type: None,
         requested_max_width: None,
@@ -328,8 +341,11 @@ fn safe_parse_details(error: &merman_core::Error) -> TerminalDiagnosticDetails {
             details.field = Some(normalize_terminal_diagnostic(error.limit));
         }
         merman_core::Error::RuntimePolicy(_) => return runtime_policy_details(),
-        merman_core::Error::DetectType(_) => {
+        merman_core::Error::DetectType(detect_error) => {
             details.code = "merman.parse.no_diagram_detected".to_string();
+            details.help = detect_error
+                .help()
+                .map(|help| normalize_terminal_diagnostic(&help));
         }
         merman_core::Error::UnsupportedCapability { capability } => {
             details.code = "merman.parse.unsupported_capability".to_string();
@@ -354,6 +370,8 @@ fn safe_parse_details(error: &merman_core::Error) -> TerminalDiagnosticDetails {
             details.field = Some("front_matter".to_string());
             details.span = *span;
             details.span_kind = span.map(|_| merman_core::ParseDiagnosticSpanKind::Exact);
+            details.help =
+                Some("Close YAML front-matter with a matching un-indented `---` line.".to_string());
         }
         merman_core::Error::InvalidDirectiveJson { .. } => {
             details.code = "merman.parse.directive.invalid_json".to_string();
@@ -390,6 +408,18 @@ fn apply_parse_diagnostic_details(
         .unwrap_or_else(|| fallback_code.to_string());
     details.span = diagnostic.span();
     details.span_kind = details.span.map(|_| diagnostic.span_kind());
+    details.help = diagnostic
+        .help()
+        .map(normalize_terminal_diagnostic)
+        .filter(|help| !help.is_empty());
+    details.related = diagnostic
+        .related()
+        .iter()
+        .map(|related| TerminalDiagnosticRelated {
+            message: normalize_terminal_diagnostic(&related.message),
+            span: related.span,
+        })
+        .collect();
 }
 
 fn runtime_policy_details() -> TerminalDiagnosticDetails {
@@ -397,6 +427,8 @@ fn runtime_policy_details() -> TerminalDiagnosticDetails {
         code: "merman.runtime_policy".to_string(),
         span: None,
         span_kind: None,
+        help: None,
+        related: Vec::new(),
         field: None,
         diagram_type: None,
         requested_max_width: None,

@@ -65,6 +65,7 @@ pub use config::{
     validate_untrusted_site_config_ordered,
 };
 pub mod detect;
+mod diagnostic_context;
 pub mod diagram;
 mod diagrams;
 #[cfg(feature = "editor-facts")]
@@ -99,7 +100,10 @@ pub use editor::{
     EditorSemanticCompleteness, EditorSemanticDiagnostic, EditorSemanticDiagnosticKind,
     EditorSemanticFacts, EditorSemanticKind, EditorSemanticRole, EditorSemanticSymbol,
 };
-pub use error::{Error, InternalFailure, ParseDiagnostic, ParseDiagnosticSpanKind, Result};
+pub use error::{
+    Error, InternalFailure, ParseDiagnostic, ParseDiagnosticRelated, ParseDiagnosticSpanKind,
+    Result,
+};
 pub use family::{BuiltInTypedRenderFamily, DiagramFamilyCapability};
 #[cfg(feature = "compat-json")]
 use json_value::ManagedJson as ManagedSemanticJson;

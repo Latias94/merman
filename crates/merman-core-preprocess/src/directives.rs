@@ -32,7 +32,7 @@ pub enum DirectiveRecoveryMode {
 }
 
 /// One directive's lexical bounds in the exact UTF-8 input passed to the scanner.
-#[derive(Debug)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectiveBlock {
     /// The trimmed body, excluding both delimiters.
     pub raw: Range<usize>,

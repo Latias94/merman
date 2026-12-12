@@ -23,7 +23,7 @@ fn nominal_coverage_uses_direction_and_complete_scalar_forms() {
     ] {
         let cmap = nominal_cmap(mappings);
         assert_eq!(
-            cmap_may_cover(&cmap, 2, text, rtl),
+            cmap_may_cover(&cmap, 2, text, rtl, false),
             expected,
             "{text:?} {mappings:?}"
         );
@@ -47,7 +47,11 @@ fn scalar_preflight_matches_harfrust_whitespace_and_decomposition() {
         let rtl = text == "\u{fb2c}";
         let cmap = nominal_cmap(nominal);
         let font = face_bytes(&cmap, &[500; 2], &[]);
-        assert_eq!(cmap_may_cover(&cmap, 2, text, rtl), expected, "{text:?}");
+        assert_eq!(
+            cmap_may_cover(&cmap, 2, text, rtl, false),
+            expected,
+            "{text:?}"
+        );
         assert_eq!(harfrust_covers(font, text, rtl), expected, "{text:?}");
     }
 }
@@ -60,8 +64,8 @@ fn shaping_uses_the_preferred_subtable_instead_of_combining_subtables() {
     ]);
     let font = face_bytes(&cmap, &[500; 2], &[]);
     assert!(covers_character(&Face::parse(&font, 0).unwrap(), '∋'));
-    assert!(!cmap_may_cover(&cmap, 2, "∋", false));
-    assert!(cmap_may_cover(&cmap, 2, "∋", true));
+    assert!(!cmap_may_cover(&cmap, 2, "∋", false, false));
+    assert!(cmap_may_cover(&cmap, 2, "∋", true, false));
 }
 
 #[test]
@@ -73,18 +77,22 @@ fn mac_roman_and_windows_symbol_cmaps_map_legacy_codepoints() {
     mac_roman[6 + MAC_ROMAN_A_DIAERESIS] = 2;
     let mac = cmap(&[(1, 0, mac_roman)]);
     for (text, expected) in [("A", true), ("Ä", true), ("中", false)] {
-        assert_eq!(cmap_may_cover(&mac, 3, text, false), expected, "{text:?}");
+        assert_eq!(
+            cmap_may_cover(&mac, 3, text, false, false),
+            expected,
+            "{text:?}"
+        );
         let font = face_bytes(&mac, &[500; 3], &[]);
         assert_eq!(harfrust_covers(font, text, false), expected, "{text:?}");
     }
-    assert!(!cmap_may_cover(&mac, 2, "Ä", false));
+    assert!(!cmap_may_cover(&mac, 2, "Ä", false, false));
 
     let symbol = cmap(&[(3, 0, format12(&[('\u{f041}', 1)]))]);
     let font = face_bytes(&symbol, &[500; 2], &[]);
-    assert!(cmap_may_cover(&symbol, 2, "A", false));
+    assert!(cmap_may_cover(&symbol, 2, "A", false, false));
     assert!(harfrust_covers(font, "A", false));
-    assert!(!cmap_may_cover(&symbol, 1, "A", false));
-    assert!(!cmap_may_cover(&symbol, 2, "B", false));
+    assert!(!cmap_may_cover(&symbol, 1, "A", false, false));
+    assert!(!cmap_may_cover(&symbol, 2, "B", false, false));
 }
 
 #[test]
@@ -94,10 +102,24 @@ fn legacy_arabic_symbol_page_uses_the_harfrust_mapping() {
     os2[62] = 0xb2;
     assert_eq!(PlatformCmap::legacy_arabic_page(&os2), Some(0));
     assert_eq!(PlatformCmap::legacy_arabic_alias('ا', 0), Some('\u{f141}'));
-    assert!(cmap_may_cover_with_os2(&cmap, Some(&os2), 2, "ا", true));
-    assert!(!cmap_may_cover_with_os2(&cmap, Some(&os2), 2, "A", false));
-    assert!(!cmap_may_cover_with_os2(&cmap, None, 2, "ا", true));
-    assert!(cmap_may_cover(&cmap, 2, "ا", true));
+    assert!(cmap_may_cover_with_os2(
+        &cmap,
+        Some(&os2),
+        2,
+        "ا",
+        true,
+        false
+    ));
+    assert!(!cmap_may_cover_with_os2(
+        &cmap,
+        Some(&os2),
+        2,
+        "A",
+        false,
+        false
+    ));
+    assert!(!cmap_may_cover_with_os2(&cmap, None, 2, "ا", true, false));
+    assert!(cmap_may_cover(&cmap, 2, "ا", true, false));
     assert!(allows_font_tables(
         &head(),
         Some(&os2),
@@ -120,15 +142,69 @@ fn legacy_arabic_symbol_page_uses_the_harfrust_mapping() {
 #[test]
 fn non_default_variation_covers_a_base_without_a_nominal_mapping() {
     let cmap = cmap(&[(0, 5, heart_variation())]);
-    assert!(!cmap_may_cover(&cmap, 2, "❤", false));
+    assert!(!cmap_may_cover(&cmap, 2, "❤", false, false));
     assert!(has_variation_sequence("❤\u{fe0f}"));
-    assert!(cmap_may_cover(&cmap, 2, "❤\u{fe0f}", false));
-    assert!(!cmap_may_cover(&cmap, 1, "❤\u{fe0f}", false));
-    assert!(!cmap_may_cover(&cmap, 2, "❤\u{fe0e}", false));
-    assert!(cmap_may_cover(&cmap, 2, "❤\u{fe0f}\u{301}", false));
-    assert!(!cmap_may_cover(&cmap, 2, "x❤\u{fe0f}", false));
-    assert!(!cmap_may_cover(&cmap, 2, "❤\u{fe0f}\u{200d}x", false));
+    assert!(cmap_may_cover(&cmap, 2, "❤\u{fe0f}", false, false));
+    assert!(cmap_may_cover(&cmap, 2, "❤\u{fe0f}", false, true));
+    assert!(!cmap_may_cover(&cmap, 1, "❤\u{fe0f}", false, false));
+    assert!(!cmap_may_cover(&cmap, 2, "❤\u{fe0e}", false, false));
+    assert!(cmap_may_cover(&cmap, 2, "❤\u{fe0f}\u{301}", false, false));
+    assert!(!cmap_may_cover(&cmap, 2, "x❤\u{fe0f}", false, false));
+    assert!(!cmap_may_cover(
+        &cmap,
+        2,
+        "❤\u{fe0f}\u{200d}x",
+        false,
+        false
+    ));
     assert!(!has_variation_sequence("❤\u{200d}\u{fe0f}"));
+}
+
+#[test]
+fn exact_variation_pass_rejects_degraded_base_for_uvs_and_ivs() {
+    // Format 14 declares 。+U+FE00 (default) and 。+U+FE01 (non-default glyph 2),
+    // while 葛 only exists in nominal cmap without any U+E0100 IVS entry.
+    let bytes = cmap(&[
+        (0, 5, cjk_variation_table()),
+        (3, 10, format12(&[('。', 1), ('葛', 3)])),
+    ]);
+    let parsed = PlatformCmap::parse(&bytes, 4).unwrap();
+    assert_eq!(
+        parsed.variation_coverage('。', '\u{fe00}', false),
+        crate::VariationCoverage::DefaultSequence
+    );
+    assert_eq!(
+        parsed.variation_coverage('。', '\u{fe01}', false),
+        crate::VariationCoverage::ExactVariant
+    );
+    assert_eq!(
+        parsed.variation_coverage('葛', '\u{e0100}', false),
+        crate::VariationCoverage::DegradedBase
+    );
+    assert_eq!(
+        parsed.variation_coverage('漢', '\u{e0100}', false),
+        crate::VariationCoverage::Unsupported
+    );
+
+    assert!(cmap_may_cover(&bytes, 4, "。\u{fe00}", false, true));
+    assert!(cmap_may_cover(&bytes, 4, "。\u{fe01}", false, true));
+    assert!(!cmap_may_cover(&bytes, 4, "葛\u{e0100}", false, true));
+    assert!(cmap_may_cover(&bytes, 4, "葛\u{e0100}", false, false));
+    assert!(!cmap_may_cover(&bytes, 4, "漢\u{e0100}", false, false));
+
+    assert_eq!(
+        parsed.cluster_variation_match("。\u{fe00}", false),
+        Some(VariationMatch::DefaultSequence)
+    );
+    assert_eq!(
+        parsed.cluster_variation_match("。\u{fe01}", false),
+        Some(VariationMatch::ExactVariant)
+    );
+    assert_eq!(
+        parsed.cluster_variation_match("葛\u{e0100}", false),
+        Some(VariationMatch::DegradedBase)
+    );
+    assert_eq!(parsed.cluster_variation_match("葛", false), None);
 }
 
 #[test]
@@ -186,7 +262,7 @@ fn a_nominal_sara_am_glyph_does_not_prove_coverage() {
         let text = ch.to_string();
         let cmap = nominal_cmap(&[ch]);
         let font = face_bytes(&cmap, &[500; 2], &[]);
-        assert!(cmap_may_cover(&cmap, 2, &text, false));
+        assert!(cmap_may_cover(&cmap, 2, &text, false, false));
         assert!(!may_shape(
             Face::parse(&font, 0).unwrap(),
             text.as_str().into()
@@ -241,6 +317,21 @@ fn heart_variation() -> Vec<u8> {
         0, 0xfe, 0x0f, 0, 0, 0, 21, 0, 0, 0, 29,
         0, 0, 0, 1, 0, 0, b'A', 0,
         0, 0, 0, 1, 0, 0x27, 0x64, 0, 1,
+    ];
+    TABLE.to_vec()
+}
+
+fn cjk_variation_table() -> Vec<u8> {
+    // Format 14 with 2 varSelectorRecords (10 + 2*11 = 32 bytes header):
+    // - U+FE00: defaultUVSOffset = 32 (1 range: U+3002 + 0)
+    // - U+FE01: nonDefaultUVSOffset = 40 (1 mapping: U+3002 -> glyph 2)
+    #[rustfmt::skip]
+    const TABLE: [u8; 49] = [
+        0, 14, 0, 0, 0, 49, 0, 0, 0, 2,
+        0, 0xfe, 0x00, 0, 0, 0, 32, 0, 0, 0, 0,
+        0, 0xfe, 0x01, 0, 0, 0, 0, 0, 0, 0, 40,
+        0, 0, 0, 1, 0, 0x30, 0x02, 0,
+        0, 0, 0, 1, 0, 0x30, 0x02, 0, 2,
     ];
     TABLE.to_vec()
 }

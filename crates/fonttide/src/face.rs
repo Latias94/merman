@@ -326,6 +326,90 @@ impl FaceMetadata {
         Ok(Some(metadata))
     }
 
+    #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn parse_probed(
+        primary_names: bool,
+        parsed: Option<&ttf_parser::Face<'_>>,
+        head: Option<&[u8]>,
+        name: Option<&[u8]>,
+        os2: Option<&[u8]>,
+        post: Option<&[u8]>,
+        fvar: Option<&[u8]>,
+        metadata_bytes: usize,
+        limit: usize,
+        control: &dyn Checkpoint,
+        stage: Stage,
+    ) -> Result<Option<Self>, Error> {
+        let Some(names) = name else {
+            return Ok(None);
+        };
+        let variation_axes = fvar
+            .and_then(ttf_parser::fvar::Table::parse)
+            .map(parse_fvar_table_axes)
+            .unwrap_or_default();
+        let post_header = post.and_then(parse_post_header);
+        let post_italic = post_header.is_some_and(|(angle, _)| angle != 0.0);
+        let post_monospaced = post_header.is_some_and(|(_, monospaced)| monospaced);
+        if primary_names {
+            let used = metadata_bytes.saturating_add(size_of::<Self>());
+            let Some((families, post_script_name)) =
+                crate::names::primary(names, used, limit, control, stage)?
+            else {
+                return Ok(None);
+            };
+            let os2_table = os2.and_then(ttf_parser::os2::Table::parse);
+            let mut style = os2_table.map_or(FontStyle::Normal, |table| table.style().into());
+            if style == FontStyle::Normal && post_italic {
+                style = FontStyle::Italic;
+            }
+            let classification = match (parsed, head) {
+                (Some(face), Some(head)) => coverage::classify_probed(face, head, os2),
+                _ => FontClassification::default(),
+            };
+            let metadata = Self {
+                families,
+                post_script_name: Some(post_script_name),
+                weight: os2_table.map_or(FontWeight::NORMAL, |table| {
+                    FontWeight(table.weight().to_number())
+                }),
+                stretch: os2_table.map_or(FontStretch::Normal, |table| table.width().into()),
+                style,
+                monospaced: post_monospaced,
+                classification,
+                variation_axes,
+            };
+            metadata.check_size(metadata_bytes, limit)?;
+            return Ok(Some(metadata));
+        }
+        let (Some(face), Some(head)) = (parsed, head) else {
+            return Ok(None);
+        };
+        let (families, post_script_name) =
+            crate::names::read(names, metadata_bytes, limit, control, stage)?;
+        if families.is_empty() {
+            return Ok(None);
+        }
+        let style =
+            if face.style() == ttf_parser::Style::Normal && (face.is_italic() || post_italic) {
+                FontStyle::Italic
+            } else {
+                face.style().into()
+            };
+        let metadata = Self {
+            families,
+            post_script_name,
+            weight: FontWeight(face.weight().to_number()),
+            stretch: face.width().into(),
+            style,
+            monospaced: face.is_monospaced() || post_monospaced,
+            classification: coverage::classify_probed(face, head, os2),
+            variation_axes,
+        };
+        metadata.check_size(metadata_bytes, limit)?;
+        Ok(Some(metadata))
+    }
+
     fn check_size(&self, used: usize, limit: usize) -> Result<(), Error> {
         check_limit(
             ResourceKind::MetadataBytes,
@@ -334,6 +418,26 @@ impl FaceMetadata {
             limit,
         )
     }
+}
+
+/// Extracts `(italic_angle, is_monospaced)` from the 32-byte OpenType `post` fixed header.
+///
+/// Reading the fixed header directly handles `post` version 2.0/2.5 fonts where full table
+/// parsing requires trailing glyph-name indices beyond the probed 32-byte prefix.
+#[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+fn parse_post_header(post: &[u8]) -> Option<(f32, bool)> {
+    let header = post.get(..32)?;
+    let version = u32::from_be_bytes(*header[0..4].first_chunk()?);
+    if !matches!(
+        version,
+        0x0001_0000 | 0x0002_0000 | 0x0002_5000 | 0x0003_0000 | 0x0004_0000
+    ) {
+        return None;
+    }
+    let italic_angle_fixed = i32::from_be_bytes(*header[4..8].first_chunk()?);
+    let italic_angle = italic_angle_fixed as f32 / 65536.0;
+    let is_fixed_pitch = u32::from_be_bytes(*header[12..16].first_chunk()?) != 0;
+    Some((italic_angle, is_fixed_pitch))
 }
 
 pub(crate) fn parse_variation_axes(raw: &ttf_parser::RawFace<'_>) -> Vec<VariationAxis> {

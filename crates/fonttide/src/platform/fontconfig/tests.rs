@@ -23,7 +23,7 @@ use crate::test_font::{TempDir, collection, font, sfnt};
 use super::ffi::Api;
 use super::{
     Catalog, FC_FAMILY, FC_FILE, FC_FONT_VARIATIONS, FC_INDEX, FC_POSTSCRIPT_NAME, InstanceBases,
-    Pattern, Query, defer_missing_source,
+    Pattern, Query, VariationPass, defer_missing_source,
 };
 
 fn with_catalog(rules: &str, setup: impl FnOnce(&Path), test: impl FnOnce(&Path)) {
@@ -100,7 +100,9 @@ fn query<'a>(families: &'a [&'a str], text: Option<&'a str>) -> Query<'a> {
         preferred_axes: &[],
         text,
         language: Some("en"),
+        hant_region: None,
         rtl: false,
+        variation_pass: VariationPass::ExactThenNominal,
     }
 }
 
@@ -116,6 +118,7 @@ fn admit(selection: FontSelection, _: bool) -> Result<Option<FontMatch>, Error> 
         face,
         source,
         family_fallback_used: selection.family_fallback_used,
+        variation_match: None,
     }))
 }
 
@@ -521,8 +524,101 @@ fn fallback_rechecks_required_variation_on_cached_snapshot() {
                 .unwrap()
                 .unwrap();
             assert_eq!(variant.face.metadata().family(), Some("Variation Body"));
+            assert_eq!(
+                variant.variation_match,
+                Some(crate::VariationMatch::ExactVariant)
+            );
             assert_eq!(registry.stats().snapshot_files, 2);
         },
+    );
+}
+
+#[test]
+fn refresh_platform_invalidates_misses_bumps_generation_and_keeps_warm_admissions() {
+    with_catalog(
+        "",
+        |root| {
+            install(root, "Warm Body");
+        },
+        |root| {
+            let catalog = CatalogBuilder::new()
+                .with_platform(PlatformCatalog::open(&NoopCheckpoint).unwrap())
+                .build(&NoopCheckpoint)
+                .unwrap();
+            let registry = FontRegistry::new(catalog);
+            assert_eq!(registry.generation(), 1);
+
+            let warm = registry
+                .resolve(&FontQuery::new(["Warm Body"]), &NoopCheckpoint)
+                .unwrap()
+                .expect("Warm Body installed");
+            assert_eq!(registry.stats().snapshot_files, 1);
+            let warm_bytes = registry.resident_font_bytes();
+            assert!(warm_bytes > 0);
+
+            assert!(
+                registry
+                    .resolve(&FontQuery::new(["Newly Added"]), &NoopCheckpoint)
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(registry.stats().cached_misses, 1);
+            assert!(!registry.refresh_platform(&NoopCheckpoint).unwrap());
+            assert_eq!(registry.generation(), 1);
+
+            install(root, "Newly Added");
+            assert!(registry.refresh_platform(&NoopCheckpoint).unwrap());
+            assert_eq!(registry.generation(), 2);
+            assert_eq!(registry.stats().cached_misses, 0);
+            // Untouched warm admission stays resident across platform refresh.
+            assert_eq!(registry.stats().snapshot_files, 1);
+            assert_eq!(registry.resident_font_bytes(), warm_bytes);
+
+            let added = registry
+                .resolve(&FontQuery::new(["Newly Added"]), &NoopCheckpoint)
+                .unwrap()
+                .expect("Newly Added becomes visible after refresh_platform");
+            assert_eq!(added.face.metadata().family(), Some("Newly Added"));
+            let warm_again = registry
+                .resolve(&FontQuery::new(["Warm Body"]), &NoopCheckpoint)
+                .unwrap()
+                .unwrap();
+            assert_eq!(warm_again.face.face_key(), warm.face.face_key());
+        },
+    );
+}
+
+#[test]
+fn fontconfig_lang_tags_handle_underscores_and_keep_regionless_zh_hant_non_forced() {
+    use super::fontconfig_lang_tags;
+
+    // Regionless zh-Hant with non-Traditional host locale must NOT force zh-tw.
+    assert_eq!(
+        fontconfig_lang_tags("zh-Hant", Some("en_US.UTF-8"), None),
+        vec![("zh-Hant".to_owned(), false)]
+    );
+    // Regionless zh-Hant respects a Traditional Chinese host locale weakly.
+    assert_eq!(
+        fontconfig_lang_tags("zh-Hant", Some("zh_HK.UTF-8"), None),
+        vec![("zh-Hant".to_owned(), false), ("zh-hk".to_owned(), true)]
+    );
+    // Explicit configuration takes precedence weakly over host locale.
+    assert_eq!(
+        fontconfig_lang_tags("zh-Hant", Some("zh_TW.UTF-8"), Some("HK")),
+        vec![("zh-Hant".to_owned(), false), ("zh-hk".to_owned(), true)]
+    );
+    // Underscore separator + explicit region produces strong territory orthography.
+    assert_eq!(
+        fontconfig_lang_tags("zh_Hant_HK.UTF-8", None, None),
+        vec![
+            ("zh-Hant-HK".to_owned(), false),
+            ("zh-hk".to_owned(), false)
+        ]
+    );
+    // Korean/Japanese regional tags append weak base language for ko.orth / ja.orth.
+    assert_eq!(
+        fontconfig_lang_tags("ko_KR.UTF-8", None, None),
+        vec![("ko-KR".to_owned(), false), ("ko".to_owned(), true)]
     );
 }
 

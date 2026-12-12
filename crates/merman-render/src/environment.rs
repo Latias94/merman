@@ -18,8 +18,9 @@ use merman_render_core::text::measurement::TextMeasurementSession;
 pub use merman_render_core::text::measurement::{
     HostFallbackReason, HostMeasurementResult, HostTextMeasurement, HostTextMeasurementError,
     HostTextMeasurementRequest, HostTextMeasurer, InvalidMeasurementProfileIdentity,
-    MeasurementProfileId, RoutedTextMeasurer, TEXT_MEASUREMENT_PROTOCOL_VERSION,
-    TextMeasurementOperation, TextMeasurementPhase, TextMeasurementPolicy, TextMeasurementProfile,
+    LineTextMeasurer, LineTextMeasurerAdapter, LineTextMetrics, LineWidthFn, MeasurementProfileId,
+    RoutedTextMeasurer, TEXT_MEASUREMENT_PROTOCOL_VERSION, TextMeasurementOperation,
+    TextMeasurementPhase, TextMeasurementPolicy, TextMeasurementProfile,
     TextMeasurementProfileIdentity, TextMeasurementProvenance, TextMeasurementReport,
     TextMeasurementResultKind, TextMeasurementRoute, TextMeasurementSource, TextMeasurementSummary,
     validate_host_text_measurement,

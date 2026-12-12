@@ -8,6 +8,14 @@ use crate::error::{Error, io_error};
 use crate::platform::coretext::NativeFace;
 use crate::registry::platform_file::{OpenPlatformFont, Probe, be_u32};
 
+use crate::source::FileStamp;
+
+pub(super) struct SharedCollection {
+    pub(super) bytes: Vec<u8>,
+    pub(super) index: u32,
+    pub(super) stamp: Option<FileStamp>,
+}
+
 /// Keeps a verified collection when two copies of its shared outline would cost more.
 pub(super) fn shared_collection(
     candidate: &NativeFace,
@@ -16,7 +24,7 @@ pub(super) fn shared_collection(
     limits: &FontLimits,
     preflight_bytes: &mut usize,
     control: &dyn Checkpoint,
-) -> Result<Option<(Vec<u8>, u32)>, Error> {
+) -> Result<Option<SharedCollection>, Error> {
     control.check(Stage::Load)?;
     if limits.max_faces < 2
         || !path
@@ -33,6 +41,7 @@ pub(super) fn shared_collection(
     if source.len > budget.remaining() as u64 {
         return Ok(None);
     }
+    let stamp_before = FileStamp::of_file(&source.file);
     let Some((tag, length)) = candidate.largest_outline(control)? else {
         return Ok(None);
     };
@@ -60,6 +69,11 @@ pub(super) fn shared_collection(
     {
         return Ok(None);
     }
+    let stamp_after = FileStamp::of_file(&source.file);
+    if stamp_before.is_none() || stamp_after != stamp_before || FileStamp::of(path) != stamp_before
+    {
+        return Ok(None);
+    }
     let count = ttf_parser::fonts_in_collection(&data).unwrap_or(0);
     if count < 2
         || count as usize > limits.max_faces
@@ -70,7 +84,11 @@ pub(super) fn shared_collection(
 
     for index in 0..count {
         if candidate.matches_data(&data, index, control)? {
-            return Ok(Some((data, index)));
+            return Ok(Some(SharedCollection {
+                bytes: data,
+                index,
+                stamp: stamp_before,
+            }));
         }
     }
     Ok(None)
@@ -264,7 +282,7 @@ mod tests {
             ..FontLimits::default()
         };
         let mut preflight = 0;
-        let (admitted, index) = shared_collection(
+        let shared = shared_collection(
             &candidate,
             path,
             budget(size),
@@ -274,6 +292,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        let (admitted, index) = (shared.bytes, shared.index);
         assert_eq!(index, base.face_index());
         assert_eq!(admitted, base.bytes());
         assert!(preflight > size);
@@ -358,7 +377,7 @@ mod tests {
             .unwrap();
         let indexed = catalog
             .faces()
-            .find(|face| face.face_key() == base.face_key())
+            .find(|face| face.face_key() == Some(base.face_key()))
             .unwrap();
         let registry = FontRegistry::new(catalog.clone());
         let native = registry
@@ -376,7 +395,7 @@ mod tests {
             })
             .unwrap();
         let stats = registry.stats();
-        assert_eq!(native.face.face_key(), indexed.face_key());
+        assert_eq!(Some(native.face.face_key()), indexed.face_key());
         assert_eq!(stats.snapshot_files, 1);
         assert_eq!(stats.admitted_faces, 1);
         assert!(stats.preflight_bytes < bytes.len());

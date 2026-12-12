@@ -12,11 +12,12 @@ pub use merman_model::family::DiagramFamilyId;
 pub use merman_render::environment::RenderEnvironment;
 pub use merman_render::environment::{
     HostFallbackReason, HostMeasurementResult, HostTextMeasurement, HostTextMeasurementError,
-    HostTextMeasurementRequest, HostTextMeasurer, MeasurementProfileId,
-    TEXT_MEASUREMENT_PROTOCOL_VERSION, TextMeasurementOperation, TextMeasurementPhase,
-    TextMeasurementPolicy, TextMeasurementProfile, TextMeasurementProfileIdentity,
-    TextMeasurementReport, TextMeasurementResultKind, TextMeasurementRoute, TextMeasurementSource,
-    TextMeasurementSummary, validate_host_text_measurement,
+    HostTextMeasurementRequest, HostTextMeasurer, LineTextMeasurer, LineTextMeasurerAdapter,
+    LineTextMetrics, LineWidthFn, MeasurementProfileId, TEXT_MEASUREMENT_PROTOCOL_VERSION,
+    TextMeasurementOperation, TextMeasurementPhase, TextMeasurementPolicy, TextMeasurementProfile,
+    TextMeasurementProfileIdentity, TextMeasurementReport, TextMeasurementResultKind,
+    TextMeasurementRoute, TextMeasurementSource, TextMeasurementSummary,
+    validate_host_text_measurement,
 };
 pub use merman_render::family::RenderCapabilityPlan;
 pub use merman_render::resources::{

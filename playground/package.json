@@ -1,6 +1,6 @@
 {
   "name": "merman-playground",
-  "version": "0.12.3",
+  "version": "0.12.4",
   "private": true,
   "type": "module",
   "packageManager": "npm@12.2.2",

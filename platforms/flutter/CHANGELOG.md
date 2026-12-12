@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.12.4] - 2026-12-12
+
+### Changed and fixed
+
+- Enrich bundled Rust runtime parse diagnostics across all eleven prebuilt Flutter native assets with source-backed related opener spans, actionable help hints, and enabled-header typo suggestions, and adopt `fonttide 0.3.0` for improved cross-platform CJK, UVS/IVS, and localized family resolution while keeping Native C / Flutter ABI `4` and Options JSON schema `4`.
+
 ## [0.12.3] - 2026-12-09
 
 ### Changed and fixed
