@@ -71,6 +71,7 @@ unsafe impl Sync for Catalog {}
 pub(super) enum VariationPass {
     ExactOnly,
     NominalOnly,
+    #[cfg(test)]
     ExactThenNominal,
 }
 
@@ -749,13 +750,14 @@ impl Catalog {
         // callers using `ExactThenNominal` run both passes in order.
         let passes: &[_] = match (has_variation, query.variation_pass, preferred.is_some()) {
             (true, VariationPass::ExactOnly, _) => &[CoveragePass::ExactVariation],
+            #[cfg(test)]
             (true, VariationPass::ExactThenNominal, false) => {
                 &[CoveragePass::ExactVariation, CoveragePass::Nominal]
             }
             (true, VariationPass::NominalOnly, false) => &[CoveragePass::Nominal],
-            (true, VariationPass::NominalOnly | VariationPass::ExactThenNominal, true) => {
-                &[CoveragePass::NominalOrVariation]
-            }
+            (true, VariationPass::NominalOnly, true) => &[CoveragePass::NominalOrVariation],
+            #[cfg(test)]
+            (true, VariationPass::ExactThenNominal, true) => &[CoveragePass::NominalOrVariation],
             (false, _, _) => &[CoveragePass::Nominal],
         };
         let mut bases = InstanceBases::new();

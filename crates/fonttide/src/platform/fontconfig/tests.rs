@@ -23,7 +23,7 @@ use crate::test_font::{TempDir, collection, font, sfnt};
 use super::ffi::Api;
 use super::{
     Catalog, FC_FAMILY, FC_FILE, FC_FONT_VARIATIONS, FC_INDEX, FC_POSTSCRIPT_NAME, InstanceBases,
-    Pattern, Query, defer_missing_source,
+    Pattern, Query, VariationPass, defer_missing_source,
 };
 
 fn with_catalog(rules: &str, setup: impl FnOnce(&Path), test: impl FnOnce(&Path)) {
