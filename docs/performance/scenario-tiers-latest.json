@@ -1,19 +1,19 @@
 {
   "schema": "scenario-tiers-v1",
   "inputs": {
-    "cargo_lock_sha256": "f941c70bb8ab0321243ea750dacc1fe4d03e686667d4f71abbc492bcc28de307",
+    "cargo_lock_sha256": "a9884d01e55df909f0f1cd3336bde6be2ef30e303f7f7f2611cbda42a4ac737b",
     "corpus_sha256": "cb69484d375e9085a54128b80bed3184f7e475665ca225d14f8ab5561c3747f9",
     "recipe_sha256": "cf44ce562848f77820291fa7a705ae47c4c8bf96c54777741860b095f5a121b7",
     "native_target": "aarch64-apple-darwin",
     "rustc": "1.100.0",
-    "sha256": "3b3d89e3adf59be8fe8b1d077c9dd3e6c91e4467ed5d3a7a19d499304b6793b3"
+    "sha256": "2105d874238d8a6e8b939b54d88b85af0277d3344639cfbd4a010aa0c9a5c780"
   },
   "wasm_tools": {
     "wasm-bindgen": "0.2.130",
     "wasm-opt": "133",
     "gzip": "487.40.2",
     "brotli": "1.2.0",
-    "node": "26.11.0"
+    "node": "26.12.0"
   },
   "tiers": {
     "T0-analysis": {
@@ -66,13 +66,13 @@
         }
       },
       "artifact": {
-        "stripped_bytes": 7028016
+        "stripped_bytes": 7061088
       },
       "latency": {
         "analyze/flowchart-20": {
-          "cold_median_ns": 4604084,
-          "warm_median_ns": 118042,
-          "warm_p95_ns": 130541
+          "cold_median_ns": 7888416,
+          "warm_median_ns": 90354,
+          "warm_p95_ns": 234125
         }
       }
     },
@@ -122,13 +122,13 @@
         }
       },
       "artifact": {
-        "stripped_bytes": 6067728
+        "stripped_bytes": 6117536
       },
       "latency": {
         "ascii/flowchart-20": {
-          "cold_median_ns": 5381208,
-          "warm_median_ns": 407104,
-          "warm_p95_ns": 457583
+          "cold_median_ns": 8915541,
+          "warm_median_ns": 546187,
+          "warm_p95_ns": 939291
         }
       }
     },
@@ -184,14 +184,14 @@
       "artifact": "not_measured",
       "latency": {
         "ascii/flowchart-20": {
-          "cold_median_ns": 7427542,
-          "warm_median_ns": 378083,
-          "warm_p95_ns": 413167
+          "cold_median_ns": 9865042,
+          "warm_median_ns": 365708,
+          "warm_p95_ns": 794416
         },
         "ascii/sequence-50": {
-          "cold_median_ns": 4466209,
-          "warm_median_ns": 369958,
-          "warm_p95_ns": 406083
+          "cold_median_ns": 5596333,
+          "warm_median_ns": 396437,
+          "warm_p95_ns": 677042
         }
       }
     },
@@ -242,18 +242,18 @@
         }
       },
       "artifact": {
-        "stripped_bytes": 4705632
+        "stripped_bytes": 4771952
       },
       "latency": {
         "draw-list/flowchart-20": {
-          "cold_median_ns": 6706250,
-          "warm_median_ns": 113083,
-          "warm_p95_ns": 146292
+          "cold_median_ns": 8391542,
+          "warm_median_ns": 84979,
+          "warm_p95_ns": 90917
         },
         "draw-list/flowchart-200": {
-          "cold_median_ns": 6259416,
-          "warm_median_ns": 655917,
-          "warm_p95_ns": 742208
+          "cold_median_ns": 6644000,
+          "warm_median_ns": 746895,
+          "warm_p95_ns": 1645459
         }
       }
     },
@@ -316,53 +316,53 @@
         }
       },
       "artifact": {
-        "stripped_bytes": 16667712
+        "stripped_bytes": 16734528
       },
       "latency": {
         "draw-list/flowchart-20-matched": {
-          "cold_median_ns": 7516083,
-          "warm_median_ns": 160916,
-          "warm_p95_ns": 171833
+          "cold_median_ns": 8890708,
+          "warm_median_ns": 163979,
+          "warm_p95_ns": 410666
         },
         "draw-list/sequence-50-classic": {
-          "cold_median_ns": 4915292,
-          "warm_median_ns": 180396,
-          "warm_p95_ns": 208084
+          "cold_median_ns": 7645042,
+          "warm_median_ns": 302708,
+          "warm_p95_ns": 565375
         },
         "draw-list/class": {
-          "cold_median_ns": 4540042,
-          "warm_median_ns": 70396,
-          "warm_p95_ns": 76500
+          "cold_median_ns": 7760083,
+          "warm_median_ns": 77166,
+          "warm_p95_ns": 182708
         },
         "draw-list/state": {
-          "cold_median_ns": 4549875,
-          "warm_median_ns": 58312,
-          "warm_p95_ns": 63583
+          "cold_median_ns": 7049417,
+          "warm_median_ns": 84187,
+          "warm_p95_ns": 166334
         },
         "draw-list/er": {
-          "cold_median_ns": 4213000,
-          "warm_median_ns": 59291,
-          "warm_p95_ns": 67250
+          "cold_median_ns": 6354583,
+          "warm_median_ns": 78021,
+          "warm_p95_ns": 288125
         },
         "draw-list/kanban": {
-          "cold_median_ns": 4662750,
-          "warm_median_ns": 43541,
-          "warm_p95_ns": 49458
+          "cold_median_ns": 7010458,
+          "warm_median_ns": 38479,
+          "warm_p95_ns": 44542
         },
         "draw-list/packet": {
-          "cold_median_ns": 4241375,
-          "warm_median_ns": 22770,
-          "warm_p95_ns": 29875
+          "cold_median_ns": 6940666,
+          "warm_median_ns": 21271,
+          "warm_p95_ns": 26291
         },
         "draw-list/quadrant-chart": {
-          "cold_median_ns": 4276834,
-          "warm_median_ns": 28104,
-          "warm_p95_ns": 33375
+          "cold_median_ns": 5935334,
+          "warm_median_ns": 27979,
+          "warm_p95_ns": 57250
         },
         "draw-list/xychart": {
-          "cold_median_ns": 4344250,
-          "warm_median_ns": 59646,
-          "warm_p95_ns": 66625
+          "cold_median_ns": 5555833,
+          "warm_median_ns": 60958,
+          "warm_p95_ns": 116667
         }
       }
     },
@@ -419,14 +419,14 @@
       "artifact": "not_measured",
       "latency": {
         "draw-list/kanban": {
-          "cold_median_ns": 7484542,
-          "warm_median_ns": 52562,
-          "warm_p95_ns": 61292
+          "cold_median_ns": 9490125,
+          "warm_median_ns": 39250,
+          "warm_p95_ns": 46208
         },
         "draw-list/xychart": {
-          "cold_median_ns": 5246375,
-          "warm_median_ns": 60187,
-          "warm_p95_ns": 64583
+          "cold_median_ns": 5279334,
+          "warm_median_ns": 54041,
+          "warm_p95_ns": 64458
         }
       }
     },
@@ -477,18 +477,18 @@
         }
       },
       "artifact": {
-        "stripped_bytes": 4773536
+        "stripped_bytes": 4806672
       },
       "latency": {
         "lean-svg/flowchart-20": {
-          "cold_median_ns": 6498875,
-          "warm_median_ns": 125062,
-          "warm_p95_ns": 131708
+          "cold_median_ns": 7969458,
+          "warm_median_ns": 96583,
+          "warm_p95_ns": 159375
         },
         "lean-svg/flowchart-200": {
-          "cold_median_ns": 5712083,
-          "warm_median_ns": 749375,
-          "warm_p95_ns": 828375
+          "cold_median_ns": 6428166,
+          "warm_median_ns": 839270,
+          "warm_p95_ns": 1207416
         }
       }
     },
@@ -546,34 +546,34 @@
       "artifact": "not_measured",
       "latency": {
         "auto-svg/flowchart-20": {
-          "cold_median_ns": 6743166,
-          "warm_median_ns": 168937,
-          "warm_p95_ns": 179917
+          "cold_median_ns": 7847709,
+          "warm_median_ns": 140791,
+          "warm_p95_ns": 177875
         },
         "auto-svg/flowchart-200": {
-          "cold_median_ns": 6229583,
-          "warm_median_ns": 993521,
-          "warm_p95_ns": 1123375
+          "cold_median_ns": 8783250,
+          "warm_median_ns": 1482145,
+          "warm_p95_ns": 2109291
         },
         "auto-svg/sequence-50": {
-          "cold_median_ns": 4840250,
-          "warm_median_ns": 176166,
-          "warm_p95_ns": 188250
+          "cold_median_ns": 5636458,
+          "warm_median_ns": 205812,
+          "warm_p95_ns": 261959
         },
         "auto-parity-fallback/flowchart-20-html": {
-          "cold_median_ns": 5724833,
-          "warm_median_ns": 169437,
-          "warm_p95_ns": 182750
+          "cold_median_ns": 6578417,
+          "warm_median_ns": 200584,
+          "warm_p95_ns": 507125
         },
         "compact-svg/flowchart-20-matched": {
-          "cold_median_ns": 5942583,
-          "warm_median_ns": 141770,
-          "warm_p95_ns": 173542
+          "cold_median_ns": 6281334,
+          "warm_median_ns": 150979,
+          "warm_p95_ns": 210541
         },
         "parity-svg/flowchart-20-matched": {
-          "cold_median_ns": 5890917,
-          "warm_median_ns": 181896,
-          "warm_p95_ns": 211000
+          "cold_median_ns": 8022375,
+          "warm_median_ns": 391875,
+          "warm_p95_ns": 2043125
         }
       }
     },
@@ -655,14 +655,14 @@
       "artifact": "not_measured",
       "latency": {
         "direct-png/flowchart-20": {
-          "cold_median_ns": 17335959,
-          "warm_median_ns": 8419874,
-          "warm_p95_ns": 8718583
+          "cold_median_ns": 38744625,
+          "warm_median_ns": 19719562,
+          "warm_p95_ns": 27654417
         },
         "direct-pdf/flowchart-20": {
-          "cold_median_ns": 8912833,
-          "warm_median_ns": 2166875,
-          "warm_p95_ns": 2406792
+          "cold_median_ns": 30690000,
+          "warm_median_ns": 7804562,
+          "warm_p95_ns": 26650458
         }
       }
     },
@@ -714,17 +714,17 @@
         }
       },
       "artifact": {
-        "raw_bytes": 5138564,
-        "stripped_bytes": 2609881,
-        "gzip_bytes": 1033388,
-        "brotli_bytes": 812142,
-        "sha256": "25aeb37c89a51833d87cf293e2028481c1f8bbeb3582f463ded75d32966bf9f5"
+        "raw_bytes": 5157120,
+        "stripped_bytes": 2622218,
+        "gzip_bytes": 1039628,
+        "brotli_bytes": 817148,
+        "sha256": "e519803411867c9873667cbdc48a898cfda8b5e894d1e520ae37e87a52735b9e"
       },
       "latency": {
         "lean-svg/flowchart-20": {
-          "cold_median_ns": 116453500,
-          "warm_median_ns": 551604,
-          "warm_p95_ns": 774167
+          "cold_median_ns": 238467541,
+          "warm_median_ns": 1439125,
+          "warm_p95_ns": 11183917
         }
       }
     },
@@ -775,17 +775,17 @@
         }
       },
       "artifact": {
-        "raw_bytes": 3456671,
-        "stripped_bytes": 1582150,
-        "gzip_bytes": 626315,
-        "brotli_bytes": 497435,
-        "sha256": "5a09c8150bc49b65f2d0371ca3cbaeec6cd5351925503d9727d2f002f65b60f9"
+        "raw_bytes": 3483023,
+        "stripped_bytes": 1594081,
+        "gzip_bytes": 631365,
+        "brotli_bytes": 502066,
+        "sha256": "fa6c473daa1979ef7d84e284f3912aaf0a5b215dc363bda0b65a6392e375b639"
       },
       "latency": {
         "lean-svg/sequence-50": {
-          "cold_median_ns": 119752958,
-          "warm_median_ns": 1060542,
-          "warm_p95_ns": 1316542
+          "cold_median_ns": 211041917,
+          "warm_median_ns": 1214521,
+          "warm_p95_ns": 10157709
         }
       }
     },
@@ -856,22 +856,22 @@
         }
       },
       "artifact": {
-        "raw_bytes": 43197080,
-        "stripped_bytes": 23044461,
-        "gzip_bytes": 8886963,
-        "brotli_bytes": 6448855,
-        "sha256": "ac4559ce6afc7bd66e701a8ce49334e621a2b5a335402721caf13f02408b509e"
+        "raw_bytes": 43198617,
+        "stripped_bytes": 23053696,
+        "gzip_bytes": 8895273,
+        "brotli_bytes": 6453368,
+        "sha256": "36f310bf79d962a025ca0d784bbf96334ae8077f711e9e7de249418d9942389a"
       },
       "latency": {
         "parity-svg/flowchart-20": {
-          "cold_median_ns": 178729625,
-          "warm_median_ns": 1727770,
-          "warm_p95_ns": 2192250
+          "cold_median_ns": 441970000,
+          "warm_median_ns": 5441042,
+          "warm_p95_ns": 15377917
         },
         "parity-svg/sequence-50": {
-          "cold_median_ns": 146774250,
-          "warm_median_ns": 711396,
-          "warm_p95_ns": 1402667
+          "cold_median_ns": 265029542,
+          "warm_median_ns": 1337604,
+          "warm_p95_ns": 5076375
         }
       }
     },
@@ -924,23 +924,23 @@
         }
       },
       "artifact": {
-        "stripped_bytes": 26502400
+        "stripped_bytes": 26568800
       },
       "latency": {
         "parity-svg/flowchart-20": {
-          "cold_median_ns": 6542708,
-          "warm_median_ns": 285624,
-          "warm_p95_ns": 316292
+          "cold_median_ns": 7039292,
+          "warm_median_ns": 752625,
+          "warm_p95_ns": 949959
         },
         "parity-svg/flowchart-200": {
-          "cold_median_ns": 6783000,
-          "warm_median_ns": 1633104,
-          "warm_p95_ns": 1721875
+          "cold_median_ns": 11577417,
+          "warm_median_ns": 2170000,
+          "warm_p95_ns": 3439292
         },
         "parity-svg/sequence-50": {
-          "cold_median_ns": 4276833,
-          "warm_median_ns": 160125,
-          "warm_p95_ns": 182083
+          "cold_median_ns": 5770042,
+          "warm_median_ns": 365750,
+          "warm_p95_ns": 446750
         }
       }
     }
