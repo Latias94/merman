@@ -391,11 +391,17 @@ pub(crate) fn core_error_candidate(
             diagram_type: None,
             parse_location: None,
         },
-        CoreError::DetectType(_) => CoreErrorCandidate {
-            candidate: no_diagram_candidate(source_map),
-            diagram_type: None,
-            parse_location: None,
-        },
+        CoreError::DetectType(detect_error) => {
+            let mut candidate = no_diagram_candidate(source_map);
+            if let Some(help) = detect_error.help() {
+                candidate = candidate.with_help(help);
+            }
+            CoreErrorCandidate {
+                candidate,
+                diagram_type: None,
+                parse_location: None,
+            }
+        }
         CoreError::UnsupportedDiagram { diagram_type } => CoreErrorCandidate {
             candidate: rule_candidate(
                 UNSUPPORTED_DIAGRAM_RULE,
@@ -432,7 +438,8 @@ pub(crate) fn core_error_candidate(
                 error.to_string(),
                 *span,
                 source_map,
-            ),
+            )
+            .with_help("Close YAML front-matter with a matching un-indented `---` line."),
             diagram_type: None,
             parse_location: None,
         },
@@ -525,6 +532,17 @@ fn parse_diagnostic(
         location = ParseDiagnosticLocation::Fallback;
     } else {
         location = ParseDiagnosticLocation::Fallback;
+    }
+
+    for related in diagnostic.related() {
+        let span = source_map.span(related.span.start, related.span.end).ok();
+        out = out.with_related(crate::DiagnosticRelated {
+            message: related.message.clone(),
+            span,
+        });
+    }
+    if let Some(help) = diagnostic.help() {
+        out = out.with_help(help);
     }
 
     ParseDiagnosticProjection {

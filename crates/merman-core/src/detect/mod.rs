@@ -17,6 +17,20 @@ pub struct DetectTypeError {
     pub text: String,
 }
 
+impl DetectTypeError {
+    /// Returns the closest canonical Mermaid diagram header if the leading keyword looks like a
+    /// casing mismatch, typo, or missing `-beta` suffix.
+    pub fn suggested_header(&self) -> Option<&'static str> {
+        crate::diagnostic_context::suggest_diagram_header(&self.text)
+    }
+
+    /// Returns an actionable help message suggesting a matching diagram header, when available.
+    pub fn help(&self) -> Option<String> {
+        self.suggested_header()
+            .map(|header| format!("Did you mean `{header}`?"))
+    }
+}
+
 pub(crate) type BuiltinDetectorFn = fn(text: &str) -> bool;
 
 /// Configuration writes made by the pinned built-in detectors.

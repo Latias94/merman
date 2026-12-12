@@ -146,6 +146,7 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
             "outlined-svg",
             "system-fonts",
             "experimental-system-font-query",
+            "directive-config",
             "presentation",
             "compat-json",
             "editor-facts",

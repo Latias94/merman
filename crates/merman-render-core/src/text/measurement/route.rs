@@ -429,6 +429,49 @@ impl TextMeasurementPolicy {
         Self::host_display_with_fallback(identity, host, host_phases, deterministic_profile())
     }
 
+    /// Builds a host text-measurement policy across all render phases from a simplified
+    /// single-line [`super::LineTextMeasurer`], falling back to the deterministic profile when a
+    /// line measurement is declined.
+    pub fn from_line_measurer(
+        identity: TextMeasurementProfileIdentity,
+        measurer: impl super::LineTextMeasurer + 'static,
+    ) -> Self {
+        Self::host_display(
+            identity,
+            Arc::new(super::LineTextMeasurerAdapter::new(measurer)),
+            TextMeasurementPhase::ALL,
+        )
+    }
+
+    /// Builds a host text-measurement policy across all render phases from a single-line width
+    /// callback `Fn(&str, &TextStyle) -> Option<f64>`, falling back to the deterministic profile
+    /// when a measurement is declined.
+    pub fn from_line_width_fn(
+        identity: TextMeasurementProfileIdentity,
+        measure_width: impl Fn(&str, &TextStyle) -> Option<f64> + Send + Sync + 'static,
+    ) -> Self {
+        Self::from_line_measurer(identity, super::LineWidthFn(measure_width))
+    }
+
+    /// Convenience wrapper around [`Self::from_line_measurer`] using a default host profile
+    /// identity (`"host-line-measurer"`, version `"1"`).
+    pub fn line_measurer(measurer: impl super::LineTextMeasurer + 'static) -> Self {
+        let identity = TextMeasurementProfileIdentity::new(
+            MeasurementProfileId::new("host-line-measurer").expect("static profile id is valid"),
+            "1",
+        )
+        .expect("static profile version is valid");
+        Self::from_line_measurer(identity, measurer)
+    }
+
+    /// Convenience wrapper around [`Self::from_line_width_fn`] using a default host profile
+    /// identity (`"host-line-measurer"`, version `"1"`).
+    pub fn line_width_fn(
+        measure_width: impl Fn(&str, &TextStyle) -> Option<f64> + Send + Sync + 'static,
+    ) -> Self {
+        Self::line_measurer(super::LineWidthFn(measure_width))
+    }
+
     pub fn host_display_with_fallback(
         identity: TextMeasurementProfileIdentity,
         host: Arc<dyn HostTextMeasurer>,

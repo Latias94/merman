@@ -1,5 +1,6 @@
 mod comments;
 mod config_policy;
+pub mod directives;
 
 #[cfg(feature = "lean-presentation")]
 mod full;

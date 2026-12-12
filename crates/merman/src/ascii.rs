@@ -244,6 +244,8 @@ fn safe_ascii_details(
         code: "merman.ascii.render".to_string(),
         span: None,
         span_kind: None,
+        help: None,
+        related: Vec::new(),
         field: None,
         diagram_type: None,
         requested_max_width: None,

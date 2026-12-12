@@ -385,6 +385,37 @@ impl RendererBuilder {
         self
     }
 
+    /// Overrides the SVG environment's text measurement with a simplified single-line host
+    /// measurer adapted across all render phases.
+    #[cfg(any(
+        feature = "svg",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
+    pub fn with_line_text_measurer(
+        self,
+        measurer: impl merman_render::environment::LineTextMeasurer + 'static,
+    ) -> Self {
+        self.with_text_measurement_policy(TextMeasurementPolicy::line_measurer(measurer))
+    }
+
+    /// Overrides the SVG environment's text measurement with a single-line width callback
+    /// `Fn(&str, &TextStyle) -> Option<f64>`.
+    #[cfg(any(
+        feature = "svg",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
+    pub fn with_line_width_measurer(
+        self,
+        measure_width: impl Fn(&str, &merman_render::text::TextStyle) -> Option<f64>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        self.with_text_measurement_policy(TextMeasurementPolicy::line_width_fn(measure_width))
+    }
+
     /// Sets terminal options for the one-argument ASCII method, including color mode.
     #[cfg(feature = "ascii")]
     pub fn with_ascii_options(mut self, options: AsciiRenderOptions) -> Self {

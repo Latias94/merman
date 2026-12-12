@@ -130,9 +130,10 @@ pub use merman_core::{
     built_in_typed_render_families,
 };
 pub use merman_core::{
-    DiagramFamilyCapability, Error, InternalFailure, ParseDiagnostic, ParseDiagnosticSpanKind,
-    ParseOptions, Result, SemanticParser, SourceCapability, diagram_family_capabilities,
-    diagram_header_facts, supported_diagrams, supported_theme_ids, supported_themes,
+    DiagramFamilyCapability, Error, InternalFailure, ParseDiagnostic, ParseDiagnosticRelated,
+    ParseDiagnosticSpanKind, ParseOptions, Result, SemanticParser, SourceCapability,
+    diagram_family_capabilities, diagram_header_facts, supported_diagrams, supported_theme_ids,
+    supported_themes,
 };
 #[cfg(all(feature = "compat-json", feature = "editor-facts"))]
 pub use merman_core::{DiagramParseOutcome, DiagramParseSnapshot, DiagramSnapshotCapture};
@@ -167,7 +168,8 @@ mod operation_runner;
 pub mod render;
 pub use diagnostic::{
     TerminalDiagnostic, TerminalDiagnosticClass, TerminalDiagnosticDetails,
-    TerminalRuntimePolicyError, normalize_terminal_diagnostic, normalize_terminal_text,
+    TerminalDiagnosticRelated, TerminalRuntimePolicyError, normalize_terminal_diagnostic,
+    normalize_terminal_text,
 };
 #[cfg(any(feature = "native-compact", feature = "lean-draw-list"))]
 pub use draw_list::DrawListOptions;
@@ -229,6 +231,10 @@ pub use render::{PdfOutput, PdfRequest, PreparedPdfExport};
 pub use render::{PngRequest, PreparedPngExport};
 #[cfg(feature = "lean-presentation")]
 pub use render::{PrepareSourceRequest, PreparedSource, PresentationArtifact};
+
+/// Bounded Mermaid `%%{...}%%` directive scanning, decoding, and stripping.
+#[cfg(feature = "directive-config")]
+pub use merman_core::preprocess::directives;
 
 /// Diagnostics and source-mapping APIs for lint and analysis workflows.
 #[cfg(feature = "analysis")]

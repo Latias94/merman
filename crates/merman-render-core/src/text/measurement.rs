@@ -6,11 +6,14 @@ use std::sync::Arc;
 
 #[rustfmt::skip]
 mod abi;
+mod line;
 #[cfg(feature = "resources")]
 mod route;
 #[cfg(all(test, feature = "svg-parse"))]
 pub(super) mod test_support;
 mod trusted;
+
+pub use line::{LineTextMeasurer, LineTextMeasurerAdapter, LineTextMetrics, LineWidthFn};
 
 #[cfg(feature = "resources")]
 pub use route::{
