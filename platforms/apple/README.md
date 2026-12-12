@@ -4,9 +4,9 @@
 
 Parse, analyze, lay out, and render Mermaid diagrams from Swift on iOS and macOS without a WebView or JavaScript runtime. The `Merman` SwiftPM product is a direct UniFFI binding packaged as a binary XCFramework plus generated Swift source.
 
-`0.12.3` uses the [Mermaid `12.4.1` baseline](../../docs/release/PACKAGE_SURFACES.md#release-versions), Options JSON schema `4`, facts schema `3`, and Theme v2. For migration from `0.11.0`, see the [0.11.0 to 0.12.0 upgrade guide](../../docs/release/V0110_TO_V0120_UPGRADE_GUIDE.md).
+`0.12.4` uses the [Mermaid `12.4.1` baseline](../../docs/release/PACKAGE_SURFACES.md#release-versions), Options JSON schema `4`, facts schema `3`, and Theme v2. For migration from `0.11.0`, see the [0.11.0 to 0.12.0 upgrade guide](../../docs/release/V0110_TO_V0120_UPGRADE_GUIDE.md).
 
-> **Binding contract:** `0.12.3` uses direct UniFFI binding API `8`, Options JSON schema `4`, and ASCII output schema `4`. Published `0.11.0` archives also use API `8` with Options JSON schema `3`. Use the Swift source and XCFramework produced by the same Merman build. UniFFI rejects incompatible contract or API checksum pairs, but it does not compare Merman release versions when the generated interface is unchanged.
+> **Binding contract:** `0.12.4` uses direct UniFFI binding API `8`, Options JSON schema `4`, and ASCII output schema `4`. Published `0.11.0` archives also use API `8` with Options JSON schema `3`. Use the Swift source and XCFramework produced by the same Merman build. UniFFI rejects incompatible contract or API checksum pairs, but it does not compare Merman release versions when the generated interface is unchanged.
 
 ## Requirements
 
@@ -19,23 +19,23 @@ For Swift 5.9 iOS integration, use Xcode 15.2 or newer. The SwiftPM 5.9 command-
 
 ## Add the Complete Swift Package
 
-Download [the complete SwiftPM ZIP](https://github.com/Latias94/merman/releases/download/v0.12.3/Merman-swiftpm-v0.12.3.zip)
-and [its SHA-256 checksum](https://github.com/Latias94/merman/releases/download/v0.12.3/Merman-swiftpm-v0.12.3.zip.checksum),
+Download [the complete SwiftPM ZIP](https://github.com/Latias94/merman/releases/download/v0.12.4/Merman-swiftpm-v0.12.4.zip)
+and [its SHA-256 checksum](https://github.com/Latias94/merman/releases/download/v0.12.4/Merman-swiftpm-v0.12.4.zip.checksum),
 and verify the checksum before extraction. For custom builds, use the matching source revision
 with [Build The Local Package](#build-the-local-package).
-Extract the archive and add the resulting `Merman-swiftpm-v0.12.3` directory as a
+Extract the archive and add the resulting `Merman-swiftpm-v0.12.4` directory as a
 local package in Xcode. A Swift package can declare:
 
 ```swift
-.package(path: "../Merman-swiftpm-v0.12.3")
+.package(path: "../Merman-swiftpm-v0.12.4")
 ```
 
 Link the `Merman` product. The package includes matching generated Swift, resource declarations, XCFramework,
 manifest and legal material. No Rust checkout or compiler is needed to consume it.
 
-Publishers can use `Merman-swiftpm-remote-v0.12.3.zip` as the basis for a hosted delivery
+Publishers can use `Merman-swiftpm-remote-v0.12.4.zip` as the basis for a hosted delivery
 repository. The ZIP contains the manifest, generated facade and legal material. Its manifest
-pins `Merman.xcframework-v0.12.3.zip` by URL and checksum. Public Git-URL installation requires
+pins `Merman.xcframework-v0.12.4.zip` by URL and checksum. Public Git-URL installation requires
 hosting and qualifying that repository separately.
 
 <a id="install-published-v093"></a>

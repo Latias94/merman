@@ -1,6 +1,6 @@
 {
   "name": "@mermanjs/node-darwin-x64",
-  "version": "0.12.3",
+  "version": "0.12.4",
   "description": "Native macOS x64 binary for @mermanjs/node.",
   "engines": {
     "node": ">=22.0.0"

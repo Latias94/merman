@@ -2,6 +2,12 @@
 
 Use this index to choose an upgrade path by the version you have installed. Stable `0.9.3` retains Mermaid `12.1.0`, the Presentation API, and Options JSON schema `2`. Published prerelease `0.10.0-alpha.1` retains Mermaid `12.2.0` and Options JSON schema `3`. Use the [host installation guide](PREBUILT_PRODUCTS.md) for independently delivered package versions and channels. Typst, Tree-sitter, Roughr, Fonttide, and the VS Code extension use independent version numbers.
 
+## Merman 0.12.4
+
+The [0.12.4 changelog](../../CHANGELOG.md#0124---2026-12-12) keeps all `0.12.0`–`0.12.3` wire, schema, and ABI contracts intact while exposing bounded directive parsing from the root crate (`merman::directives` behind `directive-config`), adding an ergonomic single-line `LineTextMeasurer` callback for CJK and custom-font box sizing, enriching parse diagnostics with source-backed related opener spans and actionable recovery hints, and adopting **`fonttide 0.3.0`**.
+
+- Check the [host installation guide](PREBUILT_PRODUCTS.md#published-versions) and [Publish Order](PUBLISH_ORDER.md) for verified channel availability and independent crates.io prerequisites (`fonttide 0.3.0`, `merman-usvg 0.50.4`, `merman-resvg 0.50.1`, `merman-krilla 0.8.3`, and `roughr-merman 0.12.8`).
+
 ## Merman 0.12.3
 
 The [0.12.3 changelog](../../CHANGELOG.md#0123---2026-12-09) keeps all `0.12.0`–`0.12.2` wire, schema, and ABI contracts intact while upgrading **`serde_json` to `1.0.157`** (`RUSTSEC-2026-0649` / `RUSTSEC-2026-0650`), adopting **`fonttide 0.2.1`** to fix iOS and Android `platform-query` builds, and refreshing low-risk Cargo dependencies.

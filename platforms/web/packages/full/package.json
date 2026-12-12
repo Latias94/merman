@@ -1,6 +1,6 @@
 {
   "name": "@mermanjs/web",
-  "version": "0.12.3",
+  "version": "0.12.4",
   "description": "Browser-only Merman WebAssembly SDK with the complete admitted browser capability set.",
   "type": "module",
   "sideEffects": false,

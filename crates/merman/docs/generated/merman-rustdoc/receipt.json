@@ -2,8 +2,8 @@
   "schema": 1,
   "generator": {
     "package": "merman-cli",
-    "version": "0.12.3",
-    "merman_version": "0.12.3",
+    "version": "0.12.4",
+    "merman_version": "0.12.4",
     "mermaid_version": "12.4.1",
     "capability_digest": "sha256:6755b6a5ae6ed6e5b8212766a310674c38dd47b9b4ca32c2920f4526acbb2325",
     "profile": "rustdoc-static-v1"

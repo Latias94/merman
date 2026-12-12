@@ -4,6 +4,12 @@ All notable changes to the Android JNI package will be documented in this file.
 
 The format is based on Keep a Changelog, and this package follows the merman workspace version.
 
+## [0.12.4] - 2026-12-12
+
+### Changed and fixed
+
+- Enrich bundled Rust runtime parse diagnostics in the Android AAR with source-backed related opener spans, actionable help hints, and enabled-header typo suggestions, and adopt `fonttide 0.3.0` (including atomic Android font snapshot refresh, language-aware CJK generic families, and `ExactVariation` UVS/IVS fallback) while keeping Android JNI transport `2` and Options JSON schema `4`.
+
 ## [0.12.3] - 2026-12-09
 
 ### Changed and fixed

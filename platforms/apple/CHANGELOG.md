@@ -4,6 +4,12 @@ All notable changes to the Apple Swift package will be documented in this file.
 
 The format is based on Keep a Changelog, and this package follows the merman workspace version.
 
+## [0.12.4] - 2026-12-12
+
+### Changed and fixed
+
+- Enrich bundled Rust runtime parse diagnostics in the Apple XCFramework and SwiftPM package with source-backed related opener spans, actionable help hints, and enabled-header typo suggestions, and adopt `fonttide 0.3.0` (including Core Text `ExactVariation` UVS/IVS fallback, language-aware CJK generic families, aligned cascade bases, multi-member localized family aliases, and physical TTC `face_index` resolution) while keeping UniFFI binding API `8` and Options JSON schema `4`.
+
 ## [0.12.3] - 2026-12-09
 
 ### Changed and fixed

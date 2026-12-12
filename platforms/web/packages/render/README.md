@@ -17,7 +17,7 @@ omitting the complete SDK's analysis, editor, and ASCII operations.
 ## Quick start
 
 ```sh
-npm install --save-exact @mermanjs/web-render@0.12.3
+npm install --save-exact @mermanjs/web-render@0.12.4
 ```
 
 ```ts

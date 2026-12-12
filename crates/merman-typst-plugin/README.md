@@ -6,7 +6,7 @@
 
 > **Implementation transport:** Typst authors should import the [`@preview/merman`](https://typst.app/universe/package/merman) package. Do not load this raw WebAssembly artifact or depend on the Rust crate directly; the Typst wrapper owns package versioning, options, error presentation, and artifact loading.
 
-The current source tree builds wrapper `0.7.0` with Merman `0.12.3`, targeting Mermaid `12.4.1` behavior. The published wrapper `0.6.0` bundled Merman `0.10.0` and plugin ABI 3. See the [Typst package guide](https://github.com/Latias94/merman/blob/main/distribution/typst/merman/README.md) for imports, rendering options, and upgrade instructions.
+The current source tree builds wrapper `0.7.0` with Merman `0.12.4`, targeting Mermaid `12.4.1` behavior. The published wrapper `0.6.0` bundled Merman `0.10.0` and plugin ABI 3. See the [Typst package guide](https://github.com/Latias94/merman/blob/main/distribution/typst/merman/README.md) for imports, rendering options, and upgrade instructions.
 
 ## Typst Plugin ABI 4
 
