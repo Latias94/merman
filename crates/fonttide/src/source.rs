@@ -11,6 +11,79 @@ use std::path::PathBuf;
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 use std::{fs, io::Read, path::Path};
 
+#[cfg(all(
+    any(feature = "system-scan", feature = "platform-query"),
+    not(target_family = "wasm")
+))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    pub(crate) len: u64,
+    pub(crate) modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    pub(crate) dev: u64,
+    #[cfg(unix)]
+    pub(crate) ino: u64,
+    #[cfg(unix)]
+    pub(crate) ctime: i64,
+    #[cfg(unix)]
+    pub(crate) ctime_nsec: i64,
+    #[cfg(windows)]
+    pub(crate) creation_time: u64,
+    #[cfg(windows)]
+    pub(crate) last_write_time: u64,
+}
+
+#[cfg(all(
+    any(feature = "system-scan", feature = "platform-query"),
+    not(target_family = "wasm")
+))]
+impl FileStamp {
+    fn from_metadata(meta: &std::fs::Metadata) -> Option<Self> {
+        if !meta.is_file() {
+            return None;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            Some(Self {
+                len: meta.len(),
+                modified: meta.modified().ok(),
+                dev: meta.dev(),
+                ino: meta.ino(),
+                ctime: meta.ctime(),
+                ctime_nsec: meta.ctime_nsec(),
+            })
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt as _;
+            Some(Self {
+                len: meta.len(),
+                modified: meta.modified().ok(),
+                creation_time: meta.creation_time(),
+                last_write_time: meta.last_write_time(),
+            })
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            Some(Self {
+                len: meta.len(),
+                modified: meta.modified().ok(),
+            })
+        }
+    }
+
+    pub(crate) fn of(path: &std::path::Path) -> Option<Self> {
+        let meta = std::fs::metadata(path).ok()?;
+        Self::from_metadata(&meta)
+    }
+
+    pub(crate) fn of_file(file: &std::fs::File) -> Option<Self> {
+        let meta = file.metadata().ok()?;
+        Self::from_metadata(&meta)
+    }
+}
+
 /// A caller-provided OpenType source.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq, Eq)]

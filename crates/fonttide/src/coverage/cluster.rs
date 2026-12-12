@@ -7,7 +7,8 @@ use unicode_general_category::{GeneralCategory, get_general_category};
 use unicode_normalization::UnicodeNormalization;
 
 use super::PlatformCmap;
-use crate::query::GlyphFallback;
+use crate::face::ResolvedFace;
+use crate::query::{GlyphFallback, VariationMatch};
 
 pub(crate) fn is_default_ignorable(ch: char) -> bool {
     // Preserve the spacing fillers used as real glyphs by the shaping engine.
@@ -199,10 +200,18 @@ pub(crate) fn unadvertised_variations(
 
 /// Check for any relevant Unicode mapping, including explicit variant glyphs.
 #[cfg(any(test, all(feature = "platform-query", windows)))]
-pub(crate) fn cmap_may_cover(cmap: &[u8], glyph_count: u16, text: &str, rtl: bool) -> bool {
+pub(crate) fn cmap_may_cover(
+    cmap: &[u8],
+    glyph_count: u16,
+    text: &str,
+    rtl: bool,
+    require_exact_variation: bool,
+) -> bool {
     PlatformCmap::parse(cmap, glyph_count).is_some_and(|cmap| {
-        cmap_may_cover_text(&cmap, text, rtl)
-            || (cmap.is_symbol() && text.chars().any(PlatformCmap::may_use_arabic_symbol_page))
+        cmap_may_cover_text(&cmap, text, rtl, require_exact_variation)
+            || (!require_exact_variation
+                && cmap.is_symbol()
+                && text.chars().any(PlatformCmap::may_use_arabic_symbol_page))
     })
 }
 
@@ -212,32 +221,51 @@ pub(crate) fn cmap_may_cover_with_os2(
     glyph_count: u16,
     text: &str,
     rtl: bool,
+    require_exact_variation: bool,
 ) -> bool {
     PlatformCmap::parse_with_os2(cmap, os2, glyph_count)
-        .is_some_and(|cmap| cmap_may_cover_text(&cmap, text, rtl))
+        .is_some_and(|cmap| cmap_may_cover_text(&cmap, text, rtl, require_exact_variation))
 }
 
-fn cmap_may_cover_text(cmap: &PlatformCmap<'_>, text: &str, rtl: bool) -> bool {
+fn cmap_may_cover_text(
+    cmap: &PlatformCmap<'_>,
+    text: &str,
+    rtl: bool,
+    require_exact_variation: bool,
+) -> bool {
     if !has_variation_sequence(text) {
         return has_candidate_mapping(text, rtl, |ch| cmap.maps(ch));
     }
 
-    let maps_variant = cmap.maps_variation(rtl, false);
-    // HarfRust skips normalization in a cluster containing a selector. A base
-    // still needs a mapping, but GSUB can consume a mark that maps to glyph zero.
+    // HarfRust skips normalization in a cluster containing a selector. Evaluate every
+    // variation sequence through cmap format 14 instead of short-circuiting on a nominal
+    // base glyph so ExactVariation passes can reject degraded-base candidates.
     let mut start = 0;
     for (index, cluster) in variation_clusters(text) {
         if !has_complete_nominal_coverage(&text[start..index], rtl, |ch| cmap.maps(ch)) {
             return false;
         }
         let mut chars = cluster.chars().peekable();
-        if !chars
-            .find(|&ch| !is_default_ignorable(ch))
-            .is_some_and(|ch| {
-                cmap.maps_directional(ch, rtl)
-                    || chars.peek().is_some_and(|&selector| {
-                        is_variation_selector(selector) && maps_variant((ch, selector))
-                    })
+        let Some(base) = chars.find(|&ch| !is_default_ignorable(ch)) else {
+            return false;
+        };
+        let covered = if let Some(&selector) = chars.peek().filter(|&&ch| is_variation_selector(ch))
+        {
+            let quality = cmap.variation_coverage(base, selector, rtl);
+            if require_exact_variation {
+                quality.is_exact()
+            } else {
+                quality.is_supported()
+            }
+        } else {
+            cmap.maps_directional(base, rtl)
+        };
+        if !covered {
+            return false;
+        }
+        if require_exact_variation
+            && !variation_sequences(cluster).all(|(pair_base, selector)| {
+                cmap.variation_coverage(pair_base, selector, rtl).is_exact()
             })
         {
             return false;
@@ -245,6 +273,25 @@ fn cmap_may_cover_text(cmap: &PlatformCmap<'_>, text: &str, rtl: bool) -> bool {
         start = index + cluster.len();
     }
     has_complete_nominal_coverage(&text[start..], rtl, |ch| cmap.maps(ch))
+}
+
+/// Evaluates aggregated UVS/IVS match quality for a cluster on a resolved face.
+pub(crate) fn variation_match_for_face(
+    face: &ResolvedFace,
+    request: GlyphFallback<'_>,
+) -> Option<VariationMatch> {
+    if !has_variation_sequence(request.text) {
+        return None;
+    }
+    let parsed = face.parser_face()?;
+    let cmap = parsed
+        .raw_face()
+        .table(ttf_parser::Tag::from_bytes(b"cmap"))?;
+    let os2 = parsed
+        .raw_face()
+        .table(ttf_parser::Tag::from_bytes(b"OS/2"));
+    PlatformCmap::parse_with_os2(cmap, os2, parsed.number_of_glyphs())
+        .and_then(|cmap| cmap.cluster_variation_match(request.text, request.rtl))
 }
 
 /// Check whether a cluster has enough coverage to try shaping with this face.
@@ -259,6 +306,7 @@ pub(crate) fn may_shape(face: Face<'_>, request: GlyphFallback<'_>) -> bool {
         face.number_of_glyphs(),
         request.text,
         request.rtl,
+        request.require_exact_variation,
     ) {
         return false;
     }

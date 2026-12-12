@@ -2,13 +2,15 @@
 
 use std::path::PathBuf;
 
-use crate::face::{FontStretch, FontStyle, FontWeight, VariationAxis};
+use crate::face::{FontStretch, FontStyle, FontWeight, LocalizedFamilyName, VariationAxis};
 use crate::{Checkpoint, Error, Stage};
 
 /// Lightweight metadata for a native face candidate discovered without reading full font bytes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlatformFaceInfo {
     pub family: String,
+    /// Localized OpenType family names (typographic, legacy, and WWS) reported for this face.
+    pub families: Vec<LocalizedFamilyName>,
     pub post_script_name: Option<String>,
     pub path: Option<PathBuf>,
     pub face_index: Option<u32>,
@@ -20,6 +22,14 @@ pub struct PlatformFaceInfo {
 }
 
 impl PlatformFaceInfo {
+    pub fn matches_family(&self, requested: &str) -> bool {
+        unicase::eq(self.family.as_str(), requested)
+            || self
+                .families
+                .iter()
+                .any(|family| unicase::eq(family.name.as_str(), requested))
+    }
+
     pub fn has_variation_axis(&self, tag: [u8; 4]) -> bool {
         self.variation_axes.iter().any(|axis| axis.tag == tag)
     }
@@ -50,6 +60,14 @@ impl PlatformCatalog {
         std::env::consts::OS
     }
 
+    pub fn with_traditional_chinese_region(self, _region: Option<&str>) -> Self {
+        self
+    }
+
+    pub fn traditional_chinese_region(&self) -> Option<&str> {
+        None
+    }
+
     pub fn default_family(&self, control: &dyn Checkpoint) -> Result<Option<String>, Error> {
         control.check(Stage::Query)?;
         Err(Error::PlatformDiscoveryUnavailable {
@@ -63,6 +81,13 @@ impl PlatformCatalog {
         control: &dyn Checkpoint,
     ) -> Result<Vec<PlatformFaceInfo>, Error> {
         control.check(Stage::Query)?;
+        Err(Error::PlatformDiscoveryUnavailable {
+            service: self.service(),
+        })
+    }
+
+    pub fn refresh(&mut self, control: &dyn Checkpoint) -> Result<bool, Error> {
+        control.check(Stage::Admission)?;
         Err(Error::PlatformDiscoveryUnavailable {
             service: self.service(),
         })

@@ -15,7 +15,8 @@ use crate::control::{Checkpoint, Stage};
 use crate::coverage::{PlatformCmap, cluster};
 use crate::error::Error;
 use crate::face::{
-    FontStretch as Stretch, FontStyle as Style, FontWeight as Weight, ResolvedFace, Variation,
+    FamilyNameKind, FontStretch as Stretch, FontStyle as Style, FontWeight as Weight,
+    LocalizedFamilyName, ResolvedFace, Variation,
 };
 use crate::platform::{
     AcceptFallback, AcceptFont, ExplicitFaces, FontCandidate, FontSelection, MAX_FVAR_TABLE_BYTES,
@@ -39,6 +40,7 @@ use ffi::{
 };
 
 const FC_FAMILY: &CStr = c"family";
+const FC_FAMILYLANG: &CStr = c"familylang";
 const FC_LANG: &CStr = c"lang";
 const FC_WEIGHT: &CStr = c"weight";
 const FC_WIDTH: &CStr = c"width";
@@ -65,6 +67,13 @@ unsafe impl Send for Catalog {}
 // and no native pointer escapes the catalog.
 unsafe impl Sync for Catalog {}
 
+#[derive(Clone, Copy)]
+pub(super) enum VariationPass {
+    ExactOnly,
+    NominalOnly,
+    ExactThenNominal,
+}
+
 pub(super) struct Query<'a> {
     pub(super) families: &'a [&'a str],
     pub(super) weight: Weight,
@@ -73,7 +82,9 @@ pub(super) struct Query<'a> {
     pub(super) preferred_axes: &'a [[u8; 4]],
     pub(super) text: Option<&'a str>,
     pub(super) language: Option<&'a str>,
+    pub(super) hant_region: Option<&'a str>,
     pub(super) rtl: bool,
+    pub(super) variation_pass: VariationPass,
 }
 
 enum MatchScope<'a> {
@@ -268,7 +279,9 @@ impl Catalog {
             preferred_axes: &[],
             text: None,
             language: None,
+            hant_region: None,
             rtl: false,
+            variation_pass: VariationPass::NominalOnly,
         };
         control.check(Stage::Query)?;
         let matched = {
@@ -398,13 +411,14 @@ impl Catalog {
                 110 => Style::Oblique,
                 _ => Style::Normal,
             };
-            entries.push((path, physical, weight, stretch, style));
+            let localized_families = face.localized_families();
+            entries.push((path, physical, localized_families, weight, stretch, style));
         }
         let mut seen = std::collections::HashSet::new();
         let mut probed_axes: HashMap<(PathBuf, u32), Vec<crate::face::VariationAxis>> =
             HashMap::new();
         let mut infos = Vec::new();
-        for (path, physical, weight, stretch, style) in entries {
+        for (path, physical, mut families, weight, stretch, style) in entries {
             lock.outside(|| control.check(Stage::Query))?;
             if !seen.insert((path.clone(), physical.index, physical.named_instance)) {
                 continue;
@@ -429,8 +443,16 @@ impl Catalog {
             } else {
                 Vec::new()
             };
+            if families.is_empty() {
+                families.push(LocalizedFamilyName {
+                    name: physical.family.clone(),
+                    language: None,
+                    kind: FamilyNameKind::Legacy,
+                });
+            }
             infos.push(PlatformFaceInfo {
                 family: physical.family,
+                families,
                 post_script_name: physical.post_script_name,
                 path: Some(path),
                 face_index: Some(physical.index),
@@ -457,6 +479,7 @@ impl Catalog {
             font,
             explicit,
             fallback,
+            None,
             &FontLimits::default(),
             &preflight,
             control,
@@ -470,6 +493,7 @@ impl Catalog {
         font: &FontQuery,
         explicit: ExplicitFaces<'_>,
         fallback: Option<GlyphFallback<'_>>,
+        hant_region: Option<&str>,
         limits: &FontLimits,
         preflight_bytes: &std::cell::Cell<usize>,
         control: &dyn Checkpoint,
@@ -498,7 +522,15 @@ impl Catalog {
                     preferred_axes: &font.preferred_axes,
                     text: fallback.map(|request| request.text),
                     language,
+                    hant_region,
                     rtl: fallback.is_some_and(|request| request.rtl),
+                    variation_pass: if fallback
+                        .is_some_and(|request| request.require_exact_variation)
+                    {
+                        VariationPass::ExactOnly
+                    } else {
+                        VariationPass::NominalOnly
+                    },
                 },
                 limits,
                 preflight_bytes,
@@ -712,12 +744,19 @@ impl Catalog {
             _ => (None, Some(self.sort(&pattern, query.text, &mut weak_ptrs)?)),
         };
         let has_variation = query.text.is_some_and(cluster::has_variation_sequence);
-        // Keep the named cascade in family order. In a broad cascade a true
-        // variation glyph takes precedence over nominal coverage or mirroring.
-        let passes: &[_] = match (has_variation, preferred.is_some()) {
-            (true, false) => &[CoveragePass::ExactVariation, CoveragePass::Nominal],
-            (true, true) => &[CoveragePass::NominalOrVariation],
-            (false, _) => &[CoveragePass::Nominal],
+        // Keep the named cascade in family order. In a broad cascade driven by `FontRegistry`,
+        // outer passes select `ExactOnly` then `NominalOnly` without duplicate scans; direct
+        // callers using `ExactThenNominal` run both passes in order.
+        let passes: &[_] = match (has_variation, query.variation_pass, preferred.is_some()) {
+            (true, VariationPass::ExactOnly, _) => &[CoveragePass::ExactVariation],
+            (true, VariationPass::ExactThenNominal, false) => {
+                &[CoveragePass::ExactVariation, CoveragePass::Nominal]
+            }
+            (true, VariationPass::NominalOnly, false) => &[CoveragePass::Nominal],
+            (true, VariationPass::NominalOnly | VariationPass::ExactThenNominal, true) => {
+                &[CoveragePass::NominalOrVariation]
+            }
+            (false, _, _) => &[CoveragePass::Nominal],
         };
         let mut bases = InstanceBases::new();
         let mut probed_axes: HashMap<(PathBuf, u32), Vec<crate::face::VariationAxis>> =
@@ -1019,9 +1058,9 @@ impl Catalog {
             pattern.add_string(FC_FAMILY, family, weak_base)?;
         }
         if let Some(language) = query.language {
-            pattern.add_string(FC_LANG, language, false)?;
-            if let Some(orthography) = chinese_orthography(language) {
-                pattern.add_string(FC_LANG, &orthography, false)?;
+            let host = host_locale_env();
+            for (tag, weak) in fontconfig_lang_tags(language, host.as_deref(), query.hant_region) {
+                pattern.add_string(FC_LANG, &tag, weak)?;
             }
         }
         let stretch = match query.stretch {
@@ -1205,28 +1244,109 @@ fn fontconfig_width_to_stretch(fc_width: c_int) -> Stretch {
     }
 }
 
-// Fontconfig's Chinese orthographies are keyed by territory. Preserve the original
-// BCP 47 tag for config rules and also provide the script's orthography to matching.
-fn chinese_orthography(language: &str) -> Option<String> {
-    let mut parts = language.split('-');
-    if !parts.next()?.eq_ignore_ascii_case("zh") {
-        return None;
-    }
-    let script = parts.next()?;
-    let default = if script.eq_ignore_ascii_case("Hans") {
-        "cn"
-    } else if script.eq_ignore_ascii_case("Hant") {
-        "tw"
-    } else {
-        return None;
-    };
-    let region = parts
+fn host_locale_env() -> Option<String> {
+    ["LC_ALL", "LC_CTYPE", "LANG"]
+        .into_iter()
+        .find_map(|var| std::env::var(var).ok().filter(|val| !val.trim().is_empty()))
+}
+
+/// Converts a BCP 47 or POSIX locale tag into ordered `(tag, weak)` entries for Fontconfig's
+/// `FC_LANG` property.
+///
+/// - Accepts both `'-'` and `'_'` separators and strips `.encoding`/`@modifier` suffixes.
+/// - Always preserves the normalized original tag strongly so explicit Fontconfig rules fire first.
+/// - Maps explicit 3-part Chinese script+region tags (`zh-Hant-HK`, `zh-Hans-CN`, etc.) to the
+///   territory orthography keys (`zh-hk`, `zh-cn`) Fontconfig indexes in its `.orth` tables.
+/// - Keeps regionless `zh-Hant` non-destructive: uses an explicitly configured region or a
+///   Traditional Chinese host locale (`HK`/`MO`/`TW`) weakly, never unconditionally forcing `zh-tw`.
+/// - Adds weak base `ko`/`ja` for regional `ko-KR`/`ja-JP` tags because Fontconfig keys Korean and
+///   Japanese orthographies as `ko` and `ja`.
+fn fontconfig_lang_tags(
+    language: &str,
+    host_locale: Option<&str>,
+    hant_region: Option<&str>,
+) -> Vec<(String, bool)> {
+    let cleaned = language
+        .trim()
+        .split(['.', '@'])
         .next()
-        .filter(|r| r.len() == 2 && r.bytes().all(|b| b.is_ascii_alphabetic()));
-    Some(format!(
-        "zh-{}",
-        region.unwrap_or(default).to_ascii_lowercase()
-    ))
+        .unwrap_or_default()
+        .trim();
+    if cleaned.is_empty() {
+        return Vec::new();
+    }
+    let normalized = cleaned.replace('_', "-");
+    let mut tags: Vec<(String, bool)> = vec![(normalized.clone(), false)];
+    let push_unique = |tags: &mut Vec<(String, bool)>, candidate: String, weak: bool| {
+        if !tags
+            .iter()
+            .any(|(existing, _)| existing.eq_ignore_ascii_case(&candidate))
+        {
+            tags.push((candidate, weak));
+        }
+    };
+
+    let (lang, script, region) = crate::platform::parse_locale_parts(cleaned);
+    let Some(lang) = lang else {
+        return tags;
+    };
+    if lang.eq_ignore_ascii_case("zh") {
+        let Some(script) = script else {
+            return tags;
+        };
+        if script.eq_ignore_ascii_case("Hans") {
+            if let Some(region) = region {
+                let lower = region.to_ascii_lowercase();
+                push_unique(&mut tags, format!("zh-{lower}"), false);
+                if lower != "cn" {
+                    push_unique(&mut tags, "zh-cn".to_owned(), true);
+                }
+            } else {
+                let host_hans = host_locale.and_then(|loc| {
+                    let (hl, _, hr) = crate::platform::parse_locale_parts(loc);
+                    (hl.is_some_and(|l| l.eq_ignore_ascii_case("zh"))
+                        && hr.is_some_and(|r| {
+                            r.eq_ignore_ascii_case("cn") || r.eq_ignore_ascii_case("sg")
+                        }))
+                    .then(|| hr.unwrap().to_ascii_lowercase())
+                });
+                if let Some(region) = host_hans {
+                    push_unique(&mut tags, format!("zh-{region}"), true);
+                }
+                push_unique(&mut tags, "zh-cn".to_owned(), true);
+            }
+        } else if script.eq_ignore_ascii_case("Hant") {
+            if let Some(region) = region {
+                push_unique(
+                    &mut tags,
+                    format!("zh-{}", region.to_ascii_lowercase()),
+                    false,
+                );
+            } else if let Some(configured) = hant_region {
+                push_unique(
+                    &mut tags,
+                    format!("zh-{}", configured.to_ascii_lowercase()),
+                    true,
+                );
+            } else if let Some(host_hant) = host_locale.and_then(|loc| {
+                let (hl, _, hr) = crate::platform::parse_locale_parts(loc);
+                (hl.is_some_and(|l| l.eq_ignore_ascii_case("zh"))
+                    && hr.is_some_and(|r| {
+                        r.eq_ignore_ascii_case("tw")
+                            || r.eq_ignore_ascii_case("hk")
+                            || r.eq_ignore_ascii_case("mo")
+                    }))
+                .then(|| hr.unwrap().to_ascii_lowercase())
+            }) {
+                push_unique(&mut tags, format!("zh-{host_hant}"), true);
+            }
+        }
+    } else if (lang.eq_ignore_ascii_case("ko") || lang.eq_ignore_ascii_case("ja"))
+        && region.is_some()
+    {
+        push_unique(&mut tags, lang.to_ascii_lowercase(), true);
+    }
+    tags
 }
 
 fn eq_family(a: &str, b: &str) -> bool {
@@ -1464,6 +1584,32 @@ impl<'a> PatternRef<'a> {
         (0..)
             .map_while(move |index| self.get_string(FC_FAMILY, index))
             .filter_map(|value| value.to_str().ok())
+    }
+
+    fn localized_families(self) -> Vec<LocalizedFamilyName> {
+        let mut families = Vec::new();
+        for index in 0.. {
+            let Some(name) = self.get_string(FC_FAMILY, index) else {
+                break;
+            };
+            let Ok(name) = name.to_str() else {
+                continue;
+            };
+            if name.is_empty() {
+                continue;
+            }
+            let language = self
+                .get_string(FC_FAMILYLANG, index)
+                .and_then(|lang| lang.to_str().ok())
+                .filter(|lang| !lang.is_empty() && !lang.eq_ignore_ascii_case("xx"))
+                .map(str::to_owned);
+            families.push(LocalizedFamilyName {
+                name: name.to_owned(),
+                language,
+                kind: FamilyNameKind::Legacy,
+            });
+        }
+        families
     }
 
     fn family_rank(self, preferred: &[(&str, bool)]) -> Option<usize> {

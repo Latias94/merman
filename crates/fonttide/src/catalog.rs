@@ -9,6 +9,7 @@ use std::{
 };
 
 use sha2::{Digest, Sha256};
+use unicase::UniCase;
 
 use crate::budget::{FontLimits, ResourceKind, check_limit, checked_cmap_bytes};
 use crate::control::{Checkpoint, Stage};
@@ -111,6 +112,9 @@ pub(crate) struct CatalogInner {
     pub(crate) aliases: HashMap<PathBuf, PathBuf>,
     #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
     pub(crate) scanned: Vec<ScannedFace>,
+    #[cfg(all(feature = "fs", feature = "system-scan", not(target_family = "wasm")))]
+    lazy_scan: bool,
+    family_index: HashMap<UniCase<String>, Vec<usize>>,
     #[cfg(feature = "platform-query")]
     pub(crate) platform: Option<PlatformCatalog>,
     initial_fingerprint: ContentDigest,
@@ -190,6 +194,29 @@ impl Catalog {
     #[cfg(feature = "platform-query")]
     pub fn platform(&self) -> Option<&PlatformCatalog> {
         self.0.platform.as_ref()
+    }
+
+    /// Finds explicit and scanned catalog faces matching any localized OpenType family name
+    /// (typographic, legacy, or WWS) for `family`, case-insensitively in discovery order.
+    pub fn faces_by_family(
+        &self,
+        family: &str,
+    ) -> impl ExactSizeIterator<Item = CatalogFace<'_>> + Clone {
+        let positions = self.family_positions(family);
+        positions.iter().map(|&position| CatalogFace {
+            catalog: self,
+            position,
+        })
+    }
+
+    pub(crate) fn family_positions(&self, family: &str) -> &[usize] {
+        if family.is_empty() {
+            return &[];
+        }
+        self.0
+            .family_index
+            .get(&UniCase::new(family.to_owned()))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// Finds the first explicit or scanned catalog face with the exact OpenType PostScript name.
@@ -431,8 +458,13 @@ impl Catalog {
             } else {
                 #[cfg(feature = "system-scan")]
                 if had_scanned || self.0.scan_fingerprint.is_some() {
-                    let refreshed =
-                        crate::scan::scan_single_file(path, &mut loader, &kept_scanned, control)?;
+                    let refreshed = crate::scan::scan_single_file(
+                        path,
+                        &mut loader,
+                        &kept_scanned,
+                        self.0.lazy_scan,
+                        control,
+                    )?;
                     if let Some(pos) = first_scanned_pos {
                         kept_scanned.splice(pos..pos, refreshed);
                     } else {
@@ -460,8 +492,8 @@ impl Catalog {
         let scan_fingerprint = if self.0.scan_fingerprint.is_some() || !kept_scanned.is_empty() {
             let mut hasher = Sha256::new();
             for face in &kept_scanned {
-                hasher.update(face.key.content_digest);
-                hasher.update(face.key.face_index.to_be_bytes());
+                hasher.update(face.digest.fingerprint_digest());
+                hasher.update(face.face_index.to_be_bytes());
             }
             Some(hasher.finalize().into())
         } else {
@@ -475,6 +507,15 @@ impl Catalog {
         if let Some(scanned_digest) = scan_fingerprint {
             combined.update(scanned_digest);
         }
+        let family_index = build_family_index(
+            &kept_initial,
+            #[cfg(feature = "system-scan")]
+            &kept_scanned,
+            &mut stats.metadata_bytes,
+            self.0.limits.max_metadata_bytes,
+            control,
+            Stage::Admission,
+        )?;
         control.check(Stage::Admission)?;
         Ok(Catalog(Arc::new(CatalogInner {
             limits: self.0.limits.clone(),
@@ -501,6 +542,9 @@ impl Catalog {
             aliases,
             #[cfg(feature = "system-scan")]
             scanned: kept_scanned,
+            #[cfg(feature = "system-scan")]
+            lazy_scan: self.0.lazy_scan,
+            family_index,
             #[cfg(feature = "platform-query")]
             platform: self.0.platform.clone(),
             initial_fingerprint: initial_digest,
@@ -539,12 +583,35 @@ impl<'a> CatalogFace<'a> {
         self.catalog.0.initial[self.position].metadata()
     }
 
-    pub fn face_key(&self) -> FaceKey {
+    /// Returns the verified physical [`FaceKey`] for this catalog entry when its full-file SHA-256
+    /// digest is known.
+    ///
+    /// Returns `None` for faces indexed with [`crate::SystemScanner::with_lazy_hashing`] until
+    /// their first admission verifies the file and computes the full content digest. Once
+    /// populated, the returned [`FaceKey`] never changes.
+    pub fn face_key(&self) -> Option<FaceKey> {
         #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
         if let Some(face) = self.scanned() {
-            return face.key;
+            return face.face_key();
         }
-        self.catalog.0.initial[self.position].face_key()
+        Some(self.catalog.0.initial[self.position].face_key())
+    }
+
+    /// Zero-based collection face index of this catalog entry.
+    pub fn face_index(&self) -> u32 {
+        #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+        if let Some(face) = self.scanned() {
+            return face.face_index;
+        }
+        self.catalog.0.initial[self.position].face_index()
+    }
+
+    /// Returns `true` when this face already carries a verified full-file SHA-256 content digest.
+    ///
+    /// Equivalent to `self.face_key().is_some()`. Returns `false` for faces indexed with
+    /// [`crate::SystemScanner::with_lazy_hashing`] before their first admission.
+    pub fn has_full_digest(&self) -> bool {
+        self.face_key().is_some()
     }
 
     pub fn provenance(&self) -> &'a FaceProvenance {
@@ -692,6 +759,15 @@ impl CatalogBuilder {
         if let Some(scanned) = scan_fingerprint {
             combined.update(scanned);
         }
+        let family_index = build_family_index(
+            &loaded.faces,
+            #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+            &scanned,
+            &mut loaded.stats.metadata_bytes,
+            self.limits.max_metadata_bytes,
+            control,
+            Stage::Admission,
+        )?;
         control.check(Stage::Admission)?;
         let catalog = CatalogInner {
             #[cfg(all(
@@ -760,6 +836,12 @@ impl CatalogBuilder {
             },
             #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
             scanned,
+            #[cfg(all(feature = "fs", feature = "system-scan", not(target_family = "wasm")))]
+            lazy_scan: self
+                .scanner
+                .as_ref()
+                .is_some_and(SystemScanner::lazy_hashing),
+            family_index,
             stats: loaded.stats,
             #[cfg(feature = "platform-query")]
             platform: self.platform,
@@ -1017,6 +1099,62 @@ pub(crate) fn cmap_table<'a>(face: &ttf_parser::Face<'a>) -> &'a [u8] {
     face.raw_face()
         .table(ttf_parser::Tag::from_bytes(b"cmap"))
         .unwrap_or_default()
+}
+
+fn build_family_index(
+    initial: &[ResolvedFace],
+    #[cfg(all(feature = "system-scan", not(target_family = "wasm")))] scanned: &[ScannedFace],
+    metadata_bytes: &mut usize,
+    limit: usize,
+    control: &dyn Checkpoint,
+    stage: Stage,
+) -> Result<HashMap<UniCase<String>, Vec<usize>>, Error> {
+    let mut index: HashMap<UniCase<String>, Vec<usize>> = HashMap::new();
+    let mut used = *metadata_bytes;
+    let mut insert = |position: usize, metadata: &FaceMetadata| -> Result<(), Error> {
+        control.check(stage)?;
+        for family in &metadata.families {
+            if family.name.is_empty() {
+                continue;
+            }
+            let key = UniCase::new(family.name.clone());
+            let is_new = !index.contains_key(&key);
+            let mut added = if is_new {
+                size_of::<UniCase<String>>()
+                    .saturating_add(size_of::<Vec<usize>>())
+                    .saturating_add(family.name.len())
+            } else {
+                0
+            };
+            let push_pos = index
+                .get(&key)
+                .is_none_or(|positions| positions.last().copied() != Some(position));
+            if push_pos {
+                added = added.saturating_add(size_of::<usize>());
+            }
+            if added > 0 {
+                used = used.saturating_add(added);
+                check_limit(ResourceKind::MetadataBytes, used, limit)?;
+            }
+            let positions = index.entry(key).or_default();
+            if push_pos {
+                positions.push(position);
+            }
+        }
+        Ok(())
+    };
+    for (position, face) in initial.iter().enumerate() {
+        insert(position, face.metadata())?;
+    }
+    #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+    {
+        let base = initial.len();
+        for (offset, face) in scanned.iter().enumerate() {
+            insert(base + offset, &face.metadata)?;
+        }
+    }
+    *metadata_bytes = used;
+    Ok(index)
 }
 
 /// Earlier inputs take precedence for equal family, style, and variation-axis descriptors.

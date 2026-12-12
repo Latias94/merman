@@ -141,6 +141,7 @@ impl<'a> ClusterQuery<'a> {
                 .language
                 .or_else(|| self.font.and_then(|font| font.language.as_deref())),
             rtl: self.direction == TextDirection::RightToLeft,
+            require_exact_variation: false,
         }
     }
 }
@@ -163,6 +164,15 @@ pub(crate) struct GlyphFallback<'a> {
     pub(crate) text: &'a str,
     pub(crate) language: Option<&'a str>,
     pub(crate) rtl: bool,
+    pub(crate) require_exact_variation: bool,
+}
+
+#[cfg(feature = "cluster-fallback")]
+impl GlyphFallback<'_> {
+    pub(crate) const fn with_exact_variation(mut self, require_exact_variation: bool) -> Self {
+        self.require_exact_variation = require_exact_variation;
+        self
+    }
 }
 
 #[cfg(all(feature = "cluster-fallback", test))]
@@ -215,12 +225,28 @@ pub enum MatchSource {
     Platform,
 }
 
+/// Variation-selector (`cmap` format 14) match quality for a cluster containing UVS/IVS.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VariationMatch {
+    /// Every variation sequence in the cluster matched `cmap` format 14 and at least one
+    /// mapped to a dedicated non-default glyph.
+    ExactVariant,
+    /// Every variation sequence in the cluster matched a `cmap` format 14 default sequence.
+    DefaultSequence,
+    /// At least one variation sequence in the cluster lacked a `cmap` format 14 declaration
+    /// and degraded to the face's nominal base glyph.
+    DegradedBase,
+}
+
 /// The selected face and family matching evidence.
 #[derive(Debug, Clone)]
 pub struct FontMatch {
     pub face: ResolvedFace,
     pub source: MatchSource,
     pub family_fallback_used: bool,
+    /// Present when a cluster fallback query contained one or more Unicode variation sequences
+    /// (`U+FE00..=U+FE0F` or `U+E0100..=U+E01EF`).
+    pub variation_match: Option<VariationMatch>,
 }
 
 /// CSS Fonts 4 orders width, style, then weight. The caller preserves input order on ties.

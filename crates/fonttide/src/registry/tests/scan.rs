@@ -208,7 +208,7 @@ mod native_file {
             assert_eq!(selected.source, MatchSource::Platform);
             assert_eq!(selected.face.face_index(), 1);
             assert_eq!(selected.face.bytes(), newer);
-            assert_ne!(selected.face.face_key(), recorded.face_key());
+            assert_ne!(Some(selected.face.face_key()), recorded.face_key());
             let stats = registry.stats();
             assert_eq!(
                 registry
@@ -248,7 +248,7 @@ mod native_file {
                 .with_source(FontSource::File(explicit.clone()))
                 .build(&NoopCheckpoint)
                 .unwrap();
-            let registry = FontRegistry::new(catalog);
+            let registry = FontRegistry::new(catalog.clone());
             let first = prepare_platform(
                 &registry,
                 FontCandidate::File {
@@ -635,7 +635,7 @@ fn explicit_face_precedes_equal_system_descriptor() {
     assert_eq!(catalog.stats().system_files, 1);
     assert_eq!(catalog.stats().system_scan_bytes, duplicate.len());
     assert_eq!(catalog.face_count(), 1);
-    let registry = FontRegistry::new(catalog);
+    let registry = FontRegistry::new(catalog.clone());
     let matched = registry
         .resolve(&FontQuery::new(["Tide"]), &NoopCheckpoint)
         .unwrap()
@@ -795,9 +795,212 @@ fn scan_follows_root_alias_but_rejects_a_replaced_canonical_ancestor() {
     assert_eq!(catalog.face_count(), 1);
     fs::rename(&root, &moved).unwrap();
     symlink(&moved, &root).unwrap();
-    let registry = FontRegistry::new(catalog);
+    let registry = FontRegistry::new(catalog.clone());
     let error = registry
         .resolve(&FontQuery::new(["Tide"]), &NoopCheckpoint)
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::SourceChanged);
+}
+
+#[test]
+fn lazy_hashing_scanner_skips_outline_bytes_and_hashes_lazily_on_first_hit() {
+    use crate::test_font::{collection, sfnt, tables};
+
+    let directory = TempDir::new();
+    let mut big_tables = tables("LazyBig", 400, &[('A', 1), ('中', 2)]);
+    // Attach a 1 MiB dummy outline table to simulate a large CJK font.
+    big_tables.push((*b"glyf", vec![0u8; 1024 * 1024]));
+    let big_bytes = sfnt(&big_tables);
+    let big_path = directory.path().join("lazy-big.ttf");
+    fs::write(&big_path, &big_bytes).unwrap();
+
+    let ttc_bytes = collection(&[
+        font("LazyTtcFirst", 400, &[('B', 1)]),
+        font("LazyTtcSecond", 700, &[('C', 1)]),
+    ]);
+    fs::write(directory.path().join("lazy.ttc"), &ttc_bytes).unwrap();
+
+    // Limit scan reads to 64 KiB — far below the 1 MiB file — proving outlines are skipped.
+    let limits = FontLimits {
+        max_system_scan_bytes: 64 * 1024,
+        ..FontLimits::default()
+    };
+    let catalog = Catalog::builder()
+        .with_limits(limits)
+        .with_system_scanner(SystemScanner::from_roots([directory.path()]).with_lazy_hashing(true))
+        .build(&NoopCheckpoint)
+        .unwrap();
+
+    assert_eq!(catalog.stats().scanned_faces, 3);
+    assert!(
+        catalog.stats().system_scan_bytes < 16 * 1024,
+        "lazy scan read {} bytes, expected < 16 KiB",
+        catalog.stats().system_scan_bytes
+    );
+    let lazy_big = catalog.faces_by_family("LazyBig").next().unwrap();
+    assert!(!lazy_big.has_full_digest());
+    assert_eq!(lazy_big.face_key(), None);
+    assert_eq!(lazy_big.face_index(), 0);
+    assert!(lazy_big.covers_scalar('中'));
+
+    let registry = FontRegistry::new(catalog.clone());
+    let matched = registry
+        .resolve(&FontQuery::new(["LazyBig"]), &NoopCheckpoint)
+        .unwrap()
+        .expect("LazyBig resolves");
+    assert_eq!(matched.source, MatchSource::SystemScan);
+    assert!(lazy_big.has_full_digest());
+    assert_eq!(lazy_big.face_key(), Some(matched.face.face_key()));
+    assert_eq!(matched.face.bytes().len(), big_bytes.len());
+
+    let ttc_second = registry
+        .resolve(&FontQuery::new(["LazyTtcSecond"]), &NoopCheckpoint)
+        .unwrap()
+        .expect("LazyTtcSecond resolves");
+    assert_eq!(ttc_second.face.face_index(), 1);
+    assert_eq!(ttc_second.face.bytes(), ttc_bytes);
+}
+
+#[test]
+fn lazy_hashing_scanner_detects_disk_modification_on_first_hit() {
+    let directory = TempDir::new();
+    let path = directory.path().join("mutable.ttf");
+    fs::write(&path, font("MutableLazy", 400, &[('A', 1)])).unwrap();
+
+    let catalog = Catalog::builder()
+        .with_system_scanner(SystemScanner::from_roots([directory.path()]).with_lazy_hashing(true))
+        .build(&NoopCheckpoint)
+        .unwrap();
+    let face = catalog.faces_by_family("MutableLazy").next().unwrap();
+    assert!(!face.has_full_digest());
+
+    // Mutate file content on disk before first admission.
+    fs::write(&path, font("MutableLazy", 400, &[('B', 1)])).unwrap();
+
+    let registry = FontRegistry::new(catalog.clone());
+    let err = registry
+        .resolve(&FontQuery::new(["MutableLazy"]), &NoopCheckpoint)
+        .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::SourceChanged);
+    assert!(!face.has_full_digest());
+}
+
+#[test]
+fn catalog_faces_by_family_indexes_localized_aliases() {
+    use crate::test_font::{names, put_u16, sfnt, tables};
+    use ttf_parser::name_id;
+
+    let mut raw_tables = tables("SimSun", 400, &[('中', 1)]);
+    for (tag, data) in &mut raw_tables {
+        if tag == b"name" {
+            let mut table = names(&[
+                (name_id::TYPOGRAPHIC_FAMILY, "SimSun"),
+                (name_id::FAMILY, "SimSun"),
+                (name_id::FAMILY, "宋体"),
+                (name_id::POST_SCRIPT_NAME, "SimSun"),
+            ]);
+            put_u16(&mut table, 6 + 2 * 12 + 4, 0x0804);
+            *data = table;
+        }
+    }
+    let catalog = Catalog::builder()
+        .with_source(sfnt(&raw_tables))
+        .build(&NoopCheckpoint)
+        .unwrap();
+
+    assert_eq!(catalog.faces_by_family("SimSun").len(), 1);
+    assert_eq!(catalog.faces_by_family("simsun").len(), 1);
+    assert_eq!(catalog.faces_by_family("宋体").len(), 1);
+    assert_eq!(catalog.faces_by_family("Missing").len(), 0);
+
+    let registry = FontRegistry::new(catalog.clone());
+    let matched = registry
+        .resolve(&FontQuery::new(["宋体"]), &NoopCheckpoint)
+        .unwrap()
+        .expect("resolves localized family alias");
+    assert_eq!(matched.face.metadata().family(), Some("SimSun"));
+}
+
+#[test]
+fn lazy_hashing_matches_eager_metadata_for_post_v2_and_detects_os2_tampering() {
+    use crate::test_font::{put_u16, put_u32, sfnt, tables};
+
+    let directory = TempDir::new();
+    let mut raw_tables = tables("PostV2MonoItalic", 400, &[('A', 1), ('B', 2)]);
+    // Build a valid `post` version 2.0 table with italicAngle = -12.0 and isFixedPitch = 1,
+    // plus glyph-name index payload beyond 32 bytes.
+    let mut post_v2 = vec![0u8; 32 + 2 + 3 * 2];
+    put_u32(&mut post_v2, 0, 0x0002_0000); // version 2.0
+    put_u32(&mut post_v2, 4, (-12i32 * 65536) as u32); // italicAngle = -12.0
+    put_u32(&mut post_v2, 12, 1); // isFixedPitch = 1
+    put_u16(&mut post_v2, 32, 3); // numGlyphs = 3
+    put_u16(&mut post_v2, 34, 0); // .notdef
+    put_u16(&mut post_v2, 36, 36); // 'A'
+    put_u16(&mut post_v2, 38, 37); // 'B'
+    if let Some((_, data)) = raw_tables.iter_mut().find(|(tag, _)| tag == b"post") {
+        *data = post_v2;
+    } else {
+        raw_tables.push((*b"post", post_v2));
+    }
+
+    let original = sfnt(&raw_tables);
+    let path = directory.path().join("post-v2.ttf");
+    fs::write(&path, &original).unwrap();
+
+    let eager = Catalog::builder()
+        .with_system_scanner(SystemScanner::from_roots([directory.path()]))
+        .build(&NoopCheckpoint)
+        .unwrap();
+    let lazy = Catalog::builder()
+        .with_system_scanner(SystemScanner::from_roots([directory.path()]).with_lazy_hashing(true))
+        .build(&NoopCheckpoint)
+        .unwrap();
+
+    let eager_face = eager.faces_by_family("PostV2MonoItalic").next().unwrap();
+    let lazy_face = lazy.faces_by_family("PostV2MonoItalic").next().unwrap();
+    assert_eq!(eager_face.metadata(), lazy_face.metadata());
+    assert!(lazy_face.metadata().monospaced);
+    assert_eq!(lazy_face.metadata().style, crate::FontStyle::Italic);
+    assert!(eager_face.face_key().is_some());
+    assert_eq!(lazy_face.face_key(), None);
+
+    // Mutate only OS/2 usWeightClass (same length, same head/name/cmap) and verify first hit
+    // rejects the tampered file as SourceChanged.
+    let mut mutated_tables = raw_tables;
+    for (tag, data) in &mut mutated_tables {
+        if tag == b"OS/2" {
+            put_u16(data, 4, 700);
+        }
+    }
+    let mutated = sfnt(&mutated_tables);
+    assert_eq!(mutated.len(), original.len());
+    fs::write(&path, &mutated).unwrap();
+
+    let registry = FontRegistry::new(lazy);
+    let err = registry
+        .resolve(&FontQuery::new(["PostV2MonoItalic"]), &NoopCheckpoint)
+        .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::SourceChanged);
+}
+
+#[test]
+fn lazy_hashing_enforces_cmap_budget_before_retaining_all_ttc_members() {
+    use crate::test_font::collection;
+
+    let directory = TempDir::new();
+    let members: Vec<Vec<u8>> = (0..8)
+        .map(|i| font(&format!("BudgetTtc{i}"), 400, &[('A', 1), ('B', 2)]))
+        .collect();
+    fs::write(directory.path().join("budget.ttc"), collection(&members)).unwrap();
+
+    let limits = FontLimits {
+        max_system_cmap_bytes: 128,
+        ..FontLimits::default()
+    };
+    let err = Catalog::builder()
+        .with_limits(limits)
+        .with_system_scanner(SystemScanner::from_roots([directory.path()]).with_lazy_hashing(true))
+        .build(&NoopCheckpoint)
+        .unwrap_err();
+    assert_eq!(err.kind(), ErrorKind::LimitExceeded);
 }

@@ -1,6 +1,13 @@
 //! Per-family Core Text matching; generic family resolution belongs to the caller.
 
-use std::{collections::HashMap, ptr};
+use std::{
+    collections::{HashMap, HashSet},
+    fs,
+    io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    ptr,
+    sync::{Arc, Mutex},
+};
 
 use objc2_core_foundation::{
     CFArray, CFBoolean, CFComparisonResult, CFDictionary, CFNumber, CFRetained, CFString,
@@ -11,22 +18,30 @@ use objc2_core_text::kCTFontCollectionDisallowAutoActivationOption;
 use objc2_core_text::{
     CTFont, CTFontCollection, CTFontDescriptor, CTFontSymbolicTraits, CTFontUIFontType,
     kCTFontDownloadableAttribute, kCTFontDownloadedAttribute, kCTFontFamilyNameAttribute,
-    kCTFontNameAttribute, kCTFontSymbolicTrait, kCTFontTraitsAttribute, kCTFontWeightTrait,
-    kCTFontWidthTrait,
+    kCTFontNameAttribute, kCTFontSymbolicTrait, kCTFontTraitsAttribute, kCTFontURLAttribute,
+    kCTFontWeightTrait, kCTFontWidthTrait,
 };
+use unicase::UniCase;
 
+use crate::budget::{FontByteBudget, FontLimits, ResourceKind};
 use crate::control::{Checkpoint, Stage};
 use crate::error::Error;
-use crate::face::{FontStretch as Stretch, FontStyle as Style, FontWeight as Weight};
-use crate::names::has_post_script_name;
+use crate::face::{
+    FamilyNameKind, FontStretch as Stretch, FontStyle as Style, FontWeight as Weight,
+    LocalizedFamilyName,
+};
+use crate::names::{Records, has_post_script_name};
 use crate::platform::{PlatformFaceInfo, css_width, ranked_axis_faces, ranked_faces};
 use crate::query::{missing_preferred_axes, style_rank};
 
 use super::variations::MatchingAxes;
 use super::{
-    LOCAL_FONT_OPTIONS, NAME, NativeFace, checkpoint, font_path, is_last_resort, read_table,
-    table_bytes,
+    LOCAL_FONT_OPTIONS, NAME, NativeFace, checkpoint, font_path, is_admittable_font,
+    is_last_resort, read_table, table_bytes,
 };
+
+pub(in crate::platform) type LocalizedAliasIndex =
+    Mutex<Option<HashMap<UniCase<String>, Vec<String>>>>;
 
 type CssStyle = (Weight, Stretch, Style);
 type NativeStyle = (Option<Weight>, Stretch, Style);
@@ -44,22 +59,33 @@ pub(super) fn match_family<T>(
     family: &str,
     style: CssStyle,
     preferred_axes: &[[u8; 4]],
+    aliases: Option<&LocalizedAliasIndex>,
     control: Option<&dyn Checkpoint>,
     stage: Stage,
     mut accept: impl FnMut(NativeFace) -> Result<Option<T>, Error>,
 ) -> Result<Option<T>, Error> {
     checkpoint(control, stage)?;
-    let descriptors = family_descriptors(family);
+    let (descriptors, via_alias) = resolve_family_descriptors(family, aliases, control, stage)?;
     checkpoint(control, stage)?;
-    let Some(descriptors) = descriptors else {
+    if descriptors.is_empty() {
         return Ok(None);
-    };
+    }
     let mut candidates = Vec::new();
-    for descriptor in descriptors.iter() {
+    for descriptor in descriptors {
         checkpoint(control, stage)?;
         let Some(font) = font_from_descriptor(&descriptor, control, stage)? else {
             continue;
         };
+        if via_alias {
+            let matches_alias = read_table(&font, NAME, control, stage)?
+                .as_deref()
+                .map(table_bytes)
+                .and_then(Records::parse)
+                .is_some_and(|records| records.has_family_name(family));
+            if !matches_alias {
+                continue;
+            }
+        }
         let native = descriptor_attributes(&descriptor).unwrap_or_else(|| native_attributes(&font));
         let table = table_attributes(&font, native.1, native.2, control, stage)?;
         candidates.push((
@@ -141,36 +167,158 @@ pub(super) fn match_post_script_name(
     Ok(None)
 }
 
-/// Enumerates lightweight metadata for every local face in `family` without snapshotting tables.
+/// Returns a lightweight digest over Core Text's currently registered local font descriptors
+/// without auto-activating or opening font files. Used to detect OS font install/uninstall events.
+pub(super) fn inventory_stamp(control: &dyn Checkpoint) -> Result<u64, Error> {
+    let stage = Stage::Admission;
+    control.check(stage)?;
+    let descriptors = available_descriptors();
+    control.check(stage)?;
+    let mut hash: u64 = 0xcbf29ce484222325;
+    let mix = |hash: &mut u64, bytes: &[u8]| {
+        for &byte in bytes {
+            *hash ^= u64::from(byte);
+            *hash = hash.wrapping_mul(0x100000001b3);
+        }
+        *hash ^= 0xff;
+        *hash = hash.wrapping_mul(0x100000001b3);
+    };
+    let Some(descriptors) = descriptors else {
+        return Ok(hash);
+    };
+    mix(&mut hash, &(descriptors.len() as u64).to_le_bytes());
+    let mut entries: Vec<(String, String)> = Vec::with_capacity(descriptors.len());
+    for (index, descriptor) in descriptors.iter().enumerate() {
+        if index.is_multiple_of(128) {
+            control.check(stage)?;
+        }
+        if !descriptor_is_available(&descriptor) {
+            continue;
+        }
+        // SAFETY: The descriptor and Core Text attribute keys are immutable live CF objects.
+        let name = unsafe { descriptor.attribute(kCTFontNameAttribute) }
+            .and_then(|value| value.downcast::<CFString>().ok())
+            .map(|value| value.to_string())
+            .unwrap_or_default();
+        // SAFETY: The descriptor and Core Text attribute key are live.
+        let url = unsafe { descriptor.attribute(kCTFontURLAttribute) }
+            .and_then(|value| value.downcast::<objc2_core_foundation::CFURL>().ok())
+            .and_then(|url| {
+                url.file_system_path(objc2_core_foundation::CFURLPathStyle::CFURLPOSIXPathStyle)
+            })
+            .map(|value| value.to_string())
+            .unwrap_or_default();
+        entries.push((name, url));
+    }
+    entries.sort_unstable();
+    for (name, url) in entries {
+        mix(&mut hash, name.as_bytes());
+        mix(&mut hash, url.as_bytes());
+    }
+    control.check(stage)?;
+    Ok(hash)
+}
+
+fn available_descriptors() -> Option<CFRetained<CFArray<CTFontDescriptor>>> {
+    #[cfg(target_os = "macos")]
+    let descriptors = {
+        // SAFETY: Immutable Core Text CFString constant on macOS.
+        let local_only_key = unsafe { kCTFontCollectionDisallowAutoActivationOption };
+        let enabled = CFNumber::new_i32(1);
+        let options = CFDictionary::from_slices(&[local_only_key], &[&*enabled]);
+        // SAFETY: Options dictionary holds live retained CF objects.
+        unsafe {
+            let collection = CTFontCollection::from_available_fonts(Some(options.as_opaque()));
+            collection.matching_font_descriptors()
+        }
+    }?;
+    #[cfg(not(target_os = "macos"))]
+    let descriptors = {
+        // SAFETY: Available-fonts collection has no caller-owned borrows.
+        unsafe {
+            let collection = CTFontCollection::from_available_fonts(None);
+            collection.matching_font_descriptors()
+        }
+    }?;
+    // SAFETY: Core Text returns an immutable CFArray of retained CTFontDescriptor objects.
+    Some(unsafe { CFRetained::cast_unchecked(descriptors) })
+}
+
+/// Enumerates lightweight metadata for every admittable local face in `family` without
+/// snapshotting full font tables.
 pub(super) fn family_face_infos(
     family: &str,
+    aliases: Option<&LocalizedAliasIndex>,
+    limits: &FontLimits,
+    preflight_bytes: &mut usize,
     control: &dyn Checkpoint,
 ) -> Result<Vec<PlatformFaceInfo>, Error> {
     let stage = Stage::Query;
     control.check(stage)?;
-    let Some(descriptors) = family_descriptors(family) else {
+    let (descriptors, via_alias) =
+        resolve_family_descriptors(family, aliases, Some(control), stage)?;
+    if descriptors.is_empty() {
         return Ok(Vec::new());
-    };
+    }
     control.check(stage)?;
+    let mut ttc_cache: HashMap<PathBuf, CachedFileIndex> = HashMap::new();
     let mut infos = Vec::new();
-    for descriptor in descriptors.iter() {
+    let mut metadata_used = 0usize;
+    for descriptor in descriptors {
         control.check(stage)?;
         let Some(font) = font_from_descriptor(&descriptor, Some(control), stage)? else {
             continue;
         };
+        if !is_admittable_font(&font, Some(control), stage)? {
+            continue;
+        }
         // SAFETY: The font is live and both accessors return owned CFString values.
-        let (resolved_family, post_script_name) = unsafe {
+        let (native_family, native_ps_name) = unsafe {
             (
                 font.family_name().to_string(),
                 font.post_script_name().to_string(),
             )
         };
-        if resolved_family.is_empty()
-            || is_last_resort(&resolved_family)
-            || is_last_resort(&post_script_name)
+        if native_family.is_empty()
+            || native_ps_name.is_empty()
+            || is_last_resort(&native_family)
+            || is_last_resort(&native_ps_name)
         {
             continue;
         }
+        let name_data = read_table(&font, NAME, Some(control), stage)?;
+        let Some(name_bytes) = name_data.as_deref().map(table_bytes) else {
+            continue;
+        };
+        let Some(records) = Records::parse(name_bytes) else {
+            continue;
+        };
+        if via_alias && !records.has_family_name(family) {
+            continue;
+        }
+        // Mirror `NativeFace::from_font`: report the physical `name` ID 6 PostScript name
+        // instead of a Core Text variable-instance synthesized name.
+        let Some(post_script_name) =
+            records.find_name(ttf_parser::name_id::POST_SCRIPT_NAME, false, |name| {
+                !is_last_resort(name)
+            })
+        else {
+            continue;
+        };
+        let resolved_family = if records.has_family_name(&native_family) {
+            native_family
+        } else {
+            records
+                .find_name(ttf_parser::name_id::TYPOGRAPHIC_FAMILY, false, |name| {
+                    !is_last_resort(name)
+                })
+                .or_else(|| {
+                    records.find_name(ttf_parser::name_id::FAMILY, false, |name| {
+                        !is_last_resort(name)
+                    })
+                })
+                .unwrap_or(native_family)
+        };
         let native = descriptor_attributes(&descriptor).unwrap_or_else(|| native_attributes(&font));
         let (table_weight, stretch, style) =
             table_attributes(&font, native.1, native.2, Some(control), stage)?.unwrap_or((
@@ -191,11 +339,36 @@ pub(super) fn family_face_infos(
             .map(|value| Weight(value.round().clamp(1.0, 1000.0) as u16))
             .or(native.0.filter(|_| !variation_axes.is_empty()))
             .unwrap_or(table_weight);
+        let (mut families, next_used) = records.localized_families_bounded(
+            metadata_used,
+            limits.max_metadata_bytes,
+            Some(control),
+            stage,
+        )?;
+        metadata_used = next_used;
+        if families.is_empty() {
+            families.push(LocalizedFamilyName {
+                name: resolved_family.clone(),
+                language: None,
+                kind: FamilyNameKind::Legacy,
+            });
+        }
+        let path = font_path(&font);
+        let face_index = resolve_macos_face_index(
+            path.as_deref(),
+            Some(name_bytes),
+            &post_script_name,
+            limits,
+            preflight_bytes,
+            control,
+            &mut ttc_cache,
+        )?;
         infos.push(PlatformFaceInfo {
             family: resolved_family,
-            post_script_name: (!post_script_name.is_empty()).then_some(post_script_name),
-            path: font_path(&font),
-            face_index: None,
+            families,
+            post_script_name: Some(post_script_name),
+            path,
+            face_index,
             weight,
             stretch,
             style,
@@ -203,6 +376,315 @@ pub(super) fn family_face_infos(
         });
     }
     Ok(infos)
+}
+
+enum CachedFileIndex {
+    SingleFace,
+    Collection(Vec<(u32, Arc<[u8]>)>),
+    Unreadable,
+}
+
+fn resolve_macos_face_index(
+    path: Option<&Path>,
+    live_name_table: Option<&[u8]>,
+    post_script_name: &str,
+    limits: &FontLimits,
+    preflight_bytes: &mut usize,
+    control: &dyn Checkpoint,
+    cache: &mut HashMap<PathBuf, CachedFileIndex>,
+) -> Result<Option<u32>, Error> {
+    let Some(path) = path else {
+        return Ok(None);
+    };
+    if !cache.contains_key(path) {
+        let probed = probe_file_index(path, limits, preflight_bytes, control)?;
+        cache.insert(path.to_path_buf(), probed);
+    }
+    let entry = cache.get(path).expect("inserted above");
+    match entry {
+        CachedFileIndex::SingleFace => Ok(Some(0)),
+        CachedFileIndex::Unreadable => Ok(None),
+        CachedFileIndex::Collection(members) => {
+            if let Some(live) = live_name_table {
+                let mut matches = members.iter().filter(|(_, bytes)| {
+                    bytes.as_ref() == live
+                        && (post_script_name.is_empty()
+                            || has_post_script_name(bytes, post_script_name))
+                });
+                if let Some((index, _)) = matches.next() {
+                    if matches.next().is_none() {
+                        return Ok(Some(*index));
+                    }
+                    return Ok(None);
+                }
+            }
+            if !post_script_name.is_empty() {
+                let mut matches = members
+                    .iter()
+                    .filter(|(_, bytes)| has_post_script_name(bytes, post_script_name));
+                if let Some((index, _)) = matches.next() {
+                    if matches.next().is_none() {
+                        return Ok(Some(*index));
+                    }
+                    return Ok(None);
+                }
+            }
+            Ok(None)
+        }
+    }
+}
+
+fn probe_file_index(
+    path: &Path,
+    limits: &FontLimits,
+    preflight_bytes: &mut usize,
+    control: &dyn Checkpoint,
+) -> Result<CachedFileIndex, Error> {
+    const MAX_TTC_FACES: u32 = 512;
+    const MAX_NAME_TABLE_BYTES: usize = 1024 * 1024;
+    const CHUNK: usize = 64 * 1024;
+
+    control.check(Stage::Query)?;
+    let Ok(mut file) = fs::File::open(path) else {
+        return Ok(CachedFileIndex::Unreadable);
+    };
+    let Ok(file_len) = file.metadata().map(|meta| meta.len()) else {
+        return Ok(CachedFileIndex::Unreadable);
+    };
+    if file_len < 12 {
+        return Ok(CachedFileIndex::Unreadable);
+    }
+    let reserve_and_read = |file: &mut fs::File,
+                            offset: u64,
+                            buf: &mut [u8],
+                            preflight_bytes: &mut usize|
+     -> Result<bool, Error> {
+        control.check(Stage::Query)?;
+        FontByteBudget::new(
+            ResourceKind::SystemDiscoveryBytes,
+            *preflight_bytes,
+            limits.max_system_scan_bytes,
+        )
+        .check(buf.len() as u64)?;
+        *preflight_bytes = preflight_bytes.saturating_add(buf.len());
+        if file.seek(SeekFrom::Start(offset)).is_err() {
+            return Ok(false);
+        }
+        for chunk in buf.chunks_mut(CHUNK) {
+            control.check(Stage::Query)?;
+            if file.read_exact(chunk).is_err() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    };
+
+    let mut header = [0u8; 12];
+    if !reserve_and_read(&mut file, 0, &mut header, preflight_bytes)? {
+        return Ok(CachedFileIndex::Unreadable);
+    }
+    if matches!(&header[..4], b"\0\x01\0\0" | b"OTTO" | b"true") {
+        return Ok(CachedFileIndex::SingleFace);
+    }
+    if &header[..4] != b"ttcf" {
+        return Ok(CachedFileIndex::Unreadable);
+    }
+    let count = u32::from_be_bytes(header[8..12].try_into().expect("u32"));
+    if count == 0 || count > MAX_TTC_FACES {
+        return Ok(CachedFileIndex::Unreadable);
+    }
+    let offsets_len = (count as usize).saturating_mul(4);
+    if 12 + offsets_len as u64 > file_len {
+        return Ok(CachedFileIndex::Unreadable);
+    }
+    let mut offset_bytes = vec![0u8; offsets_len];
+    if !reserve_and_read(&mut file, 12, &mut offset_bytes, preflight_bytes)? {
+        return Ok(CachedFileIndex::Unreadable);
+    }
+    let mut members = Vec::with_capacity(count as usize);
+    let mut shared_names: HashMap<(u64, usize), Arc<[u8]>> = HashMap::new();
+    for (idx, chunk) in offset_bytes.as_chunks::<4>().0.iter().enumerate() {
+        control.check(Stage::Query)?;
+        let face_offset = u64::from(u32::from_be_bytes(*chunk));
+        if face_offset.saturating_add(12) > file_len {
+            continue;
+        }
+        let mut sfnt_header = [0u8; 12];
+        if !reserve_and_read(&mut file, face_offset, &mut sfnt_header, preflight_bytes)? {
+            continue;
+        }
+        if !matches!(&sfnt_header[..4], b"\0\x01\0\0" | b"OTTO" | b"true") {
+            continue;
+        }
+        let num_tables = usize::from(u16::from_be_bytes([sfnt_header[4], sfnt_header[5]]));
+        let dir_bytes = num_tables.saturating_mul(16);
+        if face_offset
+            .saturating_add(12)
+            .saturating_add(dir_bytes as u64)
+            > file_len
+        {
+            continue;
+        }
+        let mut dir = vec![0u8; dir_bytes];
+        if !reserve_and_read(&mut file, face_offset + 12, &mut dir, preflight_bytes)? {
+            continue;
+        }
+        let Some(record) = dir
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .find(|rec| &rec[..4] == b"name")
+        else {
+            continue;
+        };
+        let table_offset = u64::from(u32::from_be_bytes(record[8..12].try_into().expect("u32")));
+        let table_len = u32::from_be_bytes(record[12..16].try_into().expect("u32")) as usize;
+        if table_len == 0
+            || table_len > MAX_NAME_TABLE_BYTES
+            || table_offset.saturating_add(table_len as u64) > file_len
+        {
+            continue;
+        }
+        let name_table = if let Some(cached) = shared_names.get(&(table_offset, table_len)) {
+            Arc::clone(cached)
+        } else {
+            let mut buf = vec![0u8; table_len];
+            if !reserve_and_read(&mut file, table_offset, &mut buf, preflight_bytes)? {
+                continue;
+            }
+            let shared: Arc<[u8]> = Arc::from(buf);
+            shared_names.insert((table_offset, table_len), Arc::clone(&shared));
+            shared
+        };
+        members.push((idx as u32, name_table));
+    }
+    Ok(CachedFileIndex::Collection(members))
+}
+
+fn resolve_family_descriptors(
+    family: &str,
+    aliases: Option<&LocalizedAliasIndex>,
+    control: Option<&dyn Checkpoint>,
+    stage: Stage,
+) -> Result<(Vec<CFRetained<CTFontDescriptor>>, bool), Error> {
+    if family.is_empty() {
+        return Ok((Vec::new(), false));
+    }
+    if let Some(descriptors) = family_descriptors(family)
+        && !descriptors.is_empty()
+    {
+        return Ok((descriptors.iter().collect(), false));
+    }
+    let Some(aliases) = aliases else {
+        return Ok((Vec::new(), false));
+    };
+    let canonicals = lookup_localized_aliases(aliases, family, control, stage)?;
+    let mut resolved = Vec::new();
+    for canonical in canonicals {
+        checkpoint(control, stage)?;
+        if let Some(descriptors) = family_descriptors(&canonical) {
+            resolved.extend(descriptors.iter());
+        }
+    }
+    Ok((resolved, true))
+}
+
+fn lookup_localized_aliases(
+    cache: &LocalizedAliasIndex,
+    family: &str,
+    control: Option<&dyn Checkpoint>,
+    stage: Stage,
+) -> Result<Vec<String>, Error> {
+    let key = UniCase::new(family.to_owned());
+    if let Ok(guard) = cache.lock()
+        && let Some(map) = guard.as_ref()
+    {
+        return Ok(map.get(&key).cloned().unwrap_or_default());
+    }
+    let built = build_localized_alias_map(control, stage)?;
+    let matched = built.get(&key).cloned().unwrap_or_default();
+    if let Ok(mut guard) = cache.lock() {
+        guard.get_or_insert(built);
+    }
+    Ok(matched)
+}
+
+fn build_localized_alias_map(
+    control: Option<&dyn Checkpoint>,
+    stage: Stage,
+) -> Result<HashMap<UniCase<String>, Vec<String>>, Error> {
+    let mut map: HashMap<UniCase<String>, Vec<String>> = HashMap::new();
+    let Some(descriptors) = available_descriptors() else {
+        return Ok(map);
+    };
+    let limit = FontLimits::default().max_metadata_bytes;
+    let mut metadata_used = 0usize;
+    let mut seen_members: HashSet<(String, String)> = HashSet::new();
+    for (index, descriptor) in descriptors.iter().enumerate() {
+        if index.is_multiple_of(16) {
+            checkpoint(control, stage)?;
+        }
+        if !descriptor_is_available(&descriptor) {
+            continue;
+        }
+        // SAFETY: The descriptor and Core Text attribute keys are live immutable CF objects.
+        let Some(canonical) = (unsafe { descriptor.attribute(kCTFontFamilyNameAttribute) })
+            .and_then(|value| value.downcast::<CFString>().ok())
+            .map(|value| value.to_string())
+        else {
+            continue;
+        };
+        if canonical.is_empty() || canonical.starts_with('.') || is_last_resort(&canonical) {
+            continue;
+        }
+        // Inspect every distinct local member (not only the first face per family) so aliases
+        // carried only by Bold/Condensed/secondary members are still discovered.
+        let ps_hint = unsafe { descriptor.attribute(kCTFontNameAttribute) }
+            .and_then(|value| value.downcast::<CFString>().ok())
+            .map(|value| value.to_string())
+            .unwrap_or_default();
+        if !seen_members.insert((canonical.clone(), ps_hint)) {
+            continue;
+        }
+        let Some(font) = font_from_descriptor(&descriptor, control, stage)? else {
+            continue;
+        };
+        if !is_admittable_font(&font, control, stage)? {
+            continue;
+        }
+        let Some(name_data) = read_table(&font, NAME, control, stage)? else {
+            continue;
+        };
+        let Some(records) = Records::parse(table_bytes(&name_data)) else {
+            continue;
+        };
+        let (localized_names, _) = records.localized_families_bounded(0, limit, control, stage)?;
+        for localized in localized_names {
+            if localized.name.is_empty() || is_last_resort(&localized.name) {
+                continue;
+            }
+            let key = UniCase::new(localized.name);
+            let is_new_key = !map.contains_key(&key);
+            let already_has_canonical = map
+                .get(&key)
+                .is_some_and(|canonicals| canonicals.iter().any(|existing| existing == &canonical));
+            if already_has_canonical {
+                continue;
+            }
+            let added = if is_new_key {
+                size_of::<UniCase<String>>()
+                    .saturating_add(size_of::<Vec<String>>())
+                    .saturating_add(key.as_ref().len())
+                    .saturating_add(canonical.len())
+            } else {
+                size_of::<String>().saturating_add(canonical.len())
+            };
+            metadata_used = metadata_used.saturating_add(added);
+            crate::budget::check_limit(ResourceKind::MetadataBytes, metadata_used, limit)?;
+            map.entry(key).or_default().push(canonical.clone());
+        }
+    }
+    Ok(map)
 }
 
 fn rank_family<T, R>(

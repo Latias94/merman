@@ -137,6 +137,7 @@ pub(super) fn install_resolver(
                         face: registry.admit(candidate, check)?,
                         source,
                         family_fallback_used: family_fallback,
+                        variation_match: None,
                     };
                     install(
                         &select_context,
@@ -191,6 +192,7 @@ pub(super) fn install_resolver(
                                 MatchSource::SystemScan
                             },
                             family_fallback_used: false,
+                            variation_match: None,
                         }
                     };
                     return install(

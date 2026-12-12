@@ -19,6 +19,11 @@ use super::{CandidateRequest, Pending, RegistryStats, State};
     )
 ))]
 use crate::platform::FontCandidate;
+#[cfg(all(
+    any(feature = "system-scan", feature = "platform-query"),
+    not(target_family = "wasm")
+))]
+use crate::source::FileStamp;
 use crate::{
     budget::{FontByteBudget, FontLimits, ResourceKind, check_limit, checked_cmap_bytes},
     catalog::{Catalog, cmap_table, face_count},
@@ -55,7 +60,7 @@ use crate::{
 };
 #[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
 use crate::{
-    scan::ScannedFace,
+    scan::{ScannedDigest, ScannedFace, compute_probe_digest_from_bytes},
     source::{open_font_file, verify_font_file},
 };
 
@@ -97,6 +102,8 @@ struct NativeEntry {
 enum FileSnapshot {
     Whole {
         data: FontData,
+        #[cfg(feature = "platform-query")]
+        stamp: Option<FileStamp>,
         last_used: u64,
     },
     #[cfg(all(
@@ -104,12 +111,46 @@ enum FileSnapshot {
         not(target_family = "wasm"),
         target_vendor = "apple"
     ))]
-    Repackaged,
+    Repackaged { stamp: Option<FileStamp> },
 }
 
 impl FileSnapshot {
-    fn whole(data: FontData) -> Self {
+    #[cfg(feature = "platform-query")]
+    fn whole(data: FontData, stamp: Option<FileStamp>) -> Self {
+        Self::Whole {
+            data,
+            stamp,
+            last_used: 0,
+        }
+    }
+
+    #[cfg(not(feature = "platform-query"))]
+    fn whole(data: FontData, _stamp: Option<FileStamp>) -> Self {
         Self::Whole { data, last_used: 0 }
+    }
+
+    #[cfg(all(
+        feature = "platform-query",
+        not(target_family = "wasm"),
+        target_vendor = "apple"
+    ))]
+    fn repackaged(path: &Path) -> Self {
+        Self::Repackaged {
+            stamp: FileStamp::of(path),
+        }
+    }
+
+    #[cfg(feature = "platform-query")]
+    fn stamp(&self) -> Option<FileStamp> {
+        match self {
+            Self::Whole { stamp, .. } => *stamp,
+            #[cfg(all(
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                target_vendor = "apple"
+            ))]
+            Self::Repackaged { stamp } => *stamp,
+        }
     }
 
     fn as_whole(&self) -> Option<&FontData> {
@@ -120,7 +161,7 @@ impl FileSnapshot {
                 not(target_family = "wasm"),
                 target_vendor = "apple"
             ))]
-            Self::Repackaged => None,
+            Self::Repackaged { .. } => None,
         }
     }
 
@@ -132,7 +173,7 @@ impl FileSnapshot {
                 not(target_family = "wasm"),
                 target_vendor = "apple"
             ))]
-            Self::Repackaged => None,
+            Self::Repackaged { .. } => None,
         }
     }
 
@@ -144,7 +185,7 @@ impl FileSnapshot {
                 not(target_family = "wasm"),
                 target_vendor = "apple"
             ))]
-            Self::Repackaged => {}
+            Self::Repackaged { .. } => {}
         }
     }
 }
@@ -483,7 +524,7 @@ impl Sources {
                             .any(|(source, _)| source.as_deref() == Some(path.as_path()))
                             || self.path_faces.keys().any(|(p, _)| p == path);
                         if !still_used
-                            && matches!(self.files.get(path), Some(FileSnapshot::Repackaged))
+                            && matches!(self.files.get(path), Some(FileSnapshot::Repackaged { .. }))
                         {
                             self.files.remove(path);
                             stats.snapshot_files = stats.snapshot_files.saturating_sub(1);
@@ -553,6 +594,66 @@ impl Sources {
         }
 
         evicted
+    }
+
+    #[cfg(all(
+        feature = "platform-query",
+        not(target_family = "wasm"),
+        target_vendor = "apple"
+    ))]
+    pub(super) fn clear_registered(&mut self) {
+        self.registered.clear();
+    }
+
+    #[cfg(feature = "platform-query")]
+    pub(super) fn prune_changed_files(
+        &mut self,
+        stats: &mut RegistryStats,
+        catalog: &Catalog,
+    ) -> bool {
+        let mut changed = false;
+
+        // Re-check cached symlink aliases so retargeting `alias -> A` to `alias -> B` invalidates
+        // the alias mapping even when file `A` itself remains unchanged on disk.
+        let stale_aliases: Vec<PathBuf> = self
+            .aliases
+            .iter()
+            .filter_map(|(alias, target)| {
+                let resolved = std::fs::canonicalize(alias).ok();
+                (resolved.as_deref() != Some(target.as_path())).then(|| alias.clone())
+            })
+            .collect();
+        for alias in stale_aliases {
+            self.aliases.remove(&alias);
+            changed = true;
+        }
+
+        let mut stale = HashSet::new();
+        for (path, snapshot) in &self.files {
+            let current = FileStamp::of(path);
+            // Treat missing current metadata, unknown prior stamp, or changed stamp as stale.
+            if current.is_none() || snapshot.stamp().is_none() || snapshot.stamp() != current {
+                stale.insert(path.clone());
+            }
+        }
+        #[cfg(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            target_vendor = "apple"
+        ))]
+        for (source_path, origin) in self.native_faces.keys() {
+            if let Some(path) = source_path.as_deref().or(origin.path.as_deref())
+                && !self.files.contains_key(path)
+                && FileStamp::of(path).is_none()
+            {
+                stale.insert(path.to_path_buf());
+            }
+        }
+        if stale.is_empty() {
+            return changed;
+        }
+        self.expand_aliases(&mut stale);
+        changed | self.invalidate_paths(&stale, stats, catalog)
     }
 
     pub(super) fn expand_aliases(&self, paths: &mut HashSet<PathBuf>) {
@@ -860,7 +961,7 @@ fn view_snapshot<'a>(
             not(target_family = "wasm"),
             target_vendor = "apple"
         ))]
-        FileSnapshot::Repackaged => None,
+        FileSnapshot::Repackaged { .. } => None,
     })
 }
 
@@ -989,13 +1090,18 @@ impl State {
             return Ok(None);
         }
         if let Some(query) = request.cluster {
-            let key = record.key;
-            if query
-                .base
-                .is_some_and(|base| base.instance_key().is_default_for(key))
-                || query.excluded.iter().any(|tried| tried.is_default_for(key))
-            {
-                return Ok(None);
+            if let Some(full_digest) = record.digest.full_digest() {
+                let key = FaceKey {
+                    content_digest: full_digest,
+                    face_index: record.face_index,
+                };
+                if query
+                    .base
+                    .is_some_and(|base| base.instance_key().is_default_for(key))
+                    || query.excluded.iter().any(|tried| tried.is_default_for(key))
+                {
+                    return Ok(None);
+                }
             }
             #[cfg(feature = "cluster-fallback")]
             let covered = crate::coverage::cluster::cmap_may_cover_with_os2(
@@ -1004,6 +1110,9 @@ impl State {
                 record.glyph_count,
                 query.text,
                 query.direction == crate::TextDirection::RightToLeft,
+                request
+                    .fallback
+                    .is_some_and(|fallback| fallback.require_exact_variation),
             );
             #[cfg(not(feature = "cluster-fallback"))]
             let covered = query
@@ -1016,7 +1125,7 @@ impl State {
             }
         }
         control.check(Stage::Load)?;
-        let key = (path.to_owned(), record.key.face_index);
+        let key = (path.to_owned(), record.face_index);
         let explicit = catalog.0.files.contains_key(path);
         let (provenance, source) = if explicit {
             (FaceProvenance::File(path.to_owned()), MatchSource::Explicit)
@@ -1024,20 +1133,66 @@ impl State {
             (record.provenance.clone(), MatchSource::SystemScan)
         };
         let matched = |face| Pending::matched(face, source, family_fallback_used).eligible(request);
-        let known = self
-            .sources
-            .path_face(&key, record.key)?
-            .map(|face| face.resolve(provenance.clone()))
-            .or_else(|| initial_face(catalog, path, record.key).cloned());
-        if let Some(face) = known {
-            return Ok(if request.supports(&face) {
-                matched(face)
-            } else {
-                None
-            });
+        if let Some(full_digest) = record.digest.full_digest() {
+            let record_key = FaceKey {
+                content_digest: full_digest,
+                face_index: record.face_index,
+            };
+            let known = self
+                .sources
+                .path_face(&key, record_key)?
+                .map(|face| face.resolve(provenance.clone()))
+                .or_else(|| initial_face(catalog, path, record_key).cloned());
+            if let Some(face) = known {
+                return Ok(if request.supports(&face) {
+                    matched(face)
+                } else {
+                    None
+                });
+            }
         }
         let mut admission = Admission::default();
         let data = if let Some(data) = self.sources.known_data(catalog, path) {
+            match &record.digest {
+                ScannedDigest::Full(expected) => {
+                    if data.content_digest() != *expected {
+                        return Err(source_changed(
+                            path,
+                            "admitted bytes differ from the metadata index",
+                        ));
+                    }
+                }
+                ScannedDigest::Lazy {
+                    probe_digest,
+                    resolved,
+                    ..
+                } => {
+                    if let Some(&expected) = resolved.get() {
+                        if data.content_digest() != expected {
+                            return Err(source_changed(
+                                path,
+                                "admitted bytes differ from the metadata index",
+                            ));
+                        }
+                    } else {
+                        if compute_probe_digest_from_bytes(data.as_bytes(), control, Stage::Load)?
+                            != Some(*probe_digest)
+                        {
+                            return Err(source_changed(
+                                path,
+                                "admitted bytes differ from the metadata index",
+                            ));
+                        }
+                        let published = *resolved.get_or_init(|| data.content_digest());
+                        if published != data.content_digest() {
+                            return Err(source_changed(
+                                path,
+                                "admitted bytes differ from the metadata index",
+                            ));
+                        }
+                    }
+                }
+            }
             data
         } else {
             self.check_file_limit(!self.sources.files.contains_key(path))?;
@@ -1049,6 +1204,20 @@ impl State {
             })?;
             let mut bytes = Vec::new();
             let (mut file, length) = open_font_file(path)?;
+            let stamp_before = FileStamp::of_file(&file);
+            if let ScannedDigest::Lazy {
+                stamp: Some(expected_stamp),
+                resolved,
+                ..
+            } = &record.digest
+                && resolved.get().is_none()
+                && stamp_before != Some(*expected_stamp)
+            {
+                return Err(source_changed(
+                    path,
+                    "font bytes changed after metadata discovery",
+                ));
+            }
             crate::source::read_bounded_file(
                 path,
                 &mut file,
@@ -1058,28 +1227,84 @@ impl State {
                 Stage::Load,
                 &mut bytes,
             )?;
-            let hash = digest(&bytes, control, Stage::Load)?;
-            if hash != record.key.content_digest {
+            let stamp_after = FileStamp::of_file(&file);
+            if stamp_before.is_none()
+                || stamp_after != stamp_before
+                || FileStamp::of(path) != stamp_before
+            {
                 return Err(source_changed(
                     path,
-                    "font bytes changed after metadata discovery",
+                    "font bytes changed during snapshot acquisition",
                 ));
+            }
+            let hash = digest(&bytes, control, Stage::Load)?;
+            match &record.digest {
+                ScannedDigest::Full(expected) => {
+                    if hash != *expected {
+                        return Err(source_changed(
+                            path,
+                            "font bytes changed after metadata discovery",
+                        ));
+                    }
+                }
+                ScannedDigest::Lazy {
+                    probe_digest,
+                    resolved,
+                    ..
+                } => {
+                    if let Some(&expected) = resolved.get() {
+                        if hash != expected {
+                            return Err(source_changed(
+                                path,
+                                "font bytes changed after metadata discovery",
+                            ));
+                        }
+                    } else {
+                        if compute_probe_digest_from_bytes(&bytes, control, Stage::Load)?
+                            != Some(*probe_digest)
+                        {
+                            return Err(source_changed(
+                                path,
+                                "font bytes changed after metadata discovery",
+                            ));
+                        }
+                        let published = *resolved.get_or_init(|| hash);
+                        if published != hash {
+                            return Err(source_changed(
+                                path,
+                                "font bytes changed after metadata discovery",
+                            ));
+                        }
+                    }
+                }
             }
             admission.charged_bytes = bytes.len();
             let (data, blob) = self.sources.intern(catalog, bytes, hash);
             admission.new_blob = blob;
-            admission.new_file = Some((path.to_owned(), FileSnapshot::whole(data.clone())));
+            admission.new_file = Some((
+                path.to_owned(),
+                FileSnapshot::whole(data.clone(), stamp_before),
+            ));
             data
         };
-        if data.content_digest() != record.key.content_digest {
-            return Err(source_changed(
-                path,
-                "admitted bytes differ from the metadata index",
-            ));
+        let resolved_key = FaceKey {
+            content_digest: data.content_digest(),
+            face_index: record.face_index,
+        };
+        if let Some(query) = request.cluster
+            && (query
+                .base
+                .is_some_and(|base| base.instance_key().is_default_for(resolved_key))
+                || query
+                    .excluded
+                    .iter()
+                    .any(|tried| tried.is_default_for(resolved_key)))
+        {
+            return Ok(None);
         }
         let physical = PhysicalFace {
             data,
-            index: record.key.face_index,
+            index: record.face_index,
             metadata: Arc::clone(&record.metadata),
             cmap_bytes: 0,
         };
@@ -1188,6 +1413,7 @@ impl State {
             data
         } else {
             let mut opened = OpenPlatformFont::new(&key, control)?;
+            let stamp_before = FileStamp::of_file(&opened.file);
             let Some(axes) = opened.probe(
                 expected,
                 index,
@@ -1211,13 +1437,24 @@ impl State {
                 Stage::Load,
                 &mut bytes,
             )?;
+            let stamp_after = FileStamp::of_file(&opened.file);
+            if stamp_before.is_none()
+                || stamp_after != stamp_before
+                || FileStamp::of(&key) != stamp_before
+            {
+                return Err(source_changed(
+                    path,
+                    "font bytes changed during snapshot acquisition",
+                ));
+            }
             #[cfg(windows)]
             opened.validate_dwrite_file_identity(expected)?;
             let hash = digest(&bytes, control, Stage::Load)?;
             admission.charged_bytes = bytes.len();
             let (data, blob) = self.sources.intern(catalog, bytes, hash);
             admission.new_blob = blob;
-            admission.new_file = Some((key.clone(), FileSnapshot::whole(data.clone())));
+            admission.new_file =
+                Some((key.clone(), FileSnapshot::whole(data.clone(), stamp_before)));
             data
         };
         let parsed = ttf_parser::Face::parse(data.as_bytes(), index)
@@ -1394,12 +1631,12 @@ impl State {
                     None
                 };
                 let is_collection = shared.is_some();
-                let (bytes, index) = match shared {
-                    Some((bytes, index)) => {
-                        admission.retained_probe_bytes = bytes.len();
-                        (bytes, index)
+                let (bytes, index, stamp) = match shared {
+                    Some(shared) => {
+                        admission.retained_probe_bytes = shared.bytes.len();
+                        (shared.bytes, shared.index, shared.stamp)
                     }
-                    None => (candidate.snapshot(budget, control)?, 0),
+                    None => (candidate.snapshot(budget, control)?, 0, None),
                 };
                 let hash = digest(&bytes, control, Stage::Load)?;
                 admission.charged_bytes = bytes.len();
@@ -1408,9 +1645,9 @@ impl State {
                 admission.anonymous = key.is_none();
                 if let Some(key) = key.as_ref().filter(|_| new_source) {
                     let snapshot = if is_collection {
-                        FileSnapshot::whole(data.clone())
+                        FileSnapshot::whole(data.clone(), stamp)
                     } else {
-                        FileSnapshot::Repackaged
+                        FileSnapshot::repackaged(key)
                     };
                     admission.new_file = Some((key.clone(), snapshot));
                 }
@@ -1589,7 +1826,7 @@ mod tests {
         let path = PathBuf::from("font.ttc");
         sources.commit(
             Admission {
-                new_file: Some((path.clone(), FileSnapshot::Repackaged)),
+                new_file: Some((path.clone(), FileSnapshot::repackaged(&path))),
                 ..Admission::default()
             },
             &mut stats,
@@ -1598,7 +1835,7 @@ mod tests {
         let data = FontData::new(vec![1, 2, 3], [42; 32]);
         sources.commit(
             Admission {
-                new_file: Some((path.clone(), FileSnapshot::whole(data.clone()))),
+                new_file: Some((path.clone(), FileSnapshot::whole(data.clone(), None))),
                 ..Admission::default()
             },
             &mut stats,

@@ -16,7 +16,8 @@ use crate::budget::FontLimits;
 use crate::control::{Checkpoint, Stage};
 use crate::error::Error;
 use crate::face::{
-    FaceMetadata, FontStretch as Stretch, FontStyle as Style, FontWeight as Weight, Variation,
+    FaceMetadata, FamilyNameKind, FontStretch as Stretch, FontStyle as Style, FontWeight as Weight,
+    LocalizedFamilyName, Variation,
 };
 use crate::names::Records;
 use crate::platform::{
@@ -90,11 +91,45 @@ struct RawAndroidFont {
     variations: Vec<Variation>,
 }
 
+impl RawAndroidFont {
+    fn key(
+        &self,
+    ) -> (
+        &PathBuf,
+        u32,
+        Weight,
+        Style,
+        Option<&str>,
+        Vec<([u8; 4], u32)>,
+    ) {
+        (
+            &self.path,
+            self.index,
+            self.weight,
+            self.style,
+            self.locale.as_deref(),
+            self.variations
+                .iter()
+                .map(|axis| (axis.tag, axis.value.to_bits()))
+                .collect(),
+        )
+    }
+}
+
+impl PartialEq for RawAndroidFont {
+    fn eq(&self, other: &Self) -> bool {
+        self.key() == other.key()
+    }
+}
+
+impl Eq for RawAndroidFont {}
+
 #[derive(Clone)]
 struct IndexedAndroidFace {
     path: PathBuf,
     index: u32,
     family: String,
+    families: Vec<LocalizedFamilyName>,
     other_families: Vec<String>,
     post_script_name: Option<String>,
     weight: Weight,
@@ -134,6 +169,7 @@ impl IndexedAndroidFace {
     fn to_face_info(&self) -> PlatformFaceInfo {
         PlatformFaceInfo {
             family: self.family.clone(),
+            families: self.families.clone(),
             post_script_name: self.post_script_name.clone(),
             path: Some(self.path.clone()),
             face_index: Some(self.index),
@@ -145,9 +181,15 @@ impl IndexedAndroidFace {
     }
 }
 
+#[derive(Clone)]
+struct AndroidSnapshot {
+    raw_snapshot: Arc<[RawAndroidFont]>,
+    faces: Option<Arc<[IndexedAndroidFace]>>,
+}
+
 pub(super) struct Catalog {
     api: &'static Api,
-    faces: Mutex<Option<Arc<[IndexedAndroidFace]>>>,
+    state: Mutex<Option<AndroidSnapshot>>,
 }
 
 impl Catalog {
@@ -157,14 +199,71 @@ impl Catalog {
         };
         Ok(Self {
             api,
-            faces: Mutex::new(None),
+            state: Mutex::new(None),
         })
     }
 
     pub(super) fn for_operation(&self) -> Self {
         Self {
             api: self.api,
-            faces: Mutex::new(None),
+            state: Mutex::new(None),
+        }
+    }
+
+    pub(super) fn invalidate_cached_faces(&self) -> Self {
+        let next_state = self.state.lock().ok().and_then(|guard| {
+            guard.as_ref().map(|snap| AndroidSnapshot {
+                raw_snapshot: Arc::clone(&snap.raw_snapshot),
+                faces: None,
+            })
+        });
+        Self {
+            api: self.api,
+            state: Mutex::new(next_state),
+        }
+    }
+
+    pub(super) fn refresh(&self, control: &dyn Checkpoint) -> Result<(Self, bool), Error> {
+        let fresh_raw: Arc<[RawAndroidFont]> =
+            enumerate_system_fonts(self.api, control, Stage::Admission)?.into();
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| Error::State("Android font catalog state is poisoned"))?;
+        match guard.as_ref() {
+            None => {
+                // Establish baseline lazily on first refresh without treating uninitialized cache
+                // as an OS font inventory change.
+                let baseline = AndroidSnapshot {
+                    raw_snapshot: fresh_raw,
+                    faces: None,
+                };
+                *guard = Some(baseline.clone());
+                Ok((
+                    Self {
+                        api: self.api,
+                        state: Mutex::new(Some(baseline)),
+                    },
+                    false,
+                ))
+            }
+            Some(prev) if prev.raw_snapshot == fresh_raw => Ok((
+                Self {
+                    api: self.api,
+                    state: Mutex::new(Some(prev.clone())),
+                },
+                false,
+            )),
+            Some(_) => Ok((
+                Self {
+                    api: self.api,
+                    state: Mutex::new(Some(AndroidSnapshot {
+                        raw_snapshot: fresh_raw,
+                        faces: None,
+                    })),
+                },
+                true,
+            )),
         }
     }
 
@@ -176,25 +275,37 @@ impl Catalog {
         stage: Stage,
     ) -> Result<Arc<[IndexedAndroidFace]>, Error> {
         control.check(stage)?;
-        if let Some(existing) = self
-            .faces
-            .lock()
-            .map_err(|_| Error::State("Android font catalog state is poisoned"))?
-            .clone()
-        {
-            return Ok(existing);
-        }
-        let enumerated = enumerate_system_fonts(self.api, control, stage)?;
+        let baseline_raw = {
+            let guard = self
+                .state
+                .lock()
+                .map_err(|_| Error::State("Android font catalog state is poisoned"))?;
+            if let Some(existing) = guard.as_ref().and_then(|snap| snap.faces.as_ref()) {
+                return Ok(Arc::clone(existing));
+            }
+            guard.as_ref().map(|snap| Arc::clone(&snap.raw_snapshot))
+        };
+        let enumerated: Arc<[RawAndroidFont]> = match baseline_raw {
+            Some(raw) => raw,
+            None => enumerate_system_fonts(self.api, control, stage)?.into(),
+        };
         let mut bytes = preflight_bytes.get();
         let indexed_result = index_raw_fonts(&enumerated, limits, &mut bytes, control, stage);
         preflight_bytes.set(bytes);
         let indexed: Arc<[IndexedAndroidFace]> = indexed_result?.into();
         control.check(stage)?;
         let mut guard = self
-            .faces
+            .state
             .lock()
             .map_err(|_| Error::State("Android font catalog state is poisoned"))?;
-        Ok(guard.get_or_insert_with(|| indexed.clone()).clone())
+        if let Some(existing) = guard.as_ref().and_then(|snap| snap.faces.as_ref()) {
+            return Ok(Arc::clone(existing));
+        }
+        *guard = Some(AndroidSnapshot {
+            raw_snapshot: enumerated,
+            faces: Some(Arc::clone(&indexed)),
+        });
+        Ok(indexed)
     }
 
     pub(super) fn family_candidates(
@@ -316,38 +427,6 @@ impl Catalog {
     }
 }
 
-fn parse_locale_parts(tag: &str) -> (Option<&str>, Option<&str>, Option<&str>) {
-    let mut parts = tag.split(['-', '_']).filter(|part| !part.is_empty());
-    let lang = parts.next();
-    let mut script = None;
-    let mut region = None;
-    for part in parts {
-        if script.is_none() && part.len() == 4 && part.bytes().all(|b| b.is_ascii_alphabetic()) {
-            script = Some(part);
-        } else if region.is_none()
-            && ((part.len() == 2 && part.bytes().all(|b| b.is_ascii_alphabetic()))
-                || (part.len() == 3 && part.bytes().all(|b| b.is_ascii_digit())))
-        {
-            region = Some(part);
-        }
-    }
-    // Infer Han script from common CJK regions when script is omitted.
-    if script.is_none() && lang.is_some_and(|l| l.eq_ignore_ascii_case("zh")) {
-        script = match region {
-            Some(r)
-                if r.eq_ignore_ascii_case("tw")
-                    || r.eq_ignore_ascii_case("hk")
-                    || r.eq_ignore_ascii_case("mo") =>
-            {
-                Some("hant")
-            }
-            Some(r) if r.eq_ignore_ascii_case("cn") || r.eq_ignore_ascii_case("sg") => Some("hans"),
-            _ => None,
-        };
-    }
-    (lang, script, region)
-}
-
 fn locale_match_rank(requested: Option<&str>, candidate: Option<&str>) -> u8 {
     let (Some(wanted), Some(candidate)) = (requested, candidate) else {
         return 4;
@@ -355,8 +434,8 @@ fn locale_match_rank(requested: Option<&str>, candidate: Option<&str>) -> u8 {
     if candidate.eq_ignore_ascii_case(wanted) {
         return 0;
     }
-    let (w_lang, w_script, w_region) = parse_locale_parts(wanted);
-    let (c_lang, c_script, c_region) = parse_locale_parts(candidate);
+    let (w_lang, w_script, w_region) = crate::platform::parse_locale_parts(wanted);
+    let (c_lang, c_script, c_region) = crate::platform::parse_locale_parts(candidate);
     if !w_lang
         .zip(c_lang)
         .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
@@ -552,6 +631,35 @@ fn probe_android_face(
     let Some(family) = family else {
         return Ok(None);
     };
+    let mut families = crate::names::read(
+        &name_bytes,
+        *metadata_bytes,
+        limits.max_metadata_bytes,
+        control,
+        Stage::Query,
+    )?
+    .0;
+    if families.is_empty() {
+        families.push(LocalizedFamilyName {
+            name: family.clone(),
+            language: None,
+            kind: FamilyNameKind::Legacy,
+        });
+    }
+    let families_cost: usize = families
+        .iter()
+        .map(|entry| {
+            size_of::<LocalizedFamilyName>()
+                .saturating_add(entry.name.len())
+                .saturating_add(entry.language.as_deref().map_or(0, str::len))
+        })
+        .sum();
+    *metadata_bytes = metadata_bytes.saturating_add(families_cost);
+    crate::budget::check_limit(
+        crate::budget::ResourceKind::MetadataBytes,
+        *metadata_bytes,
+        limits.max_metadata_bytes,
+    )?;
     let mut all_families = records.all_family_names(metadata_bytes, limits.max_metadata_bytes)?;
     all_families.retain(|name| !unicase::eq(name, &family));
     let other_families = all_families;
@@ -596,6 +704,7 @@ fn probe_android_face(
         path: entry.path.clone(),
         index: entry.index,
         family,
+        families,
         other_families,
         post_script_name,
         weight,

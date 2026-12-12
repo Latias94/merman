@@ -74,6 +74,7 @@ pub(super) fn check(
         glyph_count,
         request.text,
         request.rtl,
+        request.require_exact_variation,
     ) {
         return Ok(false);
     }

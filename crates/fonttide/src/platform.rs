@@ -21,7 +21,7 @@ use crate::face::FaceMetadata;
     target_os = "android"
 ))]
 use crate::face::ResolvedFace;
-use crate::face::{FontStretch, FontStyle, FontWeight};
+use crate::face::{FontStretch, FontStyle, FontWeight, LocalizedFamilyName};
 #[cfg(any(windows, target_vendor = "apple"))]
 use crate::query::style_rank;
 #[cfg(any(
@@ -87,6 +87,8 @@ pub(crate) mod sfnt;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlatformFaceInfo {
     pub family: String,
+    /// Localized OpenType family names (typographic, legacy, and WWS) reported for this face.
+    pub families: Vec<LocalizedFamilyName>,
     pub post_script_name: Option<String>,
     pub path: Option<PathBuf>,
     pub face_index: Option<u32>,
@@ -98,6 +100,14 @@ pub struct PlatformFaceInfo {
 }
 
 impl PlatformFaceInfo {
+    pub fn matches_family(&self, requested: &str) -> bool {
+        unicase::eq(self.family.as_str(), requested)
+            || self
+                .families
+                .iter()
+                .any(|family| unicase::eq(family.name.as_str(), requested))
+    }
+
     pub fn has_variation_axis(&self, tag: [u8; 4]) -> bool {
         self.variation_axes.iter().any(|axis| axis.tag == tag)
     }
@@ -122,10 +132,22 @@ pub struct PlatformCatalog {
     fontconfig: Arc<Mutex<Arc<fontconfig::Catalog>>>,
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     generation: Arc<OnceLock<Arc<fontconfig::Catalog>>>,
+    #[cfg(target_vendor = "apple")]
+    inventory_stamp: Arc<Mutex<Option<u64>>>,
+    #[cfg(target_vendor = "apple")]
+    localized_aliases: Arc<coretext::LocalizedAliasIndex>,
     #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
     family_cache: Arc<Mutex<FamilyCache>>,
     #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
     post_script_cache: Arc<Mutex<PostScriptCache>>,
+    #[cfg(any(
+        windows,
+        target_vendor = "apple",
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "android"
+    ))]
+    hant_region: Option<Arc<str>>,
     #[cfg(not(any(
         windows,
         target_vendor = "apple",
@@ -150,6 +172,8 @@ impl PlatformCatalog {
         {
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             let config = Arc::new(fontconfig::Catalog::new()?);
+            #[cfg(target_vendor = "apple")]
+            let inventory_stamp = Some(coretext::inventory_stamp(control)?);
             let platform = Self {
                 #[cfg(windows)]
                 dwrite: Arc::new(dwrite::Catalog::new()?),
@@ -159,10 +183,22 @@ impl PlatformCatalog {
                 fontconfig: Arc::new(Mutex::new(config.clone())),
                 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
                 generation: Arc::new(OnceLock::from(config)),
+                #[cfg(target_vendor = "apple")]
+                inventory_stamp: Arc::new(Mutex::new(inventory_stamp)),
+                #[cfg(target_vendor = "apple")]
+                localized_aliases: Arc::default(),
                 #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
                 family_cache: Arc::default(),
                 #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
                 post_script_cache: Arc::default(),
+                #[cfg(any(
+                    windows,
+                    target_vendor = "apple",
+                    target_os = "linux",
+                    target_os = "freebsd",
+                    target_os = "android"
+                ))]
+                hant_region: None,
             };
             control.check(Stage::Admission)?;
             Ok(platform)
@@ -198,6 +234,62 @@ impl PlatformCatalog {
         std::env::consts::OS
     }
 
+    /// Configures an optional regional preference (for example `"TW"`, `"HK"`, or `"MO"`) used
+    /// when a query specifies regionless Traditional Chinese (`"zh-Hant"`).
+    ///
+    /// When unset (`None`), Linux Fontconfig keeps regionless `"zh-Hant"` non-destructive (honoring
+    /// explicit Fontconfig rules and the host locale's Traditional Chinese region if present, rather
+    /// than unconditionally rewriting to `"zh-tw"`).
+    pub fn with_traditional_chinese_region(mut self, region: Option<&str>) -> Self {
+        #[cfg(any(
+            windows,
+            target_vendor = "apple",
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "android"
+        ))]
+        {
+            self.hant_region = region
+                .map(str::trim)
+                .filter(|r| r.len() == 2 && r.bytes().all(|b| b.is_ascii_alphabetic()))
+                .map(|r| Arc::<str>::from(r.to_ascii_lowercase()));
+        }
+        #[cfg(not(any(
+            windows,
+            target_vendor = "apple",
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "android"
+        )))]
+        let _ = region;
+        self
+    }
+
+    /// Returns the configured regional preference for regionless Traditional Chinese (`"zh-Hant"`),
+    /// if any.
+    pub fn traditional_chinese_region(&self) -> Option<&str> {
+        #[cfg(any(
+            windows,
+            target_vendor = "apple",
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "android"
+        ))]
+        {
+            self.hant_region.as_deref()
+        }
+        #[cfg(not(any(
+            windows,
+            target_vendor = "apple",
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "android"
+        )))]
+        {
+            None
+        }
+    }
+
     /// Asks the host for a usable default family without retaining font bytes.
     pub fn default_family(&self, control: &dyn Checkpoint) -> Result<Option<String>, Error> {
         control.check(Stage::Query)?;
@@ -206,7 +298,11 @@ impl PlatformCatalog {
         #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
         {
             for family in [GenericFamily::SansSerif, GenericFamily::Serif] {
-                for name in family_names(&FamilyName::Generic(family)) {
+                for name in family_names(
+                    &FamilyName::Generic(family),
+                    None,
+                    self.hant_region.as_deref(),
+                ) {
                     let query = FamilyQuery::new(name, &FontQuery::default(), None);
                     let preflight = Cell::new(0);
                     let candidates =
@@ -255,9 +351,15 @@ impl PlatformCatalog {
             return Ok(Vec::new());
         }
         #[cfg(target_vendor = "apple")]
-        return coretext::family_face_infos(family, control);
+        return coretext::family_face_infos(
+            family,
+            Some(&self.localized_aliases),
+            _limits,
+            _preflight_bytes,
+            control,
+        );
         #[cfg(windows)]
-        return self.dwrite.family_face_infos(family, control);
+        return self.dwrite.family_face_infos(family, _limits, control);
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         return self
             .config()?
@@ -286,8 +388,6 @@ impl PlatformCatalog {
         target_os = "android"
     ))]
     pub(crate) fn for_operation(&self) -> Self {
-        #[cfg(target_vendor = "apple")]
-        let _ = self;
         Self {
             #[cfg(windows)]
             dwrite: Arc::new(self.dwrite.for_operation()),
@@ -297,10 +397,166 @@ impl PlatformCatalog {
             fontconfig: self.fontconfig.clone(),
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             generation: Arc::default(),
+            #[cfg(target_vendor = "apple")]
+            inventory_stamp: Arc::new(Mutex::new(
+                self.inventory_stamp.lock().ok().and_then(|stamp| *stamp),
+            )),
+            #[cfg(target_vendor = "apple")]
+            localized_aliases: Arc::clone(&self.localized_aliases),
             #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
             family_cache: Arc::default(),
             #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
             post_script_cache: Arc::default(),
+            hant_region: self.hant_region.clone(),
+        }
+    }
+
+    /// Checks the host's native font service for installed/uninstalled font changes and returns
+    /// `(refreshed_catalog, changed)`.
+    ///
+    /// When `changed` is `false`, the host service reported no change and caches remain intact.
+    pub fn refresh(&mut self, control: &dyn Checkpoint) -> Result<bool, Error> {
+        control.check(Stage::Admission)?;
+        #[cfg(any(
+            windows,
+            target_vendor = "apple",
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "android"
+        ))]
+        {
+            let (next, changed) = self.refreshed(control)?;
+            if changed {
+                *self = next;
+            }
+            Ok(changed)
+        }
+        #[cfg(not(any(
+            windows,
+            target_vendor = "apple",
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "android"
+        )))]
+        Err(Error::PlatformDiscoveryUnavailable {
+            service: self.service(),
+        })
+    }
+
+    #[cfg(any(
+        windows,
+        target_vendor = "apple",
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "android"
+    ))]
+    pub(crate) fn refreshed(&self, control: &dyn Checkpoint) -> Result<(Self, bool), Error> {
+        control.check(Stage::Admission)?;
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        {
+            let mut current = self.fontconfig.lock().map_err(|_| poisoned())?;
+            let fresh = current.refreshed()?;
+            let changed = !Arc::ptr_eq(&current, &fresh)
+                || self
+                    .generation
+                    .get()
+                    .is_some_and(|pinned| !Arc::ptr_eq(pinned, &fresh));
+            if changed {
+                *current = fresh.clone();
+            }
+            let next = Self {
+                fontconfig: self.fontconfig.clone(),
+                generation: Arc::new(OnceLock::from(fresh)),
+                hant_region: self.hant_region.clone(),
+            };
+            Ok((next, changed))
+        }
+        #[cfg(windows)]
+        {
+            let (fresh, changed) = self.dwrite.refresh()?;
+            if !changed {
+                return Ok((self.clone(), false));
+            }
+            let next = Self {
+                dwrite: Arc::new(fresh),
+                family_cache: Arc::default(),
+                post_script_cache: Arc::default(),
+                hant_region: self.hant_region.clone(),
+            };
+            Ok((next, true))
+        }
+        #[cfg(target_vendor = "apple")]
+        {
+            let stamp = coretext::inventory_stamp(control)?;
+            let prev = *self.inventory_stamp.lock().map_err(|_| poisoned())?;
+            let changed = prev != Some(stamp);
+            if !changed {
+                return Ok((self.clone(), false));
+            }
+            let next = Self {
+                inventory_stamp: Arc::new(Mutex::new(Some(stamp))),
+                localized_aliases: Arc::default(),
+                family_cache: Arc::default(),
+                post_script_cache: Arc::default(),
+                hant_region: self.hant_region.clone(),
+            };
+            Ok((next, true))
+        }
+        #[cfg(target_os = "android")]
+        {
+            let (fresh, changed) = self.android.refresh(control)?;
+            if !changed {
+                return Ok((self.clone(), false));
+            }
+            let next = Self {
+                android: Arc::new(fresh),
+                family_cache: Arc::default(),
+                post_script_cache: Arc::default(),
+                hant_region: self.hant_region.clone(),
+            };
+            Ok((next, true))
+        }
+    }
+
+    #[cfg(any(
+        windows,
+        target_vendor = "apple",
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "android"
+    ))]
+    pub(crate) fn invalidate_caches(&self) -> Self {
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        {
+            self.clone()
+        }
+        #[cfg(windows)]
+        {
+            Self {
+                dwrite: Arc::new(self.dwrite.without_localized_aliases()),
+                family_cache: Arc::default(),
+                post_script_cache: Arc::default(),
+                hant_region: self.hant_region.clone(),
+            }
+        }
+        #[cfg(target_vendor = "apple")]
+        {
+            Self {
+                inventory_stamp: self.inventory_stamp.clone(),
+                localized_aliases: Arc::default(),
+                family_cache: Arc::default(),
+                post_script_cache: Arc::default(),
+                hant_region: self.hant_region.clone(),
+            }
+        }
+        #[cfg(target_os = "android")]
+        {
+            Self {
+                android: Arc::new(self.android.invalidate_cached_faces()),
+                family_cache: Arc::default(),
+                post_script_cache: Arc::default(),
+                hant_region: self.hant_region.clone(),
+            }
         }
     }
 
@@ -346,6 +602,7 @@ impl PlatformCatalog {
             font,
             explicit,
             fallback,
+            self.hant_region.as_deref(),
             limits,
             preflight_bytes,
             control,
@@ -422,12 +679,14 @@ impl PlatformCatalog {
         #[cfg(windows)]
         {
             let _ = (limits, preflight_bytes);
-            return self.dwrite.fallback(request, base, control, accept);
+            self.dwrite
+                .fallback(request, base, self.hant_region.as_deref(), control, accept)
         }
         #[cfg(target_os = "android")]
-        return self
-            .android
-            .fallback(request, base, limits, preflight_bytes, control, accept);
+        {
+            self.android
+                .fallback(request, base, limits, preflight_bytes, control, accept)
+        }
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         {
             let (weight, stretch, style) = request.style(base);
@@ -442,7 +701,13 @@ impl PlatformCatalog {
                     preferred_axes: &[],
                     text: Some(request.text),
                     language: request.language,
+                    hant_region: self.hant_region.as_deref(),
                     rtl: request.rtl,
+                    variation_pass: if request.require_exact_variation {
+                        fontconfig::VariationPass::ExactOnly
+                    } else {
+                        fontconfig::VariationPass::NominalOnly
+                    },
                 },
                 limits,
                 preflight_bytes,
@@ -819,7 +1084,7 @@ impl PlatformCatalog {
                 FamilyName::SystemUiAlias(_) => &FamilyName::Generic(GenericFamily::SystemUi),
                 family => family,
             };
-            for name in family_names(native_family) {
+            for name in family_names(native_family, language, self.hant_region.as_deref()) {
                 let query = FamilyQuery::new(name, font, language);
                 #[cfg(target_vendor = "apple")]
                 let query = FamilyQuery {
@@ -832,7 +1097,11 @@ impl PlatformCatalog {
                     #[cfg(windows)]
                     if let Some(fallback) = fallback
                         && face.coverage.as_ref().is_some_and(|coverage| {
-                            !coverage.may_cover(fallback.text, fallback.rtl)
+                            !coverage.may_cover(
+                                fallback.text,
+                                fallback.rtl,
+                                fallback.require_exact_variation,
+                            )
                         })
                     {
                         continue;
@@ -951,12 +1220,13 @@ impl PlatformCatalog {
                 .into_iter()
                 .collect()
             } else {
-                coretext::named_candidates(
+                coretext::named_candidates_with_aliases(
                     &query.name,
                     query.weight,
                     query.stretch,
                     query.style,
                     &query.preferred_axes,
+                    Some(&self.localized_aliases),
                     control,
                 )?
             };
@@ -1016,38 +1286,375 @@ fn candidate_metadata_bytes(candidate: &FontCandidate) -> usize {
 }
 
 #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
-fn family_names(family: &FamilyName) -> Vec<&str> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LanguageScript {
+    ZhHans,
+    ZhHantHk,
+    ZhHantTw,
+    ZhHant,
+    Ja,
+    Ko,
+    Other,
+}
+
+/// Parses BCP 47 or POSIX locale tags (accepting both `'-'` and `'_'` separators and ignoring
+/// `.encoding` / `@modifier` suffixes and BCP 47 extension/private-use subtags such as `-u-ca-*`
+/// or `-x-*`) into `(language, script, region)`.
+#[cfg(any(
+    windows,
+    target_vendor = "apple",
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "android"
+))]
+pub(crate) fn parse_locale_parts(tag: &str) -> (Option<&str>, Option<&str>, Option<&str>) {
+    let trimmed = tag
+        .trim()
+        .split(['.', '@'])
+        .next()
+        .unwrap_or_default()
+        .trim();
+    if trimmed.is_empty() {
+        return (None, None, None);
+    }
+    let mut parts = trimmed.split(['-', '_']).filter(|part| !part.is_empty());
+    let lang = parts.next();
+    let mut script = None;
+    let mut region = None;
+    for part in parts {
+        // Any single-character BCP 47 singleton (`-u-`, `-t-`, `-x-`, etc.) introduces extension
+        // or private-use subtags that must never be mistaken for script or region identifiers.
+        if part.len() == 1 {
+            break;
+        }
+        if region.is_none()
+            && script.is_none()
+            && part.len() == 4
+            && part.bytes().all(|b| b.is_ascii_alphabetic())
+        {
+            script = Some(part);
+        } else if region.is_none()
+            && ((part.len() == 2 && part.bytes().all(|b| b.is_ascii_alphabetic()))
+                || (part.len() == 3 && part.bytes().all(|b| b.is_ascii_digit())))
+        {
+            region = Some(part);
+            break;
+        }
+    }
+    if script.is_none() && lang.is_some_and(|l| l.eq_ignore_ascii_case("zh")) {
+        script = match region {
+            Some(r)
+                if r.eq_ignore_ascii_case("tw")
+                    || r.eq_ignore_ascii_case("hk")
+                    || r.eq_ignore_ascii_case("mo") =>
+            {
+                Some("Hant")
+            }
+            Some(r) if r.eq_ignore_ascii_case("cn") || r.eq_ignore_ascii_case("sg") => Some("Hans"),
+            _ => None,
+        };
+    }
+    (lang, script, region)
+}
+
+#[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
+pub(crate) fn classify_language(
+    language: Option<&str>,
+    hant_region: Option<&str>,
+) -> LanguageScript {
+    let Some(language) = language else {
+        return LanguageScript::Other;
+    };
+    let (lang, script, region) = parse_locale_parts(language);
+    let Some(lang) = lang else {
+        return LanguageScript::Other;
+    };
+    if lang.eq_ignore_ascii_case("ja") {
+        return LanguageScript::Ja;
+    }
+    if lang.eq_ignore_ascii_case("ko") {
+        return LanguageScript::Ko;
+    }
+    if lang.eq_ignore_ascii_case("zh") {
+        if script.is_some_and(|s| s.eq_ignore_ascii_case("hant")) {
+            let effective_region = region.or(hant_region);
+            return match effective_region {
+                Some(r) if r.eq_ignore_ascii_case("hk") || r.eq_ignore_ascii_case("mo") => {
+                    LanguageScript::ZhHantHk
+                }
+                Some(r) if r.eq_ignore_ascii_case("tw") => LanguageScript::ZhHantTw,
+                _ => LanguageScript::ZhHant,
+            };
+        }
+        // `zh`, `zh-Hans`, `zh-CN`, `zh-SG` default to Simplified Chinese.
+        return LanguageScript::ZhHans;
+    }
+    LanguageScript::Other
+}
+
+#[cfg(any(windows, target_vendor = "apple"))]
+pub(crate) fn requested_generic(font: Option<&FontQuery>) -> Option<GenericFamily> {
+    let font = font?;
+    font.families
+        .iter()
+        .find_map(|family| match family {
+            FamilyName::Generic(generic) => Some(*generic),
+            FamilyName::SystemUiAlias(_) => Some(GenericFamily::SystemUi),
+            FamilyName::Named(_) => None,
+        })
+        .or(font.family_fallback)
+}
+
+#[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
+pub(crate) fn family_names<'a>(
+    family: &'a FamilyName,
+    language: Option<&str>,
+    hant_region: Option<&str>,
+) -> Vec<&'a str> {
     let generic = match family {
         FamilyName::Named(name) => return vec![name],
         FamilyName::SystemUiAlias(_) => unreachable!("UI alias is resolved before host lookup"),
         FamilyName::Generic(generic) => generic,
     };
+    let script = classify_language(language, hant_region);
     use GenericFamily::{Cursive, Fantasy, Monospace, SansSerif, Serif, SystemUi};
+    use LanguageScript::{Ja, Ko, ZhHans, ZhHant, ZhHantHk, ZhHantTw};
     #[cfg(windows)]
-    return match generic {
-        SystemUi => vec!["Segoe UI", "Arial"],
-        SansSerif => vec!["Arial", "Segoe UI", "Tahoma"],
-        Serif => vec!["Times New Roman", "Georgia", "Cambria"],
-        Monospace => vec!["Consolas", "Courier New", "Lucida Console"],
-        Cursive => vec!["Segoe Script", "Comic Sans MS", "Segoe UI"],
-        Fantasy => vec!["Impact", "Segoe UI"],
+    return match (script, generic) {
+        (ZhHans, Serif) => vec![
+            "SimSun",
+            "NSimSun",
+            "FangSong",
+            "Times New Roman",
+            "Georgia",
+            "Cambria",
+        ],
+        (ZhHans, SansSerif) => vec![
+            "Microsoft YaHei",
+            "DengXian",
+            "SimHei",
+            "Arial",
+            "Segoe UI",
+            "Tahoma",
+        ],
+        (ZhHans, Monospace) => vec![
+            "Noto Sans Mono CJK SC",
+            "NSimSun",
+            "Consolas",
+            "Courier New",
+            "Lucida Console",
+        ],
+        (ZhHans, SystemUi) => vec!["Microsoft YaHei UI", "Segoe UI", "Arial"],
+        (ZhHans, Cursive) => vec!["KaiTi", "FangSong", "Segoe Script", "Segoe UI"],
+        (ZhHantHk, Serif) => vec![
+            "MingLiU_HKSCS",
+            "PMingLiU",
+            "MingLiU",
+            "Times New Roman",
+            "Georgia",
+            "Cambria",
+        ],
+        (ZhHantHk, SansSerif) => vec!["Microsoft JhengHei", "Arial", "Segoe UI", "Tahoma"],
+        (ZhHantHk, Monospace) => vec![
+            "Noto Sans Mono CJK HK",
+            "MingLiU_HKSCS",
+            "MingLiU",
+            "Consolas",
+            "Courier New",
+            "Lucida Console",
+        ],
+        (ZhHantHk, SystemUi) => vec!["Microsoft JhengHei UI", "Segoe UI", "Arial"],
+        (ZhHantHk, Cursive) => vec!["DFKai-SB", "Segoe Script", "Segoe UI"],
+        (ZhHantTw | ZhHant, Serif) => vec![
+            "PMingLiU",
+            "MingLiU",
+            "Times New Roman",
+            "Georgia",
+            "Cambria",
+        ],
+        (ZhHantTw | ZhHant, SansSerif) => vec!["Microsoft JhengHei", "Arial", "Segoe UI", "Tahoma"],
+        (ZhHantTw | ZhHant, Monospace) => vec![
+            "Noto Sans Mono CJK TC",
+            "MingLiU",
+            "Consolas",
+            "Courier New",
+            "Lucida Console",
+        ],
+        (ZhHantTw | ZhHant, SystemUi) => vec!["Microsoft JhengHei UI", "Segoe UI", "Arial"],
+        (ZhHantTw | ZhHant, Cursive) => vec!["DFKai-SB", "Segoe Script", "Segoe UI"],
+        (Ja, Serif) => vec![
+            "Yu Mincho",
+            "MS PMincho",
+            "MS Mincho",
+            "Times New Roman",
+            "Georgia",
+            "Cambria",
+        ],
+        (Ja, SansSerif) => vec![
+            "Yu Gothic",
+            "Meiryo",
+            "MS PGothic",
+            "Arial",
+            "Segoe UI",
+            "Tahoma",
+        ],
+        (Ja, Monospace) => vec![
+            "Noto Sans Mono CJK JP",
+            "MS Gothic",
+            "BIZ UDGothic",
+            "Consolas",
+            "Courier New",
+            "Lucida Console",
+        ],
+        (Ja, SystemUi) => vec!["Yu Gothic UI", "Meiryo UI", "Segoe UI", "Arial"],
+        (Ko, Serif) => vec!["Batang", "Gungsuh", "Times New Roman", "Georgia", "Cambria"],
+        (Ko, SansSerif) => vec![
+            "Malgun Gothic",
+            "Gulim",
+            "Dotum",
+            "Arial",
+            "Segoe UI",
+            "Tahoma",
+        ],
+        (Ko, Monospace) => vec![
+            "Noto Sans Mono CJK KR",
+            "BatangChe",
+            "GulimChe",
+            "Consolas",
+            "Courier New",
+            "Lucida Console",
+        ],
+        (Ko, SystemUi) => vec!["Malgun Gothic", "Segoe UI", "Arial"],
+        (_, SystemUi) => vec!["Segoe UI", "Arial"],
+        (_, SansSerif) => vec!["Arial", "Segoe UI", "Tahoma"],
+        (_, Serif) => vec!["Times New Roman", "Georgia", "Cambria"],
+        (_, Monospace) => vec!["Consolas", "Courier New", "Lucida Console"],
+        (_, Cursive) => vec!["Segoe Script", "Comic Sans MS", "Segoe UI"],
+        (_, Fantasy) => vec!["Impact", "Segoe UI"],
     };
     #[cfg(target_vendor = "apple")]
-    return match generic {
-        SystemUi => vec!["system-ui", "Helvetica", "Arial"],
-        SansSerif => vec!["Helvetica", "Arial", "Helvetica Neue"],
-        Serif => vec!["Times", "Times New Roman", "Georgia"],
-        Monospace => vec!["Courier", "Menlo", "Courier New"],
-        Cursive => vec!["Apple Chancery", "Helvetica"],
-        Fantasy => vec!["Papyrus", "Helvetica"],
+    return match (script, generic) {
+        (ZhHans, Serif) => vec!["Songti SC", "STSong", "Times", "Times New Roman", "Georgia"],
+        (ZhHans, SansSerif) => vec![
+            "PingFang SC",
+            "Hiragino Sans GB",
+            "Heiti SC",
+            "Helvetica",
+            "Arial",
+            "Helvetica Neue",
+        ],
+        (ZhHans, Monospace) => vec!["Noto Sans Mono CJK SC", "Menlo", "Courier", "Courier New"],
+        (ZhHans, SystemUi) => vec!["system-ui", "PingFang SC", "Helvetica", "Arial"],
+        (ZhHans, Cursive) => vec!["Kaiti SC", "STKaiti", "Apple Chancery", "Helvetica"],
+        (ZhHantHk, Serif) => vec!["Songti TC", "STSong", "Times", "Times New Roman", "Georgia"],
+        (ZhHantHk, SansSerif) => vec![
+            "PingFang HK",
+            "PingFang TC",
+            "Heiti TC",
+            "Helvetica",
+            "Arial",
+            "Helvetica Neue",
+        ],
+        (ZhHantHk, Monospace) => vec!["Noto Sans Mono CJK HK", "Menlo", "Courier", "Courier New"],
+        (ZhHantHk, SystemUi) => vec![
+            "system-ui",
+            "PingFang HK",
+            "PingFang TC",
+            "Helvetica",
+            "Arial",
+        ],
+        (ZhHantHk, Cursive) => vec!["Kaiti TC", "Apple Chancery", "Helvetica"],
+        (ZhHantTw | ZhHant, Serif) => {
+            vec!["Songti TC", "STSong", "Times", "Times New Roman", "Georgia"]
+        }
+        (ZhHantTw | ZhHant, SansSerif) => vec![
+            "PingFang TC",
+            "Heiti TC",
+            "Helvetica",
+            "Arial",
+            "Helvetica Neue",
+        ],
+        (ZhHantTw | ZhHant, Monospace) => {
+            vec!["Noto Sans Mono CJK TC", "Menlo", "Courier", "Courier New"]
+        }
+        (ZhHantTw | ZhHant, SystemUi) => vec!["system-ui", "PingFang TC", "Helvetica", "Arial"],
+        (ZhHantTw | ZhHant, Cursive) => vec!["Kaiti TC", "Apple Chancery", "Helvetica"],
+        (Ja, Serif) => vec![
+            "Hiragino Mincho ProN",
+            "YuMincho",
+            "Times",
+            "Times New Roman",
+            "Georgia",
+        ],
+        (Ja, SansSerif) => vec![
+            "Hiragino Sans",
+            "Hiragino Kaku Gothic ProN",
+            "YuGothic",
+            "Helvetica",
+            "Arial",
+            "Helvetica Neue",
+        ],
+        (Ja, Monospace) => vec![
+            "Osaka-Mono",
+            "Noto Sans Mono CJK JP",
+            "Menlo",
+            "Courier",
+            "Courier New",
+        ],
+        (Ja, SystemUi) => vec!["system-ui", "Hiragino Sans", "Helvetica", "Arial"],
+        (Ja, Cursive) => vec!["YuKyokasho", "Apple Chancery", "Helvetica"],
+        (Ko, Serif) => vec!["AppleMyungjo", "Times", "Times New Roman", "Georgia"],
+        (Ko, SansSerif) => vec![
+            "Apple SD Gothic Neo",
+            "AppleGothic",
+            "Helvetica",
+            "Arial",
+            "Helvetica Neue",
+        ],
+        (Ko, Monospace) => vec!["Noto Sans Mono CJK KR", "Menlo", "Courier", "Courier New"],
+        (Ko, SystemUi) => vec!["system-ui", "Apple SD Gothic Neo", "Helvetica", "Arial"],
+        (_, SystemUi) => vec!["system-ui", "Helvetica", "Arial"],
+        (_, SansSerif) => vec!["Helvetica", "Arial", "Helvetica Neue"],
+        (_, Serif) => vec!["Times", "Times New Roman", "Georgia"],
+        (_, Monospace) => vec!["Courier", "Menlo", "Courier New"],
+        (_, Cursive) => vec!["Apple Chancery", "Helvetica"],
+        (_, Fantasy) => vec!["Papyrus", "Helvetica"],
     };
     #[cfg(target_os = "android")]
-    match generic {
-        SystemUi | SansSerif => vec!["Roboto", "Noto Sans", "Droid Sans"],
-        Serif => vec!["Noto Serif", "Droid Serif", "Roboto"],
-        Monospace => vec!["Droid Sans Mono", "Roboto Mono", "Cutive Mono"],
-        Cursive => vec!["Dancing Script", "Roboto"],
-        Fantasy => vec!["Roboto", "Noto Sans"],
+    match (script, generic) {
+        (ZhHans, Serif) => vec!["Noto Serif CJK SC", "Noto Serif", "Droid Serif", "Roboto"],
+        (ZhHans, SansSerif | SystemUi) => {
+            vec!["Noto Sans CJK SC", "Roboto", "Noto Sans", "Droid Sans"]
+        }
+        (ZhHantHk, Serif) => vec![
+            "Noto Serif CJK HK",
+            "Noto Serif CJK TC",
+            "Noto Serif",
+            "Droid Serif",
+            "Roboto",
+        ],
+        (ZhHantHk, SansSerif | SystemUi) => vec![
+            "Noto Sans CJK HK",
+            "Noto Sans CJK TC",
+            "Roboto",
+            "Noto Sans",
+            "Droid Sans",
+        ],
+        (ZhHantTw | ZhHant, Serif) => {
+            vec!["Noto Serif CJK TC", "Noto Serif", "Droid Serif", "Roboto"]
+        }
+        (ZhHantTw | ZhHant, SansSerif | SystemUi) => {
+            vec!["Noto Sans CJK TC", "Roboto", "Noto Sans", "Droid Sans"]
+        }
+        (Ja, Serif) => vec!["Noto Serif CJK JP", "Noto Serif", "Droid Serif", "Roboto"],
+        (Ja, SansSerif | SystemUi) => vec!["Noto Sans CJK JP", "Roboto", "Noto Sans", "Droid Sans"],
+        (Ko, Serif) => vec!["Noto Serif CJK KR", "Noto Serif", "Droid Serif", "Roboto"],
+        (Ko, SansSerif | SystemUi) => vec!["Noto Sans CJK KR", "Roboto", "Noto Sans", "Droid Sans"],
+        (_, SystemUi | SansSerif) => vec!["Roboto", "Noto Sans", "Droid Sans"],
+        (_, Serif) => vec!["Noto Serif", "Droid Serif", "Roboto"],
+        (_, Monospace) => vec!["Droid Sans Mono", "Roboto Mono", "Cutive Mono"],
+        (_, Cursive) => vec!["Dancing Script", "Roboto"],
+        (_, Fantasy) => vec!["Roboto", "Noto Sans"],
     }
 }
 
@@ -1163,4 +1770,203 @@ fn literal_system_ui_does_not_reuse_the_core_text_ui_query() {
                 .any(|key| key.name == "system-ui" && key.system_ui == system_ui)
         );
     }
+}
+
+#[cfg(all(test, any(windows, target_vendor = "apple", target_os = "android")))]
+#[test]
+fn language_aware_generic_families_respect_script_region_and_underscore_separators() {
+    assert_eq!(
+        parse_locale_parts("zh_Hant_HK.UTF-8"),
+        (Some("zh"), Some("Hant"), Some("HK"))
+    );
+    assert_eq!(
+        parse_locale_parts("zh_CN@euro"),
+        (Some("zh"), Some("Hans"), Some("CN"))
+    );
+    // BCP 47 extension / private-use singletons must never be mistaken for regions.
+    assert_eq!(
+        parse_locale_parts("zh-Hant-u-ca-chinese"),
+        (Some("zh"), Some("Hant"), None)
+    );
+    assert_eq!(
+        parse_locale_parts("zh-Hans-x-tw"),
+        (Some("zh"), Some("Hans"), None)
+    );
+    assert_eq!(
+        classify_language(Some("zh-Hant-u-ca-chinese"), Some("HK")),
+        LanguageScript::ZhHantHk
+    );
+    assert_eq!(
+        classify_language(Some("zh_Hans"), None),
+        LanguageScript::ZhHans
+    );
+    assert_eq!(
+        classify_language(Some("zh_Hant_HK"), None),
+        LanguageScript::ZhHantHk
+    );
+    assert_eq!(
+        classify_language(Some("zh-Hant"), Some("hk")),
+        LanguageScript::ZhHantHk
+    );
+    assert_eq!(
+        classify_language(Some("zh-Hant"), None),
+        LanguageScript::ZhHant
+    );
+    assert_eq!(classify_language(Some("ja_JP"), None), LanguageScript::Ja);
+    assert_eq!(classify_language(Some("ko_KR"), None), LanguageScript::Ko);
+
+    let zh_serif = family_names(
+        &FamilyName::Generic(GenericFamily::Serif),
+        Some("zh-Hans"),
+        None,
+    );
+    let en_serif = family_names(
+        &FamilyName::Generic(GenericFamily::Serif),
+        Some("en-US"),
+        None,
+    );
+    assert_ne!(zh_serif[0], en_serif[0]);
+
+    let ja_serif = family_names(&FamilyName::Generic(GenericFamily::Serif), Some("ja"), None);
+    assert_ne!(ja_serif[0], en_serif[0]);
+
+    let hk_sans = family_names(
+        &FamilyName::Generic(GenericFamily::SansSerif),
+        Some("zh_Hant_HK"),
+        None,
+    );
+    let cn_sans = family_names(
+        &FamilyName::Generic(GenericFamily::SansSerif),
+        Some("zh_CN"),
+        None,
+    );
+    assert_ne!(hk_sans[0], cn_sans[0]);
+}
+
+#[cfg(all(test, target_vendor = "apple"))]
+#[test]
+fn macos_generic_serif_for_cjk_resolves_cjk_serif_family() {
+    use crate::{Catalog, FontRegistry, NoopCheckpoint};
+
+    let platform = PlatformCatalog::open(&NoopCheckpoint).unwrap();
+    let registry = FontRegistry::new(
+        Catalog::builder()
+            .with_platform(platform)
+            .build(&NoopCheckpoint)
+            .unwrap(),
+    );
+    let mut query = FontQuery::new([GenericFamily::Serif]);
+    query.language = Some("zh-Hans".to_owned());
+    let matched = registry
+        .resolve(&query, &NoopCheckpoint)
+        .unwrap()
+        .expect("macOS resolves zh-Hans serif");
+    let family = matched.face.metadata().family().unwrap_or_default();
+    assert!(
+        family != "Times" && family != "Times New Roman",
+        "expected CJK serif for zh-Hans on macOS, got {family}"
+    );
+}
+
+#[cfg(all(test, target_vendor = "apple"))]
+#[test]
+fn macos_family_faces_populates_face_index_and_localized_families() {
+    use crate::NoopCheckpoint;
+
+    let platform = PlatformCatalog::open(&NoopCheckpoint).unwrap();
+    for probe_family in ["Helvetica", "PingFang SC"] {
+        let faces = platform
+            .family_faces(probe_family, &NoopCheckpoint)
+            .unwrap();
+        if faces.is_empty() {
+            continue;
+        }
+        let file_backed: Vec<_> = faces.iter().filter(|info| info.path.is_some()).collect();
+        assert!(
+            !file_backed.is_empty(),
+            "expected at least one file-backed face for {probe_family}"
+        );
+        for info in file_backed {
+            let idx = info
+                .face_index
+                .unwrap_or_else(|| panic!("missing face_index for {:?}", info.path));
+            assert!(
+                !info.families.is_empty(),
+                "expected localized families for {probe_family}"
+            );
+            assert!(info.matches_family(probe_family));
+            let path = info.path.as_ref().unwrap();
+            let bytes = std::fs::read(path).unwrap();
+            let parsed = ttf_parser::Face::parse(&bytes, idx).unwrap_or_else(|err| {
+                panic!("Face::parse failed for {path:?}#{idx}: {err:?}");
+            });
+            if let Some(ps) = info.post_script_name.as_deref() {
+                let raw_name = parsed
+                    .raw_face()
+                    .table(ttf_parser::Tag::from_bytes(b"name"))
+                    .unwrap();
+                assert!(
+                    crate::names::has_post_script_name(raw_name, ps),
+                    "face_index {idx} in {path:?} did not match PostScript name {ps}"
+                );
+            }
+        }
+    }
+
+    // Verify TTC face_index probing obeys FontLimits::max_system_scan_bytes and charges preflight.
+    let zero_limits = FontLimits {
+        max_system_scan_bytes: 0,
+        ..FontLimits::default()
+    };
+    let mut preflight = 0;
+    let err = platform
+        .family_faces_with_limits("Helvetica", &zero_limits, &mut preflight, &NoopCheckpoint)
+        .unwrap_err();
+    assert_eq!(err.kind(), crate::ErrorKind::LimitExceeded);
+}
+
+#[cfg(all(test, target_vendor = "apple"))]
+#[test]
+fn macos_localized_cjk_family_alias_resolves_natively() {
+    use crate::{Catalog, FontRegistry, NoopCheckpoint};
+
+    let platform = PlatformCatalog::open(&NoopCheckpoint).unwrap();
+    let mut alias_pair = None;
+    for english in ["PingFang SC", "Songti SC", "Hiragino Sans", "STHeiti"] {
+        let faces = platform.family_faces(english, &NoopCheckpoint).unwrap();
+        if let Some(localized) = faces
+            .iter()
+            .flat_map(|info| &info.families)
+            .find(|name| !name.name.is_ascii() && !unicase::eq(name.name.as_str(), english))
+        {
+            alias_pair = Some((english.to_owned(), localized.name.clone()));
+            break;
+        }
+    }
+    let Some((english, localized)) = alias_pair else {
+        return;
+    };
+    let via_alias = platform.family_faces(&localized, &NoopCheckpoint).unwrap();
+    assert!(
+        !via_alias.is_empty(),
+        "expected platform.family_faces({localized:?}) to match {english:?}"
+    );
+    assert!(via_alias.iter().any(|info| info.matches_family(&english)));
+
+    let registry = FontRegistry::new(
+        Catalog::builder()
+            .with_platform(platform)
+            .build(&NoopCheckpoint)
+            .unwrap(),
+    );
+    let matched = registry
+        .resolve(&FontQuery::new([localized.as_str()]), &NoopCheckpoint)
+        .unwrap()
+        .unwrap_or_else(|| panic!("expected registry to resolve localized alias {localized:?}"));
+    assert!(
+        matched.face.metadata().matches_family(&english)
+            || matched.face.metadata().matches_family(&localized),
+        "resolved unexpected family {:?}",
+        matched.face.metadata().families
+    );
 }
