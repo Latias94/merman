@@ -217,7 +217,7 @@ impl PlatformCatalog {
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
             let config = Arc::new(fontconfig::Catalog::new_with_control(Some(control))?);
             #[cfg(target_vendor = "apple")]
-            let inventory_stamp = Some(coretext::inventory_stamp(control)?);
+            let (apple_collection, apple_stamp) = coretext::open_snapshot(control)?;
             let platform = Self {
                 #[cfg(windows)]
                 dwrite: Arc::new(dwrite::Catalog::new()?),
@@ -231,9 +231,12 @@ impl PlatformCatalog {
                 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
                 generation: Arc::new(OnceLock::from(config)),
                 #[cfg(target_vendor = "apple")]
-                inventory_stamp: Arc::new(Mutex::new(inventory_stamp)),
+                inventory_stamp: Arc::new(Mutex::new(Some(apple_stamp))),
                 #[cfg(target_vendor = "apple")]
-                localized_aliases: Arc::default(),
+                localized_aliases: Arc::new(coretext::LocalizedAliasIndex::with_snapshot(
+                    apple_collection,
+                    apple_stamp,
+                )),
                 #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
                 family_cache: Arc::default(),
                 #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
@@ -583,15 +586,21 @@ impl PlatformCatalog {
         }
         #[cfg(target_vendor = "apple")]
         {
-            let stamp = coretext::inventory_stamp(control)?;
+            let (fresh_collection, stamp) = coretext::open_snapshot(control)?;
             let prev = *self.inventory_stamp.lock().map_err(|_| poisoned())?;
-            let aliases_stale = self.localized_aliases.check_stale_or_detach_inflight(stamp);
-            let mut changed = prev != Some(stamp) || aliases_stale;
+            let mut changed = prev != Some(stamp);
             if !changed {
                 // Re-check previously empty cached families / PostScript names and negative
                 // family misses in case a font was temporarily unregistered and re-registered
                 // with identical files (returning `inventory_stamp` to the same digest).
-                changed = self.any_cached_negative_reappeared(control)?;
+                changed = self.any_cached_negative_reappeared(control, &fresh_collection)?;
+            }
+            if !changed {
+                // Atomically verify that any active post-invalidation generation (and its alias
+                // index) matches `stamp` before advancing to `fresh_collection`.
+                changed = self
+                    .localized_aliases
+                    .reconcile_refresh(Arc::clone(&fresh_collection), stamp);
             }
             if !changed {
                 self.localized_aliases.clear_missing_families();
@@ -600,7 +609,10 @@ impl PlatformCatalog {
             }
             let next = Self {
                 inventory_stamp: Arc::new(Mutex::new(Some(stamp))),
-                localized_aliases: Arc::default(),
+                localized_aliases: Arc::new(coretext::LocalizedAliasIndex::with_snapshot(
+                    fresh_collection,
+                    stamp,
+                )),
                 family_cache: Arc::default(),
                 post_script_cache: Arc::default(),
                 hant_region: self.hant_region.clone(),
@@ -1324,7 +1336,11 @@ fn default_family_eligible(
 #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
 impl PlatformCatalog {
     #[cfg(target_vendor = "apple")]
-    fn any_cached_negative_reappeared(&self, control: &dyn Checkpoint) -> Result<bool, Error> {
+    fn any_cached_negative_reappeared(
+        &self,
+        control: &dyn Checkpoint,
+        live_collection: &coretext::SharedCollection,
+    ) -> Result<bool, Error> {
         let empty_families: Vec<String> = {
             let cache = self.family_cache.lock().map_err(|_| poisoned())?;
             cache
@@ -1335,7 +1351,12 @@ impl PlatformCatalog {
                 .collect()
         };
         for name in empty_families {
-            if coretext::family_is_present(&name, Some(&self.localized_aliases), control)? {
+            if coretext::family_is_present(
+                &name,
+                Some(live_collection),
+                Some(&self.localized_aliases),
+                control,
+            )? {
                 return Ok(true);
             }
         }
@@ -1354,7 +1375,12 @@ impl PlatformCatalog {
             }
         }
         for name in self.localized_aliases.missing_family_names() {
-            if coretext::family_is_present(&name, Some(&self.localized_aliases), control)? {
+            if coretext::family_is_present(
+                &name,
+                Some(live_collection),
+                Some(&self.localized_aliases),
+                control,
+            )? {
                 return Ok(true);
             }
         }
@@ -1368,8 +1394,15 @@ impl PlatformCatalog {
         post_scripts: impl IntoIterator<Item = &'a str>,
         control: &dyn Checkpoint,
     ) -> Result<bool, Error> {
+        let mut live_collection = None;
         for family in families {
-            if coretext::family_is_present(family, Some(&self.localized_aliases), control)? {
+            let collection = live_collection.get_or_insert_with(coretext::SharedCollection::open);
+            if coretext::family_is_present(
+                family,
+                Some(collection),
+                Some(&self.localized_aliases),
+                control,
+            )? {
                 return Ok(true);
             }
         }
@@ -1541,12 +1574,16 @@ impl PlatformCatalog {
         };
         #[cfg(target_vendor = "apple")]
         let (candidates, index_metadata_bytes): (Arc<[FamilyFace]>, usize) = (
-            coretext::post_script_candidate(post_script_name, control)?
-                .into_iter()
-                .map(|face| FamilyFace {
-                    candidate: FontCandidate::Native(face),
-                })
-                .collect(),
+            coretext::post_script_candidate(
+                post_script_name,
+                Some(&self.localized_aliases),
+                control,
+            )?
+            .into_iter()
+            .map(|face| FamilyFace {
+                candidate: FontCandidate::Native(face),
+            })
+            .collect(),
             0,
         );
         control.check(Stage::Query)?;
@@ -2492,6 +2529,202 @@ fn macos_localized_cjk_family_alias_resolves_natively() {
         "resolved unexpected family {:?}",
         matched.face.metadata().families
     );
+}
+
+#[cfg(all(test, target_vendor = "apple"))]
+#[test]
+fn macos_shared_collection_and_alias_index_survive_for_operation_and_refresh() {
+    use crate::NoopCheckpoint;
+
+    let mut platform = PlatformCatalog::open(&NoopCheckpoint).unwrap();
+    // Native families (including case-folded and Core Text localized CJK names) must resolve
+    // through the retained `SharedCollection` without triggering the full alias scan.
+    for family in ["Helvetica", "aRiAl", "PingFang SC"] {
+        let faces = platform
+            .for_operation()
+            .family_faces(family, &NoopCheckpoint)
+            .unwrap();
+        if family == "Helvetica" {
+            assert!(!faces.is_empty());
+        }
+    }
+    assert_eq!(
+        platform.localized_aliases.alias_build_count(),
+        0,
+        "direct Core Text collection matches must not trigger build_localized_alias_map"
+    );
+
+    // Consecutive missing family lookups across `for_operation()` must build the localized alias
+    // map at most once and preserve it across an idempotent `refresh()`.
+    for missing in [
+        "FonttideMacMissing-MicrosoftYaHei-1",
+        "FonttideMacMissing-SimSun-2",
+        "FonttideMacMissing-MicrosoftYaHei-1",
+    ] {
+        let faces = platform
+            .for_operation()
+            .family_faces(missing, &NoopCheckpoint)
+            .unwrap();
+        assert!(faces.is_empty());
+    }
+    assert_eq!(platform.localized_aliases.alias_build_count(), 1);
+    assert!(!platform.refresh(&NoopCheckpoint).unwrap());
+    assert!(
+        platform
+            .for_operation()
+            .family_faces("FonttideMacMissing-AfterRefresh-3", &NoopCheckpoint)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        platform.localized_aliases.alias_build_count(),
+        1,
+        "idempotent refresh must preserve the warm localized alias index"
+    );
+
+    // If a post-invalidation query pinned an active generation with a different stamp than the
+    // historical baseline (for example a temporarily registered font later unregistered back to
+    // the original inventory), `refresh()` must detect the active-generation mismatch.
+    let mut drifted = platform.clone();
+    drifted
+        .localized_aliases
+        .replace_generation_stamp_for_test(0);
+    assert!(
+        drifted.refresh(&NoopCheckpoint).unwrap(),
+        "refresh must report changed when the active generation stamp diverges from live Core Text"
+    );
+
+    // An idempotent `refresh()` invoked concurrently/re-entrantly while `build_localized_alias_map`
+    // is in progress for the exact same stamp must NOT detach or restart the build (no livelock).
+    let fresh = PlatformCatalog::open(&NoopCheckpoint).unwrap();
+    let refreshed_mid_build = std::cell::Cell::new(false);
+    let cp = crate::control::CheckpointFn::new(|stage| {
+        if stage == Stage::Query
+            && fresh.localized_aliases.alias_build_count() == 1
+            && !refreshed_mid_build.replace(true)
+        {
+            let mut refresh_peer = fresh.clone();
+            assert!(
+                !refresh_peer.refresh(&NoopCheckpoint).unwrap(),
+                "idempotent refresh during same-stamp alias build must report unchanged"
+            );
+        }
+        Ok(())
+    });
+    assert!(
+        fresh
+            .for_operation()
+            .family_faces("FonttideMacMidBuildRefreshMissing", &cp)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(refreshed_mid_build.get());
+    assert_eq!(
+        fresh.localized_aliases.alias_build_count(),
+        1,
+        "idempotent refresh must not restart an in-flight alias build for the same stamp"
+    );
+
+    // Even a *changed* `refresh()` on a cloned catalog while an older catalog is mid-build must
+    // let the pinned older catalog finish its single build cleanly without restarting it.
+    let old_cat = PlatformCatalog::open(&NoopCheckpoint).unwrap();
+    let changed_mid_build = std::cell::Cell::new(false);
+    let cp_changed = crate::control::CheckpointFn::new(|stage| {
+        if stage == Stage::Query
+            && old_cat.localized_aliases.alias_build_count() == 1
+            && !changed_mid_build.replace(true)
+        {
+            let mut peer = old_cat.clone();
+            *peer.inventory_stamp.lock().unwrap() = Some(0);
+            assert!(
+                peer.refresh(&NoopCheckpoint).unwrap(),
+                "peer refresh with diverged stamp must report changed"
+            );
+        }
+        Ok(())
+    });
+    assert!(
+        old_cat
+            .for_operation()
+            .family_faces("FonttideMacMidBuildChangedRefreshMissing", &cp_changed)
+            .unwrap()
+            .is_empty()
+    );
+    assert!(changed_mid_build.get());
+    assert_eq!(
+        old_cat.localized_aliases.alias_build_count(),
+        1,
+        "changed refresh on a clone must not livelock or restart an in-flight build on the old generation"
+    );
+
+    // A PostScript-only query after explicit invalidation must pin `CoreTextGeneration` so
+    // subsequent `refresh()` detects generation drift.
+    let invalidated = fresh.reset_for_invalidation();
+    assert!(!invalidated.localized_aliases.has_generation());
+    let preflight = Cell::new(0);
+    let _ = invalidated
+        .select_post_script_name(
+            "Helvetica",
+            &FontLimits::default(),
+            &preflight,
+            &NoopCheckpoint,
+            &mut |_| Ok(None),
+        )
+        .unwrap();
+    assert!(
+        invalidated.localized_aliases.has_generation(),
+        "PostScript-only query after invalidation must record the active CoreTextGeneration"
+    );
+
+    // A pinned `CoreTextGeneration` must reject live PostScript matches absent from its captured
+    // snapshot membership (preventing post-snapshot dynamic registrations from polluting the
+    // positive PostScript cache across all Apple targets).
+    let mut pinned = PlatformCatalog::open(&NoopCheckpoint).unwrap();
+    let baseline_ps = pinned
+        .post_script_candidates(
+            "Helvetica",
+            &FontLimits::default(),
+            &preflight,
+            &NoopCheckpoint,
+        )
+        .unwrap();
+    assert!(
+        !baseline_ps.is_empty(),
+        "baseline macOS snapshot must include Helvetica"
+    );
+    let mut simulated_pre_registration = PlatformCatalog::open(&NoopCheckpoint).unwrap();
+    simulated_pre_registration
+        .localized_aliases
+        .remove_member_for_test("Helvetica");
+    assert!(
+        simulated_pre_registration
+            .post_script_candidates(
+                "Helvetica",
+                &FontLimits::default(),
+                &preflight,
+                &NoopCheckpoint,
+            )
+            .unwrap()
+            .is_empty(),
+        "post-snapshot PostScript match absent from captured generation members must be rejected"
+    );
+    assert!(
+        simulated_pre_registration.refresh(&NoopCheckpoint).unwrap(),
+        "refresh must detect that previously missed Helvetica is present in the live snapshot"
+    );
+    assert!(
+        !simulated_pre_registration
+            .post_script_candidates(
+                "Helvetica",
+                &FontLimits::default(),
+                &preflight,
+                &NoopCheckpoint,
+            )
+            .unwrap()
+            .is_empty(),
+        "after refresh, the updated CoreTextGeneration must resolve Helvetica"
+    );
+    assert!(!pinned.refresh(&NoopCheckpoint).unwrap());
 }
 
 #[cfg(test)]

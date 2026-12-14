@@ -1,12 +1,13 @@
 //! Native Fontconfig matching and borrowed metadata for selected file faces.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{CStr, CString, OsStr, c_int};
 use std::io::ErrorKind;
 use std::mem::MaybeUninit;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use ttf_parser::Tag;
 
@@ -72,6 +73,120 @@ enum PostScriptIndexState {
     Overflowed,
 }
 
+type PatternSlot = (u8, usize);
+type BaseFaceMap = HashMap<Box<[u8]>, HashMap<u32, PatternSlot>>;
+type OverflowInstanceBases<'a> = HashMap<(Box<[u8]>, u32), Option<PatternRef<'a>>>;
+type PreferredFamilies = Arc<[(Box<str>, bool)]>;
+
+enum BaseFaceIndex {
+    Indexed(BaseFaceMap),
+    Overflowed,
+}
+
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct NamedMissKey {
+    families: Box<[Box<str>]>,
+    lang_tags: Box<[(Box<str>, bool)]>,
+    default_locale: Option<Box<str>>,
+    weight: Weight,
+    stretch: Stretch,
+    style: Style,
+}
+
+impl NamedMissKey {
+    fn from_query(
+        query: &Query<'_>,
+        lang_tags: &[(String, bool)],
+        default_locale: Option<&str>,
+    ) -> Self {
+        Self {
+            families: query
+                .families
+                .iter()
+                .filter(|name| !name.is_empty())
+                .map(|&name| Box::<str>::from(name))
+                .collect(),
+            lang_tags: lang_tags
+                .iter()
+                .map(|(tag, weak)| (Box::<str>::from(tag.as_str()), *weak))
+                .collect(),
+            default_locale: default_locale.map(Box::<str>::from),
+            weight: query.weight,
+            stretch: query.stretch,
+            style: query.style,
+        }
+    }
+
+    fn byte_size(&self) -> usize {
+        size_of::<Self>()
+            .saturating_add(self.families.len().saturating_mul(size_of::<Box<str>>()))
+            .saturating_add(self.families.iter().map(|s| s.len()).sum::<usize>())
+            .saturating_add(
+                self.lang_tags
+                    .len()
+                    .saturating_mul(size_of::<(Box<str>, bool)>()),
+            )
+            .saturating_add(self.lang_tags.iter().map(|(s, _)| s.len()).sum::<usize>())
+            .saturating_add(self.default_locale.as_deref().map_or(0, str::len))
+    }
+}
+
+/// Bounded FIFO cache of `FcConfigSubstitute` preferred-family lists for named queries whose
+/// substituted families have zero installed system matches in this immutable `FcConfig` (inspired
+/// by Gecko's `mFcSubstituteCache`). Preserves exact `<alias>` rule semantics for explicit caller
+/// faces while avoiding repeated Fontconfig XML rule evaluation on missing EPUB/CSS families.
+#[derive(Default)]
+struct NamedMissCache {
+    entries: HashMap<NamedMissKey, (PreferredFamilies, usize)>,
+    order: VecDeque<NamedMissKey>,
+    bytes: usize,
+}
+
+impl NamedMissCache {
+    const MAX_ENTRIES: usize = 512;
+    const MAX_BYTES: usize = 128 * 1024;
+
+    fn get(&self, key: &NamedMissKey) -> Option<PreferredFamilies> {
+        self.entries
+            .get(key)
+            .map(|(preferred, _)| Arc::clone(preferred))
+    }
+
+    fn insert(&mut self, key: NamedMissKey, preferred: PreferredFamilies) {
+        if self.entries.contains_key(&key) {
+            return;
+        }
+        let pref_bytes = size_of::<Arc<[(Box<str>, bool)]>>()
+            .saturating_add(
+                preferred
+                    .len()
+                    .saturating_mul(size_of::<(Box<str>, bool)>()),
+            )
+            .saturating_add(preferred.iter().map(|(s, _)| s.len()).sum::<usize>());
+        let entry_bytes = key
+            .byte_size()
+            .saturating_mul(2)
+            .saturating_add(pref_bytes)
+            .saturating_add(size_of::<usize>());
+        if entry_bytes > Self::MAX_BYTES {
+            return;
+        }
+        while self.entries.len() >= Self::MAX_ENTRIES
+            || self.bytes.saturating_add(entry_bytes) > Self::MAX_BYTES
+        {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            if let Some((_, evicted_bytes)) = self.entries.remove(&oldest) {
+                self.bytes = self.bytes.saturating_sub(evicted_bytes);
+            }
+        }
+        self.bytes = self.bytes.saturating_add(entry_bytes);
+        self.order.push_back(key.clone());
+        self.entries.insert(key, (preferred, entry_bytes));
+    }
+}
+
 pub(super) struct Catalog {
     api: &'static Api,
     config: NonNull<FcConfig>,
@@ -94,6 +209,12 @@ pub(super) struct Catalog {
     cache_scan_entry_limit: usize,
     family_index: SingleFlightCache<FamilyIndexState>,
     post_script_index: SingleFlightCache<PostScriptIndexState>,
+    base_face_index: OnceLock<BaseFaceIndex>,
+    named_misses: Mutex<NamedMissCache>,
+    #[cfg(test)]
+    substitute_calls: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    named_miss_hits: std::sync::atomic::AtomicUsize,
 }
 
 // SAFETY: The catalog owns its config. All calls into older ABIs use the compatibility lock.
@@ -190,8 +311,6 @@ impl Coverage {
             })
     }
 }
-
-type InstanceBases<'a> = HashMap<(&'a CStr, u32), Option<PatternRef<'a>>>;
 
 impl Query<'_> {
     fn stage(&self) -> Stage {
@@ -450,9 +569,13 @@ impl Catalog {
             let matched = Pattern::from_raw(self.api, raw);
             lock.outside(|| control.check(Stage::Query))?;
             match (status, matched.as_ref()) {
-                (FC_RESULT_MATCH, Some(face)) => {
-                    self.file_face(face.as_ref(), &mut InstanceBases::new())
-                }
+                (FC_RESULT_MATCH, Some(face)) => self.file_face(
+                    face.as_ref(),
+                    &mut None,
+                    &mut lock,
+                    Some(control),
+                    Stage::Query,
+                )?,
                 (FC_RESULT_NO_MATCH, None) => return Ok(None),
                 _ => return Err(failed("identifying the default family")),
             }
@@ -498,7 +621,7 @@ impl Catalog {
         // Build or reuse the bounded PostScript index outside the Fontconfig compatibility lock.
         let ps_index = self.ensure_post_script_index(limits, control, Stage::Query)?;
         let mut lock = self.api.lock();
-        let mut bases = InstanceBases::new();
+        let mut overflow_bases = None;
         let mut first_missing = None;
         let mut candidates_to_try = Vec::new();
         if let Some(index) = ps_index.as_deref()
@@ -526,7 +649,14 @@ impl Catalog {
         }
         for face in candidates_to_try {
             lock.outside(|| control.check(Stage::Query))?;
-            let Some((path, mut physical)) = self.file_face(face, &mut bases) else {
+            let Some((path, mut physical)) = self.file_face(
+                face,
+                &mut overflow_bases,
+                &mut lock,
+                Some(control),
+                Stage::Query,
+            )?
+            else {
                 continue;
             };
             // Fontconfig can synthesize instance-specific `FC_POSTSCRIPT_NAME` values on named
@@ -564,7 +694,7 @@ impl Catalog {
         }
         let family_index = self.ensure_family_index(limits, control, Stage::Query)?;
         let mut lock = self.api.lock();
-        let mut bases = InstanceBases::new();
+        let mut overflow_bases = None;
         let mut variable_faces = std::collections::HashSet::new();
         let mut entries = Vec::new();
         let mut matched_patterns = Vec::new();
@@ -589,7 +719,14 @@ impl Catalog {
         }
         for face in matched_patterns {
             lock.outside(|| control.check(Stage::Query))?;
-            let Some((path, physical)) = self.file_face(face, &mut bases) else {
+            let Some((path, physical)) = self.file_face(
+                face,
+                &mut overflow_bases,
+                &mut lock,
+                Some(control),
+                Stage::Query,
+            )?
+            else {
                 continue;
             };
             if face.get_bool(FC_VARIABLE).unwrap_or(false) {
@@ -912,6 +1049,48 @@ impl Catalog {
     ) -> Result<Option<T>, Error> {
         let stage = query.stage();
         control.check(stage)?;
+        let lang_tags = resolve_query_lang_tags(&query);
+        let named_miss_key = if let MatchScope::Named(explicit) = scope
+            && query.text.is_none()
+        {
+            // When no explicit `FC_LANG` tags were attached, `FcDefaultSubstitute` consults the
+            // process locale environment (`FcGetDefaultLangs`), so include it in the cache key.
+            let default_locale = lang_tags.is_empty().then(default_fc_locale_env).flatten();
+            let key = NamedMissKey::from_query(&query, &lang_tags, default_locale.as_deref());
+            // Bind outside `if let` so the `MutexGuard` drops strictly before invoking any host
+            // callback (`Checkpoint`, `HostSelectionPolicy`, or `accept`).
+            let cached_preferred = self
+                .named_misses
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&key);
+            if let Some(cached_preferred) = cached_preferred {
+                #[cfg(test)]
+                self.named_miss_hits
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if explicit.explicit.faces.is_empty() {
+                    control.check(stage)?;
+                    return Ok(None);
+                }
+                let borrowed: Vec<(&str, bool)> = cached_preferred
+                    .iter()
+                    .map(|(name, strong)| (name.as_ref(), *strong))
+                    .collect();
+                let mut callers = query.explicit_faces(explicit, &borrowed, control, stage)?;
+                callers.sort_by_key(|(rank, _)| *rank);
+                control.check(stage)?;
+                for (_, face) in callers {
+                    control.check(stage)?;
+                    if let Some(id) = accept(FontCandidate::Loaded(face.clone()), true)? {
+                        return Ok(Some(id));
+                    }
+                }
+                return Ok(None);
+            }
+            Some(key)
+        } else {
+            None
+        };
         // Build or reuse the bounded family index outside the Fontconfig compatibility lock so
         // waiting threads never hold `LEGACY_ABI` while waiting on `SingleFlightCache`.
         let family_index = if matches!(scope, MatchScope::Named(_) | MatchScope::SystemUi(_)) {
@@ -920,7 +1099,8 @@ impl Catalog {
             None
         };
         let mut lock = self.api.lock();
-        let pattern = self.pattern(&query, matches!(scope, MatchScope::Fallback))?;
+        let pattern =
+            self.pattern_with_lang_tags(&query, matches!(scope, MatchScope::Fallback), &lang_tags)?;
         let preferred = matches!(scope, MatchScope::Named(_) | MatchScope::SystemUi(_))
             .then(|| pattern.preferred_families());
         let names = preferred.as_deref().unwrap_or_default();
@@ -969,6 +1149,19 @@ impl Catalog {
                 control,
                 stage,
             )?;
+            if first.is_none()
+                && !multiple
+                && let Some(miss_key) = named_miss_key
+            {
+                let owned: Arc<[(Box<str>, bool)]> = names
+                    .iter()
+                    .map(|&(name, strong)| (Box::<str>::from(name), strong))
+                    .collect();
+                self.named_misses
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(miss_key, owned);
+            }
             if multiple {
                 (None, Some(self.sort(&pattern, query.text, &mut weak_ptrs)?))
             } else {
@@ -997,7 +1190,7 @@ impl Catalog {
             (true, VariationPass::ExactThenNominal, true) => &[CoveragePass::NominalOrVariation],
             (false, _, _) => &[CoveragePass::Nominal],
         };
-        let mut bases = InstanceBases::new();
+        let mut overflow_bases = None;
         let mut probed_axes: HashMap<(PathBuf, u32), Vec<crate::face::VariationAxis>> =
             HashMap::new();
         for &pass in passes {
@@ -1067,7 +1260,9 @@ impl Catalog {
                     }
                     continue;
                 }
-                let Some((path, mut physical)) = self.file_face(face, &mut bases) else {
+                let Some((path, mut physical)) =
+                    self.file_face(face, &mut overflow_bases, &mut lock, Some(control), stage)?
+                else {
                     continue;
                 };
                 // SAFETY: The substituted query and borrowed scan pattern are live. This
@@ -1545,6 +1740,16 @@ impl Catalog {
     }
 
     fn pattern(&self, query: &Query<'_>, weak_base: bool) -> Result<Pattern<'static>, Error> {
+        let lang_tags = resolve_query_lang_tags(query);
+        self.pattern_with_lang_tags(query, weak_base, &lang_tags)
+    }
+
+    fn pattern_with_lang_tags(
+        &self,
+        query: &Query<'_>,
+        weak_base: bool,
+        lang_tags: &[(String, bool)],
+    ) -> Result<Pattern<'static>, Error> {
         let fc = self.api;
         // SAFETY: A nonnull result is a new pattern owned by this method.
         let pattern = Pattern::from_raw(fc, unsafe { (fc.FcPatternCreate)() })
@@ -1553,11 +1758,8 @@ impl Catalog {
             // Glyph fallback can prefer a covering sibling, while language retains priority.
             pattern.add_string(FC_FAMILY, family, weak_base)?;
         }
-        if let Some(language) = query.language {
-            let host = host_locale_env();
-            for (tag, weak) in fontconfig_lang_tags(language, host.as_deref(), query.hant_region) {
-                pattern.add_string(FC_LANG, &tag, weak)?;
-            }
+        for (tag, weak) in lang_tags {
+            pattern.add_string(FC_LANG, tag, *weak)?;
         }
         let stretch = match query.stretch {
             Stretch::UltraCondensed => 50,
@@ -1588,6 +1790,9 @@ impl Catalog {
         if let Some(chars) = CharSet::from_chars(fc, query.text.into_iter().flat_map(str::chars))? {
             pattern.add_charset(&chars)?;
         }
+        #[cfg(test)]
+        self.substitute_calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         // SAFETY: Only the private request is modified, with the initialized config live.
         unsafe {
             if (fc.FcConfigSubstitute)(self.config.as_ptr(), pattern.as_ptr(), FC_MATCH_PATTERN)
@@ -1600,47 +1805,173 @@ impl Catalog {
         Ok(pattern)
     }
 
+    #[cfg(test)]
+    fn substitute_call_count(&self) -> usize {
+        self.substitute_calls
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    fn named_miss_hit_count(&self) -> usize {
+        self.named_miss_hits
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn base_face_pattern<'a>(
+        &'a self,
+        filename: &CStr,
+        index: u32,
+        overflow_bases: &mut Option<OverflowInstanceBases<'a>>,
+        lock: &mut CallLock,
+        control: Option<&dyn Checkpoint>,
+        stage: Stage,
+    ) -> Result<Option<PatternRef<'a>>, Error> {
+        const MAX_BASE_FACE_ENTRIES: usize = 65_536;
+        let built = if let Some(existing) = self.base_face_index.get() {
+            existing
+        } else {
+            // Build outside `OnceLock::get_or_init` with periodic checkpointing so cancellation
+            // stays responsive, `LEGACY_ABI` is released during callbacks, and re-entrant queries
+            // from a checkpoint can never wait on an in-progress `OnceLock` initialization.
+            let mut map: BaseFaceMap = HashMap::new();
+            let mut total_entries = 0usize;
+            let mut overflowed = false;
+            for (visited, (slot, pattern)) in self.scan_patterns_indexed().enumerate() {
+                if visited.is_multiple_of(64)
+                    && let Some(control) = control
+                {
+                    lock.outside(|| control.check(stage))?;
+                }
+                let Some(raw_idx) = pattern.get_integer(FC_INDEX) else {
+                    continue;
+                };
+                let Ok(idx) = u32::try_from(raw_idx) else {
+                    continue;
+                };
+                if (idx >> 16) != 0 || pattern.get_string(FC_POSTSCRIPT_NAME, 0).is_none() {
+                    continue;
+                }
+                let Some(file) = pattern.get_string(FC_FILE, 0) else {
+                    continue;
+                };
+                if let Some(faces) = map.get_mut(file.to_bytes()) {
+                    if faces.contains_key(&idx) {
+                        continue;
+                    }
+                    if total_entries >= MAX_BASE_FACE_ENTRIES {
+                        overflowed = true;
+                        break;
+                    }
+                    faces.insert(idx, slot);
+                    total_entries += 1;
+                } else {
+                    if total_entries >= MAX_BASE_FACE_ENTRIES {
+                        overflowed = true;
+                        break;
+                    }
+                    let mut faces = HashMap::new();
+                    faces.insert(idx, slot);
+                    map.insert(file.to_bytes().into(), faces);
+                    total_entries += 1;
+                }
+            }
+            let candidate = if overflowed {
+                BaseFaceIndex::Overflowed
+            } else {
+                BaseFaceIndex::Indexed(map)
+            };
+            let _ = self.base_face_index.set(candidate);
+            self.base_face_index
+                .get()
+                .expect("base_face_index populated above")
+        };
+        match built {
+            BaseFaceIndex::Indexed(map) => Ok(map
+                .get(filename.to_bytes())
+                .and_then(|faces| faces.get(&index).copied())
+                .and_then(|slot| self.pattern_at(slot))),
+            BaseFaceIndex::Overflowed => {
+                let key = (filename.to_bytes().into(), index);
+                let cache = overflow_bases.get_or_insert_with(HashMap::new);
+                if let Some(&cached) = cache.get(&key) {
+                    return Ok(cached);
+                }
+                let mut found = None;
+                for (visited, pattern) in self.scan_patterns().enumerate() {
+                    if visited.is_multiple_of(64)
+                        && let Some(control) = control
+                    {
+                        lock.outside(|| control.check(stage))?;
+                    }
+                    if pattern.get_integer(FC_INDEX) == Some(index as c_int)
+                        && pattern.get_string(FC_FILE, 0) == Some(filename)
+                        && pattern.get_string(FC_POSTSCRIPT_NAME, 0).is_some()
+                    {
+                        found = Some(pattern);
+                        break;
+                    }
+                }
+                cache.insert(key, found);
+                Ok(found)
+            }
+        }
+    }
+
     fn file_face<'a>(
         &'a self,
-        face: PatternRef<'a>,
-        bases: &mut InstanceBases<'a>,
-    ) -> Option<(PathBuf, PlatformFace)> {
+        face: PatternRef<'_>,
+        overflow_bases: &mut Option<OverflowInstanceBases<'a>>,
+        lock: &mut CallLock,
+        control: Option<&dyn Checkpoint>,
+        stage: Stage,
+    ) -> Result<Option<(PathBuf, PlatformFace)>, Error> {
         // The snapshot parser accepts SFNT faces and collections. FreeType also catalogs
         // other formats, including BDF and PCF, which cannot enter that parser.
         if face
             .get_string(FC_FONTFORMAT, 0)
             .is_some_and(|format| !matches!(format.to_bytes(), b"TrueType" | b"CFF"))
         {
-            return None;
+            return Ok(None);
         }
-        let filename = face.get_string(FC_FILE, 0)?;
-        let index = u32::try_from(face.get_integer(FC_INDEX)?).ok()?;
+        let Some(filename) = face.get_string(FC_FILE, 0) else {
+            return Ok(None);
+        };
+        let Some(index) = face
+            .get_integer(FC_INDEX)
+            .and_then(|idx| u32::try_from(idx).ok())
+        else {
+            return Ok(None);
+        };
         let instance = (index >> 16) as u16;
         let named_instance = (instance != 0).then_some(instance);
         let index = index & 0xffff;
         let base = if named_instance.is_some() {
-            *bases.entry((filename, index)).or_insert_with(|| {
-                self.scan_patterns().find(|pattern| {
-                    pattern.get_integer(FC_INDEX) == Some(index as c_int)
-                        && pattern.get_string(FC_FILE, 0) == Some(filename)
-                        && pattern.get_string(FC_POSTSCRIPT_NAME, 0).is_some()
-                })
-            })
+            self.base_face_pattern(filename, index, overflow_bases, lock, control, stage)?
         } else {
-            Some(face)
+            None
         };
         // Named styles can have their own PostScript name. Use the physical scan
         // pattern's names when available, including any scan-rule aliases.
-        let mut families = base.unwrap_or(face).families();
-        let family = families.next()?;
+        let mut families = match base {
+            Some(pattern) => pattern.families(),
+            None => face.families(),
+        };
+        let Some(family) = families.next() else {
+            return Ok(None);
+        };
+        let post_script_source = if named_instance.is_some() {
+            base
+        } else {
+            Some(face)
+        };
         let path = self.resolve_path(Path::new(OsStr::from_bytes(filename.to_bytes())));
-        Some((
+        Ok(Some((
             path,
             PlatformFace {
                 index,
                 family: family.to_owned(),
                 other_families: families.map(str::to_owned).collect(),
-                post_script_name: base
+                post_script_name: post_script_source
                     .and_then(|pattern| pattern.get_string(FC_POSTSCRIPT_NAME, 0))
                     .and_then(|name| name.to_str().ok())
                     .map(str::to_owned),
@@ -1653,8 +1984,16 @@ impl Catalog {
                 unmapped_uvs_marks: Vec::new(),
                 allowed_symbol_pages: None,
             },
-        ))
+        )))
     }
+}
+
+fn resolve_query_lang_tags(query: &Query<'_>) -> Vec<(String, bool)> {
+    let Some(language) = query.language else {
+        return Vec::new();
+    };
+    let host = host_locale_env();
+    fontconfig_lang_tags(language, host.as_deref(), query.hant_region)
 }
 
 fn family_rank(preferred: &[(&str, bool)], rank: usize, strong: bool) -> usize {
@@ -1744,6 +2083,12 @@ fn fontconfig_width_to_stretch(fc_width: c_int) -> Stretch {
 
 fn host_locale_env() -> Option<String> {
     ["LC_ALL", "LC_CTYPE", "LANG"]
+        .into_iter()
+        .find_map(|var| std::env::var(var).ok().filter(|val| !val.trim().is_empty()))
+}
+
+fn default_fc_locale_env() -> Option<String> {
+    ["FC_LANG", "LC_ALL", "LC_CTYPE", "LANG", "LANGUAGE"]
         .into_iter()
         .find_map(|var| std::env::var(var).ok().filter(|val| !val.trim().is_empty()))
 }

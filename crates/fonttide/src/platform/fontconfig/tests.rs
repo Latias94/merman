@@ -22,8 +22,8 @@ use crate::test_font::{TempDir, collection, font, sfnt};
 
 use super::ffi::Api;
 use super::{
-    Catalog, FC_FAMILY, FC_FILE, FC_FONT_VARIATIONS, FC_INDEX, FC_POSTSCRIPT_NAME, InstanceBases,
-    Pattern, Query, VariationPass, defer_missing_source,
+    Catalog, FC_FAMILY, FC_FILE, FC_FONT_VARIATIONS, FC_INDEX, FC_POSTSCRIPT_NAME, Pattern, Query,
+    VariationPass, defer_missing_source,
 };
 
 fn with_catalog(rules: &str, setup: impl FnOnce(&Path), test: impl FnOnce(&Path)) {
@@ -367,7 +367,7 @@ fn collection_path_and_named_instance_preserve_physical_identity() {
                 Err(Error::SourceChanged { path: actual, .. }) if actual == path
             ));
 
-            let _lock = catalog.api.lock();
+            let mut lock = catalog.api.lock();
             let fc = catalog.api;
             // Model an encoded instance as seen in a scan pattern for this collection.
             // SAFETY: The pattern is owned locally and is destroyed under the native lock.
@@ -393,7 +393,8 @@ fn collection_path_and_named_instance_preserve_physical_identity() {
                 assert_ne!(added_index, 0);
             }
             let (instance_path, face) = catalog
-                .file_face(instance.as_ref(), &mut InstanceBases::new())
+                .file_face(instance.as_ref(), &mut None, &mut lock, None, Stage::Query)
+                .unwrap()
                 .unwrap();
             assert_eq!(instance_path, path);
             assert_eq!(face.index, 1);
@@ -3070,6 +3071,213 @@ fn round15_cachedir_for_operation_baseline_and_complete_downgrade() {
                     "overflowing cache_scan_entry_limit must downgrade cache_watches.complete to false"
                 );
             }
+        },
+    );
+}
+
+#[test]
+fn named_miss_cache_skips_repeat_fc_config_substitute_and_preserves_explicit_ranking() {
+    use crate::catalog::CatalogBuilder;
+    use crate::face::{FaceMetadata, FaceProvenance, FontData, ResolvedFace, digest};
+
+    let explicit_face = |family: &str| {
+        let bytes = font(family, 400, &[('A', 1)]);
+        let parsed = ttf_parser::Face::parse(&bytes, 0).unwrap();
+        let metadata =
+            FaceMetadata::parse(&parsed, 0, usize::MAX, &NoopCheckpoint, Stage::Admission)
+                .unwrap()
+                .unwrap();
+        let d = digest(&bytes, &NoopCheckpoint, Stage::Admission).unwrap();
+        ResolvedFace::new(
+            FontData::new(bytes, d),
+            0,
+            Arc::new(metadata),
+            FaceProvenance::Memory,
+        )
+    };
+
+    // Configure an `<alias>` that maps `PingFang SC` strongly ahead of `Songti SC` -> `ExplicitSecond`,
+    // while neither system font is installed.
+    with_catalog(
+        r#"<alias>
+             <family>PingFang SC</family>
+             <prefer><family>ExplicitTarget</family></prefer>
+           </alias>"#,
+        |root| {
+            fs::write(
+                root.join("fonts/unrelated.ttf"),
+                font("UnrelatedLinuxFont", 400, &[('A', 1)]),
+            )
+            .unwrap();
+        },
+        |_| {
+            let catalog = Catalog::new().unwrap();
+            let req = FontQuery::new(["PingFang SC", "Songti SC"]);
+
+            // First miss runs `FcConfigSubstitute` once and populates `named_misses`.
+            let mut visited = 0usize;
+            let res = catalog
+                .select(
+                    &req,
+                    ExplicitFaces::new(&[], None),
+                    None,
+                    &NoopCheckpoint,
+                    &mut |_, _| {
+                        visited += 1;
+                        Ok(None)
+                    },
+                )
+                .unwrap();
+            assert!(res.is_none());
+            assert_eq!(visited, 0);
+            assert_eq!(catalog.substitute_call_count(), 1);
+
+            // Second identical miss skips `FcConfigSubstitute` completely.
+            let res2 = catalog
+                .select(
+                    &req,
+                    ExplicitFaces::new(&[], None),
+                    None,
+                    &NoopCheckpoint,
+                    &mut |_, _| {
+                        visited += 1;
+                        Ok(None)
+                    },
+                )
+                .unwrap();
+            assert!(res2.is_none());
+            assert_eq!(catalog.substitute_call_count(), 1);
+
+            // Same missing family stack with caller-provided explicit faces still honors
+            // the cached Fontconfig `<alias>` strong ranking without re-running `FcConfigSubstitute`.
+            let songti = explicit_face("Songti SC");
+            let pingfang = explicit_face("PingFang SC");
+            let explicit = [songti.clone(), pingfang.clone()];
+            let mut order = Vec::new();
+            let _ = catalog
+                .select(
+                    &req,
+                    ExplicitFaces::new(&explicit, None),
+                    None,
+                    &NoopCheckpoint,
+                    &mut |selection, implicit| {
+                        assert!(!implicit);
+                        if let FontCandidate::Loaded(face) = selection.candidate {
+                            order.push(face.metadata().family().unwrap().to_owned());
+                        }
+                        Ok(None)
+                    },
+                )
+                .unwrap();
+            assert_eq!(order, ["PingFang SC", "Songti SC"]);
+            assert_eq!(
+                catalog.substitute_call_count(),
+                1,
+                "explicit caller ranking must reuse cached FcConfigSubstitute preferred list"
+            );
+
+            // Different language must NOT collide with the language-free cache entry.
+            let mut zh_req = FontQuery::new(["PingFang SC", "Songti SC"]);
+            zh_req.language = Some("zh-Hans".to_owned());
+            let _ = catalog
+                .select(
+                    &zh_req,
+                    ExplicitFaces::new(&[], None),
+                    None,
+                    &NoopCheckpoint,
+                    &mut |_, _| Ok(None),
+                )
+                .unwrap();
+            assert_eq!(catalog.substitute_call_count(), 2);
+
+            // Sanity-check full registry integration AND cross-registry re-entrant queries on
+            // `NamedMissCache` hits (both empty explicit faces and non-empty explicit faces) to
+            // guarantee `named_misses`'s mutex is released before any host callback runs.
+            let shared_fc = Arc::new(catalog);
+            let platform = PlatformCatalog::from_fontconfig_for_test(Arc::clone(&shared_fc));
+            let reg_empty = FontRegistry::new(
+                CatalogBuilder::new()
+                    .with_platform(platform.clone())
+                    .build(&NoopCheckpoint)
+                    .unwrap(),
+            );
+            let reg_with_explicit = FontRegistry::new(
+                CatalogBuilder::new()
+                    .with_source(font("Songti SC", 400, &[('A', 1)]))
+                    .with_platform(platform.clone())
+                    .build(&NoopCheckpoint)
+                    .unwrap(),
+            );
+            let reg_peer_empty = FontRegistry::new(
+                CatalogBuilder::new()
+                    .with_platform(platform.clone())
+                    .build(&NoopCheckpoint)
+                    .unwrap(),
+            );
+            let reg_peer_explicit = FontRegistry::new(
+                CatalogBuilder::new()
+                    .with_platform(platform)
+                    .build(&NoopCheckpoint)
+                    .unwrap(),
+            );
+
+            // Re-entrant query from Checkpoint STRICTLY inside empty-explicit NamedMissCache hit:
+            let hits_before_empty = shared_fc.named_miss_hit_count();
+            let triggered_empty = std::cell::Cell::new(false);
+            let cp_empty = CheckpointFn::new(|stage| {
+                if stage == Stage::Query
+                    && shared_fc.named_miss_hit_count() > hits_before_empty
+                    && !triggered_empty.replace(true)
+                {
+                    assert!(
+                        shared_fc.named_misses.try_lock().is_ok(),
+                        "named_misses mutex must be released before warm-hit checkpoint"
+                    );
+                    assert!(
+                        reg_peer_empty
+                            .resolve(
+                                &FontQuery::new(["PingFang SC", "Songti SC"]),
+                                &NoopCheckpoint
+                            )
+                            .unwrap()
+                            .is_none()
+                    );
+                }
+                Ok(())
+            });
+            assert!(reg_empty.resolve(&req, &cp_empty).unwrap().is_none());
+            assert!(triggered_empty.get());
+
+            // Re-entrant query from Checkpoint STRICTLY inside non-empty-explicit NamedMissCache hit:
+            let hits_before_explicit = shared_fc.named_miss_hit_count();
+            let triggered_explicit = std::cell::Cell::new(false);
+            let cp_explicit = CheckpointFn::new(|stage| {
+                if stage == Stage::Query
+                    && shared_fc.named_miss_hit_count() > hits_before_explicit
+                    && !triggered_explicit.replace(true)
+                {
+                    assert!(
+                        shared_fc.named_misses.try_lock().is_ok(),
+                        "named_misses mutex must be released before explicit warm-hit callbacks"
+                    );
+                    assert!(
+                        reg_peer_explicit
+                            .resolve(
+                                &FontQuery::new(["PingFang SC", "Songti SC"]),
+                                &NoopCheckpoint
+                            )
+                            .unwrap()
+                            .is_none()
+                    );
+                }
+                Ok(())
+            });
+            let resolved = reg_with_explicit
+                .resolve(&req, &cp_explicit)
+                .unwrap()
+                .expect("explicit Songti SC must resolve through cached NamedMissCache path");
+            assert_eq!(resolved.face.metadata().family(), Some("Songti SC"));
+            assert!(triggered_explicit.get());
         },
     );
 }

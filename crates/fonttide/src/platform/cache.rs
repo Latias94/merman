@@ -1,8 +1,14 @@
 //! Shared single-flight initialization and bounded negative-lookup caches for native backends.
 
 use std::cell::Cell;
+#[cfg(windows)]
+use std::collections::HashMap;
 #[cfg(any(windows, target_vendor = "apple"))]
 use std::collections::{HashSet, VecDeque};
+#[cfg(any(windows, target_vendor = "apple"))]
+use std::hash::Hash;
+#[cfg(windows)]
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
@@ -99,7 +105,7 @@ impl<T> SingleFlightCache<T> {
     /// Atomically checks a ready value with `is_valid` (returning `true` when stale) or detaches
     /// any in-flight build by advancing the epoch and resetting to `Empty` so a builder started
     /// before a platform refresh cannot later publish a pre-refresh snapshot into the shared cache.
-    #[cfg(any(test, target_vendor = "apple"))]
+    #[cfg(test)]
     pub(super) fn check_stale_or_detach_inflight(&self, is_valid: impl FnOnce(&T) -> bool) -> bool {
         let mut guard = self
             .state
@@ -232,25 +238,51 @@ impl<T> SingleFlightCache<T> {
     }
 }
 
+/// Normalizes pure-ASCII family names to lowercase while preserving non-ASCII spellings verbatim.
+///
+/// DirectWrite's `FindFamilyName` and `IDWriteFontSet::GetMatchingFonts` always fold ASCII
+/// `A-Z` <-> `a-z`, whereas full Unicode case folding (`UniCase`) folds characters such as
+/// `U+017F` (`ſ` -> `s`) or `ß` -> `ss` differently from DirectWrite. Keying DirectWrite's
+/// negative miss cache with ASCII-only folding prevents a miss on `"Conſolas"` from poisoning
+/// a subsequent lookup for `"Consolas"`.
+#[cfg(windows)]
+pub(super) fn ascii_or_exact_key(name: &str) -> String {
+    if name.is_ascii() {
+        name.to_ascii_lowercase()
+    } else {
+        name.to_owned()
+    }
+}
+
 /// Bounded FIFO negative-miss cache for confirmed missing native family names.
 ///
 /// Callers must only insert after a complete, error-free miss (never after cancellation,
 /// budget exhaustion, or platform failure).
 #[cfg(any(windows, target_vendor = "apple"))]
-#[derive(Default)]
-pub(super) struct NegativeFamilyCache {
-    entries: HashSet<UniCase<String>>,
-    order: VecDeque<UniCase<String>>,
+pub(super) struct NegativeFamilyCache<K = UniCase<String>> {
+    entries: HashSet<K>,
+    order: VecDeque<K>,
     bytes: usize,
 }
 
 #[cfg(any(windows, target_vendor = "apple"))]
-impl NegativeFamilyCache {
+impl<K> Default for NegativeFamilyCache<K> {
+    fn default() -> Self {
+        Self {
+            entries: HashSet::new(),
+            order: VecDeque::new(),
+            bytes: 0,
+        }
+    }
+}
+
+#[cfg(any(windows, target_vendor = "apple"))]
+impl<K: Eq + Hash + Clone + AsRef<str>> NegativeFamilyCache<K> {
     const MAX_ENTRIES: usize = 1024;
     const MAX_BYTES: usize = 128 * 1024;
     const MAX_NAME_LEN: usize = 512;
 
-    pub(super) fn contains(&self, key: &UniCase<String>) -> bool {
+    pub(super) fn contains(&self, key: &K) -> bool {
         self.entries.contains(key)
     }
 
@@ -262,17 +294,17 @@ impl NegativeFamilyCache {
             .collect()
     }
 
-    pub(super) fn insert(&mut self, key: UniCase<String>) {
+    pub(super) fn insert(&mut self, key: K) {
         self.insert_with_bounds(key, Self::MAX_ENTRIES, Self::MAX_BYTES);
     }
 
-    fn entry_cost(key: &UniCase<String>) -> usize {
-        size_of::<UniCase<String>>()
+    fn entry_cost(key: &K) -> usize {
+        size_of::<K>()
             .saturating_mul(2)
             .saturating_add(key.as_ref().len().saturating_mul(2))
     }
 
-    fn insert_with_bounds(&mut self, key: UniCase<String>, max_entries: usize, max_bytes: usize) {
+    fn insert_with_bounds(&mut self, key: K, max_entries: usize, max_bytes: usize) {
         let len = key.as_ref().len();
         if len == 0 || len > Self::MAX_NAME_LEN || max_entries == 0 || max_bytes == 0 {
             return;
@@ -304,6 +336,85 @@ impl NegativeFamilyCache {
         self.entries.clear();
         self.order.clear();
         self.bytes = 0;
+    }
+}
+
+/// Bounded FIFO cache mapping `(raw_path, file_stamp)` to its canonicalized filesystem path.
+///
+/// Avoids repeating Win32 `std::fs::canonicalize` handle lookups across fallback probes on the
+/// same immutable platform snapshot while automatically bypassing stale entries if the file's
+/// timestamp changes.
+#[cfg(windows)]
+#[derive(Default)]
+pub(super) struct CanonicalPathCache {
+    entries: HashMap<(PathBuf, Option<u64>), PathBuf>,
+    order: VecDeque<(PathBuf, Option<u64>)>,
+    bytes: usize,
+}
+
+#[cfg(windows)]
+impl CanonicalPathCache {
+    const MAX_ENTRIES: usize = 2048;
+    const MAX_BYTES: usize = 512 * 1024;
+    const MAX_PATH_BYTES: usize = 4096;
+
+    pub(super) fn get(&self, path: &Path, stamp: Option<u64>) -> Option<PathBuf> {
+        self.entries.get(&(path.to_path_buf(), stamp)).cloned()
+    }
+
+    pub(super) fn insert(&mut self, path: PathBuf, stamp: Option<u64>, canonical: PathBuf) {
+        self.insert_with_bounds(path, stamp, canonical, Self::MAX_ENTRIES, Self::MAX_BYTES);
+    }
+
+    fn entry_cost(path: &Path, canonical: &Path) -> usize {
+        size_of::<(PathBuf, Option<u64>)>()
+            .saturating_mul(2)
+            .saturating_add(size_of::<PathBuf>())
+            .saturating_add(path.as_os_str().len().saturating_mul(2))
+            .saturating_add(canonical.as_os_str().len())
+    }
+
+    fn insert_with_bounds(
+        &mut self,
+        path: PathBuf,
+        stamp: Option<u64>,
+        canonical: PathBuf,
+        max_entries: usize,
+        max_bytes: usize,
+    ) {
+        let raw_len = path.as_os_str().len();
+        let canon_len = canonical.as_os_str().len();
+        if raw_len == 0
+            || raw_len > Self::MAX_PATH_BYTES
+            || canon_len > Self::MAX_PATH_BYTES
+            || max_entries == 0
+            || max_bytes == 0
+        {
+            return;
+        }
+        let key = (path, stamp);
+        if self.entries.contains_key(&key) {
+            return;
+        }
+        let cost = Self::entry_cost(&key.0, &canonical);
+        if cost > max_bytes {
+            return;
+        }
+        while self.entries.len() >= max_entries || self.bytes.saturating_add(cost) > max_bytes {
+            let Some(oldest) = self.order.pop_front() else {
+                self.entries.clear();
+                self.bytes = 0;
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&oldest) {
+                self.bytes = self
+                    .bytes
+                    .saturating_sub(Self::entry_cost(&oldest.0, &removed));
+            }
+        }
+        self.bytes = self.bytes.saturating_add(cost);
+        self.order.push_back(key.clone());
+        self.entries.insert(key, canonical);
     }
 }
 
@@ -473,10 +584,62 @@ mod tests {
         assert_eq!(cache.entries.len(), 2);
 
         // Oversized names are ignored without evicting valid entries.
-        let huge = "X".repeat(NegativeFamilyCache::MAX_NAME_LEN + 1);
+        let huge = "X".repeat(NegativeFamilyCache::<UniCase<String>>::MAX_NAME_LEN + 1);
         cache.insert_with_bounds(UniCase::new(huge.clone()), 2, 1024);
         assert!(!cache.contains(&UniCase::new(huge)));
         assert_eq!(cache.entries.len(), 2);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn canonical_path_cache_keys_by_stamp_and_evicts_oldest() {
+        use super::CanonicalPathCache;
+        use std::path::{Path, PathBuf};
+
+        let mut cache = CanonicalPathCache::default();
+        cache.insert_with_bounds(
+            PathBuf::from(r"C:\Windows\Fonts\a.ttf"),
+            Some(10),
+            PathBuf::from(r"\\?\C:\Windows\Fonts\a.ttf"),
+            2,
+            4096,
+        );
+        cache.insert_with_bounds(
+            PathBuf::from(r"C:\Windows\Fonts\b.ttf"),
+            Some(20),
+            PathBuf::from(r"\\?\C:\Windows\Fonts\b.ttf"),
+            2,
+            4096,
+        );
+        assert_eq!(
+            cache.get(Path::new(r"C:\Windows\Fonts\a.ttf"), Some(10)),
+            Some(PathBuf::from(r"\\?\C:\Windows\Fonts\a.ttf"))
+        );
+        // Changed timestamp misses so a replaced file/symlink re-canonicalizes cleanly.
+        assert_eq!(
+            cache.get(Path::new(r"C:\Windows\Fonts\a.ttf"), Some(11)),
+            None
+        );
+        // Third entry evicts oldest (`a.ttf`, stamp 10).
+        cache.insert_with_bounds(
+            PathBuf::from(r"C:\Windows\Fonts\c.ttf"),
+            Some(30),
+            PathBuf::from(r"\\?\C:\Windows\Fonts\c.ttf"),
+            2,
+            4096,
+        );
+        assert_eq!(
+            cache.get(Path::new(r"C:\Windows\Fonts\a.ttf"), Some(10)),
+            None
+        );
+        assert_eq!(
+            cache.get(Path::new(r"C:\Windows\Fonts\b.ttf"), Some(20)),
+            Some(PathBuf::from(r"\\?\C:\Windows\Fonts\b.ttf"))
+        );
+        assert_eq!(
+            cache.get(Path::new(r"C:\Windows\Fonts\c.ttf"), Some(30)),
+            Some(PathBuf::from(r"\\?\C:\Windows\Fonts\c.ttf"))
+        );
     }
 
     #[test]

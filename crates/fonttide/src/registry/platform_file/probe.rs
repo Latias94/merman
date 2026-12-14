@@ -318,7 +318,7 @@ impl Probe<'_, '_> {
     #[cfg(windows)]
     fn hash_table(&mut self, offset: u64, len: usize, digest: &mut Sha256) -> Result<(), Error> {
         self.reserve_read(offset, len)?;
-        let mut buffer = [0; 8192];
+        let mut buffer = [0; 64 * 1024];
         let mut remaining = len;
         let file = &mut self.source.file;
         file.seek(SeekFrom::Start(offset))

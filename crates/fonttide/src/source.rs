@@ -210,20 +210,53 @@ pub(crate) fn read_bounded_file(
     bytes
         .try_reserve_exact(size)
         .map_err(|error| source_error(path, error))?;
-    let mut chunk = [0; 64 * 1024];
+    let mut total = 0usize;
+    const CHUNK_BYTES: usize = 64 * 1024;
     loop {
         control.check(stage)?;
-        let count = file
-            .read(&mut chunk)
-            .map_err(|error| io_error(path, error))?;
-        if count == 0 {
-            break;
+        if total < size {
+            // Read directly into the pre-reserved buffer in bounded 64 KiB slices so large
+            // CJK/TTC files avoid an intermediate stack copy and extra allocation while staying
+            // cooperatively cancellable at 64 KiB boundaries.
+            let target_chunk = (size - total).min(CHUNK_BYTES);
+            bytes.resize(total + target_chunk, 0);
+            let count = match file.read(&mut bytes[total..total + target_chunk]) {
+                Ok(count) => count,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+                    bytes.truncate(total);
+                    continue;
+                }
+                Err(error) => {
+                    bytes.truncate(total);
+                    return Err(io_error(path, error));
+                }
+            };
+            total += count;
+            bytes.truncate(total);
+            if count == 0 {
+                break;
+            }
+            budget.check(total as u64)?;
+        } else {
+            // Probe for unexpected file growth past `length` without over-allocating `bytes` on
+            // the normal EOF path.
+            let mut probe = [0u8; 64 * 1024];
+            let count = match file.read(&mut probe) {
+                Ok(count) => count,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(io_error(path, error)),
+            };
+            if count == 0 {
+                break;
+            }
+            let next_total = total.saturating_add(count);
+            budget.check(next_total as u64)?;
+            bytes
+                .try_reserve_exact(count)
+                .map_err(|error| source_error(path, error))?;
+            bytes.extend_from_slice(&probe[..count]);
+            total = next_total;
         }
-        budget.check((bytes.len() as u64).saturating_add(count as u64))?;
-        bytes
-            .try_reserve_exact(count)
-            .map_err(|error| source_error(path, error))?;
-        bytes.extend_from_slice(&chunk[..count]);
     }
     Ok(())
 }

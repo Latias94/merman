@@ -415,6 +415,12 @@ impl Catalog {
                 cache_scan_entry_limit,
                 family_index: crate::platform::cache::SingleFlightCache::new(),
                 post_script_index: crate::platform::cache::SingleFlightCache::new(),
+                base_face_index: std::sync::OnceLock::new(),
+                named_misses: Mutex::new(super::NamedMissCache::default()),
+                #[cfg(test)]
+                substitute_calls: std::sync::atomic::AtomicUsize::new(0),
+                #[cfg(test)]
+                named_miss_hits: std::sync::atomic::AtomicUsize::new(0),
             };
             let mut paths = Vec::new();
             let mut cache_dirs = Vec::new();
@@ -496,6 +502,10 @@ impl Catalog {
             let mut font_file_stamps: std::collections::HashMap<PathBuf, crate::source::FileStamp> =
                 std::collections::HashMap::new();
             let mut font_file_watches_truncated = false;
+            let mut seen_stamps: std::collections::HashMap<
+                PathBuf,
+                (Option<Stamp>, Option<crate::source::FileStamp>),
+            > = std::collections::HashMap::new();
             let mut last_file: Option<(PathBuf, Option<Stamp>, Option<crate::source::FileStamp>)> =
                 None;
             let mut inventory_digest = [0u64; 4];
@@ -517,17 +527,25 @@ impl Catalog {
                         let resolved =
                             catalog.resolve_path(Path::new(OsStr::from_bytes(filename.to_bytes())));
                         let index = face.get_integer(super::FC_INDEX).unwrap_or(0);
-                        let (stamp, file_stamp) =
-                            if let Some((prev_path, prev_stamp, prev_file_stamp)) = &last_file
-                                && prev_path == &resolved
-                            {
-                                (prev_stamp.clone(), *prev_file_stamp)
+                        let (stamp, file_stamp) = if let Some((cached_stamp, cached_fs)) =
+                            seen_stamps.get(&resolved)
+                        {
+                            (cached_stamp.clone(), *cached_fs)
+                        } else if let Some((prev_path, prev_stamp, prev_file_stamp)) = &last_file
+                            && prev_path == &resolved
+                        {
+                            (prev_stamp.clone(), *prev_file_stamp)
+                        } else {
+                            let computed = watch_and_file_stamp(&resolved);
+                            if seen_stamps.len() < MAX_TRACKED_FILE_STAMPS {
+                                seen_stamps
+                                    .insert(resolved.clone(), (computed.0.clone(), computed.1));
                             } else {
-                                let computed = watch_and_file_stamp(&resolved);
                                 last_file =
                                     Some((resolved.clone(), computed.0.clone(), computed.1));
-                                computed
-                            };
+                            }
+                            computed
+                        };
                         if stamp.is_none() {
                             inventory_stamps_complete = false;
                         }

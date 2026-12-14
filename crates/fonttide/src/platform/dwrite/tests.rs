@@ -775,6 +775,8 @@ fn localized_aliases_and_negative_misses_survive_for_operation_and_clear_on_inva
     let Some(parent) = fixture_catalog(&[&path], &[]) else {
         return;
     };
+    // Exercise the legacy fallback path when `IDWriteFontCollection1::GetFontSet()` is unavailable.
+    parent.disable_font_set();
     let limits = FontLimits::default();
     let req = FontQuery::default();
 
@@ -881,6 +883,7 @@ fn concurrent_missing_family_lookups_build_localized_aliases_once() {
     let Some(parent) = fixture_catalog(&[&path], &[]) else {
         return;
     };
+    parent.disable_font_set();
     let limits = FontLimits::default();
     let req = FontQuery::default();
     let barrier = std::sync::Barrier::new(4);
@@ -926,15 +929,34 @@ fn system_directwrite_retains_aliases_across_operations_and_pins_post_script_bas
     let (_, changed) = ps_op.refresh().unwrap();
     assert!(!changed);
 
-    // Immediate refresh on a freshly opened catalog must be a no-op, and querying missing
-    // families on `parent` then consecutive `for_operation()` clones must scan installed fonts once.
-    let (_, parent_changed) = parent.refresh().unwrap();
+    // Immediate refresh on a freshly opened catalog (verifying the `check_for_updates = false`
+    // startup handle against the synchronized handle) and repeated refreshes on the SAME parent
+    // handle must all be no-ops and only compute the inventory fingerprint at most once.
+    let (refreshed, parent_changed) = parent.refresh().unwrap();
     assert!(!parent_changed);
+    let checks_after_first = parent.fingerprint_check_count();
+    let (_, second_changed) = parent.refresh().unwrap();
+    assert!(!second_changed);
+    let (_, third_changed) = refreshed.refresh().unwrap();
+    assert!(!third_changed);
+    assert_eq!(
+        parent.fingerprint_check_count(),
+        checks_after_first,
+        "subsequent refresh() calls on the original parent handle must hit O(1) COM identity"
+    );
+
+    // On Windows 10+ (`IDWriteFontCollection1::GetFontSet()`), missing EPUB/CJK family names must
+    // resolve via DirectWrite's in-memory font-set index with zero face-table scans and zero
+    // alias-index metadata bytes.
+    let zero_meta = FontLimits {
+        max_metadata_bytes: 0,
+        ..FontLimits::default()
+    };
     assert!(
-        parent
+        refreshed
             .family_candidates(
                 &FamilyQuery::new("FonttideEpubMissing-ParentFirst-0", &req, None),
-                &limits,
+                &zero_meta,
                 &NoopCheckpoint,
                 &mut 0,
             )
@@ -948,8 +970,8 @@ fn system_directwrite_retains_aliases_across_operations_and_pins_post_script_bas
         "FonttideEpubMissing-STSong-3",
         "FonttideEpubMissing-SongtiSC-1",
     ] {
-        let op = parent.for_operation();
-        let (hits, _) = op
+        let op = refreshed.for_operation();
+        let (hits, alias_bytes) = op
             .family_candidates(
                 &FamilyQuery::new(missing, &req, None),
                 &limits,
@@ -958,8 +980,308 @@ fn system_directwrite_retains_aliases_across_operations_and_pins_post_script_bas
             )
             .unwrap();
         assert!(hits.is_empty());
+        assert_eq!(alias_bytes, 0);
     }
+    assert_eq!(refreshed.alias_build_count(), 0);
+
+    // Explicit invalidation must preserve the pending update-check flag across `for_operation()`
+    // until the first collection lookup completes, then clear it back to the fast path.
+    let reset = refreshed.reset_for_invalidation();
+    assert!(reset.has_pending_update_check());
+    let derived = reset.for_operation();
+    assert!(derived.has_pending_update_check());
+    let _ = derived
+        .family_candidates(
+            &FamilyQuery::new("FonttideEpubMissing-AfterReset-4", &req, None),
+            &zero_meta,
+            &NoopCheckpoint,
+            &mut 0,
+        )
+        .unwrap();
+    assert!(!derived.has_pending_update_check());
+    assert!(!reset.has_pending_update_check());
+}
+
+fn extended_localized_name_table(entries: &[(u16, u16, &str)]) -> Vec<u8> {
+    let mut strings = Vec::new();
+    let mut records = Vec::with_capacity(entries.len());
+    for &(lang_id, name_id, text) in entries {
+        let offset = u16::try_from(strings.len()).unwrap();
+        let encoded: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        let len = u16::try_from(encoded.len()).unwrap();
+        strings.extend_from_slice(&encoded);
+        records.push((3_u16, 1_u16, lang_id, name_id, len, offset));
+    }
+    let header_len = 6 + records.len() * 12;
+    let mut table = Vec::with_capacity(header_len + strings.len());
+    table.extend_from_slice(&0_u16.to_be_bytes());
+    table.extend_from_slice(&u16::try_from(records.len()).unwrap().to_be_bytes());
+    table.extend_from_slice(&u16::try_from(header_len).unwrap().to_be_bytes());
+    for (plat, enc, lang, id, len, off) in records {
+        for value in [plat, enc, lang, id, len, off] {
+            table.extend_from_slice(&value.to_be_bytes());
+        }
+    }
+    table.extend_from_slice(&strings);
+    table
+}
+
+#[test]
+fn font_set_resolves_localized_aliases_without_scanning_and_caches_canonical_paths() {
+    let temp = TempDir::new();
+    let regular_path = temp.path().join("fontset-regular.ttf");
+    let bold_path = temp.path().join("fontset-bold.ttf");
+    let english = "Fonttide FontSet Family";
+    let mut regular_tables = tables(english, 400, &[('A', 1), ('中', 2)]);
+    for (tag, data) in &mut regular_tables {
+        if tag == b"name" {
+            *data = extended_localized_name_table(&[
+                (0x0409, 1, "Fonttide Legacy Alias"),
+                (0x0409, 2, "Regular"),
+                (0x0409, 4, "Fonttide FontSet Family Regular"),
+                (0x0409, 6, "FonttideFontSet-Regular"),
+                (0x0409, 16, english),
+                (0x0409, 17, "Regular"),
+                (0x0409, 21, "Fonttide WWS Alias"),
+                (0x0804, 1, "方体内存索引别名"),
+                (0x0407, 1, "Über Schrift"),
+            ]);
+        }
+    }
+    let mut bold_tables = tables(english, 700, &[('A', 1), ('中', 2)]);
+    for (tag, data) in &mut bold_tables {
+        match &*tag {
+            b"head" => put_u16(data, 44, 1),
+            b"name" => {
+                *data = extended_localized_name_table(&[
+                    (0x0409, 1, "Fonttide Legacy Alias"),
+                    (0x0409, 2, "Bold"),
+                    (0x0409, 4, "Fonttide FontSet Family Bold"),
+                    (0x0409, 6, "FonttideFontSet-Bold"),
+                    (0x0409, 16, english),
+                    (0x0409, 17, "Bold"),
+                    (0x0409, 21, "Fonttide WWS Alias"),
+                    (0x0804, 1, "方体粗体专属别名"),
+                ]);
+            }
+            _ => {}
+        }
+    }
+    fs::write(&regular_path, sfnt(&regular_tables)).unwrap();
+    fs::write(&bold_path, sfnt(&bold_tables)).unwrap();
+    let Some(parent) = fixture_catalog(
+        &[&regular_path, &bold_path],
+        &[('A', english, 1.0), ('中', english, 1.0)],
+    ) else {
+        return;
+    };
+    let req = FontQuery::default();
+    let zero_meta = FontLimits {
+        max_metadata_bytes: 0,
+        ..FontLimits::default()
+    };
+
+    // Cancelled lookup must not poison negative misses.
+    let cancel = CheckpointFn::new(|_| Err(Abort::Cancelled));
+    assert!(matches!(
+        parent.for_operation().family_candidates(
+            &FamilyQuery::new("PingFang SC", &req, None),
+            &zero_meta,
+            &cancel,
+            &mut 0
+        ),
+        Err(Error::Aborted(Abort::Cancelled))
+    ));
+
+    // Missing EPUB families must miss with 0 metadata bytes and 0 legacy alias scans.
+    for missing in [
+        "PingFang SC",
+        "Songti SC",
+        "STSong",
+        "方正书宋",
+        "pingfang sc",
+    ] {
+        let (hits, alias_bytes) = parent
+            .for_operation()
+            .family_candidates(
+                &FamilyQuery::new(missing, &req, None),
+                &zero_meta,
+                &NoopCheckpoint,
+                &mut 0,
+            )
+            .unwrap();
+        assert!(hits.is_empty(), "unexpected hit for {missing}");
+        assert_eq!(alias_bytes, 0);
+    }
+
+    // Legacy ID 1, WWS ID 21, zh-CN ID 1, and German Unicode case-folded aliases must all hit via
+    // `IDWriteFontSet::GetMatchingFonts2` without triggering `build_localized_alias_index`.
+    for (query_name, expected_count) in [
+        ("Fonttide Legacy Alias", 2),
+        ("fonttide legacy alias", 2),
+        ("Fonttide WWS Alias", 2),
+        ("方体内存索引别名", 1),
+        ("über schrift", 1),
+        ("ÜBER SCHRIFT", 1),
+        ("方体粗体专属别名", 1),
+    ] {
+        let (hits, alias_bytes) = parent
+            .for_operation()
+            .family_candidates(
+                &FamilyQuery::new(query_name, &req, None),
+                &zero_meta,
+                &NoopCheckpoint,
+                &mut 0,
+            )
+            .unwrap();
+        assert_eq!(
+            hits.len(),
+            expected_count,
+            "unexpected hit count for {query_name}"
+        );
+        assert_eq!(alias_bytes, 0);
+        if query_name == "方体粗体专属别名" {
+            let (file, _) = physical_file(hits.into_iter().next().unwrap().candidate);
+            assert_eq!(
+                file.canonicalize().unwrap(),
+                bold_path.canonicalize().unwrap()
+            );
+        }
+    }
+    assert_eq!(parent.alias_build_count(), 0);
+
+    // Non-ASCII spellings that fold differently under Unicode `UniCase` vs DirectWrite (for
+    // example U+017F long s `ſ` vs ASCII `s`) must NEVER poison an installed primary family or
+    // legacy alias in the negative miss cache.
+    assert!(
+        parent
+            .for_operation()
+            .family_candidates(
+                &FamilyQuery::new("Fonttide Font\u{017f}et Family", &req, None),
+                &zero_meta,
+                &NoopCheckpoint,
+                &mut 0,
+            )
+            .unwrap()
+            .0
+            .is_empty()
+    );
+    assert_eq!(
+        parent
+            .for_operation()
+            .family_candidates(
+                &FamilyQuery::new(english, &req, None),
+                &zero_meta,
+                &NoopCheckpoint,
+                &mut 0,
+            )
+            .unwrap()
+            .0
+            .len(),
+        2,
+        "miss on U+017F spelling must not poison installed primary family"
+    );
+    assert!(
+        parent
+            .for_operation()
+            .family_candidates(
+                &FamilyQuery::new("Fonttide Legacy Alia\u{017f}", &req, None),
+                &zero_meta,
+                &NoopCheckpoint,
+                &mut 0,
+            )
+            .unwrap()
+            .0
+            .is_empty()
+    );
+    assert_eq!(
+        parent
+            .for_operation()
+            .family_candidates(
+                &FamilyQuery::new("Fonttide Legacy Alias", &req, None),
+                &zero_meta,
+                &NoopCheckpoint,
+                &mut 0,
+            )
+            .unwrap()
+            .0
+            .len(),
+        2,
+        "miss on U+017F spelling must not poison installed legacy alias"
+    );
+
+    // Snapshot-aligned PostScript lookup must work directly via `snapshot.active_font_set()`.
+    let ps_hits = parent
+        .for_operation()
+        .post_script_candidates("FonttideFontSet-Bold", &NoopCheckpoint)
+        .unwrap();
+    assert_eq!(ps_hits.len(), 1);
+    let (ps_file, _) = physical_file(ps_hits.into_iter().next().unwrap().candidate);
+    assert_eq!(
+        ps_file.canonicalize().unwrap(),
+        bold_path.canonicalize().unwrap()
+    );
+
+    // Repeated fallback probes across `for_operation()` must reuse cached canonical paths.
+    let base = base_metadata(FontWeight::NORMAL);
+    for _ in 0..3 {
+        let mut seen = 0usize;
+        parent
+            .for_operation()
+            .fallback("A".into(), Some(&base), None, &NoopCheckpoint, &mut |_| {
+                seen += 1;
+                Ok(None)
+            })
+            .unwrap();
+        assert!(seen >= 1);
+    }
+    assert_eq!(
+        parent.canonicalize_call_count(),
+        1,
+        "fallback probes for the same file and stamp must reuse the cached canonical path"
+    );
+    let invalidated = parent.without_localized_aliases();
+    assert_eq!(invalidated.canonicalize_call_count(), 0);
+
+    // A zero-cost `IDWriteFontSet` negative miss must NOT inherit `MetadataBytes` cost if a
+    // different query on the same snapshot later builds the legacy alias index.
+    let (hits, meta) = parent
+        .for_operation()
+        .family_candidates(
+            &FamilyQuery::new("FonttideZeroCostModernMiss", &req, None),
+            &zero_meta,
+            &NoopCheckpoint,
+            &mut 0,
+        )
+        .unwrap();
+    assert!(hits.is_empty());
+    assert_eq!(meta, 0);
+    parent.set_font_set_disabled(true);
+    let _ = parent
+        .for_operation()
+        .family_candidates(
+            &FamilyQuery::new("FonttideOtherLegacyMiss", &req, None),
+            &FontLimits::default(),
+            &NoopCheckpoint,
+            &mut 0,
+        )
+        .unwrap();
     assert_eq!(parent.alias_build_count(), 1);
+    parent.set_font_set_disabled(false);
+    let (hits_after, meta_after) = parent
+        .for_operation()
+        .family_candidates(
+            &FamilyQuery::new("FonttideZeroCostModernMiss", &req, None),
+            &zero_meta,
+            &NoopCheckpoint,
+            &mut 0,
+        )
+        .unwrap();
+    assert!(hits_after.is_empty());
+    assert_eq!(
+        meta_after, 0,
+        "modern font-set negative miss must stay zero-cost even after legacy index is built"
+    );
 }
 
 #[test]
@@ -1015,6 +1337,7 @@ fn shared_platform_enforces_metadata_limit_on_warm_family_cache_and_rejects_reen
     let Some(native) = fixture_catalog(&[&path], &[]) else {
         return;
     };
+    native.disable_font_set();
     let platform = PlatformCatalog {
         dwrite: Arc::new(native),
         family_cache: Arc::default(),
@@ -1188,6 +1511,7 @@ fn cross_registry_checkpoint_during_shared_alias_build_fails_without_deadlocking
     let Some(native) = fixture_catalog(&[&path], &[]) else {
         return;
     };
+    native.disable_font_set();
     let platform = PlatformCatalog {
         dwrite: Arc::new(native),
         family_cache: Arc::default(),

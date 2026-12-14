@@ -6,6 +6,7 @@ use std::{
     hash::{Hash, Hasher},
     path::{Path, PathBuf},
     ptr,
+    sync::Arc,
 };
 
 use objc2_core_foundation::{
@@ -106,7 +107,7 @@ fn variation_key(axis: &FontVariation) -> ([u8; 4], u32) {
     (axis.tag, axis.value.to_bits())
 }
 
-pub(super) use query::LocalizedAliasIndex;
+pub(super) use query::{LocalizedAliasIndex, SharedCollection};
 
 /// Matches a named family without reconstructing the selection from its name or URL.
 #[cfg(test)]
@@ -186,9 +187,10 @@ pub(super) fn named_candidates_with_aliases(
 
 pub(super) fn post_script_candidate(
     post_script_name: &str,
+    aliases: Option<&LocalizedAliasIndex>,
     control: &dyn Checkpoint,
 ) -> Result<Option<NativeFace>, Error> {
-    query::match_post_script_name(post_script_name, Some(control), Stage::Query)
+    query::match_post_script_name(post_script_name, aliases, Some(control), Stage::Query)
 }
 
 pub(super) fn family_face_infos(
@@ -201,16 +203,19 @@ pub(super) fn family_face_infos(
     query::family_face_infos(family, aliases, limits, preflight_bytes, control)
 }
 
-pub(super) fn inventory_stamp(control: &dyn Checkpoint) -> Result<u64, Error> {
-    query::inventory_stamp(control)
+pub(super) fn open_snapshot(
+    control: &dyn Checkpoint,
+) -> Result<(Arc<SharedCollection>, u64), Error> {
+    query::open_snapshot(control)
 }
 
 pub(super) fn family_is_present(
     family: &str,
+    live_collection: Option<&SharedCollection>,
     aliases: Option<&LocalizedAliasIndex>,
     control: &dyn Checkpoint,
 ) -> Result<bool, Error> {
-    query::family_is_present(family, aliases, control)
+    query::family_is_present(family, live_collection, aliases, control)
 }
 
 pub(super) fn post_script_is_present(
