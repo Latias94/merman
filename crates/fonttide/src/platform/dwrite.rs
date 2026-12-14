@@ -1,5 +1,6 @@
 //! DirectWrite family matching and cluster fallback over local physical font faces.
 
+use crate::budget::{FontLimits, ResourceKind, check_limit};
 use crate::control::{Checkpoint, Stage};
 use crate::coverage::{allows_font_tables, cluster};
 use crate::error::Error as FontError;
@@ -10,10 +11,14 @@ use crate::face::{
 use crate::names::Records;
 use crate::platform::{
     AcceptFallback, DwriteFileIdentity, FamilyFace, FamilyQuery, MAX_FVAR_TABLE_BYTES,
-    PlatformFace, PlatformFaceInfo, css_width, family_names, ranked_axis_faces, requested_generic,
+    PlatformFace, PlatformFaceInfo,
+    cache::{NegativeFamilyCache, SingleFlightCache},
+    css_width, family_names, ranked_axis_faces, requested_generic,
 };
 use crate::query::{FamilyName, FontMatch, GlyphFallback, missing_preferred_axes, style_rank};
 use sha2::{Digest, Sha256};
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::{
     collections::{HashMap, HashSet},
     ffi::{OsString, c_void},
@@ -21,7 +26,7 @@ use std::{
     os::windows::ffi::OsStringExt,
     path::PathBuf,
     ptr,
-    sync::OnceLock,
+    sync::{Arc, Mutex, OnceLock},
 };
 use ttf_parser::{cmap, fvar, maxp, name_id};
 use unicase::UniCase;
@@ -51,11 +56,75 @@ struct FallbackHandles {
     modern: Option<IDWriteFontFallback1>,
 }
 
+struct BoundedAliasIndex {
+    aliases: HashMap<UniCase<String>, Vec<u32>>,
+    metadata_bytes: usize,
+}
+
+/// Immutable DirectWrite font collection paired with its derived localized alias index,
+/// confirmed negative family misses, and lazily acquired system fallback handles.
+///
+/// Binding `fallback`, `localized_aliases`, and `missing_families` to the exact
+/// `IDWriteFontCollection` identity and family count prevents stale or out-of-bounds `u32`
+/// family indices and keeps collection and fallback handles strictly generation-aligned whenever
+/// OS fonts are installed or removed between operations.
+struct CollectionSnapshot {
+    collection: IDWriteFontCollection,
+    family_count: u32,
+    fallback: Mutex<Option<FallbackHandles>>,
+    localized_aliases: SingleFlightCache<BoundedAliasIndex>,
+    missing_families: Mutex<NegativeFamilyCache>,
+}
+
+impl CollectionSnapshot {
+    fn new(collection: IDWriteFontCollection, fallback: Option<FallbackHandles>) -> Self {
+        // SAFETY: `collection` is a live immutable COM interface.
+        let family_count = unsafe { collection.GetFontFamilyCount() };
+        Self {
+            collection,
+            family_count,
+            fallback: Mutex::new(fallback),
+            localized_aliases: SingleFlightCache::new(),
+            missing_families: Mutex::new(NegativeFamilyCache::default()),
+        }
+    }
+
+    fn matches(&self, other: &IDWriteFontCollection) -> bool {
+        // SAFETY: Both COM interfaces are live immutable font collections.
+        self.collection == *other && self.family_count == unsafe { other.GetFontFamilyCount() }
+    }
+
+    fn current_fallback(&self) -> Option<FallbackHandles> {
+        self.fallback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn fallback_handles(
+        &self,
+        factory: Option<&IDWriteFactory>,
+    ) -> Result<FallbackHandles, FontError> {
+        if let Some(handles) = self.current_fallback() {
+            return Ok(handles);
+        }
+        let factory = factory.ok_or_else(no_collection)?;
+        let fresh = system_fallback(factory)?;
+        let mut guard = self
+            .fallback
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(guard.get_or_insert(fresh).clone())
+    }
+}
+
 pub(super) struct Catalog {
     factory: Option<IDWriteFactory>,
-    collection: OnceLock<IDWriteFontCollection>,
-    fallback: OnceLock<FallbackHandles>,
-    localized_aliases: OnceLock<HashMap<UniCase<String>, Vec<u32>>>,
+    shared: Arc<Mutex<Option<Arc<CollectionSnapshot>>>>,
+    baseline_snapshot: OnceLock<Arc<CollectionSnapshot>>,
+    pinned_snapshot: OnceLock<Arc<CollectionSnapshot>>,
+    #[cfg(test)]
+    alias_builds: Arc<AtomicUsize>,
 }
 
 struct MappedRun {
@@ -85,13 +154,16 @@ impl Catalog {
             DWriteCreateFactory::<IDWriteFactory>(DWRITE_FACTORY_TYPE_SHARED)
                 .map_err(|error| failed("opening the shared factory", error))?
         };
-        let collection = system_collection(&factory, false)?;
+        let collection = system_collection(&factory, true)?;
         let fallback = system_fallback(&factory)?;
+        let snapshot = Arc::new(CollectionSnapshot::new(collection, Some(fallback)));
         Ok(Self {
             factory: Some(factory),
-            collection: OnceLock::from(collection),
-            fallback: OnceLock::from(fallback),
-            localized_aliases: OnceLock::new(),
+            shared: Arc::new(Mutex::new(Some(Arc::clone(&snapshot)))),
+            baseline_snapshot: OnceLock::from(Arc::clone(&snapshot)),
+            pinned_snapshot: OnceLock::from(snapshot),
+            #[cfg(test)]
+            alias_builds: Arc::new(AtomicUsize::new(0)),
         })
     }
 
@@ -102,207 +174,265 @@ impl Catalog {
         fallback: IDWriteFontFallback,
     ) -> Self {
         let modern = fallback.cast().ok();
+        let handles = FallbackHandles { fallback, modern };
+        let snapshot = Arc::new(CollectionSnapshot::new(collection, Some(handles)));
         Self {
             factory,
-            collection: OnceLock::from(collection),
-            fallback: OnceLock::from(FallbackHandles { fallback, modern }),
-            localized_aliases: OnceLock::new(),
+            shared: Arc::new(Mutex::new(Some(Arc::clone(&snapshot)))),
+            baseline_snapshot: OnceLock::from(Arc::clone(&snapshot)),
+            pinned_snapshot: OnceLock::from(snapshot),
+            alias_builds: Arc::new(AtomicUsize::new(0)),
         }
     }
 
+    /// Starts an independent operation that checks DirectWrite for collection updates on first
+    /// use while reusing the shared `CollectionSnapshot` (including its `localized_aliases` and
+    /// negative family misses) whenever DirectWrite reports the same collection identity.
     pub(super) fn for_operation(&self) -> Self {
+        let baseline = self
+            .pinned_snapshot
+            .get()
+            .or_else(|| self.baseline_snapshot.get())
+            .cloned();
         Self {
             factory: self.factory.clone(),
-            collection: if self.factory.is_some() {
+            shared: Arc::clone(&self.shared),
+            baseline_snapshot: baseline.map(OnceLock::from).unwrap_or_default(),
+            pinned_snapshot: if self.factory.is_some() {
                 OnceLock::new()
             } else {
-                self.collection.clone()
+                self.pinned_snapshot.clone()
             },
-            fallback: if self.factory.is_some() {
-                OnceLock::new()
-            } else {
-                self.fallback.clone()
-            },
-            localized_aliases: OnceLock::new(),
+            #[cfg(test)]
+            alias_builds: Arc::clone(&self.alias_builds),
         }
     }
 
+    /// Drops cached localized aliases and negative family misses while retaining the current
+    /// collection and fallback handles (used when files changed on disk under the same inventory).
     pub(super) fn without_localized_aliases(&self) -> Self {
+        let baseline_snap = self.current_baseline();
+        let fresh_snap = baseline_snap.map(|snap| {
+            Arc::new(CollectionSnapshot::new(
+                snap.collection.clone(),
+                snap.current_fallback(),
+            ))
+        });
+        let baseline_snapshot = fresh_snap
+            .as_ref()
+            .map(|snap| OnceLock::from(Arc::clone(snap)))
+            .unwrap_or_default();
+        let pinned_snapshot = match (self.pinned_snapshot.get(), &fresh_snap) {
+            (Some(_), Some(snap)) => OnceLock::from(Arc::clone(snap)),
+            _ => OnceLock::new(),
+        };
         Self {
             factory: self.factory.clone(),
-            collection: self.collection.clone(),
-            fallback: self.fallback.clone(),
-            localized_aliases: OnceLock::new(),
+            shared: Arc::new(Mutex::new(fresh_snap)),
+            baseline_snapshot,
+            pinned_snapshot,
+            #[cfg(test)]
+            alias_builds: Arc::new(AtomicUsize::new(0)),
         }
+    }
+
+    /// Drops cached localized aliases and negative family misses and forces the next query to
+    /// re-check DirectWrite for collection updates, while retaining the last known collection
+    /// identity as a baseline so an immediate `refresh()` still detects OS font changes.
+    pub(super) fn reset_for_invalidation(&self) -> Self {
+        let baseline_snap = self.current_baseline();
+        let fresh_snap = baseline_snap.map(|snap| {
+            let fallback = if self.factory.is_some() {
+                None
+            } else {
+                snap.current_fallback()
+            };
+            Arc::new(CollectionSnapshot::new(snap.collection.clone(), fallback))
+        });
+        let baseline_snapshot = fresh_snap
+            .as_ref()
+            .map(|snap| OnceLock::from(Arc::clone(snap)))
+            .unwrap_or_default();
+        let pinned_snapshot = if self.factory.is_some() {
+            OnceLock::new()
+        } else {
+            fresh_snap
+                .as_ref()
+                .map(|snap| OnceLock::from(Arc::clone(snap)))
+                .unwrap_or_default()
+        };
+        Self {
+            factory: self.factory.clone(),
+            shared: Arc::new(Mutex::new(fresh_snap)),
+            baseline_snapshot,
+            pinned_snapshot,
+            #[cfg(test)]
+            alias_builds: Arc::new(AtomicUsize::new(0)),
+        }
+    }
+
+    fn current_baseline(&self) -> Option<Arc<CollectionSnapshot>> {
+        self.pinned_snapshot
+            .get()
+            .or_else(|| self.baseline_snapshot.get())
+            .cloned()
+            .or_else(|| {
+                self.shared
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone()
+            })
     }
 
     pub(super) fn refresh(&self) -> Result<(Self, bool), FontError> {
         let Some(factory) = &self.factory else {
-            return Ok((
-                Self {
-                    factory: None,
-                    collection: self.collection.clone(),
-                    fallback: self.fallback.clone(),
-                    localized_aliases: OnceLock::new(),
-                },
-                false,
-            ));
+            return Ok((self.without_localized_aliases(), false));
         };
         let fresh_collection = system_collection(factory, true)?;
+        // Note: `IDWriteFactory2::GetSystemFontFallback()` returns a distinct COM wrapper on
+        // every call on Windows 11 even when no fonts changed, whereas
+        // `IDWriteFactory3::GetSystemFontCollection(..., true)` preserves COM identity and family
+        // count until the system font inventory actually updates.
+        let prev_snapshot = self.current_baseline();
+        let changed = match prev_snapshot {
+            Some(old) => !old.matches(&fresh_collection),
+            None => {
+                let baseline = Arc::new(CollectionSnapshot::new(fresh_collection.clone(), None));
+                let mut shared = self
+                    .shared
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let chosen = shared.get_or_insert_with(|| Arc::clone(&baseline)).clone();
+                let _ = self.baseline_snapshot.set(Arc::clone(&chosen));
+                let _ = self.pinned_snapshot.set(chosen);
+                false
+            }
+        };
+        if !changed {
+            return Ok((self.for_operation(), false));
+        }
         let fresh_fallback = system_fallback(factory)?;
-        let collection_changed = match self.collection.get() {
-            Some(old) => {
-                *old != fresh_collection
-                    || unsafe { old.GetFontFamilyCount() != fresh_collection.GetFontFamilyCount() }
-            }
-            None => {
-                let _ = self.collection.set(fresh_collection.clone());
-                false
-            }
-        };
-        let fallback_changed = match self.fallback.get() {
-            Some(old) => old.fallback != fresh_fallback.fallback,
-            None => {
-                let _ = self.fallback.set(fresh_fallback.clone());
-                false
-            }
-        };
-        let changed = collection_changed || fallback_changed;
+        let next_snapshot = Arc::new(CollectionSnapshot::new(
+            fresh_collection,
+            Some(fresh_fallback),
+        ));
         Ok((
             Self {
                 factory: Some(factory.clone()),
-                collection: OnceLock::from(fresh_collection),
-                fallback: OnceLock::from(fresh_fallback),
-                localized_aliases: OnceLock::new(),
+                shared: Arc::new(Mutex::new(Some(Arc::clone(&next_snapshot)))),
+                baseline_snapshot: OnceLock::from(Arc::clone(&next_snapshot)),
+                pinned_snapshot: OnceLock::from(next_snapshot),
+                #[cfg(test)]
+                alias_builds: Arc::new(AtomicUsize::new(0)),
             },
-            changed,
+            true,
         ))
     }
 
-    fn collection(&self) -> Result<&IDWriteFontCollection, FontError> {
-        if let Some(collection) = self.collection.get() {
-            return Ok(collection);
+    fn snapshot(&self) -> Result<&Arc<CollectionSnapshot>, FontError> {
+        if let Some(snapshot) = self.pinned_snapshot.get() {
+            return Ok(snapshot);
         }
         // Pin a successful refresh and allow a failed refresh to be retried.
-        let collection = system_collection(self.factory.as_ref().ok_or_else(no_collection)?, true)?;
-        Ok(self.collection.get_or_init(|| collection))
+        let factory = self.factory.as_ref().ok_or_else(no_collection)?;
+        let collection = system_collection(factory, true)?;
+        let chosen = {
+            let mut shared = self
+                .shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(existing) = shared.as_ref().filter(|snap| snap.matches(&collection)) {
+                Arc::clone(existing)
+            } else {
+                let next = Arc::new(CollectionSnapshot::new(collection, None));
+                *shared = Some(Arc::clone(&next));
+                next
+            }
+        };
+        let _ = self.baseline_snapshot.set(Arc::clone(&chosen));
+        Ok(self.pinned_snapshot.get_or_init(|| chosen))
     }
 
-    fn fallback_handles(&self) -> Result<&FallbackHandles, FontError> {
-        if let Some(handles) = self.fallback.get() {
-            return Ok(handles);
-        }
-        let handles = system_fallback(self.factory.as_ref().ok_or_else(no_collection)?)?;
-        Ok(self.fallback.get_or_init(|| handles))
+    fn collection(&self) -> Result<&IDWriteFontCollection, FontError> {
+        Ok(&self.snapshot()?.collection)
     }
 
     fn localized_family_indices(
         &self,
-        collection: &IDWriteFontCollection,
-        name: &str,
+        snapshot: &CollectionSnapshot,
+        key: &UniCase<String>,
+        max_metadata_bytes: usize,
         control: &dyn Checkpoint,
         stage: Stage,
-    ) -> Result<Vec<u32>, FontError> {
-        let key = UniCase::new(name.to_owned());
-        if let Some(aliases) = self.localized_aliases.get() {
-            return Ok(aliases.get(&key).cloned().unwrap_or_default());
-        }
-        let limit = crate::budget::FontLimits::default().max_metadata_bytes;
-        let mut metadata_used = 0usize;
-        let mut map: HashMap<UniCase<String>, Vec<u32>> = HashMap::new();
-        // SAFETY: The collection is immutable and every family/font handle stays scoped to its loop.
-        let family_count = unsafe { collection.GetFontFamilyCount() };
-        for family_index in 0..family_count {
-            if family_index % 16 == 0 {
-                control.check(stage)?;
-            }
-            // SAFETY: `family_index < family_count`.
-            let Ok(family) = (unsafe { collection.GetFontFamily(family_index) }) else {
-                continue;
-            };
-            let locality = family.cast::<IDWriteFontFamily1>().ok();
-            // SAFETY: `family` is live.
-            let font_count = unsafe { family.GetFontCount() };
-            // Inspect every local member so aliases present only on secondary weights/styles are indexed.
-            for member in 0..font_count {
-                if member % 16 == 0 {
-                    control.check(stage)?;
-                }
-                if locality.as_ref().is_some_and(
-                    |fam| unsafe { fam.GetFontLocality(member) } != DWRITE_LOCALITY_LOCAL,
-                ) {
-                    continue;
-                }
-                // SAFETY: `member < font_count`.
-                let Ok(font) = (unsafe { family.GetFont(member) }) else {
-                    continue;
-                };
-                let Some(face) = local_font_face(&font)? else {
-                    continue;
-                };
-                if let Some(table) = FontTable::read(&face, b"name")
-                    && let Some(records) = Records::parse(table.bytes())
-                {
-                    let (localized_names, _) =
-                        records.localized_families_bounded(0, limit, Some(control), stage)?;
-                    for localized in localized_names {
-                        if localized.name.is_empty() {
-                            continue;
-                        }
-                        let alias_key = UniCase::new(localized.name);
-                        let is_new_key = !map.contains_key(&alias_key);
-                        let already_present = map
-                            .get(&alias_key)
-                            .is_some_and(|indices| indices.last().copied() == Some(family_index));
-                        if already_present {
-                            continue;
-                        }
-                        let added = if is_new_key {
-                            size_of::<UniCase<String>>()
-                                .saturating_add(size_of::<Vec<u32>>())
-                                .saturating_add(alias_key.as_ref().len())
-                                .saturating_add(size_of::<u32>())
-                        } else {
-                            size_of::<u32>()
-                        };
-                        metadata_used = metadata_used.saturating_add(added);
-                        crate::budget::check_limit(
-                            crate::budget::ResourceKind::MetadataBytes,
-                            metadata_used,
-                            limit,
-                        )?;
-                        map.entry(alias_key).or_default().push(family_index);
-                    }
-                }
-            }
-        }
-        let aliases = self.localized_aliases.get_or_init(|| map);
-        Ok(aliases.get(&key).cloned().unwrap_or_default())
+    ) -> Result<(Vec<u32>, usize), FontError> {
+        let built = snapshot
+            .localized_aliases
+            .get_or_try_init(Some(control), stage, || {
+                #[cfg(test)]
+                self.alias_builds.fetch_add(1, Ordering::SeqCst);
+                build_localized_alias_index(
+                    &snapshot.collection,
+                    max_metadata_bytes,
+                    control,
+                    stage,
+                )
+            })?;
+        check_limit(
+            ResourceKind::MetadataBytes,
+            built.metadata_bytes,
+            max_metadata_bytes,
+        )?;
+        Ok((
+            built.aliases.get(key).cloned().unwrap_or_default(),
+            built.metadata_bytes,
+        ))
+    }
+
+    #[cfg(test)]
+    fn alias_build_count(&self) -> usize {
+        self.alias_builds.load(Ordering::SeqCst)
     }
 
     #[cfg(test)]
     fn has_modern_fallback(&self) -> bool {
-        self.fallback
-            .get()
+        self.current_baseline()
+            .and_then(|snap| snap.current_fallback())
             .is_some_and(|handles| handles.modern.is_some())
     }
 
     #[cfg(test)]
     fn disable_modern_fallback(&mut self) {
-        if let Some(handles) = self.fallback.get_mut() {
-            handles.modern = None;
+        for snap in [
+            self.pinned_snapshot.get().cloned(),
+            self.baseline_snapshot.get().cloned(),
+            self.shared
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let mut guard = snap
+                .fallback
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(handles) = guard.as_mut() {
+                handles.modern = None;
+            }
         }
     }
 
     pub(super) fn family_candidates(
         &self,
         query: &FamilyQuery,
+        limits: &FontLimits,
         control: &dyn Checkpoint,
         remaining_coverage: &mut usize,
-    ) -> Result<Vec<FamilyFace>, FontError> {
+    ) -> Result<(Vec<FamilyFace>, usize), FontError> {
         let mut seen = HashSet::new();
         let mut candidates = Vec::new();
-        self.family_faces(
+        let (_, alias_metadata_bytes) = self.family_faces(
             &query.name,
             FaceStyle {
                 weight: query.weight,
@@ -311,6 +441,8 @@ impl Catalog {
             },
             &query.preferred_axes,
             None,
+            limits.max_metadata_bytes,
+            true,
             control,
             |native, path, face| {
                 if seen.insert((path.clone(), face.index, variation_key(&face.variations))) {
@@ -322,7 +454,7 @@ impl Catalog {
                 Ok(None)
             },
         )?;
-        Ok(candidates)
+        Ok((candidates, alias_metadata_bytes))
     }
 
     pub(super) fn post_script_candidates(
@@ -337,6 +469,9 @@ impl Catalog {
         let Some(factory) = &self.factory else {
             return Ok(Vec::new());
         };
+        // Pin the operation's collection baseline so a subsequent `refresh_platform()` detects
+        // OS font changes even when only PostScript queries have run in this operation.
+        let _ = self.snapshot()?;
         // SAFETY: `GetSystemFontSet` / `GetMatchingFonts2` borrow live COM interfaces and
         // NUL-terminated UTF-16 property strings for the duration of each call.
         let font_set: Option<IDWriteFontSet> = unsafe {
@@ -433,6 +568,8 @@ impl Catalog {
             },
             &[],
             None,
+            limits.max_metadata_bytes,
+            true,
             control,
             |native, path, face| {
                 if seen.insert((path.clone(), face.index)) {
@@ -447,11 +584,7 @@ impl Catalog {
                             )
                         })
                     }) {
-                        Some(result) => {
-                            let (parsed, next_used) = result?;
-                            metadata_used = next_used;
-                            parsed
-                        }
+                        Some(result) => result?.0,
                         None => Vec::new(),
                     };
                     if families.is_empty() {
@@ -461,7 +594,7 @@ impl Catalog {
                             kind: FamilyNameKind::Legacy,
                         });
                     }
-                    infos.push(PlatformFaceInfo {
+                    let info = PlatformFaceInfo {
                         family: face.family,
                         families,
                         post_script_name: face.post_script_name,
@@ -471,7 +604,14 @@ impl Catalog {
                         stretch: stretch_from_percentage(width),
                         style,
                         variation_axes: fvar_axis_tags(native),
-                    });
+                    };
+                    metadata_used = metadata_used.saturating_add(info.owned_metadata_bytes());
+                    check_limit(
+                        ResourceKind::MetadataBytes,
+                        metadata_used,
+                        limits.max_metadata_bytes,
+                    )?;
+                    infos.push(info);
                 }
                 Ok(None)
             },
@@ -479,19 +619,22 @@ impl Catalog {
         Ok(infos)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn family_faces(
         &self,
         name: &str,
         style: FaceStyle,
         preferred_axes: &[[u8; 4]],
         request: Option<GlyphFallback<'_>>,
+        max_metadata_bytes: usize,
+        allow_localized_aliases: bool,
         control: &dyn Checkpoint,
         mut visit: impl FnMut(
             &IDWriteFontFace,
             PathBuf,
             PlatformFace,
         ) -> Result<Option<FontMatch>, FontError>,
-    ) -> Result<Option<FontMatch>, FontError> {
+    ) -> Result<(Option<FontMatch>, usize), FontError> {
         let stage = if request.is_some() {
             Stage::Fallback
         } else {
@@ -499,10 +642,31 @@ impl Catalog {
         };
         control.check(stage)?;
         if name.is_empty() || name.contains('\0') {
-            return Ok(None);
+            return Ok((None, 0));
+        }
+        let snapshot = self.snapshot()?;
+        let collection = &snapshot.collection;
+        let lookup_key = allow_localized_aliases.then(|| UniCase::new(name.to_owned()));
+        if let Some(key) = &lookup_key {
+            let known_missing = snapshot
+                .missing_families
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains(key);
+            if known_missing {
+                let alias_metadata_bytes = snapshot
+                    .localized_aliases
+                    .get()
+                    .map_or(0, |aliases| aliases.metadata_bytes);
+                check_limit(
+                    ResourceKind::MetadataBytes,
+                    alias_metadata_bytes,
+                    max_metadata_bytes,
+                )?;
+                return Ok((None, alias_metadata_bytes));
+            }
         }
         let name_utf16: Vec<_> = name.encode_utf16().chain([0]).collect();
-        let collection = self.collection()?;
         let mut index = 0;
         let mut exists = Default::default();
         let mut candidates = Vec::new();
@@ -521,7 +685,7 @@ impl Catalog {
         };
         // SAFETY: The name is NUL terminated, output slots are writable, and the family/list
         // interfaces stay live while iterating indices within their reported counts.
-        let (family_indices, via_alias) = unsafe {
+        let (family_indices, via_alias, alias_metadata_bytes) = unsafe {
             collection
                 .FindFamilyName(
                     PCWSTR::from_raw(name_utf16.as_ptr()),
@@ -531,16 +695,29 @@ impl Catalog {
                 .map_err(|error| failed("finding a font family", error))?;
             control.check(stage)?;
             if exists.as_bool() {
-                (vec![index], false)
+                (vec![index], false, 0)
+            } else if let Some(key) = lookup_key {
+                let (indices, alias_bytes) = self.localized_family_indices(
+                    snapshot,
+                    &key,
+                    max_metadata_bytes,
+                    control,
+                    stage,
+                )?;
+                if indices.is_empty() {
+                    snapshot
+                        .missing_families
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .insert(key);
+                }
+                (indices, true, alias_bytes)
             } else {
-                (
-                    self.localized_family_indices(collection, name, control, stage)?,
-                    true,
-                )
+                (Vec::new(), false, 0)
             }
         };
         if family_indices.is_empty() {
-            return Ok(None);
+            return Ok((None, alias_metadata_bytes));
         }
         let mut add_checked = |matched: MatchedFace| {
             if via_alias {
@@ -646,11 +823,11 @@ impl Catalog {
         for (matched, path, face, _) in ordered {
             control.check(stage)?;
             if let Some(selection) = visit(matched.native(), path, face)? {
-                return Ok(Some(selection));
+                return Ok((Some(selection), alias_metadata_bytes));
             }
         }
         control.check(stage)?;
-        Ok(None)
+        Ok((None, alias_metadata_bytes))
     }
 
     pub(super) fn fallback(
@@ -806,6 +983,8 @@ impl Catalog {
                 style,
                 &[],
                 Some(request),
+                FontLimits::default().max_metadata_bytes,
+                false,
                 control,
                 |native, path, face| match prepare(native, path, face)? {
                     Some((candidate, _)) => {
@@ -815,6 +994,7 @@ impl Catalog {
                     None => Ok(None),
                 },
             )
+            .map(|(selection, _)| selection)
         };
         if emoji && let Some(selection) = supplemental("Segoe UI Emoji", accept)? {
             return Ok(Some(selection));
@@ -850,8 +1030,9 @@ impl Catalog {
         family: PCWSTR,
         style: FaceStyle,
     ) -> Result<MappedRun, FontError> {
-        let collection = self.collection()?;
-        let fallback_handles = self.fallback_handles()?;
+        let snapshot = self.snapshot()?;
+        let collection = &snapshot.collection;
+        let fallback_handles = snapshot.fallback_handles(self.factory.as_ref())?;
         let len = range.end - range.start;
         let mut mapped_len = 0;
         let mut scale = 1.0;
@@ -932,6 +1113,96 @@ impl Catalog {
             })
         }
     }
+}
+
+fn build_localized_alias_index(
+    collection: &IDWriteFontCollection,
+    limit: usize,
+    control: &dyn Checkpoint,
+    stage: Stage,
+) -> Result<BoundedAliasIndex, FontError> {
+    let mut metadata_used = 0usize;
+    let mut map: HashMap<UniCase<String>, Vec<u32>> = HashMap::new();
+    // SAFETY: The collection is immutable and every family/font handle stays scoped to its loop.
+    let family_count = unsafe { collection.GetFontFamilyCount() };
+    for family_index in 0..family_count {
+        if family_index % 16 == 0 {
+            control.check(stage)?;
+        }
+        // SAFETY: `family_index < family_count`.
+        let Some(family) = candidate_result(
+            unsafe { collection.GetFontFamily(family_index) },
+            "opening a font family while indexing localized aliases",
+        )?
+        else {
+            continue;
+        };
+        let locality = family.cast::<IDWriteFontFamily1>().ok();
+        // SAFETY: `family` is live.
+        let font_count = unsafe { family.GetFontCount() };
+        // Inspect every local member so aliases present only on secondary weights/styles are indexed.
+        for member in 0..font_count {
+            if member % 16 == 0 {
+                control.check(stage)?;
+            }
+            if locality
+                .as_ref()
+                .is_some_and(|fam| unsafe { fam.GetFontLocality(member) } != DWRITE_LOCALITY_LOCAL)
+            {
+                continue;
+            }
+            // SAFETY: `member < font_count`.
+            let Some(font) = candidate_result(
+                unsafe { family.GetFont(member) },
+                "reading a family member while indexing localized aliases",
+            )?
+            else {
+                continue;
+            };
+            let Some(face) = local_font_face(&font)? else {
+                continue;
+            };
+            let Some(table) = candidate_result(
+                FontTable::try_read(&face, b"name"),
+                "reading a name table while indexing localized aliases",
+            )?
+            .flatten() else {
+                continue;
+            };
+            if let Some(records) = Records::parse(table.bytes()) {
+                let (localized_names, _) =
+                    records.localized_families_bounded(0, limit, Some(control), stage)?;
+                for localized in localized_names {
+                    if localized.name.is_empty() {
+                        continue;
+                    }
+                    let alias_key = UniCase::new(localized.name);
+                    let is_new_key = !map.contains_key(&alias_key);
+                    let already_present = map
+                        .get(&alias_key)
+                        .is_some_and(|indices| indices.last().copied() == Some(family_index));
+                    if already_present {
+                        continue;
+                    }
+                    let added = if is_new_key {
+                        size_of::<UniCase<String>>()
+                            .saturating_add(size_of::<Vec<u32>>())
+                            .saturating_add(alias_key.as_ref().len())
+                            .saturating_add(size_of::<u32>())
+                    } else {
+                        size_of::<u32>()
+                    };
+                    metadata_used = metadata_used.saturating_add(added);
+                    check_limit(ResourceKind::MetadataBytes, metadata_used, limit)?;
+                    map.entry(alias_key).or_default().push(family_index);
+                }
+            }
+        }
+    }
+    Ok(BoundedAliasIndex {
+        aliases: map,
+        metadata_bytes: metadata_used,
+    })
 }
 
 #[derive(Clone, Copy)]

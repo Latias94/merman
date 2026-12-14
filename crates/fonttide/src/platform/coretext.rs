@@ -116,11 +116,14 @@ pub(crate) fn named(
     stretch: Stretch,
     style: Style,
 ) -> Option<NativeFace> {
+    let mut ignored_alias_bytes = 0usize;
     query::match_family(
         family,
         (weight, stretch, style),
         &[],
         None,
+        FontLimits::default().max_metadata_bytes,
+        &mut ignored_alias_bytes,
         None,
         Stage::Query,
         |face| Ok(Some(face)),
@@ -145,10 +148,13 @@ pub(super) fn named_candidates(
         style,
         preferred_axes,
         None,
+        &FontLimits::default(),
         control,
     )
+    .map(|(faces, _)| faces)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn named_candidates_with_aliases(
     family: &str,
     weight: Weight,
@@ -156,14 +162,18 @@ pub(super) fn named_candidates_with_aliases(
     style: Style,
     preferred_axes: &[[u8; 4]],
     aliases: Option<&LocalizedAliasIndex>,
+    limits: &FontLimits,
     control: &dyn Checkpoint,
-) -> Result<Vec<NativeFace>, Error> {
+) -> Result<(Vec<NativeFace>, usize), Error> {
     let mut candidates = Vec::new();
+    let mut alias_metadata_bytes = 0usize;
     query::match_family(
         family,
         (weight, stretch, style),
         preferred_axes,
         aliases,
+        limits.max_metadata_bytes,
+        &mut alias_metadata_bytes,
         Some(control),
         Stage::Query,
         |face| {
@@ -171,7 +181,7 @@ pub(super) fn named_candidates_with_aliases(
             Ok(None::<()>)
         },
     )?;
-    Ok(candidates)
+    Ok((candidates, alias_metadata_bytes))
 }
 
 pub(super) fn post_script_candidate(
@@ -193,6 +203,21 @@ pub(super) fn family_face_infos(
 
 pub(super) fn inventory_stamp(control: &dyn Checkpoint) -> Result<u64, Error> {
     query::inventory_stamp(control)
+}
+
+pub(super) fn family_is_present(
+    family: &str,
+    aliases: Option<&LocalizedAliasIndex>,
+    control: &dyn Checkpoint,
+) -> Result<bool, Error> {
+    query::family_is_present(family, aliases, control)
+}
+
+pub(super) fn post_script_is_present(
+    post_script_name: &str,
+    control: &dyn Checkpoint,
+) -> Result<bool, Error> {
+    query::post_script_is_present(post_script_name, control)
 }
 
 pub(super) fn system_ui(
@@ -488,8 +513,17 @@ pub(crate) fn fallback_candidates<T>(
         .as_ref()
         .is_none_or(|face| face.variations.is_empty())
         && let Some(family) = query::fallback_family(&font, style, direct.is_none())
-        && let Some(selected) =
-            query::match_family(&family, style, &[], None, control, stage, &mut consider)?
+        && let Some(selected) = query::match_family(
+            &family,
+            style,
+            &[],
+            None,
+            FontLimits::default().max_metadata_bytes,
+            &mut 0,
+            control,
+            stage,
+            &mut consider,
+        )?
     {
         return Ok(Some(selected));
     }
@@ -582,11 +616,17 @@ fn cascade_base_font(
             }
             continue;
         }
-        if let Some(face) =
-            query::match_family(family, style, &[], None, control, Stage::Fallback, |face| {
-                Ok(Some(face))
-            })?
-        {
+        if let Some(face) = query::match_family(
+            family,
+            style,
+            &[],
+            None,
+            FontLimits::default().max_metadata_bytes,
+            &mut 0,
+            control,
+            Stage::Fallback,
+            |face| Ok(Some(face)),
+        )? {
             return Ok(face.font);
         }
     }

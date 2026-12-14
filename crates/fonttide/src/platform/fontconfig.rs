@@ -1,6 +1,6 @@
 //! Native Fontconfig matching and borrowed metadata for selected file faces.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, OsStr, c_int};
 use std::io::ErrorKind;
 use std::mem::MaybeUninit;
@@ -10,7 +10,7 @@ use std::ptr::{self, NonNull};
 
 use ttf_parser::Tag;
 
-use crate::budget::FontLimits;
+use crate::budget::{FontLimits, ResourceKind, check_limit};
 use crate::control::{Checkpoint, Stage};
 use crate::coverage::{PlatformCmap, cluster};
 use crate::error::Error;
@@ -20,12 +20,14 @@ use crate::face::{
 };
 use crate::platform::{
     AcceptFallback, AcceptFont, ExplicitFaces, FontCandidate, FontSelection, MAX_FVAR_TABLE_BYTES,
-    PlatformFace, PlatformFaceInfo,
+    PlatformFace, PlatformFaceInfo, cache::SingleFlightCache,
 };
 use crate::query::{
     FamilyName, FontMatch, FontQuery, GenericFamily, GlyphFallback, missing_preferred_axes,
+    style_rank,
 };
 use crate::registry::platform_file::{OpenPlatformFont, Probe};
+use unicase::UniCase;
 
 mod config;
 mod ffi;
@@ -54,11 +56,44 @@ const FC_FONTFORMAT: &CStr = c"fontformat";
 const FC_FONT_VARIATIONS: &CStr = c"fontvariations";
 const FC_VARIABLE: &CStr = c"variable";
 
+enum FamilyIndexState {
+    Indexed {
+        map: HashMap<UniCase<String>, Vec<(u8, usize)>>,
+        metadata_bytes: usize,
+    },
+    Overflowed,
+}
+
+enum PostScriptIndexState {
+    Indexed {
+        map: HashMap<String, Vec<(u8, usize)>>,
+        metadata_bytes: usize,
+    },
+    Overflowed,
+}
+
 pub(super) struct Catalog {
     api: &'static Api,
     config: NonNull<FcConfig>,
     sysroot: Option<PathBuf>,
     paths: Vec<Watch>,
+    cache_dirs: Vec<PathBuf>,
+    font_file_watches: Vec<Watch>,
+    font_file_stamps: HashMap<PathBuf, crate::source::FileStamp>,
+    font_file_watches_truncated: bool,
+    needs_reverify: bool,
+    cache_watches: std::sync::Mutex<config::CacheWatchState>,
+    inventory_digest: [u64; 4],
+    inventory_pattern_count: usize,
+    inventory_stamps_complete: bool,
+    #[cfg(test)]
+    watch_limit: usize,
+    #[cfg(test)]
+    cache_watch_limit: usize,
+    #[cfg(test)]
+    cache_scan_entry_limit: usize,
+    family_index: SingleFlightCache<FamilyIndexState>,
+    post_script_index: SingleFlightCache<PostScriptIndexState>,
 }
 
 // SAFETY: The catalog owns its config. All calls into older ABIs use the compatibility lock.
@@ -167,106 +202,225 @@ impl Query<'_> {
         }
     }
 
-    fn explicit_face<'a>(&self, callers: CallerFaces<'a>, name: &str) -> Option<&'a ResolvedFace> {
-        let explicit = callers.explicit.faces;
-        let names = || {
-            explicit
-                .iter()
-                .flat_map(|face| &face.metadata().families)
-                .map(|family| family.name.as_str())
-        };
-        if let (Some(policy), Some(font)) = (callers.explicit.policy, callers.font) {
-            let face = |name: &str| {
-                policy
-                    .explicit_face(&FamilyName::from(name), font)
-                    .and_then(|index| explicit.get(index))
-            };
-            return face(name).or_else(|| face(names().find(|family| eq_family(family, name))?));
+    fn explicit_rank(
+        &self,
+        metadata: &crate::face::FaceMetadata,
+    ) -> (bool, usize, bool, u32, u8, u8, u32) {
+        let (other_direction, width_diff, style_order, weight_group, weight_diff) = style_rank(
+            f32::from(self.weight.0),
+            self.stretch.percentage(),
+            self.style,
+            f32::from(metadata.weight.0),
+            metadata.stretch.percentage(),
+            metadata.style,
+        );
+        if self.preferred_axes.is_empty() {
+            (
+                false,
+                0,
+                other_direction,
+                width_diff,
+                style_order as u8,
+                weight_group,
+                weight_diff,
+            )
+        } else {
+            let missing = missing_preferred_axes(self.preferred_axes, &metadata.variation_axes);
+            (
+                style_order > 0,
+                missing,
+                other_direction,
+                width_diff,
+                style_order as u8,
+                weight_group,
+                weight_diff,
+            )
         }
-        let canonical = names()
-            .find(|&family| family == name)
-            .or_else(|| names().find(|&family| unicase::eq(family, name)))
-            .or_else(|| names().find(|&family| eq_family(family, name)))?;
-        let stretch = self.stretch.to_number();
-        let weight = self.weight.0;
-        let styles = match self.style {
-            Style::Normal => [Style::Normal, Style::Oblique, Style::Italic],
-            Style::Italic => [Style::Italic, Style::Oblique, Style::Normal],
-            Style::Oblique => [Style::Oblique, Style::Italic, Style::Normal],
-        };
-        explicit
-            .iter()
-            .filter(|face| {
-                face.metadata()
+    }
+
+    fn explicit_family_faces_cached<'a>(
+        &self,
+        callers: CallerFaces<'a>,
+        name: &str,
+        canonical_cache: &mut HashMap<&'a str, Vec<&'a ResolvedFace>>,
+        control: &dyn Checkpoint,
+        stage: Stage,
+    ) -> Result<Vec<&'a ResolvedFace>, Error> {
+        control.check(stage)?;
+        let explicit = callers.explicit.faces;
+        if let (Some(policy), Some(font)) = (callers.explicit.policy, callers.font) {
+            let direct = policy
+                .explicit_face(&FamilyName::from(name), font)
+                .and_then(|index| explicit.get(index));
+            if let Some(face) = direct {
+                return Ok(vec![face]);
+            }
+            let mut matched_family = None;
+            for (idx, face) in explicit.iter().enumerate() {
+                if idx.is_multiple_of(64) {
+                    control.check(stage)?;
+                }
+                if let Some(family) = face
+                    .metadata()
                     .families
                     .iter()
-                    .any(|family| family.name == canonical)
-            })
-            .min_by_key(|face| {
-                let metadata = face.metadata();
-                let candidate_stretch = metadata.stretch.to_number();
-                let other_side = if stretch <= Stretch::Normal.to_number() {
-                    candidate_stretch > stretch
-                } else {
-                    candidate_stretch < stretch
-                };
-                let style = styles
-                    .iter()
-                    .position(|&style| style == metadata.style)
-                    .unwrap_or(styles.len());
-                let candidate_weight = metadata.weight.0;
-                // Preserve the explicit face order previously provided by fontdb.
-                let weight_rank = match (weight, candidate_weight) {
-                    (weight, candidate) if weight == candidate => 0,
-                    (400..=449, 500) | (450..=500, 400) => 1,
-                    (0..=500, candidate) if candidate <= weight => 2,
-                    (501.., candidate) if candidate >= weight => 2,
-                    _ => 3,
-                };
-                let missing = missing_preferred_axes(self.preferred_axes, &metadata.variation_axes);
-                (
-                    if self.preferred_axes.is_empty() {
-                        false
-                    } else {
-                        style > 0
-                    },
-                    if self.preferred_axes.is_empty() {
-                        0
-                    } else {
-                        missing
-                    },
-                    other_side,
-                    stretch.abs_diff(candidate_stretch),
-                    style,
-                    weight_rank,
-                    weight.abs_diff(candidate_weight),
-                )
-            })
+                    .map(|family| family.name.as_str())
+                    .find(|family| eq_family(family, name))
+                {
+                    matched_family = Some(family);
+                    break;
+                }
+            }
+            let Some(family) = matched_family else {
+                return Ok(Vec::new());
+            };
+            return Ok(policy
+                .explicit_face(&FamilyName::from(family), font)
+                .and_then(|index| explicit.get(index))
+                .into_iter()
+                .collect());
+        }
+        let mut exact_match = None;
+        let mut unicase_match = None;
+        let mut loose_match = None;
+        'find_canonical: for (idx, face) in explicit.iter().enumerate() {
+            if idx.is_multiple_of(64) {
+                control.check(stage)?;
+            }
+            for family in &face.metadata().families {
+                let candidate = family.name.as_str();
+                if candidate == name {
+                    exact_match = Some(candidate);
+                    break 'find_canonical;
+                }
+                if unicase_match.is_none() && unicase::eq(candidate, name) {
+                    unicase_match = Some(candidate);
+                } else if loose_match.is_none() && eq_family(candidate, name) {
+                    loose_match = Some(candidate);
+                }
+            }
+        }
+        let Some(canonical) = exact_match.or(unicase_match).or(loose_match) else {
+            return Ok(Vec::new());
+        };
+        if let Some(cached) = canonical_cache.get(canonical) {
+            return Ok(cached.clone());
+        }
+        let mut ranked = Vec::new();
+        for (idx, face) in explicit.iter().enumerate() {
+            if idx.is_multiple_of(64) {
+                control.check(stage)?;
+            }
+            if face
+                .metadata()
+                .families
+                .iter()
+                .any(|family| unicase::eq(family.name.as_str(), canonical))
+            {
+                ranked.push((self.explicit_rank(face.metadata()), idx, face));
+            }
+        }
+        control.check(stage)?;
+        let ordered: Vec<&'a ResolvedFace> = if self.text.is_some() {
+            // Cluster fallback tries every matching member in CSS order before moving on to the
+            // next family, matching the static catalog path.
+            ranked.sort_by_key(|&(rank, idx, _)| (rank, idx));
+            ranked.into_iter().map(|(_, _, face)| face).collect()
+        } else {
+            ranked
+                .into_iter()
+                .min_by_key(|&(rank, idx, _)| (rank, idx))
+                .map(|(_, _, face)| face)
+                .into_iter()
+                .collect()
+        };
+        canonical_cache.insert(canonical, ordered.clone());
+        Ok(ordered)
+    }
+
+    fn explicit_ranked_faces<'a, 'b>(
+        &self,
+        callers: CallerFaces<'a>,
+        ranked_names: impl IntoIterator<Item = (&'b str, usize)>,
+        control: &dyn Checkpoint,
+        stage: Stage,
+    ) -> Result<Vec<(usize, &'a ResolvedFace)>, Error> {
+        if callers.explicit.faces.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Keep only the lowest `(rank, first_idx)` per distinct requested family name so repeated
+        // families in a large query never repeat family scans or duplicate member lists.
+        let mut best_by_name: HashMap<&'b str, (usize, usize)> = HashMap::new();
+        for (idx, (name, rank)) in ranked_names.into_iter().enumerate() {
+            if idx.is_multiple_of(64) {
+                control.check(stage)?;
+            }
+            best_by_name
+                .entry(name)
+                .and_modify(|existing| {
+                    if (rank, idx) < *existing {
+                        *existing = (rank, idx);
+                    }
+                })
+                .or_insert((rank, idx));
+        }
+        let mut unique_requests: Vec<(&'b str, usize, usize)> = best_by_name
+            .into_iter()
+            .map(|(name, (rank, first_idx))| (name, rank, first_idx))
+            .collect();
+        unique_requests.sort_unstable_by_key(|&(_, rank, first_idx)| (rank, first_idx));
+        let mut canonical_cache: HashMap<&'a str, Vec<&'a ResolvedFace>> = HashMap::new();
+        let mut seen_faces: HashSet<*const ResolvedFace> = HashSet::new();
+        let mut faces = Vec::new();
+        for (req_idx, (name, rank, _)) in unique_requests.into_iter().enumerate() {
+            if req_idx.is_multiple_of(64) {
+                control.check(stage)?;
+            }
+            for face in self.explicit_family_faces_cached(
+                callers,
+                name,
+                &mut canonical_cache,
+                control,
+                stage,
+            )? {
+                if seen_faces.insert(face as *const ResolvedFace) {
+                    faces.push((rank, face));
+                }
+            }
+        }
+        Ok(faces)
     }
 
     fn explicit_faces<'a>(
         &self,
         callers: CallerFaces<'a>,
         preferred: &[(&str, bool)],
-    ) -> Vec<(usize, &'a ResolvedFace)> {
-        let mut faces = Vec::new();
+        control: &dyn Checkpoint,
+        stage: Stage,
+    ) -> Result<Vec<(usize, &'a ResolvedFace)>, Error> {
         if callers.explicit.faces.is_empty() {
-            return faces;
+            return Ok(Vec::new());
         }
+        let mut ranks = vec![preferred.len(); self.families.len()];
         let mut next_strong = preferred.len();
-        for name in self.families.iter().rev() {
+        for (idx, name) in self.families.iter().enumerate().rev() {
+            if idx.is_multiple_of(64) {
+                control.check(stage)?;
+            }
             if let Some(rank) = preferred
                 .iter()
                 .position(|(family, strong)| *strong && eq_family(family, name))
             {
                 next_strong = rank;
             }
-            if let Some(face) = self.explicit_face(callers, name) {
-                faces.push((next_strong, face));
-            }
+            ranks[idx] = next_strong;
         }
-        faces.reverse();
-        faces
+        self.explicit_ranked_faces(
+            callers,
+            self.families.iter().copied().zip(ranks),
+            control,
+            stage,
+        )
     }
 }
 
@@ -333,6 +487,7 @@ impl Catalog {
     pub(super) fn select_post_script_name(
         &self,
         post_script_name: &str,
+        limits: &FontLimits,
         control: &dyn Checkpoint,
         accept: &mut AcceptFallback<'_>,
     ) -> Result<Option<FontMatch>, Error> {
@@ -340,25 +495,48 @@ impl Catalog {
         if post_script_name.is_empty() || post_script_name.contains('\0') {
             return Ok(None);
         }
+        // Build or reuse the bounded PostScript index outside the Fontconfig compatibility lock.
+        let ps_index = self.ensure_post_script_index(limits, control, Stage::Query)?;
         let mut lock = self.api.lock();
         let mut bases = InstanceBases::new();
         let mut first_missing = None;
-        for face in self.scan_patterns() {
-            lock.outside(|| control.check(Stage::Query))?;
-            let Some(ps_name) = face
-                .get_string(FC_POSTSCRIPT_NAME, 0)
-                .and_then(|value| value.to_str().ok())
-            else {
-                continue;
+        let mut candidates_to_try = Vec::new();
+        if let Some(index) = ps_index.as_deref()
+            && let PostScriptIndexState::Indexed { map, .. } = index
+        {
+            let Some(slots) = map.get(post_script_name) else {
+                return Ok(None);
             };
-            if ps_name != post_script_name {
-                continue;
+            for &slot in slots {
+                lock.outside(|| control.check(Stage::Query))?;
+                if let Some(face) = self.pattern_at(slot) {
+                    candidates_to_try.push(face);
+                }
             }
+        } else {
+            for face in self.scan_patterns() {
+                lock.outside(|| control.check(Stage::Query))?;
+                if face
+                    .post_script_names()
+                    .any(|name| name == post_script_name)
+                {
+                    candidates_to_try.push(face);
+                }
+            }
+        }
+        for face in candidates_to_try {
+            lock.outside(|| control.check(Stage::Query))?;
             let Some((path, mut physical)) = self.file_face(face, &mut bases) else {
                 continue;
             };
-            // Always validate the final physical face against the exact requested PostScript name.
+            // Fontconfig can synthesize instance-specific `FC_POSTSCRIPT_NAME` values on named
+            // variable instances or attach scan-rule aliases at any position (prepend, assign,
+            // append). Mark the candidate for physical OpenType ID 6 filtering inside admission
+            // while carrying the file's discovery-time stamp so genuine on-disk file replacements
+            // still surface `SourceChanged` and stable synthetic aliases fall through cleanly.
             physical.post_script_name = Some(post_script_name.to_owned());
+            physical.post_script_alias_filter = true;
+            physical.expected_file_stamp = self.recorded_file_stamp(&path);
             let candidate = physical.into_file(path);
             let matched = lock.outside(|| {
                 accept(candidate).or_else(|error| defer_missing_source(error, &mut first_missing))
@@ -384,15 +562,33 @@ impl Catalog {
         if family.is_empty() {
             return Ok(Vec::new());
         }
+        let family_index = self.ensure_family_index(limits, control, Stage::Query)?;
         let mut lock = self.api.lock();
         let mut bases = InstanceBases::new();
         let mut variable_faces = std::collections::HashSet::new();
         let mut entries = Vec::new();
-        for face in self.scan_patterns() {
-            lock.outside(|| control.check(Stage::Query))?;
-            if !face.families().any(|name| eq_family(name, family)) {
-                continue;
+        let mut matched_patterns = Vec::new();
+        if let Some(index) = family_index.as_deref()
+            && let FamilyIndexState::Indexed { map, .. } = index
+        {
+            if let Some(slots) = map.get(&fc_family_key(family)) {
+                for &slot in slots {
+                    lock.outside(|| control.check(Stage::Query))?;
+                    if let Some(face) = self.pattern_at(slot) {
+                        matched_patterns.push(face);
+                    }
+                }
             }
+        } else {
+            for face in self.scan_patterns() {
+                lock.outside(|| control.check(Stage::Query))?;
+                if face.families().any(|name| eq_family(name, family)) {
+                    matched_patterns.push(face);
+                }
+            }
+        }
+        for face in matched_patterns {
+            lock.outside(|| control.check(Stage::Query))?;
             let Some((path, physical)) = self.file_face(face, &mut bases) else {
                 continue;
             };
@@ -419,6 +615,7 @@ impl Catalog {
         let mut probed_axes: HashMap<(PathBuf, u32), Vec<crate::face::VariationAxis>> =
             HashMap::new();
         let mut infos = Vec::new();
+        let mut metadata_used = 0usize;
         for (path, physical, mut families, weight, stretch, style) in entries {
             lock.outside(|| control.check(Stage::Query))?;
             if !seen.insert((path.clone(), physical.index, physical.named_instance)) {
@@ -451,7 +648,7 @@ impl Catalog {
                     kind: FamilyNameKind::Legacy,
                 });
             }
-            infos.push(PlatformFaceInfo {
+            let info = PlatformFaceInfo {
                 family: physical.family,
                 families,
                 post_script_name: physical.post_script_name,
@@ -461,7 +658,14 @@ impl Catalog {
                 stretch,
                 style,
                 variation_axes,
-            });
+            };
+            metadata_used = metadata_used.saturating_add(info.owned_metadata_bytes());
+            check_limit(
+                ResourceKind::MetadataBytes,
+                metadata_used,
+                limits.max_metadata_bytes,
+            )?;
+            infos.push(info);
         }
         Ok(infos)
     }
@@ -602,7 +806,21 @@ impl Catalog {
             } else {
                 generic
             };
-            if let Some(face) =
+            if fallback.is_some() {
+                for face in
+                    explicit.candidates(&FamilyName::Generic(generic), font, control, stage)?
+                {
+                    if let Some(selected) = accept(
+                        FontSelection {
+                            candidate: FontCandidate::Loaded(face),
+                            family_fallback_used,
+                        },
+                        true,
+                    )? {
+                        return Ok(Some(selected));
+                    }
+                }
+            } else if let Some(face) =
                 explicit.best(&FamilyName::Generic(generic), font, control, stage)?
                 && let Some(selected) = accept(
                     FontSelection {
@@ -694,25 +912,31 @@ impl Catalog {
     ) -> Result<Option<T>, Error> {
         let stage = query.stage();
         control.check(stage)?;
+        // Build or reuse the bounded family index outside the Fontconfig compatibility lock so
+        // waiting threads never hold `LEGACY_ABI` while waiting on `SingleFlightCache`.
+        let family_index = if matches!(scope, MatchScope::Named(_) | MatchScope::SystemUi(_)) {
+            self.ensure_family_index(limits, control, stage)?
+        } else {
+            None
+        };
         let mut lock = self.api.lock();
         let pattern = self.pattern(&query, matches!(scope, MatchScope::Fallback))?;
         let preferred = matches!(scope, MatchScope::Named(_) | MatchScope::SystemUi(_))
             .then(|| pattern.preferred_families());
         let names = preferred.as_deref().unwrap_or_default();
         let mut callers = lock.outside(|| match scope {
-            MatchScope::Named(explicit) => query.explicit_faces(explicit, names),
-            MatchScope::SystemUi(explicit) => names
-                .iter()
-                .enumerate()
-                .filter_map(|(rank, &(name, strong))| {
-                    Some((
-                        family_rank(names, rank, strong),
-                        query.explicit_face(explicit, name)?,
-                    ))
-                })
-                .collect(),
-            _ => Vec::new(),
-        });
+            MatchScope::Named(explicit) => query.explicit_faces(explicit, names, control, stage),
+            MatchScope::SystemUi(explicit) => query.explicit_ranked_faces(
+                explicit,
+                names
+                    .iter()
+                    .enumerate()
+                    .map(|(rank, &(name, strong))| (name, family_rank(names, rank, strong))),
+                control,
+                stage,
+            ),
+            _ => Ok(Vec::new()),
+        })?;
         callers.sort_by_key(|(rank, _)| *rank);
         let weak_callers = if matches!(scope, MatchScope::SystemUi(_)) {
             let first_weak = callers.partition_point(|(rank, _)| *rank < names.len());
@@ -735,14 +959,27 @@ impl Catalog {
         // scores as installed fonts without changing the shared Fontconfig config.
         let weak_patterns = self.weak_caller_patterns(&weak_callers, &mut lock, control, stage)?;
         let mut weak_ptrs: Vec<_> = weak_patterns.iter().map(|(p, _)| p.as_ptr()).collect();
-        let mut matching = self.scan_patterns().filter(|face| {
-            preferred
-                .as_deref()
-                .is_none_or(|names| face.family_rank(names).is_some())
-        });
-        let (single, sorted) = match (matching.next(), matching.next(), weak_ptrs.is_empty()) {
-            (first, None, true) => (first, None),
-            _ => (None, Some(self.sort(&pattern, query.text, &mut weak_ptrs)?)),
+        let (single, sorted) = if !weak_ptrs.is_empty() {
+            (None, Some(self.sort(&pattern, query.text, &mut weak_ptrs)?))
+        } else if let Some(names) = preferred.as_deref() {
+            let (first, multiple) = self.prefilter_preferred_patterns(
+                names,
+                family_index.as_deref(),
+                &mut lock,
+                control,
+                stage,
+            )?;
+            if multiple {
+                (None, Some(self.sort(&pattern, query.text, &mut weak_ptrs)?))
+            } else {
+                (first, None)
+            }
+        } else {
+            let mut patterns = self.scan_patterns();
+            match (patterns.next(), patterns.next()) {
+                (first, None) => (first, None),
+                _ => (None, Some(self.sort(&pattern, query.text, &mut weak_ptrs)?)),
+            }
         };
         let has_variation = query.text.is_some_and(cluster::has_variation_sequence);
         // Keep the named cascade in family order. In a broad cascade driven by `FontRegistry`,
@@ -1039,6 +1276,263 @@ impl Catalog {
         }
     }
 
+    fn ensure_family_index(
+        &self,
+        limits: &FontLimits,
+        control: &dyn Checkpoint,
+        stage: Stage,
+    ) -> Result<Option<std::sync::Arc<FamilyIndexState>>, Error> {
+        const MAX_FAMILY_INDEX_BYTES: usize = 8 * 1024 * 1024;
+        if limits.max_metadata_bytes == 0 {
+            return Ok(None);
+        }
+        if let Some(existing) = self.family_index.get() {
+            return Ok(match &*existing {
+                FamilyIndexState::Indexed { metadata_bytes, .. }
+                    if *metadata_bytes <= limits.max_metadata_bytes =>
+                {
+                    Some(existing)
+                }
+                _ => None,
+            });
+        }
+        let result = self.family_index.get_or_try_init(Some(control), stage, || {
+            let mut lock = self.api.lock();
+            let mut map: HashMap<UniCase<String>, Vec<(u8, usize)>> = HashMap::new();
+            let mut bytes = 0usize;
+            for (visited, (slot, face)) in self.scan_patterns_indexed().enumerate() {
+                if visited % 64 == 0 {
+                    lock.outside(|| control.check(stage))?;
+                }
+                for family in face.families() {
+                    if family.is_empty() {
+                        continue;
+                    }
+                    let key = fc_family_key(family);
+                    let is_new = !map.contains_key(&key);
+                    let push_slot = map
+                        .get(&key)
+                        .is_none_or(|slots| slots.last().copied() != Some(slot));
+                    let mut added = if is_new {
+                        size_of::<UniCase<String>>()
+                            .saturating_add(size_of::<Vec<(u8, usize)>>())
+                            .saturating_add(key.as_ref().len())
+                    } else {
+                        0
+                    };
+                    if push_slot {
+                        added = added.saturating_add(size_of::<(u8, usize)>());
+                    }
+                    let next_bytes = bytes.saturating_add(added);
+                    if next_bytes > MAX_FAMILY_INDEX_BYTES {
+                        return Ok(FamilyIndexState::Overflowed);
+                    }
+                    check_limit(
+                        ResourceKind::MetadataBytes,
+                        next_bytes,
+                        limits.max_metadata_bytes,
+                    )?;
+                    bytes = next_bytes;
+                    let slots = map.entry(key).or_default();
+                    if push_slot {
+                        slots.push(slot);
+                    }
+                }
+            }
+            Ok(FamilyIndexState::Indexed {
+                map,
+                metadata_bytes: bytes,
+            })
+        });
+        match result {
+            Ok(state) => Ok(match &*state {
+                FamilyIndexState::Indexed { metadata_bytes, .. }
+                    if *metadata_bytes <= limits.max_metadata_bytes =>
+                {
+                    Some(state)
+                }
+                _ => None,
+            }),
+            Err(Error::Limit(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn ensure_post_script_index(
+        &self,
+        limits: &FontLimits,
+        control: &dyn Checkpoint,
+        stage: Stage,
+    ) -> Result<Option<std::sync::Arc<PostScriptIndexState>>, Error> {
+        const MAX_POST_SCRIPT_INDEX_BYTES: usize = 8 * 1024 * 1024;
+        if limits.max_metadata_bytes == 0 {
+            return Ok(None);
+        }
+        if let Some(existing) = self.post_script_index.get() {
+            return Ok(match &*existing {
+                PostScriptIndexState::Indexed { metadata_bytes, .. }
+                    if *metadata_bytes <= limits.max_metadata_bytes =>
+                {
+                    Some(existing)
+                }
+                _ => None,
+            });
+        }
+        let result = self
+            .post_script_index
+            .get_or_try_init(Some(control), stage, || {
+                let mut lock = self.api.lock();
+                let mut map: HashMap<String, Vec<(u8, usize)>> = HashMap::new();
+                let mut bytes = 0usize;
+                for (visited, (slot, face)) in self.scan_patterns_indexed().enumerate() {
+                    if visited % 64 == 0 {
+                        lock.outside(|| control.check(stage))?;
+                    }
+                    for ps_name in face.post_script_names() {
+                        if ps_name.is_empty() {
+                            continue;
+                        }
+                        let is_new = !map.contains_key(ps_name);
+                        let push_slot = map
+                            .get(ps_name)
+                            .is_none_or(|slots| slots.last().copied() != Some(slot));
+                        let mut added = if is_new {
+                            size_of::<String>()
+                                .saturating_add(size_of::<Vec<(u8, usize)>>())
+                                .saturating_add(ps_name.len())
+                        } else {
+                            0
+                        };
+                        if push_slot {
+                            added = added.saturating_add(size_of::<(u8, usize)>());
+                        }
+                        let next_bytes = bytes.saturating_add(added);
+                        if next_bytes > MAX_POST_SCRIPT_INDEX_BYTES {
+                            return Ok(PostScriptIndexState::Overflowed);
+                        }
+                        check_limit(
+                            ResourceKind::MetadataBytes,
+                            next_bytes,
+                            limits.max_metadata_bytes,
+                        )?;
+                        bytes = next_bytes;
+                        let slots = map.entry(ps_name.to_owned()).or_default();
+                        if push_slot {
+                            slots.push(slot);
+                        }
+                    }
+                }
+                Ok(PostScriptIndexState::Indexed {
+                    map,
+                    metadata_bytes: bytes,
+                })
+            });
+        match result {
+            Ok(state) => Ok(match &*state {
+                PostScriptIndexState::Indexed { metadata_bytes, .. }
+                    if *metadata_bytes <= limits.max_metadata_bytes =>
+                {
+                    Some(state)
+                }
+                _ => None,
+            }),
+            Err(Error::Limit(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn scan_patterns_indexed(&self) -> impl Iterator<Item = ((u8, usize), PatternRef<'_>)> {
+        let api = self.api;
+        let config = self.config.as_ptr();
+        [FC_SET_SYSTEM, FC_SET_APPLICATION]
+            .into_iter()
+            .enumerate()
+            .filter_map(move |(set_idx, kind)| {
+                // SAFETY: The config owns the immutable, possibly absent set.
+                let set = unsafe { (api.FcConfigGetFonts)(config, kind).as_ref()? };
+                let pointers = if set.nfont > 0 && !set.fonts.is_null() {
+                    // SAFETY: A live Fontconfig set with `nfont` entries owns this array.
+                    unsafe { std::slice::from_raw_parts(set.fonts, set.nfont as usize) }
+                } else {
+                    &[]
+                };
+                Some((set_idx as u8, pointers))
+            })
+            .flat_map(move |(set_idx, pointers)| {
+                pointers.iter().enumerate().filter_map(move |(slot, &p)| {
+                    Some((
+                        (set_idx, slot),
+                        PatternRef {
+                            api,
+                            raw: NonNull::new(p)?,
+                        },
+                    ))
+                })
+            })
+    }
+
+    fn pattern_at(&self, (set_idx, slot): (u8, usize)) -> Option<PatternRef<'_>> {
+        let kind = match set_idx {
+            0 => FC_SET_SYSTEM,
+            1 => FC_SET_APPLICATION,
+            _ => return None,
+        };
+        // SAFETY: The config owns the immutable, possibly absent set.
+        let set = unsafe { (self.api.FcConfigGetFonts)(self.config.as_ptr(), kind).as_ref()? };
+        let count = usize::try_from(set.nfont).ok()?;
+        if slot >= count || set.fonts.is_null() {
+            return None;
+        }
+        // SAFETY: `slot < count` and `set.fonts` has `count` entries.
+        let ptr = unsafe { *set.fonts.add(slot) };
+        Some(PatternRef {
+            api: self.api,
+            raw: NonNull::new(ptr)?,
+        })
+    }
+
+    fn prefilter_preferred_patterns(
+        &self,
+        preferred: &[(&str, bool)],
+        family_index: Option<&FamilyIndexState>,
+        lock: &mut CallLock,
+        control: &dyn Checkpoint,
+        stage: Stage,
+    ) -> Result<(Option<PatternRef<'_>>, bool), Error> {
+        if let Some(FamilyIndexState::Indexed { map, .. }) = family_index {
+            let mut first_slot: Option<(u8, usize)> = None;
+            for (idx, &(name, _)) in preferred.iter().enumerate() {
+                if idx % 32 == 0 {
+                    lock.outside(|| control.check(stage))?;
+                }
+                let Some(slots) = map.get(&fc_family_key(name)) else {
+                    continue;
+                };
+                for &slot in slots {
+                    match first_slot {
+                        None => first_slot = Some(slot),
+                        Some(prev) if prev == slot => {}
+                        Some(_) => return Ok((None, true)),
+                    }
+                }
+            }
+            return Ok((first_slot.and_then(|slot| self.pattern_at(slot)), false));
+        }
+        let mut first = None;
+        for (idx, face) in self.scan_patterns().enumerate() {
+            if idx % 64 == 0 {
+                lock.outside(|| control.check(stage))?;
+            }
+            if face.family_rank(preferred).is_some() {
+                if first.is_some() {
+                    return Ok((None, true));
+                }
+                first = Some(face);
+            }
+        }
+        Ok((first, false))
+    }
+
     fn scan_patterns(&self) -> impl Iterator<Item = PatternRef<'_>> {
         [FC_SET_SYSTEM, FC_SET_APPLICATION]
             .into_iter()
@@ -1153,6 +1647,8 @@ impl Catalog {
                 variations: Vec::new(),
                 fallback_scale: 1.0,
                 named_instance,
+                post_script_alias_filter: false,
+                expected_file_stamp: None,
                 required_uvs: None,
                 unmapped_uvs_marks: Vec::new(),
                 allowed_symbol_pages: None,
@@ -1389,6 +1885,14 @@ fn without_blanks<'a>(name: &'a str, buffer: &'a mut [u8]) -> std::borrow::Cow<'
     Cow::Borrowed(std::str::from_utf8(&buffer[..length]).unwrap_or(name))
 }
 
+fn fc_family_key(name: &str) -> UniCase<String> {
+    if name.contains(' ') {
+        UniCase::new(name.replace(' ', ""))
+    } else {
+        UniCase::new(name.to_owned())
+    }
+}
+
 fn failed(operation: &str) -> Error {
     Error::Platform(format!("Fontconfig failed while {operation}"))
 }
@@ -1585,6 +2089,12 @@ impl<'a> PatternRef<'a> {
     fn families(self) -> impl Iterator<Item = &'a str> {
         (0..)
             .map_while(move |index| self.get_string(FC_FAMILY, index))
+            .filter_map(|value| value.to_str().ok())
+    }
+
+    fn post_script_names(self) -> impl Iterator<Item = &'a str> {
+        (0..)
+            .map_while(move |index| self.get_string(FC_POSTSCRIPT_NAME, index))
             .filter_map(|value| value.to_str().ok())
     }
 

@@ -253,6 +253,88 @@ impl<'a> Records<'a> {
         }))
     }
 
+    #[cfg_attr(
+        not(all(feature = "platform-query", target_os = "android")),
+        allow(dead_code)
+    )]
+    pub(crate) fn all_post_script_names(
+        &self,
+        used: &mut usize,
+        limit: usize,
+        control: &dyn Checkpoint,
+        stage: Stage,
+    ) -> Result<Vec<String>, Error> {
+        let mut names = Vec::new();
+        for (index, record) in self.names.iter().enumerate() {
+            if index % 64 == 0 {
+                control.check(stage)?;
+            }
+            if be_u16(&record[6..]) != name_id::POST_SCRIPT_NAME {
+                continue;
+            }
+            let Some(text) = self.text(record) else {
+                continue;
+            };
+            let mut candidate_used = used.saturating_add(size_of::<String>());
+            let Some(decoded) = text.decode_bounded(&mut candidate_used, limit)? else {
+                continue;
+            };
+            if !decoded.is_empty() && !names.iter().any(|existing: &String| existing == &decoded) {
+                *used = candidate_used;
+                names.push(decoded);
+            }
+        }
+        Ok(names)
+    }
+
+    pub(crate) fn extra_post_script_names(
+        &self,
+        primary: Option<&str>,
+        used: &mut usize,
+        limit: usize,
+        control: &dyn Checkpoint,
+        stage: Stage,
+    ) -> Result<Box<[String]>, Error> {
+        let mut names = Vec::new();
+        for (index, record) in self.names.iter().enumerate() {
+            if index % 64 == 0 {
+                control.check(stage)?;
+            }
+            if be_u16(&record[6..]) != name_id::POST_SCRIPT_NAME {
+                continue;
+            }
+            let Some(text) = self.text(record) else {
+                continue;
+            };
+            // Compare without allocating before decoding so exact-fit `max_metadata_bytes`
+            // budgets never fail when re-checking the already-recorded primary name or duplicates.
+            if primary.is_some_and(|existing| text_matches_str(&text, existing))
+                || names
+                    .iter()
+                    .any(|existing: &String| text_matches_str(&text, existing))
+            {
+                continue;
+            }
+            let mut scratch_used = 0usize;
+            let Some(decoded) = text.decode_bounded(&mut scratch_used, limit)? else {
+                continue;
+            };
+            if decoded.is_empty()
+                || primary.is_some_and(|existing| existing == decoded)
+                || names.iter().any(|existing: &String| existing == &decoded)
+            {
+                continue;
+            }
+            let next_used = used
+                .saturating_add(size_of::<String>())
+                .saturating_add(decoded.len());
+            check_limit(ResourceKind::MetadataBytes, next_used, limit)?;
+            *used = next_used;
+            names.push(decoded);
+        }
+        Ok(names.into_boxed_slice())
+    }
+
     #[cfg(all(feature = "platform-query", target_os = "android"))]
     pub(crate) fn all_family_names(
         &self,
@@ -522,6 +604,52 @@ pub(crate) fn has_family_name(table: &[u8], expected: &str) -> bool {
     Records::parse(table).is_some_and(|records| records.has_family_name(expected))
 }
 
+fn text_matches_str(text: &Text<'_>, expected: &str) -> bool {
+    match text {
+        Text::Utf16(units) => units
+            .iter()
+            .copied()
+            .map(u16::from_be_bytes)
+            .eq(expected.encode_utf16()),
+        Text::MacRoman(bytes) => bytes
+            .iter()
+            .copied()
+            .map(mac_roman_char)
+            .eq(expected.chars()),
+        Text::Utf8(text) => *text == expected,
+    }
+}
+
+#[cfg(all(
+    feature = "platform-query",
+    not(target_family = "wasm"),
+    any(target_os = "linux", target_os = "freebsd")
+))]
+pub(crate) fn post_script_record_matches(
+    platform_id: u16,
+    encoding_id: u16,
+    bytes: &[u8],
+    expected: &str,
+) -> bool {
+    let text = match (platform_id, encoding_id) {
+        (0, _) | (3, 0 | 1 | 10) => Text::utf16(bytes),
+        (1, 0) if !bytes.is_empty() => Some(Text::MacRoman(bytes)),
+        _ => None,
+    };
+    text.is_some_and(|text| text_matches_str(&text, expected))
+}
+
+#[cfg(all(
+    feature = "platform-query",
+    not(target_family = "wasm"),
+    any(
+        windows,
+        target_vendor = "apple",
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "android"
+    )
+))]
 pub(crate) fn has_post_script_name(table: &[u8], expected: &str) -> bool {
     Records::parse(table).is_some_and(|records| {
         records.names.iter().any(|record| {
@@ -529,17 +657,8 @@ pub(crate) fn has_post_script_name(table: &[u8], expected: &str) -> bool {
                 return false;
             }
             match records.text(record) {
-                Some(Text::Utf16(units)) => units
-                    .iter()
-                    .copied()
-                    .map(u16::from_be_bytes)
-                    .eq(expected.encode_utf16()),
-                Some(Text::MacRoman(bytes)) => bytes
-                    .iter()
-                    .copied()
-                    .map(mac_roman_char)
-                    .eq(expected.chars()),
                 Some(Text::Utf8(_)) | None => false,
+                Some(text) => text_matches_str(&text, expected),
             }
         })
     })

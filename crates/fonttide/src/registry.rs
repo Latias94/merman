@@ -1,9 +1,11 @@
 //! Operation-local lazy admission and atomic selection snapshots.
 
-use std::collections::{HashMap, HashSet};
+use std::cell::Cell;
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 #[cfg(not(target_family = "wasm"))]
-use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use crate::budget::{FontLimits, ResourceKind, check_limit};
 use crate::catalog::{Catalog, CatalogFace};
@@ -104,13 +106,128 @@ pub struct SelectionCharge<'a> {
     pub native_origin_bytes: usize,
 }
 
+const OPERATION_WAIT_SLICE: Duration = Duration::from_millis(2);
+
+thread_local! {
+    static ACTIVE_REGISTRY_OPS: Cell<usize> = const { Cell::new(0) };
+}
+
+#[cfg(all(test, windows, feature = "platform-query"))]
+pub(crate) fn in_registry_operation() -> bool {
+    ACTIVE_REGISTRY_OPS.with(|depth| depth.get() > 0)
+}
+
+fn is_nested_operation() -> bool {
+    let in_registry = ACTIVE_REGISTRY_OPS.with(|depth| depth.get() > 0);
+    #[cfg(all(
+        feature = "platform-query",
+        not(target_family = "wasm"),
+        any(
+            windows,
+            target_vendor = "apple",
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "android"
+        )
+    ))]
+    {
+        in_registry || crate::platform::cache::in_single_flight_build()
+    }
+    #[cfg(not(all(
+        feature = "platform-query",
+        not(target_family = "wasm"),
+        any(
+            windows,
+            target_vendor = "apple",
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "android"
+        )
+    )))]
+    {
+        in_registry
+    }
+}
+
+struct OperationLock {
+    held: Mutex<bool>,
+    released: Condvar,
+}
+
+impl OperationLock {
+    fn new() -> Self {
+        Self {
+            held: Mutex::new(false),
+            released: Condvar::new(),
+        }
+    }
+
+    fn acquire(
+        &self,
+        control: Option<(&dyn Checkpoint, Stage)>,
+    ) -> Result<OperationGuard<'_>, Error> {
+        loop {
+            if let Some((control, stage)) = control {
+                control.check(stage)?;
+            }
+            let mut held = self
+                .held
+                .lock()
+                .map_err(|_| Error::State("font registry operation is poisoned"))?;
+            if !*held {
+                *held = true;
+                drop(held);
+                ACTIVE_REGISTRY_OPS.with(|depth| depth.set(depth.get().saturating_add(1)));
+                return Ok(OperationGuard { lock: self });
+            }
+            if is_nested_operation() {
+                return Err(Error::State(
+                    "cannot wait for a busy font registry from inside an active font operation or platform index build",
+                ));
+            }
+            if control.is_some() {
+                let (guard, _) = self
+                    .released
+                    .wait_timeout(held, OPERATION_WAIT_SLICE)
+                    .map_err(|_| Error::State("font registry operation is poisoned"))?;
+                drop(guard);
+            } else {
+                let guard = self
+                    .released
+                    .wait(held)
+                    .map_err(|_| Error::State("font registry operation is poisoned"))?;
+                drop(guard);
+            }
+        }
+    }
+}
+
+struct OperationGuard<'a> {
+    lock: &'a OperationLock,
+}
+
+impl Drop for OperationGuard<'_> {
+    fn drop(&mut self) {
+        ACTIVE_REGISTRY_OPS.with(|depth| depth.set(depth.get().saturating_sub(1)));
+        let mut held = self
+            .lock
+            .held
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *held = false;
+        // Wake all waiters so a cancelled waiter exiting its loop cannot strand a non-cancellable
+        // waiter in `wait()`.
+        self.lock.released.notify_all();
+    }
+}
+
 /// An operation-local resolver. Cold selection, admission, and pinning are serialized.
 ///
 /// Checkpoints can read the last published counters. They must not start another
 /// selection, admission, or snapshot fork on the same registry.
 pub struct FontRegistry {
     catalog: Catalog,
-    operation: Mutex<()>,
+    operation: OperationLock,
     state: Mutex<PublishedState>,
 }
 
@@ -122,8 +239,19 @@ struct State {
     stats: RegistryStats,
     selections: HashMap<SelectionKey, SelectionRecord>,
     misses: HashMap<SelectionKey, MissRecord>,
+    /// Deduplicates identical `Arc<FontQuery>` allocations across `selections` and `misses`.
     authored_stacks: HashSet<Arc<FontQuery>>,
+    /// Per-cache reference-counted stack byte accounting `(entry_count, charged_bytes)` for
+    /// `selections`, decoupled from `misses` so clearing or evicting one cache cannot drop or
+    /// misreport the other's stack charge or `SelectionCharge::new_font`.
+    selection_stacks: HashMap<Arc<FontQuery>, (usize, usize)>,
+    /// Per-cache reference-counted stack byte accounting `(entry_count, charged_bytes)` for
+    /// `misses`.
+    miss_stacks: HashMap<Arc<FontQuery>, (usize, usize)>,
     charged_faces: HashSet<(FaceKey, bool)>,
+    /// Conservative retention for unsplitable `HostSelectionPolicy` charges that introduced a
+    /// shared stack or face while other selections still reference those shared dependencies.
+    retained_policy_charges: Vec<RetainedPolicyCharge>,
     #[cfg(all(
         feature = "platform-query",
         not(target_family = "wasm"),
@@ -153,10 +281,149 @@ struct State {
     sources: admission::Sources,
 }
 
+#[derive(Clone, Copy)]
+enum PendingControl {
+    ResidentByteLimit(usize),
+    CacheLimits(usize, usize),
+    TrimGentle,
+    ClearAll,
+}
+
+#[derive(Default)]
+struct LimitSegment {
+    min_resident: Option<usize>,
+    last_resident: Option<usize>,
+    min_cache_entries: Option<usize>,
+    min_cache_bytes: Option<usize>,
+    last_cache: Option<(usize, usize)>,
+}
+
+impl LimitSegment {
+    fn apply(self, state: &mut State, catalog: &Catalog) {
+        if let Some(min_r) = self.min_resident {
+            apply_single_control(state, catalog, PendingControl::ResidentByteLimit(min_r));
+        }
+        if let Some(last_r) = self.last_resident
+            && self.min_resident != Some(last_r)
+        {
+            apply_single_control(state, catalog, PendingControl::ResidentByteLimit(last_r));
+        }
+        if let (Some(min_e), Some(min_b)) = (self.min_cache_entries, self.min_cache_bytes) {
+            apply_single_control(state, catalog, PendingControl::CacheLimits(min_e, min_b));
+        }
+        if let Some((last_e, last_b)) = self.last_cache
+            && (self.min_cache_entries != Some(last_e) || self.min_cache_bytes != Some(last_b))
+        {
+            apply_single_control(state, catalog, PendingControl::CacheLimits(last_e, last_b));
+        }
+    }
+}
+
+#[derive(Default)]
+struct PendingControls {
+    clear_all: bool,
+    /// Commutative limit segments separated by `TrimGentle` barriers (`segments[i]` runs before
+    /// the `(i + 1)`-th `TrimGentle`). Capped at `MAX_GENTLE_BARRIERS + 1` because 64 halvings
+    /// reduce any `usize` dynamic byte count to 0 and any selection count to `<= 1`.
+    segments: Vec<LimitSegment>,
+}
+
+impl PendingControls {
+    const MAX_GENTLE_BARRIERS: usize = 64;
+
+    fn is_empty(&self) -> bool {
+        !self.clear_all && self.segments.is_empty()
+    }
+
+    fn current_segment_mut(&mut self) -> &mut LimitSegment {
+        if self.segments.is_empty() {
+            self.segments.push(LimitSegment::default());
+        }
+        self.segments.last_mut().expect("segment exists")
+    }
+
+    fn push(&mut self, op: PendingControl) {
+        match op {
+            PendingControl::ResidentByteLimit(limit) => {
+                let seg = self.current_segment_mut();
+                seg.min_resident = Some(seg.min_resident.map_or(limit, |prev| prev.min(limit)));
+                seg.last_resident = Some(limit);
+            }
+            PendingControl::CacheLimits(entries, bytes) => {
+                let seg = self.current_segment_mut();
+                seg.min_cache_entries = Some(
+                    seg.min_cache_entries
+                        .map_or(entries, |prev| prev.min(entries)),
+                );
+                seg.min_cache_bytes =
+                    Some(seg.min_cache_bytes.map_or(bytes, |prev| prev.min(bytes)));
+                seg.last_cache = Some((entries, bytes));
+            }
+            PendingControl::TrimGentle => {
+                if self.clear_all {
+                    // Caches are already cleared; a subsequent gentle trim is a no-op.
+                    return;
+                }
+                if self.segments.is_empty() {
+                    self.segments.push(LimitSegment::default());
+                }
+                if self.segments.len() <= Self::MAX_GENTLE_BARRIERS {
+                    self.segments.push(LimitSegment::default());
+                }
+            }
+            PendingControl::ClearAll => {
+                let last_resident = self.segments.iter().rev().find_map(|seg| seg.last_resident);
+                let last_cache = self.segments.iter().rev().find_map(|seg| seg.last_cache);
+                self.clear_all = true;
+                self.segments.clear();
+                if last_resident.is_some() || last_cache.is_some() {
+                    self.segments.push(LimitSegment {
+                        min_resident: last_resident,
+                        last_resident,
+                        min_cache_entries: last_cache.map(|(e, _)| e),
+                        min_cache_bytes: last_cache.map(|(_, b)| b),
+                        last_cache,
+                    });
+                }
+            }
+        }
+    }
+
+    fn apply(self, state: &mut State, catalog: &Catalog) {
+        if self.clear_all {
+            apply_single_control(state, catalog, PendingControl::ClearAll);
+        }
+        for (idx, seg) in self.segments.into_iter().enumerate() {
+            if idx > 0 {
+                apply_single_control(state, catalog, PendingControl::TrimGentle);
+            }
+            seg.apply(state, catalog);
+        }
+    }
+}
+
+fn apply_single_control(state: &mut State, catalog: &Catalog, op: PendingControl) {
+    match op {
+        PendingControl::ResidentByteLimit(max_bytes) => {
+            state.limits.max_bytes = max_bytes;
+            state.evict_resident_to(catalog, max_bytes);
+        }
+        PendingControl::CacheLimits(max_entries, max_bytes) => {
+            state.limits.max_cache_entries = max_entries;
+            state.limits.max_cache_bytes = max_bytes;
+            state.evict_misses_to(max_entries, max_bytes);
+        }
+        PendingControl::TrimGentle => state.trim_caches_gentle(catalog),
+        PendingControl::ClearAll => state.clear_caches(catalog),
+    }
+}
+
 struct PublishedState {
     stats: RegistryStats,
     generation: u64,
     limits: FontLimits,
+    active_operation: bool,
+    pending_controls: PendingControls,
     #[cfg(all(
         feature = "platform-query",
         not(target_family = "wasm"),
@@ -178,6 +445,8 @@ impl PublishedState {
             stats: state.stats,
             generation: state.generation,
             limits: state.limits.clone(),
+            active_operation: false,
+            pending_controls: PendingControls::default(),
             #[cfg(all(
                 feature = "platform-query",
                 not(target_family = "wasm"),
@@ -193,22 +462,11 @@ impl PublishedState {
             state,
         })
     }
-}
 
-struct ActiveState<'a> {
-    published: &'a Mutex<PublishedState>,
-    state: State,
-}
-
-impl Drop for ActiveState<'_> {
-    fn drop(&mut self) {
-        let mut published = self
-            .published
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        published.stats = self.state.stats;
-        published.generation = self.state.generation;
-        published.limits = self.state.limits.clone();
+    fn sync_from_state(&mut self) {
+        self.stats = self.state.stats;
+        self.generation = self.state.generation;
+        self.limits = self.state.limits.clone();
         #[cfg(all(
             feature = "platform-query",
             not(target_family = "wasm"),
@@ -221,30 +479,164 @@ impl Drop for ActiveState<'_> {
             )
         ))]
         {
-            published.platform = self.state.platform.clone();
+            self.platform = self.state.platform.clone();
+        }
+    }
+}
+
+struct ActiveState<'a> {
+    catalog: &'a Catalog,
+    published: &'a Mutex<PublishedState>,
+    state: State,
+}
+
+impl Drop for ActiveState<'_> {
+    fn drop(&mut self) {
+        let mut published = self
+            .published
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let pending = std::mem::take(&mut published.pending_controls);
+        if !pending.is_empty() {
+            pending.apply(&mut self.state, self.catalog);
         }
         published.state = std::mem::take(&mut self.state);
+        published.sync_from_state();
+        published.active_operation = false;
     }
 }
 
 #[derive(Clone, Copy)]
 struct MissRecord {
     own_bytes: usize,
-    stack_bytes: usize,
     last_used: u64,
+    #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
+    recheck_native_absence: bool,
+}
+
+#[derive(Clone)]
+struct PolicySharedDeps {
+    stack: Option<Arc<FontQuery>>,
+    face: Option<(FaceKey, bool)>,
+}
+
+#[derive(Clone)]
+struct RetainedPolicyCharge {
+    bytes: usize,
+    deps: PolicySharedDeps,
 }
 
 #[derive(Clone)]
 struct SelectionRecord {
     selected: FontMatch,
     own_bytes: usize,
-    stack_bytes: usize,
     last_used: u64,
+    #[cfg(all(
+        feature = "platform-query",
+        not(target_family = "wasm"),
+        any(
+            windows,
+            target_vendor = "apple",
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "android"
+        )
+    ))]
+    used_host_explicit_policy: bool,
+    #[cfg(all(
+        feature = "platform-query",
+        not(target_family = "wasm"),
+        any(
+            windows,
+            target_vendor = "apple",
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "android"
+        )
+    ))]
+    used_platform_ranking: bool,
+    policy_shared: Option<PolicySharedDeps>,
     #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
     origin: Option<coretext::NativeFace>,
 }
 
 impl SelectionRecord {
+    #[cfg(all(feature = "fs", not(target_family = "wasm")))]
+    fn used_host_explicit_policy(&self) -> bool {
+        #[cfg(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            any(
+                windows,
+                target_vendor = "apple",
+                target_os = "linux",
+                target_os = "freebsd",
+                target_os = "android"
+            )
+        ))]
+        {
+            self.used_host_explicit_policy
+        }
+        #[cfg(not(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            any(
+                windows,
+                target_vendor = "apple",
+                target_os = "linux",
+                target_os = "freebsd",
+                target_os = "android"
+            )
+        )))]
+        {
+            false
+        }
+    }
+
+    #[cfg(any(
+        all(feature = "fs", not(target_family = "wasm")),
+        all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            any(
+                windows,
+                target_vendor = "apple",
+                target_os = "linux",
+                target_os = "freebsd",
+                target_os = "android"
+            )
+        )
+    ))]
+    fn used_platform_ranking(&self) -> bool {
+        #[cfg(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            any(
+                windows,
+                target_vendor = "apple",
+                target_os = "linux",
+                target_os = "freebsd",
+                target_os = "android"
+            )
+        ))]
+        {
+            self.used_platform_ranking
+        }
+        #[cfg(not(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            any(
+                windows,
+                target_vendor = "apple",
+                target_os = "linux",
+                target_os = "freebsd",
+                target_os = "android"
+            )
+        )))]
+        {
+            false
+        }
+    }
     fn native_origin_bytes(&self) -> usize {
         #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
         if let Some(origin) = &self.origin {
@@ -297,8 +689,32 @@ impl Pending {
                     variation_match: None,
                 },
                 own_bytes: 0,
-                stack_bytes: 0,
                 last_used: 0,
+                #[cfg(all(
+                    feature = "platform-query",
+                    not(target_family = "wasm"),
+                    any(
+                        windows,
+                        target_vendor = "apple",
+                        target_os = "linux",
+                        target_os = "freebsd",
+                        target_os = "android"
+                    )
+                ))]
+                used_host_explicit_policy: false,
+                #[cfg(all(
+                    feature = "platform-query",
+                    not(target_family = "wasm"),
+                    any(
+                        windows,
+                        target_vendor = "apple",
+                        target_os = "linux",
+                        target_os = "freebsd",
+                        target_os = "android"
+                    )
+                ))]
+                used_platform_ranking: false,
+                policy_shared: None,
                 #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
                 origin: None,
             },
@@ -434,7 +850,7 @@ impl FontRegistry {
         let limits = catalog.limits().clone();
         Self {
             catalog,
-            operation: Mutex::new(()),
+            operation: OperationLock::new(),
             state: PublishedState::new(State {
                 limits,
                 generation: 1,
@@ -482,23 +898,47 @@ impl FontRegistry {
     /// explicit [`Catalog`] sources remain.
     ///
     /// Existing caller-held [`ResolvedFace`] handles remain valid and unaffected.
+    fn apply_or_queue_control(&self, op: PendingControl) {
+        if self
+            .with_state_cancellable(None, |state| {
+                apply_single_control(state, &self.catalog, op);
+                Ok(())
+            })
+            .is_err()
+        {
+            let mut published = self
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if published.active_operation {
+                match op {
+                    PendingControl::ResidentByteLimit(max_bytes) => {
+                        published.limits.max_bytes = max_bytes;
+                    }
+                    PendingControl::CacheLimits(max_entries, max_bytes) => {
+                        published.limits.max_cache_entries = max_entries;
+                        published.limits.max_cache_bytes = max_bytes;
+                    }
+                    PendingControl::TrimGentle | PendingControl::ClearAll => {}
+                }
+                published.pending_controls.push(op);
+            } else {
+                // ActiveState::drop already published and returned `state` under this mutex before
+                // releasing `OperationLock`: apply directly so no control is left stranded.
+                apply_single_control(&mut published.state, &self.catalog, op);
+                published.sync_from_state();
+            }
+        }
+    }
+
     pub fn set_resident_byte_limit(&self, max_bytes: usize) {
-        let _ = self.with_state(|state| {
-            state.limits.max_bytes = max_bytes;
-            state.evict_resident_to(&self.catalog, max_bytes);
-            Ok(())
-        });
+        self.apply_or_queue_control(PendingControl::ResidentByteLimit(max_bytes));
     }
 
     /// Updates the runtime negative-lookup (miss) cache ceilings (`max_cache_entries` and
     /// `max_cache_bytes`) and immediately evicts the least-recently-used cached misses to fit.
     pub fn set_cache_limits(&self, max_entries: usize, max_bytes: usize) {
-        let _ = self.with_state(|state| {
-            state.limits.max_cache_entries = max_entries;
-            state.limits.max_cache_bytes = max_bytes;
-            state.evict_misses_to(max_entries, max_bytes);
-            Ok(())
-        });
+        self.apply_or_queue_control(PendingControl::CacheLimits(max_entries, max_bytes));
     }
 
     /// Releases cached font bytes and lookup caches in response to memory pressure while retaining
@@ -510,13 +950,10 @@ impl FontRegistry {
     /// When `aggressive` is `true`, clears all dynamically admitted font bytes, selection pins,
     /// miss entries, and native lookup generations (identical to [`Self::clear_caches`]).
     pub fn trim_caches(&self, aggressive: bool) {
-        let _ = self.with_state(|state| {
-            if aggressive {
-                state.clear_caches(&self.catalog);
-            } else {
-                state.trim_caches_gentle(&self.catalog);
-            }
-            Ok(())
+        self.apply_or_queue_control(if aggressive {
+            PendingControl::ClearAll
+        } else {
+            PendingControl::TrimGentle
         });
     }
 
@@ -635,11 +1072,11 @@ impl FontRegistry {
     /// Checks the active host policy under the same gate as selection and admission.
     pub fn fork_snapshot_with(&self, control: &dyn Checkpoint) -> Result<Self, Error> {
         control.check(Stage::Load)?;
-        self.with_state(|state| {
+        self.with_state_cancellable(Some((control, Stage::Load)), |state| {
             control.check(Stage::Load)?;
             Ok(Self {
                 catalog: self.catalog.clone(),
-                operation: Mutex::new(()),
+                operation: OperationLock::new(),
                 state: PublishedState::new(state.clone()),
             })
         })
@@ -669,25 +1106,74 @@ impl FontRegistry {
             )
         ))]
         {
-            self.with_state(|state| {
+            self.with_state_cancellable(Some((control, Stage::Admission)), |state| {
                 control.check(Stage::Admission)?;
                 let Some(platform) = state.platform.clone() else {
                     return Ok(false);
                 };
-                let (next_platform, platform_changed) = platform.refreshed(control)?;
+                #[cfg_attr(not(target_vendor = "apple"), allow(unused_mut))]
+                let (next_platform, mut platform_changed) = platform.refreshed(control)?;
+                #[cfg(target_vendor = "apple")]
+                let mut reappeared_miss = false;
+                #[cfg(target_vendor = "apple")]
+                if !platform_changed && !state.misses.is_empty() {
+                    let mut missed_families: Vec<&str> = Vec::new();
+                    let mut missed_post_scripts: Vec<&str> = Vec::new();
+                    for (key, record) in &state.misses {
+                        if !record.recheck_native_absence {
+                            continue;
+                        }
+                        match key {
+                            SelectionKey::Primary(query) => {
+                                for fam in &query.families {
+                                    if let FamilyName::Named(name) = fam {
+                                        missed_families.push(name.as_str());
+                                    }
+                                }
+                            }
+                            SelectionKey::PostScript(ps) => {
+                                missed_post_scripts.push(ps.as_ref());
+                            }
+                            SelectionKey::Fallback { .. } => {}
+                        }
+                    }
+                    if (!missed_families.is_empty() || !missed_post_scripts.is_empty())
+                        && platform.family_or_post_script_reappeared(
+                            missed_families,
+                            missed_post_scripts,
+                            control,
+                        )?
+                    {
+                        platform_changed = true;
+                        reappeared_miss = true;
+                    }
+                }
+                let has_changed_files = state.sources.has_changed_files();
+                if !platform_changed && !has_changed_files {
+                    return Ok(false);
+                }
+                let next_platform = {
+                    #[cfg(target_vendor = "apple")]
+                    let need_invalidate = !platform_changed || reappeared_miss;
+                    #[cfg(not(target_vendor = "apple"))]
+                    let need_invalidate = !platform_changed;
+                    if !need_invalidate {
+                        next_platform
+                    } else {
+                        // Files changed on disk (or a Core Text miss reappeared under an identical
+                        // inventory stamp): run a cooperatively cancellable cache reload BEFORE
+                        // pruning warm files or clearing selections so `Error::Aborted` leaves
+                        // registry state intact.
+                        platform.invalidate_caches_with_control(Some(control))?
+                    }
+                };
                 let files_changed = state
                     .sources
                     .prune_changed_files(&mut state.stats, &self.catalog);
                 if !platform_changed && !files_changed {
                     return Ok(false);
                 }
-                if platform_changed {
-                    state.platform = Some(next_platform);
-                } else {
-                    // Files changed on disk while the platform inventory stamp stayed identical:
-                    // rebuild platform lookup/alias caches without dropping unchanged admitted bytes.
-                    state.platform = Some(platform.invalidate_caches());
-                }
+                state.platform = Some(next_platform);
                 #[cfg(target_vendor = "apple")]
                 state.sources.clear_registered();
                 state.clear_misses();
@@ -721,7 +1207,7 @@ impl FontRegistry {
     /// [`Self::refresh_path`] to update the catalog metadata alongside the registry state.
     #[cfg(not(target_family = "wasm"))]
     pub fn invalidate_path(&self, path: &Path) -> Result<bool, Error> {
-        self.with_state(|state| {
+        self.with_state_cancellable(None, |state| {
             #[allow(unused_mut)]
             let mut changed = state.invalidate_paths(&self.catalog, path);
             #[cfg(all(
@@ -736,7 +1222,32 @@ impl FontRegistry {
                 )
             ))]
             if let Some(platform) = state.platform.as_ref() {
-                state.platform = Some(platform.for_operation());
+                state.platform = Some(platform.reset_for_invalidation());
+                // Resetting native discovery can change platform candidate ranking (for example,
+                // installing `A` can outrank a previously pinned `[A, B] -> B` selection), but
+                // exact local catalog PostScript matches always take strict precedence over native
+                // lookup and were already filtered against `path` by `invalidate_paths`.
+                let catalog = &self.catalog;
+                state.retain_selections(|key, record| {
+                    if record.selected.source == MatchSource::Platform
+                        || record.used_platform_ranking()
+                    {
+                        return false;
+                    }
+                    let SelectionKey::PostScript(name) = key else {
+                        return false;
+                    };
+                    catalog.face_by_post_script_name(name).is_some_and(|face| {
+                        let expected_source = if face.initial_face().is_some() {
+                            MatchSource::Explicit
+                        } else {
+                            MatchSource::SystemScan
+                        };
+                        record.selected.source == expected_source
+                            && face.face_index() == record.selected.face.face_index()
+                            && face.provenance() == record.selected.face.provenance()
+                    })
+                });
                 changed = true;
             }
             if changed {
@@ -747,17 +1258,104 @@ impl FontRegistry {
     }
 
     /// Re-indexes `path` in the backing [`Catalog`] and returns an updated registry that retains
-    /// untouched admitted faces and selections while dropping stale entries for `path`.
+    /// untouched admitted font bytes while dropping stale selections and misses affected by `path`.
     #[cfg(all(feature = "fs", not(target_family = "wasm")))]
     pub fn refresh_path(&self, path: &Path, control: &dyn Checkpoint) -> Result<Self, Error> {
         control.check(Stage::Admission)?;
         let old_catalog_stats = self.catalog.stats();
-        let catalog = self.catalog.refresh_path(path, control)?;
+        let old_fingerprint = self.catalog.fingerprint();
+        let (catalog, lazy_scanned_reprobed) = self.catalog.refresh_path_detailed(path, control)?;
         let new_catalog_stats = catalog.stats();
-        self.with_state(|state| {
+        let catalog_changed = catalog.fingerprint() != old_fingerprint;
+        let provenance_changed = self.catalog.face_count() != catalog.face_count()
+            || self
+                .catalog
+                .faces()
+                .zip(catalog.faces())
+                .any(|(old, new)| old.provenance() != new.provenance());
+        let old_identities = self.catalog.path_identities();
+        let new_identities = catalog.path_identities();
+        let mut invalidated_catalog_paths: Vec<&Path> = vec![path];
+        for (old_path, old_id) in &old_identities {
+            if new_identities.get(old_path) != Some(old_id) {
+                invalidated_catalog_paths.push(old_path);
+            }
+        }
+        self.with_state_cancellable(Some((control, Stage::Admission)), |state| {
             control.check(Stage::Admission)?;
             let mut next = state.clone();
-            next.invalidate_paths(&self.catalog, path);
+            #[allow(unused_mut)]
+            let mut batch_paths: Vec<&Path> = invalidated_catalog_paths.clone();
+            #[cfg(any(
+                all(feature = "system-scan", not(target_family = "wasm")),
+                all(
+                    feature = "platform-query",
+                    not(target_family = "wasm"),
+                    any(
+                        windows,
+                        target_vendor = "apple",
+                        target_os = "linux",
+                        target_os = "freebsd",
+                        target_os = "android"
+                    )
+                )
+            ))]
+            for (idx, (new_path, new_id)) in new_identities.iter().enumerate() {
+                if idx % 64 == 0 {
+                    control.check(Stage::Admission)?;
+                }
+                let newly_explicit = !new_id.explicit.is_empty()
+                    && old_identities
+                        .get(new_path)
+                        .is_none_or(|old| old.explicit.is_empty());
+                if newly_explicit && next.sources.has_snapshot_for_path(new_path) {
+                    // Explicit catalog registration now owns file/face/byte charges for this
+                    // path; evict any superseded dynamic snapshot before `reconcile_catalog` so
+                    // tight budgets never double-charge the same physical font.
+                    batch_paths.push(new_path);
+                } else if !old_identities.contains_key(new_path)
+                    && next
+                        .sources
+                        .snapshot_mismatches_catalog_identity(new_path, new_id, control)?
+                {
+                    batch_paths.push(new_path);
+                }
+            }
+            next.invalidate_paths_batch(&self.catalog, &batch_paths, Some(control))?;
+            control.check(Stage::Admission)?;
+            let has_native_queries = next.has_native_queries();
+            if catalog_changed || provenance_changed || lazy_scanned_reprobed || has_native_queries
+            {
+                // Evict selections whose candidate set, priority, provenance, lazy full-file
+                // identity, or native platform backing could have changed while preserving
+                // provably unaffected explicit/scanned named-family and PostScript selections
+                // (preserving the 0.3.0 refresh contract).
+                // Memoize per-family catalog comparisons and honor cooperative cancellation.
+                let mut family_unchanged: HashMap<unicase::UniCase<&str>, bool> = HashMap::new();
+                let mut evict_keys: HashSet<SelectionKey> = HashSet::new();
+                for (idx, (key, record)) in next.selections.iter().enumerate() {
+                    if idx.is_multiple_of(64) {
+                        control.check(Stage::Admission)?;
+                    }
+                    if !selection_survives_catalog_refresh(
+                        key,
+                        record,
+                        &self.catalog,
+                        &catalog,
+                        catalog_changed,
+                        provenance_changed,
+                        lazy_scanned_reprobed,
+                        has_native_queries,
+                        &mut family_unchanged,
+                        control,
+                    )? {
+                        evict_keys.insert(key.clone());
+                    }
+                }
+                if !evict_keys.is_empty() {
+                    next.retain_selections(|key, _| !evict_keys.contains(key));
+                }
+            }
             next.stats.input_files = new_catalog_stats.input_files;
             next.stats.input_bytes = new_catalog_stats.input_bytes;
             next.stats.admitted_faces = next
@@ -826,12 +1424,17 @@ impl FontRegistry {
                 )
             ))]
             {
-                next.platform = next.platform.as_ref().map(PlatformCatalog::for_operation);
+                next.platform = next
+                    .platform
+                    .as_ref()
+                    .map(|platform| platform.reset_for_invalidation_with_control(Some(control)))
+                    .transpose()?;
             }
+            control.check(Stage::Admission)?;
             next.bump_generation();
             Ok(Self {
-                catalog,
-                operation: Mutex::new(()),
+                catalog: catalog.clone(),
+                operation: OperationLock::new(),
                 state: PublishedState::new(next),
             })
         })
@@ -868,12 +1471,14 @@ impl FontRegistry {
             return Ok(None);
         }
         self.check_query(post_script_name.len())?;
+        let offered_native = std::cell::Cell::new(false);
         self.select(
             SelectionKey::PostScript(post_script_name.into()),
             Stage::Query,
             control,
             policy,
-            |state| self.post_script(state, post_script_name, control),
+            |state| self.post_script(state, post_script_name, control, Some(&offered_native)),
+            &offered_native,
         )
     }
 
@@ -900,7 +1505,7 @@ impl FontRegistry {
                 target_os = "android"
             )
         ))]
-        return self.with_state(|state| {
+        return self.with_state_cancellable(Some((control, Stage::Query)), |state| {
             let Some(platform) = state.platform.clone() else {
                 return Ok(Vec::new());
             };
@@ -953,12 +1558,14 @@ impl FontRegistry {
     ) -> Result<Option<FontMatch>, Error> {
         control.check(Stage::Query)?;
         self.check_query(query.heap_bytes())?;
+        let offered_native = std::cell::Cell::new(false);
         self.select(
             SelectionKey::Primary(Arc::new(query.clone())),
             Stage::Query,
             control,
             policy,
-            |state| self.primary(state, query, control, policy),
+            |state| self.primary(state, query, control, policy, Some(&offered_native)),
+            &offered_native,
         )
     }
 
@@ -1007,9 +1614,15 @@ impl FontRegistry {
             base: query.base.map(|face| face.instance_key().clone()),
             excluded: query.excluded.to_vec(),
         };
-        self.select(key, Stage::Fallback, control, policy, |state| {
-            self.fallback(state, *query, control, policy)
-        })
+        let offered_native = std::cell::Cell::new(true);
+        self.select(
+            key,
+            Stage::Fallback,
+            control,
+            policy,
+            |state| self.fallback(state, *query, control, policy),
+            &offered_native,
+        )
     }
 
     /// Admits this catalog candidate exactly, bypassing family ranking. Hosts can use
@@ -1065,28 +1678,42 @@ impl FontRegistry {
                 "font candidate belongs to another catalog",
             ));
         }
-        self.with_state(|state| {
+        self.with_state_cancellable(Some((control, stage)), |state| {
             let selected = self.prepare_static(state, candidate, request, false, control)?;
             control.check(stage)?;
             Ok(selected.map(|selected| state.publish(selected).selected))
         })
     }
 
+    #[cfg(test)]
     fn with_state<T>(&self, run: impl FnOnce(&mut State) -> Result<T, Error>) -> Result<T, Error> {
-        let _operation = self
-            .operation
-            .lock()
-            .map_err(|_| Error::State("font registry operation is poisoned"))?;
+        self.with_state_cancellable(None, run)
+    }
+
+    fn with_state_cancellable<T>(
+        &self,
+        control: Option<(&dyn Checkpoint, Stage)>,
+        run: impl FnOnce(&mut State) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let _operation = self.operation.acquire(control)?;
         // The operation owns the mutable state until publication. Keep the counters available
         // to readers while file and platform work calls the host's checkpoints.
-        let state = std::mem::take(
-            &mut self
+        let (mut state, pending) = {
+            let mut published = self
                 .state
                 .lock()
-                .map_err(|_| Error::State("font registry state is poisoned"))?
-                .state,
-        );
+                .map_err(|_| Error::State("font registry state is poisoned"))?;
+            published.active_operation = true;
+            (
+                std::mem::take(&mut published.state),
+                std::mem::take(&mut published.pending_controls),
+            )
+        };
+        if !pending.is_empty() {
+            pending.apply(&mut state, &self.catalog);
+        }
         let mut active = ActiveState {
+            catalog: &self.catalog,
             published: &self.state,
             state,
         };
@@ -1125,9 +1752,10 @@ impl FontRegistry {
         control: &dyn Checkpoint,
         policy: Option<&dyn HostSelectionPolicy>,
         prepare: impl FnOnce(&mut State) -> Result<Option<Pending>, Error>,
+        offered_native: &std::cell::Cell<bool>,
     ) -> Result<Option<FontMatch>, Error> {
         let mut key = key;
-        self.with_state(|state| {
+        self.with_state_cancellable(Some((control, stage)), |state| {
             control.check(stage)?;
             if let Some(selected) = state.touch_selection(&key) {
                 return Ok(Some(selected));
@@ -1141,21 +1769,26 @@ impl FontRegistry {
             }
             let pending = outcome?;
             let limits = state.limits.clone();
-            let mut bytes = key.heap_bytes();
-            let mut new_stack = None;
-            let mut default_stack_bytes = 0usize;
-            if let Some(font) = key.font() {
+            let stack_arc = if let Some(font) = key.font() {
                 if let Some(interned) = state.authored_stacks.get(font) {
                     *font = Arc::clone(interned);
-                } else {
-                    default_stack_bytes = size_of::<FontQuery>().saturating_add(font.heap_bytes());
-                    bytes = bytes.saturating_add(default_stack_bytes);
-                    new_stack = Some(Arc::clone(font));
                 }
-            }
+                Some(Arc::clone(font))
+            } else {
+                None
+            };
             let Some(mut pending) = pending else {
                 let own_bytes = key.heap_bytes().saturating_add(size_of::<SelectionKey>());
-                let stack_bytes = default_stack_bytes;
+                let is_new_miss_stack = stack_arc
+                    .as_ref()
+                    .is_some_and(|font| !state.miss_stacks.contains_key(font));
+                let stack_bytes = if is_new_miss_stack {
+                    stack_arc.as_ref().map_or(0, |font| {
+                        size_of::<FontQuery>().saturating_add(font.heap_bytes())
+                    })
+                } else {
+                    0
+                };
                 let total = state
                     .stats
                     .cached_miss_bytes
@@ -1163,18 +1796,40 @@ impl FontRegistry {
                     .saturating_add(stack_bytes);
                 if state.misses.len() < limits.max_cache_entries && total <= limits.max_cache_bytes
                 {
+                    #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
+                    let recheck_native_absence = state.platform.is_some()
+                        && !offered_native.get()
+                        && match &key {
+                            SelectionKey::Primary(query) => query
+                                .families
+                                .iter()
+                                .any(|fam| matches!(fam, FamilyName::Named(_))),
+                            SelectionKey::PostScript(_) => true,
+                            SelectionKey::Fallback { .. } => false,
+                        };
+                    #[cfg(not(all(feature = "platform-query", target_vendor = "apple")))]
+                    let _ = offered_native;
                     let tick = state.next_tick();
                     state.stats.cached_miss_bytes = total;
                     state.misses.insert(
                         key,
                         MissRecord {
                             own_bytes,
-                            stack_bytes,
                             last_used: tick,
+                            #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
+                            recheck_native_absence,
                         },
                     );
                     state.stats.cached_misses = state.misses.len();
-                    state.authored_stacks.extend(new_stack);
+                    if let Some(font) = stack_arc {
+                        match state.miss_stacks.entry(Arc::clone(&font)) {
+                            Entry::Occupied(mut entry) => entry.get_mut().0 += 1,
+                            Entry::Vacant(entry) => {
+                                entry.insert((1, stack_bytes));
+                            }
+                        }
+                        state.authored_stacks.insert(font);
+                    }
                 }
                 return Ok(None);
             };
@@ -1196,14 +1851,32 @@ impl FontRegistry {
                 selected.face.face_key(),
                 selected.source == MatchSource::Explicit,
             );
+            let is_new_selection_stack = stack_arc
+                .as_ref()
+                .is_some_and(|font| !state.selection_stacks.contains_key(font));
+            let default_stack_bytes = if is_new_selection_stack {
+                stack_arc.as_ref().map_or(0, |font| {
+                    size_of::<FontQuery>().saturating_add(font.heap_bytes())
+                })
+            } else {
+                0
+            };
+            let is_new_face = policy.is_some() && !state.charged_faces.contains(&charge_key);
+            let policy_shared = if policy.is_some() {
+                let stack = is_new_selection_stack.then(|| stack_arc.clone()).flatten();
+                let face = is_new_face.then_some(charge_key);
+                (stack.is_some() || face.is_some()).then_some(PolicySharedDeps { stack, face })
+            } else {
+                None
+            };
             let (own_bytes, stack_bytes) = if let Some(policy) = policy {
                 let (fallback_bytes, excluded_instances) = key.fallback_charge();
                 let post_script_bytes = key.post_script_charge();
                 let total_charge = policy.selection_bytes(
                     SelectionCharge {
                         selected,
-                        new_font: new_stack.as_deref(),
-                        new_face: !state.charged_faces.contains(&charge_key),
+                        new_font: stack_arc.as_deref().filter(|_| is_new_selection_stack),
+                        new_face: is_new_face,
                         fallback_bytes,
                         post_script_bytes,
                         excluded_instances,
@@ -1214,17 +1887,15 @@ impl FontRegistry {
                 )?;
                 (total_charge, 0)
             } else {
-                let total_charge = bytes
+                let own_bytes = key
+                    .heap_bytes()
                     .saturating_add(size_of::<(SelectionKey, SelectionRecord)>())
                     .saturating_add(selected.face.instance_key().heap_bytes())
                     .saturating_add(std::mem::size_of_val(selected.face.variations()))
                     .saturating_add(native_origin_bytes);
-                (
-                    total_charge.saturating_sub(default_stack_bytes),
-                    default_stack_bytes,
-                )
+                (own_bytes, default_stack_bytes)
             };
-            bytes = own_bytes.saturating_add(stack_bytes);
+            let bytes = own_bytes.saturating_add(stack_bytes);
             let total = state.stats.pinned_selection_bytes.saturating_add(bytes);
             check_limit(
                 ResourceKind::SelectionBytes,
@@ -1233,12 +1904,20 @@ impl FontRegistry {
             )?;
             let mut record = state.publish_at(pending, tick);
             record.own_bytes = own_bytes;
-            record.stack_bytes = stack_bytes;
             record.last_used = tick;
+            record.policy_shared = policy_shared;
             let selected = record.selected.clone();
             state.touch_admitted_face(&selected.face, tick);
             state.selections.insert(key, record);
-            state.authored_stacks.extend(new_stack);
+            if let Some(font) = stack_arc {
+                match state.selection_stacks.entry(Arc::clone(&font)) {
+                    Entry::Occupied(mut entry) => entry.get_mut().0 += 1,
+                    Entry::Vacant(entry) => {
+                        entry.insert((1, stack_bytes));
+                    }
+                }
+                state.authored_stacks.insert(font);
+            }
             if policy.is_some() {
                 state.charged_faces.insert(charge_key);
             }
@@ -1254,6 +1933,7 @@ impl FontRegistry {
         query: &FontQuery,
         control: &dyn Checkpoint,
         policy: Option<&dyn HostSelectionPolicy>,
+        offered_native: Option<&std::cell::Cell<bool>>,
     ) -> Result<Option<Pending>, Error> {
         self.match_stack(
             state,
@@ -1262,9 +1942,11 @@ impl FontRegistry {
             &mut HashSet::new(),
             control,
             policy,
+            offered_native,
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn match_stack(
         &self,
         state: &mut State,
@@ -1273,13 +1955,22 @@ impl FontRegistry {
         attempted: &mut HashSet<usize>,
         control: &dyn Checkpoint,
         policy: Option<&dyn HostSelectionPolicy>,
+        offered_native: Option<&std::cell::Cell<bool>>,
     ) -> Result<Option<Pending>, Error> {
         // With no scanned faces the native service ranks the complete pattern, including
         // aliases and language preferences. When a caller adds scan roots, exhaust each
         // authored family across the catalog and service before moving down the stack.
         let platform = state.has_native_queries();
         if platform && self.catalog.stats().scanned_faces == 0 {
-            return self.match_platform(state, font, request, false, control, policy);
+            return self.match_platform(
+                state,
+                font,
+                request,
+                false,
+                control,
+                policy,
+                offered_native,
+            );
         }
         let stage = if request.cluster.is_some() {
             Stage::Fallback
@@ -1395,6 +2086,7 @@ impl FontRegistry {
                     family_fallback_used,
                     control,
                     policy,
+                    offered_native,
                 )? {
                     return Ok(Some(pending));
                 }
@@ -1408,6 +2100,7 @@ impl FontRegistry {
         state: &mut State,
         post_script_name: &str,
         control: &dyn Checkpoint,
+        _offered_native: Option<&std::cell::Cell<bool>>,
     ) -> Result<Option<Pending>, Error> {
         let request = CandidateRequest::new(None, false);
         if let Some(candidate) = self.catalog.face_by_post_script_name(post_script_name)
@@ -1437,13 +2130,19 @@ impl FontRegistry {
                 &preflight,
                 control,
                 &mut |candidate| {
-                    state.stats.preflight_bytes = preflight.get();
-                    let result = offer(
+                    if let Some(offered) = _offered_native {
+                        offered.set(true);
+                    }
+                    prepare_native_synced(
+                        state,
+                        &self.catalog,
+                        &preflight,
                         &mut pending,
-                        state.prepare_native(&self.catalog, candidate, &request, false, control)?,
-                    );
-                    preflight.set(state.stats.preflight_bytes);
-                    result
+                        candidate,
+                        &request,
+                        false,
+                        control,
+                    )
                 },
             );
             state.stats.preflight_bytes = preflight.get();
@@ -1453,6 +2152,7 @@ impl FontRegistry {
         Ok(None)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn match_platform(
         &self,
         _state: &mut State,
@@ -1461,6 +2161,7 @@ impl FontRegistry {
         _family_fallback_used: bool,
         _control: &dyn Checkpoint,
         _policy: Option<&dyn HostSelectionPolicy>,
+        _offered_native: Option<&std::cell::Cell<bool>>,
     ) -> Result<Option<Pending>, Error> {
         #[cfg(all(
             feature = "platform-query",
@@ -1485,23 +2186,33 @@ impl FontRegistry {
                 &preflight,
                 _control,
                 &mut |selection, implicit| {
-                    _state.stats.preflight_bytes = preflight.get();
-                    let result = offer(
-                        &mut pending,
-                        _state.prepare_native(
-                            &self.catalog,
+                    if let Some(offered) = _offered_native
+                        && !matches!(
                             selection.candidate,
-                            &_request.with_implicit(implicit),
-                            _family_fallback_used || selection.family_fallback_used,
-                            _control,
-                        )?,
-                    );
-                    preflight.set(_state.stats.preflight_bytes);
-                    result
+                            crate::platform::FontCandidate::Loaded(_)
+                        )
+                    {
+                        offered.set(true);
+                    }
+                    prepare_native_synced(
+                        _state,
+                        &self.catalog,
+                        &preflight,
+                        &mut pending,
+                        selection.candidate,
+                        &_request.with_implicit(implicit),
+                        _family_fallback_used || selection.family_fallback_used,
+                        _control,
+                    )
                 },
             );
             _state.stats.preflight_bytes = preflight.get();
             res?;
+            if let Some(pending) = pending.as_mut()
+                && _policy.is_some()
+            {
+                pending.record.used_host_explicit_policy = true;
+            }
             return Ok(pending);
         }
         Ok(None)
@@ -1560,10 +2271,11 @@ impl FontRegistry {
         let mut attempted = HashSet::new();
         if let Some(font) = query.font
             && let Some(pending) =
-                self.match_stack(state, font, request, &mut attempted, control, policy)?
+                self.match_stack(state, font, request, &mut attempted, control, policy, None)?
         {
             return Ok(Some(pending));
         }
+        let mut deferred = Vec::new();
         for (position, candidate) in self.catalog.faces().enumerate() {
             control.check(Stage::Fallback)?;
             if attempted.contains(&position) {
@@ -1578,8 +2290,15 @@ impl FontRegistry {
                         && base.stretch != metadata.stretch
                 })
             {
+                deferred.push(candidate);
                 continue;
             }
+            if let Some(face) = self.prepare_static(state, candidate, request, false, control)? {
+                return Ok(Some(face));
+            }
+        }
+        for candidate in deferred {
+            control.check(Stage::Fallback)?;
             if let Some(face) = self.prepare_static(state, candidate, request, false, control)? {
                 return Ok(Some(face));
             }
@@ -1634,19 +2353,16 @@ impl FontRegistry {
                     &preflight,
                     control,
                     &mut |candidate| {
-                        state.stats.preflight_bytes = preflight.get();
-                        let result = offer(
+                        prepare_native_synced(
+                            state,
+                            &self.catalog,
+                            &preflight,
                             &mut pending,
-                            state.prepare_native(
-                                &self.catalog,
-                                candidate,
-                                request,
-                                false,
-                                control,
-                            )?,
-                        );
-                        preflight.set(state.stats.preflight_bytes);
-                        result
+                            candidate,
+                            request,
+                            false,
+                            control,
+                        )
                     },
                 );
                 state.stats.preflight_bytes = preflight.get();
@@ -1732,6 +2448,37 @@ fn offer(slot: &mut Option<Pending>, pending: Option<Pending>) -> Result<Option<
     Ok(selected)
 }
 
+#[cfg(all(
+    feature = "platform-query",
+    not(target_family = "wasm"),
+    any(
+        windows,
+        target_vendor = "apple",
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "android"
+    )
+))]
+#[allow(clippy::too_many_arguments)]
+fn prepare_native_synced(
+    state: &mut State,
+    catalog: &Catalog,
+    preflight: &std::cell::Cell<usize>,
+    pending: &mut Option<Pending>,
+    candidate: crate::platform::FontCandidate,
+    request: &CandidateRequest<'_>,
+    family_fallback_used: bool,
+    control: &dyn Checkpoint,
+) -> Result<Option<FontMatch>, Error> {
+    state.stats.preflight_bytes = preflight.get();
+    let prepared = state.prepare_native(catalog, candidate, request, family_fallback_used, control);
+    // Always sync consumed preflight bytes back into the outer cell even when `prepare_native`
+    // aborts, hits a limit, or detects `SourceChanged`, so the post-call restoration cannot
+    // erase accounted discovery bytes.
+    preflight.set(state.stats.preflight_bytes);
+    offer(pending, prepared?)
+}
+
 impl State {
     fn has_native_queries(&self) -> bool {
         #[cfg(all(
@@ -1814,7 +2561,10 @@ impl State {
 
     fn publish(&mut self, pending: Pending) -> SelectionRecord {
         let tick = self.next_tick();
-        self.publish_at(pending, tick)
+        let mut record = self.publish_at(pending, tick);
+        record.last_used = tick;
+        self.touch_admitted_face(&record.selected.face, tick);
+        record
     }
 
     fn publish_at(&mut self, mut pending: Pending, tick: u64) -> SelectionRecord {
@@ -1842,14 +2592,31 @@ impl State {
         }
     }
 
-    fn rebuild_authored_stacks(&mut self) {
-        let mut surviving_stacks: HashSet<Arc<FontQuery>> = HashSet::new();
-        for key in self.selections.keys().chain(self.misses.keys()) {
-            if let Some(font) = key.font_ref() {
-                surviving_stacks.insert(Arc::clone(font));
+    fn prune_authored_stacks(&mut self) {
+        let selections = &self.selection_stacks;
+        let misses = &self.miss_stacks;
+        self.authored_stacks
+            .retain(|font| selections.contains_key(font) || misses.contains_key(font));
+    }
+
+    fn release_stack(
+        stacks: &mut HashMap<Arc<FontQuery>, (usize, usize)>,
+        font: &Arc<FontQuery>,
+    ) -> usize {
+        match stacks.entry(Arc::clone(font)) {
+            Entry::Occupied(mut entry) => {
+                let (count, charged_bytes) = entry.get_mut();
+                if *count > 1 {
+                    *count -= 1;
+                    0
+                } else {
+                    let bytes = *charged_bytes;
+                    entry.remove();
+                    bytes
+                }
             }
+            Entry::Vacant(_) => 0,
         }
-        self.authored_stacks = surviving_stacks;
     }
 
     fn clear_misses(&mut self) -> bool {
@@ -1857,9 +2624,10 @@ impl State {
             return false;
         }
         self.misses.clear();
+        self.miss_stacks.clear();
         self.stats.cached_misses = 0;
         self.stats.cached_miss_bytes = 0;
-        self.rebuild_authored_stacks();
+        self.prune_authored_stacks();
         true
     }
 
@@ -1884,37 +2652,20 @@ impl State {
             let Some(record) = self.misses.remove(&key) else {
                 continue;
             };
+            let released_stack = key
+                .font_ref()
+                .map_or(0, |font| Self::release_stack(&mut self.miss_stacks, font));
             self.stats.cached_miss_bytes = self
                 .stats
                 .cached_miss_bytes
-                .saturating_sub(record.own_bytes);
-            if record.stack_bytes > 0
-                && let Some(font) = key.font_ref()
-            {
-                if let Some((_, survivor)) = self
-                    .misses
-                    .iter_mut()
-                    .find(|(other_key, _)| other_key.font_ref() == Some(font))
-                {
-                    survivor.stack_bytes = survivor.stack_bytes.saturating_add(record.stack_bytes);
-                } else {
-                    self.stats.cached_miss_bytes = self
-                        .stats
-                        .cached_miss_bytes
-                        .saturating_sub(record.stack_bytes);
-                }
-            } else if record.stack_bytes > 0 {
-                self.stats.cached_miss_bytes = self
-                    .stats
-                    .cached_miss_bytes
-                    .saturating_sub(record.stack_bytes);
-            }
+                .saturating_sub(record.own_bytes.saturating_add(released_stack));
         }
         self.stats.cached_misses = self.misses.len();
         if self.misses.is_empty() {
+            self.miss_stacks.clear();
             self.stats.cached_miss_bytes = 0;
         }
-        self.rebuild_authored_stacks();
+        self.prune_authored_stacks();
     }
 
     fn retain_selections(
@@ -1922,50 +2673,74 @@ impl State {
         mut keep: impl FnMut(&SelectionKey, &SelectionRecord) -> bool,
     ) -> bool {
         let selections_before = self.selections.len();
-        let mut removed_own_bytes = 0usize;
-        let mut evicted_stack_charges: Vec<(Arc<FontQuery>, usize)> = Vec::new();
+        let mut removed_bytes = 0usize;
+        let selection_stacks = &mut self.selection_stacks;
+        let retained_policy_charges = &mut self.retained_policy_charges;
         self.selections.retain(|key, record| {
             if keep(key, record) {
                 true
             } else {
-                removed_own_bytes = removed_own_bytes.saturating_add(record.own_bytes);
-                if record.stack_bytes > 0
-                    && let Some(font) = key.font_ref()
-                {
-                    evicted_stack_charges.push((Arc::clone(font), record.stack_bytes));
+                let released_stack = key
+                    .font_ref()
+                    .map_or(0, |font| Self::release_stack(selection_stacks, font));
+                removed_bytes = removed_bytes.saturating_add(released_stack);
+                if let Some(deps) = record.policy_shared.take() {
+                    retained_policy_charges.push(RetainedPolicyCharge {
+                        bytes: record.own_bytes,
+                        deps,
+                    });
+                } else {
+                    removed_bytes = removed_bytes.saturating_add(record.own_bytes);
                 }
                 false
             }
         });
-        let mut removed_stack_bytes = 0usize;
-        for (font, stack_bytes) in evicted_stack_charges {
-            if let Some((_, survivor)) = self
-                .selections
-                .iter_mut()
-                .find(|(key, _)| key.font_ref() == Some(&font))
-            {
-                survivor.stack_bytes = survivor.stack_bytes.saturating_add(stack_bytes);
-            } else {
-                removed_stack_bytes = removed_stack_bytes.saturating_add(stack_bytes);
-            }
-        }
-        self.rebuild_authored_stacks();
+        self.prune_authored_stacks();
         if self.selections.len() != selections_before {
             self.stats.pinned_selections = self.selections.len();
             if self.selections.is_empty() {
+                self.selection_stacks.clear();
+                self.retained_policy_charges.clear();
+                self.charged_faces.clear();
                 self.stats.pinned_selection_bytes = 0;
             } else {
+                self.charged_faces.retain(|(face_key, is_explicit)| {
+                    self.selections.values().any(|record| {
+                        record.selected.face.face_key() == *face_key
+                            && (record.selected.source == MatchSource::Explicit) == *is_explicit
+                    })
+                });
+                let live_stacks = &self.selection_stacks;
+                let live_faces = &self.charged_faces;
+                self.retained_policy_charges.retain_mut(|retained| {
+                    if retained
+                        .deps
+                        .stack
+                        .as_ref()
+                        .is_some_and(|stack| !live_stacks.contains_key(stack))
+                    {
+                        retained.deps.stack = None;
+                    }
+                    if retained
+                        .deps
+                        .face
+                        .as_ref()
+                        .is_some_and(|face| !live_faces.contains(face))
+                    {
+                        retained.deps.face = None;
+                    }
+                    if retained.deps.stack.is_some() || retained.deps.face.is_some() {
+                        true
+                    } else {
+                        removed_bytes = removed_bytes.saturating_add(retained.bytes);
+                        false
+                    }
+                });
                 self.stats.pinned_selection_bytes = self
                     .stats
                     .pinned_selection_bytes
-                    .saturating_sub(removed_own_bytes.saturating_add(removed_stack_bytes));
+                    .saturating_sub(removed_bytes);
             }
-            self.charged_faces.retain(|(face_key, is_explicit)| {
-                self.selections.values().any(|record| {
-                    record.selected.face.face_key() == *face_key
-                        && (record.selected.source == MatchSource::Explicit) == *is_explicit
-                })
-            });
             true
         } else {
             false
@@ -2052,7 +2827,10 @@ impl State {
         self.misses.clear();
         self.selections.clear();
         self.authored_stacks.clear();
+        self.selection_stacks.clear();
+        self.miss_stacks.clear();
         self.charged_faces.clear();
+        self.retained_policy_charges.clear();
         self.stats.cached_misses = 0;
         self.stats.cached_miss_bytes = 0;
         self.stats.pinned_selections = 0;
@@ -2099,17 +2877,36 @@ impl State {
             )
         ))]
         if let Some(platform) = self.platform.as_ref() {
-            self.platform = Some(platform.for_operation());
+            self.platform = Some(platform.reset_for_invalidation());
         }
         self.bump_generation();
     }
 
     #[cfg(not(target_family = "wasm"))]
     fn invalidate_paths(&mut self, catalog: &Catalog, path: &Path) -> bool {
-        let mut match_paths = HashSet::new();
-        match_paths.insert(path.to_path_buf());
-        if let Some(canon) = crate::catalog::canonicalize_or_parent(path) {
-            match_paths.insert(canon);
+        self.invalidate_paths_batch(catalog, &[path], None)
+            .unwrap_or(false)
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn invalidate_paths_batch(
+        &mut self,
+        catalog: &Catalog,
+        paths: &[&Path],
+        control: Option<&dyn Checkpoint>,
+    ) -> Result<bool, Error> {
+        let mut match_paths = HashSet::with_capacity(paths.len());
+        for (idx, path) in paths.iter().enumerate() {
+            if idx % 64 == 0
+                && let Some(control) = control
+            {
+                control.check(Stage::Admission)?;
+            }
+            if match_paths.insert((*path).to_path_buf())
+                && let Some(canon) = crate::catalog::canonicalize_or_parent(path)
+            {
+                match_paths.insert(canon);
+            }
         }
         #[cfg(any(
             all(feature = "fs", not(target_family = "wasm")),
@@ -2126,6 +2923,9 @@ impl State {
             )
         ))]
         loop {
+            if let Some(control) = control {
+                control.check(Stage::Admission)?;
+            }
             let before = match_paths.len();
             for (alias, target) in &catalog.0.aliases {
                 if match_paths.contains(alias) || match_paths.contains(target) {
@@ -2153,6 +2953,9 @@ impl State {
         ))]
         self.sources.expand_aliases(&mut match_paths);
 
+        if let Some(control) = control {
+            control.check(Stage::Admission)?;
+        }
         let mut changed = false;
         #[cfg(any(
             all(feature = "system-scan", not(target_family = "wasm")),
@@ -2169,9 +2972,9 @@ impl State {
             )
         ))]
         {
-            changed |= self
-                .sources
-                .invalidate_paths(&match_paths, &mut self.stats, catalog);
+            changed |=
+                self.sources
+                    .invalidate_paths(&match_paths, &mut self.stats, catalog, control)?;
         }
         #[cfg(not(any(
             all(feature = "fs", not(target_family = "wasm")),
@@ -2190,15 +2993,34 @@ impl State {
         )))]
         let _ = catalog;
 
-        let path_matches = |candidate: Option<&Path>| {
-            candidate.is_some_and(|candidate| {
-                match_paths.contains(candidate)
-                    || crate::catalog::canonicalize_or_parent(candidate)
-                        .is_some_and(|canon| match_paths.contains(&canon))
-            })
-        };
-        changed |= self.clear_misses();
-        changed |= self.retain_selections(|_, record| {
+        // Deduplicate canonicalization of repeated selection provenance paths (e.g., 1,000 weight
+        // queries pinned against the same font file) and honor cooperative cancellation.
+        let mut canon_cache: HashMap<PathBuf, Option<PathBuf>> = HashMap::new();
+        let mut evict_keys: HashSet<SelectionKey> = HashSet::new();
+        for (idx, (key, record)) in self.selections.iter().enumerate() {
+            if idx % 64 == 0
+                && let Some(control) = control
+            {
+                control.check(Stage::Admission)?;
+            }
+            let mut path_matches = |candidate: Option<&Path>| {
+                candidate.is_some_and(|candidate| {
+                    if match_paths.contains(candidate) {
+                        return true;
+                    }
+                    if let Some(canon) = canon_cache.get(candidate) {
+                        return canon
+                            .as_ref()
+                            .is_some_and(|canon| match_paths.contains(canon));
+                    }
+                    let canon = crate::catalog::canonicalize_or_parent(candidate);
+                    let matched = canon
+                        .as_ref()
+                        .is_some_and(|canon| match_paths.contains(canon));
+                    canon_cache.insert(candidate.to_path_buf(), canon);
+                    matched
+                })
+            };
             let provenance_match = path_matches(record.selected.face.provenance().path());
             #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
             let origin_match = record
@@ -2208,9 +3030,141 @@ impl State {
                 .is_some_and(|candidate| path_matches(Some(candidate)));
             #[cfg(not(all(feature = "platform-query", target_vendor = "apple")))]
             let origin_match = false;
-            !(provenance_match || origin_match)
-        });
-        changed
+            if provenance_match || origin_match {
+                evict_keys.insert(key.clone());
+            }
+        }
+        changed |= self.clear_misses();
+        if !evict_keys.is_empty() {
+            changed |= self.retain_selections(|key, _| !evict_keys.contains(key));
+        }
+        Ok(changed)
+    }
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+fn catalog_face_unchanged(old: CatalogFace<'_>, new: CatalogFace<'_>) -> bool {
+    old.provenance() == new.provenance()
+        && old.face_index() == new.face_index()
+        && old.fingerprint_digest() == new.fingerprint_digest()
+        && old.metadata() == new.metadata()
+}
+
+#[cfg(all(feature = "fs", not(target_family = "wasm")))]
+#[allow(clippy::too_many_arguments)]
+fn selection_survives_catalog_refresh<'a>(
+    key: &'a SelectionKey,
+    record: &SelectionRecord,
+    old_catalog: &Catalog,
+    new_catalog: &Catalog,
+    catalog_changed: bool,
+    provenance_changed: bool,
+    lazy_scanned_reprobed: bool,
+    has_native_queries: bool,
+    family_unchanged_cache: &mut HashMap<unicase::UniCase<&'a str>, bool>,
+    control: &dyn Checkpoint,
+) -> Result<bool, Error> {
+    if !catalog_changed && !provenance_changed && !lazy_scanned_reprobed && !has_native_queries {
+        return Ok(true);
+    }
+    if record.selected.source == MatchSource::Platform || record.used_platform_ranking() {
+        return Ok(false);
+    }
+    if let SelectionKey::PostScript(name) = key {
+        // Exact PostScript lookup always checks the local catalog (explicit + scanned) before
+        // consulting native services, never invokes `HostSelectionPolicy::explicit_face`, and
+        // cannot be altered by native family aliases.
+        return Ok(
+            match (
+                old_catalog.face_by_post_script_name(name),
+                new_catalog.face_by_post_script_name(name),
+            ) {
+                (Some(old_face), Some(new_face)) => {
+                    let expected_source = if old_face.initial_face().is_some() {
+                        MatchSource::Explicit
+                    } else {
+                        MatchSource::SystemScan
+                    };
+                    (old_face.initial_face().is_some() == new_face.initial_face().is_some())
+                        && record.selected.source == expected_source
+                        && catalog_face_unchanged(old_face, new_face)
+                }
+                _ => false,
+            },
+        );
+    }
+    if has_native_queries
+        && ((old_catalog.stats().scanned_faces == 0) != (new_catalog.stats().scanned_faces == 0))
+    {
+        // `match_stack` dispatches through `match_platform` (including
+        // `HostSelectionPolicy::explicit_face`) when `scanned_faces == 0`, vs local-first catalog
+        // matching when `scanned_faces > 0`. Invalidate `Primary` selections across that boundary.
+        return Ok(false);
+    }
+    if record.used_host_explicit_policy() && (catalog_changed || provenance_changed) {
+        // `HostSelectionPolicy::explicit_face` can map arbitrary custom aliases by catalog index
+        // independently of `family_index`, so conservatively invalidate policy-matched selections
+        // whenever catalog faces or provenance changed.
+        return Ok(false);
+    }
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    if has_native_queries && old_catalog.stats().scanned_faces == 0 {
+        // When `scanned_faces == 0`, `match_stack` delegates named-family queries to Fontconfig
+        // where strong `<alias>` rules can redirect a named family to another family whose
+        // candidates changed in the catalog or on disk. When `scanned_faces > 0`, local catalog
+        // lookup strictly precedes `match_platform`, so single-family local matches are decided
+        // solely by `faces_by_family`.
+        return Ok(false);
+    }
+    match key {
+        SelectionKey::Primary(font) => {
+            if record.selected.family_fallback_used || font.families.is_empty() {
+                return Ok(false);
+            }
+            if has_native_queries && font.families.len() > 1 {
+                // With a native provider attached, a multi-family stack such as `[A, B]` may have
+                // resolved explicit `B` only because native `A` was absent earlier; conservatively
+                // evict so newly installed higher-priority native families are discovered.
+                return Ok(false);
+            }
+            for family in &font.families {
+                match family {
+                    FamilyName::Named(name) => {
+                        let cache_key = unicase::UniCase::new(name.as_str());
+                        let unchanged =
+                            if let Some(&cached) = family_unchanged_cache.get(&cache_key) {
+                                cached
+                            } else {
+                                let old_faces = old_catalog.faces_by_family(name);
+                                let new_faces = new_catalog.faces_by_family(name);
+                                let mut same = old_faces.len() == new_faces.len();
+                                if same {
+                                    for (idx, (old_face, new_face)) in
+                                        old_faces.zip(new_faces).enumerate()
+                                    {
+                                        if idx.is_multiple_of(64) {
+                                            control.check(Stage::Admission)?;
+                                        }
+                                        if !catalog_face_unchanged(old_face, new_face) {
+                                            same = false;
+                                            break;
+                                        }
+                                    }
+                                }
+                                family_unchanged_cache.insert(cache_key, same);
+                                same
+                            };
+                        if !unchanged {
+                            return Ok(false);
+                        }
+                    }
+                    FamilyName::Generic(_) | FamilyName::SystemUiAlias(_) => return Ok(false),
+                }
+            }
+            Ok(true)
+        }
+        SelectionKey::PostScript(_) => unreachable!("handled above"),
+        SelectionKey::Fallback { .. } => Ok(false),
     }
 }
 

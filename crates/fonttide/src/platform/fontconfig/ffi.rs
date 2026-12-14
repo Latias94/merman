@@ -104,6 +104,7 @@ api! {
     fn FcConfigGetConfigDirs(*mut FcConfig) -> *mut FcStrList;
     fn FcConfigGetConfigFiles(*mut FcConfig) -> *mut FcStrList;
     fn FcConfigGetFontDirs(*mut FcConfig) -> *mut FcStrList;
+    fn FcConfigGetCacheDirs(*mut FcConfig) -> *mut FcStrList;
     fn FcConfigGetFonts(*mut FcConfig, c_uint) -> *mut FcFontSet;
     fn FcConfigGetSysRoot(*const FcConfig) -> *const u8;
     fn FcStrListNext(*mut FcStrList) -> *mut u8;
@@ -130,12 +131,15 @@ api! {
     fn FcPatternGetBool(*const FcPattern, *const c_char, c_int, *mut FcBool) -> FcResult;
     fn FcPatternGetCharSet(*const FcPattern, *const c_char, c_int, *mut *mut FcCharSet) -> FcResult;
     fn FcPatternGetWithBinding(*const FcPattern, *const c_char, c_int, *mut FcValue, *mut c_uint) -> FcResult;
+    fn FcPatternHash(*const FcPattern) -> u32;
     fn FcCharSetCreate() -> *mut FcCharSet;
     fn FcCharSetDestroy(*mut FcCharSet);
     fn FcCharSetAddChar(*mut FcCharSet, u32) -> FcBool;
     fn FcCharSetHasChar(*const FcCharSet, u32) -> FcBool;
     fn FcCharSetSubtract(*const FcCharSet, *const FcCharSet) -> *mut FcCharSet;
     fn FcCharSetCount(*const FcCharSet) -> u32;
+    fn FcCharSetFirstPage(*const FcCharSet, *mut u32, *mut u32) -> u32;
+    fn FcCharSetNextPage(*const FcCharSet, *mut u32, *mut u32) -> u32;
     fn FcWeightFromOpenTypeDouble(c_double) -> c_double;
 }
 

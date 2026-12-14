@@ -1,5 +1,12 @@
 //! Opt-in queries against the host's native font service.
 
+#[cfg(any(
+    windows,
+    target_vendor = "apple",
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "android"
+))]
 use std::cell::Cell;
 use std::path::PathBuf;
 
@@ -31,7 +38,9 @@ use crate::query::style_rank;
     target_os = "freebsd",
     target_os = "android"
 ))]
-use crate::query::{FamilyName, FontMatch, FontQuery, GlyphFallback, choose_family};
+use crate::query::{
+    FamilyName, FontMatch, FontQuery, GlyphFallback, choose_family, ranked_style, visit_family,
+};
 #[cfg(any(
     windows,
     target_vendor = "apple",
@@ -74,6 +83,14 @@ use std::sync::{Arc, Mutex};
 
 #[cfg(target_os = "android")]
 mod android;
+#[cfg(any(
+    windows,
+    target_vendor = "apple",
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "android"
+))]
+pub(crate) mod cache;
 #[cfg(target_vendor = "apple")]
 pub(crate) mod coretext;
 #[cfg(windows)]
@@ -118,6 +135,33 @@ impl PlatformFaceInfo {
             .copied()
             .find(|axis| axis.tag == tag)
     }
+
+    #[cfg(any(
+        windows,
+        target_vendor = "apple",
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "android"
+    ))]
+    pub(crate) fn owned_metadata_bytes(&self) -> usize {
+        let families_bytes: usize = self.families.iter().fold(0usize, |acc, item| {
+            acc.saturating_add(size_of::<LocalizedFamilyName>())
+                .saturating_add(item.name.len())
+                .saturating_add(item.language.as_deref().map_or(0, str::len))
+        });
+        size_of::<Self>()
+            .saturating_add(self.family.len())
+            .saturating_add(families_bytes)
+            .saturating_add(self.post_script_name.as_deref().map_or(0, str::len))
+            .saturating_add(self.path.as_ref().map_or(0, |p| p.as_os_str().len()))
+            .saturating_add(std::mem::size_of_val(self.variation_axes.as_slice()))
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+struct FontconfigState {
+    catalog: Arc<fontconfig::Catalog>,
+    needs_reload: bool,
 }
 
 /// A handle to the native font service. Opening it performs no directory scan in Rust.
@@ -129,7 +173,7 @@ pub struct PlatformCatalog {
     #[cfg(target_os = "android")]
     android: Arc<android::Catalog>,
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    fontconfig: Arc<Mutex<Arc<fontconfig::Catalog>>>,
+    fontconfig: Arc<Mutex<FontconfigState>>,
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     generation: Arc<OnceLock<Arc<fontconfig::Catalog>>>,
     #[cfg(target_vendor = "apple")]
@@ -171,7 +215,7 @@ impl PlatformCatalog {
         ))]
         {
             #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-            let config = Arc::new(fontconfig::Catalog::new()?);
+            let config = Arc::new(fontconfig::Catalog::new_with_control(Some(control))?);
             #[cfg(target_vendor = "apple")]
             let inventory_stamp = Some(coretext::inventory_stamp(control)?);
             let platform = Self {
@@ -180,7 +224,10 @@ impl PlatformCatalog {
                 #[cfg(target_os = "android")]
                 android: Arc::new(android::Catalog::new()?),
                 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-                fontconfig: Arc::new(Mutex::new(config.clone())),
+                fontconfig: Arc::new(Mutex::new(FontconfigState {
+                    catalog: config.clone(),
+                    needs_reload: false,
+                })),
                 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
                 generation: Arc::new(OnceLock::from(config)),
                 #[cfg(target_vendor = "apple")]
@@ -215,6 +262,18 @@ impl PlatformCatalog {
         })
     }
 
+    #[cfg(all(test, any(target_os = "linux", target_os = "freebsd")))]
+    pub(in crate::platform) fn from_fontconfig_for_test(config: Arc<fontconfig::Catalog>) -> Self {
+        Self {
+            fontconfig: Arc::new(Mutex::new(FontconfigState {
+                catalog: config.clone(),
+                needs_reload: false,
+            })),
+            generation: Arc::new(OnceLock::from(config)),
+            hant_region: None,
+        }
+    }
+
     pub fn service(&self) -> &'static str {
         #[cfg(windows)]
         return "DirectWrite";
@@ -240,6 +299,16 @@ impl PlatformCatalog {
     /// When unset (`None`), Linux Fontconfig keeps regionless `"zh-Hant"` non-destructive (honoring
     /// explicit Fontconfig rules and the host locale's Traditional Chinese region if present, rather
     /// than unconditionally rewriting to `"zh-tw"`).
+    #[cfg_attr(
+        not(any(
+            windows,
+            target_vendor = "apple",
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "android"
+        )),
+        allow(unused_mut)
+    )]
     pub fn with_traditional_chinese_region(mut self, region: Option<&str>) -> Self {
         #[cfg(any(
             windows,
@@ -294,7 +363,7 @@ impl PlatformCatalog {
     pub fn default_family(&self, control: &dyn Checkpoint) -> Result<Option<String>, Error> {
         control.check(Stage::Query)?;
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        return self.config()?.default_family(control);
+        return self.config(Some(control))?.default_family(control);
         #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
         {
             for family in [GenericFamily::SansSerif, GenericFamily::Serif] {
@@ -361,9 +430,12 @@ impl PlatformCatalog {
         #[cfg(windows)]
         return self.dwrite.family_face_infos(family, _limits, control);
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        return self
-            .config()?
-            .family_face_infos(family, _limits, _preflight_bytes, control);
+        return self.config(Some(control))?.family_face_infos(
+            family,
+            _limits,
+            _preflight_bytes,
+            control,
+        );
         #[cfg(target_os = "android")]
         return self
             .android
@@ -402,7 +474,7 @@ impl PlatformCatalog {
                 self.inventory_stamp.lock().ok().and_then(|stamp| *stamp),
             )),
             #[cfg(target_vendor = "apple")]
-            localized_aliases: Arc::clone(&self.localized_aliases),
+            localized_aliases: Arc::new(self.localized_aliases.for_operation()),
             #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
             family_cache: Arc::default(),
             #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
@@ -454,16 +526,40 @@ impl PlatformCatalog {
         control.check(Stage::Admission)?;
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         {
-            let mut current = self.fontconfig.lock().map_err(|_| poisoned())?;
-            let fresh = current.refreshed()?;
-            let changed = !Arc::ptr_eq(&current, &fresh)
-                || self
-                    .generation
-                    .get()
-                    .is_some_and(|pinned| !Arc::ptr_eq(pinned, &fresh));
-            if changed {
-                *current = fresh.clone();
-            }
+            // Snapshot state and release `self.fontconfig` BEFORE calling into Fontconfig refresh
+            // (which invokes host `Checkpoint` callbacks) so re-entrant `PlatformCatalog` calls
+            // from inside a checkpoint cannot deadlock. Compare-and-swap on re-lock so a slower
+            // concurrent refresh can never regress shared state back to an older generation.
+            let (fresh, changed) = loop {
+                let (snapshot_catalog, snapshot_needs_reload) = {
+                    let current = self.fontconfig.lock().map_err(|_| poisoned())?;
+                    (current.catalog.clone(), current.needs_reload)
+                };
+                let fresh = if snapshot_needs_reload {
+                    snapshot_catalog.reload_with_control(Some(control))?
+                } else {
+                    snapshot_catalog.refreshed(true, Some(control))?
+                };
+                let mut current = self.fontconfig.lock().map_err(|_| poisoned())?;
+                if !Arc::ptr_eq(&current.catalog, &snapshot_catalog)
+                    || current.needs_reload != snapshot_needs_reload
+                {
+                    drop(current);
+                    control.check(Stage::Admission)?;
+                    continue;
+                }
+                let changed = snapshot_needs_reload
+                    || !Arc::ptr_eq(&snapshot_catalog, &fresh)
+                    || self
+                        .generation
+                        .get()
+                        .is_some_and(|pinned| !Arc::ptr_eq(pinned, &fresh));
+                if !Arc::ptr_eq(&snapshot_catalog, &fresh) || snapshot_needs_reload {
+                    current.catalog = fresh.clone();
+                    current.needs_reload = false;
+                }
+                break (fresh, changed);
+            };
             let next = Self {
                 fontconfig: self.fontconfig.clone(),
                 generation: Arc::new(OnceLock::from(fresh)),
@@ -489,9 +585,18 @@ impl PlatformCatalog {
         {
             let stamp = coretext::inventory_stamp(control)?;
             let prev = *self.inventory_stamp.lock().map_err(|_| poisoned())?;
-            let changed = prev != Some(stamp);
+            let aliases_stale = self.localized_aliases.check_stale_or_detach_inflight(stamp);
+            let mut changed = prev != Some(stamp) || aliases_stale;
             if !changed {
-                return Ok((self.clone(), false));
+                // Re-check previously empty cached families / PostScript names and negative
+                // family misses in case a font was temporarily unregistered and re-registered
+                // with identical files (returning `inventory_stamp` to the same digest).
+                changed = self.any_cached_negative_reappeared(control)?;
+            }
+            if !changed {
+                self.localized_aliases.clear_missing_families();
+                self.clear_empty_candidate_caches()?;
+                return Ok((self.for_operation(), false));
             }
             let next = Self {
                 inventory_stamp: Arc::new(Mutex::new(Some(stamp))),
@@ -525,52 +630,174 @@ impl PlatformCatalog {
         target_os = "freebsd",
         target_os = "android"
     ))]
-    pub(crate) fn invalidate_caches(&self) -> Self {
+    pub(crate) fn invalidate_caches_with_control(
+        &self,
+        control: Option<&dyn Checkpoint>,
+    ) -> Result<Self, Error> {
+        if let Some(control) = control {
+            control.check(Stage::Admission)?;
+        }
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         {
-            self.clone()
+            let current = self
+                .fontconfig
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .catalog
+                .clone();
+            let next_state = match current.reload_with_control(control) {
+                Ok(fresh) => FontconfigState {
+                    catalog: fresh,
+                    needs_reload: false,
+                },
+                Err(error @ Error::Aborted(_)) => return Err(error),
+                Err(_) => FontconfigState {
+                    catalog: current,
+                    needs_reload: true,
+                },
+            };
+            Ok(Self {
+                fontconfig: Arc::new(Mutex::new(next_state)),
+                generation: Arc::default(),
+                hant_region: self.hant_region.clone(),
+            })
         }
         #[cfg(windows)]
         {
-            Self {
+            Ok(Self {
                 dwrite: Arc::new(self.dwrite.without_localized_aliases()),
                 family_cache: Arc::default(),
                 post_script_cache: Arc::default(),
                 hant_region: self.hant_region.clone(),
-            }
+            })
         }
         #[cfg(target_vendor = "apple")]
         {
-            Self {
+            Ok(Self {
                 inventory_stamp: self.inventory_stamp.clone(),
                 localized_aliases: Arc::default(),
                 family_cache: Arc::default(),
                 post_script_cache: Arc::default(),
                 hant_region: self.hant_region.clone(),
-            }
+            })
         }
         #[cfg(target_os = "android")]
         {
-            Self {
+            Ok(Self {
                 android: Arc::new(self.android.invalidate_cached_faces()),
                 family_cache: Arc::default(),
                 post_script_cache: Arc::default(),
                 hant_region: self.hant_region.clone(),
-            }
+            })
         }
     }
 
+    /// Resets native lookup caches and operation generation for explicit invalidation paths
+    /// (`invalidate_path`, `refresh_path`, `clear_caches`) without mutating existing forks.
+    #[cfg(any(
+        windows,
+        target_vendor = "apple",
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "android"
+    ))]
+    pub(crate) fn reset_for_invalidation(&self) -> Self {
+        self.reset_for_invalidation_with_control(None)
+            .expect("non-cancellable reset_for_invalidation cannot abort")
+    }
+
+    #[cfg(any(
+        windows,
+        target_vendor = "apple",
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "android"
+    ))]
+    pub(crate) fn reset_for_invalidation_with_control(
+        &self,
+        control: Option<&dyn Checkpoint>,
+    ) -> Result<Self, Error> {
+        if let Some(control) = control {
+            control.check(Stage::Admission)?;
+        }
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        let fontconfig = {
+            let current = self
+                .fontconfig
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .catalog
+                .clone();
+            let next_state = match current.reload_with_control(control) {
+                Ok(fresh) => FontconfigState {
+                    catalog: fresh,
+                    needs_reload: false,
+                },
+                Err(error @ Error::Aborted(_)) => return Err(error),
+                Err(_) => FontconfigState {
+                    catalog: current,
+                    needs_reload: true,
+                },
+            };
+            Arc::new(Mutex::new(next_state))
+        };
+        Ok(Self {
+            #[cfg(windows)]
+            dwrite: Arc::new(self.dwrite.reset_for_invalidation()),
+            #[cfg(target_os = "android")]
+            android: Arc::new(self.android.reset_for_invalidation()),
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            fontconfig,
+            #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+            generation: Arc::default(),
+            #[cfg(target_vendor = "apple")]
+            inventory_stamp: Arc::new(Mutex::new(
+                self.inventory_stamp.lock().ok().and_then(|stamp| *stamp),
+            )),
+            #[cfg(target_vendor = "apple")]
+            localized_aliases: Arc::default(),
+            #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
+            family_cache: Arc::default(),
+            #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
+            post_script_cache: Arc::default(),
+            hant_region: self.hant_region.clone(),
+        })
+    }
+
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-    fn config(&self) -> Result<&fontconfig::Catalog, Error> {
+    fn config(&self, control: Option<&dyn Checkpoint>) -> Result<&fontconfig::Catalog, Error> {
         if let Some(config) = self.generation.get() {
             return Ok(config);
         }
-        let mut current = self.fontconfig.lock().map_err(|_| poisoned())?;
-        if let Some(config) = self.generation.get() {
-            return Ok(config);
-        }
-        let fresh = current.refreshed()?;
-        *current = fresh.clone();
+        let fresh = loop {
+            if let Some(config) = self.generation.get() {
+                return Ok(config);
+            }
+            let (snapshot_catalog, snapshot_needs_reload) = {
+                let current = self.fontconfig.lock().map_err(|_| poisoned())?;
+                (current.catalog.clone(), current.needs_reload)
+            };
+            let fresh = if snapshot_needs_reload {
+                snapshot_catalog.reload_with_control(control)?
+            } else {
+                snapshot_catalog.refreshed(false, control)?
+            };
+            let mut current = self.fontconfig.lock().map_err(|_| poisoned())?;
+            if !Arc::ptr_eq(&current.catalog, &snapshot_catalog)
+                || current.needs_reload != snapshot_needs_reload
+            {
+                drop(current);
+                if let Some(control) = control {
+                    control.check(Stage::Admission)?;
+                }
+                continue;
+            }
+            if !Arc::ptr_eq(&snapshot_catalog, &fresh) || snapshot_needs_reload {
+                current.catalog = fresh.clone();
+                current.needs_reload = false;
+            }
+            break fresh;
+        };
         Ok(self.generation.get_or_init(|| fresh))
     }
 
@@ -598,7 +825,7 @@ impl PlatformCatalog {
             Stage::Query
         })?;
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
-        return self.config()?.select_with_limits(
+        return self.config(Some(control))?.select_with_limits(
             font,
             explicit,
             fallback,
@@ -641,10 +868,13 @@ impl PlatformCatalog {
         }
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         {
-            let _ = (limits, preflight_bytes);
-            return self
-                .config()?
-                .select_post_script_name(post_script_name, control, accept);
+            let _ = preflight_bytes;
+            return self.config(Some(control))?.select_post_script_name(
+                post_script_name,
+                limits,
+                control,
+                accept,
+            );
         }
         #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
         {
@@ -684,15 +914,22 @@ impl PlatformCatalog {
         }
         #[cfg(target_os = "android")]
         {
-            self.android
-                .fallback(request, base, limits, preflight_bytes, control, accept)
+            self.android.fallback(
+                request,
+                base,
+                self.hant_region.as_deref(),
+                limits,
+                preflight_bytes,
+                control,
+                accept,
+            )
         }
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         {
             let (weight, stretch, style) = request.style(base);
             let family = base.and_then(FaceMetadata::family);
             let mut first_missing = None;
-            let result = self.config()?.candidates_with_limits(
+            let result = self.config(Some(control))?.candidates_with_limits(
                 fontconfig::Query {
                     families: family.as_slice(),
                     weight,
@@ -777,6 +1014,36 @@ impl<'a> ExplicitFaces<'a> {
             stage,
         )?;
         Ok(position.map(|position| self.faces[position].clone()))
+    }
+
+    fn candidates(
+        self,
+        family: &FamilyName,
+        query: &FontQuery,
+        control: &dyn Checkpoint,
+        stage: Stage,
+    ) -> Result<Vec<ResolvedFace>, Error> {
+        if self.policy.is_some() {
+            return Ok(self
+                .best(family, query, control, stage)?
+                .into_iter()
+                .collect());
+        }
+        let mut matches = Vec::new();
+        visit_family(
+            self.faces.iter().map(ResolvedFace::metadata),
+            family,
+            control,
+            stage,
+            |position, face| {
+                matches.push((ranked_style(query, face), position));
+            },
+        )?;
+        matches.sort_by_key(|(rank, _)| *rank);
+        Ok(matches
+            .into_iter()
+            .map(|(_, position)| self.faces[position].clone())
+            .collect())
     }
 }
 
@@ -886,7 +1153,7 @@ impl DwriteFileIdentity {
 pub(crate) struct PlatformFace {
     index: u32,
     family: String,
-    post_script_name: Option<String>,
+    pub(crate) post_script_name: Option<String>,
     other_families: Vec<String>,
     pub(crate) variations: Vec<Variation>,
     pub(crate) fallback_scale: f32,
@@ -896,6 +1163,10 @@ pub(crate) struct PlatformFace {
     pub(crate) fvar_digest: Option<[u8; 32]>,
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     pub(crate) named_instance: Option<u16>,
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    pub(crate) post_script_alias_filter: bool,
+    #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "android"))]
+    pub(crate) expected_file_stamp: Option<crate::source::FileStamp>,
     #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     // An empty list requires any exact UVS. Otherwise each listed pair needs a variant glyph.
     pub(crate) required_uvs: Option<Vec<(char, char)>>,
@@ -995,19 +1266,32 @@ impl FamilyQuery {
 }
 
 #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
+#[derive(Clone)]
+struct CachedCandidates {
+    faces: Arc<[FamilyFace]>,
+    index_metadata_bytes: usize,
+    #[cfg(target_vendor = "apple")]
+    bytes: usize,
+}
+
+#[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
 #[derive(Default)]
 struct FamilyCache {
-    entries: HashMap<FamilyQuery, Arc<[FamilyFace]>>,
+    entries: HashMap<FamilyQuery, CachedCandidates>,
     bytes: usize,
     #[cfg(windows)]
     cmap_bytes: usize,
+    #[cfg(target_vendor = "apple")]
+    empty_generation: u64,
 }
 
 #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
 #[derive(Default)]
 struct PostScriptCache {
-    entries: HashMap<String, Arc<[FamilyFace]>>,
+    entries: HashMap<String, CachedCandidates>,
     bytes: usize,
+    #[cfg(target_vendor = "apple")]
+    empty_generation: u64,
 }
 
 #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
@@ -1039,6 +1323,97 @@ fn default_family_eligible(
 
 #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
 impl PlatformCatalog {
+    #[cfg(target_vendor = "apple")]
+    fn any_cached_negative_reappeared(&self, control: &dyn Checkpoint) -> Result<bool, Error> {
+        let empty_families: Vec<String> = {
+            let cache = self.family_cache.lock().map_err(|_| poisoned())?;
+            cache
+                .entries
+                .iter()
+                .filter(|(q, entry)| !q.system_ui && entry.faces.is_empty())
+                .map(|(q, _)| q.name.clone())
+                .collect()
+        };
+        for name in empty_families {
+            if coretext::family_is_present(&name, Some(&self.localized_aliases), control)? {
+                return Ok(true);
+            }
+        }
+        let empty_post_scripts: Vec<String> = {
+            let cache = self.post_script_cache.lock().map_err(|_| poisoned())?;
+            cache
+                .entries
+                .iter()
+                .filter(|(_, entry)| entry.faces.is_empty())
+                .map(|(ps, _)| ps.clone())
+                .collect()
+        };
+        for ps in empty_post_scripts {
+            if coretext::post_script_is_present(&ps, control)? {
+                return Ok(true);
+            }
+        }
+        for name in self.localized_aliases.missing_family_names() {
+            if coretext::family_is_present(&name, Some(&self.localized_aliases), control)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    #[cfg(target_vendor = "apple")]
+    pub(crate) fn family_or_post_script_reappeared<'a>(
+        &self,
+        families: impl IntoIterator<Item = &'a str>,
+        post_scripts: impl IntoIterator<Item = &'a str>,
+        control: &dyn Checkpoint,
+    ) -> Result<bool, Error> {
+        for family in families {
+            if coretext::family_is_present(family, Some(&self.localized_aliases), control)? {
+                return Ok(true);
+            }
+        }
+        for ps in post_scripts {
+            if coretext::post_script_is_present(ps, control)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    #[cfg(target_vendor = "apple")]
+    fn clear_empty_candidate_caches(&self) -> Result<(), Error> {
+        {
+            let mut cache = self.family_cache.lock().map_err(|_| poisoned())?;
+            cache.empty_generation = cache.empty_generation.wrapping_add(1);
+            let mut freed = 0usize;
+            cache.entries.retain(|_, entry| {
+                if entry.faces.is_empty() {
+                    freed = freed.saturating_add(entry.bytes);
+                    false
+                } else {
+                    true
+                }
+            });
+            cache.bytes = cache.bytes.saturating_sub(freed);
+        }
+        {
+            let mut cache = self.post_script_cache.lock().map_err(|_| poisoned())?;
+            cache.empty_generation = cache.empty_generation.wrapping_add(1);
+            let mut freed = 0usize;
+            cache.entries.retain(|_, entry| {
+                if entry.faces.is_empty() {
+                    freed = freed.saturating_add(entry.bytes);
+                    false
+                } else {
+                    true
+                }
+            });
+            cache.bytes = cache.bytes.saturating_sub(freed);
+        }
+        Ok(())
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn select_families(
         &self,
@@ -1075,7 +1450,13 @@ impl PlatformCatalog {
                     implicit,
                 )
             };
-            if let Some(face) = explicit.best(family, font, control, stage)?
+            if fallback.is_some() {
+                for face in explicit.candidates(family, font, control, stage)? {
+                    if let Some(selected) = try_candidate(FontCandidate::Loaded(face))? {
+                        return Ok(Some(selected));
+                    }
+                }
+            } else if let Some(face) = explicit.best(family, font, control, stage)?
                 && let Some(selected) = try_candidate(FontCandidate::Loaded(face))?
             {
                 return Ok(Some(selected));
@@ -1118,7 +1499,7 @@ impl PlatformCatalog {
     fn post_script_candidates(
         &self,
         post_script_name: &str,
-        _limits: &FontLimits,
+        limits: &FontLimits,
         _preflight_bytes: &Cell<usize>,
         control: &dyn Checkpoint,
     ) -> Result<Arc<[FamilyFace]>, Error> {
@@ -1127,46 +1508,84 @@ impl PlatformCatalog {
 
         control.check(Stage::Query)?;
         let cache = self.post_script_cache.lock().map_err(|_| poisoned())?;
-        if let Some(candidates) = cache.entries.get(post_script_name) {
-            return Ok(candidates.clone());
+        if let Some(cached) = cache.entries.get(post_script_name) {
+            let cached = cached.clone();
+            drop(cache);
+            crate::budget::check_limit(
+                crate::budget::ResourceKind::MetadataBytes,
+                cached.index_metadata_bytes,
+                limits.max_metadata_bytes,
+            )?;
+            return Ok(cached.faces);
         }
+        #[cfg(target_vendor = "apple")]
+        let empty_gen = cache.empty_generation;
         drop(cache);
 
         #[cfg(windows)]
-        let candidates: Arc<[FamilyFace]> = self
-            .dwrite
-            .post_script_candidates(post_script_name, control)?
-            .into();
+        let (candidates, index_metadata_bytes): (Arc<[FamilyFace]>, usize) = (
+            self.dwrite
+                .post_script_candidates(post_script_name, control)?
+                .into(),
+            0,
+        );
         #[cfg(target_os = "android")]
-        let candidates: Arc<[FamilyFace]> = self
-            .android
-            .post_script_candidates(post_script_name, _limits, _preflight_bytes, control)?
-            .into();
+        let (candidates, index_metadata_bytes): (Arc<[FamilyFace]>, usize) = {
+            let (faces, meta) = self.android.post_script_candidates(
+                post_script_name,
+                limits,
+                _preflight_bytes,
+                control,
+            )?;
+            (faces.into(), meta)
+        };
         #[cfg(target_vendor = "apple")]
-        let candidates: Arc<[FamilyFace]> =
+        let (candidates, index_metadata_bytes): (Arc<[FamilyFace]>, usize) = (
             coretext::post_script_candidate(post_script_name, control)?
                 .into_iter()
                 .map(|face| FamilyFace {
                     candidate: FontCandidate::Native(face),
                 })
-                .collect();
+                .collect(),
+            0,
+        );
         control.check(Stage::Query)?;
-        let bytes =
-            candidates
-                .iter()
-                .fold(size_of::<String>() + post_script_name.len(), |sum, face| {
-                    sum.saturating_add(size_of::<FamilyFace>())
-                        .saturating_add(candidate_metadata_bytes(&face.candidate))
-                });
+        let bytes = candidates.iter().fold(
+            size_of::<String>()
+                .saturating_add(size_of::<CachedCandidates>())
+                .saturating_add(post_script_name.len()),
+            |sum, face| {
+                sum.saturating_add(size_of::<FamilyFace>())
+                    .saturating_add(candidate_metadata_bytes(&face.candidate))
+            },
+        );
+        let entry = CachedCandidates {
+            faces: candidates.clone(),
+            index_metadata_bytes,
+            #[cfg(target_vendor = "apple")]
+            bytes,
+        };
         let mut cache = self.post_script_cache.lock().map_err(|_| poisoned())?;
-        if let Some(candidates) = cache.entries.get(post_script_name) {
-            return Ok(candidates.clone());
+        if let Some(cached) = cache.entries.get(post_script_name) {
+            let cached = cached.clone();
+            drop(cache);
+            crate::budget::check_limit(
+                crate::budget::ResourceKind::MetadataBytes,
+                cached.index_metadata_bytes,
+                limits.max_metadata_bytes,
+            )?;
+            return Ok(cached.faces);
         }
-        if cache.entries.len() < MAX_ENTRIES && bytes <= MAX_BYTES.saturating_sub(cache.bytes) {
+        #[cfg(target_vendor = "apple")]
+        let stale_empty = candidates.is_empty() && cache.empty_generation != empty_gen;
+        #[cfg(not(target_vendor = "apple"))]
+        let stale_empty = false;
+        if !stale_empty
+            && cache.entries.len() < MAX_ENTRIES
+            && bytes <= MAX_BYTES.saturating_sub(cache.bytes)
+        {
             cache.bytes += bytes;
-            cache
-                .entries
-                .insert(post_script_name.to_owned(), candidates.clone());
+            cache.entries.insert(post_script_name.to_owned(), entry);
         }
         Ok(candidates)
     }
@@ -1174,7 +1593,7 @@ impl PlatformCatalog {
     fn family_candidates(
         &self,
         query: FamilyQuery,
-        _limits: &FontLimits,
+        limits: &FontLimits,
         _preflight_bytes: &Cell<usize>,
         control: &dyn Checkpoint,
     ) -> Result<Arc<[FamilyFace]>, Error> {
@@ -1185,40 +1604,56 @@ impl PlatformCatalog {
 
         control.check(Stage::Query)?;
         let cache = self.family_cache.lock().map_err(|_| poisoned())?;
-        if let Some(candidates) = cache.entries.get(&query) {
-            return Ok(candidates.clone());
+        if let Some(cached) = cache.entries.get(&query) {
+            let cached = cached.clone();
+            drop(cache);
+            crate::budget::check_limit(
+                crate::budget::ResourceKind::MetadataBytes,
+                cached.index_metadata_bytes,
+                limits.max_metadata_bytes,
+            )?;
+            return Ok(cached.faces);
         }
         #[cfg(windows)]
         let available = if cache.entries.len() < MAX_ENTRIES {
-            MAX_CMAP_BYTES - cache.cmap_bytes
+            MAX_CMAP_BYTES.saturating_sub(cache.cmap_bytes)
         } else {
             0
         };
+        #[cfg(target_vendor = "apple")]
+        let empty_gen = cache.empty_generation;
         drop(cache);
         #[cfg(windows)]
         let mut remaining = available;
         #[cfg(windows)]
-        let candidates: Arc<[FamilyFace]> = self
-            .dwrite
-            .family_candidates(&query, control, &mut remaining)?
-            .into();
+        let (candidates, index_metadata_bytes): (Arc<[FamilyFace]>, usize) = {
+            let (faces, meta) =
+                self.dwrite
+                    .family_candidates(&query, limits, control, &mut remaining)?;
+            (faces.into(), meta)
+        };
         #[cfg(target_os = "android")]
-        let candidates: Arc<[FamilyFace]> = self
-            .android
-            .family_candidates(&query, _limits, _preflight_bytes, control)?
-            .into();
+        let (candidates, index_metadata_bytes): (Arc<[FamilyFace]>, usize) = {
+            let (faces, meta) =
+                self.android
+                    .family_candidates(&query, limits, _preflight_bytes, control)?;
+            (faces.into(), meta)
+        };
         #[cfg(target_vendor = "apple")]
-        let candidates: Arc<[FamilyFace]> = {
-            let faces = if query.system_ui {
-                coretext::system_ui(
-                    query.weight,
-                    query.stretch,
-                    query.style,
-                    query.language.as_deref(),
-                    control,
-                )?
-                .into_iter()
-                .collect()
+        let (candidates, index_metadata_bytes): (Arc<[FamilyFace]>, usize) = {
+            let (faces, meta) = if query.system_ui {
+                (
+                    coretext::system_ui(
+                        query.weight,
+                        query.stretch,
+                        query.style,
+                        query.language.as_deref(),
+                        control,
+                    )?
+                    .into_iter()
+                    .collect(),
+                    0,
+                )
             } else {
                 coretext::named_candidates_with_aliases(
                     &query.name,
@@ -1227,41 +1662,67 @@ impl PlatformCatalog {
                     query.style,
                     &query.preferred_axes,
                     Some(&self.localized_aliases),
+                    limits,
                     control,
                 )?
             };
-            faces
-                .into_iter()
-                .map(|face| FamilyFace {
-                    candidate: FontCandidate::Native(face),
-                })
-                .collect()
+            (
+                faces
+                    .into_iter()
+                    .map(|face| FamilyFace {
+                        candidate: FontCandidate::Native(face),
+                    })
+                    .collect(),
+                meta,
+            )
         };
         control.check(Stage::Query)?;
         let bytes = candidates.iter().fold(
             size_of::<FamilyQuery>()
-                + query.name.len()
-                + query.language.as_ref().map_or(0, String::len)
-                + std::mem::size_of_val(query.preferred_axes.as_slice()),
+                .saturating_add(size_of::<CachedCandidates>())
+                .saturating_add(query.name.len())
+                .saturating_add(query.language.as_ref().map_or(0, String::len))
+                .saturating_add(std::mem::size_of_val(query.preferred_axes.as_slice())),
             |sum, face| {
                 sum.saturating_add(size_of::<FamilyFace>())
                     .saturating_add(candidate_metadata_bytes(&face.candidate))
             },
         );
+        let entry = CachedCandidates {
+            faces: candidates.clone(),
+            index_metadata_bytes,
+            #[cfg(target_vendor = "apple")]
+            bytes,
+        };
         let mut cache = self.family_cache.lock().map_err(|_| poisoned())?;
-        if let Some(candidates) = cache.entries.get(&query) {
-            return Ok(candidates.clone());
+        if let Some(cached) = cache.entries.get(&query) {
+            let cached = cached.clone();
+            drop(cache);
+            crate::budget::check_limit(
+                crate::budget::ResourceKind::MetadataBytes,
+                cached.index_metadata_bytes,
+                limits.max_metadata_bytes,
+            )?;
+            return Ok(cached.faces);
         }
-        let fits = cache.entries.len() < MAX_ENTRIES && bytes <= MAX_BYTES - cache.bytes;
+        #[cfg(target_vendor = "apple")]
+        let stale_empty = candidates.is_empty() && cache.empty_generation != empty_gen;
+        #[cfg(not(target_vendor = "apple"))]
+        let stale_empty = false;
+        let fits = !stale_empty
+            && cache.entries.len() < MAX_ENTRIES
+            && bytes <= MAX_BYTES.saturating_sub(cache.bytes);
         #[cfg(windows)]
-        let fits = fits && available - remaining <= MAX_CMAP_BYTES - cache.cmap_bytes;
+        let fits = fits
+            && available.saturating_sub(remaining)
+                <= MAX_CMAP_BYTES.saturating_sub(cache.cmap_bytes);
         if fits {
             cache.bytes += bytes;
             #[cfg(windows)]
             {
-                cache.cmap_bytes += available - remaining;
+                cache.cmap_bytes += available.saturating_sub(remaining);
             }
-            cache.entries.insert(query, candidates.clone());
+            cache.entries.insert(query, entry);
         }
         Ok(candidates)
     }
@@ -1279,9 +1740,11 @@ fn candidate_metadata_bytes(candidate: &FontCandidate) -> usize {
                 + std::mem::size_of_val(face.variations.as_slice())
         }
         #[cfg(any(windows, target_os = "android"))]
-        FontCandidate::File { path, expected, .. } => {
-            path.as_os_str().len() + expected.metadata_bytes()
-        }
+        FontCandidate::File { path, expected, .. } => path
+            .as_os_str()
+            .len()
+            .saturating_add(size_of::<PlatformFace>())
+            .saturating_add(expected.metadata_bytes()),
     }
 }
 
@@ -1305,7 +1768,8 @@ pub(crate) enum LanguageScript {
     target_vendor = "apple",
     target_os = "linux",
     target_os = "freebsd",
-    target_os = "android"
+    target_os = "android",
+    test
 ))]
 pub(crate) fn parse_locale_parts(tag: &str) -> (Option<&str>, Option<&str>, Option<&str>) {
     let trimmed = tag
@@ -1355,6 +1819,65 @@ pub(crate) fn parse_locale_parts(tag: &str) -> (Option<&str>, Option<&str>, Opti
         };
     }
     (lang, script, region)
+}
+
+#[cfg(any(target_os = "android", test))]
+pub(crate) fn locale_match_rank(
+    requested: Option<&str>,
+    candidate: Option<&str>,
+    hant_region: Option<&str>,
+) -> u8 {
+    let (Some(wanted), Some(candidate)) = (requested, candidate) else {
+        return 7;
+    };
+    // Normalize BCP 47 / POSIX locale tags (separators `-` / `_`, `.encoding`, `@modifier`, and
+    // likely Chinese scripts) before comparing so equivalent tags like `zh-Hant` and `zh_Hant`
+    // always produce identical regional rankings.
+    let (w_lang, w_script, w_region) = parse_locale_parts(wanted);
+    let (c_lang, c_script, c_region) = parse_locale_parts(candidate);
+    if !w_lang
+        .zip(c_lang)
+        .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+    {
+        return 7;
+    }
+    let effective_w_region = if w_region.is_none()
+        && w_lang.is_some_and(|l| l.eq_ignore_ascii_case("zh"))
+        && w_script.is_some_and(|s| s.eq_ignore_ascii_case("hant"))
+    {
+        hant_region
+    } else {
+        w_region
+    };
+    let script_match = match (w_script, c_script) {
+        (Some(a), Some(b)) if a.eq_ignore_ascii_case(b) => Some(true),
+        (Some(_), Some(_)) => Some(false),
+        _ => None,
+    };
+    let region_match = match (effective_w_region, c_region) {
+        (Some(a), Some(b)) if a.eq_ignore_ascii_case(b) => Some(true),
+        (Some(_), Some(_)) => Some(false),
+        _ => None,
+    };
+    let neither_script = w_script.is_none() && c_script.is_none();
+    match (script_match, neither_script, region_match) {
+        // Exact language + script + region match (or exact match when neither side specifies script).
+        (Some(true), _, Some(true)) => 0,
+        (Some(true), _, None) if effective_w_region.is_none() && c_region.is_none() => 0,
+        (None, true, Some(true)) => 0,
+        (None, true, None) if effective_w_region.is_none() && c_region.is_none() => 0,
+        // Matching script (or both script-neutral) with region omitted on one side.
+        (Some(true), _, None) | (None, true, None) => 1,
+        // Matching script (or both script-neutral) with regional fallback (e.g. zh-HK -> zh-Hant-TW).
+        (Some(true), _, Some(false)) | (None, true, Some(false)) => 2,
+        // One side specified a script while the other omitted it: always rank below confirmed
+        // script matches (including same-script regional fallbacks), preferring matching region.
+        (None, false, Some(true)) => 3,
+        (None, false, None) => 4,
+        (None, false, Some(false)) => 5,
+        // Explicit script conflict (e.g. zh-Hant vs zh-Hans, sr-Latn vs sr-Cyrl).
+        (Some(false), _, _) => 6,
+    }
 }
 
 #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
@@ -1968,5 +2491,100 @@ fn macos_localized_cjk_family_alias_resolves_natively() {
             || matched.face.metadata().matches_family(&localized),
         "resolved unexpected family {:?}",
         matched.face.metadata().families
+    );
+}
+
+#[cfg(test)]
+#[test]
+fn locale_match_rank_prefers_traditional_chinese_regions() {
+    // Generic zh-Hant with TW region prefers zh-TW over zh-HK and zh-Hans.
+    assert!(
+        locale_match_rank(Some("zh-Hant"), Some("zh-Hant-TW"), Some("TW"))
+            < locale_match_rank(Some("zh-Hant"), Some("zh-Hant-HK"), Some("TW"))
+    );
+    assert!(
+        locale_match_rank(Some("zh-Hant"), Some("zh-Hant-HK"), Some("TW"))
+            < locale_match_rank(Some("zh-Hant"), Some("zh-Hans"), Some("TW"))
+    );
+    // Generic zh-Hant with HK region prefers zh-HK over zh-TW.
+    assert!(
+        locale_match_rank(Some("zh-Hant"), Some("zh-HK"), Some("HK"))
+            < locale_match_rank(Some("zh-Hant"), Some("zh-TW"), Some("HK"))
+    );
+    // Explicit zh-HK overrides TW hant_region preference.
+    assert!(
+        locale_match_rank(Some("zh-HK"), Some("zh-Hant-HK"), Some("TW"))
+            < locale_match_rank(Some("zh-HK"), Some("zh-Hant-TW"), Some("TW"))
+    );
+    // Equivalent tags with `-` vs `_` and POSIX `.UTF-8` suffixes must rank identically.
+    assert_eq!(
+        locale_match_rank(Some("zh-Hant"), Some("zh-Hant"), Some("HK")),
+        locale_match_rank(Some("zh_Hant.UTF-8"), Some("zh-Hant"), Some("HK"))
+    );
+    assert!(
+        locale_match_rank(Some("zh-Hant"), Some("zh-HK"), Some("HK"))
+            < locale_match_rank(Some("zh-Hant"), Some("zh-Hant"), Some("HK"))
+    );
+    assert!(
+        locale_match_rank(Some("zh_Hant"), Some("zh-HK"), Some("HK"))
+            < locale_match_rank(Some("zh_Hant"), Some("zh-Hant"), Some("HK"))
+    );
+    // zh-Hant with no region override still prefers zh-Hant over zh-Hans and neutral.
+    assert!(
+        locale_match_rank(Some("zh-Hant"), Some("zh-Hant"), None)
+            < locale_match_rank(Some("zh-Hant"), Some("zh-Hans"), None)
+    );
+    assert!(
+        locale_match_rank(Some("ja"), Some("ja-JP"), None)
+            < locale_match_rank(Some("ja"), Some("zh-Hans"), None)
+    );
+    // Round 14 P2-6: Script-matched candidates (including same-script regional fallbacks) must
+    // strictly outrank script-unspecified candidates (e.g. zh-HK -> zh-Hant-TW < zh;
+    // sr-Latn-RS -> sr-Latn-RS < sr-Latn < sr-Latn-ME < sr-RS < sr < sr-Cyrl-RS).
+    assert!(
+        locale_match_rank(Some("zh-HK"), Some("zh-Hant-TW"), None)
+            < locale_match_rank(Some("zh-HK"), Some("zh"), None)
+    );
+    assert!(
+        locale_match_rank(Some("sr-Latn-RS"), Some("sr-Latn-RS"), None)
+            < locale_match_rank(Some("sr-Latn-RS"), Some("sr-RS"), None)
+    );
+    assert!(
+        locale_match_rank(Some("sr-Latn-RS"), Some("sr-Latn-ME"), None)
+            < locale_match_rank(Some("sr-Latn-RS"), Some("sr-RS"), None)
+    );
+    assert!(
+        locale_match_rank(Some("sr-Latn-RS"), Some("sr-RS"), None)
+            < locale_match_rank(Some("sr-Latn-RS"), Some("sr-Cyrl-RS"), None)
+    );
+}
+
+#[cfg(all(test, any(windows, target_os = "android")))]
+#[test]
+fn candidate_cache_accounting_includes_cached_value_and_platform_face_struct() {
+    let face = PlatformFace {
+        index: 0,
+        family: "TestFam".to_owned(),
+        post_script_name: Some("TestFam-Regular".to_owned()),
+        other_families: vec!["AliasFam".to_owned()],
+        variations: Vec::new(),
+        #[cfg(windows)]
+        dwrite_identity: None,
+        #[cfg(windows)]
+        fvar_digest: None,
+        #[cfg(target_os = "android")]
+        expected_file_stamp: None,
+        fallback_scale: 1.0,
+    };
+    let expected_meta = face.metadata_bytes();
+    let candidate = face.into_file(PathBuf::from("C:\\Fonts\\test.ttf"));
+    let charged = candidate_metadata_bytes(&candidate);
+    assert!(
+        charged >= size_of::<PlatformFace>() + expected_meta + "C:\\Fonts\\test.ttf".len(),
+        "candidate_metadata_bytes ({charged}) must include Arc<PlatformFace> struct overhead"
+    );
+    assert!(
+        size_of::<CachedCandidates>() > 0,
+        "CachedCandidates overhead must be non-zero"
     );
 }

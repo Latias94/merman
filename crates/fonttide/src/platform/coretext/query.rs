@@ -23,7 +23,7 @@ use objc2_core_text::{
 };
 use unicase::UniCase;
 
-use crate::budget::{FontByteBudget, FontLimits, ResourceKind};
+use crate::budget::{FontByteBudget, FontLimits, ResourceKind, check_limit};
 use crate::control::{Checkpoint, Stage};
 use crate::error::Error;
 use crate::face::{
@@ -31,7 +31,11 @@ use crate::face::{
     LocalizedFamilyName,
 };
 use crate::names::{Records, has_post_script_name};
-use crate::platform::{PlatformFaceInfo, css_width, ranked_axis_faces, ranked_faces};
+use crate::platform::{
+    PlatformFaceInfo,
+    cache::{NegativeFamilyCache, SingleFlightCache},
+    css_width, ranked_axis_faces, ranked_faces,
+};
 use crate::query::{missing_preferred_axes, style_rank};
 
 use super::variations::MatchingAxes;
@@ -40,8 +44,133 @@ use super::{
     is_last_resort, read_table, table_bytes,
 };
 
-pub(in crate::platform) type LocalizedAliasIndex =
-    Mutex<Option<HashMap<UniCase<String>, Vec<String>>>>;
+struct BoundedCoreTextAliases {
+    aliases: HashMap<UniCase<String>, Vec<String>>,
+    metadata_bytes: usize,
+    built_stamp: u64,
+}
+
+#[derive(Default)]
+struct MissingFamiliesState {
+    generation: u64,
+    cache: NegativeFamilyCache,
+}
+
+#[derive(Default)]
+pub(in crate::platform) struct LocalizedAliasIndex {
+    aliases: Arc<SingleFlightCache<BoundedCoreTextAliases>>,
+    missing_families: Mutex<MissingFamiliesState>,
+}
+
+impl LocalizedAliasIndex {
+    /// Shares the expensive full-inventory OpenType localized alias table across operations while
+    /// keeping the negative family miss cache operation-local so a font that was temporarily
+    /// unregistered and later re-registered with the same inventory stamp is never hidden by a
+    /// stale miss from an earlier operation.
+    pub(in crate::platform) fn for_operation(&self) -> Self {
+        Self {
+            aliases: Arc::clone(&self.aliases),
+            missing_families: Mutex::new(MissingFamiliesState::default()),
+        }
+    }
+
+    pub(in crate::platform) fn check_stale_or_detach_inflight(&self, current_stamp: u64) -> bool {
+        self.aliases
+            .check_stale_or_detach_inflight(|built| built.built_stamp == current_stamp)
+    }
+
+    pub(in crate::platform) fn clear_missing_families(&self) {
+        let mut guard = self
+            .missing_families
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.generation = guard.generation.wrapping_add(1);
+        guard.cache.clear();
+    }
+
+    pub(in crate::platform) fn missing_family_names(&self) -> Vec<String> {
+        self.missing_families
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cache
+            .names()
+    }
+}
+
+fn has_instantiable_family_face(
+    descriptors: &CFRetained<CFArray<CTFontDescriptor>>,
+    via_alias: Option<&str>,
+    control: &dyn Checkpoint,
+) -> Result<bool, Error> {
+    for descriptor in descriptors.iter() {
+        control.check(Stage::Admission)?;
+        let Some(font) = font_from_descriptor(&descriptor, Some(control), Stage::Admission)? else {
+            continue;
+        };
+        if let Some(alias) = via_alias {
+            let matches_alias = read_table(&font, NAME, Some(control), Stage::Admission)?
+                .as_deref()
+                .map(table_bytes)
+                .and_then(Records::parse)
+                .is_some_and(|records| records.has_family_name(alias));
+            if !matches_alias {
+                continue;
+            }
+        }
+        if NativeFace::from_font(
+            font,
+            Some(&descriptor),
+            MatchingAxes::default(),
+            Some(control),
+            Stage::Admission,
+        )?
+        .is_some()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn family_is_present(
+    family: &str,
+    aliases: Option<&LocalizedAliasIndex>,
+    control: &dyn Checkpoint,
+) -> Result<bool, Error> {
+    control.check(Stage::Admission)?;
+    if family.is_empty() {
+        return Ok(false);
+    }
+    if let Some(descriptors) = family_descriptors(family)
+        && has_instantiable_family_face(&descriptors, None, control)?
+    {
+        return Ok(true);
+    }
+    if let Some(built) = aliases.and_then(|cache| cache.aliases.get())
+        && let Some(canonicals) = built.aliases.get(&UniCase::new(family.to_owned()))
+    {
+        for canonical in canonicals {
+            control.check(Stage::Admission)?;
+            if let Some(descriptors) = family_descriptors(canonical)
+                && has_instantiable_family_face(&descriptors, Some(family), control)?
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn post_script_is_present(
+    post_script_name: &str,
+    control: &dyn Checkpoint,
+) -> Result<bool, Error> {
+    control.check(Stage::Admission)?;
+    if post_script_name.is_empty() {
+        return Ok(false);
+    }
+    Ok(match_post_script_name(post_script_name, Some(control), Stage::Admission)?.is_some())
+}
 
 type CssStyle = (Weight, Stretch, Style);
 type NativeStyle = (Option<Weight>, Stretch, Style);
@@ -55,17 +184,22 @@ struct FaceAttributes {
 }
 
 /// Offers the local family in CSS order, stopping when the caller accepts a face.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn match_family<T>(
     family: &str,
     style: CssStyle,
     preferred_axes: &[[u8; 4]],
     aliases: Option<&LocalizedAliasIndex>,
+    max_metadata_bytes: usize,
+    alias_metadata_bytes: &mut usize,
     control: Option<&dyn Checkpoint>,
     stage: Stage,
     mut accept: impl FnMut(NativeFace) -> Result<Option<T>, Error>,
 ) -> Result<Option<T>, Error> {
     checkpoint(control, stage)?;
-    let (descriptors, via_alias) = resolve_family_descriptors(family, aliases, control, stage)?;
+    let (descriptors, via_alias, index_meta) =
+        resolve_family_descriptors(family, aliases, max_metadata_bytes, control, stage)?;
+    *alias_metadata_bytes = (*alias_metadata_bytes).max(index_meta);
     checkpoint(control, stage)?;
     if descriptors.is_empty() {
         return Ok(None);
@@ -173,7 +307,15 @@ pub(super) fn inventory_stamp(control: &dyn Checkpoint) -> Result<u64, Error> {
     let stage = Stage::Admission;
     control.check(stage)?;
     let descriptors = available_descriptors();
-    control.check(stage)?;
+    inventory_stamp_for_descriptors(descriptors.as_deref(), Some(control), stage)
+}
+
+fn inventory_stamp_for_descriptors(
+    descriptors: Option<&CFArray<CTFontDescriptor>>,
+    control: Option<&dyn Checkpoint>,
+    stage: Stage,
+) -> Result<u64, Error> {
+    checkpoint(control, stage)?;
     let mut hash: u64 = 0xcbf29ce484222325;
     let mix = |hash: &mut u64, bytes: &[u8]| {
         for &byte in bytes {
@@ -187,16 +329,23 @@ pub(super) fn inventory_stamp(control: &dyn Checkpoint) -> Result<u64, Error> {
         return Ok(hash);
     };
     mix(&mut hash, &(descriptors.len() as u64).to_le_bytes());
-    let mut entries: Vec<(String, String)> = Vec::with_capacity(descriptors.len());
+    let mut entries: Vec<(String, String, String, Option<crate::source::FileStamp>)> =
+        Vec::with_capacity(descriptors.len());
+    let mut file_stamps: HashMap<String, Option<crate::source::FileStamp>> = HashMap::new();
     for (index, descriptor) in descriptors.iter().enumerate() {
-        if index.is_multiple_of(128) {
-            control.check(stage)?;
+        if index.is_multiple_of(64) {
+            checkpoint(control, stage)?;
         }
         if !descriptor_is_available(&descriptor) {
             continue;
         }
         // SAFETY: The descriptor and Core Text attribute keys are immutable live CF objects.
         let name = unsafe { descriptor.attribute(kCTFontNameAttribute) }
+            .and_then(|value| value.downcast::<CFString>().ok())
+            .map(|value| value.to_string())
+            .unwrap_or_default();
+        // SAFETY: The descriptor and Core Text attribute key are live.
+        let family = unsafe { descriptor.attribute(kCTFontFamilyNameAttribute) }
             .and_then(|value| value.downcast::<CFString>().ok())
             .map(|value| value.to_string())
             .unwrap_or_default();
@@ -208,14 +357,45 @@ pub(super) fn inventory_stamp(control: &dyn Checkpoint) -> Result<u64, Error> {
             })
             .map(|value| value.to_string())
             .unwrap_or_default();
-        entries.push((name, url));
+        let stamp = if url.is_empty() {
+            None
+        } else if let Some(&cached) = file_stamps.get(&url) {
+            cached
+        } else {
+            let computed = crate::source::FileStamp::of(Path::new(&url));
+            file_stamps.insert(url.clone(), computed);
+            computed
+        };
+        entries.push((name, family, url, stamp));
     }
-    entries.sort_unstable();
-    for (name, url) in entries {
+    entries.sort_unstable_by(|left, right| {
+        left.0
+            .cmp(&right.0)
+            .then_with(|| left.1.cmp(&right.1))
+            .then_with(|| left.2.cmp(&right.2))
+    });
+    for (name, family, url, stamp) in entries {
         mix(&mut hash, name.as_bytes());
+        mix(&mut hash, family.as_bytes());
         mix(&mut hash, url.as_bytes());
+        if let Some(stamp) = stamp {
+            mix(&mut hash, &[1u8]);
+            mix(&mut hash, &stamp.len.to_le_bytes());
+            mix(&mut hash, &stamp.dev.to_le_bytes());
+            mix(&mut hash, &stamp.ino.to_le_bytes());
+            mix(&mut hash, &stamp.ctime.to_le_bytes());
+            mix(&mut hash, &stamp.ctime_nsec.to_le_bytes());
+            if let Some(modified) = stamp.modified
+                && let Ok(dur) = modified.duration_since(std::time::UNIX_EPOCH)
+            {
+                mix(&mut hash, &dur.as_secs().to_le_bytes());
+                mix(&mut hash, &dur.subsec_nanos().to_le_bytes());
+            }
+        } else {
+            mix(&mut hash, &[0u8]);
+        }
     }
-    control.check(stage)?;
+    checkpoint(control, stage)?;
     Ok(hash)
 }
 
@@ -255,8 +435,13 @@ pub(super) fn family_face_infos(
 ) -> Result<Vec<PlatformFaceInfo>, Error> {
     let stage = Stage::Query;
     control.check(stage)?;
-    let (descriptors, via_alias) =
-        resolve_family_descriptors(family, aliases, Some(control), stage)?;
+    let (descriptors, via_alias, _) = resolve_family_descriptors(
+        family,
+        aliases,
+        limits.max_metadata_bytes,
+        Some(control),
+        stage,
+    )?;
     if descriptors.is_empty() {
         return Ok(Vec::new());
     }
@@ -339,13 +524,12 @@ pub(super) fn family_face_infos(
             .map(|value| Weight(value.round().clamp(1.0, 1000.0) as u16))
             .or(native.0.filter(|_| !variation_axes.is_empty()))
             .unwrap_or(table_weight);
-        let (mut families, next_used) = records.localized_families_bounded(
+        let (mut families, _) = records.localized_families_bounded(
             metadata_used,
             limits.max_metadata_bytes,
             Some(control),
             stage,
         )?;
-        metadata_used = next_used;
         if families.is_empty() {
             families.push(LocalizedFamilyName {
                 name: resolved_family.clone(),
@@ -363,7 +547,7 @@ pub(super) fn family_face_infos(
             control,
             &mut ttc_cache,
         )?;
-        infos.push(PlatformFaceInfo {
+        let info = PlatformFaceInfo {
             family: resolved_family,
             families,
             post_script_name: Some(post_script_name),
@@ -373,7 +557,14 @@ pub(super) fn family_face_infos(
             stretch,
             style,
             variation_axes,
-        });
+        };
+        metadata_used = metadata_used.saturating_add(info.owned_metadata_bytes());
+        check_limit(
+            ResourceKind::MetadataBytes,
+            metadata_used,
+            limits.max_metadata_bytes,
+        )?;
+        infos.push(info);
     }
     Ok(infos)
 }
@@ -564,21 +755,58 @@ fn probe_file_index(
 fn resolve_family_descriptors(
     family: &str,
     aliases: Option<&LocalizedAliasIndex>,
+    max_metadata_bytes: usize,
     control: Option<&dyn Checkpoint>,
     stage: Stage,
-) -> Result<(Vec<CFRetained<CTFontDescriptor>>, bool), Error> {
+) -> Result<(Vec<CFRetained<CTFontDescriptor>>, bool, usize), Error> {
+    checkpoint(control, stage)?;
     if family.is_empty() {
-        return Ok((Vec::new(), false));
+        return Ok((Vec::new(), false, 0));
     }
+    // Always try the direct native Core Text family lookup FIRST so a temporarily unregistered
+    // and re-registered font is discovered immediately and never shadowed by a stale miss entry.
     if let Some(descriptors) = family_descriptors(family)
         && !descriptors.is_empty()
     {
-        return Ok((descriptors.iter().collect(), false));
+        return Ok((descriptors.iter().collect(), false, 0));
     }
     let Some(aliases) = aliases else {
-        return Ok((Vec::new(), false));
+        return Ok((Vec::new(), false, 0));
     };
-    let canonicals = lookup_localized_aliases(aliases, family, control, stage)?;
+    let key = UniCase::new(family.to_owned());
+    let miss_gen = {
+        let guard = aliases
+            .missing_families
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.cache.contains(&key) {
+            drop(guard);
+            let meta = if let Some(built) = aliases.aliases.get() {
+                check_limit(
+                    ResourceKind::MetadataBytes,
+                    built.metadata_bytes,
+                    max_metadata_bytes,
+                )?;
+                built.metadata_bytes
+            } else {
+                0
+            };
+            return Ok((Vec::new(), false, meta));
+        }
+        guard.generation
+    };
+    let (canonicals, meta_bytes) =
+        lookup_localized_aliases(aliases, &key, max_metadata_bytes, control, stage)?;
+    if canonicals.is_empty() {
+        let mut guard = aliases
+            .missing_families
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.generation == miss_gen {
+            guard.cache.insert(key);
+        }
+        return Ok((Vec::new(), true, meta_bytes));
+    }
     let mut resolved = Vec::new();
     for canonical in canonicals {
         checkpoint(control, stage)?;
@@ -586,38 +814,42 @@ fn resolve_family_descriptors(
             resolved.extend(descriptors.iter());
         }
     }
-    Ok((resolved, true))
+    Ok((resolved, true, meta_bytes))
 }
 
 fn lookup_localized_aliases(
     cache: &LocalizedAliasIndex,
-    family: &str,
+    key: &UniCase<String>,
+    max_metadata_bytes: usize,
     control: Option<&dyn Checkpoint>,
     stage: Stage,
-) -> Result<Vec<String>, Error> {
-    let key = UniCase::new(family.to_owned());
-    if let Ok(guard) = cache.lock()
-        && let Some(map) = guard.as_ref()
-    {
-        return Ok(map.get(&key).cloned().unwrap_or_default());
-    }
-    let built = build_localized_alias_map(control, stage)?;
-    let matched = built.get(&key).cloned().unwrap_or_default();
-    if let Ok(mut guard) = cache.lock() {
-        guard.get_or_insert(built);
-    }
-    Ok(matched)
+) -> Result<(Vec<String>, usize), Error> {
+    let built = cache.aliases.get_or_try_init(control, stage, || {
+        build_localized_alias_map(max_metadata_bytes, control, stage)
+    })?;
+    check_limit(
+        ResourceKind::MetadataBytes,
+        built.metadata_bytes,
+        max_metadata_bytes,
+    )?;
+    Ok((
+        built.aliases.get(key).cloned().unwrap_or_default(),
+        built.metadata_bytes,
+    ))
 }
 
 fn build_localized_alias_map(
+    limit: usize,
     control: Option<&dyn Checkpoint>,
     stage: Stage,
-) -> Result<HashMap<UniCase<String>, Vec<String>>, Error> {
+) -> Result<BoundedCoreTextAliases, Error> {
     let mut map: HashMap<UniCase<String>, Vec<String>> = HashMap::new();
     let Some(descriptors) = available_descriptors() else {
-        return Ok(map);
+        return Err(Error::Platform(
+            "Core Text returned no available font descriptors".into(),
+        ));
     };
-    let limit = FontLimits::default().max_metadata_bytes;
+    let built_stamp = inventory_stamp_for_descriptors(Some(&*descriptors), control, stage)?;
     let mut metadata_used = 0usize;
     let mut seen_members: HashSet<(String, String)> = HashSet::new();
     for (index, descriptor) in descriptors.iter().enumerate() {
@@ -674,17 +906,22 @@ fn build_localized_alias_map(
             let added = if is_new_key {
                 size_of::<UniCase<String>>()
                     .saturating_add(size_of::<Vec<String>>())
+                    .saturating_add(size_of::<String>())
                     .saturating_add(key.as_ref().len())
                     .saturating_add(canonical.len())
             } else {
                 size_of::<String>().saturating_add(canonical.len())
             };
             metadata_used = metadata_used.saturating_add(added);
-            crate::budget::check_limit(ResourceKind::MetadataBytes, metadata_used, limit)?;
+            check_limit(ResourceKind::MetadataBytes, metadata_used, limit)?;
             map.entry(key).or_default().push(canonical.clone());
         }
     }
-    Ok(map)
+    Ok(BoundedCoreTextAliases {
+        aliases: map,
+        metadata_bytes: metadata_used,
+        built_stamp,
+    })
 }
 
 fn rank_family<T, R>(

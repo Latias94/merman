@@ -46,8 +46,8 @@ impl SystemScanner {
 
 #[cfg(not(target_family = "wasm"))]
 use crate::{
-    budget::{FontByteBudget, ResourceKind, check_limit, checked_cmap_bytes},
-    catalog::{Descriptor, Loader, cmap_table, face_count},
+    budget::{FontByteBudget, FontLimits, ResourceKind, check_limit, checked_cmap_bytes},
+    catalog::{CatalogStats, Descriptor, DescriptorDigest, Loader, cmap_table, face_count},
     control::{Checkpoint, Stage},
     error::{Error, io_error, source_changed},
     face::{ContentDigest, FaceKey, FaceMetadata, FaceProvenance, digest},
@@ -57,7 +57,8 @@ use crate::{
 use sha2::{Digest, Sha256};
 #[cfg(not(target_family = "wasm"))]
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
+    ffi::OsString,
     fs,
     io::{Read, Seek, SeekFrom},
     path::Path,
@@ -104,16 +105,106 @@ impl ScannedDigest {
 }
 
 #[cfg(not(target_family = "wasm"))]
+pub(crate) type ScanEntryKey = (usize, Vec<OsString>);
+
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone)]
+pub(crate) struct ScanRootRecord {
+    pub(crate) raw: PathBuf,
+    pub(crate) canonical: Option<PathBuf>,
+    pub(crate) skip_unreadable: bool,
+    /// Relative subdirectories mapped to the count of non-font/skipped entries directly inside each.
+    pub(crate) known_dirs: BTreeMap<Vec<OsString>, usize>,
+    /// Relative paths of all non-directory, non-indexed-font entries (non-font files and symlinks)
+    /// already accounted for in `entry_count` and their parent directory's `other_entries`.
+    pub(crate) other_entry_names: std::collections::BTreeSet<Vec<OsString>>,
+    pub(crate) entry_count: usize,
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone, Copy)]
+pub(crate) struct ProbedFileSummary {
+    pub(crate) oversized: bool,
+    pub(crate) digest: Option<ContentDigest>,
+    pub(crate) digest_is_full: bool,
+    pub(crate) file_len: Option<u64>,
+    pub(crate) stamp: Option<FileStamp>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl ProbedFileSummary {
+    pub(crate) fn from_entry(entry: &ScannedFileEntry) -> Self {
+        Self {
+            oversized: entry.oversized,
+            digest: entry.digest,
+            digest_is_full: entry.digest_is_full,
+            file_len: entry.file_len,
+            stamp: entry.stamp,
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[derive(Default)]
+pub(crate) struct ScanHashes {
+    pub(crate) full: HashSet<ContentDigest>,
+    pub(crate) full_lens: HashSet<u64>,
+    pub(crate) probe: HashSet<ContentDigest>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl ScanHashes {
+    pub(crate) fn insert_full(&mut self, digest: ContentDigest, file_len: Option<u64>) -> bool {
+        if let Some(len) = file_len {
+            self.full_lens.insert(len);
+        }
+        self.full.insert(digest)
+    }
+
+    pub(crate) fn contains(&self, digest: &ContentDigest, is_full: bool) -> bool {
+        if is_full {
+            self.full.contains(digest)
+        } else {
+            self.probe.contains(digest)
+        }
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+#[derive(Clone)]
+pub(crate) struct ScannedFileEntry {
+    pub(crate) canonical_path: PathBuf,
+    pub(crate) oversized: bool,
+    pub(crate) digest: Option<ContentDigest>,
+    pub(crate) digest_is_full: bool,
+    pub(crate) file_len: Option<u64>,
+    pub(crate) stamp: Option<FileStamp>,
+    pub(crate) published_faces: Vec<ScannedFace>,
+    pub(crate) shadowed_descriptors: Vec<DescriptorDigest>,
+    pub(crate) skipped_as_duplicate_digest: bool,
+}
+
+#[cfg(not(target_family = "wasm"))]
 #[derive(Clone)]
 pub(crate) struct ScannedFace {
     pub(crate) provenance: FaceProvenance,
     pub(crate) face_index: u32,
     pub(crate) digest: ScannedDigest,
     pub(crate) metadata: Arc<FaceMetadata>,
+    pub(crate) extra_post_script_names: Arc<[String]>,
     pub(crate) cmap: Arc<[u8]>,
     pub(crate) glyph_count: u16,
     #[cfg(feature = "cluster-fallback")]
     pub(crate) os2: Option<[u8; 78]>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn extra_post_script_bytes(names: &[String]) -> usize {
+    names
+        .iter()
+        .fold(std::mem::size_of_val(names), |acc, name| {
+            acc.saturating_add(name.len())
+        })
 }
 
 #[cfg(not(target_family = "wasm"))]
@@ -125,6 +216,10 @@ impl ScannedFace {
         })
     }
 
+    pub(crate) fn extra_post_script_bytes(&self) -> usize {
+        extra_post_script_bytes(&self.extra_post_script_names)
+    }
+
     pub(crate) fn covers_scalar(&self, character: char) -> bool {
         ttf_parser::cmap::Table::parse(&self.cmap).is_some_and(|table| {
             crate::coverage::cmap_covers_character(table, self.glyph_count, character)
@@ -133,12 +228,20 @@ impl ScannedFace {
 }
 
 #[cfg(not(target_family = "wasm"))]
+pub(crate) struct ScanIndexResult {
+    pub(crate) faces: Vec<ScannedFace>,
+    pub(crate) fingerprint: ContentDigest,
+    pub(crate) scan_roots: Vec<ScanRootRecord>,
+    pub(crate) scanned_entries: BTreeMap<ScanEntryKey, ScannedFileEntry>,
+}
+
+#[cfg(not(target_family = "wasm"))]
 impl SystemScanner {
     pub(crate) fn index(
         &self,
         loader: &mut Loader<'_>,
         control: &dyn Checkpoint,
-    ) -> Result<(Vec<ScannedFace>, ContentDigest), Error> {
+    ) -> Result<ScanIndexResult, Error> {
         let mut walk = DirectoryWalk {
             control,
             stage: Stage::Discovery,
@@ -146,19 +249,32 @@ impl SystemScanner {
             max_depth: loader.limits.max_directory_depth,
             entries: 0,
         };
-        let mut hashes: HashSet<ContentDigest> = loader.blobs.keys().copied().collect();
+        let mut hashes = ScanHashes::default();
+        for (&digest, blob) in loader.blobs.iter() {
+            hashes.insert_full(digest, Some(blob.as_bytes().len() as u64));
+        }
         if self.lazy_hashing {
             for blob in loader.blobs.values() {
                 if let Some(probe) =
                     compute_probe_digest_from_bytes(blob.as_bytes(), control, Stage::Discovery)?
                 {
-                    hashes.insert(probe);
+                    hashes.probe.insert(probe);
                 }
             }
         }
+        let mut scanned_entries: BTreeMap<ScanEntryKey, ScannedFileEntry> = BTreeMap::new();
+        let skip_unreadable = self.roots.is_none();
+        let raw_roots = self.roots();
+        let mut scan_roots = Vec::new();
+        let explicit_files = &loader.files;
+        let explicit_stamps = &loader.file_stamps;
+        let mut probed_paths: HashMap<PathBuf, ProbedFileSummary> = HashMap::new();
         let mut scan = Scan {
+            limits: loader.limits,
+            stats: &mut loader.stats,
+            descriptors: &mut loader.descriptors,
+            primary_names: loader.primary_names,
             hashes: &mut hashes,
-            loader,
             control,
             lazy_hashing: self.lazy_hashing,
             faces: Vec::new(),
@@ -166,79 +282,291 @@ impl SystemScanner {
             fingerprint: Sha256::new(),
             buffer: Vec::new(),
         };
-        let skip_unreadable = self.roots.is_none();
-        for root in self.roots() {
-            walk.visit_root(&root, true, skip_unreadable, |path| scan.file(path))?;
+        for (root_idx, raw_root) in raw_roots.into_iter().enumerate() {
+            control.check(Stage::Discovery)?;
+            let canon_root = match fs::canonicalize(&raw_root) {
+                Ok(canon) => Some(canon),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error)
+                    if skip_unreadable && error.kind() == std::io::ErrorKind::PermissionDenied =>
+                {
+                    None
+                }
+                Err(error) => return Err(io_error(&raw_root, error)),
+            };
+            let header_meta = crate::catalog::scan_root_metadata_bytes(
+                &raw_root,
+                canon_root.as_deref(),
+                &BTreeMap::new(),
+                &std::collections::BTreeSet::new(),
+            );
+            scan.stats.metadata_bytes = scan.stats.metadata_bytes.saturating_add(header_meta);
+            check_limit(
+                ResourceKind::MetadataBytes,
+                scan.stats.metadata_bytes,
+                scan.limits.max_metadata_bytes,
+            )?;
+            let before_entries = walk.entries;
+            let mut known_dirs: BTreeMap<Vec<OsString>, usize> = BTreeMap::new();
+            let mut other_entry_names: std::collections::BTreeSet<Vec<OsString>> =
+                std::collections::BTreeSet::new();
+            let mut dirs_meta_bytes = 0usize;
+            let max_metadata_bytes = scan.limits.max_metadata_bytes;
+            if let Some(root) = canon_root.as_deref() {
+                walk.visit_canonical_root_with_dirs(
+                    root,
+                    skip_unreadable,
+                    |dir_path, other_entries, other_paths| {
+                        let rel = dir_path.strip_prefix(root).map_err(|_| {
+                            source_changed(dir_path, "directory root changed during traversal")
+                        })?;
+                        let rel_components: Vec<OsString> =
+                            rel.components().map(|c| c.as_os_str().to_owned()).collect();
+                        if !rel_components.is_empty()
+                            && known_dirs
+                                .insert(rel_components.clone(), other_entries)
+                                .is_none()
+                        {
+                            let added =
+                                crate::catalog::dir_components_metadata_bytes(&rel_components);
+                            dirs_meta_bytes = dirs_meta_bytes.saturating_add(added);
+                            check_limit(
+                                ResourceKind::MetadataBytes,
+                                dirs_meta_bytes,
+                                max_metadata_bytes,
+                            )?;
+                        }
+                        for other_path in other_paths {
+                            let other_rel = other_path.strip_prefix(root).map_err(|_| {
+                                source_changed(
+                                    other_path,
+                                    "directory root changed during traversal",
+                                )
+                            })?;
+                            let other_components: Vec<OsString> = other_rel
+                                .components()
+                                .map(|c| c.as_os_str().to_owned())
+                                .collect();
+                            if !other_components.is_empty()
+                                && other_entry_names.insert(other_components.clone())
+                            {
+                                let added = crate::catalog::dir_components_metadata_bytes(
+                                    &other_components,
+                                );
+                                dirs_meta_bytes = dirs_meta_bytes.saturating_add(added);
+                                check_limit(
+                                    ResourceKind::MetadataBytes,
+                                    dirs_meta_bytes,
+                                    max_metadata_bytes,
+                                )?;
+                            }
+                        }
+                        Ok(())
+                    },
+                    |path| {
+                        let rel = path.strip_prefix(root).map_err(|_| {
+                            source_changed(path, "directory root changed during traversal")
+                        })?;
+                        let rel_components: Vec<OsString> =
+                            rel.components().map(|c| c.as_os_str().to_owned()).collect();
+                        let entry = if let Some(&summary) = probed_paths.get(path) {
+                            scan.entry_from_probed_summary(path, summary)?
+                        } else {
+                            let probed = if let Some(explicit_data) = explicit_files.get(path) {
+                                let stamp = explicit_stamps.get(path).copied().flatten();
+                                scan.file_from_explicit_bytes(path, explicit_data, stamp)?
+                            } else {
+                                scan.file_entry(path)?
+                            };
+                            probed_paths
+                                .insert(path.to_path_buf(), ProbedFileSummary::from_entry(&probed));
+                            probed
+                        };
+                        scanned_entries.insert((root_idx, rel_components), entry);
+                        Ok(())
+                    },
+                )?;
+            }
+            scan.stats.metadata_bytes = scan.stats.metadata_bytes.saturating_add(dirs_meta_bytes);
+            check_limit(
+                ResourceKind::MetadataBytes,
+                scan.stats.metadata_bytes,
+                max_metadata_bytes,
+            )?;
+            let entry_count = walk.entries.saturating_sub(before_entries);
+            scan_roots.push(ScanRootRecord {
+                raw: raw_root,
+                canonical: canon_root,
+                skip_unreadable,
+                known_dirs,
+                other_entry_names,
+                entry_count,
+            });
         }
-        scan.loader.stats.system_directory_entries = walk.entries;
-        scan.loader.stats.scanned_faces = scan.faces.len();
+        scan.stats.system_directory_entries = walk.entries;
+        scan.stats.scanned_faces = scan.faces.len();
+        check_limit(
+            ResourceKind::SystemFaces,
+            scan.stats
+                .initial_faces
+                .saturating_add(scan.stats.scanned_faces),
+            scan.limits.max_system_faces,
+        )?;
         control.check(Stage::Discovery)?;
-        Ok((scan.faces, scan.fingerprint.finalize().into()))
+        Ok(ScanIndexResult {
+            faces: scan.faces,
+            fingerprint: scan.fingerprint.finalize().into(),
+            scan_roots,
+            scanned_entries,
+        })
     }
 }
 
 #[cfg(not(target_family = "wasm"))]
-pub(crate) fn scan_single_file(
-    path: &Path,
-    loader: &mut Loader<'_>,
-    existing_scanned: &[ScannedFace],
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn scan_single_bytes_entry(
+    canonical_path: &Path,
+    data: &crate::face::FontData,
+    stamp: Option<FileStamp>,
+    limits: &FontLimits,
+    stats: &mut CatalogStats,
+    descriptors: &mut HashSet<DescriptorDigest>,
+    hashes: &mut ScanHashes,
+    primary_names: bool,
     lazy_hashing: bool,
+    existing_scanned_faces: usize,
     control: &dyn Checkpoint,
-) -> Result<Vec<ScannedFace>, Error> {
-    let meta =
-        std::fs::symlink_metadata(path).map_err(|error| crate::error::io_error(path, error))?;
-    if !meta.is_file() {
-        return Err(crate::error::source_error(
-            path,
-            "expected a regular font file",
-        ));
-    }
-    let canonical =
-        std::fs::canonicalize(path).map_err(|error| crate::error::io_error(path, error))?;
-    let mut hashes: HashSet<ContentDigest> = loader.blobs.keys().copied().collect();
-    if lazy_hashing {
-        for blob in loader.blobs.values() {
-            if let Some(probe) =
-                compute_probe_digest_from_bytes(blob.as_bytes(), control, Stage::Discovery)?
-            {
-                hashes.insert(probe);
-            }
-        }
-    }
-    hashes.extend(
-        existing_scanned
-            .iter()
-            .map(|face| face.digest.fingerprint_digest()),
-    );
+) -> Result<ScannedFileEntry, Error> {
     let mut scan = Scan {
-        hashes: &mut hashes,
-        loader,
+        limits,
+        stats,
+        descriptors,
+        primary_names,
+        hashes,
         control,
         lazy_hashing,
         faces: Vec::new(),
-        existing_scanned_faces: existing_scanned.len(),
+        existing_scanned_faces,
         fingerprint: Sha256::new(),
         buffer: Vec::new(),
     };
-    scan.file(&canonical)?;
-    Ok(scan.faces)
+    scan.file_from_explicit_bytes(canonical_path, data, stamp)
 }
 
 #[cfg(not(target_family = "wasm"))]
-struct Scan<'a, 'loader> {
-    loader: &'a mut Loader<'loader>,
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn scan_single_file_entry(
+    canonical_path: &Path,
+    limits: &FontLimits,
+    stats: &mut CatalogStats,
+    descriptors: &mut HashSet<DescriptorDigest>,
+    hashes: &mut ScanHashes,
+    primary_names: bool,
+    lazy_hashing: bool,
+    existing_scanned_faces: usize,
+    control: &dyn Checkpoint,
+) -> Result<ScannedFileEntry, Error> {
+    let mut scan = Scan {
+        limits,
+        stats,
+        descriptors,
+        primary_names,
+        hashes,
+        control,
+        lazy_hashing,
+        faces: Vec::new(),
+        existing_scanned_faces,
+        fingerprint: Sha256::new(),
+        buffer: Vec::new(),
+    };
+    scan.file_entry(canonical_path)
+}
+
+#[cfg(not(target_family = "wasm"))]
+struct Scan<'a> {
+    limits: &'a FontLimits,
+    stats: &'a mut CatalogStats,
+    descriptors: &'a mut HashSet<DescriptorDigest>,
+    primary_names: bool,
     control: &'a dyn Checkpoint,
     lazy_hashing: bool,
     faces: Vec<ScannedFace>,
     existing_scanned_faces: usize,
-    hashes: &'a mut HashSet<ContentDigest>,
+    hashes: &'a mut ScanHashes,
     fingerprint: Sha256,
     buffer: Vec<u8>,
 }
 
 #[cfg(not(target_family = "wasm"))]
-impl Scan<'_, '_> {
-    fn file(&mut self, path: &Path) -> Result<(), Error> {
+pub(crate) fn apply_probed_file_summary(
+    entry: &mut ScannedFileEntry,
+    summary: ProbedFileSummary,
+    lazy_hashing: bool,
+    limits: &FontLimits,
+    stats: &mut CatalogStats,
+    control: &dyn Checkpoint,
+    stage: Stage,
+) -> Result<(), Error> {
+    control.check(stage)?;
+    stats.system_files = stats.system_files.saturating_add(1);
+    check_limit(
+        ResourceKind::SystemFiles,
+        stats.system_files,
+        limits.max_system_files,
+    )?;
+    if summary.oversized {
+        stats.skipped_oversized_files = stats.skipped_oversized_files.saturating_add(1);
+        entry.oversized = true;
+        entry.digest = None;
+        entry.digest_is_full = false;
+        entry.file_len = summary.file_len;
+        entry.stamp = summary.stamp;
+        entry.published_faces.clear();
+        entry.shadowed_descriptors.clear();
+        entry.skipped_as_duplicate_digest = false;
+        return Ok(());
+    }
+    if !lazy_hashing && let Some(len) = summary.file_len {
+        let byte_len = usize::try_from(len).unwrap_or(usize::MAX);
+        let next_scan_bytes = stats.system_scan_bytes.saturating_add(byte_len);
+        check_limit(
+            ResourceKind::SystemScanBytes,
+            next_scan_bytes,
+            limits.max_system_scan_bytes,
+        )?;
+        stats.system_scan_bytes = next_scan_bytes;
+    }
+    entry.oversized = false;
+    entry.digest = summary.digest;
+    entry.digest_is_full = summary.digest_is_full;
+    entry.file_len = summary.file_len;
+    entry.stamp = summary.stamp;
+    entry.published_faces.clear();
+    entry.shadowed_descriptors.clear();
+    entry.skipped_as_duplicate_digest = summary.digest.is_some();
+    Ok(())
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Scan<'_> {
+    fn metadata(
+        &self,
+        raw: &ttf_parser::RawFace<'_>,
+        face: Option<&ttf_parser::Face<'_>>,
+        stage: Stage,
+    ) -> Result<Option<FaceMetadata>, Error> {
+        let used = self.stats.metadata_bytes;
+        let limit = self.limits.max_metadata_bytes;
+        if self.primary_names {
+            FaceMetadata::parse_primary(raw, face, used, limit, self.control, stage)
+        } else if let Some(face) = face {
+            FaceMetadata::parse(face, used, limit, self.control, stage)
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn file_entry(&mut self, path: &Path) -> Result<ScannedFileEntry, Error> {
         if self.lazy_hashing {
             self.file_lazy(path)
         } else {
@@ -246,19 +574,88 @@ impl Scan<'_, '_> {
         }
     }
 
-    fn file_eager(&mut self, path: &Path) -> Result<(), Error> {
+    fn entry_from_probed_summary(
+        &mut self,
+        path: &Path,
+        summary: ProbedFileSummary,
+    ) -> Result<ScannedFileEntry, Error> {
+        let mut entry = ScannedFileEntry {
+            canonical_path: path.to_owned(),
+            oversized: false,
+            digest: None,
+            digest_is_full: false,
+            file_len: None,
+            stamp: None,
+            published_faces: Vec::new(),
+            shadowed_descriptors: Vec::new(),
+            skipped_as_duplicate_digest: false,
+        };
+        apply_probed_file_summary(
+            &mut entry,
+            summary,
+            self.lazy_hashing,
+            self.limits,
+            self.stats,
+            self.control,
+            Stage::Discovery,
+        )?;
+        Ok(entry)
+    }
+
+    fn file_eager(&mut self, path: &Path) -> Result<ScannedFileEntry, Error> {
         self.control.check(Stage::Discovery)?;
-        let stats = &mut self.loader.stats;
-        let limits = self.loader.limits;
-        stats.system_files = stats.system_files.saturating_add(1);
+        verify_font_file(path, self.control, Stage::Discovery)?;
+        self.stats.system_files = self.stats.system_files.saturating_add(1);
         check_limit(
             ResourceKind::SystemFiles,
-            stats.system_files,
-            limits.max_system_files,
+            self.stats.system_files,
+            self.limits.max_system_files,
         )?;
-        verify_font_file(path, self.control, Stage::Discovery)?;
         let (file, len) = open_font_file(path)?;
         self.file_eager_opened(path, file, len)
+    }
+
+    fn file_from_explicit_bytes(
+        &mut self,
+        path: &Path,
+        data: &crate::face::FontData,
+        stamp: Option<FileStamp>,
+    ) -> Result<ScannedFileEntry, Error> {
+        self.control.check(Stage::Discovery)?;
+        self.stats.system_files = self.stats.system_files.saturating_add(1);
+        check_limit(
+            ResourceKind::SystemFiles,
+            self.stats.system_files,
+            self.limits.max_system_files,
+        )?;
+        let bytes = data.as_bytes();
+        let len = bytes.len() as u64;
+        if len > self.limits.max_single_source_bytes as u64 {
+            self.stats.skipped_oversized_files =
+                self.stats.skipped_oversized_files.saturating_add(1);
+            return Ok(ScannedFileEntry {
+                canonical_path: path.to_owned(),
+                oversized: true,
+                digest: None,
+                digest_is_full: false,
+                file_len: Some(len),
+                stamp,
+                published_faces: Vec::new(),
+                shadowed_descriptors: Vec::new(),
+                skipped_as_duplicate_digest: false,
+            });
+        }
+        if !self.lazy_hashing {
+            let next_scan_bytes = self.stats.system_scan_bytes.saturating_add(bytes.len());
+            check_limit(
+                ResourceKind::SystemScanBytes,
+                next_scan_bytes,
+                self.limits.max_system_scan_bytes,
+            )?;
+            self.stats.system_scan_bytes = next_scan_bytes;
+        }
+        let hash = data.content_digest();
+        self.index_bytes(path, bytes, hash, stamp)
     }
 
     fn file_eager_opened(
@@ -266,16 +663,27 @@ impl Scan<'_, '_> {
         path: &Path,
         mut file: fs::File,
         len: u64,
-    ) -> Result<(), Error> {
-        let stats = &mut self.loader.stats;
-        let limits = self.loader.limits;
+    ) -> Result<ScannedFileEntry, Error> {
+        let limits = self.limits;
+        let stamp = FileStamp::of_file(&file);
         if len > limits.max_single_source_bytes as u64 {
-            stats.skipped_oversized_files = stats.skipped_oversized_files.saturating_add(1);
-            return Ok(());
+            self.stats.skipped_oversized_files =
+                self.stats.skipped_oversized_files.saturating_add(1);
+            return Ok(ScannedFileEntry {
+                canonical_path: path.to_owned(),
+                oversized: true,
+                digest: None,
+                digest_is_full: false,
+                file_len: Some(len),
+                stamp,
+                published_faces: Vec::new(),
+                shadowed_descriptors: Vec::new(),
+                skipped_as_duplicate_digest: false,
+            });
         }
         let max_scan_remaining = limits
             .max_system_scan_bytes
-            .saturating_sub(stats.system_scan_bytes);
+            .saturating_sub(self.stats.system_scan_bytes);
         let single_limit = limits.max_single_source_bytes.min(max_scan_remaining);
         let single_capped = limits.max_single_source_bytes < max_scan_remaining;
         let read_budget = FontByteBudget::new(
@@ -283,7 +691,7 @@ impl Scan<'_, '_> {
             if single_capped {
                 0
             } else {
-                stats.system_scan_bytes
+                self.stats.system_scan_bytes
             },
             if single_capped {
                 single_limit
@@ -307,63 +715,142 @@ impl Scan<'_, '_> {
                     && limit.limit == single_limit =>
             {
                 // Charge any bytes already read before the growing file exceeded the single-file cap.
-                stats.system_scan_bytes = stats.system_scan_bytes.saturating_add(self.buffer.len());
-                stats.skipped_oversized_files = stats.skipped_oversized_files.saturating_add(1);
-                return Ok(());
+                self.stats.system_scan_bytes = self
+                    .stats
+                    .system_scan_bytes
+                    .saturating_add(self.buffer.len());
+                self.stats.skipped_oversized_files =
+                    self.stats.skipped_oversized_files.saturating_add(1);
+                return Ok(ScannedFileEntry {
+                    canonical_path: path.to_owned(),
+                    oversized: true,
+                    digest: None,
+                    digest_is_full: false,
+                    file_len: Some(len),
+                    stamp,
+                    published_faces: Vec::new(),
+                    shadowed_descriptors: Vec::new(),
+                    skipped_as_duplicate_digest: false,
+                });
             }
             Err(error) => return Err(error),
         }
-        stats.system_scan_bytes += self.buffer.len();
+        self.stats.system_scan_bytes += self.buffer.len();
         let hash = digest(&self.buffer, self.control, Stage::Discovery)?;
-        if !self.hashes.insert(hash) {
-            return Ok(());
+        let buffer = std::mem::take(&mut self.buffer);
+        let result = self.index_bytes(path, &buffer, hash, stamp);
+        self.buffer = buffer;
+        result
+    }
+
+    fn index_bytes(
+        &mut self,
+        path: &Path,
+        bytes: &[u8],
+        hash: ContentDigest,
+        stamp: Option<FileStamp>,
+    ) -> Result<ScannedFileEntry, Error> {
+        let limits = self.limits;
+        let actual_len = bytes.len() as u64;
+        if !self.hashes.insert_full(hash, Some(actual_len)) {
+            return Ok(ScannedFileEntry {
+                canonical_path: path.to_owned(),
+                oversized: false,
+                digest: Some(hash),
+                digest_is_full: true,
+                file_len: Some(actual_len),
+                stamp,
+                published_faces: Vec::new(),
+                shadowed_descriptors: Vec::new(),
+                skipped_as_duplicate_digest: true,
+            });
         }
-        let count = face_count(&self.buffer);
+        let count = face_count(bytes);
+        // Validate single-collection declared cardinality before iterating, and enforce the
+        // cumulative `max_system_faces` ceiling per deduplicated face published below.
         check_limit(
             ResourceKind::SystemFaces,
-            stats
-                .initial_faces
-                .saturating_add(self.existing_scanned_faces)
-                .saturating_add(self.faces.len())
-                .saturating_add(count as usize),
+            count as usize,
             limits.max_system_faces,
         )?;
+        let mut published_faces = Vec::new();
+        let mut shadowed_descriptors = Vec::new();
+        let mut local_published: HashSet<DescriptorDigest> = HashSet::new();
         for index in 0..count {
             self.control.check(Stage::Discovery)?;
-            let parsed = ttf_parser::Face::parse(&self.buffer, index).ok();
+            let parsed = ttf_parser::Face::parse(bytes, index).ok();
             let raw;
             let raw = if let Some(face) = &parsed {
                 face.raw_face()
-            } else if let Ok(tables) = ttf_parser::RawFace::parse(&self.buffer, index) {
+            } else if let Ok(tables) = ttf_parser::RawFace::parse(bytes, index) {
                 raw = tables;
                 &raw
             } else {
                 continue;
             };
-            let Some(metadata) = self
-                .loader
-                .metadata(raw, parsed.as_ref(), Stage::Discovery)?
-            else {
+            let Some(metadata) = self.metadata(raw, parsed.as_ref(), Stage::Discovery)? else {
                 continue;
             };
-            if !self.loader.descriptors.insert(Descriptor::of(&metadata)) {
+            let desc = Descriptor::of(&metadata).digest();
+            if !self.descriptors.insert(desc) {
+                if !local_published.contains(&desc) && !shadowed_descriptors.contains(&desc) {
+                    self.stats.metadata_bytes = self
+                        .stats
+                        .metadata_bytes
+                        .saturating_add(size_of::<DescriptorDigest>());
+                    check_limit(
+                        ResourceKind::MetadataBytes,
+                        self.stats.metadata_bytes,
+                        limits.max_metadata_bytes,
+                    )?;
+                    shadowed_descriptors.push(desc);
+                }
                 continue;
             }
+            local_published.insert(desc);
+            check_limit(
+                ResourceKind::SystemFaces,
+                self.stats
+                    .initial_faces
+                    .saturating_add(self.existing_scanned_faces)
+                    .saturating_add(self.faces.len())
+                    .saturating_add(1),
+                limits.max_system_faces,
+            )?;
             let cmap = parsed.as_ref().map(cmap_table).unwrap_or_default();
-            let stats = &mut self.loader.stats;
-            stats.system_cmap_bytes = checked_cmap_bytes(
+            self.stats.system_cmap_bytes = checked_cmap_bytes(
                 cmap,
                 self.control,
                 Stage::Discovery,
-                stats.system_cmap_bytes,
+                self.stats.system_cmap_bytes,
                 limits,
             )?;
-            stats.metadata_bytes += size_of::<FaceMetadata>() + metadata.heap_bytes();
-            self.faces.push(ScannedFace {
+            let mut meta_used = self
+                .stats
+                .metadata_bytes
+                .saturating_add(size_of::<FaceMetadata>())
+                .saturating_add(metadata.heap_bytes());
+            let extra_post_script_names = raw
+                .table(ttf_parser::Tag::from_bytes(b"name"))
+                .and_then(crate::names::Records::parse)
+                .map(|records| {
+                    records.extra_post_script_names(
+                        metadata.post_script_name.as_deref(),
+                        &mut meta_used,
+                        limits.max_metadata_bytes,
+                        self.control,
+                        Stage::Discovery,
+                    )
+                })
+                .transpose()?
+                .unwrap_or_default();
+            self.stats.metadata_bytes = meta_used;
+            let scanned_face = ScannedFace {
                 provenance: FaceProvenance::SystemScan(path.to_owned()),
                 face_index: index,
                 digest: ScannedDigest::Full(hash),
                 metadata: Arc::new(metadata),
+                extra_post_script_names: Arc::from(extra_post_script_names),
                 cmap: Arc::from(cmap),
                 glyph_count: parsed
                     .as_ref()
@@ -373,43 +860,73 @@ impl Scan<'_, '_> {
                     .table(ttf_parser::Tag::from_bytes(b"OS/2"))
                     .and_then(|table| table.first_chunk::<78>())
                     .copied(),
-            });
+            };
+            published_faces.push(scanned_face.clone());
+            self.faces.push(scanned_face);
             self.fingerprint.update(hash);
             self.fingerprint.update(index.to_be_bytes());
         }
-        Ok(())
+        Ok(ScannedFileEntry {
+            canonical_path: path.to_owned(),
+            oversized: false,
+            digest: Some(hash),
+            digest_is_full: true,
+            file_len: Some(actual_len),
+            stamp,
+            published_faces,
+            shadowed_descriptors,
+            skipped_as_duplicate_digest: false,
+        })
     }
 
-    fn file_lazy(&mut self, path: &Path) -> Result<(), Error> {
+    fn file_lazy(&mut self, path: &Path) -> Result<ScannedFileEntry, Error> {
         self.control.check(Stage::Discovery)?;
-        let limits = self.loader.limits;
-        self.loader.stats.system_files = self.loader.stats.system_files.saturating_add(1);
+        let limits = self.limits;
+        verify_font_file(path, self.control, Stage::Discovery)?;
+        self.stats.system_files = self.stats.system_files.saturating_add(1);
         check_limit(
             ResourceKind::SystemFiles,
-            self.loader.stats.system_files,
+            self.stats.system_files,
             limits.max_system_files,
         )?;
-        verify_font_file(path, self.control, Stage::Discovery)?;
         let (mut file, len) = open_font_file(path)?;
+        let stamp_before = FileStamp::of_file(&file);
         if len > limits.max_single_source_bytes as u64 {
-            self.loader.stats.skipped_oversized_files =
-                self.loader.stats.skipped_oversized_files.saturating_add(1);
-            return Ok(());
+            self.stats.skipped_oversized_files =
+                self.stats.skipped_oversized_files.saturating_add(1);
+            return Ok(ScannedFileEntry {
+                canonical_path: path.to_owned(),
+                oversized: true,
+                digest: None,
+                digest_is_full: false,
+                file_len: Some(len),
+                stamp: stamp_before,
+                published_faces: Vec::new(),
+                shadowed_descriptors: Vec::new(),
+                skipped_as_duplicate_digest: false,
+            });
         }
         if len < 12 {
-            return Ok(());
+            return Ok(ScannedFileEntry {
+                canonical_path: path.to_owned(),
+                oversized: false,
+                digest: None,
+                digest_is_full: false,
+                file_len: Some(len),
+                stamp: stamp_before,
+                published_faces: Vec::new(),
+                shadowed_descriptors: Vec::new(),
+                skipped_as_duplicate_digest: false,
+            });
         }
-        let stamp_before = FileStamp::of_file(&file);
-        let initial_scan_bytes = self.loader.stats.system_scan_bytes;
-        let primary_names = self.loader.primary_names;
-        let base_cmap_bytes = self.loader.stats.system_cmap_bytes;
-        let base_metadata_bytes = self.loader.stats.metadata_bytes;
+        let primary_names = self.primary_names;
+        let base_cmap_bytes = self.stats.system_cmap_bytes;
 
         let mut reader = LazyFileReader {
             path,
             file: &mut file,
             len,
-            scan_bytes: &mut self.loader.stats.system_scan_bytes,
+            scan_bytes: &mut self.stats.system_scan_bytes,
             max_scan_bytes: limits.max_system_scan_bytes,
             control: self.control,
         };
@@ -421,21 +938,59 @@ impl Scan<'_, '_> {
         let face_offsets: Vec<u64> = if &header[..4] == b"ttcf" {
             let count = be_u32(&header[8..12]);
             if count == 0 {
-                return Ok(());
+                return Ok(ScannedFileEntry {
+                    canonical_path: path.to_owned(),
+                    oversized: false,
+                    digest: None,
+                    digest_is_full: false,
+                    file_len: Some(len),
+                    stamp: stamp_before,
+                    published_faces: Vec::new(),
+                    shadowed_descriptors: Vec::new(),
+                    skipped_as_duplicate_digest: false,
+                });
             }
-            check_limit(
-                ResourceKind::SystemFaces,
-                self.loader
-                    .stats
-                    .initial_faces
-                    .saturating_add(self.existing_scanned_faces)
-                    .saturating_add(self.faces.len())
-                    .saturating_add(count as usize),
-                limits.max_system_faces,
-            )?;
+            // Before rejecting an over-limit TTC declared cardinality, check whether this file is
+            // already covered by an explicit or earlier-scanned full digest (matching eager scan
+            // deduplication) using bounded streaming SHA-256 without allocating the full file or
+            // TTC offset table. Skip streaming completely unless a full-hashed blob of matching
+            // byte length exists.
+            if (count as usize) > limits.max_system_faces {
+                if self.hashes.full_lens.contains(&len)
+                    && let Some(full_hash) = reader.stream_full_digest(stamp_before)?
+                    && self.hashes.full.contains(&full_hash)
+                {
+                    return Ok(ScannedFileEntry {
+                        canonical_path: path.to_owned(),
+                        oversized: false,
+                        digest: Some(full_hash),
+                        digest_is_full: true,
+                        file_len: Some(len),
+                        stamp: stamp_before,
+                        published_faces: Vec::new(),
+                        shadowed_descriptors: Vec::new(),
+                        skipped_as_duplicate_digest: true,
+                    });
+                }
+                check_limit(
+                    ResourceKind::SystemFaces,
+                    count as usize,
+                    limits.max_system_faces,
+                )?;
+            }
             let offsets_len = (count as usize).saturating_mul(4);
             if 12 + offsets_len as u64 > len {
-                return Ok(());
+                return Ok(ScannedFileEntry {
+                    canonical_path: path.to_owned(),
+                    oversized: false,
+                    digest: None,
+                    digest_is_full: false,
+                    file_len: Some(len),
+                    stamp: stamp_before,
+                    published_faces: Vec::new(),
+                    shadowed_descriptors: Vec::new(),
+                    skipped_as_duplicate_digest: false,
+                });
             }
             let offset_bytes = reader.read_vec(12, offsets_len)?;
             probe_hasher.update(b"ttcf");
@@ -448,37 +1003,66 @@ impl Scan<'_, '_> {
             }
             offsets
         } else if is_sfnt_tag(&header[..4]) {
-            check_limit(
-                ResourceKind::SystemFaces,
-                self.loader
-                    .stats
-                    .initial_faces
-                    .saturating_add(self.existing_scanned_faces)
-                    .saturating_add(self.faces.len())
-                    .saturating_add(1),
-                limits.max_system_faces,
-            )?;
+            check_limit(ResourceKind::SystemFaces, 1, limits.max_system_faces)?;
             probe_hasher.update(b"sfnt");
             probe_hasher.update(1u32.to_be_bytes());
             probe_hasher.update(0u32.to_be_bytes());
             vec![0]
         } else {
-            return Ok(());
+            return Ok(ScannedFileEntry {
+                canonical_path: path.to_owned(),
+                oversized: false,
+                digest: None,
+                digest_is_full: false,
+                file_len: Some(len),
+                stamp: stamp_before,
+                published_faces: Vec::new(),
+                shadowed_descriptors: Vec::new(),
+                skipped_as_duplicate_digest: false,
+            });
         };
+
+        enum ProbedCmap {
+            Absent,
+            Loaded {
+                offset: u64,
+                bytes: Arc<[u8]>,
+            },
+            Oversized {
+                len: usize,
+                resource: ResourceKind,
+                limit: usize,
+                digest: ContentDigest,
+            },
+        }
+
+        #[derive(Clone, Copy)]
+        struct CmapLimitExceeded {
+            resource: ResourceKind,
+            table_len: usize,
+            limit: usize,
+        }
 
         struct PendingLazyFace {
             index: u32,
             metadata: FaceMetadata,
+            extra_post_script_names: Arc<[String]>,
             cmap: Arc<[u8]>,
+            cmap_exceeded: Option<CmapLimitExceeded>,
             glyph_count: u16,
             #[cfg(feature = "cluster-fallback")]
             os2: Option<[u8; 78]>,
         }
 
-        let mut pending = Vec::with_capacity(face_offsets.len());
+        let mut pending = Vec::new();
+        let mut pending_descriptors: HashSet<DescriptorDigest> = HashSet::new();
+        let mut shadowed_descriptors: Vec<DescriptorDigest> = Vec::new();
         let mut pending_cmap_bytes = 0usize;
         let mut pending_metadata_bytes = 0usize;
         let mut range_digests: HashMap<(u64, usize), ContentDigest> = HashMap::new();
+        // Only retain strong `Arc<[u8]>` entries for cmaps owned by surviving members in `pending`.
+        // Shadowed TTC members drop their unshared `Arc<[u8]>` immediately (releasing the inline
+        // slice allocation instead of keeping it alive via `Weak<[u8]>`).
         let mut shared_cmaps: HashMap<(u64, usize), Arc<[u8]>> = HashMap::new();
         let mut fallback_to_eager = false;
 
@@ -504,8 +1088,10 @@ impl Scan<'_, '_> {
             }
             let dir = reader.read_vec(face_offset + 12, dir_len)?;
 
-            // Check cmap size against the cmap budget BEFORE reading or allocating table bytes.
-            let cmap_slice = match find_table(&dir, b"cmap") {
+            // Avoid eagerly allocating a Vec for cmap tables exceeding either the single-table
+            // or cumulative cmap budgets: stream-hash them into the probe digest instead and
+            // defer the limit error until after file/descriptor deduplication.
+            let probed_cmap = match find_table(&dir, b"cmap") {
                 Some((_, table_len)) if table_len > MAX_PROBED_CMAP_BYTES => {
                     fallback_to_eager = true;
                     break;
@@ -516,21 +1102,41 @@ impl Scan<'_, '_> {
                     let projected = base_cmap_bytes
                         .saturating_add(pending_cmap_bytes)
                         .saturating_add(table_len);
-                    check_limit(
-                        ResourceKind::SystemCmapBytes,
-                        projected,
-                        limits.max_system_cmap_bytes,
-                    )?;
-                    let bytes = if let Some(cached) = shared_cmaps.get(&(offset, table_len)) {
-                        Arc::clone(cached)
+                    let exceeded = if table_len > limits.max_system_cmap_table_bytes {
+                        Some((
+                            ResourceKind::SystemCmapTableBytes,
+                            limits.max_system_cmap_table_bytes,
+                        ))
+                    } else if projected > limits.max_system_cmap_bytes {
+                        Some((ResourceKind::SystemCmapBytes, limits.max_system_cmap_bytes))
                     } else {
-                        let data: Arc<[u8]> = Arc::from(reader.read_vec(offset, table_len)?);
-                        shared_cmaps.insert((offset, table_len), Arc::clone(&data));
-                        data
+                        None
                     };
-                    Some((offset, table_len, bytes))
+                    if let Some((resource, limit)) = exceeded {
+                        let key = (offset, table_len);
+                        let table_digest = if let Some(cached) = range_digests.get(&key) {
+                            *cached
+                        } else {
+                            let computed = reader.hash_range(offset, table_len)?;
+                            range_digests.insert(key, computed);
+                            computed
+                        };
+                        ProbedCmap::Oversized {
+                            len: table_len,
+                            resource,
+                            limit,
+                            digest: table_digest,
+                        }
+                    } else {
+                        let bytes = if let Some(cached) = shared_cmaps.get(&(offset, table_len)) {
+                            Arc::clone(cached)
+                        } else {
+                            Arc::from(reader.read_vec(offset, table_len)?)
+                        };
+                        ProbedCmap::Loaded { offset, bytes }
+                    }
                 }
-                _ => None,
+                _ => ProbedCmap::Absent,
             };
 
             let head = reader.read_table_prefix(&dir, b"head", 54)?;
@@ -575,7 +1181,6 @@ impl Scan<'_, '_> {
                 os2.as_ref().map(|(o, b)| (*o, b.as_slice())),
                 post.as_ref().map(|(o, b)| (*o, b.as_slice())),
                 fvar.as_ref().map(|(o, b)| (*o, b.as_slice())),
-                cmap_slice.as_ref().map(|(o, _, b)| (*o, b.as_ref())),
             ] {
                 update_probed_table_digest(
                     &mut probe_hasher,
@@ -585,7 +1190,28 @@ impl Scan<'_, '_> {
                     Stage::Discovery,
                 )?;
             }
+            match &probed_cmap {
+                ProbedCmap::Absent => probe_hasher.update([0u8]),
+                ProbedCmap::Loaded { offset, bytes } => {
+                    update_probed_table_digest(
+                        &mut probe_hasher,
+                        &mut range_digests,
+                        Some((*offset, bytes.as_ref())),
+                        self.control,
+                        Stage::Discovery,
+                    )?;
+                }
+                ProbedCmap::Oversized { len, digest, .. } => {
+                    probe_hasher.update([1u8]);
+                    probe_hasher.update((*len as u64).to_be_bytes());
+                    probe_hasher.update(digest);
+                }
+            }
 
+            let cmap_loaded = match &probed_cmap {
+                ProbedCmap::Loaded { bytes, .. } => Some(bytes.as_ref()),
+                ProbedCmap::Absent | ProbedCmap::Oversized { .. } => None,
+            };
             let parsed = match (
                 head.as_ref().map(|(_, b)| b.as_slice()),
                 hhea.as_ref().map(|(_, b)| b.as_slice()),
@@ -597,7 +1223,7 @@ impl Scan<'_, '_> {
                         hhea,
                         maxp,
                         hmtx: hmtx.as_ref().map(|(_, b)| b.as_slice()),
-                        cmap: cmap_slice.as_ref().map(|(_, _, b)| b.as_ref()),
+                        cmap: cmap_loaded,
                         name: name.as_ref().map(|(_, b)| b.as_slice()),
                         os2: os2.as_ref().map(|(_, b)| b.as_slice()),
                         post: post.as_ref().map(|(_, b)| b.as_slice()),
@@ -607,7 +1233,9 @@ impl Scan<'_, '_> {
                 }
                 _ => None,
             };
-            let current_metadata_bytes = base_metadata_bytes.saturating_add(pending_metadata_bytes);
+            // Bound transient metadata parsing cumulatively within this file (independent of
+            // already-published files so byte-identical duplicates are not rejected before
+            // `probe_digest` deduplication).
             let Some(metadata) = FaceMetadata::parse_probed(
                 primary_names,
                 parsed.as_ref(),
@@ -616,7 +1244,7 @@ impl Scan<'_, '_> {
                 os2.as_ref().map(|(_, b)| b.as_slice()),
                 post.as_ref().map(|(_, b)| b.as_slice()),
                 fvar.as_ref().map(|(_, b)| b.as_slice()),
-                current_metadata_bytes,
+                pending_metadata_bytes,
                 limits.max_metadata_bytes,
                 self.control,
                 Stage::Discovery,
@@ -624,27 +1252,86 @@ impl Scan<'_, '_> {
             else {
                 continue;
             };
+            let desc = Descriptor::of(&metadata).digest();
+            if pending_descriptors.contains(&desc) {
+                // Intra-collection duplicate: shadowed by an earlier member of this same file,
+                // so it can never unshadow independently and drops immediately.
+                continue;
+            }
+            if self.descriptors.contains(&desc) {
+                if !shadowed_descriptors.contains(&desc) {
+                    let next_pending =
+                        pending_metadata_bytes.saturating_add(size_of::<DescriptorDigest>());
+                    check_limit(
+                        ResourceKind::MetadataBytes,
+                        next_pending,
+                        limits.max_metadata_bytes,
+                    )?;
+                    pending_metadata_bytes = next_pending;
+                    shadowed_descriptors.push(desc);
+                }
+                // Drop shadowed TTC members (and their unshared `Arc<[u8]>` cmaps) immediately so
+                // peak temporary memory stays bounded by unique publishable descriptors.
+                continue;
+            }
+            pending_descriptors.insert(desc);
+            let mut meta_used = pending_metadata_bytes
+                .saturating_add(size_of::<FaceMetadata>())
+                .saturating_add(metadata.heap_bytes());
+            check_limit(
+                ResourceKind::MetadataBytes,
+                meta_used,
+                limits.max_metadata_bytes,
+            )?;
+            let extra_post_script_names: Arc<[String]> = Arc::from(
+                name.as_ref()
+                    .and_then(|(_, bytes)| crate::names::Records::parse(bytes))
+                    .map(|records| {
+                        records.extra_post_script_names(
+                            metadata.post_script_name.as_deref(),
+                            &mut meta_used,
+                            limits.max_metadata_bytes,
+                            self.control,
+                            Stage::Discovery,
+                        )
+                    })
+                    .transpose()?
+                    .unwrap_or_default(),
+            );
+            pending_metadata_bytes = meta_used;
             let glyph_count = parsed
                 .as_ref()
                 .map_or(0, ttf_parser::Face::number_of_glyphs);
             let has_parsed = parsed.is_some();
-            let cmap: Arc<[u8]> = if has_parsed {
-                cmap_slice
-                    .map(|(_, _, bytes)| bytes)
-                    .unwrap_or_else(|| Arc::from(&[][..]))
+            let (cmap, cmap_exceeded) = if has_parsed {
+                match probed_cmap {
+                    ProbedCmap::Loaded { offset, bytes } => {
+                        shared_cmaps
+                            .entry((offset, bytes.len()))
+                            .or_insert_with(|| Arc::clone(&bytes));
+                        (bytes, None)
+                    }
+                    ProbedCmap::Oversized {
+                        len,
+                        resource,
+                        limit,
+                        ..
+                    } => (
+                        Arc::from(&[][..]),
+                        Some(CmapLimitExceeded {
+                            resource,
+                            table_len: len,
+                            limit,
+                        }),
+                    ),
+                    ProbedCmap::Absent => (Arc::from(&[][..]), None),
+                }
             } else {
-                Arc::from(&[][..])
+                (Arc::from(&[][..]), None)
             };
-            let next_cmap_bytes = checked_cmap_bytes(
-                &cmap,
-                self.control,
-                Stage::Discovery,
-                base_cmap_bytes.saturating_add(pending_cmap_bytes),
-                limits,
-            )?;
-            pending_cmap_bytes = next_cmap_bytes.saturating_sub(base_cmap_bytes);
-            let meta_cost = size_of::<FaceMetadata>().saturating_add(metadata.heap_bytes());
-            pending_metadata_bytes = pending_metadata_bytes.saturating_add(meta_cost);
+            if cmap_exceeded.is_none() {
+                pending_cmap_bytes = pending_cmap_bytes.saturating_add(cmap.len());
+            }
             #[cfg(feature = "cluster-fallback")]
             let os2_prefix = os2
                 .as_ref()
@@ -653,7 +1340,9 @@ impl Scan<'_, '_> {
             pending.push(PendingLazyFace {
                 index,
                 metadata,
+                extra_post_script_names,
                 cmap,
+                cmap_exceeded,
                 glyph_count,
                 #[cfg(feature = "cluster-fallback")]
                 os2: os2_prefix,
@@ -666,7 +1355,7 @@ impl Scan<'_, '_> {
             drop(pending);
             drop(shared_cmaps);
             drop(range_digests);
-            self.loader.stats.system_scan_bytes = initial_scan_bytes;
+            // Keep bytes already read during probing charged against `max_system_scan_bytes`.
             file.seek(SeekFrom::Start(0))
                 .map_err(|error| io_error(path, error))?;
             return self.file_eager_opened(path, file, len);
@@ -681,37 +1370,91 @@ impl Scan<'_, '_> {
         }
 
         let probe_digest: ContentDigest = probe_hasher.finalize().into();
-        if !self.hashes.insert(probe_digest) {
-            return Ok(());
+        if !self.hashes.probe.insert(probe_digest) {
+            return Ok(ScannedFileEntry {
+                canonical_path: path.to_owned(),
+                oversized: false,
+                digest: Some(probe_digest),
+                digest_is_full: false,
+                file_len: Some(len),
+                stamp: stamp_before,
+                published_faces: Vec::new(),
+                shadowed_descriptors: Vec::new(),
+                skipped_as_duplicate_digest: true,
+            });
+        }
+        if !shadowed_descriptors.is_empty() {
+            self.stats.metadata_bytes = self.stats.metadata_bytes.saturating_add(
+                shadowed_descriptors
+                    .len()
+                    .saturating_mul(size_of::<DescriptorDigest>()),
+            );
+            check_limit(
+                ResourceKind::MetadataBytes,
+                self.stats.metadata_bytes,
+                limits.max_metadata_bytes,
+            )?;
         }
         let shared_resolved = Arc::new(OnceLock::new());
+        let mut published_faces = Vec::with_capacity(pending.len());
+        let mut local_published: HashSet<DescriptorDigest> = HashSet::new();
         for member in pending {
             self.control.check(Stage::Discovery)?;
-            if !self
-                .loader
-                .descriptors
-                .insert(Descriptor::of(&member.metadata))
-            {
+            let desc = Descriptor::of(&member.metadata).digest();
+            if !self.descriptors.insert(desc) {
+                if !local_published.contains(&desc) && !shadowed_descriptors.contains(&desc) {
+                    self.stats.metadata_bytes = self
+                        .stats
+                        .metadata_bytes
+                        .saturating_add(size_of::<DescriptorDigest>());
+                    check_limit(
+                        ResourceKind::MetadataBytes,
+                        self.stats.metadata_bytes,
+                        limits.max_metadata_bytes,
+                    )?;
+                    shadowed_descriptors.push(desc);
+                }
                 continue;
             }
-            let stats = &mut self.loader.stats;
-            stats.system_cmap_bytes = checked_cmap_bytes(
+            local_published.insert(desc);
+            check_limit(
+                ResourceKind::SystemFaces,
+                self.stats
+                    .initial_faces
+                    .saturating_add(self.existing_scanned_faces)
+                    .saturating_add(self.faces.len())
+                    .saturating_add(1),
+                limits.max_system_faces,
+            )?;
+            if let Some(exceeded) = member.cmap_exceeded {
+                let actual = match exceeded.resource {
+                    ResourceKind::SystemCmapBytes => self
+                        .stats
+                        .system_cmap_bytes
+                        .saturating_add(exceeded.table_len),
+                    _ => exceeded.table_len,
+                };
+                check_limit(exceeded.resource, actual, exceeded.limit)?;
+            }
+            self.stats.system_cmap_bytes = checked_cmap_bytes(
                 &member.cmap,
                 self.control,
                 Stage::Discovery,
-                stats.system_cmap_bytes,
+                self.stats.system_cmap_bytes,
                 limits,
             )?;
-            stats.metadata_bytes = stats
+            self.stats.metadata_bytes = self
+                .stats
                 .metadata_bytes
                 .saturating_add(size_of::<FaceMetadata>())
-                .saturating_add(member.metadata.heap_bytes());
+                .saturating_add(member.metadata.heap_bytes())
+                .saturating_add(extra_post_script_bytes(&member.extra_post_script_names));
             check_limit(
                 ResourceKind::MetadataBytes,
-                stats.metadata_bytes,
+                self.stats.metadata_bytes,
                 limits.max_metadata_bytes,
             )?;
-            self.faces.push(ScannedFace {
+            let scanned_face = ScannedFace {
                 provenance: FaceProvenance::SystemScan(path.to_owned()),
                 face_index: member.index,
                 digest: ScannedDigest::Lazy {
@@ -720,15 +1463,28 @@ impl Scan<'_, '_> {
                     resolved: Arc::clone(&shared_resolved),
                 },
                 metadata: Arc::new(member.metadata),
+                extra_post_script_names: member.extra_post_script_names,
                 cmap: member.cmap,
                 glyph_count: member.glyph_count,
                 #[cfg(feature = "cluster-fallback")]
                 os2: member.os2,
-            });
+            };
+            published_faces.push(scanned_face.clone());
+            self.faces.push(scanned_face);
             self.fingerprint.update(probe_digest);
             self.fingerprint.update(member.index.to_be_bytes());
         }
-        Ok(())
+        Ok(ScannedFileEntry {
+            canonical_path: path.to_owned(),
+            oversized: false,
+            digest: Some(probe_digest),
+            digest_is_full: false,
+            file_len: Some(len),
+            stamp: stamp_before,
+            published_faces,
+            shadowed_descriptors,
+            skipped_as_duplicate_digest: false,
+        })
     }
 }
 
@@ -787,6 +1543,47 @@ impl LazyFileReader<'_> {
                 .map_err(|error| io_error(self.path, error))?;
         }
         Ok(buf)
+    }
+
+    fn hash_range(&mut self, offset: u64, len: usize) -> Result<ContentDigest, Error> {
+        self.reserve(len)?;
+        self.file
+            .seek(SeekFrom::Start(offset))
+            .map_err(|error| io_error(self.path, error))?;
+        let mut hasher = Sha256::new();
+        let mut buf = [0u8; 64 * 1024];
+        let mut remaining = len;
+        while remaining > 0 {
+            self.control.check(Stage::Discovery)?;
+            let count = remaining.min(buf.len());
+            self.file
+                .read_exact(&mut buf[..count])
+                .map_err(|error| io_error(self.path, error))?;
+            hasher.update(&buf[..count]);
+            remaining -= count;
+        }
+        Ok(hasher.finalize().into())
+    }
+
+    fn stream_full_digest(
+        &mut self,
+        stamp_before: Option<FileStamp>,
+    ) -> Result<Option<ContentDigest>, Error> {
+        let Ok(file_len) = usize::try_from(self.len) else {
+            return Ok(None);
+        };
+        if self.scan_bytes.saturating_add(file_len) > self.max_scan_bytes {
+            return Ok(None);
+        }
+        let digest = self.hash_range(0, file_len)?;
+        let stamp_after = FileStamp::of_file(self.file);
+        if stamp_before.is_none() || stamp_after != stamp_before {
+            return Err(source_changed(
+                self.path,
+                "font changed while verifying duplicate collection during discovery",
+            ));
+        }
+        Ok(Some(digest))
     }
 
     fn read_table_prefix(

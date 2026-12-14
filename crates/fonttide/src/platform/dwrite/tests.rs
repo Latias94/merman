@@ -2,6 +2,7 @@ use super::{
     Catalog, TextSource, candidate_result, emoji_presentation, local_file_reference,
     optional_api_unavailable, physical_variations, unmapped_suffix,
 };
+use crate::budget::FontLimits;
 use crate::catalog::CatalogBuilder;
 use crate::control::{Abort, CheckpointFn, NoopCheckpoint, Stage};
 use crate::error::Error;
@@ -378,9 +379,10 @@ fn family_lookup_ranks_collection_members_and_bounds_cmap_copies() {
         ..FontQuery::default()
     };
     let query = FamilyQuery::new("fOnTtIdE tEsT fAmIlY", &request, None);
+    let limits = FontLimits::default();
     let mut remaining = 4096;
-    let candidates = catalog
-        .family_candidates(&query, &NoopCheckpoint, &mut remaining)
+    let (candidates, _) = catalog
+        .family_candidates(&query, &limits, &NoopCheckpoint, &mut remaining)
         .unwrap();
     assert_eq!(candidates.len(), 2);
     let mut copied = 0;
@@ -397,8 +399,8 @@ fn family_lookup_ranks_collection_members_and_bounds_cmap_copies() {
     }
     assert_eq!(remaining, 4096 - copied);
 
-    let candidates = catalog
-        .family_candidates(&query, &NoopCheckpoint, &mut 0)
+    let (candidates, _) = catalog
+        .family_candidates(&query, &limits, &NoopCheckpoint, &mut 0)
         .unwrap();
     assert_eq!(candidates.len(), 2);
     assert!(candidates.iter().all(|face| face.coverage.is_none()));
@@ -425,7 +427,7 @@ fn family_lookup_ranks_collection_members_and_bounds_cmap_copies() {
         Err(Abort::Cancelled)
     });
     assert!(matches!(
-        catalog.family_candidates(&query, &stop, &mut 0),
+        catalog.family_candidates(&query, &limits, &stop, &mut 0),
         Err(Error::Aborted(Abort::Cancelled)),
     ));
 }
@@ -638,8 +640,8 @@ fn modern_and_classic_selections_bind_the_native_variable_resource() {
         ..FontQuery::default()
     };
     let query = FamilyQuery::new(family, &request, None);
-    let candidates = catalog
-        .family_candidates(&query, &NoopCheckpoint, &mut 0)
+    let (candidates, _) = catalog
+        .family_candidates(&query, &FontLimits::default(), &NoopCheckpoint, &mut 0)
         .unwrap();
     let check = |candidate| {
         let (file, face) = physical_file(candidate);
@@ -719,4 +721,543 @@ fn native_fallback_orders_text_and_emoji_presentation() {
             .unwrap();
         assert_eq!(attempts, families, "{text:?}");
     }
+}
+
+fn localized_name_table(english: &str, zh_cn: &str, ps: &str) -> Vec<u8> {
+    // Under `DWRITE_FONT_FAMILY_MODEL_WEIGHT_STRETCH_STYLE`, DirectWrite indexes the typographic
+    // family (`name` ID 16) when present and misses legacy localized aliases (`name` ID 1), so
+    // `zh_cn` exercises the `localized_aliases` fallback index directly.
+    let records: &[(u16, u16, &str)] = &[
+        (0x0409, 1, "Fonttide Legacy Alias"),
+        (0x0409, 2, "Regular"),
+        (0x0409, 4, english),
+        (0x0409, 6, ps),
+        (0x0409, 16, english),
+        (0x0409, 17, "Regular"),
+        (0x0804, 1, zh_cn),
+    ];
+    let mut strings = Vec::new();
+    let mut entries = Vec::with_capacity(records.len());
+    for &(lang_id, name_id, text) in records {
+        let offset = u16::try_from(strings.len()).unwrap();
+        let encoded: Vec<u8> = text.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        let len = u16::try_from(encoded.len()).unwrap();
+        strings.extend_from_slice(&encoded);
+        entries.push((3_u16, 1_u16, lang_id, name_id, len, offset));
+    }
+    let header_len = 6 + entries.len() * 12;
+    let mut table = Vec::with_capacity(header_len + strings.len());
+    table.extend_from_slice(&0_u16.to_be_bytes());
+    table.extend_from_slice(&u16::try_from(entries.len()).unwrap().to_be_bytes());
+    table.extend_from_slice(&u16::try_from(header_len).unwrap().to_be_bytes());
+    for (plat, enc, lang, id, len, off) in entries {
+        for value in [plat, enc, lang, id, len, off] {
+            table.extend_from_slice(&value.to_be_bytes());
+        }
+    }
+    table.extend_from_slice(&strings);
+    table
+}
+
+#[test]
+fn localized_aliases_and_negative_misses_survive_for_operation_and_clear_on_invalidation() {
+    let temp = TempDir::new();
+    let path = temp.path().join("localized-alias.ttf");
+    let english = "Fonttide Alias Base";
+    let localized = "方体测试别名";
+    let mut font_tables = tables(english, 400, &[('A', 1), ('中', 2)]);
+    for (tag, data) in &mut font_tables {
+        if tag == b"name" {
+            *data = localized_name_table(english, localized, "FonttideAliasBase-Regular");
+        }
+    }
+    fs::write(&path, sfnt(&font_tables)).unwrap();
+    let Some(parent) = fixture_catalog(&[&path], &[]) else {
+        return;
+    };
+    let limits = FontLimits::default();
+    let req = FontQuery::default();
+
+    // Cancelled lookup on a cold cache must not poison localized_aliases or missing_families.
+    let cancel = CheckpointFn::new(|_| Err(Abort::Cancelled));
+    assert!(matches!(
+        parent.for_operation().family_candidates(
+            &FamilyQuery::new("Songti SC", &req, None),
+            &limits,
+            &cancel,
+            &mut 0
+        ),
+        Err(Error::Aborted(Abort::Cancelled))
+    ));
+    assert_eq!(parent.alias_build_count(), 0);
+
+    // Tight metadata budget on a cold cache must fail without caching a false negative or
+    // poisoning `localized_aliases`.
+    let zero_meta = FontLimits {
+        max_metadata_bytes: 0,
+        ..FontLimits::default()
+    };
+    assert!(matches!(
+        parent
+            .for_operation()
+            .family_candidates(&FamilyQuery::new("Songti SC", &req, None), &zero_meta, &NoopCheckpoint, &mut 0),
+        Err(Error::Limit(limit)) if limit.resource == crate::budget::ResourceKind::MetadataBytes
+    ));
+    let builds_after_failed_budget = parent.alias_build_count();
+
+    // First real miss populates localized_aliases once and caches negative misses across for_operation().
+    for missing in ["Songti SC", "PingFang SC", "STSong", "songti sc"] {
+        let op = parent.for_operation();
+        let (candidates, _) = op
+            .family_candidates(
+                &FamilyQuery::new(missing, &req, None),
+                &limits,
+                &NoopCheckpoint,
+                &mut 0,
+            )
+            .unwrap();
+        assert!(candidates.is_empty(), "expected miss for {missing}");
+    }
+    assert_eq!(
+        parent.alias_build_count(),
+        builds_after_failed_budget + 1,
+        "localized_aliases must be built once across consecutive for_operation() calls"
+    );
+
+    // Resolving the localized CJK alias hits the shared warm alias index without rebuilding.
+    let (alias_hits, _) = parent
+        .for_operation()
+        .family_candidates(
+            &FamilyQuery::new(localized, &req, None),
+            &limits,
+            &NoopCheckpoint,
+            &mut 0,
+        )
+        .unwrap();
+    assert_eq!(alias_hits.len(), 1);
+    assert_eq!(parent.alias_build_count(), builds_after_failed_budget + 1);
+
+    // Tight metadata budget must still be enforced on warm shared hits AND cached negative misses.
+    for family in [localized, "Songti SC"] {
+        assert!(matches!(
+            parent
+                .for_operation()
+                .family_candidates(&FamilyQuery::new(family, &req, None), &zero_meta, &NoopCheckpoint, &mut 0),
+            Err(Error::Limit(limit)) if limit.resource == crate::budget::ResourceKind::MetadataBytes
+        ));
+    }
+
+    // `without_localized_aliases` and `reset_for_invalidation` clear caches on the returned handle
+    // without mutating existing parent/operation clones.
+    let invalidated = parent.without_localized_aliases();
+    assert_eq!(invalidated.alias_build_count(), 0);
+    assert_eq!(parent.alias_build_count(), builds_after_failed_budget + 1);
+    assert_eq!(
+        invalidated
+            .family_candidates(
+                &FamilyQuery::new(localized, &req, None),
+                &limits,
+                &NoopCheckpoint,
+                &mut 0
+            )
+            .unwrap()
+            .0
+            .len(),
+        1
+    );
+    assert_eq!(invalidated.alias_build_count(), 1);
+    assert_eq!(parent.alias_build_count(), builds_after_failed_budget + 1);
+
+    let reset = parent.reset_for_invalidation();
+    assert_eq!(reset.alias_build_count(), 0);
+    assert_eq!(parent.alias_build_count(), builds_after_failed_budget + 1);
+}
+
+#[test]
+fn concurrent_missing_family_lookups_build_localized_aliases_once() {
+    let temp = TempDir::new();
+    let path = temp.path().join("concurrent-alias.ttf");
+    fs::write(&path, font("Fonttide Concurrent", 400, &[('A', 1)])).unwrap();
+    let Some(parent) = fixture_catalog(&[&path], &[]) else {
+        return;
+    };
+    let limits = FontLimits::default();
+    let req = FontQuery::default();
+    let barrier = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for idx in 0..4 {
+            let op = parent.for_operation();
+            let barrier = &barrier;
+            let limits = &limits;
+            let req = &req;
+            scope.spawn(move || {
+                barrier.wait();
+                let name = format!("FonttideMissingConcurrent-{idx}");
+                let (hits, _) = op
+                    .family_candidates(
+                        &FamilyQuery::new(&name, req, None),
+                        limits,
+                        &NoopCheckpoint,
+                        &mut 0,
+                    )
+                    .unwrap();
+                assert!(hits.is_empty());
+            });
+        }
+    });
+    assert_eq!(
+        parent.alias_build_count(),
+        1,
+        "single-flight builder must prevent duplicate concurrent alias scans"
+    );
+}
+
+#[test]
+fn system_directwrite_retains_aliases_across_operations_and_pins_post_script_baseline() {
+    let parent = Catalog::new().unwrap();
+    let limits = FontLimits::default();
+    let req = FontQuery::default();
+
+    // PostScript-only operation must pin the collection baseline so refresh() has a baseline.
+    let ps_op = parent.for_operation();
+    let _ = ps_op
+        .post_script_candidates("FonttideNonexistentPS-987654", &NoopCheckpoint)
+        .unwrap();
+    let (_, changed) = ps_op.refresh().unwrap();
+    assert!(!changed);
+
+    // Immediate refresh on a freshly opened catalog must be a no-op, and querying missing
+    // families on `parent` then consecutive `for_operation()` clones must scan installed fonts once.
+    let (_, parent_changed) = parent.refresh().unwrap();
+    assert!(!parent_changed);
+    assert!(
+        parent
+            .family_candidates(
+                &FamilyQuery::new("FonttideEpubMissing-ParentFirst-0", &req, None),
+                &limits,
+                &NoopCheckpoint,
+                &mut 0,
+            )
+            .unwrap()
+            .0
+            .is_empty()
+    );
+    for missing in [
+        "FonttideEpubMissing-SongtiSC-1",
+        "FonttideEpubMissing-PingFangSC-2",
+        "FonttideEpubMissing-STSong-3",
+        "FonttideEpubMissing-SongtiSC-1",
+    ] {
+        let op = parent.for_operation();
+        let (hits, _) = op
+            .family_candidates(
+                &FamilyQuery::new(missing, &req, None),
+                &limits,
+                &NoopCheckpoint,
+                &mut 0,
+            )
+            .unwrap();
+        assert!(hits.is_empty());
+    }
+    assert_eq!(parent.alias_build_count(), 1);
+}
+
+#[test]
+fn preflight_bytes_are_preserved_when_native_probe_aborts() {
+    let temp = TempDir::new();
+    let path = temp.path().join("preflight-abort.ttf");
+    let family = "Fonttide Preflight Abort";
+    fs::write(&path, font(family, 400, &[('A', 1)])).unwrap();
+    let Some(native) = fixture_catalog(&[&path], &[]) else {
+        return;
+    };
+    let platform = PlatformCatalog {
+        dwrite: Arc::new(native),
+        family_cache: Arc::default(),
+        post_script_cache: Arc::default(),
+        hant_region: None,
+    };
+    let catalog = CatalogBuilder::new()
+        .with_platform(platform)
+        .build(&NoopCheckpoint)
+        .unwrap();
+    let registry = FontRegistry::new(catalog);
+
+    // Allow the first few Stage::Load checkpoints so `opened.probe()` reads font tables and
+    // charges `preflight_bytes`, then abort mid-load.
+    let load_checks = std::cell::Cell::new(0usize);
+    let abort_mid_load = CheckpointFn::new(|stage| {
+        if stage == Stage::Load {
+            let next = load_checks.get() + 1;
+            load_checks.set(next);
+            if next >= 6 {
+                return Err(Abort::Cancelled);
+            }
+        }
+        Ok(())
+    });
+    assert!(matches!(
+        registry.resolve(&FontQuery::new([family]), &abort_mid_load),
+        Err(Error::Aborted(Abort::Cancelled))
+    ));
+    assert!(
+        registry.stats().preflight_bytes > 0,
+        "consumed preflight bytes must not roll back when prepare_native aborts"
+    );
+}
+
+#[test]
+fn shared_platform_enforces_metadata_limit_on_warm_family_cache_and_rejects_reentrant_init() {
+    let temp = TempDir::new();
+    let path = temp.path().join("dwrite-round1.ttf");
+    let family = "Fonttide DWrite Round1";
+    fs::write(&path, font(family, 400, &[('A', 1)])).unwrap();
+    let Some(native) = fixture_catalog(&[&path], &[]) else {
+        return;
+    };
+    let platform = PlatformCatalog {
+        dwrite: Arc::new(native),
+        family_cache: Arc::default(),
+        post_script_cache: Arc::default(),
+        hant_region: None,
+    };
+
+    // 1. Cross-registry same-thread re-entrant initialization via Checkpoint must fail cleanly
+    //    with `Error::State` instead of deadlocking on `SingleFlightCache`.
+    let reg_a = FontRegistry::new(
+        CatalogBuilder::new()
+            .with_platform(platform.clone())
+            .build(&NoopCheckpoint)
+            .unwrap(),
+    );
+    let reg_b = FontRegistry::new(
+        CatalogBuilder::new()
+            .with_platform(platform.clone())
+            .build(&NoopCheckpoint)
+            .unwrap(),
+    );
+    let reentrant_err = std::cell::RefCell::new(None);
+    let triggered = std::cell::Cell::new(false);
+    let cp = CheckpointFn::new(|stage| {
+        if stage == Stage::Query
+            && platform.dwrite.alias_build_count() > 0
+            && !triggered.replace(true)
+        {
+            // Trigger `reg_b` deterministically while `reg_a` is inside `build_localized_alias_index`.
+            let res = reg_b.resolve(
+                &FontQuery::new(["FonttideReentrantMissing-B"]),
+                &NoopCheckpoint,
+            );
+            *reentrant_err.borrow_mut() = res.err();
+        }
+        Ok(())
+    });
+    let _ = reg_a
+        .resolve(&FontQuery::new(["FonttideReentrantMissing-A"]), &cp)
+        .unwrap();
+    let err = reentrant_err
+        .into_inner()
+        .expect("re-entrant cross-registry init must return an error instead of deadlocking");
+    assert!(matches!(err, Error::State(_)));
+
+    // 2. Warm `family_cache` hit on a shared PlatformCatalog must still enforce a stricter
+    //    catalog's `max_metadata_bytes` (P2-14).
+    let loose_reg = FontRegistry::new(
+        CatalogBuilder::new()
+            .with_platform(platform.clone())
+            .build(&NoopCheckpoint)
+            .unwrap(),
+    );
+    let strict_reg = FontRegistry::new(
+        CatalogBuilder::new()
+            .with_limits(FontLimits {
+                max_metadata_bytes: 0,
+                ..FontLimits::default()
+            })
+            .with_platform(platform.clone())
+            .build(&NoopCheckpoint)
+            .unwrap(),
+    );
+    assert!(
+        loose_reg
+            .resolve(
+                &FontQuery::new(["FonttideSharedWarmMissing"]),
+                &NoopCheckpoint
+            )
+            .unwrap()
+            .is_none()
+    );
+    let err = strict_reg
+        .resolve(
+            &FontQuery::new(["FonttideSharedWarmMissing"]),
+            &NoopCheckpoint,
+        )
+        .unwrap_err();
+    assert_eq!(
+        err.resource_limit().map(|l| l.resource),
+        Some(crate::budget::ResourceKind::MetadataBytes)
+    );
+
+    // 3. `family_face_infos` enforces full owned `PlatformFaceInfo` bytes against `max_metadata_bytes` (P2-15).
+    let zero_meta = FontLimits {
+        max_metadata_bytes: 0,
+        ..FontLimits::default()
+    };
+    let err = platform
+        .dwrite
+        .family_face_infos(family, &zero_meta, &NoopCheckpoint)
+        .unwrap_err();
+    assert_eq!(
+        err.resource_limit().map(|l| l.resource),
+        Some(crate::budget::ResourceKind::MetadataBytes)
+    );
+}
+
+#[cfg(feature = "system-scan")]
+#[test]
+fn native_admission_followed_by_lazy_scanned_admit_does_not_double_charge_faces() {
+    let temp = TempDir::new();
+    let path = temp.path().join("native-then-lazy.ttf");
+    let english = "Fonttide LazyNative Base";
+    let localized = "方体懒加载重复计费";
+    let mut font_tables = tables(english, 400, &[('A', 1), ('中', 2)]);
+    for (tag, data) in &mut font_tables {
+        if tag == b"name" {
+            *data = localized_name_table(english, localized, "FonttideLazyNative-Regular");
+        }
+    }
+    fs::write(&path, sfnt(&font_tables)).unwrap();
+    let Some(native) = fixture_catalog(&[&path], &[]) else {
+        return;
+    };
+    let platform = PlatformCatalog {
+        dwrite: Arc::new(native),
+        family_cache: Arc::default(),
+        post_script_cache: Arc::default(),
+        hant_region: None,
+    };
+    let catalog = CatalogBuilder::new()
+        .with_limits(FontLimits {
+            max_faces: 1,
+            ..FontLimits::default()
+        })
+        .with_primary_names()
+        .with_platform(platform)
+        .with_system_scanner(
+            crate::SystemScanner::from_roots([temp.path()]).with_lazy_hashing(true),
+        )
+        .build(&NoopCheckpoint)
+        .unwrap();
+    let scanned_face = catalog.faces().next().expect("scanned face present");
+    assert!(!scanned_face.has_full_digest());
+    // English ID 1 (`Fonttide Legacy Alias`) is dropped by `with_primary_names()` when ID 16 is
+    // present, so querying it must miss the static scan index and admit strictly via DirectWrite.
+    assert!(
+        catalog
+            .faces_by_family("Fonttide Legacy Alias")
+            .next()
+            .is_none()
+    );
+
+    let registry = FontRegistry::new(catalog.clone());
+    // Step 1: Admit the physical file via native DirectWrite alias lookup.
+    let native_hit = registry
+        .resolve(&FontQuery::new(["Fonttide Legacy Alias"]), &NoopCheckpoint)
+        .unwrap()
+        .expect("native legacy alias must resolve");
+    assert_eq!(native_hit.source, MatchSource::Platform);
+    assert_eq!(registry.stats().admitted_faces, 1);
+    assert!(!catalog.faces().next().unwrap().has_full_digest());
+
+    // Step 2: Admit the same physical face via the lazy-scanned CatalogFace under `max_faces = 1`.
+    let lazy_admitted = registry
+        .admit(catalog.faces().next().unwrap(), &NoopCheckpoint)
+        .unwrap();
+    assert_eq!(lazy_admitted.face_key(), native_hit.face.face_key());
+    assert_eq!(registry.stats().admitted_faces, 1);
+}
+
+#[test]
+fn cross_registry_checkpoint_during_shared_alias_build_fails_without_deadlocking() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Barrier, Mutex};
+
+    let temp = TempDir::new();
+    let path = temp.path().join("cross-reg-deadlock.ttf");
+    fs::write(&path, font("Fonttide CrossReg", 400, &[('A', 1)])).unwrap();
+    let Some(native) = fixture_catalog(&[&path], &[]) else {
+        return;
+    };
+    let platform = PlatformCatalog {
+        dwrite: Arc::new(native),
+        family_cache: Arc::default(),
+        post_script_cache: Arc::default(),
+        hant_region: None,
+    };
+    let catalog = CatalogBuilder::new()
+        .with_platform(platform)
+        .build(&NoopCheckpoint)
+        .unwrap();
+    let reg_a = Arc::new(FontRegistry::new(catalog.clone()));
+    let reg_b = Arc::new(FontRegistry::new(catalog));
+
+    let a_in_build = Arc::new(Barrier::new(2));
+    let b_holds_op_lock = Arc::new(Barrier::new(2));
+    let observed_nested_error: Arc<Mutex<Option<crate::error::ErrorKind>>> =
+        Arc::new(Mutex::new(None));
+
+    let reg_b_for_b = Arc::clone(&reg_b);
+    let a_in_build_b = Arc::clone(&a_in_build);
+    let b_holds_op_lock_b = Arc::clone(&b_holds_op_lock);
+    let thread_b = std::thread::spawn(move || {
+        // Wait until Thread A is actively inside the shared `SingleFlightCache` alias build.
+        a_in_build_b.wait();
+        // `crate::registry::in_registry_operation()` becomes true ONLY after `OperationLock::acquire`
+        // sets `held = true` and increments `ACTIVE_REGISTRY_OPS`. Signal Thread A from inside the
+        // held operation lock so Thread A deterministically hits cross-registry lock contention.
+        let signaled = AtomicBool::new(false);
+        let checkpoint_b = CheckpointFn::new(|stage| {
+            if stage == Stage::Query
+                && crate::registry::in_registry_operation()
+                && !signaled.swap(true, Ordering::SeqCst)
+            {
+                b_holds_op_lock_b.wait();
+            }
+            Ok(())
+        });
+        let res = reg_b_for_b.resolve(&FontQuery::new(["FonttideMissingCrossB"]), &checkpoint_b);
+        assert!(signaled.load(Ordering::SeqCst));
+        assert!(res.unwrap().is_none());
+    });
+
+    let triggered = AtomicBool::new(false);
+    let checkpoint_a = CheckpointFn::new(|stage| {
+        if stage == Stage::Query
+            && crate::platform::cache::in_single_flight_build()
+            && !triggered.swap(true, Ordering::SeqCst)
+        {
+            a_in_build.wait();
+            // Deterministically wait until Thread B has acquired `reg_b.operation`.
+            b_holds_op_lock.wait();
+            let err = reg_b
+                .resolve(
+                    &FontQuery::new(["FonttideMissingCrossNested"]),
+                    &NoopCheckpoint,
+                )
+                .unwrap_err();
+            *observed_nested_error.lock().unwrap() = Some(err.kind());
+        }
+        Ok(())
+    });
+
+    let res_a = reg_a
+        .resolve(&FontQuery::new(["FonttideMissingCrossA"]), &checkpoint_a)
+        .unwrap();
+    assert!(res_a.is_none());
+    thread_b.join().unwrap();
+    assert_eq!(
+        *observed_nested_error.lock().unwrap(),
+        Some(crate::error::ErrorKind::State),
+        "cross-registry call while holding a SingleFlightCache build must reject lock wait instead of deadlocking"
+    );
 }
