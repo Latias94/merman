@@ -6,7 +6,7 @@ use std::{
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     ptr,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, RwLock},
 };
 
 use objc2_core_foundation::{
@@ -23,7 +23,7 @@ use objc2_core_text::{
 };
 use unicase::UniCase;
 
-use crate::budget::{FontByteBudget, FontLimits, ResourceKind};
+use crate::budget::{FontByteBudget, FontLimits, ResourceKind, check_limit};
 use crate::control::{Checkpoint, Stage};
 use crate::error::Error;
 use crate::face::{
@@ -31,7 +31,11 @@ use crate::face::{
     LocalizedFamilyName,
 };
 use crate::names::{Records, has_post_script_name};
-use crate::platform::{PlatformFaceInfo, css_width, ranked_axis_faces, ranked_faces};
+use crate::platform::{
+    PlatformFaceInfo,
+    cache::{NegativeFamilyCache, SingleFlightCache},
+    css_width, ranked_axis_faces, ranked_faces,
+};
 use crate::query::{missing_preferred_axes, style_rank};
 
 use super::variations::MatchingAxes;
@@ -40,8 +44,450 @@ use super::{
     is_last_resort, read_table, table_bytes,
 };
 
-pub(in crate::platform) type LocalizedAliasIndex =
-    Mutex<Option<HashMap<UniCase<String>, Vec<String>>>>;
+pub(in crate::platform) struct SharedCollection {
+    collection: CFRetained<CTFontCollection>,
+    /// Exact `(PostScript name, POSIX file path)` membership of every available descriptor
+    /// captured when this collection snapshot was opened (`Some(...)` for every pinned
+    /// `CoreTextGeneration`, `None` only for transient live reappearance probes). Enforces
+    /// generation-pinned membership across all Apple targets (macOS, iOS, iPadOS, watchOS,
+    /// tvOS, visionOS) without relying on macOS-only family APIs.
+    members: Option<HashSet<(String, String)>>,
+}
+
+// SAFETY: `CTFontCollection` created by `CTFontCollectionCreateFromAvailableFonts` is an
+// immutable Core Text snapshot; `matching_font_descriptors` and
+// `matching_font_descriptors_for_family` are read-only queries and `CFRetain`/`CFRelease` are
+// thread safe. No mutable AppKit/NSFontCollection alias is ever exposed.
+unsafe impl Send for SharedCollection {}
+unsafe impl Sync for SharedCollection {}
+
+#[cfg(target_os = "macos")]
+fn disallow_auto_activation_options() -> CFRetained<CFDictionary<CFString, CFNumber>> {
+    // SAFETY: Immutable Core Text CFString constant on macOS.
+    let local_only_key = unsafe { kCTFontCollectionDisallowAutoActivationOption };
+    let enabled = CFNumber::new_i32(1);
+    CFDictionary::from_slices(&[local_only_key], &[&*enabled])
+}
+
+impl SharedCollection {
+    /// Opens an unpinned live available-fonts collection for lightweight reappearance probes.
+    pub(in crate::platform) fn open() -> Self {
+        #[cfg(target_os = "macos")]
+        let collection = {
+            let options = disallow_auto_activation_options();
+            // SAFETY: Options dictionary holds live retained CF objects.
+            unsafe { CTFontCollection::from_available_fonts(Some(options.as_opaque())) }
+        };
+        #[cfg(not(target_os = "macos"))]
+        let collection = {
+            // SAFETY: Available-fonts collection has no caller-owned borrows.
+            unsafe { CTFontCollection::from_available_fonts(None) }
+        };
+        Self {
+            collection,
+            members: None,
+        }
+    }
+
+    fn open_with_stamp(
+        control: Option<&dyn Checkpoint>,
+        stage: Stage,
+    ) -> Result<(Self, u64), Error> {
+        checkpoint(control, stage)?;
+        let base = Self::open();
+        let descriptors = base.matching_descriptors();
+        let (stamp, members) = inventory_stamp_and_members(descriptors.as_deref(), control, stage)?;
+        Ok((
+            Self {
+                collection: base.collection,
+                members: Some(members),
+            },
+            stamp,
+        ))
+    }
+
+    fn matching_descriptors(&self) -> Option<CFRetained<CFArray<CTFontDescriptor>>> {
+        // SAFETY: `self.collection` is a live immutable CTFontCollection.
+        let descriptors = unsafe { self.collection.matching_font_descriptors() }?;
+        // SAFETY: Core Text returns an immutable CFArray of retained CTFontDescriptor objects.
+        Some(unsafe { CFRetained::cast_unchecked(descriptors) })
+    }
+
+    fn contains_descriptor(&self, descriptor: &CTFontDescriptor) -> bool {
+        let Some(members) = &self.members else {
+            return true;
+        };
+        // SAFETY: The descriptor and Core Text attribute keys are live immutable CF objects.
+        let family = unsafe { descriptor.attribute(kCTFontFamilyNameAttribute) }
+            .and_then(|value| value.downcast::<CFString>().ok())
+            .map(|value| value.to_string())
+            .unwrap_or_default();
+        // Hidden `.`-prefixed system UI fonts are intentionally omitted from
+        // `CTFontCollectionCreateFromAvailableFonts` and are immutable OS fonts.
+        if family.starts_with('.') {
+            return true;
+        }
+        // SAFETY: The descriptor and attribute key are live immutable CF objects.
+        let Some(name) = (unsafe { descriptor.attribute(kCTFontNameAttribute) })
+            .and_then(|value| value.downcast::<CFString>().ok())
+            .map(|value| value.to_string())
+        else {
+            return false;
+        };
+        if name.is_empty() {
+            return false;
+        }
+        let url = descriptor_posix_path(descriptor);
+        members.contains(&(name, url))
+    }
+
+    fn family_descriptors(&self, family: &str) -> Vec<CFRetained<CTFontDescriptor>> {
+        if family.is_empty() {
+            return Vec::new();
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let family_name = CFString::from_str(family);
+            let options = disallow_auto_activation_options();
+            // SAFETY: `self.collection`, `family_name`, and `options` are live CF objects.
+            let Some(descriptors) = (unsafe {
+                self.collection
+                    .matching_font_descriptors_for_family(&family_name, Some(options.as_opaque()))
+            }) else {
+                return Vec::new();
+            };
+            // SAFETY: Core Text returns an immutable CFArray of retained CTFontDescriptor objects.
+            let typed: CFRetained<CFArray<CTFontDescriptor>> =
+                unsafe { CFRetained::cast_unchecked(descriptors) };
+            typed.iter().collect()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            // `CTFontCollectionCreateMatchingFontDescriptorsForFamily` is macOS-only
+            // (`CT_UNAVAILABLE(ios, watchos, tvos)`), so non-macOS Apple platforms query via
+            // `CTFontCollection::with_font_descriptors` and filter by this snapshot's captured
+            // descriptor membership to remain pinned to the active generation.
+            family_descriptors(family)
+                .into_iter()
+                .flatten()
+                .filter(|descriptor| self.contains_descriptor(descriptor))
+                .collect()
+        }
+    }
+
+    #[cfg(test)]
+    fn without_member_for_test(&self, post_script_name: &str) -> Self {
+        let mut members = self.members.clone().unwrap_or_default();
+        members.retain(|(name, _)| name != post_script_name);
+        Self {
+            collection: self.collection.clone(),
+            members: Some(members),
+        }
+    }
+}
+
+/// Immutable Core Text generation binding the retained available-fonts collection, its exact
+/// inventory stamp, and the single-flight localized alias index built from that collection.
+///
+/// Pairing all three fields into a single generation object ensures `refresh()` checks and
+/// transitions happen under one synchronization boundary, preventing a builder started on an
+/// older collection from publishing aliases into a newer generation and detecting post-invalidation
+/// generation drift even when historical `PlatformCatalog::inventory_stamp` happens to match.
+struct CoreTextGeneration {
+    collection: Arc<SharedCollection>,
+    stamp: u64,
+    aliases: Arc<SingleFlightCache<BoundedCoreTextAliases>>,
+}
+
+struct BoundedCoreTextAliases {
+    aliases: HashMap<UniCase<String>, Vec<String>>,
+    metadata_bytes: usize,
+    built_stamp: u64,
+}
+
+#[derive(Default)]
+struct MissingFamiliesState {
+    generation: u64,
+    cache: NegativeFamilyCache,
+}
+
+#[derive(Default)]
+pub(in crate::platform) struct LocalizedAliasIndex {
+    generation: Arc<RwLock<Option<Arc<CoreTextGeneration>>>>,
+    missing_families: Mutex<MissingFamiliesState>,
+    #[cfg(test)]
+    alias_builds: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl LocalizedAliasIndex {
+    pub(in crate::platform) fn with_snapshot(
+        collection: Arc<SharedCollection>,
+        stamp: u64,
+    ) -> Self {
+        let generation = Arc::new(CoreTextGeneration {
+            collection,
+            stamp,
+            aliases: Arc::new(SingleFlightCache::new()),
+        });
+        Self {
+            generation: Arc::new(RwLock::new(Some(generation))),
+            missing_families: Mutex::new(MissingFamiliesState::default()),
+            #[cfg(test)]
+            alias_builds: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        }
+    }
+
+    fn current_generation(
+        &self,
+        control: Option<&dyn Checkpoint>,
+        stage: Stage,
+    ) -> Result<Arc<CoreTextGeneration>, Error> {
+        let existing = {
+            let guard = self
+                .generation
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.clone()
+        };
+        if let Some(generation) = existing {
+            return Ok(generation);
+        }
+        let (collection, stamp) = SharedCollection::open_with_stamp(control, stage)?;
+        let collection = Arc::new(collection);
+        let mut guard = self
+            .generation
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let generation = guard.get_or_insert_with(|| {
+            Arc::new(CoreTextGeneration {
+                collection,
+                stamp,
+                aliases: Arc::new(SingleFlightCache::new()),
+            })
+        });
+        Ok(Arc::clone(generation))
+    }
+
+    fn ready_aliases(&self) -> Option<Arc<BoundedCoreTextAliases>> {
+        let generation = {
+            let guard = self
+                .generation
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard.clone()
+        };
+        generation.and_then(|active| active.aliases.get())
+    }
+
+    /// Atomically verifies that any active generation matches `fresh_stamp` and advances to
+    /// `fresh_collection` under a single lock boundary while preserving warm aliases for the
+    /// same stamp. Returns `true` when the active generation differed from `fresh_stamp`
+    /// (signaling callers to allocate an isolated new `CoreTextGeneration` without interrupting
+    /// in-flight builders pinned to the old generation).
+    pub(in crate::platform) fn reconcile_refresh(
+        &self,
+        fresh_collection: Arc<SharedCollection>,
+        fresh_stamp: u64,
+    ) -> bool {
+        let mut guard = self
+            .generation
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match guard.as_ref() {
+            Some(active) => {
+                if active.stamp != fresh_stamp {
+                    return true;
+                }
+                if let Some(built) = active.aliases.get()
+                    && built.built_stamp != fresh_stamp
+                {
+                    return true;
+                }
+                let preserved_aliases = Arc::clone(&active.aliases);
+                *guard = Some(Arc::new(CoreTextGeneration {
+                    collection: fresh_collection,
+                    stamp: fresh_stamp,
+                    aliases: preserved_aliases,
+                }));
+                false
+            }
+            None => {
+                *guard = Some(Arc::new(CoreTextGeneration {
+                    collection: fresh_collection,
+                    stamp: fresh_stamp,
+                    aliases: Arc::new(SingleFlightCache::new()),
+                }));
+                false
+            }
+        }
+    }
+
+    /// Shares the retained Core Text generation (collection snapshot, stamp, and localized alias
+    /// table) across operations while keeping the negative family miss cache operation-local so a
+    /// font that was temporarily unregistered and later re-registered with the same inventory
+    /// stamp is never hidden by a stale miss from an earlier operation.
+    pub(in crate::platform) fn for_operation(&self) -> Self {
+        Self {
+            generation: Arc::clone(&self.generation),
+            missing_families: Mutex::new(MissingFamiliesState::default()),
+            #[cfg(test)]
+            alias_builds: Arc::clone(&self.alias_builds),
+        }
+    }
+
+    #[cfg(test)]
+    pub(in crate::platform) fn alias_build_count(&self) -> usize {
+        self.alias_builds.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(in crate::platform) fn has_generation(&self) -> bool {
+        self.generation
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
+    }
+
+    #[cfg(test)]
+    pub(in crate::platform) fn replace_generation_stamp_for_test(&self, stamp: u64) {
+        let mut guard = self
+            .generation
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let collection = guard
+            .as_ref()
+            .map(|active| Arc::clone(&active.collection))
+            .unwrap_or_else(|| {
+                Arc::new(
+                    SharedCollection::open_with_stamp(None, Stage::Admission)
+                        .expect("open Core Text snapshot")
+                        .0,
+                )
+            });
+        *guard = Some(Arc::new(CoreTextGeneration {
+            collection,
+            stamp,
+            aliases: Arc::new(SingleFlightCache::new()),
+        }));
+    }
+
+    #[cfg(test)]
+    pub(in crate::platform) fn remove_member_for_test(&self, post_script_name: &str) {
+        let mut guard = self
+            .generation
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(active) = guard.as_ref() {
+            let trimmed = Arc::new(active.collection.without_member_for_test(post_script_name));
+            *guard = Some(Arc::new(CoreTextGeneration {
+                collection: trimmed,
+                stamp: active.stamp,
+                aliases: Arc::clone(&active.aliases),
+            }));
+        }
+    }
+
+    pub(in crate::platform) fn clear_missing_families(&self) {
+        let mut guard = self
+            .missing_families
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.generation = guard.generation.wrapping_add(1);
+        guard.cache.clear();
+    }
+
+    pub(in crate::platform) fn missing_family_names(&self) -> Vec<String> {
+        self.missing_families
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .cache
+            .names()
+    }
+}
+
+fn has_instantiable_family_face(
+    descriptors: &[CFRetained<CTFontDescriptor>],
+    via_alias: Option<&str>,
+    control: &dyn Checkpoint,
+) -> Result<bool, Error> {
+    for descriptor in descriptors {
+        control.check(Stage::Admission)?;
+        let Some(font) = font_from_descriptor(descriptor, Some(control), Stage::Admission)? else {
+            continue;
+        };
+        if let Some(alias) = via_alias {
+            let matches_alias = read_table(&font, NAME, Some(control), Stage::Admission)?
+                .as_deref()
+                .map(table_bytes)
+                .and_then(Records::parse)
+                .is_some_and(|records| records.has_family_name(alias));
+            if !matches_alias {
+                continue;
+            }
+        }
+        if NativeFace::from_font(
+            font,
+            Some(descriptor),
+            MatchingAxes::default(),
+            Some(control),
+            Stage::Admission,
+        )?
+        .is_some()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn family_is_present(
+    family: &str,
+    live_collection: Option<&SharedCollection>,
+    aliases: Option<&LocalizedAliasIndex>,
+    control: &dyn Checkpoint,
+) -> Result<bool, Error> {
+    control.check(Stage::Admission)?;
+    if family.is_empty() {
+        return Ok(false);
+    }
+    let lookup = |name: &str| -> Vec<CFRetained<CTFontDescriptor>> {
+        match live_collection {
+            Some(collection) => collection.family_descriptors(name),
+            None => family_descriptors(name)
+                .map(|descriptors| descriptors.iter().collect())
+                .unwrap_or_default(),
+        }
+    };
+    let descriptors = lookup(family);
+    if !descriptors.is_empty() && has_instantiable_family_face(&descriptors, None, control)? {
+        return Ok(true);
+    }
+    if let Some(built) = aliases.and_then(LocalizedAliasIndex::ready_aliases)
+        && let Some(canonicals) = built.aliases.get(&UniCase::new(family.to_owned()))
+    {
+        for canonical in canonicals {
+            control.check(Stage::Admission)?;
+            let descriptors = lookup(canonical);
+            if !descriptors.is_empty()
+                && has_instantiable_family_face(&descriptors, Some(family), control)?
+            {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+pub(super) fn post_script_is_present(
+    post_script_name: &str,
+    control: &dyn Checkpoint,
+) -> Result<bool, Error> {
+    control.check(Stage::Admission)?;
+    if post_script_name.is_empty() {
+        return Ok(false);
+    }
+    Ok(match_post_script_name(post_script_name, None, Some(control), Stage::Admission)?.is_some())
+}
 
 type CssStyle = (Weight, Stretch, Style);
 type NativeStyle = (Option<Weight>, Stretch, Style);
@@ -55,17 +501,22 @@ struct FaceAttributes {
 }
 
 /// Offers the local family in CSS order, stopping when the caller accepts a face.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn match_family<T>(
     family: &str,
     style: CssStyle,
     preferred_axes: &[[u8; 4]],
     aliases: Option<&LocalizedAliasIndex>,
+    max_metadata_bytes: usize,
+    alias_metadata_bytes: &mut usize,
     control: Option<&dyn Checkpoint>,
     stage: Stage,
     mut accept: impl FnMut(NativeFace) -> Result<Option<T>, Error>,
 ) -> Result<Option<T>, Error> {
     checkpoint(control, stage)?;
-    let (descriptors, via_alias) = resolve_family_descriptors(family, aliases, control, stage)?;
+    let (descriptors, via_alias, index_meta) =
+        resolve_family_descriptors(family, aliases, max_metadata_bytes, control, stage)?;
+    *alias_metadata_bytes = (*alias_metadata_bytes).max(index_meta);
     checkpoint(control, stage)?;
     if descriptors.is_empty() {
         return Ok(None);
@@ -132,16 +583,28 @@ pub(super) fn match_family<T>(
 /// without auto-activation or directory scanning.
 pub(super) fn match_post_script_name(
     post_script_name: &str,
+    aliases: Option<&LocalizedAliasIndex>,
     control: Option<&dyn Checkpoint>,
     stage: Stage,
 ) -> Result<Option<NativeFace>, Error> {
     checkpoint(control, stage)?;
+    // Pin the active `CoreTextGeneration` (recording its live inventory stamp) so PostScript-only
+    // queries after explicit invalidation stay generation-aligned and detect drift on `refresh()`.
+    let generation = match aliases {
+        Some(aliases) => Some(aliases.current_generation(control, stage)?),
+        None => None,
+    };
     let Some(descriptors) = post_script_descriptors(post_script_name) else {
         return Ok(None);
     };
     checkpoint(control, stage)?;
     for descriptor in descriptors.iter() {
         checkpoint(control, stage)?;
+        if let Some(active) = generation.as_ref()
+            && !active.collection.contains_descriptor(&descriptor)
+        {
+            continue;
+        }
         let Some(font) = font_from_descriptor(&descriptor, control, stage)? else {
             continue;
         };
@@ -167,13 +630,32 @@ pub(super) fn match_post_script_name(
     Ok(None)
 }
 
-/// Returns a lightweight digest over Core Text's currently registered local font descriptors
-/// without auto-activating or opening font files. Used to detect OS font install/uninstall events.
-pub(super) fn inventory_stamp(control: &dyn Checkpoint) -> Result<u64, Error> {
-    let stage = Stage::Admission;
-    control.check(stage)?;
-    let descriptors = available_descriptors();
-    control.check(stage)?;
+/// Opens an immutable Core Text available-fonts collection and computes its lightweight
+/// inventory digest and descriptor membership without auto-activating or opening font files.
+pub(super) fn open_snapshot(
+    control: &dyn Checkpoint,
+) -> Result<(Arc<SharedCollection>, u64), Error> {
+    let (collection, stamp) = SharedCollection::open_with_stamp(Some(control), Stage::Admission)?;
+    Ok((Arc::new(collection), stamp))
+}
+
+fn descriptor_posix_path(descriptor: &CTFontDescriptor) -> String {
+    // SAFETY: The descriptor and Core Text attribute key are live immutable CF objects.
+    unsafe { descriptor.attribute(kCTFontURLAttribute) }
+        .and_then(|value| value.downcast::<objc2_core_foundation::CFURL>().ok())
+        .and_then(|url| {
+            url.file_system_path(objc2_core_foundation::CFURLPathStyle::CFURLPOSIXPathStyle)
+        })
+        .map(|value| value.to_string())
+        .unwrap_or_default()
+}
+
+fn inventory_stamp_and_members(
+    descriptors: Option<&CFArray<CTFontDescriptor>>,
+    control: Option<&dyn Checkpoint>,
+    stage: Stage,
+) -> Result<(u64, HashSet<(String, String)>), Error> {
+    checkpoint(control, stage)?;
     let mut hash: u64 = 0xcbf29ce484222325;
     let mix = |hash: &mut u64, bytes: &[u8]| {
         for &byte in bytes {
@@ -184,13 +666,16 @@ pub(super) fn inventory_stamp(control: &dyn Checkpoint) -> Result<u64, Error> {
         *hash = hash.wrapping_mul(0x100000001b3);
     };
     let Some(descriptors) = descriptors else {
-        return Ok(hash);
+        return Ok((hash, HashSet::new()));
     };
     mix(&mut hash, &(descriptors.len() as u64).to_le_bytes());
-    let mut entries: Vec<(String, String)> = Vec::with_capacity(descriptors.len());
+    let mut entries: Vec<(String, String, String, Option<crate::source::FileStamp>)> =
+        Vec::with_capacity(descriptors.len());
+    let mut members: HashSet<(String, String)> = HashSet::with_capacity(descriptors.len());
+    let mut file_stamps: HashMap<String, Option<crate::source::FileStamp>> = HashMap::new();
     for (index, descriptor) in descriptors.iter().enumerate() {
-        if index.is_multiple_of(128) {
-            control.check(stage)?;
+        if index.is_multiple_of(64) {
+            checkpoint(control, stage)?;
         }
         if !descriptor_is_available(&descriptor) {
             continue;
@@ -201,47 +686,54 @@ pub(super) fn inventory_stamp(control: &dyn Checkpoint) -> Result<u64, Error> {
             .map(|value| value.to_string())
             .unwrap_or_default();
         // SAFETY: The descriptor and Core Text attribute key are live.
-        let url = unsafe { descriptor.attribute(kCTFontURLAttribute) }
-            .and_then(|value| value.downcast::<objc2_core_foundation::CFURL>().ok())
-            .and_then(|url| {
-                url.file_system_path(objc2_core_foundation::CFURLPathStyle::CFURLPOSIXPathStyle)
-            })
+        let family = unsafe { descriptor.attribute(kCTFontFamilyNameAttribute) }
+            .and_then(|value| value.downcast::<CFString>().ok())
             .map(|value| value.to_string())
             .unwrap_or_default();
-        entries.push((name, url));
+        let url = descriptor_posix_path(&descriptor);
+        if !name.is_empty() {
+            members.insert((name.clone(), url.clone()));
+        }
+        let stamp = if url.is_empty() {
+            None
+        } else if let Some(&cached) = file_stamps.get(&url) {
+            cached
+        } else {
+            let computed = crate::source::FileStamp::of(Path::new(&url));
+            file_stamps.insert(url.clone(), computed);
+            computed
+        };
+        entries.push((name, family, url, stamp));
     }
-    entries.sort_unstable();
-    for (name, url) in entries {
+    entries.sort_unstable_by(|left, right| {
+        left.0
+            .cmp(&right.0)
+            .then_with(|| left.1.cmp(&right.1))
+            .then_with(|| left.2.cmp(&right.2))
+    });
+    for (name, family, url, stamp) in entries {
         mix(&mut hash, name.as_bytes());
+        mix(&mut hash, family.as_bytes());
         mix(&mut hash, url.as_bytes());
+        if let Some(stamp) = stamp {
+            mix(&mut hash, &[1u8]);
+            mix(&mut hash, &stamp.len.to_le_bytes());
+            mix(&mut hash, &stamp.dev.to_le_bytes());
+            mix(&mut hash, &stamp.ino.to_le_bytes());
+            mix(&mut hash, &stamp.ctime.to_le_bytes());
+            mix(&mut hash, &stamp.ctime_nsec.to_le_bytes());
+            if let Some(modified) = stamp.modified
+                && let Ok(dur) = modified.duration_since(std::time::UNIX_EPOCH)
+            {
+                mix(&mut hash, &dur.as_secs().to_le_bytes());
+                mix(&mut hash, &dur.subsec_nanos().to_le_bytes());
+            }
+        } else {
+            mix(&mut hash, &[0u8]);
+        }
     }
-    control.check(stage)?;
-    Ok(hash)
-}
-
-fn available_descriptors() -> Option<CFRetained<CFArray<CTFontDescriptor>>> {
-    #[cfg(target_os = "macos")]
-    let descriptors = {
-        // SAFETY: Immutable Core Text CFString constant on macOS.
-        let local_only_key = unsafe { kCTFontCollectionDisallowAutoActivationOption };
-        let enabled = CFNumber::new_i32(1);
-        let options = CFDictionary::from_slices(&[local_only_key], &[&*enabled]);
-        // SAFETY: Options dictionary holds live retained CF objects.
-        unsafe {
-            let collection = CTFontCollection::from_available_fonts(Some(options.as_opaque()));
-            collection.matching_font_descriptors()
-        }
-    }?;
-    #[cfg(not(target_os = "macos"))]
-    let descriptors = {
-        // SAFETY: Available-fonts collection has no caller-owned borrows.
-        unsafe {
-            let collection = CTFontCollection::from_available_fonts(None);
-            collection.matching_font_descriptors()
-        }
-    }?;
-    // SAFETY: Core Text returns an immutable CFArray of retained CTFontDescriptor objects.
-    Some(unsafe { CFRetained::cast_unchecked(descriptors) })
+    checkpoint(control, stage)?;
+    Ok((hash, members))
 }
 
 /// Enumerates lightweight metadata for every admittable local face in `family` without
@@ -255,8 +747,13 @@ pub(super) fn family_face_infos(
 ) -> Result<Vec<PlatformFaceInfo>, Error> {
     let stage = Stage::Query;
     control.check(stage)?;
-    let (descriptors, via_alias) =
-        resolve_family_descriptors(family, aliases, Some(control), stage)?;
+    let (descriptors, via_alias, _) = resolve_family_descriptors(
+        family,
+        aliases,
+        limits.max_metadata_bytes,
+        Some(control),
+        stage,
+    )?;
     if descriptors.is_empty() {
         return Ok(Vec::new());
     }
@@ -339,13 +836,12 @@ pub(super) fn family_face_infos(
             .map(|value| Weight(value.round().clamp(1.0, 1000.0) as u16))
             .or(native.0.filter(|_| !variation_axes.is_empty()))
             .unwrap_or(table_weight);
-        let (mut families, next_used) = records.localized_families_bounded(
+        let (mut families, _) = records.localized_families_bounded(
             metadata_used,
             limits.max_metadata_bytes,
             Some(control),
             stage,
         )?;
-        metadata_used = next_used;
         if families.is_empty() {
             families.push(LocalizedFamilyName {
                 name: resolved_family.clone(),
@@ -363,7 +859,7 @@ pub(super) fn family_face_infos(
             control,
             &mut ttc_cache,
         )?;
-        infos.push(PlatformFaceInfo {
+        let info = PlatformFaceInfo {
             family: resolved_family,
             families,
             post_script_name: Some(post_script_name),
@@ -373,7 +869,14 @@ pub(super) fn family_face_infos(
             stretch,
             style,
             variation_axes,
-        });
+        };
+        metadata_used = metadata_used.saturating_add(info.owned_metadata_bytes());
+        check_limit(
+            ResourceKind::MetadataBytes,
+            metadata_used,
+            limits.max_metadata_bytes,
+        )?;
+        infos.push(info);
     }
     Ok(infos)
 }
@@ -564,60 +1067,121 @@ fn probe_file_index(
 fn resolve_family_descriptors(
     family: &str,
     aliases: Option<&LocalizedAliasIndex>,
+    max_metadata_bytes: usize,
     control: Option<&dyn Checkpoint>,
     stage: Stage,
-) -> Result<(Vec<CFRetained<CTFontDescriptor>>, bool), Error> {
+) -> Result<(Vec<CFRetained<CTFontDescriptor>>, bool, usize), Error> {
+    checkpoint(control, stage)?;
     if family.is_empty() {
-        return Ok((Vec::new(), false));
+        return Ok((Vec::new(), false, 0));
     }
-    if let Some(descriptors) = family_descriptors(family)
-        && !descriptors.is_empty()
-    {
-        return Ok((descriptors.iter().collect(), false));
-    }
-    let Some(aliases) = aliases else {
-        return Ok((Vec::new(), false));
+    // Always try the direct native Core Text family lookup FIRST so a temporarily unregistered
+    // and re-registered font is discovered immediately and never shadowed by a stale miss entry.
+    // When a `LocalizedAliasIndex` is provided, reuse its pinned `CoreTextGeneration` across the
+    // entire query so direct matching, alias building, and canonical resolution stay aligned.
+    let generation = match aliases {
+        Some(cache) => Some(cache.current_generation(control, stage)?),
+        None => None,
     };
-    let canonicals = lookup_localized_aliases(aliases, family, control, stage)?;
+    let direct = match generation.as_ref() {
+        Some(active) => active.collection.family_descriptors(family),
+        None => family_descriptors(family)
+            .map(|descriptors| descriptors.iter().collect())
+            .unwrap_or_default(),
+    };
+    if !direct.is_empty() {
+        return Ok((direct, false, 0));
+    }
+    let (Some(aliases), Some(active)) = (aliases, generation) else {
+        return Ok((Vec::new(), false, 0));
+    };
+    let key = UniCase::new(family.to_owned());
+    let miss_gen = {
+        let guard = aliases
+            .missing_families
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.cache.contains(&key) {
+            drop(guard);
+            let meta = if let Some(built) = active.aliases.get() {
+                check_limit(
+                    ResourceKind::MetadataBytes,
+                    built.metadata_bytes,
+                    max_metadata_bytes,
+                )?;
+                built.metadata_bytes
+            } else {
+                0
+            };
+            return Ok((Vec::new(), false, meta));
+        }
+        guard.generation
+    };
+    let (canonicals, meta_bytes) =
+        lookup_localized_aliases(aliases, &active, &key, max_metadata_bytes, control, stage)?;
+    if canonicals.is_empty() {
+        let mut guard = aliases
+            .missing_families
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if guard.generation == miss_gen {
+            guard.cache.insert(key);
+        }
+        return Ok((Vec::new(), true, meta_bytes));
+    }
     let mut resolved = Vec::new();
     for canonical in canonicals {
         checkpoint(control, stage)?;
-        if let Some(descriptors) = family_descriptors(&canonical) {
-            resolved.extend(descriptors.iter());
-        }
+        resolved.extend(active.collection.family_descriptors(&canonical));
     }
-    Ok((resolved, true))
+    Ok((resolved, true, meta_bytes))
 }
 
 fn lookup_localized_aliases(
-    cache: &LocalizedAliasIndex,
-    family: &str,
+    _cache: &LocalizedAliasIndex,
+    generation: &CoreTextGeneration,
+    key: &UniCase<String>,
+    max_metadata_bytes: usize,
     control: Option<&dyn Checkpoint>,
     stage: Stage,
-) -> Result<Vec<String>, Error> {
-    let key = UniCase::new(family.to_owned());
-    if let Ok(guard) = cache.lock()
-        && let Some(map) = guard.as_ref()
-    {
-        return Ok(map.get(&key).cloned().unwrap_or_default());
-    }
-    let built = build_localized_alias_map(control, stage)?;
-    let matched = built.get(&key).cloned().unwrap_or_default();
-    if let Ok(mut guard) = cache.lock() {
-        guard.get_or_insert(built);
-    }
-    Ok(matched)
+) -> Result<(Vec<String>, usize), Error> {
+    let built = generation.aliases.get_or_try_init(control, stage, || {
+        #[cfg(test)]
+        _cache
+            .alias_builds
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        build_localized_alias_map(
+            &generation.collection,
+            generation.stamp,
+            max_metadata_bytes,
+            control,
+            stage,
+        )
+    })?;
+    check_limit(
+        ResourceKind::MetadataBytes,
+        built.metadata_bytes,
+        max_metadata_bytes,
+    )?;
+    Ok((
+        built.aliases.get(key).cloned().unwrap_or_default(),
+        built.metadata_bytes,
+    ))
 }
 
 fn build_localized_alias_map(
+    collection: &SharedCollection,
+    built_stamp: u64,
+    limit: usize,
     control: Option<&dyn Checkpoint>,
     stage: Stage,
-) -> Result<HashMap<UniCase<String>, Vec<String>>, Error> {
+) -> Result<BoundedCoreTextAliases, Error> {
     let mut map: HashMap<UniCase<String>, Vec<String>> = HashMap::new();
-    let Some(descriptors) = available_descriptors() else {
-        return Ok(map);
+    let Some(descriptors) = collection.matching_descriptors() else {
+        return Err(Error::Platform(
+            "Core Text returned no available font descriptors".into(),
+        ));
     };
-    let limit = FontLimits::default().max_metadata_bytes;
     let mut metadata_used = 0usize;
     let mut seen_members: HashSet<(String, String)> = HashSet::new();
     for (index, descriptor) in descriptors.iter().enumerate() {
@@ -641,26 +1205,50 @@ fn build_localized_alias_map(
         // carried only by Bold/Condensed/secondary members are still discovered.
         let ps_hint = unsafe { descriptor.attribute(kCTFontNameAttribute) }
             .and_then(|value| value.downcast::<CFString>().ok())
-            .map(|value| value.to_string())
-            .unwrap_or_default();
-        if !seen_members.insert((canonical.clone(), ps_hint)) {
-            continue;
-        }
-        let Some(font) = font_from_descriptor(&descriptor, control, stage)? else {
+            .filter(|name| name.length() > 0);
+        let Some(expected_name) = ps_hint else {
             continue;
         };
-        if !is_admittable_font(&font, control, stage)? {
+        let ps_hint_str = expected_name.to_string();
+        if !seen_members.insert((canonical.clone(), ps_hint_str.clone())) {
             continue;
         }
+        // Instantiate the local face directly and read only its `name` table; full admittability
+        // (`head`/`hhea`/`maxp`/`cmap`) is enforced on the few faces matched by `match_family`,
+        // `family_face_infos`, and `family_is_present`.
+        // SAFETY: The matched descriptor is live; zero size and null matrix use its defaults.
+        let font = unsafe {
+            CTFont::with_font_descriptor_and_options(
+                &descriptor,
+                0.0,
+                ptr::null(),
+                LOCAL_FONT_OPTIONS,
+            )
+        };
         let Some(name_data) = read_table(&font, NAME, control, stage)? else {
             continue;
         };
-        let Some(records) = Records::parse(table_bytes(&name_data)) else {
+        let name_bytes = table_bytes(&name_data);
+        // Guard against silent Core Text substitution using the single `name` table read.
+        // SAFETY: The font is live and the returned name is retained.
+        let actual_name = unsafe { font.post_script_name() };
+        if expected_name.compare(
+            Some(&actual_name),
+            CFStringCompareFlags::CompareCaseInsensitive,
+        ) != CFComparisonResult::CompareEqualTo
+            && !has_post_script_name(name_bytes, &ps_hint_str)
+        {
+            continue;
+        }
+        let Some(records) = Records::parse(name_bytes) else {
             continue;
         };
         let (localized_names, _) = records.localized_families_bounded(0, limit, control, stage)?;
         for localized in localized_names {
-            if localized.name.is_empty() || is_last_resort(&localized.name) {
+            if localized.name.is_empty()
+                || is_last_resort(&localized.name)
+                || unicase::eq(localized.name.as_str(), canonical.as_str())
+            {
                 continue;
             }
             let key = UniCase::new(localized.name);
@@ -674,17 +1262,22 @@ fn build_localized_alias_map(
             let added = if is_new_key {
                 size_of::<UniCase<String>>()
                     .saturating_add(size_of::<Vec<String>>())
+                    .saturating_add(size_of::<String>())
                     .saturating_add(key.as_ref().len())
                     .saturating_add(canonical.len())
             } else {
                 size_of::<String>().saturating_add(canonical.len())
             };
             metadata_used = metadata_used.saturating_add(added);
-            crate::budget::check_limit(ResourceKind::MetadataBytes, metadata_used, limit)?;
+            check_limit(ResourceKind::MetadataBytes, metadata_used, limit)?;
             map.entry(key).or_default().push(canonical.clone());
         }
     }
-    Ok(map)
+    Ok(BoundedCoreTextAliases {
+        aliases: map,
+        metadata_bytes: metadata_used,
+        built_stamp,
+    })
 }
 
 fn rank_family<T, R>(
@@ -904,10 +1497,7 @@ fn matching_descriptors(
     #[cfg(target_os = "macos")]
     let descriptors = {
         // Match strictly against local installed fonts without auto-activation on macOS.
-        // SAFETY: This is an immutable Core Text CFString constant available on macOS.
-        let local_only_key = unsafe { kCTFontCollectionDisallowAutoActivationOption };
-        let enabled = CFNumber::new_i32(1);
-        let options = CFDictionary::from_slices(&[local_only_key], &[&*enabled]);
+        let options = disallow_auto_activation_options();
         // SAFETY: The array contains retained descriptors and the option is a CFNumber.
         unsafe {
             let collection = CTFontCollection::with_font_descriptors(

@@ -64,10 +64,27 @@ impl OpenPlatformFont<'_> {
     ) -> Result<Option<Vec<Variation>>, Error> {
         #[cfg(windows)]
         self.validate_dwrite_file_identity(expected)?;
+        #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "android"))]
+        if let Some(expected_stamp) = expected.expected_file_stamp {
+            let current_stamp = crate::source::FileStamp::of_file(&self.file);
+            if current_stamp != Some(expected_stamp) {
+                return Err(source_changed(
+                    self.path,
+                    "font file changed after platform discovery",
+                ));
+            }
+        }
         let mut probe = Probe::new(self, limits, scan_bytes);
         let Some(directory) = probe.directory(index)? else {
             return Ok(None);
         };
+        #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+        if expected.post_script_alias_filter
+            && let Some(ps_name) = expected.post_script_name.as_deref()
+            && !probe.has_post_script_name(&directory, ps_name)?
+        {
+            return Ok(None);
+        }
         #[cfg(any(target_os = "linux", target_os = "freebsd"))]
         if let Some(required) = &expected.required_uvs
             && !probe.has_variation_subtable(&directory, request.fallback, required)?
@@ -99,6 +116,21 @@ impl OpenPlatformFont<'_> {
         let Some((offset, len)) = directory.entry(b"cmap") else {
             return Ok(None);
         };
+        // Guard against speculative multi-hundred-MB cmap allocations on malformed fonts while
+        // preserving candidate coverage/exclusion precedence for ordinary fonts when callers set
+        // tight admission cmap caps.
+        const MAX_PREFLIGHT_CMAP_BYTES: usize = 16 * 1024 * 1024;
+        if len
+            > limits
+                .max_system_cmap_table_bytes
+                .max(MAX_PREFLIGHT_CMAP_BYTES)
+        {
+            check_limit(
+                ResourceKind::SystemCmapTableBytes,
+                len,
+                limits.max_system_cmap_table_bytes,
+            )?;
+        }
         let cmap = probe.read_vec(offset, len)?;
         let glyph_count = headers.number_of_glyphs();
         if !required_variation_matches(expected, Some(&cmap), glyph_count, request.fallback) {
@@ -286,7 +318,7 @@ impl Probe<'_, '_> {
     #[cfg(windows)]
     fn hash_table(&mut self, offset: u64, len: usize, digest: &mut Sha256) -> Result<(), Error> {
         self.reserve_read(offset, len)?;
-        let mut buffer = [0; 8192];
+        let mut buffer = [0; 64 * 1024];
         let mut remaining = len;
         let file = &mut self.source.file;
         file.seek(SeekFrom::Start(offset))
@@ -513,6 +545,95 @@ impl Probe<'_, '_> {
                 left = mid + 1;
             } else {
                 return Ok(width == 4 || record[3..width].iter().any(|&byte| byte != 0));
+            }
+        }
+        Ok(false)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    fn has_post_script_name(
+        &mut self,
+        directory: &Directory,
+        expected: &str,
+    ) -> Result<bool, Error> {
+        // Seek-read ONLY the `name` header, NameRecord directory (at most `u16::MAX * 12` bytes),
+        // and ID 6 string slices whose exact byte length matches `expected`. All reads remain
+        // bounded and charged against `limits.max_system_scan_bytes`, returning `Error::Limit`
+        // rather than a silent false miss if scan budget is exhausted, while never reading large
+        // unrelated license/description strings in other name IDs.
+        let Some((table_offset, table_len)) = directory.entry(b"name") else {
+            return Ok(false);
+        };
+        if table_len < 6 || !self.contains(table_offset, table_len) {
+            return Ok(false);
+        }
+        let mut header = [0u8; 6];
+        self.read(table_offset, &mut header)?;
+        let format = be_u16(&header[0..2]);
+        if format > 1 {
+            return Ok(false);
+        }
+        let records_len = usize::from(be_u16(&header[2..4])) * 12;
+        let storage_offset = usize::from(be_u16(&header[4..6]));
+        if records_len == 0 || storage_offset > table_len || storage_offset < 6 + records_len {
+            return Ok(false);
+        }
+        if format == 1 {
+            let lang_tag_offset = 6 + records_len;
+            if lang_tag_offset + 2 > storage_offset {
+                return Ok(false);
+            }
+            let mut lang_count = [0u8; 2];
+            self.read(table_offset + lang_tag_offset as u64, &mut lang_count)?;
+            let lang_bytes = 2 + usize::from(be_u16(&lang_count)) * 4;
+            if lang_tag_offset + lang_bytes > storage_offset {
+                return Ok(false);
+            }
+        }
+        let records = self.read_vec(table_offset + 6, records_len)?;
+        let expected_utf16_bytes = expected.encode_utf16().count().saturating_mul(2);
+        let expected_mac_roman_bytes = expected.chars().count();
+        let mut string_buf = Vec::new();
+        for (idx, record) in records.as_chunks::<12>().0.iter().enumerate() {
+            if idx % 64 == 0 {
+                self.source.control.check(Stage::Load)?;
+            }
+            if be_u16(&record[6..8]) != ttf_parser::name_id::POST_SCRIPT_NAME {
+                continue;
+            }
+            let platform_id = be_u16(&record[0..2]);
+            let encoding_id = be_u16(&record[2..4]);
+            let str_len = usize::from(be_u16(&record[8..10]));
+            let str_offset = usize::from(be_u16(&record[10..12]));
+            let expected_len = match (platform_id, encoding_id) {
+                (0, _) | (3, 0 | 1 | 10) => expected_utf16_bytes,
+                (1, 0) => expected_mac_roman_bytes,
+                _ => continue,
+            };
+            if str_len == 0 || str_len != expected_len {
+                continue;
+            }
+            let Some(rel_end) = storage_offset
+                .checked_add(str_offset)
+                .and_then(|start| start.checked_add(str_len))
+            else {
+                continue;
+            };
+            if rel_end > table_len {
+                continue;
+            }
+            string_buf.resize(str_len, 0);
+            self.read(
+                table_offset + (storage_offset + str_offset) as u64,
+                &mut string_buf,
+            )?;
+            if crate::names::post_script_record_matches(
+                platform_id,
+                encoding_id,
+                &string_buf,
+                expected,
+            ) {
+                return Ok(true);
             }
         }
         Ok(false)

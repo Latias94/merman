@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::{fs, io::Read, path::Path};
 
 #[cfg(all(
-    any(feature = "system-scan", feature = "platform-query"),
+    any(feature = "fs", feature = "system-scan", feature = "platform-query"),
     not(target_family = "wasm")
 ))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,11 +34,11 @@ pub(crate) struct FileStamp {
 }
 
 #[cfg(all(
-    any(feature = "system-scan", feature = "platform-query"),
+    any(feature = "fs", feature = "system-scan", feature = "platform-query"),
     not(target_family = "wasm")
 ))]
 impl FileStamp {
-    fn from_metadata(meta: &std::fs::Metadata) -> Option<Self> {
+    pub(crate) fn from_metadata(meta: &std::fs::Metadata) -> Option<Self> {
         if !meta.is_file() {
             return None;
         }
@@ -210,20 +210,53 @@ pub(crate) fn read_bounded_file(
     bytes
         .try_reserve_exact(size)
         .map_err(|error| source_error(path, error))?;
-    let mut chunk = [0; 64 * 1024];
+    let mut total = 0usize;
+    const CHUNK_BYTES: usize = 64 * 1024;
     loop {
         control.check(stage)?;
-        let count = file
-            .read(&mut chunk)
-            .map_err(|error| io_error(path, error))?;
-        if count == 0 {
-            break;
+        if total < size {
+            // Read directly into the pre-reserved buffer in bounded 64 KiB slices so large
+            // CJK/TTC files avoid an intermediate stack copy and extra allocation while staying
+            // cooperatively cancellable at 64 KiB boundaries.
+            let target_chunk = (size - total).min(CHUNK_BYTES);
+            bytes.resize(total + target_chunk, 0);
+            let count = match file.read(&mut bytes[total..total + target_chunk]) {
+                Ok(count) => count,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {
+                    bytes.truncate(total);
+                    continue;
+                }
+                Err(error) => {
+                    bytes.truncate(total);
+                    return Err(io_error(path, error));
+                }
+            };
+            total += count;
+            bytes.truncate(total);
+            if count == 0 {
+                break;
+            }
+            budget.check(total as u64)?;
+        } else {
+            // Probe for unexpected file growth past `length` without over-allocating `bytes` on
+            // the normal EOF path.
+            let mut probe = [0u8; 64 * 1024];
+            let count = match file.read(&mut probe) {
+                Ok(count) => count,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(io_error(path, error)),
+            };
+            if count == 0 {
+                break;
+            }
+            let next_total = total.saturating_add(count);
+            budget.check(next_total as u64)?;
+            bytes
+                .try_reserve_exact(count)
+                .map_err(|error| source_error(path, error))?;
+            bytes.extend_from_slice(&probe[..count]);
+            total = next_total;
         }
-        budget.check((bytes.len() as u64).saturating_add(count as u64))?;
-        bytes
-            .try_reserve_exact(count)
-            .map_err(|error| source_error(path, error))?;
-        bytes.extend_from_slice(&chunk[..count]);
     }
     Ok(())
 }
@@ -265,16 +298,28 @@ pub(crate) struct DirectoryWalk<'a> {
 
 #[cfg(all(feature = "fs", not(target_family = "wasm")))]
 impl DirectoryWalk<'_> {
-    pub(crate) fn visit_root(
+    pub(crate) fn visit_canonical_root_with_dirs(
+        &mut self,
+        canon_root: &Path,
+        skip_unreadable: bool,
+        mut visit_dir: impl FnMut(&Path, usize, &[PathBuf]) -> Result<(), Error>,
+        mut visit: impl FnMut(&Path) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.visit(canon_root, 0, skip_unreadable, &mut visit_dir, &mut visit)
+    }
+
+    #[cfg(all(test, unix))]
+    pub(crate) fn visit_root_with_dirs(
         &mut self,
         root: &Path,
         skip_missing: bool,
         skip_unreadable: bool,
+        mut visit_dir: impl FnMut(&Path, usize, &[PathBuf]) -> Result<(), Error>,
         mut visit: impl FnMut(&Path) -> Result<(), Error>,
     ) -> Result<(), Error> {
         self.control.check(self.stage)?;
         match fs::canonicalize(root) {
-            Ok(path) => self.visit(&path, 0, skip_unreadable, &mut visit),
+            Ok(path) => self.visit(&path, 0, skip_unreadable, &mut visit_dir, &mut visit),
             Err(error) if skip_missing && error.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(error)
                 if skip_unreadable && error.kind() == std::io::ErrorKind::PermissionDenied =>
@@ -290,6 +335,7 @@ impl DirectoryWalk<'_> {
         path: &Path,
         depth: usize,
         skip_unreadable_root: bool,
+        visit_dir: &mut impl FnMut(&Path, usize, &[PathBuf]) -> Result<(), Error>,
         visit: &mut impl FnMut(&Path) -> Result<(), Error>,
     ) -> Result<(), Error> {
         self.control.check(self.stage)?;
@@ -336,14 +382,47 @@ impl DirectoryWalk<'_> {
             entries.push((entry.file_name(), entry));
         }
         entries.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        let mut other_entries = 0usize;
+        let mut other_paths = Vec::new();
+        let mut subdirs = Vec::new();
+        let mut font_files = Vec::new();
         for (_, entry) in entries {
             self.control.check(self.stage)?;
-            let path = entry.path();
-            let kind = entry.file_type().map_err(|error| io_error(&path, error))?;
+            let child = entry.path();
+            let kind = entry.file_type().map_err(|error| io_error(&child, error))?;
             if kind.is_dir() {
-                self.visit(&path, depth.saturating_add(1), false, visit)?;
-            } else if kind.is_file() && is_font_path(&path) {
-                visit(&path)?;
+                subdirs.push(child);
+            } else if kind.is_file() && is_font_path(&child) {
+                font_files.push(child);
+            } else {
+                other_entries = other_entries.saturating_add(1);
+                other_paths.push(child);
+            }
+        }
+        visit_dir(path, other_entries, &other_paths)?;
+        // Preserve sorted entry visitation order (interleaved subdirs and font files by name).
+        let mut sub_iter = subdirs.into_iter().peekable();
+        let mut file_iter = font_files.into_iter().peekable();
+        loop {
+            match (sub_iter.peek(), file_iter.peek()) {
+                (Some(sub), Some(file)) => {
+                    if sub.file_name() <= file.file_name() {
+                        let sub = sub_iter.next().unwrap();
+                        self.visit(&sub, depth.saturating_add(1), false, visit_dir, visit)?;
+                    } else {
+                        let file = file_iter.next().unwrap();
+                        visit(&file)?;
+                    }
+                }
+                (Some(_), None) => {
+                    let sub = sub_iter.next().unwrap();
+                    self.visit(&sub, depth.saturating_add(1), false, visit_dir, visit)?;
+                }
+                (None, Some(_)) => {
+                    let file = file_iter.next().unwrap();
+                    visit(&file)?;
+                }
+                (None, None) => break,
             }
         }
         Ok(())

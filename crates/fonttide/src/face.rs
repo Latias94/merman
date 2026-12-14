@@ -233,12 +233,6 @@ impl FaceMetadata {
             .any(|family| unicase::eq(family.name.as_str(), requested))
     }
 
-    pub(crate) fn matches_post_script_name(&self, requested: &str) -> bool {
-        self.post_script_name
-            .as_deref()
-            .is_some_and(|name| name == requested)
-    }
-
     pub(crate) fn heap_bytes(&self) -> usize {
         self.post_script_name
             .as_ref()
@@ -582,7 +576,7 @@ impl InstanceKey {
 #[derive(Debug, Clone)]
 pub struct ResolvedFace(Arc<ResolvedFaceInner>);
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 struct ResolvedFaceInner {
     data: FontData,
     metadata: Arc<FaceMetadata>,
@@ -614,6 +608,22 @@ impl ResolvedFace {
             scale: 1.0,
             provenance,
         }))
+    }
+
+    #[cfg(any(
+        all(feature = "fs", not(target_family = "wasm")),
+        all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            target_vendor = "apple"
+        )
+    ))]
+    pub(crate) fn share_data(&mut self, data: FontData) {
+        if self.0.data.content_digest() == data.content_digest()
+            && !Arc::ptr_eq(&self.0.data.shared_bytes(), &data.shared_bytes())
+        {
+            Arc::make_mut(&mut self.0).data = data;
+        }
     }
 
     pub fn data(&self) -> &FontData {
