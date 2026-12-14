@@ -243,7 +243,7 @@ jobs:
 
       - name: Install wasm-pack
         if: ${{ needs.preflight.outputs.reused_evidence != 'true' }}
-        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
         with:
           tool: wasm-pack@0.15.1
 
@@ -291,7 +291,7 @@ jobs:
           targets: wasm32-unknown-unknown
 
       - name: Install wasm-tools
-        uses: taiki-e/install-action@v2.90.13
+        uses: taiki-e/install-action@v2.90.19
         with:
           tool: wasm-tools@1.263.0
 

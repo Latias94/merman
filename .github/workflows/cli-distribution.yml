@@ -45,7 +45,7 @@ jobs:
         uses: dtolnay/rust-toolchain@1.100.0
 
       - name: Install nextest
-        uses: taiki-e/install-action@v2.90.13
+        uses: taiki-e/install-action@v2.90.19
         with:
           tool: nextest@0.9.151
 
