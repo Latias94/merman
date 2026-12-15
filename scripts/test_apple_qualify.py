@@ -130,6 +130,26 @@ class WorkflowSimulatorLifecycleTests(unittest.TestCase):
                     self.assertIn('--owned "$PREBOOT_SIMULATOR_OWNED"', boot_step)
                     self.assertIn("steps.simulator-preboot.outputs.owned == 'true'", shutdown_step)
 
+    def test_list_available_ios_simulators_retries_once_on_timeout(self):
+        devices = [{"udid": "workflow-simulator", "state": "Shutdown", "isAvailable": True}]
+        response = SimpleNamespace(stdout=json.dumps({"devices": {
+            "com.apple.CoreSimulator.SimRuntime.iOS-26-0": devices}}))
+        command = ["xcrun", "simctl", "list", "devices", "available", "--json"]
+        timeout_error = subprocess.TimeoutExpired(command, apple_simulator.LIST_DEVICES_TIMEOUT_SECONDS)
+
+        with (mock.patch.object(subprocess, "run", side_effect=[timeout_error, response]) as run,
+              redirect_stderr(io.StringIO())):
+            available = apple_simulator.list_available_ios_simulators()
+        self.assertEqual(available, devices)
+        self.assertEqual(run.call_count, 2)
+        for call in run.call_args_list:
+            self.assertEqual(call.kwargs["timeout"], apple_simulator.LIST_DEVICES_TIMEOUT_SECONDS)
+
+        with (mock.patch.object(subprocess, "run", side_effect=[timeout_error, timeout_error]),
+              redirect_stderr(io.StringIO()),
+              self.assertRaises(subprocess.TimeoutExpired)):
+            apple_simulator.list_available_ios_simulators()
+
     def test_preboot_starts_without_blocking_on_bootstatus(self):
         for state in ("Shutdown", "Booted", "unavailable"):
             devices = [] if state == "unavailable" else [

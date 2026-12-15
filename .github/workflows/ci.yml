@@ -1805,7 +1805,7 @@ jobs:
 
       - name: Pre-boot workflow-owned simulator
         id: simulator-preboot
-        timeout-minutes: 3
+        timeout-minutes: 6
         run: python3 scripts/apple_simulator.py preboot --github-output "$GITHUB_OUTPUT"
 
       - name: Reject the complete published API 7 projection

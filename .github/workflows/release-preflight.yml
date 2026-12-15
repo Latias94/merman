@@ -837,7 +837,7 @@ jobs:
 
       - name: Pre-boot workflow-owned simulator
         id: simulator-preboot
-        timeout-minutes: 3
+        timeout-minutes: 6
         run: python3 scripts/apple_simulator.py preboot --github-output "$GITHUB_OUTPUT"
 
       - name: Validate Swift package
