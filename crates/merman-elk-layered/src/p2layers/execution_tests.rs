@@ -159,22 +159,27 @@ fn zero_normal_height_rejects_stretch_widths_nonterminating_source_case() {
 
 #[test]
 fn longest_path_uses_an_explicit_stack_for_deep_graphs() {
+    const COUNT: usize = 4_096;
+    let nodes = (0..COUNT).map(|index| node(&index.to_string())).collect();
+    let edges = (1..COUNT)
+        .map(|index| {
+            edge(
+                &format!("e{index}"),
+                &(index - 1).to_string(),
+                &index.to_string(),
+            )
+        })
+        .collect();
+    let mut graph = graph(nodes, edges);
+    graph.options.direction = ElkDirection::Right;
+
+    // Unoptimized Windows MSVC test frames are larger than Unix frames, so build the graph outside
+    // the constrained thread and keep the stack tight enough that a 4,096-deep recursive DFS still
+    // overflows while the iterative stack succeeds deterministically.
+    const STACK_SIZE: usize = if cfg!(windows) { 256 * 1024 } else { 64 * 1024 };
     std::thread::Builder::new()
-        .stack_size(64 * 1024)
-        .spawn(|| {
-            const COUNT: usize = 4_096;
-            let nodes = (0..COUNT).map(|index| node(&index.to_string())).collect();
-            let edges = (1..COUNT)
-                .map(|index| {
-                    edge(
-                        &format!("e{index}"),
-                        &(index - 1).to_string(),
-                        &index.to_string(),
-                    )
-                })
-                .collect();
-            let mut graph = graph(nodes, edges);
-            graph.options.direction = ElkDirection::Right;
+        .stack_size(STACK_SIZE)
+        .spawn(move || {
             for strategy in [
                 LayeringStrategy::LongestPath,
                 LayeringStrategy::LongestPathSource,

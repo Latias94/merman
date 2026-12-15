@@ -302,7 +302,8 @@ jobs:
       - name: Install CLI build dependencies and asset validators
         timeout-minutes: 10
         run: |
-          sudo apt-get update --error-on=any
+          for src in /etc/apt/sources.list.d/*; do [ -f "$src" ] && grep -Fq 'packages.microsoft.com' "$src" && sudo rm -f "$src" || true; done
+          for attempt in 1 2 3; do sudo apt-get update --error-on=any && break; [ "$attempt" -lt 3 ] || exit 1; sleep $((attempt * 5)); done
           sudo apt-get install --no-install-recommends --yes elvish fish libfontconfig1-dev lld mandoc pkg-config zsh
 
       - name: Verify generated CLI distribution assets
@@ -464,7 +465,8 @@ jobs:
         timeout-minutes: 10
         shell: bash
         run: |
-          sudo apt-get update --error-on=any
+          for src in /etc/apt/sources.list.d/*; do [ -f "$src" ] && grep -Fq 'packages.microsoft.com' "$src" && sudo rm -f "$src" || true; done
+          for attempt in 1 2 3; do sudo apt-get update --error-on=any && break; [ "$attempt" -lt 3 ] || exit 1; sleep $((attempt * 5)); done
           sudo apt-get install --no-install-recommends --yes libfontconfig1-dev lld pkg-config fonts-dejavu-core fonts-noto-cjk
 
       - name: Build xtask and verify pinned Mermaid reference before runtime install
@@ -668,7 +670,8 @@ jobs:
         timeout-minutes: 10
         shell: bash
         run: |
-          sudo apt-get update --error-on=any
+          for src in /etc/apt/sources.list.d/*; do [ -f "$src" ] && grep -Fq 'packages.microsoft.com' "$src" && sudo rm -f "$src" || true; done
+          for attempt in 1 2 3; do sudo apt-get update --error-on=any && break; [ "$attempt" -lt 3 ] || exit 1; sleep $((attempt * 5)); done
           sudo apt-get install --no-install-recommends --yes libfontconfig1-dev lld pkg-config fonts-dejavu-core fonts-noto-cjk
 
       - name: Test renderer with no graph engine and with only Shoal
@@ -783,7 +786,8 @@ jobs:
         timeout-minutes: 10
         shell: bash
         run: |
-          sudo apt-get update --error-on=any
+          for src in /etc/apt/sources.list.d/*; do [ -f "$src" ] && grep -Fq 'packages.microsoft.com' "$src" && sudo rm -f "$src" || true; done
+          for attempt in 1 2 3; do sudo apt-get update --error-on=any && break; [ "$attempt" -lt 3 ] || exit 1; sleep $((attempt * 5)); done
           sudo apt-get install --no-install-recommends --yes libfontconfig1-dev lld pkg-config fonts-dejavu-core fonts-noto-cjk
 
       - name: Verify Cargo feature matrix and isolated layout consumers
@@ -977,7 +981,8 @@ jobs:
         timeout-minutes: 10
         shell: bash
         run: |
-          sudo apt-get update --error-on=any
+          for src in /etc/apt/sources.list.d/*; do [ -f "$src" ] && grep -Fq 'packages.microsoft.com' "$src" && sudo rm -f "$src" || true; done
+          for attempt in 1 2 3; do sudo apt-get update --error-on=any && break; [ "$attempt" -lt 3 ] || exit 1; sleep $((attempt * 5)); done
           sudo apt-get install --no-install-recommends --yes libfontconfig1-dev lld pkg-config fonts-dejavu-core fonts-noto-cjk
 
       - name: Verify native theme preset colors
@@ -1018,7 +1023,8 @@ jobs:
       - name: Install Linux font build dependencies
         timeout-minutes: 10
         run: |
-          sudo apt-get update --error-on=any
+          for src in /etc/apt/sources.list.d/*; do [ -f "$src" ] && grep -Fq 'packages.microsoft.com' "$src" && sudo rm -f "$src" || true; done
+          for attempt in 1 2 3; do sudo apt-get update --error-on=any && break; [ "$attempt" -lt 3 ] || exit 1; sleep $((attempt * 5)); done
           sudo apt-get install --no-install-recommends --yes libfontconfig1-dev lld pkg-config
       - uses: actions/setup-node@v7.2.0
         with:

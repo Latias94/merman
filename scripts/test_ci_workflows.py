@@ -879,6 +879,32 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
                 self.assertIn("sha256sum -c -", job)
                 self.assertLess(job.index("sha256sum -c -"), job.index("tar -xJf"))
 
+    def test_apt_update_steps_prune_microsoft_sources_and_retry(self) -> None:
+        for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+            text = path.read_text(encoding="utf-8")
+            if "apt-get update --error-on=any" not in text:
+                continue
+            with self.subTest(workflow=path.name):
+                self.assertIn("packages.microsoft.com", text)
+                self.assertIn("for attempt in 1 2 3; do sudo apt-get update --error-on=any && break;", text)
+
+    def test_vscode_test_electron_cache_keys_include_target_and_version(self) -> None:
+        expected_key = (
+            "key: vscode-test-electron-${{ matrix.target }}-"
+            "${{ hashFiles('tools/vscode-extension/package-lock.json', "
+            "'tools/vscode-extension/scripts/vscode-test-version.mjs') }}"
+        )
+        for workflow_name in ("vscode-extension.yml", "release-preflight.yml"):
+            with self.subTest(workflow=workflow_name):
+                text = (ROOT / ".github/workflows" / workflow_name).read_text(encoding="utf-8")
+                self.assertIn(expected_key, text)
+
+    def test_scheduled_performance_lanes_use_weekly_measured_base(self) -> None:
+        perf = (ROOT / ".github/workflows/performance.yml").read_text(encoding="utf-8")
+        measurement = workflow_job(perf, "measurement")
+        self.assertIn('sha="${MEASURED_BASE:?Scheduled workload baseline selection failed}"', measurement)
+        self.assertNotIn("git rev-parse HEAD^", measurement)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -60,9 +61,7 @@ test("peak RSS is sampled after the final render and before validation or drawin
 });
 
 function project(t) {
-  const scratch = fileURLToPath(new URL("../../../target/", import.meta.url));
-  mkdirSync(scratch, { recursive: true });
-  const dir = mkdtempSync(path.join(scratch, "workload-node-"));
+  const dir = mkdtempSync(path.join(os.tmpdir(), "merman-workload-node-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   return dir;
 }

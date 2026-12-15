@@ -699,14 +699,32 @@ def _verify_capabilities(
         raise CliInstallationError(
             f"installed command set differs from CLI contract {CLI_CONTRACT_VERSION}"
         )
-    if _id_set(document.get("capabilities"), "installed capabilities") != expected_capabilities:
+    observed_capabilities = _id_set(document.get("capabilities"), "installed capabilities")
+    if observed_capabilities != expected_capabilities:
+        missing = sorted(expected_capabilities - observed_capabilities)
+        extra = sorted(observed_capabilities - expected_capabilities)
+        details = []
+        if missing:
+            details.append("missing: " + ", ".join(missing))
+        if extra:
+            details.append("extra: " + ", ".join(extra))
         raise CliInstallationError(
-            "installed capability set differs from cli-release"
+            "installed capability set differs from cli-release (" + "; ".join(details) + ")"
         )
     if document.get("diagram_families") != expected_diagram_families:
         raise CliInstallationError("installed diagram family set differs from cli-release")
-    if _id_set(document.get("outputs"), "installed outputs") != expected_outputs:
-        raise CliInstallationError("installed output set differs from cli-release")
+    observed_outputs = _id_set(document.get("outputs"), "installed outputs")
+    if observed_outputs != expected_outputs:
+        missing = sorted(expected_outputs - observed_outputs)
+        extra = sorted(observed_outputs - expected_outputs)
+        details = []
+        if missing:
+            details.append("missing: " + ", ".join(missing))
+        if extra:
+            details.append("extra: " + ", ".join(extra))
+        raise CliInstallationError(
+            "installed output set differs from cli-release (" + "; ".join(details) + ")"
+        )
     surface = _strict_json_object(
         _read_regular_file(
             contract_root / "capabilities/feature-surface-v1.json", "release capability surface"

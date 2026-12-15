@@ -10,20 +10,21 @@ import { vscodeTestVersion } from "./vscode-test-version.mjs";
 const packageRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const extensionDevelopmentPath =
   process.env.MERMAN_VSCODE_EXTENSION_DEVELOPMENT_PATH ?? packageRoot;
-const downloadAttempts = 3;
+const downloadAttempts = 4;
+const downloadTimeoutMs = 90_000;
 
 async function downloadVsCode() {
   for (let attempt = 1; ; attempt += 1) {
     try {
       return await downloadAndUnzipVSCode({
         version: vscodeTestVersion,
-        timeout: 30_000,
+        timeout: downloadTimeoutMs,
       });
     } catch (error) {
       if (attempt >= downloadAttempts) {
         throw error;
       }
-      const retryDelayMs = attempt * 1_000;
+      const retryDelayMs = 2_000 * 2 ** (attempt - 1);
       console.warn(
         `VS Code download attempt ${attempt}/${downloadAttempts} failed; retrying in ${retryDelayMs}ms`,
         error
