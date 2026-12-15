@@ -361,11 +361,11 @@ class HomebrewInstallVerifierTests(unittest.TestCase):
 
     def test_capability_and_output_sets_reject_drift_and_duplicates(self) -> None:
         cases = (
-            ("capabilities", "extra", "capability set differs"),
-            ("capabilities", "missing", "capability set differs"),
+            ("capabilities", "extra", r"capability set differs.*extra: future-surface"),
+            ("capabilities", "missing", r"capability set differs.*missing: "),
             ("capabilities", "duplicate", "must not contain duplicates"),
-            ("outputs", "extra", "output set differs"),
-            ("outputs", "missing", "output set differs"),
+            ("outputs", "extra", r"output set differs.*extra: future-surface"),
+            ("outputs", "missing", r"output set differs.*missing: "),
             ("outputs", "duplicate", "must not contain duplicates"),
         )
         for field, mutation, error in cases:

@@ -30,6 +30,11 @@ updates:
           - "*"
     ignore:
       - dependency-name: dtolnay/rust-toolchain
+      # Blocked on nix-community/cache-nix-action#372: Determinate Nix 3.25.0 enables
+      # the 10-column ValidPaths schema (provenance), breaking cache-nix-action v7.0.2 DB merges.
+      - dependency-name: DeterminateSystems/determinate-nix-action
+        versions:
+          - ">= 3.25.0"
     labels:
       - dependencies
       - ci

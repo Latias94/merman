@@ -11,7 +11,8 @@ from pathlib import Path
 import subprocess
 import sys
 
-LIST_DEVICES_TIMEOUT_SECONDS = 60
+LIST_DEVICES_TIMEOUT_SECONDS = 120
+MAX_LIST_DEVICES_ATTEMPTS = 2
 BOOT_TIMEOUT_SECONDS = 60
 BOOTSTATUS_TIMEOUT_SECONDS = 480
 SHUTDOWN_TIMEOUT_SECONDS = 60
@@ -87,16 +88,38 @@ def _write_github_output(path: Path, *, udid: str, owned: bool) -> None:
         print(f"owned={str(owned).lower()}", file=output)
 
 
-def list_available_ios_simulators(*, runner=run, cwd: Path | None = None) -> list[dict]:
-    devices = json.loads(
-        runner(
-            ["xcrun", "simctl", "list", "devices", "available", "--json"],
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            timeout=LIST_DEVICES_TIMEOUT_SECONDS,
-        ).stdout
-    )
+def list_available_ios_simulators(
+    *,
+    runner=run,
+    cwd: Path | None = None,
+    timeout: int = LIST_DEVICES_TIMEOUT_SECONDS,
+    max_attempts: int = MAX_LIST_DEVICES_ATTEMPTS,
+) -> list[dict]:
+    if max_attempts <= 0:
+        raise ValueError(f"max_attempts must be positive, got {max_attempts!r}")
+    command = ["xcrun", "simctl", "list", "devices", "available", "--json"]
+    completed = None
+    for attempt in range(1, max_attempts + 1):
+        try:
+            completed = runner(
+                command,
+                cwd=cwd,
+                capture_output=True,
+                text=True,
+                timeout=timeout,
+            )
+            break
+        except subprocess.TimeoutExpired as error:
+            if attempt >= max_attempts:
+                raise
+            print(
+                f"WARNING: simulator device listing timed out after {timeout}s ({error}); "
+                f"retrying (attempt {attempt + 1}/{max_attempts})",
+                file=sys.stderr,
+                flush=True,
+            )
+    assert completed is not None
+    devices = json.loads(completed.stdout)
     available = [
         device
         for runtime, entries in devices.get("devices", {}).items()

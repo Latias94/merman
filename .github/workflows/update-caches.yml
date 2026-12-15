@@ -82,7 +82,8 @@ jobs:
         if: matrix.lld
         timeout-minutes: 10
         run: |
-          sudo apt-get update --error-on=any
+          for src in /etc/apt/sources.list.d/*; do [ -f "$src" ] && grep -Fq 'packages.microsoft.com' "$src" && sudo rm -f "$src" || true; done
+          for attempt in 1 2 3; do sudo apt-get update --error-on=any && break; [ "$attempt" -lt 3 ] || exit 1; sleep $((attempt * 5)); done
           sudo apt-get install --no-install-recommends --yes libfontconfig1-dev lld pkg-config
           echo 'CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C link-arg=-fuse-ld=lld' >> "$GITHUB_ENV"
 

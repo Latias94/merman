@@ -16,20 +16,130 @@ static CONTENT_ADDRESSED_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 #[cfg(windows)]
 mod windows_process_tree {
     use std::collections::{HashMap, HashSet};
-    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE};
+    use std::process::Child;
+    use std::sync::{Mutex, OnceLock};
+    use std::time::Duration;
+    use windows_sys::Win32::Foundation::{
+        CloseHandle, FILETIME, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+    };
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
         TH32CS_SNAPPROCESS,
     };
+    use windows_sys::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject, TerminateJobObject,
+    };
     use windows_sys::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
-        PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
+        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_QUOTA,
+        PROCESS_SYNCHRONIZE, PROCESS_TERMINATE, TerminateProcess, WaitForSingleObject,
     };
 
     const MAX_REFRESH_PASSES: usize = 4;
+    const MAX_SNAPSHOT_ATTEMPTS: usize = 8;
     const PROCESS_TERMINATION_WAIT_MILLIS: u32 = 5_000;
 
     struct OwnedHandle(HANDLE);
+
+    // SAFETY: Win32 kernel process/job handles are process-wide and safe to send across threads.
+    unsafe impl Send for OwnedHandle {}
+
+    struct ManagedJob {
+        job: OwnedHandle,
+        root_process: OwnedHandle,
+    }
+
+    static MANAGED_JOBS: OnceLock<Mutex<HashMap<ProcessIdentity, ManagedJob>>> = OnceLock::new();
+
+    fn managed_jobs() -> &'static Mutex<HashMap<ProcessIdentity, ManagedJob>> {
+        MANAGED_JOBS.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    pub(super) fn attach_job(child: &Child) {
+        let Some(root_process) = OwnedHandle::open(
+            child.id(),
+            PROCESS_QUERY_LIMITED_INFORMATION
+                | PROCESS_SET_QUOTA
+                | PROCESS_TERMINATE
+                | PROCESS_SYNCHRONIZE,
+        ) else {
+            return;
+        };
+        let Some(creation_time) = root_process.creation_time() else {
+            return;
+        };
+        // SAFETY: passing null security attributes and name creates an anonymous job object.
+        let raw_job = unsafe { CreateJobObjectW(std::ptr::null(), std::ptr::null()) };
+        if raw_job.is_null() {
+            return;
+        }
+        let job = OwnedHandle(raw_job);
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        // SAFETY: job is a valid job object handle and info matches JobObjectExtendedLimitInformation.
+        let configured = unsafe {
+            SetInformationJobObject(
+                job.0,
+                JobObjectExtendedLimitInformation,
+                (&raw const info).cast(),
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            )
+        };
+        if configured == 0 {
+            return;
+        }
+        // SAFETY: job and root_process are valid handles with required quota/terminate permissions.
+        if unsafe { AssignProcessToJobObject(job.0, root_process.0) } == 0 {
+            return;
+        }
+        let identity = ProcessIdentity {
+            pid: child.id(),
+            creation_time,
+        };
+        let mut jobs = managed_jobs()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        jobs.retain(|_, managed| {
+            // SAFETY: root_process is a valid process handle opened with PROCESS_SYNCHRONIZE.
+            unsafe { WaitForSingleObject(managed.root_process.0, 0) != WAIT_OBJECT_0 }
+        });
+        jobs.insert(identity, ManagedJob { job, root_process });
+    }
+
+    pub(super) fn release_job(pid: u32) {
+        let mut jobs = managed_jobs()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        jobs.retain(|identity, _| identity.pid != pid);
+    }
+
+    fn terminate_job_for_root(root: Option<ProcessIdentity>, root_pid: u32) {
+        let managed = {
+            let mut jobs = managed_jobs()
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(identity) = root {
+                jobs.remove(&identity)
+            } else {
+                // When the child already exited before capture(), the retained root_process handle
+                // inside MANAGED_JOBS still prevents PID reuse, so matching root_pid is exact.
+                let key = jobs
+                    .keys()
+                    .copied()
+                    .find(|identity| identity.pid == root_pid);
+                key.and_then(|identity| jobs.remove(&identity))
+            }
+        };
+        if let Some(managed) = managed {
+            // SAFETY: managed.job is a valid job object handle owned exclusively by this entry.
+            let _ = unsafe { TerminateJobObject(managed.job.0, 1) };
+            // SAFETY: managed.root_process is opened with PROCESS_SYNCHRONIZE.
+            let _ = unsafe {
+                WaitForSingleObject(managed.root_process.0, PROCESS_TERMINATION_WAIT_MILLIS)
+            };
+        }
+    }
 
     impl OwnedHandle {
         fn open(pid: u32, access: u32) -> Option<Self> {
@@ -160,6 +270,7 @@ mod windows_process_tree {
     }
 
     pub(super) struct ProcessTree {
+        root_pid: u32,
         graph: Option<ProcessGraph>,
         handles: HashMap<ProcessIdentity, OwnedHandle>,
         protected: HashSet<ProcessIdentity>,
@@ -171,6 +282,7 @@ mod windows_process_tree {
             let Some(root_handle) = OwnedHandle::open(root_pid, PROCESS_QUERY_LIMITED_INFORMATION)
             else {
                 return Self {
+                    root_pid,
                     graph: None,
                     handles: HashMap::new(),
                     protected: HashSet::new(),
@@ -179,6 +291,7 @@ mod windows_process_tree {
             };
             let Some(creation_time) = root_handle.creation_time() else {
                 return Self {
+                    root_pid,
                     graph: None,
                     handles: HashMap::new(),
                     protected: HashSet::new(),
@@ -190,6 +303,7 @@ mod windows_process_tree {
                 creation_time,
             };
             let mut tree = Self {
+                root_pid,
                 graph: Some(ProcessGraph::new(root)),
                 handles: HashMap::from([(root, root_handle)]),
                 protected: HashSet::new(),
@@ -203,10 +317,12 @@ mod windows_process_tree {
         }
 
         pub(super) fn terminate_descendants(mut self) {
+            terminate_job_for_root(self.graph.as_ref().map(|graph| graph.root), self.root_pid);
             for _ in 0..MAX_REFRESH_PASSES {
                 self.terminate_processes();
                 let Some(processes) = snapshot_processes() else {
-                    return;
+                    std::thread::sleep(Duration::from_millis(10));
+                    continue;
                 };
                 self.protected
                     .extend(process_ancestry(&processes, std::process::id()));
@@ -285,8 +401,17 @@ mod windows_process_tree {
     }
 
     fn snapshot_processes() -> Option<Vec<ProcessSnapshot>> {
-        // SAFETY: the snapshot call has no pointer arguments and returns an owned handle.
-        let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+        let mut snapshot = INVALID_HANDLE_VALUE;
+        for attempt in 0..MAX_SNAPSHOT_ATTEMPTS {
+            // SAFETY: the snapshot call has no pointer arguments and returns an owned handle.
+            snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+            if snapshot != INVALID_HANDLE_VALUE {
+                break;
+            }
+            if attempt + 1 < MAX_SNAPSHOT_ATTEMPTS {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
         if snapshot == INVALID_HANDLE_VALUE {
             return None;
         }
@@ -512,7 +637,10 @@ pub(crate) fn spawn_timeout_managed_child(command: &mut Command) -> std::io::Res
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    command.spawn()
+    let child = command.spawn()?;
+    #[cfg(windows)]
+    windows_process_tree::attach_job(&child);
+    Ok(child)
 }
 
 struct CapturedProcessTree {
@@ -637,6 +765,9 @@ pub(crate) fn wait_with_timeout(
     let status = wait_for_child(child, timeout);
     if status.is_err() {
         terminate_child_process_tree(child);
+    } else {
+        #[cfg(windows)]
+        windows_process_tree::release_job(child.id());
     }
     status
 }
@@ -742,6 +873,8 @@ pub(crate) fn wait_with_bounded_output(
         }
     };
 
+    #[cfg(windows)]
+    windows_process_tree::release_job(child.id());
     Ok(Output {
         status,
         stdout,

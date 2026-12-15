@@ -117,6 +117,46 @@ class CompareSelfCliContractsTest(unittest.TestCase):
                         )
                         self.assertIn(tag_error if precreated else build_marker, errors[0])
 
+    def test_binary_independence_checks_only_shared_cargo_targets(self) -> None:
+        checkout = Path(__file__).resolve().parents[2]
+        with TemporaryDirectory() as temp:
+            root = Path(temp).resolve()
+            base_target = root / "base"
+            head_target = root / "head"
+
+            def runner(label: str, tree: str, target_dir: Path) -> ab.PreparedRunner:
+                recipe = ab.RunnerRecipe(
+                    label=label, checkout=checkout, package="merman", bench="pipeline",
+                    features=(), default_features=False, toolchain=None, target_dir=target_dir,
+                    locked=True, corpus=Path("tools/bench/corpus.json"),
+                )
+                return ab.PreparedRunner(
+                    recipe=recipe,
+                    executable=target_dir / "pipeline",
+                    executable_sha256="a" * 64,
+                    benches={"frontmatter_preprocess/frontmatter_basic"},
+                    skipped={},
+                    provenance={"git": {"tree": tree}},
+                    env={},
+                )
+
+            isolated_base = runner("base", "1" * 40, base_target)
+            isolated_head = runner("head", "2" * 40, head_target)
+            self.assertIsNone(
+                ab._binary_independence_error(isolated_base, isolated_head, shared_target=False)
+            )
+            self.assertIn(
+                "byte-identical benchmark executables",
+                ab._binary_independence_error(isolated_base, isolated_head, shared_target=True) or "",
+            )
+
+            shared_base = runner("base", "1" * 40, base_target)
+            shared_head = runner("head", "2" * 40, base_target)
+            self.assertIn(
+                "byte-identical benchmark executables",
+                ab._binary_independence_error(shared_base, shared_head, shared_target=False) or "",
+            )
+
     def test_repeated_filter_alternative_counts_once_per_paired_round(self) -> None:
         checkout = Path(__file__).resolve().parents[2]
         fixtures = ["mindmap_medium", "flowchart_small"]

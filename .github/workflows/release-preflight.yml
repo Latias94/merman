@@ -178,7 +178,8 @@ jobs:
       - name: Install CLI validators and native font dependencies
         timeout-minutes: 10
         run: |
-          sudo apt-get update --error-on=any
+          for src in /etc/apt/sources.list.d/*; do [ -f "$src" ] && grep -Fq 'packages.microsoft.com' "$src" && sudo rm -f "$src" || true; done
+          for attempt in 1 2 3; do sudo apt-get update --error-on=any && break; [ "$attempt" -lt 3 ] || exit 1; sleep $((attempt * 5)); done
           sudo apt-get install --no-install-recommends --yes elvish fish mandoc zsh fonts-dejavu-core fonts-noto-cjk libfontconfig1-dev pkg-config
 
       - name: Verify release versions
@@ -361,7 +362,8 @@ jobs:
       - name: Install Linux linker and font build dependencies
         timeout-minutes: 10
         run: |
-          sudo apt-get update --error-on=any
+          for src in /etc/apt/sources.list.d/*; do [ -f "$src" ] && grep -Fq 'packages.microsoft.com' "$src" && sudo rm -f "$src" || true; done
+          for attempt in 1 2 3; do sudo apt-get update --error-on=any && break; [ "$attempt" -lt 3 ] || exit 1; sleep $((attempt * 5)); done
           sudo apt-get install --no-install-recommends --yes libfontconfig1-dev lld pkg-config
 
       - name: Verify exhaustive Cargo feature and artifact recipes
@@ -556,7 +558,8 @@ jobs:
         if: matrix.target == 'aarch64-unknown-linux-gnu'
         run: |
           set -euo pipefail
-          sudo apt-get update --error-on=any
+          for src in /etc/apt/sources.list.d/*; do [ -f "$src" ] && grep -Fq 'packages.microsoft.com' "$src" && sudo rm -f "$src" || true; done
+          for attempt in 1 2 3; do sudo apt-get update --error-on=any && break; [ "$attempt" -lt 3 ] || exit 1; sleep $((attempt * 5)); done
           sudo apt-get install --no-install-recommends --yes ca-certificates openssl fontconfig fonts-dejavu-core poppler-utils strace
           openssl req -x509 -newkey rsa:2048 -nodes -days 1 \
             -subj '/CN=merman-resource-probe-CA' \
@@ -834,7 +837,7 @@ jobs:
 
       - name: Pre-boot workflow-owned simulator
         id: simulator-preboot
-        timeout-minutes: 3
+        timeout-minutes: 6
         run: python3 scripts/apple_simulator.py preboot --github-output "$GITHUB_OUTPUT"
 
       - name: Validate Swift package
@@ -1535,7 +1538,7 @@ jobs:
         uses: actions/cache/restore@v6.1.0
         with:
           path: tools/vscode-extension/.vscode-test
-          key: vscode-test-electron-${{ runner.os }}-${{ hashFiles('tools/vscode-extension/package-lock.json') }}
+          key: vscode-test-electron-${{ matrix.target }}-${{ hashFiles('tools/vscode-extension/package-lock.json', 'tools/vscode-extension/scripts/vscode-test-version.mjs') }}
 
       - name: Build release runtime binaries
         run: |

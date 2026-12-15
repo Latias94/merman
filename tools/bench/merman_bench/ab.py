@@ -536,13 +536,21 @@ class PreparedRunner:
 def _binary_independence_error(
     base: PreparedRunner,
     head: PreparedRunner,
+    *,
+    shared_target: bool = False,
 ) -> str | None:
     base_tree = base.provenance.get("git", {}).get("tree")
     head_tree = head.provenance.get("git", {}).get("tree")
-    if base_tree != head_tree and base.executable_sha256 == head.executable_sha256:
+    same_target = base.recipe.target_dir.resolve() == head.recipe.target_dir.resolve()
+    if (
+        (shared_target or same_target)
+        and base_tree != head_tree
+        and base.executable_sha256 == head.executable_sha256
+    ):
         return (
-            "different Git trees produced byte-identical benchmark executables; "
-            "the requested comparison has no independently built binary delta"
+            "different Git trees produced byte-identical benchmark executables "
+            "from a shared Cargo target; the requested comparison has no "
+            "independently built binary delta"
         )
     return None
 
@@ -2730,7 +2738,9 @@ def _execute_comparison(args: argparse.Namespace, report: dict[str, Any]) -> Non
             "base and head resolved to the same executable path; frozen candidates are not independent",
         )
         return
-    if identity_error := _binary_independence_error(base, head):
+    if identity_error := _binary_independence_error(
+        base, head, shared_target=freeze_plan is not None
+    ):
         _append_contract_error(report, "recipe", identity_error)
         return
     if args.evidence_mode == "confirmation":

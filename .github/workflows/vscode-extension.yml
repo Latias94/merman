@@ -239,7 +239,7 @@ jobs:
         uses: actions/cache@v6.1.0
         with:
           path: tools/vscode-extension/.vscode-test
-          key: vscode-test-electron-${{ runner.os }}-${{ hashFiles('tools/vscode-extension/package-lock.json') }}
+          key: vscode-test-electron-${{ matrix.target }}-${{ hashFiles('tools/vscode-extension/package-lock.json', 'tools/vscode-extension/scripts/vscode-test-version.mjs') }}
 
       - name: Build exact CLI analysis profile
         if: inputs.check_cli_profiles && runner.os != 'Linux'
