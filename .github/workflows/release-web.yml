@@ -157,12 +157,12 @@ jobs:
         run: npm install --global --ignore-scripts --registry=https://registry.npmjs.org/ npm@12.2.2
 
       - name: Install wasm-tools
-        uses: taiki-e/install-action@v2.90.13
+        uses: taiki-e/install-action@v2.91.1
         with:
           tool: wasm-tools@1.263.0
 
       - name: Install wasm-pack
-        uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: wasm-pack@0.15.1
 
