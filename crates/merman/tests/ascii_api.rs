@@ -899,8 +899,8 @@ fn requirement_ascii_matches_canonical_and_presentation_records_and_projection()
     let source = concat!(
         "---\ntitle: Traceability\n---\n",
         "requirementDiagram\n",
-        "requirement req {\nid: R-1\ntext: Login required\nrisk: high\nverifymethod: test\n}\n",
-        "element sys {\ntype: service\ndocref: spec.md\n}\n",
+        "requirement req {\nid: \"R-1\"\ntext: Login required\nrisk: high\nverifymethod: test\n}\n",
+        "element sys {\ntype: service\ndocref: \"spec.md\"\n}\n",
         "sys - satisfies -> req\n",
     );
     for (source, primary_projection) in [
