@@ -2,6 +2,12 @@
 
 All notable changes to the `@mermanjs/node` package group will be documented in this file.
 
+## [0.12.5] - 2026-12-16
+
+### Changed and fixed
+
+- Tighten Mermaid `12.4.1` and `@mermaid-js/parser@2.0.1` syntax, YAML frontmatter `displayMode`, directive, markup-sanitizer, and editor-rename validation across 22 diagram families (`flowchart`/`swimlane`, `er`, `gitGraph`, `state`, `sequence`, `agentflow`, `c4`, `class`, `mindmap`, `requirement`, `block`, `gantt`, `ishikawa`, `kanban`, `quadrantChart`, `timeline`, `xychart`, `radar`, `railroad`, `treemap`, `treeView`, and `wardley`) across `@mermanjs/node`, `@mermanjs/node-wasm`, and all native platform packages while keeping Node transport API `3` and Options JSON schema `4`.
+
 ## [0.12.4] - 2026-12-12
 
 ### Changed and fixed

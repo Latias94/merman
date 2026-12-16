@@ -4,6 +4,12 @@ All notable changes to the Apple Swift package will be documented in this file.
 
 The format is based on Keep a Changelog, and this package follows the merman workspace version.
 
+## [0.12.5] - 2026-12-16
+
+### Changed and fixed
+
+- Tighten Mermaid `12.4.1` and `@mermaid-js/parser@2.0.1` parser, directive, frontmatter, markup-sanitizer, and editor-rename validation across 22 diagram families in the Apple XCFramework and SwiftPM package, and adopt `fonttide 0.3.2` (bringing retained Core Text generation snapshots, fast family queries, single-table alias scanning, unified Apple CJK generic-family presets, and cooperatively cancellable registry locking) while keeping UniFFI binding API `8` and Options JSON schema `4`.
+
 ## [0.12.4] - 2026-12-12
 
 ### Changed and fixed
