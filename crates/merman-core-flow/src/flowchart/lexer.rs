@@ -132,6 +132,19 @@ fn skip_ecmascript_whitespace(input: &str, mut pos: usize) -> usize {
     pos
 }
 
+fn starts_with_subgraph_acc_directive(rest: &str) -> bool {
+    if let Some(after) = rest.strip_prefix("accTitle") {
+        return after
+            .trim_start_matches(is_ecmascript_trim_char)
+            .starts_with(':');
+    }
+    if let Some(after) = rest.strip_prefix("accDescr") {
+        let trimmed = after.trim_start_matches(is_ecmascript_trim_char);
+        return trimmed.starts_with(':') || trimmed.starts_with('{');
+    }
+    false
+}
+
 fn non_ascii_id_char_len(input: &str, pos: usize) -> Option<usize> {
     if !input.is_char_boundary(pos) {
         return None;
@@ -335,6 +348,7 @@ pub struct Lexer<'input> {
     pub(super) after_vertex: bool,
     pub(super) allow_header_direction: bool,
     pub(super) recover_partial_node_labels: bool,
+    trailing_semicolon: bool,
     // The direction rules look through the rest of a statement. Cache misses across its tokens.
     direction_checked_until: usize,
     direction_statement_ends: VecDeque<usize>,
@@ -369,6 +383,7 @@ impl<'input> Lexer<'input> {
             after_vertex: false,
             allow_header_direction: false,
             recover_partial_node_labels: false,
+            trailing_semicolon: false,
             direction_checked_until: 0,
             direction_statement_ends: VecDeque::new(),
             edge_id_region_end: 0,
@@ -449,15 +464,55 @@ impl<'input> Lexer<'input> {
 
     fn starts_with_href_keyword(&self) -> bool {
         // HREF uses `href[\s]`, including at a token boundary inside an idString. Mermaid
-        // appends a newline to the input before invoking the generated parser.
+        // appends a newline to the input before invoking the generated parser, unless the
+        // validated slice was terminated by `;`.
         self.input[self.pos..]
             .strip_prefix("href")
-            .is_some_and(|suffix| suffix.chars().next().is_none_or(is_ecmascript_trim_char))
+            .is_some_and(|suffix| {
+                suffix
+                    .chars()
+                    .next()
+                    .map_or(!self.trailing_semicolon, is_ecmascript_trim_char)
+            })
+    }
+
+    fn starts_with_call_keyword(&self) -> bool {
+        // flow.jison `"call"[\s]+` enters `<callbackname>`, including at EOF once Mermaid
+        // appends its trailing newline before parsing (but not before `;`).
+        self.input[self.pos..]
+            .strip_prefix("call")
+            .is_some_and(|suffix| {
+                suffix
+                    .chars()
+                    .next()
+                    .map_or(!self.trailing_semicolon, is_ecmascript_trim_char)
+            })
+    }
+
+    fn starts_with_click_keyword(&self) -> bool {
+        // flow.jison `"click"[\s]+` enters `<click>`, including at EOF once Mermaid appends
+        // its trailing newline before parsing (but not before `;`).
+        self.input[self.pos..]
+            .strip_prefix("click")
+            .is_some_and(|suffix| {
+                suffix
+                    .chars()
+                    .next()
+                    .map_or(!self.trailing_semicolon, is_ecmascript_trim_char)
+            })
     }
 
     fn reserved_keyword(&self) -> Option<&'static str> {
         let candidates: &[&str] = match self.peek()? {
-            b'c' => &["classDef", "class"],
+            b'c' => {
+                if self.starts_with_call_keyword() {
+                    return Some("call");
+                }
+                if self.starts_with_click_keyword() {
+                    return Some("click");
+                }
+                &["classDef", "class"]
+            }
             b'e' => &["end"],
             b'f' => &["flowchart"],
             b'g' => &["graph"],
@@ -479,10 +534,13 @@ impl<'input> Lexer<'input> {
         // Jison compiles these INITIAL keyword rules with an ASCII word boundary before
         // NODE_STRING. Presentation statements are scanned as a whole below, but their keyword
         // still requires a SPACE token before args.
-        // HREF, INTERPOLATE, and LINK_TARGET have no standalone use as keywords. Their valid
+        // HREF, INTERPOLATE, CALL, and LINK_TARGET have no standalone use as keywords. Their valid
         // positions are consumed inside the click/linkStyle scanners instead.
         let keyword = self.reserved_keyword()?;
-        if matches!(keyword, "end" | "flowchart" | "graph" | "swimlane-beta") {
+        if matches!(
+            keyword,
+            "end" | "flowchart" | "graph" | "swimlane-beta" | "click"
+        ) {
             return None;
         }
         if matches!(
@@ -853,6 +911,16 @@ impl<'input> Lexer<'input> {
                 self.advance_to_stmt_end(true);
                 return Err(error);
             }
+            if self.starts_with_call_keyword() {
+                let error = self.unexpected_keyword("call");
+                self.advance_to_stmt_end(true);
+                return Err(error);
+            }
+            if self.starts_with_click_keyword() {
+                let error = self.unexpected_keyword("click");
+                self.advance_to_stmt_end(true);
+                return Err(error);
+            }
             if self.pos == id_start {
                 break;
             }
@@ -1020,13 +1088,14 @@ impl<'input> Lexer<'input> {
             Ok(args) => args,
             Err(error) => return Some(Err(error)),
         };
+        let followed_by_semicolon = self.peek() == Some(b';');
         #[cfg(feature = "editor-facts")]
         let statement_span = SourceSpan::new(start, end);
         #[cfg(feature = "editor-facts")]
         let (target, style) = directive_argument_spans(rest, rest_start);
         #[cfg(feature = "editor-facts")]
         let style_slot = trailing_value_slot(rest, rest_start, style);
-        match lex::parse_style_stmt(rest) {
+        match lex::parse_style_stmt(rest, followed_by_semicolon) {
             Ok(mut stmt) => {
                 lex::attach_style_stmt_spans(&mut stmt, rest, rest_start);
                 #[cfg(feature = "editor-facts")]
@@ -1052,7 +1121,10 @@ impl<'input> Lexer<'input> {
                             .chain((target.is_none()).then_some((
                                 FlowchartExpectationKind::NodeIdentifier,
                                 SourceSpan::new(end, end),
-                            ))),
+                            )))
+                            .chain(
+                                style_slot.map(|span| (FlowchartExpectationKind::StyleValue, span)),
+                            ),
                     )
                 }
                 #[cfg(not(feature = "editor-facts"))]
@@ -1074,6 +1146,7 @@ impl<'input> Lexer<'input> {
             Ok(args) => args,
             Err(error) => return Some(Err(error)),
         };
+        let followed_by_semicolon = self.peek() == Some(b';');
         #[cfg(feature = "editor-facts")]
         let rest_start = _rest_start;
         #[cfg(feature = "editor-facts")]
@@ -1082,7 +1155,7 @@ impl<'input> Lexer<'input> {
         let (class_name, style) = directive_argument_spans(rest, rest_start);
         #[cfg(feature = "editor-facts")]
         let style_slot = trailing_value_slot(rest, rest_start, style);
-        match lex::parse_classdef_stmt(rest) {
+        match lex::parse_classdef_stmt(rest, followed_by_semicolon) {
             Ok(stmt) => {
                 #[cfg(feature = "editor-facts")]
                 let mut stmt = stmt;
@@ -1104,7 +1177,12 @@ impl<'input> Lexer<'input> {
                         error,
                         "classDef",
                         statement_span,
-                        class_name.map(|span| (FlowchartExpectationKind::ClassName, span)),
+                        class_name
+                            .map(|span| (FlowchartExpectationKind::ClassName, span))
+                            .into_iter()
+                            .chain(
+                                style_slot.map(|span| (FlowchartExpectationKind::StyleValue, span)),
+                            ),
                     )
                 }
                 #[cfg(not(feature = "editor-facts"))]
@@ -1126,6 +1204,7 @@ impl<'input> Lexer<'input> {
             Ok(args) => args,
             Err(error) => return Some(Err(error)),
         };
+        let followed_by_semicolon = self.peek() == Some(b';');
         #[cfg(feature = "editor-facts")]
         let rest_start = _rest_start;
         #[cfg(feature = "editor-facts")]
@@ -1134,7 +1213,7 @@ impl<'input> Lexer<'input> {
         let (targets, class_name) = directive_argument_spans(rest, rest_start);
         #[cfg(feature = "editor-facts")]
         let class_name = active_following_span(rest, rest_start, class_name);
-        match lex::parse_class_assign_stmt(rest) {
+        match lex::parse_class_assign_stmt(rest, followed_by_semicolon) {
             Ok(stmt) => {
                 #[cfg(feature = "editor-facts")]
                 let mut stmt = stmt;
@@ -1178,11 +1257,7 @@ impl<'input> Lexer<'input> {
 
     pub(super) fn lex_click_stmt(&mut self) -> Option<FlowchartLexicalEvent<&'input str>> {
         let start = self.pos;
-        if !self.input[self.pos..]
-            .strip_prefix("click")
-            .and_then(|rest| rest.chars().next())
-            .is_some_and(is_ecmascript_trim_char)
-        {
+        if !self.starts_with_click_keyword() {
             return None;
         }
         self.pos += "click".len();
@@ -1274,7 +1349,8 @@ impl<'input> Lexer<'input> {
         self.pos += "linkStyle".len();
         self.skip_ws();
         let (rest_start, rest, end) = self.capture_style_payload(self.pos);
-        match lex::parse_link_style_stmt(rest, rest_start) {
+        let followed_by_semicolon = self.peek() == Some(b';');
+        match lex::parse_link_style_stmt(rest, rest_start, followed_by_semicolon) {
             Ok(stmt) => Some(Ok((start, Tok::LinkStyleStmt(stmt), end))),
             Err(e) => Some(Err(e)),
         }
@@ -1313,41 +1389,155 @@ impl<'input> Lexer<'input> {
         }
 
         let mut string_state = LabelStringState::default();
+        let mut in_node_string = false;
+        let mut click_tokens: Option<(String, Option<SourceSpan>)> = None;
         while self.pos < self.input.len() {
-            let b = self.input.as_bytes()[self.pos];
-            if let Some(consumed) = string_state.consume_delimiter(&self.input[self.pos..]) {
+            let rest = &self.input[self.pos..];
+            let b = rest.as_bytes()[0];
+            if let Some(consumed) = string_state.consume_delimiter(rest) {
+                if let Some((buf, _)) = &mut click_tokens {
+                    buf.push_str(&rest[..consumed]);
+                }
                 self.pos += consumed;
+                in_node_string = false;
                 continue;
             }
-            if string_state.is_plain() && matches!(b, b'\n' | b'\r' | b';' | b'[') {
-                break;
+            if string_state.is_plain() {
+                if matches!(b, b'\n' | b'\r' | b';' | b'[') {
+                    break;
+                }
+                if matches!(
+                    b,
+                    b',' | b'(' | b')' | b']' | b'{' | b'}' | b'|' | b'<' | b'>'
+                ) {
+                    return Some(Err(LexError::with_span(
+                        "Invalid character in unquoted subgraph header",
+                        SourceSpan::new(self.pos, self.pos + 1),
+                    )));
+                }
+                if !in_node_string {
+                    // flow.jison `"click"[\s]+` enters `<click>` without emitting a token;
+                    // `<click>[^\s\n]*` emits `CLICK` carrying only the target word, and
+                    // `<click>[\s\n]` pops `<click>` without emitting `NEWLINE`.
+                    if rest.strip_prefix("click").is_some_and(|suffix| {
+                        suffix.chars().next().is_some_and(is_ecmascript_trim_char)
+                    }) {
+                        let click_pos = self.pos;
+                        let (buf, span_slot) = click_tokens.get_or_insert_with(|| {
+                            (self.input[start..click_pos].to_string(), None)
+                        });
+                        self.pos += "click".len();
+                        while let Some(ch) = self.input[self.pos..].chars().next()
+                            && is_ecmascript_trim_char(ch)
+                        {
+                            self.pos += ch.len_utf8();
+                        }
+                        let target_start = self.pos;
+                        while let Some(ch) = self.input[self.pos..].chars().next()
+                            && !is_ecmascript_trim_char(ch)
+                        {
+                            self.pos += ch.len_utf8();
+                        }
+                        let target_end = self.pos;
+                        buf.push_str(&self.input[target_start..target_end]);
+                        if span_slot.is_none() && target_start < target_end {
+                            *span_slot = Some(SourceSpan::new(target_start, target_end));
+                        }
+                        if self.input[self.pos..].starts_with("\r\n") {
+                            self.pos += 2;
+                        } else if let Some(ch) = self.input[self.pos..].chars().next()
+                            && is_ecmascript_trim_char(ch)
+                        {
+                            self.pos += ch.len_utf8();
+                        }
+                        in_node_string = false;
+                        continue;
+                    }
+                    if self.starts_with_call_keyword() {
+                        return Some(Err(self.unexpected_keyword("call")));
+                    }
+                    if self.starts_with_href_keyword() {
+                        return Some(Err(self.unexpected_keyword("href")));
+                    }
+                    if starts_with_subgraph_acc_directive(rest) {
+                        return Some(Err(LexError::with_span(
+                            "Unexpected accessibility directive in subgraph header",
+                            SourceSpan::new(self.pos, self.pos + "accTitle".len().min(rest.len())),
+                        )));
+                    }
+                }
             }
-            self.pos += self.input[self.pos..].chars().next()?.len_utf8();
+            let ch = rest.chars().next()?;
+            let ch_len = ch.len_utf8();
+            if let Some((buf, _)) = &mut click_tokens {
+                buf.push(ch);
+            }
+            self.pos += ch_len;
+            if string_state.is_plain() {
+                if is_ecmascript_trim_char(ch) || ch == ':' {
+                    in_node_string = false;
+                } else if matches!(ch, '#' | '&' | '*') || ch.is_ascii_digit() {
+                    // `#`, `&`, `*`, and leading `[0-9]+` (`NUM`) end before the next token when
+                    // starting outside a running NODE_STRING; inside NODE_STRING they continue it.
+                } else {
+                    in_node_string = true;
+                }
+            }
         }
 
         let raw_id_end = self.pos;
-        let authored_id = &self.input[start..raw_id_end];
-        let (id_payload, id_kind) = if authored_id.starts_with('"') {
-            match super::text::parse_quoted_label(authored_id) {
-                Ok(parsed) => parsed,
-                Err(error) => {
-                    return Some(Err(LexError::with_span(
-                        error.message,
-                        SourceSpan::new(start, raw_id_end),
-                    )));
-                }
+        let (raw_id, raw_id_span, id_kind) = if let Some((rewritten, click_span)) = click_tokens {
+            if rewritten.is_empty() {
+                return Some(Err(LexError::with_span(
+                    "Missing subgraph identifier before `[`",
+                    SourceSpan::new(start, raw_id_end),
+                )));
             }
-        } else {
-            if authored_id.contains('"') {
+            if rewritten.contains('"') {
                 return Some(Err(LexError::with_span(
                     "Invalid subgraph header: quoted strings cannot be mixed with unquoted text",
                     SourceSpan::new(start, raw_id_end),
                 )));
             }
-            (authored_id, TitleKind::Text)
+            (
+                rewritten,
+                click_span.unwrap_or(SourceSpan::new(start, raw_id_end)),
+                TitleKind::Text,
+            )
+        } else {
+            let authored_id = &self.input[start..raw_id_end];
+            if authored_id.is_empty() {
+                return Some(Err(LexError::with_span(
+                    "Missing subgraph identifier before `[`",
+                    SourceSpan::new(start, raw_id_end),
+                )));
+            }
+            let (id_payload, id_kind) = if authored_id.starts_with('"') {
+                match super::text::parse_quoted_label(authored_id) {
+                    Ok(parsed) => parsed,
+                    Err(error) => {
+                        return Some(Err(LexError::with_span(
+                            error.message,
+                            SourceSpan::new(start, raw_id_end),
+                        )));
+                    }
+                }
+            } else {
+                if authored_id.contains('"') {
+                    return Some(Err(LexError::with_span(
+                        "Invalid subgraph header: quoted strings cannot be mixed with unquoted text",
+                        SourceSpan::new(start, raw_id_end),
+                    )));
+                }
+                (authored_id, TitleKind::Text)
+            };
+            let id_selection = super::text::borrowed_span(authored_id, id_payload);
+            (
+                id_payload.to_string(),
+                SourceSpan::new(start + id_selection.start, start + id_selection.end),
+                id_kind,
+            )
         };
-        let id_selection = super::text::borrowed_span(authored_id, id_payload);
-        let raw_id = id_payload.to_string();
         let mut raw_title = raw_id.clone();
         let mut title_kind = match id_kind {
             TitleKind::String => TitleKind::Text,
@@ -1357,35 +1547,33 @@ impl<'input> Lexer<'input> {
 
         if self.pos < self.input.len() && self.input.as_bytes()[self.pos] == b'[' {
             id_equals_title = false;
-            self.pos += 1;
-            let title_start = self.pos;
-            string_state = LabelStringState::default();
-            while self.pos < self.input.len() {
-                let b = self.input.as_bytes()[self.pos];
-                if let Some(consumed) = string_state.consume_delimiter(&self.input[self.pos..]) {
-                    self.pos += consumed;
-                    continue;
-                }
-                if string_state.is_plain() && matches!(b, b']' | b'\n' | b'\r') {
-                    break;
-                }
-                self.pos += self.input[self.pos..].chars().next()?.len_utf8();
-            }
-            let authored_title = &self.input[title_start..self.pos];
+            let bracket_start = self.pos;
+            let title_start = self.pos + 1;
+            let close = match self.find_label_end(title_start, "]") {
+                Ok(end) => end,
+                Err(error) => return Some(Err(error)),
+            };
+            let Some(close_pos) = close else {
+                let error_end = self.stmt_end_from(title_start);
+                return Some(Err(LexError::with_span(
+                    "Unterminated subgraph title (missing `]`)",
+                    SourceSpan::new(bracket_start, error_end),
+                )));
+            };
+            let authored_title = &self.input[title_start..close_pos];
             let title = match lex::parse_node_label_text(authored_title) {
                 Ok(parsed) => parsed,
                 Err(error) => {
+                    self.pos = close_pos + 1;
                     return Some(Err(LexError::with_span(
                         error.message,
-                        SourceSpan::new(title_start, self.pos),
+                        SourceSpan::new(title_start, close_pos),
                     )));
                 }
             };
             raw_title = title.text;
             title_kind = title.kind;
-            if self.pos < self.input.len() && self.input.as_bytes()[self.pos] == b']' {
-                self.pos += 1;
-            }
+            self.pos = close_pos + 1;
         }
 
         Some(Ok((
@@ -1393,10 +1581,7 @@ impl<'input> Lexer<'input> {
             Tok::SubgraphHeader(SubgraphHeader {
                 raw_id,
                 header_span: Some(SourceSpan::new(keyword_start, self.pos)),
-                raw_id_span: Some(SourceSpan::new(
-                    start + id_selection.start,
-                    start + id_selection.end,
-                )),
+                raw_id_span: Some(raw_id_span),
                 raw_title,
                 title_kind,
                 id_equals_title,
@@ -1426,6 +1611,10 @@ impl<'input> Lexer<'input> {
     }
 
     fn advance_id(&mut self) {
+        self.advance_id_inner(true);
+    }
+
+    fn advance_id_inner(&mut self, allow_default: bool) {
         let bytes = self.input.as_bytes();
         while let Some(&first) = bytes.get(self.pos) {
             let rest = &bytes[self.pos..];
@@ -1441,7 +1630,13 @@ impl<'input> Lexer<'input> {
                 b',' | b'&' | b'#' | b'*' => 1,
                 b':' if !rest.starts_with(b":::") => 1,
                 b'v' if self.starts_with_kw("v") => 1,
-                b'd' if self.starts_with_kw("default") => "default".len(),
+                b'd' if self.starts_with_kw("default") => {
+                    if allow_default {
+                        "default".len()
+                    } else {
+                        break;
+                    }
+                }
                 // MINUS is an idStringToken when the NODE_STRING hyphen lookahead fails.
                 b'-' => node_string_len(rest).max(1),
                 byte if !byte.is_ascii() => {
@@ -1454,6 +1649,26 @@ impl<'input> Lexer<'input> {
             }
             self.pos += len;
         }
+    }
+
+    pub(super) fn is_valid_id_string(s: &str, followed_by_semicolon: bool) -> bool {
+        if s.is_empty() {
+            return false;
+        }
+        let mut lexer = Lexer::new(s);
+        lexer.trailing_semicolon = followed_by_semicolon;
+        lexer.advance_id_inner(true);
+        lexer.pos == s.len()
+    }
+
+    pub(super) fn is_valid_alphanum(s: &str, followed_by_semicolon: bool) -> bool {
+        if s.is_empty() {
+            return false;
+        }
+        let mut lexer = Lexer::new(s);
+        lexer.trailing_semicolon = followed_by_semicolon;
+        lexer.advance_id_inner(false);
+        lexer.pos == s.len()
     }
 
     pub(super) fn lex_id(&mut self) -> Option<Lexeme<&'input str>> {
@@ -2111,6 +2326,16 @@ impl<'input> Lexer<'input> {
             return Some(Ok((start, token, self.pos)));
         }
 
+        // flow.jison lexes circle as `PS PS text PE PE`, while `<*>"(-"` takes priority over
+        // `<*>"("` and `<text>`. Therefore `A((-x))` lexes as `PS` followed by `(-`, not a circle.
+        if rest.starts_with("((-") {
+            self.pos = start + 3;
+            return Some(Err(LexError::with_span(
+                "Unexpected `(-` after `(` in flowchart node label",
+                SourceSpan::new(start + 1, self.pos),
+            )));
+        }
+
         let candidates: [(&str, &str, &str); 8] = [
             ("(((", ")))", "doublecircle"),
             ("{{", "}}", "hexagon"),
@@ -2401,7 +2626,7 @@ fn build_node_label_token_from_raw<'source>(
     raw_span: SourceSpan,
     #[cfg(feature = "editor-facts")] trigger_span: Option<SourceSpan>,
 ) -> Result<Tok<&'source str>, LexError> {
-    let text = lex::parse_node_label_text(raw).map_err(|mut error| {
+    let text = lex::parse_node_label_text_for_shape(shape, raw).map_err(|mut error| {
         error.span = error.span.or(Some(raw_span));
         error
     })?;

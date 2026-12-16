@@ -1877,11 +1877,22 @@ impl<'a> Lexer<'a> {
         })
     }
 
+    fn is_dialect_whitespace(&self, ch: char) -> bool {
+        if self.dialect == RailroadDialect::Abnf {
+            matches!(ch, ' ' | '\t' | '\r' | '\n')
+        } else {
+            ch.is_whitespace()
+        }
+    }
+
     fn skip_trivia(&mut self, control: &OperationControl) -> Result<bool> {
         loop {
             let before = self.pos;
             let mut last_checkpoint = self.pos;
-            while self.current_char().is_some_and(char::is_whitespace) {
+            while self
+                .current_char()
+                .is_some_and(|ch| self.is_dialect_whitespace(ch))
+            {
                 self.advance_char();
                 if self.pos.saturating_sub(last_checkpoint) >= 4096 {
                     if control.is_cancelled() {
@@ -2244,14 +2255,9 @@ impl<'a> Lexer<'a> {
     }
 
     fn abnf_semicolon_starts_comment(&self) -> bool {
-        if !self.starts_with(";") {
-            return false;
-        }
-        let line_start = self.input[..self.pos]
-            .rfind(['\r', '\n'])
-            .map(|idx| idx + 1)
-            .unwrap_or(0);
-        self.input[line_start..self.pos].trim().is_empty()
+        self.remaining()
+            .strip_prefix(';')
+            .is_some_and(|rest| !rest.is_empty() && !rest.starts_with(['\r', '\n']))
     }
 
     fn skip_yaml_fence(&mut self) -> bool {

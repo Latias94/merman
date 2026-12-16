@@ -44,3 +44,110 @@ fn gitgraph_parser_keeps_raw_cr_and_crlf_boundaries() {
         ("commit", 8)
     );
 }
+
+#[test]
+fn gitgraph_mermaid_12_4_branch_sanitization_and_reference_parity() {
+    use merman_model::MermaidConfig;
+
+    let control = OperationControl::new();
+    let strict_root = MermaidConfig::from_value(serde_json::json!({
+        "securityLevel": "strict",
+        "htmlLabels": true
+    }));
+
+    let parse_gitgraph = |source: &str| {
+        GitGraphHeader::parse(source, &control)
+            .unwrap()
+            .and_then(|header| header.into_syntax(&control).unwrap())
+            .and_then(|syntax| {
+                syntax
+                    .into_model_controlled(
+                        "gitGraph",
+                        &strict_root,
+                        |_ns, seq, _len| format!("{seq:07x}"),
+                        &control,
+                    )
+                    .unwrap()
+            })
+    };
+
+    for invalid in [
+        "gitGraph\ncommit\nbranch \"#br<br>\"\nbranch \"<br>br#\"\n",
+        "gitGraph\nbranch \"a#br#b\"\nbranch \"a<br/>b\"\n",
+        "gitGraph\nbranch \"a=b\"\nbranch \"a&equals;b\"\n",
+        "gitGraph\nbranch \"<b>x</b>\"\nbranch \"&lt;b&gt;x&lt;/b&gt;\"\n",
+        "gitGraph\n  commit\n  branch 2024-release\n  commit\n",
+        "gitGraph\n  commit\n  branch 1\n",
+        "gitGraph\n  commit\n  branch 0.1\n",
+        "gitGraph\n  commit\n  branch 10.0\n",
+        "gitGraph\n  commit\n  branch 12.0.1\n",
+        "gitGraph\n  commit\n  branch commit\n  commit\n",
+        "gitGraph\n  commit\n  branch LR\n",
+        "gitGraph\n  commit\n  branch NORMAL\n",
+        "gitGraph\n  commit\n  branch title-fix\n",
+    ] {
+        assert!(
+            parse_gitgraph(invalid).is_err(),
+            "expected gitGraph to reject: {invalid:?}"
+        );
+    }
+
+    for valid in [
+        "gitGraph\ncommit\nbranch 1.0\ncommit\n",
+        "gitGraph\ncommit\nbranch 1.0.1\ncommit\n",
+        "gitGraph\ncommit\nbranch 1.2-fix\ncommit\n",
+        "gitGraph\ncommit\nbranch true\ncommit\n",
+        "gitGraph\ncommit\nbranch false\ncommit\n",
+        "gitGraph\ncommit\nbranch \"2024-release\"\ncommit\n",
+        "gitGraph\ncommit\nbranch \"commit\"\ncommit\n",
+        "gitGraph\ncommit\nbranch commit-fix\ncommit\n",
+        "gitGraph\ncommit\nbranch normal\ncommit\n",
+        "gitGraph\ncommit\nbranch \"a=b\"\ncheckout \"a=b\"\ncommit\n",
+    ] {
+        assert!(
+            parse_gitgraph(valid).is_ok(),
+            "expected gitGraph to accept: {valid:?}"
+        );
+    }
+}
+
+#[test]
+fn gitgraph_deep_unrelated_config_does_not_recurse_on_small_stack() {
+    use merman_model::MermaidConfig;
+
+    let handle = std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(|| {
+            let mut deep = serde_json::Value::Null;
+            for _ in 0..8_000 {
+                let mut map = serde_json::Map::new();
+                map.insert("nested".to_string(), deep);
+                deep = serde_json::Value::Object(map);
+            }
+            let mut root = serde_json::Map::new();
+            let mut gg = serde_json::Map::new();
+            gg.insert("unrelatedDeep".to_string(), deep);
+            root.insert("gitGraph".to_string(), serde_json::Value::Object(gg));
+            let config = MermaidConfig::from_value(serde_json::Value::Object(root));
+
+            let control = OperationControl::new();
+            let source = "gitGraph\ncommit id:\"c1\"\n";
+            let model = GitGraphHeader::parse(source, &control)
+                .unwrap()
+                .unwrap()
+                .into_syntax(&control)
+                .unwrap()
+                .unwrap()
+                .into_model_controlled(
+                    "gitGraph",
+                    &config,
+                    |_ns, seq, _len| format!("{seq:07x}"),
+                    &control,
+                )
+                .unwrap()
+                .unwrap();
+            assert_eq!(model.commits.len(), 1);
+        })
+        .unwrap();
+    handle.join().unwrap();
+}

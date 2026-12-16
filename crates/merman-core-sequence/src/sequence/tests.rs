@@ -79,3 +79,39 @@ fn sequence_action_emission_observes_cancellation() {
     assert_eq!(error.reason, CancelReason::Requested);
     assert!(seen.get() < 128);
 }
+
+#[test]
+fn sequence_signal_type_precedes_minus_after_arrowhead() {
+    let control = OperationControl::new();
+    let parse_seq = |source: &str| {
+        SequenceSyntax::lex(source, &control)
+            .unwrap()
+            .into_actions(&control)
+            .unwrap()
+    };
+
+    for invalid in [
+        "sequenceDiagram\n  participant A\n  participant x\n  activate A\n  A ->> -x: done\n",
+        "sequenceDiagram\n  A->>-x: b\n",
+        "sequenceDiagram\n  A ->> -Xy: b\n",
+        "sequenceDiagram\n  A -) -x: b\n",
+        "sequenceDiagram\n  A ->> -|\\B: b\n",
+    ] {
+        assert!(
+            parse_seq(invalid).is_err(),
+            "expected Sequence parser to reject: {invalid:?}"
+        );
+    }
+
+    for valid in [
+        "sequenceDiagram\n  A ->> -B: b\n",
+        "sequenceDiagram\n  A-xB: lost\n",
+        "sequenceDiagram\n  A-XB: lost\n",
+        "sequenceDiagram\n  A->>B: redirect > -x\n",
+    ] {
+        assert!(
+            parse_seq(valid).is_ok(),
+            "expected Sequence parser to accept: {valid:?}"
+        );
+    }
+}

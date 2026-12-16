@@ -145,6 +145,13 @@ fn parse_click_statement<'a>(
             tail_offset = whitespace_start + line_tail.len();
             break;
         }
+        if starts_with_case_insensitive(tail, "href\"") {
+            let insert_at = line_start + leading + tail_offset + "href".len();
+            return Ok(Err(ClickStatementError::with_span(
+                "invalid click statement: href requires whitespace before the URL",
+                SourceSpan::new(insert_at, insert_at),
+            )));
+        }
         if starts_with_click_keyword(tail, "href") {
             if href.is_some() {
                 return Ok(Err(ClickStatementError::new(
@@ -277,6 +284,7 @@ fn parse_click_statement<'a>(
         });
         return Ok(Err(ClickStatementError {
             message: "invalid click statement: missing href or callback".to_string(),
+            span: None,
             #[cfg(feature = "editor-facts")]
             expected_action,
         }));
@@ -297,6 +305,7 @@ fn parse_click_statement<'a>(
 #[derive(Debug)]
 struct ClickStatementError {
     message: String,
+    span: Option<SourceSpan>,
     #[cfg(feature = "editor-facts")]
     expected_action: Option<SourceSpan>,
 }
@@ -305,6 +314,16 @@ impl ClickStatementError {
     fn new(message: impl Into<String>) -> Self {
         Self {
             message: message.into(),
+            span: None,
+            #[cfg(feature = "editor-facts")]
+            expected_action: None,
+        }
+    }
+
+    fn with_span(message: impl Into<String>, span: SourceSpan) -> Self {
+        Self {
+            message: message.into(),
+            span: Some(span),
             #[cfg(feature = "editor-facts")]
             expected_action: None,
         }
@@ -316,6 +335,7 @@ impl ClickStatementError {
     ) -> Self {
         Self {
             message: message.into(),
+            span: None,
             #[cfg(feature = "editor-facts")]
             expected_action: Some(span),
         }
@@ -1456,7 +1476,9 @@ fn parse_gantt_statement(
             }
             return Ok(Err(GanttSourceIssue::exact(
                 error.message,
-                gantt_statement_span(stripped, line_start),
+                error
+                    .span
+                    .unwrap_or_else(|| gantt_statement_span(stripped, line_start)),
             )));
         }
     }

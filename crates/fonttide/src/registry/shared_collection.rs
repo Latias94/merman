@@ -20,7 +20,7 @@ pub(super) struct SharedCollection {
 pub(super) fn shared_collection(
     candidate: &NativeFace,
     path: &Path,
-    budget: FontByteBudget,
+    mut budget_for_len: impl FnMut(u64) -> Option<FontByteBudget>,
     limits: &FontLimits,
     preflight_bytes: &mut usize,
     control: &dyn Checkpoint,
@@ -37,6 +37,9 @@ pub(super) fn shared_collection(
         Ok(source) => source,
         Err(Error::Source { .. } | Error::Io { .. }) => return Ok(None),
         Err(error) => return Err(error),
+    };
+    let Some(budget) = budget_for_len(source.len) else {
+        return Ok(None);
     };
     if source.len > budget.remaining() as u64 {
         return Ok(None);
@@ -276,7 +279,8 @@ mod tests {
         );
         let candidate = registered_base(&base, &NoopCheckpoint).unwrap().unwrap();
         let size = base.bytes().len();
-        let budget = |maximum| FontByteBudget::new(ResourceKind::ResidentBytes, 0, maximum);
+        let budget =
+            |maximum| move |_| Some(FontByteBudget::new(ResourceKind::ResidentBytes, 0, maximum));
         let limits = FontLimits {
             max_faces: 4,
             ..FontLimits::default()
@@ -391,7 +395,7 @@ mod tests {
                         &NoopCheckpoint,
                     )?
                     .unwrap();
-                Ok(state.publish(pending).selected)
+                Ok(state.publish(&catalog, pending).selected)
             })
             .unwrap();
         let stats = registry.stats();

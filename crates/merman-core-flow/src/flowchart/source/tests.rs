@@ -739,3 +739,134 @@ fn subgraph_styles_remain_excluded_from_the_existing_typed_wire_and_complexity()
         complexity
     );
 }
+
+#[test]
+fn flowchart_mermaid_12_4_parser_parity_rejects_invalid_and_preserves_valid() {
+    let parse_ok = |source: &str| -> bool {
+        let control = OperationControl::new();
+        let lexer = FlowchartLexer::new(source).with_control(&control);
+        let Ok(Ok(ast)) = parse_flowchart(lexer, &control, 500, source.len()) else {
+            return false;
+        };
+        ast.into_model(
+            "flowchart-v2",
+            &MermaidConfig::empty_object(),
+            None,
+            None,
+            &control,
+        )
+        .unwrap()
+        .is_ok()
+    };
+
+    for invalid in [
+        "flowchart TD\nA((-x))\n",
+        "flowchart LR\nA[ ~~~x]\n",
+        "flowchart LR\nA(- ~~~x-)\n",
+        "flowchart LR\nA[/ ~~~x/]\n",
+        "flowchart LR\nA -->| ~~~x| B\n",
+        "flowchart LR\nA(-x~~~y-)\n",
+        "flowchart TD\nsubgraph click me;\nend\n",
+        "flowchart LR\nA[] --> B[Done]\n",
+        "flowchart LR\nA() --> B\n",
+        "flowchart LR\nA{} --> B\n",
+        "flowchart LR\nA[[]] --> B\n",
+        "flowchart LR\nA -->|| B\n",
+        "flowchart LR\nA [Start] --> B[Done]\n",
+        "flowchart LR\nA --> B (Done)\n",
+        "flowchart TD\nA[Dial] --> call\ncall --> B[Hang up]\n",
+        "flowchart LR\nsubgraph\n  A --> B\nend\n",
+        "flowchart LR\nsubgraph [Only Title]\n  A --> B\nend\n",
+        "flowchart TD\nsubgraph cluster1[Group A\n  A --> B\nend\n",
+        "swimlane-beta LR\nsubgraph sales [Sales team\n  lead[Qualify]\nend\n",
+        "flowchart LR\nsubgraph Build, test\n  A --> B\nend\n",
+        "flowchart LR\nsubgraph Client,\n  UI[Web app]\nend\n",
+        "flowchart LR\nsubgraph One (two)\n  A --> B\nend\n",
+        "flowchart LR\nsubgraph accDescr {}\n  A\nend\n",
+        "flowchart LR\nsubgraph Phone call\n  A\nend\n",
+        "flowchart LR\nsubgraph 123call\n  A\nend\n",
+        "flowchart LR\nA --> B\nclassDef hot\n",
+        "flowchart LR\nA --> B\nstyle A\n",
+        "flowchart LR\nA --> B\nstyle A fill:#f96,stroke:#333,\n",
+        "flowchart LR\nA --> B\nstyle A fill:default\n",
+        "flowchart LR\nA --> B\nstyle A fill:x)\n",
+        "flowchart LR\nA --> B\nstyle A fill:rgb(1,2\n",
+        "flowchart LR\nA --> B\nclassDef hot fill:end\n",
+        "flowchart LR\nA --> B\nlinkStyle default\n",
+        "flowchart LR\nA --> B\nlinkStyle 00 stroke:red\n",
+        "flowchart LR\nA --> B\nlinkStyle +0 stroke:red\n",
+        "flowchart LR\nA --> B\nlinkStyle 0 interpolate default\n",
+        "flowchart LR\nA --> B\nlinkStyle 0 stroke:ﬂ°f00¶ß\n",
+        "flowchart LR\nA --> B\nclass A hot ;\n",
+        "flowchart LR\nA --> B\nclass A hot \"x\n",
+        "flowchart LR\nA --> B;class A hot \"x\n",
+        "flowchart LR\nA --> B\nclass C ho(t)\n",
+        "flowchart LR\nA --> B\nclick",
+        "flowchart LR\nA --> B\nclick A call cb\nB --> C\n",
+        "flowchart LR\nA --> B;click A call cb\nB --> C\n",
+        "flowchart LR\nA --> B\nclick A \"https://example.com\" \"Open the docs\nB --> C\n",
+        "flowchart LR\nA --> B\nclick A href \"\"\n",
+        "flowchart LR\nA@{\nnull\n}\nA --> B\n",
+    ] {
+        assert!(
+            !parse_ok(invalid),
+            "expected Flowchart 12.4.1 parity rejection for:\n{invalid}"
+        );
+    }
+
+    for valid in [
+        "flowchart TD\nA(((-x)))\n",
+        "flowchart TD\nA((x))\n",
+        "flowchart TD\nA(-x-)\n",
+        "flowchart LR\nA[\" ~~~x\"]\n",
+        "flowchart LR\nA[x ~~~y]\n",
+        "flowchart LR\nA -- ~~~x --> B\n",
+        "flowchart LR\nA[ ] --> B\n",
+        "flowchart LR\nA @{ shape: rect } --> B\n",
+        "flowchart TD\nA[Dial] --> callback\ncall[Label] --> B\n",
+        "flowchart TD\nsubgraph click me [Title]\n  A\nend\n",
+        "flowchart TD\nsubgraph click me\n\n  A\nend\n",
+        "flowchart TD\nsubgraph clicker\n  A\nend\n",
+        "flowchart LR\nsubgraph s [One, two]\n  A --> B\nend\n",
+        "flowchart LR\nsubgraph \"One, two\"\n  A --> B\nend\n",
+        "flowchart LR\nsubgraph my-call\n  A\nend\n",
+        "flowchart LR\nA --> B\nstyle A align-items:flex-end,font-style:italic\n",
+        "flowchart LR\nA --> B\nlinkStyle 0 interpolate basis\n",
+        "flowchart LR\nA --> B\nlinkStyle 0 stroke:red;\n",
+        "flowchart LR\nA --> B\nclick A cb\n",
+        "flowchart LR\nA --> B\nclick A call cb()\n",
+        "flowchart LR\nA@{}\nA --> B\n",
+        "flowchart LR\nA@{\n\n}\nA --> B\n",
+        "flowchart LR\nA --> B\nstyle A fill:\\红\n",
+        "flowchart LR\nA --> B\nclassDef hot fill:\\😀\n",
+        "flowchart LR\nA --> B\nlinkStyle 0 stroke:\\\u{00a0}red\n",
+        "flowchart LR\nsubgraph G[First\nSecond]\n  A --> B\nend\n",
+        "flowchart LR\nA --> B\nclass A call;\n",
+        "flowchart LR\nA --> B\nstyle A fill:call;\n",
+        "flowchart LR\nA --> B\nclass A\u{00a0}hot\n",
+        "flowchart LR\nA --> B\nstyle A\u{00a0}fill:red\n",
+        "flowchart LR\nA --> B\nstyle A fill:red, ;\n",
+        // Intentional documented Merman extension (FAMILY_NOTES.md)
+        "flowchart LR\nsubgraph a\n  end; direction TB\n",
+    ] {
+        assert!(
+            parse_ok(valid),
+            "expected valid Flowchart input to stay accepted:\n{valid}"
+        );
+    }
+
+    // Verify subgraph `<click>` emits only the CLICK target word as the subgraph ID.
+    let click_model = parse_ast("flowchart TD\nsubgraph click me [Title]\n  A\nend\n")
+        .into_model(
+            "flowchart-v2",
+            &MermaidConfig::empty_object(),
+            None,
+            None,
+            &OperationControl::new(),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(click_model.subgraphs.len(), 1);
+    assert_eq!(click_model.subgraphs[0].id, "me");
+    assert_eq!(click_model.subgraphs[0].title, "Title");
+}

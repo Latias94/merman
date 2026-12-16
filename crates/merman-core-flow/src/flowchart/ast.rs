@@ -624,7 +624,15 @@ mod tests {
         let mut tokens = vec![Tok::<String>::Sep; 126];
         tokens.extend([Tok::KwFlowchart, Tok::Sep]);
         for _ in 0..512 {
-            tokens.extend([Tok::KwSubgraph, Tok::Sep]);
+            tokens.extend([
+                Tok::KwSubgraph,
+                Tok::SubgraphHeader(SubgraphHeader {
+                    raw_id: "g".to_string(),
+                    raw_title: "g".to_string(),
+                    ..SubgraphHeader::default()
+                }),
+                Tok::Sep,
+            ]);
         }
         let first_close = tokens.len();
         tokens.extend(std::iter::repeat_n(Tok::KwEnd, 512));

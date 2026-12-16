@@ -1225,9 +1225,34 @@ classDef c fill:#ff0000, stroke:rgb(1\,2\,3), color;
     }
 
     #[test]
+    fn treemap_selectors_must_touch_the_item_and_class_name() {
+        for row in [
+            "\"A\":1 :::styled",
+            "\"A\"\t:::styled",
+            "\"A\"::: styled",
+            "\"A\", 1:::\tstyled",
+            "\"A\":1:::titleX",
+        ] {
+            assert!(
+                parse_treemap(&format!("treemap\n{row}\n"), &meta()).is_err(),
+                "{row}"
+            );
+        }
+        let source = "treemap\n\"Group\":::styled\n  \"A\":1:::styled\n  \"B\" , 2:::styled\n";
+        let model = parse_treemap_model_for_render(source, &meta()).unwrap();
+        assert_eq!(model.nodes.len(), 3);
+        assert!(
+            model
+                .nodes
+                .iter()
+                .all(|node| node.class_selector.as_deref() == Some("styled"))
+        );
+    }
+
+    #[test]
     #[cfg(feature = "editor-facts")]
     fn treemap_editor_projection_uses_exact_statement_spans() {
-        let text = "treemap\n\"Leaf\": 42 :::hot\nclassDef hot fill:#f96;\n";
+        let text = "treemap\n\"Leaf\": 42:::hot\nclassDef hot fill:#f96;\n";
         let facts = crate::family::test_support::editor_facts(
             parse_treemap_json_and_editor_facts,
             text,
@@ -1303,7 +1328,7 @@ classDef c fill:#ff0000, stroke:rgb(1\,2\,3), color;
         let text = concat!(
             "treemap\r\n",
             "\"Before\": 1\r\n",
-            "  \"Broken\": 12 :::\r\n",
+            "  \"Broken\": 12:::\r\n",
             "classDef hot fill:#f00; trailing\r\n",
             "\"After\": 2\r\n",
         );

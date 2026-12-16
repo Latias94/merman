@@ -4,6 +4,12 @@ All notable changes to the Android JNI package will be documented in this file.
 
 The format is based on Keep a Changelog, and this package follows the merman workspace version.
 
+## [0.12.5] - 2026-12-16
+
+### Changed and fixed
+
+- Tighten Mermaid `12.4.1` and `@mermaid-js/parser@2.0.1` parser, directive, frontmatter, markup-sanitizer, and editor-rename validation across 22 diagram families in the Android AAR, and adopt `fonttide 0.3.2` (bringing atomic Android font snapshot handoff, BCP 47 script-ranked generic-family resolution, 64 KiB direct file I/O, unified Android CJK presets, and cooperatively cancellable registry locking) while keeping Android JNI transport `2` and Options JSON schema `4`.
+
 ## [0.12.4] - 2026-12-12
 
 ### Changed and fixed

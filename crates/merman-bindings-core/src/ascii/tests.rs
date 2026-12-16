@@ -644,8 +644,8 @@ fn pie_binding_reports_keep_actual_projection_and_complete_keyed_records() {
 fn requirement_binding_reports_keep_primary_records_and_complete_width_fallback() {
     let source = concat!(
         "requirementDiagram\n",
-        "requirement req {\nid: R-1\ntext: Login required\nrisk: high\nverifymethod: test\n}\n",
-        "element sys {\ntype: service\ndocref: spec.md\n}\n",
+        "requirement req {\nid: \"R-1\"\ntext: Login required\nrisk: high\nverifymethod: test\n}\n",
+        "element sys {\ntype: service\ndocref: \"spec.md\"\n}\n",
         "sys - satisfies -> req\n",
     );
     for (source, primary_projection) in [

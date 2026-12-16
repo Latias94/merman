@@ -60,6 +60,7 @@ pub enum ErToken {
     Newline,
 
     Name(String),
+    Num(String),
     Str(String),
     IdList(ErIdList),
     RestOfLine(String),
@@ -408,24 +409,40 @@ impl<'input> Lexer<'input> {
         ) {
             return None;
         }
+        let is_style_mode = self.mode == Mode::NeedIdListThenLineRest;
+        let is_id_char = |ch: char| {
+            !ch.is_ascii()
+                || ch.is_ascii_alphanumeric()
+                || matches!(ch, '_' | '-' | '*')
+                || (!is_style_mode && ch == '.')
+        };
+        let scan_one_id = |input: &str, pos: usize| -> Option<usize> {
+            let first = input[pos..].chars().next()?;
+            // In INITIAL mode, erDiagram.jison matches rules in order (not flex longest-match),
+            // so DECIMAL_NUM / ENTITY_ONE / NUM precede UNICODE_TEXT and any leading ASCII digit
+            // produces a numeric token rather than an idList item. Exclusive <style> mode uses
+            // STYLE_TEXT where digits are valid and `.` is excluded.
+            if !is_style_mode && first.is_ascii_digit() {
+                return None;
+            }
+            let mut id_end = pos;
+            for (rel, ch) in input[pos..].char_indices() {
+                if !is_id_char(ch) {
+                    break;
+                }
+                id_end = pos + rel + ch.len_utf8();
+            }
+            (id_end > pos).then_some(id_end)
+        };
+
         let start = self.pos;
         self.skip_ws_default();
         let mut ids: Vec<SpannedId> = Vec::new();
         loop {
             let id_start = self.pos;
-            let mut id_end = self.pos;
-            for (rel, ch) in self.input[self.pos..].char_indices() {
-                let ok = !ch.is_ascii()
-                    || ch.is_ascii_alphanumeric()
-                    || matches!(ch, '_' | '-' | '*' | '.');
-                if !ok {
-                    break;
-                }
-                id_end = self.pos + rel + ch.len_utf8();
-            }
-            if id_end == id_start {
+            let Some(id_end) = scan_one_id(self.input, id_start) else {
                 break;
-            }
+            };
             ids.push(SpannedId {
                 name: self.input[id_start..id_end].to_string(),
                 #[cfg(feature = "editor-facts")]
@@ -433,14 +450,22 @@ impl<'input> Lexer<'input> {
             });
             self.pos = id_end;
 
+            let after_id = self.pos;
             self.skip_ws_default();
             if self.peek() != Some(b',') {
+                self.pos = after_id;
                 break;
             }
             self.pos += 1;
             self.skip_ws_default();
+            if scan_one_id(self.input, self.pos).is_none() {
+                // Leave a trailing comma unconsumed so the parser sees an unexpected Comma.
+                self.pos = after_id;
+                break;
+            }
         }
         if ids.is_empty() {
+            self.mode = Mode::Default;
             return None;
         }
         self.mode = match self.mode {
@@ -741,6 +766,64 @@ impl<'input> Lexer<'input> {
         if self.peek() == Some(b'}') {
             return None;
         }
+        if let Some(two) = self.input[self.pos..].get(..2)
+            && ["PK", "FK", "UK"]
+                .iter()
+                .any(|key| two.eq_ignore_ascii_case(key))
+        {
+            let is_word_byte = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
+            let prev_ok = self.pos == 0 || !is_word_byte(self.input.as_bytes()[self.pos - 1]);
+            let next_ok = self
+                .input
+                .as_bytes()
+                .get(self.pos + 2)
+                .copied()
+                .map(|b| !is_word_byte(b))
+                .unwrap_or(true);
+            if prev_ok && next_ok {
+                let key = two.to_owned();
+                self.pos += 2;
+                return Some(Ok((start, ErToken::AttrKey(key), self.pos)));
+            }
+        }
+
+        // Mermaid's generic rule (`<block>([^\s]*)[~].*[~]([^\s]*)`) precedes backtick,
+        // quoted comment, and fallback single-character rules in erDiagram.jison.
+        // Only search beyond the first word when it contains a tilde; a successful match
+        // consumes through the last one instead of rescanning suffixes.
+        if self.pos >= self.generic_scan_end {
+            let rest = &self.input[self.pos..];
+            let prefix_end = rest.find(is_ecmascript_whitespace).unwrap_or(rest.len());
+            #[cfg(test)]
+            {
+                self.generic_lookahead_bytes += prefix_end * 2;
+            }
+            if let Some(first_tilde) = rest[..prefix_end].find('~') {
+                let line_end = rest
+                    .find(['\r', '\n', '\u{2028}', '\u{2029}'])
+                    .unwrap_or(rest.len());
+                #[cfg(test)]
+                {
+                    self.generic_lookahead_bytes += line_end * 2;
+                }
+                if let Some(last_tilde) = rest[..line_end].rfind('~')
+                    && last_tilde > first_tilde
+                {
+                    let suffix_start = last_tilde + 1;
+                    let suffix_len = rest[suffix_start..]
+                        .find(is_ecmascript_whitespace)
+                        .unwrap_or(rest.len() - suffix_start);
+                    let end = self.pos + suffix_start + suffix_len;
+                    let word = self.input[self.pos..end].to_owned();
+                    self.pos = end;
+                    return Some(Ok((start, ErToken::AttrWord(word), end)));
+                }
+            }
+            // Dropping a prefix before the first whitespace cannot make a failed generic
+            // rule match. Keep that proof local to this immutable, forward-only cursor.
+            self.generic_scan_end = self.pos + prefix_end;
+        }
+
         if self.peek() == Some(b',') {
             self.pos += 1;
             return Some(Ok((start, ErToken::Comma, self.pos)));
@@ -774,62 +857,6 @@ impl<'input> Lexer<'input> {
             let s = self.input[body_start..body_end].to_string();
             self.pos = body_end + 1;
             return Some(Ok((body_start, ErToken::AttrWord(s), body_end)));
-        }
-        if let Some(two) = self.input[self.pos..].get(..2)
-            && ["PK", "FK", "UK"]
-                .iter()
-                .any(|key| two.eq_ignore_ascii_case(key))
-        {
-            let is_word_byte = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
-            let prev_ok = self.pos == 0 || !is_word_byte(self.input.as_bytes()[self.pos - 1]);
-            let next_ok = self
-                .input
-                .as_bytes()
-                .get(self.pos + 2)
-                .copied()
-                .map(|b| !is_word_byte(b))
-                .unwrap_or(true);
-            if prev_ok && next_ok {
-                let key = two.to_owned();
-                self.pos += 2;
-                return Some(Ok((start, ErToken::AttrKey(key), self.pos)));
-            }
-        }
-
-        // Mermaid's generic rule permits spaces between its first and last tilde on the
-        // same physical line. Only search beyond the first word when it contains a tilde;
-        // a successful match consumes through the last one instead of rescanning suffixes.
-        if self.pos >= self.generic_scan_end {
-            let rest = &self.input[self.pos..];
-            let prefix_end = rest.find(is_ecmascript_whitespace).unwrap_or(rest.len());
-            #[cfg(test)]
-            {
-                self.generic_lookahead_bytes += prefix_end * 2;
-            }
-            if let Some(first_tilde) = rest[..prefix_end].find('~') {
-                let line_end = rest
-                    .find(['\r', '\n', '\u{2028}', '\u{2029}'])
-                    .unwrap_or(rest.len());
-                #[cfg(test)]
-                {
-                    self.generic_lookahead_bytes += line_end * 2;
-                }
-                if let Some(last_tilde) = rest[..line_end].rfind('~')
-                    && last_tilde > first_tilde
-                {
-                    let suffix_start = last_tilde + 1;
-                    let suffix_len = rest[suffix_start..]
-                        .find(is_ecmascript_whitespace)
-                        .unwrap_or(rest.len() - suffix_start);
-                    let end = self.pos + suffix_start + suffix_len;
-                    let word = self.input[self.pos..end].to_owned();
-                    self.pos = end;
-                    return Some(Ok((start, ErToken::AttrWord(word), end)));
-                }
-            }
-            // Dropping a prefix before the first whitespace cannot make a failed generic
-            // rule match. Keep that proof local to this immutable, forward-only cursor.
-            self.generic_scan_end = self.pos + prefix_end;
         }
 
         // The selected case-insensitive [A-Za-z_\u00C0-\uFFFF] rule also admits the
@@ -907,7 +934,7 @@ impl<'input> Lexer<'input> {
             self.pos += number_len;
             return Some(Ok((
                 start,
-                ErToken::Name(rest[..number_len].to_string()),
+                ErToken::Num(rest[..number_len].to_string()),
                 self.pos,
             )));
         }
@@ -1140,7 +1167,7 @@ mod tests {
                 assert!(matches!(token, ErToken::OnlyOne), "{source:?}");
             } else {
                 assert!(
-                    matches!(token, ErToken::Name(name) if name == "1"),
+                    matches!(token, ErToken::Num(name) if name == "1"),
                     "{source:?}"
                 );
             }

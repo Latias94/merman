@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 
 use crate::face::{FontStretch, FontStyle, FontWeight, LocalizedFamilyName, VariationAxis};
+use crate::preset::DisplayDensity;
 use crate::{Checkpoint, Error, Stage};
 
 /// Lightweight metadata for a native face candidate discovered without reading full font bytes.
@@ -66,6 +67,14 @@ impl PlatformCatalog {
 
     pub fn traditional_chinese_region(&self) -> Option<&str> {
         None
+    }
+
+    pub fn with_display_density(self, _density: DisplayDensity) -> Self {
+        self
+    }
+
+    pub fn display_density(&self) -> DisplayDensity {
+        DisplayDensity::Standard
     }
 
     pub fn default_family(&self, control: &dyn Checkpoint) -> Result<Option<String>, Error> {

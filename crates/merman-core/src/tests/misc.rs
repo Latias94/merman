@@ -3013,7 +3013,7 @@ accTitle: Requirement accTitle
 accDescr: Requirement accDescription
 direction LR
 requirement req_login:::critical {
-  id: REQ-1
+  id: "REQ-1"
   text: "Login must work"
   risk: high
   verifymethod: test

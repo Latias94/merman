@@ -3837,24 +3837,16 @@ fn parse_diagram_flowchart_subgraph_id_ignores_repeated_separator_whitespace() {
 }
 
 #[test]
-fn parse_diagram_flowchart_subgraph_trailing_spaces_before_newline_stays_empty() {
+fn parse_diagram_flowchart_nameless_subgraph_is_rejected_like_mermaid_12() {
     let engine = MermaidEngine::new();
-    let text = "graph TD;subgraph   \nA-->B\nend;";
-    let res = block_on(engine.parse_diagram(text, ParseOptions::default()))
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        res.model["subgraphs"],
-        json!([{
-            "id": "subGraph0",
-            "nodes": ["B", "A"],
-            "title": "",
-            "classes": [],
-            "styles": [],
-            "dir": null,
-            "labelType": "text"
-        }])
-    );
+    for text in [
+        "graph TD;subgraph   \nA-->B\nend;",
+        "flowchart LR\n  subgraph\n    A --> B\n  end\n",
+    ] {
+        let err = block_on(engine.parse_diagram(text, ParseOptions::default()))
+            .expect_err("Mermaid 12 rejects subgraphs with no header");
+        assert!(matches!(err, Error::DiagramParse { .. }), "{text:?}: {err}");
+    }
 }
 
 #[test]

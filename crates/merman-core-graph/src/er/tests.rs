@@ -414,3 +414,45 @@ fn er_style_replay_poll_interrupts_a_single_directive_between_copies() {
     assert_eq!(db.entities["A"].css_styles, ["fill:red", "color:blue"]);
     assert!(db.entities["B"].css_styles.is_empty());
 }
+
+#[test]
+fn er_mermaid_12_4_parser_parity_rejects_invalid_and_preserves_valid() {
+    let control = OperationControl::new();
+    for invalid in [
+        "erDiagram\nA:::c, ||--o{ B : x",
+        "erDiagram\nA\nclass 12 a",
+        "erDiagram\nA:::12",
+        "erDiagram\nsubgraph S [\"T\n1\"]\nA\nend",
+        "erDiagram\nA {\n string a \"a~b~c\"\n}",
+        "erDiagram\nCUSTOMER ||--o{ ORDER : 12\n",
+        "erDiagram\nCUSTOMER ||--o{ ORDER : 1-n\n",
+        "erDiagram\nCUSTOMER\nclassDef a.b fill:red\n",
+        "erDiagram\nCUSTOMER\nstyle A.B fill:red\n",
+    ] {
+        assert!(
+            parse_omitting_editor_facts(invalid, false, &control)
+                .unwrap()
+                .is_err(),
+            "expected ER parser to reject: {invalid:?}"
+        );
+    }
+
+    for valid in [
+        "erDiagram\nA:::c1,c2 ||--o{ B : x",
+        "erDiagram\nA\nclass A c1,c2",
+        "erDiagram\nA\nclass a.b c1",
+        "erDiagram\n12 ||--o{ 34 : \"12\"",
+        "erDiagram\nA[12]\n",
+        "erDiagram\nsubgraph S [\"T 1\"]\nA\nend",
+        "erDiagram\nA {\n string a \"a~b\"\n}",
+        "erDiagram\nA {\n string a \"prefix a~b~c\"\n}",
+        "erDiagram\nA\nclassDef 12 fill:red\n",
+    ] {
+        assert!(
+            parse_omitting_editor_facts(valid, false, &control)
+                .unwrap()
+                .is_ok(),
+            "expected ER parser to accept: {valid:?}"
+        );
+    }
+}

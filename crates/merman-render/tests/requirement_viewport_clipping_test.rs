@@ -16,7 +16,7 @@ use serde_json::json;
 use std::sync::Arc;
 
 const SOURCE: &str = concat!(
-    "requirementDiagram\nrequirement WWWWWWWWWWWWWWWWWWWW {\nid: DOC-12345\ntext: \"",
+    "requirementDiagram\nrequirement WWWWWWWWWWWWWWWWWWWW {\nid: \"DOC-12345\"\ntext: \"",
     "Every report retains its reviewed source and archived reference. ",
     "Every report retains its reviewed source and archived reference. ",
     "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW\"\nrisk: low\nverifymethod: test\n}\n",

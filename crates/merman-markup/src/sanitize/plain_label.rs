@@ -183,6 +183,10 @@ mod tests {
                         "A > B=C",
                         !html_labels || matches!(level, Some("strict" | "loose")),
                     ),
+                    (
+                        "A#br#B",
+                        !html_labels || matches!(level, Some("strict" | "loose")),
+                    ),
                     ("A<br>B", false),
                 ] {
                     let result = borrow_unchanged_sanitized_text(text, &config);

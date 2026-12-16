@@ -231,9 +231,30 @@ pub struct FontRegistry {
     state: Mutex<PublishedState>,
 }
 
+/// Policy applied when admitting a dynamic system or platform font snapshot would exceed
+/// [`FontLimits::max_bytes`] ([`ResourceKind::ResidentBytes`]).
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub enum ResidentEvictionPolicy {
+    /// Fail with [`Error::Limit`] (`ResourceKind::ResidentBytes`) instead of evicting
+    /// already-resident dynamic font sources.
+    #[default]
+    Reject,
+    /// Automatically evict the least-recently-used dynamically admitted system or platform
+    /// font sources (along with pinned selections referencing them) to make room for the
+    /// incoming snapshot before failing with [`Error::Limit`].
+    ///
+    /// Immutable explicit [`Catalog`] sources are never evicted. If the incoming snapshot plus
+    /// immutable catalog sources still exceeds `max_bytes`, admission fails with [`Error::Limit`]
+    /// (`ResourceKind::ResidentBytes`) without evicting existing resident sources. Existing
+    /// caller-held [`ResolvedFace`] handles remain valid after eviction.
+    EvictLru,
+}
+
 #[derive(Clone, Default)]
 struct State {
     limits: FontLimits,
+    resident_eviction: ResidentEvictionPolicy,
     generation: u64,
     access_tick: u64,
     stats: RegistryStats,
@@ -284,6 +305,7 @@ struct State {
 #[derive(Clone, Copy)]
 enum PendingControl {
     ResidentByteLimit(usize),
+    ResidentEvictionPolicy(ResidentEvictionPolicy),
     CacheLimits(usize, usize),
     TrimGentle,
     ClearAll,
@@ -322,6 +344,7 @@ impl LimitSegment {
 #[derive(Default)]
 struct PendingControls {
     clear_all: bool,
+    resident_eviction: Option<ResidentEvictionPolicy>,
     /// Commutative limit segments separated by `TrimGentle` barriers (`segments[i]` runs before
     /// the `(i + 1)`-th `TrimGentle`). Capped at `MAX_GENTLE_BARRIERS + 1` because 64 halvings
     /// reduce any `usize` dynamic byte count to 0 and any selection count to `<= 1`.
@@ -332,7 +355,7 @@ impl PendingControls {
     const MAX_GENTLE_BARRIERS: usize = 64;
 
     fn is_empty(&self) -> bool {
-        !self.clear_all && self.segments.is_empty()
+        !self.clear_all && self.resident_eviction.is_none() && self.segments.is_empty()
     }
 
     fn current_segment_mut(&mut self) -> &mut LimitSegment {
@@ -348,6 +371,9 @@ impl PendingControls {
                 let seg = self.current_segment_mut();
                 seg.min_resident = Some(seg.min_resident.map_or(limit, |prev| prev.min(limit)));
                 seg.last_resident = Some(limit);
+            }
+            PendingControl::ResidentEvictionPolicy(policy) => {
+                self.resident_eviction = Some(policy);
             }
             PendingControl::CacheLimits(entries, bytes) => {
                 let seg = self.current_segment_mut();
@@ -390,6 +416,13 @@ impl PendingControls {
     }
 
     fn apply(self, state: &mut State, catalog: &Catalog) {
+        if let Some(policy) = self.resident_eviction {
+            apply_single_control(
+                state,
+                catalog,
+                PendingControl::ResidentEvictionPolicy(policy),
+            );
+        }
         if self.clear_all {
             apply_single_control(state, catalog, PendingControl::ClearAll);
         }
@@ -408,6 +441,9 @@ fn apply_single_control(state: &mut State, catalog: &Catalog, op: PendingControl
             state.limits.max_bytes = max_bytes;
             state.evict_resident_to(catalog, max_bytes);
         }
+        PendingControl::ResidentEvictionPolicy(policy) => {
+            state.resident_eviction = policy;
+        }
         PendingControl::CacheLimits(max_entries, max_bytes) => {
             state.limits.max_cache_entries = max_entries;
             state.limits.max_cache_bytes = max_bytes;
@@ -422,6 +458,7 @@ struct PublishedState {
     stats: RegistryStats,
     generation: u64,
     limits: FontLimits,
+    resident_eviction: ResidentEvictionPolicy,
     active_operation: bool,
     pending_controls: PendingControls,
     #[cfg(all(
@@ -445,6 +482,7 @@ impl PublishedState {
             stats: state.stats,
             generation: state.generation,
             limits: state.limits.clone(),
+            resident_eviction: state.resident_eviction,
             active_operation: false,
             pending_controls: PendingControls::default(),
             #[cfg(all(
@@ -467,6 +505,7 @@ impl PublishedState {
         self.stats = self.state.stats;
         self.generation = self.state.generation;
         self.limits = self.state.limits.clone();
+        self.resident_eviction = self.state.resident_eviction;
         #[cfg(all(
             feature = "platform-query",
             not(target_family = "wasm"),
@@ -915,6 +954,9 @@ impl FontRegistry {
                     PendingControl::ResidentByteLimit(max_bytes) => {
                         published.limits.max_bytes = max_bytes;
                     }
+                    PendingControl::ResidentEvictionPolicy(policy) => {
+                        published.resident_eviction = policy;
+                    }
                     PendingControl::CacheLimits(max_entries, max_bytes) => {
                         published.limits.max_cache_entries = max_entries;
                         published.limits.max_cache_bytes = max_bytes;
@@ -929,6 +971,34 @@ impl FontRegistry {
                 published.sync_from_state();
             }
         }
+    }
+
+    /// Configures the automatic LRU eviction policy applied when admitting a dynamic font
+    /// snapshot would exceed [`FontLimits::max_bytes`] ([`ResourceKind::ResidentBytes`]).
+    pub fn with_resident_eviction_policy(self, policy: ResidentEvictionPolicy) -> Self {
+        self.set_resident_eviction_policy(policy);
+        self
+    }
+
+    /// Returns the active [`ResidentEvictionPolicy`] for this registry.
+    pub fn resident_eviction_policy(&self) -> ResidentEvictionPolicy {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .resident_eviction
+    }
+
+    /// Updates the [`ResidentEvictionPolicy`] applied on future dynamic font admissions.
+    ///
+    /// When set to [`ResidentEvictionPolicy::EvictLru`], admitting a dynamic font snapshot whose
+    /// bytes would push `resident_font_bytes` over `max_bytes` automatically evicts the
+    /// least-recently-used dynamically admitted sources (and pinned selections referencing them)
+    /// to make room instead of immediately returning `Error::Limit(ResourceKind::ResidentBytes)`.
+    /// Immutable explicit [`Catalog`] sources are never evicted; if the incoming snapshot plus
+    /// immutable catalog sources still exceeds `max_bytes`, admission fails with `ResidentBytes`
+    /// without evicting existing resident caches.
+    pub fn set_resident_eviction_policy(&self, policy: ResidentEvictionPolicy) {
+        self.apply_or_queue_control(PendingControl::ResidentEvictionPolicy(policy));
     }
 
     pub fn set_resident_byte_limit(&self, max_bytes: usize) {
@@ -1006,13 +1076,14 @@ impl FontRegistry {
                 target_os = "android"
             )
         ))]
-        let (parent_limits, parent_generation, parent_platform) = {
+        let (parent_limits, parent_eviction, parent_generation, parent_platform) = {
             let guard = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             (
                 guard.limits.clone(),
+                guard.resident_eviction,
                 guard.generation,
                 guard.platform.as_ref().map(PlatformCatalog::for_operation),
             )
@@ -1028,12 +1099,16 @@ impl FontRegistry {
                 target_os = "android"
             )
         )))]
-        let (parent_limits, parent_generation) = {
+        let (parent_limits, parent_eviction, parent_generation) = {
             let guard = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            (guard.limits.clone(), guard.generation)
+            (
+                guard.limits.clone(),
+                guard.resident_eviction,
+                guard.generation,
+            )
         };
         {
             let mut dst = registry
@@ -1042,6 +1117,8 @@ impl FontRegistry {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             dst.limits = parent_limits.clone();
             dst.state.limits = parent_limits;
+            dst.resident_eviction = parent_eviction;
+            dst.state.resident_eviction = parent_eviction;
             dst.generation = parent_generation;
             dst.state.generation = parent_generation;
             #[cfg(all(
@@ -1091,7 +1168,7 @@ impl FontRegistry {
     /// and monotonically increments [`Self::generation`].
     ///
     /// Returns `Ok(true)` if the platform font service or any warm admitted file changed, or
-    /// `Ok(false)` when unchanged or when no native [`PlatformCatalog`] is attached.
+    /// `Ok(false)` when unchanged or when no native `PlatformCatalog` is attached.
     pub fn refresh_platform(&self, control: &dyn Checkpoint) -> Result<bool, Error> {
         control.check(Stage::Admission)?;
         #[cfg(all(
@@ -1377,8 +1454,18 @@ impl FontRegistry {
                     )
                 )
             ))]
-            next.sources
-                .reconcile_catalog(&catalog, &next.limits, &mut next.stats)?;
+            {
+                next.sources
+                    .reconcile_catalog_state(&catalog, &mut next.stats);
+                if next.resident_eviction == ResidentEvictionPolicy::EvictLru
+                    && next.stats.resident_font_bytes > next.limits.max_bytes
+                    && catalog.stats().initial_resident_bytes <= next.limits.max_bytes
+                {
+                    next.evict_resident_to(&catalog, next.limits.max_bytes);
+                }
+                next.sources
+                    .check_catalog_limits(&next.limits, &next.stats)?;
+            }
             #[cfg(not(any(
                 all(feature = "system-scan", not(target_family = "wasm")),
                 all(
@@ -1681,7 +1768,7 @@ impl FontRegistry {
         self.with_state_cancellable(Some((control, stage)), |state| {
             let selected = self.prepare_static(state, candidate, request, false, control)?;
             control.check(stage)?;
-            Ok(selected.map(|selected| state.publish(selected).selected))
+            Ok(selected.map(|selected| state.publish(&self.catalog, selected).selected))
         })
     }
 
@@ -1834,12 +1921,23 @@ impl FontRegistry {
                 return Ok(None);
             };
             // The host adapter retains a materialized face even if pinning it exceeds a quota.
-            // For the standalone registry, admission and pinning are an atomic transaction.
+            // For the standalone registry, eviction, admission, and pinning are an atomic transaction.
             let tick = state.next_tick();
             if policy.is_some() {
-                state.commit_admission(&mut pending, tick);
+                state.commit_admission(&self.catalog, &mut pending, tick);
             }
-            let entries = state.selections.len().saturating_add(1);
+            let (base_entries, base_selection_bytes, stack_present) = if policy.is_none() {
+                state.preview_selection_for_pending(&pending, stack_arc.as_ref())
+            } else {
+                (
+                    state.selections.len(),
+                    state.stats.pinned_selection_bytes,
+                    stack_arc
+                        .as_ref()
+                        .is_some_and(|font| state.selection_stacks.contains_key(font)),
+                )
+            };
+            let entries = base_entries.saturating_add(1);
             check_limit(
                 ResourceKind::SelectionEntries,
                 entries,
@@ -1851,9 +1949,7 @@ impl FontRegistry {
                 selected.face.face_key(),
                 selected.source == MatchSource::Explicit,
             );
-            let is_new_selection_stack = stack_arc
-                .as_ref()
-                .is_some_and(|font| !state.selection_stacks.contains_key(font));
+            let is_new_selection_stack = stack_arc.is_some() && !stack_present;
             let default_stack_bytes = if is_new_selection_stack {
                 stack_arc.as_ref().map_or(0, |font| {
                     size_of::<FontQuery>().saturating_add(font.heap_bytes())
@@ -1896,13 +1992,13 @@ impl FontRegistry {
                 (own_bytes, default_stack_bytes)
             };
             let bytes = own_bytes.saturating_add(stack_bytes);
-            let total = state.stats.pinned_selection_bytes.saturating_add(bytes);
+            let total = base_selection_bytes.saturating_add(bytes);
             check_limit(
                 ResourceKind::SelectionBytes,
                 total,
                 limits.max_selection_bytes,
             )?;
-            let mut record = state.publish_at(pending, tick);
+            let mut record = state.publish_at(&self.catalog, pending, tick);
             record.own_bytes = own_bytes;
             record.last_used = tick;
             record.policy_shared = policy_shared;
@@ -1921,8 +2017,14 @@ impl FontRegistry {
             if policy.is_some() {
                 state.charged_faces.insert(charge_key);
             }
-            state.stats.pinned_selections = entries;
-            state.stats.pinned_selection_bytes = total;
+            debug_assert_eq!(state.selections.len(), entries);
+            debug_assert_eq!(
+                state.stats.pinned_selection_bytes.saturating_add(bytes),
+                total
+            );
+            state.stats.pinned_selections = state.selections.len();
+            state.stats.pinned_selection_bytes =
+                state.stats.pinned_selection_bytes.saturating_add(bytes);
             Ok(Some(selected))
         })
     }
@@ -2328,6 +2430,7 @@ impl FontRegistry {
                 base,
                 origin.as_ref(),
                 _platform.traditional_chinese_region(),
+                _platform.display_density(),
                 control,
                 &mut |face| {
                     offer(
@@ -2559,20 +2662,25 @@ impl State {
         true
     }
 
-    fn publish(&mut self, pending: Pending) -> SelectionRecord {
+    fn publish(&mut self, catalog: &Catalog, pending: Pending) -> SelectionRecord {
         let tick = self.next_tick();
-        let mut record = self.publish_at(pending, tick);
+        let mut record = self.publish_at(catalog, pending, tick);
         record.last_used = tick;
         self.touch_admitted_face(&record.selected.face, tick);
         record
     }
 
-    fn publish_at(&mut self, mut pending: Pending, tick: u64) -> SelectionRecord {
-        self.commit_admission(&mut pending, tick);
+    fn publish_at(
+        &mut self,
+        catalog: &Catalog,
+        mut pending: Pending,
+        tick: u64,
+    ) -> SelectionRecord {
+        self.commit_admission(catalog, &mut pending, tick);
         pending.record
     }
 
-    fn commit_admission(&mut self, _pending: &mut Pending, _tick: u64) {
+    fn commit_admission(&mut self, _catalog: &Catalog, _pending: &mut Pending, _tick: u64) {
         #[cfg(any(
             all(feature = "system-scan", not(target_family = "wasm")),
             all(
@@ -2587,9 +2695,116 @@ impl State {
                 )
             )
         ))]
-        if let Some(admission) = _pending.admission.take() {
-            self.sources.commit(admission, &mut self.stats, _tick);
+        if let Some(mut admission) = _pending.admission.take() {
+            if let Some(target) = admission
+                .eviction
+                .take()
+                .and_then(|plan| plan.target_resident_bytes)
+            {
+                self.evict_resident_to(_catalog, target);
+            }
+            self.sources
+                .commit(admission, _catalog, &mut self.stats, _tick);
         }
+    }
+
+    fn preview_selection_for_pending(
+        &self,
+        _pending: &Pending,
+        query_stack: Option<&Arc<FontQuery>>,
+    ) -> (usize, usize, bool) {
+        #[cfg(any(
+            all(feature = "system-scan", not(target_family = "wasm")),
+            all(
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                any(
+                    windows,
+                    target_vendor = "apple",
+                    target_os = "linux",
+                    target_os = "freebsd",
+                    target_os = "android"
+                )
+            )
+        ))]
+        if let Some(plan) = _pending
+            .admission
+            .as_ref()
+            .and_then(|admission| admission.eviction.as_ref())
+            .filter(|plan| !plan.evicted_paths.is_empty() || !plan.evicted_faces.is_empty())
+        {
+            let mut kept_entries = 0usize;
+            let mut removed_bytes = 0usize;
+            let mut kept_stacks: HashSet<&Arc<FontQuery>> = HashSet::new();
+            let mut kept_faces: HashSet<(FaceKey, bool)> = HashSet::new();
+            let mut dropped_policy_shared: Vec<(usize, &PolicySharedDeps)> = Vec::new();
+            for (key, record) in &self.selections {
+                if Self::selection_survives_eviction(
+                    record,
+                    &plan.evicted_paths,
+                    &plan.evicted_faces,
+                ) {
+                    kept_entries += 1;
+                    if let Some(font) = key.font_ref() {
+                        kept_stacks.insert(font);
+                    }
+                    kept_faces.insert((
+                        record.selected.face.face_key(),
+                        record.selected.source == MatchSource::Explicit,
+                    ));
+                } else if let Some(deps) = record.policy_shared.as_ref() {
+                    dropped_policy_shared.push((record.own_bytes, deps));
+                } else {
+                    removed_bytes = removed_bytes.saturating_add(record.own_bytes);
+                }
+            }
+            if kept_entries == self.selections.len() {
+                return (
+                    self.selections.len(),
+                    self.stats.pinned_selection_bytes,
+                    query_stack.is_some_and(|font| self.selection_stacks.contains_key(font)),
+                );
+            }
+            if kept_entries == 0 {
+                return (0, 0, false);
+            }
+            for (font, &(_, charged_bytes)) in &self.selection_stacks {
+                if !kept_stacks.contains(font) {
+                    removed_bytes = removed_bytes.saturating_add(charged_bytes);
+                }
+            }
+            let retained_survives = |deps: &PolicySharedDeps| {
+                deps.stack
+                    .as_ref()
+                    .is_some_and(|stack| kept_stacks.contains(stack))
+                    || deps
+                        .face
+                        .as_ref()
+                        .is_some_and(|face| kept_faces.contains(face))
+            };
+            for retained in &self.retained_policy_charges {
+                if !retained_survives(&retained.deps) {
+                    removed_bytes = removed_bytes.saturating_add(retained.bytes);
+                }
+            }
+            for (bytes, deps) in dropped_policy_shared {
+                if !retained_survives(deps) {
+                    removed_bytes = removed_bytes.saturating_add(bytes);
+                }
+            }
+            return (
+                kept_entries,
+                self.stats
+                    .pinned_selection_bytes
+                    .saturating_sub(removed_bytes),
+                query_stack.is_some_and(|font| kept_stacks.contains(font)),
+            );
+        }
+        (
+            self.selections.len(),
+            self.stats.pinned_selection_bytes,
+            query_stack.is_some_and(|font| self.selection_stacks.contains_key(font)),
+        )
     }
 
     fn prune_authored_stacks(&mut self) {
@@ -2747,6 +2962,52 @@ impl State {
         }
     }
 
+    #[cfg(any(
+        all(feature = "system-scan", not(target_family = "wasm")),
+        all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            any(
+                windows,
+                target_vendor = "apple",
+                target_os = "linux",
+                target_os = "freebsd",
+                target_os = "android"
+            )
+        )
+    ))]
+    fn selection_survives_eviction(
+        record: &SelectionRecord,
+        evicted_paths: &HashSet<PathBuf>,
+        evicted_faces: &HashSet<FaceKey>,
+    ) -> bool {
+        if record.selected.source == MatchSource::Explicit {
+            return true;
+        }
+        if evicted_faces.contains(&record.selected.face.face_key()) {
+            return false;
+        }
+        if record
+            .selected
+            .face
+            .provenance()
+            .path()
+            .is_some_and(|path| evicted_paths.contains(path))
+        {
+            return false;
+        }
+        #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
+        if record
+            .origin
+            .as_ref()
+            .and_then(|origin| origin.path.as_deref())
+            .is_some_and(|path| evicted_paths.contains(path))
+        {
+            return false;
+        }
+        true
+    }
+
     fn evict_resident_to(&mut self, _catalog: &Catalog, _target_resident_bytes: usize) {
         #[cfg(any(
             all(feature = "system-scan", not(target_family = "wasm")),
@@ -2768,31 +3029,7 @@ impl State {
                     .evict_lru_to(_target_resident_bytes, &mut self.stats, _catalog);
             if !evicted.paths.is_empty() || !evicted.faces.is_empty() {
                 self.retain_selections(|_, record| {
-                    if record.selected.source == MatchSource::Explicit {
-                        return true;
-                    }
-                    if evicted.faces.contains(&record.selected.face.face_key()) {
-                        return false;
-                    }
-                    if record
-                        .selected
-                        .face
-                        .provenance()
-                        .path()
-                        .is_some_and(|path| evicted.paths.contains(path))
-                    {
-                        return false;
-                    }
-                    #[cfg(all(feature = "platform-query", target_vendor = "apple"))]
-                    if record
-                        .origin
-                        .as_ref()
-                        .and_then(|origin| origin.path.as_deref())
-                        .is_some_and(|path| evicted.paths.contains(path))
-                    {
-                        return false;
-                    }
-                    true
+                    Self::selection_survives_eviction(record, &evicted.paths, &evicted.faces)
                 });
             }
         }

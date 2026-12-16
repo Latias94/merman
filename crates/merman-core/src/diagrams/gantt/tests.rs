@@ -2687,6 +2687,34 @@ click id1 call myFn2()
 }
 
 #[test]
+fn gantt_href_requires_whitespace_before_the_quote() {
+    let parser = crate::SemanticParser::new();
+    let prefix = "gantt\n  topAxis\n  section A\n  Task :id1, 2024-01-01, 1d\n  click id1 ";
+    for keyword in ["href", "HREF"] {
+        for separator in ["", " ", "\t", "\u{2002}", "\n"] {
+            let source = format!("{prefix}{keyword}{separator}\"https://example.com\"\n");
+            assert_eq!(
+                parser.parse_diagram_sync(&source).is_ok(),
+                !separator.is_empty(),
+                "{source:?}"
+            );
+        }
+    }
+    let multiline = "gantt\nTask :a, 2024-01-01, 1d\nclick a\nhref\"u\"\n";
+    let crate::Error::DiagramParse { diagnostic, .. } = parser
+        .parse_diagram_sync(multiline)
+        .expect_err("multiline click href without whitespace must fail")
+    else {
+        panic!("expected gantt parse diagnostic");
+    };
+    let expected_at = multiline.find("href\"").unwrap() + "href".len();
+    assert_eq!(
+        diagnostic.span(),
+        Some(crate::SourceSpan::new(expected_at, expected_at))
+    );
+}
+
+#[test]
 fn gantt_click_bare_callback_parses_like_mermaid() {
     let model = parse_with_site_config(
         r#"

@@ -305,7 +305,6 @@ pub(super) fn process_directives_controlled(
     }
     control.checkpoint()?;
     let input_without_directives = remove_directive_blocks_controlled(input, &blocks, control)?;
-    let wrap = directives.iter().any(|d| d.ty == "wrap");
     #[cfg(feature = "editor-facts")]
     let mut editor_prefixes = Vec::new();
     #[cfg(feature = "editor-facts")]
@@ -374,7 +373,7 @@ pub(super) fn process_directives_controlled(
             detect_init()?
         }
     };
-    let (mut merged, grid_source) = match detected_init {
+    let (merged, grid_source) = match detected_init {
         Ok(init) => init,
         Err(error) => {
             if first_error.is_none() {
@@ -383,9 +382,6 @@ pub(super) fn process_directives_controlled(
             (MermaidConfig::empty_object(), GridSource::default())
         }
     };
-    if wrap {
-        merged.set_value("wrap", Value::Bool(true));
-    }
 
     control.checkpoint()?;
     Ok(ProcessedDirectives {
@@ -422,12 +418,26 @@ fn detect_init_controlled(
     control.checkpoint()?;
     let mut merged = MermaidConfig::empty_object();
     let mut grid_source = GridSource::default();
-    let multiple_inits = directives
+    let wrap = directives.iter().any(|directive| directive.ty == "wrap");
+    let mut inits = directives
         .iter()
-        .filter(|directive| matches!(directive.ty.as_str(), "init" | "initialize"))
-        .take(2)
-        .count()
-        > 1;
+        .filter(|directive| matches!(directive.ty.as_str(), "init" | "initialize"));
+    let first_init = inits.next();
+    let multiple_inits = inits.next().is_some();
+    let single_array_init = !multiple_inits
+        && matches!(
+            first_init.and_then(|init| init.args.as_ref()),
+            Some(Value::Array(_))
+        );
+    if wrap
+        && !multiple_inits
+        && let Some(Value::String(literal)) = first_init.and_then(|init| init.args.as_ref())
+        && init_literal_is_truthy(literal)
+    {
+        return Ok(Err(Error::InvalidDirectiveJson {
+            message: "cannot set wrap on a primitive init argument".to_owned(),
+        }));
+    }
     let detect_grid = matches!(grid_detection, GridInitDetection::Detect { .. });
     let mut has_grid_placements = matches!(
         grid_detection,
@@ -509,6 +519,19 @@ fn detect_init_controlled(
             grid_source = d.grid_source;
         }
         crate::config::mirror_legacy_font_family_into_theme_variables_value(&mut args);
+        if single_array_init && let Value::Array(items) = args {
+            // Single-array init passes directly to cleanAndMerge (es-toolkit), which copies
+            // indexed properties into the config object without flattening elements to root
+            // and discards any custom `wrap` property set on the array.
+            let mut indexed = serde_json::Map::with_capacity(items.len());
+            for (idx, item) in items.into_iter().enumerate() {
+                if idx.is_multiple_of(64) {
+                    control.checkpoint()?;
+                }
+                indexed.insert(idx.to_string(), item);
+            }
+            args = Value::Object(indexed);
+        }
 
         #[cfg(feature = "editor-facts")]
         merged.merge_with_mutation_observer_controlled(&args, control, &mut |path| {
@@ -531,7 +554,23 @@ fn detect_init_controlled(
     {
         return Ok(Err(error));
     }
+    if wrap && !single_array_init {
+        merged.set_value("wrap", Value::Bool(true));
+    }
     Ok(Ok((merged, grid_source)))
+}
+
+#[cfg(feature = "source-config")]
+fn init_literal_is_truthy(literal: &str) -> bool {
+    match literal.as_bytes().first() {
+        Some(byte) if byte.is_ascii_alphanumeric() || *byte == b'_' => true,
+        Some(b'"') => literal.len() > 2 && literal.ends_with('"'),
+        Some(b'-') => {
+            let mantissa = literal[1..].split(['e', 'E']).next().unwrap_or_default();
+            mantissa.bytes().any(|byte| matches!(byte, b'1'..=b'9'))
+        }
+        _ => false,
+    }
 }
 
 #[cfg(feature = "source-config")]
@@ -737,6 +776,45 @@ pub(super) fn process_frontmatter_controlled(
     )?;
     crate::config::mirror_legacy_font_family_into_theme_variables(&mut config);
     if let Some(dm) = parsed.display_mode {
+        // Mermaid assigns `config.gantt ||= {}; config.gantt.displayMode = displayMode;`,
+        // replacing falsy values (`null`, `false`, `0`, `""`) and tolerating arrays, while
+        // throwing on truthy primitives such as `gantt: 5`, `gantt: true`, or `gantt: "x"`.
+        let rejects_display_mode =
+            config
+                .as_value()
+                .get("gantt")
+                .is_some_and(|gantt| match gantt {
+                    Value::Null | Value::Object(_) | Value::Array(_) => false,
+                    Value::Bool(b) => *b,
+                    Value::Number(n) => n.as_f64().is_none_or(|v| v != 0.0),
+                    Value::String(s) => !s.is_empty(),
+                });
+        if rejects_display_mode {
+            crate::json_value::drop_value_nonrecursive(Value::Object(parsed.fields));
+            control.checkpoint()?;
+            return Ok(FrontmatterCapture {
+                result: Err(Error::InvalidFrontMatterYaml {
+                    message: "Frontmatter `displayMode` requires `config.gantt` to be a mapping"
+                        .to_string(),
+                    span: None,
+                }),
+                full: Some(decoded.full),
+                #[cfg(feature = "editor-facts")]
+                body: Some(decoded.body),
+                #[cfg(feature = "editor-facts")]
+                indent: decoded.indent.to_string(),
+                #[cfg(feature = "editor-facts")]
+                has_config,
+                #[cfg(feature = "editor-facts")]
+                keys: decoded.keys,
+                #[cfg(feature = "editor-facts")]
+                rewrite_safe: false,
+                #[cfg(feature = "editor-facts")]
+                config_replacement: None,
+                #[cfg(feature = "editor-facts")]
+                insert_order: None,
+            });
+        }
         config.set_value("gantt.displayMode", Value::String(dm));
     }
 

@@ -57,6 +57,71 @@ pub fn flowchart_rename_preserves_targets(
     }
 }
 
+/// Whether `candidate` is a valid bare Radar identifier under the compiled family lexer.
+pub fn is_valid_radar_identifier(candidate: &str) -> bool {
+    #[cfg(feature = "diagram-radar")]
+    {
+        merman_core_structured::radar::is_valid_radar_id(candidate)
+    }
+    #[cfg(not(feature = "diagram-radar"))]
+    {
+        let _ = candidate;
+        false
+    }
+}
+
+/// Whether `candidate` is a valid bare Wardley name under the compiled family lexer.
+pub fn is_valid_wardley_bare_name(candidate: &str) -> bool {
+    #[cfg(feature = "diagram-wardley")]
+    {
+        merman_core_structured::wardley::is_valid_wardley_bare_name(candidate)
+    }
+    #[cfg(not(feature = "diagram-wardley"))]
+    {
+        let _ = candidate;
+        false
+    }
+}
+
+/// Whether `candidate` is a valid bare Block node identifier under the compiled family lexer.
+pub fn is_valid_block_node_id(candidate: &str) -> bool {
+    #[cfg(feature = "diagram-block")]
+    {
+        merman_core_structured::block::is_valid_block_node_id(candidate)
+    }
+    #[cfg(not(feature = "diagram-block"))]
+    {
+        let _ = candidate;
+        false
+    }
+}
+
+/// Whether `candidate` is a valid unquoted Requirement identifier (`unqString`).
+pub fn is_valid_requirement_unquoted_name(candidate: &str) -> bool {
+    #[cfg(feature = "diagram-requirement")]
+    {
+        merman_core_graph::requirement::is_valid_requirement_unquoted_name(candidate)
+    }
+    #[cfg(not(feature = "diagram-requirement"))]
+    {
+        let _ = candidate;
+        false
+    }
+}
+
+/// Whether `candidate` is a valid unquoted Requirement `<style>` `idList` identifier (`ALPHA`).
+pub fn is_valid_requirement_style_id(candidate: &str) -> bool {
+    #[cfg(feature = "diagram-requirement")]
+    {
+        merman_core_graph::requirement::is_valid_requirement_style_id(candidate)
+    }
+    #[cfg(not(feature = "diagram-requirement"))]
+    {
+        let _ = candidate;
+        false
+    }
+}
+
 /// Whether a Class or Class namespace rename needs backticks under the compiled family lexer.
 ///
 /// ASCII names retain the identifier alphabet; non-ASCII names may use the family's quoted

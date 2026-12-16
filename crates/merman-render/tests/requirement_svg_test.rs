@@ -847,7 +847,7 @@ fn same_named_requirement_and_element_source() -> &'static str {
   }
   class shared elementCard
   requirement shared {
-    id: R-1
+    id: "R-1"
     text: Requirement owner
     risk: low
     verifymethod: analysis

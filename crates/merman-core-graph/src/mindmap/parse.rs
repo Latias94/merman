@@ -775,6 +775,16 @@ mod tests {
     };
 
     #[test]
+    fn delimited_nodes_require_a_description_token() {
+        let control = OperationControl::new();
+        for node in ["))((", "child[]", "(())", "child[\"\"]", "[\"``\"]"] {
+            let source = format!("mindmap\n  root((Project))\n    Planning\n    {node}\n");
+            let syntax = parse_mindmap_syntax_controlled(&source, &control).unwrap();
+            assert!(syntax.first_error.is_some(), "{node}");
+        }
+    }
+
+    #[test]
     fn semantic_shape_uses_the_actual_generic_closing_token() {
         // Generic NODE_DEND is deliberately permissive in the selected Jison grammar.
         for (source, label, node_type) in [
@@ -786,6 +796,8 @@ mod tests {
             ("root((Label]", "Label", NODE_TYPE_CIRCLE),
             ("root{{Label]", "Label", NODE_TYPE_HEXAGON),
             ("root))Label]", "Label", NODE_TYPE_BANG),
+            ("))Bang((", "Bang", NODE_TYPE_BANG),
+            ("child[ ]", " ", NODE_TYPE_RECT),
             ("root(\"Label ) ] ((\"]", "Label ) ] ((", NODE_TYPE_CLOUD),
             ("root(Label-)", "Label-", NODE_TYPE_ROUNDED_RECT),
             ("root(\"Label\"-)", "Label", NODE_TYPE_CLOUD),

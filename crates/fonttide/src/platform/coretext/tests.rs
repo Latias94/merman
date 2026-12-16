@@ -110,6 +110,7 @@ fn native_queries_and_fallback_can_abort_before_entering_core_text() {
             Some(base.metadata()),
             None,
             None,
+            crate::DisplayDensity::Standard,
             &fallback,
             &mut |_| { panic!("an aborted cascade must not offer a candidate") }
         ),
@@ -229,6 +230,7 @@ fn fallback_offers_a_covering_check_mark_face_and_rejects_last_resort() {
             Some(base.metadata()),
             Some(&native),
             None,
+            crate::DisplayDensity::Standard,
             &NoopCheckpoint,
             &mut |face| {
                 Ok(face

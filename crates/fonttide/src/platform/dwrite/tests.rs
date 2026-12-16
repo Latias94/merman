@@ -411,6 +411,7 @@ fn family_lookup_ranks_collection_members_and_bounds_cmap_copies() {
             "A".into(),
             Some(&base_metadata(FontWeight::BOLD)),
             None,
+            crate::DisplayDensity::Standard,
             &NoopCheckpoint,
             &mut |candidate| {
                 let (file, face) = physical_file(candidate);
@@ -465,6 +466,7 @@ fn modern_and_classic_fallback_probe_the_suffix_after_a_partial_utf16_mapping() 
                 request,
                 Some(&base),
                 None,
+                crate::DisplayDensity::Standard,
                 &NoopCheckpoint,
                 &mut |candidate| {
                     let (path, face) = physical_file(candidate);
@@ -496,9 +498,14 @@ fn modern_and_classic_fallback_probe_the_suffix_after_a_partial_utf16_mapping() 
         _ => panic!("unexpected fallback stage: {stage:?}"),
     });
     assert!(matches!(
-        catalog.fallback(request, Some(&base), None, &stop, &mut |_| panic!(
-            "cancelled admission"
-        )),
+        catalog.fallback(
+            request,
+            Some(&base),
+            None,
+            crate::DisplayDensity::Standard,
+            &stop,
+            &mut |_| panic!("cancelled admission")
+        ),
         Err(Error::Aborted(Abort::Cancelled)),
     ));
 }
@@ -519,6 +526,7 @@ fn registry_admits_the_complete_fallback_as_an_immutable_instance() {
         family_cache: Arc::default(),
         post_script_cache: Arc::default(),
         hant_region: None,
+        display_density: crate::DisplayDensity::Standard,
     };
     let base_family = "Fonttide Base";
     let catalog = CatalogBuilder::new()
@@ -577,6 +585,7 @@ fn admission_rejects_same_stamp_replacements_with_changed_metrics() {
         family_cache: Arc::default(),
         post_script_cache: Arc::default(),
         hant_region: None,
+        display_density: crate::DisplayDensity::Standard,
     };
     let catalog = CatalogBuilder::new()
         .with_platform(platform)
@@ -675,6 +684,7 @@ fn modern_and_classic_selections_bind_the_native_variable_resource() {
                 "A".into(),
                 Some(&base),
                 None,
+                crate::DisplayDensity::Standard,
                 &NoopCheckpoint,
                 &mut |candidate| {
                     let face = check(candidate);
@@ -712,6 +722,7 @@ fn native_fallback_orders_text_and_emoji_presentation() {
                 text.into(),
                 Some(&base),
                 None,
+                crate::DisplayDensity::Standard,
                 &NoopCheckpoint,
                 &mut |candidate| {
                     attempts.push(physical_file(candidate).1.family);
@@ -1228,10 +1239,17 @@ fn font_set_resolves_localized_aliases_without_scanning_and_caches_canonical_pat
         let mut seen = 0usize;
         parent
             .for_operation()
-            .fallback("A".into(), Some(&base), None, &NoopCheckpoint, &mut |_| {
-                seen += 1;
-                Ok(None)
-            })
+            .fallback(
+                "A".into(),
+                Some(&base),
+                None,
+                crate::DisplayDensity::Standard,
+                &NoopCheckpoint,
+                &mut |_| {
+                    seen += 1;
+                    Ok(None)
+                },
+            )
             .unwrap();
         assert!(seen >= 1);
     }
@@ -1298,6 +1316,7 @@ fn preflight_bytes_are_preserved_when_native_probe_aborts() {
         family_cache: Arc::default(),
         post_script_cache: Arc::default(),
         hant_region: None,
+        display_density: crate::DisplayDensity::Standard,
     };
     let catalog = CatalogBuilder::new()
         .with_platform(platform)
@@ -1343,6 +1362,7 @@ fn shared_platform_enforces_metadata_limit_on_warm_family_cache_and_rejects_reen
         family_cache: Arc::default(),
         post_script_cache: Arc::default(),
         hant_region: None,
+        display_density: crate::DisplayDensity::Standard,
     };
 
     // 1. Cross-registry same-thread re-entrant initialization via Checkpoint must fail cleanly
@@ -1458,6 +1478,7 @@ fn native_admission_followed_by_lazy_scanned_admit_does_not_double_charge_faces(
         family_cache: Arc::default(),
         post_script_cache: Arc::default(),
         hant_region: None,
+        display_density: crate::DisplayDensity::Standard,
     };
     let catalog = CatalogBuilder::new()
         .with_limits(FontLimits {
@@ -1517,6 +1538,7 @@ fn cross_registry_checkpoint_during_shared_alias_build_fails_without_deadlocking
         family_cache: Arc::default(),
         post_script_cache: Arc::default(),
         hant_region: None,
+        display_density: crate::DisplayDensity::Standard,
     };
     let catalog = CatalogBuilder::new()
         .with_platform(platform)
@@ -1584,4 +1606,152 @@ fn cross_registry_checkpoint_during_shared_alias_build_fails_without_deadlocking
         Some(crate::error::ErrorKind::State),
         "cross-registry call while holding a SingleFlightCache build must reject lock wait instead of deadlocking"
     );
+}
+
+#[test]
+fn windows_display_density_switches_cjk_generic_priority_between_yahei_and_noto() {
+    use crate::{DisplayDensity, GenericFamily};
+
+    let temp = TempDir::new();
+    let yahei_path = temp.path().join("msyh.ttf");
+    let yahei_ui_path = temp.path().join("msyhui.ttf");
+    let noto_path = temp.path().join("notosanscjksc.ttf");
+    fs::write(&yahei_path, font("Microsoft YaHei", 400, &[('中', 1)])).unwrap();
+    fs::write(
+        &yahei_ui_path,
+        font("Microsoft YaHei UI", 400, &[('中', 1)]),
+    )
+    .unwrap();
+    fs::write(&noto_path, font("Noto Sans CJK SC", 400, &[('中', 1)])).unwrap();
+
+    let Some(native) = fixture_catalog(&[&yahei_path, &yahei_ui_path, &noto_path], &[]) else {
+        return;
+    };
+    let platform = PlatformCatalog {
+        dwrite: Arc::new(native),
+        family_cache: Arc::default(),
+        post_script_cache: Arc::default(),
+        hant_region: None,
+        display_density: DisplayDensity::Standard,
+    };
+
+    // Standard DPI (100% / 96 DPI): SansSerif + zh-CN prioritizes Microsoft YaHei over Noto.
+    let std_platform = platform
+        .clone()
+        .with_display_density(DisplayDensity::from_dpi(96.0));
+    assert_eq!(std_platform.display_density(), DisplayDensity::Standard);
+    let std_reg = FontRegistry::new(
+        CatalogBuilder::new()
+            .with_platform(std_platform)
+            .build(&NoopCheckpoint)
+            .unwrap(),
+    );
+    let mut sans_zh = FontQuery::new([GenericFamily::SansSerif]);
+    sans_zh.language = Some("zh-CN".to_owned());
+    let std_hit = std_reg
+        .resolve(&sans_zh, &NoopCheckpoint)
+        .unwrap()
+        .expect("Standard DPI zh-CN SansSerif");
+    assert_eq!(std_hit.face.metadata().family(), Some("Microsoft YaHei"));
+
+    // High DPI (150% / 144+ DPI): SansSerif + zh-CN prioritizes Noto Sans CJK SC when installed,
+    // and preserves display_density across `for_operation()`.
+    let hi_platform = platform.with_display_density(DisplayDensity::from_scale_factor(1.5));
+    assert_eq!(hi_platform.display_density(), DisplayDensity::High);
+    assert_eq!(
+        hi_platform.for_operation().display_density(),
+        DisplayDensity::High
+    );
+    let hi_reg = FontRegistry::new(
+        CatalogBuilder::new()
+            .with_platform(hi_platform)
+            .build(&NoopCheckpoint)
+            .unwrap(),
+    );
+    let hi_hit = hi_reg
+        .for_operation()
+        .resolve(&sans_zh, &NoopCheckpoint)
+        .unwrap()
+        .expect("High DPI zh-CN SansSerif");
+    assert_eq!(hi_hit.face.metadata().family(), Some("Noto Sans CJK SC"));
+
+    // SystemUi remains native Windows UI chrome at both Standard and High DPI.
+    let mut ui_zh = FontQuery::new([GenericFamily::SystemUi]);
+    ui_zh.language = Some("zh-CN".to_owned());
+    let hi_ui = hi_reg
+        .resolve(&ui_zh, &NoopCheckpoint)
+        .unwrap()
+        .expect("High DPI zh-CN SystemUi");
+    assert_eq!(hi_ui.face.metadata().family(), Some("Microsoft YaHei UI"));
+}
+
+#[test]
+fn platform_file_admission_auto_evicts_lru_under_resident_eviction_policy() {
+    use crate::{DisplayDensity, FontLimits, ResidentEvictionPolicy, ResourceKind};
+
+    let temp = TempDir::new();
+    let a_path = temp.path().join("native-a.ttf");
+    let b_path = temp.path().join("native-b.ttf");
+    let c_path = temp.path().join("native-c.ttf");
+    let a_bytes = font("NativeLruA", 400, &[('A', 1)]);
+    let b_bytes = font("NativeLruB", 400, &[('B', 1)]);
+    let c_bytes = font("NativeLruC", 400, &[('C', 1)]);
+    fs::write(&a_path, &a_bytes).unwrap();
+    fs::write(&b_path, &b_bytes).unwrap();
+    fs::write(&c_path, &c_bytes).unwrap();
+
+    let Some(native) = fixture_catalog(&[&a_path, &b_path, &c_path], &[]) else {
+        return;
+    };
+    let platform = PlatformCatalog {
+        dwrite: Arc::new(native),
+        family_cache: Arc::default(),
+        post_script_cache: Arc::default(),
+        hant_region: None,
+        display_density: DisplayDensity::Standard,
+    };
+    let two_limit = a_bytes.len() + b_bytes.len();
+    let catalog = CatalogBuilder::new()
+        .with_limits(FontLimits {
+            max_bytes: two_limit,
+            ..FontLimits::default()
+        })
+        .with_platform(platform)
+        .build(&NoopCheckpoint)
+        .unwrap();
+
+    let reg = FontRegistry::new(catalog);
+    let _a = reg
+        .resolve(&FontQuery::new(["NativeLruA"]), &NoopCheckpoint)
+        .unwrap()
+        .expect("NativeLruA");
+    let held_b = reg
+        .resolve(&FontQuery::new(["NativeLruB"]), &NoopCheckpoint)
+        .unwrap()
+        .expect("NativeLruB");
+    // Touch A so B is LRU.
+    let _ = reg
+        .resolve(&FontQuery::new(["NativeLruA"]), &NoopCheckpoint)
+        .unwrap()
+        .expect("NativeLruA hit");
+
+    // Reject by default.
+    let err = reg
+        .resolve(&FontQuery::new(["NativeLruC"]), &NoopCheckpoint)
+        .unwrap_err();
+    assert_eq!(
+        err.resource_limit().map(|l| l.resource),
+        Some(ResourceKind::ResidentBytes)
+    );
+
+    // EvictLru automatically evicts B and admits C.
+    reg.set_resident_eviction_policy(ResidentEvictionPolicy::EvictLru);
+    let c = reg
+        .resolve(&FontQuery::new(["NativeLruC"]), &NoopCheckpoint)
+        .unwrap()
+        .expect("NativeLruC should auto-evict NativeLruB");
+    assert_eq!(c.face.bytes(), c_bytes.as_slice());
+    assert_eq!(held_b.face.bytes(), b_bytes.as_slice());
+    assert_eq!(reg.stats().snapshot_files, 2);
+    assert!(reg.stats().resident_font_bytes <= two_limit);
 }

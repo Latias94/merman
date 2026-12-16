@@ -170,7 +170,7 @@ mod native_file {
                     false,
                     &NoopCheckpoint,
                 )?
-                .map(|pending| state.publish(pending).selected))
+                .map(|pending| state.publish(registry.catalog(), pending).selected))
         })
     }
 
@@ -606,7 +606,7 @@ fn equal_content_from_distinct_sources_keeps_both_source_charges() {
                     &NoopCheckpoint,
                 )?
                 .unwrap();
-            Ok(state.publish(pending).selected.face)
+            Ok(state.publish(&first_catalog, pending).selected.face)
         })
         .unwrap();
     assert_eq!(first.face_key(), second.face_key());
@@ -682,7 +682,7 @@ fn scanned_provenance_follows_the_path_not_the_blob() {
                         &NoopCheckpoint,
                     )?
                     .unwrap();
-                Ok(state.publish(pending).selected)
+                Ok(state.publish(&catalog, pending).selected)
             })
             .unwrap();
         assert_eq!(matched.source, source);

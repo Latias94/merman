@@ -153,18 +153,24 @@ fn mermaid_line_break_tag_end_checked<S: SanitizeOutputSink>(
     sink: &S,
 ) -> Result<Option<usize>, SanitizeFailure<S::Error>> {
     let bytes = input.as_bytes();
-    if bytes.get(start) != Some(&b'<')
+    if bytes.get(start) != Some(&b'<') {
+        return Ok(None);
+    }
+    let mut name_start = start + 1;
+    if bytes.get(name_start) == Some(&b'/') {
+        name_start += 1;
+    }
+    if !bytes
+        .get(name_start)
+        .is_some_and(|b| b.eq_ignore_ascii_case(&b'b'))
         || !bytes
-            .get(start + 1)
-            .is_some_and(|b| b.eq_ignore_ascii_case(&b'b'))
-        || !bytes
-            .get(start + 2)
+            .get(name_start + 1)
             .is_some_and(|b| b.eq_ignore_ascii_case(&b'r'))
     {
         return Ok(None);
     }
 
-    let mut cursor = start + 3;
+    let mut cursor = name_start + 2;
     let mut next_checkpoint = cursor.saturating_add(ESCAPE_CHECKPOINT_BYTES);
     while cursor < input.len() {
         if cursor >= next_checkpoint {
@@ -211,12 +217,103 @@ fn is_js_regex_whitespace(ch: char) -> bool {
     )
 }
 
-fn escape_html_preserving_breaks<S: SanitizeOutputSink>(
+#[derive(Clone, Copy)]
+enum BreakPlaceholderState {
+    None,
+    Hash,
+    HashB,
+    HashBr,
+}
+
+impl BreakPlaceholderState {
+    const fn pending_str(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::Hash => "#",
+            Self::HashB => "#b",
+            Self::HashBr => "#br",
+        }
+    }
+
+    /// Streams Mermaid's `breakToPlaceholder` -> `<`/`>`/`=` escaping -> `placeholderToBreak`
+    /// pipeline in exact left-to-right order without intermediate allocations.
+    fn feed_char<E>(
+        &mut self,
+        ch: char,
+        mut emit: impl FnMut(&str) -> Result<(), E>,
+    ) -> Result<(), E> {
+        match (*self, ch) {
+            (Self::HashBr, '#') => {
+                *self = Self::None;
+                emit("<br/>")
+            }
+            (state, '#') => {
+                let pending = state.pending_str();
+                *self = Self::Hash;
+                if !pending.is_empty() {
+                    emit(pending)?;
+                }
+                Ok(())
+            }
+            (Self::Hash, 'b') => {
+                *self = Self::HashB;
+                Ok(())
+            }
+            (Self::HashB, 'r') => {
+                *self = Self::HashBr;
+                Ok(())
+            }
+            (state, ch) => {
+                let pending = state.pending_str();
+                *self = Self::None;
+                if !pending.is_empty() {
+                    emit(pending)?;
+                }
+                let mut buf = [0u8; 4];
+                emit(ch.encode_utf8(&mut buf))
+            }
+        }
+    }
+
+    fn feed_escaped<E>(
+        &mut self,
+        escaped: &str,
+        mut emit: impl FnMut(&str) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let pending = self.pending_str();
+        *self = Self::None;
+        if !pending.is_empty() {
+            emit(pending)?;
+        }
+        emit(escaped)
+    }
+
+    fn feed_break_placeholder<E>(
+        &mut self,
+        mut emit: impl FnMut(&str) -> Result<(), E>,
+    ) -> Result<(), E> {
+        for ch in ['#', 'b', 'r', '#'] {
+            self.feed_char(ch, &mut emit)?;
+        }
+        Ok(())
+    }
+
+    fn finish<E>(self, mut emit: impl FnMut(&str) -> Result<(), E>) -> Result<(), E> {
+        let pending = self.pending_str();
+        if !pending.is_empty() {
+            emit(pending)?;
+        }
+        Ok(())
+    }
+}
+
+fn stream_escape_html_preserving_breaks<S: SanitizeOutputSink>(
     text: &str,
     escape_equals: bool,
     sink: &S,
-) -> Result<String, SanitizeFailure<S::Error>> {
-    let mut output_len = 0usize;
+    mut emit: impl FnMut(&str) -> Result<(), SanitizeFailure<S::Error>>,
+) -> Result<(), SanitizeFailure<S::Error>> {
+    let mut state = BreakPlaceholderState::None;
     let mut cursor = 0usize;
     let mut next_checkpoint = 0usize;
     while cursor < text.len() {
@@ -227,42 +324,7 @@ fn escape_html_preserving_breaks<S: SanitizeOutputSink>(
         if text.as_bytes()[cursor] == b'<'
             && let Some(end) = mermaid_line_break_tag_end_checked(text, cursor, sink)?
         {
-            output_len = sink
-                .checked_output_len(output_len, "<br/>".len())
-                .map_err(SanitizeFailure::Output)?;
-            cursor = end;
-            continue;
-        }
-
-        let ch = text[cursor..]
-            .chars()
-            .next()
-            .expect("cursor always points at a UTF-8 boundary");
-        let replacement_len = match ch {
-            '<' | '>' => 4,
-            '=' if escape_equals => 5,
-            _ => ch.len_utf8(),
-        };
-        output_len = sink
-            .checked_output_len(output_len, replacement_len)
-            .map_err(SanitizeFailure::Output)?;
-        cursor += ch.len_utf8();
-    }
-
-    let mut out = sink
-        .string_with_capacity(output_len)
-        .map_err(SanitizeFailure::Output)?;
-    cursor = 0;
-    next_checkpoint = 0;
-    while cursor < text.len() {
-        if cursor >= next_checkpoint {
-            sink.checkpoint().map_err(SanitizeFailure::Output)?;
-            next_checkpoint = cursor.saturating_add(ESCAPE_CHECKPOINT_BYTES);
-        }
-        if text.as_bytes()[cursor] == b'<'
-            && let Some(end) = mermaid_line_break_tag_end_checked(text, cursor, sink)?
-        {
-            out.push_str("<br/>");
+            state.feed_break_placeholder(&mut emit)?;
             cursor = end;
             continue;
         }
@@ -272,13 +334,36 @@ fn escape_html_preserving_breaks<S: SanitizeOutputSink>(
             .next()
             .expect("cursor always points at a UTF-8 boundary");
         match ch {
-            '<' => out.push_str("&lt;"),
-            '>' => out.push_str("&gt;"),
-            '=' if escape_equals => out.push_str("&#61;"),
-            _ => out.push(ch),
+            '<' => state.feed_escaped("&lt;", &mut emit)?,
+            '>' => state.feed_escaped("&gt;", &mut emit)?,
+            '=' if escape_equals => state.feed_escaped("&equals;", &mut emit)?,
+            _ => state.feed_char(ch, &mut emit)?,
         }
         cursor += ch.len_utf8();
     }
+    state.finish(emit)
+}
+
+fn escape_html_preserving_breaks<S: SanitizeOutputSink>(
+    text: &str,
+    escape_equals: bool,
+    sink: &S,
+) -> Result<String, SanitizeFailure<S::Error>> {
+    let mut output_len = 0usize;
+    stream_escape_html_preserving_breaks(text, escape_equals, sink, |chunk| {
+        output_len = sink
+            .checked_output_len(output_len, chunk.len())
+            .map_err(SanitizeFailure::Output)?;
+        Ok(())
+    })?;
+
+    let mut out = sink
+        .string_with_capacity(output_len)
+        .map_err(SanitizeFailure::Output)?;
+    stream_escape_html_preserving_breaks(text, escape_equals, sink, |chunk| {
+        out.push_str(chunk);
+        Ok(())
+    })?;
     Ok(out)
 }
 
@@ -968,13 +1053,22 @@ pub fn borrow_unchanged_sanitized_text<'a>(
     text: &'a str,
     config: &MermaidConfig,
 ) -> Option<&'a str> {
-    // Every policy preserves text without these characters. Resolve the policy
-    // only when escaping can differ from the identity or script-removal paths.
+    // Every policy preserves text without these characters, except `#br#` placeholders
+    // under the HTML-escaping prepass. Resolve the policy only when escaping can differ
+    // from the identity or script-removal paths.
     match text
         .bytes()
         .position(|byte| matches!(byte, b'<' | b'>' | b'='))
     {
-        None => Some(text),
+        None => {
+            if text.contains("#br#")
+                && matches!(label_prepass(config, false), LabelPrepass::EscapeHtml)
+            {
+                None
+            } else {
+                Some(text)
+            }
+        }
         Some(index) if text.as_bytes()[index] == b'<' => None,
         Some(index) => (!matches!(label_prepass(config, false), LabelPrepass::EscapeHtml)
             && !text.as_bytes()[index + 1..].contains(&b'<'))
@@ -1130,8 +1224,10 @@ fn sanitize_label<S: SanitizeOutputSink, const EXTENDED_PARAGRAPHS: bool>(
         return Ok(String::new());
     }
     sink.checkpoint().map_err(SanitizeFailure::Output)?;
+    let mut config_charged = false;
     if xhtml || text.as_bytes().contains(&b'<') {
         charge_dompurify_config(config, sink)?;
+        config_charged = true;
     }
     // Only the string wrappers opt into the extended grammar. A caller-owned sink can
     // observe parser work, storage admission, and checkpoints for these paragraphs.
@@ -1150,6 +1246,9 @@ fn sanitize_label<S: SanitizeOutputSink, const EXTENDED_PARAGRAPHS: bool>(
     )?;
     if !xhtml && !text.contains('<') {
         return Ok(text);
+    }
+    if !config_charged {
+        charge_dompurify_config(config, sink)?;
     }
 
     fragment::sanitize(
@@ -1565,8 +1664,32 @@ mod tests {
         );
         assert_eq!(mermaid_line_break_tag_end("<br / >", 0), None);
         assert_eq!(mermaid_line_break_tag_end("<brx>", 0), None);
-        assert_eq!(mermaid_line_break_tag_end("</br>", 0), None);
+        assert_eq!(mermaid_line_break_tag_end("</br>", 0), Some(5));
         assert_eq!(mermaid_line_break_tag_end("< br>", 0), None);
+        assert_eq!(
+            escape_html_preserving_breaks("#br<br>", true, &STRING_SINK).unwrap(),
+            "<br/>br#"
+        );
+        assert_eq!(
+            escape_html_preserving_breaks("<br>br#", true, &STRING_SINK).unwrap(),
+            "<br/>br#"
+        );
+        assert_eq!(
+            escape_html_preserving_breaks("#br<br>br#", true, &STRING_SINK).unwrap(),
+            "<br/>br<br/>"
+        );
+        assert_eq!(
+            escape_html_preserving_breaks("a#br#b", true, &STRING_SINK).unwrap(),
+            "a<br/>b"
+        );
+        assert_eq!(
+            escape_html_preserving_breaks("a=b", true, &STRING_SINK).unwrap(),
+            "a&equals;b"
+        );
+        assert_eq!(
+            escape_html_preserving_breaks("<b>x</b>", true, &STRING_SINK).unwrap(),
+            "&lt;b&gt;x&lt;/b&gt;"
+        );
     }
 
     #[test]
@@ -2751,5 +2874,51 @@ mod tests {
                 "input={input:?}",
             );
         }
+    }
+
+    #[test]
+    fn sanitize_escape_html_break_placeholder_charges_dompurify_config() {
+        struct TightWorkSink;
+        impl SanitizeOutputSink for TightWorkSink {
+            type Error = ();
+            fn checkpoint(&self) -> Result<(), Self::Error> {
+                Ok(())
+            }
+            fn parse_work_limit(&self, _input_bytes: usize) -> Option<usize> {
+                Some(8)
+            }
+            fn checked_output_len(
+                &self,
+                current: usize,
+                additional: usize,
+            ) -> Result<usize, Self::Error> {
+                current.checked_add(additional).ok_or(())
+            }
+            fn string_with_capacity(&self, capacity: usize) -> Result<String, Self::Error> {
+                Ok(String::with_capacity(capacity))
+            }
+            fn output_buffer(&self, input_len: usize) -> Result<Vec<u8>, Self::Error> {
+                Ok(Vec::with_capacity(input_len))
+            }
+            fn push_output_chunk(
+                &self,
+                output: &mut Vec<u8>,
+                chunk: &[u8],
+            ) -> Result<(), Self::Error> {
+                output.extend_from_slice(chunk);
+                Ok(())
+            }
+        }
+
+        let cfg = MermaidConfig::from_value(json!({
+            "htmlLabels": true,
+            "dompurifyConfig": {
+                "ALLOWED_TAGS": ["b", "i", "u", "s", "em", "strong", "span", "div", "br", "p"]
+            }
+        }));
+        assert_eq!(
+            sanitize_text_with_sink("a#br#b", &cfg, &TightWorkSink),
+            Err(SanitizeFailure::RejectedInput)
+        );
     }
 }

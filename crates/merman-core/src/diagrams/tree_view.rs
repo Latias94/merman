@@ -964,9 +964,59 @@ plain file.ts ## entry point
     }
 
     #[test]
+    fn tree_view_header_competes_with_bare_names_before_and_after_box_conversion() {
+        for source in [
+            "treeView-beta%% files\nsrc/\n├── index.ts\n",
+            "treeView-beta %% files\nsrc/\n",
+            "treeView-beta\ntreeView-beta\nsrc/\n├── index.ts\n└── README.md\n",
+            "treeView-beta\nsrc/\n└── treeView-beta :::highlight\n",
+            "treeView-beta\nroot/\n└── treeView-beta\u{feff}\n",
+        ] {
+            assert!(parse_tree_view(source, &meta()).is_err(), "{source}");
+        }
+        #[cfg(feature = "editor-facts")]
+        {
+            let trailing_header = "treeView-beta   \nsrc/\n  index.ts\n";
+            let facts = crate::family::test_support::editor_facts(
+                parse_tree_view_json_and_editor_facts,
+                trailing_header,
+                &meta(),
+            );
+            assert_eq!(
+                facts.completeness,
+                crate::EditorSemanticCompleteness::Recovered
+            );
+            assert!(
+                facts
+                    .diagnostics
+                    .iter()
+                    .any(|diag| diag.span == Some(crate::SourceSpan::new(13, 16))),
+                "{:?}",
+                facts.diagnostics
+            );
+            assert!(
+                facts.symbols.iter().any(|sym| sym.name == "src")
+                    && facts.symbols.iter().any(|sym| sym.name == "index.ts"),
+                "{:?}",
+                facts.symbols
+            );
+        }
+        let source = concat!(
+            "treeView-beta\n%% files\nsrc/\n",
+            "├── \"treeView-beta\"\n",
+            "├── treeView-beta.txt\n",
+            "└── treeView-beta%%literal\n",
+        );
+        let parsed = parse_tree_view(source, &meta()).unwrap();
+        assert_eq!(parsed["nodes"][2]["name"], "treeView-beta");
+        assert_eq!(parsed["nodes"][3]["name"], "treeView-beta.txt");
+        assert_eq!(parsed["nodes"][4]["name"], "treeView-beta%%literal");
+    }
+
+    #[test]
     fn percent_payloads_and_hidden_comments_follow_tree_view_token_boundaries() {
         let source = concat!(
-            "treeView-beta%% header comment\n",
+            "treeView-beta\n%% header comment\n",
             "file%%name.txt\n",
             "file.txt %% literal suffix\n",
             "%% full-line comment\n",

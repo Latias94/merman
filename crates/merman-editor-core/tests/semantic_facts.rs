@@ -444,7 +444,7 @@ fn er_rename_preserves_adjacent_numeric_entity_boundaries() {
 #[cfg(feature = "diagram-er")]
 fn er_numeric_rename_keeps_quoted_names_and_style_lists_in_their_parser_contexts() {
     use merman_core::SemanticParser;
-    use merman_editor_core::{Position, rename};
+    use merman_editor_core::{Position, RenameError, rename};
     use merman_model::semantic::SemanticDiagramModel;
 
     for header in [
@@ -452,9 +452,7 @@ fn er_numeric_rename_keeps_quoted_names_and_style_lists_in_their_parser_contexts
         "\"A\"",
         "subgraph \" \u{feff}A\u{feff} \"\r\nInner\r\nend\r\nA",
     ] {
-        let source = format!(
-            "erDiagram\r\n{header} ||--|| B : rel\r\nstyle A fill:red\r\nclass A accent\r\nclassDef accent stroke:blue\r\n"
-        );
+        let source = format!("erDiagram\r\n{header} ||--|| B : rel\r\nstyle A fill:red\r\n");
         let snapshot = SnapshotHarness::new()
             .analyze(
                 "file:///tmp/er-numeric-style-rename.mmd",
@@ -479,7 +477,6 @@ fn er_numeric_rename_keeps_quoted_names_and_style_lists_in_their_parser_contexts
             changed.replace_range(start..end, &edit.new_text);
         }
         assert!(changed.contains("style 12abc fill:red"));
-        assert!(changed.contains("class 12abc accent"));
         let parsed = SemanticParser::new().parse_diagram_sync(&changed).unwrap();
         let SemanticDiagramModel::Er(model) = parsed.model else {
             panic!("expected ER model");
@@ -487,7 +484,6 @@ fn er_numeric_rename_keeps_quoted_names_and_style_lists_in_their_parser_contexts
         if header.starts_with("subgraph") {
             assert_eq!(model.subgraphs[0].id, "12abc");
             assert_eq!(model.subgraphs[0].css_styles, ["fill:red"]);
-            assert_eq!(model.subgraphs[0].classes, ["accent"]);
             assert_eq!(model.relationships[0].entity_a, "12abc");
         } else {
             assert_eq!(
@@ -499,8 +495,37 @@ fn er_numeric_rename_keeps_quoted_names_and_style_lists_in_their_parser_contexts
                 ["12abc", "B"]
             );
             assert_eq!(model.entities["12abc"].css_styles, ["fill:red"]);
-            assert_eq!(model.entities["12abc"].css_classes, "default accent");
             assert_eq!(model.relationships[0].entity_a, model.entities["12abc"].id);
+        }
+
+        // ER `class` idLists lex in INITIAL mode where leading ASCII digits produce NUM tokens,
+        // so renaming an entity referenced by `class` to a digit-leading name must be rejected.
+        let class_source = format!(
+            "erDiagram\r\n{header} ||--|| B : rel\r\nclass A accent\r\nclassDef accent stroke:blue\r\n"
+        );
+        let class_snapshot = SnapshotHarness::new()
+            .analyze(
+                "file:///tmp/er-numeric-class-rename.mmd",
+                1,
+                class_source.as_str(),
+                DocumentKind::Diagram,
+            )
+            .unwrap();
+        let class_offset = class_source.find('A').unwrap();
+        let class_position = class_snapshot
+            .source_map()
+            .utf16_position(class_offset)
+            .unwrap();
+        for numeric_name in ["12", "12abc"] {
+            assert_eq!(
+                rename(
+                    &class_snapshot,
+                    Position::new(class_position.line, class_position.character),
+                    numeric_name,
+                ),
+                Err(RenameError::InvalidName),
+                "{header} -> {numeric_name}"
+            );
         }
     }
 }
@@ -856,7 +881,7 @@ fn product_families_are_parser_backed_and_role_aware() {
                 "accTitle: Treemap accTitle\n",
                 "accDescr: Treemap accDescr\n",
                 "\"Root\"\n",
-                "  \"Leaf\": 42 :::highlight\n",
+                "  \"Leaf\": 42:::highlight\n",
                 "classDef highlight fill:#f00\n",
             ),
             required_ids: &["Root", "Leaf"],
@@ -1042,7 +1067,7 @@ fn capability_matrix_families_are_parser_backed_in_editor_core() {
                 "accTitle: Treemap accTitle\n",
                 "accDescr: Treemap accDescr\n",
                 "\"Root\"\n",
-                "  \"Leaf\": 42 :::highlight\n",
+                "  \"Leaf\": 42:::highlight\n",
                 "classDef highlight fill:#f00\n",
             ),
         ),

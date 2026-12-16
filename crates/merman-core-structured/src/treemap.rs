@@ -775,11 +775,8 @@ fn parse_item_row(
             line_start + name_token_end.saturating_sub(quote_len),
         ),
     };
-    p.skip_ws();
-
     // Section: "Name" (:::class)?
     if p.try_consume_str(":::") {
-        p.skip_ws();
         let selector_start = p.pos;
         let (cls, _) = parse_id2(p.rest()).ok_or_else(|| "expected class selector".to_string())?;
         p.pos += cls.len();
@@ -806,6 +803,7 @@ fn parse_item_row(
     }
 
     // Leaf: "Name" : 10 (:::class)?
+    p.skip_ws();
     if p.try_consume(':') || p.try_consume(',') {
         p.skip_ws();
         #[cfg(feature = "editor-facts")]
@@ -821,10 +819,8 @@ fn parse_item_row(
         let Some(value) = parse_number2_value(&token) else {
             return Err("expected number".to_string());
         };
-        p.skip_ws();
         let mut class_selector = None;
         if p.try_consume_str(":::") {
-            p.skip_ws();
             let selector_start = p.pos;
             let (cls, _) =
                 parse_id2(p.rest()).ok_or_else(|| "expected class selector".to_string())?;
@@ -876,6 +872,10 @@ fn parse_item_row(
 }
 
 fn parse_id2(input: &str) -> Option<(String, &str)> {
+    // `TITLE` precedes `ID2` in treemap.langium and matches bare `title` prefixes.
+    if input.starts_with("title") {
+        return None;
+    }
     let mut chars = input.chars();
     let first = chars.next()?;
     if !(first.is_ascii_alphabetic() || first == '_') {

@@ -189,8 +189,8 @@ fn er_shoal_insets_forks_and_seats_dashed_shafts_on_the_solid_prong_in_each_dire
 #[test]
 fn requirement_shoal_hand_draws_boxes_dividers_and_shafts_at_the_same_contacts() {
     let source = "requirementDiagram\ndirection LR\n\
-        requirement 资金安全 {\n id: SEC-1\n text: 资金对账必须实时完成\n risk: high\n verifymethod: analysis\n}\n\
-        element 清算引擎 {\n type: 核心服务\n}\n清算引擎 - verifies -> 资金安全\n";
+        requirement 资金安全 {\n id: \"SEC-1\"\n text: \"资金对账必须实时完成\"\n risk: high\n verifymethod: analysis\n}\n\
+        element 清算引擎 {\n type: \"核心服务\"\n}\n清算引擎 - verifies -> 资金安全\n";
     let svg = render(source, "handDrawn", 73, Appearance::Light);
     let document = Document::parse(&svg).unwrap();
     for node in document
@@ -250,7 +250,7 @@ fn requirement_shoal_hand_draws_boxes_dividers_and_shafts_at_the_same_contacts()
 fn requirement_shoal_reserves_the_automatic_caption_between_the_outline_and_arrow() {
     let source = "requirementDiagram\n\
         element Suite {\n type: suite\n docref: tests/chaos.rs\n}\n\
-        requirement Delivery {\n id: REQ-1\n text: Deliver the report\n risk: high\n verifymethod: test\n}\n\
+        requirement Delivery {\n id: \"REQ-1\"\n text: Deliver the report\n risk: high\n verifymethod: test\n}\n\
         Suite - verifies -> Delivery\n";
     let svg = render(source, "handDrawn", 73, Appearance::Dark);
     let doc = Document::parse(&svg).unwrap();

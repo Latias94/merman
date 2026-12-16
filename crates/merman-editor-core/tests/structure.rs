@@ -2416,3 +2416,88 @@ fn new_family_rename_rejects_reserved_names_and_preserves_valid_documents() {
         }
     }
 }
+
+#[test]
+fn wave2_family_renames_reject_invalid_targets_and_roundtrip_valid_names() {
+    let harness = SnapshotHarness::new();
+    for (label, source, position, invalid, valid, expected_edits) in [
+        (
+            "radar",
+            "radar-beta\naxis A\ncurve C{A:1}\n",
+            Position::new(1, 5),
+            &["1A", "titleX", "true", "circle", "axis"][..],
+            &["Axis1", "_1A"][..],
+            2usize,
+        ),
+        (
+            "wardley",
+            "wardley-beta\ncomponent A [0.1,0.2]\ncomponent B [0.3,0.4]\nA->B\n",
+            Position::new(1, 10),
+            &["12", "component", "title"][..],
+            &["API12", "_12"][..],
+            2usize,
+        ),
+        (
+            "block",
+            "block-beta\n  A\n",
+            Position::new(1, 2),
+            &["end", "end-x", "block", "space"][..],
+            &["end_id", "node1"][..],
+            1usize,
+        ),
+        (
+            "requirement",
+            "requirementDiagram\nrequirement r {\n  id: 1\n}\nclass r hot\n",
+            Position::new(1, 12),
+            &["r-x", "req-1"][..],
+            &["r_2", "req2"][..],
+            2usize,
+        ),
+    ] {
+        let snapshot = harness
+            .analyze(
+                "file:///tmp/w2-rename.mmd",
+                1,
+                source.to_string(),
+                DocumentKind::Diagram,
+            )
+            .expect("valid family document");
+        for name in invalid {
+            assert!(
+                matches!(
+                    rename(&snapshot, position, name),
+                    Err(RenameError::InvalidName)
+                ),
+                "{label} accepted invalid rename {name}"
+            );
+        }
+        for name in valid {
+            let edit = rename(&snapshot, position, name)
+                .expect("valid rename should succeed")
+                .expect("rename edit");
+            let mut changed = source.to_string();
+            let edits = &edit.changes[snapshot.uri()];
+            assert_eq!(edits.len(), expected_edits, "{label}: {name}");
+            for edit in edits.iter().rev() {
+                let start = snapshot.byte_offset_for_position(edit.range.start).unwrap();
+                let end = snapshot.byte_offset_for_position(edit.range.end).unwrap();
+                changed.replace_range(start..end, &edit.new_text);
+            }
+            let renamed = harness
+                .analyze(
+                    "file:///tmp/w2-renamed.mmd",
+                    2,
+                    changed.clone(),
+                    DocumentKind::Diagram,
+                )
+                .expect("renamed document snapshot");
+            assert_eq!(
+                renamed.fences()[0].text_index().source(),
+                FenceTextIndexSource::ParserComplete,
+                "{label}: {name} produced unparseable source:\n{changed}"
+            );
+            let refs = references(&renamed, position, true).expect("renamed references");
+            assert_eq!(refs.len(), expected_edits, "{label}: {name}");
+        }
+    }
+}

@@ -979,19 +979,19 @@ mod tests {
     }
 
     #[test]
-    fn flowchart_ignores_out_of_bounds_index_for_empty_link_style() {
-        let ast = parse_ast("flowchart TB\na --> b\nlinkStyle 7\n");
-        let model = ast
-            .into_model(
-                "flowchart-v2",
-                &MermaidConfig::empty_object(),
-                None,
-                None,
-                &OperationControl::new(),
-            )
-            .unwrap()
-            .unwrap();
-        assert!(model.edges[0].style.is_empty());
-        assert!(model.edges[0].interpolate.is_none());
+    fn flowchart_rejects_empty_link_style_without_styles_or_interpolate() {
+        for source in [
+            "flowchart TB\na --> b\nlinkStyle 7\n",
+            "flowchart TB\na --> b\nlinkStyle default\n",
+        ] {
+            let control = OperationControl::new();
+            let lexer = crate::flowchart::FlowchartLexer::new(source).with_control(&control);
+            assert!(
+                crate::flowchart::parse_flowchart(lexer, &control, 500, source.len())
+                    .unwrap()
+                    .is_err(),
+                "expected empty linkStyle rejection for {source:?}"
+            );
+        }
     }
 }

@@ -3597,11 +3597,13 @@ note for Formula "$$note$$"
 fn class_annotation_and_interface_math_labels_require_and_use_math() {
     for source in [
         r#"classDiagram
-class Formula <<$$annotation$$>>
+class Formula {
+  <<$$annotation$$>>
+}
 "#,
         r#"classDiagram
 class Formula
-$$interface$$ ()-- Formula
+`$$interface$$` ()-- Formula
 "#,
     ] {
         let parsed = MermaidEngine::new()

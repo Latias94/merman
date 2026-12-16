@@ -15,6 +15,7 @@ use crate::platform::{
     cache::{CanonicalPathCache, NegativeFamilyCache, SingleFlightCache, ascii_or_exact_key},
     css_width, family_names, ranked_axis_faces, requested_generic,
 };
+use crate::preset::DisplayDensity;
 use crate::query::{FamilyName, FontMatch, GlyphFallback, missing_preferred_axes, style_rank};
 use sha2::{Digest, Sha256};
 #[cfg(test)]
@@ -1026,6 +1027,7 @@ impl Catalog {
         request: GlyphFallback<'_>,
         base: Option<&FaceMetadata>,
         hant_region: Option<&str>,
+        display_density: DisplayDensity,
         control: &dyn Checkpoint,
         accept: &mut AcceptFallback<'_>,
     ) -> Result<Option<FontMatch>, FontError> {
@@ -1049,25 +1051,30 @@ impl Catalog {
         let inferred_family = if base.and_then(FaceMetadata::family).is_none() {
             requested_generic(request.font).and_then(|generic| {
                 let collection = self.collection().ok()?;
-                family_names(&FamilyName::Generic(generic), request.language, hant_region)
-                    .into_iter()
-                    .find(|candidate| {
-                        let wide: Vec<_> = candidate.encode_utf16().chain([0]).collect();
-                        let mut index = 0;
-                        let mut exists = Default::default();
-                        // SAFETY: `wide` is NUL-terminated and output slots are writable.
-                        unsafe {
-                            collection
-                                .FindFamilyName(
-                                    PCWSTR::from_raw(wide.as_ptr()),
-                                    &mut index,
-                                    &mut exists,
-                                )
-                                .is_ok()
-                                && exists.as_bool()
-                        }
-                    })
-                    .map(str::to_owned)
+                family_names(
+                    &FamilyName::Generic(generic),
+                    request.language,
+                    hant_region,
+                    display_density,
+                )
+                .into_iter()
+                .find(|candidate| {
+                    let wide: Vec<_> = candidate.encode_utf16().chain([0]).collect();
+                    let mut index = 0;
+                    let mut exists = Default::default();
+                    // SAFETY: `wide` is NUL-terminated and output slots are writable.
+                    unsafe {
+                        collection
+                            .FindFamilyName(
+                                PCWSTR::from_raw(wide.as_ptr()),
+                                &mut index,
+                                &mut exists,
+                            )
+                            .is_ok()
+                            && exists.as_bool()
+                    }
+                })
+                .map(str::to_owned)
             })
         } else {
             None

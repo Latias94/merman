@@ -228,8 +228,8 @@ fn parse_tree_view_source(
     control: &OperationControl,
 ) -> OperationControlResult<Result<ParsedTreeView, TreeViewParseIssue>> {
     let mut first_issue = None;
-    let body = match tree_view_body_start_controlled(code, control)? {
-        Ok(body) => body,
+    let (body, header_issue) = match tree_view_body_start_controlled(code, control)? {
+        Ok(result) => result,
         Err(issue) => {
             #[cfg(feature = "editor-facts")]
             if let Some(observe) = &mut observe {
@@ -238,6 +238,14 @@ fn parse_tree_view_source(
             return Ok(Err(issue));
         }
     };
+    if let Some(issue) = header_issue {
+        mark_tree_view_recovery(
+            #[cfg(feature = "editor-facts")]
+            &mut observe,
+            &mut first_issue,
+            issue,
+        );
+    }
     let (source, issues) = preprocess_tree_view_body(code, body.offset, control)?;
     for issue in issues {
         mark_tree_view_recovery(
@@ -377,7 +385,9 @@ struct TreeViewBodyStart {
 fn tree_view_body_start_controlled(
     code: &str,
     control: &OperationControl,
-) -> OperationControlResult<Result<TreeViewBodyStart, TreeViewParseIssue>> {
+) -> OperationControlResult<
+    Result<(TreeViewBodyStart, Option<TreeViewParseIssue>), TreeViewParseIssue>,
+> {
     let mut offset = 0usize;
     while offset < code.len() {
         control.checkpoint()?;
@@ -390,21 +400,27 @@ fn tree_view_body_start_controlled(
 
         let leading = line.len().saturating_sub(line.trim_start().len());
         let span = SourceSpan::new(offset + leading, offset + leading + trimmed.len());
-        let Some(trailing) = trimmed.strip_prefix("treeView-beta") else {
+        let Some(trailing) = line.trim_start().strip_prefix("treeView-beta") else {
             return Ok(Err(TreeViewParseIssue::new(
                 "expected treeView-beta",
                 Some(span),
             )));
         };
-        if !trailing.trim().is_empty() && !trailing.trim_start().starts_with("%%") {
-            return Ok(Err(TreeViewParseIssue::new(
+        let header_issue = if !trailing.is_empty() {
+            let trail_start = offset + leading + "treeView-beta".len();
+            Some(TreeViewParseIssue::new(
                 "unexpected tokens after treeView-beta",
-                Some(span),
-            )));
-        }
-        return Ok(Ok(TreeViewBodyStart {
-            offset: next_offset,
-        }));
+                Some(SourceSpan::new(trail_start, offset + line.len())),
+            ))
+        } else {
+            None
+        };
+        return Ok(Ok((
+            TreeViewBodyStart {
+                offset: next_offset,
+            },
+            header_issue,
+        )));
     }
 
     Ok(Err(TreeViewParseIssue::new("expected treeView-beta", None)))
@@ -679,7 +695,8 @@ fn tree_view_line_view<'a>(
                 break;
             }
         }
-        let content = line[content_offset..].trim_end();
+        let content =
+            line[content_offset..].trim_end_matches(merman_model::text::is_ecmascript_whitespace);
         if content.is_empty() {
             return Err("empty tree node after box-drawing prefix");
         }
@@ -830,7 +847,13 @@ fn parse_tree_view_node(
         let (line, _) = physical_line_at(code, node_start);
         let annotation_start = find_next_tree_view_annotation_start(line, 0);
         let end = trim_end_byte_index(&line[..annotation_start.unwrap_or(line.len())]);
-        if end == 0 {
+        // A bare token owns its trailing blanks unless an annotation starts there.
+        let token_end = if annotation_start.is_some() {
+            end
+        } else {
+            line.len()
+        };
+        if end == 0 || &line[..token_end] == "treeView-beta" {
             return Ok(tree_view_node_failure(
                 code,
                 node_start,
@@ -842,13 +865,7 @@ fn parse_tree_view_node(
             line[..end].to_string(),
             node_start,
             node_start + end,
-            // A bare token owns its trailing blanks unless an annotation starts there.
-            node_start
-                + if annotation_start.is_some() {
-                    end
-                } else {
-                    line.len()
-                },
+            node_start + token_end,
         )
     };
     let (name, node_type, _selection_end) = normalize_tree_view_node_name(raw_name, name_end);

@@ -249,7 +249,7 @@ style Inner fill:#88CCCC80,fill-opacity:0.5";
                 B -->|Adaptive| C\n\
             end\n\
             style Dark fill:#0b1120,stroke:#334155\n\
-            linkStyle 0 fill:#333;\n";
+            linkStyle 0 fill:#333\n";
         let parsed = merman_core::MermaidEngine::new()
             .parse_diagram_for_render_model_sync(html_source, merman_core::ParseOptions::strict())
             .unwrap()
@@ -285,7 +285,7 @@ style Inner fill:#88CCCC80,fill-opacity:0.5";
                 B authored@-->|Authored Upper| C\n\
             end\n\
             style Dark fill:#0b1120,stroke:#334155\n\
-            linkStyle 0 stroke:#333;\n\
+            linkStyle 0 stroke:#333\n\
             linkStyle 1 COLOR:yellow\n";
         let parsed = merman_core::MermaidEngine::new()
             .parse_diagram_for_render_model_sync(source, merman_core::ParseOptions::strict())

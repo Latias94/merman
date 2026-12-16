@@ -558,6 +558,35 @@ fn apply_git_graph_commands_controlled(
     Ok(Ok(()))
 }
 
+fn gitgraph_sanitize_config(
+    config: &MermaidConfig,
+    control: &OperationControl,
+) -> OperationControlResult<MermaidConfig> {
+    // Mermaid's `gitGraphAst.ts` passes its diagram-scoped `getConfig()` (`gitGraph` section
+    // only, without root `securityLevel` or `dompurifyConfig`) to `common.sanitizeText`.
+    // Project only the sanitization-relevant keys non-recursively so arbitrarily deep unrelated
+    // host settings under `gitGraph` cannot blow the stack or bypass cancellation.
+    let mut projected = MermaidConfig::empty_object();
+    let Some(section) = config
+        .get_path(&["gitGraph"])
+        .and_then(serde_json::Value::as_object)
+    else {
+        return Ok(projected);
+    };
+    for key in [
+        "securityLevel",
+        "htmlLabels",
+        "dompurifyConfig",
+        "flowchart",
+    ] {
+        if let Some(value) = section.get(key) {
+            let cloned = merman_model::json::clone_value_nonrecursive_with_control(value, control)?;
+            projected.set_value(key, cloned);
+        }
+    }
+    Ok(projected)
+}
+
 impl GitGraphSyntax {
     /// Replays the validated statements using the facade's operation-scoped ID generator.
     pub fn into_model_controlled(
@@ -591,8 +620,9 @@ impl GitGraphSyntax {
         if let Some(direction) = direction {
             db.set_direction(&direction);
         }
+        let sanitize_config = gitgraph_sanitize_config(effective_config, control)?;
         if let Err(error) =
-            apply_git_graph_commands_controlled(commands, &mut db, effective_config, control)?
+            apply_git_graph_commands_controlled(commands, &mut db, &sanitize_config, control)?
         {
             return Ok(Err(error));
         }
