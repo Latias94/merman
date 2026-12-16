@@ -6,6 +6,45 @@ use super::{
 };
 use merman_model::{SourceSpan, text::is_ecmascript_whitespace};
 
+pub(super) fn parse_node_label_text_for_shape(
+    shape: &str,
+    raw: &str,
+) -> std::result::Result<LabeledText, LexError> {
+    let parsed = parse_node_label_text(raw)?;
+    let unquoted = if raw.starts_with('"') {
+        let (_, _, quoted_len) = super::text::parse_quoted_prefix(raw)?;
+        &raw[quoted_len..]
+    } else {
+        raw
+    };
+    if !unquoted.is_empty() {
+        match shape {
+            // flow.jison `<ellipseText>` matches one char at a time, so `<*>\s*\~\~[\~]+\s*`
+            // intercepts any unquoted `~~~` run.
+            "ellipse" if unquoted.contains("~~~") => {
+                return Err(LexError::new(
+                    "Invalid text label: unquoted ellipse label cannot contain `~~~`",
+                ));
+            }
+            // flow.jison `<trapText>` splits tokens at `/` and `\`, allowing `<*>\s*\~\~[\~]+\s*`
+            // to intercept `\s*~~~` immediately after any slash or backslash.
+            "trapezoid" | "inv_trapezoid" | "lean_right" | "lean_left"
+                if unquoted.split(['/', '\\']).skip(1).any(|segment| {
+                    segment
+                        .trim_start_matches(is_ecmascript_whitespace)
+                        .starts_with("~~~")
+                }) =>
+            {
+                return Err(LexError::new(
+                    "Invalid text label: unquoted label cannot start a segment with `~~~`",
+                ));
+            }
+            _ => {}
+        }
+    }
+    Ok(parsed)
+}
+
 pub(super) fn parse_node_label_text(raw: &str) -> std::result::Result<LabeledText, LexError> {
     let trim = super::text::trim_flowdb_label_text;
     let span = |slice| super::text::borrowed_span(raw, slice);
@@ -31,6 +70,9 @@ pub(super) fn parse_node_label_text(raw: &str) -> std::result::Result<LabeledTex
 }
 
 fn split_label_text(raw: &str) -> Result<(&str, &str, TitleKind), LexError> {
+    if raw.is_empty() {
+        return Err(LexError::new("Flowchart label payload cannot be empty"));
+    }
     if !raw.starts_with('"') {
         validate_unquoted_label_text(raw)?;
         return Ok((raw, "", TitleKind::Text));
@@ -59,6 +101,14 @@ fn validate_unquoted_label_text(raw: &str) -> Result<(), LexError> {
     if text.contains(['"', '(', ')', '[', ']', '{', '}', '|']) {
         return Err(LexError::new(
             "Invalid text label: contains structural characters; quote it to use them",
+        ));
+    }
+    if raw
+        .trim_start_matches(is_ecmascript_whitespace)
+        .starts_with("~~~")
+    {
+        return Err(LexError::new(
+            "Invalid text label: unquoted label cannot start with `~~~`",
         ));
     }
     if contains_bound_at(raw) {
@@ -123,17 +173,18 @@ pub(super) fn parse_rect_border_label(raw: &str) -> (&'static str, &str, usize) 
 }
 
 fn split_first_word(s: &str) -> Option<(&str, &str)> {
-    let trimmed = s.trim();
+    // Strip only a CRLF carriage return so trailing whitespace style components (e.g.
+    // `style A fill:red, ;`) remain visible to style validation.
+    let s = s.strip_suffix('\r').unwrap_or(s);
+    let trimmed = s.trim_start_matches(is_ecmascript_whitespace);
     if trimmed.is_empty() {
         return None;
     }
-    let bytes = trimmed.as_bytes();
-    let mut i = 0;
-    while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
-        i += 1;
-    }
-    let first = &trimmed[..i];
-    let rest = &trimmed[i..];
+    let first_len = trimmed
+        .find(is_ecmascript_whitespace)
+        .unwrap_or(trimmed.len());
+    let first = &trimmed[..first_len];
+    let rest = &trimmed[first_len..];
     Some((first, rest))
 }
 
@@ -231,35 +282,238 @@ pub(super) fn style_statement_end(s: &str) -> usize {
         .map_or(s.len(), |(index, _)| index)
 }
 
-fn parse_styles_list(s: &str, preserve_spacing: bool) -> Vec<String> {
+fn parse_styles_list(
+    s: &str,
+    preserve_spacing: bool,
+    followed_by_semicolon: bool,
+) -> Result<Vec<String>, LexError> {
+    validate_style_tokens(s, followed_by_semicolon)?;
     // FlowDB checks the authored prefix of linkStyle tokens when adding `fill:none`.
     // `style` and `classDef` keep the existing trimmed representation.
     let mut start = 0;
-    StyleSeparators::new(s)
-        .take_while(|&(_, byte)| byte == b',')
-        .map(|(index, _)| index)
-        .chain(std::iter::once(s.len()))
-        .map(|end| {
-            let declaration = &s[start..end];
-            start = end + 1;
-            if preserve_spacing {
-                declaration
-            } else {
-                declaration.trim()
-            }
-        })
-        .filter(|p| !p.trim().is_empty())
-        .map(|p| p.replace("\\,", ","))
-        .collect()
+    let mut saw_comma = false;
+    let mut out = Vec::new();
+    for (index, byte) in StyleSeparators::new(s) {
+        if byte != b',' {
+            break;
+        }
+        let declaration = &s[start..index];
+        // flow.jison `stylesOpt: style | stylesOpt COMMA style` admits `SPACE` as a
+        // `styleComponent`, so only a strictly empty slice before/after a comma is invalid.
+        if !saw_comma && declaration.is_empty() {
+            return Err(LexError::new(
+                "Invalid style statement: leading comma in style list",
+            ));
+        }
+        saw_comma = true;
+        start = index + 1;
+        let value = if preserve_spacing {
+            declaration
+        } else {
+            declaration.trim_matches(is_ecmascript_whitespace)
+        };
+        if !value.trim_matches(is_ecmascript_whitespace).is_empty() {
+            out.push(value.replace("\\,", ","));
+        }
+    }
+    let tail = &s[start..];
+    if saw_comma && tail.strip_suffix('\r').unwrap_or(tail).is_empty() {
+        return Err(LexError::new(
+            "Invalid style statement: trailing comma in style list",
+        ));
+    }
+    let tail_value = if preserve_spacing {
+        tail
+    } else {
+        tail.trim_matches(is_ecmascript_whitespace)
+    };
+    if !tail_value.trim_matches(is_ecmascript_whitespace).is_empty() {
+        out.push(tail_value.replace("\\,", ","));
+    }
+    Ok(out)
 }
 
-pub(super) fn parse_style_stmt(rest: &str) -> std::result::Result<StyleStmt, LexError> {
+fn validate_style_tokens(s: &str, followed_by_semicolon: bool) -> Result<(), LexError> {
+    let bytes = s.as_bytes();
+    let mut cursor = 0usize;
+    let mut depth = 0usize;
+    let mut unclosed = [false; 2];
+    let mut escaped = false;
+    let mut in_node_string = false;
+
+    while cursor < bytes.len() {
+        let rest = &s[cursor..];
+        let byte = bytes[cursor];
+        if matches!(byte, b'\n' | b';') {
+            break;
+        }
+        if std::mem::take(&mut escaped) {
+            // Advance by full UTF-8 scalar width so `\红` or `\😀` never slices mid-character.
+            cursor += rest.chars().next().map_or(0, char::len_utf8);
+            in_node_string = true;
+            continue;
+        }
+        match byte {
+            b'\\' => {
+                escaped = true;
+                cursor += 1;
+                in_node_string = true;
+                continue;
+            }
+            b'(' => {
+                depth += 1;
+                cursor += 1;
+                in_node_string = false;
+                continue;
+            }
+            b')' => {
+                if depth == 0 {
+                    return Err(LexError::new("Unmatched `)` in flowchart style value"));
+                }
+                depth -= 1;
+                cursor += 1;
+                in_node_string = false;
+                continue;
+            }
+            b'\'' | b'"' => {
+                let slot = usize::from(byte == b'"');
+                let apostrophe_in_word = byte == b'\''
+                    && s[..cursor]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|ch| ch.is_alphanumeric() || matches!(ch, '-' | '_'));
+                if !unclosed[slot] && !apostrophe_in_word {
+                    if let Some(end) = closing_style_quote(&bytes[cursor + 1..], byte) {
+                        cursor += 1 + end + 1;
+                        in_node_string = false;
+                        continue;
+                    }
+                    unclosed[slot] = true;
+                }
+                cursor += 1;
+                in_node_string = true;
+                continue;
+            }
+            _ => {}
+        }
+
+        if rest.starts_with("ﬂ°") || rest.starts_with("¶ß") {
+            return Err(LexError::new(
+                "Invalid entity placeholder in flowchart style value",
+            ));
+        }
+
+        if depth == 0
+            && !in_node_string
+            && let Some(kw) = style_forbidden_keyword_at(rest, followed_by_semicolon)
+        {
+            return Err(LexError::new(format!(
+                "Unexpected flowchart keyword `{kw}` in style value"
+            )));
+        }
+
+        let ch = rest.chars().next().unwrap();
+        cursor += ch.len_utf8();
+        if is_ecmascript_whitespace(ch) || matches!(ch, ',' | ':') {
+            in_node_string = false;
+        } else if ch == '#' {
+            // `#` at token start is `BRKT`; inside a running NODE_STRING it stays in NODE_STRING.
+            // Either way, leaving `in_node_string` unchanged matches Jison tokenization.
+        } else if ch.is_ascii_digit() {
+            // Standalone leading digits lex as `NUM`, ending before the first non-digit.
+        } else {
+            in_node_string = true;
+        }
+    }
+    if depth != 0 {
+        return Err(LexError::new("Unclosed `(` in flowchart style value"));
+    }
+    Ok(())
+}
+
+fn style_forbidden_keyword_at(rest: &str, followed_by_semicolon: bool) -> Option<&'static str> {
+    let first = *rest.as_bytes().first()?;
+    let ws_terminated = |suffix: &str| {
+        suffix
+            .chars()
+            .next()
+            .map_or(!followed_by_semicolon, is_ecmascript_whitespace)
+    };
+    match first {
+        b'c' => {
+            if rest.strip_prefix("click").is_some_and(ws_terminated) {
+                return Some("click");
+            }
+            if rest.strip_prefix("call").is_some_and(ws_terminated) {
+                return Some("call");
+            }
+            for kw in ["classDef", "class"] {
+                if starts_with_word_kw(rest, kw) {
+                    return Some(kw);
+                }
+            }
+        }
+        b'd' if starts_with_word_kw(rest, "default") => return Some("default"),
+        b'e' if starts_with_word_kw(rest, "end") => return Some("end"),
+        b'f' => {
+            for kw in ["flowchart-elk", "flowchart"] {
+                if starts_with_word_kw(rest, kw) {
+                    return Some(kw);
+                }
+            }
+        }
+        b'g' if starts_with_word_kw(rest, "graph") => return Some("graph"),
+        b'h' if rest.strip_prefix("href").is_some_and(ws_terminated) => {
+            return Some("href");
+        }
+        b'i' if starts_with_word_kw(rest, "interpolate") => return Some("interpolate"),
+        b'l' if starts_with_word_kw(rest, "linkStyle") => return Some("linkStyle"),
+        b's' => {
+            for kw in ["subgraph", "swimlane-beta"] {
+                if starts_with_word_kw(rest, kw) {
+                    return Some(kw);
+                }
+            }
+        }
+        b'v' if starts_with_word_kw(rest, "v") => return Some("v"),
+        b'_' => {
+            for kw in ["_self", "_blank", "_parent", "_top"] {
+                if starts_with_word_kw(rest, kw) {
+                    return Some(kw);
+                }
+            }
+        }
+        _ => {}
+    }
+    None
+}
+
+fn starts_with_word_kw(rest: &str, kw: &str) -> bool {
+    rest.strip_prefix(kw).is_some_and(|suffix| {
+        !suffix
+            .as_bytes()
+            .first()
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'_')
+    })
+}
+
+pub(super) fn parse_style_stmt(
+    rest: &str,
+    followed_by_semicolon: bool,
+) -> std::result::Result<StyleStmt, LexError> {
     let Some((target, styles_raw)) = split_first_word(rest) else {
         return Err(LexError::new("Invalid style statement".to_string()));
     };
-    let styles = parse_styles_list(styles_raw, false);
+    let target_followed_by_semi = followed_by_semicolon && styles_raw.is_empty();
+    if !super::Lexer::is_valid_id_string(target, target_followed_by_semi) {
+        return Err(LexError::new("Invalid style target".to_string()));
+    }
+    let styles = parse_styles_list(styles_raw, false, followed_by_semicolon)?;
+    if styles.is_empty() {
+        return Err(LexError::new("Invalid style statement".to_string()));
+    }
     Ok(StyleStmt {
-        target: target.trim().to_string(),
+        target: target.to_string(),
         target_span: None,
         styles,
         #[cfg(feature = "editor-facts")]
@@ -271,16 +525,29 @@ pub(super) fn parse_style_stmt(rest: &str) -> std::result::Result<StyleStmt, Lex
     })
 }
 
-pub(super) fn parse_classdef_stmt(rest: &str) -> std::result::Result<ClassDefStmt, LexError> {
+pub(super) fn parse_classdef_stmt(
+    rest: &str,
+    followed_by_semicolon: bool,
+) -> std::result::Result<ClassDefStmt, LexError> {
     let Some((ids_raw, styles_raw)) = split_first_word(rest) else {
         return Err(LexError::new("Invalid classDef statement".to_string()));
     };
+    let ids_followed_by_semi = followed_by_semicolon && styles_raw.is_empty();
+    if !super::Lexer::is_valid_id_string(ids_raw, ids_followed_by_semi) {
+        return Err(LexError::new("Invalid classDef class name".to_string()));
+    }
     let ids = ids_raw
         .split(',')
-        .map(|s| s.trim().to_string())
+        .map(|s| s.trim_matches(is_ecmascript_whitespace).to_string())
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>();
-    let styles = parse_styles_list(styles_raw, false);
+    if ids.is_empty() {
+        return Err(LexError::new("Invalid classDef statement".to_string()));
+    }
+    let styles = parse_styles_list(styles_raw, false, followed_by_semicolon)?;
+    if styles.is_empty() {
+        return Err(LexError::new("Invalid classDef statement".to_string()));
+    }
     Ok(ClassDefStmt {
         ids,
         #[cfg(feature = "editor-facts")]
@@ -297,24 +564,43 @@ pub(super) fn parse_classdef_stmt(rest: &str) -> std::result::Result<ClassDefStm
 
 pub(super) fn parse_class_assign_stmt(
     rest: &str,
+    followed_by_semicolon: bool,
 ) -> std::result::Result<ClassAssignStmt, LexError> {
-    let Some((targets_raw, class_raw)) = split_first_word(rest) else {
+    // Strip only a CRLF carriage return; trailing horizontal whitespace before `;` or `\n` is
+    // rejected by flow.jison `classStatement separator`.
+    let rest = rest.strip_suffix('\r').unwrap_or(rest);
+    let trimmed_start = rest.trim_start_matches(|ch| ch != '\n' && is_ecmascript_whitespace(ch));
+    if trimmed_start.is_empty() {
         return Err(LexError::new("Invalid class statement".to_string()));
-    };
+    }
+    let target_len = trimmed_start
+        .find(is_ecmascript_whitespace)
+        .unwrap_or(trimmed_start.len());
+    let targets_raw = &trimmed_start[..target_len];
+    let after_targets = &trimmed_start[target_len..];
+    let class_raw =
+        after_targets.trim_start_matches(|ch| ch != '\n' && is_ecmascript_whitespace(ch));
+    if after_targets.len() == class_raw.len() || class_raw.is_empty() {
+        return Err(LexError::new("Invalid class statement".to_string()));
+    }
+    if !super::Lexer::is_valid_id_string(targets_raw, false)
+        || !super::Lexer::is_valid_id_string(class_raw, followed_by_semicolon)
+    {
+        return Err(LexError::new("Invalid class statement".to_string()));
+    }
     let targets = targets_raw
         .split(',')
-        .map(|s| s.trim().to_string())
+        .map(|s| s.trim_matches(is_ecmascript_whitespace).to_string())
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>();
-    let class_name = class_raw.trim().to_string();
-    if class_name.is_empty() {
+    if targets.is_empty() {
         return Err(LexError::new("Invalid class statement".to_string()));
     }
     Ok(ClassAssignStmt {
         targets,
         #[cfg(feature = "editor-facts")]
         target_spans: Vec::new(),
-        class_name,
+        class_name: class_raw.to_string(),
         #[cfg(feature = "editor-facts")]
         class_name_span: None,
         #[cfg(feature = "editor-facts")]
@@ -376,16 +662,15 @@ fn split_first_word_with_span(
     rest: &str,
     rest_start: usize,
 ) -> Option<(SpannedSlice<'_>, SpannedSlice<'_>)> {
-    let leading = rest.len().saturating_sub(rest.trim_start().len());
-    let trimmed = &rest[leading..];
+    let trimmed = rest.trim_start_matches(is_ecmascript_whitespace);
+    let leading = rest.len().saturating_sub(trimmed.len());
     if trimmed.is_empty() {
         return None;
     }
 
-    let mut first_len = 0usize;
-    while first_len < trimmed.len() && !trimmed.as_bytes()[first_len].is_ascii_whitespace() {
-        first_len += 1;
-    }
+    let first_len = trimmed
+        .find(is_ecmascript_whitespace)
+        .unwrap_or(trimmed.len());
 
     let first_start = rest_start + leading;
     let rest_after_first_start = first_start + first_len;
@@ -403,12 +688,9 @@ fn split_first_word_with_span(
 
 #[cfg(feature = "editor-facts")]
 fn trim_spanned_slice(slice: SpannedSlice<'_>) -> Option<SpannedSlice<'_>> {
-    let leading = slice
-        .text
-        .len()
-        .saturating_sub(slice.text.trim_start().len());
-    let text = &slice.text[leading..];
-    let trimmed_len = text.trim_end().len();
+    let text = slice.text.trim_start_matches(is_ecmascript_whitespace);
+    let leading = slice.text.len().saturating_sub(text.len());
+    let trimmed_len = text.trim_end_matches(is_ecmascript_whitespace).len();
     if trimmed_len == 0 {
         return None;
     }
@@ -520,7 +802,14 @@ impl<'a> ClickParse<'a> {
         }
         self.i += 1;
         let rest = self.rest();
-        let (text, after_quote) = rest.split_once('"').unwrap_or((rest, ""));
+        let Some((text, after_quote)) = rest.split_once('"') else {
+            return Err(LexError::new(
+                "Unterminated string in flowchart click statement",
+            ));
+        };
+        if text.is_empty() {
+            return Err(LexError::new("Empty string in flowchart click statement"));
+        }
         self.i = self.end - after_quote.len();
         Ok(Some(text.to_string()))
     }
@@ -721,26 +1010,40 @@ pub(super) fn parse_click_stmt(
             });
         }
         p.skip_ws();
-        if p.peek() == Some(b'(') {
-            p.i += 1;
-            let Some(close) = p.rest().find(')') else {
-                return Err({
-                    #[cfg(feature = "editor-facts")]
-                    {
-                        click_statement_error(
-                            "Unterminated click callback arguments",
-                            #[cfg(feature = "editor-facts")]
-                            interaction_evidence,
-                        )
-                    }
-                    #[cfg(not(feature = "editor-facts"))]
-                    {
-                        LexError::new("Unterminated click callback arguments")
-                    }
-                });
-            };
-            p.i += close + 1;
+        if p.peek() != Some(b'(') {
+            return Err({
+                #[cfg(feature = "editor-facts")]
+                {
+                    click_statement_error(
+                        "Missing `(` after click callback name",
+                        #[cfg(feature = "editor-facts")]
+                        interaction_evidence,
+                    )
+                }
+                #[cfg(not(feature = "editor-facts"))]
+                {
+                    LexError::new("Missing `(` after click callback name")
+                }
+            });
         }
+        p.i += 1;
+        let Some(close) = p.rest().find(')') else {
+            return Err({
+                #[cfg(feature = "editor-facts")]
+                {
+                    click_statement_error(
+                        "Unterminated click callback arguments",
+                        #[cfg(feature = "editor-facts")]
+                        interaction_evidence,
+                    )
+                }
+                #[cfg(not(feature = "editor-facts"))]
+                {
+                    LexError::new("Unterminated click callback arguments")
+                }
+            });
+        };
+        p.i += close + 1;
 
         tooltip = p.take_quoted()?;
         action = ClickAction::Callback;
@@ -914,6 +1217,7 @@ pub(super) fn split_click_targets(
 pub(super) fn parse_link_style_stmt(
     rest: &str,
     _rest_start: usize,
+    followed_by_semicolon: bool,
 ) -> std::result::Result<LinkStyleStmt, LexError> {
     let mut p = ClickParse::new(rest, SourceSpan::new(0, rest.len()));
     p.skip_ws();
@@ -927,8 +1231,16 @@ pub(super) fn parse_link_style_stmt(
         pos_raw
             .split(',')
             .map(|s| {
-                let idx = s
-                    .trim()
+                let trimmed = s.trim_matches(is_ecmascript_whitespace);
+                if trimmed.is_empty() || !trimmed.bytes().all(|b| b.is_ascii_digit()) {
+                    return Err(LexError::new("Invalid linkStyle statement".to_string()));
+                }
+                if trimmed.len() > 1 && trimmed.starts_with('0') {
+                    return Err(LexError::new(
+                        "Invalid linkStyle statement: leading zeros in link index".to_string(),
+                    ));
+                }
+                let idx = trimmed
                     .parse::<usize>()
                     .map_err(|_| LexError::new("Invalid linkStyle statement".to_string()))?;
                 Ok(LinkStylePos::Index(idx))
@@ -945,14 +1257,29 @@ pub(super) fn parse_link_style_stmt(
             .is_none_or(is_ecmascript_whitespace)
     {
         let _ = p.take_word();
-        interpolate = p.take_word();
+        let curve = p.take_word().ok_or_else(|| {
+            LexError::new("Invalid linkStyle statement: missing interpolate curve".to_string())
+        })?;
+        let curve_followed_by_semi =
+            followed_by_semicolon && p.rest().trim_matches(is_ecmascript_whitespace).is_empty();
+        if !super::Lexer::is_valid_alphanum(&curve, curve_followed_by_semi) {
+            return Err(LexError::new(
+                "Invalid linkStyle statement: invalid interpolate curve".to_string(),
+            ));
+        }
+        interpolate = Some(curve);
     }
 
     // Mermaid's `linkStyle ... interpolate <curve> ...` still tokenizes the styles list without the
     // leading whitespace between the curve name and the first style token. Keep the authored
     // whitespace inside the list.
     p.skip_ws();
-    let styles = parse_styles_list(p.rest(), true);
+    let styles = parse_styles_list(p.rest(), true, followed_by_semicolon)?;
+    if interpolate.is_none() && styles.is_empty() {
+        return Err(LexError::new(
+            "Invalid linkStyle statement: missing styles or interpolate curve".to_string(),
+        ));
+    }
     Ok(LinkStyleStmt {
         positions,
         interpolate,

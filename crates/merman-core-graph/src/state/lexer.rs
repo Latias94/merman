@@ -267,9 +267,26 @@ impl<'input> Lexer<'input> {
         })
     }
 
+    fn starts_with_directive_ws_ci(&self, s: &str) -> bool {
+        self.starts_with_ci(s)
+            && self.input[self.pos + s.len()..]
+                .chars()
+                .next()
+                .is_none_or(is_ecmascript_whitespace)
+    }
+
     fn skip_ws(&mut self) {
         while let Some(ch) = self.input[self.pos..].chars().next() {
             if !is_ecmascript_inline_whitespace(ch) {
+                break;
+            }
+            self.pos += ch.len_utf8();
+        }
+    }
+
+    fn skip_all_ws(&mut self) {
+        while let Some(ch) = self.input[self.pos..].chars().next() {
+            if !is_ecmascript_whitespace(ch) {
                 break;
             }
             self.pos += ch.len_utf8();
@@ -519,11 +536,25 @@ impl<'input> Lexer<'input> {
 
             // Floating note: note "text" as id
             if self.peek() == Some(b'"') {
-                let Some(Ok((_s, StateToken::StringLit(text), _e))) = self.lex_string_lit() else {
+                let Some(Ok((lit_start, StateToken::StringLit(text), lit_end))) =
+                    self.lex_string_lit()
+                else {
                     return Some(Err(StateLexicalError::new(
                         "Unterminated note string; missing '\"'",
                     )));
                 };
+                // Upstream `<FLOATING_NOTE>\s*"as"\s*` precedes `[^"]*`, and `""` emits no NOTE_TEXT.
+                if text.is_empty()
+                    || text
+                        .trim_start_matches(is_ecmascript_whitespace)
+                        .get(..2)
+                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("as"))
+                {
+                    return Some(Err(StateLexicalError::with_span(
+                        "Invalid floating note text",
+                        SourceSpan::new(lit_start, lit_end),
+                    )));
+                }
                 self.skip_ws();
                 if !self.starts_with_word_ci("as") {
                     return Some(Err(StateLexicalError::new(
@@ -549,18 +580,28 @@ impl<'input> Lexer<'input> {
             }
 
             // Positioned note: note left of|right of ID : text
-            let pos_start = self.pos;
-            let pos_tok = if self.starts_with_ci("left of") {
-                self.pos += "left of".len();
-                StateToken::LeftOf
-            } else if self.starts_with_ci("right of") {
-                self.pos += "right of".len();
-                StateToken::RightOf
-            } else {
-                return Some(Err(StateLexicalError::new(
-                    "Expected 'left of' or 'right of' after 'note'",
-                )));
+            // Jison quoted literals `"left of"` / `"right of"` carry a trailing ASCII word boundary `\b`.
+            let ends_ascii_word = |offset: usize| {
+                self.input
+                    .as_bytes()
+                    .get(offset)
+                    .is_none_or(|b| !b.is_ascii_alphanumeric() && *b != b'_')
             };
+            let pos_start = self.pos;
+            let pos_tok =
+                if self.starts_with_ci("left of") && ends_ascii_word(self.pos + "left of".len()) {
+                    self.pos += "left of".len();
+                    StateToken::LeftOf
+                } else if self.starts_with_ci("right of")
+                    && ends_ascii_word(self.pos + "right of".len())
+                {
+                    self.pos += "right of".len();
+                    StateToken::RightOf
+                } else {
+                    return Some(Err(StateLexicalError::new(
+                        "Expected 'left of' or 'right of' after 'note'",
+                    )));
+                };
 
             self.skip_ws();
             let id_start = self.pos;
@@ -571,16 +612,34 @@ impl<'input> Lexer<'input> {
                 self.pos += ch.len_utf8();
             }
             let id_end = self.pos;
+            if id_end == id_start {
+                return Some(Err(StateLexicalError::with_span(
+                    "Expected a state id after note position",
+                    SourceSpan::new(pos_start, id_end),
+                )));
+            }
             let id = self.input[id_start..self.pos].to_string();
 
             self.skip_ws();
             let text_start = self.pos;
-            let text = if self.peek() == Some(b':') {
-                self.pos += 1;
-
-                self.read_to_newline()
-                    .trim_matches(is_ecmascript_whitespace)
-                    .to_string()
+            // Upstream `<NOTE_TEXT>\s*":"[^:\n;]+` requires a non-empty payload without `:` or `;`.
+            // If it does not match (for example `note left of A :\n  body\nend note`), fall back to
+            // `<NOTE_TEXT>[\s\S]*?\n\s*"end note"`.
+            let single_line = if self.peek() == Some(b':') {
+                let after_colon = self.pos + 1;
+                let line_end = self.input[after_colon..]
+                    .find(['\r', '\n'])
+                    .map_or(self.input.len(), |offset| after_colon + offset);
+                let raw = &self.input[after_colon..line_end];
+                (!raw.is_empty() && !raw.contains([':', ';'])).then(|| {
+                    self.pos = line_end;
+                    raw.trim_matches(is_ecmascript_whitespace).to_string()
+                })
+            } else {
+                None
+            };
+            let text = if let Some(text) = single_line {
+                text
             } else {
                 let Some(rest) = self.input.get(self.pos..) else {
                     return Some(Err(StateLexicalError::new(
@@ -619,7 +678,7 @@ impl<'input> Lexer<'input> {
             return self.pending.pop_front().map(Ok);
         }
 
-        if self.starts_with_word_ci("classDef") {
+        if self.starts_with_directive_ws_ci("classDef") {
             let kw_end = self.pos + "classDef".len();
             self.pos = kw_end;
             self.skip_ws();
@@ -633,7 +692,30 @@ impl<'input> Lexer<'input> {
             }
             let id_end = self.pos;
             let id = self.input[id_start..id_end].to_string();
-            self.skip_ws();
+            // Upstream `<CLASSDEF>DEFAULT\s+` emits `DEFAULT_CLASSDEF_ID` which has no grammar rule,
+            // and `<CLASSDEF>\w+\s+` requires ECMAScript whitespace (including newlines) after `\w+`.
+            if id.is_empty() {
+                return Some(Ok((start, StateToken::ClassDef, kw_end)));
+            }
+            if !self.input[self.pos..]
+                .chars()
+                .next()
+                .is_some_and(is_ecmascript_whitespace)
+            {
+                let _ = self.read_to_newline();
+                return Some(Err(StateLexicalError::with_span(
+                    "Invalid classDef name",
+                    SourceSpan::new(id_start, self.pos),
+                )));
+            }
+            if id.eq_ignore_ascii_case("default") {
+                let _ = self.read_to_newline();
+                return Some(Err(StateLexicalError::with_span(
+                    "Reserved classDef name 'default'",
+                    SourceSpan::new(id_start, id_end),
+                )));
+            }
+            self.skip_all_ws();
             let raw = self
                 .read_to_newline()
                 .trim_matches(is_ecmascript_whitespace)
@@ -648,10 +730,10 @@ impl<'input> Lexer<'input> {
             return self.pending.pop_front().map(Ok);
         }
 
-        if self.starts_with_word_ci("class") {
+        if self.starts_with_directive_ws_ci("class") {
             let kw_end = self.pos + "class".len();
             self.pos = kw_end;
-            self.skip_ws();
+            self.skip_all_ws();
             let ids_start = self.pos;
             let mut ids_end = self.pos;
             loop {
@@ -671,7 +753,7 @@ impl<'input> Lexer<'input> {
                 self.skip_ws();
                 if self.peek() == Some(b',') {
                     self.pos += 1;
-                    self.skip_ws();
+                    self.skip_all_ws();
                     continue;
                 }
                 self.pos = after_word;
@@ -687,14 +769,16 @@ impl<'input> Lexer<'input> {
                 .to_string();
 
             self.pending.push_back((start, StateToken::Class, kw_end));
-            self.pending
-                .push_back((ids_start, StateToken::ClassEntityIds(ids), ids_end));
-            self.pending
-                .push_back((ids_end, StateToken::StyleClass(style), self.pos));
+            if !ids.is_empty() {
+                self.pending
+                    .push_back((ids_start, StateToken::ClassEntityIds(ids), ids_end));
+                self.pending
+                    .push_back((ids_end, StateToken::StyleClass(style), self.pos));
+            }
             return self.pending.pop_front().map(Ok);
         }
 
-        if self.starts_with_word_ci("style") {
+        if self.starts_with_directive_ws_ci("style") {
             let kw_end = self.pos + "style".len();
             self.pos = kw_end;
             self.skip_ws();
@@ -901,14 +985,32 @@ impl<'input> Lexer<'input> {
         if self.peek()? != b':' {
             return None;
         }
-        self.pos += 1;
-        let body_start = self.pos;
-        while let Some(b) = self.peek() {
+        // Upstream `<INITIAL,struct>\s*":"(?:[^:\n;]|":"[^:\n;])+` requires at least one body
+        // character and disallows consecutive colons (`::`) or a trailing bare colon.
+        let body_start = start + 1;
+        let bytes = self.input.as_bytes();
+        let mut cur = body_start;
+        while let Some(&b) = bytes.get(cur) {
             if matches!(b, b'\r' | b'\n' | b';') {
                 break;
             }
-            self.pos += 1;
+            if b == b':' {
+                let Some(&next) = bytes.get(cur + 1) else {
+                    break;
+                };
+                if matches!(next, b'\r' | b'\n' | b';' | b':') {
+                    break;
+                }
+                cur += 1;
+                cur += self.input[cur..].chars().next()?.len_utf8();
+                continue;
+            }
+            cur += self.input[cur..].chars().next()?.len_utf8();
         }
+        if cur == body_start {
+            return None;
+        }
+        self.pos = cur;
         let body = self.input[body_start..self.pos]
             .trim_matches(is_ecmascript_whitespace)
             .to_string();

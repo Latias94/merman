@@ -493,6 +493,14 @@ pub fn rename(
     }) {
         return Err(RenameError::InvalidName);
     }
+    let family = fence.diagram_type().and_then(diagram_type_family_id);
+    if family == Some(DiagramFamilyId::ER)
+        && item.kind == EditorSemanticKind::Struct
+        && new_name.as_bytes().first().is_some_and(u8::is_ascii_digit)
+        && er_rename_targets_initial_id_list(fence, item)
+    {
+        return Err(RenameError::InvalidName);
+    }
     let edit = rename_edits(snapshot, fence, item, new_name);
     if item.rename_policy == EditorRenamePolicy::FlowchartNodeId
         && item.name != new_name
@@ -509,6 +517,52 @@ pub fn rename(
         }
     }
     Ok(edit)
+}
+
+fn er_rename_targets_initial_id_list(fence: &FenceSnapshot, item: &EditorSemanticSymbol) -> bool {
+    let text = fence.text();
+    let mut id_lists = fence
+        .text_index()
+        .expected_syntax()
+        .iter()
+        .filter(|expected| expected.kind == EditorExpectedSyntaxKind::IdList)
+        .map(|expected| expected.span)
+        .collect::<Vec<_>>();
+    id_lists.sort_unstable_by_key(|span| span.end);
+
+    fence
+        .text_index()
+        .reference_spans_for_item(item)
+        .into_iter()
+        .any(|span| {
+            let Some(list) = id_lists
+                .get(id_lists.partition_point(|list| list.end < span.end))
+                .copied()
+                .filter(|list| list.start <= span.start && span.end <= list.end)
+            else {
+                return false;
+            };
+            // Only `<style>` directives (`style` / `classDef`) accept leading ASCII digits in an
+            // ER idList (`STYLE_TEXT`). INITIAL `class` and `:::` idLists cannot express a
+            // digit-leading name (neither bare nor quoted).
+            !er_id_list_is_style_context(text, list.start)
+        })
+}
+
+fn er_id_list_is_style_context(source: &str, list_start: usize) -> bool {
+    let Some(before) = source.get(..list_start) else {
+        return false;
+    };
+    let trimmed = before.trim_end_matches(is_ecmascript_whitespace);
+    ["style", "classDef"].into_iter().any(|keyword| {
+        trimmed.len() >= keyword.len()
+            && trimmed
+                .get(trimmed.len() - keyword.len()..)
+                .is_some_and(|tail| tail.eq_ignore_ascii_case(keyword))
+            && trimmed.as_bytes()[..trimmed.len() - keyword.len()]
+                .last()
+                .is_none_or(|b| !(b.is_ascii_alphanumeric() || *b == b'_'))
+    })
 }
 
 fn flowchart_rename_source(

@@ -1108,7 +1108,8 @@ fn merge_markup_tags_are_literal_escaped_text_and_commit_tags_stay_sanitized() {
         "merge feature id:\"M\" tag:'<unknown>release</unknown>' tag:'<script>alert(1)</script>'\n",
     ));
     let expected = ["<unknown>release</unknown>", "<script>alert(1)</script>"];
-    assert_eq!(model.commits[0].tags, ["root"]);
+    let escaped_commit_tag = "&lt;unknown&gt;root&lt;/unknown&gt;";
+    assert_eq!(model.commits[0].tags, [escaped_commit_tag]);
     assert_eq!(model.commits[2].tags, expected);
     assert_eq!(layout.commits[2].tags, expected);
     let document = roxmltree::Document::parse(&svg).unwrap();
@@ -1117,7 +1118,7 @@ fn merge_markup_tags_are_literal_escaped_text_and_commit_tags_stay_sanitized() {
         .filter(|node| has_class(*node, "tag-label"))
         .filter_map(|node| node.text())
         .collect::<Vec<_>>();
-    assert_eq!(tags, ["root", expected[1], expected[0]]);
+    assert_eq!(tags, [escaped_commit_tag, expected[1], expected[0]]);
     assert!(
         !document
             .descendants()

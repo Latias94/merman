@@ -173,11 +173,8 @@ pub(super) fn signal_type_at(input: &str, position: usize) -> Option<(usize, i32
         .or_else(|| rest.starts_with("->>").then_some((3, LINETYPE_SOLID)))
         .or_else(|| rest.starts_with("-->").then_some((3, LINETYPE_DOTTED_OPEN)))
         .or_else(|| rest.starts_with("->").then_some((2, LINETYPE_SOLID_OPEN)))
-        .or_else(|| {
-            rest.starts_with("--x")
-                .then_some((3, LINETYPE_DOTTED_CROSS))
-        })
-        .or_else(|| rest.starts_with("-x").then_some((2, LINETYPE_SOLID_CROSS)))
+        .or_else(|| starts_with_ci_at(input, position, "--x").then_some((3, LINETYPE_DOTTED_CROSS)))
+        .or_else(|| starts_with_ci_at(input, position, "-x").then_some((2, LINETYPE_SOLID_CROSS)))
         .or_else(|| {
             rest.starts_with("--)")
                 .then_some((3, LINETYPE_DOTTED_POINT))

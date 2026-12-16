@@ -541,7 +541,12 @@ mod tests {
             "branch feature\ncommit id:\"F\"\ncheckout main\n",
             "merge feature id:\"M\" tag:\"<unknown>release</unknown>\" tag:'<script>alert(1)</script>'\n",
         ));
-        assert_eq!(model["commits"][0]["tags"], json!(["root"]));
+        // Mermaid 12.4.1 gitGraphAst passes only `config.gitGraph` to common.sanitizeText,
+        // so default securityLevel is undefined and commit tags HTML-escape rather than strip.
+        assert_eq!(
+            model["commits"][0]["tags"],
+            json!(["&lt;unknown&gt;root&lt;/unknown&gt;"])
+        );
         assert_eq!(
             model["commits"][2]["tags"],
             json!(["<unknown>release</unknown>", "<script>alert(1)</script>"])
@@ -1063,17 +1068,36 @@ merge feature id:"M1"
 
     #[test]
     fn cherry_pick_filters_tags_that_sanitize_to_empty() {
-        let model = parse(concat!(
+        let source = concat!(
             "gitGraph\n",
             "commit id:\"ZERO\"\n",
             "branch feature\n",
             "commit id:\"A\"\n",
             "checkout main\n",
             "cherry-pick id:\"A\" tag:\"<script>alert(1)</script>\" tag:\"kept\"\n",
-        ));
-        let commits = model["commits"].as_array().unwrap();
+        );
+        // Default gitGraph sub-config has no securityLevel, so sanitizeText escapes markup.
+        let default_model = parse(source);
+        let default_commits = default_model["commits"].as_array().unwrap();
+        assert_eq!(
+            default_commits.last().unwrap()["tags"],
+            json!(["&lt;script&gt;alert(1)&lt;/script&gt;", "kept"])
+        );
 
-        assert_eq!(commits.last().unwrap()["tags"], json!(["kept"]));
+        // When gitGraph.securityLevel is explicitly strict in site config, script tags sanitize
+        // to empty and are filtered out.
+        let strict_engine = MermaidEngine::new().with_site_config(
+            crate::presentation::SourcePresentationConfig::from_value(json!({
+                "gitGraph": { "securityLevel": "strict" }
+            })),
+        );
+        let strict_model = strict_engine
+            .parse_diagram_sync(source, ParseOptions::default())
+            .unwrap()
+            .unwrap()
+            .model;
+        let strict_commits = strict_model["commits"].as_array().unwrap();
+        assert_eq!(strict_commits.last().unwrap()["tags"], json!(["kept"]));
     }
 
     #[test]

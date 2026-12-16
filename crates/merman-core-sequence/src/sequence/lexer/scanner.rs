@@ -904,6 +904,9 @@ impl<'input> SequenceScanner<'input> {
             if let Some(tok) = self.lex_central_marker() {
                 return self.emit(tok);
             }
+            if let Some(tok) = self.lex_signal_type() {
+                return self.emit(tok);
+            }
             if let Some(tok) = self.lex_punct() {
                 return self.emit(tok);
             }

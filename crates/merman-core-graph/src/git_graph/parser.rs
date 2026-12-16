@@ -293,6 +293,40 @@ impl<'a> LineParser<'a> {
     }
 }
 
+fn is_reserved_gitgraph_reference(value: &str) -> bool {
+    // Active Langium tokens in `@mermaid-js/parser` 2.0.1 (`gitGraph.langium` + reachable
+    // `common.langium` terminals): keywords, `TITLE` (`title` prefix), and `INT`
+    // (`0|[1-9][0-9]*(?!\.)`). Note that `BOOLEAN` and `FLOAT` are unreachable in the
+    // gitGraph grammar, so `true`, `false`, `1.0`, and `1.2-fix` remain valid `REFERENCE`s,
+    // while `0`, `0.1`, `1`, `1abc`, `10.0`, and `12.0.1` match `INT` first (via backtracking
+    // on `[0-9]*` before `.`) and fail as bare branch names.
+    if matches!(
+        value,
+        "gitGraph"
+            | "commit"
+            | "branch"
+            | "merge"
+            | "checkout"
+            | "switch"
+            | "cherry-pick"
+            | "LR"
+            | "TB"
+            | "BT"
+            | "NORMAL"
+            | "REVERSE"
+            | "HIGHLIGHT"
+    ) || value.starts_with("title")
+    {
+        return true;
+    }
+
+    let bytes = value.as_bytes();
+    let Some(&first) = bytes.first() else {
+        return false;
+    };
+    first == b'0' || (first.is_ascii_digit() && bytes.get(1) != Some(&b'.'))
+}
+
 #[cfg(feature = "editor-facts")]
 pub fn is_gitgraph_reference(value: &str) -> bool {
     fn is_word(byte: u8) -> bool {
@@ -300,7 +334,8 @@ pub fn is_gitgraph_reference(value: &str) -> bool {
     }
 
     let bytes = value.as_bytes();
-    bytes.first().is_some_and(|byte| is_word(*byte))
+    !is_reserved_gitgraph_reference(value)
+        && bytes.first().is_some_and(|byte| is_word(*byte))
         && bytes
             .last()
             .is_some_and(|byte| is_word(*byte) || *byte == b'-')
@@ -318,7 +353,8 @@ fn is_gitgraph_reference_controlled(
     }
 
     let bytes = value.as_bytes();
-    if !bytes.first().is_some_and(|byte| is_word(*byte))
+    if is_reserved_gitgraph_reference(value)
+        || !bytes.first().is_some_and(|byte| is_word(*byte))
         || !bytes
             .last()
             .is_some_and(|byte| is_word(*byte) || *byte == b'-')

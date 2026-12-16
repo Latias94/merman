@@ -15,6 +15,7 @@ pub(super) struct ShapeDataDocument {
     pub(super) value: Value,
     pub(super) key_order: Vec<String>,
     pub(super) grid_nonfinite: InlineGridNonfinite,
+    pub(super) explicit_null: bool,
 }
 
 pub(super) fn value_to_bool(v: &Value) -> Option<bool> {
@@ -86,6 +87,9 @@ pub(super) fn apply_shape_data_value_to_node(
     node: &mut Node<'_>,
     document: &ShapeDataDocument,
 ) -> std::result::Result<(), String> {
+    if document.explicit_null {
+        return Err("Invalid flowchart shape data: expected a YAML mapping, got null".to_string());
+    }
     let mut provided_label: Option<String> = None;
     let mut provided_label_type: Option<TitleKind> = None;
     let mut provided_visual = false;
@@ -287,10 +291,16 @@ fn prepare_flowchart_shape_data_document(
                     map.remove(key);
                 }
             }
+            let explicit_null = value.is_null()
+                && source.lines().any(|line| {
+                    let trimmed = line.trim();
+                    !trimmed.is_empty() && !trimmed.starts_with('#')
+                });
             Ok(ShapeDataDocument {
                 value,
                 key_order,
                 grid_nonfinite,
+                explicit_null,
             })
         }
         Err(error) => Err(error),

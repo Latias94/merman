@@ -239,6 +239,17 @@ impl<Text: AsRef<str>, I: Iterator<Item = FlowchartLexicalEvent<Text>>> Parser<'
         }
     }
 
+    fn peek_start(&mut self) -> ParseResult<Option<usize>> {
+        match self.input.peek()? {
+            Some(Ok((start, _, _))) => Ok(Some(*start)),
+            Some(Err(error)) => {
+                let error = error.clone();
+                Err(self.user_error(error))
+            }
+            None => Ok(None),
+        }
+    }
+
     fn require(&mut self, expected: Expected) -> ParseResult<Lexeme<Text>> {
         match self.input.bump()? {
             Some(Ok(token)) if expected.contains(Terminal::of(&token.1)) => Ok(token),
@@ -362,15 +373,15 @@ impl<Text: AsRef<str>, I: Iterator<Item = FlowchartLexicalEvent<Text>>> Parser<'
     }
 
     fn subgraph_header(&mut self) -> ParseResult<SubgraphHeader> {
-        let (_, token, _) = self.require(Expected::new(&[Sep, SubgraphHeaderToken]))?;
-        Ok(match token {
-            Tok::Sep => SubgraphHeader::default(),
-            Tok::SubgraphHeader(header) => {
-                self.require(Expected::one(Sep))?;
-                header
-            }
-            _ => unreachable!(),
-        })
+        // flow.jison allows `subgraph separator`, but flowDb.addSubGraph immediately dereferences
+        // `_id.text` and throws when the subgraph has no header.
+        let (_, Tok::SubgraphHeader(header), _) =
+            self.require(Expected::one(SubgraphHeaderToken))?
+        else {
+            unreachable!();
+        };
+        self.require(Expected::one(Sep))?;
+        Ok(header)
     }
 
     fn node_statement(
@@ -379,7 +390,7 @@ impl<Text: AsRef<str>, I: Iterator<Item = FlowchartLexicalEvent<Text>>> Parser<'
         span: SourceSpan,
         nested: bool,
     ) -> ParseResult<Stmt<Text>> {
-        let attributes = self.node_attributes(nested)?;
+        let attributes = self.node_attributes(span.end, nested)?;
         let is_chain = matches!(self.peek()?, Some(Amp | Arrow | EdgeId));
         if !is_chain
             && attributes.label.is_none()
@@ -406,7 +417,7 @@ impl<Text: AsRef<str>, I: Iterator<Item = FlowchartLexicalEvent<Text>>> Parser<'
             let (start, Tok::Id(id), end) = self.require(Expected::one(Id))? else {
                 unreachable!();
             };
-            let attributes = self.node_attributes(nested)?;
+            let attributes = self.node_attributes(end, nested)?;
             self.statements
                 .push_occurrence(id, SourceSpan::new(start, end), attributes);
         }
@@ -416,9 +427,12 @@ impl<Text: AsRef<str>, I: Iterator<Item = FlowchartLexicalEvent<Text>>> Parser<'
         Ok(())
     }
 
-    fn node_attributes(&mut self, nested: bool) -> ParseResult<NodeAttributes> {
+    fn node_attributes(&mut self, id_end: usize, nested: bool) -> ParseResult<NodeAttributes> {
         let mut next = self.peek()?;
-        let label = if next == Some(NodeLabel) {
+        // flow.jison `vertex` requires the node shape opener to immediately follow `idString`
+        // with no intervening whitespace (`withShape` only admits whitespace before `@{...}`).
+        let detached_node_label = next == Some(NodeLabel) && self.peek_start()? != Some(id_end);
+        let label = if next == Some(NodeLabel) && !detached_node_label {
             let (_, Tok::NodeLabel(label), _) = self.require(Expected::one(NodeLabel))? else {
                 unreachable!();
             };
@@ -459,7 +473,7 @@ impl<Text: AsRef<str>, I: Iterator<Item = FlowchartLexicalEvent<Text>>> Parser<'
             expected = expected.with(ShapeData);
             if classes.is_empty() {
                 expected = expected.with(StyleSep);
-                if label.is_none() {
+                if label.is_none() && !detached_node_label {
                     expected = expected.with(NodeLabel);
                 }
             }
@@ -524,7 +538,7 @@ impl<Text: AsRef<str>, I: Iterator<Item = FlowchartLexicalEvent<Text>>> Parser<'
         let Tok::Id(target) = token else {
             unreachable!()
         };
-        let attributes = self.node_attributes(nested)?;
+        let attributes = self.node_attributes(end, nested)?;
         let first =
             self.statements
                 .push_occurrence(target, SourceSpan::new(start, end), attributes);

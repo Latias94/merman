@@ -486,7 +486,7 @@ impl ErEditorFactCollector {
         }
 
         if self.subgraph_id_pending
-            && let ErToken::Name(name) | ErToken::Str(name) = token
+            && let ErToken::Name(name) | ErToken::Num(name) | ErToken::Str(name) = token
         {
             self.subgraph_id_pending = false;
             self.push_pending_entity(facts, ErEntityOccurrence::Definition);
@@ -554,7 +554,7 @@ impl ErEditorFactCollector {
                     self.push_id_list(ids.clone(), facts);
                 }
             }
-            ErToken::Name(name) => {
+            ErToken::Name(name) | ErToken::Num(name) => {
                 if self.in_attribute_block {
                     return;
                 }
@@ -563,14 +563,16 @@ impl ErEditorFactCollector {
                     return;
                 }
                 if self.in_relationship_role {
-                    self.push_context_payload(
-                        facts,
-                        name.clone(),
-                        "er relationship role",
-                        start,
-                        end,
-                    );
-                    self.in_relationship_role = false;
+                    if matches!(token, ErToken::Name(_)) {
+                        self.push_context_payload(
+                            facts,
+                            name.clone(),
+                            "er relationship role",
+                            start,
+                            end,
+                        );
+                        self.in_relationship_role = false;
+                    }
                     return;
                 }
                 let span = if end.saturating_sub(start) == name.len().saturating_add(2) {
@@ -1159,11 +1161,11 @@ mod tests {
     fn er_subgraphs_support_nested_and_quoted_headers() {
         let text = concat!(
             "erDiagram\n",
-            "subgraph \"Customer Domain\" [\"Customer %% Domain\"]\n",
+            "subgraph \"Customer Domain\" [\"Customer / Domain\"]\n",
             "  subgraph Billing [Billing Area]\n",
             "    INVOICE\n",
             "  end\n",
-            "  CUSTOMER\n",
+            "  CUSTOMER ||--o{ INVOICE : \"Customer %% Domain\"\n",
             "end\n",
         );
         let model = parse_er_model_for_render(text, &meta()).expect("nested ER subgraphs parse");
@@ -1172,9 +1174,10 @@ mod tests {
         assert_eq!(model.subgraphs[0].id, "Billing");
         assert_eq!(model.subgraphs[0].title, "Billing Area");
         assert_eq!(model.subgraphs[1].id, "Customer Domain");
-        assert_eq!(model.subgraphs[1].title, "Customer %% Domain");
+        assert_eq!(model.subgraphs[1].title, "Customer / Domain");
         assert_eq!(model.subgraphs[1].nodes, ["Billing", "CUSTOMER"]);
         assert_eq!(model.subgraphs[0].nodes, ["INVOICE"]);
+        assert_eq!(model.relationships[0].role_a, "Customer %% Domain");
     }
 
     #[test]
@@ -1439,7 +1442,7 @@ mod semantic_tests {
             (
                 subgraph,
                 concat!(
-                    "unexpected end of input; expected name, acc title, acc descr, ",
+                    "unexpected end of input; expected name, num, acc title, acc descr, ",
                     "acc descr multiline, diagram direction, \"style\", \"class def\", ",
                     "\"class\", \"subgraph\", \"end\""
                 ),

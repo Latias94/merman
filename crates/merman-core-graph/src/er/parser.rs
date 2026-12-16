@@ -33,6 +33,7 @@ terminals! {
     Newline => "Newline",
     ErDiagram => "\"erDiagram\"",
     Name(_) => "Name",
+    Num(_) => "Num",
     Str(_) => "Str",
     IdList(_) => "IdList",
     RestOfLine(_) => "RestOfLine",
@@ -113,12 +114,13 @@ impl ErExpectedTokens {
 use Terminal::{
     AccDescr, AccDescrMultiline, AccTitle, AttrKey, AttrWord, BlockStart, BlockStop, ClassDefKw,
     ClassKw, Colon, Comma, Comment, Direction, EndKw, ErDiagram, IdList, Identifying, MdParent,
-    Name, Newline, NonIdentifying, OneOrMore, OnlyOne, Question, RestOfLine, SquareStart,
+    Name, Newline, NonIdentifying, Num, OneOrMore, OnlyOne, Question, RestOfLine, SquareStart,
     SquareStop, Str, StyleKw, StyleSeparator, SubgraphKw, ZeroOrMore, ZeroOrOne,
 };
 
 const STATEMENT_START: ErExpectedTokens = ErExpectedTokens::new(&[
     Name,
+    Num,
     AccTitle,
     AccDescr,
     AccDescrMultiline,
@@ -128,6 +130,7 @@ const STATEMENT_START: ErExpectedTokens = ErExpectedTokens::new(&[
     ClassKw,
     SubgraphKw,
 ]);
+const ENTITY_NAME: ErExpectedTokens = ErExpectedTokens::new(&[Name, Num]);
 const NAME_OR_STR: ErExpectedTokens = ErExpectedTokens::new(&[Name, Str]);
 const CARDINALITY: ErExpectedTokens =
     ErExpectedTokens::new(&[ZeroOrOne, ZeroOrMore, OneOrMore, OnlyOne, MdParent]);
@@ -256,6 +259,7 @@ impl<'a, I: Iterator<Item = ErLexicalEvent>> Parser<'a, I> {
     fn text(&mut self, expected: ErExpectedTokens) -> ParseResult<String> {
         match self.require(expected)? {
             ErToken::Name(text)
+            | ErToken::Num(text)
             | ErToken::Str(text)
             | ErToken::RestOfLine(text)
             | ErToken::AttrWord(text)
@@ -351,7 +355,7 @@ impl<'a, I: Iterator<Item = ErLexicalEvent>> Parser<'a, I> {
                     });
                     body = self.arena.append(frame.outer, subgraph);
                 }
-                ErToken::Name(name) => {
+                ErToken::Name(name) | ErToken::Num(name) => {
                     let statement = self.named_statement(name, follow)?;
                     body = self.arena.append(body, statement);
                 }
@@ -366,14 +370,14 @@ impl<'a, I: Iterator<Item = ErLexicalEvent>> Parser<'a, I> {
     }
 
     fn subgraph_header(&mut self) -> ParseResult<(String, String)> {
-        let id = self.text(NAME_OR_STR)?;
+        let id = self.text(ENTITY_NAME)?;
         match self.require(ErExpectedTokens::new(&[Newline, SquareStart]))? {
             ErToken::Newline => Ok((id.clone(), id)),
             ErToken::SquareStart => {
-                let mut title = self.text(NAME_OR_STR)?;
+                let mut title = self.text(ENTITY_NAME)?;
                 loop {
-                    match self.require(NAME_OR_STR.with(SquareStop))? {
-                        ErToken::Name(part) | ErToken::Str(part) => {
+                    match self.require(ENTITY_NAME.with(SquareStop))? {
+                        ErToken::Name(part) | ErToken::Num(part) => {
                             title.push(' ');
                             title.push_str(&part);
                         }
@@ -420,7 +424,7 @@ impl<'a, I: Iterator<Item = ErLexicalEvent>> Parser<'a, I> {
         follow: ErExpectedTokens,
     ) -> ParseResult<ErActionList> {
         let alias = if self.accept(SquareStart)? {
-            let alias = self.text(ErExpectedTokens::one(Name))?;
+            let alias = self.text(ENTITY_NAME)?;
             self.require(ErExpectedTokens::one(SquareStop))?;
             Some(alias)
         } else {
@@ -480,7 +484,7 @@ impl<'a, I: Iterator<Item = ErLexicalEvent>> Parser<'a, I> {
             _ => unreachable!("ER relationship kind is identifying or non-identifying"),
         };
         let card_a = self.cardinality()?;
-        let b = self.text(ErExpectedTokens::one(Name))?;
+        let b = self.text(ENTITY_NAME)?;
         let right_classes = match self.require(ErExpectedTokens::new(&[StyleSeparator, Colon]))? {
             ErToken::StyleSeparator => {
                 let classes = self.spanned_id_list()?;

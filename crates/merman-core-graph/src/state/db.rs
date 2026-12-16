@@ -710,14 +710,19 @@ fn apply_state_descriptions(
     config: &MermaidConfig,
 ) {
     // Mermaid's compact form can produce a primary display label plus an additional description:
-    // `state "Some long name" as S1: The description`.
+    // `state "Some long name" as S1: The description`. When the colon split produces an array
+    // (`additional_descriptions` is non-empty), Mermaid passes the whole array `[primary, extra]`
+    // to `dataFetcher` even if `primary` trimmed to `""`, so composite states reject the extra
+    // description during `StateDB.extract()`. A standalone blank string stays falsy.
+    let preserve_blank_primary = !additional_descriptions.is_empty();
     let mut descriptions = primary_description
         .into_iter()
         .chain(additional_descriptions.iter().map(String::as_str))
         .filter(|description| {
-            !description
-                .trim_matches(is_ecmascript_whitespace)
-                .is_empty()
+            preserve_blank_primary
+                || !description
+                    .trim_matches(is_ecmascript_whitespace)
+                    .is_empty()
         })
         .peekable();
     if descriptions.peek().is_none() {

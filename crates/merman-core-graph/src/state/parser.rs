@@ -496,9 +496,7 @@ fn alias(start: usize, id: String, description: String, composite: bool) -> Stat
         let name = parts.next().unwrap_or_default();
         if let Some(extra) = parts.next() {
             let extra = extra.trim_matches(is_ecmascript_whitespace);
-            if !extra.is_empty() {
-                state.descriptions.push(extra.to_string());
-            }
+            state.descriptions.push(extra.to_string());
             state.id.truncate(name.len());
         }
     }

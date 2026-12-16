@@ -1478,16 +1478,38 @@ fn flowchart_invalid_direction_value_does_not_capture_the_real_node() {
 #[test]
 fn flowchart_direction_vertex_continuations_keep_their_editor_facts() {
     let harness = SnapshotHarness::new();
-    for body in [
-        "direction --> B\nend",
-        "direction [label]\nend",
-        "direction & B\nend",
-        "direction :::hot\nend",
-        "direction e1@--> B\nend",
-        "direction o--- B\nend",
-        "direction @{ shape: rect }\nend",
-        "direction \n--> B\nend",
-        "direction end",
+    for (body, expected_source) in [
+        ("direction --> B\nend", FenceTextIndexSource::ParserComplete),
+        (
+            "direction[label]\nend",
+            FenceTextIndexSource::ParserComplete,
+        ),
+        (
+            "direction [label]\nend",
+            FenceTextIndexSource::ParserRecovered,
+        ),
+        ("direction & B\nend", FenceTextIndexSource::ParserComplete),
+        (
+            "direction :::hot\nend",
+            FenceTextIndexSource::ParserComplete,
+        ),
+        (
+            "direction e1@--> B\nend",
+            FenceTextIndexSource::ParserComplete,
+        ),
+        (
+            "direction o--- B\nend",
+            FenceTextIndexSource::ParserComplete,
+        ),
+        (
+            "direction @{ shape: rect }\nend",
+            FenceTextIndexSource::ParserComplete,
+        ),
+        (
+            "direction \n--> B\nend",
+            FenceTextIndexSource::ParserComplete,
+        ),
+        ("direction end", FenceTextIndexSource::ParserComplete),
     ] {
         let snapshot = harness
             .analyze(
@@ -1498,11 +1520,7 @@ fn flowchart_direction_vertex_continuations_keep_their_editor_facts() {
             )
             .unwrap();
         let completion = completion_for_snapshot(&snapshot, Position::new(2, 10));
-        assert_eq!(
-            completion.fact_source,
-            Some(FenceTextIndexSource::ParserComplete),
-            "{body}"
-        );
+        assert_eq!(completion.fact_source, Some(expected_source), "{body}");
         assert!(
             completion.items.iter().all(|item| item
                 .data

@@ -84,3 +84,63 @@ fn state_syntax_events_keep_later_utf8_tokens_after_lexical_failure() {
         if error.message == "Unexpected character '-'")
     );
 }
+
+#[test]
+fn state_mermaid_12_4_parser_and_group_description_parity() {
+    use merman_model::MermaidConfig;
+
+    let control = OperationControl::new();
+    let config = MermaidConfig::empty_object();
+    let parse_state = |source: &str| {
+        let doc = StateSyntax::lex(source, &control)
+            .unwrap()
+            .into_document(&control)
+            .unwrap()
+            .map_err(|err| format!("{err:?}"))?;
+        StateSource::from_document(doc, &control)
+            .unwrap()
+            .into_semantic_model_controlled(&config, &control)
+            .unwrap()
+            .map_err(|err| format!("{err:?}"))
+    };
+
+    for invalid in [
+        "stateDiagram-v2\n  state \" \" as A : e\n  state A {\n  B\n  }\n",
+        "stateDiagram-v2\n  [*] --> Still\n  Still --> [*]\n  class\n\n",
+        "stateDiagram-v2\n  [*] --> A\n  classDef a-b fill:red\n",
+        "stateDiagram-v2\n  [*] --> A\n  classDef default fill:#f00\n",
+        "stateDiagram-v2\n  [*] --> A\n  note \"assume\" as N\n",
+        "stateDiagram-v2\n  [*] --> A\n  note \"\" as N\n",
+        "stateDiagram-v2\n  [*] --> A\n  note left ofA : x\n",
+        "stateDiagram-v2\n  [*] --> A\n  note left of : x\n",
+        "stateDiagram-v2\n  [*] --> A\n  note left of A : Note: check this\n",
+        "stateDiagram-v2\n  [*] --> A\n  A --> B :\n\n",
+        "stateDiagram-v2\n  [*] --> A\n  A :\n",
+        "stateDiagram-v2\n  [*] --> A\n  A : x::y\n",
+    ] {
+        assert!(
+            parse_state(invalid).is_err(),
+            "expected State parser to reject: {invalid:?}"
+        );
+    }
+
+    for valid in [
+        "stateDiagram-v2\n  state \" \" as A\n  state A {\n  B\n  }\n",
+        "stateDiagram-v2\n  [*] --> A\n  classDef defaults fill:red\n",
+        "stateDiagram-v2\n  [*] --> A\n  classDef ok_1 fill:red\n",
+        "stateDiagram-v2\n  [*] --> A\n  A : time 10:30\n",
+        "stateDiagram-v2\n  [*] --> A\n  note right of [*] : hello\n",
+        "stateDiagram-v2\n  [*] --> A\n  note left of A\n    Note: check this\n  end note\n",
+        "stateDiagram-v2\n  [*] --> A\n  note left of A :\n    body\n  end note\n",
+        "stateDiagram-v2\n  [*] --> A\n  note \"floating text\" as N\n",
+        "stateDiagram-v2\n  class: active\n",
+        "stateDiagram-v2\n  classDef: active\n",
+        "stateDiagram-v2\n  classDef hot\n  fill:red\n",
+        "stateDiagram-v2\n  A\n  class\n  A hot\n",
+    ] {
+        assert!(
+            parse_state(valid).is_ok(),
+            "expected State parser to accept: {valid:?}"
+        );
+    }
+}

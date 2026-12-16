@@ -737,6 +737,45 @@ pub(super) fn process_frontmatter_controlled(
     )?;
     crate::config::mirror_legacy_font_family_into_theme_variables(&mut config);
     if let Some(dm) = parsed.display_mode {
+        // Mermaid assigns `config.gantt ||= {}; config.gantt.displayMode = displayMode;`,
+        // replacing falsy values (`null`, `false`, `0`, `""`) and tolerating arrays, while
+        // throwing on truthy primitives such as `gantt: 5`, `gantt: true`, or `gantt: "x"`.
+        let rejects_display_mode =
+            config
+                .as_value()
+                .get("gantt")
+                .is_some_and(|gantt| match gantt {
+                    Value::Null | Value::Object(_) | Value::Array(_) => false,
+                    Value::Bool(b) => *b,
+                    Value::Number(n) => n.as_f64().is_none_or(|v| v != 0.0),
+                    Value::String(s) => !s.is_empty(),
+                });
+        if rejects_display_mode {
+            crate::json_value::drop_value_nonrecursive(Value::Object(parsed.fields));
+            control.checkpoint()?;
+            return Ok(FrontmatterCapture {
+                result: Err(Error::InvalidFrontMatterYaml {
+                    message: "Frontmatter `displayMode` requires `config.gantt` to be a mapping"
+                        .to_string(),
+                    span: None,
+                }),
+                full: Some(decoded.full),
+                #[cfg(feature = "editor-facts")]
+                body: Some(decoded.body),
+                #[cfg(feature = "editor-facts")]
+                indent: decoded.indent.to_string(),
+                #[cfg(feature = "editor-facts")]
+                has_config,
+                #[cfg(feature = "editor-facts")]
+                keys: decoded.keys,
+                #[cfg(feature = "editor-facts")]
+                rewrite_safe: false,
+                #[cfg(feature = "editor-facts")]
+                config_replacement: None,
+                #[cfg(feature = "editor-facts")]
+                insert_order: None,
+            });
+        }
         config.set_value("gantt.displayMode", Value::String(dm));
     }
 
