@@ -1705,8 +1705,8 @@ fn gantt_filtered_minute_config_and_body_precedence_reach_both_axes() {
     }
 }
 
-#[allow(dead_code)]
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 #[test]
 fn gantt_svg_preserves_db_accessibility_text() {

@@ -1,4 +1,5 @@
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use merman_analysis::{FenceTextIndex, FenceTextIndexSource};
 #[cfg(feature = "diagram-class")]

@@ -184,5 +184,5 @@ fn state_html_rem_sizes_preserve_inline_emphasis_and_declaration_order() {
     }
 }
 
-#[allow(dead_code)]
-mod common;
+#[allow(unused_imports)]
+use crate::common;

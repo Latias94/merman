@@ -180,5 +180,5 @@ fn usecase_elk_line_hops_preserve_layout_and_labels() {
     assert_line_hops_preserve_layout(include_str!("fixtures/elk/usecase_crossings.mmd"));
 }
 
-#[allow(dead_code)]
-mod common;
+#[allow(unused_imports)]
+use crate::common;

@@ -1,6 +1,7 @@
 #![cfg(feature = "diagram-pie")]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 #[path = "pie_svg_test/native.rs"]
 mod native;
 

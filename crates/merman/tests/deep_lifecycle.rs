@@ -99,7 +99,11 @@ fn small_facade_semantic_lifecycle_completes_on_host_stack() {
     let stdout_path = directory.join("stdout.txt");
     let stderr_path = directory.join("stderr.txt");
     let mut child = Command::new(std::env::current_exe().expect("current test executable"))
-        .args(["--exact", "facade_lifecycle_child", "--nocapture"])
+        .args([
+            "--exact",
+            &exact_test_name("facade_lifecycle_child"),
+            "--nocapture",
+        ])
         .env(CHILD_ENV, "semantic-smoke")
         .stdout(Stdio::from(
             File::create(&stdout_path).expect("create child stdout file"),
@@ -395,7 +399,7 @@ fn run_integrated_facade_case(case: &str) {
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
             "--exact",
-            "integrated_facade_lifecycle_child",
+            &exact_test_name("integrated_facade_lifecycle_child"),
             "--nocapture",
         ])
         .env("MERMAN_INTEGRATED_FACADE_LIFECYCLE", case)
@@ -468,4 +472,11 @@ fn deep_repeated_ids_keep_canonical_depth_and_supported_targets() {
 #[test]
 fn representative_flat_families_keep_the_managed_lifecycle() {
     run_integrated_facade_case("flat-families");
+}
+
+fn exact_test_name(name: &str) -> String {
+    match module_path!().split_once("::") {
+        Some((_, module)) => format!("{module}::{name}"),
+        None => name.to_owned(),
+    }
 }

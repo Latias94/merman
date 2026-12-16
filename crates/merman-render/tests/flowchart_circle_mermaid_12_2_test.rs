@@ -549,5 +549,5 @@ fn hand_drawn_circles_with_no_stroke_omit_outline_without_changing_fill_seed_ord
     }
 }
 
-#[allow(dead_code)]
-mod common;
+#[allow(unused_imports)]
+use crate::common;

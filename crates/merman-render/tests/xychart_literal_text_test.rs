@@ -104,5 +104,5 @@ fn xychart_direct_text_and_dimension_probes_keep_literal_break_markers() {
     );
 }
 
-#[allow(dead_code)]
-mod common;
+#[allow(unused_imports)]
+use crate::common;

@@ -171,5 +171,5 @@ fn mindmap_missing_loader_uses_available_family_fallback() {
     }
 }
 
-#[allow(dead_code)]
-mod common;
+#[allow(unused_imports)]
+use crate::common;

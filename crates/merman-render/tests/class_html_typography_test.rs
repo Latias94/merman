@@ -601,5 +601,5 @@ fn class_html_notes_resolve_rem_against_the_document_root_before_sizing() {
     }
 }
 
-#[allow(dead_code)]
-mod common;
+#[allow(unused_imports)]
+use crate::common;

@@ -229,6 +229,15 @@ dugong-graphlib = { path = "crates/dugong-graphlib", version = "0.12.4" }
 manatee = { path = "crates/manatee", version = "0.12.4" }
 merman-theme-contract = { path = "crates/merman-theme-contract", version = "0.12.4" }
 
+# Keep workspace stack traces readable while avoiding full DWARF/PDB bloat across test binaries.
+[profile.dev]
+debug = "line-tables-only"
+
+# Compile third-party dependencies lean and fast for debug/test runs (cuts link RAM, PDB size, and runtime).
+[profile.dev.package."*"]
+opt-level = 2
+debug = 0
+
 # The profile that 'dist' will build with
 [profile.dist]
 inherits = "release"

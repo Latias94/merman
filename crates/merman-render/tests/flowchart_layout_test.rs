@@ -3066,5 +3066,5 @@ fn dagre_duplicate_subgraph_id_keeps_first_title_when_later_definition_is_empty(
     assert_eq!(clusters[0].title, "First title");
 }
 
-#[allow(dead_code)]
-mod common;
+#[allow(unused_imports)]
+use crate::common;

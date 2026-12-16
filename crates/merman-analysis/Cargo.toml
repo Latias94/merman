@@ -11,6 +11,7 @@ documentation = "https://docs.rs/merman-analysis"
 readme = "README.md"
 keywords = ["mermaid", "diagnostics", "lint", "lsp", "parser"]
 categories = ["parser-implementations", "development-tools"]
+autotests = false
 
 [package.metadata.merman]
 artifact-profile-required = true
@@ -108,3 +109,11 @@ thiserror.workspace = true
 [dev-dependencies]
 jsonschema.workspace = true
 merman-core = { workspace = true, features = ["test-support"] }
+
+[[test]]
+name = "diagram_features"
+path = "tests/diagram_features.rs"
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"

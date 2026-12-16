@@ -489,5 +489,5 @@ fn block_styled_collapsed_line_tails_do_not_add_width() {
     }
 }
 
-#[allow(dead_code)]
-mod common;
+#[allow(unused_imports)]
+use crate::common;

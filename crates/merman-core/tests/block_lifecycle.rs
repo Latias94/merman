@@ -111,7 +111,11 @@ fn run_child(case: &str) {
     let stdout = directory.join("stdout.txt");
     let stderr = directory.join("stderr.txt");
     let mut child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "block_lifecycle_child", "--nocapture"])
+        .args([
+            "--exact",
+            &exact_test_name("block_lifecycle_child"),
+            "--nocapture",
+        ])
         .env(CASE_ENV, case)
         .stdout(Stdio::from(File::create(&stdout).unwrap()))
         .stderr(Stdio::from(File::create(&stderr).unwrap()))
@@ -169,4 +173,11 @@ fn block_missing_all_ends_10000_disposes_frames() {
 #[test]
 fn block_partial_ends_10000_disposes_completed_and_open_records() {
     run_child("partial");
+}
+
+fn exact_test_name(name: &str) -> String {
+    match module_path!().split_once("::") {
+        Some((_, module)) => format!("{module}::{name}"),
+        None => name.to_owned(),
+    }
 }

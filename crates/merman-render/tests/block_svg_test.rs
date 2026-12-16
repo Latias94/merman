@@ -1,6 +1,7 @@
 #![cfg(feature = "diagram-block")]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use base64::Engine as _;
 use common::legacy_init_theme_compat_engine;

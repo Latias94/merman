@@ -1,4 +1,5 @@
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use merman_analysis::{
     AnalysisCaptureOutcome, AnalysisOptions, AnalysisRuleConfig, Analyzer, DiagnosticSeverity,

@@ -154,5 +154,5 @@ fn flowchart_title_host_extents_expand_the_viewport_without_moving_the_title() {
     }
 }
 
-#[allow(dead_code)]
-mod common;
+#[allow(unused_imports)]
+use crate::common;

@@ -145,7 +145,11 @@ fn run_child(case: &str) {
     let stdout_path = directory.join("stdout.txt");
     let stderr_path = directory.join("stderr.txt");
     let mut child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "bounded_facade_lifecycle_child", "--nocapture"])
+        .args([
+            "--exact",
+            &exact_test_name("bounded_facade_lifecycle_child"),
+            "--nocapture",
+        ])
         .env(CASE_ENV, case)
         .stdout(Stdio::from(File::create(&stdout_path).unwrap()))
         .stderr(Stdio::from(File::create(&stderr_path).unwrap()))
@@ -230,4 +234,11 @@ fn tree_view_boundary_native_svg_lifecycle_on_host_stack() {
 #[test]
 fn usecase_json_boundary_native_svg_lifecycle_on_host_stack() {
     run_child("usecase");
+}
+
+fn exact_test_name(name: &str) -> String {
+    match module_path!().split_once("::") {
+        Some((_, module)) => format!("{module}::{name}"),
+        None => name.to_owned(),
+    }
 }

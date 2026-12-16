@@ -343,7 +343,11 @@ fn deep_managed_json_lifecycle_finishes_on_a_2_mib_worker() {
     let stdout_path = directory.join("stdout.txt");
     let stderr_path = directory.join("stderr.txt");
     let mut child = Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "managed_json_lifecycle_child", "--nocapture"])
+        .args([
+            "--exact",
+            &exact_test_name("managed_json_lifecycle_child"),
+            "--nocapture",
+        ])
         .env("MERMAN_MANAGED_JSON_LIFECYCLE_CHILD", "1")
         .stdout(Stdio::from(std::fs::File::create(&stdout_path).unwrap()))
         .stderr(Stdio::from(std::fs::File::create(&stderr_path).unwrap()))
@@ -375,4 +379,11 @@ fn deep_managed_json_lifecycle_finishes_on_a_2_mib_worker() {
     assert!(stdout.contains("managed-deep-clone-equality-export-debug-drop=done"));
     assert!(stdout.contains("managed-custom-overlay-snapshot-budget-cancellation-drop=done"));
     assert!(stdout.contains("managed-after-small-operation=done"));
+}
+
+fn exact_test_name(name: &str) -> String {
+    match module_path!().split_once("::") {
+        Some((_, module)) => format!("{module}::{name}"),
+        None => name.to_owned(),
+    }
 }

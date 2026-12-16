@@ -11,6 +11,7 @@ documentation = "https://docs.rs/merman-core"
 readme = "README.md"
 keywords = ["mermaid", "diagrams", "parser", "ast"]
 categories = ["parser-implementations", "visualization"]
+autotests = false
 
 [package.metadata.merman]
 artifact-profile-required = true
@@ -157,3 +158,11 @@ merman-model = { workspace = true, features = ["test-support"] }
 futures = { workspace = true, features = ["executor"] }
 merman-fixture-render-context = { path = "../merman-fixture-render-context" }
 regex.workspace = true
+
+[[test]]
+name = "diagram_features"
+path = "tests/diagram_features.rs"
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"

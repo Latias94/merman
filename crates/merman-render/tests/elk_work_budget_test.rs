@@ -35,5 +35,5 @@ fn assert_fits_interactive_elk_budget(source: &str) {
     family::prepare(&parsed, &LayoutOptions::headless_svg_defaults(), session).unwrap();
 }
 
-#[allow(dead_code)]
-mod common;
+#[allow(unused_imports)]
+use crate::common;

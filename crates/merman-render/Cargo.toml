@@ -16,6 +16,7 @@ exclude = [
   "examples/ratex_math_audit.rs",
   "tests/**",
 ]
+autotests = false
 
 [package.metadata.merman]
 artifact-profile-required = true
@@ -167,3 +168,71 @@ regex.workspace = true
 roxmltree.workspace = true
 sha2.workspace = true
 svgtypes.workspace = true
+
+[[test]]
+name = "agentflow_shoal_geometry_test"
+path = "tests/agentflow_shoal_geometry_test.rs"
+
+[[test]]
+name = "block_edge_label_cutout_test"
+path = "tests/block_edge_label_cutout_test.rs"
+
+[[test]]
+name = "diagram_features"
+path = "tests/diagram_features.rs"
+
+[[test]]
+name = "eventmodeling_svg_test"
+path = "tests/eventmodeling_svg_test.rs"
+
+[[test]]
+name = "flowchart_node_effects"
+path = "tests/flowchart_node_effects.rs"
+
+[[test]]
+name = "flowchart_shoal_label_cutout_test"
+path = "tests/flowchart_shoal_label_cutout_test.rs"
+
+[[test]]
+name = "flowchart_shoal_rough_backings_test"
+path = "tests/flowchart_shoal_rough_backings_test.rs"
+
+[[test]]
+name = "flowchart_svg_test"
+path = "tests/flowchart_svg_test.rs"
+
+[[test]]
+name = "native_theme_canvas"
+path = "tests/native_theme_canvas.rs"
+
+[[test]]
+name = "sequence_svg_test"
+path = "tests/sequence_svg_test.rs"
+
+[[test]]
+name = "state_edge_label_background_test"
+path = "tests/state_edge_label_background_test.rs"
+
+[[test]]
+name = "typed_family_api_test"
+path = "tests/typed_family_api_test.rs"
+
+[[test]]
+name = "usecase_svg_test"
+path = "tests/usecase_svg_test.rs"
+
+[[test]]
+name = "flow_and_graph_svg"
+path = "tests/flow_and_graph_svg.rs"
+
+[[test]]
+name = "charts_and_structured_svg"
+path = "tests/charts_and_structured_svg.rs"
+
+[[test]]
+name = "layout_and_shoal"
+path = "tests/layout_and_shoal.rs"
+
+[[test]]
+name = "themes_looks_and_contracts"
+path = "tests/themes_looks_and_contracts.rs"

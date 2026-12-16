@@ -1,6 +1,7 @@
 #![cfg(feature = "diagram-class")]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use merman_analysis::FenceTextIndexSource;
 use merman_editor_core::{DocumentKind, Position, completion_for_snapshot};

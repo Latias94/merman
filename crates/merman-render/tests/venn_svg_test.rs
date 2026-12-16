@@ -682,8 +682,8 @@ fn venn_font_ampersand_is_xml_text_encoded_without_changing_css() {
     assert!(svg.contains("A&amp;B"));
 }
 
-#[allow(dead_code)]
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 #[test]
 fn native_theme_v2_venn_composites_circle_ink_and_preserves_source_paint() {

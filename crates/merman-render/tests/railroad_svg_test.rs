@@ -696,8 +696,8 @@ fn railroad_dialect_combinations_preserve_source_branches_in_actual_reference_sv
     }
 }
 
-#[allow(dead_code)]
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 #[test]
 fn railroad_svg_preserves_db_accessibility_text() {

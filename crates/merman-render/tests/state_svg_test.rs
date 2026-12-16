@@ -1,6 +1,7 @@
 #![cfg(feature = "diagram-state")]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use merman_core::{MermaidEngine, ParseOptions};
 

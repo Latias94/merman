@@ -698,5 +698,5 @@ fn class_svg_note_preserves_terminal_entity_depth_and_visible_baseline() {
     }
 }
 
-#[allow(dead_code)]
-mod common;
+#[allow(unused_imports)]
+use crate::common;

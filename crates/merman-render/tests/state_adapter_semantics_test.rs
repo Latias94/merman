@@ -115,5 +115,5 @@ fn state_elk_normalizes_breaks_before_markdown_block_parsing() {
     );
 }
 
-#[allow(dead_code)]
-mod common;
+#[allow(unused_imports)]
+use crate::common;
