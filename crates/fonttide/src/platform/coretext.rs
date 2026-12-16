@@ -28,6 +28,7 @@ use crate::platform::{
     PlatformFaceInfo, family_names, matches_family, matches_post_script_name, requested_generic,
     sfnt,
 };
+use crate::preset::DisplayDensity;
 use crate::query::{FamilyName, GenericFamily, GlyphFallback};
 use variations::MatchingAxes;
 
@@ -480,6 +481,7 @@ pub(crate) fn fallback_candidates<T>(
     base: Option<&FaceMetadata>,
     origin: Option<&NativeFace>,
     hant_region: Option<&str>,
+    display_density: DisplayDensity,
     control: &dyn Checkpoint,
     accept: &mut dyn FnMut(NativeFace) -> Result<Option<T>, Error>,
 ) -> Result<Option<T>, Error> {
@@ -495,7 +497,7 @@ pub(crate) fn fallback_candidates<T>(
     let base_font = if let Some(origin) = origin {
         &origin.font
     } else {
-        default_base = cascade_base_font(request, style, hant_region, control)?;
+        default_base = cascade_base_font(request, style, hant_region, display_density, control)?;
         &default_base
     };
     let mut seen = HashSet::new();
@@ -606,6 +608,7 @@ fn cascade_base_font(
     request: GlyphFallback<'_>,
     style: (Weight, Stretch, Style),
     hant_region: Option<&str>,
+    display_density: DisplayDensity,
     control: Option<&dyn Checkpoint>,
 ) -> Result<CFRetained<CTFont>, Error> {
     let generic = requested_generic(request.font).unwrap_or(GenericFamily::SansSerif);
@@ -614,7 +617,12 @@ fn cascade_base_font(
     {
         return Ok(face.font);
     }
-    for family in family_names(&FamilyName::Generic(generic), request.language, hant_region) {
+    for family in family_names(
+        &FamilyName::Generic(generic),
+        request.language,
+        hant_region,
+        display_density,
+    ) {
         if family == "system-ui" {
             if let Some(face) = query::system_ui(style, request.language, control)? {
                 return Ok(face.font);

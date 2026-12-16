@@ -1,6 +1,7 @@
 //! Requests for ordered families and fallback for caller-segmented text.
 
 use crate::face::{FaceMetadata, FontStretch, FontStyle, FontWeight, InstanceKey, ResolvedFace};
+use crate::preset::{CjkFallbackPreset, CjkScript};
 
 /// Generic family hints used for classified or native matching.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -67,6 +68,26 @@ impl FontQuery {
     /// Requests preference for faces that expose these OpenType variation axis tags.
     pub fn with_preferred_axes(mut self, axes: impl IntoIterator<Item = [u8; 4]>) -> Self {
         self.preferred_axes = axes.into_iter().collect();
+        self
+    }
+
+    /// Appends OS- and display-density-appropriate CJK fallback families from `preset` to this
+    /// query's family stack, skipping any named family already present (case-insensitively).
+    pub fn with_cjk_fallback(
+        mut self,
+        script: CjkScript,
+        generic: GenericFamily,
+        preset: CjkFallbackPreset,
+    ) -> Self {
+        for &family in preset.families(script, generic) {
+            let already_present = self.families.iter().any(|existing| match existing {
+                FamilyName::Named(name) => unicase::eq(name.as_str(), family),
+                FamilyName::SystemUiAlias(_) | FamilyName::Generic(_) => false,
+            });
+            if !already_present {
+                self.families.push(FamilyName::Named(family.to_owned()));
+            }
+        }
         self
     }
 
@@ -424,4 +445,66 @@ pub(crate) fn visit_family<'a>(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FamilyName, FontQuery, GenericFamily};
+    use crate::preset::{CjkFallbackPreset, CjkScript, DisplayDensity, TargetPlatform};
+
+    #[test]
+    fn with_cjk_fallback_appends_preset_families_deduplicating_case_insensitively() {
+        let preset = CjkFallbackPreset::new(TargetPlatform::Windows, DisplayDensity::Standard);
+        let query = FontQuery::new(["Inter", "microsoft yahei"]).with_cjk_fallback(
+            CjkScript::SimplifiedChinese,
+            GenericFamily::SansSerif,
+            preset,
+        );
+        assert_eq!(query.language, None);
+        let names: Vec<&str> = query
+            .families
+            .iter()
+            .filter_map(|family| match family {
+                FamilyName::Named(name) => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(names[0], "Inter");
+        assert_eq!(names[1], "microsoft yahei");
+        assert_eq!(
+            names
+                .iter()
+                .filter(|name| name.eq_ignore_ascii_case("Microsoft YaHei"))
+                .count(),
+            1
+        );
+        assert!(names.contains(&"DengXian"));
+        assert!(names.contains(&"Noto Sans CJK SC"));
+
+        // Re-applying the same preset does not duplicate entries, while a `SystemUiAlias`
+        // with the same spelling does NOT suppress adding the explicit named fallback.
+        let alias_query = FontQuery::new([FamilyName::SystemUiAlias("Microsoft YaHei".to_owned())])
+            .with_cjk_fallback(
+                CjkScript::SimplifiedChinese,
+                GenericFamily::SansSerif,
+                preset,
+            )
+            .with_cjk_fallback(
+                CjkScript::SimplifiedChinese,
+                GenericFamily::SansSerif,
+                preset,
+            );
+        assert_eq!(
+            alias_query
+                .families
+                .iter()
+                .filter(|f| matches!(f, FamilyName::Named(n) if n == "Microsoft YaHei"))
+                .count(),
+            1
+        );
+        assert!(matches!(
+            &alias_query.families[0],
+            FamilyName::SystemUiAlias(name) if name == "Microsoft YaHei"
+        ));
+    }
 }

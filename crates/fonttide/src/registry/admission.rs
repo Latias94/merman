@@ -6,7 +6,7 @@ use std::{
     sync::Arc,
 };
 
-use super::{CandidateRequest, Pending, RegistryStats, State};
+use super::{CandidateRequest, Pending, RegistryStats, ResidentEvictionPolicy, State};
 #[cfg(all(
     feature = "platform-query",
     not(target_family = "wasm"),
@@ -25,7 +25,9 @@ use crate::platform::FontCandidate;
 ))]
 use crate::source::FileStamp;
 use crate::{
-    budget::{FontByteBudget, FontLimits, ResourceKind, check_limit, checked_cmap_bytes},
+    budget::{
+        FontByteBudget, FontLimits, LimitExceeded, ResourceKind, check_limit, checked_cmap_bytes,
+    },
     catalog::{Catalog, cmap_table, face_count},
     control::{Checkpoint, Stage},
     error::{Error, source_changed},
@@ -222,6 +224,18 @@ impl PhysicalFace {
 }
 
 #[derive(Default)]
+pub(super) struct EvictionPlan {
+    pub(super) target_resident_bytes: Option<usize>,
+    pub(super) freed_bytes: usize,
+    pub(super) freed_files: usize,
+    pub(super) freed_faces: usize,
+    pub(super) freed_cmap_bytes: usize,
+    pub(super) freed_metadata_bytes: usize,
+    pub(super) evicted_paths: HashSet<PathBuf>,
+    pub(super) evicted_faces: HashSet<FaceKey>,
+}
+
+#[derive(Default)]
 pub(super) struct Admission {
     alias: Option<(PathBuf, PathBuf)>,
     new_file: Option<(PathBuf, FileSnapshot)>,
@@ -247,12 +261,18 @@ pub(super) struct Admission {
     ))]
     retained_probe_bytes: usize,
     charged_bytes: usize,
-    cmap_bytes: usize,
     metadata_bytes: usize,
+    pub(super) eviction: Option<EvictionPlan>,
 }
 
 impl Sources {
-    pub(super) fn commit(&mut self, admission: Admission, stats: &mut RegistryStats, tick: u64) {
+    pub(super) fn commit(
+        &mut self,
+        admission: Admission,
+        catalog: &Catalog,
+        stats: &mut RegistryStats,
+        tick: u64,
+    ) {
         if let Some((alias, source)) = admission.alias {
             self.aliases.insert(alias, source);
         }
@@ -271,10 +291,14 @@ impl Sources {
             stats.snapshot_files += 1;
         }
         if let Some(data) = admission.new_blob {
-            stats.unique_resident_font_bytes += data.as_bytes().len();
-            self.blobs.insert(data.content_digest(), data);
+            let digest = data.content_digest();
+            if !catalog.0.blobs.contains_key(&digest) && !self.blobs.contains_key(&digest) {
+                stats.unique_resident_font_bytes += data.as_bytes().len();
+                self.blobs.insert(digest, data);
+            }
         }
         if let Some(face) = admission.physical {
+            let face_cmap_bytes = face.cmap_bytes;
             let inserted = if let Some(key) = admission.physical_path {
                 if let Some(snapshot) = self.files.get_mut(&key.0) {
                     snapshot.touch(tick);
@@ -285,7 +309,8 @@ impl Sources {
             };
             if inserted {
                 stats.admitted_faces += 1;
-                stats.snapshot_cmap_bytes = admission.cmap_bytes;
+                stats.snapshot_cmap_bytes =
+                    stats.snapshot_cmap_bytes.saturating_add(face_cmap_bytes);
                 stats.snapshot_metadata_bytes += admission.metadata_bytes;
             }
         }
@@ -349,6 +374,239 @@ impl Sources {
         stats.unique_resident_font_bytes = catalog_stats.initial_resident_bytes;
         stats.snapshot_cmap_bytes = 0;
         stats.snapshot_metadata_bytes = 0;
+    }
+
+    /// Computes a read-only preview of [`Self::evict_lru_to`] without mutating `self` or `stats`,
+    /// so candidate admission can validate post-eviction budgets and commit eviction atomically
+    /// only after the incoming face passes all validation, limit, and cancellation checks.
+    pub(super) fn plan_evict_lru_to(
+        &self,
+        target_resident_bytes: usize,
+        stats: &RegistryStats,
+        catalog: &Catalog,
+    ) -> EvictionPlan {
+        let mut plan = EvictionPlan::default();
+        let floor = catalog.stats().initial_resident_bytes;
+        if stats.resident_font_bytes <= target_resident_bytes || stats.resident_font_bytes <= floor
+        {
+            return plan;
+        }
+        plan.target_resident_bytes = Some(target_resident_bytes);
+
+        enum EvictUnit {
+            File(PathBuf),
+            #[cfg(all(
+                feature = "platform-query",
+                not(target_family = "wasm"),
+                target_vendor = "apple"
+            ))]
+            Native((Option<PathBuf>, NativeFace)),
+        }
+
+        let mut units: Vec<(u64, String, EvictUnit)> = Vec::new();
+        for (path, snapshot) in &self.files {
+            if let Some(last_used) = snapshot.last_used() {
+                units.push((
+                    last_used,
+                    format!("f:{}", path.display()),
+                    EvictUnit::File(path.clone()),
+                ));
+            }
+        }
+        #[cfg(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            target_vendor = "apple"
+        ))]
+        for (key, entry) in &self.native_faces {
+            if entry.owned_repackaged.is_some() {
+                units.push((
+                    entry.last_used,
+                    format!(
+                        "n:{}:{}",
+                        key.0
+                            .as_deref()
+                            .map_or_else(String::new, |p| p.display().to_string()),
+                        key.1.post_script_name
+                    ),
+                    EvictUnit::Native(key.clone()),
+                ));
+            }
+        }
+        units.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+        let mut simulated_charged = self.snapshot_charged_bytes;
+        let mut simulated_resident = stats.resident_font_bytes;
+        let mut removed_files: HashSet<PathBuf> = HashSet::new();
+        #[cfg(all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            target_vendor = "apple"
+        ))]
+        let mut removed_native: HashSet<(Option<PathBuf>, NativeFace)> = HashSet::new();
+
+        for (_, _, unit) in units {
+            if simulated_resident <= target_resident_bytes {
+                break;
+            }
+            match unit {
+                EvictUnit::File(path) => {
+                    let Some(snapshot) = self.files.get(&path) else {
+                        continue;
+                    };
+                    if !removed_files.insert(path.clone()) {
+                        continue;
+                    }
+                    plan.freed_files = plan.freed_files.saturating_add(1);
+                    if let Some(data) = snapshot.as_whole() {
+                        let len = data.as_bytes().len();
+                        simulated_charged = simulated_charged.saturating_sub(len);
+                        plan.freed_bytes = plan.freed_bytes.saturating_add(len);
+                    }
+                    plan.evicted_paths.insert(path.clone());
+                    for (alias, target) in &self.aliases {
+                        if alias == &path || target == &path {
+                            plan.evicted_paths.insert(alias.clone());
+                        }
+                    }
+                    for ((file_path, _), face) in &self.path_faces {
+                        if file_path == &path {
+                            plan.evicted_faces.insert(face.key());
+                            plan.freed_faces = plan.freed_faces.saturating_add(1);
+                            plan.freed_cmap_bytes =
+                                plan.freed_cmap_bytes.saturating_add(face.cmap_bytes);
+                            plan.freed_metadata_bytes = plan.freed_metadata_bytes.saturating_add(
+                                size_of::<FaceMetadata>()
+                                    .saturating_add(face.metadata.heap_bytes()),
+                            );
+                        }
+                    }
+                    #[cfg(all(
+                        feature = "platform-query",
+                        not(target_family = "wasm"),
+                        target_vendor = "apple"
+                    ))]
+                    {
+                        let mut removed_repackaged_keys: HashSet<(Option<PathBuf>, FaceKey)> =
+                            HashSet::new();
+                        for (native_key, entry) in &self.native_faces {
+                            if removed_native.contains(native_key) {
+                                continue;
+                            }
+                            let (source_path, origin) = native_key;
+                            let matches_path = source_path
+                                .as_deref()
+                                .is_some_and(|p| plan.evicted_paths.contains(p))
+                                || origin
+                                    .path
+                                    .as_deref()
+                                    .is_some_and(|p| plan.evicted_paths.contains(p));
+                            if !matches_path {
+                                continue;
+                            }
+                            removed_native.insert(native_key.clone());
+                            let face_key = entry.face.face_key();
+                            plan.evicted_faces.insert(face_key);
+                            if let Some((cmap_bytes, charged_bytes)) = entry.owned_repackaged {
+                                removed_repackaged_keys.insert((source_path.clone(), face_key));
+                                plan.freed_faces = plan.freed_faces.saturating_add(1);
+                                plan.freed_cmap_bytes =
+                                    plan.freed_cmap_bytes.saturating_add(cmap_bytes);
+                                plan.freed_metadata_bytes =
+                                    plan.freed_metadata_bytes.saturating_add(
+                                        size_of::<FaceMetadata>()
+                                            .saturating_add(entry.face.metadata().heap_bytes()),
+                                    );
+                                simulated_charged = simulated_charged.saturating_sub(charged_bytes);
+                                plan.freed_bytes = plan.freed_bytes.saturating_add(charged_bytes);
+                            }
+                        }
+                        if !removed_repackaged_keys.is_empty() {
+                            for (native_key, entry) in &self.native_faces {
+                                if removed_repackaged_keys
+                                    .contains(&(native_key.0.clone(), entry.face.face_key()))
+                                {
+                                    removed_native.insert(native_key.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+                #[cfg(all(
+                    feature = "platform-query",
+                    not(target_family = "wasm"),
+                    target_vendor = "apple"
+                ))]
+                EvictUnit::Native(key) => {
+                    if removed_native.contains(&key) {
+                        continue;
+                    }
+                    let Some(entry) = self.native_faces.get(&key) else {
+                        continue;
+                    };
+                    removed_native.insert(key.clone());
+                    let face_key = entry.face.face_key();
+                    plan.evicted_faces.insert(face_key);
+                    let mut owned_removed = 0usize;
+                    let mut account_owned = |owned: Option<(usize, usize)>, meta_bytes: usize| {
+                        if let Some((cmap_bytes, charged_bytes)) = owned {
+                            owned_removed += 1;
+                            plan.freed_faces = plan.freed_faces.saturating_add(1);
+                            plan.freed_cmap_bytes =
+                                plan.freed_cmap_bytes.saturating_add(cmap_bytes);
+                            plan.freed_metadata_bytes =
+                                plan.freed_metadata_bytes.saturating_add(meta_bytes);
+                            simulated_charged = simulated_charged.saturating_sub(charged_bytes);
+                            plan.freed_bytes = plan.freed_bytes.saturating_add(charged_bytes);
+                        }
+                    };
+                    account_owned(
+                        entry.owned_repackaged,
+                        size_of::<FaceMetadata>()
+                            .saturating_add(entry.face.metadata().heap_bytes()),
+                    );
+                    for (sibling_key, sibling) in &self.native_faces {
+                        if removed_native.contains(sibling_key) {
+                            continue;
+                        }
+                        if sibling_key.0 == key.0 && sibling.face.face_key() == face_key {
+                            removed_native.insert(sibling_key.clone());
+                            account_owned(
+                                sibling.owned_repackaged,
+                                size_of::<FaceMetadata>()
+                                    .saturating_add(sibling.face.metadata().heap_bytes()),
+                            );
+                        }
+                    }
+                    if let Some(path) = &key.0 {
+                        let still_used = self.native_faces.keys().any(|other_key| {
+                            !removed_native.contains(other_key)
+                                && other_key.0.as_deref() == Some(path.as_path())
+                        }) || self
+                            .path_faces
+                            .keys()
+                            .any(|(p, _)| !removed_files.contains(p) && p == path);
+                        if !still_used
+                            && !removed_files.contains(path)
+                            && matches!(self.files.get(path), Some(FileSnapshot::Repackaged { .. }))
+                        {
+                            removed_files.insert(path.clone());
+                            plan.freed_files = plan.freed_files.saturating_add(1);
+                            plan.evicted_paths.insert(path.clone());
+                            for (alias, target) in &self.aliases {
+                                if alias == path || target == path {
+                                    plan.evicted_paths.insert(alias.clone());
+                                }
+                            }
+                        }
+                    } else {
+                        plan.freed_files = plan.freed_files.saturating_add(owned_removed);
+                    }
+                }
+            }
+            simulated_resident = floor.saturating_add(simulated_charged);
+        }
+        plan
     }
 
     pub(super) fn evict_lru_to(
@@ -1187,12 +1445,7 @@ impl Sources {
         Ok(changed)
     }
 
-    pub(super) fn reconcile_catalog(
-        &mut self,
-        catalog: &Catalog,
-        limits: &FontLimits,
-        stats: &mut RegistryStats,
-    ) -> Result<(), Error> {
+    pub(super) fn reconcile_catalog_state(&mut self, catalog: &Catalog, stats: &mut RegistryStats) {
         // Before reconciling blobs and enforcing limits, drop any dynamic `path_faces` entries
         // whose physical `(canonical_path, face_index, content_digest)` has now been promoted into
         // `catalog.0.initial` (for example when a previously shadowed explicit file unshadows), so
@@ -1306,6 +1559,13 @@ impl Sources {
             .stats()
             .initial_resident_bytes
             .saturating_add(self.snapshot_charged_bytes);
+    }
+
+    pub(super) fn check_catalog_limits(
+        &self,
+        limits: &FontLimits,
+        stats: &RegistryStats,
+    ) -> Result<(), Error> {
         check_limit(
             ResourceKind::SystemSnapshotFiles,
             stats.input_files.saturating_add(stats.snapshot_files),
@@ -1424,11 +1684,52 @@ fn view_snapshot<'a>(
 }
 
 impl State {
+    fn plan_resident_eviction(
+        &self,
+        catalog: &Catalog,
+        incoming_bytes: u64,
+    ) -> Result<EvictionPlan, Error> {
+        if self.resident_eviction != ResidentEvictionPolicy::EvictLru {
+            return Ok(EvictionPlan::default());
+        }
+        let max_bytes = self.limits.max_bytes;
+        let current = self.stats.resident_font_bytes;
+        let remaining = max_bytes.saturating_sub(current) as u64;
+        if current <= max_bytes && incoming_bytes <= remaining {
+            return Ok(EvictionPlan::default());
+        }
+        let floor = catalog.stats().initial_resident_bytes;
+        let max_dynamic = max_bytes.saturating_sub(floor) as u64;
+        if floor > max_bytes || incoming_bytes > max_dynamic {
+            let actual = usize::try_from(incoming_bytes)
+                .map_or(usize::MAX, |bytes| current.saturating_add(bytes));
+            return Err(Error::Limit(LimitExceeded {
+                resource: ResourceKind::ResidentBytes,
+                actual,
+                limit: max_bytes,
+            }));
+        }
+        let target = max_bytes.saturating_sub(incoming_bytes as usize);
+        Ok(self.sources.plan_evict_lru_to(target, &self.stats, catalog))
+    }
+
+    #[cfg(any(
+        all(feature = "system-scan", not(target_family = "wasm")),
+        all(
+            feature = "platform-query",
+            not(target_family = "wasm"),
+            target_vendor = "apple"
+        )
+    ))]
     fn check_file_limit(&self, new: bool) -> Result<(), Error> {
+        self.check_file_limit_with_plan(new, &EvictionPlan::default())
+    }
+
+    fn check_file_limit_with_plan(&self, new: bool, plan: &EvictionPlan) -> Result<(), Error> {
         let actual = self
             .stats
             .input_files
-            .saturating_add(self.stats.snapshot_files)
+            .saturating_add(self.stats.snapshot_files.saturating_sub(plan.freed_files))
             .saturating_add(usize::from(new));
         check_limit(
             ResourceKind::SystemSnapshotFiles,
@@ -1437,18 +1738,32 @@ impl State {
         )
     }
 
-    fn check_face_limit(&self) -> Result<(), Error> {
+    fn check_face_limit_with_plan(&self, plan: &EvictionPlan) -> Result<(), Error> {
         check_limit(
             ResourceKind::FontFaces,
-            self.stats.admitted_faces.saturating_add(1),
+            self.stats
+                .admitted_faces
+                .saturating_sub(plan.freed_faces)
+                .saturating_add(1),
             self.limits.max_faces,
         )
     }
 
+    #[cfg(all(
+        feature = "platform-query",
+        not(target_family = "wasm"),
+        target_vendor = "apple"
+    ))]
     fn resident_budget(&self) -> FontByteBudget {
+        self.resident_budget_with_plan(&EvictionPlan::default())
+    }
+
+    fn resident_budget_with_plan(&self, plan: &EvictionPlan) -> FontByteBudget {
         FontByteBudget::new(
             ResourceKind::ResidentBytes,
-            self.stats.resident_font_bytes,
+            self.stats
+                .resident_font_bytes
+                .saturating_sub(plan.freed_bytes),
             self.limits.max_bytes,
         )
     }
@@ -1464,14 +1779,18 @@ impl State {
             target_os = "android"
         )
     ))]
-    fn read_metadata(
+    fn read_metadata_with_plan(
         &self,
         catalog: &Catalog,
         path: &Path,
         face: &ttf_parser::Face<'_>,
+        plan: &EvictionPlan,
         control: &dyn Checkpoint,
     ) -> Result<Arc<FaceMetadata>, Error> {
-        let used = self.stats.snapshot_metadata_bytes;
+        let used = self
+            .stats
+            .snapshot_metadata_bytes
+            .saturating_sub(plan.freed_metadata_bytes);
         let limit = self.limits.max_metadata_bytes;
         if catalog.0.primary_names {
             FaceMetadata::parse_primary(
@@ -1489,12 +1808,13 @@ impl State {
         .ok_or_else(|| source_changed(path, "selected face has no usable family name"))
     }
 
-    fn set_new_face(
+    fn set_new_face_with_plan(
         &self,
         _catalog: &Catalog,
         parsed: &ttf_parser::Face<'_>,
         mut face: PhysicalFace,
         admission: &mut Admission,
+        plan: &EvictionPlan,
         control: &dyn Checkpoint,
     ) -> Result<(), Error> {
         let limits = &self.limits;
@@ -1503,23 +1823,21 @@ impl State {
             face_count(face.data.as_bytes()) as usize,
             limits.max_faces,
         )?;
-        self.check_face_limit()?;
-        admission.cmap_bytes = checked_cmap_bytes(
-            cmap_table(parsed),
-            control,
-            Stage::Load,
-            self.stats.snapshot_cmap_bytes,
-            limits,
-        )?;
-        face.cmap_bytes = admission
-            .cmap_bytes
-            .saturating_sub(self.stats.snapshot_cmap_bytes);
+        self.check_face_limit_with_plan(plan)?;
+        let base_cmap = self
+            .stats
+            .snapshot_cmap_bytes
+            .saturating_sub(plan.freed_cmap_bytes);
+        let total_cmap =
+            checked_cmap_bytes(cmap_table(parsed), control, Stage::Load, base_cmap, limits)?;
+        face.cmap_bytes = total_cmap.saturating_sub(base_cmap);
         admission.metadata_bytes =
             size_of::<FaceMetadata>().saturating_add(face.metadata.heap_bytes());
         check_limit(
             ResourceKind::MetadataBytes,
             self.stats
                 .snapshot_metadata_bytes
+                .saturating_sub(plan.freed_metadata_bytes)
                 .saturating_add(admission.metadata_bytes),
             limits.max_metadata_bytes,
         )?;
@@ -1610,6 +1928,7 @@ impl State {
             }
         }
         let mut admission = Admission::default();
+        let mut plan = EvictionPlan::default();
         let data = if let Some(data) = self.sources.known_data(catalog, path) {
             match &record.digest {
                 ScannedDigest::Full(expected) => {
@@ -1653,7 +1972,9 @@ impl State {
             }
             data
         } else {
-            self.check_file_limit(!self.sources.files.contains_key(path))?;
+            if self.resident_eviction != ResidentEvictionPolicy::EvictLru {
+                self.check_file_limit(!self.sources.files.contains_key(path))?;
+            }
             verify_font_file(path, control, Stage::Load).map_err(|error| match error {
                 Error::Source { .. } => {
                     source_changed(path, "indexed font or an ancestor is not a regular source")
@@ -1676,11 +1997,17 @@ impl State {
                     "font bytes changed after metadata discovery",
                 ));
             }
+            plan = self.plan_resident_eviction(catalog, length)?;
+            if self.resident_eviction == ResidentEvictionPolicy::EvictLru {
+                let new_file =
+                    !self.sources.files.contains_key(path) || plan.evicted_paths.contains(path);
+                self.check_file_limit_with_plan(new_file, &plan)?;
+            }
             crate::source::read_bounded_file(
                 path,
                 &mut file,
                 length,
-                self.resident_budget(),
+                self.resident_budget_with_plan(&plan),
                 control,
                 Stage::Load,
                 &mut bytes,
@@ -1738,7 +2065,8 @@ impl State {
             }
             admission.charged_bytes = bytes.len();
             let (data, blob) = self.sources.intern(catalog, bytes, hash);
-            admission.new_blob = blob;
+            admission.new_blob =
+                blob.or_else(|| (!catalog.0.blobs.contains_key(&hash)).then(|| data.clone()));
             admission.new_file = Some((
                 path.to_owned(),
                 FileSnapshot::whole(data.clone(), stamp_before),
@@ -1788,8 +2116,11 @@ impl State {
         let Some(mut pending) = matched(face.clone()) else {
             return Ok(None);
         };
-        self.set_new_face(catalog, &parsed, physical, &mut admission, control)?;
+        self.set_new_face_with_plan(catalog, &parsed, physical, &mut admission, &plan, control)?;
         admission.physical_path = Some(key);
+        if plan.target_resident_bytes.is_some() {
+            admission.eviction = Some(plan);
+        }
         pending.admission = Some(admission);
         Ok(Some(pending))
     }
@@ -1878,6 +2209,7 @@ impl State {
             .source_key(catalog, path)
             .map_err(|error| io_error(path, error))?;
         let mut admission = Admission::default();
+        let mut plan = EvictionPlan::default();
         let mut preflight = None;
         let data = if let Some(data) = self.sources.known_data(catalog, &key) {
             #[cfg(any(target_os = "linux", target_os = "freebsd", target_os = "android"))]
@@ -1927,14 +2259,17 @@ impl State {
                 return Ok(None);
             };
             preflight = Some(axes);
-            self.check_file_limit(true)?;
+            plan = self.plan_resident_eviction(catalog, opened.len)?;
+            let new_file =
+                !self.sources.files.contains_key(&key) || plan.evicted_paths.contains(&key);
+            self.check_file_limit_with_plan(new_file, &plan)?;
             let mut bytes = Vec::new();
             opened.rewind()?;
             crate::source::read_bounded_file(
                 path,
                 &mut opened.file,
                 opened.len,
-                self.resident_budget(),
+                self.resident_budget_with_plan(&plan),
                 control,
                 Stage::Load,
                 &mut bytes,
@@ -1954,7 +2289,8 @@ impl State {
             let hash = digest(&bytes, control, Stage::Load)?;
             admission.charged_bytes = bytes.len();
             let (data, blob) = self.sources.intern(catalog, bytes, hash);
-            admission.new_blob = blob;
+            admission.new_blob =
+                blob.or_else(|| (!catalog.0.blobs.contains_key(&hash)).then(|| data.clone()));
             admission.new_file =
                 Some((key.clone(), FileSnapshot::whole(data.clone(), stamp_before)));
             data
@@ -2008,7 +2344,8 @@ impl State {
                 let new = PhysicalFace {
                     data: data.clone(),
                     index,
-                    metadata: self.read_metadata(catalog, path, &parsed, control)?,
+                    metadata: self
+                        .read_metadata_with_plan(catalog, path, &parsed, &plan, control)?,
                     cmap_bytes: 0,
                 };
                 let face = new.resolve(provenance);
@@ -2030,11 +2367,21 @@ impl State {
         };
         pending.record.used_platform_ranking = true;
         if let Some(physical) = physical {
-            self.set_new_face(catalog, &parsed, physical, &mut admission, control)?;
+            self.set_new_face_with_plan(
+                catalog,
+                &parsed,
+                physical,
+                &mut admission,
+                &plan,
+                control,
+            )?;
             admission.physical_path = Some(path_key);
         }
         if path != key {
             admission.alias = Some((path.to_owned(), key));
+        }
+        if plan.target_resident_bytes.is_some() {
+            admission.eviction = Some(plan);
         }
         pending.admission = Some(admission);
         Ok(Some(pending))
@@ -2086,6 +2433,7 @@ impl State {
         }
         let limits = self.limits.clone();
         let mut admission = Admission::default();
+        let mut plan = EvictionPlan::default();
         let mut physical = None;
         let mut cached = None;
         for ((source, origin), entry) in &self.sources.native_faces {
@@ -2117,35 +2465,81 @@ impl State {
                 })?;
                 (data, index, true)
             } else {
-                let new_source = key
+                let floor = catalog.stats().initial_resident_bytes;
+                let auto_evict = self.resident_eviction == ResidentEvictionPolicy::EvictLru;
+                let initial_new_source = key
                     .as_ref()
                     .is_none_or(|key| !self.sources.files.contains_key(key));
-                self.check_file_limit(new_source)?;
-                let budget = self.resident_budget();
-                let shared = if let Some(key) = key.as_ref().filter(|_| new_source) {
-                    super::shared_collection::shared_collection(
+                if !auto_evict {
+                    self.check_file_limit(initial_new_source)?;
+                }
+                let shared = if let Some(shared_key) = key.as_ref().filter(|_| initial_new_source) {
+                    let mut preflight = self.stats.preflight_bytes;
+                    let res = super::shared_collection::shared_collection(
                         candidate,
-                        key,
-                        budget,
+                        shared_key,
+                        |len| {
+                            if !auto_evict {
+                                let budget = self.resident_budget();
+                                return (len <= budget.remaining() as u64).then_some(budget);
+                            }
+                            let candidate_plan = self.plan_resident_eviction(catalog, len).ok()?;
+                            let new_src = !self.sources.files.contains_key(shared_key)
+                                || candidate_plan.evicted_paths.contains(shared_key);
+                            self.check_file_limit_with_plan(new_src, &candidate_plan)
+                                .ok()?;
+                            let budget = self.resident_budget_with_plan(&candidate_plan);
+                            (len <= budget.remaining() as u64).then_some(budget)
+                        },
                         &limits,
-                        &mut self.stats.preflight_bytes,
+                        &mut preflight,
                         control,
-                    )?
+                    );
+                    self.stats.preflight_bytes = preflight;
+                    res?
                 } else {
                     None
                 };
                 let is_collection = shared.is_some();
                 let (bytes, index, stamp) = match shared {
                     Some(shared) => {
+                        plan = self.plan_resident_eviction(catalog, shared.bytes.len() as u64)?;
                         admission.retained_probe_bytes = shared.bytes.len();
                         (shared.bytes, shared.index, shared.stamp)
                     }
-                    None => (candidate.snapshot(budget, control)?, 0, None),
+                    None => {
+                        let bytes = match candidate.snapshot(self.resident_budget(), control) {
+                            Ok(bytes) => bytes,
+                            Err(Error::Limit(limit))
+                                if auto_evict
+                                    && limit.resource == ResourceKind::ResidentBytes
+                                    && self.stats.resident_font_bytes > floor =>
+                            {
+                                let max_dynamic_budget = FontByteBudget::new(
+                                    ResourceKind::ResidentBytes,
+                                    floor,
+                                    self.limits.max_bytes,
+                                );
+                                let bytes = candidate.snapshot(max_dynamic_budget, control)?;
+                                plan = self.plan_resident_eviction(catalog, bytes.len() as u64)?;
+                                bytes
+                            }
+                            Err(error) => return Err(error),
+                        };
+                        (bytes, 0, None)
+                    }
                 };
+                let new_source = key.as_ref().is_none_or(|key| {
+                    !self.sources.files.contains_key(key) || plan.evicted_paths.contains(key)
+                });
+                if auto_evict {
+                    self.check_file_limit_with_plan(new_source, &plan)?;
+                }
                 let hash = digest(&bytes, control, Stage::Load)?;
                 admission.charged_bytes = bytes.len();
                 let (data, blob) = self.sources.intern(catalog, bytes, hash);
-                admission.new_blob = blob;
+                admission.new_blob =
+                    blob.or_else(|| (!catalog.0.blobs.contains_key(&hash)).then(|| data.clone()));
                 admission.anonymous = key.is_none();
                 if let Some(key) = key.as_ref().filter(|_| new_source) {
                     let snapshot = if is_collection {
@@ -2190,7 +2584,8 @@ impl State {
                 } else {
                     let parsed = ttf_parser::Face::parse(data.as_bytes(), index)
                         .map_err(|error| source_changed(path, error))?;
-                    let metadata = self.read_metadata(catalog, path, &parsed, control)?;
+                    let metadata =
+                        self.read_metadata_with_plan(catalog, path, &parsed, &plan, control)?;
                     let new = PhysicalFace {
                         data,
                         index,
@@ -2215,7 +2610,14 @@ impl State {
             let parsed = face
                 .parser_face()
                 .ok_or_else(|| source_changed(path, "selected face is missing in snapshot"))?;
-            self.set_new_face(catalog, &parsed, physical, &mut admission, control)?;
+            self.set_new_face_with_plan(
+                catalog,
+                &parsed,
+                physical,
+                &mut admission,
+                &plan,
+                control,
+            )?;
         }
         if let Some((alias, canonical)) = candidate
             .path
@@ -2244,6 +2646,9 @@ impl State {
                     last_used: 0,
                 },
             ));
+        }
+        if plan.target_resident_bytes.is_some() {
+            admission.eviction = Some(plan);
         }
         pending.admission = Some(admission);
         Ok(Some(pending))
@@ -2325,6 +2730,9 @@ mod tests {
 
     #[test]
     fn whole_snapshot_replaces_repackaged_file_without_counting_another_key() {
+        let catalog = Catalog::builder()
+            .build(&crate::control::NoopCheckpoint)
+            .unwrap();
         let mut sources = Sources::default();
         let mut stats = RegistryStats::default();
         let path = PathBuf::from("font.ttc");
@@ -2333,6 +2741,7 @@ mod tests {
                 new_file: Some((path.clone(), FileSnapshot::repackaged(&path))),
                 ..Admission::default()
             },
+            &catalog,
             &mut stats,
             1,
         );
@@ -2342,6 +2751,7 @@ mod tests {
                 new_file: Some((path.clone(), FileSnapshot::whole(data.clone(), None))),
                 ..Admission::default()
             },
+            &catalog,
             &mut stats,
             2,
         );
@@ -2352,10 +2762,169 @@ mod tests {
         ));
     }
 
+    fn test_coretext_origin() -> NativeFace {
+        use crate::face::{FontStretch, FontStyle, FontWeight};
+        for family in [
+            "Helvetica",
+            "Helvetica Neue",
+            "Arial",
+            "Geneva",
+            "Times",
+            "Menlo",
+            "Monaco",
+        ] {
+            if let Some(face) = coretext::named(
+                family,
+                FontWeight::NORMAL,
+                FontStretch::Normal,
+                FontStyle::Normal,
+            ) {
+                return face;
+            }
+        }
+        panic!("macOS test host must expose at least one standard Core Text family")
+    }
+
+    #[test]
+    fn plan_evict_repackaged_shared_path_preserves_file_slot_until_last_face_evicts() {
+        use crate::control::NoopCheckpoint;
+        use crate::test_font::font;
+
+        let catalog = Catalog::builder().build(&NoopCheckpoint).unwrap();
+        let bytes_a = font("RepackA", 400, &[('A', 1)]);
+        let bytes_b = font("RepackB", 700, &[('B', 1)]);
+        let len_a = bytes_a.len();
+        let len_b = bytes_b.len();
+        let data_a = FontData::new(
+            bytes_a,
+            digest(
+                &font("RepackA", 400, &[('A', 1)]),
+                &NoopCheckpoint,
+                Stage::Load,
+            )
+            .unwrap(),
+        );
+        let data_b = FontData::new(
+            bytes_b,
+            digest(
+                &font("RepackB", 700, &[('B', 1)]),
+                &NoopCheckpoint,
+                Stage::Load,
+            )
+            .unwrap(),
+        );
+        let parsed_a = ttf_parser::Face::parse(data_a.as_bytes(), 0).unwrap();
+        let parsed_b = ttf_parser::Face::parse(data_b.as_bytes(), 0).unwrap();
+        let meta_a = Arc::new(
+            FaceMetadata::parse(&parsed_a, 0, usize::MAX, &NoopCheckpoint, Stage::Load)
+                .unwrap()
+                .unwrap(),
+        );
+        let meta_b = Arc::new(
+            FaceMetadata::parse(&parsed_b, 0, usize::MAX, &NoopCheckpoint, Stage::Load)
+                .unwrap()
+                .unwrap(),
+        );
+        let path = PathBuf::from("/System/Library/Fonts/SharedRepack.ttc");
+        let mut origin_a = test_coretext_origin();
+        origin_a.path = Some(path.clone());
+        origin_a.post_script_name = "RepackA-Regular".to_owned();
+        origin_a.variations = vec![crate::face::Variation::new(*b"wght", 400.0)];
+        let mut origin_b = test_coretext_origin();
+        origin_b.path = Some(path.clone());
+        origin_b.post_script_name = "RepackB-Bold".to_owned();
+        origin_b.variations = vec![crate::face::Variation::new(*b"wght", 700.0)];
+        let face_a = ResolvedFace::new(
+            data_a.clone(),
+            0,
+            Arc::clone(&meta_a),
+            FaceProvenance::Platform {
+                service: "Core Text",
+                path: Some(path.clone()),
+            },
+        );
+        let face_b = ResolvedFace::new(
+            data_b.clone(),
+            0,
+            Arc::clone(&meta_b),
+            FaceProvenance::Platform {
+                service: "Core Text",
+                path: Some(path.clone()),
+            },
+        );
+        let mut sources = Sources::default();
+        let mut stats = RegistryStats::default();
+        sources.commit(
+            Admission {
+                new_file: Some((path.clone(), FileSnapshot::Repackaged { stamp: None })),
+                new_blob: Some(data_a.clone()),
+                physical: Some(PhysicalFace {
+                    data: data_a,
+                    index: 0,
+                    metadata: meta_a,
+                    cmap_bytes: 0,
+                }),
+                native: Some((
+                    (Some(path.clone()), origin_a),
+                    NativeEntry {
+                        face: face_a,
+                        owned_repackaged: Some((0, len_a)),
+                        last_used: 0,
+                    },
+                )),
+                charged_bytes: len_a,
+                metadata_bytes: 0,
+                ..Admission::default()
+            },
+            &catalog,
+            &mut stats,
+            1,
+        );
+        sources.commit(
+            Admission {
+                new_blob: Some(data_b.clone()),
+                physical: Some(PhysicalFace {
+                    data: data_b,
+                    index: 0,
+                    metadata: meta_b,
+                    cmap_bytes: 0,
+                }),
+                native: Some((
+                    (Some(path.clone()), origin_b),
+                    NativeEntry {
+                        face: face_b,
+                        owned_repackaged: Some((0, len_b)),
+                        last_used: 0,
+                    },
+                )),
+                charged_bytes: len_b,
+                metadata_bytes: 0,
+                ..Admission::default()
+            },
+            &catalog,
+            &mut stats,
+            2,
+        );
+        assert_eq!(stats.snapshot_files, 1);
+        assert_eq!(sources.native_faces.len(), 2);
+
+        // Evicting only A (target = len_b) leaves B referencing `path`, so freed_files MUST be 0.
+        let plan_one = sources.plan_evict_lru_to(len_b, &stats, &catalog);
+        assert_eq!(plan_one.freed_bytes, len_a);
+        assert_eq!(plan_one.freed_files, 0);
+        assert!(!plan_one.evicted_paths.contains(&path));
+
+        // Evicting both A and B (target = 0) releases the shared Repackaged file slot.
+        let plan_both = sources.plan_evict_lru_to(0, &stats, &catalog);
+        assert_eq!(plan_both.freed_bytes, len_a + len_b);
+        assert_eq!(plan_both.freed_files, 1);
+        assert!(plan_both.evicted_paths.contains(&path));
+    }
+
     #[test]
     fn evicting_repackaged_owner_evicts_sibling_instances_and_frees_blob() {
         use crate::control::NoopCheckpoint;
-        use crate::face::{FontStretch, FontStyle, FontWeight, Variation};
+        use crate::face::Variation;
         use crate::test_font::font;
 
         let bytes = font("RepackagedVar", 400, &[('A', 1)]);
@@ -2370,27 +2939,6 @@ mod tests {
         );
         let cmap_bytes = cmap_table(&parsed).len();
         let meta_bytes = size_of::<FaceMetadata>() + metadata.heap_bytes();
-        fn test_coretext_origin() -> NativeFace {
-            for family in [
-                "Helvetica",
-                "Helvetica Neue",
-                "Arial",
-                "Geneva",
-                "Times",
-                "Menlo",
-                "Monaco",
-            ] {
-                if let Some(face) = coretext::named(
-                    family,
-                    FontWeight::NORMAL,
-                    FontStretch::Normal,
-                    FontStyle::Normal,
-                ) {
-                    return face;
-                }
-            }
-            panic!("macOS test host must expose at least one standard Core Text family")
-        }
 
         let mut owner_origin = test_coretext_origin();
         let path = PathBuf::from("/System/Library/Fonts/FakeRepackaged.ttc");
@@ -2502,10 +3050,10 @@ mod tests {
                         },
                     )),
                     charged_bytes: byte_len,
-                    cmap_bytes,
                     metadata_bytes: size_of::<FaceMetadata>() + metadata.heap_bytes(),
                     ..Admission::default()
                 },
+                &catalog,
                 &mut stats,
                 1,
             );
@@ -2521,10 +3069,10 @@ mod tests {
                     }),
                     physical_path: Some((path.clone(), 0)),
                     charged_bytes: byte_len,
-                    cmap_bytes: cmap_bytes * 2,
                     metadata_bytes: 0,
                     ..Admission::default()
                 },
+                &catalog,
                 &mut stats,
                 2,
             );
