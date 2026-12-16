@@ -4,9 +4,9 @@ Use this index to choose an upgrade path by the version you have installed. Stab
 
 ## Merman 0.12.5
 
-The [0.12.5 changelog](../../CHANGELOG.md#0125---2026-12-16) keeps all `0.12.0`–`0.12.4` wire, schema, and ABI contracts intact while tightening Mermaid `12.4.1` and `@mermaid-js/parser@2.0.1` syntax, directive, frontmatter, and sanitizer parity across 22 diagram families and upgrading `merman-export` to **`fonttide 0.3.2`** (incorporating `0.3.1` cross-platform discovery cache speedups plus `0.3.2` opt-in `ResidentBytes` auto-LRU eviction and OS/DPI-aware CJK presets).
+The [0.12.5 changelog](../../CHANGELOG.md#0125---2026-12-16) keeps all `0.12.0`–`0.12.4` wire, schema, and ABI contracts intact while tightening Mermaid `12.4.1` and `@mermaid-js/parser@2.0.1` syntax, directive, frontmatter, and sanitizer parity across 22 diagram families and upgrading `merman-export` to **`fonttide 0.3.3`** (incorporating `0.3.1` cross-platform discovery cache speedups, `0.3.2` opt-in `ResidentBytes` auto-LRU eviction and OS/DPI-aware CJK presets, and `0.3.3` WASI reactor compatibility).
 
-- Check the [host installation guide](PREBUILT_PRODUCTS.md#published-versions) and [Publish Order](PUBLISH_ORDER.md) for verified channel availability and independent crates.io prerequisites (`fonttide 0.3.2`, `merman-usvg 0.50.4`, `merman-resvg 0.50.1`, `merman-krilla 0.8.3`, and `roughr-merman 0.12.8`).
+- Check the [host installation guide](PREBUILT_PRODUCTS.md#published-versions) and [Publish Order](PUBLISH_ORDER.md) for verified channel availability and independent crates.io prerequisites (`fonttide 0.3.3`, `merman-usvg 0.50.4`, `merman-resvg 0.50.1`, `merman-krilla 0.8.3`, and `roughr-merman 0.12.8`).
 
 ## Merman 0.12.4
 

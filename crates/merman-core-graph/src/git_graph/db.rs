@@ -567,19 +567,13 @@ fn gitgraph_sanitize_config(
     // Project only the sanitization-relevant keys non-recursively so arbitrarily deep unrelated
     // host settings under `gitGraph` cannot blow the stack or bypass cancellation.
     let mut projected = MermaidConfig::empty_object();
-    let Some(section) = config
-        .get_path(&["gitGraph"])
-        .and_then(serde_json::Value::as_object)
-    else {
-        return Ok(projected);
-    };
     for key in [
         "securityLevel",
         "htmlLabels",
         "dompurifyConfig",
         "flowchart",
     ] {
-        if let Some(value) = section.get(key) {
+        if let Some(value) = config.get_path(&["gitGraph", key]) {
             let cloned = merman_model::json::clone_value_nonrecursive_with_control(value, control)?;
             projected.set_value(key, cloned);
         }

@@ -4,7 +4,10 @@ use std::cell::Cell;
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 #[cfg(not(target_family = "wasm"))]
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+#[cfg(not(all(target_family = "wasm", not(target_feature = "atomics"))))]
+use std::sync::Condvar;
+use std::sync::{Arc, Mutex};
+#[cfg(not(all(target_family = "wasm", not(target_feature = "atomics"))))]
 use std::time::Duration;
 
 use crate::budget::{FontLimits, ResourceKind, check_limit};
@@ -106,6 +109,7 @@ pub struct SelectionCharge<'a> {
     pub native_origin_bytes: usize,
 }
 
+#[cfg(not(all(target_family = "wasm", not(target_feature = "atomics"))))]
 const OPERATION_WAIT_SLICE: Duration = Duration::from_millis(2);
 
 thread_local! {
@@ -151,6 +155,7 @@ fn is_nested_operation() -> bool {
 
 struct OperationLock {
     held: Mutex<bool>,
+    #[cfg(not(all(target_family = "wasm", not(target_feature = "atomics"))))]
     released: Condvar,
 }
 
@@ -158,10 +163,40 @@ impl OperationLock {
     fn new() -> Self {
         Self {
             held: Mutex::new(false),
+            #[cfg(not(all(target_family = "wasm", not(target_feature = "atomics"))))]
             released: Condvar::new(),
         }
     }
 
+    #[cfg(all(target_family = "wasm", not(target_feature = "atomics")))]
+    fn acquire(
+        &self,
+        control: Option<(&dyn Checkpoint, Stage)>,
+    ) -> Result<OperationGuard<'_>, Error> {
+        if let Some((control, stage)) = control {
+            control.check(stage)?;
+        }
+        let mut held = self
+            .held
+            .lock()
+            .map_err(|_| Error::State("font registry operation is poisoned"))?;
+        if !*held {
+            *held = true;
+            drop(held);
+            ACTIVE_REGISTRY_OPS.with(|depth| depth.set(depth.get().saturating_add(1)));
+            return Ok(OperationGuard { lock: self });
+        }
+        if is_nested_operation() {
+            return Err(Error::State(
+                "cannot wait for a busy font registry from inside an active font operation or platform index build",
+            ));
+        }
+        Err(Error::State(
+            "font registry operation is already in progress on single-threaded wasm",
+        ))
+    }
+
+    #[cfg(not(all(target_family = "wasm", not(target_feature = "atomics"))))]
     fn acquire(
         &self,
         control: Option<(&dyn Checkpoint, Stage)>,
@@ -217,6 +252,7 @@ impl Drop for OperationGuard<'_> {
         *held = false;
         // Wake all waiters so a cancelled waiter exiting its loop cannot strand a non-cancellable
         // waiter in `wait()`.
+        #[cfg(not(all(target_family = "wasm", not(target_feature = "atomics"))))]
         self.lock.released.notify_all();
     }
 }
