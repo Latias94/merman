@@ -890,7 +890,7 @@ mod tests {
         let text = concat!(
             "requirementDiagram\n",
             "requirement login {\n",
-            "  id: REQ-1\n",
+            "  id: \"REQ-1\"\n",
             "  risk: high\n",
             "  verifymethod: test\n",
             "}\n",
@@ -929,7 +929,7 @@ mod tests {
             "accTitle: Login requirements\n",
             "direction LR\n",
             "requirement login:::critical {\n",
-            "  id: REQ-1\n",
+            "  id: \"REQ-1\"\n",
             "  text: Login must work\n",
             "  risk: high\n",
             "  verifymethod: test\n",
@@ -964,7 +964,7 @@ mod tests {
             "accTitle: Login requirements\n",
             "direction LR\n",
             "requirement login {\n",
-            "  id: REQ-1\n",
+            "  id: \"REQ-1\"\n",
             "  text: Login must work\n",
             "  risk: high\n",
             "  verifymethod: test\n",
@@ -990,7 +990,7 @@ mod tests {
         let text = concat!(
             "requirementDiagram\n",
             "requirement login {\n",
-            "  id: REQ-1\n",
+            "  id: \"REQ-1\"\n",
             "  risk: impossible\n",
             "}\n",
         );
@@ -1023,7 +1023,12 @@ mod tests {
             assert_eq!(requirement_syntax_construction_count(), 1);
             assert_eq!(facts.completeness, EditorSemanticCompleteness::Recovered);
             assert!(facts.symbols.iter().any(|symbol| symbol.name == "login"));
-            assert!(facts.symbols.iter().any(|symbol| symbol.name == "REQ-1"));
+            assert!(
+                facts
+                    .symbols
+                    .iter()
+                    .any(|symbol| symbol.name == "\"REQ-1\"")
+            );
             assert!(facts.diagnostics.iter().any(|diagnostic| {
                 diagnostic.span
                     == Some(SourceSpan::new(
@@ -2015,7 +2020,7 @@ mod semantic_tests {
             "accTitle: <script>secret</script>Public\n",
             "direction LR\n",
             "requirement login:::critical {\n",
-            "  id: REQ-1\n",
+            "  id: \"REQ-1\"\n",
             "  text: Login must work\n",
             "  risk: high\n",
             "  verifymethod: test\n",

@@ -705,11 +705,7 @@ pub fn radar_body_start_controlled<'source>(
         let Some(after_keyword) = trimmed.strip_prefix("radar-beta") else {
             return Ok(RadarHeader::Invalid);
         };
-        if after_keyword
-            .chars()
-            .next()
-            .is_some_and(|ch| !ch.is_whitespace() && ch != ':' && !after_keyword.starts_with("%%"))
-        {
+        if !is_radar_header_boundary(after_keyword) {
             return Ok(RadarHeader::Invalid);
         }
 
@@ -731,6 +727,13 @@ pub fn radar_body_start_controlled<'source>(
         }));
     }
     Ok(RadarHeader::Empty)
+}
+
+fn is_radar_header_boundary(rest: &str) -> bool {
+    rest.is_empty()
+        || rest.starts_with(char::is_whitespace)
+        || rest.starts_with(':')
+        || rest.starts_with("%%")
 }
 
 fn radar_statement_at(
@@ -837,9 +840,6 @@ fn parse_axes_list(
     loop {
         control.checkpoint()?;
         p.skip_ws();
-        if p.eof() || p.at_statement_start() {
-            return Ok(Err("expected axis id".to_string()));
-        }
         let Some(name) = p.parse_id() else {
             return Ok(Err("expected axis id".to_string()));
         };
@@ -1022,7 +1022,7 @@ fn parse_entries(
 
 fn parse_option_stmt(p: &mut TokenParser<'_>) -> Result<Option<OptionAst>, String> {
     p.skip_ws();
-    let parsed_name = match p.parse_id() {
+    let parsed_name = match p.parse_word() {
         Some(name) => name,
         None => return Ok(None),
     };
@@ -1050,17 +1050,22 @@ fn parse_option_stmt(p: &mut TokenParser<'_>) -> Result<Option<OptionAst>, Strin
     }
 
     if name == "graticule" {
-        let value = p
-            .parse_id()
-            .ok_or_else(|| "expected graticule".to_string())?;
-        if value.text != "circle" && value.text != "polygon" {
+        let rest = &p.input[p.pos..];
+        let matched = if rest.starts_with("circle") {
+            "circle"
+        } else if rest.starts_with("polygon") {
+            "polygon"
+        } else {
             return Err("expected graticule".to_string());
-        }
+        };
+        #[cfg(feature = "editor-facts")]
+        let value_span = SourceSpan::new(p.pos, p.pos + matched.len());
+        p.pos += matched.len();
         return Ok(Some(OptionAst {
             name,
-            value: OptionValueAst::Graticule(value.text),
+            value: OptionValueAst::Graticule(matched.to_string()),
             #[cfg(feature = "editor-facts")]
-            value_span: value.span,
+            value_span,
         }));
     }
 
@@ -1236,7 +1241,7 @@ impl<'input> TokenParser<'input> {
         true
     }
 
-    fn at_statement_start(&self) -> bool {
+    fn at_statement_keyword(&self) -> bool {
         [
             "axis",
             "curve",
@@ -1248,10 +1253,43 @@ impl<'input> TokenParser<'input> {
         ]
         .into_iter()
         .any(|keyword| self.at_keyword(keyword))
-            || parse_langium_common(self.input, self.pos).is_some()
+    }
+
+    fn at_statement_start(&self) -> bool {
+        self.at_statement_keyword() || parse_langium_common(self.input, self.pos).is_some()
     }
 
     fn parse_id(&mut self) -> Option<SpannedText> {
+        let input = &self.input[self.pos..];
+        if self.at_statement_keyword()
+            || input.as_bytes().first()?.is_ascii_digit()
+            || ["title", "true", "false", "circle", "polygon"]
+                .into_iter()
+                .any(|prefix| input.starts_with(prefix))
+            || input
+                .strip_prefix("accTitle")
+                .is_some_and(|rest| rest.trim_start_matches([' ', '\t']).starts_with(':'))
+            || input.strip_prefix("accDescr").is_some_and(|rest| {
+                rest.trim_start_matches([' ', '\t']).starts_with(':')
+                    || rest.trim_start().starts_with('{')
+            })
+            || input
+                .strip_prefix("radar-beta")
+                .is_some_and(is_radar_header_boundary)
+        {
+            return None;
+        }
+        self.parse_word()
+    }
+}
+
+pub fn is_valid_radar_id(candidate: &str) -> bool {
+    let mut parser = TokenParser::new(candidate, 0);
+    parser.parse_id().is_some() && parser.pos == candidate.len()
+}
+
+impl<'input> TokenParser<'input> {
+    fn parse_word(&mut self) -> Option<SpannedText> {
         #[cfg(feature = "editor-facts")]
         let start = self.pos;
         let s = &self.input[self.pos..];

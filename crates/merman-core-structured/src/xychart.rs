@@ -793,7 +793,7 @@ impl<'a> SpannedSlice<'a> {
 }
 
 fn parse_text_source(input: &str, input_start: usize) -> ParseResult<SpannedText> {
-    let (value, tail) = parse_text_prefix_source(input, input_start)?;
+    let (value, tail) = parse_text_prefix_source(input, input_start, false)?;
     let trailing = tail.trim();
     if !trailing.text.is_empty() {
         return Err(XyChartIssue::exact(
@@ -807,6 +807,7 @@ fn parse_text_source(input: &str, input_start: usize) -> ParseResult<SpannedText
 fn parse_text_prefix_source<'a>(
     input: &'a str,
     input_start: usize,
+    axis_data: bool,
 ) -> ParseResult<(SpannedText, SpannedSlice<'a>)> {
     let text = input.trim_start_matches(is_ecmascript_whitespace);
     let text_start = input_start + input.len() - text.len();
@@ -869,20 +870,15 @@ fn parse_text_prefix_source<'a>(
         ));
     }
 
-    let bracket_start = text.find('[');
-    let range_start = range_suffix_start(text);
-    let arrow_start = text.find("-->").filter(|offset| {
-        *offset == 0
-            || text[..*offset]
-                .chars()
-                .next_back()
-                .is_some_and(is_ecmascript_whitespace)
-    });
-    let tail_rel = [bracket_start, range_start, arrow_start]
-        .into_iter()
-        .flatten()
-        .min()
-        .unwrap_or(text.len());
+    let mut tail_rel = text.find('[').unwrap_or(text.len());
+    if axis_data {
+        if let Some(arrow) = text[..tail_rel].find("-->") {
+            tail_rel = arrow;
+        }
+        if let Some(number) = axis_number_start(&text[..tail_rel]) {
+            tail_rel = number;
+        }
+    }
     let raw_value = &text[..tail_rel];
     let value_len = raw_value.trim_end_matches(is_ecmascript_whitespace).len();
     let raw_value = &raw_value[..value_len];
@@ -899,8 +895,10 @@ fn parse_text_prefix_source<'a>(
         let remaining = &raw_value[offset..];
         let ch = remaining.chars().next().expect("nonempty text suffix");
         if ch.is_ascii_alphabetic() {
-            if let Some(len) = xychart_reserved_text_token_len(remaining) {
-                let token = &remaining[..len];
+            // Check reserved keywords against the untrimmed full suffix so digits starting
+            // an adjacent range (e.g. `Line1 --> 5`) do not fabricate a word boundary.
+            if let Some(len) = xychart_reserved_text_token_len(&text[offset..]) {
+                let token = &text[offset..offset + len];
                 return Err(XyChartIssue::exact(
                     format!("unexpected reserved token in text: {token}"),
                     SourceSpan::new(text_start + offset, text_start + offset + len),
@@ -954,21 +952,11 @@ fn is_text_token_char(ch: char) -> bool {
     ch.is_alphanumeric() || matches!(ch, '&' | '+' | '=' | '*' | '.' | '#' | '-' | '_')
 }
 
-fn range_suffix_start(input: &str) -> Option<usize> {
-    input.char_indices().find_map(|(offset, _)| {
-        if offset == 0
-            || !input[..offset]
-                .chars()
-                .next_back()
-                .is_some_and(is_ecmascript_whitespace)
-        {
-            return None;
-        }
-        let (_, tail) = take_number_token(&input[offset..])?;
-        tail.trim_start_matches(is_ecmascript_whitespace)
-            .starts_with("-->")
-            .then_some(offset)
-    })
+fn axis_number_start(input: &str) -> Option<usize> {
+    let digit = input.bytes().position(|byte| byte.is_ascii_digit())?;
+    let prefix = &input[..digit];
+    let prefix = prefix.strip_suffix('.').unwrap_or(prefix);
+    Some(prefix.strip_suffix(['+', '-']).unwrap_or(prefix).len())
 }
 
 fn parse_colon_value_source(
@@ -1080,7 +1068,7 @@ fn parse_x_axis_source(rest: &str, rest_start: usize) -> ParseResult<ParsedAxisS
         });
     }
 
-    let (title, tail) = parse_text_prefix_source(input.text, input.start)?;
+    let (title, tail) = parse_text_prefix_source(input.text, input.start, true)?;
     let tail = tail.trim();
     if tail.text.is_empty() {
         return Ok(ParsedAxisStatement {
@@ -1142,7 +1130,7 @@ fn parse_y_axis_source(rest: &str, rest_start: usize) -> ParseResult<ParsedAxisS
         });
     }
 
-    let (title, tail) = parse_text_prefix_source(input.text, input.start)?;
+    let (title, tail) = parse_text_prefix_source(input.text, input.start, true)?;
     let tail = tail.trim();
     if tail.text.is_empty() {
         return Ok(ParsedAxisStatement {
@@ -1185,7 +1173,7 @@ fn parse_plot_stmt_source(rest: &str, rest_start: usize) -> ParseResult<ParsedPl
     let (title, data_input) = if input.text.starts_with('[') {
         (None, input)
     } else {
-        let (title, tail) = parse_text_prefix_source(input.text, input.start)?;
+        let (title, tail) = parse_text_prefix_source(input.text, input.start, false)?;
         let tail = tail.trim();
         if tail.text.is_empty() {
             return Err(XyChartIssue::insertion_point(

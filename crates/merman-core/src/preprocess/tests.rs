@@ -12,6 +12,64 @@ use merman_core_preprocess::text::{
 use serde_json::{Map, Value, json};
 
 #[test]
+fn wrap_requires_an_assignable_single_init_argument() {
+    let control = OperationControl::new();
+    for directives in [
+        "%%{init: 5}%%\n%%{wrap}%%",
+        "%%{wrap}%%\n%%{initialize: 'theme'}%%",
+        "%%{init: false}%%\n%%{wrap}%%",
+        "%%{init: -2.5}%%\n%%{wrap}%%",
+        "%%{init: -1e400}%%\n%%{wrap}%%",
+        "%%{init: \"\\ud800\"}%%\n%%{wrap}%%",
+    ] {
+        let source = format!("{directives}\ngantt\nTask :a1, 2024-01-01, 3d\n");
+        assert!(matches!(
+            preprocess_builtin_semantic_controlled(&source, Some("gantt"), &control).unwrap(),
+            Err(Error::InvalidDirectiveJson { .. })
+        ));
+        #[cfg(feature = "editor-facts")]
+        {
+            let captured = capture_source_config(&source);
+            assert!(matches!(
+                captured.outcome,
+                PreprocessCaptureResult::Failed(Error::InvalidDirectiveJson { .. })
+            ));
+            assert_eq!(captured.source_config.directives().len(), 2);
+            assert!(!captured.source_config.rewrite_safe());
+        }
+    }
+    for (directives, expects_wrap) in [
+        ("%%{init: 5}%%", false),
+        ("%%{init: -0}%%\n%%{wrap}%%", true),
+        ("%%{init: -0.0e5}%%\n%%{wrap}%%", true),
+        ("%%{init: ''}%%\n%%{wrap}%%", true),
+        ("%%{init: {}}%%\n%%{wrap}%%", true),
+        ("%%{init: []}%%\n%%{wrap}%%", false),
+        ("%%{init: [{\"theme\":\"dark\"}]}%%\n%%{wrap}%%", false),
+        ("%%{init: 5}%%\n%%{initialize: {}}%%\n%%{wrap}%%", true),
+        ("%%{wrap}%%", true),
+    ] {
+        let source = format!("{directives}\ngantt\n");
+        let parsed = preprocess_builtin_semantic_controlled(&source, Some("gantt"), &control)
+            .unwrap()
+            .unwrap();
+        assert_eq!(parsed.code(), "gantt\n");
+        if expects_wrap {
+            assert_eq!(parsed.config.get_path(&["wrap"]), Some(&Value::Bool(true)));
+        } else {
+            assert_eq!(parsed.config.get_path(&["wrap"]), None);
+        }
+        if directives.contains("{\"theme\":\"dark\"}") {
+            assert_eq!(parsed.config.get_path(&["theme"]), None);
+            assert_eq!(
+                parsed.config.get_path(&["0", "theme"]),
+                Some(&Value::String("dark".to_owned()))
+            );
+        }
+    }
+}
+
+#[test]
 fn builtin_preprocess_borrows_source_through_frontmatter_removal() {
     let prefix = "\u{feff}---\ntitle: Démo\n---\n \n";
     let body = "flowchart TD\n甲-->乙\n";

@@ -2,6 +2,42 @@ use super::*;
 use merman_model::{CancelReason, OperationPhase};
 
 #[test]
+fn macro_arguments_must_immediately_follow_the_keyword() {
+    let prefix = "C4Context\n  Person(a, \"A\")\n  System(b, \"B\")\n";
+    for call in [
+        "Rel (a, b, \"Uses\")",
+        "Person\t(c, \"C\")",
+        "Container  (c, \"C\")",
+        "Component (c, \"C\")",
+        "Boundary (c, \"C\") {\nPerson(d, \"D\")\n}",
+        "UpdateLayoutConfig (2, 1)",
+    ] {
+        let (_, errors) = recovered_model_and_errors(&format!("{prefix}  {call}\n"));
+        assert!(!errors.is_empty(), "{call}");
+    }
+    let (_, errors) = recovered_model_and_errors(&format!("{prefix}  Rel(a, b, \"Uses\")\n"));
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
+fn title_and_legacy_description_stop_at_hash_or_semicolon() {
+    for directive in [
+        "title Context;",
+        "title Diagram #1",
+        "accDescription A;B",
+        "accDescription #1",
+    ] {
+        let (_, errors) =
+            recovered_model_and_errors(&format!("C4Context\n{directive}\nPerson(p, \"P\")\n"));
+        assert!(!errors.is_empty(), "{directive}");
+    }
+    let (_, errors) = recovered_model_and_errors(
+        "C4Context\ntitle Context\naccDescription Legacy\naccTitle: A; #1\naccDescr: B; #2\nPerson(p, \"P; #3\")\n",
+    );
+    assert!(errors.is_empty(), "{errors:?}");
+}
+
+#[test]
 fn replay_uses_first_matching_slot_after_key_rewrites() {
     let (model, errors) = recovered_model_and_errors(
         r#"C4Context

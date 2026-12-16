@@ -192,10 +192,15 @@ pub fn parse_timeline_semantic_source_controlled<'source>(
             continue;
         }
 
-        if starts_timeline_comment(significant.text) {
-            continue;
-        }
-        if significant.text.starts_with('#') {
+        if starts_timeline_comment(significant.text) || significant.text.starts_with('#') {
+            if !header_seen && line.end() < code.len() {
+                observe(TimelineObservation::Issue(
+                    TimelineSourceIssue::ExpectedHeader(SourceSpan::new(
+                        line.end(),
+                        line.end() + 1,
+                    )),
+                ));
+            }
             continue;
         }
 

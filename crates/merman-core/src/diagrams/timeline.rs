@@ -532,6 +532,24 @@ fn construct_timeline_semantic_source_controlled(
 mod tests {
     use super::*;
 
+    #[test]
+    fn timeline_header_precedes_any_newline_left_by_comment_cleanup() {
+        let parser = crate::SemanticParser::new();
+        for indent in ["", "\u{2002}"] {
+            for (prefix, valid) in [("%%\n", false), ("%% note\n", true), ("\n", true)] {
+                let source = format!("{prefix}{indent}timeline\n  title History\n  2020 : Start\n");
+                assert_eq!(
+                    parser.parse_diagram_sync(&source).is_ok(),
+                    valid,
+                    "{source:?}"
+                );
+            }
+        }
+        parser
+            .parse_diagram_sync("timeline\n%%\n2020 : Start\n")
+            .unwrap();
+    }
+
     #[cfg(all(feature = "compat-json", feature = "editor-facts"))]
     #[test]
     fn timeline_compat_resource_failure_keeps_partial_editor_facts() {

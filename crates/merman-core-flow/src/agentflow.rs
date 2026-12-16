@@ -1754,7 +1754,8 @@ fn parse_declaration(
         .unwrap_or("")
         .trim()
         .to_string();
-    if id.is_empty() || starts_reserved_identifier(&id) {
+    // Vertices and style targets share idString. LINK_ID and SHAPE_DATA are separate tokens.
+    if !is_style_identifier(&id) || starts_reserved_identifier(&id) {
         return Err(ParseFailure::Syntax {
             message: "expected agentflow node identifier".to_string(),
             span: span_of(line_start, line, head),
@@ -1811,11 +1812,79 @@ fn parse_label(remainder: &str) -> (Option<String>, Option<&'static str>, Option
             .strip_prefix(open)
             .and_then(|body| body.strip_suffix(close))
         {
-            let (text, kind) = parse_label_text(body);
+            // A later vertex's closing delimiter cannot complete this label. In the text
+            // lexer only a quoted token shields brackets, parentheses, braces and pipes.
+            let Some((text, kind)) = parse_vertex_text(body) else {
+                break;
+            };
             return (Some(text), Some(shape), Some(kind));
         }
     }
     (None, None, None)
+}
+
+fn scan_plain_vertex_text(rest: &str) -> Option<String> {
+    let mut out = String::with_capacity(rest.len());
+    let mut cursor = 0usize;
+    while cursor < rest.len() {
+        let tail = &rest[cursor..];
+        if tail.starts_with("%%") && !tail.starts_with("%%{") {
+            match tail.find('\n') {
+                Some(nl) => cursor += nl,
+                None => break,
+            }
+            continue;
+        }
+        let ch = tail.chars().next()?;
+        if matches!(ch, '[' | ']' | '(' | ')' | '{' | '}' | '|' | '"') {
+            return None;
+        }
+        out.push(ch);
+        cursor += ch.len_utf8();
+    }
+    Some(out)
+}
+
+fn parse_vertex_text(body: &str) -> Option<(String, &'static str)> {
+    let trimmed = body.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(after_md) = trimmed.strip_prefix("\"`") {
+        let close = after_md.find("`\"")?;
+        let inner = &after_md[..close];
+        if inner.is_empty() || inner.contains(['`', '"']) {
+            return None;
+        }
+        let tail = &after_md[close + 2..];
+        let tail_text = scan_plain_vertex_text(tail)?;
+        let text = if tail_text.is_empty() {
+            inner.trim().to_string()
+        } else {
+            format!("{inner}{tail_text}")
+        };
+        return Some((text, "markdown"));
+    }
+    if let Some(after_q) = trimmed.strip_prefix('"') {
+        let close = after_q.find('"')?;
+        let inner = &after_q[..close];
+        if inner.is_empty() {
+            return None;
+        }
+        let tail = &after_q[close + 1..];
+        let tail_text = scan_plain_vertex_text(tail)?;
+        let text = if tail_text.is_empty() {
+            inner.trim().to_string()
+        } else {
+            format!("{inner}{tail_text}")
+        };
+        return Some((text, "string"));
+    }
+    let text = scan_plain_vertex_text(trimmed)?;
+    if text.is_empty() {
+        return None;
+    }
+    Some((text, "text"))
 }
 
 fn parse_label_text(value: &str) -> (String, &'static str) {
@@ -2225,6 +2294,55 @@ mod tests {
     use super::*;
     use merman_core_preprocess::grid_coordinate::{GridCoordinateField, GridCoordinateValue};
     use serde_json::json;
+
+    #[test]
+    fn vertex_labels_require_complete_text_and_matching_delimiters() {
+        for statement in [
+            r#"a["A" --> b["B"]"#,
+            r#"a["open]"#,
+            "a[first --> b[second]",
+            "a((partial)",
+            "a[one][two]",
+        ] {
+            let source = format!("agentflow TB\n{statement}\n");
+            assert!(
+                parse_agentflow_source_controlled(
+                    &source,
+                    &MermaidConfig::empty_object(),
+                    None,
+                    &OperationControl::new()
+                )
+                .unwrap()
+                .is_err(),
+                "{statement}"
+            );
+        }
+        let parsed = parse_grid(
+            "agentflow TB\na[\"[A] --> (B)\"] --> b[[Task]]\n",
+            &OperationControl::new(),
+        );
+        assert_eq!(parsed.model.edges.len(), 1);
+    }
+
+    #[test]
+    fn vertex_ids_exclude_link_and_metadata_markers() {
+        let source = "agentflow TB\nflow worker[Agent]\n  a[Read]@{ shape: input }\n  a edge@--> b[Run]\nend\n";
+        let parsed = parse_grid(source, &OperationControl::new());
+        assert_eq!(parsed.model.edges[0].id.as_deref(), Some("edge"));
+        for invalid in ["@@@@", "bad@id", "a]", "a --> bad^"] {
+            assert!(
+                parse_agentflow_source_controlled(
+                    &format!("{source}{invalid}\n"),
+                    &MermaidConfig::empty_object(),
+                    None,
+                    &OperationControl::new()
+                )
+                .unwrap()
+                .is_err(),
+                "{invalid}"
+            );
+        }
+    }
 
     #[test]
     fn edge_marker_runs_preserve_spans_labels_length_and_precedence() {
@@ -2662,5 +2780,43 @@ mod tests {
                 assert_eq!(&source[issue.span.start..issue.span.end], "A & B --> C & D");
             }
         }
+    }
+
+    #[test]
+    fn vertex_text_accepts_mixed_quoted_prefix_and_rejects_pipes() {
+        let config = MermaidConfig::empty_object();
+        let control = OperationControl::new();
+        let mixed = "agentflow TB\na[\"Hello\" world]\n";
+        let Ok(parsed) = parse_agentflow_source_controlled(mixed, &config, None, &control).unwrap()
+        else {
+            panic!("STR followed by plain TEXT is valid in agentflow.jison");
+        };
+        assert_eq!(
+            parsed.model.vertices[0].label.as_deref(),
+            Some("Hello world")
+        );
+        assert_eq!(
+            parsed.model.authored.nodes["a"].label_type.as_deref(),
+            Some("string")
+        );
+
+        let piped = "agentflow TB\na[A|B]\n";
+        assert!(
+            parse_agentflow_source_controlled(piped, &config, None, &control)
+                .unwrap()
+                .is_err(),
+            "bare PIPE inside unquoted vertex text must be rejected"
+        );
+
+        let quoted_pipe = "agentflow TB\na[\"A|B\"]\n";
+        let Ok(parsed_quoted) =
+            parse_agentflow_source_controlled(quoted_pipe, &config, None, &control).unwrap()
+        else {
+            panic!("quoted PIPE inside vertex label stays valid");
+        };
+        assert_eq!(
+            parsed_quoted.model.vertices[0].label.as_deref(),
+            Some("A|B")
+        );
     }
 }

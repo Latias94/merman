@@ -316,22 +316,37 @@ fn is_quadrant_text_suffix(suffix: &str) -> bool {
     while let Some((index, ch)) = chars.next() {
         if ch.is_ascii_alphabetic() {
             let rest = &suffix[index..];
-            if [
-                "title",
-                "x-axis",
-                "y-axis",
-                "quadrant-1",
-                "quadrant-2",
-                "quadrant-3",
-                "quadrant-4",
-                "classDef",
-                "quadrantChart",
-            ]
-            .iter()
-            .any(|keyword| {
-                rest.get(..keyword.len())
-                    .is_some_and(|prefix| prefix.eq_ignore_ascii_case(keyword))
-            }) {
+            let matches_title = rest
+                .get(..5)
+                .is_some_and(|p| p.eq_ignore_ascii_case("title"))
+                && rest[5..]
+                    .chars()
+                    .next()
+                    .is_some_and(is_ecmascript_whitespace);
+            let matches_classdef = rest
+                .get(..8)
+                .is_some_and(|p| p.eq_ignore_ascii_case("classDef"))
+                && !rest
+                    .as_bytes()
+                    .get(8)
+                    .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_');
+            if matches_title
+                || matches_classdef
+                || [
+                    "x-axis",
+                    "y-axis",
+                    "quadrant-1",
+                    "quadrant-2",
+                    "quadrant-3",
+                    "quadrant-4",
+                    "quadrantChart",
+                ]
+                .iter()
+                .any(|keyword| {
+                    rest.get(..keyword.len())
+                        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(keyword))
+                })
+            {
                 return false;
             }
             while chars.peek().is_some_and(|(_, ch)| ch.is_ascii_alphabetic()) {
@@ -426,6 +441,17 @@ struct ParsedAxis<'source> {
     operator: Option<SourceSpan>,
 }
 
+fn parse_axis_label(input: SourceSlice<'_>) -> StatementResult<ParsedText<'_>> {
+    let text = input.text.trim();
+    if text.is_empty()
+        || text.starts_with('-')
+        || (!text.starts_with('"') && !is_quadrant_text_suffix(text))
+    {
+        return Err("invalid axis label".into());
+    }
+    parse_text_slice(input)
+}
+
 fn parse_axis_text(input: SourceSlice<'_>) -> StatementResult<ParsedAxis<'_>> {
     let mut in_quotes = false;
     let mut index = 0usize;
@@ -439,12 +465,12 @@ fn parse_axis_text(input: SourceSlice<'_>) -> StatementResult<ParsedAxis<'_>> {
             continue;
         }
         if !in_quotes && let Some((start, end)) = is_axis_delim_at(input.text, index) {
-            let left = parse_text_slice(input.subslice(0, start))?;
+            let left = parse_axis_label(input.subslice(0, start))?;
             let right = input.subslice(end, input.text.len()).trim();
             return Ok(ParsedAxis {
                 left,
                 right: (!right.text.is_empty())
-                    .then(|| parse_text_slice(right))
+                    .then(|| parse_axis_label(right))
                     .transpose()?,
                 operator: Some(SourceSpan::new(input.start + start, input.start + end)),
             });
@@ -452,7 +478,7 @@ fn parse_axis_text(input: SourceSlice<'_>) -> StatementResult<ParsedAxis<'_>> {
         index += ch.len_utf8();
     }
     Ok(ParsedAxis {
-        left: parse_text_slice(input)?,
+        left: parse_axis_label(input)?,
         right: None,
         operator: None,
     })
@@ -1197,6 +1223,13 @@ fn parse_quadrant_source(
             }
             let style_text = rest.subslice(name_end, rest.text.len()).trim_ascii();
             let styles = match split_style_slices(style_text) {
+                Ok(styles) if styles.items.is_empty() => {
+                    first_issue.get_or_insert(QuadrantSourceIssue::InsertionPoint {
+                        offset: semantic_end,
+                        message: "expected classDef styles",
+                    });
+                    continue;
+                }
                 Ok(styles) => styles,
                 Err(error) => {
                     first_issue.get_or_insert_with(|| {

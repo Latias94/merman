@@ -29,6 +29,25 @@ use std::cell::Cell;
 // infinite allocation.
 pub const MAX_BLOCK_SPACE_EXPANSION_ITEMS: usize = 200_000;
 
+/// Whether `candidate` can be written as a bare Block node identifier without colliding with
+/// reserved keywords (notably `end\b` in `block.jison`).
+pub fn is_valid_block_node_id(candidate: &str) -> bool {
+    if candidate.is_empty() {
+        return false;
+    }
+    if candidate.strip_prefix("end").is_some_and(|rest| {
+        rest.as_bytes()
+            .first()
+            .is_none_or(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_')
+    }) {
+        return false;
+    }
+    !matches!(
+        candidate,
+        "block" | "block-beta" | "space" | "columns" | "classDef" | "class" | "style"
+    )
+}
+
 #[cfg(any(test, feature = "test-support"))]
 thread_local! {
     static BLOCK_SYNTAX_CONSTRUCTION_COUNT: Cell<usize> = const { Cell::new(0) };
@@ -1144,6 +1163,12 @@ impl<'input, 'control> Parser<'input, 'control> {
             return true;
         }
         let after = &self.input[self.pos + kw.len()..];
+        if kw == "end" {
+            return after
+                .as_bytes()
+                .first()
+                .is_none_or(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_');
+        }
         after
             .chars()
             .next()
@@ -2014,7 +2039,12 @@ impl<'input, 'control> Parser<'input, 'control> {
     }
 
     fn parse_node_id(&mut self) -> ParseResult<BlockSpannedText> {
-        self.skip_ws_and_comments();
+        if self.peek_keyword("end") {
+            return Err(BlockSourceIssue::exact(
+                "unexpected end where a node id was expected",
+                SourceSpan::new(self.pos, self.pos + "end".len()),
+            ));
+        }
         let start = self.pos;
         while let Some(c) = self.peek_char() {
             if c.is_whitespace()
@@ -2191,6 +2221,32 @@ mod audit_regressions {
             .unwrap()
             .into_semantic_model(&control)
             .unwrap()
+    }
+
+    #[test]
+    fn block_end_only_closes_an_open_composite() {
+        let context = RuntimePolicy::deterministic().begin_operation().unwrap();
+        for body in [
+            "columns 2\na b\nend end",
+            "block A end end",
+            "A --> end",
+            "end[\"A\"]",
+        ] {
+            let source = format!("block-beta\n{body}\n");
+            assert!(
+                parse_block_source_controlled(
+                    &source,
+                    &MermaidConfig::default(),
+                    false,
+                    &context,
+                    &OperationControl::new(),
+                )
+                .unwrap()
+                .is_err(),
+                "{body}"
+            );
+        }
+        block_model("block-beta\nblock block end_id end end\nend2 END A[\"end\"]\n");
     }
 
     #[test]

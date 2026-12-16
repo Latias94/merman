@@ -1670,7 +1670,7 @@ fn wardley_lexical_name_len(input: &str) -> Option<usize> {
         }
         return Some(cursor);
     }
-    if first.is_ascii_digit() || first == '_' {
+    if first == '_' {
         let mut len = input
             .bytes()
             .take_while(|byte| is_id_continuation(*byte as char))
@@ -1764,7 +1764,7 @@ fn parse_wardley_quoted_text(
     Ok((text, consumed))
 }
 
-fn is_valid_wardley_bare_name(name: &str) -> bool {
+pub fn is_valid_wardley_bare_name(name: &str) -> bool {
     const RESERVED: &[&str] = &[
         "wardley-beta",
         "size",
@@ -1805,11 +1805,11 @@ fn is_valid_wardley_bare_name(name: &str) -> bool {
         let Some(first) = chars.next() else {
             return false;
         };
-        let id = (first.is_ascii_alphanumeric() || first == '_')
-            && chars.clone().all(is_id_continuation)
-            && !name.ends_with('-');
-        let spaced_name_atom = first.is_ascii_alphabetic() && chars.all(is_name_continuation);
-        return id || spaced_name_atom;
+        return match first {
+            '_' => chars.all(is_id_continuation) && !name.ends_with('-'),
+            'A'..='Z' | 'a'..='z' => chars.all(is_name_continuation),
+            _ => false,
+        };
     }
 
     let mut words = name.split([' ', '\t']).filter(|word| !word.is_empty());

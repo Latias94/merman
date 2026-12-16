@@ -229,7 +229,7 @@ impl<'input> Lexer<'input> {
         })
     }
 
-    fn read_to_newline(&mut self) -> String {
+    fn read_to_newline(&mut self) -> &'input str {
         let start = self.pos;
         while let Some(b) = self.peek() {
             if matches!(b, b'\r' | b'\n') {
@@ -237,7 +237,7 @@ impl<'input> Lexer<'input> {
             }
             self.pos += 1;
         }
-        self.input[start..self.pos].to_string()
+        &self.input[start..self.pos]
     }
 
     fn lex_newline(&mut self) -> Option<(usize, Tok, usize)> {
@@ -496,6 +496,9 @@ impl<'input> Lexer<'input> {
                 "Unterminated callback arguments; missing ')'",
                 SourceSpan::new(start, self.pos),
             );
+            // The unclosed argument list owns the rest of this line. Resume at the next
+            // statement without reporting each punctuation character as a bad name.
+            let _ = self.read_to_newline();
             #[cfg(feature = "editor-facts")]
             let error = error.expecting(ClassLexicalExpectation::CallbackArguments);
             return Some(Err(error));
@@ -681,24 +684,8 @@ impl<'input> Lexer<'input> {
                         continue;
                     }
                 }
-                if b.is_ascii_whitespace()
-                    || b == b'\n'
-                    || b == b'{'
-                    || b == b'}'
-                    || b == b'['
-                    || b == b']'
-                    || b == b'"'
-                    || b == b','
-                {
-                    break;
-                }
-                if b == b':' {
-                    break;
-                }
-                if b == b'<' || b == b'>' {
-                    break;
-                }
-                if b == b'*' || (b == b'(' && bytes.get(end + 1) == Some(&b')')) {
+                // Outside literals and generics, className admits only alphaNumToken and DOT.
+                if b.is_ascii() && !b.is_ascii_alphanumeric() && !matches!(b, b'_' | b'-' | b'.') {
                     break;
                 }
                 // Jison recognizes aggregation when `o` starts a new ALPHA token,

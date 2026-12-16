@@ -98,7 +98,7 @@ pub(super) fn parse_node_spec(
     if let Some(start) = node_opening_delimiter_at_start(input) {
         let (inner, tail, end) = extract_delimited(input, start)
             .map_err(|failure| node_spec_error(failure.message(), failure.continuation()))?;
-        let parsed_text = parse_node_text(inner, start.len());
+        let parsed_text = parse_node_text(inner, start.len())?;
         let selection = parsed_text.content;
         #[cfg(feature = "editor-facts")]
         let trace = capture_editor.then_some(NodeSpecTrace {
@@ -144,7 +144,7 @@ pub(super) fn parse_node_spec(
     let rest_start = input.len() - rest.len();
     let (inner, tail, end) = extract_delimited(rest, start)
         .map_err(|failure| node_spec_error(failure.message(), failure.continuation()))?;
-    let parsed_text = parse_node_text(inner, rest_start + start.len());
+    let parsed_text = parse_node_text(inner, rest_start + start.len())?;
     let selection = SourceSpan::new(0, input[..rest_start].trim_end().len());
     #[cfg(feature = "editor-facts")]
     let trace = capture_editor.then_some(NodeSpecTrace {
@@ -339,26 +339,24 @@ struct ParsedNodeText {
     is_markdown: bool,
 }
 
-fn parse_node_text(raw: &str, raw_start: usize) -> ParsedNodeText {
-    if let Some(inner) = raw.strip_prefix("\"`").and_then(|s| s.strip_suffix("`\"")) {
-        return ParsedNodeText {
-            value: inner.to_string(),
-            content: SourceSpan::new(raw_start + 2, raw_start + raw.len() - 2),
-            is_markdown: true,
+fn parse_node_text(raw: &str, raw_start: usize) -> Result<ParsedNodeText, Box<NodeSpecError>> {
+    let (text, padding) =
+        if let Some(inner) = raw.strip_prefix("\"`").and_then(|s| s.strip_suffix("`\"")) {
+            (inner, 2)
+        } else if let Some(inner) = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+            (inner, 1)
+        } else {
+            (raw, 0)
         };
+    // Both node productions require NODE_DESCR. Whitespace alone still emits that token.
+    if text.is_empty() {
+        return Err(node_spec_error("expected mindmap node description", None));
     }
-    if let Some(inner) = raw.strip_prefix('\"').and_then(|s| s.strip_suffix('\"')) {
-        return ParsedNodeText {
-            value: inner.to_string(),
-            content: SourceSpan::new(raw_start + 1, raw_start + raw.len() - 1),
-            is_markdown: false,
-        };
-    }
-    ParsedNodeText {
-        value: raw.to_string(),
-        content: SourceSpan::new(raw_start, raw_start + raw.len()),
-        is_markdown: false,
-    }
+    Ok(ParsedNodeText {
+        value: text.to_string(),
+        content: SourceSpan::new(raw_start + padding, raw_start + raw.len() - padding),
+        is_markdown: padding == 2,
+    })
 }
 
 fn node_type_for(start: &str, end: &str) -> i32 {

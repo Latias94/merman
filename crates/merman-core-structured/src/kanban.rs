@@ -791,7 +791,7 @@ fn split_node_id(input: &str) -> (&str, &str) {
     let bytes = input.as_bytes();
     for (idx, b) in bytes.iter().enumerate() {
         match b {
-            b'(' | b')' | b'[' | b'{' | b'}' => return (&input[..idx], &input[idx..]),
+            b'(' | b')' | b'[' | b'{' | b'}' | b'@' => return (&input[..idx], &input[idx..]),
             _ => {}
         }
     }
@@ -1663,6 +1663,28 @@ pub fn project_kanban_render_model(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kanban_at_signs_require_shape_data_outside_labels() {
+        let config = MermaidConfig::empty_object();
+        let control = OperationControl::new();
+        let parse = |source: &str| {
+            KanbanSourceOptions::new(&config)
+                .parse_controlled(source, &control)
+                .unwrap()
+        };
+        for source in [
+            "kanban;\n  Todo\n    id1[Task]\n  @@@@\n",
+            "kanban\n  Todo\n    id1[Task]\n  @@@@",
+            "kanban\n  Todo\n    user@example\n",
+        ] {
+            assert!(parse(source).is_err(), "{source:?}");
+        }
+        for header in ["kanban;", "kanban[x]", "kanban-X"] {
+            let source = format!("{header}\n  id1[Task @home]@{{ ticket: \"@1\" }}\n");
+            assert!(parse(&source).is_ok(), "{source:?}");
+        }
+    }
 
     #[test]
     fn duplicate_ids_and_sibling_sections_keep_declaration_order() {

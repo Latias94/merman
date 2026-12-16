@@ -684,6 +684,12 @@ identity ranges. Recovery retains independent later declarations and references.
 Default whitespace consumes its entire run across physical lines before the next token starts.
 Direction lookahead and source resumption reuse known line boundaries, so repeated same-line
 accessibility blocks do not repeatedly search the remaining line.
+Like Flowchart, Requirement `style` and `classDef` declarations retain richer CSS values than
+Mermaid 12.4's narrow `<style>` token set (including decimal lengths, `!important`, CSS escapes,
+and CSS functions such as `rgb(...)`, `calc(...)`, and `var(...)`), leaving downstream typography
+and CSS sanitization boundaries in charge of admission and filtering. Owners:
+[native typography](../../crates/merman/tests/native_requirement_typography.rs) and
+[Requirement SVG tests](../../crates/merman-render/tests/requirement_svg_test.rs).
 
 Block's spaced class list `class A, B hot` retains the selected upstream object behavior: A is
 classified, while an existing B already attached to the hierarchy remains unclassified. The raw

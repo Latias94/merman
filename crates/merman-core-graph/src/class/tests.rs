@@ -3,6 +3,19 @@ use merman_model::CancelReason;
 use std::fmt::Write as _;
 
 #[test]
+fn bare_class_names_require_class_name_tokens() {
+    let prefix = "classDiagram\nAnimal <|-- Duck\nclass Animal {\n  +String name\n}\n";
+    for statement in ["@@@@", "class Bad@Name", "Bad^Name", "Foo!Bar"] {
+        let source = format!("{prefix}{statement}\n");
+        assert!(parse_class_model(&source).is_err(), "{statement}");
+    }
+    let source = format!(
+        "{prefix}Animal\nclass `User@Host` {{\n  +String @name\n}}\nAnimal --> `User@Host` : @home\n"
+    );
+    assert!(parse_class_model(&source).is_ok());
+}
+
+#[test]
 fn ignored_statement_actions_are_collected_only_on_demand() {
     let source = "classDiagram\r\nFirst\r\nSecond\r\n";
     let control = OperationControl::new();

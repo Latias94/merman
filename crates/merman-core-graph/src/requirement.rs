@@ -587,13 +587,16 @@ fn requirement_statement_start(line: &str, line_start: usize) -> usize {
 }
 
 fn leading_whitespace_len(input: &str) -> usize {
-    input.len() - input.trim_start().len()
+    input.len() - input.trim_start_matches(is_ecmascript_whitespace).len()
 }
 
 fn trim_spanned_value(raw: &str, raw_start: usize) -> Option<SpannedValue<'_>> {
-    let leading = raw.len() - raw.trim_start().len();
+    let leading = raw.len() - raw.trim_start_matches(is_ecmascript_whitespace).len();
     let without_leading = &raw[leading..];
-    let trailing = without_leading.len() - without_leading.trim_end().len();
+    let trailing = without_leading.len()
+        - without_leading
+            .trim_end_matches(is_ecmascript_whitespace)
+            .len();
     let end = raw.len().saturating_sub(trailing);
     if leading >= end {
         return None;
@@ -1316,6 +1319,13 @@ fn requirement_quoted_end(input: &str) -> Option<usize> {
     input.strip_prefix('"')?.find('"').map(|end| end + 2)
 }
 
+fn requirement_unquoted_end(input: &str) -> usize {
+    // After the initial ASCII \w, unqString includes spaces, quotes, '#' and '%'.
+    input
+        .find([':', ',', '\r', '\n', '{', '<', '>', '-', '='])
+        .unwrap_or(input.len())
+}
+
 /// Searches default-state boundaries without interpreting the contents of string tokens.
 fn find_requirement_boundary(input: &str, mut accepts: impl FnMut(&str) -> bool) -> Option<usize> {
     // These ordered Jison literals precede unqString and require an ASCII word boundary.
@@ -1375,9 +1385,7 @@ fn find_requirement_boundary(input: &str, mut accepts: impl FnMut(&str) -> bool)
             }) {
                 keyword.len()
             } else {
-                // unqString may contain spaces, quotes, #, and % after its initial ASCII \w.
-                rest.find([':', ',', '\r', '\n', '{', '<', '>', '-', '='])
-                    .unwrap_or(rest.len())
+                requirement_unquoted_end(rest)
             }
         } else {
             ch.len_utf8()
@@ -1898,21 +1906,44 @@ fn split_key_value_spanned(input: &str) -> Option<SpannedKeyValue<'_>> {
     Some(SpannedKeyValue { key, value })
 }
 
+pub fn is_valid_requirement_unquoted_name(candidate: &str) -> bool {
+    !candidate.is_empty()
+        && candidate.starts_with(|ch: char| ch.is_ascii_alphanumeric() || ch == '_')
+        && requirement_unquoted_end(candidate) == candidate.len()
+}
+
+pub fn is_valid_requirement_style_id(candidate: &str) -> bool {
+    !candidate.is_empty()
+        && candidate
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
 fn parse_simple_value(input: &str) -> SyntaxResult<String> {
-    let input = input.trim();
+    let input = input
+        .trim_start_matches(is_ecmascript_whitespace)
+        .trim_end_matches(is_ecmascript_whitespace);
     if input.starts_with('"') {
         if let Some((val, rest)) = parse_quoted_prefix(input) {
-            if !rest.trim().is_empty() {
+            let trimmed_rest = rest
+                .trim_start_matches(is_ecmascript_whitespace)
+                .trim_end_matches(is_ecmascript_whitespace);
+            if !trimmed_rest.is_empty() {
                 return Err(format!(
-                    "unexpected trailing tokens after string: {}",
-                    rest.trim()
+                    "unexpected trailing tokens after string: {trimmed_rest}"
                 ));
             }
-            return Ok(val.trim().to_string());
+            return Ok(val
+                .trim_start_matches(is_ecmascript_whitespace)
+                .trim_end_matches(is_ecmascript_whitespace)
+                .to_string());
         }
         return Err("unterminated string".to_string());
     }
-    Ok(input.trim().to_string())
+    if !is_valid_requirement_unquoted_name(input) {
+        return Err("expected a single unquoted or quoted requirement value".into());
+    }
+    Ok(input.to_string())
 }
 
 fn normalize_risk(input: &str) -> SyntaxResult<String> {
@@ -1994,29 +2025,14 @@ impl<'a> ParsedRequirementStyles<'a> {
         control: &'control OperationControl,
     ) -> impl Iterator<Item = OperationControlResult<ParsedRequirementStyle<'a>>> + use<'a, 'control>
     {
-        #[cfg(feature = "editor-facts")]
-        let mut cursor = self.start;
-        self.source
-            .split_inclusive(',')
-            .enumerate()
-            .filter_map(move |(index, part)| {
-                if let Err(error) = list_checkpoint(control, index) {
-                    return Some(Err(error));
-                }
-                let raw = part.strip_suffix(',').unwrap_or(part);
-                let value = raw.trim();
-                #[cfg(feature = "editor-facts")]
-                let start = {
-                    let start = cursor + leading_whitespace_len(raw);
-                    cursor += part.len();
-                    start
-                };
-                (!value.is_empty()).then_some(Ok(ParsedRequirementStyle {
-                    value,
-                    #[cfg(feature = "editor-facts")]
-                    span: SourceSpan::new(start, start + value.len()),
-                }))
-            })
+        RequirementStyleSegments {
+            source: self.source,
+            #[cfg(feature = "editor-facts")]
+            base_start: self.start,
+            cursor: 0,
+            index: 0,
+            control,
+        }
     }
 
     fn values<'control>(
@@ -2025,6 +2041,85 @@ impl<'a> ParsedRequirementStyles<'a> {
     ) -> impl Iterator<Item = OperationControlResult<&'a str>> + use<'a, 'control> {
         self.iter(control)
             .map(|style| style.map(|style| style.value))
+    }
+}
+
+struct RequirementStyleSegments<'a, 'control> {
+    source: &'a str,
+    #[cfg(feature = "editor-facts")]
+    base_start: usize,
+    cursor: usize,
+    index: usize,
+    control: &'control OperationControl,
+}
+
+impl<'a> Iterator for RequirementStyleSegments<'a, '_> {
+    type Item = OperationControlResult<ParsedRequirementStyle<'a>>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.cursor < self.source.len() {
+            let index = self.index;
+            self.index += 1;
+            if let Err(error) = list_checkpoint(self.control, index) {
+                self.cursor = self.source.len();
+                return Some(Err(error));
+            }
+            let seg_start = self.cursor;
+            let bytes = self.source.as_bytes();
+            let mut paren_depth = 0usize;
+            let mut quote: Option<u8> = None;
+            let mut escaped = false;
+            let mut seg_end = self.source.len();
+            let mut next_cursor = self.source.len();
+            let mut pos = seg_start;
+            while pos < bytes.len() {
+                let b = bytes[pos];
+                if escaped {
+                    escaped = false;
+                    pos += 1;
+                    continue;
+                }
+                if b == b'\\' {
+                    escaped = true;
+                    pos += 1;
+                    continue;
+                }
+                if let Some(q) = quote {
+                    if b == q {
+                        quote = None;
+                    }
+                    pos += 1;
+                    continue;
+                }
+                match b {
+                    b'"' | b'\'' => quote = Some(b),
+                    b'(' => paren_depth += 1,
+                    b')' => paren_depth = paren_depth.saturating_sub(1),
+                    b',' if paren_depth == 0 => {
+                        seg_end = pos;
+                        next_cursor = pos + 1;
+                        break;
+                    }
+                    _ => {}
+                }
+                pos += 1;
+            }
+            self.cursor = next_cursor;
+            let raw = &self.source[seg_start..seg_end];
+            let leading = leading_whitespace_len(raw);
+            let value = raw[leading..].trim_end_matches(is_ecmascript_whitespace);
+            if !value.is_empty() {
+                return Some(Ok(ParsedRequirementStyle {
+                    value,
+                    #[cfg(feature = "editor-facts")]
+                    span: SourceSpan::new(
+                        self.base_start + seg_start + leading,
+                        self.base_start + seg_start + leading + value.len(),
+                    ),
+                }));
+            }
+        }
+        None
     }
 }
 
@@ -2153,8 +2248,9 @@ fn parse_class_stmt(
     let rest = rest.trim_start();
     let (id_tokens, classes_str, classes_start) =
         split_list_and_rest_spanned(rest, statement_start + rest_start, control)?;
-    let class_tokens = parse_id_list_all_spanned(classes_str, classes_start, control)?;
-    if id_tokens.items.is_empty() || class_tokens.items.is_empty() {
+    // CLASS enters the same style state for both idLists, unlike the ::: shorthand.
+    let (class_tokens, tail, _) = split_list_and_rest_spanned(classes_str, classes_start, control)?;
+    if id_tokens.items.is_empty() || class_tokens.items.is_empty() || !tail.is_empty() {
         return Err(StatementError::Syntax(format!(
             "invalid class statement: {t}"
         )));
@@ -2296,13 +2392,10 @@ fn split_list_and_rest_spanned<'a>(
                 rest,
             )
         } else {
-            let mut end = 0usize;
-            for (i, c) in cur.char_indices() {
-                if c == ',' || c.is_whitespace() {
-                    break;
-                }
-                end = i + c.len_utf8();
-            }
+            let end = cur
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || *b == b'_')
+                .count();
             if end == 0 {
                 return Err(StatementError::Syntax("expected identifier".into()));
             }
@@ -2325,6 +2418,11 @@ fn split_list_and_rest_spanned<'a>(
         if cur.starts_with(',') {
             cursor += 1;
             cur = &cur[1..];
+            if cur.trim_start().is_empty() {
+                return Err(StatementError::Syntax(
+                    "expected identifier after comma".into(),
+                ));
+            }
             continue;
         }
         break;

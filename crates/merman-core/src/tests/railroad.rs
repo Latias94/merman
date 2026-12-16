@@ -251,6 +251,41 @@ rule = 1*2"hello" / [ other-rule ] / %x41 ;
 }
 
 #[test]
+fn parse_railroad_abnf_semicolon_competes_with_line_comment() {
+    let engine = MermaidEngine::new();
+    for body in [
+        "r = \"a\"; s = \"b\";",
+        "r = \"a\"; ; comment",
+        ";",
+        "r = \"a\"; note\n\u{00a0};",
+    ] {
+        let source = format!("railroad-abnf-beta\n{body}\n");
+        assert!(
+            engine
+                .parse_diagram_sync(&source, ParseOptions::strict())
+                .is_err(),
+            "{body}"
+        );
+    }
+
+    let source = concat!(
+        "railroad-abnf-beta\r\n",
+        "r = \"a; b\";\r\n",
+        "; comment\r\n",
+        "s = r ; inline comment\r\n",
+        "  / \"b\"\r\n",
+        ";",
+    );
+    let parsed = engine
+        .parse_diagram_sync(source, ParseOptions::strict())
+        .unwrap()
+        .unwrap();
+    assert_eq!(parsed.model["rules"].as_array().unwrap().len(), 2);
+    assert_eq!(parsed.model["rules"][0]["definition"]["value"], "a; b");
+    assert_eq!(parsed.model["rules"][1]["definition"]["type"], "choice");
+}
+
+#[test]
 fn parse_railroad_abnf_matches_javascript_repeat_number_semantics() {
     let huge = "9".repeat(400);
     let source = format!(

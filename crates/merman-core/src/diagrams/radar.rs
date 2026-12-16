@@ -668,15 +668,65 @@ curve
 
     #[test]
     fn radar_number_and_id_terminals_match_common_langium() {
-        for body in ["ticks .5", "curve C{.5}"] {
+        for body in [
+            "ticks .5",
+            "curve C{.5}",
+            "axis 1A, 2B",
+            "curve 3C{1}",
+            "curve C{12: 1}",
+        ] {
             let _ = parse_err(&format!("radar-beta\n{body}\n"));
         }
 
-        let model = parse("radar-beta\naxis 1A, 2B\ncurve 3C{1A: 1, 2B: 2}\n");
-        assert_eq!(model["axes"][0]["name"], "1A");
-        assert_eq!(model["axes"][1]["name"], "2B");
-        assert_eq!(model["curves"][0]["name"], "3C");
+        let model = parse("radar-beta\naxis _1A, B2\ncurve C3{_1A: 1, B2: 2}\n");
+        assert_eq!(model["axes"][0]["name"], "_1A");
+        assert_eq!(model["axes"][1]["name"], "B2");
+        assert_eq!(model["curves"][0]["name"], "C3");
         assert_eq!(model["curves"][0]["entries"], json!([1, 2]));
+    }
+
+    #[test]
+    fn radar_identifiers_respect_terminal_order_and_longer_keyword_alternatives() {
+        for name in [
+            "titleX",
+            "trueValue",
+            "false",
+            "circleX",
+            "polygon",
+            "axis",
+            "curve",
+            "showLegend",
+            "ticks",
+            "max",
+            "min",
+            "graticule",
+        ] {
+            let _ = parse_err(&format!(
+                "radar-beta\n  axis {name}, B\n  curve c{{1, 2}}\n"
+            ));
+            let _ = parse_err(&format!("radar-beta\ncurve {name}{{1}}\n"));
+        }
+        for body in [
+            "axis radar-beta",
+            "curve accDescr{1}, other{2}",
+            "axis accTitle\ncurve c{accTitle: 1}",
+            "axis accDescr\ncurve c{accDescr : 1}",
+            "curve c{ticks: 1}",
+        ] {
+            let _ = parse_err(&format!("radar-beta\n{body}\n"));
+        }
+
+        let _ = parse(concat!(
+            "radar-beta\n",
+            "axis axisX, curve1, showLegendary, ticks-x, maximum, minimum, graticules\n",
+            "axis TitleX, accTitleX, accDescrX, radar-beta, B\n",
+            "graticule circle, showLegend true\n",
+        ));
+        let _ =
+            parse("radar-beta\naxis accTitle, accDescr\ncurve accTitle{accTitle 1, accDescr 2}\n");
+        let glued = parse("radar-beta\ngraticule circlemax 5\naxis A\ncurve c{1}\n");
+        assert_eq!(glued["options"]["graticule"], json!("circle"));
+        assert_eq!(glued["options"]["max"], json!(5));
     }
 
     #[test]

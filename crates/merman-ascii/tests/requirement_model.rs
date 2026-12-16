@@ -13,11 +13,11 @@ use merman_model::{
     runtime::RuntimePolicy,
 };
 
-const SMALL: &str = "requirementDiagram\nrequirement reliable {\nid: R-1\ntext: Handle requests\nrisk: high\nverifymethod: test\n}\nelement suite {\ntype: test suite\ndocRef: tests/api\n}\nsuite - verifies -> reliable\n";
+const SMALL: &str = "requirementDiagram\nrequirement reliable {\nid: \"R-1\"\ntext: Handle requests\nrisk: high\nverifymethod: test\n}\nelement suite {\ntype: test suite\ndocRef: tests/api\n}\nsuite - verifies -> reliable\n";
 const DENSE: &str = include_str!(
     "../../../fixtures/requirement/upstream_docs_requirementdiagram_larger_example_010.mmd"
 );
-const TYPICAL: &str = "requirementDiagram\nrequirement service {\nid: R-1\ntext: Serve requests\n}\nfunctionalRequirement audit {\nid: R-2\ntext: Record results\n}\nelement suite {\ntype: test suite\n}\nservice - contains -> audit\nsuite - verifies -> audit\n";
+const TYPICAL: &str = "requirementDiagram\nrequirement service {\nid: \"R-1\"\ntext: Serve requests\n}\nfunctionalRequirement audit {\nid: \"R-2\"\ntext: Record results\n}\nelement suite {\ntype: test suite\n}\nservice - contains -> audit\nsuite - verifies -> audit\n";
 
 fn parse(source: &str) -> ParsedSemanticDiagram {
     SemanticParser::new()

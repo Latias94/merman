@@ -11,15 +11,15 @@ use roxmltree::{Document, Node};
 use serde_json::json;
 use std::collections::HashSet;
 
-const SOURCE: &str = "---
+const SOURCE: &str = r#"---
 config:
   layout: shoal
 ---
 requirementDiagram
   direction RL
   requirement Auth {
-    id: REQ-001
-    text: Must enforce hardware-backed WebAuthn MFA for all privileged administrative sessions across every production region
+    id: "REQ-001"
+    text: "Must enforce hardware-backed WebAuthn MFA for all privileged administrative sessions across every production region"
     risk: high
     verifymethod: test
   }
@@ -28,13 +28,13 @@ requirementDiagram
     docref: auth/webauthn.rs
   }
   functionalRequirement AuditTrail {
-    id: REQ-002
-    text: Every state transition must emit a tamper-evident signed audit record within 50 milliseconds
+    id: "REQ-002"
+    text: "Every state transition must emit a tamper-evident signed audit record within 50 milliseconds"
     risk: medium
     verifymethod: demonstration
   }
   designConstraint ZeroUnsafe {
-    id: REQ-003
+    id: "REQ-003"
     text: Kernel layout crate must forbid unsafe code and maintain deterministic bounded work
     risk: low
     verifymethod: analysis
@@ -42,7 +42,7 @@ requirementDiagram
   Auth - contains -> AuditTrail
   AuditTrail - derives -> ZeroUnsafe
   Auth - satisfies -> AuditTrail
-";
+"#;
 
 fn render(
     source: &str,
@@ -249,7 +249,8 @@ fn requirement_shoal_fit_width_wraps_text_and_preserves_same_named_cards() {
 
         let bodies = SOURCE
             .lines()
-            .filter_map(|line| line.trim().strip_prefix("text: "));
+            .filter_map(|line| line.trim().strip_prefix("text: "))
+            .map(|value| value.trim_matches('"'));
         for (id, expected) in ["Auth", "AuditTrail", "ZeroUnsafe"].into_iter().zip(bodies) {
             let natural_box = natural.nodes.iter().find(|node| node.id == id).unwrap();
             let fitted_box = fitted.nodes.iter().find(|node| node.id == id).unwrap();
@@ -316,16 +317,16 @@ config:
 ---
 requirementDiagram
   requirement R1 {
-    id: REQ-1
-    text: A top-level requirement with a long description that should wrap when its sibling shares the rank
+    id: "REQ-1"
+    text: "A top-level requirement with a long description that should wrap when its sibling shares the rank"
   }
   functionalRequirement R2 {
-    id: REQ-2
+    id: "REQ-2"
     text: Preserve the document reference
   }
   element E1 {
-    type: rust-crate
-    docref: crates/merman-layout-shoal/src/compound/solve/routes.rs
+    type: "rust-crate"
+    docref: "crates/merman-layout-shoal/src/compound/solve/routes.rs"
   }
   R1 - contains -> R2
   E1 - satisfies -> R2
@@ -365,7 +366,7 @@ config:
 ---
 requirementDiagram
   requirement Short {
-    id: ID-01
+    id: "ID-01"
     text: "Line 1<br/>Line 2"
     risk: low
   }

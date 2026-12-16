@@ -501,6 +501,27 @@ pub fn rename(
     {
         return Err(RenameError::InvalidName);
     }
+    if family == Some(DiagramFamilyId::RADAR)
+        && !merman_core::editor::is_valid_radar_identifier(new_name)
+    {
+        return Err(RenameError::InvalidName);
+    }
+    if family == Some(DiagramFamilyId::WARDLEY)
+        && rename_has_unquoted_occurrence(fence, item)
+        && !merman_core::editor::is_valid_wardley_bare_name(new_name)
+    {
+        return Err(RenameError::InvalidName);
+    }
+    if family == Some(DiagramFamilyId::BLOCK)
+        && !merman_core::editor::is_valid_block_node_id(new_name)
+    {
+        return Err(RenameError::InvalidName);
+    }
+    if family == Some(DiagramFamilyId::REQUIREMENT)
+        && !requirement_rename_accepts(fence, item, new_name)
+    {
+        return Err(RenameError::InvalidName);
+    }
     let edit = rename_edits(snapshot, fence, item, new_name);
     if item.rename_policy == EditorRenamePolicy::FlowchartNodeId
         && item.name != new_name
@@ -517,6 +538,60 @@ pub fn rename(
         }
     }
     Ok(edit)
+}
+
+fn rename_span_is_quoted(text: &str, start: usize, end: usize) -> bool {
+    let before = start
+        .checked_sub(1)
+        .and_then(|idx| text.as_bytes().get(idx))
+        .copied();
+    let after = text.as_bytes().get(end).copied();
+    matches!(
+        (before, after),
+        (Some(b'"'), Some(b'"')) | (Some(b'\''), Some(b'\''))
+    )
+}
+
+fn rename_has_unquoted_occurrence(fence: &FenceSnapshot, item: &EditorSemanticSymbol) -> bool {
+    let text = fence.text();
+    fence
+        .text_index()
+        .reference_spans_for_item(item)
+        .into_iter()
+        .any(|span| !rename_span_is_quoted(text, span.start, span.end))
+}
+
+fn requirement_rename_accepts(
+    fence: &FenceSnapshot,
+    item: &EditorSemanticSymbol,
+    new_name: &str,
+) -> bool {
+    let text = fence.text();
+    let mut id_lists = fence
+        .text_index()
+        .expected_syntax()
+        .iter()
+        .filter(|expected| expected.kind == EditorExpectedSyntaxKind::IdList)
+        .map(|expected| expected.span)
+        .collect::<Vec<_>>();
+    id_lists.sort_unstable_by_key(|span| span.end);
+
+    for span in fence.text_index().reference_spans_for_item(item) {
+        if rename_span_is_quoted(text, span.start, span.end) {
+            continue;
+        }
+        if !merman_core::editor::is_valid_requirement_unquoted_name(new_name) {
+            return false;
+        }
+        let in_id_list = id_lists
+            .get(id_lists.partition_point(|list| list.end < span.end))
+            .copied()
+            .is_some_and(|list| list.start <= span.start && span.end <= list.end);
+        if in_id_list && !merman_core::editor::is_valid_requirement_style_id(new_name) {
+            return false;
+        }
+    }
+    true
 }
 
 fn er_rename_targets_initial_id_list(fence: &FenceSnapshot, item: &EditorSemanticSymbol) -> bool {

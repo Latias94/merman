@@ -1257,6 +1257,31 @@ mod semantic_tests {
     use super::*;
 
     #[test]
+    fn xychart_axis_numbers_start_ranges_outside_quotes_and_bands() {
+        let parser = crate::SemanticParser::new();
+        for (statement, valid) in [
+            ("x-axis Year 2024", false),
+            ("y-axis Revenue2", false),
+            ("x-axis Year 2024 [Jan, Feb]", false),
+            ("x-axis Year 1 2020 --> 2024", false),
+            ("x-axis \"Year 2024\"", true),
+            ("x-axis Year 2020 --> 2024", true),
+            ("x-axis Line1 --> 5", true),
+            ("x-axis Bar0 --> 5", true),
+            ("y-axis Value-.5 --> +2", true),
+            ("x-axis Year [Q1, Q2, 2024]", true),
+            ("title Year 2024", true),
+        ] {
+            let source = format!("xychart-beta\n{statement}\nbar [1, 2, 3]\n");
+            assert_eq!(
+                parser.parse_diagram_sync(&source).is_ok(),
+                valid,
+                "{source:?}"
+            );
+        }
+    }
+
+    #[test]
     fn canonical_empty_capture_keeps_an_available_empty_journal() {
         reset_xychart_syntax_construction_count();
         let parsed = parse_xychart_semantic_model_controlled(

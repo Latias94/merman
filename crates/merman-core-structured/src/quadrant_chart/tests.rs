@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn quadrant_axis_delimiters_and_class_styles_follow_the_grammar() {
+    let config = MermaidConfig::empty_object();
+    let control = OperationControl::new();
+    for (statement, valid) in [
+        ("y-axis Bad -> Good", false),
+        ("x-axis Low --> High > Peak", false),
+        ("classDef class1", false),
+        ("y-axis Bad ---> Good", true),
+        ("x-axis ClassDefinition --> High", true),
+        ("x-axis \"Bad -> Good\" -->", true),
+        ("classDef class1 color:#ff0000", true),
+    ] {
+        let source = format!("quadrantChart\nA: [0.3, 0.6]\n{statement}\n");
+        let parsed = parse_quadrant_source_controlled(&source, &config, &control).unwrap();
+        assert_eq!(parsed.is_ok(), valid, "{statement}");
+    }
+}
+
+#[test]
 fn quadrant_points_keep_reverse_source_paint_order_for_large_overlapping_series() {
     use std::fmt::Write as _;
 

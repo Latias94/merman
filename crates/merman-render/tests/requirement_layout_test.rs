@@ -86,7 +86,7 @@ element "requirementElement0-sink-0" {
     type: software
 }
 requirement "requirementElement0-sink-0" {
-    id: REQ-42
+    id: "REQ-42"
     text: Must preserve every word of the full requirements card and keep its own geometry
     risk: high
     verifymethod: test

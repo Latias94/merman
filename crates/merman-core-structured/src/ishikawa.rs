@@ -1,6 +1,7 @@
 //! Ishikawa physical-line syntax and flat cause-tree construction.
 
 use merman_model::families::ishikawa::{IshikawaDiagramModel, IshikawaNode};
+use merman_model::text::is_ecmascript_whitespace;
 use merman_model::{OperationControl, OperationControlResult, SourceSpan};
 
 #[derive(Debug)]
@@ -38,6 +39,7 @@ pub fn scan_ishikawa_lines_controlled(
     let mut nodes = Vec::new();
     let mut offset = 0usize;
     let mut header_seen = false;
+    let mut header_end = None;
     let mut first_error = None;
 
     for segment in code.split_inclusive('\n') {
@@ -46,32 +48,61 @@ pub fn scan_ishikawa_lines_controlled(
         offset += segment.len();
         let line = segment.strip_suffix('\n').unwrap_or(segment);
         let line = line.strip_suffix('\r').unwrap_or(line);
-        let trimmed = line.trim();
-        if trimmed.is_empty() || trimmed.starts_with("%%") {
+        let trimmed = line.trim_start_matches(is_ecmascript_whitespace);
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.starts_with("%%") {
+            header_end = None;
             continue;
         }
 
-        if !header_seen {
-            match parse_header_line(line, line_start) {
-                Ok(root) => {
-                    header_seen = true;
-                    if let Some(root) = root {
-                        nodes.push(root);
-                    }
-                }
-                Err(error) => {
-                    first_error.get_or_insert(error);
-                }
+        let text = if !header_seen {
+            let Some(rest) = strip_ishikawa_keyword(trimmed) else {
+                first_error.get_or_insert(IshikawaSyntaxError::InvalidHeader(SourceSpan::new(
+                    line_start,
+                    line_start + line.len(),
+                )));
+                continue;
+            };
+            header_seen = true;
+            let body = rest.trim_start_matches(is_ecmascript_whitespace);
+            if body.is_empty() {
+                header_end = Some(line_start + line.len() - rest.len());
+                continue;
             }
+            if body.starts_with("%%") {
+                continue;
+            }
+            body
+        } else {
+            if let Some(end) = header_end.take()
+                && !matches!(&code[end..line_start], "\n" | "\r\n")
+            {
+                first_error.get_or_insert(IshikawaSyntaxError::InvalidNode(SourceSpan::new(
+                    end, line_start,
+                )));
+            }
+            trimmed
+        };
+
+        let span = SourceSpan::new(line_start, line_start + line.len());
+        if strip_ishikawa_keyword(text).is_some() {
+            first_error.get_or_insert(IshikawaSyntaxError::InvalidNode(span));
             continue;
         }
-
-        match parse_node_line(line, line_start) {
-            Ok(node) => nodes.push(node),
-            Err(error) => {
-                first_error.get_or_insert(error);
-            }
-        }
+        let indent = line.len() - trimmed.len();
+        #[cfg(feature = "editor-facts")]
+        let start = line_start + line.len() - text.len();
+        let text = text.trim_end_matches(is_ecmascript_whitespace);
+        nodes.push(IshikawaSyntaxNode {
+            raw_level: line[..indent].encode_utf16().count(),
+            text: text.to_string(),
+            #[cfg(feature = "editor-facts")]
+            span,
+            #[cfg(feature = "editor-facts")]
+            selection: SourceSpan::new(start, start + text.len()),
+        });
     }
 
     if !header_seen {
@@ -81,84 +112,18 @@ pub fn scan_ishikawa_lines_controlled(
     Ok(IshikawaSyntax { nodes, first_error })
 }
 
-fn parse_header_line(
-    line: &str,
-    line_start: usize,
-) -> Result<Option<IshikawaSyntaxNode>, IshikawaSyntaxError> {
-    let trimmed_start = line.len().saturating_sub(line.trim_start().len());
-    let trimmed = &line[trimmed_start..];
-    for header in ["ishikawa-beta", "ishikawa"] {
-        if !trimmed
-            .get(..header.len())
-            .is_some_and(|actual| actual.eq_ignore_ascii_case(header))
-        {
-            continue;
-        }
-        let rest = &trimmed[header.len()..];
-        if rest
-            .chars()
-            .next()
-            .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
-        {
-            continue;
-        }
-        let text = rest.trim();
-        if text.is_empty() {
-            return Ok(None);
-        }
-        #[cfg(feature = "editor-facts")]
-        let rel = rest.len().saturating_sub(rest.trim_start().len());
-        #[cfg(feature = "editor-facts")]
-        let start = line_start + trimmed_start + header.len() + rel;
-        #[cfg(feature = "editor-facts")]
-        let end = start + text.len();
-        return Ok(Some(IshikawaSyntaxNode {
-            raw_level: 0,
-            text: text.to_string(),
-            #[cfg(feature = "editor-facts")]
-            span: SourceSpan::new(line_start, line_start + line.len()),
-            #[cfg(feature = "editor-facts")]
-            selection: SourceSpan::new(start, end),
-        }));
-    }
-
-    Err(IshikawaSyntaxError::InvalidHeader(SourceSpan::new(
-        line_start,
-        line_start + line.len(),
-    )))
-}
-
-fn parse_node_line(
-    line: &str,
-    line_start: usize,
-) -> Result<IshikawaSyntaxNode, IshikawaSyntaxError> {
-    let indent = line
-        .chars()
-        .take_while(|ch| matches!(ch, ' ' | '\t'))
-        .count();
-    let body = &line[indent..];
-    let text = body.trim();
-    if text.is_empty() {
-        return Err(IshikawaSyntaxError::InvalidNode(SourceSpan::new(
-            line_start,
-            line_start + line.len(),
-        )));
-    }
-
-    #[cfg(feature = "editor-facts")]
-    let rel = body.len().saturating_sub(body.trim_start().len());
-    #[cfg(feature = "editor-facts")]
-    let start = line_start + indent + rel;
-    #[cfg(feature = "editor-facts")]
-    let end = start + text.len();
-    Ok(IshikawaSyntaxNode {
-        raw_level: indent,
-        text: text.to_string(),
-        #[cfg(feature = "editor-facts")]
-        span: SourceSpan::new(line_start, line_start + line.len()),
-        #[cfg(feature = "editor-facts")]
-        selection: SourceSpan::new(start, end),
-    })
+fn strip_ishikawa_keyword(input: &str) -> Option<&str> {
+    ["ishikawa-beta", "ishikawa"]
+        .into_iter()
+        .find_map(|keyword| {
+            let (prefix, rest) = input.split_at_checked(keyword.len())?;
+            (prefix.eq_ignore_ascii_case(keyword)
+                && rest
+                    .as_bytes()
+                    .first()
+                    .is_none_or(|byte| !byte.is_ascii_alphanumeric() && *byte != b'_'))
+            .then_some(rest)
+        })
 }
 
 /// Builds the flat cause tree from accepted nodes in source order.
@@ -212,6 +177,28 @@ pub fn build_ishikawa_model_controlled(
 mod tests {
     use super::*;
     use merman_model::OperationPhase;
+
+    #[test]
+    fn ishikawa_header_and_space_line_tokens_have_priority_over_text() {
+        for source in [
+            "Ishikawa-Beta\n\n\nR\n",
+            "ishikawa \nR\n",
+            "ishikawa\nProblem\n ISHIKAWA\n Cause\n",
+            "ishikawa\nProblem\n ishikawa-beta extra\n",
+            "ishikawa ISHIKAWA\n",
+        ] {
+            let parsed = scan_ishikawa_lines_controlled(source, &OperationControl::new()).unwrap();
+            assert!(parsed.first_error.is_some(), "{source:?}");
+        }
+        for source in [
+            "ishikawa\nR\n",
+            "Ishikawa-Beta\nR\n\n Cause\n",
+            "ishikawa R\n ishikawaX\n ishikawa_id\n",
+        ] {
+            let parsed = scan_ishikawa_lines_controlled(source, &OperationControl::new()).unwrap();
+            assert!(parsed.first_error.is_none(), "{source:?}");
+        }
+    }
 
     #[test]
     fn ishikawa_builder_preserves_dedent_checkpoints_and_child_order() {

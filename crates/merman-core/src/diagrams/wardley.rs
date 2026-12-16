@@ -685,6 +685,41 @@ pipeline Platform {
     }
 
     #[test]
+    fn wardley_names_cannot_start_with_a_number_token() {
+        for body in [
+            "component 12 [0.1,0.2]",
+            "component 12abc [0.1,0.2]",
+            "anchor 0 [0.1,0.2]",
+            "evolve 12 0.5",
+            "component \"12\" [0.1,0.2]\npipeline 12 {\ncomponent Child [0.3]\n}",
+            "component Parent [0.1,0.2]\npipeline Parent {\ncomponent 12 [0.3]\n}",
+            "accelerator 12 [0.1,0.2]",
+            "deaccelerator 1.5 [0.1,0.2]",
+            "evolution 12 -> Product",
+            "evolution Genesis / 12 -> Product",
+            "12 -> Service",
+            "Service -> 12",
+            "12 \"Service\"",
+        ] {
+            let source = format!("wardley-beta\n{body}\n");
+            assert!(
+                parse_wardley_model_for_render(&source, &meta()).is_err(),
+                "{body}"
+            );
+        }
+        let model = parse(concat!(
+            "wardley-beta\n",
+            "component \"12\" [0.1,0.2]\n",
+            "component _12 [0.2,0.3]\n",
+            "pipeline \"12\" {\ncomponent '1.5' [0.3]\n}\n",
+            "\"12\" -> _12\n",
+        ));
+        assert_eq!(model.nodes[0].id, "12");
+        assert_eq!(model.nodes[1].id, "_12");
+        assert_eq!(model.nodes[2].id, "12_1.5");
+    }
+
+    #[test]
     fn allows_hidden_whitespace_inside_parenthesized_inertia() {
         let model = parse("wardley-beta\ncomponent API [0.5, 0.5] ( \t inertia \t )\n");
 

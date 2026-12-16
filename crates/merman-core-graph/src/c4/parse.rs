@@ -301,17 +301,18 @@ fn observe_c4_entity_arg(
     }
 }
 
-fn parse_title_spanned_c4(line: &str, line_start: usize) -> Option<SpannedText> {
+fn parse_c4_line_directive(line: &str, line_start: usize, keyword: &str) -> Option<SpannedText> {
     let trimmed = line.trim_start();
-    let rest = trimmed.strip_prefix("title")?;
+    let rest = trimmed.strip_prefix(keyword)?;
     let ws = rest.chars().next()?;
-    if !ws.is_whitespace() {
+    // The title and accDescription tokens leave '#' and ';' unconsumed in INITIAL.
+    if !is_ecmascript_whitespace(ws) || rest.len() == ws.len_utf8() || rest.contains(['#', ';']) {
         return None;
     }
-    let keyword_start = line_start + line.len() - trimmed.len();
-    let rest_start = keyword_start + "title".len();
-    let value = spanned_trimmed_c4(rest, rest_start);
-    Some(value)
+    Some(spanned_trimmed_c4(
+        rest,
+        line_start + line.len() - rest.len(),
+    ))
 }
 
 fn parse_acc_title_spanned_c4(line: &str, line_start: usize) -> Option<SpannedText> {
@@ -323,19 +324,6 @@ fn parse_acc_title_spanned_c4(line: &str, line_start: usize) -> Option<SpannedTe
     let keyword_end = keyword_start + "accTitle".len();
     let colon = keyword_end + whitespace;
     let value = spanned_trimmed_c4(rest, colon + 1);
-    Some(value)
-}
-
-fn parse_acc_description_stmt_spanned_c4(line: &str, line_start: usize) -> Option<SpannedText> {
-    let trimmed = line.trim_start();
-    let rest = trimmed.strip_prefix("accDescription")?;
-    let ws = rest.chars().next()?;
-    if !ws.is_whitespace() {
-        return None;
-    }
-    let keyword_start = line_start + line.len() - trimmed.len();
-    let rest_start = keyword_start + "accDescription".len();
-    let value = spanned_trimmed_c4(rest, rest_start);
     Some(value)
 }
 
@@ -847,9 +835,17 @@ fn parse_macro_stmt_spanned(
     let Some(paren) = t.find('(') else {
         return Ok(Ok(None));
     };
-    let name = t[..paren].trim().to_string();
+    // Macro keywords enter exclusive lexer states with no whitespace rule before '('.
+    let name = &t[..paren];
     if name.is_empty() {
         return Ok(Ok(None));
+    }
+    let keyword_end = name.trim_end_matches(is_ecmascript_whitespace).len();
+    if keyword_end != paren {
+        return Ok(Err(C4Diagnostic::detected_exact(
+            "unexpected whitespace before C4 macro arguments".to_string(),
+            SourceSpan::new(stmt_start + keyword_end, stmt_start + paren),
+        )));
     }
 
     let after = &t[paren + 1..];
@@ -882,7 +878,7 @@ fn parse_macro_stmt_spanned(
     Ok(
         parse_args_csv_spanned(args_raw, args_start, control)?.map(|args| {
             Some(SpannedMacroStmt {
-                name,
+                name: name.to_string(),
                 args,
                 span: SourceSpan::new(stmt_start, stmt_start + t.len()),
                 args_span: SourceSpan::new(
@@ -1179,7 +1175,7 @@ fn parse_c4_semantic_source(
             continue;
         }
 
-        if let Some(title) = parse_title_spanned_c4(raw, line_start) {
+        if let Some(title) = parse_c4_line_directive(raw, line_start, "title") {
             if c4_other_statement_is_allowed(&mut boundary_frames, &mut issues, title.span) {
                 push_c4_semantic_statement(
                     &mut semantic_statements,
@@ -1216,7 +1212,7 @@ fn parse_c4_semantic_source(
             continue;
         }
 
-        if let Some(acc_description) = parse_acc_description_stmt_spanned_c4(raw, line_start) {
+        if let Some(acc_description) = parse_c4_line_directive(raw, line_start, "accDescription") {
             if c4_other_statement_is_allowed(
                 &mut boundary_frames,
                 &mut issues,
