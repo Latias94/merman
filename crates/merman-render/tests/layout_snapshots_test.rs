@@ -1,4 +1,5 @@
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 #[cfg(all(feature = "layout-elk", feature = "layout-cytoscape"))]
 use common::legacy_init_theme_compat_config;

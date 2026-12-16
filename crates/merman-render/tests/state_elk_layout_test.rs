@@ -901,8 +901,8 @@ fn state_elk_cyclic_entry_uses_edge_order_inside_a_container() {
     assert!(y("A") < y("B") && y("A") < y("C"), "{layout}");
 }
 
-#[allow(dead_code)]
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 #[cfg(feature = "layout-elk")]
 #[test]

@@ -1,4 +1,5 @@
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use common::legacy_init_theme_compat_engine;
 use merman_core::{MermaidEngine, ParseOptions};

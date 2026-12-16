@@ -1,4 +1,5 @@
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 #[path = "radar_svg_test/native.rs"]
 mod native;
 

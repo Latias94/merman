@@ -514,5 +514,5 @@ fn internal_iconify_ids(svg: &str) -> Vec<String> {
     ids
 }
 
-#[allow(dead_code)]
-mod common;
+#[allow(unused_imports)]
+use crate::common;

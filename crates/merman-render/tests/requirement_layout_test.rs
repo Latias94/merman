@@ -627,5 +627,5 @@ fn requirement_markdown_oracle_observes_the_nearest_final_declaration() {
     );
 }
 
-#[allow(dead_code)]
-mod common;
+#[allow(unused_imports)]
+use crate::common;

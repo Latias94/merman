@@ -11,6 +11,7 @@ documentation = "https://docs.rs/merman-editor-core"
 readme = "README.md"
 keywords = ["mermaid", "editor", "language-tools", "diagnostics"]
 categories = ["development-tools", "text-editors"]
+autotests = false
 
 [package.metadata.merman]
 artifact-profile-required = true
@@ -108,3 +109,11 @@ merman-analysis.workspace = true
 merman-core = { workspace = true, features = ["editor-facts"] }
 merman-model.workspace = true
 serde.workspace = true
+
+[[test]]
+name = "diagram_features"
+path = "tests/diagram_features.rs"
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"

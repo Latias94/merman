@@ -19,8 +19,8 @@ use merman_render::text::{
 use serde_json::json;
 use std::sync::{Arc, Mutex};
 
-#[allow(dead_code)]
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 #[derive(Clone, Debug)]
 struct FontCall {

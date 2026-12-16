@@ -4051,7 +4051,8 @@ UpdateRelStyle(system, external, $textColor="{authored_color}")
     );
 }
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 #[test]
 fn c4_svg_preserves_db_accessibility_text() {

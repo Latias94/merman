@@ -821,5 +821,5 @@ fn packet_default_order_is_ascending_and_one_bit_rows_keep_absolute_numbers() {
     );
 }
 
-#[allow(dead_code)]
-mod common;
+#[allow(unused_imports)]
+use crate::common;

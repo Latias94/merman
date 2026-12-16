@@ -8,7 +8,8 @@ use merman_render::svg::{SvgDebugOptions, SvgRenderOptions};
 use merman_render::{LayoutOptions, family};
 use serde_json::json;
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 const SHAPES: [&str; 9] = [
     "bpmn-start",

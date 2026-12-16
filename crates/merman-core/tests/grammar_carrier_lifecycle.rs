@@ -143,7 +143,11 @@ fn run_child(case: &str, size: usize) {
     let stdout_path = directory.join("stdout.txt");
     let stderr_path = directory.join("stderr.txt");
     let mut child = Command::new(std::env::current_exe().expect("current test executable"))
-        .args(["--exact", "grammar_carrier_child", "--nocapture"])
+        .args([
+            "--exact",
+            &exact_test_name("grammar_carrier_child"),
+            "--nocapture",
+        ])
         .env(CASE_ENV, case)
         .env(SIZE_ENV, size.to_string())
         .stdout(Stdio::from(
@@ -223,4 +227,11 @@ fn class_and_sequence_carrier_lifecycles_complete_on_host_stack() {
     run_child("sequence-deep", 3_000);
     run_child("sequence-missing-outer-end", 10_000);
     run_child("sequence-wide", 10_000);
+}
+
+fn exact_test_name(name: &str) -> String {
+    match module_path!().split_once("::") {
+        Some((_, module)) => format!("{module}::{name}"),
+        None => name.to_owned(),
+    }
 }

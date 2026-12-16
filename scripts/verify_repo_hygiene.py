@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tomllib
 
 
 SCRATCH_FILE_RE = re.compile(
@@ -24,6 +25,7 @@ MARKDOWN_LINK_RE = re.compile(r"\[[^\]]*\]\((?P<target>[^)\s]+)(?:\s+[^)]*)?\)")
 MARKDOWN_HEADING_RE = re.compile(r"^#{1,6}\s+(?P<heading>.+?)\s*#*$")
 XTASK_CMD_RE = re.compile(r"xtask\s+(?:--[^\s]+\s+)*--\s+(?P<cmd>[a-z][a-z0-9-]+)")
 XTASK_MATCH_ARM_RE = re.compile(r'"(?P<cmd>[a-z][a-z0-9-]+)"\s*=>')
+TEST_HARNESS_PATH_ATTR_RE = re.compile(r'^\s*#\[path\s*=\s*"(?P<path>[^"]+)"\]', re.MULTILINE)
 FRONTMATTER_RE = re.compile(r"\A---\r?\n(?P<body>.*?)\r?\n---\r?\n", re.DOTALL)
 GOVERNED_OPERATOR_DOCS = (
     "docs/development/CI.md",
@@ -204,6 +206,53 @@ def check_xtask_commands(root: Path, files: list[Path]) -> list[str]:
     return violations
 
 
+def check_explicit_test_harnesses(root: Path) -> list[str]:
+    crates_root = root / "crates"
+    if not crates_root.is_dir():
+        return []
+    violations: list[str] = []
+    for manifest in sorted(crates_root.glob("*/Cargo.toml")):
+        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+        package = data.get("package", {})
+        if package.get("autotests", True) is not False:
+            continue
+        crate_dir = manifest.parent
+        tests_dir = crate_dir / "tests"
+        if not tests_dir.is_dir():
+            continue
+        crate_rel = crate_dir.relative_to(root).as_posix()
+        top_level_files = {p.name for p in tests_dir.glob("*.rs")}
+        owners: dict[str, list[str]] = {}
+        for entry in data.get("test", []):
+            name = entry.get("name", "<unnamed>")
+            rel_path = entry.get("path", f"tests/{name}.rs")
+            target = (crate_dir / rel_path).resolve()
+            if not target.is_file():
+                violations.append(
+                    f"[tests] `{crate_rel}/Cargo.toml` declares `[[test]]` `{name}` at missing `{rel_path}`"
+                )
+                continue
+            if target.parent == tests_dir.resolve() and target.name in top_level_files:
+                owners.setdefault(target.name, []).append(f"[[test]] {name}")
+            harness_text = target.read_text(encoding="utf-8", errors="replace")
+            for match in TEST_HARNESS_PATH_ATTR_RE.finditer(harness_text):
+                included = (target.parent / match.group("path")).resolve()
+                if included.parent == tests_dir.resolve() and included.name in top_level_files:
+                    owners.setdefault(included.name, []).append(f"{name} ({rel_path})")
+        for filename in sorted(top_level_files):
+            registrations = owners.get(filename, [])
+            if not registrations:
+                violations.append(
+                    f"[tests] `{crate_rel}/tests/{filename}` is orphaned under `autotests = false`; register it in `Cargo.toml` or a consolidated test harness"
+                )
+            elif len(registrations) > 1:
+                joined = ", ".join(registrations)
+                violations.append(
+                    f"[tests] `{crate_rel}/tests/{filename}` is registered in multiple `[[test]]` harnesses ({joined})"
+                )
+    return violations
+
+
 def _git_tracked_files(root: Path) -> list[str]:
     result = subprocess.run(
         ["git", "ls-files"],
@@ -239,6 +288,7 @@ def verify_repository(root: Path, *, check_skill_commands: bool = True) -> list[
     if check_skill_commands:
         xtask_targets.extend(skill_docs)
     violations.extend(check_xtask_commands(root, xtask_targets))
+    violations.extend(check_explicit_test_harnesses(root))
     return violations
 
 

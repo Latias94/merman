@@ -109,5 +109,5 @@ fn rough_shape_geometry_never_slices_arbitrary_css_color_as_utf8_bytes() {
     }
 }
 
-#[allow(dead_code)]
-mod common;
+#[allow(unused_imports)]
+use crate::common;

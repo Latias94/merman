@@ -1,0 +1,42 @@
+# Nextest workspace configuration for Merman.
+# Keeps pure CPU parser/layout/render tests at full concurrency while capping
+# subprocess-heavy CLI/rustdoc/E2E lanes and enforcing anti-hang slow timeouts.
+
+[test-groups.heavy-subprocess]
+max-threads = 4
+
+[profile.default]
+# Automatically terminate hung IPC, subprocess, or deadlock tests instead of stalling.
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+[[profile.default.overrides]]
+filter = """
+  package(merman-rustdoc)
+  | package(merman-cli) & (binary(=profile_contract) | binary(=native_fonts_contract) | binary(=cli_contract) | binary(=markdown_cli) | binary(=rustdoc_cli))
+  | package(merman-lsp) & binary(=stdio_smoke)
+  | package(merman) & (binary(=mermaid_11_16_corpus) | binary(=native_memory_allocator))
+"""
+test-group = "heavy-subprocess"
+slow-timeout = { period = "90s", terminate-after = 6 }
+
+# Fast inner-loop developer profile: skips slow E2E subprocess and full-corpus sweeps.
+# Invoke with: cargo nextest run --profile fast --workspace
+[profile.fast]
+inherits = "default"
+default-filter = """
+  not (
+    (package(merman-rustdoc) & binary(=complete_svg_e2e))
+    | (package(merman) & binary(=mermaid_11_16_corpus))
+    | (package(merman-cli) & binary(=profile_contract))
+  )
+"""
+slow-timeout = { period = "30s", terminate-after = 4 }
+
+# CI full-verification profile: runs everything without fail-fast truncation and highlights slow tails.
+# Invoke with: cargo nextest run --profile ci --workspace
+[profile.ci]
+inherits = "default"
+fail-fast = false
+status-level = "pass"
+final-status-level = "slow"
+slow-timeout = { period = "90s", terminate-after = 6 }

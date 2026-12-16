@@ -85,6 +85,27 @@ class RepoHygieneTests(unittest.TestCase):
             self.assertIn("#missing-self", violations[0])
             self.assertIn("#nope", violations[1])
 
+    def test_rejects_orphaned_and_duplicate_explicit_test_files(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            crate = root / "crates/demo"
+            tests = crate / "tests"
+            tests.mkdir(parents=True)
+            (crate / "Cargo.toml").write_text(
+                '[package]\nname = "demo"\nversion = "0.1.0"\nautotests = false\n\n'
+                '[[test]]\nname = "suite_a"\npath = "tests/suite_a.rs"\n\n'
+                '[[test]]\nname = "suite_b"\npath = "tests/suite_b.rs"\n',
+                encoding="utf-8",
+            )
+            (tests / "suite_a.rs").write_text('#[path = "dup.rs"]\nmod dup;\n', encoding="utf-8")
+            (tests / "suite_b.rs").write_text('#[path = "dup.rs"]\nmod dup;\n', encoding="utf-8")
+            (tests / "dup.rs").write_text("#[test]\nfn ok() {}\n", encoding="utf-8")
+            (tests / "orphan.rs").write_text("#[test]\nfn missed() {}\n", encoding="utf-8")
+            violations = hygiene.check_explicit_test_harnesses(root)
+            self.assertEqual(len(violations), 2)
+            self.assertTrue(any("dup.rs" in v and "multiple" in v for v in violations))
+            self.assertTrue(any("orphan.rs" in v and "orphaned" in v for v in violations))
+
 
 if __name__ == "__main__":
     unittest.main()

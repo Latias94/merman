@@ -1249,5 +1249,5 @@ fn hourglass_fixture_labels_ignore_bounds_cached_before_the_label_was_cleared() 
     }
 }
 
-#[allow(dead_code)]
-mod common;
+#[allow(unused_imports)]
+use crate::common;

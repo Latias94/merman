@@ -818,5 +818,5 @@ fn requirement_main_labels_follow_their_straightened_paint_routes() {
     assert_labels_follow_straightened_routes(&sources);
 }
 
-#[allow(dead_code)]
-mod common;
+#[allow(unused_imports)]
+use crate::common;

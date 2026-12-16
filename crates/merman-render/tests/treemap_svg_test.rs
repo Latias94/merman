@@ -1741,8 +1741,8 @@ fn treemap_nested_style_options_override_root_aliases_in_the_production_styleshe
     }
 }
 
-#[allow(dead_code)]
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 #[test]
 fn treemap_svg_preserves_db_accessibility_text() {

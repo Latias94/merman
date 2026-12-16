@@ -16,8 +16,10 @@ exclude = [
     "tests/outlined_svg.rs",
     "tests/resvg_safe_fixture_smoke.rs",
     "tests/zed_mermaid_issue_fixtures.rs",
+    "tests/repo_fixtures.rs",
     "tests/zed_pr_57644_corpus.rs",
 ]
+autotests = false
 
 [package.metadata.docs.rs]
 features = [
@@ -475,43 +477,77 @@ sha2.workspace = true
 usvg = { workspace = true, features = ["system-fonts", "text"] }
 
 [[test]]
-name = "prepared_render"
-required-features = ["svg", "layout-dagre"]
+name = "ascii_api"
+path = "tests/ascii_api.rs"
 
 [[test]]
-name = "prepared_source"
-required-features = ["svg", "compat-json", "layout-dagre"]
+name = "flowchart_edge_label_theme"
+path = "tests/flowchart_edge_label_theme.rs"
 
 [[test]]
-name = "deep_lifecycle"
-required-features = ["compat-json"]
+name = "layout_work_calibration_contract"
+path = "tests/layout_work_calibration_contract.rs"
 
 [[test]]
-name = "bounded_lifecycle"
-required-features = ["compat-json"]
-
-[[test]]
-name = "pipeline_bench_fixtures"
-required-features = ["compat-json"]
-
-[[test]]
-name = "render_operation"
-required-features = ["svg", "compat-json", "layout-dagre"]
-
-[[test]]
-name = "native_compact_sequence"
-required-features = ["svg", "diagram-sequence"]
+name = "mermaid_11_16_corpus"
+path = "tests/mermaid_11_16_corpus.rs"
+required-features = ["layout-elk"]
 
 [[test]]
 name = "native_compact_flowchart"
+path = "tests/native_compact_flowchart.rs"
 required-features = ["diagram-flowchart", "native-compact"]
 
 [[test]]
-name = "feature_surface_smoke"
-required-features = ["analysis", "editor"]
+name = "native_compact_sequence"
+path = "tests/native_compact_sequence.rs"
+required-features = ["svg", "diagram-sequence"]
+
+[[test]]
+name = "native_flowchart_typography"
+path = "tests/native_flowchart_typography.rs"
+
+[[test]]
+name = "native_font_context"
+path = "tests/native_font_context.rs"
+
+[[test]]
+name = "native_font_families"
+path = "tests/native_font_families.rs"
+
+[[test]]
+name = "native_font_wrapping"
+path = "tests/native_font_wrapping.rs"
+
+[[test]]
+name = "native_memory_allocator"
+path = "tests/native_memory_allocator.rs"
+
+[[test]]
+name = "native_swimlane_typography"
+path = "tests/native_swimlane_typography.rs"
+
+[[test]]
+name = "native_theme"
+path = "tests/native_theme.rs"
+
+[[test]]
+name = "prepared_source"
+path = "tests/prepared_source.rs"
+required-features = ["svg", "compat-json", "layout-dagre"]
+
+[[test]]
+name = "render_operation"
+path = "tests/render_operation.rs"
+required-features = ["svg", "compat-json", "layout-dagre"]
+
+[[test]]
+name = "render_timezone"
+path = "tests/render_timezone.rs"
 
 [[test]]
 name = "runtime_determinism"
+path = "tests/runtime_determinism.rs"
 required-features = [
     "svg",
     "system-clock",
@@ -521,8 +557,29 @@ required-features = [
 ]
 
 [[test]]
-name = "mermaid_11_16_corpus"
-required-features = ["layout-elk"]
+name = "security_regression"
+path = "tests/security_regression.rs"
+
+[[test]]
+name = "shoal_profiles_matrix"
+path = "tests/shoal_profiles_matrix.rs"
+
+[[test]]
+name = "theme_font_capability"
+path = "tests/theme_font_capability.rs"
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
+
+[[test]]
+name = "compat_json_suite"
+path = "tests/compat_json_suite.rs"
+required-features = ["compat-json"]
+
+[[test]]
+name = "repo_fixtures"
+path = "tests/repo_fixtures.rs"
 
 [[bench]]
 name = "pipeline"

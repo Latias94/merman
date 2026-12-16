@@ -245,5 +245,5 @@ fn hand_drawn_clusters_omit_retired_path_ids_but_keep_authored_paint_and_live_id
     }
 }
 
-#[allow(dead_code)]
-mod common;
+#[allow(unused_imports)]
+use crate::common;

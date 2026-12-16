@@ -1,6 +1,7 @@
 #![cfg(feature = "diagram-cynefin")]
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 use std::sync::Arc;
 

@@ -398,7 +398,11 @@ fn run_child(case: Case, depth: usize) {
     let stdout_path = directory.join("stdout.txt");
     let stderr_path = directory.join("stderr.txt");
     let mut child = Command::new(std::env::current_exe().expect("current test executable"))
-        .args(["--exact", "lifecycle_child", "--nocapture"])
+        .args([
+            "--exact",
+            &exact_test_name("lifecycle_child"),
+            "--nocapture",
+        ])
         .env(CASE_ENV, case.selector())
         .env(DEPTH_ENV, depth.to_string())
         .stdout(Stdio::from(
@@ -583,4 +587,11 @@ fn deep_ishikawa_typed_clone_drop_5000() {
 #[test]
 fn deep_mindmap_json_clone_export_3000() {
     run_child(Case::MindmapJsonCloneExport, 3_000);
+}
+
+fn exact_test_name(name: &str) -> String {
+    match module_path!().split_once("::") {
+        Some((_, module)) => format!("{module}::{name}"),
+        None => name.to_owned(),
+    }
 }

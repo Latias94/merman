@@ -4,7 +4,8 @@
     feature = "diagram-gantt"
 ))]
 
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use merman_analysis::FenceTextIndexSource;
 use merman_editor_core::{DocumentKind, Position, goto_definition, references, rename};

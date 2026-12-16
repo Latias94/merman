@@ -2074,7 +2074,8 @@ fn architecture_without_theme_measures_service_titles_only_for_the_viewport() {
     );
 }
 
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 #[test]
 fn architecture_svg_preserves_db_accessibility_text() {

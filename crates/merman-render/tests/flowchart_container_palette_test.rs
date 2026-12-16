@@ -183,5 +183,5 @@ fn dagre_rough_palette_keeps_the_upstream_cluster_shell_wrappers() {
     }
 }
 
-#[allow(dead_code)]
-mod common;
+#[allow(unused_imports)]
+use crate::common;

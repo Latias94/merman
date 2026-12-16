@@ -280,8 +280,8 @@ fn gitgraph_zero_size_labels_preserve_terminal_order_backgrounds_and_tag_holes()
     }
 }
 
-#[allow(dead_code)]
-mod common;
+#[allow(unused_imports)]
+use crate::common;
 
 #[test]
 fn gitgraph_svg_preserves_db_accessibility_text() {

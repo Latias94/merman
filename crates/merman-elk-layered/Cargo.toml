@@ -11,6 +11,11 @@ documentation = "https://docs.rs/merman-elk-layered"
 readme = "README.md"
 keywords = ["elk", "layout", "layered", "diagrams"]
 categories = ["visualization"]
+autotests = false
 
 [dependencies]
 thiserror.workspace = true
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"

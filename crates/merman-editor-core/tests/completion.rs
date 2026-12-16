@@ -1,4 +1,5 @@
-mod support;
+#[allow(unused_imports)]
+use crate::support;
 
 use merman_analysis::FenceTextIndexSource;
 use merman_editor_core::{

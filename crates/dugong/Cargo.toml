@@ -11,6 +11,7 @@ documentation = "https://docs.rs/dugong"
 readme = "README.md"
 keywords = ["graph", "layout", "dagre", "diagrams"]
 categories = ["visualization"]
+autotests = false
 
 [dependencies]
 dugong-graphlib.workspace = true
@@ -23,3 +24,7 @@ serde_json.workspace = true
 [[bench]]
 name = "dugong"
 harness = false
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"

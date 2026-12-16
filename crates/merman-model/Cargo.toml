@@ -11,6 +11,7 @@ documentation = "https://docs.rs/merman-model"
 readme = "README.md"
 keywords = ["mermaid", "diagrams", "model"]
 categories = ["data-structures", "visualization"]
+autotests = false
 
 [package.metadata.merman]
 artifact-profile-required = true
@@ -122,3 +123,7 @@ jiff = { workspace = true, optional = true }
 getrandom = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }
 web-time = { workspace = true, optional = true }
+
+[[test]]
+name = "integration"
+path = "tests/integration.rs"
