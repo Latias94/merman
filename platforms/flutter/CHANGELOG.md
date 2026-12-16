@@ -4,7 +4,7 @@
 
 ### Changed and fixed
 
-- Tighten Mermaid `12.4.1` and `@mermaid-js/parser@2.0.1` parser, directive, frontmatter, markup-sanitizer, and editor-rename validation across 22 diagram families in all eleven prebuilt Flutter native assets, and adopt `fonttide 0.3.2` (bringing DirectWrite, Core Text, Fontconfig, and Android discovery cache acceleration, OS/DPI-aware CJK generic-family presets, and cooperatively cancellable registry locking) while keeping Native C / Flutter ABI `4` and Options JSON schema `4`.
+- Tighten Mermaid `12.4.1` and `@mermaid-js/parser@2.0.1` parser, directive, frontmatter, markup-sanitizer, and editor-rename validation across 22 diagram families in all eleven prebuilt Flutter native assets, and adopt `fonttide 0.3.3` (bringing DirectWrite, Core Text, Fontconfig, and Android discovery cache acceleration, OS/DPI-aware CJK generic-family presets, and cooperatively cancellable registry locking) while keeping Native C / Flutter ABI `4` and Options JSON schema `4`.
 
 ## [0.12.4] - 2026-12-12
 

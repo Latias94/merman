@@ -1,12 +1,12 @@
 //! Installs an immutable fonttide face into a particular usvg database.
 
 use fonttide::{Checkpoint, FontStretch, FontStyle, ResolvedFace};
-use std::sync::Arc;
 use usvg::fontdb::{Database, FaceInfo, ID, Source, Stretch, Style};
 #[cfg(all(feature = "system-fonts", not(target_family = "wasm")))]
 use {
     fonttide::{ContentDigest, FaceKey, FontMatch, MatchSource},
     std::collections::HashMap,
+    std::sync::Arc,
 };
 
 use super::NativeFontError;

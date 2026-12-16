@@ -3,7 +3,9 @@
 //! This module provides a stable public surface for host applications that inspect or rewrite
 //! Mermaid init directives without depending directly on internal preprocessing crates.
 
-use merman_model::{OperationControl, OperationControlResult};
+use merman_model::OperationControl;
+#[cfg(feature = "source-config")]
+use merman_model::OperationControlResult;
 #[cfg(feature = "source-config")]
 use serde_json::Value;
 #[cfg(feature = "source-config")]

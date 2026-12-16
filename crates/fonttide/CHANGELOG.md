@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.3
+
+- **WASI single-threaded reactor compatibility (`poll_oneoff` removal):** Avoid compiling `std::sync::Condvar::wait_timeout` in `OperationLock` on single-threaded `wasm` targets (`all(target_family = "wasm", not(target_feature = "atomics"))`), eliminating the unintended `wasi_snapshot_preview1.poll_oneoff` import introduced in `0.3.1` while keeping re-entrancy rejection and native/multi-threaded cooperative cancellation intact.
+
 ## 0.3.2
 
 - **Opt-in automatic LRU eviction for `ResidentBytes`:** Add `ResidentEvictionPolicy` (`Reject` default, `EvictLru`) along with `FontRegistry::with_resident_eviction_policy`, `FontRegistry::resident_eviction_policy`, and `FontRegistry::set_resident_eviction_policy`. When `EvictLru` is enabled, admitting a dynamic system-scan or native platform font snapshot (or growing explicit catalog sources across `refresh_path`) automatically plans and commits minimal LRU eviction of dynamically admitted sources and their pinned selections to stay within `FontLimits::max_bytes`, eliminating caller-side `Error::Limit(ResidentBytes)` retry loops while keeping immutable explicit `Catalog` bytes and caller-held `ResolvedFace` handles intact. Eviction is previewed read-only before validation, limit checks, and final cancellation checkpoints so aborted, excluded, tampered, or un-pinnable candidates never evict warm caches, and single sources exceeding `max_bytes - initial_resident_bytes` fail fast with `ResidentBytes` without thrashing resident entries.
