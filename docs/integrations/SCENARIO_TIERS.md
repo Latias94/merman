@@ -21,12 +21,12 @@ Match what your application consumes (rows) against the variety of Mermaid input
 
 | Output target | Controlled simple diagrams (flat Flowchart / Sequence, `<br/>`, basic `style`) | Arbitrary user Markdown (all 34 families, subgraphs, HTML) | Strict Mermaid v12 drop-in (DOM classes, `themeCSS`, legacy layouts) |
 | --- | --- | --- | --- |
-| Native vector UI (GPUI, egui, iced, Winc) | **T2a** — DrawList v1 (34 runtime crates, 4.6 MiB stripped, 0.190 ms warm) | **T2b** (9 native families, 16.0 MiB stripped) or **T2c** (all 34 parsers, 20 native families) | No SVG DOM in DrawList; use **T4** raster or **T6** SVG |
-| Backend, SSG, or Markdown SVG | **T3a** — Lean Compact SVG (34 runtime crates, 4.6 MiB stripped, 0.101 ms warm, -85.6% SVG bytes) | **T3b** — `Renderer::fast()` / `auto` (0.143 ms Compact, auto Parity fallback) | **T6** — Default `Renderer::new()` (25.4 MiB stripped, 0.250 ms warm) |
-| Browser, AI chat, or live editor (WASM) | **T5a** Flowchart (799.7 KiB Brotli, 1.574 ms) + **T5b** Sequence (490.2 KiB Brotli) | `@mermanjs/web/slim` (**T5a** + **T5b**, lazy **T5c** 6.2 MiB Brotli fallback) | **T5c** — Full WASM (6.2 MiB Brotli, 4.045 ms) |
-| PDF, PNG, JPEG, or slides (`merman-export`) | **T4** with `--fast` / `DirectPaint` (4.479 ms PDF, 14.308 ms PNG) | **T4** with `--fast` (`DirectPaint` for 20 families, auto `SealedSvg` fallback) | **T4** with default `Renderer::new()` (`SealedSvg` Parity pipeline) |
-| Terminal, TUI, or agent CLI | **T1a** — Flowchart ASCII/Unicode (5.9 MiB stripped, 0.358 ms warm) | **T1b** — All 34 parsers + ASCII/Unicode (0.365 ms Flowchart, 0.438 ms Sequence) | Not applicable (terminal text output) |
-| Linter, LSP, or CI analysis | **T0** — Parser + diagnostics (76 runtime crates, 6.8 MiB stripped, 0.096 ms warm) | **T0** — Same tier covers all 34 families | **T0** — Same tier covers all 34 families |
+| Native vector UI (GPUI, egui, iced, Winc) | **T2a** — DrawList v1 (34 runtime crates, 4.6 MiB stripped, 0.085 ms warm) | **T2b** (9 native families, 16.0 MiB stripped) or **T2c** (all 34 parsers, 20 native families) | No SVG DOM in DrawList; use **T4** raster or **T6** SVG |
+| Backend, SSG, or Markdown SVG | **T3a** — Lean Compact SVG (34 runtime crates, 4.6 MiB stripped, 0.101 ms warm, -85.6% SVG bytes) | **T3b** — `Renderer::fast()` / `auto` (0.192 ms Compact, auto Parity fallback) | **T6** — Default `Renderer::new()` (25.4 MiB stripped, 0.245 ms warm) |
+| Browser, AI chat, or live editor (WASM) | **T5a** Flowchart (799.7 KiB Brotli, 0.553 ms) + **T5b** Sequence (490.2 KiB Brotli) | `@mermanjs/web/slim` (**T5a** + **T5b**, lazy **T5c** 6.2 MiB Brotli fallback) | **T5c** — Full WASM (6.2 MiB Brotli, 2.086 ms) |
+| PDF, PNG, JPEG, or slides (`merman-export`) | **T4** with `--fast` / `DirectPaint` (2.472 ms PDF, 9.080 ms PNG) | **T4** with `--fast` (`DirectPaint` for 20 families, auto `SealedSvg` fallback) | **T4** with default `Renderer::new()` (`SealedSvg` Parity pipeline) |
+| Terminal, TUI, or agent CLI | **T1a** — Flowchart ASCII/Unicode (5.9 MiB stripped, 0.322 ms warm) | **T1b** — All 34 parsers + ASCII/Unicode (0.320 ms Flowchart, 0.422 ms Sequence) | Not applicable (terminal text output) |
+| Linter, LSP, or CI analysis | **T0** — Parser + diagnostics (76 runtime crates, 6.8 MiB stripped, 0.093 ms warm) | **T0** — Same tier covers all 34 families | **T0** — Same tier covers all 34 families |
 
 ## Feature support by mode
 
@@ -96,19 +96,19 @@ WASM tools · wasm-bindgen 0.2.130 · wasm-opt 133 · gzip 487.40.2 · brotli 1.
 
 | Tier | Raw WASM KiB | Stripped KiB | gzip KiB | Brotli KiB |
 | --- | --- | --- | --- | --- |
-| T0 | — | 6,928.5 | — | — |
+| T0 | — | 6,928.2 | — | — |
 | T1a | — | 5,990.5 | — | — |
 | T1b | — | not_measured | — | — |
-| T2a | — | 4,676.5 | — | — |
-| T2b | — | 16,374.8 | — | — |
+| T2a | — | 4,676.4 | — | — |
+| T2b | — | 16,375.0 | — | — |
 | T2c | — | not_measured | — | — |
-| T3a | — | 4,710.4 | — | — |
+| T3a | — | 4,710.3 | — | — |
 | T3b | — | not_measured | — | — |
 | T4 | — | not_measured | — | — |
 | T5a | 5,047.3 | 2,567.0 | 1,017.5 | 799.7 |
 | T5b | 3,402.6 | 1,557.1 | 616.6 | 490.2 |
-| T5c | 42,218.4 | 22,528.7 | 8,692.6 | 6,309.1 |
-| T6 | — | 25,961.6 | — | — |
+| T5c | 42,218.3 | 22,528.7 | 8,692.6 | 6,310.6 |
+| T6 | — | 25,961.8 | — | — |
 
 ## Representative latency
 
@@ -116,40 +116,40 @@ Milliseconds on the measured host. Cold is the median of 5 fresh processes throu
 
 | Tier | Operation | Fixture | Cold median ms | Warm median ms | Warm p95 ms |
 | --- | --- | --- | --- | --- | --- |
-| T0 | analyze | flowchart-20 | 7.056 | 0.096 | 0.125 |
-| T1a | ascii | flowchart-20 | 8.373 | 0.358 | 0.723 |
-| T1b | ascii | flowchart-20 | 8.944 | 0.365 | 0.802 |
-| T1b | ascii | sequence-50 | 4.806 | 0.438 | 0.760 |
-| T2a | draw-list | flowchart-20 | 8.103 | 0.190 | 0.248 |
-| T2a | draw-list | flowchart-200 | 8.085 | 1.165 | 1.915 |
-| T2b | draw-list | flowchart-20-matched | 7.322 | 0.245 | 0.485 |
-| T2b | draw-list | sequence-50-classic | 7.200 | 0.251 | 0.551 |
-| T2b | draw-list | class | 6.834 | 0.072 | 0.084 |
-| T2b | draw-list | state | 5.726 | 0.062 | 0.258 |
-| T2b | draw-list | er | 5.484 | 0.054 | 0.232 |
-| T2b | draw-list | kanban | 4.856 | 0.039 | 0.048 |
-| T2b | draw-list | packet | 5.744 | 0.022 | 0.057 |
-| T2b | draw-list | quadrant-chart | 5.439 | 0.027 | 0.104 |
-| T2b | draw-list | xychart | 4.700 | 0.068 | 0.201 |
-| T2c | draw-list | kanban | 8.575 | 0.043 | 0.073 |
-| T2c | draw-list | xychart | 6.921 | 0.057 | 0.123 |
-| T3a | lean-svg | flowchart-20 | 9.452 | 0.101 | 0.293 |
-| T3a | lean-svg | flowchart-200 | 6.131 | 0.936 | 1.856 |
-| T3b | auto-svg | flowchart-20 | 9.249 | 0.143 | 0.285 |
-| T3b | auto-svg | flowchart-200 | 9.130 | 1.133 | 1.738 |
-| T3b | auto-svg | sequence-50 | 4.175 | 0.198 | 0.572 |
-| T3b | auto-parity-fallback | flowchart-20-html | 6.012 | 0.193 | 0.398 |
-| T3b | compact-svg | flowchart-20-matched | 5.375 | 0.140 | 0.314 |
-| T3b | parity-svg | flowchart-20-matched | 6.266 | 0.196 | 0.408 |
-| T4 | direct-png | flowchart-20 | 21.455 | 14.308 | 21.061 |
-| T4 | direct-pdf | flowchart-20 | 13.585 | 4.479 | 6.021 |
-| T5a | lean-svg | flowchart-20 | 93.564 | 1.574 | 1.876 |
-| T5b | lean-svg | sequence-50 | 84.044 | 1.378 | 3.212 |
-| T5c | parity-svg | flowchart-20 | 158.135 | 4.045 | 8.191 |
-| T5c | parity-svg | sequence-50 | 133.785 | 1.302 | 3.393 |
-| T6 | parity-svg | flowchart-20 | 10.048 | 0.250 | 0.347 |
-| T6 | parity-svg | flowchart-200 | 9.006 | 2.491 | 4.574 |
-| T6 | parity-svg | sequence-50 | 8.415 | 0.358 | 0.425 |
+| T0 | analyze | flowchart-20 | 8.141 | 0.093 | 0.213 |
+| T1a | ascii | flowchart-20 | 5.892 | 0.322 | 0.430 |
+| T1b | ascii | flowchart-20 | 8.386 | 0.320 | 0.501 |
+| T1b | ascii | sequence-50 | 6.810 | 0.422 | 1.035 |
+| T2a | draw-list | flowchart-20 | 8.131 | 0.085 | 0.094 |
+| T2a | draw-list | flowchart-200 | 4.868 | 0.665 | 1.053 |
+| T2b | draw-list | flowchart-20-matched | 7.060 | 0.141 | 0.297 |
+| T2b | draw-list | sequence-50-classic | 6.779 | 0.192 | 0.506 |
+| T2b | draw-list | class | 5.423 | 0.073 | 0.084 |
+| T2b | draw-list | state | 5.251 | 0.061 | 0.107 |
+| T2b | draw-list | er | 5.683 | 0.068 | 0.322 |
+| T2b | draw-list | kanban | 5.839 | 0.039 | 0.044 |
+| T2b | draw-list | packet | 4.922 | 0.021 | 0.028 |
+| T2b | draw-list | quadrant-chart | 5.288 | 0.025 | 0.033 |
+| T2b | draw-list | xychart | 5.103 | 0.055 | 0.062 |
+| T2c | draw-list | kanban | 8.709 | 0.040 | 0.047 |
+| T2c | draw-list | xychart | 5.577 | 0.056 | 0.063 |
+| T3a | lean-svg | flowchart-20 | 9.302 | 0.101 | 0.142 |
+| T3a | lean-svg | flowchart-200 | 5.424 | 0.837 | 1.242 |
+| T3b | auto-svg | flowchart-20 | 8.489 | 0.192 | 0.353 |
+| T3b | auto-svg | flowchart-200 | 6.532 | 1.031 | 1.122 |
+| T3b | auto-svg | sequence-50 | 4.336 | 0.197 | 0.202 |
+| T3b | auto-parity-fallback | flowchart-20-html | 4.521 | 0.185 | 0.192 |
+| T3b | compact-svg | flowchart-20-matched | 4.272 | 0.141 | 0.148 |
+| T3b | parity-svg | flowchart-20-matched | 4.306 | 0.179 | 0.187 |
+| T4 | direct-png | flowchart-20 | 18.087 | 9.080 | 10.152 |
+| T4 | direct-pdf | flowchart-20 | 10.082 | 2.472 | 2.956 |
+| T5a | lean-svg | flowchart-20 | 64.215 | 0.553 | 1.588 |
+| T5b | lean-svg | sequence-50 | 49.981 | 0.977 | 2.839 |
+| T5c | parity-svg | flowchart-20 | 110.371 | 2.086 | 4.721 |
+| T5c | parity-svg | sequence-50 | 91.210 | 0.759 | 1.941 |
+| T6 | parity-svg | flowchart-20 | 6.401 | 0.245 | 0.364 |
+| T6 | parity-svg | flowchart-200 | 6.942 | 1.882 | 2.179 |
+| T6 | parity-svg | sequence-50 | 4.698 | 0.172 | 0.247 |
 
 On the same 20-node Shoal Flowchart, Compact SVG was 5,309 bytes and Parity SVG was 36,808 bytes (85.6% reduction).
 
