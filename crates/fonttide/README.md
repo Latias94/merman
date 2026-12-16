@@ -69,8 +69,15 @@ fn snapshot_fonts(root: PathBuf) -> Result<FontRegistry, Error> {
 ```
 
 For native lookup, pass `PlatformCatalog::open(&checkpoint)?` to
-`CatalogBuilder::with_platform`. Use `FontRegistry::resolve_post_script_name` for
-exact PostScript name lookup without triggering directory scans, `FontQuery::with_preferred_axes`
+`CatalogBuilder::with_platform` (and optionally call
+`PlatformCatalog::with_display_density` to align Windows CJK generic-family
+ordering with standard vs. high-DPI displays). Use
+`FontRegistry::with_resident_eviction_policy(ResidentEvictionPolicy::EvictLru)`
+for automatic LRU eviction of dynamically admitted font snapshots when
+`FontLimits::max_bytes` is reached, `CjkFallbackPreset` /
+`FontQuery::with_cjk_fallback` for portable OS- and DPI-aware CJK fallback
+stacks, `FontRegistry::resolve_post_script_name` for exact PostScript name
+lookup without triggering directory scans, `FontQuery::with_preferred_axes`
 or `PlatformCatalog::family_faces` / `FontRegistry::platform_family_faces` to inspect
 and prefer variable-font axes within a family, `FontLimits::max_single_source_bytes` to
 skip oversized single files before reading them during scans, and `Catalog::refresh_path`

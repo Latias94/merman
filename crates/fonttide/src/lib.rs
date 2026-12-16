@@ -16,6 +16,7 @@ pub mod face;
 #[cfg(feature = "platform-query")]
 #[cfg_attr(target_family = "wasm", path = "platform/unavailable.rs")]
 pub mod platform;
+pub mod preset;
 pub mod query;
 pub mod registry;
 #[cfg(feature = "system-scan")]
@@ -39,11 +40,12 @@ pub use face::{
 };
 #[cfg(feature = "platform-query")]
 pub use platform::{PlatformCatalog, PlatformFaceInfo};
+pub use preset::{CjkFallbackPreset, CjkScript, DisplayDensity, TargetPlatform};
 pub use query::{
     ClusterQuery, FamilyName, FontMatch, FontQuery, GenericFamily, MatchSource, TextDirection,
     VariationMatch,
 };
-pub use registry::{FontRegistry, RegistryStats};
+pub use registry::{FontRegistry, RegistryStats, ResidentEvictionPolicy};
 #[cfg(feature = "system-scan")]
 pub use scan::SystemScanner;
 pub use source::FontSource;

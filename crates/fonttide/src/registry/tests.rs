@@ -8299,3 +8299,504 @@ fn round18_mixed_platform_and_scanner_retains_unaffected_named_selection() {
         "retained SystemScan selection must hit cache without re-running HostSelectionPolicy::selection_bytes"
     );
 }
+
+#[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+#[test]
+fn auto_lru_resident_eviction_makes_room_without_rejecting_or_invalidating_held_faces() {
+    use crate::ResidentEvictionPolicy;
+    use crate::test_font::TempDir;
+
+    let dir = TempDir::new();
+    let explicit_bytes = font("ExplicitBase", 400, &[('A', 1)]);
+    let alpha_bytes = font("AlphaDyn", 400, &[('A', 1)]);
+    let beta_bytes = font("BetaDyn1", 400, &[('B', 1)]);
+    let gamma_bytes = font("GammaDyn", 400, &[('C', 1)]);
+    assert_eq!(alpha_bytes.len(), beta_bytes.len());
+    assert_eq!(beta_bytes.len(), gamma_bytes.len());
+    std::fs::write(dir.path().join("AlphaDyn.ttf"), &alpha_bytes).unwrap();
+    std::fs::write(dir.path().join("BetaDyn1.ttf"), &beta_bytes).unwrap();
+    std::fs::write(dir.path().join("GammaDyn.ttf"), &gamma_bytes).unwrap();
+
+    let two_dynamic_limit = explicit_bytes.len() + alpha_bytes.len() + beta_bytes.len();
+    let catalog = Catalog::builder()
+        .with_source(explicit_bytes.clone())
+        .with_limits(FontLimits {
+            max_bytes: two_dynamic_limit,
+            ..FontLimits::default()
+        })
+        .with_system_scanner(crate::SystemScanner::from_roots([dir.path().to_path_buf()]))
+        .build(&NoopCheckpoint)
+        .unwrap();
+
+    let registry = FontRegistry::new(catalog);
+    assert_eq!(
+        registry.resident_eviction_policy(),
+        ResidentEvictionPolicy::Reject
+    );
+    let _alpha = registry
+        .resolve(&FontQuery::new(["AlphaDyn"]), &NoopCheckpoint)
+        .unwrap()
+        .expect("AlphaDyn");
+    let held_beta = registry
+        .resolve(&FontQuery::new(["BetaDyn1"]), &NoopCheckpoint)
+        .unwrap()
+        .expect("BetaDyn1");
+    // Touch AlphaDyn so BetaDyn becomes the LRU dynamic source.
+    let _ = registry
+        .resolve(&FontQuery::new(["AlphaDyn"]), &NoopCheckpoint)
+        .unwrap()
+        .expect("AlphaDyn cache hit");
+
+    // Default Reject policy fails with ResidentBytes when a 3rd dynamic source is requested.
+    let err = registry
+        .resolve(&FontQuery::new(["GammaDyn"]), &NoopCheckpoint)
+        .unwrap_err();
+    assert_eq!(
+        err.resource_limit().map(|limit| limit.resource),
+        Some(ResourceKind::ResidentBytes)
+    );
+    assert_eq!(registry.stats().snapshot_files, 2);
+
+    // Enabling EvictLru automatically evicts BetaDyn (LRU) to admit GammaDyn on the first call,
+    // without bumping generation or invalidating caller-held faces.
+    let gen_before = registry.generation();
+    registry.set_resident_eviction_policy(ResidentEvictionPolicy::EvictLru);
+    assert_eq!(
+        registry.resident_eviction_policy(),
+        ResidentEvictionPolicy::EvictLru
+    );
+    let gamma = registry
+        .resolve(&FontQuery::new(["GammaDyn"]), &NoopCheckpoint)
+        .unwrap()
+        .expect("GammaDyn should auto-evict BetaDyn and succeed");
+    assert_eq!(gamma.face.bytes(), gamma_bytes.as_slice());
+    assert_eq!(registry.generation(), gen_before);
+    assert_eq!(registry.stats().snapshot_files, 2);
+    assert_eq!(registry.stats().pinned_selections, 2);
+    assert!(registry.stats().resident_font_bytes <= two_dynamic_limit);
+
+    // Caller-held ResolvedFace for evicted BetaDyn stays intact and parseable.
+    assert_eq!(held_beta.face.bytes(), beta_bytes.as_slice());
+    assert!(held_beta.face.parser_face().is_some());
+
+    // Explicit catalog source is never evicted.
+    let explicit = registry
+        .resolve(&FontQuery::new(["ExplicitBase"]), &NoopCheckpoint)
+        .unwrap()
+        .expect("ExplicitBase must stay resident");
+    assert_eq!(explicit.source, MatchSource::Explicit);
+
+    // Re-resolving BetaDyn1 now automatically evicts AlphaDyn (the new LRU) while keeping GammaDyn.
+    let reloaded_beta = registry
+        .resolve(&FontQuery::new(["BetaDyn1"]), &NoopCheckpoint)
+        .unwrap()
+        .expect("BetaDyn1 re-admission should auto-evict AlphaDyn");
+    assert_eq!(reloaded_beta.face.face_key(), held_beta.face.face_key());
+    assert_eq!(registry.stats().snapshot_files, 2);
+    assert!(registry.stats().resident_font_bytes <= two_dynamic_limit);
+}
+
+#[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+#[test]
+fn auto_lru_resident_eviction_rejects_oversized_source_without_evicting_resident_cache() {
+    use crate::ResidentEvictionPolicy;
+    use crate::test_font::TempDir;
+
+    let dir = TempDir::new();
+    let explicit_bytes = font("ExplicitFloor", 400, &[('A', 1)]);
+    let small_bytes = font("SmallDyn", 400, &[('B', 1)]);
+    let huge_glyphs: Vec<(char, u16)> = (0u32..400)
+        .map(|idx| (char::from_u32(0x4E00 + idx).unwrap(), (idx + 1) as u16))
+        .collect();
+    let huge_bytes = font("HugeDyn", 400, &huge_glyphs);
+    assert!(huge_bytes.len() > small_bytes.len() * 2);
+
+    std::fs::write(dir.path().join("SmallDyn.ttf"), &small_bytes).unwrap();
+    std::fs::write(dir.path().join("HugeDyn.ttf"), &huge_bytes).unwrap();
+
+    // Limit fits ExplicitFloor + SmallDyn, but CANNOT fit ExplicitFloor + HugeDyn even if
+    // SmallDyn were evicted.
+    let limit = explicit_bytes.len() + small_bytes.len() + 64;
+    assert!(explicit_bytes.len() + huge_bytes.len() > limit);
+    let catalog = Catalog::builder()
+        .with_source(explicit_bytes.clone())
+        .with_limits(FontLimits {
+            max_bytes: limit,
+            ..FontLimits::default()
+        })
+        .with_system_scanner(crate::SystemScanner::from_roots([dir.path().to_path_buf()]))
+        .build(&NoopCheckpoint)
+        .unwrap();
+
+    let registry =
+        FontRegistry::new(catalog).with_resident_eviction_policy(ResidentEvictionPolicy::EvictLru);
+    let _small = registry
+        .resolve(&FontQuery::new(["SmallDyn"]), &NoopCheckpoint)
+        .unwrap()
+        .expect("SmallDyn");
+    let before = registry.stats();
+    assert_eq!(before.snapshot_files, 1);
+    assert_eq!(before.pinned_selections, 1);
+
+    let err = registry
+        .resolve(&FontQuery::new(["HugeDyn"]), &NoopCheckpoint)
+        .unwrap_err();
+    assert_eq!(
+        err.resource_limit().map(|limit| limit.resource),
+        Some(ResourceKind::ResidentBytes)
+    );
+    // SmallDyn must NOT have been evicted because HugeDyn could not fit anyway.
+    let after = registry.stats();
+    assert_eq!(after.snapshot_files, before.snapshot_files);
+    assert_eq!(after.resident_font_bytes, before.resident_font_bytes);
+    assert_eq!(after.pinned_selections, before.pinned_selections);
+}
+
+#[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+#[test]
+fn auto_lru_resident_eviction_frees_file_slot_and_works_for_admit_and_fallback() {
+    use crate::ResidentEvictionPolicy;
+    use crate::test_font::TempDir;
+
+    let dir = TempDir::new();
+    let alpha_bytes = font("AlphaSlot", 400, &[('A', 1)]);
+    let beta_bytes = font("BetaSlot", 400, &[('B', 1)]);
+    std::fs::write(dir.path().join("AlphaSlot.ttf"), &alpha_bytes).unwrap();
+    std::fs::write(dir.path().join("BetaSlot.ttf"), &beta_bytes).unwrap();
+
+    let single_limit = alpha_bytes.len().max(beta_bytes.len());
+    let catalog = Catalog::builder()
+        .with_limits(FontLimits {
+            max_files: 1,
+            max_bytes: single_limit,
+            ..FontLimits::default()
+        })
+        .with_system_scanner(crate::SystemScanner::from_roots([dir.path().to_path_buf()]))
+        .build(&NoopCheckpoint)
+        .unwrap();
+
+    let registry = FontRegistry::new(catalog.clone())
+        .with_resident_eviction_policy(ResidentEvictionPolicy::EvictLru);
+    let alpha = registry
+        .resolve(&FontQuery::new(["AlphaSlot"]), &NoopCheckpoint)
+        .unwrap()
+        .expect("AlphaSlot");
+    assert_eq!(registry.stats().snapshot_files, 1);
+
+    // Fallback for 'B' needs BetaSlot while both max_files=1 and max_bytes=single_limit are full.
+    // Evicting AlphaSlot for ResidentBytes frees both its bytes and its snapshot file slot.
+    let fallback = registry
+        .resolve_fallback(
+            &ClusterQuery {
+                base: Some(&alpha.face),
+                ..ClusterQuery::new("B")
+            },
+            &NoopCheckpoint,
+        )
+        .unwrap()
+        .expect("BetaSlot fallback should succeed via auto LRU eviction");
+    assert_eq!(fallback.face.metadata().family(), Some("BetaSlot"));
+    assert_eq!(registry.stats().snapshot_files, 1);
+
+    // Explicit `admit()` also auto-evicts BetaSlot to admit AlphaSlot.
+    let alpha_candidate = catalog
+        .faces()
+        .find(|face| face.metadata().family() == Some("AlphaSlot"))
+        .expect("AlphaSlot catalog face");
+    let admitted = registry.admit(alpha_candidate, &NoopCheckpoint).unwrap();
+    assert_eq!(admitted.metadata().family(), Some("AlphaSlot"));
+    assert_eq!(registry.stats().snapshot_files, 1);
+    assert!(registry.stats().resident_font_bytes <= single_limit);
+}
+
+#[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+#[test]
+fn auto_lru_resident_eviction_propagates_across_forks_clear_caches_and_busy_controls() {
+    use crate::ResidentEvictionPolicy;
+    use crate::test_font::TempDir;
+    use std::sync::Arc;
+
+    let dir = TempDir::new();
+    let alpha_bytes = font("AlphaProp", 400, &[('A', 1)]);
+    std::fs::write(dir.path().join("AlphaProp.ttf"), &alpha_bytes).unwrap();
+    let catalog = Catalog::builder()
+        .with_system_scanner(crate::SystemScanner::from_roots([dir.path().to_path_buf()]))
+        .build(&NoopCheckpoint)
+        .unwrap();
+
+    let reg = Arc::new(
+        FontRegistry::new(catalog).with_resident_eviction_policy(ResidentEvictionPolicy::EvictLru),
+    );
+    assert_eq!(
+        reg.for_operation().resident_eviction_policy(),
+        ResidentEvictionPolicy::EvictLru
+    );
+    assert_eq!(
+        reg.fork_snapshot().unwrap().resident_eviction_policy(),
+        ResidentEvictionPolicy::EvictLru
+    );
+    reg.clear_caches();
+    assert_eq!(
+        reg.resident_eviction_policy(),
+        ResidentEvictionPolicy::EvictLru,
+        "clear_caches must preserve resident_eviction_policy"
+    );
+
+    // Queue set_resident_eviction_policy from inside an active operation checkpoint so
+    // `PendingControls` carries it across `clear_caches` and commits it when the operation ends.
+    let queued = std::sync::atomic::AtomicBool::new(false);
+    let checkpoint = CheckpointFn::new(|stage| {
+        if stage == Stage::Load && !queued.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            reg.set_resident_eviction_policy(ResidentEvictionPolicy::Reject);
+            assert_eq!(
+                reg.resident_eviction_policy(),
+                ResidentEvictionPolicy::Reject
+            );
+            reg.clear_caches();
+            reg.set_resident_eviction_policy(ResidentEvictionPolicy::EvictLru);
+            assert_eq!(
+                reg.resident_eviction_policy(),
+                ResidentEvictionPolicy::EvictLru
+            );
+        }
+        Ok(())
+    });
+    reg.resolve(&FontQuery::new(["AlphaProp"]), &checkpoint)
+        .unwrap()
+        .expect("AlphaProp");
+    assert!(queued.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(
+        reg.resident_eviction_policy(),
+        ResidentEvictionPolicy::EvictLru
+    );
+    assert_eq!(reg.stats().snapshot_files, 0);
+}
+
+#[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+#[test]
+fn auto_lru_resident_eviction_handles_refresh_path_catalog_growth() {
+    use crate::ResidentEvictionPolicy;
+    use crate::test_font::TempDir;
+
+    let explicit_dir = TempDir::new();
+    let scan_dir = TempDir::new();
+    let explicit_path = explicit_dir.path().join("ExplicitGrow.ttf");
+    let small_explicit = font("ExplicitGrow", 400, &[('A', 1)]);
+    let dyn_bytes = font("DynWarm", 400, &[('B', 1)]);
+    let big_glyphs: Vec<(char, u16)> = (0u32..120)
+        .map(|idx| (char::from_u32(0x4E00 + idx).unwrap(), (idx + 1) as u16))
+        .collect();
+    let grown_explicit = font("ExplicitGrow", 400, &big_glyphs);
+    assert!(grown_explicit.len() > small_explicit.len());
+
+    std::fs::write(&explicit_path, &small_explicit).unwrap();
+    std::fs::write(scan_dir.path().join("DynWarm.ttf"), &dyn_bytes).unwrap();
+
+    // Limit fits small_explicit + dyn_bytes, and fits grown_explicit alone, but NOT grown_explicit + dyn_bytes.
+    let limit = (small_explicit.len() + dyn_bytes.len()).max(grown_explicit.len() + 32);
+    assert!(grown_explicit.len() + dyn_bytes.len() > limit);
+    let catalog = Catalog::builder()
+        .with_source(crate::FontSource::File(explicit_path.clone()))
+        .with_limits(FontLimits {
+            max_bytes: limit,
+            ..FontLimits::default()
+        })
+        .with_system_scanner(crate::SystemScanner::from_roots([scan_dir
+            .path()
+            .to_path_buf()]))
+        .build(&NoopCheckpoint)
+        .unwrap();
+
+    let reject_reg = FontRegistry::new(catalog.clone());
+    reject_reg
+        .resolve(&FontQuery::new(["DynWarm"]), &NoopCheckpoint)
+        .unwrap()
+        .expect("DynWarm");
+
+    let evict_reg =
+        FontRegistry::new(catalog).with_resident_eviction_policy(ResidentEvictionPolicy::EvictLru);
+    evict_reg
+        .resolve(&FontQuery::new(["DynWarm"]), &NoopCheckpoint)
+        .unwrap()
+        .expect("DynWarm");
+
+    // Grow the explicit font on disk so new_explicit + DynWarm > limit.
+    std::fs::write(&explicit_path, &grown_explicit).unwrap();
+
+    let reject_err = reject_reg
+        .refresh_path(&explicit_path, &NoopCheckpoint)
+        .err()
+        .expect("Reject policy must report ResidentBytes on catalog growth");
+    assert_eq!(
+        reject_err.resource_limit().map(|limit| limit.resource),
+        Some(ResourceKind::ResidentBytes)
+    );
+
+    let refreshed = evict_reg
+        .refresh_path(&explicit_path, &NoopCheckpoint)
+        .expect("EvictLru policy should evict warm dynamic sources during refresh_path");
+    assert_eq!(
+        refreshed.resident_eviction_policy(),
+        ResidentEvictionPolicy::EvictLru
+    );
+    assert_eq!(refreshed.stats().snapshot_files, 0);
+    assert_eq!(refreshed.stats().pinned_selections, 0);
+    assert_eq!(refreshed.stats().resident_font_bytes, grown_explicit.len());
+}
+
+#[cfg(all(feature = "system-scan", not(target_family = "wasm")))]
+#[test]
+fn auto_lru_resident_eviction_is_atomic_on_cancel_selection_limit_source_changed_and_dup_digest() {
+    use crate::ResidentEvictionPolicy;
+    use crate::test_font::TempDir;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let dir = TempDir::new();
+    let alpha_bytes = font("AlphaAtm", 400, &[('A', 1)]);
+    let beta_bytes = font("BetaAtom", 400, &[('B', 1)]);
+    assert_eq!(alpha_bytes.len(), beta_bytes.len());
+    let alpha_path = dir.path().join("AlphaAtm.ttf");
+    let beta_path = dir.path().join("BetaAtom.ttf");
+    std::fs::write(&alpha_path, &alpha_bytes).unwrap();
+    std::fs::write(&beta_path, &beta_bytes).unwrap();
+
+    let single_limit = alpha_bytes.len();
+    let catalog = Catalog::builder()
+        .with_limits(FontLimits {
+            max_bytes: single_limit,
+            ..FontLimits::default()
+        })
+        .with_system_scanner(crate::SystemScanner::from_roots([dir.path().to_path_buf()]))
+        .build(&NoopCheckpoint)
+        .unwrap();
+
+    let reg = FontRegistry::new(catalog.clone())
+        .with_resident_eviction_policy(ResidentEvictionPolicy::EvictLru);
+    let _alpha = reg
+        .resolve(&FontQuery::new(["AlphaAtm"]), &NoopCheckpoint)
+        .unwrap()
+        .expect("AlphaAtm");
+    let before = reg.stats();
+    assert_eq!(before.snapshot_files, 1);
+    assert_eq!(before.pinned_selections, 1);
+
+    // 1. Cancellation after loading BetaAtom (at final Stage::Query) must leave AlphaAtm intact.
+    let saw_load = AtomicBool::new(false);
+    let cancel_after_load = CheckpointFn::new(|stage| {
+        if stage == Stage::Load {
+            saw_load.store(true, Ordering::SeqCst);
+            Ok(())
+        } else if stage == Stage::Query && saw_load.load(Ordering::SeqCst) {
+            Err(Abort::Cancelled)
+        } else {
+            Ok(())
+        }
+    });
+    assert!(matches!(
+        reg.resolve(&FontQuery::new(["BetaAtom"]), &cancel_after_load),
+        Err(Error::Aborted(Abort::Cancelled))
+    ));
+    assert!(saw_load.load(Ordering::SeqCst));
+    assert_eq!(reg.stats().snapshot_files, before.snapshot_files);
+    assert_eq!(reg.stats().resident_font_bytes, before.resident_font_bytes);
+    assert_eq!(reg.stats().pinned_selections, before.pinned_selections);
+
+    // 2. Equal-length on-disk tampering causing SourceChanged must leave AlphaAtm intact.
+    let mut tampered = beta_bytes.clone();
+    *tampered.last_mut().unwrap() ^= 0xFF;
+    std::fs::write(&beta_path, &tampered).unwrap();
+    assert!(matches!(
+        reg.resolve(&FontQuery::new(["BetaAtom"]), &NoopCheckpoint),
+        Err(Error::SourceChanged { .. })
+    ));
+    assert_eq!(reg.stats().snapshot_files, before.snapshot_files);
+    assert_eq!(reg.stats().resident_font_bytes, before.resident_font_bytes);
+    assert_eq!(reg.stats().pinned_selections, before.pinned_selections);
+    std::fs::write(&beta_path, &beta_bytes).unwrap();
+
+    // 3. SelectionBytes limit failure during standalone pin must leave AlphaAtm intact.
+    let tight_sel_catalog = Catalog::builder()
+        .with_limits(FontLimits {
+            max_bytes: single_limit,
+            max_selection_bytes: before.pinned_selection_bytes,
+            ..FontLimits::default()
+        })
+        .with_system_scanner(crate::SystemScanner::from_roots([dir.path().to_path_buf()]))
+        .build(&NoopCheckpoint)
+        .unwrap();
+    let tight_reg = FontRegistry::new(tight_sel_catalog)
+        .with_resident_eviction_policy(ResidentEvictionPolicy::EvictLru);
+    tight_reg
+        .resolve(&FontQuery::new(["AlphaAtm"]), &NoopCheckpoint)
+        .unwrap()
+        .expect("AlphaAtm fits exactly");
+    // Longer query name makes the replacement selection exceed max_selection_bytes even after
+    // AlphaAtm's selection would be evicted.
+    let err = tight_reg
+        .resolve(
+            &FontQuery::new(["MissingPrefixNameToInflateSelectionKeySize", "BetaAtom"]),
+            &NoopCheckpoint,
+        )
+        .unwrap_err();
+    assert_eq!(
+        err.resource_limit().map(|l| l.resource),
+        Some(ResourceKind::SelectionBytes)
+    );
+    assert_eq!(tight_reg.stats().snapshot_files, 1);
+    assert_eq!(tight_reg.stats().pinned_selections, 1);
+    assert_eq!(tight_reg.stats().resident_font_bytes, single_limit);
+
+    // 4. Duplicate-digest dynamic sources (for example distinct paths offered by native backends
+    //    with identical bytes): evicting DupA to admit DupB must keep `unique_resident_font_bytes`
+    //    accurate rather than dropping the shared blob.
+    let dup_a_dir = TempDir::new();
+    let dup_b_dir = TempDir::new();
+    std::fs::write(dup_a_dir.path().join("DupA.ttf"), &alpha_bytes).unwrap();
+    std::fs::write(dup_b_dir.path().join("DupB.ttf"), &alpha_bytes).unwrap();
+    let dup_a_catalog = Catalog::builder()
+        .with_limits(FontLimits {
+            max_bytes: alpha_bytes.len(),
+            ..FontLimits::default()
+        })
+        .with_system_scanner(crate::SystemScanner::from_roots([dup_a_dir
+            .path()
+            .to_path_buf()]))
+        .build(&NoopCheckpoint)
+        .unwrap();
+    let dup_b_catalog = Catalog::builder()
+        .with_system_scanner(crate::SystemScanner::from_roots([dup_b_dir
+            .path()
+            .to_path_buf()]))
+        .build(&NoopCheckpoint)
+        .unwrap();
+    let dup_reg = FontRegistry::new(dup_a_catalog.clone())
+        .with_resident_eviction_policy(ResidentEvictionPolicy::EvictLru);
+    let _ = dup_reg
+        .admit(dup_a_catalog.faces().next().unwrap(), &NoopCheckpoint)
+        .unwrap();
+    assert_eq!(
+        dup_reg.stats().unique_resident_font_bytes,
+        alpha_bytes.len()
+    );
+    let dup_b_record = dup_b_catalog.faces().next().unwrap().scanned().unwrap();
+    let _ = dup_reg
+        .with_state(|state| {
+            let pending = state
+                .prepare_scanned(
+                    &dup_a_catalog,
+                    dup_b_record,
+                    &super::CandidateRequest::new(None, false),
+                    false,
+                    &NoopCheckpoint,
+                )?
+                .unwrap();
+            Ok(state.publish(&dup_a_catalog, pending).selected.face)
+        })
+        .unwrap();
+    assert_eq!(dup_reg.stats().snapshot_files, 1);
+    assert_eq!(dup_reg.stats().resident_font_bytes, alpha_bytes.len());
+    assert_eq!(
+        dup_reg.stats().unique_resident_font_bytes,
+        alpha_bytes.len()
+    );
+}

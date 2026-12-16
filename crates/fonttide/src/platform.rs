@@ -29,6 +29,16 @@ use crate::face::FaceMetadata;
 ))]
 use crate::face::ResolvedFace;
 use crate::face::{FontStretch, FontStyle, FontWeight, LocalizedFamilyName};
+use crate::preset::DisplayDensity;
+#[cfg(any(
+    target_os = "linux",
+    target_os = "freebsd",
+    target_os = "android",
+    test
+))]
+pub(crate) use crate::preset::parse_locale_parts;
+#[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
+use crate::preset::{CjkFallbackPreset, CjkScript, TargetPlatform};
 #[cfg(any(windows, target_vendor = "apple"))]
 use crate::query::style_rank;
 #[cfg(any(
@@ -192,6 +202,14 @@ pub struct PlatformCatalog {
         target_os = "android"
     ))]
     hant_region: Option<Arc<str>>,
+    #[cfg(any(
+        windows,
+        target_vendor = "apple",
+        target_os = "linux",
+        target_os = "freebsd",
+        target_os = "android"
+    ))]
+    display_density: DisplayDensity,
     #[cfg(not(any(
         windows,
         target_vendor = "apple",
@@ -249,6 +267,14 @@ impl PlatformCatalog {
                     target_os = "android"
                 ))]
                 hant_region: None,
+                #[cfg(any(
+                    windows,
+                    target_vendor = "apple",
+                    target_os = "linux",
+                    target_os = "freebsd",
+                    target_os = "android"
+                ))]
+                display_density: DisplayDensity::Standard,
             };
             control.check(Stage::Admission)?;
             Ok(platform)
@@ -274,6 +300,7 @@ impl PlatformCatalog {
             })),
             generation: Arc::new(OnceLock::from(config)),
             hant_region: None,
+            display_density: DisplayDensity::Standard,
         }
     }
 
@@ -362,6 +389,66 @@ impl PlatformCatalog {
         }
     }
 
+    /// Configures the display pixel density used when expanding language-aware CJK generic
+    /// families on platforms backed by [`crate::CjkFallbackPreset`] (for example Windows
+    /// DirectWrite, where [`DisplayDensity::Standard`] prioritizes ClearType-hinted
+    /// `"Microsoft YaHei"` ahead of `"Noto Sans CJK SC"`).
+    #[cfg_attr(
+        not(any(
+            windows,
+            target_vendor = "apple",
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "android"
+        )),
+        allow(unused_mut)
+    )]
+    pub fn with_display_density(mut self, density: DisplayDensity) -> Self {
+        #[cfg(any(
+            windows,
+            target_vendor = "apple",
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "android"
+        ))]
+        {
+            self.display_density = density;
+        }
+        #[cfg(not(any(
+            windows,
+            target_vendor = "apple",
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "android"
+        )))]
+        let _ = density;
+        self
+    }
+
+    /// Returns the configured [`DisplayDensity`] for generic-family CJK fallback ordering.
+    pub fn display_density(&self) -> DisplayDensity {
+        #[cfg(any(
+            windows,
+            target_vendor = "apple",
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "android"
+        ))]
+        {
+            self.display_density
+        }
+        #[cfg(not(any(
+            windows,
+            target_vendor = "apple",
+            target_os = "linux",
+            target_os = "freebsd",
+            target_os = "android"
+        )))]
+        {
+            DisplayDensity::Standard
+        }
+    }
+
     /// Asks the host for a usable default family without retaining font bytes.
     pub fn default_family(&self, control: &dyn Checkpoint) -> Result<Option<String>, Error> {
         control.check(Stage::Query)?;
@@ -374,6 +461,7 @@ impl PlatformCatalog {
                     &FamilyName::Generic(family),
                     None,
                     self.hant_region.as_deref(),
+                    self.display_density,
                 ) {
                     let query = FamilyQuery::new(name, &FontQuery::default(), None);
                     let preflight = Cell::new(0);
@@ -483,6 +571,7 @@ impl PlatformCatalog {
             #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
             post_script_cache: Arc::default(),
             hant_region: self.hant_region.clone(),
+            display_density: self.display_density,
         }
     }
 
@@ -567,6 +656,7 @@ impl PlatformCatalog {
                 fontconfig: self.fontconfig.clone(),
                 generation: Arc::new(OnceLock::from(fresh)),
                 hant_region: self.hant_region.clone(),
+                display_density: self.display_density,
             };
             Ok((next, changed))
         }
@@ -581,6 +671,7 @@ impl PlatformCatalog {
                 family_cache: Arc::default(),
                 post_script_cache: Arc::default(),
                 hant_region: self.hant_region.clone(),
+                display_density: self.display_density,
             };
             Ok((next, true))
         }
@@ -616,6 +707,7 @@ impl PlatformCatalog {
                 family_cache: Arc::default(),
                 post_script_cache: Arc::default(),
                 hant_region: self.hant_region.clone(),
+                display_density: self.display_density,
             };
             Ok((next, true))
         }
@@ -630,6 +722,7 @@ impl PlatformCatalog {
                 family_cache: Arc::default(),
                 post_script_cache: Arc::default(),
                 hant_region: self.hant_region.clone(),
+                display_density: self.display_density,
             };
             Ok((next, true))
         }
@@ -672,6 +765,7 @@ impl PlatformCatalog {
                 fontconfig: Arc::new(Mutex::new(next_state)),
                 generation: Arc::default(),
                 hant_region: self.hant_region.clone(),
+                display_density: self.display_density,
             })
         }
         #[cfg(windows)]
@@ -681,6 +775,7 @@ impl PlatformCatalog {
                 family_cache: Arc::default(),
                 post_script_cache: Arc::default(),
                 hant_region: self.hant_region.clone(),
+                display_density: self.display_density,
             })
         }
         #[cfg(target_vendor = "apple")]
@@ -691,6 +786,7 @@ impl PlatformCatalog {
                 family_cache: Arc::default(),
                 post_script_cache: Arc::default(),
                 hant_region: self.hant_region.clone(),
+                display_density: self.display_density,
             })
         }
         #[cfg(target_os = "android")]
@@ -700,6 +796,7 @@ impl PlatformCatalog {
                 family_cache: Arc::default(),
                 post_script_cache: Arc::default(),
                 hant_region: self.hant_region.clone(),
+                display_density: self.display_density,
             })
         }
     }
@@ -773,6 +870,7 @@ impl PlatformCatalog {
             #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
             post_script_cache: Arc::default(),
             hant_region: self.hant_region.clone(),
+            display_density: self.display_density,
         })
     }
 
@@ -921,8 +1019,14 @@ impl PlatformCatalog {
         #[cfg(windows)]
         {
             let _ = (limits, preflight_bytes);
-            self.dwrite
-                .fallback(request, base, self.hant_region.as_deref(), control, accept)
+            self.dwrite.fallback(
+                request,
+                base,
+                self.hant_region.as_deref(),
+                self.display_density,
+                control,
+                accept,
+            )
         }
         #[cfg(target_os = "android")]
         {
@@ -1498,7 +1602,12 @@ impl PlatformCatalog {
                 FamilyName::SystemUiAlias(_) => &FamilyName::Generic(GenericFamily::SystemUi),
                 family => family,
             };
-            for name in family_names(native_family, language, self.hant_region.as_deref()) {
+            for name in family_names(
+                native_family,
+                language,
+                self.hant_region.as_deref(),
+                self.display_density,
+            ) {
                 let query = FamilyQuery::new(name, font, language);
                 #[cfg(target_vendor = "apple")]
                 let query = FamilyQuery {
@@ -1785,79 +1894,6 @@ fn candidate_metadata_bytes(candidate: &FontCandidate) -> usize {
     }
 }
 
-#[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LanguageScript {
-    ZhHans,
-    ZhHantHk,
-    ZhHantTw,
-    ZhHant,
-    Ja,
-    Ko,
-    Other,
-}
-
-/// Parses BCP 47 or POSIX locale tags (accepting both `'-'` and `'_'` separators and ignoring
-/// `.encoding` / `@modifier` suffixes and BCP 47 extension/private-use subtags such as `-u-ca-*`
-/// or `-x-*`) into `(language, script, region)`.
-#[cfg(any(
-    windows,
-    target_vendor = "apple",
-    target_os = "linux",
-    target_os = "freebsd",
-    target_os = "android",
-    test
-))]
-pub(crate) fn parse_locale_parts(tag: &str) -> (Option<&str>, Option<&str>, Option<&str>) {
-    let trimmed = tag
-        .trim()
-        .split(['.', '@'])
-        .next()
-        .unwrap_or_default()
-        .trim();
-    if trimmed.is_empty() {
-        return (None, None, None);
-    }
-    let mut parts = trimmed.split(['-', '_']).filter(|part| !part.is_empty());
-    let lang = parts.next();
-    let mut script = None;
-    let mut region = None;
-    for part in parts {
-        // Any single-character BCP 47 singleton (`-u-`, `-t-`, `-x-`, etc.) introduces extension
-        // or private-use subtags that must never be mistaken for script or region identifiers.
-        if part.len() == 1 {
-            break;
-        }
-        if region.is_none()
-            && script.is_none()
-            && part.len() == 4
-            && part.bytes().all(|b| b.is_ascii_alphabetic())
-        {
-            script = Some(part);
-        } else if region.is_none()
-            && ((part.len() == 2 && part.bytes().all(|b| b.is_ascii_alphabetic()))
-                || (part.len() == 3 && part.bytes().all(|b| b.is_ascii_digit())))
-        {
-            region = Some(part);
-            break;
-        }
-    }
-    if script.is_none() && lang.is_some_and(|l| l.eq_ignore_ascii_case("zh")) {
-        script = match region {
-            Some(r)
-                if r.eq_ignore_ascii_case("tw")
-                    || r.eq_ignore_ascii_case("hk")
-                    || r.eq_ignore_ascii_case("mo") =>
-            {
-                Some("Hant")
-            }
-            Some(r) if r.eq_ignore_ascii_case("cn") || r.eq_ignore_ascii_case("sg") => Some("Hans"),
-            _ => None,
-        };
-    }
-    (lang, script, region)
-}
-
 #[cfg(any(target_os = "android", test))]
 pub(crate) fn locale_match_rank(
     requested: Option<&str>,
@@ -1917,41 +1953,6 @@ pub(crate) fn locale_match_rank(
     }
 }
 
-#[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
-pub(crate) fn classify_language(
-    language: Option<&str>,
-    hant_region: Option<&str>,
-) -> LanguageScript {
-    let Some(language) = language else {
-        return LanguageScript::Other;
-    };
-    let (lang, script, region) = parse_locale_parts(language);
-    let Some(lang) = lang else {
-        return LanguageScript::Other;
-    };
-    if lang.eq_ignore_ascii_case("ja") {
-        return LanguageScript::Ja;
-    }
-    if lang.eq_ignore_ascii_case("ko") {
-        return LanguageScript::Ko;
-    }
-    if lang.eq_ignore_ascii_case("zh") {
-        if script.is_some_and(|s| s.eq_ignore_ascii_case("hant")) {
-            let effective_region = region.or(hant_region);
-            return match effective_region {
-                Some(r) if r.eq_ignore_ascii_case("hk") || r.eq_ignore_ascii_case("mo") => {
-                    LanguageScript::ZhHantHk
-                }
-                Some(r) if r.eq_ignore_ascii_case("tw") => LanguageScript::ZhHantTw,
-                _ => LanguageScript::ZhHant,
-            };
-        }
-        // `zh`, `zh-Hans`, `zh-CN`, `zh-SG` default to Simplified Chinese.
-        return LanguageScript::ZhHans;
-    }
-    LanguageScript::Other
-}
-
 #[cfg(any(windows, target_vendor = "apple"))]
 pub(crate) fn requested_generic(font: Option<&FontQuery>) -> Option<GenericFamily> {
     let font = font?;
@@ -1970,252 +1971,79 @@ pub(crate) fn family_names<'a>(
     family: &'a FamilyName,
     language: Option<&str>,
     hant_region: Option<&str>,
+    density: DisplayDensity,
 ) -> Vec<&'a str> {
     let generic = match family {
         FamilyName::Named(name) => return vec![name],
         FamilyName::SystemUiAlias(_) => unreachable!("UI alias is resolved before host lookup"),
-        FamilyName::Generic(generic) => generic,
+        FamilyName::Generic(generic) => *generic,
     };
-    let script = classify_language(language, hant_region);
     use GenericFamily::{Cursive, Fantasy, Monospace, SansSerif, Serif, SystemUi};
-    use LanguageScript::{Ja, Ko, ZhHans, ZhHant, ZhHantHk, ZhHantTw};
-    #[cfg(windows)]
-    return match (script, generic) {
-        (ZhHans, Serif) => vec![
-            "SimSun",
-            "NSimSun",
-            "FangSong",
-            "Times New Roman",
-            "Georgia",
-            "Cambria",
-        ],
-        (ZhHans, SansSerif) => vec![
-            "Microsoft YaHei",
-            "DengXian",
-            "SimHei",
-            "Arial",
-            "Segoe UI",
-            "Tahoma",
-        ],
-        (ZhHans, Monospace) => vec![
-            "Noto Sans Mono CJK SC",
-            "NSimSun",
-            "Consolas",
-            "Courier New",
-            "Lucida Console",
-        ],
-        (ZhHans, SystemUi) => vec!["Microsoft YaHei UI", "Segoe UI", "Arial"],
-        (ZhHans, Cursive) => vec!["KaiTi", "FangSong", "Segoe Script", "Segoe UI"],
-        (ZhHantHk, Serif) => vec![
-            "MingLiU_HKSCS",
-            "PMingLiU",
-            "MingLiU",
-            "Times New Roman",
-            "Georgia",
-            "Cambria",
-        ],
-        (ZhHantHk, SansSerif) => vec!["Microsoft JhengHei", "Arial", "Segoe UI", "Tahoma"],
-        (ZhHantHk, Monospace) => vec![
-            "Noto Sans Mono CJK HK",
-            "MingLiU_HKSCS",
-            "MingLiU",
-            "Consolas",
-            "Courier New",
-            "Lucida Console",
-        ],
-        (ZhHantHk, SystemUi) => vec!["Microsoft JhengHei UI", "Segoe UI", "Arial"],
-        (ZhHantHk, Cursive) => vec!["DFKai-SB", "Segoe Script", "Segoe UI"],
-        (ZhHantTw | ZhHant, Serif) => vec![
-            "PMingLiU",
-            "MingLiU",
-            "Times New Roman",
-            "Georgia",
-            "Cambria",
-        ],
-        (ZhHantTw | ZhHant, SansSerif) => vec!["Microsoft JhengHei", "Arial", "Segoe UI", "Tahoma"],
-        (ZhHantTw | ZhHant, Monospace) => vec![
-            "Noto Sans Mono CJK TC",
-            "MingLiU",
-            "Consolas",
-            "Courier New",
-            "Lucida Console",
-        ],
-        (ZhHantTw | ZhHant, SystemUi) => vec!["Microsoft JhengHei UI", "Segoe UI", "Arial"],
-        (ZhHantTw | ZhHant, Cursive) => vec!["DFKai-SB", "Segoe Script", "Segoe UI"],
-        (Ja, Serif) => vec![
-            "Yu Mincho",
-            "MS PMincho",
-            "MS Mincho",
-            "Times New Roman",
-            "Georgia",
-            "Cambria",
-        ],
-        (Ja, SansSerif) => vec![
-            "Yu Gothic",
-            "Meiryo",
-            "MS PGothic",
-            "Arial",
-            "Segoe UI",
-            "Tahoma",
-        ],
-        (Ja, Monospace) => vec![
-            "Noto Sans Mono CJK JP",
-            "MS Gothic",
-            "BIZ UDGothic",
-            "Consolas",
-            "Courier New",
-            "Lucida Console",
-        ],
-        (Ja, SystemUi) => vec!["Yu Gothic UI", "Meiryo UI", "Segoe UI", "Arial"],
-        (Ko, Serif) => vec!["Batang", "Gungsuh", "Times New Roman", "Georgia", "Cambria"],
-        (Ko, SansSerif) => vec![
-            "Malgun Gothic",
-            "Gulim",
-            "Dotum",
-            "Arial",
-            "Segoe UI",
-            "Tahoma",
-        ],
-        (Ko, Monospace) => vec![
-            "Noto Sans Mono CJK KR",
-            "BatangChe",
-            "GulimChe",
-            "Consolas",
-            "Courier New",
-            "Lucida Console",
-        ],
-        (Ko, SystemUi) => vec!["Malgun Gothic", "Segoe UI", "Arial"],
-        (_, SystemUi) => vec!["Segoe UI", "Arial"],
-        (_, SansSerif) => vec!["Arial", "Segoe UI", "Tahoma"],
-        (_, Serif) => vec!["Times New Roman", "Georgia", "Cambria"],
-        (_, Monospace) => vec!["Consolas", "Courier New", "Lucida Console"],
-        (_, Cursive) => vec!["Segoe Script", "Comic Sans MS", "Segoe UI"],
-        (_, Fantasy) => vec!["Impact", "Segoe UI"],
+    let latin_tail: &[&str] = {
+        #[cfg(windows)]
+        {
+            match generic {
+                SystemUi => &["Segoe UI", "Arial"],
+                SansSerif => &["Arial", "Segoe UI", "Tahoma"],
+                Serif => &["Times New Roman", "Georgia", "Cambria"],
+                Monospace => &["Consolas", "Courier New", "Lucida Console"],
+                Cursive => &["Segoe Script", "Comic Sans MS", "Segoe UI"],
+                Fantasy => &["Impact", "Segoe UI"],
+            }
+        }
+        #[cfg(target_vendor = "apple")]
+        {
+            match generic {
+                SystemUi => &["system-ui", "Helvetica", "Arial"],
+                SansSerif => &["Helvetica", "Arial", "Helvetica Neue"],
+                Serif => &["Times", "Times New Roman", "Georgia"],
+                Monospace => &["Courier", "Menlo", "Courier New"],
+                Cursive => &["Apple Chancery", "Helvetica"],
+                Fantasy => &["Papyrus", "Helvetica"],
+            }
+        }
+        #[cfg(target_os = "android")]
+        {
+            match generic {
+                SystemUi | SansSerif => &["Roboto", "Noto Sans", "Droid Sans"],
+                Serif => &["Noto Serif", "Droid Serif", "Roboto"],
+                Monospace => &["Droid Sans Mono", "Roboto Mono", "Cutive Mono"],
+                Cursive => &["Dancing Script", "Roboto"],
+                Fantasy => &["Roboto", "Noto Sans"],
+            }
+        }
     };
-    #[cfg(target_vendor = "apple")]
-    return match (script, generic) {
-        (ZhHans, Serif) => vec!["Songti SC", "STSong", "Times", "Times New Roman", "Georgia"],
-        (ZhHans, SansSerif) => vec![
-            "PingFang SC",
-            "Hiragino Sans GB",
-            "Heiti SC",
-            "Helvetica",
-            "Arial",
-            "Helvetica Neue",
-        ],
-        (ZhHans, Monospace) => vec!["Noto Sans Mono CJK SC", "Menlo", "Courier", "Courier New"],
-        (ZhHans, SystemUi) => vec!["system-ui", "PingFang SC", "Helvetica", "Arial"],
-        (ZhHans, Cursive) => vec!["Kaiti SC", "STKaiti", "Apple Chancery", "Helvetica"],
-        (ZhHantHk, Serif) => vec!["Songti TC", "STSong", "Times", "Times New Roman", "Georgia"],
-        (ZhHantHk, SansSerif) => vec![
-            "PingFang HK",
-            "PingFang TC",
-            "Heiti TC",
-            "Helvetica",
-            "Arial",
-            "Helvetica Neue",
-        ],
-        (ZhHantHk, Monospace) => vec!["Noto Sans Mono CJK HK", "Menlo", "Courier", "Courier New"],
-        (ZhHantHk, SystemUi) => vec![
-            "system-ui",
-            "PingFang HK",
-            "PingFang TC",
-            "Helvetica",
-            "Arial",
-        ],
-        (ZhHantHk, Cursive) => vec!["Kaiti TC", "Apple Chancery", "Helvetica"],
-        (ZhHantTw | ZhHant, Serif) => {
-            vec!["Songti TC", "STSong", "Times", "Times New Roman", "Georgia"]
-        }
-        (ZhHantTw | ZhHant, SansSerif) => vec![
-            "PingFang TC",
-            "Heiti TC",
-            "Helvetica",
-            "Arial",
-            "Helvetica Neue",
-        ],
-        (ZhHantTw | ZhHant, Monospace) => {
-            vec!["Noto Sans Mono CJK TC", "Menlo", "Courier", "Courier New"]
-        }
-        (ZhHantTw | ZhHant, SystemUi) => vec!["system-ui", "PingFang TC", "Helvetica", "Arial"],
-        (ZhHantTw | ZhHant, Cursive) => vec!["Kaiti TC", "Apple Chancery", "Helvetica"],
-        (Ja, Serif) => vec![
-            "Hiragino Mincho ProN",
-            "YuMincho",
-            "Times",
-            "Times New Roman",
-            "Georgia",
-        ],
-        (Ja, SansSerif) => vec![
-            "Hiragino Sans",
-            "Hiragino Kaku Gothic ProN",
-            "YuGothic",
-            "Helvetica",
-            "Arial",
-            "Helvetica Neue",
-        ],
-        (Ja, Monospace) => vec![
-            "Osaka-Mono",
-            "Noto Sans Mono CJK JP",
-            "Menlo",
-            "Courier",
-            "Courier New",
-        ],
-        (Ja, SystemUi) => vec!["system-ui", "Hiragino Sans", "Helvetica", "Arial"],
-        (Ja, Cursive) => vec!["YuKyokasho", "Apple Chancery", "Helvetica"],
-        (Ko, Serif) => vec!["AppleMyungjo", "Times", "Times New Roman", "Georgia"],
-        (Ko, SansSerif) => vec![
-            "Apple SD Gothic Neo",
-            "AppleGothic",
-            "Helvetica",
-            "Arial",
-            "Helvetica Neue",
-        ],
-        (Ko, Monospace) => vec!["Noto Sans Mono CJK KR", "Menlo", "Courier", "Courier New"],
-        (Ko, SystemUi) => vec!["system-ui", "Apple SD Gothic Neo", "Helvetica", "Arial"],
-        (_, SystemUi) => vec!["system-ui", "Helvetica", "Arial"],
-        (_, SansSerif) => vec!["Helvetica", "Arial", "Helvetica Neue"],
-        (_, Serif) => vec!["Times", "Times New Roman", "Georgia"],
-        (_, Monospace) => vec!["Courier", "Menlo", "Courier New"],
-        (_, Cursive) => vec!["Apple Chancery", "Helvetica"],
-        (_, Fantasy) => vec!["Papyrus", "Helvetica"],
+    let Some(script) =
+        language.and_then(|lang| CjkScript::from_language_with_hant_region(lang, hant_region))
+    else {
+        return latin_tail.to_vec();
     };
-    #[cfg(target_os = "android")]
-    match (script, generic) {
-        (ZhHans, Serif) => vec!["Noto Serif CJK SC", "Noto Serif", "Droid Serif", "Roboto"],
-        (ZhHans, SansSerif | SystemUi) => {
-            vec!["Noto Sans CJK SC", "Roboto", "Noto Sans", "Droid Sans"]
-        }
-        (ZhHantHk, Serif) => vec![
-            "Noto Serif CJK HK",
-            "Noto Serif CJK TC",
-            "Noto Serif",
-            "Droid Serif",
-            "Roboto",
-        ],
-        (ZhHantHk, SansSerif | SystemUi) => vec![
-            "Noto Sans CJK HK",
-            "Noto Sans CJK TC",
-            "Roboto",
-            "Noto Sans",
-            "Droid Sans",
-        ],
-        (ZhHantTw | ZhHant, Serif) => {
-            vec!["Noto Serif CJK TC", "Noto Serif", "Droid Serif", "Roboto"]
-        }
-        (ZhHantTw | ZhHant, SansSerif | SystemUi) => {
-            vec!["Noto Sans CJK TC", "Roboto", "Noto Sans", "Droid Sans"]
-        }
-        (Ja, Serif) => vec!["Noto Serif CJK JP", "Noto Serif", "Droid Serif", "Roboto"],
-        (Ja, SansSerif | SystemUi) => vec!["Noto Sans CJK JP", "Roboto", "Noto Sans", "Droid Sans"],
-        (Ko, Serif) => vec!["Noto Serif CJK KR", "Noto Serif", "Droid Serif", "Roboto"],
-        (Ko, SansSerif | SystemUi) => vec!["Noto Sans CJK KR", "Roboto", "Noto Sans", "Droid Sans"],
-        (_, SystemUi | SansSerif) => vec!["Roboto", "Noto Sans", "Droid Sans"],
-        (_, Serif) => vec!["Noto Serif", "Droid Serif", "Roboto"],
-        (_, Monospace) => vec!["Droid Sans Mono", "Roboto Mono", "Cutive Mono"],
-        (_, Cursive) => vec!["Dancing Script", "Roboto"],
-        (_, Fantasy) => vec!["Roboto", "Noto Sans"],
+    #[cfg(any(windows, target_vendor = "apple"))]
+    if generic == Fantasy {
+        return latin_tail.to_vec();
     }
+    #[cfg(target_os = "android")]
+    if matches!(generic, Monospace | Cursive | Fantasy) {
+        return latin_tail.to_vec();
+    }
+
+    let cjk_families =
+        CjkFallbackPreset::new(TargetPlatform::current(), density).families(script, generic);
+    let mut names = Vec::with_capacity(cjk_families.len() + latin_tail.len() + 1);
+    #[cfg(target_vendor = "apple")]
+    if generic == SystemUi {
+        names.push("system-ui");
+    }
+    names.extend_from_slice(cjk_families);
+    for &fallback in latin_tail {
+        if !names
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(fallback))
+        {
+            names.push(fallback);
+        }
+    }
+    names
 }
 
 #[cfg(any(windows, target_vendor = "apple", target_os = "android"))]
@@ -2353,54 +2181,76 @@ fn language_aware_generic_families_respect_script_region_and_underscore_separato
         (Some("zh"), Some("Hans"), None)
     );
     assert_eq!(
-        classify_language(Some("zh-Hant-u-ca-chinese"), Some("HK")),
-        LanguageScript::ZhHantHk
+        CjkScript::from_language_with_hant_region("zh-Hant-u-ca-chinese", Some("HK")),
+        Some(CjkScript::TraditionalChineseHk)
     );
     assert_eq!(
-        classify_language(Some("zh_Hans"), None),
-        LanguageScript::ZhHans
+        CjkScript::from_language("zh_Hans"),
+        Some(CjkScript::SimplifiedChinese)
     );
     assert_eq!(
-        classify_language(Some("zh_Hant_HK"), None),
-        LanguageScript::ZhHantHk
+        CjkScript::from_language("zh_Hant_HK"),
+        Some(CjkScript::TraditionalChineseHk)
     );
     assert_eq!(
-        classify_language(Some("zh-Hant"), Some("hk")),
-        LanguageScript::ZhHantHk
+        CjkScript::from_language_with_hant_region("zh-Hant", Some("hk")),
+        Some(CjkScript::TraditionalChineseHk)
     );
     assert_eq!(
-        classify_language(Some("zh-Hant"), None),
-        LanguageScript::ZhHant
+        CjkScript::from_language_with_hant_region("zh-Hant", None),
+        Some(CjkScript::TraditionalChinese)
     );
-    assert_eq!(classify_language(Some("ja_JP"), None), LanguageScript::Ja);
-    assert_eq!(classify_language(Some("ko_KR"), None), LanguageScript::Ko);
+    assert_eq!(CjkScript::from_language("ja_JP"), Some(CjkScript::Japanese));
+    assert_eq!(CjkScript::from_language("ko_KR"), Some(CjkScript::Korean));
 
     let zh_serif = family_names(
         &FamilyName::Generic(GenericFamily::Serif),
         Some("zh-Hans"),
         None,
+        DisplayDensity::Standard,
     );
     let en_serif = family_names(
         &FamilyName::Generic(GenericFamily::Serif),
         Some("en-US"),
         None,
+        DisplayDensity::Standard,
     );
     assert_ne!(zh_serif[0], en_serif[0]);
 
-    let ja_serif = family_names(&FamilyName::Generic(GenericFamily::Serif), Some("ja"), None);
+    let ja_serif = family_names(
+        &FamilyName::Generic(GenericFamily::Serif),
+        Some("ja"),
+        None,
+        DisplayDensity::Standard,
+    );
     assert_ne!(ja_serif[0], en_serif[0]);
 
     let hk_sans = family_names(
         &FamilyName::Generic(GenericFamily::SansSerif),
         Some("zh_Hant_HK"),
         None,
+        DisplayDensity::Standard,
     );
     let cn_sans = family_names(
         &FamilyName::Generic(GenericFamily::SansSerif),
         Some("zh_CN"),
         None,
+        DisplayDensity::Standard,
     );
     assert_ne!(hk_sans[0], cn_sans[0]);
+
+    #[cfg(windows)]
+    {
+        let cn_sans_high = family_names(
+            &FamilyName::Generic(GenericFamily::SansSerif),
+            Some("zh_CN"),
+            None,
+            DisplayDensity::High,
+        );
+        assert_eq!(cn_sans[0], "Microsoft YaHei");
+        assert_eq!(cn_sans_high[0], "Noto Sans CJK SC");
+        assert!(cn_sans_high.contains(&"Microsoft YaHei"));
+    }
 }
 
 #[cfg(all(test, target_vendor = "apple"))]
