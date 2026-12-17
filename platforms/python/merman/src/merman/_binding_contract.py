@@ -289,6 +289,12 @@ BINDING_OPTION_GROUP_SPECS = (
         "requires_svg_pipeline": True,
     },
     {
+        "id": "compatibility",
+        "always_available": True,
+        "any_capability_ids": (),
+        "requires_svg_pipeline": False,
+    },
+    {
         "id": "draw_list",
         "always_available": False,
         "any_capability_ids": ("draw-list",),

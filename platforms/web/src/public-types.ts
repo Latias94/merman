@@ -257,8 +257,12 @@ export type EditorAnalysisBindingOptions = Omit<
   resources?: EditorResourceOptions;
 };
 
+export type CompatibilityPolicy = "mermaid-12" | "mermaid-13";
+
 interface BindingVersionOptions {
   version?: typeof BINDING_OPTIONS_SCHEMA_VERSION;
+  /** Input semantic compatibility policy. Defaults to `"mermaid-13"`. */
+  compatibility?: CompatibilityPolicy;
 }
 
 type NoDirectAnalysisBindingOptions<Options extends Omit<AnalysisBindingFields, "resources">> = {

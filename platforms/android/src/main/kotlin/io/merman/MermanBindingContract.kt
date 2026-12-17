@@ -157,6 +157,7 @@ internal val MERMAN_REQUIRED_PAYLOAD_SCHEMA_VERSIONS: Map<String, Int> = mapOf(
 internal val MERMAN_BINDING_OPTION_GROUP_SPECS: Map<String, MermanBindingOptionGroupSpec> = listOf(
     MermanBindingOptionGroupSpec("ascii", false, setOf("ascii"), false),
     MermanBindingOptionGroupSpec("background", false, setOf(), true),
+    MermanBindingOptionGroupSpec("compatibility", true, setOf(), false),
     MermanBindingOptionGroupSpec("draw_list", false, setOf("draw-list"), false),
     MermanBindingOptionGroupSpec("environment", false, setOf(), true),
     MermanBindingOptionGroupSpec("export_matte", false, setOf("jpeg", "pdf", "png"), false),

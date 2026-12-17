@@ -218,7 +218,10 @@ impl BindingEngine {
             semantic_resources: configs.semantic_resources,
             semantic: OnceLock::new(),
             #[cfg(feature = "analysis")]
-            analyzer: Analyzer::with_options(configs.analysis),
+            analyzer: Analyzer::with_options_and_policy(
+                configs.analysis,
+                configs.compatibility_policy,
+            ),
             #[cfg(feature = "svg-slim")]
             render_config: configs.render,
             #[cfg(feature = "svg-slim")]
@@ -431,6 +434,13 @@ impl BindingEngine {
         &self,
         overrides: SvgOverrides,
     ) -> Result<PreparedRequestOverlay, BindingError> {
+        if self.render_config.is_mermaid_12()
+            && matches!(overrides.profile, Some(SvgOutputProfileSelection::Compact))
+        {
+            return Err(BindingError::invalid_options_json(
+                "compatibility `mermaid-12` cannot be combined with svg.profile `compact`",
+            ));
+        }
         overrides
             .validate(&self.artifact_contract)
             .map(PreparedRequestOverlay::Svg)
@@ -482,6 +492,8 @@ impl BindingEngine {
                     operation.key(),
                     #[cfg(feature = "analysis")]
                     configs.analysis,
+                    #[cfg(feature = "analysis")]
+                    configs.compatibility_policy,
                     source,
                     uri,
                     &control,
@@ -976,6 +988,8 @@ pub(crate) struct BindingOperationConfigs {
     semantic_resources: InputResourcePolicy,
     #[cfg(feature = "analysis")]
     analysis: merman_analysis::AnalysisOptions,
+    #[cfg(feature = "analysis")]
+    compatibility_policy: merman::CompatibilityPolicy,
     #[cfg(feature = "svg-slim")]
     render: crate::render::RenderOperationConfig,
     #[cfg(feature = "ascii")]
@@ -992,6 +1006,8 @@ impl BindingOperationConfigs {
         let semantic = SemanticOperationConfig::compile(options, runtime_policy.clone())?;
         let semantic_resources =
             common::binding_input_resource_policy(options.analysis.resources.as_ref())?;
+        #[cfg(feature = "analysis")]
+        let compatibility_policy = common::binding_compatibility_policy(options)?;
         #[cfg(feature = "analysis")]
         let analysis =
             common::artifact_analysis_options(options)?.with_runtime_policy(runtime_policy.clone());
@@ -1012,6 +1028,8 @@ impl BindingOperationConfigs {
             semantic_resources,
             #[cfg(feature = "analysis")]
             analysis,
+            #[cfg(feature = "analysis")]
+            compatibility_policy,
             #[cfg(feature = "svg-slim")]
             render,
             #[cfg(feature = "ascii")]

@@ -426,8 +426,8 @@ impl Analyzer {
         Self::with_options(AnalysisOptions::default())
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_options_and_policy(
+    /// Creates an analyzer with explicit analysis options and an input compatibility policy.
+    pub fn with_options_and_policy(
         options: AnalysisOptions,
         policy: merman_model::config::CompatibilityPolicy,
     ) -> Self {

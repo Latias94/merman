@@ -196,6 +196,10 @@ impl RenderOperationConfig {
         self.plan.outlines()
     }
 
+    pub(crate) fn is_mermaid_12(&self) -> bool {
+        self.plan.is_mermaid_12()
+    }
+
     pub(crate) fn validate_svg_outlines(
         &self,
         operation: crate::OperationKey,

@@ -93,6 +93,7 @@ export function classifyDiagramForSlim(source: string, options?: SlimRenderOptio
   if (options?.profile === "parity" || options?.svg?.profile === "parity" || options?.svg?.pipeline === "parity") {
     return full("parity-requested");
   }
+  if (options?.compatibility != null && /^(?:mermaid-?12|v?12)$/i.test(String(options.compatibility).trim())) return full("compatibility");
   if (options?.fitWidth || options?.layout?.adaptation !== undefined) return full("layout-adaptation");
   if (options?.layout?.backend && options.layout.backend !== "shoal") return full("layout-backend");
   if (options?.theme != null || options?.themeCSS != null || options?.themeVariables != null) return full("custom-theme");

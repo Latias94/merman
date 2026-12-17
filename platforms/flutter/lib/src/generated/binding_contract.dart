@@ -516,6 +516,12 @@ const Map<String, MermanBindingOptionGroupSpec> mermanBindingOptionGroupSpecs =
     anyCapabilityIds: <String>{},
     requiresSvgPipeline: true,
   ),
+  "compatibility": MermanBindingOptionGroupSpec(
+    id: "compatibility",
+    alwaysAvailable: true,
+    anyCapabilityIds: <String>{},
+    requiresSvgPipeline: false,
+  ),
   "draw_list": MermanBindingOptionGroupSpec(
     id: "draw_list",
     alwaysAvailable: false,

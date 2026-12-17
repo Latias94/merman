@@ -1,7 +1,7 @@
 use crate::common::{
     BindingError, BindingResourceLimitCause, BindingStatus, binding_ascii_resource_policy,
-    binding_diagnostic_details, binding_input_resource_policy, binding_site_config,
-    no_diagram_error, runtime_policy_error, source_text,
+    binding_compatibility_policy, binding_diagnostic_details, binding_input_resource_policy,
+    binding_site_config, no_diagram_error, runtime_policy_error, source_text,
 };
 
 pub fn render_ascii(source: &[u8], options_json: &[u8]) -> Result<Vec<u8>, BindingError> {
@@ -19,6 +19,7 @@ pub(crate) struct CachedAsciiEngine {
 #[derive(Clone)]
 pub(crate) struct AsciiOperationConfig {
     runtime_policy: merman::model::runtime::RuntimePolicy,
+    compatibility_policy: merman::CompatibilityPolicy,
     parse_options: merman::ParseOptions,
     render_options: merman::ascii::AsciiRenderOptions,
     viewport: merman::ascii::AsciiViewportPolicy,
@@ -66,6 +67,7 @@ impl AsciiOperationConfig {
         options: &crate::common::BindingOptions,
         runtime_policy: merman::model::runtime::RuntimePolicy,
     ) -> Result<Self, BindingError> {
+        let compatibility_policy = binding_compatibility_policy(options)?;
         let parse_options = if options
             .parse
             .as_ref()
@@ -90,6 +92,7 @@ impl AsciiOperationConfig {
         };
         Ok(Self {
             runtime_policy,
+            compatibility_policy,
             parse_options,
             render_options,
             viewport,
@@ -108,7 +111,9 @@ impl AsciiOperationConfig {
             viewport: self.viewport,
             native_theme: None,
         };
-        let mut parser = merman::SemanticParser::new().with_runtime_policy(self.runtime_policy);
+        let mut parser = merman::SemanticParser::new()
+            .with_compatibility_policy(self.compatibility_policy)
+            .with_runtime_policy(self.runtime_policy);
         if let Some(site_config) = self.site_config {
             parser = parser.with_site_config(site_config);
         }

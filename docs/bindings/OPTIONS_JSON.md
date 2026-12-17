@@ -36,6 +36,7 @@ Query the loaded resource catalog instead of copying numerical profile defaults 
 ```json
 {
   "version": 4,
+  "compatibility": "mermaid-13",
   "runtime_policy": "deterministic",
   "fixed_today": "2026-02-15",
   "fixed_local_offset_minutes": 0,
@@ -156,6 +157,7 @@ Every field is optional.
 | Field | Type | Default | Notes |
 | --- | --- | --- | --- |
 | `version` | integer | `4` | Current options-schema version. Earlier versions are rejected. Omitting the field selects the current grammar; durable integrations should send `4` explicitly and use a matching runtime artifact. |
+| `compatibility` | string | `mermaid-13` | `mermaid-13` or `mermaid-12` (aliases `mermaid13`/`mermaid12`/`v13`/`v12`). Selects the input compatibility policy across parse, analysis, ASCII, and render. Setting `mermaid-12` disables implicit Shoal when `layout.prefer_shoal` is omitted, rejects `svg.profile: "compact"`, and routes lean/slim compact renderers to the complete SVG renderer. Fixed during `prepare_source`. |
 | `runtime_policy` | string | `deterministic` | `deterministic` or `native`. The native policy is an explicit opt-in and fails with a typed missing-capability error unless the artifact contains the required system clock, time-zone, and random adapters. |
 | `fixed_today` | string | selected policy date | Overrides the selected policy's local "today" date with a canonical signed-32-bit civil date. Years `0000` through `9999` use `YYYY-MM-DD`; later years use `+YEAR-MM-DD`, and negative years use `-YEAR-MM-DD`. The deterministic policy otherwise uses `1970-01-01`; the native policy reads the system date. |
 | `fixed_unix_millis` | integer or null | selected policy instant | Exact Unix milliseconds in JavaScript Date's inclusive range `[-8640000000000000, 8640000000000000]`. Derives the local date through the selected time zone and preserves time of day. Cannot be combined with a non-null `fixed_today`. |

@@ -115,9 +115,12 @@ omitted. Options JSON schema remains `4`:
   availability.
 - In `@mermanjs/node` and `@mermanjs/web/slim`, pass `bindingOptions.layout.prefer_shoal = false`
   (or `layout: { prefer_shoal: false }` in Options JSON) to keep the family's non-Shoal default.
-- Host-side `CompatibilityPolicy::Mermaid12` selection is currently exposed in Rust and `merman-cli`
-  (`--compat mermaid12`); Options JSON v4 bindings default to `Mermaid13` until the next additive
-  options update.
+- Host-side `CompatibilityPolicy::Mermaid12` selection is exposed in Rust, `merman-cli`
+  (`--compat mermaid12`), and Options JSON v4 via top-level `"compatibility": "mermaid-12"`
+  (default `"mermaid-13"`, without bumping the schema version). Setting `"compatibility":
+  "mermaid-12"` applies `Mermaid12` across parse, analysis, ASCII, and render operations, disables
+  implicit Shoal when `layout.prefer_shoal` is omitted, rejects `svg.profile: "compact"`, and
+  routes `@mermanjs/web/slim` to the full renderer.
 
 ## Security and parser defaults
 
@@ -127,6 +130,7 @@ omitted. Options JSON schema remains `4`:
   diagnostic warning when `editor-facts` evidence capture is enabled).
 - **YAML anchors and inline metadata budgets:** YAML anchors and aliases are rejected under any of
   `Mermaid13`, `securityLevel: stricter`, or `ResourceProfile::Constrained`. Inline `@{ ... }`
-  metadata in Flowchart, Agentflow, and JSON/YAML shares a bounded `YamlInlineBudget`.
+  metadata in Flowchart, Agentflow, Kanban, Sequence, and JSON/YAML shares a bounded
+  `YamlInlineBudget`.
 - **Theme aliases:** `classic` maps to `default` and `classic-dark` maps to `dark`. Existing
   `default` and `redux-color`/`neo` theme families are unchanged.

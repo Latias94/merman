@@ -93,13 +93,15 @@ pub fn layout_quadrantchart_diagram_typed(
     layout_quadrantchart_diagram_measured(model, diagram_title, cfg, theme, native_point_inks, None)
 }
 
+type LabelMeasureFn<'a> = &'a dyn Fn(&str, f64, bool) -> (f64, f64);
+
 pub(super) fn layout_quadrantchart_diagram_measured(
     model: &QuadrantChartDiagramModel,
     diagram_title: Option<&str>,
     cfg: &QuadrantChartLayoutSettings,
     theme: &QuadrantChartCssBinding,
     native_point_inks: Option<&[String]>,
-    measure: Option<&dyn Fn(&str, f64, bool) -> (f64, f64)>,
+    measure: Option<LabelMeasureFn<'_>>,
 ) -> Result<QuadrantChartDiagramLayout> {
     cfg.validate()?;
     let title_text = model

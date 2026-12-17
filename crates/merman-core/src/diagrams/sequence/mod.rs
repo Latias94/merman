@@ -29,7 +29,7 @@ use merman_model::families::sequence::{
     SequenceDiagramModel, SequenceMessageDirection, SequenceMessageMarker, SequenceMessageStroke,
 };
 pub(crate) use model::sanitize_common_db_fields;
-pub(crate) use parse::parse_sequence_semantic_model_controlled;
+pub(crate) use parse::parse_sequence_semantic_model_with_policy_controlled;
 #[cfg(all(test, feature = "editor-facts"))]
 pub(crate) use parse::{
     reset_sequence_syntax_construction_count, sequence_syntax_construction_count,

@@ -510,6 +510,7 @@ impl BaseBindingOptions {
                 matches!(
                     key,
                     "version"
+                        | "compatibility"
                         | "resources"
                         | "background"
                         | "environment"

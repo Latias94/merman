@@ -2,7 +2,8 @@
 
 use merman_core_preprocess::scan::{starts_with_case_insensitive, strip_line_ending};
 use merman_core_preprocess::yaml::{
-    YamlCollectionText, parse_mermaid_inline_yaml_with_collection_text_controlled,
+    YamlCollectionText, YamlInlineBudget,
+    parse_mermaid_inline_yaml_with_collection_text_and_budget_controlled,
 };
 use merman_markup::sanitize::sanitize_text;
 use merman_model::families::kanban::{
@@ -115,6 +116,7 @@ impl SpannedText {
 /// Configuration shared by source and presentation construction.
 pub struct KanbanSourceOptions<'config> {
     config: &'config MermaidConfig,
+    reject_yaml_anchors: bool,
     #[cfg(feature = "presentation")]
     presentation: Option<KanbanPresentationPolicy>,
 }
@@ -135,9 +137,15 @@ impl<'config> KanbanSourceOptions<'config> {
     pub fn new(config: &'config MermaidConfig) -> Self {
         Self {
             config,
+            reject_yaml_anchors: false,
             #[cfg(feature = "presentation")]
             presentation: None,
         }
+    }
+
+    pub fn with_reject_yaml_anchors(mut self, reject_yaml_anchors: bool) -> Self {
+        self.reject_yaml_anchors = reject_yaml_anchors;
+        self
     }
 
     #[cfg(feature = "presentation")]
@@ -180,6 +188,8 @@ impl<'config> KanbanSourceOptions<'config> {
         KANBAN_SYNTAX_CONSTRUCTION_COUNT.set(KANBAN_SYNTAX_CONSTRUCTION_COUNT.get() + 1);
 
         let mut db = KanbanDb::default();
+        let mut inline_yaml_budget =
+            YamlInlineBudget::for_source_len(code.len(), self.reject_yaml_anchors);
         #[cfg(feature = "editor-facts")]
         if let Some(observe) = observe.as_deref_mut() {
             observe(KanbanObservation::CollectionStarted);
@@ -226,6 +236,7 @@ impl<'config> KanbanSourceOptions<'config> {
                 KanbanStatementContext {
                     db: &mut db,
                     options: self,
+                    inline_yaml_budget: &mut inline_yaml_budget,
                     control,
                 },
                 #[cfg(feature = "editor-facts")]
@@ -244,6 +255,7 @@ impl<'config> KanbanSourceOptions<'config> {
                 KanbanStatementContext {
                     db: &mut db,
                     options: self,
+                    inline_yaml_budget: &mut inline_yaml_budget,
                     control,
                 },
                 #[cfg(feature = "editor-facts")]
@@ -1401,6 +1413,7 @@ fn split_kanban_indent(line: &str) -> (usize, &str) {
 struct KanbanStatementContext<'a, 'config> {
     db: &'a mut KanbanDb,
     options: &'a KanbanSourceOptions<'config>,
+    inline_yaml_budget: &'a mut YamlInlineBudget,
     control: &'a OperationControl,
 }
 
@@ -1414,6 +1427,7 @@ fn parse_kanban_statement(
     let KanbanStatementContext {
         db,
         options,
+        inline_yaml_budget,
         control,
     } = context;
     let config = options.config;
@@ -1554,11 +1568,13 @@ fn parse_kanban_statement(
     }
     let shape_data = match shape_data {
         Some(shape_data) => {
-            let parsed_metadata = parse_mermaid_inline_yaml_with_collection_text_controlled(
-                &shape_data.text,
-                &["icon", "assigned", "ticket", "priority"],
-                control,
-            )?;
+            let parsed_metadata =
+                parse_mermaid_inline_yaml_with_collection_text_and_budget_controlled(
+                    &shape_data.text,
+                    &["icon", "assigned", "ticket", "priority"],
+                    inline_yaml_budget,
+                    control,
+                )?;
             let (document, collection_text) = match parsed_metadata {
                 Ok(data) => data,
                 Err(error) => {

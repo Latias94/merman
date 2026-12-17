@@ -199,16 +199,40 @@ fn into_render_model(
     project_kanban_render_model(model, config).map_err(|issue| kanban_source_error("kanban", issue))
 }
 
+#[cfg(test)]
 pub(crate) fn parse_kanban_semantic_model_controlled(
     code: &str,
     metadata: &crate::SemanticMetadata,
     #[cfg(feature = "editor-facts")] editor_demand: EditorFactsDemand,
     control: &crate::OperationControl,
 ) -> crate::OperationControlResult<crate::family::SemanticConstruction<KanbanDiagramModel>> {
+    parse_kanban_semantic_model_with_policy_controlled(
+        code,
+        metadata,
+        crate::CompatibilityPolicy::default(),
+        #[cfg(feature = "editor-facts")]
+        editor_demand,
+        control,
+    )
+}
+
+pub(crate) fn parse_kanban_semantic_model_with_policy_controlled(
+    code: &str,
+    metadata: &crate::SemanticMetadata,
+    compatibility_policy: crate::CompatibilityPolicy,
+    #[cfg(feature = "editor-facts")] editor_demand: EditorFactsDemand,
+    control: &crate::OperationControl,
+) -> crate::OperationControlResult<crate::family::SemanticConstruction<KanbanDiagramModel>> {
+    let reject_yaml_anchors = crate::config::compatibility::reject_yaml_anchors(
+        compatibility_policy,
+        &metadata.semantic_config,
+        control,
+    );
     let construction = construct_kanban_semantic_source_controlled(
         code,
         &metadata.diagram_type,
-        KanbanSourceOptions::new(&metadata.semantic_config),
+        KanbanSourceOptions::new(&metadata.semantic_config)
+            .with_reject_yaml_anchors(reject_yaml_anchors),
         #[cfg(feature = "editor-facts")]
         editor_demand,
         control,
@@ -252,11 +276,18 @@ pub(crate) fn parse_kanban_json_and_editor_facts(
     control: &crate::OperationControl,
 ) -> crate::OperationControlResult<crate::family::CombinedSemanticParse> {
     control.checkpoint()?;
+    let reject_yaml_anchors = crate::config::compatibility::reject_yaml_anchors(
+        meta.effective_config.compatibility_policy(),
+        meta.effective_config.as_config(),
+        control,
+    );
     let parsed = crate::family::CombinedSemanticParse::from_construction(
         construct_kanban_semantic_source_controlled(
             code,
             &meta.diagram_type,
-            KanbanSourceOptions::new(meta.effective_config.as_config()).with_presentation(),
+            KanbanSourceOptions::new(meta.effective_config.as_config())
+                .with_reject_yaml_anchors(reject_yaml_anchors)
+                .with_presentation(),
             EditorFactsDemand::Capture,
             control,
         )?,
@@ -298,10 +329,17 @@ pub(crate) fn parse_kanban_model_for_render_controlled(
     meta: &SourcePresentationMetadata,
     control: &crate::OperationControl,
 ) -> crate::OperationControlResult<Result<KanbanDiagramRenderModel>> {
+    let reject_yaml_anchors = crate::config::compatibility::reject_yaml_anchors(
+        meta.effective_config.compatibility_policy(),
+        meta.effective_config.as_config(),
+        control,
+    );
     let construction = construct_kanban_semantic_source_controlled(
         code,
         &meta.diagram_type,
-        KanbanSourceOptions::new(meta.effective_config.as_config()).with_presentation(),
+        KanbanSourceOptions::new(meta.effective_config.as_config())
+            .with_reject_yaml_anchors(reject_yaml_anchors)
+            .with_presentation(),
         #[cfg(feature = "editor-facts")]
         EditorFactsDemand::Omit,
         control,

@@ -79,8 +79,6 @@ under `CompatibilityPolicy::Mermaid13` (not detected under `Mermaid12`), raising
 - Unbackticked `a@{ label: "**x**" }` plain-text flip.
 - Vendored Arimo font metric table.
 - Remaining 11 unsupported ASCII diagram families.
-- Threading shared `YamlInlineBudget` / anchor rejection into Kanban and Sequence inline `@{ ... }`
-  metadata blocks, and adding an optional `compatibility` selector to Options JSON v4.
 - `v0.14` decoupling of `parity-svg` and `roughr` from default Rust builds.
 - `merman-lsp` first-class language-server admission for `json` (explicitly tracked in
   `NOT_YET_ADMITTED_PUBLIC_DIAGRAM_TYPES`) and `@mermanjs/tree-sitter-mermaid` grammar/WASM

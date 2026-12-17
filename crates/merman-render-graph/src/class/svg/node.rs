@@ -397,6 +397,52 @@ pub(super) fn render_class_node_basic_container<O: SvgOutput>(
         );
     }
 
+    #[cfg(feature = "native-compact")]
+    let compact_only = !emit.writes_svg() && !hand_drawn;
+    #[cfg(not(feature = "native-compact"))]
+    let compact_only = false;
+    include_xywh(
+        content_bounds,
+        position.node_bounds_tx + left,
+        position.node_bounds_ty + top,
+        w,
+        h,
+    );
+    if compact_only {
+        #[cfg(feature = "native-compact")]
+        if let Some(mut scene) = emit.scene() {
+            use super::compact::{OwnedPath, stroke, width};
+            use merman_render_core::paint_scene::{ScenePaint, ScenePathCommand::*};
+            let x0 = position.node_bounds_tx + left;
+            let y0 = position.node_bounds_ty + top;
+            let x1 = x0 + w;
+            let y1 = y0 + h;
+            scene.path(OwnedPath {
+                commands: vec![
+                    MoveTo([x0, y0]),
+                    LineTo([x1, y0]),
+                    LineTo([x1, y1]),
+                    LineTo([x0, y1]),
+                    Close,
+                ],
+                paint: ScenePaint {
+                    fill: None,
+                    stroke: stroke(ctx.node_stroke, width(ctx.node_stroke_width)?)?,
+                },
+                markers: [None; 2],
+                window: None,
+            });
+        }
+        return Ok(ClassNodeBasicContainerResult {
+            geometry: ClassNodeBoxGeometry {
+                w,
+                h,
+                left,
+                rough_seed,
+            },
+            stats,
+        });
+    }
     let (fill_d, stroke_d) = if hand_drawn {
         class_rough_hachure_rect_paths(
             [left, top, w, h],
@@ -418,13 +464,6 @@ pub(super) fn render_class_node_basic_container<O: SvgOutput>(
         let (stroke_d, _) = class_rough_rect_stroke_path_and_bounds(left, top, w, h, &rough_seed);
         (String::new(), stroke_d)
     };
-    include_xywh(
-        content_bounds,
-        position.node_bounds_tx + left,
-        position.node_bounds_ty + top,
-        w,
-        h,
-    );
     let path_bounds_start = ctx.timing.start();
     include_path_d(
         content_bounds,
@@ -592,6 +631,27 @@ pub(super) fn render_class_node_dividers<O: SvgOutput>(
                 },
                 escape_attr_display(ctx.node_stroke_style_attr)
             );
+        }
+        #[cfg(feature = "native-compact")]
+        if ctx.look != "handDrawn"
+            && let Some(scene) = scene.as_deref_mut()
+        {
+            use super::compact::{OwnedPath, stroke, width};
+            use merman_render_core::paint_scene::{ScenePaint, ScenePathCommand::*};
+            let x0 = position.node_bounds_tx + left;
+            let x1 = position.node_bounds_tx + right;
+            let y0 = position.node_bounds_ty + y;
+            include_xywh(content_bounds, x0.min(x1), y0, (x1 - x0).abs(), 0.0);
+            scene.path(OwnedPath {
+                commands: vec![MoveTo([x0, y0]), LineTo([x1, y0])],
+                paint: ScenePaint {
+                    fill: None,
+                    stroke: stroke(ctx.node_stroke, width(ctx.node_stroke_width)?)?,
+                },
+                markers: [None; 2],
+                window: None,
+            });
+            continue;
         }
         let d = if ctx.look == "handDrawn" {
             class_rough_hand_drawn_line_path(

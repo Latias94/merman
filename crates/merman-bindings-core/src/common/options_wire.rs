@@ -15,6 +15,7 @@ use crate::{LayoutBackendOption, svg_options::SvgOutputProfileSelection};
 pub(crate) struct BindingOptions {
     #[allow(dead_code)]
     pub(crate) version: Option<u32>,
+    pub(crate) compatibility: Option<String>,
     pub(crate) runtime_policy: Option<BindingRuntimePolicy>,
     #[serde(flatten)]
     pub(crate) analysis: BindingAnalysisOptionsJson,

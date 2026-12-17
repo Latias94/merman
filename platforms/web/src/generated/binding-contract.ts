@@ -202,6 +202,12 @@ export const BINDING_OPTION_GROUP_SPECS = [
     "requires_svg_pipeline": true
   },
   {
+    "id": "compatibility",
+    "always_available": true,
+    "any_capability_ids": [],
+    "requires_svg_pipeline": false
+  },
+  {
     "id": "draw_list",
     "always_available": false,
     "any_capability_ids": [

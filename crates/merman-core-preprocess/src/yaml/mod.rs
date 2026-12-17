@@ -521,6 +521,43 @@ pub fn parse_mermaid_inline_yaml_with_budget_controlled(
     budget: &mut YamlInlineBudget,
     control: &OperationControl,
 ) -> OperationControlResult<Result<Value, String>> {
+    let parsed = parse_mermaid_inline_yaml_with_budget_impl(
+        input,
+        &[],
+        root_key_order,
+        inline_grid_nonfinite,
+        budget,
+        control,
+    )?;
+    Ok(parsed.map(|(value, _)| value))
+}
+
+/// Parses Mermaid inline YAML, captures ordered JSON for selected top-level collections,
+/// charges a caller-owned shared diagram budget, and enforces optional anchor/alias rejection.
+pub fn parse_mermaid_inline_yaml_with_collection_text_and_budget_controlled(
+    input: &str,
+    collection_text_keys: &[&'static str],
+    budget: &mut YamlInlineBudget,
+    control: &OperationControl,
+) -> OperationControlResult<Result<(Value, YamlCollectionText), String>> {
+    parse_mermaid_inline_yaml_with_budget_impl(
+        input,
+        collection_text_keys,
+        None,
+        None,
+        budget,
+        control,
+    )
+}
+
+fn parse_mermaid_inline_yaml_with_budget_impl(
+    input: &str,
+    collection_text_keys: &[&'static str],
+    root_key_order: Option<&mut Vec<String>>,
+    inline_grid_nonfinite: Option<&mut InlineGridNonfinite>,
+    budget: &mut YamlInlineBudget,
+    control: &OperationControl,
+) -> OperationControlResult<Result<(Value, YamlCollectionText), String>> {
     control.checkpoint()?;
     if budget.remaining_bytes == 0 {
         return Ok(Err(
@@ -550,6 +587,7 @@ pub fn parse_mermaid_inline_yaml_with_budget_controlled(
         MAX_DIAGRAM_NESTING_DEPTH,
         per_block_budget,
         Capture {
+            collection_text_keys,
             root_key_order,
             inline_grid_nonfinite,
             reject_anchors: budget.reject_anchors,
@@ -560,7 +598,9 @@ pub fn parse_mermaid_inline_yaml_with_budget_controlled(
     )?;
     let charge = spent_bytes.max(JSON_VALUE_CHARGE_BYTES);
     budget.remaining_bytes = budget.remaining_bytes.saturating_sub(charge);
-    Ok(captured.value)
+    Ok(captured
+        .value
+        .map(|value| (value, captured.collection_text)))
 }
 
 pub fn parse_yaml_value_with_limits_controlled(

@@ -111,6 +111,7 @@ impl WebCompactRenderers {
 pub(super) struct RenderOperationConfig {
     environment: SvgEnvironment,
     runtime_policy: merman::model::runtime::RuntimePolicy,
+    compatibility_policy: merman::CompatibilityPolicy,
     input_resources: merman::model::resources::InputResourcePolicy,
     render_resources: merman::svg::RenderResourcePolicy,
     lenient_parsing: bool,
@@ -139,6 +140,7 @@ pub(super) struct RenderOperationConfig {
 struct ShoalPreference {
     requested: Option<bool>,
     available: bool,
+    default_prefer: bool,
 }
 
 impl ShoalPreference {
@@ -152,7 +154,7 @@ impl ShoalPreference {
                 "layout.prefer_shoal requires the layout-shoal capability",
             )),
             Some(prefer) => Ok(prefer),
-            None => Ok(self.available),
+            None => Ok(self.default_prefer),
         }
     }
 }
@@ -726,6 +728,10 @@ impl RenderOperationConfig {
         self.outlines
     }
 
+    pub(super) const fn is_mermaid_12(&self) -> bool {
+        self.compatibility_policy.is_mermaid_12()
+    }
+
     pub(super) fn compile(
         options: &BindingOptions,
         runtime_policy: merman::model::runtime::RuntimePolicy,
@@ -778,6 +784,7 @@ impl RenderOperationConfig {
             }
         }
 
+        let compatibility_policy = crate::common::binding_compatibility_policy(options)?;
         let lenient_parsing = options
             .parse
             .as_ref()
@@ -791,18 +798,33 @@ impl RenderOperationConfig {
             .and_then(|layout| layout.backend)
             .map(|backend| backend.validate(artifact))
             .transpose()?;
-        let output_profile = options
+        let requested_profile = options
             .svg
             .as_ref()
             .and_then(|svg| svg.profile)
-            .unwrap_or_default()
-            .resolve(artifact)?;
+            .unwrap_or_default();
+        if compatibility_policy.is_mermaid_12()
+            && requested_profile == SvgOutputProfileSelection::Compact
+        {
+            return Err(BindingError::invalid_options_json(
+                "compatibility `mermaid-12` cannot be combined with svg.profile `compact`",
+            ));
+        }
+        let output_profile = if compatibility_policy.is_mermaid_12()
+            && requested_profile == SvgOutputProfileSelection::Auto
+        {
+            SvgOutputProfileSelection::Parity.resolve(artifact)?
+        } else {
+            requested_profile.resolve(artifact)?
+        };
+        let shoal_available = LayoutBackendOption::Shoal.is_available(artifact);
         let shoal_preference = ShoalPreference {
             requested: options
                 .layout
                 .as_ref()
                 .and_then(|layout| layout.prefer_shoal),
-            available: LayoutBackendOption::Shoal.is_available(artifact),
+            available: shoal_available,
+            default_prefer: shoal_available && !compatibility_policy.is_mermaid_12(),
         };
         let prefer_shoal_layout = shoal_preference.resolve(layout_backend)?;
 
@@ -970,6 +992,7 @@ impl RenderOperationConfig {
         Ok(Self {
             environment,
             runtime_policy,
+            compatibility_policy,
             input_resources,
             render_resources,
             lenient_parsing,
@@ -1028,7 +1051,9 @@ impl RenderOperationConfig {
         let input_resources = self.input_resources;
         let resource_profile = input_resources.profile();
         let runtime_policy = self.runtime_policy;
-        let mut engine = merman::MermaidEngine::new().with_runtime_policy(runtime_policy.clone());
+        let mut engine = merman::MermaidEngine::new()
+            .with_compatibility_policy(self.compatibility_policy)
+            .with_runtime_policy(runtime_policy.clone());
         if let Some(site_config) = self.site_config {
             engine = engine.with_site_config(SourcePresentationConfig::from_config(site_config));
         }
@@ -1053,6 +1078,7 @@ impl RenderOperationConfig {
         RenderRequestPlan {
             runtime_policy,
             renderer: Renderer::builder()
+                .with_compatibility_policy(self.compatibility_policy)
                 .with_prefer_shoal_layout(self.prefer_shoal_layout)
                 .build()
                 .expect("default renderer configuration is valid")
@@ -1301,6 +1327,7 @@ mod tests {
         let default = ShoalPreference {
             requested: None,
             available: false,
+            default_prefer: false,
         };
         assert!(!default.resolve(None).unwrap());
         let explicit = ShoalPreference {
@@ -1361,6 +1388,60 @@ mod tests {
                 serde_json::json!([expected])
             );
         }
+    }
+
+    #[cfg(all(
+        feature = "layout-shoal",
+        feature = "diagram-flowchart",
+        feature = "layout-dagre",
+        feature = "native-compact"
+    ))]
+    #[test]
+    fn compatibility_option_controls_policy_shoal_default_and_compact_profile() {
+        let v12_options =
+            crate::common::parse_options(br#"{"compatibility":"mermaid-12"}"#).unwrap();
+        let v12 = compile_for_test(
+            &v12_options,
+            merman::model::runtime::RuntimePolicy::deterministic(),
+        )
+        .unwrap();
+        assert_eq!(
+            v12.compatibility_policy,
+            merman::CompatibilityPolicy::Mermaid12
+        );
+        assert!(!v12.prefer_shoal_layout);
+
+        let v12_shoal_options = crate::common::parse_options(
+            br#"{"compatibility":"mermaid12","layout":{"prefer_shoal":true}}"#,
+        )
+        .unwrap();
+        let v12_shoal = compile_for_test(
+            &v12_shoal_options,
+            merman::model::runtime::RuntimePolicy::deterministic(),
+        )
+        .unwrap();
+        assert!(v12_shoal.prefer_shoal_layout);
+
+        let v12_compact = crate::common::parse_options(
+            br#"{"compatibility":"mermaid-12","svg":{"profile":"compact"}}"#,
+        )
+        .unwrap();
+        assert!(
+            compile_for_test(
+                &v12_compact,
+                merman::model::runtime::RuntimePolicy::deterministic(),
+            )
+            .is_err()
+        );
+
+        let invalid = crate::common::parse_options(br#"{"compatibility":"mermaid-99"}"#).unwrap();
+        assert!(
+            compile_for_test(
+                &invalid,
+                merman::model::runtime::RuntimePolicy::deterministic(),
+            )
+            .is_err()
+        );
     }
 
     #[cfg(all(

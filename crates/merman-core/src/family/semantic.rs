@@ -63,13 +63,15 @@ pub(super) fn canonical_agentflow(
 pub(super) fn canonical_kanban(
     code: &str,
     metadata: &crate::SemanticMetadata,
+    compatibility_policy: crate::CompatibilityPolicy,
     #[cfg(feature = "editor-facts")] editor_demand: super::EditorFactsDemand,
     control: &crate::OperationControl,
 ) -> crate::OperationControlResult<super::SemanticConstruction<crate::SemanticDiagramModel>> {
     Ok(
-        crate::diagrams::kanban::parse_kanban_semantic_model_controlled(
+        crate::diagrams::kanban::parse_kanban_semantic_model_with_policy_controlled(
             code,
             metadata,
+            compatibility_policy,
             #[cfg(feature = "editor-facts")]
             editor_demand,
             control,
@@ -270,13 +272,15 @@ pub(super) fn canonical_flowchart(
 pub(super) fn canonical_sequence(
     code: &str,
     metadata: &crate::SemanticMetadata,
+    compatibility_policy: crate::CompatibilityPolicy,
     #[cfg(feature = "editor-facts")] editor_demand: super::EditorFactsDemand,
     control: &crate::OperationControl,
 ) -> crate::OperationControlResult<super::SemanticConstruction<crate::SemanticDiagramModel>> {
     Ok(
-        crate::diagrams::sequence::parse_sequence_semantic_model_controlled(
+        crate::diagrams::sequence::parse_sequence_semantic_model_with_policy_controlled(
             code,
             metadata,
+            compatibility_policy,
             #[cfg(feature = "editor-facts")]
             editor_demand,
             control,

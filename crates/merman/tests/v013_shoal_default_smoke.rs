@@ -584,3 +584,61 @@ fn json_and_yaml_family_semantics_and_compat_policy() {
     );
     assert!(rs_svg.svg().contains("#1d4ed8"), "{}", rs_svg.svg());
 }
+
+#[test]
+fn kanban_and_sequence_inline_yaml_respect_compatibility_anchor_policy() {
+    let kanban = "kanban\n  col[Todo]\n    c1[Task]@{ assigned: &a \"Alice\", ticket: *a }\n";
+    let sequence =
+        "sequenceDiagram\n  participant A@{ type: &t \"actor\", alias: *t }\n  A->>A: hi\n";
+
+    let v13 = merman::SemanticParser::new();
+    let v12 = merman::SemanticParser::new()
+        .with_compatibility_policy(merman::CompatibilityPolicy::Mermaid12);
+
+    assert!(
+        v13.parse_diagram_sync(kanban).is_err(),
+        "kanban YAML anchor must be rejected under Mermaid13"
+    );
+    assert!(
+        v13.parse_diagram_sync(sequence).is_err(),
+        "sequence YAML anchor must be rejected under Mermaid13"
+    );
+    assert!(
+        v12.parse_diagram_sync(kanban).is_ok(),
+        "kanban YAML anchor must remain accepted under Mermaid12: {:?}",
+        v12.parse_diagram_sync(kanban).err()
+    );
+    assert!(
+        v12.parse_diagram_sync(sequence).is_ok(),
+        "sequence YAML anchor must remain accepted under Mermaid12: {:?}",
+        v12.parse_diagram_sync(sequence).err()
+    );
+}
+
+#[test]
+fn class_native_compact_emits_crisp_box_and_divider_paths() {
+    let source = "---\nconfig:\n  look: classic\n  layout: shoal\n---\nclassDiagram\n  class Animal {\n    +int age\n    +isMammal() bool\n  }\n  Animal <|-- Duck\n";
+    let renderer = Renderer::new();
+    let mut request = SvgRequest::default();
+    request.output_profile = SvgOutputProfile::NativeCompact;
+    let rendered = renderer
+        .render_svg_with(source, request, OperationControl::new())
+        .unwrap();
+    let svg = rendered.svg();
+    let (_, after_nodes) = svg
+        .split_once(r#"data-scene-role="node""#)
+        .expect("expected class node group");
+    let mut found_path = false;
+    for part in after_nodes.split(" d=\"").skip(1) {
+        let d = part.split('"').next().unwrap_or("");
+        found_path = true;
+        assert!(
+            !d.contains('C') && !d.contains('c'),
+            "class node borders and dividers in NativeCompact must not emit collinear roughr cubic Beziers: {d}"
+        );
+    }
+    assert!(
+        found_path,
+        "expected class node border/divider paths: {after_nodes}"
+    );
+}

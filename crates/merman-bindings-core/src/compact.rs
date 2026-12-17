@@ -86,6 +86,12 @@ impl CompactSvgRenderer {
                 "runtime_policy `native` is not exposed by the lean browser renderer",
             ));
         }
+        if common::parse_compatibility_policy(options.compatibility.as_deref())?.is_mermaid_12() {
+            return Err(BindingError::missing_capability(
+                "svg",
+                "compatibility `mermaid-12` requires the complete SVG renderer",
+            ));
+        }
         if let Some(key) = options.other.keys().next() {
             if key == "site_config" {
                 return Err(BindingError::missing_capability(
@@ -189,12 +195,12 @@ impl CompactSvgRenderer {
             ));
         }
         if let Some(environment) = options.environment {
-            if let Some(measurement) = environment.text_measurement {
-                if common::normalize_option(&measurement) != "deterministic" {
-                    return Err(BindingError::invalid_argument(format!(
-                        "unsupported environment.text_measurement: {measurement}"
-                    )));
-                }
+            if let Some(measurement) = environment.text_measurement
+                && common::normalize_option(&measurement) != "deterministic"
+            {
+                return Err(BindingError::invalid_argument(format!(
+                    "unsupported environment.text_measurement: {measurement}"
+                )));
             }
             if let Some(math) = environment.math_renderer {
                 match common::normalize_option(&math).as_str() {
@@ -240,18 +246,17 @@ impl CompactSvgRenderer {
         backend: Option<LayoutBackendOption>,
         resources: RenderResourcePolicy,
     ) -> Result<SceneRequest, BindingError> {
-        if let Some(backend) = backend {
-            if backend != LayoutBackendOption::Shoal
-                || !self.capability_policy.allows(RenderCapability::LayoutShoal)
-            {
-                return Err(BindingError::missing_capability(
-                    backend.capability().id(),
-                    format!(
-                        "layout.backend={} is unavailable in this lean artifact",
-                        backend.config_value()
-                    ),
-                ));
-            }
+        if let Some(backend) = backend
+            && (backend != LayoutBackendOption::Shoal
+                || !self.capability_policy.allows(RenderCapability::LayoutShoal))
+        {
+            return Err(BindingError::missing_capability(
+                backend.capability().id(),
+                format!(
+                    "layout.backend={} is unavailable in this lean artifact",
+                    backend.config_value()
+                ),
+            ));
         }
         let environment = SvgEnvironment::deterministic()
             .with_capability_policy(self.capability_policy)
@@ -304,6 +309,7 @@ fn compact_resources(
 struct CompactOptions {
     #[serde(default = "options_schema_version")]
     version: u32,
+    compatibility: Option<String>,
     runtime_policy: Option<BindingRuntimePolicy>,
     svg: Option<common::SvgOptionsJson>,
     layout: Option<common::LayoutOptionsJson>,

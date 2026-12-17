@@ -55,16 +55,20 @@ impl BindingEngine {
         &self,
         operation: OperationKey,
         #[cfg(feature = "analysis")] options: merman_analysis::AnalysisOptions,
+        #[cfg(feature = "analysis")] compatibility_policy: merman::CompatibilityPolicy,
         source: &[u8],
         uri: Option<&[u8]>,
         control: &OperationControl,
     ) -> Result<Vec<u8>, BindingError> {
         #[cfg(feature = "analysis")]
-        let analyzer = Analyzer::with_options(analysis_projection_options(
-            options,
-            operation != OperationKey::ValidationJson,
-            &self.artifact_contract,
-        ));
+        let analyzer = Analyzer::with_options_and_policy(
+            analysis_projection_options(
+                options,
+                operation != OperationKey::ValidationJson,
+                &self.artifact_contract,
+            ),
+            compatibility_policy,
+        );
         let data = dispatch_analysis(
             operation,
             #[cfg(feature = "analysis")]
@@ -291,6 +295,8 @@ pub(super) struct SemanticOperationConfig {
     #[cfg(feature = "compat-json")]
     runtime_policy: merman::model::runtime::RuntimePolicy,
     #[cfg(feature = "compat-json")]
+    compatibility_policy: merman::CompatibilityPolicy,
+    #[cfg(feature = "compat-json")]
     site_config: Option<merman::MermaidConfig>,
     #[cfg(feature = "compat-json")]
     parse_options: merman::ParseOptions,
@@ -303,6 +309,7 @@ impl SemanticOperationConfig {
         options: &common::BindingOptions,
         runtime_policy: merman::model::runtime::RuntimePolicy,
     ) -> Result<Self, BindingError> {
+        let compatibility_policy = common::binding_compatibility_policy(options)?;
         let site_config = common::binding_site_config(options)?;
         let parse_options = if options
             .parse
@@ -316,10 +323,18 @@ impl SemanticOperationConfig {
         };
         let resources = common::binding_input_resource_policy(options.analysis.resources.as_ref())?;
         #[cfg(not(feature = "compat-json"))]
-        let _ = (runtime_policy, site_config, parse_options, resources);
+        let _ = (
+            runtime_policy,
+            compatibility_policy,
+            site_config,
+            parse_options,
+            resources,
+        );
         Ok(Self {
             #[cfg(feature = "compat-json")]
             runtime_policy,
+            #[cfg(feature = "compat-json")]
+            compatibility_policy,
             #[cfg(feature = "compat-json")]
             site_config,
             #[cfg(feature = "compat-json")]
@@ -334,7 +349,9 @@ impl SemanticOperationConfig {
         SEMANTIC_ENGINE_MATERIALIZATIONS.with(|count| count.set(count.get() + 1));
         #[cfg(feature = "compat-json")]
         {
-            let mut engine = merman::MermaidEngine::new().with_runtime_policy(self.runtime_policy);
+            let mut engine = merman::MermaidEngine::new()
+                .with_compatibility_policy(self.compatibility_policy)
+                .with_runtime_policy(self.runtime_policy);
             if let Some(site_config) = self.site_config {
                 engine = engine
                     .with_site_config(merman::SourcePresentationConfig::from_config(site_config));
