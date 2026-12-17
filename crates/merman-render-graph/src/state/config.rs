@@ -3,9 +3,9 @@
 use super::StateNode;
 #[cfg(feature = "layout-shoal")]
 use merman_model::presentation::PresentationConfig;
-use merman_render_core::config::{
-    ConfigLookup, HandDrawnSeedPolicy, ResolvedRootConfig, config_f64, config_f64_css_px,
-};
+#[cfg(any(feature = "rough-svg", feature = "layout-shoal", test))]
+use merman_render_core::config::HandDrawnSeedPolicy;
+use merman_render_core::config::{ConfigLookup, ResolvedRootConfig, config_f64, config_f64_css_px};
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::graph_layout::ResolvedMetric;
 use merman_render_core::graph_layout::{Direction, direction_from_rank};
@@ -144,6 +144,7 @@ impl<'a> StateConfigView<'a> {
                 .unwrap_or(true),
             title_top_margin: self.title_top_margin(),
             diagram_look: compatibility.diagram_look().to_string(),
+            #[cfg(any(feature = "rough-svg", feature = "layout-shoal", test))]
             hand_drawn_seed: self
                 .root
                 .hand_drawn_seed_or_zero(HandDrawnSeedPolicy::JsonNumber),
@@ -273,6 +274,7 @@ pub(crate) struct StateRenderSettings {
     pub(crate) use_max_width: bool,
     pub(crate) title_top_margin: f64,
     pub(crate) diagram_look: String,
+    #[cfg(any(feature = "rough-svg", feature = "layout-shoal", test))]
     pub(crate) hand_drawn_seed: f64,
     pub(crate) html_labels: bool,
     pub(crate) html_label_wrapping_width: f64,

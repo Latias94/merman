@@ -820,6 +820,7 @@ fn hidden_or_zero_size_labels_do_not_emit_text_and_rotation_is_optional() {
 #[test]
 fn profile_rejects_unrepresentable_paint_before_visiting() {
     for (config, reason) in [
+        #[cfg(feature = "rough-svg")]
         (json!({"look": "handDrawn"}), "hand-drawn"),
         (json!({"themeCSS": ".commit {fill:red}"}), "theme CSS"),
         (

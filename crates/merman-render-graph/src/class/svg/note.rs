@@ -10,6 +10,7 @@ use super::bounds::{include_path_d, include_xywh};
 use super::context::ClassEmitCheckpoint;
 use super::label::{class_math_html_label, class_note_html_div_style};
 use super::node::ClassNodeRenderPosition;
+#[cfg(feature = "rough-svg")]
 use super::rough::{
     class_rough_hachure_rect_paths, class_rough_rect_stroke_path_and_bounds,
     write_class_rough_backing, write_class_rough_hatch,
@@ -28,13 +29,16 @@ pub(super) struct ClassNoteRenderContext<'a> {
     pub text_style: &'a TextStyle,
     pub line_height: f64,
     pub use_html_labels: bool,
+    #[cfg(feature = "rough-svg")]
     pub uses_canonical_routes: bool,
+    #[cfg(feature = "rough-svg")]
     pub rough_backing: bool,
     pub mermaid_config: &'a merman_model::presentation::PresentationConfig,
     pub math_renderer: Option<&'a (dyn merman_render_core::math::MathRenderer + Send + Sync)>,
     pub prepared_math: Option<&'a str>,
     pub look: &'a str,
-    pub hand_drawn_seed: roughr::core::RoughRandomness,
+    #[cfg(feature = "rough-svg")]
+    pub hand_drawn_seed: merman_render_core::rough_svg::RoughRandomness,
     pub timing: RenderTiming,
     pub emit: ClassEmitCheckpoint<'a>,
 }
@@ -108,6 +112,7 @@ pub(super) fn render_class_note_node<O: SvgOutput>(
                 .bbox_y_offset(ctx.measurer, ctx.text_style)
     };
     let hand_drawn = ctx.look == "handDrawn";
+    #[cfg(feature = "rough-svg")]
     let rough_seed = if ctx.uses_canonical_routes && hand_drawn {
         ctx.emit.work_meter.charge_emit_work(note.id.len())?;
         merman_render_core::rough_svg::element_randomness(
@@ -203,6 +208,9 @@ pub(super) fn render_class_note_node<O: SvgOutput>(
         }
         return Ok(stats);
     }
+    #[cfg(not(feature = "rough-svg"))]
+    let note_stroke_d = crate::rect_path(left, top, w, h);
+    #[cfg(feature = "rough-svg")]
     let (note_fill_d, note_stroke_d) = if hand_drawn {
         class_rough_hachure_rect_paths(
             [left, top, w, h],
@@ -244,6 +252,7 @@ pub(super) fn render_class_note_node<O: SvgOutput>(
     let note_data_look_attr = format!(r#" data-look="{}""#, escape_attr_display(ctx.look));
     let note_label_class = "label noteLabel";
     let mut note_shape = String::new();
+    #[cfg(feature = "rough-svg")]
     if hand_drawn {
         note_shape.push_str(r#"<g class="basic label-container outer-path">"#);
         if ctx.rough_backing {
@@ -262,7 +271,8 @@ pub(super) fn render_class_note_node<O: SvgOutput>(
             escape_attr_display(&note_stroke_d),
             escape_attr_display(&note_stroke),
         );
-    } else {
+    }
+    if !hand_drawn {
         let _ = write!(
             &mut note_shape,
             r##"<g class="basic label-container outer-path"><path d="M{} {} L{} {} L{} {} L{} {}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="1.3" fill="none" stroke-dasharray="0 0" style="{}"/></g>"##,

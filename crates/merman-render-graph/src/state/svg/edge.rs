@@ -1068,8 +1068,10 @@ fn write_state_edge_path(
     #[cfg(feature = "layout-layered")]
     let hopped_d = hopped_d.or_else(|| layered.and_then(|paint| paint.hopped.as_deref()));
     let rendered_d = hopped_d.unwrap_or(paint_d);
+    #[cfg(feature = "rough-svg")]
     let layered_hand_drawn =
         ctx.uses_layered() && state_effective_look(ctx) == "handDrawn" && hopped_d.is_none();
+    #[cfg(feature = "rough-svg")]
     let rough_d =
         if (sketch || layered_hand_drawn) && !ctx.uses_canonical_routes() && !rendered_d.is_empty()
         {
@@ -1082,6 +1084,7 @@ fn write_state_edge_path(
         } else {
             None
         };
+    #[cfg(feature = "rough-svg")]
     let rendered_d = rough_d.as_deref().unwrap_or(rendered_d);
     #[cfg(feature = "native-compact")]
     if viewport.scene.is_some() {
@@ -1199,7 +1202,7 @@ fn write_state_edge_path(
         ));
         return scene.push(ctx, Some(edge_id), SceneRole::Edge, origin, items, None);
     }
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(all(feature = "layout-shoal", feature = "rough-svg"))]
     let rough_centerline = (hopped_d.is_none()
         && canonical
             .as_ref()
@@ -1358,7 +1361,7 @@ fn write_state_edge_path(
     out.push_str(r#"" data-look=""#);
     escape_attr_into(out, look);
     out.push('"');
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(all(feature = "layout-shoal", feature = "rough-svg"))]
     let _ = write!(
         out,
         "{}",

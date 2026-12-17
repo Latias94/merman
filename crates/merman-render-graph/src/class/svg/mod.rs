@@ -58,6 +58,7 @@ mod nodes;
 
 mod note;
 
+#[cfg(feature = "rough-svg")]
 mod rough;
 
 mod root;

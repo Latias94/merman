@@ -982,6 +982,16 @@ fn admit(
     context: &C4SvgContext<'_>,
 ) -> Result<()> {
     let work = context.work_meter;
+    crate::require_rough_svg(
+        "c4",
+        c4.look().is_hand_drawn()
+            || artifact
+                .typography_theme
+                .native_style()
+                .is_some_and(|style| {
+                    style.edge_style == merman_theme_contract::v2::EdgeStyle::Sketch
+                }),
+    )?;
     if c4.look() != C4Look::Classic {
         return Err(unsupported("C4 non-classic look"));
     }

@@ -60,7 +60,8 @@ pub(super) struct ClassNodesRenderContext<'a> {
     pub(super) note_by_id: &'a FxHashMap<&'a str, ClassSvgNote<'a>>,
     pub(super) iface_by_id: &'a FxHashMap<&'a str, ClassSvgInterface<'a>>,
     pub(super) settings: &'a ClassRenderConfig,
-    pub(super) hand_drawn_seed: &'a roughr::core::RoughRandomness,
+    #[cfg(feature = "rough-svg")]
+    pub(super) hand_drawn_seed: &'a merman_render_core::rough_svg::RoughRandomness,
     pub(super) diagram_id: SvgDiagramId<'a>,
     pub(super) measurer: &'a dyn TextMeasurer,
     pub(super) mermaid_config: &'a merman_model::presentation::PresentationConfig,
@@ -701,6 +702,7 @@ fn render_class_split_edges_for_namespace<O: SvgOutput>(
         mermaid_config: edge_ctx.mermaid_config,
         math_renderer: edge_ctx.math_renderer,
         look: edge_ctx.look,
+        #[cfg(feature = "rough-svg")]
         hand_drawn_seed: edge_ctx.hand_drawn_seed.clone(),
         timing: edge_ctx.timing,
         uses_elk_adapter_dom: edge_ctx.uses_elk_adapter_dom,
@@ -795,7 +797,9 @@ fn render_class_node_id<O: SvgOutput>(
                 text_style: settings.text_style(),
                 line_height: settings.line_height,
                 use_html_labels,
+                #[cfg(feature = "rough-svg")]
                 uses_canonical_routes: ctx.uses_canonical_routes,
+                #[cfg(feature = "rough-svg")]
                 rough_backing: ctx.rough_backing,
                 mermaid_config: ctx.mermaid_config,
                 relation_theme: ctx.relation_theme,
@@ -808,6 +812,7 @@ fn render_class_node_id<O: SvgOutput>(
                     .get(&n.id)
                     .map(|math| math.label.browser_xhtml()),
                 look: settings.look.as_str(),
+                #[cfg(feature = "rough-svg")]
                 hand_drawn_seed: ctx.hand_drawn_seed.clone(),
                 timing: ctx.timing,
                 emit: ctx.emit,
@@ -984,6 +989,7 @@ fn render_class_node_id<O: SvgOutput>(
                 opacity_style: &binding.opacity_style,
             },
         )?;
+    #[cfg(feature = "rough-svg")]
     let hand_drawn_seed = if ctx.uses_canonical_routes && settings.look == "handDrawn" {
         ctx.emit.work_meter.charge_emit_work(node.id.len())?;
         merman_render_core::rough_svg::element_randomness(
@@ -1002,6 +1008,7 @@ fn render_class_node_id<O: SvgOutput>(
         n,
         position,
         &ClassNodeBasicContainerContext {
+            #[cfg(any(feature = "rough-svg", feature = "native-compact"))]
             work_meter: ctx.emit.work_meter,
             node_fill_style_attr: node_style,
             node_stroke_style_attr: node_style,
@@ -1009,12 +1016,15 @@ fn render_class_node_id<O: SvgOutput>(
             node_stroke,
             node_stroke_width,
             node_stroke_dasharray,
+            #[cfg(feature = "rough-svg")]
             fill_opacity: binding.fill_opacity.as_deref(),
             rough_outline_style: &binding.rough_outline_style,
             rough_backing: ctx.rough_backing,
+            #[cfg(feature = "rough-svg")]
             compact_rough: ctx.uses_canonical_routes,
             look: settings.look.as_str(),
             radius: native.map(|style| style.radius),
+            #[cfg(feature = "rough-svg")]
             hand_drawn_seed,
             timing: ctx.timing,
         },
@@ -1045,6 +1055,7 @@ fn render_class_node_id<O: SvgOutput>(
             basic_container.geometry,
             node_label_plan,
             &ClassHtmlNodeBodyContext {
+                #[cfg(any(feature = "rough-svg", feature = "native-compact"))]
                 work_meter: ctx.emit.work_meter,
                 measurer: ctx.measurer,
                 text_style: settings.text_style(),
@@ -1057,6 +1068,7 @@ fn render_class_node_id<O: SvgOutput>(
                 node_stroke: guide_stroke,
                 node_stroke_width,
                 node_stroke_dasharray,
+                #[cfg(any(feature = "rough-svg", feature = "native-compact"))]
                 look: settings.look.as_str(),
                 use_neo_line_class,
                 uses_canonical_routes: ctx.uses_canonical_routes,
@@ -1102,6 +1114,7 @@ fn render_class_node_id<O: SvgOutput>(
                 node_stroke: guide_stroke,
                 node_stroke_width,
                 node_stroke_dasharray,
+                #[cfg(any(feature = "rough-svg", feature = "native-compact"))]
                 look: settings.look.as_str(),
                 use_neo_line_class,
                 uses_canonical_routes: ctx.uses_canonical_routes,

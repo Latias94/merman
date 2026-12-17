@@ -8,7 +8,6 @@ mod tests {
     };
     use merman_model::family::DiagramFamilyId;
     use merman_render_core::{resources::RenderResourcePolicy, text::DeterministicTextMeasurer};
-    use roughr::core::{RoughJsSeed, RoughMathRandom};
     use serde_json::json;
     use std::{collections::HashMap, sync::Arc};
 
@@ -95,7 +94,13 @@ mod tests {
             measured.binding,
         );
         let diagram_id = SvgId::new("requirement-test").unwrap();
-        let randomness = RoughRandomness::new(RoughJsSeed::new(1.0), RoughMathRandom::new(1));
+        let randomness = merman_render_core::rough_svg::operation_randomness(
+            &merman_model::runtime::RuntimePolicy::deterministic()
+                .begin_operation()
+                .unwrap(),
+            1.0,
+            "render.requirement.roughjs",
+        );
         let painter = |edge: &LayoutEdge, _, _| {
             let start = &edge.points[0];
             let end = &edge.points[1];
@@ -164,6 +169,11 @@ mod tests {
     #[test]
     fn compact_scene_rejects_hand_drawn_requirements() {
         let result = fixture("handDrawn", |_, _, _| panic!("unsupported scene visited"));
+        #[cfg(not(feature = "rough-svg"))]
+        assert!(
+            matches!(result,Err::<(),_>(Error::MissingCapability{capability:merman_render_core::RenderCapability::RoughSvg,diagram_type}) if diagram_type=="requirement")
+        );
+        #[cfg(feature = "rough-svg")]
         assert!(matches!(
             result,
             Err::<(), _>(Error::UnsupportedSvgOutputProfile {
@@ -221,6 +231,7 @@ pub fn with_native_compact_scene<T>(
     let native = binding.native.as_ref();
     let edge_style = binding.edge_style();
     if settings.look.is_hand_drawn() || edge_style == Some(EdgeStyle::Sketch) {
+        crate::require_rough_svg("requirement", true)?;
         return Err(unsupported("requirement-hand-drawn"));
     }
     if PreparedLookDefs::new(config).uses_gradient()

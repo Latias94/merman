@@ -20,6 +20,7 @@ use super::label::{
     render_class_html_label, wrap_class_svg_text_like_mermaid,
     write_class_svg_text_markdown_with_style,
 };
+#[cfg(feature = "rough-svg")]
 use super::rough::{
     class_rough_hachure_rect_paths, class_rough_hand_drawn_line_path,
     class_rough_line_double_path_and_bounds, class_rough_rect_stroke_path_and_bounds,
@@ -43,7 +44,8 @@ pub(super) struct ClassNodeBoxGeometry {
     pub w: f64,
     pub h: f64,
     pub left: f64,
-    pub rough_seed: roughr::core::RoughRandomness,
+    #[cfg(feature = "rough-svg")]
+    pub rough_seed: merman_render_core::rough_svg::RoughRandomness,
 }
 
 pub(super) struct ClassNodeRenderState<'a, O: SvgOutput> {
@@ -64,6 +66,7 @@ pub(super) struct ClassNodeShellContext<'a> {
 }
 
 pub(super) struct ClassNodeBasicContainerContext<'a> {
+    #[cfg(any(feature = "rough-svg", feature = "native-compact"))]
     pub work_meter: &'a merman_render_core::resources::OperationWorkMeter,
     pub node_fill_style_attr: &'a str,
     pub node_stroke_style_attr: &'a str,
@@ -71,22 +74,27 @@ pub(super) struct ClassNodeBasicContainerContext<'a> {
     pub node_stroke: &'a str,
     pub node_stroke_width: &'a str,
     pub node_stroke_dasharray: &'a str,
+    #[cfg(feature = "rough-svg")]
     pub fill_opacity: Option<&'a str>,
     pub rough_outline_style: &'a str,
     pub rough_backing: bool,
+    #[cfg(feature = "rough-svg")]
     pub compact_rough: bool,
     pub look: &'a str,
     pub radius: Option<f64>,
-    pub hand_drawn_seed: roughr::core::RoughRandomness,
+    #[cfg(feature = "rough-svg")]
+    pub hand_drawn_seed: merman_render_core::rough_svg::RoughRandomness,
     pub timing: RenderTiming,
 }
 
 pub(super) struct ClassNodeDividerContext<'a> {
+    #[cfg(any(feature = "rough-svg", feature = "native-compact"))]
     pub work_meter: &'a merman_render_core::resources::OperationWorkMeter,
     pub node_stroke_style_attr: &'a str,
     pub node_stroke: &'a str,
     pub node_stroke_width: &'a str,
     pub node_stroke_dasharray: &'a str,
+    #[cfg(any(feature = "rough-svg", feature = "native-compact"))]
     pub look: &'a str,
     pub use_neo_line_class: bool,
     pub timing: RenderTiming,
@@ -152,6 +160,7 @@ pub(super) struct ClassHtmlNodeLabelGroupSpec<'a> {
 }
 
 pub(super) struct ClassHtmlNodeBodyContext<'a> {
+    #[cfg(any(feature = "rough-svg", feature = "native-compact"))]
     pub work_meter: &'a merman_render_core::resources::OperationWorkMeter,
     pub measurer: &'a dyn TextMeasurer,
     pub text_style: &'a TextStyle,
@@ -164,6 +173,7 @@ pub(super) struct ClassHtmlNodeBodyContext<'a> {
     pub node_stroke: &'a str,
     pub node_stroke_width: &'a str,
     pub node_stroke_dasharray: &'a str,
+    #[cfg(any(feature = "rough-svg", feature = "native-compact"))]
     pub look: &'a str,
     pub use_neo_line_class: bool,
     pub uses_canonical_routes: bool,
@@ -190,6 +200,7 @@ pub(super) struct ClassSvgNodeBodyContext<'a> {
     pub node_stroke: &'a str,
     pub node_stroke_width: &'a str,
     pub node_stroke_dasharray: &'a str,
+    #[cfg(any(feature = "rough-svg", feature = "native-compact"))]
     pub look: &'a str,
     pub use_neo_line_class: bool,
     pub uses_canonical_routes: bool,
@@ -313,6 +324,7 @@ pub(super) fn render_class_node_basic_container<O: SvgOutput>(
     let h = layout_node.height.max(1.0);
     let left = -w / 2.0;
     let top = -h / 2.0;
+    #[cfg(feature = "rough-svg")]
     let rough_seed = ctx.hand_drawn_seed.clone();
     let hand_drawn = ctx.look == "handDrawn";
     #[cfg(feature = "native-compact")]
@@ -372,15 +384,18 @@ pub(super) fn render_class_node_basic_container<O: SvgOutput>(
                 w,
                 h,
                 left,
+                #[cfg(feature = "rough-svg")]
                 rough_seed,
             },
             stats,
         });
     }
     let backed_hand_drawn = hand_drawn && ctx.rough_backing;
+    #[cfg(feature = "rough-svg")]
     if backed_hand_drawn {
         write_class_rough_backing(out, left, top, w, h, ctx.node_fill, ctx.fill_opacity);
-    } else if !hand_drawn && emit.writes_svg() {
+    }
+    if !hand_drawn && emit.writes_svg() {
         let _ = write!(
             out,
             r#"<path d="M{} {} L{} {} L{} {} L{} {}" stroke="none" stroke-width="0" fill="{}" style="{}"/>"#,
@@ -438,11 +453,15 @@ pub(super) fn render_class_node_basic_container<O: SvgOutput>(
                 w,
                 h,
                 left,
+                #[cfg(feature = "rough-svg")]
                 rough_seed,
             },
             stats,
         });
     }
+    #[cfg(not(feature = "rough-svg"))]
+    let stroke_d = crate::rect_path(left, top, w, h);
+    #[cfg(feature = "rough-svg")]
     let (fill_d, stroke_d) = if hand_drawn {
         class_rough_hachure_rect_paths(
             [left, top, w, h],
@@ -490,6 +509,7 @@ pub(super) fn render_class_node_basic_container<O: SvgOutput>(
             window: None,
         });
     }
+    #[cfg(feature = "rough-svg")]
     if hand_drawn {
         write_class_rough_hatch(
             out,
@@ -521,6 +541,7 @@ pub(super) fn render_class_node_basic_container<O: SvgOutput>(
             w,
             h,
             left,
+            #[cfg(feature = "rough-svg")]
             rough_seed,
         },
         stats,
@@ -606,7 +627,7 @@ pub(super) fn render_class_node_dividers<O: SvgOutput>(
     left: f64,
     right: f64,
     divider_ys: [f64; 2],
-    rough_seed: &roughr::core::RoughRandomness,
+    #[cfg(feature = "rough-svg")] rough_seed: &merman_render_core::rough_svg::RoughRandomness,
     ctx: &ClassNodeDividerContext<'_>,
 ) -> merman_render_core::Result<ClassNodeRenderStats> {
     let out = &mut *state.out;
@@ -653,6 +674,9 @@ pub(super) fn render_class_node_dividers<O: SvgOutput>(
             });
             continue;
         }
+        #[cfg(not(feature = "rough-svg"))]
+        let d = format!("M{left} {y}H{right}");
+        #[cfg(feature = "rough-svg")]
         let d = if ctx.look == "handDrawn" {
             class_rough_hand_drawn_line_path(
                 left,
@@ -1146,13 +1170,16 @@ pub(super) fn render_class_html_node_body<O: SvgOutput>(
             geometry.left,
             geometry.left + geometry.w,
             [divider1_y, divider2_y],
+            #[cfg(feature = "rough-svg")]
             &geometry.rough_seed,
             &ClassNodeDividerContext {
+                #[cfg(any(feature = "rough-svg", feature = "native-compact"))]
                 work_meter: ctx.work_meter,
                 node_stroke_style_attr: ctx.node_stroke_style_attr,
                 node_stroke: ctx.node_stroke,
                 node_stroke_width: ctx.node_stroke_width,
                 node_stroke_dasharray: ctx.node_stroke_dasharray,
+                #[cfg(any(feature = "rough-svg", feature = "native-compact"))]
                 look: ctx.look,
                 use_neo_line_class: ctx.use_neo_line_class,
                 timing: ctx.timing,
@@ -1594,13 +1621,16 @@ pub(super) fn render_class_svg_node_body<O: SvgOutput>(
             geometry.left,
             geometry.left + geometry.w,
             [divider1_y, divider2_y],
+            #[cfg(feature = "rough-svg")]
             &geometry.rough_seed,
             &ClassNodeDividerContext {
+                #[cfg(any(feature = "rough-svg", feature = "native-compact"))]
                 work_meter: ctx.work_meter,
                 node_stroke_style_attr: ctx.node_stroke_style_attr,
                 node_stroke: ctx.node_stroke,
                 node_stroke_width: ctx.node_stroke_width,
                 node_stroke_dasharray: ctx.node_stroke_dasharray,
+                #[cfg(any(feature = "rough-svg", feature = "native-compact"))]
                 look: ctx.look,
                 use_neo_line_class: ctx.use_neo_line_class,
                 timing: ctx.timing,

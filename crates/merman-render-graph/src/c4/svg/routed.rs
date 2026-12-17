@@ -24,6 +24,7 @@ pub(super) struct ShaftPaint<'a> {
     pub(super) outline: Option<(Color, f64)>,
     pub(super) markers: [Option<&'a str>; 2],
     pub(super) marker_reach: f64,
+    #[cfg(feature = "rough-svg")]
     pub(super) centerline: Option<&'a str>,
 }
 
@@ -140,6 +141,7 @@ pub(super) fn write_shaft(
         escape_attr_display(paint.stroke),
         escape_attr_display(&route.path),
     );
+    #[cfg(feature = "rough-svg")]
     let _ = write!(
         out,
         "{}",
@@ -308,6 +310,7 @@ mod tests {
                     outline: Some((Color::rgb(20, 27, 37), 2.8)),
                     markers: [Some("tail"), Some("tip")],
                     marker_reach: 12.0,
+                    #[cfg(feature = "rough-svg")]
                     centerline: None,
                 },
                 SvgId::new("c4").unwrap(),

@@ -54,6 +54,7 @@ pub fn with_native_compact_scene<T>(
         return Err(unsupported("class-diagnostics"));
     }
     if plan.render_config.look == "handDrawn" || plan.relation_theme.sketch_edges {
+        crate::require_rough_svg(&model.model().diagram_type, true)?;
         return Err(unsupported("class-hand-drawn"));
     }
     if plan.render_config.look != "classic"

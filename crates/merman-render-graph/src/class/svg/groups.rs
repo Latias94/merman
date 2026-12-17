@@ -49,7 +49,8 @@ pub(super) struct ClassSplitEdgeGroupsRenderContext<'a> {
     pub(super) math_renderer:
         Option<&'a (dyn merman_render_core::math::MathRenderer + Send + Sync)>,
     pub(super) look: &'a str,
-    pub(super) hand_drawn_seed: roughr::core::RoughRandomness,
+    #[cfg(feature = "rough-svg")]
+    pub(super) hand_drawn_seed: merman_render_core::rough_svg::RoughRandomness,
     pub(super) timing: RenderTiming,
     pub(super) uses_elk_adapter_dom: bool,
     pub(super) edge_paths_class: &'static str,
@@ -151,6 +152,7 @@ pub(super) fn local_edge_context<'a>(
         mermaid_config: ctx.mermaid_config,
         math_renderer: ctx.math_renderer,
         look: ctx.look,
+        #[cfg(feature = "rough-svg")]
         hand_drawn_seed: ctx.hand_drawn_seed.clone(),
         timing: ctx.timing,
         uses_elk_adapter_dom: ctx.uses_elk_adapter_dom,

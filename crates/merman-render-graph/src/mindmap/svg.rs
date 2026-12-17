@@ -735,6 +735,10 @@ pub fn render_mindmap_diagram_svg_for_target(
     diagram_title: Option<&str>,
     mermaid_parity: bool,
 ) -> Result<root_svg::RootedSvg> {
+    crate::require_rough_svg(
+        "mindmap",
+        merman_render_core::config::config_diagram_look(config).is_hand_drawn(),
+    )?;
     let timing = context.timing;
     let mut timings = RenderTimings::default();
     let total_timer = timing.start();

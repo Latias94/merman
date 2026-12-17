@@ -202,6 +202,7 @@ pub fn with_native_compact_scene<T>(
         });
     }
     if binding.look == "handDrawn" || binding.edge_look == "handDrawn" || binding.sketches_edges() {
+        crate::require_rough_svg("usecase", true)?;
         return Err(unsupported("usecase-hand-drawn"));
     }
     if binding

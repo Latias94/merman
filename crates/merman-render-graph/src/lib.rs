@@ -2,6 +2,41 @@
 
 #![forbid(unsafe_code)]
 
+#[cfg(any(
+    feature = "diagram-architecture",
+    feature = "diagram-c4",
+    feature = "diagram-class",
+    feature = "diagram-er",
+    feature = "diagram-git-graph",
+    feature = "diagram-mindmap",
+    feature = "diagram-requirement",
+    feature = "diagram-state",
+    feature = "diagram-usecase",
+))]
+fn require_rough_svg(diagram_type: &str, requested: bool) -> merman_render_core::Result<()> {
+    if requested && !cfg!(feature = "rough-svg") {
+        return Err(merman_render_core::Error::MissingCapability {
+            capability: merman_render_core::RenderCapability::RoughSvg,
+            diagram_type: diagram_type.to_owned(),
+        });
+    }
+    Ok(())
+}
+
+#[cfg(all(
+    not(feature = "rough-svg"),
+    any(
+        feature = "diagram-class",
+        feature = "diagram-requirement",
+        feature = "diagram-er",
+        feature = "diagram-usecase",
+        feature = "diagram-state"
+    )
+))]
+fn rect_path(x: f64, y: f64, width: f64, height: f64) -> String {
+    format!("M{x} {y}H{}V{}H{x}Z", x + width, y + height)
+}
+
 #[cfg(feature = "diagram-architecture")]
 #[doc(hidden)]
 pub mod architecture;

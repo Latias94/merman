@@ -8,7 +8,6 @@ use merman_model::{
 use merman_render_core::{
     LayoutNode, resources::RenderResourcePolicy, text::DeterministicTextMeasurer,
 };
-use roughr::core::{RoughJsSeed, RoughMathRandom};
 use serde_json::json;
 
 #[test]
@@ -152,7 +151,13 @@ fn er_redux_colors_follow_entity_insertion_ids() {
     )
     .expect("resolve baseline ER entity theme");
     let diagram_id = SvgId::new("er-colors").unwrap();
-    let rough_randomness = RoughRandomness::new(RoughJsSeed::new(1.0), RoughMathRandom::new(1));
+    let rough_randomness = merman_render_core::rough_svg::operation_randomness(
+        &merman_model::runtime::RuntimePolicy::deterministic()
+            .begin_operation()
+            .unwrap(),
+        1.0,
+        "render.er.roughjs",
+    );
     let route = ErRoutePlan::Dagre;
     let context = ErSvgContext {
         diagram_id,

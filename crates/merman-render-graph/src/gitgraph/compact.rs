@@ -56,6 +56,7 @@ pub fn with_gitgraph_compact_scene<T>(
     let work = context.work_meter;
     work.checkpoint(OperationPhase::Emit)?;
     if config_diagram_look(effective_config).is_hand_drawn() {
+        crate::require_rough_svg("gitGraph", true)?;
         return Err(unsupported("GitGraph hand-drawn look"));
     }
     if let Some(css) = value_at(effective_config, &["themeCSS"]).and_then(serde_json::Value::as_str)

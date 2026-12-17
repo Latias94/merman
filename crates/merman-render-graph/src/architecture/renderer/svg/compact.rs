@@ -210,6 +210,7 @@ pub fn with_native_compact_scene<T>(
     if root_config.look().is_hand_drawn()
         || native.is_some_and(|theme| theme.edge_style == EdgeStyle::Sketch)
     {
+        crate::require_rough_svg("architecture", true)?;
         return Err(unsupported("architecture-hand-drawn"));
     }
     if native.is_some_and(|theme| !matches!(theme.elevation, Elevation::Flat))

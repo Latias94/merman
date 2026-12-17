@@ -350,6 +350,10 @@ pub fn render_gitgraph_diagram_svg_model(
     measurer: &dyn TextMeasurer,
     context: &GitGraphSvgContext<'_>,
 ) -> Result<root_svg::RootedSvg> {
+    crate::require_rough_svg(
+        "gitGraph",
+        merman_render_core::config::config_diagram_look(effective_config).is_hand_drawn(),
+    )?;
     let diagram_title = resolve_gitgraph_title(model, diagram_title);
     let acc_title = model.acc_title.as_deref().filter(|s| !s.is_empty());
     let acc_descr = model.acc_descr.as_deref().filter(|s| !s.is_empty());

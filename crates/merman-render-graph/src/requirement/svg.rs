@@ -3,15 +3,24 @@
 use super::{RequirementEdgeIdentity, RequirementNativeStyle};
 use base64::Engine as _;
 use merman_model::{OperationPhase, families::requirement::RequirementDiagramModel};
+use merman_render_core::rough_svg::RoughRandomness;
+#[cfg(all(feature = "rough-svg", feature = "layout-layered"))]
+use merman_render_core::rough_svg::paths::roughjs_hand_drawn_stroke_path_for_svg_path;
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::{
+    RoughRectSpec, constrained_rough_edge_path, ops_to_svg_path_d as roughjs_ops_to_svg_path_d,
+    parse_hex_color_to_srgba as roughjs_parse_hex_color_to_srgba, roughjs_paths_for_rect,
+};
+#[cfg(all(feature = "rough-svg", feature = "layout-shoal"))]
+use merman_render_core::rough_svg::{
+    controlled, element_randomness, ops_to_compact_svg_path_d,
+    paths::{CompactRoughOutline, compact_rough_outline},
+};
 use merman_render_core::{
     Bounds, Error, LayoutPoint, Result,
     number_format::canonical_number as fmt,
     resources::OperationWorkMeter,
     root_svg,
-    rough_svg::{
-        RoughRectSpec, constrained_rough_edge_path, ops_to_svg_path_d as roughjs_ops_to_svg_path_d,
-        parse_hex_color_to_srgba as roughjs_parse_hex_color_to_srgba, roughjs_paths_for_rect,
-    },
     svg_bounds::svg_path_bounds_from_d,
     svg_css::{
         CssSelectorDiagramId, PreparedLookDefs, SvgDiagramIdValue, SvgId, available_local_svg_id,
@@ -30,22 +39,16 @@ use merman_render_core::{
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::{
     LayoutEdge,
-    rough_svg::{
-        controlled, element_randomness, ops_to_compact_svg_path_d,
-        paths::{CompactRoughOutline, compact_rough_outline},
-    },
     svg_output::cutout,
     theme_svg::edge_label_background::{adaptive_text_ink, literal_fill},
 };
 #[cfg(feature = "layout-layered")]
 use merman_render_core::{
     graph_layout::mermaid_layered::EdgeRouting,
-    rough_svg::paths::roughjs_hand_drawn_stroke_path_for_svg_path,
     svg_edge_parity::layered_route::{self, Curve},
 };
 use merman_theme_contract::v2::{EdgeStyle, MarkerStyle};
-use roughr::core::RoughRandomness;
-#[cfg(feature = "layout-shoal")]
+#[cfg(all(feature = "layout-shoal", feature = "rough-svg"))]
 use roughr::{core::OptionsBuilder, work::WorkError};
 use std::fmt::Write as _;
 use std::{borrow::Cow, collections::HashSet};
@@ -64,13 +67,13 @@ pub struct RequirementCanonicalEdge {
 
 struct RequirementPaintedEdge {
     d: String,
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(all(feature = "layout-shoal", feature = "rough-svg"))]
     rough_centerline: Option<String>,
     label_position: Option<LayoutPoint>,
     canonical: Option<RequirementCanonicalEdge>,
 }
 
-#[cfg(feature = "layout-shoal")]
+#[cfg(all(feature = "layout-shoal", feature = "rough-svg"))]
 fn shoal_hand_drawn_box(
     [left, top, right, bottom]: [f64; 4],
     divider_y: Option<f64>,
@@ -138,6 +141,7 @@ pub struct RequirementSvgContext<'a> {
     diagram_id: SvgId<'a>,
     viewport: root_svg::RootViewportContext<'a>,
     work_meter: &'a OperationWorkMeter,
+    #[cfg(feature = "rough-svg")]
     rough_randomness: &'a RoughRandomness,
     #[cfg(feature = "layout-shoal")]
     canonical_routes: Option<&'a RequirementCanonicalEdgePainter<'a>>,
@@ -152,10 +156,13 @@ impl<'a> RequirementSvgContext<'a> {
         work_meter: &'a OperationWorkMeter,
         rough_randomness: &'a RoughRandomness,
     ) -> Self {
+        #[cfg(not(feature = "rough-svg"))]
+        let _ = rough_randomness;
         Self {
             diagram_id,
             viewport,
             work_meter,
+            #[cfg(feature = "rough-svg")]
             rough_randomness,
             #[cfg(feature = "layout-shoal")]
             canonical_routes: None,
@@ -407,6 +414,10 @@ pub fn render_requirement_diagram_svg_model(
     let native = binding.native.as_ref();
     let edge_style = binding.edge_style();
     let render_settings = requirement_config.render_settings_with_binding(binding);
+    crate::require_rough_svg(
+        "requirement",
+        render_settings.look.is_hand_drawn() || edge_style == Some(EdgeStyle::Sketch),
+    )?;
     #[cfg(feature = "layout-layered")]
     let layered = prepared.layered.as_ref().and_then(|paint| match paint {
         super::layered::Paint::Axes { routing, routes } => {
@@ -474,7 +485,9 @@ pub fn render_requirement_diagram_svg_model(
 
     let font_family = Some(render_settings.font_family.clone());
     let font_size = render_settings.font_size;
+    #[cfg(feature = "rough-svg")]
     let hand_drawn_seed = options.rough_randomness;
+    #[cfg(feature = "rough-svg")]
     let compatibility_sketch_markers = (edge_style == Some(EdgeStyle::Sketch)
         && !uses_canonical_routes)
         .then(|| binding.relation_markers(&requirement_config));
@@ -505,6 +518,7 @@ pub fn render_requirement_diagram_svg_model(
             referenced_markers[0] |= prepared_edge.marker_start;
             referenced_markers[1] |= prepared_edge.marker_end;
         }
+        #[cfg(feature = "rough-svg")]
         let sketch_path = |d: &str| {
             let (contains, arrow) = compatibility_sketch_markers.unwrap_or_default();
             let markers = (
@@ -533,9 +547,11 @@ pub fn render_requirement_diagram_svg_model(
                     0.0,
                     options.work_meter,
                 )?;
+                #[cfg(feature = "rough-svg")]
                 if edge_style == Some(EdgeStyle::Sketch) {
                     return sketch_path(&path);
                 }
+                #[cfg(feature = "rough-svg")]
                 if layered_hand_drawn {
                     if let Some(drawn) = roughjs_hand_drawn_stroke_path_for_svg_path(
                         &path,
@@ -558,6 +574,9 @@ pub fn render_requirement_diagram_svg_model(
             Ok(match edge_style {
                 Some(EdgeStyle::Orthogonal) => curve::curve_step_path_d_and_bounds(&edge.points).0,
                 Some(EdgeStyle::Straight) => curve::curve_linear_path_d(&edge.points),
+                #[cfg(not(feature = "rough-svg"))]
+                Some(EdgeStyle::Sketch) => unreachable!("sketch requires rough-svg"),
+                #[cfg(feature = "rough-svg")]
                 Some(EdgeStyle::Sketch) => {
                     return sketch_path(&curve::curve_linear_path_d(&edge.points));
                 }
@@ -620,7 +639,7 @@ pub fn render_requirement_diagram_svg_model(
                 identity,
                 RequirementPaintedEdge {
                     d,
-                    #[cfg(feature = "layout-shoal")]
+                    #[cfg(all(feature = "layout-shoal", feature = "rough-svg"))]
                     rough_centerline,
                     label_position,
                     canonical,
@@ -1147,7 +1166,7 @@ pub fn render_requirement_diagram_svg_model(
                 &marker_attr
             },
         );
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(all(feature = "layout-shoal", feature = "rough-svg"))]
         if hopped_d.is_none() {
             let _ = write!(
                 &mut out,
@@ -1438,13 +1457,14 @@ pub fn render_requirement_diagram_svg_model(
 
         // RoughJS path geometry does not depend on RGB values. Keep paint-only values such as
         // `transparent` from selecting a different geometry fallback than an opaque color.
+        #[cfg(feature = "rough-svg")]
         let geometry_stroke = roughjs_parse_hex_color_to_srgba(stroke_color)
             .unwrap_or_else(|| roughr::Srgba::new(0.0, 0.0, 0.0, 1.0));
 
         let x = -n.width / 2.0;
         let y = -n.height / 2.0;
         let divider_y = rendered_node.divider_y_offset.map(|offset| y + offset);
-        #[cfg(feature = "layout-shoal")]
+        #[cfg(all(feature = "layout-shoal", feature = "rough-svg"))]
         let drawn_box = if uses_canonical_routes && look == "handDrawn" {
             let randomness = element_randomness(
                 hand_drawn_seed,
@@ -1539,6 +1559,9 @@ pub fn render_requirement_diagram_svg_model(
                     fmt(x),
                     fmt(y + n.height)
                 );
+                #[cfg(not(feature = "rough-svg"))]
+                let stroke_path = rough_rect_stroke_path_d(x, y, n.width, n.height);
+                #[cfg(feature = "rough-svg")]
                 let stroke_path = roughjs_paths_for_rect(RoughRectSpec {
                     x,
                     y,
@@ -1553,12 +1576,12 @@ pub fn render_requirement_diagram_svg_model(
                 .unwrap_or_else(|| rough_rect_stroke_path_d(x, y, n.width, n.height));
                 (Cow::from(fill_path), Cow::from(stroke_path))
             };
-            #[cfg(feature = "layout-shoal")]
+            #[cfg(all(feature = "layout-shoal", feature = "rough-svg"))]
             let (fill_path, stroke_path) = drawn_box
                 .as_ref()
                 .map(|(outline, _)| (Cow::from(outline.as_str()), Cow::from(outline.as_str())))
                 .unwrap_or_else(legacy_paths);
-            #[cfg(not(feature = "layout-shoal"))]
+            #[cfg(not(all(feature = "layout-shoal", feature = "rough-svg")))]
             let (fill_path, stroke_path) = legacy_paths();
 
             let _ = write!(
@@ -1764,6 +1787,12 @@ pub fn render_requirement_diagram_svg_model(
                     fmt(stroke_width),
                 );
             } else if look == "neo" {
+                #[cfg(not(feature = "rough-svg"))]
+                let (fill_d, stroke_d) = (
+                    crate::rect_path(x, divider_y, n.width, 0.001),
+                    rough_rect_stroke_path_d(x, divider_y, n.width, 0.001),
+                );
+                #[cfg(feature = "rough-svg")]
                 let (fill_d, stroke_d) = roughjs_paths_for_rect(RoughRectSpec {
                     x,
                     y: divider_y,
@@ -1809,6 +1838,11 @@ pub fn render_requirement_diagram_svg_model(
                 })?;
             } else {
                 let legacy_divider = || {
+                    #[cfg(not(feature = "rough-svg"))]
+                    {
+                        rough_double_line_path_d(x, divider_y, x + n.width, divider_y)
+                    }
+                    #[cfg(feature = "rough-svg")]
                     if let Ok(mut opts) = roughr::core::OptionsBuilder::default()
                         .randomness(hand_drawn_seed.clone())
                         .roughness(0.0)
@@ -1834,11 +1868,11 @@ pub fn render_requirement_diagram_svg_model(
                         rough_double_line_path_d(x, divider_y, x + n.width, divider_y)
                     }
                 };
-                #[cfg(feature = "layout-shoal")]
+                #[cfg(all(feature = "layout-shoal", feature = "rough-svg"))]
                 let divider_d = drawn_box
                     .and_then(|(_, divider)| divider)
                     .unwrap_or_else(legacy_divider);
-                #[cfg(not(feature = "layout-shoal"))]
+                #[cfg(not(all(feature = "layout-shoal", feature = "rough-svg")))]
                 let divider_d = legacy_divider();
                 write!(
                 &mut out,
@@ -1957,7 +1991,7 @@ mod tests {
     use super::*;
     use merman_render_core::resources::{RenderResourcePolicy, ResourceLimitId};
 
-    #[cfg(feature = "layout-shoal")]
+    #[cfg(all(feature = "layout-shoal", feature = "rough-svg"))]
     #[test]
     fn shoal_hand_drawn_box_has_a_visible_sketch_and_one_divider_stroke() {
         use kurbo::{BezPath, ParamCurve, Point};

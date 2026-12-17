@@ -1,10 +1,12 @@
 use kurbo::{BezPath, Point, Rect, Shape, Vec2};
+#[cfg(any(feature = "rough-svg", feature = "layout-shoal"))]
+use merman_render_core::route_types::Marker;
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::{
     LayoutPoint, resources::OperationWorkMeter, svg_edge_parity::edge_path::shaft_contacts,
 };
 use merman_render_core::{
-    Result, number_format::canonical_number as fmt, route_types::Marker, svg_css::SvgId,
+    Result, number_format::canonical_number as fmt, svg_css::SvgId,
     svg_edge_parity::edge_path::ShaftContacts, svg_output::SvgOutput, xml::escape_attr,
 };
 use merman_theme_contract::v2::Color;
@@ -334,6 +336,7 @@ pub fn er_canonical_marker(card: &str, start: bool, neo: bool) -> Marker {
     marker_metrics(cardinality(card), start, true, neo)
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn er_compatibility_sketch_marker(
     marker: Option<&str>,
     neo: bool,
@@ -351,6 +354,7 @@ pub(super) fn er_compatibility_sketch_marker(
     }
 }
 
+#[cfg(any(feature = "rough-svg", feature = "layout-shoal"))]
 fn marker_metrics(entry: Option<&Cardinality>, start: bool, canonical: bool, neo: bool) -> Marker {
     let Some(entry) = entry else {
         return Marker::default();

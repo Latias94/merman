@@ -275,6 +275,15 @@ pub fn render_architecture_diagram_svg_typed_with_config(
     let typography = group_theme.typography_theme();
     let binding = typography.css_binding();
     let native = group_theme.native_style();
+    crate::require_rough_svg(
+        "architecture",
+        effective_config
+            .get_str("look")
+            .is_some_and(|look| look.trim() == "handDrawn")
+            || native.is_some_and(|style| {
+                style.edge_style == merman_theme_contract::v2::EdgeStyle::Sketch
+            }),
+    )?;
     let uses_painted_viewport = native.is_some();
     #[cfg(feature = "layout-shoal")]
     let uses_painted_viewport = uses_painted_viewport || shoal_geometry.is_some();

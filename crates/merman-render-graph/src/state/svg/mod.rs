@@ -40,6 +40,7 @@ mod grid;
 mod layered;
 mod node;
 mod rough_cache;
+#[cfg(feature = "rough-svg")]
 mod roughjs;
 mod structure;
 mod style;
@@ -79,7 +80,7 @@ pub type StateCanonicalEdgePainter<'a> = dyn for<'points> Fn(
         &LayoutEdge,
         kurbo::Vec2,
         f64,
-        Option<&roughr::core::RoughRandomness>,
+        Option<&merman_render_core::rough_svg::RoughRandomness>,
         &'points mut CanonicalPaintScratch,
     ) -> Result<StateCanonicalEdge<'points>>
     + 'a;
@@ -152,7 +153,8 @@ struct StateRenderCtx<'a> {
     grid_edges: Option<grid::StateGridEdges<'a>>,
     #[cfg(feature = "layout-layered")]
     layered_edges: Option<layered::StateLayeredEdges<'a>>,
-    hand_drawn_seed: roughr::core::RoughRandomness,
+    #[cfg(any(feature = "rough-svg", feature = "layout-shoal"))]
+    hand_drawn_seed: merman_render_core::rough_svg::RoughRandomness,
     html_labels: bool,
     html_label_wrapping_width: f64,
     label_min_width: f64,
@@ -183,6 +185,7 @@ struct StateRenderCtx<'a> {
     measurer: &'a dyn TextMeasurer,
     label_sidecar: &'a crate::state::StateLabelSidecar,
     style_plan: &'a crate::state::StateStylePlan,
+    #[cfg(feature = "rough-svg")]
     rough_cache: StateRoughCache,
 }
 

@@ -191,7 +191,7 @@ pub(super) fn render_cluster(
 
 fn write_lane_rect(
     out: &mut impl SvgOutput,
-    (class, id): (&str, &str),
+    (class, _id): (&str, &str),
     rect: kurbo::Rect,
     fill: Option<&str>,
     style_attr: &str,
@@ -201,7 +201,9 @@ fn write_lane_rect(
     let stroke = source
         .and_then(|source| source.rect_value("stroke"))
         .unwrap_or(&context.theme.css_binding().cluster_border);
+    #[cfg(feature = "rough-svg")]
     if context.data_look == "handDrawn" {
+        let id = _id;
         let opacity = |property| source.and_then(|source| source.rect_value(property));
         let fill_opacity = opacity("fill-opacity").unwrap_or("1");
         let opacity_value = |value: &str| {
@@ -316,20 +318,20 @@ fn write_lane_rect(
             );
         }
         out.push_str("</g>");
-    } else {
-        let _ = write!(
-            out,
-            r#"<rect class="{}" {} x="{}" y="{}" width="{}" height="{}" fill="{}" stroke="{}"/>"#,
-            escape_attr(class),
-            style_attr,
-            fmt(rect.x0),
-            fmt(rect.y0),
-            fmt(rect.width()),
-            fmt(rect.height()),
-            escape_attr(fill.unwrap_or("none")),
-            escape_attr(stroke),
-        );
+        return out.checkpoint();
     }
+    let _ = write!(
+        out,
+        r#"<rect class="{}" {} x="{}" y="{}" width="{}" height="{}" fill="{}" stroke="{}"/>"#,
+        escape_attr(class),
+        style_attr,
+        fmt(rect.x0),
+        fmt(rect.y0),
+        fmt(rect.width()),
+        fmt(rect.height()),
+        escape_attr(fill.unwrap_or("none")),
+        escape_attr(stroke),
+    );
     out.checkpoint()
 }
 

@@ -14,7 +14,6 @@ use merman_render_core::{
     svg_output::timing::RenderTiming,
     text::DeterministicTextMeasurer,
 };
-use roughr::core::{RoughJsSeed, RoughMathRandom, RoughRandomness};
 use serde_json::json;
 
 use super::*;
@@ -130,7 +129,13 @@ fn render(
             work_meter: work,
             math_renderer: None,
             timing: RenderTiming::disabled(),
-            hand_drawn_seed: RoughRandomness::new(RoughJsSeed::new(1.0), RoughMathRandom::new(1)),
+            hand_drawn_seed: merman_render_core::rough_svg::operation_randomness(
+                &merman_model::runtime::RuntimePolicy::deterministic()
+                    .begin_operation()
+                    .unwrap(),
+                1.0,
+                "render.class.roughjs",
+            ),
             route: ClassSvgRoute::Prepared(&ClassRoutePlan::Parity),
         },
     )?

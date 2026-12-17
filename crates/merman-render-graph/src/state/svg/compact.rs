@@ -45,6 +45,7 @@ pub fn with_native_compact_scene<T>(
     if compatibility.is_hand_drawn()
         || compatibility.native_edge_style() == Some(merman_theme_contract::v2::EdgeStyle::Sketch)
     {
+        crate::require_rough_svg("stateDiagram", true)?;
         return Err(unsupported("state-hand-drawn"));
     }
     if config

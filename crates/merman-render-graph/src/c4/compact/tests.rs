@@ -21,7 +21,6 @@ use merman_render_core::{
 use merman_theme_contract::v2::{
     BuiltinPreset, EdgeStyle, FamilyTheme, MarkerStyle, ThemeCompiler,
 };
-use roughr::{SimplePathSegment, SimplifyingPathParser};
 use roxmltree::{Document, Node};
 use serde_json::json;
 
@@ -275,32 +274,21 @@ fn stylesheet<'a>(doc: &'a Document<'_>, selector: &str) -> &'a str {
 }
 
 fn compare_paths(parity: &str, compact: &str, [x, y]: [f64; 2]) {
-    let segments = |d: &str| {
-        SimplifyingPathParser::from(d)
-            .map(|segment| segment.unwrap())
-            .collect::<Vec<_>>()
-    };
-    let source = segments(parity);
-    let projected = segments(compact);
-    assert_eq!(source.len(), projected.len());
+    use kurbo::PathEl;
+    let source = kurbo::BezPath::from_svg(parity).unwrap();
+    let projected = kurbo::BezPath::from_svg(compact).unwrap();
+    assert_eq!(source.elements().len(), projected.elements().len());
     let points = |segment| match segment {
-        SimplePathSegment::MoveTo { x, y } | SimplePathSegment::LineTo { x, y } => vec![[x, y]],
-        SimplePathSegment::Quadratic { x1, y1, x, y } => vec![[x1, y1], [x, y]],
-        SimplePathSegment::CurveTo {
-            x1,
-            y1,
-            x2,
-            y2,
-            x,
-            y,
-        } => vec![[x1, y1], [x2, y2], [x, y]],
-        SimplePathSegment::ClosePath => vec![],
+        PathEl::MoveTo(point) | PathEl::LineTo(point) => vec![point],
+        PathEl::QuadTo(control, point) => vec![control, point],
+        PathEl::CurveTo(first, second, point) => vec![first, second, point],
+        PathEl::ClosePath => vec![],
     };
-    for (a, b) in source.into_iter().zip(projected) {
+    for (a, b) in source.iter().zip(projected.iter()) {
         assert_eq!(std::mem::discriminant(&a), std::mem::discriminant(&b));
-        for ([ax, ay], [bx, by]) in points(a).into_iter().zip(points(b)) {
-            close(bx, ax + x);
-            close(by, ay + y);
+        for (left, right) in points(a).into_iter().zip(points(b)) {
+            close(right.x, left.x + x);
+            close(right.y, left.y + y);
         }
     }
 }
@@ -849,9 +837,27 @@ fn reject(fixture: &Fixture, reason: &'static str) {
     );
 }
 
+#[cfg(not(feature = "rough-svg"))]
+#[test]
+fn hand_drawn_requires_rough_svg() {
+    let fixture = Fixture::new(model("C4Context"), json!({"look":"handDrawn"}), None);
+    let work = meter();
+    let result = render_c4_diagram_svg_typed(
+        &fixture.artifact,
+        &fixture.model,
+        fixture.config.as_value(),
+        fixture.title,
+        fixture.context(&work),
+    );
+    assert!(
+        matches!(result,Err(Error::MissingCapability{capability:merman_render_core::RenderCapability::RoughSvg,diagram_type}) if diagram_type == "c4")
+    );
+}
+
 #[test]
 fn unsupported_css_look_and_typography_fail_before_visit() {
     for (config, reason) in [
+        #[cfg(feature = "rough-svg")]
         (json!({"look": "handDrawn"}), "C4 non-classic look"),
         (json!({"look": "neo"}), "C4 non-classic look"),
         (
@@ -1433,17 +1439,20 @@ fn shoal_unsupported_and_malformed_inputs_fail_before_visit() {
         "C4 invalid Shoal relation path",
     );
 
-    let hand_drawn = shoal_fixture(
-        shoal_model(),
-        json!({"look": "handDrawn", "c4": {"wrap": false}}),
-        None,
-        adjust_shoal_layout,
-    );
-    assert_rejected(
-        &hand_drawn,
-        &shoal_context(&hand_drawn, &work, &routes, None, None),
-        "C4 non-classic look",
-    );
+    #[cfg(feature = "rough-svg")]
+    {
+        let hand_drawn = shoal_fixture(
+            shoal_model(),
+            json!({"look": "handDrawn", "c4": {"wrap": false}}),
+            None,
+            adjust_shoal_layout,
+        );
+        assert_rejected(
+            &hand_drawn,
+            &shoal_context(&hand_drawn, &work, &routes, None, None),
+            "C4 non-classic look",
+        );
+    }
 
     let mut glow = flat_theme();
     glow.elevation = merman_theme_contract::v2::Elevation::Glow {

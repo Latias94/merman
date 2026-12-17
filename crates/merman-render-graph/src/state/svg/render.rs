@@ -5,6 +5,8 @@ use crate::state::{
     containment::{allocation_failed, buffer},
 };
 use merman_model::OperationPhase;
+#[cfg(any(feature = "rough-svg", all(test, feature = "layout-shoal")))]
+use merman_render_core::rough_svg::RoughRandomness;
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::svg_output::cutout::{self, CaptionCutouts};
 use merman_render_core::{
@@ -17,7 +19,8 @@ use merman_render_core::{
     text::{svg_text_vertical_extents_px, svg_title_bbox_vertical_extents_px},
     theme_svg::viewport::{MeasuredTitle, TitleExtents},
 };
-use roughr::core::{RoughJsSeed, RoughMathRandom, RoughRandomness};
+#[cfg(feature = "rough-svg")]
+use roughr::core::{RoughJsSeed, RoughMathRandom};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum StateRenderPass {
@@ -618,6 +621,13 @@ pub(super) fn prepare_state_paint<'a>(
 ) -> Result<(StateRenderCtx<'a>, StateRootBuckets<'a>)> {
     options.work_meter.checkpoint(OperationPhase::Emit)?;
     let style_plan = svg_style_plan;
+    let compatibility = style_plan.compatibility();
+    crate::require_rough_svg(
+        "stateDiagram",
+        compatibility.is_hand_drawn()
+            || compatibility.native_edge_style()
+                == Some(merman_theme_contract::v2::EdgeStyle::Sketch),
+    )?;
     let elk_parity = options.route.elk_parity();
     #[cfg(feature = "layout-shoal")]
     let canonical_routes = options.route.canonical_routes();
@@ -639,15 +649,24 @@ pub(super) fn prepare_state_paint<'a>(
     let state_render_settings = crate::state::StateConfigView::new(effective_config)
         .render_settings(style_plan.compatibility());
     let serialized_diagram_look = style_plan.compatibility().serialized_look.clone();
+    #[cfg(feature = "rough-svg")]
     let resolved_seed = if state_render_settings.hand_drawn_seed == 0.0 {
         options.render_seed as f64
     } else {
         state_render_settings.hand_drawn_seed
     };
+    #[cfg(feature = "rough-svg")]
     let hand_drawn_seed = RoughRandomness::new(
         RoughJsSeed::new(resolved_seed),
         RoughMathRandom::new(options.operation.derive_u64("render.state.roughjs", 0)),
     );
+    #[cfg(all(not(feature = "rough-svg"), feature = "layout-shoal"))]
+    let hand_drawn_seed = merman_render_core::rough_svg::operation_randomness(
+        options.operation,
+        state_render_settings.hand_drawn_seed,
+        "render.state.roughjs",
+    );
+    #[cfg(feature = "rough-svg")]
     let rough_cache = StateRoughCache::default();
 
     fn map<K: Eq + std::hash::Hash, V>(capacity: usize) -> Result<FxHashMap<K, V>> {
@@ -746,6 +765,7 @@ pub(super) fn prepare_state_paint<'a>(
         diagram_look: state_render_settings.diagram_look,
         serialized_diagram_look,
         palette_size: style_plan.compatibility().redux_palette.len(),
+        #[cfg(any(feature = "rough-svg", feature = "layout-shoal"))]
         hand_drawn_seed,
         html_labels: state_render_settings.html_labels,
         html_label_wrapping_width: state_render_settings.html_label_wrapping_width,
@@ -777,6 +797,7 @@ pub(super) fn prepare_state_paint<'a>(
         measurer,
         label_sidecar,
         style_plan: svg_style_plan,
+        #[cfg(feature = "rough-svg")]
         rough_cache,
     };
 
@@ -1053,6 +1074,10 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
         .map(merman_model::runtime::OperationTimer::elapsed)
         .unwrap_or_default();
     if timing.is_enabled() {
+        #[cfg(feature = "rough-svg")]
+        let unique_count = detail.leaf_roughjs_unique.len();
+        #[cfg(not(feature = "rough-svg"))]
+        let unique_count = 0;
         eprintln!(
             "[render-timing] diagram=stateDiagram total={:?} deserialize={:?} build_ctx={:?} render_svg={:?} viewbox={:?} viewbox_svg_scan={:?} finalize={:?} root_calls={} clusters={:?} edge_paths={:?} edge_labels={:?} leaf_nodes={:?} leaf_style_parse={:?} leaf_roughjs={:?} leaf_roughjs_calls={} leaf_roughjs_unique={} leaf_measure={:?} leaf_label_html={:?} leaf_emit={:?} nested_roots={:?} self_loop_placeholders={:?}",
             timings.total,
@@ -1070,7 +1095,7 @@ pub fn render_state_diagram_svg_model_with_title_cutouts(
             detail.leaf_nodes_style_parse,
             detail.leaf_nodes_roughjs,
             detail.leaf_roughjs_calls,
-            detail.leaf_roughjs_unique.len(),
+            unique_count,
             detail.leaf_nodes_measure,
             detail.leaf_nodes_label_html,
             detail.leaf_nodes_emit,
@@ -1547,6 +1572,7 @@ fn close_state_root(
     out.checkpoint()
 }
 
+#[cfg(feature = "rough-svg")]
 fn state_hand_drawn_rect_paths(
     rough: &super::roughjs::StateRoughGeometry<'_>,
     x: f64,
@@ -1570,6 +1596,7 @@ fn state_hand_drawn_rect_paths(
         .unwrap_or_else(|| (path.clone(), path))
 }
 
+#[cfg(feature = "rough-svg")]
 fn state_hand_drawn_terminal_style(property: &str, compatibility: &str, direct: &str) -> String {
     format!("{property}:{compatibility};{direct}")
 }
@@ -1675,9 +1702,11 @@ fn render_state_cluster(
     let body_style = node_style
         .map(crate::state::StateNodeStylePlan::shape_style_attr)
         .unwrap_or_default();
+    #[cfg(feature = "rough-svg")]
     let body_fill_path_style = node_style
         .map(crate::state::StateNodeStylePlan::fill_path_style_attr)
         .unwrap_or_default();
+    #[cfg(feature = "rough-svg")]
     let body_stroke_path_style = node_style
         .map(crate::state::StateNodeStylePlan::stroke_path_style_attr)
         .unwrap_or_default();
@@ -1771,6 +1800,7 @@ fn render_state_cluster(
     }
 
     if shape == "divider" {
+        #[cfg(feature = "rough-svg")]
         if effective_look == "handDrawn" {
             let surface =
                 body_surface().expect("State divider cluster must have a compatibility surface");
@@ -1986,110 +2016,124 @@ fn render_state_cluster(
     let (outer_shape, inner_shape) = if pass == StateRenderPass::Foreground {
         (String::new(), String::new())
     } else if effective_look == "handDrawn" {
-        let body_surface =
-            body_surface().expect("State composite body must have a compatibility surface");
-        let header_surface = compatibility.composite_header_surface();
-        let body_fill = compatibility.terminal_paint_css(
-            body_surface,
-            crate::state::StateTerminalPaintProperty::Fill,
-            ctx.diagram_id,
-        );
-        let body_fill = fill_override.unwrap_or(&body_fill);
-        let body_stroke = compatibility.terminal_paint_css(
-            body_surface,
-            crate::state::StateTerminalPaintProperty::Stroke,
-            ctx.diagram_id,
-        );
-        let body_stroke_width = compatibility.terminal_stroke_width_value(body_surface);
-        let clipped_header = uses_canonical_routes && header_fill.is_some();
-        let header_fill = header_fill.map_or_else(
-            || {
-                if authored_header && let Some(fill) = fill_override {
-                    std::borrow::Cow::Borrowed(fill)
-                } else {
-                    compatibility.terminal_paint_css(
-                        header_surface,
-                        crate::state::StateTerminalPaintProperty::Fill,
-                        ctx.diagram_id,
-                    )
-                }
-            },
-            std::borrow::Cow::Owned,
-        );
-        let header_stroke = compatibility.terminal_paint_css(
-            header_surface,
-            crate::state::StateTerminalPaintProperty::Stroke,
-            ctx.diagram_id,
-        );
-        let header_stroke_width = compatibility.terminal_stroke_width_value(header_surface);
-        let rough = ctx.rough_geometry("state.cluster.header", cluster_id)?;
-        let (outer_fill_d, outer_stroke_d) =
-            state_hand_drawn_rect_paths(&rough, x, y, width, height, header_stroke_width, "0 0");
-        let rough = ctx.rough_geometry("state.cluster.body", cluster_id)?;
-        let (inner_fill_d, inner_stroke_d) = state_hand_drawn_rect_paths(
-            &rough,
-            x,
-            inner_y,
-            width,
-            inner_height,
-            body_stroke_width,
-            "0 0",
-        );
-        let header_width = if ctx.html_labels {
-            header_stroke_width
-        } else {
-            viewport_stroke_width(header_surface)
-        };
-        viewport.include_rough_pair(
-            &outer_fill_d,
-            &outer_stroke_d,
-            kurbo::Vec2::ZERO,
-            [0.0, header_width],
-        )?;
-        viewport.include_rough_pair(
-            &inner_fill_d,
-            &inner_stroke_d,
-            kurbo::Vec2::ZERO,
-            [0.0, viewport_stroke_width(body_surface)],
-        )?;
-        let mut header_fill_style = state_hand_drawn_terminal_style("fill", &header_fill, "");
-        let mut header_stroke_style = state_hand_drawn_terminal_style("stroke", &header_stroke, "");
-        let mut body_fill_style =
-            state_hand_drawn_terminal_style("fill", body_fill, body_fill_path_style);
-        let mut body_stroke_style =
-            state_hand_drawn_terminal_style("stroke", &body_stroke, body_stroke_path_style);
-        if clipped_header {
-            // Class rules also target the rough paths in SVG text mode. Keep each paint on
-            // its own path so a class fill cannot cover the clipped gradient or double the body.
-            header_fill_style = format!("fill:{header_fill} !important;stroke:none !important;");
-            header_stroke_style.push_str("fill:none !important;");
-            body_fill_style.insert_str(0, "stroke:none !important;");
-            body_stroke_style.insert_str(0, "fill:none !important;");
+        #[cfg(not(feature = "rough-svg"))]
+        unreachable!("handDrawn requires rough-svg");
+        #[cfg(feature = "rough-svg")]
+        {
+            let body_surface =
+                body_surface().expect("State composite body must have a compatibility surface");
+            let header_surface = compatibility.composite_header_surface();
+            let body_fill = compatibility.terminal_paint_css(
+                body_surface,
+                crate::state::StateTerminalPaintProperty::Fill,
+                ctx.diagram_id,
+            );
+            let body_fill = fill_override.unwrap_or(&body_fill);
+            let body_stroke = compatibility.terminal_paint_css(
+                body_surface,
+                crate::state::StateTerminalPaintProperty::Stroke,
+                ctx.diagram_id,
+            );
+            let body_stroke_width = compatibility.terminal_stroke_width_value(body_surface);
+            let clipped_header = uses_canonical_routes && header_fill.is_some();
+            let header_fill = header_fill.map_or_else(
+                || {
+                    if authored_header && let Some(fill) = fill_override {
+                        std::borrow::Cow::Borrowed(fill)
+                    } else {
+                        compatibility.terminal_paint_css(
+                            header_surface,
+                            crate::state::StateTerminalPaintProperty::Fill,
+                            ctx.diagram_id,
+                        )
+                    }
+                },
+                std::borrow::Cow::Owned,
+            );
+            let header_stroke = compatibility.terminal_paint_css(
+                header_surface,
+                crate::state::StateTerminalPaintProperty::Stroke,
+                ctx.diagram_id,
+            );
+            let header_stroke_width = compatibility.terminal_stroke_width_value(header_surface);
+            let rough = ctx.rough_geometry("state.cluster.header", cluster_id)?;
+            let (outer_fill_d, outer_stroke_d) = state_hand_drawn_rect_paths(
+                &rough,
+                x,
+                y,
+                width,
+                height,
+                header_stroke_width,
+                "0 0",
+            );
+            let rough = ctx.rough_geometry("state.cluster.body", cluster_id)?;
+            let (inner_fill_d, inner_stroke_d) = state_hand_drawn_rect_paths(
+                &rough,
+                x,
+                inner_y,
+                width,
+                inner_height,
+                body_stroke_width,
+                "0 0",
+            );
+            let header_width = if ctx.html_labels {
+                header_stroke_width
+            } else {
+                viewport_stroke_width(header_surface)
+            };
+            viewport.include_rough_pair(
+                &outer_fill_d,
+                &outer_stroke_d,
+                kurbo::Vec2::ZERO,
+                [0.0, header_width],
+            )?;
+            viewport.include_rough_pair(
+                &inner_fill_d,
+                &inner_stroke_d,
+                kurbo::Vec2::ZERO,
+                [0.0, viewport_stroke_width(body_surface)],
+            )?;
+            let mut header_fill_style = state_hand_drawn_terminal_style("fill", &header_fill, "");
+            let mut header_stroke_style =
+                state_hand_drawn_terminal_style("stroke", &header_stroke, "");
+            let mut body_fill_style =
+                state_hand_drawn_terminal_style("fill", body_fill, body_fill_path_style);
+            let mut body_stroke_style =
+                state_hand_drawn_terminal_style("stroke", &body_stroke, body_stroke_path_style);
+            if clipped_header {
+                // Class rules also target the rough paths in SVG text mode. Keep each paint on
+                // its own path so a class fill cannot cover the clipped gradient or double the body.
+                header_fill_style =
+                    format!("fill:{header_fill} !important;stroke:none !important;");
+                header_stroke_style.push_str("fill:none !important;");
+                body_fill_style.insert_str(0, "stroke:none !important;");
+                body_stroke_style.insert_str(0, "fill:none !important;");
+            }
+            header_fill_style.push_str(shape_opacity_style);
+            header_stroke_style.push_str(shape_opacity_style);
+            (
+                format!(
+                    r#"<g class="outer"><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0" style="{}"/></g>"#,
+                    escape_attr(&outer_fill_d),
+                    escape_attr(&header_fill),
+                    escape_attr(&header_fill_style),
+                    escape_attr(&outer_stroke_d),
+                    escape_attr(&header_stroke),
+                    fmt(header_stroke_width),
+                    escape_attr(&header_stroke_style),
+                ),
+                format!(
+                    r#"<g class="inner"{group_opacity_attr}><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0" style="{}"/></g>"#,
+                    escape_attr(&inner_fill_d),
+                    escape_attr(body_fill),
+                    escape_attr(&body_fill_style),
+                    escape_attr(&inner_stroke_d),
+                    escape_attr(&body_stroke),
+                    fmt(body_stroke_width),
+                    escape_attr(&body_stroke_style),
+                ),
+            )
         }
-        header_fill_style.push_str(shape_opacity_style);
-        header_stroke_style.push_str(shape_opacity_style);
-        (
-            format!(
-                r#"<g class="outer"><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0" style="{}"/></g>"#,
-                escape_attr(&outer_fill_d),
-                escape_attr(&header_fill),
-                escape_attr(&header_fill_style),
-                escape_attr(&outer_stroke_d),
-                escape_attr(&header_stroke),
-                fmt(header_stroke_width),
-                escape_attr(&header_stroke_style),
-            ),
-            format!(
-                r#"<g class="inner"{group_opacity_attr}><path d="{}" stroke="none" stroke-width="0" fill="{}" style="{}"/><path d="{}" stroke="{}" stroke-width="{}" fill="none" stroke-dasharray="0 0" style="{}"/></g>"#,
-                escape_attr(&inner_fill_d),
-                escape_attr(body_fill),
-                escape_attr(&body_fill_style),
-                escape_attr(&inner_stroke_d),
-                escape_attr(&body_stroke),
-                fmt(body_stroke_width),
-                escape_attr(&body_stroke_style),
-            ),
-        )
     } else {
         // SVG-mode classDef emits fill with importance on all cluster rects; native themes
         // also promote authored composite fill overrides onto `.outer` (both translucent gradient

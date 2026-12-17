@@ -10,15 +10,9 @@ use merman_model::{
 use merman_render_core::svg_output::cutout::{CaptionCutouts, is_transparent_paint};
 use merman_render_core::{
     Bounds, Error, LayoutPoint, Result, entities,
-    number_format::{
-        canonical_number as fmt, canonical_number_with_nonfinite, canonicalize_number,
-    },
+    number_format::{canonical_number as fmt, canonical_number_with_nonfinite},
     resources::OperationWorkMeter,
     root_svg::{self, RootViewportContext},
-    rough_svg::{
-        closed_path_d_from_points, element_randomness, operation_randomness,
-        paths::{RoughGeometryTarget, roughjs_prepare_hand_drawn_stroke_path_for_svg_path},
-    },
     svg_css::{PreparedLookDefs, SvgId, available_local_svg_id, scoped_svg_id, scoped_svg_url},
     svg_output::{BoundedSvgOutput, SvgOutput, XmlTextOutput},
     svg_security::{MermaidNavigationSecurity, prepare_mermaid_navigation_href},
@@ -28,6 +22,14 @@ use merman_render_core::{
     },
     theme_svg::viewport::{MeasuredTitle, ViewportSolver},
     xml::{escape_attr, escape_attr_display, escape_xml, escape_xml_display},
+};
+#[cfg(feature = "rough-svg")]
+use merman_render_core::{
+    number_format::canonicalize_number,
+    rough_svg::{
+        RoughRandomness, closed_path_d_from_points, element_randomness, operation_randomness,
+        paths::{RoughGeometryTarget, roughjs_prepare_hand_drawn_stroke_path_for_svg_path},
+    },
 };
 #[cfg(feature = "layout-shoal")]
 use merman_theme_contract::v2::EdgeLabelBackground;
@@ -748,8 +750,10 @@ fn c4_write_unified_section(
     out.push_str("</text></g></g>");
 }
 
+#[cfg(feature = "rough-svg")]
 const C4_HAND_DRAWN_ROUGHNESS: f32 = 0.7;
 
+#[cfg(feature = "rough-svg")]
 fn c4_rounded_rect_path_d(width: f64, height: f64, radius: f64, canonical: bool) -> String {
     let width = width.max(1.0);
     let height = height.max(1.0);
@@ -820,14 +824,16 @@ fn c4_rounded_rect_path_d(width: f64, height: f64, radius: f64, canonical: bool)
     closed_path_d_from_points(&points)
 }
 
+#[cfg(feature = "rough-svg")]
 struct C4RoughStroke<'a, 'work> {
-    work: &'work OperationWorkMeter,
-    randomness: &'a roughr::core::RoughRandomness,
+    work: &'a OperationWorkMeter,
+    randomness: &'a RoughRandomness,
     viewport: Option<&'a mut ViewportSolver<'work>>,
     origin: [f64; 2],
     width: f64,
 }
 
+#[cfg(feature = "rough-svg")]
 impl C4RoughStroke<'_, '_> {
     fn prepare(&mut self, path_data: &str, offset: [f64; 2]) -> Result<String> {
         use merman_render_core::rough_svg::{
@@ -867,6 +873,7 @@ impl C4RoughStroke<'_, '_> {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 #[derive(Clone, Copy)]
 struct C4ShapePaint<'a> {
     fill: &'a str,
@@ -875,6 +882,7 @@ struct C4ShapePaint<'a> {
     dash: &'static str,
 }
 
+#[cfg(feature = "rough-svg")]
 fn c4_write_hand_drawn_shape(
     out: &mut impl SvgOutput,
     silhouette: &str,
@@ -906,22 +914,23 @@ fn c4_write_hand_drawn_shape(
     clippy::too_many_arguments,
     reason = "The SVG writer takes geometry, resolved styles, and drawing context separately."
 )]
-fn c4_write_unified_shape<'work>(
+fn c4_write_unified_shape(
     out: &mut impl SvgOutput,
     shape: &C4ShapeLayout,
     node_shape: C4NodeShape,
     fill: &str,
     stroke: &str,
-    look: C4Look,
-    work_meter: &'work OperationWorkMeter,
-    randomness: &roughr::core::RoughRandomness,
+    #[cfg(feature = "rough-svg")] look: C4Look,
+    #[cfg(feature = "rough-svg")] work_meter: &OperationWorkMeter,
+    #[cfg(feature = "rough-svg")] randomness: &RoughRandomness,
     native: Option<&C4NativeStyle>,
     compact: bool,
-    viewport: Option<&mut ViewportSolver<'work>>,
+    #[cfg(feature = "rough-svg")] viewport: Option<&mut ViewportSolver<'_>>,
 ) -> Result<()> {
     let width = shape.width.max(1.0);
     let height = shape.height.max(1.0);
     let radius = native.map_or(C4_ROUNDED_RADIUS, |theme| theme.radius);
+    #[cfg(feature = "rough-svg")]
     let stroke_width = native.map_or(2.0, |theme| theme.shape_width);
     let dash = if (compact || native.is_some()) && c4_is_external(&shape.type_c4_shape) {
         r#" stroke-dasharray="4 3""#
@@ -929,6 +938,7 @@ fn c4_write_unified_shape<'work>(
         ""
     };
 
+    #[cfg(feature = "rough-svg")]
     if look.is_hand_drawn() {
         let mut rough = C4RoughStroke {
             work: work_meter,
@@ -1257,6 +1267,7 @@ pub struct C4SvgContext<'a> {
     pub(super) viewport: RootViewportContext<'a>,
     pub(super) canvas_background: Option<Color>,
     pub(super) work_meter: &'a OperationWorkMeter,
+    #[cfg(feature = "rough-svg")]
     operation: &'a OperationContext,
     pub(super) legacy_boundary_measurer: Option<&'a dyn TextMeasurer>,
     #[cfg(feature = "layout-shoal")]
@@ -1271,11 +1282,14 @@ impl<'a> C4SvgContext<'a> {
         work_meter: &'a OperationWorkMeter,
         operation: &'a OperationContext,
     ) -> Self {
+        #[cfg(not(feature = "rough-svg"))]
+        let _ = operation;
         Self {
             diagram_id,
             viewport,
             canvas_background,
             work_meter,
+            #[cfg(feature = "rough-svg")]
             operation,
             legacy_boundary_measurer: None,
             #[cfg(feature = "layout-shoal")]
@@ -1453,6 +1467,10 @@ pub fn render_c4_diagram_svg_typed(
 
     let c4_cfg = C4ConfigView::new(effective_config);
     let look = c4_cfg.look();
+    crate::require_rough_svg(
+        "c4",
+        look.is_hand_drawn() || native.is_some_and(|style| style.edge_style == EdgeStyle::Sketch),
+    )?;
     let canvas = cluster_theme.resolve_canvas_background(context.canvas_background);
     let soften_boundary_surfaces =
         native.is_some() && canvas.is_some_and(|color| color.channels()[3] == 0);
@@ -1604,6 +1622,7 @@ pub fn render_c4_diagram_svg_typed(
             .charge_emit_work(shape.alias.len().div_ceil(32))?;
         shape_aliases.entry(shape.alias.as_str()).or_insert(index);
     }
+    #[cfg(feature = "rough-svg")]
     let hand_drawn_randomness = operation_randomness(
         context.operation,
         merman_render_core::config::HandDrawnSeedConfig::from_value(
@@ -1724,6 +1743,7 @@ pub fn render_c4_diagram_svg_typed(
                 out.push_str(">");
                 out.checkpoint()?;
 
+                #[cfg(feature = "rough-svg")]
                 let randomness = if (is_shoal || native.is_some()) && look.is_hand_drawn() {
                     context.work_meter.charge_emit_work(s.alias.len())?;
                     Some(element_randomness(
@@ -1740,11 +1760,15 @@ pub fn render_c4_diagram_svg_typed(
                     node_shape,
                     bg_color,
                     border_color,
+                    #[cfg(feature = "rough-svg")]
                     look,
+                    #[cfg(feature = "rough-svg")]
                     context.work_meter,
+                    #[cfg(feature = "rough-svg")]
                     randomness.as_ref().unwrap_or(&hand_drawn_randomness),
                     native,
                     is_shoal || native.is_some(),
+                    #[cfg(feature = "rough-svg")]
                     painted.as_mut(),
                 )?;
 
@@ -1818,28 +1842,31 @@ pub fn render_c4_diagram_svg_typed(
                     ""
                 };
                 if is_shoal && look.is_hand_drawn() {
-                    let radius = boundary_radius_attr.parse().unwrap_or(2.5);
-                    let silhouette = c4_rounded_rect_path_d(b.width, b.height, radius, true);
-                    context.work_meter.charge_emit_work(b.alias.len())?;
-                    let randomness =
-                        element_randomness(&hand_drawn_randomness, "c4.boundary", &b.alias);
-                    let mut rough = C4RoughStroke {
-                        work: context.work_meter,
-                        randomness: &randomness,
-                        viewport: painted.as_mut(),
-                        origin: [b.x + b.width / 2.0, b.y + b.height / 2.0],
-                        width: stroke_width,
-                    };
-                    let outline = rough.prepare(&silhouette, [0.0; 2])?;
-                    let _ = write!(
-                        &mut out,
-                        r#"<path class="c4-boundary-outline" transform="translate({}, {})" d="{}" fill="none" stroke="{}" stroke-width="{}"{dash}/>"#,
-                        fmt(b.x + b.width / 2.0),
-                        fmt(b.y + b.height / 2.0),
-                        escape_attr(&outline),
-                        escape_attr(stroke_color),
-                        fmt(stroke_width),
-                    );
+                    #[cfg(feature = "rough-svg")]
+                    {
+                        let radius = boundary_radius_attr.parse().unwrap_or(2.5);
+                        let silhouette = c4_rounded_rect_path_d(b.width, b.height, radius, true);
+                        context.work_meter.charge_emit_work(b.alias.len())?;
+                        let randomness =
+                            element_randomness(&hand_drawn_randomness, "c4.boundary", &b.alias);
+                        let mut rough = C4RoughStroke {
+                            work: context.work_meter,
+                            randomness: &randomness,
+                            viewport: painted.as_mut(),
+                            origin: [b.x + b.width / 2.0, b.y + b.height / 2.0],
+                            width: stroke_width,
+                        };
+                        let outline = rough.prepare(&silhouette, [0.0; 2])?;
+                        let _ = write!(
+                            &mut out,
+                            r#"<path class="c4-boundary-outline" transform="translate({}, {})" d="{}" fill="none" stroke="{}" stroke-width="{}"{dash}/>"#,
+                            fmt(b.x + b.width / 2.0),
+                            fmt(b.y + b.height / 2.0),
+                            escape_attr(&outline),
+                            escape_attr(stroke_color),
+                            fmt(stroke_width),
+                        );
+                    }
                 } else {
                     let _ = write!(
                         &mut out,
@@ -2147,6 +2174,7 @@ pub fn render_c4_diagram_svg_typed(
                     outline: shaft_ink.outline.map(|outline| (outline, outline_width)),
                     markers,
                     marker_reach,
+                    #[cfg(feature = "rough-svg")]
                     centerline: shoal
                         .and_then(|shoal| shoal.rough_centerlines.get(idx)?.as_deref()),
                 },
