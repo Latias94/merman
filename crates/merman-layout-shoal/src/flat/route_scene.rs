@@ -953,6 +953,10 @@ impl Clearance {
         consume_budget(&mut self.remaining, 1, work)
     }
 
+    pub(super) fn reset_placements(&mut self) {
+        self.placed = BoundsIndex::default();
+    }
+
     pub(super) fn occupy(&mut self, label: Bounds, work: &mut Work<'_>) -> LayoutResult<()> {
         self.placed.insert_with_work(label, work)
     }

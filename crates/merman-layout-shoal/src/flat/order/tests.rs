@@ -386,6 +386,18 @@ fn randomized_fenwick_swap_deltas_and_cached_transpose_match_full_pair_enumerati
             transpose::<false>(&mut order, &ports, before, &Rules::default(), &mut work).unwrap();
         assert_eq!((got, &order.ids), (expected, &reference.ids));
         improved += usize::from(got < before);
+        let sifted = sift::<false>(
+            &mut order,
+            &ports,
+            got,
+            &Rules::default(),
+            (&nodes, &[]),
+            &mut Default::default(),
+            &mut work,
+        )
+        .unwrap();
+        assert!(sifted <= got);
+        assert_eq!(sifted, brute_order(&g, &order));
         let final_count = reduce(&mut g, &nodes, &Options::default(), &mut work).unwrap();
         assert!(final_count <= initial);
         assert_eq!(
@@ -829,4 +841,28 @@ fn budget_and_mid_search_cancellation_leave_the_input_reusable() {
     );
     assert_eq!(exact.remaining, 0);
     assert_eq!(g.layers, result);
+}
+
+#[test]
+fn sifting_crosses_a_flat_pair_to_improve_a_fixed_port_fan() {
+    // Three targets have increasing barycenters. Both adjacent exchanges tie,
+    // but the last target prefers the first slot by one crossing.
+    let mut segments = Vec::new();
+    for (target, offsets) in [(1, &[2][..]), (2, &[0, 1, 3, 5]), (3, &[0, 1, 6])] {
+        for &offset in offsets {
+            segments.push((0, target, f64::from(offset - 3), 0., 1.));
+        }
+    }
+    let (mut g, nodes) = graph(&[1, 3], &segments);
+    let mut control = NoopWorkControl;
+    let mut work = Work::new(&mut control);
+    let ports = ports(&g, &mut work);
+    let mut order = Order::from_rows(&g, &ports, &mut work).unwrap();
+    let before = brute_order(&g, &order);
+    assert_eq!(
+        transpose::<false>(&mut order, &ports, before, &Rules::default(), &mut work).unwrap(),
+        before
+    );
+    let after = reduce(&mut g, &nodes, &Options::default(), &mut work).unwrap();
+    assert_eq!((before, after), (9, 8));
 }

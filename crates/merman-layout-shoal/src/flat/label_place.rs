@@ -1,13 +1,15 @@
 //! Place short measured labels in the original gap after routing has finished.
 
+use super::curve::{
+    ARC_STEPS, Anchor, ArcTable, OPTICAL_FRACTIONS, anchor, arc_samples, parameter,
+};
 use super::route_scene::{Clearance, Scene, contour_contact};
 use super::{Component, Drawing, canonical_size};
 use crate::geom::Bounds;
 use crate::work::{LayoutResult, Work, push, reserved};
 use crate::{
-    Axis, Direction, EdgeSpec, Graph, KnotKind, MarkerMetrics, NodeSpec, Options, Point,
-    PortSideHint, RoutePoint, RoutingStyle, ShapeContourHint, Side, Size, Spacing,
-    sweep_handle_fraction,
+    Direction, EdgeSpec, Graph, KnotKind, MarkerMetrics, NodeSpec, Options, Point, PortSideHint,
+    RoutePoint, RoutingStyle, ShapeContourHint, Side, Size, Spacing,
 };
 
 pub(super) const MAX_LABELS_IN_GAP: u8 = 4;
@@ -18,6 +20,7 @@ pub(super) struct InlineLabel {
     pub(super) edge: usize,
     /// Index of the upper occupied rank, before label sublayers are inserted.
     pub(super) gap: u32,
+    pub(super) competing: bool,
 }
 
 pub(super) struct GapPolicy<'a> {
@@ -92,81 +95,7 @@ fn inset_contact(
     }
 }
 
-#[derive(Clone, Copy)]
-struct Anchor {
-    at: Point,
-    tangent: Point,
-    fraction: f64,
-    bend_room: f64,
-}
-
-const ARC_STEPS: usize = 12;
-const OPTICAL_FRACTIONS: [f64; 11] = [
-    0.5, 0.475, 0.525, 0.45, 0.55, 0.425, 0.575, 0.4, 0.6, 0.35, 0.65,
-];
 const ANCHOR_COUNT: usize = OPTICAL_FRACTIONS.len() + 3;
-
-fn arc_samples(a: RoutePoint, b: RoutePoint, style: RoutingStyle) -> [f64; ARC_STEPS + 1] {
-    let mut lengths = [0.0; ARC_STEPS + 1];
-    let mut previous = Point { x: a.x, y: a.y };
-    for i in 1..=ARC_STEPS {
-        let t = i as f64 / ARC_STEPS as f64;
-        let at = anchor(a, b, t, style, t).at;
-        lengths[i] = lengths[i - 1] + (at.x - previous.x).hypot(at.y - previous.y);
-        previous = at;
-    }
-    lengths
-}
-
-fn anchor(a: RoutePoint, b: RoutePoint, t: f64, style: RoutingStyle, fraction: f64) -> Anchor {
-    let (dx, dy) = (b.x - a.x, b.y - a.y);
-    let straight_len = dx.hypot(dy);
-    let (mut sx, mut sy) = (t, t);
-    let (mut vx, mut vy) = (dx, dy);
-    if dx != 0.0 && dy != 0.0 && style == RoutingStyle::Curved {
-        let (across, along) = match b.axis {
-            Axis::Vertical => (dx, dy),
-            Axis::Horizontal => (dy, dx),
-        };
-        let ease = sweep_handle_fraction(across, along);
-        let blend = t * t * (3.0 - 2.0 * t);
-        let slope = 6.0 * t * (1.0 - t);
-        let run = blend + ease * 3.0 * t * (1.0 - t) * (1.0 - 2.0 * t);
-        let tangent = slope + ease * (3.0 - 3.0 * slope);
-        let shoulder = if a.kind == KnotKind::ContourDeparture {
-            (0.35 * ease * along.abs() / across.abs()).min(0.25)
-        } else {
-            0.0
-        };
-        let side = blend + 3.0 * shoulder * t * (1.0 - t).powi(2);
-        let side_tangent = slope + 3.0 * shoulder * (1.0 - t) * (1.0 - 3.0 * t);
-        match b.axis {
-            Axis::Vertical => (sx, sy, vx, vy) = (side, run, dx * side_tangent, dy * tangent),
-            Axis::Horizontal => (sx, sy, vx, vy) = (run, side, dx * tangent, dy * side_tangent),
-        }
-    }
-    let len = vx.hypot(vy);
-    let tangent = if len > 0.0 && len.is_finite() {
-        Point {
-            x: vx / len,
-            y: vy / len,
-        }
-    } else {
-        Point {
-            x: dx / straight_len,
-            y: dy / straight_len,
-        }
-    };
-    Anchor {
-        at: Point {
-            x: dx.mul_add(sx, a.x),
-            y: dy.mul_add(sy, a.y),
-        },
-        tangent,
-        fraction,
-        bend_room: t.min(1.0 - t) * straight_len,
-    }
-}
 
 fn anchors(
     route: &[RoutePoint],
@@ -174,7 +103,7 @@ fn anchors(
     style: RoutingStyle,
     [start_marker, end_marker]: [f64; 2],
     contour_limits: Option<[f64; 2]>,
-    arcs: &mut Vec<[f64; ARC_STEPS + 1]>,
+    arcs: &mut Vec<ArcTable>,
     work: &mut Work<'_>,
 ) -> LayoutResult<[Option<Anchor>; ANCHOR_COUNT]> {
     let legs = || {
@@ -230,16 +159,7 @@ fn anchors(
             let distance = fraction * shaft + start_marker - start;
             if slot.is_none() && size > 0.0 && (0.0..=size).contains(&distance) {
                 let t = if let Some(arc) = arc {
-                    let hi = arc.partition_point(|&at| at < distance).clamp(1, ARC_STEPS);
-                    let lo = hi - 1;
-                    let length = arc[hi] - arc[lo];
-                    (lo as f64
-                        + if length > 0.0 {
-                            (distance - arc[lo]) / length
-                        } else {
-                            0.0
-                        })
-                        / ARC_STEPS as f64
+                    parameter(arc, distance)
                 } else {
                     distance / size
                 };
@@ -292,12 +212,29 @@ struct Label<'a> {
     gap: [f64; 2],
 }
 
+#[derive(Clone, Copy)]
+struct Candidate {
+    at: Point,
+    bounds: Bounds,
+    padded: Bounds,
+    displacement: f64,
+    bend: f64,
+    ordinal: usize,
+}
+
+impl Candidate {
+    fn key(self) -> (f64, f64, usize) {
+        (self.displacement, self.bend, self.ordinal)
+    }
+}
+
 impl Label<'_> {
     fn choose(
         &self,
         clearance: &mut Clearance,
         options: &Options,
-        arcs: &mut Vec<[f64; ARC_STEPS + 1]>,
+        arcs: &mut Vec<ArcTable>,
+        mut alternatives: Option<&mut Vec<Candidate>>,
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<(Point, Bounds)>> {
         let pad = label_padding(options.spacing);
@@ -315,7 +252,7 @@ impl Label<'_> {
             self.gap[1] - half_height - 0.02,
         ]);
         let mut best = None::<(f64, Point, Bounds)>;
-        for anchor in anchors(
+        for (ordinal, anchor) in anchors(
             self.route,
             self.ends,
             options.routing,
@@ -326,6 +263,7 @@ impl Label<'_> {
         )?
         .into_iter()
         .flatten()
+        .enumerate()
         {
             if !clearance.visit(work)? {
                 return Ok(None);
@@ -336,8 +274,9 @@ impl Label<'_> {
             // The box face below a clipped departure is already outside its outline.
             // Keep transverse clearance while the label approaches the optical center.
             let padded = Bounds::from_half_extents(at, self.size.width * 0.5 + pad, half_height);
-            let score = (anchor.fraction - 0.5).abs() * 32.0
-                + (along - anchor.bend_room).clamp(0.0, 12.0) / 24.0;
+            let displacement = (anchor.fraction - 0.5).abs();
+            let bend = (along - anchor.bend_room).clamp(0.0, 12.0);
+            let score = displacement * 32.0 + bend / 24.0;
             if !padded.finite()
                 || !score.is_finite()
                 || padded.y[0] < top_limit
@@ -350,11 +289,124 @@ impl Label<'_> {
             let bounds = Bounds::centered(at, self.size);
             if bounds.x[0] < at.x && at.x < bounds.x[1] && bounds.y[0] < at.y && at.y < bounds.y[1]
             {
-                best = Some((score, at, bounds));
+                if let Some(choices) = alternatives.as_deref_mut() {
+                    let item = Candidate {
+                        at,
+                        bounds,
+                        padded,
+                        displacement,
+                        bend,
+                        ordinal,
+                    };
+                    if choices
+                        .iter()
+                        .any(|other| other.at == at && other.key() <= item.key())
+                    {
+                        continue;
+                    }
+                    choices.retain(|other| other.at != at);
+                    let slot = choices.partition_point(|other| other.key() < item.key());
+                    if slot < 4 {
+                        choices.truncate(3);
+                        choices.insert(slot, item);
+                    }
+                } else {
+                    best = Some((score, at, bounds));
+                }
             }
         }
         Ok(best.map(|(_, at, bounds)| (at, bounds)))
     }
+}
+
+const GAP_SIZE: usize = MAX_LABELS_IN_GAP as usize;
+type Selection = [usize; GAP_SIZE];
+
+struct JointSearch<'a> {
+    choices: &'a [Vec<Candidate>],
+    order: Selection,
+    best: Option<(f64, f64, Selection)>,
+    remaining: usize,
+}
+
+impl JointSearch<'_> {
+    fn visit(
+        &mut self,
+        depth: usize,
+        mut selected: Selection,
+        cost: (f64, f64),
+        work: &mut Work<'_>,
+    ) -> LayoutResult<bool> {
+        if self.remaining == 0 {
+            return Ok(false);
+        }
+        self.remaining -= 1;
+        work.visit(1)?;
+        if depth == self.choices.len() {
+            let score = (cost.0, cost.1, selected);
+            if self.best.is_none_or(|old| score < old) {
+                self.best = Some(score);
+            }
+            return Ok(true);
+        }
+        let i = self.order[depth];
+        for (slot, &item) in self.choices[i].iter().enumerate() {
+            work.visit(1 + depth)?;
+            let next = (cost.0 + item.displacement, cost.1 + item.bend);
+            if self.best.is_some_and(|best| next > (best.0, best.1))
+                || self.order[..depth].iter().any(|&j| {
+                    let other = self.choices[j][selected[j]];
+                    item.padded.overlaps(other.bounds) || other.padded.overlaps(item.bounds)
+                })
+            {
+                continue;
+            }
+            selected[i] = slot;
+            if !self.visit(depth + 1, selected, next, work)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+fn joint(
+    labels: &[Label<'_>],
+    clearance: &mut Clearance,
+    options: &Options,
+    arcs: &mut Vec<ArcTable>,
+    work: &mut Work<'_>,
+) -> LayoutResult<Option<Vec<Candidate>>> {
+    let mut choices = reserved(labels.len())?;
+    for label in labels {
+        let mut candidates = reserved(4)?;
+        label.choose(clearance, options, arcs, Some(&mut candidates), work)?;
+        if candidates.is_empty() || clearance.exhausted() {
+            return Ok(None);
+        }
+        // The selection vector breaks score ties by edge occurrence and anchor ordinal.
+        candidates.sort_unstable_by_key(|item| item.ordinal);
+        choices.push(candidates);
+    }
+    let mut order = std::array::from_fn(|i| i);
+    order[..labels.len()].sort_unstable_by_key(|&i| (choices[i].len(), i));
+    let mut search = JointSearch {
+        choices: &choices,
+        order,
+        best: None,
+        remaining: 128,
+    };
+    if !search.visit(0, [0; GAP_SIZE], (0., 0.), work)? {
+        return Ok(None);
+    }
+    let Some((_, _, selected)) = search.best else {
+        return Ok(None);
+    };
+    let mut assignment = reserved(labels.len())?;
+    for (list, slot) in choices.iter().zip(selected) {
+        assignment.push(list[slot]);
+    }
+    Ok(Some(assignment))
 }
 
 pub(super) enum Placement {
@@ -381,7 +433,9 @@ pub(super) fn place(
     let mut placed = reserved(labels.len())?;
     let mut blocked = Vec::new();
     let mut arcs = Vec::new();
-    for (&InlineLabel { edge, gap: rank }, &gap) in labels.iter().zip(gaps) {
+    let prepare = |i: usize| {
+        let edge = labels[i].edge;
+        let gap = gaps[i];
         let (id, route) = &drawing.edges[edge];
         let spec = &graph.edges[*id as usize];
         let size = spec.label.expect("inline edge has a measured label");
@@ -404,31 +458,76 @@ pub(super) fn place(
                 graph.direction,
             ),
         ];
-        let label = Label {
+        Label {
             edge,
             route: &route.points,
             ends,
             markers: marker_lengths(spec),
             size: canonical_size(graph.direction, size),
             gap,
-        };
-        match label.choose(&mut clearance, options, &mut arcs, work)? {
+        }
+    };
+    let mut retry = false;
+    for (i, label) in labels.iter().enumerate() {
+        match prepare(i).choose(&mut clearance, options, &mut arcs, None, work)? {
             Some((at, bounds)) => {
                 clearance.occupy(bounds, work)?;
-                placed.push(at);
+                placed.push(Some(at));
             }
             None if clearance.exhausted() => return Ok(Placement::ReservedRank),
-            None => push(&mut blocked, rank)?,
+            None => {
+                placed.push(None);
+                push(&mut blocked, label.gap)?;
+                retry |= label.competing;
+            }
+        }
+    }
+    if retry {
+        // Edge occurrences from different gaps may be interleaved. Keep the
+        // original greedy order and rebuild only the dynamic, committed set.
+        work.charge_sort(blocked.len())?;
+        blocked.sort_unstable();
+        blocked.dedup();
+        clearance.reset_placements();
+        let mut pending = Vec::new();
+        for (i, label) in labels.iter().enumerate() {
+            work.visit(1 + blocked.len().ilog2() as usize)?;
+            if blocked.binary_search(&label.gap).is_ok() {
+                push(&mut pending, i)?;
+            } else if let Some(at) = placed[i] {
+                clearance.occupy(Bounds::centered(at, prepare(i).size), work)?;
+            }
+        }
+        work.sort(&mut pending, |&i, &j| {
+            (labels[i].gap, i).cmp(&(labels[j].gap, j))
+        })?;
+        blocked.clear();
+        for group in pending.chunk_by(|&i, &j| labels[i].gap == labels[j].gap) {
+            work.visit(group.len())?;
+            if (2..=GAP_SIZE).contains(&group.len()) {
+                let mut batch = reserved(group.len())?;
+                batch.extend(group.iter().map(|&i| prepare(i)));
+                if let Some(Some(assignment)) = work.compare_with_limit(Some(8192), |trial| {
+                    joint(&batch, &mut clearance, options, &mut arcs, trial)
+                })? {
+                    for (&i, item) in group.iter().zip(assignment) {
+                        clearance.occupy(item.bounds, work)?;
+                        placed[i] = Some(item.at);
+                    }
+                    continue;
+                }
+            }
+            blocked.push(labels[group[0]].gap);
         }
     }
     if !blocked.is_empty() {
-        if placed.is_empty() {
+        if placed.iter().all(Option::is_none) {
             return Ok(Placement::ReservedRank);
         }
         return Ok(Placement::Restore(blocked));
     }
     for (&InlineLabel { edge, .. }, at) in labels.iter().zip(placed) {
-        drawing.edges[edge].1.label_center = Some(at);
+        drawing.edges[edge].1.label_center = at;
     }
     Ok(Placement::Placed)
 }
@@ -437,7 +536,126 @@ pub(super) fn place(
 mod tests {
     use super::*;
     use crate::flat::Link;
-    use crate::{EdgeGeometry, NodeId, NoopWorkControl, Rect};
+    use crate::{Axis, EdgeGeometry, NodeId, NoopWorkControl, Rect};
+
+    struct TrialBudget(u64);
+
+    impl crate::WorkControl for TrialBudget {
+        fn check(&mut self) -> Result<(), crate::WorkError> {
+            Ok(())
+        }
+        fn charge(&mut self, _: u64) -> Result<(), crate::WorkError> {
+            Ok(())
+        }
+        fn try_charge_optional(&mut self, units: u64, _: u64) -> Result<bool, crate::WorkError> {
+            if let Some(left) = self.0.checked_sub(units) {
+                self.0 = left;
+                Ok(true)
+            } else {
+                Ok(false)
+            }
+        }
+    }
+
+    fn competing_gap(reverse: bool, budget: u64) -> (Placement, Drawing) {
+        let mut graph = Graph::default();
+        let mut component = Component::default();
+        let mut drawing = Drawing::default();
+        let mut paths = [(0., 0., 240.), (18., 92., 148.)];
+        if reverse {
+            paths.reverse();
+        }
+        for (edge, (x, top, bottom)) in paths.into_iter().enumerate() {
+            let from = 2 * edge as u32;
+            let to = from + 1;
+            let mut spec = EdgeSpec::new(NodeId(from).into(), NodeId(to).into());
+            spec.label = Some(Size {
+                width: 14.,
+                height: 8.,
+            });
+            graph.edges.push(spec);
+            for y in [top - 4., bottom] {
+                drawing.nodes.push(Rect {
+                    x: x - 2.,
+                    y,
+                    width: 4.,
+                    height: 4.,
+                });
+                graph.nodes.push(NodeSpec::new(
+                    Size {
+                        width: 4.,
+                        height: 4.,
+                    },
+                    graph.nodes.len() as u32,
+                ));
+            }
+            component.links.push(Link {
+                from,
+                to,
+                edge: edge as u32,
+                span: 1,
+                weight: 1.,
+            });
+            drawing.edges.push((
+                edge as u32,
+                EdgeGeometry {
+                    points: vec![
+                        RoutePoint::new(x, top, Axis::Vertical),
+                        RoutePoint::new(x, bottom, Axis::Vertical),
+                    ],
+                    ports: (Side::Bottom, Side::Top),
+                    label_center: None,
+                    start_label_center: None,
+                    end_label_center: None,
+                    shared_bus: false,
+                    corridor_clearance: 0.,
+                    reversed_for_ranking: false,
+                },
+            ));
+        }
+        component.nodes.clone_from(&graph.nodes);
+        component.ids = (0..4).collect();
+        let labels = [0, 1].map(|edge| InlineLabel {
+            edge,
+            gap: 0,
+            competing: true,
+        });
+        let result = place(
+            &mut drawing,
+            &labels,
+            &[[0., 240.]; 2],
+            &graph,
+            &component,
+            &Options::default(),
+            &mut Work::new(&mut TrialBudget(budget)),
+        )
+        .unwrap();
+        (result, drawing)
+    }
+
+    #[test]
+    fn competing_inline_labels_clear_the_gap_in_either_occurrence_order() {
+        for reverse in [false, true] {
+            let (result, drawing) = competing_gap(reverse, u64::MAX);
+            assert!(matches!(result, Placement::Placed));
+            let [a, b] = [0, 1].map(|i| drawing.edges[i].1.label_center.unwrap());
+            assert!((a.y - b.y).abs() > 8. + along_label_padding(Options::default().spacing));
+        }
+    }
+
+    #[test]
+    fn declined_joint_search_restores_one_tier_without_publishing_partial_labels() {
+        for _ in 0..2 {
+            let (result, drawing) = competing_gap(false, 1);
+            assert!(matches!(result, Placement::Restore(gaps) if gaps == [0]));
+            assert!(
+                drawing
+                    .edges
+                    .iter()
+                    .all(|(_, edge)| edge.label_center.is_none())
+            );
+        }
+    }
 
     #[test]
     fn scene_registers_contour_inset_marker_footprints_for_diamonds() {

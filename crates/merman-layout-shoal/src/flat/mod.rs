@@ -24,6 +24,7 @@ pub(crate) mod simple;
 pub(crate) use corridor::route_corridor as corridor;
 #[cfg(feature = "lanes")]
 pub(crate) use extras::BoundaryRoutes;
+pub(crate) mod curve;
 mod label_place;
 mod loops;
 mod order;

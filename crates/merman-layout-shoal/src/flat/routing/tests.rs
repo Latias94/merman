@@ -2663,3 +2663,48 @@ fn coalesce_crowded_face_keeps_distinct_marker_metrics_on_separate_contacts() {
         );
     }
 }
+
+#[test]
+fn curved_shelves_survive_independent_clusters_beyond_the_gap_cap() {
+    for cap in [8, Options::default().caps.max_weighed_gap_pieces] {
+        let mut options = Options {
+            routing: RoutingStyle::Curved,
+            ..Options::default()
+        };
+        options.caps.max_weighed_gap_pieces = cap;
+        let mut spans = Vec::new();
+        for cluster in 0..=cap / 4 {
+            let x = cluster as f64 * 500.;
+            for lane in 0..4 {
+                let left = x + 10. * lane as f64;
+                spans.push((left, left + 160.));
+            }
+        }
+        let mut single = gap(&spans[..4]);
+        single
+            .grade(&options, &mut Work::new(&mut NoopWorkControl))
+            .unwrap();
+        let independent = spans.len();
+        spans.extend((0..=cap).map(|_| (-500., -340.)));
+        let mut mixed = gap(&spans);
+        let mut meter = Meter {
+            limit: Some(spans.len() as u64 * 300),
+            ..Meter::default()
+        };
+        let mut work = Work::new(&mut meter);
+        mixed.grade(&options, &mut work).unwrap();
+        work.finish().unwrap();
+        assert_eq!(mixed.tracks, 4);
+        assert_eq!(mixed.height, single.height);
+        assert!(
+            mixed.pieces[..independent]
+                .iter()
+                .all(|p| matches!(p.track, Some(Track::Shelf { .. })))
+        );
+        assert!(
+            mixed.pieces[independent..]
+                .iter()
+                .all(|p| p.track.is_none())
+        );
+    }
+}
