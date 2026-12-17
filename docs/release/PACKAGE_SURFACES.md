@@ -369,7 +369,7 @@ differ:
 | --- | --- | --- |
 | Android, Python, Flutter | analysis, ASCII, DrawList, SVG, math, Dagre, ELK, Cytoscape | Main-line complete SVG products; published maintenance packages retain their own capabilities. |
 | Apple on main | analysis, ASCII, DrawList, SVG, math, Dagre, ELK, Cytoscape | Complete local SwiftPM package and thin remote delivery handoff; published v0.9.x remains math-free. |
-| Typst | analysis, SVG, Dagre, ELK, Cytoscape, Shoal | Exposes `theme-catalog`, `export-theme-preset`, and `resolve-theme` through the seven-function Typst ABI. |
+| Typst | analysis, SVG, Dagre, Cytoscape, Shoal | Exposes `theme-catalog`, `export-theme-preset`, and `resolve-theme` through the seven-function Typst ABI. |
 | Node alpha package group | DrawList, SVG, math, Dagre, ELK, Cytoscape, Shoal | Matches the complete deterministic static-SVG interface; codecs and ambient services remain out of the prebuilt download. |
 | Browser packages | package-specific | `web-full` and `web-render` include DrawList, math, and Shoal; dedicated packages own analysis, editor, and ASCII workflows. |
 | C ABI source reference | complete | Exercises every ABI/output path (`draw-list`, `outlined-svg`, codecs, and native adapters) for custom embedders without defining a default binary download. |
