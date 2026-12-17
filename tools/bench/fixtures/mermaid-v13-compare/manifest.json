@@ -1,0 +1,103 @@
+{
+  "repository": "mermaid-js/mermaid",
+  "tag": "mermaid@13.0.0",
+  "commit": "4a8460282dc6802e8c818d04d4be116b79d7d48a",
+  "license": "MIT",
+  "path": "packages/bench/fixtures/compare",
+  "source": "pele/scripts/bench-mermaid.mjs (the fixtures mermaid-js/mermaid#8635 compares against)",
+  "diagrams": [
+    {
+      "id": "compare/flowchart-7",
+      "file": "flowchart-7.mmd",
+      "type": "flowchart",
+      "nodes": 7,
+      "sha256": "d0a704be0335a803b843b7a8c5b71dc44259c47093ab094aa7f9263ecd5c43f4",
+      "expected_labels": [
+        "Start",
+        "Is it working?",
+        "Ship it",
+        "Debug",
+        "Fix",
+        "Celebrate",
+        "Done",
+        "Yes",
+        "No"
+      ],
+      "expected_topology": {
+        "nodes": 7,
+        "edges": 7,
+        "markers": 7
+      }
+    },
+    {
+      "id": "compare/flowchart-50",
+      "file": "flowchart-50.mmd",
+      "type": "flowchart",
+      "nodes": 50,
+      "sha256": "2a76292585dcbda3dcfd49ed66d89d6bab0eecfa1ee08549395c0b01054e48f8",
+      "expected_labels": [
+        "Node 0",
+        "Node 25",
+        "Node 49"
+      ],
+      "expected_topology": {
+        "nodes": 50,
+        "edges": 49,
+        "markers": 49
+      }
+    },
+    {
+      "id": "compare/flowchart-500",
+      "file": "flowchart-500.mmd",
+      "type": "flowchart",
+      "nodes": 500,
+      "sha256": "41d2054c0b0a9d855632267ed408fb0e6b9e6bb2641a4526aa7fd5299c7a1943",
+      "expected_labels": [
+        "Node 0",
+        "Node 250",
+        "Node 499"
+      ],
+      "expected_topology": {
+        "nodes": 500,
+        "edges": 499,
+        "markers": 499
+      }
+    },
+    {
+      "id": "compare/sequence",
+      "file": "sequence.mmd",
+      "type": "sequence",
+      "sha256": "a180ac06065fd00f542313c135e52d5cf049484b0700125053ce2c329dc03821",
+      "expected_labels": [
+        "Alice",
+        "Bob",
+        "Hello Bob",
+        "Ping",
+        "Pong",
+        "Bye"
+      ],
+      "expected_topology": {
+        "nodes": 2,
+        "edges": 4,
+        "markers": 4
+      }
+    },
+    {
+      "id": "compare/class",
+      "file": "class.mmd",
+      "type": "class",
+      "sha256": "29bbc04502ae9381de8696f236d2a08341fb7ebdfd62e96beb6704381e1d13e0",
+      "expected_labels": [
+        "Animal",
+        "Dog",
+        "Cat",
+        "Bird"
+      ],
+      "expected_topology": {
+        "nodes": 4,
+        "edges": 3,
+        "markers": 3
+      }
+    }
+  ]
+}

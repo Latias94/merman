@@ -109,7 +109,9 @@ class NodeMatrixTests(unittest.TestCase):
 
     def test_only_matching_passed_drawings_release_a_declared_scenario_ratio(self):
         for left, right in [("passed", "passed"), ("passed", "failed"), ("unavailable", "passed"), (None, None)]:
-            products = {name: {"doc": {"status": state}} for name, state in (("merman", left), ("pele", right)) if state}
+            products = {name: {"doc": dict(status=state, occurrences=1, facts=1,
+                                              cases=[dict(request_index=0, status=state, facts=[dict(status=state)])])}
+                        for name, state in (("merman", left), ("pele", right)) if state}
             raw = [node_report("node", name) for name in ("merman", "pele")]
             for report in raw:
                 report["scenarios"][0]["requests"][0]["drawing_required"] = True
@@ -171,7 +173,8 @@ class NodeMatrixTests(unittest.TestCase):
             root = Path(tmp)
             project = root / "node-reference"
             project.mkdir()
-            for file in ("collectors/node_runner.mjs", "workloads.json", "merman_bench/svg.py"):
+            for file in ("collectors/node_runner.mjs", "workloads.json", "merman_bench/svg.py",
+                         "merman_bench/topology.py", "workload_drawing_browser.mjs"):
                 (root / file).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(HERE / file, root / file)
             for file in ("package.json", "package-lock.json"):
@@ -377,7 +380,7 @@ class ProcessRoundTests(unittest.TestCase):
         for forward, reverse in zip(observed[::2], observed[1::2], strict=True):
             self.assertEqual(forward, reverse[::-1])
         for positions in zip(*observed, strict=True):
-            self.assertEqual(Counter(positions), {engine: 2 for engine in NODE_PRODUCTS})
+            self.assertEqual(Counter(positions), {engine: 2 for engine in ("merman", "pele", "mermaid-v13")})
         for peer in ("pele", "mermaid-v13"):
             row = report["comparisons"][peer]["doc"]
             self.assertEqual((row["status"], row["eligible_pairs"]), ("complete", 6))
@@ -420,7 +423,7 @@ class ProcessRoundTests(unittest.TestCase):
         self.assertEqual(report["comparisons"]["explicit"]["doc"]["eligible_pairs"], 2)
         recipes = json.loads((self.args.out_dir / "variants.json").read_bytes())
         self.assertEqual(recipes["variants"], [dict(label="base.0", engine="merman", module=None, options_json="{}", site_layout="dagre"),
-                                               dict(label="explicit", engine="merman", module=str(module), options_json=options, site_layout="dagre")])
+                                               dict(label="explicit", engine="merman", module=module.name, options_json=options, site_layout="dagre")])
         self.assertEqual(recipes["warmup_overrides"], {"max_calls": 4})
         directory = self.args.out_dir / "rounds" / "001"
         comparison = json.loads((directory / "base.0-vs-explicit.json").read_bytes())

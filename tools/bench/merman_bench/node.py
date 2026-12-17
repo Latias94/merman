@@ -1,5 +1,6 @@
 """Collect a reproducible Node comparison in one consumer project, one product at a time."""
 
+from hashlib import sha256
 import json
 from math import isfinite
 import os
@@ -12,7 +13,8 @@ import sys
 from .coverage import summarize_coverage
 from .drawing import audit_drawings
 from .paths import first_existing_path
-from .reference import LAYOUTS, NODE_PRODUCTS, compare_reference, node_worker_failures, product_label, valid_node_variant_label
+from .reference import (MERMAN_APIS, NODE_PRODUCTS, SITE_LAYOUTS, compare_reference, locked_versions,
+                        node_worker_failures, product_label, valid_node_variant_label)
 
 
 HERE = Path(__file__).resolve().parents[1]
@@ -216,6 +218,11 @@ def _rounds_markdown(report):
              "The second round of each pair reverses the product order. Requests stay in document order.", "",
              f"Each pair divides the right-hand worker's complete-batch median by {left}'s median in the same round. "
              "Distributions require every scheduled pair.", ""]
+    for name, record in report["reference_identities"].items():
+        product = record["product"]
+        lines.append(f"- {name} · {product['render_api']} · {product.get('execution_mode', 'legacy')} · "
+                     f"{product.get('mermaid_output_mode', 'default')} · {record['collector_sha256']}")
+    lines.append("")
     for peer, scenarios in report["comparisons"].items():
         lines.extend([f"## {left} and {peer}", "", f"| Scenario | Eligible pairs | Status | {peer} / {left} (min, median, max) | Below / equal / above 1 |",
                       "| --- | ---: | --- | --- | --- |"])
@@ -237,7 +244,7 @@ def _rounds_markdown(report):
     return "\n".join(lines)
 
 
-def _variant_recipes(specs, layouts=(), direct_ids=()):
+def _variant_recipes(specs, layouts=(), direct_ids=(), apis=()):
     recipes, labels = {}, set()
     for spec in specs:
         label, equals, selection = spec.partition("=")
@@ -267,10 +274,16 @@ def _variant_recipes(specs, layouts=(), direct_ids=()):
         if "direct_id" in recipe:
             raise ValueError(f"duplicate direct diagram ID selection for Node variant {direct_id}")
         recipe["direct_id"] = True
+    for spec in apis:
+        label, _, api = spec.partition("=")
+        recipe = recipes.get(label)
+        if not recipe or recipe["engine"] != "merman" or api not in MERMAN_APIS or "api" in recipe:
+            raise ValueError(f"expected one --variant-api LABEL=API for a Merman variant: {spec!r}")
+        recipe["api"] = api
     for spec in layouts:
         label, _, layout = spec.partition("=")
         recipe = recipes.get(label)
-        if recipe is None or recipe["engine"] != "merman" or layout not in LAYOUTS:
+        if recipe is None or recipe["engine"] != "merman" or layout not in SITE_LAYOUTS:
             raise ValueError(f"expected --variant-layout LABEL=LAYOUT for a Merman variant: {spec!r}")
         if "site_layout" in recipe:
             raise ValueError(f"duplicate site layout for Node variant {label}")
@@ -293,9 +306,8 @@ def collect_node_matrix(args):
     project = HERE / "node-reference"
     manifest = (project / "package.json").read_bytes()
     lock = (project / "package-lock.json").read_bytes()
-    versions = json.loads(manifest)["dependencies"]
-    if versions != json.loads(lock)["packages"][""]["dependencies"]:
-        raise ValueError("reference package.json and package-lock.json select different versions")
+    versions = locked_versions(manifest, lock)
+    apis = getattr(args, "variant_api", None) or ()
     variants = getattr(args, "variant", None)
     layouts = getattr(args, "variant_layout", None) or ()
     direct_ids = getattr(args, "variant_direct_id", None) or ()
@@ -303,15 +315,17 @@ def collect_node_matrix(args):
     if variants:
         if args.peer or args.merman_module:
             raise ValueError("--variant cannot be combined with --peer or --merman-module")
-        recipes = _variant_recipes(variants, layouts, direct_ids)
+        recipes = _variant_recipes(variants, layouts, direct_ids, apis)
         if rounds is None:
             rounds = 2
     else:
+        if apis:
+            raise ValueError("--variant-api requires --variant")
         if layouts:
             raise ValueError("--variant-layout requires --variant")
         if direct_ids:
             raise ValueError("--variant-direct-id requires --variant")
-        peers = args.peer or [name for name in NODE_PRODUCTS if name != "merman"]
+        peers = args.peer or ["pele", "mermaid-v13"]
         if len(set(peers)) != len(peers) or any(name == "merman" or name not in NODE_PRODUCTS for name in peers):
             raise ValueError("choose distinct registered Node peers for Merman")
         candidate = args.merman_module.resolve(strict=True) if args.merman_module else None
@@ -329,6 +343,13 @@ def collect_node_matrix(args):
             if type(limit) is not int or not 0 <= limit < 2**53:
                 raise ValueError(f"warmup-{unit} must be a nonnegative safe integer")
             warmup[f"max_{unit}"] = limit
+    minimum = getattr(args, "warmup_min_calls", None)
+    if minimum is not None:
+        if (type(minimum) is not int or not 0 <= minimum <= warmup.get("max_calls", 20)
+                or (minimum and not warmup.get("max_ms", 150))):
+            raise ValueError("invalid warmup-min-calls budget")
+        if minimum:
+            warmup["min_calls"] = minimum
     dest = args.out_dir.resolve()
     dest.mkdir(parents=True, exist_ok=True)
     products = list(recipes)
@@ -352,7 +373,7 @@ def collect_node_matrix(args):
         with (dest / "consumer" / name).open("xb") as file:
             file.write(contents)
     if variants:
-        frozen = [dict(recipe, label=name, module=str(recipe["module"]) if recipe["module"] else None)
+        frozen = [dict(recipe, label=name, module=recipe["module"].name if recipe["module"] else None)
                   for name, recipe in recipes.items()]
         write_report(dest / "variants.json", dict(schema_version=1, plan_sha256=inventory["plan_sha256"], left=left,
                      process_rounds=rounds, samples=args.samples, timeout_seconds=args.timeout_seconds,
@@ -391,11 +412,18 @@ def _collect_round(args, plan, raw_plan, dest, order, recipes, versions, invento
         variant = dict(label=name, options_json=recipe["options_json"]) if "options_json" in recipe else None
         if variant and "site_layout" in recipe:
             variant["site_layout"] = recipe["site_layout"]
+        if variant and "api" in recipe:
+            variant["api"] = recipe["api"]
         if variant and direct_id:
             variant["direct_id"] = True
         report_path = dest / f"{name}.json"
         cmd = ["node", str(HERE / "collectors/node_runner.mjs"), "--engine", engine, "--plan", str(plan),
                "--samples", str(args.samples), "--timeout-seconds", str(args.timeout_seconds)]
+        output_mode = getattr(args, "mermaid_output_mode", "default")
+        if engine.startswith("mermaid-v13"):
+            cmd.extend(["--mermaid-output-mode", output_mode])
+        if "api" in recipe:
+            cmd.extend(["--merman-api", recipe["api"]])
         if module:
             cmd.extend(["--module", str(module)])
         if variant:
@@ -407,7 +435,7 @@ def _collect_round(args, plan, raw_plan, dest, order, recipes, versions, invento
             if "site_layout" in variant:
                 cmd.extend(["--site-layout", variant["site_layout"]])
         for key, limit in warmup.items():
-            cmd.extend([f"--warmup-{key.removeprefix('max_')}", str(limit)])
+            cmd.extend([f"--warmup-{key.removeprefix('max_').replace('_', '-')}", str(limit)])
         if args.check_drawings:
             cmd.extend(["--drawing-dir", str(dest / "drawings" / name)])
         try:
@@ -440,9 +468,16 @@ def _collect_round(args, plan, raw_plan, dest, order, recipes, versions, invento
             if [row["id"] for row in report["scenarios"]] != [s["id"] for s in coverage["scenarios"]]:
                 raise ValueError("collector returned an incomplete or different scenario selection")
             package = report["package"]
-            if variant and module and Path(package["entry"]).resolve() != module.resolve():
-                raise ValueError("collector returned a different module entry")
-            if not module and versions.get(package["name"]) != package["version"]:
+            if module:
+                if "protocol_sha256" in report:
+                    if sha256(module.read_bytes()).hexdigest() != package["entry_sha256"]:
+                        raise ValueError("collector returned a different module entry")
+                elif Path(package["entry"]).resolve() != module.resolve():
+                    raise ValueError("collector returned a different module entry")
+            if engine.startswith("mermaid-v13") and report.get("mermaid_output_mode", "default") != output_mode:
+                raise ValueError("collector returned a different Mermaid output mode")
+            if not module and (package["name"] != NODE_PRODUCTS[engine]["package"]
+                               or versions.get(package["name"]) != package["version"]):
                 raise ValueError(f"{package['name']}@{package['version']} differs from the locked reference selection")
             accepted[name] = report
             runs[name] = {"report": report_path.name, "package": package["name"], "version": package["version"]}

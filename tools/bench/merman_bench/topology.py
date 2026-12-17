@@ -32,36 +32,122 @@ def flowchart_layout_inventory(document):
     return dict(nodes=nodes, edges=edges, **({"groups": groups} if groups else {}))
 
 
+def _tag(element):
+    return element.tag.rsplit("}", 1)[-1]
+
+
+def _classes(element):
+    return set(element.get("class", "").split())
+
+
+def _labels(element):
+    labels = [" ".join("".join(label.itertext()).split()) for label in element.iter()
+              if _tag(label) in ("foreignObject", "text")]
+    return [label for label in labels if label]
+
+
+def _marker(element):
+    return bool(_classes(element) & {"marker", "pele-marker", "arrowhead"}) or element.get("data-scene-role") == "marker"
+
+
+def _markers(route, inline):
+    start, end = (route.get("marker-" + side, "none") != "none" for side in ("start", "end"))
+    if inline:
+        # Inline heads have no marker-start/end binding. Preserve their multiplicity.
+        return start or len(inline) > 1, True
+    return start, end
+
+
+def _compact_inventory(root):
+    # Compact groups can batch many outlines and routes and omit public IDs entirely.
+    nodes, edges, labels = [], [], []
+    for group in root.iter():
+        role = group.get("data-scene-role")
+        if role == "node":
+            texts = _labels(group)
+            outlines = [item for item in group if _tag(item) in ("rect", "polygon", "ellipse", "circle", "path")]
+            if len(outlines) > 1 and len(outlines) == len(texts):
+                nodes.extend(["", [text]] for text in texts)
+            elif outlines:
+                nodes.append([group.get("data-id", ""), texts])
+        elif role == "edge":
+            for route in group:
+                if _marker(route):
+                    if edges:
+                        edges[-1][2:] = [edges[-1][3], True]
+                elif _tag(route) in ("path", "polyline", "line") and (_tag(route) != "path" or route.get("d")):
+                    edges.append([group.get("data-id", ""), str(len(edges)), *_markers(route, [])])
+        elif role == "edge-label":
+            labels.append([group.get("data-id", ""), _labels(group)])
+    return dict(nodes=nodes, edges=edges, edge_labels=labels)
+
+
 def flowchart_svg_inventory(root):
-    """Keep painted occurrences and their text, including repeated public edge IDs."""
+    """Read visible occurrences independently of the renderer's layout JSON."""
+    if any(element.get("data-scene-role") for element in root.iter()):
+        inventory = _compact_inventory(root)
+        if not inventory["nodes"]:
+            raise ValueError("unavailable compact node inventory")
+        return inventory
     nodes, groups, edges, edge_labels = [], [], [], []
     for element in root.iter():
         kind, owner = element.get("data-et"), element.get("data-id")
+        classes = _classes(element)
         if kind == "edge":
             dom_id = element.get("id")
             if not owner or not dom_id or not element.get("d", "").strip():
                 raise ValueError("Flowchart edge lacks an ID or painted path")
-            edges.append([owner, dom_id, bool(element.get("marker-start")), bool(element.get("marker-end"))])
-        elif kind == "cluster":
+            edges.append([owner, dom_id, *_markers(element, [])])
+        elif _tag(element) == "g" and owner and classes & {"edge", "pele-edge"}:
+            routes = [p for p in element if _tag(p) == "path" and p.get("d") and not _marker(p)]
+            if len(routes) != 1:
+                raise ValueError("unavailable edge route")
+            heads = [p for p in element if _marker(p) and _tag(p) in ("path", "circle", "polygon")]
+            edges.append([owner, element.get("id") or owner, *_markers(routes[0], heads)])
+        elif kind == "cluster" or (owner and classes & {"cluster", "pele-cluster"}):
             if not owner:
                 raise ValueError("Flowchart group lacks an ID")
             titles = [" ".join("".join(title.itertext()).split()) for title in element
-                      if "cluster-label" in title.get("class", "").split()]
+                      if "cluster-label" in _classes(title)]
             groups.append([owner, titles])
-        elif kind == "node" or (owner and "label" in element.get("class", "").split()):
+        elif kind == "node" or (_tag(element) == "g" and classes & {"node", "pele-node"}):
+            if not owner and "-classId-" in element.get("id", ""):
+                owner = element.get("id").split("-classId-")[-1].rsplit("-", 1)[0]
             if not owner:
                 raise ValueError("Flowchart node lacks an ID")
-            texts = [" ".join("".join(label.itertext()).split()) for label in element.iter()
-                     if label.tag.rsplit("}", 1)[-1] in ("foreignObject", "text")]
-            labels = [text for text in texts if text]
-            if kind == "node":
-                nodes.append([owner, labels])
-            elif labels:
+            nodes.append([owner, _labels(element)])
+        elif owner and classes & {"label", "edgeLabel", "pele-edge-label"}:
+            if labels := _labels(element):
                 edge_labels.append([owner, labels])
+    if not nodes and not groups:
+        raise ValueError("unavailable SVG topology: no recognized nodes or groups")
     if len({edge[1] for edge in edges}) != len(edges):
         raise ValueError("Flowchart edge occurrences share an SVG ID")
     return dict(nodes=sorted(nodes), edges=sorted(edges), edge_labels=sorted(edge_labels),
                 **({"groups": sorted(groups)} if groups else {}))
+
+
+def svg_topology(root, family):
+    """Portable facts shared by the reviewed Node products, excluding generated DOM IDs."""
+    if family == "sequence":
+        participants = set()
+        messages = markers = 0
+        for item in root.iter():
+            classes, kind = _classes(item), item.get("data-et")
+            if kind == "participant" or classes & {"participant", "pele-lifeline"}:
+                if owner := item.get("data-id"):
+                    participants.add(owner)
+            if kind == "message" or classes & {"message", "pele-message"} or item.get("data-scene-role") == "edge":
+                messages += 1
+                markers += sum(_marker(child) or bool(child.get("marker-end")) for child in item.iter())
+            if item.get("data-scene-role") == "node":
+                participants.update(_labels(item))
+        if not participants:
+            raise ValueError("unavailable sequence topology")
+        return dict(nodes=len(participants), edges=messages, markers=markers)
+    inventory = flowchart_svg_inventory(root)
+    return dict(nodes=len(inventory["nodes"]), edges=len(inventory["edges"]),
+                markers=sum(start + end for _, _, start, end in inventory["edges"]))
 
 
 def topology_source(shape: str, nodes: int, order: str = "canonical") -> tuple[str, int]:
