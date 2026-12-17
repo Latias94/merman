@@ -12,6 +12,8 @@ The format is based on *Keep a Changelog*, and this project adheres to *Semantic
 
 ### Breaking & default changes
 
+- `merman-rustdoc` now defaults to `all-diagrams`, `svg`, and `layout-shoal`, and both `merman` and `merman-rustdoc` replace `complete-svg` and `complete-svg-elk` with explicit SVG and layout features.
+- `merman` and `merman-export` rename `experimental-system-font-query` to `platform-font-query`, and the CLI replaces its `experimental-system-font-query` and `windows-platform-font-default` aliases with `platform-system-font-default`.
 - **Zero-EPL-2.0 Rust defaults:** `merman` default features are now `["all-diagrams", "svg", "layout-shoal", "native-compact"]`, dropping `layout-elk`, `layout-dagre`, and `layout-cytoscape`. Enable `layout-mermaid-legacy` to restore them.
 - **Shoal layout by default:** `Renderer::new()` and prebuilt bindings now select Shoal across 11 graph families (`flowchart`, `agentflow`, `swimlane`, `class`, `state`, `er`, `requirement`, `usecase`, `architecture`, `c4`, `block`), keeping `MermaidV12Parity` as the default SVG profile. Set `layout.prefer_shoal: false` or `compatibility: "mermaid-12"` (`Renderer::parity_v12()`) to keep `12.4.1` behavior.
 - **Fail-closed layout requests:** Under default `Mermaid13`, requesting an uncompiled or unsupported layout (`elk`, `elk.layered`, `dagre`, `cose-bilkent`, `grid`, `layered`, `tala`) returns a typed error instead of falling back silently.

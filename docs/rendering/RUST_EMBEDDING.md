@@ -70,7 +70,7 @@ For an SVG host that needs all built-in diagram families and the Dagre and Cytos
 merman = { path = "../merman/crates/merman", default-features = false, features = ["all-diagrams", "svg", "layout-cytoscape", "layout-dagre"] }
 ```
 
-Default facade builds include all languages, SVG, Dagre, ELK, and Cytoscape. Math is opt-in through `math`. `complete-svg` selects SVG, Dagre, and Cytoscape, and `complete-svg-elk` adds ELK. Select math and diagram families independently of these aggregates. Add `math` explicitly when upgrading a previously math-enabled aggregate selection. Disable defaults and select the required families plus an aggregate or individual output/layout leaves when the default exceeds the host's requirements. See [Features](../FEATURES.md) for the complete matrix and distribution notices.
+The facade defaults to `all-diagrams`, `svg`, `layout-shoal`, and `native-compact`. To build SVG with Dagre and Cytoscape, disable defaults and select the required families plus `svg`, `layout-dagre`, and `layout-cytoscape`. Add `layout-elk` for ELK and `math` for mathematical labels. See [Features](../FEATURES.md) for the complete matrix and distribution notices.
 
 For a host accepting only Flowchart and Sequence, replace `all-diagrams` with `diagram-flowchart, diagram-sequence`. Forward selectors from a reusable library rather than assuming another dependency will enable them. Cargo features are additive: inspect the final application with `cargo tree -e features`, and verify a narrow selection in an independent consumer workspace.
 

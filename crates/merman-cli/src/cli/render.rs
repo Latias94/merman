@@ -250,10 +250,7 @@ pub(crate) enum FontSystemKind {
 #[cfg(feature = "native-fonts")]
 impl FontSystemKind {
     pub(crate) const fn platform_is_default() -> bool {
-        cfg!(any(
-            feature = "platform-system-font-default",
-            all(windows, feature = "windows-platform-font-default")
-        ))
+        cfg!(feature = "platform-system-font-default")
     }
 
     pub(crate) fn name(self) -> &'static str {

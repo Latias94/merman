@@ -6,7 +6,7 @@ authors.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Parity-focused, headless Rust implementation of Mermaid for parsing, layout, and rendering."
+description = "Deterministic, headless Rust implementation of Mermaid for parsing, layout, and rendering."
 documentation = "https://docs.rs/merman"
 readme = "../../README.md"
 keywords = ["mermaid", "diagrams", "svg", "parser", "headless"]
@@ -93,43 +93,7 @@ all-diagrams = [
     "diagram-xychart",
     "diagram-zenuml",
 ]
-ascii-diagrams = [
-    "diagram-agentflow",
-    "diagram-architecture",
-    "diagram-block",
-    "diagram-c4",
-    "diagram-class",
-    "diagram-cynefin",
-    "diagram-er",
-    "diagram-event-modeling",
-    "diagram-flowchart",
-    "diagram-gantt",
-    "diagram-git-graph",
-    "diagram-info",
-    "diagram-ishikawa",
-    "diagram-journey",
-    "diagram-json",
-    "diagram-kanban",
-    "diagram-mindmap",
-    "diagram-packet",
-    "diagram-pie",
-    "diagram-quadrant-chart",
-    "diagram-radar",
-    "diagram-railroad",
-    "diagram-requirement",
-    "diagram-sankey",
-    "diagram-sequence",
-    "diagram-state",
-    "diagram-swimlane",
-    "diagram-timeline",
-    "diagram-tree-view",
-    "diagram-treemap",
-    "diagram-usecase",
-    "diagram-venn",
-    "diagram-wardley",
-    "diagram-xychart",
-    "diagram-zenuml",
-]
+ascii-diagrams = ["all-diagrams"]
 core-diagrams = [
     "diagram-architecture",
     "diagram-block",
@@ -446,7 +410,7 @@ draw-list = ["native-compact"]
 native-fonts = ["svg", "dep:merman-export", "merman-export/native-fonts"]
 bundled-fonts = ["native-fonts", "merman-export/bundled-fonts"]
 system-fonts = ["native-fonts", "merman-export/system-fonts"]
-experimental-system-font-query = ["system-fonts", "merman-export/experimental-system-font-query"]
+platform-font-query = ["system-fonts", "merman-export/platform-font-query"]
 analysis = ["dep:merman-analysis"]
 editor = ["analysis", "dep:merman-editor-core"]
 ascii = ["dep:merman-ascii", "dep:merman-theme-contract", "merman-theme-contract/presets"]
@@ -459,9 +423,6 @@ layout-shoal = ["svg", "merman-render/layout-shoal"]
 layout-shoal-flat = ["dep:merman-render", "merman-render/layout-shoal-flat"]
 layout-mermaid-legacy = ["layout-cytoscape", "layout-dagre", "layout-elk"]
 math = ["svg", "merman-render/math"]
-# Convenience output/layout bundles; mathematical labels require explicit `math`.
-complete-svg = ["svg", "layout-cytoscape", "layout-dagre"]
-complete-svg-elk = ["complete-svg", "layout-elk"]
 png = ["svg", "dep:merman-export", "merman-export/png"]
 jpeg = ["svg", "dep:merman-export", "merman-export/jpeg"]
 pdf = ["svg", "dep:merman-export", "merman-export/pdf"]

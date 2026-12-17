@@ -59,10 +59,10 @@ ASCII use canonical semantics without visual theme evaluation. Native binding cr
   `native-compact` (zero EPL-2.0 dependencies; omits `layout-mermaid-legacy`, `math`,
   `outlined-svg`, `png`/`jpeg`/`pdf`). On `0.12.x`, default was `all-diagrams`, `svg`,
   `layout-cytoscape`, `layout-dagre`, `layout-elk`.
-- **`complete-svg`** (`merman` and `merman-rustdoc`): `svg + layout-cytoscape + layout-dagre` (no
-  diagram families, no ELK, no `math`).
-- **`complete-svg-elk`** (`merman` and `merman-rustdoc`): `complete-svg + layout-elk` (no diagram
-  families, no `math`).
+- **`merman-rustdoc`** defaults to `all-diagrams`, `svg`, and `layout-shoal`. Select other
+  layout engines and `math` explicitly.
+- **`ascii-diagrams`** aliases `all-diagrams` now that ASCII covers all 35 families.
+  Select `ascii` separately on `merman` to enable terminal output.
 - **`core-diagrams`** (`merman`): Flowchart, Sequence, Class, State, ER, Gantt, Mindmap,
   Architecture, Block, C4, Pie, and XY Chart. Pair with an output and layout feature.
 - **`layout-mermaid-legacy`** (`merman`): `layout-dagre + layout-elk + layout-cytoscape`.
@@ -117,6 +117,9 @@ See the [Shoal layout guide](rendering/SHOAL_LAYOUT.md),
 
 Both default Cargo source builds (`default`) and official release builds (`cli-release`) of
 `merman-cli` include `native-fonts`, `system-fonts`, and `platform-system-font-default`.
+For custom CLI builds, `platform-system-font-query` enables explicit platform queries and
+`platform-system-font-default` also makes them the default. The equivalent library capability
+is `platform-font-query` on `merman` and `merman-export`.
 
 - **Mermaid SVG** defaults to deterministic, font-agnostic measurement without discovering system
   fonts.
@@ -148,11 +151,11 @@ see [CLI Explicit Fonts](../crates/merman-cli/README.md#explicit-fonts) and
 | Outlined SVG, PNG, JPEG, PDF in Rust | `merman` | Add `outlined-svg`, `png`, `jpeg`, and/or `pdf` plus `system-fonts` or explicit `NativeFontContext` |
 | Lint and diagnostics | `merman-analysis` | `all-diagrams` (or `diagram-*`); add `fixes` for edits |
 | Editor library | `merman-editor-core` or `merman` | `default-features = false, features = ["all-diagrams", "editor"]` |
-| Terminal output in Rust | `merman` or `merman-ascii` | `default-features = false, features = ["ascii-diagrams", "ascii"]` (or per-family `diagram-*`) |
+| Terminal output in Rust | `merman` or `merman-ascii` | Select `ascii-diagrams` or individual `diagram-*` features with defaults disabled. Add `ascii` on `merman`. |
 | Standalone LSP server | `merman-lsp` | `--no-default-features --features all-diagrams,fixes,stdio` |
 | Complete diagram CLI | `merman-cli` | Default includes all families, Dagre/ELK/Cytoscape/Shoal, DrawList, Outlined SVG, PNG/JPEG/PDF, ASCII, analysis/fixes, Markdown, `rustdoc`, and `platform-system-font-default`; `cli-release` adds `math` and `network-icons` |
 | Checked Rustdoc fragments | `merman-cli rustdoc` | Zero renderer/proc-macro dependency in the documented crate |
-| One-step Rustdoc attribute macro | `merman-rustdoc` | Default `all-diagrams + svg + layout-cytoscape + layout-dagre + layout-elk`; add `math` if needed |
+| One-step Rustdoc attribute macro | `merman-rustdoc` | Default `all-diagrams + svg + layout-shoal`, optional `math` |
 | Browser rendering / full SDK | `@mermanjs/web-render` / `@mermanjs/web` | Bundled SVG, DrawList v1, math, Dagre/ELK/Cytoscape/Shoal (full adds analysis, editor, fixes, ASCII) |
 | Node.js / SSG rendering | `@mermanjs/node` / `@mermanjs/node-wasm` | Bundled SVG, Layout JSON, Edge Geometry, DrawList v1, math, Dagre/ELK/Cytoscape/Shoal, Theme v2 |
 | Typst rendering | `@preview/merman` | Wrapper `0.7.0` bundles SVG, analysis, Dagre/ELK/Cytoscape/Shoal, and Theme v2 |
@@ -266,7 +269,7 @@ crates bundle those three adapters under the atomic `native-runtime` feature.
   `all-diagrams,markdown,layout-dagre`.
 - **Rustdoc:** choose between checked static fragments (`merman-cli rustdoc build/check`, zero
   Merman dependencies in the documented crate) and the one-step attribute macro (`merman-rustdoc`,
-  defaults to `all-diagrams + svg + layout-cytoscape + layout-dagre + layout-elk`, opt-in `math`).
+  defaults to `all-diagrams + svg + layout-shoal`, opt-in `math`).
   See the [`merman-cli` Rustdoc guide](../crates/merman-cli/README.md#rustdoc-fragments) and
   [`merman-rustdoc` README](../crates/merman-rustdoc/README.md).
 

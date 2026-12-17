@@ -199,9 +199,9 @@ pub(super) fn accepts_fallback(
     let face = candidate.metadata();
     let style = super::fontdb_style(face.style);
     let stretch = super::fontdb_stretch(face.stretch);
-    #[cfg(feature = "experimental-system-font-query")]
+    #[cfg(feature = "platform-font-query")]
     let eligible = face.classification != FontClassification::LastResort;
-    #[cfg(not(feature = "experimental-system-font-query"))]
+    #[cfg(not(feature = "platform-font-query"))]
     let eligible = face.classification.allows_implicit_text();
     eligible
         && (base.style == style || base.weight.0 == face.weight.0 || base.stretch == stretch)

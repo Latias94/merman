@@ -12,7 +12,7 @@ use super::{
 };
 use crate::font_source::checkpoint;
 
-#[cfg(feature = "experimental-system-font-query")]
+#[cfg(feature = "platform-font-query")]
 use {
     fonttide::{
         ClusterQuery, FamilyName, FontQuery, FontWeight, GenericFamily, ResolvedFace,
@@ -22,9 +22,9 @@ use {
     usvg::fontdb::{FaceInfo, Source},
 };
 
-#[cfg(feature = "experimental-system-font-query")]
+#[cfg(feature = "platform-font-query")]
 mod policy;
-#[cfg(feature = "experimental-system-font-query")]
+#[cfg(feature = "platform-font-query")]
 use policy::PlatformPolicy;
 
 pub(super) fn install_resolver(
@@ -38,7 +38,7 @@ pub(super) fn install_resolver(
     let select_control = control.clone();
     let select_observer = observer.clone();
 
-    #[cfg(feature = "experimental-system-font-query")]
+    #[cfg(feature = "platform-font-query")]
     if context.uses_platform_discovery() {
         let faces = Arc::new(InstalledFaces::default());
         let selected_faces = faces.clone();
@@ -168,7 +168,7 @@ pub(super) fn install_resolver(
                     if !system::accepts_fallback(candidate, base, &tried) {
                         continue;
                     }
-                    #[cfg(feature = "experimental-system-font-query")]
+                    #[cfg(feature = "platform-font-query")]
                     let selected = {
                         let mut text = [0; 4];
                         let query = ClusterQuery::new(character.encode_utf8(&mut text));
@@ -179,7 +179,7 @@ pub(super) fn install_resolver(
                         };
                         selected
                     };
-                    #[cfg(not(feature = "experimental-system-font-query"))]
+                    #[cfg(not(feature = "platform-font-query"))]
                     let selected = {
                         if !candidate.covers_scalar(character) {
                             continue;
@@ -258,7 +258,7 @@ pub(super) fn resolve<T>(
     })
 }
 
-#[cfg(feature = "experimental-system-font-query")]
+#[cfg(feature = "platform-font-query")]
 fn font_query(font: &usvg::Font) -> FontQuery {
     use GenericFamily as Generic;
     let families = font.families().iter().map(|family| match family {
@@ -288,19 +288,19 @@ fn font_query(font: &usvg::Font) -> FontQuery {
     }
 }
 
-#[cfg(feature = "experimental-system-font-query")]
+#[cfg(feature = "platform-font-query")]
 type UsvgInstance = (ID, f32, Vec<usvg::FontVariation>);
 
-#[cfg(feature = "experimental-system-font-query")]
+#[cfg(feature = "platform-font-query")]
 type InstalledFaceMap = HashMap<(usize, u32), ResolvedFace>;
 
 // usvg can clone a database and assign the same ID to different later insertions. The shared
 // allocation and collection index identify an installed face across those copies.
-#[cfg(feature = "experimental-system-font-query")]
+#[cfg(feature = "platform-font-query")]
 #[derive(Default)]
 struct InstalledFaces(Mutex<InstalledFaceMap>);
 
-#[cfg(feature = "experimental-system-font-query")]
+#[cfg(feature = "platform-font-query")]
 impl InstalledFaces {
     fn key(face: &FaceInfo) -> Option<(usize, u32)> {
         match &face.source {
@@ -338,7 +338,7 @@ impl InstalledFaces {
     }
 }
 
-#[cfg(feature = "experimental-system-font-query")]
+#[cfg(feature = "platform-font-query")]
 fn install_instance(
     context: &NativeFontContext,
     selected: Option<FontMatch>,

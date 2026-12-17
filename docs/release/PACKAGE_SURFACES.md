@@ -148,18 +148,12 @@ library for Markdown recognition and HTML embedding, and the renderer owns SVG s
 isolation. The shared library does not depend on either product or select rendering features; it
 is published in the workspace dependency order before both consumers.
 
-The macro and current-source facade default to `all-diagrams`, `svg`, `layout-cytoscape`,
-`layout-dagre`, and `layout-elk`. Mathematical labels require explicit `math`.
-On both packages, `complete-svg` selects SVG, Dagre, and Cytoscape, and `complete-svg-elk` also
-selects ELK. Select math and diagram families independently of these aggregates. Add `math` explicitly
-when upgrading a previously math-enabled aggregate selection; installed older products retain
-their original feature definitions.
-Both source defaults include the EPL-2.0 ELK implementation and its notice/source obligations.
-To omit ELK, disable default features and select the required diagram families plus `svg`
-and required layout leaves. Keep the macro dependency optional when ordinary builds should
-avoid its renderer closure; use generated fragments when documentation builds must avoid it too.
-[ADR-0088](../adr/0088-lean-rustdoc-default-features.md) records the earlier math opt-in decision;
-the alpha.7 Mermaid 12 alignment adds ELK to the product default.
+In `0.13.0` the macro defaults to `all-diagrams`, `svg`, and `layout-shoal`. The facade also
+enables `native-compact` by default. Both default builds have zero EPL-2.0 dependencies.
+Select `layout-cytoscape`, `layout-dagre`, `layout-elk`, and `math` individually as needed.
+The `rustdoc-static-svg` recipe explicitly selects all four layout engines and carries ELK's
+EPL-2.0 notice and source obligations. Keep the macro dependency optional to avoid compiling
+its renderer in ordinary builds. Use generated fragments to avoid it in documentation builds too.
 
 | Distribution property | `merman-cli rustdoc` | `merman-rustdoc` |
 | --- | --- | --- |
@@ -358,8 +352,8 @@ defaults and published v0.9.x products unchanged.
 
 The C ABI is published as the source-only `merman-ffi` crate. Its `c-abi-native` artifact profile
 continues to build the complete host reference library for ABI and output-path verification, not a
-downloadable default binary SDK. The binding crates intentionally have no `complete-svg` aggregate:
-source users select direct leaves such as `svg`, `layout-cytoscape`, `layout-dagre`, `layout-elk`, `math`, and
+downloadable default binary SDK. Source users select direct leaves such as
+`svg`, `layout-cytoscape`, `layout-dagre`, `layout-elk`, `math`, and
 `native-runtime`, then use the artifact recipe and notices as the legal closure authority.
 
 The corresponding cross-language recipes are intentionally not identical when their interfaces

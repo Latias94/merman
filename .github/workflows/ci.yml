@@ -568,11 +568,11 @@ jobs:
           cargo nextest run --locked -p merman-cli --no-default-features --features diagram-flowchart,layout-dagre,system-fonts --test native_fonts_contract --cargo-quiet
           cargo nextest run --locked -p merman-cli --no-default-features --features diagram-flowchart,layout-dagre,native-fonts,png --test native_fonts_contract --cargo-quiet
 
-      - name: Test experimental platform font query on every host
-        run: cargo nextest run --locked -p merman-export --no-default-features --features experimental-system-font-query,png,jpeg,pdf --cargo-quiet
+      - name: Test platform font query on every host
+        run: cargo nextest run --locked -p merman-export --no-default-features --features platform-font-query,png,jpeg,pdf --cargo-quiet
 
       - name: Test platform font host contracts on every host
-        run: cargo nextest run --locked -p merman-export --no-default-features --features experimental-system-font-query,png,jpeg,pdf --test platform_font_context ${{ runner.os == 'macOS' && '--lib --test fallback_shaping' || runner.os == 'Windows' && '--lib' || '' }} --run-ignored only --no-fail-fast --cargo-quiet
+        run: cargo nextest run --locked -p merman-export --no-default-features --features platform-font-query,png,jpeg,pdf --test platform_font_context ${{ runner.os == 'macOS' && '--lib --test fallback_shaping' || runner.os == 'Windows' && '--lib' || '' }} --run-ignored only --no-fail-fast --cargo-quiet
 
       - name: Test Fonttide library on every host
         run: cargo nextest run --locked -p fonttide --all-features --lib --cargo-quiet
@@ -587,7 +587,7 @@ jobs:
         if: runner.os == 'Linux'
         shell: bash
         run: |
-          cargo nextest run --locked -p merman-export --no-default-features --features experimental-system-font-query,png,jpeg,pdf --test linux_fontconfig --cargo-quiet
+          cargo nextest run --locked -p merman-export --no-default-features --features platform-font-query,png,jpeg,pdf --test linux_fontconfig --cargo-quiet
           cargo nextest run --locked -p merman-cli --no-default-features --features diagram-flowchart,layout-dagre,png,platform-system-font-query --test native_fonts_contract -E 'test(=fontconfig_availability_controls_automatic_fallback) | test(=fontconfig_availability_controls_raw_svg_automatic_fallback)' --cargo-quiet
 
       - name: Check iOS platform font query compilation on macOS
@@ -597,7 +597,7 @@ jobs:
           rustup target add aarch64-apple-ios aarch64-apple-ios-sim
           cargo check --locked -p fonttide --all-features --lib --tests --target aarch64-apple-ios
           cargo check --locked -p fonttide --all-features --lib --tests --target aarch64-apple-ios-sim
-          cargo check --locked -p merman --features experimental-system-font-query --target aarch64-apple-ios
+          cargo check --locked -p merman --features platform-font-query --target aarch64-apple-ios
 
       - name: Test host-sensitive contracts on ordinary runs
         if: runner.os != 'Linux' && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
@@ -892,7 +892,7 @@ jobs:
             -E 'test(rustdoc_math_requires_explicit_feature)' --cargo-quiet
           cargo nextest run --locked -p merman-rustdoc --features math --test regressions \
             -E 'test(rustdoc_math_requires_explicit_feature)' --cargo-quiet
-          cargo nextest run --locked -p merman-rustdoc --features math --test complete_svg_e2e --cargo-quiet
+          cargo nextest run --locked -p merman-rustdoc --features math,layout-cytoscape,layout-dagre,layout-elk --test complete_svg_e2e --cargo-quiet
           features="$(python3 scripts/artifact_profile_recipe.py rustdoc-static-svg)"
           cargo nextest run --locked -p merman-rustdoc --no-default-features --features "$features" --cargo-quiet
 
@@ -902,7 +902,7 @@ jobs:
         run: |
           rustup target add aarch64-linux-android
           cargo check --locked -p fonttide --all-features --lib --tests --target aarch64-linux-android
-          cargo check --locked -p merman --features experimental-system-font-query --target aarch64-linux-android
+          cargo check --locked -p merman --features platform-font-query --target aarch64-linux-android
 
       - name: Test math opt-in across CLI, facade, and renderer
         if: matrix.shard == 4

@@ -472,7 +472,7 @@ class HomebrewInstallVerifierTests(unittest.TestCase):
                 wrong_value = not value
                 wrong_type = int(value)
             elif isinstance(value, str):
-                wrong_value = "experimental-system-font-query"
+                wrong_value = "invalid-font-policy"
                 wrong_type = None
             elif isinstance(value, dict):
                 wrong_value = {**value, "unknown": None}

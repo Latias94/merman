@@ -80,8 +80,6 @@ fn ascii_metadata_exposes_the_total_capability_contract() {
 
     #[cfg(feature = "all-diagrams")]
     assert_eq!(capabilities.len(), 35);
-    #[cfg(all(feature = "ascii-diagrams", not(feature = "all-diagrams")))]
-    assert_eq!(capabilities.len(), 35);
     let flowchart = capabilities
         .iter()
         .find(|capability| capability["diagram_type"] == "flowchart")
@@ -131,10 +129,10 @@ fn ascii_metadata_exposes_the_total_capability_contract() {
             .iter()
             .find(|capability| capability["diagram_type"] == "radar")
             .unwrap();
-        assert!(radar["semantic_coverage"].is_null());
-        assert_eq!(radar["primary_projection"], "none");
-        assert_eq!(radar["support_level"], "unsupported");
-        assert_eq!(radar["graph_presentations"], serde_json::json!([]));
+        assert_eq!(radar["semantic_coverage"], "partial");
+        assert_eq!(radar["primary_projection"], "structured_text");
+        assert_eq!(radar["support_level"], "summary");
+        assert_eq!(radar["graph_presentations"], serde_json::json!(["strict"]));
     }
 }
 

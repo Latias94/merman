@@ -36,10 +36,8 @@
 //! commit fragments with `merman-cli rustdoc build/check`, then consume them through standard
 //! `#[doc = include_str!("...")]`. This also supports crate-level documentation.
 //!
-//! The default selects `all-diagrams`, `svg`, `layout-cytoscape`, `layout-dagre`, and `layout-elk`,
-//! including the EPL-2.0 ELK implementation. Math is opt-in; add `math` when diagrams contain TeX
-//! formulas. System clock, time-zone, random, and timing adapters are not enabled. To omit ELK and
-//! render only Flowchart with the base SVG renderer:
+//! The default selects `all-diagrams`, `svg`, and `layout-shoal`. Add `math` for TeX formulas.
+//! To render only Flowchart with Dagre, select the diagram and layout explicitly.
 //!
 //! ```toml
 //! [dependencies]

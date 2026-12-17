@@ -134,13 +134,10 @@ inclusion, Git rollback, and migration from this attribute form.
 
 ## Choose The Renderer Closure
 
-Current source defaults provide all built-in families, SVG, Dagre, ELK, and Cytoscape. Add `math` when diagrams contain mathematical labels. `complete-svg` selects SVG, Dagre, and Cytoscape, and `complete-svg-elk` adds ELK. Select math and diagram families independently of these aggregates. Users of the previously math-enabled aggregates or alpha.6's math-enabled default must enable `math` explicitly when upgrading.
-
-The default includes the EPL-2.0 ELK implementation; distributed artifacts must retain the
-corresponding notices and source provenance. It does not enable host clock, time-zone, random,
-or timing adapters. The separate `merman` facade now defaults to the same direct family/SVG/layout
-leaves, with math explicit. To omit ELK, disable default features and select the required diagram
-families plus `svg` and the layout leaves the diagrams need. Add `math` independently. Cargo features are additive.
+In `0.13.0` the macro defaults to `all-diagrams`, `svg`, and `layout-shoal`, with zero EPL-2.0
+dependencies. Add `math` for mathematical labels. For diagrams that request other layouts,
+enable `layout-dagre`, `layout-cytoscape`, or `layout-elk` explicitly. Distributing ELK requires
+the corresponding EPL-2.0 notices and source provenance.
 See the repository's
 [third-party notices](https://github.com/Latias94/merman/blob/main/THIRD_PARTY_NOTICES.md) for the
 source provenance and artifact obligations.
@@ -155,8 +152,9 @@ merman-rustdoc = { version = "0.11.0", default-features = false, features = ["di
 | Feature | Adds |
 | --- | --- |
 | `svg` | Base deterministic SVG renderer |
+| `layout-shoal` | Default graph layout engine, implies `svg` |
 | `layout-cytoscape` | Architecture and other Cytoscape-backed layouts; implies `svg` |
-| `layout-dagre` | Explicit Dagre for source builds, including the ordinary graph fallback for absent ELK |
+| `layout-dagre` | Explicit Dagre layout, implies `svg` |
 | `layout-elk` | ELK-backed layouts; implies `svg` |
 | `math` | RaTeX math rendering; implies `svg` |
 

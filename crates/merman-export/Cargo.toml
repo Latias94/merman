@@ -31,7 +31,7 @@ native-fonts = [
     "dep:usvg",
 ]
 system-fonts = ["dep:usvg", "usvg/system-fonts", "fonttide?/system-scan"]
-experimental-system-font-query = [
+platform-font-query = [
     "native-fonts",
     "system-fonts",
     "fonttide/platform-query",

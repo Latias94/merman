@@ -292,12 +292,9 @@ draw-list = ["svg", "merman/draw-list"]
 native-fonts = ["svg", "merman/native-fonts"]
 bundled-fonts = ["native-fonts", "merman/bundled-fonts"]
 system-fonts = ["native-fonts", "merman/system-fonts"]
-platform-system-font-query = ["system-fonts", "merman/experimental-system-font-query"]
+platform-system-font-query = ["system-fonts", "merman/platform-font-query"]
 # Standard source and archive builds use the platform provider for native exports.
 platform-system-font-default = ["platform-system-font-query"]
-experimental-system-font-query = ["platform-system-font-default"]
-# Keep the Windows-only opt-in available to existing source builds.
-windows-platform-font-default = ["platform-system-font-query"]
 ascii = ["dep:ctrlc", "dep:merman-fs-tx", "merman-fs-tx/atomic", "merman/ascii"]
 # Native CLI codecs retain host font discovery; library codecs do not select it.
 png = ["svg", "merman/png", "system-fonts"]

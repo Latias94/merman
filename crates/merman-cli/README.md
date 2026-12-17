@@ -264,7 +264,9 @@ merman-cli render diagram.mmd --output diagram.svg --font-measurement native
 
 Both default Cargo source builds and official `cli-release` archives enable
 `platform-system-font-default`, offering `--font-system platform` and `--font-system bounded`.
-`--font-system on` uses the build's default provider (Platform). On Linux,
+In custom builds, `platform-system-font-query` enables `--font-system platform` while keeping
+bounded discovery as the default. `platform-system-font-default` enables the query feature and
+makes Platform the default. `--font-system on` uses the build's default provider. On Linux,
 the default and `on` retry with bounded discovery if the Fontconfig runtime cannot
 load. An explicit `platform` request reports the load error. An available service
 with an empty catalog and font budget failures are reported directly. Platform

@@ -113,9 +113,9 @@ keeps package-specific full and slim profiles because npm package identity is it
 mechanism. Web full/render include math, as published `0.9.2` already does; npm users do not select
 Cargo features.
 
-Rust source defaults and the `complete-svg` / `complete-svg-elk` convenience aggregates remain
-math-free on main. Custom source consumers select `math` explicitly and choose diagram families
-separately. CLI source defaults and its `rustdoc` leaf omit math, while the official `cli-release`
+The `merman` and `merman-rustdoc` source defaults select all diagram families, SVG, and Shoal.
+The `rustdoc-static-svg` artifact recipe explicitly adds Dagre, Cytoscape, and ELK.
+Custom builds select `math` explicitly. CLI source defaults and its `rustdoc` leaf omit math, while the official `cli-release`
 recipe selects it explicitly. Exact product recipes do not change those source defaults.
 
 The verifier does not parse README prose, plan text, or private symbol names. User documentation is reviewed and example-tested where useful, but prose is not a release authority. Generated reference tables may have freshness checks because their source is structured machine data.

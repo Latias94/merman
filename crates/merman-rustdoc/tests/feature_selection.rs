@@ -69,8 +69,12 @@ fn proc_macro_accepts_only_selected_diagram_families() {
             .output()
             .unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);
-        let layout_missing =
-            family != "gantt" && !cfg!(any(feature = "layout-dagre", feature = "layout-elk"));
+        let layout_missing = family != "gantt"
+            && !cfg!(any(
+                feature = "layout-dagre",
+                feature = "layout-elk",
+                feature = "layout-shoal"
+            ));
         if selected && layout_missing {
             assert!(
                 !output.status.success(),

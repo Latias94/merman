@@ -275,10 +275,7 @@ mod tests {
         assert!(selects_platform(Some(FontSystemKind::Platform)));
         assert!(!selects_platform(Some(FontSystemKind::Bounded)));
         assert!(!selects_platform(Some(FontSystemKind::Off)));
-        let platform_default = cfg!(any(
-            feature = "platform-system-font-default",
-            all(windows, feature = "windows-platform-font-default")
-        ));
+        let platform_default = cfg!(feature = "platform-system-font-default");
         assert_eq!(selects_platform(Some(FontSystemKind::On)), platform_default);
         assert_eq!(selects_platform(None), platform_default);
     }

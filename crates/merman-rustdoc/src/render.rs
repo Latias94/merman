@@ -138,8 +138,7 @@ fn render_mermaid_svg(
         SanitizeMode::Off => policy.pipeline().with_rebased_ids(diagram_id),
     };
     // Cargo can link optional services enabled by other consumers of the facade.
-    let mut capability_policy =
-        RenderCapabilityPolicy::unrestricted().with_denied(RenderCapability::LayoutShoal);
+    let mut capability_policy = RenderCapabilityPolicy::unrestricted();
     for (capability, enabled) in [
         (
             RenderCapability::LayoutCytoscape,
@@ -150,6 +149,10 @@ fn render_mermaid_svg(
             cfg!(feature = "layout-dagre"),
         ),
         (RenderCapability::LayoutElk, cfg!(feature = "layout-elk")),
+        (
+            RenderCapability::LayoutShoal,
+            cfg!(feature = "layout-shoal"),
+        ),
         (RenderCapability::Math, cfg!(feature = "math")),
     ] {
         if !enabled {
@@ -550,7 +553,11 @@ mod tests {
                 ("layout-dagre", cfg!(feature = "layout-dagre")),
             ),
             ("elk", "flowchart LR\nA --> B", elk_selection),
-            ("shoal", "flowchart LR\nA --> B", ("layout-shoal", false)),
+            (
+                "shoal",
+                "flowchart LR\nA --> B",
+                ("layout-shoal", cfg!(feature = "layout-shoal")),
+            ),
             #[cfg(feature = "diagram-architecture")]
             (
                 "cose-bilkent",

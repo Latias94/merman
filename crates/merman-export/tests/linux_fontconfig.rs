@@ -1,4 +1,4 @@
-#![cfg(all(target_os = "linux", feature = "experimental-system-font-query"))]
+#![cfg(all(target_os = "linux", feature = "platform-font-query"))]
 
 use merman_export::{
     NativeFontContext, NativeFontError, NativeFontLimits, NativeFontOptions, usvg,

@@ -121,13 +121,11 @@ class CliProcessMatrixTests(unittest.TestCase):
         }
         expected_defaults = public_features - diagram_selectors - {
             "bundled-fonts",
-            "experimental-system-font-query",
             "layout-grid",
             "layout-layered",
             "platform-system-font-query",
             "math",
             "network-icons",
-            "windows-platform-font-default",
         }
         self.assertSetEqual(
             set(features["default"]),
@@ -140,7 +138,7 @@ class CliProcessMatrixTests(unittest.TestCase):
         self.assertIn("native-fonts", features["default"])
         self.assertIn("system-fonts", features["default"])
         self.assertIn("platform-system-font-default", features["default"])
-        self.assertNotIn("experimental-system-font-query", features["default"])
+        self.assertNotIn("platform-system-font-query", features["default"])
         self.assertIn("rustdoc", public_features)
         self.assertIn("rustdoc", features["default"])
         self.assertNotIn("layout-dagre", {edge.rsplit("/", 1)[-1] for edge in features["rustdoc"]})

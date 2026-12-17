@@ -314,7 +314,7 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         fontconfig = core.split("- name: Test automatic Fontconfig fallback on Linux\n", 1)[1].split("\n      - ", 1)[0]
         self.assertIn("if: runner.os == 'Linux'", fontconfig)
         self.assertIn(
-            "-p merman-export --no-default-features --features experimental-system-font-query,png,jpeg,pdf --test linux_fontconfig",
+            "-p merman-export --no-default-features --features platform-font-query,png,jpeg,pdf --test linux_fontconfig",
             fontconfig,
         )
         self.assertIn("diagram-flowchart,layout-dagre,png,platform-system-font-query --test native_fonts_contract", fontconfig)
@@ -323,13 +323,13 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         self.assertIn("if: matrix.shard == 3", android_font_query)
         self.assertIn("rustup target add aarch64-linux-android", android_font_query)
         self.assertIn("-p fonttide --all-features --lib --tests --target aarch64-linux-android", android_font_query)
-        self.assertIn("-p merman --features experimental-system-font-query --target aarch64-linux-android", android_font_query)
+        self.assertIn("-p merman --features platform-font-query --target aarch64-linux-android", android_font_query)
         ios_font_query = core.split("- name: Check iOS platform font query compilation on macOS\n", 1)[1].split("\n      - ", 1)[0]
         self.assertIn("if: runner.os == 'macOS'", ios_font_query)
         self.assertIn("rustup target add aarch64-apple-ios aarch64-apple-ios-sim", ios_font_query)
         self.assertIn("-p fonttide --all-features --lib --tests --target aarch64-apple-ios", ios_font_query)
         self.assertIn("-p fonttide --all-features --lib --tests --target aarch64-apple-ios-sim", ios_font_query)
-        self.assertIn("-p merman --features experimental-system-font-query --target aarch64-apple-ios", ios_font_query)
+        self.assertIn("-p merman --features platform-font-query --target aarch64-apple-ios", ios_font_query)
         self.assertIn("verify_v2_presets.py --check-colors", theme)
         self.assertIn("-p merman-theme-contract --test theme_v2", theme)
         self.assertIn("Test native theme consumers", theme)
@@ -615,7 +615,7 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
             (
                 "build-test",
                 "Install Linux font build dependencies and test fonts",
-                "cargo nextest run --locked -p merman-export --no-default-features --features experimental-system-font-query,png,jpeg,pdf --cargo-quiet",
+                "cargo nextest run --locked -p merman-export --no-default-features --features platform-font-query,png,jpeg,pdf --cargo-quiet",
             ),
             (
                 "shoal-stress",

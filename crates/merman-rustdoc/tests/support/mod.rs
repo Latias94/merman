@@ -70,6 +70,7 @@ fn build_proc_macro() -> (Vec<PathBuf>, PathBuf) {
         ("layout-cytoscape", cfg!(feature = "layout-cytoscape")),
         ("layout-dagre", cfg!(feature = "layout-dagre")),
         ("layout-elk", cfg!(feature = "layout-elk")),
+        ("layout-shoal", cfg!(feature = "layout-shoal")),
         ("math", cfg!(feature = "math")),
     ]
     .into_iter()

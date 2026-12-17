@@ -26,7 +26,7 @@ The crate has no default features. Enable only the formats the application emits
 | `native-fonts` | Explicit font services, independent of output codecs | `NativeFontOptions`, `NativeFontContext`, `NativeFontLimits` |
 | `bundled-fonts` | Production Cousine regular, bold, and italic; enables `native-fonts` | `bundled_font_data` |
 | `system-fonts` | Explicitly compile native system discovery, independent of codecs | `system_font_discovery_available` |
-| `experimental-system-font-query` | Opt-in platform-managed discovery, not a bounded metadata scan | `NativeFontOptions::load_platform` |
+| `platform-font-query` | Opt-in platform-managed discovery, not a bounded metadata scan | `NativeFontOptions::load_platform` |
 
 The optional native context uses bounded explicit TTF/OTF/TTC sources and shared
 font selection. Install it through the facade's

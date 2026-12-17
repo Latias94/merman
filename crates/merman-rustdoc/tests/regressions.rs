@@ -1003,7 +1003,11 @@ pub fn footnoted() {}
     assert!(footnoted[note_start..note_end].contains("<strong>Footnote tail</strong>"));
 }
 
-#[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
+#[cfg(any(
+    feature = "layout-dagre",
+    feature = "layout-elk",
+    feature = "layout-shoal"
+))]
 #[test]
 fn rustdoc_math_requires_explicit_feature() {
     let temp = TempDir::new().expect("create unique test directory");

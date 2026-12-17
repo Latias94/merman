@@ -92,7 +92,7 @@ diagram-venn = ["merman?/diagram-venn"]
 diagram-wardley = ["merman?/diagram-wardley"]
 diagram-xychart = ["merman?/diagram-xychart"]
 diagram-zenuml = ["merman?/diagram-zenuml"]
-default = ["all-diagrams", "svg", "layout-cytoscape", "layout-dagre", "layout-elk"]
+default = ["all-diagrams", "svg", "layout-shoal"]
 svg = [
     "dep:merman",
     "dep:proc-macro2",
@@ -108,9 +108,6 @@ layout-dagre = ["svg", "merman/layout-dagre"]
 layout-elk = ["svg", "merman/layout-elk"]
 layout-shoal = ["svg", "merman/layout-shoal"]
 math = ["svg", "merman/math"]
-# Convenience output/layout bundles; mathematical labels require explicit `math`.
-complete-svg = ["svg", "layout-cytoscape", "layout-dagre"]
-complete-svg-elk = ["complete-svg", "layout-elk"]
 
 [dependencies]
 merman = { workspace = true, default-features = false, optional = true }

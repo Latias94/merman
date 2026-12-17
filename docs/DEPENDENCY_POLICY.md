@@ -47,7 +47,7 @@ API 29+, and Core Text on Apple platforms (assembling bounded SFNT snapshots dir
 without `write-fonts`). The exporter supplies the resource
 policy and installs resolved faces in usvg, which applies their effective coordinates to shaping
 and outlines. The `native-fonts` feature enables file loading. `system-fonts` adds the bounded
-scanner when the exporter already uses `fonttide`, and `experimental-system-font-query` enables
+scanner when the exporter already uses `fonttide`, and `platform-font-query` enables
 the platform providers. See [Fonttide's release procedure](release/RELEASING.md#fonttide).
 
 Cargo treats `merman-usvg` and `usvg` as distinct packages even when both have the same version

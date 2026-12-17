@@ -1463,13 +1463,7 @@ fn explicit_platform_query_uses_shared_context_and_respects_explicit_fonts() {
 #[cfg(all(
     feature = "png",
     any(
-        all(
-            windows,
-            any(
-                feature = "platform-system-font-default",
-                feature = "windows-platform-font-default"
-            )
-        ),
+        all(windows, feature = "platform-system-font-default"),
         all(target_os = "linux", feature = "platform-system-font-query")
     )
 ))]
@@ -1658,7 +1652,7 @@ mod large_font_inventory {
                 "the missing Han glyph must affect the PNG"
             );
         }
-        let platform_default = cfg!(any(windows, feature = "platform-system-font-default"));
+        let platform_default = cfg!(feature = "platform-system-font-default");
         if platform_default {
             let default = render_complete_png("default.png", &[]);
             assert_eq!(platform, default);
@@ -2073,10 +2067,7 @@ fn capabilities_disclose_shared_coverage_and_cli_discovery_policy() {
     assert_eq!(native["default_font_source"], "none");
     assert_eq!(native["default_system_discovery"], "disabled");
     assert_eq!(native["default_policy_scope"], "mermaid-svg-input");
-    let platform_default = cfg!(any(
-        feature = "platform-system-font-default",
-        all(windows, feature = "windows-platform-font-default")
-    ));
+    let platform_default = cfg!(feature = "platform-system-font-default");
     let expected_encoded = if platform_default {
         serde_json::json!({
             "measurement": "native",
@@ -2670,13 +2661,7 @@ fn raw_svg_fonts_are_conversion_only_and_each_compiled_codec_works() {
             }
         }
 
-        #[cfg(all(
-            windows,
-            any(
-                feature = "platform-system-font-default",
-                feature = "windows-platform-font-default"
-            )
-        ))]
+        #[cfg(all(windows, feature = "platform-system-font-default"))]
         {
             let direct = RAW_FONT_SVG.replace("Cousine", "sans-serif");
             let direct = raw_conversion(format, &direct, &[]);
@@ -2857,13 +2842,7 @@ fn raw_svg_use_inherits_space_for_copied_text_before_selecting_fonts() {
         assert!(missing_font.stdout.is_empty(), "{format}");
         assert!(stderr.contains("--font-system off"), "{format}: {stderr}");
 
-        #[cfg(all(
-            windows,
-            any(
-                feature = "platform-system-font-default",
-                feature = "windows-platform-font-default"
-            )
-        ))]
+        #[cfg(all(windows, feature = "platform-system-font-default"))]
         {
             let direct = direct.replace("Cousine", "sans-serif");
             let referenced = referenced.replace("Cousine", "sans-serif");
@@ -2966,13 +2945,7 @@ fn raw_svg_nested_tref_spacing_requests_fonts_for_surviving_underline() {
             "{format}: one space paints an underline"
         );
 
-        #[cfg(all(
-            windows,
-            any(
-                feature = "platform-system-font-default",
-                feature = "windows-platform-font-default"
-            )
-        ))]
+        #[cfg(all(windows, feature = "platform-system-font-default"))]
         {
             let system_input = input.replace("Cousine", "sans-serif");
             let direct = raw_svg_copied_spaces(r#"<tspan xml:space="preserve">   </tspan>"#)
@@ -3124,10 +3097,7 @@ fn raw_svg_text_path_uses_href_only_when_inline_path_is_unusable() {
     windows,
     feature = "system-fonts",
     feature = "png",
-    not(any(
-        feature = "platform-system-font-default",
-        feature = "windows-platform-font-default"
-    ))
+    not(feature = "platform-system-font-default")
 ))]
 #[test]
 fn raw_svg_default_uses_bounded_system_font_context() {

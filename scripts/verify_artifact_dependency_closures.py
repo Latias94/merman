@@ -227,7 +227,7 @@ def _sdk_claim(kind: str, variant: str) -> ClosureClaim:
             "ureq", "web-time",
         ))
         host_features = (
-            "experimental-system-font-query", "native-runtime", "network-icons",
+            "platform-font-query", "native-runtime", "network-icons",
             "system-clock", "system-fonts", "system-random", "system-timezone", "system-timing",
         )
         exclusions.extend(
