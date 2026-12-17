@@ -46,6 +46,8 @@ use html_label::{RequirementHtmlLabel, sanitize_label};
 use native_theme::RequirementNativeStyle;
 pub use preparation::{RequirementLayoutRequest, prepare_layout};
 pub use source_typography::RequirementNodeTypography;
+#[cfg(feature = "native-compact")]
+pub use svg::with_native_compact_scene;
 #[cfg(feature = "layout-shoal")]
 pub use svg::{RequirementCanonicalEdge, RequirementCanonicalEdgePainter};
 pub use svg::{RequirementSvgContext, render_requirement_diagram_svg_model};

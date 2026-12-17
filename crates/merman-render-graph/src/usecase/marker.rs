@@ -21,6 +21,11 @@ pub(super) struct ThemedArrow {
 }
 
 impl ThemedArrow {
+    #[cfg(feature = "native-compact")]
+    pub(super) fn compact_parts(self) -> (CanonicalMarkerSpec, Option<f64>) {
+        (self.spec, self.stem_radius)
+    }
+
     pub(super) fn routing(self) -> Marker {
         let mut marker = self.spec.routing();
         if let Some(radius) = self.stem_radius {

@@ -50,7 +50,11 @@ use roughr::{core::OptionsBuilder, work::WorkError};
 use std::fmt::Write as _;
 use std::{borrow::Cow, collections::HashSet};
 
+#[cfg(feature = "native-compact")]
+mod compact;
 mod css;
+#[cfg(feature = "native-compact")]
+pub use compact::with_native_compact_scene;
 
 /// An owned canonical edge, retained across the root and edge-label passes.
 pub struct RequirementCanonicalEdge {

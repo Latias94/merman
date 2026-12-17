@@ -18,7 +18,11 @@ use merman_theme_contract::v2::Color;
 
 #[cfg(feature = "layout-shoal")]
 mod canonical;
+#[cfg(all(feature = "native-compact", feature = "layout-shoal"))]
+mod compact;
 mod edges;
+#[cfg(all(feature = "native-compact", feature = "layout-shoal"))]
+pub use compact::with_native_compact_scene;
 #[cfg(test)]
 mod foreign_object;
 mod geometry;

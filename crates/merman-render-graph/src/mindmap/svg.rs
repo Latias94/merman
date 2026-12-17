@@ -32,6 +32,11 @@ use merman_render_core::{
 };
 use std::fmt::Write as _;
 
+#[cfg(feature = "native-compact")]
+mod compact;
+#[cfg(feature = "native-compact")]
+pub use compact::with_native_compact_scene;
+
 fn fmt_string(value: f64) -> String {
     fmt(value).to_string()
 }
