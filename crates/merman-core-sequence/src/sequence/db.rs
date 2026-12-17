@@ -127,7 +127,7 @@ impl Default for SequenceDb {
 }
 
 impl SequenceDb {
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(super) fn new(wrap_enabled: Option<bool>) -> Self {
         Self::with_yaml_anchor_policy(wrap_enabled, false)
     }

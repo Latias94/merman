@@ -1,5 +1,8 @@
 use merman::model::family::diagram_family_selectors;
-use merman::svg::{NativeMathFallbackPolicy, RenderCapability, SvgOutputProfile, SvgPipeline};
+use merman::svg::{
+    LayoutAdaptation, LayoutOptions, NativeMathFallbackPolicy, RenderCapability, SvgOutputProfile,
+    SvgPipeline,
+};
 use merman::{
     DrawListRequest, OperationControl, PrepareSourceRequest, RenderError, RenderOutput,
     RenderRequest, RenderTarget, Renderer, SvgRequest,
@@ -838,6 +841,149 @@ tf 05 evt Done ->> 04
             .and_then(|pts| pts.as_array())
             .is_some_and(|pts| pts.len() >= 2)
     }));
+
+    // Blocked same-lane relation (ScreenB -> ScreenA) must arc above Blocker.
+    let shoal_boxes = shoal_json.layout().as_value()["layout"]["EventModelingDiagram"]["boxes"]
+        .as_array()
+        .expect("boxes array");
+    let blocker_y = shoal_boxes
+        .iter()
+        .find(|b| b["frame_name"].as_str() == Some("02"))
+        .and_then(|b| b["y"].as_f64())
+        .expect("Blocker box y");
+    let blocked_pts = shoal_rels
+        .iter()
+        .find(|r| {
+            r["source_frame"].as_str() == Some("01") && r["target_frame"].as_str() == Some("03")
+        })
+        .and_then(|r| r["points"].as_array())
+        .expect("blocked relation points");
+    assert!(
+        blocked_pts
+            .iter()
+            .any(|pt| pt[1].as_f64().is_some_and(|y| y < blocker_y)),
+        "expected blocked same-lane route above Blocker (y={blocker_y}), got {blocked_pts:?}"
+    );
+
+    // Adjacent same-lane boxes short-circuit to a single straight 2-point horizontal segment.
+    let adj_src =
+        "---\nconfig:\n  layout: shoal\n---\neventmodeling\ntf 01 ui A\ntf 02 ui B ->> 01\n";
+    let RenderOutput::LayoutJson(Some(adj_json)) = renderer
+        .render(RenderRequest::new(
+            adj_src,
+            RenderTarget::LayoutJson(SvgRequest::default()),
+            OperationControl::new(),
+        ))
+        .unwrap()
+    else {
+        panic!("expected adjacent layout json");
+    };
+    let adj_pts =
+        adj_json.layout().as_value()["layout"]["EventModelingDiagram"]["relations"][0]["points"]
+            .as_array()
+            .expect("adjacent relation points");
+    assert_eq!(
+        adj_pts.len(),
+        2,
+        "expected 2-point straight segment: {adj_pts:?}"
+    );
+    assert_eq!(
+        adj_pts[0][1].as_f64(),
+        adj_pts[1][1].as_f64(),
+        "expected horizontal straight segment: {adj_pts:?}"
+    );
+
+    // Multi-edge cross-lane batched routing keeps all polylines finite, orthogonal, and clear of intermediate boxes.
+    let cross_src = "\
+---
+config:
+  layout: shoal
+---
+eventmodeling
+tf 01 ui S1
+tf 02 ui S2
+tf 03 cmd C1 ->> 01
+tf 04 cmd C2 ->> 02
+tf 05 evt E1 ->> 03
+tf 06 evt E2 ->> 04
+";
+    let RenderOutput::LayoutJson(Some(cross_json)) = renderer
+        .render(RenderRequest::new(
+            cross_src,
+            RenderTarget::LayoutJson(SvgRequest::default()),
+            OperationControl::new(),
+        ))
+        .unwrap()
+    else {
+        panic!("expected cross-lane layout json");
+    };
+    let cross_layout = &cross_json.layout().as_value()["layout"]["EventModelingDiagram"];
+    let cross_boxes: Vec<(&str, f64, f64, f64, f64)> = cross_layout["boxes"]
+        .as_array()
+        .expect("cross boxes")
+        .iter()
+        .map(|b| {
+            (
+                b["frame_name"].as_str().unwrap(),
+                b["x"].as_f64().unwrap(),
+                b["y"].as_f64().unwrap(),
+                b["width"].as_f64().unwrap(),
+                b["height"].as_f64().unwrap(),
+            )
+        })
+        .collect();
+    let cross_rels = cross_layout["relations"]
+        .as_array()
+        .expect("cross relations");
+    assert_eq!(cross_rels.len(), 4);
+    let eps = 1e-6;
+    for rel in cross_rels {
+        let src_id = rel["source_frame"].as_str().unwrap();
+        let dst_id = rel["target_frame"].as_str().unwrap();
+        let pts: Vec<[f64; 2]> = rel["points"]
+            .as_array()
+            .expect("cross relation points")
+            .iter()
+            .map(|p| [p[0].as_f64().unwrap(), p[1].as_f64().unwrap()])
+            .collect();
+        assert!(pts.len() >= 2, "{src_id}->{dst_id}: {pts:?}");
+        for p in &pts {
+            assert!(
+                p[0].is_finite() && p[1].is_finite(),
+                "{src_id}->{dst_id}: {pts:?}"
+            );
+        }
+        for seg in pts.windows(2) {
+            let (ax, ay) = (seg[0][0], seg[0][1]);
+            let (bx, by) = (seg[1][0], seg[1][1]);
+            let horiz = (ay - by).abs() <= eps;
+            let vert = (ax - bx).abs() <= eps;
+            assert!(
+                horiz || vert,
+                "non-orthogonal segment {seg:?} in {src_id}->{dst_id}"
+            );
+            for &(name, rx, ry, rw, rh) in &cross_boxes {
+                if name == src_id || name == dst_id {
+                    continue;
+                }
+                let hits_interior = if horiz {
+                    ay > ry + eps
+                        && ay < ry + rh - eps
+                        && ax.max(bx) > rx + eps
+                        && ax.min(bx) < rx + rw - eps
+                } else {
+                    ax > rx + eps
+                        && ax < rx + rw - eps
+                        && ay.max(by) > ry + eps
+                        && ay.min(by) < ry + rh - eps
+                };
+                assert!(
+                    !hits_interior,
+                    "segment {seg:?} of {src_id}->{dst_id} pierced intermediate box {name}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -877,4 +1023,87 @@ fn mindmap_supports_explicit_shoal_without_changing_default() {
         SvgOutputProfile::NativeCompact
     );
     assert!(shoal_compact.svg().contains("Research"));
+}
+
+#[test]
+fn mindmap_shoal_fit_width_honors_string_padding_and_locked_direction() {
+    let renderer = Renderer::new();
+    let body = "\
+mindmap
+  root((Pipeline))
+    Ingest
+      Validate
+        Normalize
+          Transform
+            Publish
+              Archive
+";
+    let unlocked_str_pad =
+        format!("---\nconfig:\n  layout: shoal\n  mindmap:\n    padding: \"24\"\n---\n{body}");
+    let unlocked_base_pad =
+        format!("---\nconfig:\n  layout: shoal\n  mindmap:\n    padding: \"10\"\n---\n{body}");
+    let locked_lr = format!(
+        "---\nconfig:\n  layout: shoal\n  mindmap:\n    direction: LR\n    padding: \"24\"\n---\n{body}"
+    );
+
+    let fit_req = SvgRequest {
+        layout: LayoutOptions::headless_svg_defaults()
+            .with_container_size(360.0, 600.0)
+            .with_adaptation(LayoutAdaptation::FitWidth),
+        ..Default::default()
+    };
+
+    let unlocked_out = renderer
+        .render_svg_with(&unlocked_str_pad, fit_req.clone(), OperationControl::new())
+        .unwrap();
+    let locked_out = renderer
+        .render_svg_with(&locked_lr, fit_req, OperationControl::new())
+        .unwrap();
+
+    for (label, out) in [("unlocked", &unlocked_out), ("locked", &locked_out)] {
+        let obs = out
+            .layout_adaptation()
+            .unwrap_or_else(|| panic!("{label}: missing LayoutAdaptationObservation"));
+        assert_eq!(obs.mode(), LayoutAdaptation::FitWidth, "{label}");
+        assert_eq!(obs.requested_width(), 360.0, "{label}");
+        assert!(
+            obs.actual_width().is_finite() && obs.actual_width() > 0.0,
+            "{label}"
+        );
+    }
+
+    let wide_req = SvgRequest {
+        layout: LayoutOptions::headless_svg_defaults()
+            .with_container_size(2000.0, 1200.0)
+            .with_adaptation(LayoutAdaptation::FitWidth),
+        ..Default::default()
+    };
+    let wide_24 = renderer
+        .render_svg_with(&unlocked_str_pad, wide_req.clone(), OperationControl::new())
+        .unwrap();
+    let wide_10 = renderer
+        .render_svg_with(&unlocked_base_pad, wide_req, OperationControl::new())
+        .unwrap();
+    let delta_w = wide_24.layout_adaptation().unwrap().actual_width()
+        - wide_10.layout_adaptation().unwrap().actual_width();
+    assert!(
+        (delta_w - 28.0).abs() < 1e-3,
+        "stringified padding: \"24\" should add 28px horizontal viewport padding over \"10\", got delta={delta_w}"
+    );
+
+    let viewbox_size = |svg: &str| -> (f64, f64) {
+        let doc = roxmltree::Document::parse(svg).unwrap();
+        let vb = doc.root_element().attribute("viewBox").expect("viewBox");
+        let parts: Vec<f64> = vb
+            .split_whitespace()
+            .map(|n| n.parse::<f64>().unwrap())
+            .collect();
+        (parts[2], parts[3])
+    };
+    let (unlocked_w, unlocked_h) = viewbox_size(unlocked_out.svg());
+    let (locked_w, locked_h) = viewbox_size(locked_out.svg());
+    assert!(
+        locked_w > unlocked_w && locked_h < unlocked_h,
+        "locked LR below 640px must stay wider/flatter than turned unlocked layout: locked=({locked_w}, {locked_h}) unlocked=({unlocked_w}, {unlocked_h})"
+    );
 }

@@ -116,6 +116,7 @@ impl Frame<'_> {
         }
     }
 
+    #[cfg_attr(not(feature = "adaptive"), allow(dead_code))]
     pub(crate) fn pause_components(&mut self) {
         self.expanded.component_cache.pause();
     }

@@ -217,6 +217,7 @@ impl<'a> Work<'a> {
         self.check()
     }
 
+    #[cfg_attr(not(feature = "compound"), allow(dead_code))]
     pub(crate) fn completed(&self) -> u64 {
         self.total
     }
@@ -277,6 +278,7 @@ impl<'a> Work<'a> {
 
     /// Replenishes local trial room after a caller proves an improvement. The shared
     /// meter still charges the completed attempt and reserves the original headroom.
+    #[cfg_attr(not(feature = "compound"), allow(dead_code))]
     pub(crate) fn retain_trial_room_after_progress(&mut self, started: u64) {
         if let Some(allowance) = &mut self.optional {
             allowance.limit = allowance
@@ -287,6 +289,7 @@ impl<'a> Work<'a> {
 
     /// Score an existing drawing before attempting a redraw. Count the settled score as
     /// part of the baseline cost while retaining the original headroom for the caller.
+    #[cfg_attr(not(feature = "compound"), allow(dead_code))]
     pub(crate) fn compare_scored<S, Score, T>(
         &mut self,
         limit: u64,

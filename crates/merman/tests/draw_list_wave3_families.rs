@@ -828,6 +828,17 @@ C4Context
             );
             contracts::png_checks::assert_png_fallbacks(&renderer, source, req.clone());
         }
+        #[cfg(feature = "layout-shoal")]
+        {
+            let shoal_req = contracts::deterministic_bundled_svg_request();
+            contracts::png_checks::assert_independent_parity_png_match(
+                &renderer,
+                C4_SHOAL,
+                shoal_req.clone(),
+                0.05,
+            );
+            contracts::png_checks::assert_png_fallbacks(&renderer, C4_SHOAL, shoal_req);
+        }
     }
 
     #[cfg(all(feature = "pdf", feature = "bundled-fonts"))]

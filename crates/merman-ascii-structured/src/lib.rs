@@ -28,6 +28,8 @@ mod ishikawa;
 mod journey;
 #[cfg(feature = "diagram-json")]
 mod json;
+#[cfg(any(feature = "diagram-sankey", feature = "diagram-treemap"))]
+mod json_util;
 #[cfg(feature = "diagram-kanban")]
 mod kanban;
 #[cfg(feature = "diagram-mindmap")]

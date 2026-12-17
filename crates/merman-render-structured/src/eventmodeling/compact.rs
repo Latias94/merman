@@ -384,35 +384,14 @@ pub fn with_eventmodeling_compact_scene<T>(
             && canonicalize_number(arrow_half_width) > 0.0
             && len > 0.0
         {
-            let ux = dx / len;
-            let uy = dy / len;
-            let base_x = relation.x2 - ux * arrow_len;
-            let base_y = relation.y2 - uy * arrow_len;
-            let left = [
-                base_x - uy * arrow_half_width,
-                base_y + ux * arrow_half_width,
-            ];
-            let right = [
-                base_x + uy * arrow_half_width,
-                base_y - ux * arrow_half_width,
-            ];
-            if !left[0].is_finite()
-                || !left[1].is_finite()
-                || !right[0].is_finite()
-                || !right[1].is_finite()
-            {
-                return Err(unsupported("non-finite eventmodeling arrowhead geometry"));
-            }
-            let trim = if arrow_color.alpha == 1.0 && len > arrow_len {
-                arrow_len * 0.5
-            } else {
-                0.0
-            };
-            (
-                relation.x2 - ux * trim,
-                relation.y2 - uy * trim,
-                Some((vec![[relation.x2, relation.y2], left, right], arrow_color)),
-            )
+            let (shaft_end, polygon) = arrowhead_for_segment(
+                [relation.x2, relation.y2],
+                dx,
+                dy,
+                len,
+                (arrow_color, arrow_len, arrow_half_width),
+            )?;
+            (shaft_end[0], shaft_end[1], Some((polygon, arrow_color)))
         } else {
             (relation.x2, relation.y2, None)
         };

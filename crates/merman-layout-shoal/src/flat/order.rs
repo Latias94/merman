@@ -1573,6 +1573,7 @@ pub(super) fn constrained(
     publish::<true>(g, &c.nodes, options, &mut rules, work)
 }
 
+#[cfg_attr(not(feature = "lanes"), allow(dead_code))]
 pub(super) fn constrained_lanes(
     g: &mut Expanded,
     c: &Component,

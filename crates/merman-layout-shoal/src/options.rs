@@ -126,6 +126,10 @@ pub(crate) enum ComponentPacking {
     BalancedAspect {
         target_ratio: f64,
     },
+    #[cfg_attr(
+        not(any(feature = "compound", feature = "card-grid")),
+        allow(dead_code)
+    )]
     FitWidth {
         max_width: f64,
     },

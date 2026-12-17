@@ -723,6 +723,7 @@ impl NodeSpec {
         Some((cross, unchanged, drift as u32))
     }
 
+    #[cfg_attr(not(feature = "compound"), allow(dead_code))]
     pub(crate) fn align_flow(&mut self, direction: Direction) {
         let axis = direction.axis();
         if self

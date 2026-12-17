@@ -898,6 +898,7 @@ mod tests {
             let Err(failure) = construct_sequence_semantic_source(
                 source,
                 None,
+                false,
                 #[cfg(feature = "editor-facts")]
                 EditorFactsDemand::Omit,
                 &OperationControl::new(),

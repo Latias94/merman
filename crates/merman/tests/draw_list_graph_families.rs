@@ -458,7 +458,7 @@ fn state_dagre_compact_arrow_follows_the_vertical_edge_in_resvg() {
             .collect();
         match cmd {
             'M' | 'L' => {
-                for pair in nums.chunks_exact(2) {
+                for pair in nums.as_chunks::<2>().0 {
                     cur_x = pair[0];
                     cur_y = pair[1];
                     points.push((cur_x, cur_y));
@@ -477,21 +477,21 @@ fn state_dagre_compact_arrow_follows_the_vertical_edge_in_resvg() {
                 }
             }
             'C' => {
-                for chunk in nums.chunks_exact(6) {
+                for chunk in nums.as_chunks::<6>().0 {
                     cur_x = chunk[4];
                     cur_y = chunk[5];
                     points.push((cur_x, cur_y));
                 }
             }
             'Q' => {
-                for chunk in nums.chunks_exact(4) {
+                for chunk in nums.as_chunks::<4>().0 {
                     cur_x = chunk[2];
                     cur_y = chunk[3];
                     points.push((cur_x, cur_y));
                 }
             }
             'A' => {
-                for chunk in nums.chunks_exact(7) {
+                for chunk in nums.as_chunks::<7>().0 {
                     cur_x = chunk[5];
                     cur_y = chunk[6];
                     points.push((cur_x, cur_y));

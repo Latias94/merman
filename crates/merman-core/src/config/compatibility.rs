@@ -99,15 +99,20 @@ pub(crate) fn admits_root_overlay(key: &str, value: &Value) -> Option<bool> {
 }
 
 pub(crate) fn admits_section_overlay(section: &str, key: &str, value: &Value) -> Option<bool> {
-    if section == "json" {
-        return Some(match key {
+    match section {
+        "json" => Some(match key {
             "maxValueWidth" | "useWidth" => value.is_number(),
             "collapseDepth" => value.is_u64() || value.is_i64(),
             "useMaxWidth" => value.is_boolean(),
             _ => false,
-        });
+        }),
+        "mindmap" => match key {
+            "direction" => Some(value.is_string()),
+            "nodeSpacing" | "rankSpacing" => Some(value.is_number() || value.is_string()),
+            _ => None,
+        },
+        _ => None,
     }
-    None
 }
 
 pub(crate) const ROOT_FALLBACKS: [(&str, &str); 3] = [

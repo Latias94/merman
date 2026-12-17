@@ -881,10 +881,12 @@ crate::scratch::retention_weights! {
 }
 
 impl PositionScratch {
+    #[cfg_attr(not(feature = "compound"), allow(dead_code))]
     pub(super) fn spine_buffer(&mut self) -> &mut SpinePorts {
         &mut self.ports.spine
     }
 
+    #[cfg_attr(not(feature = "compound"), allow(dead_code))]
     pub(super) fn swap_temporaries(&mut self, other: &mut Self) {
         use std::mem::swap;
 
