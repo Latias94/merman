@@ -120,12 +120,6 @@ struct BetaStyle {
     span: SourceSpan,
 }
 
-#[derive(Debug, Clone, Copy)]
-enum OpenFrame {
-    Element(usize),
-    Error,
-}
-
 struct LineScanner<'a> {
     src: &'a str,
     base: usize,
@@ -327,7 +321,9 @@ impl<'a> LineScanner<'a> {
         let lower_prefix = ["rgba(", "rgb(", "hsla(", "hsl("]
             .into_iter()
             .find(|prefix| {
-                rest.len() >= prefix.len() && rest[..prefix.len()].eq_ignore_ascii_case(prefix)
+                rest.as_bytes()
+                    .get(..prefix.len())
+                    .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
             });
         if let Some(prefix) = lower_prefix {
             self.pos += prefix.len();
@@ -424,7 +420,10 @@ fn is_valid_css_color(value: &str) -> bool {
         .into_iter()
         .any(|prefix| {
             value.len() > prefix.len()
-                && value[..prefix.len()].eq_ignore_ascii_case(prefix)
+                && value
+                    .as_bytes()
+                    .get(..prefix.len())
+                    .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
                 && value.ends_with(')')
         })
 }
@@ -457,7 +456,8 @@ pub(super) fn parse_c4_beta_source(
     let mut root_elements: Vec<usize> = Vec::new();
     let mut relations: Vec<BetaRelation> = Vec::new();
     let mut styles: Vec<BetaStyle> = Vec::new();
-    let mut open: Vec<OpenFrame> = Vec::new();
+    let mut open: Vec<usize> = Vec::new();
+    let mut error_depth: usize = 0;
 
     let mut lines = LineCursor::new(code);
     let mut saw_header = false;
@@ -516,6 +516,15 @@ pub(super) fn parse_c4_beta_source(
             continue;
         }
 
+        if error_depth > 0 {
+            if scanner.peek_char() == Some('}') {
+                error_depth -= 1;
+            } else if line_ends_with_lbrace(line_no_bom) {
+                error_depth = error_depth.saturating_add(1);
+            }
+            continue;
+        }
+
         if !open.is_empty() {
             if scanner.peek_char() == Some('}') {
                 scanner.pos += 1;
@@ -533,12 +542,12 @@ pub(super) fn parse_c4_beta_source(
                 #[cfg(feature = "editor-facts")]
                 &mut observe,
             ) {
-                Ok(Some(idx)) => open.push(OpenFrame::Element(idx)),
+                Ok(Some(idx)) => open.push(idx),
                 Ok(None) => {}
                 Err(err) => {
                     issues.push(c4_parse_issue(err, line_span));
                     if line_ends_with_lbrace(line_no_bom) {
-                        open.push(OpenFrame::Error);
+                        error_depth = error_depth.saturating_add(1);
                     }
                 }
             }
@@ -601,16 +610,17 @@ pub(super) fn parse_c4_beta_source(
             if let Some(after_brace) = rest.strip_prefix('{') {
                 let mut body = Vec::new();
                 let mut closed = false;
-                if let Some(end) = after_brace.find('}') {
-                    body.push(after_brace[..end].trim().to_string());
+                let after_brace_code = strip_beta_comment(after_brace);
+                if let Some(end) = after_brace_code.find('}') {
+                    body.push(after_brace_code[..end].trim().to_string());
                     closed = true;
                 } else {
-                    if !after_brace.trim().is_empty() {
-                        body.push(after_brace.trim().to_string());
+                    if !after_brace_code.trim().is_empty() {
+                        body.push(after_brace_code.trim().to_string());
                     }
                     while let Some((next_raw, _)) = lines.next_line() {
                         control.checkpoint()?;
-                        let next_clean = next_raw.trim_end_matches('\r');
+                        let next_clean = strip_beta_comment(next_raw.trim_end_matches('\r'));
                         if let Some(end) = next_clean.find('}') {
                             if !next_clean[..end].trim().is_empty() {
                                 body.push(next_clean[..end].trim().to_string());
@@ -618,7 +628,9 @@ pub(super) fn parse_c4_beta_source(
                             closed = true;
                             break;
                         }
-                        body.push(next_clean.trim().to_string());
+                        if !next_clean.trim().is_empty() {
+                            body.push(next_clean.trim().to_string());
+                        }
                     }
                 }
                 if !closed {
@@ -715,12 +727,12 @@ pub(super) fn parse_c4_beta_source(
                 #[cfg(feature = "editor-facts")]
                 &mut observe,
             ) {
-                Ok(Some(idx)) => open.push(OpenFrame::Element(idx)),
+                Ok(Some(idx)) => open.push(idx),
                 Ok(None) => {}
                 Err(err) => {
                     issues.push(c4_parse_issue(err, line_span));
                     if line_ends_with_lbrace(line_no_bom) {
-                        open.push(OpenFrame::Error);
+                        error_depth = error_depth.saturating_add(1);
                     }
                 }
             }
@@ -796,21 +808,22 @@ pub(super) fn parse_c4_beta_source(
                     ),
                     line_span,
                 ));
+                if line_ends_with_lbrace(line_no_bom) {
+                    error_depth = error_depth.saturating_add(1);
+                }
             }
         }
     }
 
-    for frame in open.drain(..) {
-        if let OpenFrame::Element(idx) = frame {
-            let elem = &elements[idx];
-            issues.push(c4_parse_issue(
-                C4Diagnostic::detected_exact(
-                    format!("unclosed body for `{}`; expected `}}`", elem.id),
-                    elem.id_span,
-                ),
+    for idx in open.drain(..) {
+        let elem = &elements[idx];
+        issues.push(c4_parse_issue(
+            C4Diagnostic::detected_exact(
+                format!("unclosed body for `{}`; expected `}}`", elem.id),
                 elem.id_span,
-            ));
-        }
+            ),
+            elem.id_span,
+        ));
     }
 
     db.set_c4_type(c4_type, config);
@@ -932,14 +945,15 @@ pub(super) fn parse_c4_beta_source(
 fn strip_keyword_boundary<'a>(rest: &'a str, keyword: &str) -> Option<&'a str> {
     let after = rest.strip_prefix(keyword)?;
     match after.chars().next() {
-        None | Some(' ' | '\t' | '\r' | '%') => Some(after),
+        None | Some(' ' | '\t' | '\r') => Some(after),
+        Some('%') if after.starts_with("%%") => Some(after),
         Some(_) => None,
     }
 }
 
 fn parse_element_line(
     scanner: &mut LineScanner<'_>,
-    open: &[OpenFrame],
+    open: &[usize],
     elements: &mut Vec<BetaElement>,
     root_elements: &mut Vec<usize>,
     #[cfg(feature = "editor-facts")] observe: &mut Option<&mut Observer<'_>>,
@@ -1034,10 +1048,7 @@ fn parse_element_line(
         has_body,
         children: Vec::new(),
     });
-    if let Some(parent_idx) = open.iter().rev().find_map(|frame| match frame {
-        OpenFrame::Element(parent) => Some(*parent),
-        OpenFrame::Error => None,
-    }) {
+    if let Some(&parent_idx) = open.last() {
         elements[parent_idx].children.push(idx);
     } else {
         root_elements.push(idx);

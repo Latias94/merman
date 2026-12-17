@@ -713,4 +713,27 @@ db <-- web : "Back"
     assert!(v13.parse_diagram_sync(dup).is_err());
     let missing = "c4-beta\nperson a \"A\"\na --> ghost : \"Uses\"\n";
     assert!(v13.parse_diagram_sync(missing).is_err());
+
+    // Multibyte UTF-8 style values must not panic on char-boundary slicing (upstream drops them).
+    let utf8_style = "c4-beta\nperson a \"A\"\nstyle a fill:中文\n";
+    let parsed_utf8 = v13.parse_diagram_sync(utf8_style).unwrap();
+    let merman_model::semantic::SemanticDiagramModel::C4(utf8_model) = parsed_utf8.model else {
+        panic!("expected C4 model");
+    };
+    assert!(utf8_model.shapes[0].bg_color.is_none());
+
+    // Unclosed error blocks must stay bounded without O(N^2) scanning or attaching inner elements.
+    let mut deep_err = String::from("c4-beta\n");
+    for _ in 0..300 {
+        deep_err.push_str("unknown_kind {\n");
+    }
+    deep_err.push_str("person inner \"Inner\"\n");
+    for _ in 0..300 {
+        deep_err.push_str("}\n");
+    }
+    assert!(v13.parse_diagram_sync(&deep_err).is_err());
+
+    // Single `%` must not act as a `title` keyword boundary.
+    let bad_title = "c4-beta\ntitle%not_a_comment\n";
+    assert!(v13.parse_diagram_sync(bad_title).is_err());
 }

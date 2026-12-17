@@ -27,6 +27,7 @@ pub fn with_cynefin_compact_scene<T>(
     layout: &CynefinDiagramLayout,
     model: &CynefinDiagramModel,
     style: &CynefinStyle,
+    diagram_id: &str,
     diagram_title: Option<&str>,
     measurer: &dyn TextMeasurer,
     root_viewport: &RootViewportContext<'_>,
@@ -141,9 +142,7 @@ pub fn with_cynefin_compact_scene<T>(
         groups.push(group);
     }
 
-    // `RootViewportContext` does not expose `diagram_id`, so default to the caller's `"cynefin"`
-    // seed when `layout.seed` is unset.
-    let seed = resolve_seed(layout.seed, "cynefin");
+    let seed = resolve_seed(layout.seed, diagram_id);
     let fold_commands = build_fold_commands(
         layout.width,
         layout.height,

@@ -266,6 +266,8 @@ fn push_links(
         let Some(base_color) = fill(stroke_css)? else {
             continue;
         };
+        // PaintScene has no CSS `mix-blend-mode` primitive; solid default-theme links
+        // approximate Parity SVG's `mix-blend-mode: multiply` using `source-over` alpha.
         let color = opacity_color(checked_color(base_color)?, link_opacity)?;
         let sx = source.x1;
         let tx = target.x0;

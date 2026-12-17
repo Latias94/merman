@@ -527,6 +527,7 @@ pub(crate) fn with_native_compact_family_scene<T>(
                 artifact.pair().layout(),
                 artifact.pair().semantic(),
                 artifact.style(),
+                id.semantic_str(),
                 metadata.title.as_deref(),
                 execution.text_measurer(),
                 &execution.root_viewport(execution.family_id(), id),

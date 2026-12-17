@@ -139,25 +139,26 @@ pub fn with_venn_compact_scene<T>(
     let prepared_text_areas = if layout.text_areas.is_empty() {
         Vec::new()
     } else {
-        let mut nodes_by_sets: HashMap<String, Vec<&VennTextNodeLayout>> = HashMap::new();
+        let mut nodes_by_sets: HashMap<&[String], Vec<&VennTextNodeLayout>> = HashMap::new();
         for node in &layout.text_nodes {
-            work_meter.charge_emit_work(1)?;
+            work_meter.charge_emit_work(1 + node.sets.len())?;
             nodes_by_sets
-                .entry(node.sets.join("|"))
+                .entry(node.sets.as_slice())
                 .or_default()
                 .push(node);
         }
         let mut areas = Vec::with_capacity(layout.text_areas.len());
         for (area_index, text_area) in layout.text_areas.iter().enumerate() {
-            work_meter.charge_emit_work(1)?;
+            work_meter.charge_emit_work(1 + text_area.sets.len())?;
             let font_size = text_area.font_size;
             if !nonnegative_svg_number(font_size)
                 || (font_size > 0.0 && canonicalize_number(font_size) <= 0.0)
             {
                 return Err(unsupported("venn text node font size"));
             }
-            let key = text_area.sets.join("|");
-            let nodes = nodes_by_sets.get(&key).map_or(&[][..], Vec::as_slice);
+            let nodes = nodes_by_sets
+                .get(text_area.sets.as_slice())
+                .map_or(&[][..], Vec::as_slice);
             let mut prepared_nodes = Vec::with_capacity(nodes.len());
             for (node_index, node) in nodes.iter().enumerate() {
                 work_meter.charge_emit_work(1)?;
@@ -521,6 +522,7 @@ fn wrap_text_words(
         let prev_len = current.len();
         current.push(' ');
         current.push_str(word);
+        work_meter.charge_emit_work(1 + current.len().div_ceil(32))?;
         let width = measurer.measure_svg_text_computed_length_px(&current, &measured);
         if max_width > 0.0 && width.is_finite() && width <= max_width {
             continue;
