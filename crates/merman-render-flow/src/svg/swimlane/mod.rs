@@ -7,6 +7,10 @@ use rustc_hash::FxHashMap;
 #[cfg(feature = "layout-shoal-flat")]
 mod canonical_line_hops;
 mod cluster;
+#[cfg(all(feature = "diagram-swimlane", feature = "native-compact"))]
+mod compact;
+#[cfg(all(feature = "diagram-swimlane", feature = "native-compact"))]
+pub use compact::with_swimlane_compact_scene;
 mod endpoint_clip;
 #[cfg(feature = "layout-shoal-flat")]
 pub(super) mod label_seating;

@@ -191,6 +191,8 @@ pub use layout::{FlowchartGridPaint, GridLineHops};
 pub use layout::{FlowchartLayoutDom, FlowchartSvgLayout, FlowchartSvgRoute, SwimlaneSvgLayout};
 pub use paint::edge_geometry;
 pub use svg_emit::{FlowchartSvgModelRequest, render_parity};
+#[cfg(all(feature = "diagram-swimlane", feature = "native-compact"))]
+pub use swimlane::with_swimlane_compact_scene;
 pub use swimlane_layout::project_swimlane_layout;
 
 use edge_geom::{FlowchartEdgePathGeomRequest, flowchart_compute_edge_path_geom};

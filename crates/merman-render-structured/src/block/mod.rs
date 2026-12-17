@@ -40,6 +40,8 @@ pub use model::resolve_block_root;
 pub use source::{BlockNodeSource, resolve_block_node_sources};
 #[doc(hidden)]
 pub use svg::render_block_diagram_svg_model_with_route_paint;
+#[cfg(feature = "native-compact")]
+pub use svg::with_block_compact_scene;
 pub use svg::{BlockSvgContext, render_block_diagram_svg_model_with_theme};
 
 #[cfg(feature = "layout-shoal")]
