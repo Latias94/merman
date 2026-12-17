@@ -1,22 +1,24 @@
 use std::fmt::Write as _;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "rough-svg"))]
 use merman_render_core::svg_css::SvgId;
 
 use kurbo::{Affine, BezPath, Circle, Ellipse, Rect, Shape};
 use merman_theme_contract::v2::Elevation;
+#[cfg(feature = "rough-svg")]
 use roughr::core::OptionsBuilder;
+#[cfg(feature = "rough-svg")]
 use roughr::work::{WorkControl, WorkError};
 
 use merman_render_core::{
-    Result,
-    number_format::canonical_number as fmt,
-    rough_svg::{
-        RoughRandomness, controlled, element_randomness,
-        paths::{CompactRoughOutline, compact_rough_bez_outline},
-    },
-    svg_output::SvgOutput,
+    Result, number_format::canonical_number as fmt, svg_output::SvgOutput,
     theme_svg::elevation as elevation_svg,
+};
+
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::{
+    RoughRandomness, controlled, element_randomness,
+    paths::{CompactRoughOutline, compact_rough_bez_outline},
 };
 
 use super::super::{BlockNativeStyle, BlockShapeBoundary, BlockShapeGeometry};
@@ -108,6 +110,7 @@ fn silhouette(boundary: &BlockShapeBoundary) -> Option<BezPath> {
     Some(path)
 }
 
+#[cfg(feature = "rough-svg")]
 pub(super) fn hand_drawn_shape_path(
     geometry: &BlockShapeGeometry,
     randomness: &RoughRandomness,

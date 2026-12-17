@@ -38,6 +38,12 @@ pub fn with_block_compact_scene<T>(
     let meter = options.work_meter;
     meter.checkpoint(OperationPhase::Emit)?;
     let css = theme.css_binding();
+    let native = theme.native();
+    let edge_style = native.map(|style| style.form.edge_style);
+    #[cfg(not(feature = "rough-svg"))]
+    if css.is_hand_drawn() || edge_style == Some(EdgeStyle::Sketch) {
+        return Err(super::missing_rough_svg());
+    }
     if let Some(authored) = config.get_str("themeCSS") {
         meter.charge_emit_work(authored.len().div_ceil(32))?;
         if !matches!(authored.trim(), "" | "{ /* ERROR: Unbalanced CSS */ }") {
@@ -53,8 +59,6 @@ pub fn with_block_compact_scene<T>(
     if !model.class_defs.is_empty() {
         return Err(unsupported("block authored CSS"));
     }
-    let native = theme.native();
-    let edge_style = native.map(|style| style.form.edge_style);
     if native.is_some_and(|style| !matches!(style.elevation, Elevation::Flat))
         || edge_style == Some(EdgeStyle::Sketch)
     {

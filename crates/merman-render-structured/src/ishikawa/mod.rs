@@ -23,8 +23,18 @@ pub use model::{
     IshikawaTextLayout,
 };
 pub use render::render_ishikawa_diagram_svg;
-pub use svg::{IshikawaRoughPaint, write_classic_svg_body, write_hand_drawn_svg_body};
+pub use svg::write_classic_svg_body;
+#[cfg(feature = "rough-svg")]
+pub use svg::{IshikawaRoughPaint, write_hand_drawn_svg_body};
 pub use theme::IshikawaTextThemePlan;
+
+#[cfg(not(feature = "rough-svg"))]
+fn missing_rough_svg() -> merman_render_core::Error {
+    merman_render_core::Error::MissingCapability {
+        capability: merman_render_core::RenderCapability::RoughSvg,
+        diagram_type: "ishikawa".to_owned(),
+    }
+}
 
 /// Binds typography before layout and prepares the terminal paint from the same configuration.
 pub fn prepare_ishikawa_diagram(

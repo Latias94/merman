@@ -1,6 +1,6 @@
 use merman_theme_contract::v2::{DataPalette, EdgeLabelBackground, Elevation, Form};
 
-use merman_render_core::config::{HandDrawnSeedPolicy, HtmlLabelsPolicy, ResolvedRootConfig};
+use merman_render_core::config::{HtmlLabelsPolicy, ResolvedRootConfig};
 use merman_render_core::mermaid_style::font_family_css;
 #[cfg(feature = "layout-shoal")]
 use merman_render_core::theme_svg::edge_label_background::TransparentCanvasCaption;
@@ -63,7 +63,10 @@ impl BlockNativeStyle {
                 root_font_family: font_family_css(typography.stack(typography.body_family)),
                 edge_stroke_width_px: Some(theme.form.connector_width),
                 look: root.look().serialized().to_owned(),
-                hand_drawn_seed: root.hand_drawn_seed_with(HandDrawnSeedPolicy::JsonNumber),
+                #[cfg(feature = "rough-svg")]
+                hand_drawn_seed: root.hand_drawn_seed_with(
+                    merman_render_core::config::HandDrawnSeedPolicy::JsonNumber,
+                ),
             },
         )
     }

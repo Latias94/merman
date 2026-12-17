@@ -1,7 +1,6 @@
 use indexmap::IndexMap;
 use merman_render_core::config::{
-    ConfigLookup, FontFamilyPolicy, HandDrawnSeedPolicy, HtmlLabelsPolicy, ResolvedRootConfig,
-    value_at,
+    ConfigLookup, FontFamilyPolicy, HtmlLabelsPolicy, ResolvedRootConfig, value_at,
 };
 use merman_render_core::{
     Result, mermaid_style::parse_style_declaration, resources::OperationWorkMeter,
@@ -38,6 +37,7 @@ pub struct BlockCssThemeBinding {
     pub(crate) root_font_family: String,
     pub edge_stroke_width_px: Option<f64>,
     pub(crate) look: String,
+    #[cfg(feature = "rough-svg")]
     pub(crate) hand_drawn_seed: Option<f64>,
 }
 
@@ -260,7 +260,9 @@ impl BlockCssThemeBinding {
                 .font_family_css(FontFamilyPolicy::RootOnlyCssProperty)
                 .to_owned(),
             look: root.look().serialized().to_owned(),
-            hand_drawn_seed: root.hand_drawn_seed_with(HandDrawnSeedPolicy::JsonNumber),
+            #[cfg(feature = "rough-svg")]
+            hand_drawn_seed: root
+                .hand_drawn_seed_with(merman_render_core::config::HandDrawnSeedPolicy::JsonNumber),
         })
     }
 }

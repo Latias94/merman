@@ -20,6 +20,14 @@ pub use compact::with_block_compact_scene;
 pub use render::render_block_diagram_svg_model_with_route_paint;
 pub use render::render_block_diagram_svg_model_with_theme;
 
+#[cfg(not(feature = "rough-svg"))]
+fn missing_rough_svg() -> merman_render_core::Error {
+    merman_render_core::Error::MissingCapability {
+        capability: merman_render_core::RenderCapability::RoughSvg,
+        diagram_type: "block".to_owned(),
+    }
+}
+
 /// Borrowed operation services for the complete Block SVG writer.
 /// The viewport and diagram ID share the caller's projection, and the layout, labels,
 /// node bindings and optional routes belong to the same prepared Block occurrence order.

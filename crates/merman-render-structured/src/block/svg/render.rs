@@ -7,16 +7,11 @@ use kurbo::{Point, Vec2};
 use merman_model::families::block::BlockEdgeThickness;
 use merman_render_core::theme_svg::edge_label_background::literal_fill;
 use merman_render_core::{
-    Bounds, Error, LayoutPoint, Result,
+    Bounds, Error, Result,
     config::DiagramLook,
     number_format::canonical_number as fmt,
     resources::OperationWorkMeter,
     root_svg,
-    rough_svg::{
-        closed_path_d_from_points, constrained_rough_edge_path,
-        constrained_rough_edge_path_in_corridor, element_randomness, operation_randomness,
-        paths::roughjs_paths_for_svg_path,
-    },
     svg_bounds::svg_emitted_bounds_from_svg,
     svg_css::{SvgId as SvgDiagramId, available_local_svg_id, write_mermaid_base_css_root_rule},
     svg_edge_parity::{
@@ -42,17 +37,28 @@ use merman_theme_contract::v2::EdgeStyle;
 #[cfg(feature = "layout-shoal")]
 use super::super::SHOAL_CAPTION_OUTSET;
 use super::super::{
-    BlockCssThemeBinding, BlockDiagramLayout, BlockEdgeMarkerGeometry, BlockNodeBindings,
-    BlockNodeSource, BlockOrthogonalRoute, BlockPreparedLabels, BlockRectangleKind,
-    BlockShapeBoundary, BlockShapeGeometry, BlockSvgRoutes, BlockTypographyThemePlan,
-    SHOAL_ROUGH_SHAFT_OUTSET, SVG_EDGE_LABEL_BACKGROUND_PADDING, block_label_is_effectively_empty,
+    BlockCssThemeBinding, BlockDiagramLayout, BlockNodeBindings, BlockNodeSource,
+    BlockOrthogonalRoute, BlockPreparedLabels, BlockRectangleKind, BlockShapeBoundary,
+    BlockShapeGeometry, BlockSvgRoutes, BlockTypographyThemePlan,
+    SVG_EDGE_LABEL_BACKGROUND_PADDING, block_label_is_effectively_empty,
     block_render_marked_edge_points, edge_geometry::native_stroke_width,
 };
+#[cfg(feature = "rough-svg")]
+use super::super::{BlockEdgeMarkerGeometry, SHOAL_ROUGH_SHAFT_OUTSET};
 use super::BlockSvgContext;
 use super::markers::{BlockMarkerReference, write_marker_definitions, write_marker_references};
 use super::{
     markers::{CASING_OUTSET, canonical_bounds, contrast_casing},
     surface_ink::{CompositeSurface, CompositeSurfaces},
+};
+#[cfg(feature = "rough-svg")]
+use merman_render_core::{
+    LayoutPoint,
+    rough_svg::{
+        closed_path_d_from_points, constrained_rough_edge_path,
+        constrained_rough_edge_path_in_corridor, element_randomness, operation_randomness,
+        paths::roughjs_paths_for_svg_path,
+    },
 };
 
 // Mermaid's Block renderer expands the visible group bounds by a fixed five pixels. Block has no
@@ -170,6 +176,7 @@ pub fn render_block_diagram_svg_model_with_route_paint(
         raw.replace("&nbsp;", "\u{00A0}")
     }
 
+    #[cfg(feature = "rough-svg")]
     fn block_stadium_points(width: f64, height: f64) -> Vec<LayoutPoint> {
         fn circle_points(
             center_x: f64,
@@ -227,6 +234,7 @@ pub fn render_block_diagram_svg_model_with_route_paint(
         points
     }
 
+    #[cfg(feature = "rough-svg")]
     struct RoughPathRenderOptions<'a> {
         style: &'a str,
         fill: &'a str,
@@ -236,6 +244,7 @@ pub fn render_block_diagram_svg_model_with_route_paint(
         transform: Option<(f64, f64)>,
     }
 
+    #[cfg(feature = "rough-svg")]
     fn emit_rough_paths(
         out: &mut impl SvgOutput,
         path_data: &str,
@@ -522,7 +531,14 @@ pub fn render_block_diagram_svg_model_with_route_paint(
     let marker_theme = typography_theme.edge_marker_theme();
     let palette_size = typography_theme.css_binding().palette.len();
     let look = DiagramLook::from_raw(Some(&typography_theme.css_binding().look));
+    let edge_style = native.map(|style| style.form.edge_style);
+    #[cfg(not(feature = "rough-svg"))]
+    if look.is_hand_drawn() || edge_style == Some(EdgeStyle::Sketch) {
+        return Err(super::missing_rough_svg());
+    }
+    #[cfg(feature = "rough-svg")]
     let hand_drawn_shapes = native_paint && look.is_hand_drawn();
+    #[cfg(feature = "rough-svg")]
     let hand_drawn_seed = operation_randomness(
         options.operation,
         typography_theme
@@ -567,7 +583,9 @@ pub fn render_block_diagram_svg_model_with_route_paint(
     #[cfg(not(feature = "layout-shoal"))]
     let caption_surfaces = false;
     let html_labels = node_theme.html_labels;
+    #[cfg(feature = "rough-svg")]
     let node_fill_color = node_theme.main_bkg.as_str();
+    #[cfg(feature = "rough-svg")]
     let node_stroke_color = node_theme.node_border.as_str();
     // RoughJS uses 1.3px as its default node stroke width in Mermaid's handDrawnShapeStyles.
     // Keep this independent from the configured CSS stroke width used by ordinary shapes.
@@ -781,6 +799,7 @@ pub fn render_block_diagram_svg_model_with_route_paint(
             .as_ref()
             .map(|[fill, stroke]| format!("fill:{fill};stroke:{stroke};{base_box_style}"));
         let node_box_style = node_box_style.as_deref().unwrap_or(base_box_style);
+        #[cfg(feature = "rough-svg")]
         let (node_fill_color, node_stroke_color) = ordinal_shell
             .as_ref()
             .map_or((node_fill_color, node_stroke_color), |[fill, stroke]| {
@@ -900,6 +919,7 @@ pub fn render_block_diagram_svg_model_with_route_paint(
         }
         out.push('>');
 
+        #[cfg(feature = "rough-svg")]
         let sketch = if hand_drawn_shapes {
             charge_polygon(geometry, 2, options.work_meter)?;
             super::native::hand_drawn_shape_path(geometry, &hand_drawn_seed, options)?
@@ -910,6 +930,7 @@ pub fn render_block_diagram_svg_model_with_route_paint(
             charge_polygon(geometry, 1, options.work_meter)?;
             let (x0, y0, x1, y1) = geometry.rendered_extents();
             let body = Rect::new(x0, y0, x1, y1);
+            #[cfg(feature = "rough-svg")]
             let body = if let Some(rough) = &sketch {
                 let bounds = rough.bounds;
                 body.union(Rect::new(
@@ -938,8 +959,9 @@ pub fn render_block_diagram_svg_model_with_route_paint(
                 .unwrap_or(default_stroke);
             viewport.include(body, stroke / 2.0)?;
         }
-        match (sketch, &geometry.boundary) {
-            (Some(rough), boundary) => {
+        match &geometry.boundary {
+            #[cfg(feature = "rough-svg")]
+            boundary if let Some(rough) = &sketch => {
                 let class = match boundary {
                     BlockShapeBoundary::Rectangle {
                         kind: BlockRectangleKind::Composite,
@@ -954,15 +976,12 @@ pub fn render_block_diagram_svg_model_with_route_paint(
                     escape_attr(node_box_style),
                 );
             }
-            (
-                None,
-                BlockShapeBoundary::Rectangle {
-                    width,
-                    height,
-                    radius,
-                    kind,
-                },
-            ) => {
+            BlockShapeBoundary::Rectangle {
+                width,
+                height,
+                radius,
+                kind,
+            } => {
                 let class = match kind {
                     BlockRectangleKind::Basic => "basic label-container",
                     BlockRectangleKind::Composite => "basic cluster composite label-container",
@@ -980,7 +999,7 @@ pub fn render_block_diagram_svg_model_with_route_paint(
                     fmt(*height)
                 );
             }
-            (None, BlockShapeBoundary::Circle { radius, .. }) => {
+            BlockShapeBoundary::Circle { radius, .. } => {
                 let _ = write!(
                     &mut out,
                     r#"<circle class="basic label-container" style="{}" r="{}" cx="0" cy="0"/>"#,
@@ -988,14 +1007,11 @@ pub fn render_block_diagram_svg_model_with_route_paint(
                     fmt(*radius),
                 );
             }
-            (
-                None,
-                BlockShapeBoundary::DoubleCircle {
-                    outer_radius,
-                    inner_radius,
-                    ..
-                },
-            ) => {
+            BlockShapeBoundary::DoubleCircle {
+                outer_radius,
+                inner_radius,
+                ..
+            } => {
                 let circle_style = if native_paint {
                     let mut style = String::new();
                     merman_render_core::mermaid_style::visit_parsed_style_declarations(
@@ -1026,9 +1042,7 @@ pub fn render_block_diagram_svg_model_with_route_paint(
                     fmt(*inner_radius),
                 );
             }
-            (None, BlockShapeBoundary::Stadium { width, height })
-                if native_paint && width < height =>
-            {
+            BlockShapeBoundary::Stadium { width, height } if native_paint && width < height => {
                 let _ = write!(
                     out,
                     r#"<ellipse class="basic label-container" style="{}" cx="0" cy="0" rx="{}" ry="{}"/>"#,
@@ -1037,28 +1051,35 @@ pub fn render_block_diagram_svg_model_with_route_paint(
                     fmt(height / 2.0),
                 );
             }
-            (None, BlockShapeBoundary::Stadium { width, height }) => {
-                let rough_emitted = !native_paint && {
-                    let points = block_stadium_points(*width, *height);
-                    let path_data = closed_path_d_from_points(
-                        &points
-                            .iter()
-                            .map(|point| (point.x, point.y))
-                            .collect::<Vec<_>>(),
-                    );
-                    emit_rough_paths(
-                        &mut out,
-                        &path_data,
-                        RoughPathRenderOptions {
-                            style: &binding.box_style,
-                            fill: node_fill_color,
-                            stroke: node_stroke_color,
-                            stroke_width: node_stroke_width,
-                            randomness: &hand_drawn_seed,
-                            transform: None,
-                        },
-                        options.work_meter,
-                    )
+            BlockShapeBoundary::Stadium { width, height } => {
+                let rough_emitted = if native_paint {
+                    false
+                } else {
+                    #[cfg(not(feature = "rough-svg"))]
+                    return Err(super::missing_rough_svg());
+                    #[cfg(feature = "rough-svg")]
+                    {
+                        let points = block_stadium_points(*width, *height);
+                        let path_data = closed_path_d_from_points(
+                            &points
+                                .iter()
+                                .map(|point| (point.x, point.y))
+                                .collect::<Vec<_>>(),
+                        );
+                        emit_rough_paths(
+                            &mut out,
+                            &path_data,
+                            RoughPathRenderOptions {
+                                style: &binding.box_style,
+                                fill: node_fill_color,
+                                stroke: node_stroke_color,
+                                stroke_width: node_stroke_width,
+                                randomness: &hand_drawn_seed,
+                                transform: None,
+                            },
+                            options.work_meter,
+                        )
+                    }
                 };
                 if rough_emitted {
                     has_rough_path = true;
@@ -1077,15 +1098,12 @@ pub fn render_block_diagram_svg_model_with_route_paint(
                     );
                 }
             }
-            (
-                None,
-                BlockShapeBoundary::Cylinder {
-                    width,
-                    body_height,
-                    radius_x,
-                    radius_y,
-                },
-            ) => {
+            BlockShapeBoundary::Cylinder {
+                width,
+                body_height,
+                radius_x,
+                radius_y,
+            } => {
                 let _ = write!(
                     &mut out,
                     r#"<path d="{}" class="basic label-container outer-path" style="{}" transform="translate({}, {})"/>"#,
@@ -1095,33 +1113,35 @@ pub fn render_block_diagram_svg_model_with_route_paint(
                     fmt(-(body_height / 2.0 + radius_y))
                 );
             }
-            (
-                None,
-                BlockShapeBoundary::Polygon {
-                    points,
-                    translation,
-                },
-            ) => {
+            BlockShapeBoundary::Polygon {
+                points,
+                translation,
+            } => {
                 let odd_shape =
                     !native_paint && matches!(node.block_type, "odd" | "rect_left_inv_arrow");
                 charge_polygon(geometry, 1 + usize::from(odd_shape), options.work_meter)?;
                 let rough_emitted = if odd_shape {
-                    let mut points_as_tuples = super::super::try_vec(points.len())?;
-                    points_as_tuples.extend(points.iter().map(|point| (point.x, point.y)));
-                    let path_data = closed_path_d_from_points(&points_as_tuples);
-                    emit_rough_paths(
-                        &mut out,
-                        &path_data,
-                        RoughPathRenderOptions {
-                            style: &binding.box_style,
-                            fill: node_fill_color,
-                            stroke: node_stroke_color,
-                            stroke_width: node_stroke_width,
-                            randomness: &hand_drawn_seed,
-                            transform: Some((translation.x, translation.y)),
-                        },
-                        options.work_meter,
-                    )
+                    #[cfg(not(feature = "rough-svg"))]
+                    return Err(super::missing_rough_svg());
+                    #[cfg(feature = "rough-svg")]
+                    {
+                        let mut points_as_tuples = super::super::try_vec(points.len())?;
+                        points_as_tuples.extend(points.iter().map(|point| (point.x, point.y)));
+                        let path_data = closed_path_d_from_points(&points_as_tuples);
+                        emit_rough_paths(
+                            &mut out,
+                            &path_data,
+                            RoughPathRenderOptions {
+                                style: &binding.box_style,
+                                fill: node_fill_color,
+                                stroke: node_stroke_color,
+                                stroke_width: node_stroke_width,
+                                randomness: &hand_drawn_seed,
+                                transform: Some((translation.x, translation.y)),
+                            },
+                            options.work_meter,
+                        )
+                    }
                 } else {
                     false
                 };
@@ -1233,7 +1253,6 @@ pub fn render_block_diagram_svg_model_with_route_paint(
     } else {
         None
     };
-    let edge_style = native.map(|style| style.form.edge_style);
     #[cfg(feature = "layout-shoal")]
     let cutouts = if caption_surfaces {
         options.work_meter.charge_emit_work(layout.edges.len())?;
@@ -1312,8 +1331,10 @@ pub fn render_block_diagram_svg_model_with_route_paint(
         if native_paint && d.is_empty() {
             marker_references = [None; 2];
         }
+        #[cfg(feature = "rough-svg")]
         let sketch =
             edge_style == Some(EdgeStyle::Sketch) || (hand_drawn_shapes && route.is_some());
+        #[cfg(feature = "rough-svg")]
         let rough_d = if sketch && points.len() >= 2 && !d.is_empty() {
             let markers = route.map_or_else(
                 || {
@@ -1349,6 +1370,9 @@ pub fn render_block_diagram_svg_model_with_route_paint(
         } else {
             None
         };
+        #[cfg(not(feature = "rough-svg"))]
+        let rough_d: Option<String> = None;
+        #[cfg(feature = "rough-svg")]
         let centerline = (options.shoal && rough_d.is_some()).then_some(d);
         let d = rough_d.as_deref().unwrap_or(d);
         let marker_specs =
@@ -1605,6 +1629,7 @@ pub fn render_block_diagram_svg_model_with_route_paint(
         out.push_str(r#" data-edge="true" data-et="edge" data-id=""#);
         escape_attr_into(&mut out, &data_id);
         let _ = write!(&mut out, r#"" data-points="{data_points}""#);
+        #[cfg(feature = "rough-svg")]
         let _ = write!(
             &mut out,
             "{}",

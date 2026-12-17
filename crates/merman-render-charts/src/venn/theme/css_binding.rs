@@ -5,7 +5,7 @@ use merman_model::families::venn::VennDiagramModel;
 
 use merman_render_core::{
     Result,
-    config::{ConfigLookup, HandDrawnSeedPolicy, ResolvedRootConfig, config_string},
+    config::{ConfigLookup, ResolvedRootConfig, config_string},
     mermaid_style::{
         is_safe_browser_css_color_value, is_safe_css_interpolation_value,
         is_supported_css_color_value, parse_style_declaration,
@@ -292,6 +292,7 @@ mod tests {
         assert_eq!(binding.circle(0).stroke_width, "calc(1px + 2px)");
         assert_eq!(binding.circle(0).stroke, "currentColor");
         assert_eq!(binding.circle(0).fill_opacity, "var(--opacity)");
+        #[cfg(feature = "rough-svg")]
         assert_eq!(binding.hand_drawn_seed, Some(17.0));
         assert!(!binding.is_hand_drawn);
 
@@ -459,6 +460,7 @@ pub(in crate::venn) struct VennCssBinding {
     pub(in crate::venn) areas: Box<[VennAreaPaintBinding]>,
     pub(in crate::venn) text_node_colors: HashMap<String, String>,
     pub(in crate::venn) is_hand_drawn: bool,
+    #[cfg(feature = "rough-svg")]
     pub(in crate::venn) hand_drawn_seed: Option<f64>,
 }
 
@@ -619,7 +621,9 @@ impl VennCssBinding {
             areas,
             text_node_colors,
             is_hand_drawn: root.look().is_hand_drawn(),
-            hand_drawn_seed: root.hand_drawn_seed_with(HandDrawnSeedPolicy::JsonNumber),
+            #[cfg(feature = "rough-svg")]
+            hand_drawn_seed: root
+                .hand_drawn_seed_with(merman_render_core::config::HandDrawnSeedPolicy::JsonNumber),
         })
     }
 }

@@ -37,6 +37,9 @@ pub fn with_venn_compact_scene<T>(
     work_meter.checkpoint(OperationPhase::Emit)?;
     let theme = style.css_binding();
     if theme.is_hand_drawn {
+        #[cfg(not(feature = "rough-svg"))]
+        return Err(super::missing_rough_svg());
+        #[cfg(feature = "rough-svg")]
         return Err(unsupported("venn hand-drawn look"));
     }
     if theme.areas.len() != layout.areas.len() {

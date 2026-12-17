@@ -1,22 +1,33 @@
-use std::{collections::HashMap, fmt::Write as _, str::FromStr as _};
+#[cfg(feature = "rough-svg")]
+use std::str::FromStr as _;
+use std::{collections::HashMap, fmt::Write as _};
 
+#[cfg(feature = "rough-svg")]
+use super::VennCircleLayout;
+#[cfg(feature = "rough-svg")]
 use merman_markup::theme_color::transparentize;
-use merman_model::{OperationPhase, families::venn::VennDiagramModel, runtime::OperationContext};
+#[cfg(feature = "rough-svg")]
+use merman_model::OperationPhase;
+use merman_model::{families::venn::VennDiagramModel, runtime::OperationContext};
+#[cfg(any(test, feature = "rough-svg"))]
+use merman_render_core::Error;
+#[cfg(feature = "rough-svg")]
+use merman_render_core::rough_svg::{
+    RoughRandomness, controlled, operation_randomness, ops_to_svg_path_d,
+};
 use merman_render_core::{
-    Error, Result,
+    Result,
     number_format::canonical_number as fmt,
     resources::OperationWorkMeter,
     root_svg,
-    rough_svg::{controlled, ops_to_svg_path_d},
     svg_css::SvgId,
     svg_output::{BoundedSvgOutput, SvgOutput, XmlTextOutput},
     xml::{escape_attr, escape_xml},
 };
-use roughr::core::{RoughJsSeed, RoughMathRandom, RoughRandomness};
 
 use super::{
-    VENN_TITLE_CLASS, VennAreaLayout, VennCircleLayout, VennDiagramLayout, VennStyle,
-    VennTextNodeLayout, rendered_area_label, rendered_text_node_label, theme::VennAreaPaintBinding,
+    VENN_TITLE_CLASS, VennAreaLayout, VennDiagramLayout, VennStyle, VennTextNodeLayout,
+    rendered_area_label, rendered_text_node_label, theme::VennAreaPaintBinding,
 };
 
 /// The host's root projection and operation state for Venn emission.
@@ -27,13 +38,12 @@ pub struct VennSvgContext<'a> {
     pub operation: &'a OperationContext,
 }
 
+#[cfg(feature = "rough-svg")]
 fn rough_randomness(configured_seed: Option<f64>, operation: &OperationContext) -> RoughRandomness {
-    let seed = configured_seed
-        .filter(|seed| *seed != 0.0)
-        .unwrap_or_else(|| operation.derive_nonzero_u64("render.root", 0).get() as f64);
-    RoughRandomness::new(
-        RoughJsSeed::new(seed),
-        RoughMathRandom::new(operation.derive_u64("render.venn.roughjs", 0)),
+    operation_randomness(
+        operation,
+        configured_seed.unwrap_or(0.0),
+        "render.venn.roughjs",
     )
 }
 
@@ -49,12 +59,14 @@ fn data_sets_attr(sets: &[String]) -> String {
     sets.join("_")
 }
 
+#[cfg(feature = "rough-svg")]
 fn invalid_rough_options(context: &str, error: impl std::fmt::Display) -> Error {
     Error::InvalidModel {
         message: format!("invalid Venn {context} RoughJS options: {error}"),
     }
 }
 
+#[cfg(feature = "rough-svg")]
 fn rough_color(value: &str) -> Result<roughr::Srgba> {
     let color = roughr::Color::from_str(value.trim()).map_err(|error| Error::InvalidModel {
         message: format!("invalid Venn RoughJS color `{value}`: {error}"),
@@ -67,6 +79,7 @@ fn rough_color(value: &str) -> Result<roughr::Srgba> {
     ))
 }
 
+#[cfg(feature = "rough-svg")]
 fn parse_stroke_width(value: &str) -> Option<f32> {
     let value = value.trim_start();
     value
@@ -79,6 +92,7 @@ fn parse_stroke_width(value: &str) -> Option<f32> {
         .filter(|value| value.is_finite())
 }
 
+#[cfg(feature = "rough-svg")]
 fn rough_circle_paths(
     circle: &VennCircleLayout,
     base_color: &str,
@@ -132,6 +146,7 @@ fn rough_circle_paths(
     }
 }
 
+#[cfg(feature = "rough-svg")]
 fn rough_intersection_fill_path(
     path: &str,
     fill: &str,
@@ -233,6 +248,11 @@ pub fn render_venn_svg(
     diagram_title: Option<&str>,
     context: &VennSvgContext<'_>,
 ) -> Result<root_svg::RootedSvg> {
+    let theme = style.css_binding();
+    #[cfg(not(feature = "rough-svg"))]
+    if theme.is_hand_drawn {
+        return Err(super::missing_rough_svg());
+    }
     let diagram_id = context.diagram_id;
     let title = model
         .title
@@ -284,7 +304,6 @@ pub fn render_venn_svg(
         out.checkpoint()?;
     }
 
-    let theme = style.css_binding();
     let title_fill = theme.title_color.as_str();
     let css = style.stylesheet(diagram_id.semantic_str());
     out.push_str("<style>");
@@ -317,12 +336,12 @@ pub fn render_venn_svg(
     out.checkpoint()?;
 
     let is_hand_drawn = theme.is_hand_drawn;
+    #[cfg(feature = "rough-svg")]
     let hand_drawn_seed = rough_randomness(theme.hand_drawn_seed, context.operation);
     let mut circle_index = 0usize;
     let area_font_size = style.area_font_size(layout.scale);
 
     for (area, paint) in layout.areas.iter().zip(&theme.areas) {
-        let sets_key = stable_sets_key(&area.sets);
         if let VennAreaPaintBinding::Circle(paint) = paint {
             let base_color = &paint.fill;
             let fill_opacity = paint.fill_opacity.as_str();
@@ -337,37 +356,41 @@ pub fn render_venn_svg(
             );
             out.checkpoint()?;
             if is_hand_drawn {
-                let circle = area.circles.first().ok_or_else(|| Error::InvalidModel {
-                    message: format!(
-                        "Venn set `{sets_key}` has no circle geometry for hand-drawn rendering"
-                    ),
-                })?;
-                let stroke_width_value =
-                    parse_stroke_width(stroke_width).ok_or_else(|| Error::InvalidModel {
+                #[cfg(feature = "rough-svg")]
+                {
+                    let sets_key = stable_sets_key(&area.sets);
+                    let circle = area.circles.first().ok_or_else(|| Error::InvalidModel {
                         message: format!(
-                            "Venn set `{sets_key}` has invalid stroke width `{stroke_width}`"
+                            "Venn set `{sets_key}` has no circle geometry for hand-drawn rendering"
                         ),
                     })?;
-                let (fill_path, stroke_path) = rough_circle_paths(
-                    circle,
-                    base_color,
-                    stroke_color,
-                    stroke_width_value,
-                    -41.0 + circle_index as f32 * 60.0,
-                    &hand_drawn_seed,
-                    context.work_meter,
-                )?;
-                let fill_stroke = transparentize(base_color, 0.7)?;
-                let _ = write!(
-                    &mut out,
-                    r#"<g><path d="{fill_path}" stroke="{fill_stroke}" stroke-width="2" fill="none"/><path d="{stroke_path}" stroke="{stroke}" stroke-width="{stroke_width}" fill="none"/></g>"#,
-                    fill_path = escape_attr(&fill_path),
-                    fill_stroke = escape_attr(&fill_stroke),
-                    stroke_path = escape_attr(&stroke_path),
-                    stroke = escape_attr(stroke_color),
-                    stroke_width = fmt(stroke_width_value as f64),
-                );
-                out.checkpoint()?;
+                    let stroke_width_value =
+                        parse_stroke_width(stroke_width).ok_or_else(|| Error::InvalidModel {
+                            message: format!(
+                                "Venn set `{sets_key}` has invalid stroke width `{stroke_width}`"
+                            ),
+                        })?;
+                    let (fill_path, stroke_path) = rough_circle_paths(
+                        circle,
+                        base_color,
+                        stroke_color,
+                        stroke_width_value,
+                        -41.0 + circle_index as f32 * 60.0,
+                        &hand_drawn_seed,
+                        context.work_meter,
+                    )?;
+                    let fill_stroke = transparentize(base_color, 0.7)?;
+                    let _ = write!(
+                        &mut out,
+                        r#"<g><path d="{fill_path}" stroke="{fill_stroke}" stroke-width="2" fill="none"/><path d="{stroke_path}" stroke="{stroke}" stroke-width="{stroke_width}" fill="none"/></g>"#,
+                        fill_path = escape_attr(&fill_path),
+                        fill_stroke = escape_attr(&fill_stroke),
+                        stroke_path = escape_attr(&stroke_path),
+                        stroke = escape_attr(stroke_color),
+                        stroke_width = fmt(stroke_width_value as f64),
+                    );
+                    out.checkpoint()?;
+                }
             } else {
                 let _ = write!(
                     &mut out,
@@ -394,6 +417,7 @@ pub fn render_venn_svg(
             );
             out.checkpoint()?;
             if is_hand_drawn {
+                #[cfg(feature = "rough-svg")]
                 if let Some(fill) = custom_fill {
                     let fill_path = rough_intersection_fill_path(
                         &area.path,
@@ -521,6 +545,7 @@ mod tests {
     use std::fmt;
     use std::ops::Range;
 
+    #[cfg(feature = "rough-svg")]
     #[test]
     fn venn_rough_seed_preserves_root_fallback_and_family_stream() {
         use merman_model::runtime::RuntimePolicy;
@@ -542,6 +567,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "rough-svg")]
     #[test]
     fn venn_controlled_cross_hatch_keeps_invisible_outline_and_following_prng() {
         let path = "M0 0 C0 40 60 40 60 0 Z";

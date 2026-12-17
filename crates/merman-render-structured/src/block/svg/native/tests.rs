@@ -1,7 +1,11 @@
 use super::*;
+#[cfg(feature = "rough-svg")]
 use crate::block::BlockAllocatedBounds;
+#[cfg(feature = "rough-svg")]
 use kurbo::{ParamCurve, Point};
+#[cfg(feature = "rough-svg")]
 use merman_model::{family::DiagramFamilyId, runtime::RuntimePolicy};
+#[cfg(feature = "rough-svg")]
 use merman_render_core::{
     resources::{OperationWorkMeter, RenderResourcePolicy},
     root_svg::RootViewportContext,
@@ -9,6 +13,7 @@ use merman_render_core::{
     text::DeterministicTextMeasurer,
 };
 
+#[cfg(feature = "rough-svg")]
 fn cylinder(id: &str) -> BlockShapeGeometry {
     BlockShapeGeometry {
         id: id.to_owned(),
@@ -27,6 +32,7 @@ fn cylinder(id: &str) -> BlockShapeGeometry {
     }
 }
 
+#[cfg(feature = "rough-svg")]
 fn hand_drawn_d(geometry: &BlockShapeGeometry, seed: f64) -> String {
     let work_meter = OperationWorkMeter::new(RenderResourcePolicy::unbounded_for_trusted_input());
     let operation = RuntimePolicy::deterministic().begin_operation().unwrap();
@@ -48,6 +54,7 @@ fn hand_drawn_d(geometry: &BlockShapeGeometry, seed: f64) -> String {
         .d
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn hand_drawn_cylinder_strokes_a_closed_outline_and_an_open_rim() {
     let d = hand_drawn_d(&cylinder("store"), 43.0);
@@ -81,6 +88,7 @@ fn hand_drawn_cylinder_strokes_a_closed_outline_and_an_open_rim() {
     assert_eq!(rim.winding(cap), outer.winding(cap));
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn hand_drawn_same_size_cylinders_have_distinct_reproducible_paths() {
     let left = cylinder("left");
@@ -101,6 +109,7 @@ fn cylinder_svg_preserves_the_mermaid_path() {
     );
 }
 
+#[cfg(feature = "rough-svg")]
 #[test]
 fn rough_outline_omits_move_only_geometry() {
     let path = BezPath::from_svg("M12 34").unwrap();
