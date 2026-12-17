@@ -6,12 +6,16 @@ use merman_render_core::{
 
 use merman_theme_contract::v2::Color;
 
+#[cfg(feature = "native-compact")]
+mod compact;
 mod markers;
 mod native;
 mod palette;
 mod render;
 mod surface_ink;
 
+#[cfg(feature = "native-compact")]
+pub use compact::with_block_compact_scene;
 #[doc(hidden)]
 pub use render::render_block_diagram_svg_model_with_route_paint;
 pub use render::render_block_diagram_svg_model_with_theme;
