@@ -6,8 +6,10 @@ Parse, lay out, and render [Mermaid] diagrams for documentation, editor previews
 applications. Merman runs headlessly: its native rendering path needs no browser or JavaScript
 runtime. Use it as a Rust library, a CLI, or through browser and native bindings.
 
-Merman targets Mermaid **12.4.1** syntax, behavior, and SVG structure. Rendering uses Mermaid's
-themes by default; custom Merman themes are optional.
+Merman targets Mermaid **12.4.1** for standing SVG parity and (on unreleased `0.13.0` `main`)
+**13.0.0** GA syntax, security, and the `json`/`yaml` family via dual-track `CompatibilityPolicy`
+([upgrade guide](docs/release/V012X_TO_V0130_UPGRADE_GUIDE.md)). Rendering uses Mermaid's themes by
+default; custom Merman themes are optional.
 
 [![CI status](https://github.com/Latias94/merman/actions/workflows/ci.yml/badge.svg)](https://github.com/Latias94/merman/actions/workflows/ci.yml) [![merman on crates.io](https://img.shields.io/crates/v/merman.svg)](https://crates.io/crates/merman) [![Rust API documentation](https://docs.rs/merman/badge.svg)](https://docs.rs/merman) [![MSRV](https://img.shields.io/crates/msrv/merman.svg)](https://crates.io/crates/merman) [![MIT or Apache 2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-59636e.svg)](#license-and-attribution)
 [![@mermanjs/web on npm](https://img.shields.io/npm/v/%40mermanjs%2Fweb.svg?label=%40mermanjs%2Fweb)](https://www.npmjs.com/package/@mermanjs/web) [![@mermanjs/node on npm](https://img.shields.io/npm/v/%40mermanjs%2Fnode.svg?label=%40mermanjs%2Fnode)](https://www.npmjs.com/package/@mermanjs/node) [![merman on PyPI](https://img.shields.io/pypi/v/merman.svg?label=PyPI)](https://pypi.org/project/merman/) [![merman on pub.dev](https://img.shields.io/pub/v/merman.svg?label=pub.dev)](https://pub.dev/packages/merman)
@@ -21,11 +23,13 @@ Not sure whether you need Mermaid v12 SVG parity? Pick by what consumes Merman's
 - **Blogs, docs, servers, AI chat, PDF/PNG** — Start with **Auto fast mode** (`Renderer::fast()`,
   `--svg-profile auto`, or `@mermanjs/web/slim`): compact or direct-paint fast path whenever
   possible (**799.7 KiB** Slim Flowchart Brotli, **-85.6%** SVG bytes), with automatic Mermaid v12
-  Parity fallback for all 34 families and HTML labels.
+  Parity fallback for all 35 families (34 in `0.12.5`) and HTML labels.
 - **Native GPU or vector UI** (GPUI, egui, iced, Winc) — Replay [DrawList v1] directly with no SVG
-  DOM (**34 runtime crates** for lean flat Flowchart, Core 9 in `T2b`, or **20 native families** in `T2c`).
+  DOM (**34 runtime crates** for lean flat Flowchart, Core 9 in `T2b`, or **27 native families** on
+  `0.13.0` / 20 in `0.12.5` in `T2c`).
 - **Strict Mermaid v12 drop-in** (custom CSS selectors, `themeCSS`, `<foreignObject>` HTML, legacy
-  layouts) — Keep default **Parity** (`Renderer::new()` / `merman = "0.12.5"`).
+  layouts) — Keep default **Parity** (`Renderer::new()` / `merman = "0.12.5"`, or
+  `Renderer::parity_v12()` with `layout-mermaid-legacy` on `0.13.0`).
 
 See [Choosing modes and best practices] for the 10-second Parity self-check and runtime APIs, and
 the [scenario tier matrix] for the Output × Input decision table, feature support matrix, measured

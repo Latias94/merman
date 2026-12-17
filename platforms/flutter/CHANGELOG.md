@@ -5,6 +5,7 @@
 ### Changed
 
 - Prebuilt native assets prefer Shoal for supported diagrams and retain Dagre, ELK, and Cytoscape. Set `layout.prefer_shoal` to `false` in Options JSON to keep the family's non-Shoal default.
+- Add the Mermaid 13 `json` / `yaml` diagram family (`json`, `json-beta`, `yaml`, `yaml-beta`; `35` families total, `24/35` ASCII), expand `NativeCompact` / `DrawList v1` / `DirectPaint` coverage from `20` to `27/35` families (adding `swimlane`, `block`, `mindmap`, `architecture`, `requirement`, `usecase`, and `json`), and adopt Mermaid 13 parser, `SecurityLevel::Stricter`, YAML anchor rejection, and fail-closed explicit layout defaults while keeping Native C / Flutter ABI `4` and Options JSON schema `4`.
 
 ## [0.12.5] - 2026-12-16
 

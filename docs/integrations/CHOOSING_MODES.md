@@ -7,20 +7,24 @@ host consumes before choosing a layout or SVG producer.
 ## Do I need Mermaid v12 Parity?
 
 Mermaid v12 Parity preserves Mermaid 12.4.1 SVG wrapper classes, `<foreignObject>` HTML labels,
-`themeCSS` selectors, and legacy Dagre, ELK, and Cytoscape layouts. Use these four checks to decide
-whether your integration actually needs it:
+and `themeCSS` selectors. Since `0.13.0`, `merman`'s `default` features include `layout-shoal` and
+`native-compact` (zero EPL-2.0 crates) and `Renderer::new()` prefers Shoal while keeping Parity SVG
+output; enable `layout-mermaid-legacy` and use `Renderer::parity_v12()` if you also need legacy
+Dagre, ELK, or Cytoscape layouts. Use these four checks to decide whether your integration actually
+needs Parity SVG:
 
 1. **Custom CSS selectors, JS DOM hooks, or snapshot tests tied to Mermaid v12 SVG markup**
    (such as `.node`, `data-points`, `themeCSS`, or `<foreignObject>` HTML) → stay on **Parity**
-   (`Renderer::new()`, `svg.profile: "parity"`, T6 / T5c).
-2. **Arbitrary user-authored Markdown** (all 34 families, HTML labels, `click` directives, or
+   (`Renderer::new()`, `svg.profile: "parity"`, T6 / T5c; add `layout-mermaid-legacy` +
+   `Renderer::parity_v12()` for legacy layouts).
+2. **Arbitrary user-authored Markdown** (all 35 families, HTML labels, `click` directives, or
    `handDrawn` look) where you just want fast, accurate visuals → use **Auto** (`Renderer::fast()`,
    `--svg-profile auto`, `svg.profile: "auto"`, T3b / T4 / `@mermanjs/web/slim` + T5c).
 3. **Native GPU or vector canvas** (GPUI, egui, iced, Winc) with no browser SVG DOM → skip SVG
-   Parity and render [DrawList v1](../rendering/DRAW_LIST.md) (T2a–T2c).
-4. **Minimal dependency closure or no EPL-2.0 ELK** → avoid default T6 / T5c; use Lean tiers
-   (T2a, T3a, T5a + T5b: 0 audited heavy dependencies) or Shoal-only tiers (T2b, T3b, T4: no
-   EPL-2.0 ELK).
+   Parity and render [DrawList v1](../rendering/DRAW_LIST.md) (T2a–T2c; **27/35** families native).
+4. **Minimal dependency closure or no EPL-2.0 ELK** → `merman` `0.13.0` defaults are already
+   EPL-2.0-free; for the smallest closure, use Lean tiers (T2a, T3a, T5a + T5b: 0 audited heavy
+   dependencies) or Shoal-only tiers (T2b, T3b, T4).
 
 > **When unsure:** choose **Auto** (`Renderer::fast()` / `svg.profile: "auto"`) for SVG, documents,
 > and web apps; **DrawList v1** for native vector canvases; and default **Parity** only when
@@ -91,7 +95,8 @@ Flowcharts at **34 runtime crates** on the measured target, with `lean-flowchart
 `layout-shoal-flat`, and `lean-draw-list`. T2b adds Sequence, Class, State, ER, Kanban, Packet,
 QuadrantChart, and XYChart. T2c enables all 34 parsers and expands DrawList v1 to 20 native
 families (adding Pie, Radar, Railroad, TreeView, Treemap, Gantt, Timeline, GitGraph, Agentflow,
-Journey, and C4). Unsupported drawings return a typed error. See the [DrawList guide](../rendering/DRAW_LIST.md)
+Journey, and C4), and `0.13.0` reaches **27/35** native families by adding Swimlane, Block,
+Mindmap, Architecture, Requirement, Usecase, and JSON/YAML. Unsupported drawings return a typed error. See the [DrawList guide](../rendering/DRAW_LIST.md)
 for replay, interaction owners, and output limits.
 
 ```rust

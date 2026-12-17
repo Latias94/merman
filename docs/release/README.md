@@ -2,6 +2,22 @@
 
 Use this index to choose an upgrade path by the version you have installed. Stable `0.9.3` retains Mermaid `12.1.0`, the Presentation API, and Options JSON schema `2`. Published prerelease `0.10.0-alpha.1` retains Mermaid `12.2.0` and Options JSON schema `3`. Use the [host installation guide](PREBUILT_PRODUCTS.md) for independently delivered package versions and channels. Typst, Tree-sitter, Roughr, Fonttide, and the VS Code extension use independent version numbers.
 
+## Merman 0.13.0 (unreleased)
+
+The upcoming `0.13.0` release keeps all `0.12.x` wire, schema, and ABI version numbers intact while
+adding `mermaid@13.0.0` GA dual-track alignment (`CompatibilityPolicy::Mermaid13` default,
+`Mermaid12` opt-in), switching default graph layout to **Shoal** (with zero EPL-2.0 crates in `merman`
+default Rust features and `layout-shoal` added to 19 native/WASI/Rust SVG profiles), shipping the
+single logical **`json` / `yaml`** diagram family (`35` families total), and expanding
+`NativeCompact` / `DrawList v1` / `DirectPaint` coverage to **`27/35`** and ASCII to **`24/35`**.
+
+- [0.12.x to 0.13.0 upgrade guide](V012X_TO_V0130_UPGRADE_GUIDE.md): Rust, CLI, and binding rollback
+  recipes, feature changes, and security defaults.
+- [Mermaid 13.0 alignment migration](../migrations/mermaid-13-0.md): adopted semantics, `json`/`yaml`
+  details, and deferred items.
+- [Unreleased contract version audit](UNRELEASED_CONTRACT_VERSIONS.md#unreleased-v0130-changes) and
+  [changelog](../../CHANGELOG.md#unreleased).
+
 ## Merman 0.12.5
 
 The [0.12.5 changelog](../../CHANGELOG.md#0125---2026-12-16) keeps all `0.12.0`–`0.12.4` wire, schema, and ABI contracts intact while tightening Mermaid `12.4.1` and `@mermaid-js/parser@2.0.1` syntax, directive, frontmatter, and sanitizer parity across 22 diagram families and upgrading `merman-export` to **`fonttide 0.3.3`** (incorporating `0.3.1` cross-platform discovery cache speedups, `0.3.2` opt-in `ResidentBytes` auto-LRU eviction and OS/DPI-aware CJK presets, and `0.3.3` WASI reactor compatibility).

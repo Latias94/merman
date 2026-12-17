@@ -78,7 +78,9 @@ of seven. Typed host policy applies after loading the generated upstream values.
   Its ceilings include 4 MiB of parser input, 256 nesting levels and a materialization
   budget of `max(64 KiB, 16 × input bytes)`. Apply tighter operation budgets first.
   Preserve cancellation checkpoints and propagate resource failures through directive
-  recovery. Only malformed syntax qualifies for local recovery.
+  recovery. Only malformed syntax qualifies for local recovery. *(Implementation note:
+  `YamlInlineBudget` and anchor rejection are wired into frontmatter, Flowchart, Agentflow, and
+  JSON/YAML in `v0.13.0`; Kanban and Sequence inline `@{ ... }` blocks are tracked as follow-up.)*
 
 ### L1 — Compiled feature closure
 

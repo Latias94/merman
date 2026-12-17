@@ -28,12 +28,21 @@ channels, including Typst.
 
 ## Unreleased v0.13.0 changes
 
-[ADR-0107](../adr/0107-mermaid-13-alignment-and-shoal-default.md) defines the planned input,
-feature, layout and SVG defaults. The [Mermaid 13 oracle](../../tools/upstreams/mermaid-v13-oracle/)
-uses the JavaScript API of `mermaid@13.0.0`, which also ships its own `mermaid` CLI.
+[ADR-0107](../adr/0107-mermaid-13-alignment-and-shoal-default.md) governs the `0.13.0` alignment
+changes. See the [0.12.x to 0.13.0 upgrade guide](V012X_TO_V0130_UPGRADE_GUIDE.md) and
+[Mermaid 13.0 migration guide](../migrations/mermaid-13-0.md) for consumer actions.
 
-Version assignments are pending. Record each public contract change here with its published
-version, new version, reason and migration action when the implementation lands.
+All existing wire, schema, and ABI version numbers from `0.12.5` remain unchanged:
+
+| Surface | Published `0.12.5` | Unreleased `0.13.0` | Summary of additive / behavioral change |
+| --- | --- | --- | --- |
+| Mermaid reference / oracle | `12.4.1` / parser `2.0.1` | Dual-track: `12.4.1` baseline + `13.0.0` GA oracle | `CompatibilityPolicy::Mermaid13` default (`Mermaid12` opt-in in Rust and `merman-cli`). |
+| Theme v2 documents and catalog | Schema `2` | Schema `2` | Additive: `MAX_FAMILIES_PER_OVERRIDE` bumped `34 -> 35`, adding `"json"` to `theme_family_id`. |
+| Binding Options JSON | Schema `4` | Schema `4` | Additive 4-state `layout.prefer_shoal` (default uses artifact availability); `layout.backend` takes precedence. |
+| CLI discovery and commands | Contract `9` | Contract `9` | Additive `--layout` and `--compat` flags on `render` and `batch`; release builds prefer Shoal by default. |
+| Web / Node.js transports | API `12` / API `3` | API `12` / API `3` | Adds `prefer_shoal` typing and `json` catalog entries; deploy wrappers with matching revision artifacts. |
+| Native C / Flutter / UniFFI / Android JNI / WASI / Typst | `4` / `8` / `2` / `1` / `4` | Unchanged | 19 native/WASI/Rust SVG profiles add full `layout-shoal` while keeping legacy layouts per tier (`sdk-{native,wasi}-{standard,math}` remain EPL-2.0-free). |
+| ASCII output / DrawList | Schema `4` / schema `1` | Schema `4` / schema `1` | Additive coverage: `27/35` DrawList/Compact families, `24/35` ASCII families. |
 
 ## Theme v2 follow-up
 

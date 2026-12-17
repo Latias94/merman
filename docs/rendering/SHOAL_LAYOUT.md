@@ -25,11 +25,13 @@ Shoal covers **11 diagram families**:
 | Node (`@mermanjs/node`, `@mermanjs/node-wasm`) | Yes | Diagram `layout: shoal` or `site_config: { layout: "shoal" }` |
 | Typst (`@preview/merman` `0.7.0` / current source) | Yes | `layout: "shoal"` or diagram frontmatter |
 | Playground | Yes | Layout selector (**Shoal**) |
-| Rust library (`merman`, `merman-render`) | Opt-in (`layout-shoal` feature) | Enable `features = ["layout-shoal"]`, then set `LayoutBackend::Shoal` or `layout: shoal` |
-| Native C / WASI / Flutter / Python / Apple / Android SDKs | Profile-dependent (inspect `runtimeCatalog()`) | Enable `layout-shoal` in custom SDK builds or check `layout-shoal` capability |
+| Rust library (`merman`, `merman-render`) | Yes in `merman` `default` (`0.13.0+`); opt-in on `merman-render` | Preferred automatically by `Renderer::new()`; disable with `Renderer::parity_v12()` or `with_prefer_shoal_layout(false)` |
+| Native C / WASI / Flutter / Python / Apple / Android SDKs | Yes across 19 prebuilt native/WASI/Rust SVG profiles (`0.13.0+`) | Preferred when `layout.backend` is omitted; set `layout.prefer_shoal: false` in Options JSON to opt out |
 
-Selecting Shoal does not change Mermaid's default layout (`dagre` / `elk`) for diagrams that do
-not request it.
+Explicit `layout:` declarations in diagram source, site configuration, or host options always take
+precedence over implicit Shoal preference. Under `CompatibilityPolicy::Mermaid13` (default in
+`0.13.0`), explicit requests for an unavailable backend fail closed with a typed error instead of
+falling back silently.
 
 ## Quick start
 
@@ -59,16 +61,17 @@ merman-cli render diagram.mmd --layout shoal --fit-width 720 -o diagram.svg
 
 ```toml
 [dependencies]
-merman = { version = "0.11.0", features = ["layout-shoal"] }
+merman = "0.13.0" # includes `layout-shoal` and `native-compact` by default (zero EPL-2.0)
 ```
 
 ```rust
-use merman::{LayoutBackend, OperationControl, Renderer};
+use merman::Renderer;
 
-let renderer = Renderer::builder()
-    .with_default_layout(LayoutBackend::Shoal)
-    .build()?;
-let svg = renderer.render_svg("flowchart LR\nA --> B --> C")?;
+// Uses Shoal automatically on all 11 supported families.
+let svg = Renderer::new().render_svg("flowchart LR\nA --> B --> C")?;
+
+// Roll back to legacy Mermaid 12.4.1 defaults (requires `layout-mermaid-legacy` feature):
+// let legacy = Renderer::parity_v12();
 ```
 
 ## Width adaptation and wide-fan folding
