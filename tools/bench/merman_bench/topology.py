@@ -50,8 +50,15 @@ def _marker(element):
     return bool(_classes(element) & {"marker", "pele-marker", "arrowhead"}) or element.get("data-scene-role") == "marker"
 
 
-def _markers(route, inline):
-    start, end = (route.get("marker-" + side, "none") != "none" for side in ("start", "end"))
+def _markers(route, inline, inherited=None):
+    def _has(side):
+        attr = "marker-" + side
+        value = route.get(attr)
+        if value is None and inherited is not None:
+            value = inherited.get(attr)
+        return (value or "none") != "none"
+
+    start, end = _has("start"), _has("end")
     if inline:
         # Inline heads have no marker-start/end binding. Preserve their multiplicity.
         return start or len(inline) > 1, True
@@ -66,7 +73,7 @@ def _compact_inventory(root):
         if role == "node":
             texts = _labels(group)
             outlines = [item for item in group if _tag(item) in ("rect", "polygon", "ellipse", "circle", "path")]
-            if len(outlines) > 1 and len(outlines) == len(texts):
+            if not group.get("id") and not group.get("data-id") and len(outlines) > 1 and len(outlines) == len(texts):
                 nodes.extend(["", [text]] for text in texts)
             elif outlines:
                 nodes.append([group.get("data-id", ""), texts])
@@ -76,7 +83,7 @@ def _compact_inventory(root):
                     if edges:
                         edges[-1][2:] = [edges[-1][3], True]
                 elif _tag(route) in ("path", "polyline", "line") and (_tag(route) != "path" or route.get("d")):
-                    edges.append([group.get("data-id", ""), str(len(edges)), *_markers(route, [])])
+                    edges.append([group.get("data-id", ""), str(len(edges)), *_markers(route, [], group)])
         elif role == "edge-label":
             labels.append([group.get("data-id", ""), _labels(group)])
     return dict(nodes=nodes, edges=edges, edge_labels=labels)

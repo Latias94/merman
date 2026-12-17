@@ -34,11 +34,12 @@ Same-host Windows 11 `x86_64` benchmark evaluating Merman's unreleased **`0.13.0
   scenario (round 2 reverses product order); 15 warm batches per completed worker. Requests run in
   document order from the frozen plans (`plan-v13` SHA-256 `cf476254…4080`, `plan-quick` SHA-256
   `e7ec405b…93e0`). Peak RSS is taken from the worker process (`max` across the 2 rounds).
-  - **Scope note:** A local `0.13.0` `@mermanjs/node` N-API addon was not built on this machine
-    because `@napi-rs/cli` and `platforms/node/node_modules` were absent. Lanes 1 and 2 therefore
-    show the **locked published `0.12.5` Node package** (whose default layout is ELK + Parity SVG),
-    NOT `0.13.0` Shoal or Compact. Do not compare Lane 3 native Rust times directly against Node
-    times without accounting for the N-API crossing and V8 runtime boundary.
+  - **Scope note (update for live `0.13.0` addon, commit `cdf655f89c`):** Section 5 below adds a
+    fresh same-host `Node v26.13.0` matrix using the locally compiled and assembled `0.13.0`
+    `@mermanjs/node` N-API addon (`native-sdk` profile, built after `@napi-rs/cli` was installed)
+    alongside locked `@mermanjs/node@0.12.5`, `mermaid@13.0.0` (`render` / `renderSync`),
+    `@mermaid-js/mermaid-max@13.0.0`, and `pele@1.13.0`. Sections 1–4 below retain the earlier
+    `6f48295898` baseline run for reproducibility.
   - **Lane 2 drawing-check note:** Raw warm-batch medians are complete for both rounds, while the
     automated paired drawing-ratio summary reports `0/2 unavailable (drawing not-checked)` because
     headless Chromium / `puppeteer` was not installed to inspect declared drawing facts.
@@ -147,9 +148,14 @@ RSS `69.2–75.0 MiB` (vs. `86.9–94.5 MiB` for `mermaid@13.0.0` and `65.1–73
 | `quick` | `mixed-families` (`8`) | `227,652` | `15,724` | `-93.1%` | `-22.2%` | `+3.1%` | `68` | `layout-shoal` + native |
 | `quick` | `retained-configs` (`8`) | `230,684` | `15,772` | `-93.2%` | `-22.0%` | `+3.2%` | `68` | `layout-shoal` + native |
 
-*(Note: `compare-class` Compact emits explicit compartment geometry and line primitives matching
-Merman's `PaintScene` parity contract, which accounts for its larger payload and `0.435 ms` vs.
-`0.337 ms` time compared with Parity on that single fixture.)*
+*(Note: `compare-class` Compact in `6f48295898` emitted RoughJS collinear double-stroked cubic
+Beziers for straight box borders and divider lines (`5,509 B` out of `10,403 B` and `0.388 ms` with
+`htmlLabels: false`). In `cdf655f89c`, `NativeCompact` emits crisp straight rectangle/divider paths
+directly without changing `MermaidV12Parity`, cutting `compare-class` Compact from `10,403 B` to
+`5,387 B` (`-48.2%`, `0.183 ms` with default `htmlLabels`) / `5,335 B` (`-48.7%`, `0.313 ms` with
+`htmlLabels: false`, stage runner `n=100`, `svg_emit` `0.180 -> 0.109 ms`, `-39.4%`). In the live
+Node `plan-v13` run below, `compare-class` Compact dropped from `10,809 B` to `5,611 B`
+(`-48.1%`).)*
 
 ### Key takeaways from Lane 3
 
@@ -178,3 +184,53 @@ Merman's `PaintScene` parity contract, which accounts for its larger payload and
 
 All three over-budget invocations terminate fail-closed in `~25 ms` (including process startup) with
 zero output bytes written, while `K_{70,70}` (`4,900` edges) finishes end-to-end in `74.3 ms`.
+
+## 5. Live `@mermanjs/node 0.13.0` N-API addon (`cdf655f89c`, `Node v26.13.0`)
+
+Locally compiled (`platforms/node/scripts/build-candidate.mjs --candidate napi`, `native-sdk`
+profile) and assembled (`assemble-packages.mjs --target win32-x64-msvc`) from `cdf655f89c`, run
+through `tools/bench/bench.py node --process-rounds 2 --samples 15` on the exact same frozen
+`plan-v13` and `plan-quick` plans. All `80/80` `(scenario, product)` cells passed with `status = ok`
+and matching topology counts (after fixing inherited group `marker-*` and identified class-node
+counting in `tools/bench/merman_bench/topology.py`).
+
+*(Method note: `merman-013-compact` and `merman-013-compact-buf` pass
+`{"svg":{"profile":"compact"},"site_config":{"theme":"default","look":"classic","htmlLabels":false,"flowchart":{"htmlLabels":false}}}`
+via `bench.py`'s `--variant` option, which supplies `options_json` per call rather than at engine
+construction and therefore adds `~0.1 ms` of per-call `site_config` overlay recompilation on tiny
+diagrams. `merman-013-parity` uses `{}` and `merman-013-parity-id` uses the direct `diagramId`
+shortcut with no Options JSON.)*
+
+### `plan-v13` warm medians (ms, median across 2 rounds × 15 warm batches)
+
+| Scenario | `0.13` Parity | `0.13` Parity (direct ID) | `0.13` Compact (buf) | `0.12.5` locked | `mermaid 13` (`render`) | `mermaid 13` (`renderSync`) | `mermaid-max 13` | `pele 1.13` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `compare-flowchart-7` | `0.309` | **`0.294`** | `0.328` | `0.340` | `0.355` | `0.505` | `0.607` | `0.571` |
+| `compare-flowchart-50` | `0.654` | `0.638` | **`0.590`** | `0.737` | `0.636` | `0.675` | `0.990` | `0.599` |
+| `compare-flowchart-500` | `5.480` | `5.473` | `3.961` | `5.912` | `5.679` | **`3.753`** | `7.133` | `5.490` |
+| `compare-sequence` | `0.111` | **`0.092`** | `0.208` | `0.107` | `0.284` | `0.167` | `0.417` | `0.152` |
+| `compare-class` | **`0.257`** | `0.465` | `0.359` | `0.270` | `0.472` | `0.270` | `0.515` | `0.133` |
+
+- **SVG payload bytes (`plan-v13`, `0.13` Compact vs. peers):** `flowchart-7` **`3,381 B`**
+  (`-43.6%` vs. `mermaid 13` `5,998 B`, `-26.1%` vs. `pele` `4,574 B`), `flowchart-50`
+  **`14,436 B`** (`-52.4%` vs. `30,357 B`, `-41.0%` vs. `24,478 B`), `flowchart-500`
+  **`144,663 B`** (`-52.3%` vs. `303,017 B`, `-41.3%` vs. `246,419 B`), `sequence` **`4,952 B`**
+  (`-13.6%` vs. `5,730 B`), `class` **`5,611 B`** (down `-48.1%` from `10,809 B`, vs. `5,324 B` in
+  `mermaid 13`).
+- **Startup & peak RSS (`plan-v13`):** `0.13` Parity initializes in **`12.4–13.6 ms`** (`4.5x–9.2x`
+  faster than `mermaid 13` `57.9–113.5 ms`, `7.4x–10.8x` faster than `mermaid-v13-sync`
+  `100.7–146.8 ms`, `1.4x–1.8x` faster than `pele` `17.4–23.4 ms`). On `compare-flowchart-500`,
+  peak worker RSS is **`73.1 MiB`** (`0.13` Compact string) / **`78.3 MiB`** (`0.13` Compact buf) /
+  **`89.7 MiB`** (`0.13` Parity) versus `159.1 MiB` (`mermaid 13`, `-54.1%`), `184.9 MiB`
+  (`mermaid-v13-sync`, `-60.5%`), `196.2 MiB` (`mermaid-max 13`, `-62.7%`), and `170.2 MiB`
+  (`pele`, `-57.1%`).
+
+### `plan-quick` warm medians (ms, median across 2 rounds × 15 warm batches; raw, drawing checks not enabled)
+
+| Scenario (req/batch) | `0.13` Parity | `0.13` Compact | `0.12.5` locked | `mermaid 13` (`render`) | `mermaid 13` (`renderSync`) | `pele 1.13` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `small-svg` (`1`) | `0.187` | `0.173` (`1,200 B`) | `0.269` | `0.246` | `0.140` | **`0.100`** |
+| `repeat-flow` (`8`) | `1.301` | `1.463` (`9,592 B`) | `1.731` | `0.985` | `0.915` | **`0.819`** |
+| `repeat-sequence` (`8`) | `0.568` | `1.019` (`21,808 B`) | `1.013` | `0.550` | `0.473` | **`0.231`** |
+| `mixed-families` (`8`) | `1.327` | `1.461` (`15,724 B`) | `1.346` | `1.128` | `1.074` | **`0.688`** |
+| `retained-configs` (`8`) | `1.307` | `1.550` (`15,772 B`) | `1.389` | `1.083` | `1.244` | **`0.914`** |
