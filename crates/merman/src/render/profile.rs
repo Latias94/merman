@@ -214,6 +214,9 @@ pub(super) fn project_graphical_defaults(
     #[cfg(feature = "svg")]
     if auto {
         defaults.extend([("theme", json!("default")), ("look", json!("classic"))]);
+        if family_id == DiagramFamilyId::SANKEY {
+            defaults.push(("sankey.linkColor", json!("source")));
+        }
         // Both label settings have influence on the classic renderer. Honor an authored
         // alias, while allowing an explicit false to supply the compatible companion default.
         if !frozen.explicit_config_owns_path("flowchart.htmlLabels")

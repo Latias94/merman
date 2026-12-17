@@ -4,7 +4,7 @@
   "capability_authority": {
     "path": "capabilities/feature-surface-v1.json",
     "schema_version": 1,
-    "digest": "sha256:2755b6f60101948c1ff56b07bdc6585ecfef29444851866e84b2e668404e913f"
+    "digest": "sha256:cdecab8e4f753b04070147b925d3707917ba1b254c8899879672d37dcc001983"
   },
   "profiles": [
     {

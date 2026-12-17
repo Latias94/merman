@@ -89,9 +89,6 @@ mod layered_public_surface;
 #[path = "layout_model_resource.rs"]
 mod layout_model_resource;
 
-#[path = "lean_scene.rs"]
-mod lean_scene;
-
 #[path = "native_export_residuals.rs"]
 mod native_export_residuals;
 

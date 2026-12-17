@@ -124,7 +124,16 @@ fn default_svg_entry_points_render_every_family() {
     );
     let renderer = Renderer::new();
     let builder = Renderer::builder().build().unwrap();
+    let fast = Renderer::fast();
     for (family, source) in FAMILIES {
+        let automatic = fast
+            .render_svg(source)
+            .unwrap_or_else(|error| panic!("{family}: {error}"));
+        assert_eq!(
+            automatic.output_profile(),
+            SvgOutputProfile::NativeCompact,
+            "{family}"
+        );
         for output in [
             renderer.render_svg(source),
             renderer.render_svg_with(source, SvgRequest::default(), OperationControl::new()),
@@ -393,6 +402,12 @@ fn shoal_preference_can_be_disabled_and_fast_is_explicit() {
         SvgOutputProfile::NativeCompact
     );
     assert_eq!(
+        fast.render_svg("sankey-beta\nSource,Target,5")
+            .unwrap()
+            .output_profile(),
+        SvgOutputProfile::NativeCompact
+    );
+    assert_eq!(
         fast.render_svg(
             "---\nconfig:\n  sankey:\n    linkColor: source\n---\nsankey-beta\nSource,Target,5"
         )
@@ -400,14 +415,20 @@ fn shoal_preference_can_be_disabled_and_fast_is_explicit() {
         .output_profile(),
         SvgOutputProfile::NativeCompact
     );
+    let gradient =
+        "---\nconfig:\n  sankey:\n    linkColor: gradient\n---\nsankey-beta\nSource,Target,5";
     assert_eq!(
-        fast.render_svg(
-            "---\nconfig:\n  sankey:\n    linkColor: gradient\n---\nsankey-beta\nSource,Target,5"
-        )
-        .unwrap()
-        .output_profile(),
+        fast.render_svg(gradient).unwrap().output_profile(),
         SvgOutputProfile::MermaidV12Parity
     );
+    assert!(matches!(
+        renderer.render_svg_with(
+            gradient,
+            SvgRequest::default().with_output_profile(SvgOutputProfile::NativeCompact),
+            OperationControl::new(),
+        ),
+        Err(RenderError::Svg(Error::UnsupportedSvgOutputProfile { .. }))
+    ));
     let request = SvgRequest::default()
         .with_auto_output_profile()
         .with_environment(Default::default());

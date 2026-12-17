@@ -329,7 +329,11 @@ const SCENE_FEATURE_REQUIREMENTS: &[(&str, &str, &[&str])] = &[
         ],
     ),
     ("merman", "draw-list", &["native-compact", "svg"]),
-    ("merman", "layout-shoal", &["svg"]),
+    (
+        "merman",
+        "layout-shoal",
+        &["layout-shoal-flat", "merman-render/layout-shoal"],
+    ),
     ("merman-core", "presentation", RICH_INPUT_FEATURES),
     ("merman-core-flow", "diagram-flowchart", RICH_INPUT_FEATURES),
     (
@@ -369,7 +373,7 @@ const SCENE_FEATURE_REQUIREMENTS: &[(&str, &str, &[&str])] = &[
     (
         "merman-render",
         "layout-shoal",
-        &["parity-svg", "merman-layout-shoal/default"],
+        &["layout-shoal-flat", "merman-layout-shoal/default"],
     ),
     (
         "merman-render",
@@ -1953,6 +1957,16 @@ impl FeatureGraph {
             for output in ["lean-draw-list", "lean-compact-svg"] {
                 let mut features = vec![family.to_string(), output.to_string()];
                 if family == "lean-flowchart" {
+                    cases.insert(BuildCase::new(
+                        "merman",
+                        vec![
+                            family.to_string(),
+                            output.to_string(),
+                            "layout-shoal".to_string(),
+                        ],
+                        None,
+                        "lean-scene-output",
+                    ));
                     features.push("layout-shoal-flat".to_string());
                 }
                 cases.insert(BuildCase::new(
@@ -3432,6 +3446,18 @@ path = '../local crate'
                 let error = graph.validate_diagram_selectors().unwrap_err();
                 assert!(error.to_string().contains(message), "{error}");
             }
+        }
+    }
+
+    #[test]
+    fn full_shoal_does_not_enable_svg_pipelines() {
+        let graph = workspace_feature_graph();
+        for (package, excluded) in [("merman", "svg"), ("merman-render", "parity-svg")] {
+            let edges = graph
+                .transitive_feature_edges(package, "layout-shoal")
+                .unwrap();
+            assert!(!edges.contains(excluded), "{package} enabled {excluded}");
+            assert!(!edges.contains("merman-render-core/shoal-bridge"));
         }
     }
 

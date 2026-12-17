@@ -595,6 +595,8 @@ impl RenderSession {
             RenderCapability::LayoutGrid => crate::layout_grid_available(),
             RenderCapability::LayoutLayered => crate::layout_layered_available(),
             RenderCapability::LayoutShoal => crate::layout_shoal_available(),
+            RenderCapability::ParitySvg => cfg!(feature = "parity-svg"),
+            RenderCapability::RoughSvg => merman_render_core::rough_svg_available(),
             #[cfg(feature = "parity-svg")]
             RenderCapability::Math => self
                 .math_backend

@@ -419,7 +419,7 @@ layout-dagre = ["svg", "merman-render/layout-dagre"]
 layout-elk = ["svg", "merman-render/layout-elk"]
 layout-grid = ["svg", "merman-render/layout-grid"]
 layout-layered = ["svg", "merman-render/layout-layered"]
-layout-shoal = ["svg", "merman-render/layout-shoal"]
+layout-shoal = ["layout-shoal-flat", "merman-render/layout-shoal"]
 layout-shoal-flat = ["dep:merman-render", "merman-render/layout-shoal-flat"]
 layout-mermaid-legacy = ["layout-cytoscape", "layout-dagre", "layout-elk"]
 math = ["svg", "merman-render/math"]
@@ -553,6 +553,10 @@ path = "tests/theme_font_capability.rs"
 [[test]]
 name = "integration"
 path = "tests/integration.rs"
+
+[[test]]
+name = "lean_scene"
+path = "tests/lean_scene.rs"
 
 [[test]]
 name = "v013_shoal_default_smoke"

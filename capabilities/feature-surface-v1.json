@@ -151,9 +151,9 @@
     {
       "id": "layout-shoal",
       "kind": "engine",
-      "description": "Prefer Shoal by default when available for Flowchart, Agentflow, Architecture, C4, Class, State, ER, Requirement, Swimlane, and Usecase diagrams, or route Block edges on the existing grid. The lean-flowchart Cargo entry point supports flat Shoal through layout-shoal-flat.",
+      "description": "Prefer Shoal by default when available for Flowchart, Agentflow, Architecture, C4, Class, State, ER, Requirement, Swimlane, and Usecase diagrams, or route Block edges on the existing grid. The lean-flowchart Cargo entry point supports layout-shoal and layout-shoal-flat.",
       "targets": ["native", "typst", "web"],
-      "implications": ["svg"],
+      "implications": [],
       "absence": {
         "error_id": "missing-capability",
         "contract": "An explicit Shoal request for Flowchart, Agentflow, Architecture, Block, C4, Class, State, ER, Requirement, Swimlane, or Usecase requires layout-shoal. An absent or host-denied engine returns a typed missing-capability error. Other families with selectable graph layouts reject Shoal as unsupported."

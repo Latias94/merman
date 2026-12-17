@@ -66,9 +66,15 @@ pub mod resources;
 #[cfg(feature = "root-viewport")]
 #[doc(hidden)]
 pub mod root_svg;
-#[cfg(feature = "rough-svg")]
+#[cfg(feature = "resources")]
+#[cfg_attr(not(feature = "rough-svg"), path = "rough_svg/stub.rs")]
 #[doc(hidden)]
 pub mod rough_svg;
+
+#[doc(hidden)]
+pub const fn rough_svg_available() -> bool {
+    cfg!(feature = "rough-svg")
+}
 #[doc(hidden)]
 pub mod route_types;
 

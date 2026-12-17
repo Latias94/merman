@@ -122,7 +122,7 @@ layout-dagre = ["parity-svg", "dep:dugong", "merman-render-core/layout-dagre", "
 layout-elk = ["parity-svg", "dep:merman-layout-elk", "merman-render-core/layout-elk", "merman-render-flow?/layout-elk", "merman-render-graph?/layout-elk"]
 layout-grid = ["parity-svg", "merman-render-flow?/layout-grid", "merman-render-graph?/layout-grid"]
 layout-layered = ["parity-svg", "merman-render-flow?/layout-layered", "merman-render-graph?/layout-layered"]
-layout-shoal = ["parity-svg", "merman-render-core/shoal-bridge", "layout-shoal-flat", "merman-layout-shoal/default"]
+layout-shoal = ["layout-shoal-flat", "merman-layout-shoal/default"]
 layout-shoal-flat = ["dep:kurbo", "dep:merman-layout-shoal", "merman-layout-shoal/flat", "merman-render-core/lean-shoal-bridge", "merman-render-flow?/layout-shoal-flat", "merman-render-graph?/layout-shoal", "merman-render-structured?/layout-shoal"]
 math = [
     "parity-svg",

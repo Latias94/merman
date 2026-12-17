@@ -842,6 +842,8 @@ mod tests {
             (RenderCapability::LayoutLayered, "layout-layered"),
             (RenderCapability::Math, "math"),
             (RenderCapability::LayoutShoal, "layout-shoal"),
+            (RenderCapability::ParitySvg, "parity-svg"),
+            (RenderCapability::RoughSvg, "rough-svg"),
         ] {
             assert_eq!(capability.id(), stable_id);
             assert_eq!(capability.to_string(), stable_id);
@@ -871,8 +873,15 @@ mod tests {
             RenderCapability::LayoutLayered,
             RenderCapability::Math,
             RenderCapability::LayoutShoal,
+            RenderCapability::ParitySvg,
+            RenderCapability::RoughSvg,
         ] {
             assert!(!denied.allows(capability));
+            assert!(
+                !RenderCapabilityPolicy::unrestricted()
+                    .with_denied(capability)
+                    .allows(capability)
+            );
             assert!(
                 RenderCapabilityPolicy::unrestricted().allows(capability),
                 "unrestricted policy denied {}",

@@ -72,8 +72,9 @@
 //!   implies `svg` but does not imply either of the other binary formats.
 //! - `native-fonts`, `bundled-fonts`, and `system-fonts`: explicit `NativeFontContext` loading,
 //!   bundled Cousine fallback bytes, and host OS font discovery for shared measurement and export.
-//! - `layout-dagre`, `layout-elk`, `layout-cytoscape`, `layout-shoal`, `layout-grid`, and
-//!   `layout-layered`: selectable layout engines; each implies `svg`.
+//! - `layout-shoal` enables full Shoal for both lean scenes and SVG builds.
+//! - `layout-dagre`, `layout-elk`, `layout-cytoscape`, `layout-grid`, and `layout-layered`
+//!   each imply `svg`.
 //! - `math`: opt-in pure-Rust math label rendering for the SVG path; this implies
 //!   `svg` and is not included in defaults.
 //!
