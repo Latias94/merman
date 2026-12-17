@@ -2,7 +2,7 @@
 // Source: capabilities/feature-surface-v1.json. Do not edit directly.
 
 pub const CAPABILITY_DESCRIPTOR_SCHEMA_VERSION: u32 = 1;
-pub const CAPABILITY_DESCRIPTOR_DIGEST: &str = "sha256:6755b6a5ae6ed6e5b8212766a310674c38dd47b9b4ca32c2920f4526acbb2325";
+pub const CAPABILITY_DESCRIPTOR_DIGEST: &str = "sha256:2755b6f60101948c1ff56b07bdc6585ecfef29444851866e84b2e668404e913f";
 
 pub const TARGET_IDS: &[&str] = &[
     "native",
@@ -787,7 +787,7 @@ pub const CAPABILITIES: &[CapabilityDescriptor] = &[
         key: CapabilityKey::LayoutShoal,
         id: "layout-shoal",
         kind: "engine",
-        description: "Select the experimental Shoal layout for Flowchart, Agentflow, Architecture, C4, Class, State, ER, Requirement, Swimlane, and Usecase diagrams, or route Block edges on the existing grid. The lean-flowchart Cargo entry point supports flat Shoal through layout-shoal-flat.",
+        description: "Prefer Shoal by default when available for Flowchart, Agentflow, Architecture, C4, Class, State, ER, Requirement, Swimlane, and Usecase diagrams, or route Block edges on the existing grid. The lean-flowchart Cargo entry point supports flat Shoal through layout-shoal-flat.",
         targets: &[TargetKey::Native, TargetKey::Typst, TargetKey::Web, ],
         implications: &[CapabilityKey::Svg, ],
     },

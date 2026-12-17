@@ -57,11 +57,8 @@ def run(args):
                     capability="math" if name == "math" and args.flavor == "standard" else None)
     execute("parse-error", FIXTURES["sources"]["parse_error"], "svg", FIXTURES["engine_options"],
             expected_code="parse-error")
-    execute("elk", FIXTURES["sources"]["elk"], "svg", FIXTURES["engine_options"])
-    if args.flavor != "full":
-        execute("dagre", FIXTURES["sources"]["dagre"], "svg", FIXTURES["engine_options"])
-        require((output / "elk.svg").read_bytes() == (output / "dagre.svg").read_bytes(),
-                "native absent ELK did not use byte-equivalent Dagre family fallback")
+    execute("elk", FIXTURES["sources"]["elk"], "svg", FIXTURES["engine_options"],
+            capability="layout-elk" if args.flavor != "full" else None)
     if args.flavor != "standard":
         for operation in ("svg", "png"):
             options = dict(FIXTURES["engine_options"])

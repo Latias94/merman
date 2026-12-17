@@ -246,7 +246,7 @@ impl RenderOperationConfig {
         let plan = self.plan.materialize(services, artifact);
         #[cfg(feature = "native-compact")]
         let plan = if self.web_compact_defaults {
-            plan.with_web_compact_defaults(artifact)
+            plan.with_web_compact_defaults()
         } else {
             plan
         };
@@ -573,19 +573,8 @@ mod tests {
             b"---\nconfig:\n  layout: elk\n---\nflowchart TD\nA[Hello] --> B[World]",
             b"",
         );
-        let (required, ready) = crate::svg_plan::expected_elk_request();
-        if !ready {
-            let error = result.expect_err("the selected layout requires an artifact capability");
-            assert_eq!(error.capability_id(), Some(required));
-            return;
-        }
-        let fallback = result.expect("an unregistered ELK loader uses the family fallback");
-        let dagre = render_svg(
-            b"---\nconfig:\n  layout: dagre\n---\nflowchart TD\nA[Hello] --> B[World]",
-            b"",
-        )
-        .unwrap();
-        assert_eq!(fallback, dagre);
+        let error = result.expect_err("Mermaid 13 requires the explicitly selected ELK backend");
+        assert_eq!(error.capability_id(), Some("layout-elk"));
     }
 
     #[cfg(feature = "svg-slim")]
@@ -595,7 +584,10 @@ mod tests {
             return;
         }
 
-        let result = render_svg(b"architecture-beta\n  service api(server)[API]", b"");
+        let result = render_svg(
+            b"architecture-beta\n  service api(server)[API]",
+            br#"{"layout":{"prefer_shoal":false}}"#,
+        );
         let err = result.expect_err("ambient Cytoscape must not widen the artifact contract");
         assert_eq!(err.status(), BindingStatus::UnsupportedOperation);
         assert_eq!(err.capability_id(), Some("layout-cytoscape"));

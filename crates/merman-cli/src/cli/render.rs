@@ -428,16 +428,6 @@ pub(crate) struct NativeRenderOptions {
     #[arg(long, help_heading = "DrawList output")]
     pub(crate) draw_list_expand_markers: bool,
 
-    /// Set the default layout backend for DrawList JSON output.
-    #[cfg(feature = "draw-list")]
-    #[arg(
-        long,
-        value_name = "BACKEND",
-        value_parser = draw_list_layout_value_parser(),
-        help_heading = "DrawList output"
-    )]
-    pub(crate) layout: Option<String>,
-
     #[command(flatten)]
     pub(crate) graphical: GraphicalRenderCliArgs,
 
@@ -446,21 +436,30 @@ pub(crate) struct NativeRenderOptions {
     pub(crate) text: Option<TextOutputCliArgs>,
 }
 
-#[cfg(feature = "draw-list")]
-fn draw_list_layout_value_parser() -> impl TypedValueParser<Value = String> {
+#[cfg(feature = "svg")]
+fn layout_value_parser() -> impl TypedValueParser<Value = String> {
     const BACKENDS: &[&str] = &[
         #[cfg(feature = "layout-dagre")]
         "dagre",
         #[cfg(feature = "layout-elk")]
         "elk",
-        #[cfg(feature = "layout-grid")]
-        "grid",
-        #[cfg(feature = "layout-layered")]
-        "layered",
         #[cfg(feature = "layout-shoal")]
         "shoal",
+        #[cfg(feature = "layout-cytoscape")]
+        "cose-bilkent",
+        #[cfg(feature = "diagram-mindmap")]
+        "tidy-tree",
     ];
-    clap::builder::PossibleValuesParser::new(BACKENDS.iter().copied())
+    clap::builder::PossibleValuesParser::new(
+        BACKENDS.iter().copied().chain(
+            [
+                (crate::capabilities::layout_grid_available(), "grid"),
+                (crate::capabilities::layout_layered_available(), "layered"),
+            ]
+            .into_iter()
+            .filter_map(|(available, backend)| available.then_some(backend)),
+        ),
+    )
 }
 
 #[cfg(feature = "markdown")]
@@ -493,6 +492,16 @@ pub(crate) struct SvgOutlineCliArgs {
 #[cfg(any(feature = "svg", feature = "ascii"))]
 #[derive(Debug, Clone, ClapArgs, Default)]
 pub(crate) struct GraphicalRenderCliArgs {
+    /// Set the default layout backend for graphical output.
+    #[cfg(feature = "svg")]
+    #[arg(long, value_name = "BACKEND", value_parser = layout_value_parser(), help_heading = "Merman renderer controls")]
+    pub(crate) layout: Option<String>,
+
+    /// Input compatibility policy. Mermaid 12 also selects parity SVG and disables Shoal preference.
+    #[cfg(feature = "svg")]
+    #[arg(long, value_name = "POLICY", value_parser = merman::CompatibilityPolicy::parse, help_heading = "Merman renderer controls")]
+    pub(crate) compat: Option<merman::CompatibilityPolicy>,
+
     #[cfg(feature = "outlined-svg")]
     #[command(flatten)]
     pub(crate) outlines: SvgOutlineCliArgs,
@@ -1059,7 +1068,7 @@ pub(crate) struct SvgProfileCliArgs {
     #[arg(long, value_enum, help_heading = "Merman renderer controls")]
     pub(crate) svg_profile: Option<SvgProfileKind>,
 
-    /// Prefer the auto SVG profile and Shoal layout when available.
+    /// Prefer the auto SVG profile.
     #[arg(long, help_heading = "Merman renderer controls")]
     pub(crate) fast: bool,
 }

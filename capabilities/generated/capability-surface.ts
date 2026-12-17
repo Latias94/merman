@@ -2,7 +2,7 @@
 // Source: capabilities/feature-surface-v1.json. Do not edit directly.
 
 export const CAPABILITY_DESCRIPTOR_SCHEMA_VERSION = 1 as const;
-export const CAPABILITY_DESCRIPTOR_DIGEST = "sha256:6755b6a5ae6ed6e5b8212766a310674c38dd47b9b4ca32c2920f4526acbb2325" as const;
+export const CAPABILITY_DESCRIPTOR_DIGEST = "sha256:2755b6f60101948c1ff56b07bdc6585ecfef29444851866e84b2e668404e913f" as const;
 
 export const TARGETS = [
   {
@@ -157,7 +157,7 @@ export const CAPABILITIES = [
     ]
   },
   {
-    "description": "Select the experimental Shoal layout for Flowchart, Agentflow, Architecture, C4, Class, State, ER, Requirement, Swimlane, and Usecase diagrams, or route Block edges on the existing grid. The lean-flowchart Cargo entry point supports flat Shoal through layout-shoal-flat.",
+    "description": "Prefer Shoal by default when available for Flowchart, Agentflow, Architecture, C4, Class, State, ER, Requirement, Swimlane, and Usecase diagrams, or route Block edges on the existing grid. The lean-flowchart Cargo entry point supports flat Shoal through layout-shoal-flat.",
     "id": "layout-shoal",
     "implications": [
       "svg"

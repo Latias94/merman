@@ -42,12 +42,12 @@
     "__wbindgen_skip_interpret_calls": [0, 0]
   },
   "allowed_global_exports": ["__data_end", "__heap_base", "__abort_handler", "__instance_terminated"],
-  "required_capabilities": ["svg", "png", "native-fonts", "layout-cytoscape", "layout-dagre"],
+  "required_capabilities": ["svg", "png", "native-fonts", "layout-cytoscape", "layout-dagre", "layout-shoal"],
   "required_operations": ["svg", "png", "svg-plan-json"],
   "checks": [
     "actual-import-export-audit", "reactor-initialized", "catalog-actual-capabilities",
     "metadata-dispatch", "input-fonts-released", "parse-error-reuse",
-    "svg-and-2x-png-metadata", "independent-results", "elk-family-fallback",
+    "svg-and-2x-png-metadata", "independent-results", "elk-fail-closed",
     "math-flavor-admission", "constrained-math-rejection", "result-lifetime",
     "denied-dependency-import-policy", "math-dependency-font-probes"
   ]

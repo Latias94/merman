@@ -276,7 +276,7 @@ def main() -> None:
     require(catalog["transport_api_version"] == 8, "unexpected catalog transport API")
     capabilities = set(catalog["capabilities"]["capability_ids"])
     require(
-        {"analysis", "ascii", "draw-list", "layout-cytoscape", "layout-elk", "math", "svg"}.issubset(capabilities),
+        {"analysis", "ascii", "draw-list", "layout-cytoscape", "layout-elk", "layout-shoal", "math", "svg"}.issubset(capabilities),
         "installed native capabilities are incomplete",
     )
     require(

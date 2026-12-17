@@ -595,6 +595,7 @@ fn title<'a>(group: &'a usvg::Group, wanted: &str) -> Option<&'a usvg::Text> {
     None
 }
 
+#[cfg(feature = "layout-dagre")]
 fn title_overflow(svg: &str, text: &str) -> f64 {
     let context = merman::svg::export::NativeFontOptions::default()
         .with_font_file(font())
@@ -617,11 +618,12 @@ fn title_overflow(svg: &str, text: &str) -> f64 {
     )
 }
 
+#[cfg(feature = "layout-dagre")]
 #[test]
 fn native_cli_title_contains_selected_font_metric_and_ink_where_default_overflows() {
     let label = "iiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiiii";
     let source = format!(
-        "---\ntitle: {label}\nconfig:\n  fontFamily: Cousine\n  htmlLabels: false\n---\nflowchart LR\nA-->B\n"
+        "---\ntitle: {label}\nconfig:\n  layout: dagre\n  fontFamily: Cousine\n  htmlLabels: false\n---\nflowchart LR\nA-->B\n"
     );
     let legacy = svg(
         &[

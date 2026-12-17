@@ -131,6 +131,23 @@ impl CompactSvgRenderer {
         let layout = options.layout.unwrap_or_default();
         let resources = compact_resources(options.resources.as_ref())?;
         let mut request = self.request(layout.backend, resources)?;
+        if layout.backend.is_none() {
+            match layout.prefer_shoal {
+                Some(true) if !self.capability_policy.allows(RenderCapability::LayoutShoal) => {
+                    return Err(BindingError::missing_capability(
+                        "layout-shoal",
+                        "layout.prefer_shoal requires the layout-shoal capability",
+                    ));
+                }
+                Some(false) => {
+                    request.environment = request.environment.with_capability_policy(
+                        self.capability_policy
+                            .with_denied(RenderCapability::LayoutShoal),
+                    );
+                }
+                _ => {}
+            }
+        }
         request.options.diagram_id = svg.diagram_id;
         if let Some(padding) = svg.viewbox_padding {
             if !padding.is_finite() || padding < 0.0 {

@@ -609,7 +609,8 @@ fn assert_option_ownership(case: &str, capabilities: &BTreeSet<&str>, commands: 
             ("svg", "--background"),
             ("ascii", "--ascii-charset"),
             ("draw-list", "--draw-list-expand-markers"),
-            ("draw-list", "--layout <BACKEND>"),
+            ("svg", "--layout <BACKEND>"),
+            ("svg", "--compat <POLICY>"),
             ("icons", "--icon-pack-source"),
             ("network-icons", "--allow-network"),
             ("pdf", "--pdf-filter-scale"),
@@ -628,7 +629,9 @@ fn assert_option_ownership(case: &str, capabilities: &BTreeSet<&str>, commands: 
                 .find_map(|line| line.strip_prefix("[possible values: "))
                 .and_then(|line| line.strip_suffix(']'))
                 .unwrap_or_default();
-            let expected = expected_draw_list_layouts().collect::<Vec<_>>().join(", ");
+            let expected = expected_layouts(capabilities)
+                .collect::<Vec<_>>()
+                .join(", ");
             assert_eq!(values, expected, "{case}:\n{help}");
         }
         assert_eq!(
@@ -658,6 +661,8 @@ fn assert_option_ownership(case: &str, capabilities: &BTreeSet<&str>, commands: 
         let help = command_help("batch");
         assert!(!help.contains("draw-list-json"));
         assert!(!help.contains("--draw-list-expand-markers"));
+        assert!(help.contains("--layout <BACKEND>"));
+        assert!(help.contains("--compat <POLICY>"));
         assert_eq!(
             help.contains("--jobs"),
             capabilities.contains("parallel-markdown"),
@@ -685,13 +690,15 @@ fn assert_option_ownership(case: &str, capabilities: &BTreeSet<&str>, commands: 
     }
 }
 
-fn expected_draw_list_layouts() -> impl Iterator<Item = &'static str> {
+fn expected_layouts(capabilities: &BTreeSet<&str>) -> impl Iterator<Item = &'static str> {
     [
-        ("dagre", cfg!(feature = "layout-dagre")),
-        ("elk", cfg!(feature = "layout-elk")),
-        ("grid", cfg!(feature = "layout-grid")),
-        ("layered", cfg!(feature = "layout-layered")),
-        ("shoal", cfg!(feature = "layout-shoal")),
+        ("dagre", capabilities.contains("layout-dagre")),
+        ("elk", capabilities.contains("layout-elk")),
+        ("shoal", capabilities.contains("layout-shoal")),
+        ("cose-bilkent", capabilities.contains("layout-cytoscape")),
+        ("tidy-tree", cfg!(feature = "diagram-mindmap")),
+        ("grid", capabilities.contains("layout-grid")),
+        ("layered", capabilities.contains("layout-layered")),
     ]
     .into_iter()
     .filter_map(|(backend, enabled)| enabled.then_some(backend))
@@ -1422,16 +1429,15 @@ fn workflow_completions() {
             .collect::<BTreeSet<_>>();
             assert_eq!(format_values, expected_formats);
 
+            assert!(render.contains("--layout"));
+            assert!(render.contains("--compat"));
+            let layout_capabilities = capabilities.iter().copied().collect();
             assert_eq!(
-                render.contains("--layout"),
-                capabilities.contains(&"draw-list")
+                bash_completion_values(&script, "render", "--layout"),
+                expected_layouts(&layout_capabilities)
+                    .map(str::to_owned)
+                    .collect()
             );
-            if render.contains("--layout") {
-                assert_eq!(
-                    bash_completion_values(&script, "render", "--layout"),
-                    expected_draw_list_layouts().map(str::to_owned).collect()
-                );
-            }
 
             for option in ["--theme", "--appearance", "--theme-precedence"] {
                 assert!(render.contains(option));

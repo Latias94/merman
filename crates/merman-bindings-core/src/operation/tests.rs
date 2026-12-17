@@ -1979,12 +1979,6 @@ fn elk_layout_request_follows_the_artifact_owner_feature() {
     }
     let output = result.unwrap();
     assert_eq!(output.media_type, "image/svg+xml");
-    if required == "layout-dagre" {
-        let dagre = engine
-            .render_svg(b"---\nconfig:\n  layout: dagre\n---\nflowchart TD\n  A --> B\n")
-            .unwrap();
-        assert_eq!(output.data(), dagre);
-    }
 }
 
 #[cfg(feature = "png")]

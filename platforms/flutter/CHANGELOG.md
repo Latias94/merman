@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- Prebuilt native assets prefer Shoal for supported diagrams and retain Dagre, ELK, and Cytoscape. Set `layout.prefer_shoal` to `false` in Options JSON to keep the family's non-Shoal default.
+
 ## [0.12.5] - 2026-12-16
 
 ### Changed and fixed

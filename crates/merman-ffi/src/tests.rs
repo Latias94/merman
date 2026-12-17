@@ -3122,16 +3122,10 @@ fn ambient_render_dependencies_do_not_widen_the_native_c_owner_contract() {
     );
     unsafe { api.result_free.unwrap()(&mut config_result) };
 
-    let default_layout =
-        if !merman::svg::layout_elk_available() && merman::svg::layout_dagre_available() {
-            "layout-dagre"
-        } else {
-            "layout-elk"
-        };
     for (required_capabilities, source, rejected_capability) in [
         (
             &["layout-cytoscape"][..],
-            b"architecture-beta\n  service api(server)[API]".as_slice(),
+            b"---\nconfig:\n  layout: cose-bilkent\n---\narchitecture-beta\n  service api(server)[API]".as_slice(),
             "layout-cytoscape",
         ),
         (
@@ -3140,14 +3134,14 @@ fn ambient_render_dependencies_do_not_widen_the_native_c_owner_contract() {
             "layout-dagre",
         ),
         (
-            &[default_layout][..],
+            &["layout-elk"][..],
             b"---\nconfig:\n  layout: elk\n---\nflowchart TD\nA --> B".as_slice(),
-            default_layout,
+            "layout-elk",
         ),
         (
-            &[default_layout, "math"][..],
-            b"flowchart TD\nA[\"$$x^2$$\"] --> B".as_slice(),
-            default_layout,
+            &["layout-elk", "math"][..],
+            b"---\nconfig:\n  layout: elk\n---\nflowchart TD\nA[\"$$x^2$$\"] --> B".as_slice(),
+            "layout-elk",
         ),
     ] {
         for capability_id in required_capabilities {

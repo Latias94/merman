@@ -56,6 +56,7 @@ void main(List<String> args) {
       'ascii',
       'layout-cytoscape',
       'layout-elk',
+      'layout-shoal',
       'math',
       'svg',
     ]) {

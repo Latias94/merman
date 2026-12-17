@@ -166,13 +166,6 @@ export async function createNodeEngine(
     if (isPlainObject(normalizedOptions.svg) && !Object.hasOwn(normalizedOptions.svg, "profile")) {
       normalizedOptions.svg.profile = "auto";
     }
-    normalizedOptions.layout ??= Object.create(null);
-    if (isPlainObject(normalizedOptions.layout) && !Object.hasOwn(normalizedOptions.layout, "backend") &&
-        !Object.hasOwn(normalizedOptions.layout, "prefer_shoal")) {
-      // The renderer admits this default per family and compiled artifact, including reduced
-      // artifacts and families with a fixed or incompatible layout backend.
-      normalizedOptions.layout.prefer_shoal = true;
-    }
   }
   const optionsJson = encodeTransportJson(
     normalizedOptions,

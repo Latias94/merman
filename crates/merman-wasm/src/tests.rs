@@ -600,7 +600,7 @@ fn ambient_render_dependencies_do_not_widen_the_wasm_owner_contract() {
         #[cfg(feature = "diagram-architecture")]
         (
             "layout-cytoscape",
-            "architecture-beta\n  service api(server)[API]",
+            "---\nconfig:\n  layout: cose-bilkent\n---\narchitecture-beta\n  service api(server)[API]",
         ),
         #[cfg(feature = "diagram-flowchart")]
         (

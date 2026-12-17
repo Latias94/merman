@@ -1816,13 +1816,8 @@ mod tests {
         let source =
             "---\nconfig:\n  layout: shoal\n---\nflowchart LR\nA --> B --> C --> D --> E --> F\n";
         assert_native_fit_width_narrows_svg(source, "225.5");
-        let dir = tempfile::tempdir().unwrap();
-        let source = "flowchart LR\nA --> B\n";
-        let natural = native_render_from_stdin(dir.path(), source, &["--width", "225.5"]);
-        let legacy =
-            native_render_from_stdin(dir.path(), source, &["--fit-width", "--width", "225.5"]);
-        assert_eq!(natural.0, ExitCode::SUCCESS, "{}", natural.2);
-        assert_eq!(legacy, natural);
+        let implicit = source.replace("---\nconfig:\n  layout: shoal\n---\n", "");
+        assert_native_fit_width_narrows_svg(&implicit, "225.5");
     }
 
     #[cfg(all(feature = "svg", feature = "diagram-kanban"))]
@@ -1896,7 +1891,8 @@ mod tests {
             native_render_from_stdin(dir.path(), source, &["--preview-frame-out", "next.json"]);
         assert_eq!(cold.0, ExitCode::SUCCESS, "{}", cold.2);
         assert!(cold.1.contains("<svg"));
-        assert!(!dir.path().join("next.json").exists());
+        let frame = std::fs::read(dir.path().join("next.json")).unwrap();
+        serde_json::from_slice::<merman::svg::ShoalLayoutFrame>(&frame).unwrap();
         let conflict = native_render_from_stdin(
             dir.path(),
             source,

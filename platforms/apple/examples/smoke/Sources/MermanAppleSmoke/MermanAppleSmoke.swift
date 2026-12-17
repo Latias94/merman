@@ -12,7 +12,7 @@ struct MermanAppleSmoke {
         let catalog = try JSONSerialization.jsonObject(with: catalogData) as? [String: Any]
         let capabilities = catalog?["capabilities"] as? [String: Any]
         let capabilityIds = Set(capabilities?["capability_ids"] as? [String] ?? [])
-        guard capabilityIds.isSuperset(of: ["svg", "draw-list", "math", "layout-elk"]),
+        guard capabilityIds.isSuperset(of: ["svg", "draw-list", "math", "layout-elk", "layout-shoal"]),
               capabilityIds.isDisjoint(with: ["png", "jpeg", "pdf"]) else {
             throw SmokeError.failed("recommended Apple SVG capabilities drifted")
         }

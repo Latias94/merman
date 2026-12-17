@@ -4,6 +4,12 @@ All notable changes to the Apple Swift package will be documented in this file.
 
 The format is based on Keep a Changelog, and this package follows the merman workspace version.
 
+## [Unreleased]
+
+### Changed
+
+- The standard XCFramework prefers Shoal for supported diagrams and retains Dagre, ELK, and Cytoscape. Set `layout.prefer_shoal` to `false` in Options JSON to keep the family's non-Shoal default.
+
 ## [0.12.5] - 2026-12-16
 
 ### Changed and fixed
