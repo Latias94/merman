@@ -6,15 +6,18 @@ runs in pure Rust with deterministic geometry and zero EPL-2.0 dependency.
 
 ## Supported diagram families
 
-Shoal covers **11 diagram families**:
+Shoal covers **13 diagram families** (**11** preferred automatically by `Renderer::new()` plus **2**
+opt-in families via explicit `layout: shoal`):
 
-| Category | Families | Shoal behavior |
-| --- | --- | --- |
-| Layered graphs | Flowchart, Agentflow, Class, State, ER, Requirement, Usecase | Layered ranking, crossing reduction, compound container layout, orthogonal/rounded/basis routing, surface-contrast caption cutouts, and `FitWidth` adaptation (Flowchart and Agentflow can also turn horizontal flows downward below 640 CSS px and fold wide leaf fans). |
-| Swimlane | Swimlane | Shared rank grid with lane order preserved, optional `swimlane.lineHops` bridge arcs, `FitWidth` gap tightening (and downward turn when no expanded Pool is present), and preview frames. |
-| Port-constrained grid | Architecture | Integer grid solving preserving four-sided declared port constraints (`L`/`R`/`T`/`B`), wrapping disconnected root components under `FitWidth`. |
-| Card grid | C4 | Nested boundary card grids with row wrapping under `FitWidth` and reserved margin caption placement. |
-| Orthogonal routing | Block | Preserves authored block column/span grid dimensions and uses Shoal's LCA-aware orthogonal edge router. |
+| Category | Families | Shoal behavior | Default? |
+| --- | --- | --- | --- |
+| Layered graphs | Flowchart, Agentflow, Class, State, ER, Requirement, Usecase | Layered ranking, crossing reduction, compound container layout, orthogonal/rounded/basis routing, surface-contrast caption cutouts, and `FitWidth` adaptation (Flowchart and Agentflow can also turn horizontal flows downward below 640 CSS px and fold wide leaf fans). | Yes |
+| Swimlane | Swimlane | Shared rank grid with lane order preserved, optional `swimlane.lineHops` bridge arcs, `FitWidth` gap tightening (and downward turn when no expanded Pool is present), and preview frames. | Yes |
+| Port-constrained grid | Architecture | Integer grid solving preserving four-sided declared port constraints (`L`/`R`/`T`/`B`), wrapping disconnected root components under `FitWidth`. | Yes |
+| Card grid | C4 | Nested boundary card grids with row wrapping under `FitWidth`, reserved margin caption placement, and `NativeCompact` / `DrawList v1` projection. | Yes |
+| Orthogonal routing | Block | Preserves authored block column/span grid dimensions and uses Shoal's LCA-aware orthogonal edge router. | Yes |
+| Orthogonal routing | EventModeling | Preserves fixed swimlane and timeframe card positions and routes relations orthogonally around intervening cards and lane headings via `shoal::ortho::route_spans`. | Opt-in (`layout: shoal`) |
+| Layered tree | Mindmap | Layered hierarchy (default `LR`, respecting `mindmap.direction` / `direction`) with smooth curved (or `linear`) routing, elliptical contours for circle nodes, and `FitWidth` adaptation (when full `layout-shoal` is compiled). | Opt-in (`layout: shoal`; default is `tidy-tree`) |
 
 ## Availability by surface
 
@@ -67,7 +70,7 @@ merman = "0.13.0" # includes `layout-shoal` and `native-compact` by default (zer
 ```rust
 use merman::Renderer;
 
-// Uses Shoal automatically on all 11 supported families.
+// Uses Shoal automatically on all 11 default Shoal families (EventModeling and Mindmap opt in via `layout: shoal`).
 let svg = Renderer::new().render_svg("flowchart LR\nA --> B --> C")?;
 
 // Roll back to legacy Mermaid 12.4.1 defaults (requires `layout-mermaid-legacy` feature):
@@ -76,9 +79,10 @@ let svg = Renderer::new().render_svg("flowchart LR\nA --> B --> C")?;
 
 ## Width adaptation and wide-fan folding
 
-Ten Shoal families — Flowchart, Agentflow, Swimlane, Class, State, ER, Requirement, Usecase,
-Architecture, and C4 — support `LayoutAdaptation::FitWidth` (`{"layout":{"adaptation":"fit-width","container_width":720}}`).
-Block keeps its authored grid width and uses Shoal for orthogonal routing.
+Eleven Shoal families — Flowchart, Agentflow, Swimlane, Class, State, ER, Requirement, Usecase,
+Architecture, C4, and Mindmap (when full `layout-shoal` is compiled) — support
+`LayoutAdaptation::FitWidth` (`{"layout":{"adaptation":"fit-width","container_width":720}}`). Block
+and EventModeling keep their fixed grid/timeframe positions and use Shoal for orthogonal routing.
 
 - **Component wrapping and spacing:** layered families wrap disconnected components and tighten
   rank/node spacing to fit `container_width`.

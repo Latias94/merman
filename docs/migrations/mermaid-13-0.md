@@ -47,10 +47,12 @@ Merman `0.13.0` uses a **dual-track** compatibility model anchored by
 ### Layout and output defaults (L1–L3)
 
 - **L1 (Mindmap):** Implicit `tidy-tree` layout under `Mermaid13`.
-- **L2 (Graph layout):** Implicit **Shoal** preference across the 11 supported families
+- **L2 (Graph layout):** Implicit **Shoal** preference across the 11 default Shoal families
   (`flowchart`, `agentflow`, `swimlane`, `class`, `state`, `er`, `requirement`, `usecase`,
-  `architecture`, `c4`, `block`), shared across `render_svg`, `render_prepared`, `SvgPlan`,
-  `LayoutJson`, `EdgeGeometryJson`, `Document`, and `DrawList`.
+  `architecture`, `c4`, `block`), plus opt-in explicit `layout: shoal` for `eventmodeling`
+  (orthogonal obstacle-avoiding relation routing) and `mindmap` (layered hierarchy with `FitWidth`
+  when full `layout-shoal` is compiled) — 13 Shoal families total — shared across `render_svg`,
+  `render_prepared`, `SvgPlan`, `LayoutJson`, `EdgeGeometryJson`, `Document`, and `DrawList`.
 - **Fail-closed explicit layouts (Fork 2A):** Under `Mermaid13`, explicit `elk`, `elk.*`
   (including `elk.layered`), `flowchart-elk`, `dagre`, `cose-bilkent`, `grid`, `layered`, and
   `tala` return typed errors when unavailable instead of silently falling back. Under `Mermaid12`,

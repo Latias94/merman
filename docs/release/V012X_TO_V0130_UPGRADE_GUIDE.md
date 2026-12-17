@@ -18,7 +18,7 @@ revision so runtime catalogs match the compiled feature set.
 | Surface | Published `0.12.5` | Target `0.13.0` | Consumer impact |
 | --- | --- | --- | --- |
 | Rust `merman` `default` features | `all-diagrams`, `svg`, `layout-elk`, `layout-dagre`, `layout-cytoscape` | `all-diagrams`, `svg`, `layout-shoal`, `native-compact` | Zero EPL-2.0 crates in default builds. Enable `layout-mermaid-legacy` if you require Dagre, ELK, or Cytoscape. |
-| Default layout backend (L2) | Family legacy default (Dagre/ELK/Cytoscape) | Shoal (11 supported families); Mindmap implicit `tidy-tree` | Explicit `layout:` in source, site config, or host options always wins. |
+| Default layout backend (L2) | Family legacy default (Dagre/ELK/Cytoscape) | Shoal (11 default families; `eventmodeling` and `mindmap` also support opt-in `layout: shoal`); Mindmap implicit `tidy-tree` | Explicit `layout:` in source, site config, or host options always wins. |
 | Default SVG output profile (L3) | `MermaidV12Parity` | `MermaidV12Parity` (unchanged) | `Renderer::fast()`, `--fast`, and `svg.profile: "auto"` stay explicit fast paths. |
 | Explicit unavailable layout (L2) | Legacy fallback to registered backend | Fail closed with typed error under `Mermaid13` | Requesting `elk`, `elk.*`, `flowchart-elk`, `dagre`, `cose-bilkent`, `grid`, `layered`, or `tala` without the compiled backend errors instead of silently degrading. |
 | Native/WASI/Rust SVG profiles (19) | Legacy layouts per tier | Adds full `layout-shoal`; keeps existing legacy layouts per tier | `sdk-native-{standard,math}` and `sdk-wasi-{standard,math}` remain EPL-2.0-free. `typst-wasm` and `rust-svg-basic` feature sets are unchanged. |
