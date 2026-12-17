@@ -178,12 +178,6 @@ pub(super) fn normalize_render(
         #[cfg(feature = "native-fonts")]
         font_context,
     )?;
-    #[cfg(feature = "draw-list")]
-    let common = {
-        let mut common = common;
-        common.render.layout_backend = args.options.layout;
-        common
-    };
     #[cfg(all(
         feature = "svg",
         any(feature = "layout-shoal", feature = "diagram-kanban")
@@ -447,7 +441,6 @@ pub(super) fn normalize_mmdc(
         theme: NativeThemeCliArgs::default(),
         render: ResolvedRenderOptions {
             svg_profile: args.profile.selection(),
-            fast: args.profile.fast,
             explicit_svg_pipeline: args.svg_pipeline.is_some(),
             native_math_fallback: args
                 .native_math_fallback
@@ -985,6 +978,10 @@ fn resolve_native_common(
 ) -> Result<ResolvedRenderCommon, CliError> {
     let crate::cli::GraphicalRenderCliArgs {
         #[cfg(feature = "svg")]
+        layout,
+        #[cfg(feature = "svg")]
+        compat,
+        #[cfg(feature = "svg")]
         profile,
         #[cfg(feature = "svg")]
         svg_pipeline,
@@ -1026,8 +1023,13 @@ fn resolve_native_common(
         theme,
         #[cfg(feature = "svg")]
         render: ResolvedRenderOptions {
-            svg_profile: profile.selection(),
-            fast: profile.fast,
+            svg_profile: if compat.is_some_and(merman::CompatibilityPolicy::is_mermaid_12) {
+                crate::cli::SvgProfileKind::Parity
+            } else {
+                profile.selection()
+            },
+            layout_backend: layout,
+            compatibility_policy: compat.unwrap_or_default(),
             explicit_svg_pipeline: svg_pipeline.is_some(),
             native_math_fallback: native_math_fallback.map(Into::into).unwrap_or_default(),
             ..resolve_render_options(
@@ -1080,11 +1082,10 @@ pub(super) fn resolve_render_options(
 ) -> ResolvedRenderOptions {
     ResolvedRenderOptions {
         svg_profile: Default::default(),
-        fast: false,
         explicit_svg_pipeline: false,
         native_math_fallback: merman::svg::NativeMathFallbackPolicy::Strict,
-        #[cfg(feature = "draw-list")]
         layout_backend: None,
+        compatibility_policy: Default::default(),
         #[cfg(feature = "layout-shoal")]
         preview_frame_in: None,
         #[cfg(feature = "layout-shoal")]
@@ -1368,11 +1369,6 @@ fn validate_native_output_options(
                 "--draw-list-expand-markers requires --format draw-list-json".to_owned(),
             ));
         }
-        if options.layout.is_some() {
-            return Err(CliError::InvalidInput(
-                "--layout requires --format draw-list-json".to_owned(),
-            ));
-        }
     }
     validate_graphical_output_options(format, &options.graphical)?;
 
@@ -1391,6 +1387,12 @@ fn validate_graphical_output_options(
     format: RenderFormat,
     options: &crate::cli::GraphicalRenderCliArgs,
 ) -> Result<(), CliError> {
+    #[cfg(all(feature = "svg", feature = "ascii"))]
+    if format.is_text() && (options.layout.is_some() || options.compat.is_some()) {
+        return Err(CliError::InvalidInput(
+            "--layout and --compat require graphical output".to_owned(),
+        ));
+    }
     #[cfg(not(feature = "svg"))]
     let _ = options;
 
@@ -1527,6 +1529,8 @@ fn validate_graphical_output_options(
 #[cfg(any(feature = "png", feature = "jpeg", feature = "pdf"))]
 fn validate_raw_svg_options(options: &crate::cli::GraphicalRenderCliArgs) -> Result<(), CliError> {
     if options.parse.suppress_errors
+        || options.layout.is_some()
+        || options.compat.is_some()
         || options.parse.config_file.is_some()
         || runtime_options_are_configured(&options.parse.runtime)
     {

@@ -1099,7 +1099,7 @@ fn ambient_render_dependencies_do_not_widen_the_uniffi_owner_contract() {
     for (capability_id, source) in [
         (
             "layout-cytoscape",
-            "architecture-beta\n  service api(server)[API]",
+            "---\nconfig:\n  layout: cose-bilkent\n---\narchitecture-beta\n  service api(server)[API]",
         ),
         (
             "layout-dagre",

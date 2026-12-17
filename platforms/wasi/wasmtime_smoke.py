@@ -297,22 +297,20 @@ def run(args):
         require(host.result(svg["handle"]) == svg, "PNG execution mutated the independent SVG result")
 
         elk = host.execute(engine, "svg", FIXTURES["sources"]["elk"])
-        success(elk, engine, "image/svg+xml")
-        save_render(output, "elk", "svg", elk["data"], json.loads(elk["json"]))
-        if args.flavor != "full":
-            dagre = host.execute(engine, "svg", FIXTURES["sources"]["dagre"])
-            success(dagre, engine, "image/svg+xml")
-            require(elk["data"] == dagre["data"], "absent ELK did not use byte-equivalent Dagre family fallback")
-            host.release("result_free", dagre["handle"])
-        host.release("result_free", elk["handle"])
+        elk_available = args.flavor == "full"
+        if elk_available:
+            success(elk, engine, "image/svg+xml")
+            save_render(output, "elk", "svg", elk["data"], json.loads(elk["json"]))
+            host.release("result_free", elk["handle"])
+        else:
+            report["errors"]["elk.svg"] = owned_error(host, elk, capability="layout-elk")
         plan = host.execute(engine, "svg-plan-json", FIXTURES["sources"]["elk"])
         success(plan, engine, "application/json")
         value = json.loads(plan["data"])
-        layout_id = "layout-elk" if args.flavor == "full" else "layout-dagre"
-        require(value["ready"] is True and value["missing_capability_ids"] == [] and
-                value["required_capability_ids"] == [layout_id],
-                "ELK plan disagrees with actual family fallback/capabilities")
-        report["elk_family_fallback"] = args.flavor != "full"
+        require(value["ready"] is elk_available and
+                value["missing_capability_ids"] == ([] if elk_available else ["layout-elk"]) and
+                value["required_capability_ids"] == ["layout-elk"],
+                "ELK plan disagrees with artifact capabilities")
         write_json(output / "elk.plan.json", value)
         host.release("result_free", plan["handle"])
 

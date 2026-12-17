@@ -45,7 +45,14 @@ fn c_consumer_smoke() {
         );
     }
 
-    if matches_native_sdk_artifact_profile() {
+    let matches_profile = matches_native_sdk_artifact_profile();
+    if std::env::var_os("MERMAN_REQUIRE_C_ABI_NATIVE_PROFILE").is_some() {
+        assert!(
+            matches_profile,
+            "expected the exact c-abi-native feature set"
+        );
+    }
+    if matches_profile {
         assert_c_abi_native_runtime_catalog();
     }
 }
@@ -72,12 +79,13 @@ fn matches_native_sdk_artifact_profile() -> bool {
             feature = "draw-list",
             feature = "all-diagrams",
             feature = "fixes",
+            feature = "layout-shoal",
+            feature = "outlined-svg",
             feature = "system-fonts",
             not(any(
                 feature = "bundled-fonts",
                 feature = "layout-grid",
                 feature = "layout-layered",
-                feature = "layout-shoal",
             )),
         ))
 }

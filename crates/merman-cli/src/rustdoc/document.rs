@@ -1908,12 +1908,20 @@ mod tests {
         let bundle = generate_test(&config, &resources(), &stderr()).unwrap();
         let output = std::str::from_utf8(bundle.fragments()[0].bytes()).unwrap();
 
+        let document = roxmltree::Document::parse(output.trim()).expect("valid generated fragment");
         for theme in ["light", "dark"] {
-            let (_, variant) = output
-                .split_once(&format!("data-merman-rustdoc-theme=\"{theme}\""))
+            let variant = document
+                .descendants()
+                .find(|node| node.attribute("data-merman-rustdoc-theme") == Some(theme))
                 .unwrap();
-            let (svg, _) = variant.split_once("</svg>").unwrap();
-            assert!(svg.contains("HTML label café"), "{theme}: {svg}");
+            let label = variant
+                .descendants()
+                .filter(|node| node.has_tag_name("text"))
+                .filter_map(|node| node.text())
+                .flat_map(str::split_whitespace)
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(label.contains("HTML label café"), "{theme}: {label}");
         }
         assert!(!output.contains("<foreignObject"));
     }

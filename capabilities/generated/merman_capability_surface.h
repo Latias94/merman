@@ -7,7 +7,7 @@
 #include <stddef.h>
 
 #define MERMAN_CAPABILITY_DESCRIPTOR_SCHEMA_VERSION 1
-#define MERMAN_CAPABILITY_DESCRIPTOR_DIGEST "sha256:6755b6a5ae6ed6e5b8212766a310674c38dd47b9b4ca32c2920f4526acbb2325"
+#define MERMAN_CAPABILITY_DESCRIPTOR_DIGEST "sha256:2755b6f60101948c1ff56b07bdc6585ecfef29444851866e84b2e668404e913f"
 
 #define MERMAN_TARGET_NATIVE "native"
 #define MERMAN_TARGET_TYPST "typst"
@@ -290,7 +290,7 @@ static const MermanCapabilityDescriptor MERMAN_CAPABILITIES[] = {
     { "layout-elk", "engine", "Enable Mermaid ELK-backed layout behavior.", MERMAN_CAPABILITY_LAYOUT_ELK_TARGETS, 3, MERMAN_CAPABILITY_LAYOUT_ELK_IMPLICATIONS, 1 },
     { "layout-grid", "engine", "Select Mermaid Grid for Flowchart, Swimlane, Agentflow, Class, ER, Mindmap, Requirement, State, and Usecase SVG layout.", MERMAN_CAPABILITY_LAYOUT_GRID_TARGETS, 2, MERMAN_CAPABILITY_LAYOUT_GRID_IMPLICATIONS, 1 },
     { "layout-layered", "engine", "Select Mermaid Layered for Flowchart, Swimlane, Agentflow, Class, ER, Mindmap, Requirement, State, and Usecase SVG layout.", MERMAN_CAPABILITY_LAYOUT_LAYERED_TARGETS, 2, MERMAN_CAPABILITY_LAYOUT_LAYERED_IMPLICATIONS, 1 },
-    { "layout-shoal", "engine", "Select the experimental Shoal layout for Flowchart, Agentflow, Architecture, C4, Class, State, ER, Requirement, Swimlane, and Usecase diagrams, or route Block edges on the existing grid. The lean-flowchart Cargo entry point supports flat Shoal through layout-shoal-flat.", MERMAN_CAPABILITY_LAYOUT_SHOAL_TARGETS, 3, MERMAN_CAPABILITY_LAYOUT_SHOAL_IMPLICATIONS, 1 },
+    { "layout-shoal", "engine", "Prefer Shoal by default when available for Flowchart, Agentflow, Architecture, C4, Class, State, ER, Requirement, Swimlane, and Usecase diagrams, or route Block edges on the existing grid. The lean-flowchart Cargo entry point supports flat Shoal through layout-shoal-flat.", MERMAN_CAPABILITY_LAYOUT_SHOAL_TARGETS, 3, MERMAN_CAPABILITY_LAYOUT_SHOAL_IMPLICATIONS, 1 },
     { "markdown", "tool", "Compile CLI Markdown batch conversion.", MERMAN_CAPABILITY_MARKDOWN_TARGETS, 1, NULL, 0 },
     { "math", "engine", "Render Mermaid math labels with the selected math engine.", MERMAN_CAPABILITY_MATH_TARGETS, 2, MERMAN_CAPABILITY_MATH_IMPLICATIONS, 1 },
     { "native-fonts", "adapter", "Compile reusable native font measurement for shared graphical text, wrapping, bounds and computed lengths; CLI use requires runtime opt-in and shares selected font bytes with native painting while reporting unsupported or missing-glyph fallbacks.", MERMAN_CAPABILITY_NATIVE_FONTS_TARGETS, 1, NULL, 0 },

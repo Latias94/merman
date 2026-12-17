@@ -104,6 +104,7 @@ svg = [
 layout-cytoscape = ["svg", "merman/layout-cytoscape"]
 layout-dagre = ["svg", "merman/layout-dagre"]
 layout-elk = ["svg", "merman/layout-elk"]
+layout-shoal = ["svg", "merman/layout-shoal"]
 math = ["svg", "merman/math"]
 # Convenience output/layout bundles; mathematical labels require explicit `math`.
 complete-svg = ["svg", "layout-cytoscape", "layout-dagre"]

@@ -507,9 +507,9 @@ Use the [layout feature table](../../docs/FEATURES.md#the-short-version) to chec
 
 ### Try Shoal in Playground
 
-The hosted Playground, `@mermanjs/web`, and `@mermanjs/web-render` include experimental Shoal out of
-the box (still opt-in per diagram or site config). Set `layout: shoal`
-in a diagram's frontmatter, or set `{"layout":"shoal"}` in **Config** for the workspace.
+The hosted Playground, `@mermanjs/web`, and `@mermanjs/web-render` prefer Shoal for eligible
+diagrams. To select it explicitly, set `layout: shoal` in a diagram's frontmatter or set
+`{"layout":"shoal"}` in **Config** for the workspace.
 A `layout` value in **Config** takes precedence over frontmatter. [Open Playground](https://frankorz.com/merman/)
 
 For local development, run these commands from the repository root after installing the Web and

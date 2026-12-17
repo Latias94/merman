@@ -18,7 +18,9 @@ The commands in this guide target the current source checkout. Use `merman-cli -
 | Mermaid fences in Markdown | `merman-cli batch README.md` or `merman-cli mmdc -i README.md -o rendered.md` for mmdc compatibility |
 | Terminal ASCII, Unicode, or ANSI color | `merman-cli render diagram.mmd --format ascii -o -`. Use `--format unicode --ascii-color ansi16` for colored Unicode. |
 
-Use `--layout shoal` (and optional `--fit-width --width 720`) to select the bundled [Shoal layout engine](https://github.com/Latias94/merman/blob/main/docs/rendering/SHOAL_LAYOUT.md). For native exports (`--svg-outlines`, `resvg-safe`, PNG, JPEG, PDF, or `draw-list-json`) containing unavailable formulas, pass `--native-math-fallback strict|source-text|drop` (defaults to `strict`). See the [DrawList v1 guide](https://github.com/Latias94/merman/blob/main/docs/rendering/DRAW_LIST.md) for schema and compact-admission rules.
+`render` and `batch` prefer the bundled [Shoal layout engine](https://github.com/Latias94/merman/blob/main/docs/rendering/SHOAL_LAYOUT.md) for eligible diagrams. Use `--layout <BACKEND>` to select a compiled backend or `--compat mermaid12` to use Mermaid 12 semantics and parity SVG without the implicit Shoal preference. Use `--fit-width --width 720` to fit a Shoal layout to a target width.
+
+For native exports (`--svg-outlines`, `resvg-safe`, PNG, JPEG, PDF, or `draw-list-json`) containing unavailable formulas, pass `--native-math-fallback strict|source-text|drop` (defaults to `strict`). See the [DrawList v1 guide](https://github.com/Latias94/merman/blob/main/docs/rendering/DRAW_LIST.md) for schema and compact-admission rules.
 
 Raw SVG input requires a compiled PNG, JPEG, or PDF encoder and one of those output formats.
 In encoder-enabled builds, `render` infers SVG from `.svg` filenames. Use `--input-kind svg` for SVG on stdin or `--input-kind mermaid` to override the filename.

@@ -120,10 +120,17 @@ pub fn svg_plan_json(source: &[u8], options_json: &[u8]) -> Result<Vec<u8>, Bind
 
 #[cfg(all(test, feature = "svg-slim"))]
 pub(crate) fn expected_elk_request() -> (&'static str, bool) {
-    if !merman::svg::layout_elk_available() && merman::svg::layout_dagre_available() {
+    ("layout-elk", cfg!(feature = "layout-elk"))
+}
+
+#[cfg(all(test, feature = "svg-slim"))]
+fn expected_implicit_flowchart_layout() -> (&'static str, bool) {
+    if cfg!(feature = "layout-shoal") {
+        ("layout-shoal", true)
+    } else if !merman::svg::layout_elk_available() && merman::svg::layout_dagre_available() {
         ("layout-dagre", cfg!(feature = "layout-dagre"))
     } else {
-        ("layout-elk", cfg!(feature = "layout-elk"))
+        expected_elk_request()
     }
 }
 
@@ -149,7 +156,12 @@ mod tests {
     #[cfg(feature = "svg-slim")]
     #[test]
     fn basic_flowchart_plan_resolves_the_default_registered_backend() {
-        let (required, ready) = expected_elk_request();
+        let (required, ready) = expected_implicit_flowchart_layout();
+        let adaptations = if required == "layout-shoal" {
+            vec!["none", "fit-width"]
+        } else {
+            vec!["none"]
+        };
         assert_eq!(
             plan("flowchart TD\nA --> B", b""),
             serde_json::json!({
@@ -159,7 +171,7 @@ mod tests {
                 "required_capability_ids": [required],
                 "missing_capability_ids": (!ready).then_some(required).into_iter().collect::<Vec<_>>(),
                 "ready": ready,
-                "supported_layout_adaptation_ids": ["none"],
+                "supported_layout_adaptation_ids": adaptations,
             })
         );
     }
@@ -241,6 +253,29 @@ mod tests {
         assert_eq!(value["ready"], ready);
     }
 
+    #[cfg(all(
+        feature = "svg-slim",
+        feature = "layout-dagre",
+        not(feature = "layout-elk")
+    ))]
+    #[test]
+    fn legacy_elk_request_can_fall_back_to_dagre() {
+        if merman::svg::layout_elk_available() {
+            return;
+        }
+        let source = "---\nconfig:\n  layout: elk\n---\nflowchart TD\nA --> B";
+        let fallback = merman::Renderer::parity_v12().render_svg(source).unwrap();
+        let explicit_dagre = merman::Renderer::parity_v12()
+            .render_svg(&source.replace("layout: elk", "layout: dagre"))
+            .unwrap();
+        assert!(
+            fallback == explicit_dagre,
+            "v12 must use the registered Dagre backend"
+        );
+        let error = crate::render_svg(source.as_bytes(), b"").unwrap_err();
+        assert_eq!(error.capability_id(), Some("layout-elk"));
+    }
+
     #[cfg(feature = "svg-slim")]
     #[test]
     fn capability_ids_are_sorted_unique_and_missing_is_a_required_subset() {
@@ -297,7 +332,7 @@ mod tests {
             br#"{"environment":{"math_renderer":"none"}}"#,
         );
 
-        let (layout, layout_ready) = expected_elk_request();
+        let (layout, layout_ready) = expected_implicit_flowchart_layout();
         let expected_missing = [(!layout_ready).then_some(layout), Some("math")]
             .into_iter()
             .flatten()

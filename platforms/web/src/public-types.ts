@@ -60,6 +60,8 @@ export type ShoalLayoutFrame = Readonly<Record<string, unknown>>;
 export interface LayoutOptions {
   /** Default layout backend. The diagram source can select its own backend. */
   backend?: "dagre" | "elk" | "cose-bilkent" | "cytoscape" | "shoal" | "grid" | "layered";
+  /** Prefer Shoal where supported. Omit to use the artifact default. Ignored when backend is set. */
+  prefer_shoal?: boolean;
   /**
    * Explicit width-fitting adaptation for Kanban and Shoal-backed families
    * (`flowchart`, `agentflow`, `swimlane`, `class`, `state`, `er`, `requirement`,

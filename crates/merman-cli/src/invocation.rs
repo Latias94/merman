@@ -482,11 +482,10 @@ pub(crate) struct ResolvedRuntimeOptions {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ResolvedRenderOptions {
     pub(crate) svg_profile: crate::cli::SvgProfileKind,
-    pub(crate) fast: bool,
     pub(crate) explicit_svg_pipeline: bool,
     pub(crate) native_math_fallback: merman::svg::NativeMathFallbackPolicy,
-    #[cfg(feature = "draw-list")]
     pub(crate) layout_backend: Option<String>,
+    pub(crate) compatibility_policy: merman::CompatibilityPolicy,
     #[cfg(feature = "layout-shoal")]
     pub(crate) preview_frame_in: Option<PathBuf>,
     #[cfg(feature = "layout-shoal")]

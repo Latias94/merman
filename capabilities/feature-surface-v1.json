@@ -101,7 +101,7 @@
       "implications": ["svg"],
       "absence": {
         "error_id": "missing-capability",
-        "contract": "Architecture requires Cytoscape for its default layout and returns a typed missing-capability error when it is absent. An explicit Shoal request uses layout-shoal. When Cose is absent, Mindmap selects the Dagre fallback and requires layout-dagre. Denying a compiled Cose loader returns a typed missing-capability error."
+        "contract": "Architecture uses Shoal when preferred and available, and otherwise requires Cytoscape for its legacy default. Mindmap defaults to tidy-tree under Mermaid13 and cose-bilkent with historical Dagre fallback under Mermaid12. Mermaid13 rejects an explicit cose-bilkent request with a typed missing-capability error when it is unavailable or host-denied."
       }
     },
     {
@@ -151,7 +151,7 @@
     {
       "id": "layout-shoal",
       "kind": "engine",
-      "description": "Select the experimental Shoal layout for Flowchart, Agentflow, Architecture, C4, Class, State, ER, Requirement, Swimlane, and Usecase diagrams, or route Block edges on the existing grid. The lean-flowchart Cargo entry point supports flat Shoal through layout-shoal-flat.",
+      "description": "Prefer Shoal by default when available for Flowchart, Agentflow, Architecture, C4, Class, State, ER, Requirement, Swimlane, and Usecase diagrams, or route Block edges on the existing grid. The lean-flowchart Cargo entry point supports flat Shoal through layout-shoal-flat.",
       "targets": ["native", "typst", "web"],
       "implications": ["svg"],
       "absence": {

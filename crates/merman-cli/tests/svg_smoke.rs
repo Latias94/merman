@@ -7,7 +7,11 @@ use std::time::{Duration, Instant};
 
 #[cfg(all(
     feature = "diagram-flowchart",
-    any(feature = "layout-dagre", feature = "layout-elk")
+    any(
+        feature = "layout-dagre",
+        feature = "layout-elk",
+        feature = "layout-shoal"
+    )
 ))]
 const SOURCE: &str = "flowchart TD\nA[Start] --> B{Ready?}\nB -->|Yes| C[Ship]\n";
 
@@ -32,7 +36,11 @@ fn run_with_stdin(args: &[&str], input: &str) -> Output {
 #[test]
 #[cfg(all(
     feature = "diagram-flowchart",
-    any(feature = "layout-dagre", feature = "layout-elk")
+    any(
+        feature = "layout-dagre",
+        feature = "layout-elk",
+        feature = "layout-shoal"
+    )
 ))]
 fn cli_renders_svg_from_stdin_to_stdout() {
     let output = run_with_stdin(&["render", "--format", "svg", "-"], SOURCE);
@@ -48,6 +56,94 @@ fn cli_renders_svg_from_stdin_to_stdout() {
             .unwrap_or_default()
             .contains("background"),
         "native SVG rendering should leave the canvas unpainted"
+    );
+}
+
+#[cfg(all(
+    feature = "diagram-flowchart",
+    feature = "layout-shoal",
+    feature = "layout-dagre"
+))]
+#[test]
+fn cli_svg_layout_and_compatibility_preset_select_legacy_geometry() {
+    let render = |extra: &[&str]| {
+        let mut args = vec!["render", "--format", "svg", "-"];
+        args.extend_from_slice(extra);
+        let output = run_with_stdin(&args, SOURCE);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        output.stdout
+    };
+    let dagre = render(&["--layout", "dagre"]);
+    let default = render(&[]);
+    assert!(dagre != default, "--layout must override implicit Shoal");
+    let legacy_backend = if cfg!(feature = "layout-elk") {
+        "elk"
+    } else {
+        "dagre"
+    };
+    let legacy = render(&["--compat", "mermaid12", "--fast"]);
+    assert!(
+        legacy != default,
+        "the v12 preset must disable implicit Shoal"
+    );
+    assert!(legacy == render(&["--compat", "mermaid-12", "--layout", legacy_backend]));
+    assert!(default == render(&["--compat", "mermaid-13", "--layout", "shoal"]));
+}
+
+#[cfg(all(
+    feature = "markdown",
+    feature = "diagram-flowchart",
+    feature = "layout-shoal",
+    feature = "layout-dagre"
+))]
+#[test]
+fn cli_batch_layout_and_compatibility_preset_reach_the_renderer() {
+    let temp = tempfile::tempdir().unwrap();
+    std::fs::write(
+        temp.path().join("input.md"),
+        format!("~~~mermaid\n{SOURCE}~~~\n"),
+    )
+    .unwrap();
+    let batch = |directory, extra: &[&str]| {
+        let output = Command::new(assert_cmd::cargo_bin!("merman-cli"))
+            .current_dir(temp.path())
+            .args(["batch", "input.md", "--output-dir", directory])
+            .args(extra)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        std::fs::read(temp.path().join(directory).join("input-1.svg")).unwrap()
+    };
+    let dagre = batch("dagre", &["--layout", "dagre"]);
+    let default = batch("default", &[]);
+    assert!(
+        dagre != default,
+        "--layout must override implicit Shoal in the batch"
+    );
+    let legacy_backend = if cfg!(feature = "layout-elk") {
+        "elk"
+    } else {
+        "dagre"
+    };
+    let legacy = batch("legacy", &["--compat", "mermaid-12"]);
+    assert!(
+        legacy != default,
+        "the v12 preset must disable implicit Shoal in the batch"
+    );
+    assert!(
+        legacy
+            == batch(
+                "legacy-explicit",
+                &["--compat", "mermaid12", "--layout", legacy_backend]
+            )
     );
 }
 

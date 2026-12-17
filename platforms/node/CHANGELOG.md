@@ -2,6 +2,12 @@
 
 All notable changes to the `@mermanjs/node` package group will be documented in this file.
 
+## [Unreleased]
+
+### Changed
+
+- Both Node transports now prefer Shoal for supported diagrams without the `fast` preset. Set `bindingOptions.layout.prefer_shoal` to `false` to keep the family's non-Shoal default.
+
 ## [0.12.5] - 2026-12-16
 
 ### Changed and fixed

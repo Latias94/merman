@@ -529,25 +529,22 @@ func run(module, flavor, catalogOut, output, directory string) object {
 	artifacts["basic.png"] = saveRender(output, "basic", "png", png, obj(obj(artifacts["basic.svg"])["svg_viewport"]))
 	require(reflect.DeepEqual(h.result(svg.Handle), svg), "PNG execution mutated independent SVG result")
 	elk := h.execute(engine, "svg", fixture.Sources["elk"], nil)
-	success(elk, engine, "image/svg+xml")
-	saveRender(output, "elk", "svg", elk, nil)
-	if flavor != "full" {
-		dagre := h.execute(engine, "svg", fixture.Sources["dagre"], nil)
-		success(dagre, engine, "image/svg+xml")
-		require(bytes.Equal(elk.Data, dagre.Data), "absent ELK did not use byte-equivalent Dagre family fallback")
-		h.release("result_free", dagre.Handle)
+	elkAvailable := flavor == "full"
+	if elkAvailable {
+		success(elk, engine, "image/svg+xml")
+		saveRender(output, "elk", "svg", elk, nil)
+		h.release("result_free", elk.Handle)
+	} else {
+		errors["elk.svg"] = ownedError(h, elk, "", "layout-elk")
 	}
-	h.release("result_free", elk.Handle)
 	plan := h.execute(engine, "svg-plan-json", fixture.Sources["elk"], nil)
 	success(plan, engine, "application/json")
 	value := decode(plan.Data)
-	layoutID := "layout-dagre"
-	if flavor == "full" {
-		layoutID = "layout-elk"
-	}
 	required := stringsOf(value["required_capability_ids"])
-	require(value["ready"] == true && len(required) == 1 && required[0] == layoutID && len(stringsOf(value["missing_capability_ids"])) == 0, "ELK plan disagrees with actual family fallback/capabilities")
-	report["elk_family_fallback"] = flavor != "full"
+	missing := stringsOf(value["missing_capability_ids"])
+	require(value["ready"] == elkAvailable && len(required) == 1 && required[0] == "layout-elk" &&
+		((elkAvailable && len(missing) == 0) || (!elkAvailable && len(missing) == 1 && missing[0] == "layout-elk")),
+		"ELK plan disagrees with artifact capabilities")
 	writeJSON(filepath.Join(output, "elk.plan.json"), value)
 	h.release("result_free", plan.Handle)
 	mathEngine := h.newEngine(fonts, ranges, nil)
