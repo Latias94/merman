@@ -738,7 +738,7 @@ impl std::ops::DerefMut for TestGap {
 impl TestGap {
     fn grade(&mut self, options: &Options, work: &mut Work<'_>) -> LayoutResult<()> {
         self.gap
-            .grade(&mut self.pieces, options, &mut Vec::new(), work)
+            .grade(&mut self.pieces, options, &mut GapScratch::default(), work)
     }
 }
 
@@ -1019,6 +1019,7 @@ fn nearby_but_distinct_ports_keep_their_track_precedence() {
         &mut gap.pieces,
         &[0, 1],
         None,
+        &mut TrackScratch::default(),
         &mut Work::new(&mut NoopWorkControl),
     )
     .unwrap();
@@ -1056,6 +1057,7 @@ fn a_shelf_defers_sweep_stems_through_nested_precedence() {
 
 #[test]
 fn weighted_track_order_matches_an_all_pairs_oracle_including_ties_and_cycles() {
+    let mut scratch = TrackScratch::default();
     let mut state = 971u32;
     let mut coordinate = || {
         state = state.wrapping_mul(1664525).wrapping_add(1013904223);
@@ -1082,6 +1084,7 @@ fn weighted_track_order_matches_an_all_pairs_oracle_including_ties_and_cycles() 
             &mut pieces,
             &ids,
             None,
+            &mut scratch,
             &mut Work::new(&mut NoopWorkControl),
         )
         .unwrap();

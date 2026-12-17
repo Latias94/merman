@@ -5,6 +5,7 @@ mod channels;
 use super::*;
 use crate::compound::clearance::Corridor;
 use crate::geom::{Bounds, BoundsIndex, Bvh, BvhEntry};
+use crate::scratch::clear_reserve;
 use crate::work::push;
 use crate::{MarkerMetrics, Options, RoutingStyle};
 use fit_title::blocks;
@@ -1626,6 +1627,8 @@ pub(super) fn finish(
     let gap = options.spacing.edge.max(4.0);
     let mut rehome_scene = None;
     let mut rehomed = false;
+    let mut segs = Vec::new();
+    let mut seg_order = Vec::new();
     for i in 0..wires.len() {
         work.visit(1)?;
         let (Some(sz), Some(cur_c), Some(box_slot)) =
@@ -1637,23 +1640,25 @@ pub(super) fn finish(
             continue;
         }
         let cur_r = centered(cur_c, sz);
-        let min_d = legs[i]
-            .points
-            .windows(2)
-            .map(|s| rect_seg_dist(cur_r, point(s[0]), point(s[1])))
-            .fold(f64::INFINITY, f64::min);
+        let segments = legs[i].points.windows(2);
+        let mut min_d = f64::INFINITY;
+        for pair in segments.clone() {
+            work.visit(1)?;
+            min_d = min_d.min(rect_seg_dist(cur_r, point(pair[0]), point(pair[1])));
+        }
         if min_d <= gap + 6.0 {
             continue;
         }
-        let mut segs = reserved(legs[i].points.len() - 1)?;
-        for (seg, pair) in legs[i].points.windows(2).enumerate() {
+        clear_reserve(&mut segs, segments.len())?;
+        for (seg, pair) in segments.enumerate() {
+            work.visit(1)?;
             let (a, b) = (point(pair[0]), point(pair[1]));
             let len = (b.x - a.x).hypot(b.y - a.y);
             if len > 1e-6 && len.is_finite() {
                 segs.push((len, seg, a, b));
             }
         }
-        let mut seg_order = reserved(segs.len())?;
+        clear_reserve(&mut seg_order, segs.len())?;
         seg_order.extend(0..segs.len());
         work.sort(&mut seg_order, |&a, &b| {
             segs[b]

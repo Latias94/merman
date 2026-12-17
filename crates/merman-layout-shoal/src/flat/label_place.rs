@@ -118,20 +118,6 @@ fn arc_samples(a: RoutePoint, b: RoutePoint, style: RoutingStyle) -> [f64; ARC_S
     lengths
 }
 
-fn leg_samples(
-    a: RoutePoint,
-    b: RoutePoint,
-    style: RoutingStyle,
-    work: &mut Work<'_>,
-) -> LayoutResult<Option<[f64; ARC_STEPS + 1]>> {
-    if style == RoutingStyle::Curved && a.x != b.x && a.y != b.y {
-        work.visit(ARC_STEPS)?;
-        Ok(Some(arc_samples(a, b, style)))
-    } else {
-        Ok(None)
-    }
-}
-
 fn anchor(a: RoutePoint, b: RoutePoint, t: f64, style: RoutingStyle, fraction: f64) -> Anchor {
     let (dx, dy) = (b.x - a.x, b.y - a.y);
     let straight_len = dx.hypot(dy);
@@ -188,6 +174,7 @@ fn anchors(
     style: RoutingStyle,
     [start_marker, end_marker]: [f64; 2],
     contour_limits: Option<[f64; 2]>,
+    arcs: &mut Vec<[f64; ARC_STEPS + 1]>,
     work: &mut Work<'_>,
 ) -> LayoutResult<[Option<Anchor>; ANCHOR_COUNT]> {
     let legs = || {
@@ -198,15 +185,23 @@ fn anchors(
             } else {
                 leg[1]
             };
-            (a, b)
+            let curved = style == RoutingStyle::Curved && a.x != b.x && a.y != b.y;
+            (a, b, curved)
         })
     };
     let mut total = 0.0;
     let mut longest = (0.0, 0.0, ends);
-    for (a, b) in legs() {
+    arcs.clear();
+    for (a, b, curved) in legs() {
         work.visit(1)?;
-        let size = leg_samples(a, b, style, work)?
-            .map_or_else(|| (b.x - a.x).hypot(b.y - a.y), |arc| arc[ARC_STEPS]);
+        let size = if curved {
+            work.visit(ARC_STEPS)?;
+            let arc = arc_samples(a, b, style);
+            push(arcs, arc)?;
+            arc[ARC_STEPS]
+        } else {
+            (b.x - a.x).hypot(b.y - a.y)
+        };
         if size > longest.0 {
             longest = (size, total, [a, b]);
         }
@@ -226,9 +221,10 @@ fn anchors(
         ((start + size * 0.5 - start_marker) / shaft).clamp(0.0, 1.0),
     ));
     let mut start = 0.0;
-    for (a, b) in legs() {
+    let mut samples = arcs.iter();
+    for (a, b, curved) in legs() {
         work.visit(1)?;
-        let arc = leg_samples(a, b, style, work)?;
+        let arc = curved.then(|| samples.next().expect("one sample table per curved leg"));
         let size = arc.map_or_else(|| (b.x - a.x).hypot(b.y - a.y), |arc| arc[ARC_STEPS]);
         for (slot, fraction) in anchors.iter_mut().zip(OPTICAL_FRACTIONS) {
             let distance = fraction * shaft + start_marker - start;
@@ -250,7 +246,7 @@ fn anchors(
                 *slot = Some(anchor(a, b, t, style, fraction));
             }
         }
-        if let (Some(arc), Some(limits)) = (&arc, contour_limits) {
+        if let (Some(arc), Some(limits)) = (arc, contour_limits) {
             for (slot, y) in anchors[OPTICAL_FRACTIONS.len()..ANCHOR_COUNT - 1]
                 .iter_mut()
                 .zip(limits)
@@ -301,6 +297,7 @@ impl Label<'_> {
         &self,
         clearance: &mut Clearance,
         options: &Options,
+        arcs: &mut Vec<[f64; ARC_STEPS + 1]>,
         work: &mut Work<'_>,
     ) -> LayoutResult<Option<(Point, Bounds)>> {
         let pad = label_padding(options.spacing);
@@ -324,6 +321,7 @@ impl Label<'_> {
             options.routing,
             self.markers,
             contour_limits,
+            arcs,
             work,
         )?
         .into_iter()
@@ -382,6 +380,7 @@ pub(super) fn place(
     work.charge(labels.len())?;
     let mut placed = reserved(labels.len())?;
     let mut blocked = Vec::new();
+    let mut arcs = Vec::new();
     for (&InlineLabel { edge, gap: rank }, &gap) in labels.iter().zip(gaps) {
         let (id, route) = &drawing.edges[edge];
         let spec = &graph.edges[*id as usize];
@@ -413,7 +412,7 @@ pub(super) fn place(
             size: canonical_size(graph.direction, size),
             gap,
         };
-        match label.choose(&mut clearance, options, work)? {
+        match label.choose(&mut clearance, options, &mut arcs, work)? {
             Some((at, bounds)) => {
                 clearance.occupy(bounds, work)?;
                 placed.push(at);
