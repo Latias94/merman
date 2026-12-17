@@ -17,8 +17,7 @@ fn assert_draw_list_roundtrip(
     expected_family: &str,
     expected_labels: &[&str],
 ) {
-    let request =
-        merman::SvgRequest::default().with_environment(merman::SvgEnvironment::deterministic());
+    let request = renderer.default_svg_request();
     let dl = renderer
         .render_draw_list_with(
             source,
@@ -727,12 +726,14 @@ C4Context
 "#;
 
     fn deterministic_request() -> SvgRequest {
-        SvgRequest::default().with_environment(SvgEnvironment::deterministic())
+        SvgRequest::default()
+            .with_environment(SvgEnvironment::deterministic())
+            .with_prefer_shoal_layout(false)
     }
 
     #[test]
     fn c4_honors_compact_draw_list_auto_and_document_contracts() {
-        let renderer = Renderer::new();
+        let renderer = Renderer::parity_v12();
         for source in [C4_CONTEXT, C4_CONTAINER] {
             contracts::assert_standalone_compact_and_auto_supported(
                 &renderer,
@@ -819,7 +820,7 @@ C4Context
     #[test]
     fn c4_png_matches_independent_parity_and_honors_sealed_fallbacks() {
         let renderer = Renderer::new();
-        let req = contracts::deterministic_bundled_svg_request();
+        let req = contracts::deterministic_bundled_svg_request().with_prefer_shoal_layout(false);
         for source in [C4_CONTEXT, C4_CONTAINER] {
             contracts::png_checks::assert_independent_parity_png_match(
                 &renderer,
@@ -839,7 +840,7 @@ C4Context
             contracts::pdf_checks::assert_direct_pdf_and_page_box(
                 &renderer,
                 source,
-                contracts::deterministic_bundled_svg_request(),
+                contracts::deterministic_bundled_svg_request().with_prefer_shoal_layout(false),
             );
         }
     }

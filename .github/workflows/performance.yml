@@ -316,6 +316,17 @@ jobs:
           HEAD_LABEL: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name || inputs.head_repository || github.repository }}@${{ github.event_name == 'pull_request' && github.event.pull_request.head.ref || inputs.head_ref || github.ref_name }}
         run: |
           set -euo pipefail
+          if [[ "$PACKAGE" == merman ]]; then
+            legacy=layout-cytoscape,layout-dagre,layout-elk
+            if [[ "$DEFAULT_FEATURES" == true ]]; then
+              FEATURES+=",$legacy"
+              DEFAULT_FEATURES=false
+            fi
+            if [[ "$BASE_DEFAULT_FEATURES" == true ]]; then
+              BASE_FEATURES+=",$legacy"
+              BASE_DEFAULT_FEATURES=false
+            fi
+          fi
           args=(
             --base-dir ../base
             --head-dir .
@@ -437,9 +448,18 @@ jobs:
             if [[ "$WEEKLY_DRAWINGS" == "true" ]]; then
               npm ci --prefix "$side/tools/mermaid-cli" --ignore-scripts --no-audit --no-fund
             fi
-            python3 "$driver" rust --plan "$out/plan.json" --metric memory --out "$out/$side-memory.json" "${drawing_checks[@]}" || incomplete=1
-            python3 "$driver" rust --plan "$out/plan.json" --metric work --out "$out/$side-work.json" || incomplete=1
-            python3 "$driver" rust --plan "$out/plan.json" --metric memory --operation prepare-retained --scenario retained-configs --warmups 0 --site-css-bytes 65536 --out "$out/$side-retained.json" || incomplete=1
+            if ! (cd "$side" && cargo build --locked --release -p merman --bench workloads --bench memory \
+                --no-default-features --features all-diagrams,svg,layout-mermaid-legacy,compat-json \
+                --message-format=json-render-diagnostics) > "$out/$side-runners.jsonl"; then
+              incomplete=1
+              continue
+            fi
+            runner() {
+              jq -r --arg bench "$1" 'select(.reason == "compiler-artifact" and .target.name == $bench and .executable) | .executable' "$out/$side-runners.jsonl"
+            }
+            python3 "$driver" rust --runner "$(runner memory)" --plan "$out/plan.json" --metric memory --out "$out/$side-memory.json" "${drawing_checks[@]}" || incomplete=1
+            python3 "$driver" rust --runner "$(runner workloads)" --plan "$out/plan.json" --metric work --out "$out/$side-work.json" || incomplete=1
+            python3 "$driver" rust --runner "$(runner memory)" --plan "$out/plan.json" --metric memory --operation prepare-retained --scenario retained-configs --warmups 0 --site-css-bytes 65536 --out "$out/$side-retained.json" || incomplete=1
           done
           for metric in memory work retained; do
             if [[ -f "$out/base-$metric.json" && -f "$out/head-$metric.json" ]]; then

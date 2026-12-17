@@ -1,10 +1,19 @@
 //! Request-local producer selection and compatible defaults for shared preparation.
 
-use super::{PresentationArtifact, RenderError, RenderTarget, SvgRequest};
-use merman_model::{OperationPhase, family::DiagramFamilyId};
-use merman_render::{Error, RenderCapability, family, svg::SvgOutputProfile};
+#[cfg(feature = "svg")]
+use super::SvgRequest;
+use super::{PresentationArtifact, RenderError, RenderTarget, SvgEnvironment};
+use merman_model::{
+    OperationPhase,
+    family::{DiagramFamilyId, find_variant},
+    presentation::PresentationConfig,
+};
+use merman_render::RenderCapability;
+#[cfg(feature = "svg")]
+use merman_render::{Error, family, svg::SvgOutputProfile};
 use serde_json::json;
 
+#[cfg(feature = "svg")]
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub(super) enum SvgOutputProfileSelection {
     #[default]
@@ -13,6 +22,7 @@ pub(super) enum SvgOutputProfileSelection {
     Auto,
 }
 
+#[cfg(feature = "svg")]
 impl From<SvgOutputProfile> for SvgOutputProfileSelection {
     fn from(profile: SvgOutputProfile) -> Self {
         match profile {
@@ -22,9 +32,9 @@ impl From<SvgOutputProfile> for SvgOutputProfileSelection {
     }
 }
 
+#[cfg(feature = "svg")]
 impl SvgRequest {
     pub(super) fn profile_selection(&self) -> SvgOutputProfileSelection {
-        // The public field remains authoritative for existing struct literals and setters.
         if self.output_profile == SvgOutputProfile::NativeCompact {
             SvgOutputProfileSelection::Compact
         } else if self.environment.output_profile_selection == SvgOutputProfileSelection::Auto {
@@ -48,32 +58,59 @@ impl SvgRequest {
     }
 }
 
-/// Resolves the early producer admission before opening the family session. Late admission runs
-/// on its prepared artifact, with the same configuration for both possible producers.
-pub(super) fn admit_profile(
+/// Projects layout defaults for graphical preparation and admits SVG producers where applicable.
+pub(super) fn admit_graphical_target(
     semantic: &PresentationArtifact,
     target: &mut RenderTarget,
 ) -> Result<(), RenderError> {
-    let standalone = matches!(target, RenderTarget::Svg(_));
-    let document = matches!(target, RenderTarget::Document(_));
-    let encoded = match target {
-        #[cfg(feature = "png")]
-        RenderTarget::Png(_) => true,
-        #[cfg(feature = "jpeg")]
-        RenderTarget::Jpeg(_) => true,
-        #[cfg(feature = "pdf")]
-        RenderTarget::Pdf(_) => true,
-        #[cfg(feature = "outlined-svg")]
-        RenderTarget::OutlinedSvg(_) => true,
-        _ => false,
-    };
-    if !(standalone || document || encoded) {
-        return Ok(());
+    #[cfg(feature = "svg")]
+    {
+        let standalone = matches!(target, RenderTarget::Svg(_));
+        let document = matches!(target, RenderTarget::Document(_));
+        let encoded = match target {
+            #[cfg(feature = "png")]
+            RenderTarget::Png(_) => true,
+            #[cfg(feature = "jpeg")]
+            RenderTarget::Jpeg(_) => true,
+            #[cfg(feature = "pdf")]
+            RenderTarget::Pdf(_) => true,
+            #[cfg(feature = "outlined-svg")]
+            RenderTarget::OutlinedSvg(_) => true,
+            _ => false,
+        };
+        if let Some(request) = target.svg_request_mut() {
+            let auto = if standalone || document || encoded {
+                admit_svg_profile(semantic, request, standalone, document, encoded)?
+            } else {
+                false
+            };
+            return project_graphical_defaults(semantic, &mut request.environment, auto);
+        }
     }
-    let request = target.svg_request_mut().expect("graphical target");
+    match target {
+        #[cfg(all(feature = "lean-draw-list", not(feature = "native-compact")))]
+        RenderTarget::DrawListJson(request) => {
+            project_graphical_defaults(semantic, &mut request.environment, false)
+        }
+        #[cfg(feature = "lean-compact-svg")]
+        RenderTarget::CompactSvg(request) => {
+            project_graphical_defaults(semantic, &mut request.environment, false)
+        }
+        _ => Ok(()),
+    }
+}
+
+#[cfg(feature = "svg")]
+fn admit_svg_profile(
+    semantic: &PresentationArtifact,
+    request: &mut SvgRequest,
+    standalone: bool,
+    document: bool,
+    encoded: bool,
+) -> Result<bool, RenderError> {
     let selection = request.profile_selection();
-    if selection == SvgOutputProfileSelection::Parity && !request.environment.prefer_shoal_layout {
-        return Ok(());
+    if selection == SvgOutputProfileSelection::Parity {
+        return Ok(false);
     }
     let phase = if document {
         OperationPhase::Export
@@ -129,27 +166,48 @@ pub(super) fn admit_profile(
             request.environment.output_profile_selection = SvgOutputProfileSelection::Parity;
         }
     }
+    Ok(auto)
+}
+
+pub(super) fn project_graphical_defaults(
+    semantic: &PresentationArtifact,
+    environment: &mut SvgEnvironment,
+    #[cfg_attr(not(feature = "svg"), allow(unused_variables))] auto: bool,
+) -> Result<(), RenderError> {
     let Some(family_id) = semantic.family_id() else {
         return Ok(());
     };
     let metadata = semantic.metadata();
     let frozen = &metadata.effective_config;
-    let prefer_shoal = request.environment.prefer_shoal_layout
-        && cfg!(any(feature = "layout-shoal", feature = "layout-shoal-flat"))
-        && request
-            .environment
+    let owns_layout = owns_layout(frozen, &metadata.diagram_type);
+    let prefer_shoal = !owns_layout
+        && environment.prefer_shoal_layout
+        && super::environment::default_prefer_shoal_layout()
+        && environment
             .capability_policy()
             .allows(RenderCapability::LayoutShoal)
-        && !frozen.explicit_config_owns_path("layout")
-        && family::supports_shoal_layout(family_id, &metadata.diagram_type);
-    if !auto && !prefer_shoal {
+        && supports_shoal_layout(family_id, &metadata.diagram_type);
+    let layout = if prefer_shoal {
+        Some("shoal")
+    } else if !owns_layout
+        && family_id == DiagramFamilyId::MINDMAP
+        && frozen.compatibility_policy().is_mermaid_13()
+    {
+        Some("tidy-tree")
+    } else {
+        None
+    };
+    let layout = layout.filter(|layout| frozen.get_str("layout") != Some(layout));
+    if !auto && layout.is_none() {
         return Ok(());
     }
 
+    crate::operation_runner::checkpoint(semantic.control(), OperationPhase::Layout)?;
     let mut defaults = Vec::new();
-    if prefer_shoal {
-        defaults.push(("layout", json!("shoal")));
+    if let Some(layout) = layout {
+        defaults.push(("layout", json!(layout)));
     }
+    #[cfg(feature = "svg")]
     if auto {
         defaults.extend([("theme", json!("default")), ("look", json!("classic"))]);
         // Both label settings have influence on the classic renderer. Honor an authored
@@ -192,11 +250,76 @@ pub(super) fn admit_profile(
             }
         }
     }
-    request.environment.projected_config = Some(merman_core::project_presentation_defaults(
+    #[cfg(feature = "svg")]
+    let projected = merman_core::project_presentation_defaults(
         frozen,
         &metadata.diagram_type,
         &defaults,
         semantic.control(),
-    )?);
+    )?;
+    #[cfg(not(feature = "svg"))]
+    let projected = {
+        use merman_model::presentation::FrozenPresentationConfigParts;
+        use merman_model::resources::{InputResourcePolicy, ResourceProfile};
+
+        let mut config = frozen.as_config().clone();
+        for (path, value) in defaults {
+            config.set_value(path, value);
+        }
+        PresentationConfig::try_from_frozen_parts_controlled(
+            FrozenPresentationConfigParts::new(config)
+                .with_explicit_config_paths(frozen.shared_explicit_config_paths().clone())
+                .with_compatibility_policy(frozen.compatibility_policy()),
+            &InputResourcePolicy::for_profile(ResourceProfile::UnboundedForTrustedInput),
+            semantic.control(),
+        )?
+        .map_err(|error| merman_render::Error::InvalidModel {
+            message: error.to_string(),
+        })?
+    };
+    #[cfg(feature = "svg")]
+    let projected = preserve_compatibility_policy(projected, frozen, semantic.control())?;
+    environment.projected_config = Some(projected);
     Ok(())
+}
+
+#[cfg(feature = "svg")]
+fn preserve_compatibility_policy(
+    projected: PresentationConfig,
+    frozen: &PresentationConfig,
+    control: &merman_model::OperationControl,
+) -> Result<PresentationConfig, RenderError> {
+    use merman_model::resources::{InputResourcePolicy, ResourceProfile};
+
+    if projected.compatibility_policy() == frozen.compatibility_policy() {
+        return Ok(projected);
+    }
+    Ok(PresentationConfig::try_from_frozen_parts_controlled(
+        projected
+            .frozen_parts()
+            .with_compatibility_policy(frozen.compatibility_policy()),
+        &InputResourcePolicy::for_profile(ResourceProfile::UnboundedForTrustedInput),
+        control,
+    )?
+    .map_err(|error| Error::InvalidModel {
+        message: error.to_string(),
+    })?)
+}
+
+pub(super) fn owns_layout(config: &PresentationConfig, diagram_type: &str) -> bool {
+    config.explicit_config_owns_path("layout")
+        || find_variant(diagram_type)
+            .and_then(|(family, _)| family.config)
+            .is_some_and(|section| {
+                config.explicit_config_owns_path(&format!("{}.layout", section.namespace))
+            })
+}
+
+fn supports_shoal_layout(family_id: DiagramFamilyId, diagram_type: &str) -> bool {
+    #[cfg(feature = "svg")]
+    return family::supports_shoal_layout(family_id, diagram_type);
+
+    #[cfg(not(feature = "svg"))]
+    return family_id == DiagramFamilyId::FLOWCHART
+        && matches!(diagram_type, "flowchart" | "flowchart-v2");
 }

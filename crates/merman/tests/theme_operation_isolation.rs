@@ -32,7 +32,6 @@ fn renderer() -> Renderer {
             SourcePresentationConfig::from_value(json!({
                 "theme": "dark",
                 "look": "classic",
-                "layout": "dagre",
                 "htmlLabels": false,
                 "flowchart": { "htmlLabels": false },
                 "themeVariables": { "primaryColor": "#123456" }

@@ -266,8 +266,9 @@ jobs:
 
       - name: Test native theme consumers
         run: |
+          cargo test --locked -p merman --test v013_shoal_default_smoke
           cargo test --locked -p merman --no-default-features \
-            --features svg,all-diagrams,ascii,png,pdf,layout-cytoscape,layout-dagre,system-fonts,compat-json \
+            --features svg,all-diagrams,ascii,png,pdf,layout-mermaid-legacy,system-fonts,compat-json \
             --test native_theme --test render_operation --test prepared_source
 
       - name: Verify native theme preset colors

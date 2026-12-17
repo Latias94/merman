@@ -50,7 +50,11 @@ use scene::render_draw_list_target;
 use scene::render_lean_compact_svg_target;
 #[cfg(feature = "svg")]
 mod evidence;
-#[cfg(feature = "svg")]
+#[cfg(any(
+    feature = "svg",
+    feature = "lean-draw-list",
+    feature = "lean-compact-svg"
+))]
 mod profile;
 #[cfg(feature = "svg")]
 mod target_admission {
@@ -891,6 +895,9 @@ pub struct SvgRequest {
     /// Optional explicit SVG postprocessing pipeline (for example resvg-safe finalization).
     pub pipeline: Option<SvgPipeline>,
     /// Selects the standalone SVG producer or the preferred terminal export projection.
+    ///
+    /// After [`Self::with_auto_output_profile`], use [`Self::with_output_profile`] to
+    /// select parity explicitly. Directly assigning `MermaidV12Parity` leaves Auto enabled.
     pub output_profile: SvgOutputProfile,
 }
 
@@ -930,7 +937,7 @@ impl SvgRequest {
         self
     }
 
-    /// Replaces the environment, including its theme, background, and host services.
+    /// Replaces host services while preserving the request's layout and output preferences.
     pub fn with_environment(mut self, mut environment: SvgEnvironment) -> Self {
         environment.output_profile_selection = self.profile_selection();
         environment.prefer_shoal_layout = self.environment.prefer_shoal_layout;
@@ -956,7 +963,7 @@ impl SvgRequest {
     ///
     /// Standalone SVG requires the selected producer to support the diagram. Terminal PNG, JPEG,
     /// PDF and outlined SVG requests prefer direct compact paint when the scene can be represented
-    /// by the native exporter, and use the parity SVG pipeline otherwise.
+    /// by the native exporter, and use the parity SVG pipeline otherwise. This clears Auto.
     pub fn with_output_profile(mut self, profile: SvgOutputProfile) -> Self {
         self.output_profile = profile;
         self.environment.output_profile_selection = profile.into();
@@ -971,11 +978,16 @@ impl SvgRequest {
         self
     }
 
+    /// Controls whether supported families prefer Shoal when no layout is authored.
+    pub fn with_prefer_shoal_layout(mut self, prefer: bool) -> Self {
+        self.environment.prefer_shoal_layout = prefer;
+        self
+    }
+
     /// Prefers Shoal for families accepting it, subject to compiled capabilities and explicit config.
     #[doc(hidden)]
-    pub fn with_preferred_shoal_layout(mut self) -> Self {
-        self.environment.prefer_shoal_layout = true;
-        self
+    pub fn with_preferred_shoal_layout(self) -> Self {
+        self.with_prefer_shoal_layout(true)
     }
 
     /// Selects a native theme for this graphical target, including prepared-source renders.
@@ -1763,6 +1775,7 @@ impl Renderer {
             .with_ergonomic_input_defaults(RenderRequest::draw_list_json(source, control, request));
         let (semantic, target) = self.parse_presentation_request(request)?;
         let semantic = semantic.ok_or(RenderError::NoDiagram)?;
+        let target = semantic.admit_target(target)?;
         let RenderTarget::DrawListJson(request) = target else {
             unreachable!("parsing retains the DrawList request");
         };
@@ -2055,8 +2068,12 @@ impl PresentationArtifact {
         &self,
         #[allow(unused_mut)] mut target: RenderTarget,
     ) -> Result<RenderTarget, RenderError> {
-        #[cfg(feature = "svg")]
-        profile::admit_profile(self, &mut target)?;
+        #[cfg(any(
+            feature = "svg",
+            feature = "lean-draw-list",
+            feature = "lean-compact-svg"
+        ))]
+        profile::admit_graphical_target(self, &mut target)?;
         #[cfg(feature = "native-fonts")]
         let mut target = target
             .normalize_native_font_context()?
@@ -2157,21 +2174,61 @@ impl PresentationArtifact {
     }
 
     /// Consumes this operation-owned presentation artifact into one typed output target.
-    pub fn render(self, target: RenderTarget) -> Result<RenderOutput, RenderError> {
+    pub fn render(
+        self,
+        #[allow(unused_mut)] mut target: RenderTarget,
+    ) -> Result<RenderOutput, RenderError> {
         #[cfg(feature = "svg")]
-        if let RenderTarget::EdgeGeometryJson(request) = &target {
+        if let RenderTarget::EdgeGeometryJson(request) = &mut target {
             crate::operation_runner::checkpoint(self.control(), OperationPhase::Layout)?;
             if !merman_render::family::has_edge_geometry(self.parsed())? {
                 check_edge_geometry_portability(request)?;
+                profile::project_graphical_defaults(&self, &mut request.environment, false)?;
+                let (parsed, operation) = self.into_parts();
+                let input = parsed.projected_diagram(
+                    request.environment.projected_config.as_ref(),
+                    &operation.control,
+                )?;
+                let diagram = input.parsed();
+                let metadata = diagram.metadata();
+                if metadata
+                    .effective_config
+                    .compatibility_policy()
+                    .is_mermaid_13()
+                    && profile::owns_layout(&metadata.effective_config, &metadata.diagram_type)
+                {
+                    let session = request.environment.begin_session_in_context(
+                        metadata,
+                        operation.context,
+                        operation.control.clone(),
+                    )?;
+                    let plan = merman_render::family::plan_render_with_options(
+                        diagram,
+                        &request.layout,
+                        &session,
+                    )?;
+                    if let Some(capability) = plan
+                        .missing_capabilities()
+                        .iter()
+                        .copied()
+                        .find(|capability| *capability != merman_render::RenderCapability::Math)
+                    {
+                        return Err(merman_render::Error::MissingCapability {
+                            capability,
+                            diagram_type: metadata.diagram_type.clone(),
+                        }
+                        .into());
+                    }
+                }
                 merman_render::family::validate_layout_options(
-                    self.parsed(),
+                    diagram,
                     &request.layout,
                     request.environment.capability_policy(),
                 )?;
-                crate::operation_runner::checkpoint(self.control(), OperationPhase::Emit)?;
+                crate::operation_runner::checkpoint(&operation.control, OperationPhase::Emit)?;
                 return Ok(RenderOutput::EdgeGeometryJson(Some(
                     merman_render::model::EdgePaintGeometryOutput::new(
-                        self.parsed().metadata().diagram_type.clone(),
+                        metadata.diagram_type.clone(),
                         Vec::new(),
                     ),
                 )));
@@ -2355,7 +2412,7 @@ fn render_draw_list_target<T>(
     let draw_list_options = request.environment.draw_list_options;
     let fallback = request.native_math_fallback();
     let target = RenderTarget::Svg(request.into_compact_request());
-    let RenderTarget::Svg(request) = semantic.admit_target(target)? else {
+    let RenderTarget::Svg(mut request) = semantic.admit_target(target)? else {
         unreachable!("admission retains the compact preparation options");
     };
     crate::operation_runner::checkpoint(semantic.control(), OperationPhase::Layout)?;
@@ -2375,7 +2432,12 @@ fn render_draw_list_target<T>(
         .with_native_math_fallback(fallback)
         .with_native_math_vectors();
     let meter = session.work_meter().clone();
-    let artifact = merman_render::family::prepare(parsed.parsed(), &request.layout, session);
+    let artifact = merman_render::family::prepare_with_config(
+        parsed.parsed(),
+        &request.layout,
+        session,
+        request.environment.projected_config.take(),
+    );
     #[cfg(feature = "native-fonts")]
     request.environment.check_native_font_discovery()?;
     let draw_list = artifact?.render_draw_list_with_options(&request.options, &draw_list_options);
@@ -2551,13 +2613,18 @@ fn with_prepared_layout_json<T>(
         });
     }
     let (parsed, operation) = semantic.into_parts();
+    let input = parsed.projected_diagram(
+        request.environment.projected_config.as_ref(),
+        &operation.control,
+    )?;
+    let diagram = input.parsed();
     let session = request.environment.begin_session_in_context(
-        parsed.metadata(),
+        diagram.metadata(),
         operation.context,
         operation.control,
     )?;
     let layout = request.layout.clone().with_shoal_frame_capture(false);
-    let artifact = merman_render::__private::prepare_layout(parsed.parsed(), &layout, session)?;
+    let artifact = merman_render::__private::prepare_layout(diagram, &layout, session)?;
     project(&artifact)
 }
 
@@ -2576,7 +2643,7 @@ fn check_edge_geometry_portability(request: &SvgRequest) -> Result<(), RenderErr
 #[cfg(feature = "svg")]
 fn render_edge_geometry_json_target(
     semantic: PresentationArtifact,
-    request: SvgRequest,
+    mut request: SvgRequest,
 ) -> Result<Option<merman_render::model::EdgePaintGeometryOutput>, RenderError> {
     crate::operation_runner::checkpoint(semantic.control(), OperationPhase::Layout)?;
     check_edge_geometry_portability(&request)?;
@@ -2587,8 +2654,13 @@ fn render_edge_geometry_json_target(
         operation.control,
     )?;
     let layout = request.layout.with_shoal_frame_capture(false);
-    let artifact = merman_render::family::prepare(parsed.parsed(), &layout, session)
-        .map_err(RenderError::from)?;
+    let artifact = merman_render::family::prepare_with_config(
+        parsed.parsed(),
+        &layout,
+        session,
+        request.environment.projected_config.take(),
+    )
+    .map_err(RenderError::from)?;
     let diagram_type = artifact.metadata().diagram_type.clone();
     let geometry = artifact.edge_geometry_json().map_err(RenderError::from)?;
     #[cfg(feature = "native-fonts")]
@@ -2605,12 +2677,17 @@ fn render_svg_plan_target(
     request: SvgRequest,
 ) -> Result<Option<merman_render::family::RenderCapabilityPlan>, RenderError> {
     let (parsed, operation) = semantic.into_parts();
+    let input = parsed.projected_diagram(
+        request.environment.projected_config.as_ref(),
+        &operation.control,
+    )?;
+    let diagram = input.parsed();
     let session = request.environment.begin_session_in_context(
-        parsed.metadata(),
+        diagram.metadata(),
         operation.context,
         operation.control,
     )?;
-    merman_render::family::plan_render_with_options(parsed.parsed(), &request.layout, &session)
+    merman_render::family::plan_render_with_options(diagram, &request.layout, &session)
         .map(Some)
         .map_err(RenderError::from)
 }
@@ -3104,7 +3181,7 @@ mod tests {
     #[cfg(feature = "diagram-flowchart")]
     #[test]
     fn layout_json_writer_checks_cancellation_at_emit() {
-        use super::{OperationControl, OperationPhase, Renderer, SvgRequest};
+        use super::{OperationControl, OperationPhase, RenderTarget, Renderer, SvgRequest};
 
         let control = OperationControl::new();
         let semantic = Renderer::new()
@@ -3112,13 +3189,18 @@ mod tests {
             .unwrap()
             .unwrap();
         let mut written = Vec::new();
-        let error =
-            super::with_prepared_layout_json(semantic, &SvgRequest::default(), |artifact| {
-                control.cancel();
-                artifact.write_layout_geometry_json(&mut written, false)?;
-                Ok(())
-            })
-            .unwrap_err();
+        let RenderTarget::LayoutJson(request) = semantic
+            .admit_target(RenderTarget::LayoutJson(SvgRequest::default()))
+            .unwrap()
+        else {
+            unreachable!("the admitted target remains layout JSON");
+        };
+        let error = super::with_prepared_layout_json(semantic, &request, |artifact| {
+            control.cancel();
+            artifact.write_layout_geometry_json(&mut written, false)?;
+            Ok(())
+        })
+        .unwrap_err();
         assert!(matches!(
             error,
             RenderError::Cancelled(cancellation) if cancellation.phase == OperationPhase::Emit

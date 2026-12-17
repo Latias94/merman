@@ -1089,7 +1089,12 @@ fn compact_sequence_rejects_instead_of_falling_back_to_parity() {
 #[cfg(all(
     feature = "native-compact",
     feature = "diagram-flowchart",
-    not(feature = "layout-dagre")
+    not(any(
+        feature = "layout-dagre",
+        feature = "layout-elk",
+        feature = "layout-shoal",
+        feature = "layout-shoal-flat"
+    ))
 ))]
 #[test]
 fn compact_rejects_an_unsupported_family_before_checking_its_layout_backend() {

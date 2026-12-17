@@ -132,8 +132,9 @@ def scenarios() -> tuple[Tier, ...]:
         web("T5a-web-slim-flowchart", "Progressive browser Flowchart", "web-slim-flowchart", ("lean-svg", "flowchart-20")),
         web("T5b-web-slim-sequence", "Progressive browser Sequence", "web-slim-sequence", ("lean-svg", "sequence-50")),
         web("T5c-web-full", "Full browser editor or AI chat", "web-full", ("parity-svg", "flowchart-20"), ("parity-svg", "sequence-50")),
-        rust("T6-parity-default", "Mermaid v12 parity", "", ("parity-svg", "flowchart-20"),
-             ("parity-svg", "flowchart-200"), ("parity-svg", "sequence-50"), default=True),
+        rust("T6-parity-default", "Mermaid v12 parity", "all-diagrams,svg,layout-mermaid-legacy",
+             ("parity-svg", "flowchart-20"), ("parity-svg", "flowchart-200"), ("parity-svg", "sequence-50"),
+             default=False),
     )
 
 

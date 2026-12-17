@@ -1143,14 +1143,15 @@ fn assert_compact_unsupported(result: Result<String, RenderError>, expected: &st
 fn compact_flowchart_paints_collapsed_subgraphs_for_each_layout() {
     let body =
         "flowchart LR\nsubgraph Hidden[Hidden]\nA[Plan]\nend\nHidden@{view: collapsed}\nB[Ship]";
-    for config in [
+    let configs = [
         #[cfg(feature = "layout-dagre")]
         FLOWCHART_CONFIG,
         #[cfg(feature = "layout-elk")]
         ELK_CONFIG,
         #[cfg(feature = "layout-shoal")]
         SHOAL_CONFIG,
-    ] {
+    ];
+    for config in configs {
         let parity = render_with_config(config, body, SvgRequest::default()).unwrap();
         let parity = roxmltree::Document::parse(&parity).unwrap();
         assert!(

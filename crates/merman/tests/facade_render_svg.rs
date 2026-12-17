@@ -21,6 +21,7 @@ fn render(source: &str, diagram_id: Option<&str>) -> Result<merman::SvgOutput, B
     Ok(svg)
 }
 
+#[cfg(feature = "layout-dagre")]
 fn fallback_content<'a, 'input>(
     instance: roxmltree::Node<'a, 'input>,
 ) -> roxmltree::Node<'a, 'input> {
@@ -73,6 +74,7 @@ fn typed_facade_accepts_a_document_unique_diagram_id() {
 }
 
 #[test]
+#[cfg(feature = "layout-dagre")]
 fn width_callback_controls_emitted_svg_rows_and_node_bounds() {
     use merman::svg::{
         DeterministicTextMeasurer, MeasurementProfileId, TextMeasurementPolicy,
@@ -108,18 +110,18 @@ fn width_callback_controls_emitted_svg_rows_and_node_bounds() {
                 label.to_string()
             };
             let source = format!(
-                "%%{{init: {{\"htmlLabels\": false, \"flowchart\": {{\"htmlLabels\": false, \"wrappingWidth\": 30}}}}}}%%\nflowchart TD\nA[\"{source_label}\"]"
+                "%%{{init: {{\"layout\": \"dagre\", \"htmlLabels\": false, \"flowchart\": {{\"htmlLabels\": false, \"wrappingWidth\": 30}}}}}}%%\nflowchart TD\nA[\"{source_label}\"]"
             );
             let request = SvgRequest {
                 environment: merman::SvgEnvironment::deterministic()
                     .with_text_measurement_policy(policy.clone()),
                 ..Default::default()
             };
-            let output = Renderer::new()
+            let output = Renderer::parity_v12()
                 .render(RenderRequest::svg(
                     &source,
                     OperationControl::new(),
-                    request,
+                    request.with_prefer_shoal_layout(false),
                 ))
                 .expect("callback diagram renders");
             let RenderOutput::Svg(Some(svg)) = output else {
@@ -175,6 +177,7 @@ fn width_callback_controls_emitted_svg_rows_and_node_bounds() {
 }
 
 #[test]
+#[cfg(feature = "layout-dagre")]
 fn resvg_safe_keeps_long_path_rows_inside_measured_flowchart_nodes() {
     use merman::svg::{
         DeterministicTextMeasurer, MeasurementProfileId, SvgPipeline, TextMeasurementPolicy,
