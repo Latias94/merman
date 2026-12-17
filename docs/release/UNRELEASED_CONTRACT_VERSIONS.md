@@ -36,13 +36,13 @@ All existing wire, schema, and ABI version numbers from `0.12.5` remain unchange
 
 | Surface | Published `0.12.5` | Unreleased `0.13.0` | Summary of additive / behavioral change |
 | --- | --- | --- | --- |
-| Mermaid reference / oracle | `12.4.1` / parser `2.0.1` | Dual-track: `12.4.1` baseline + `13.0.0` GA oracle | `CompatibilityPolicy::Mermaid13` default (`Mermaid12` opt-in in Rust and `merman-cli`). |
+| Mermaid reference / oracle | `12.4.1` / parser `2.0.1` | Dual-track: `12.4.1` baseline + `13.0.0` GA oracle | `CompatibilityPolicy::Mermaid13` default (`Mermaid12` opt-in in Rust, Options JSON, and `merman-cli`). |
 | Theme v2 documents and catalog | Schema `2` | Schema `2` | Additive: `MAX_FAMILIES_PER_OVERRIDE` bumped `34 -> 35`, adding `"json"` to `theme_family_id`. |
-| Binding Options JSON | Schema `4` | Schema `4` | Additive 4-state `layout.prefer_shoal` (default uses artifact availability); `layout.backend` takes precedence. |
+| Binding Options JSON | Schema `4` | Schema `4` | Additive 4-state `layout.prefer_shoal` (default uses artifact availability; `layout.backend` takes precedence) and top-level `compatibility` (`"mermaid-13"` / `"mermaid-12"`). |
 | CLI discovery and commands | Contract `9` | Contract `9` | Additive `--layout` and `--compat` flags on `render` and `batch`; release builds prefer Shoal by default. |
 | Web / Node.js transports | API `12` / API `3` | API `12` / API `3` | Adds `prefer_shoal` typing and `json` catalog entries; deploy wrappers with matching revision artifacts. |
 | Native C / Flutter / UniFFI / Android JNI / WASI / Typst | `4` / `8` / `2` / `1` / `4` | Unchanged | 19 native/WASI/Rust SVG profiles add full `layout-shoal` while keeping legacy layouts per tier (`sdk-{native,wasi}-{standard,math}` remain EPL-2.0-free). |
-| ASCII output / DrawList | Schema `4` / schema `1` | Schema `4` / schema `1` | Additive coverage: `27/35` DrawList/Compact families, `24/35` ASCII families. |
+| ASCII output / DrawList | Schema `4` / schema `1` | Schema `4` / schema `1` | Additive coverage: `35/35` DrawList/Compact families, `35/35` ASCII families. |
 
 ## Theme v2 follow-up
 

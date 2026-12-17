@@ -26,11 +26,23 @@ Merman `0.13.0` uses a **dual-track** compatibility model anchored by
     (`Mermaid12`).
   - `SecurityLevel::Stricter` added; `antiscript` and `sandbox` normalize to `strict`.
   - YAML anchors and aliases rejected under `Mermaid13`, `stricter`, or `Constrained`.
-  - Theme aliases `classic` -> `default` and `classic-dark` -> `dark`.
-- **Syntax updates:** C4 anchors all five headers (`C4Context`, `C4Container`, `C4Component`,
-  `C4Dynamic`, `C4Deployment`) with a word boundary under `Mermaid13`; bare `subgraph` assigns a
-  deterministic `subGraph<n>` id; `\\,` escapes and unquoted `font-family` lists are handled in
-  style separators; `A@{ x, y }` pin metadata parses with a warning when pinned.
+  - Theme aliases `auto` -> `default`, `classic` -> `default`, and `classic-dark` -> `dark`
+    (dual `@media (prefers-color-scheme:dark)` stylesheet emission stays deferred).
+- **Syntax updates and `c4-beta`:** C4 anchors all five legacy headers (`C4Context`,
+  `C4Container`, `C4Component`, `C4Dynamic`, `C4Deployment`) with a word boundary under
+  `Mermaid13`, and adds a direct iterative `c4-beta` block parser (`context`, `container`,
+  `component`, `dynamic`, `deployment`, nested `{}` boundaries, descriptions, technologies,
+  `instances`, `:::tag`, directed/undirected relations with optional step numbers,
+  `title`/`accTitle`/`accDescr`, `direction`, `legend`, `style`, and `editor-facts`; `direction`,
+  `legend`, and explicit step prefixes are validated syntactically and projected onto existing
+  `C4Db` (with `---` mapped to directed `rel`, matching `C4Db`'s current representation)); bare
+  `subgraph` assigns a deterministic `subGraph<n>` id; `\\,` escapes and unquoted `font-family`
+  lists are handled in style separators; `A@{ x, y }` pin metadata parses with a warning when
+  pinned.
+- **Arimo calibrated text metrics:** Adds Mermaid 13.0.0's Arimo regular/bold advance tables
+  (`U+0020..=U+007E` and `U+00A0..=U+00FF`, ascent `0.905 em`, descent `0.212 em`, line gap
+  `0.033 em`) to `DeterministicMode::Calibrated` for `Arimo` and `Liberation Sans` stacks without
+  bundling font binaries.
 
 ### Layout and output defaults (L1–L3)
 
@@ -44,8 +56,14 @@ Merman `0.13.0` uses a **dual-track** compatibility model anchored by
   `tala` return typed errors when unavailable instead of silently falling back. Under `Mermaid12`,
   legacy fallback behavior (including ignoring `elk.layered`) is preserved.
 - **L3 (SVG profile):** Default stays `MermaidV12Parity`; `NativeCompact` / `DrawList v1` /
-  `DirectPaint` coverage expands from `20/34` to **`27/35`** families (adding `swimlane`, `block`,
-  `mindmap`, `architecture`, `requirement`, `usecase`, and `json`).
+  `DirectPaint` coverage expands from `20/34` to **`35/35`** logical families (adding `swimlane`,
+  `block`, `mindmap`, `architecture`, `requirement`, `usecase`, `json`, `info`, `cynefin`,
+  `eventmodeling`, `ishikawa`, `sankey`, `wardley`, `venn`, and `zenuml`). Sankey defaults to
+  `linkColor: "gradient"` and fails closed on gradient links so `Auto` falls back to Parity SVG
+  (solid link colors render natively); Venn defaults to `look: "neo"` and `theme: "redux-color"`
+  and requires explicit `look: "classic"` in strict `NativeCompact` while `Auto` projects
+  `default`/`classic` when unowned; ZenUML fails closed on complex embedded SVG icons and rich
+  Markdown comments.
 
 ### New `json` / `yaml` diagram family (Fork 5B)
 
@@ -68,17 +86,22 @@ under `CompatibilityPolicy::Mermaid13` (not detected under `Mermaid12`), raising
   `classDef`/`class`/`style` (validated via `cssparser` and emitted through raw XML/attribute
   escaping with no entity decoding), and matching `PaintScene` / `DrawList v1` / `DirectPaint`
   output.
-- **Terminal (ASCII/Unicode):** Structured outline projection (`24/35` ASCII families) with ASCII
+- **Terminal (ASCII/Unicode):** Structured outline projection reaches **`35/35`** ASCII families
+  (adding `json` plus the remaining 11 families: `cynefin`, `eventmodeling`, `info`, `ishikawa`,
+  `quadrant_chart`, `radar`, `railroad`, `sankey`, `treemap`, `venn`, and `wardley`) with ASCII
   and Unicode tree connectors, exact numbers, duplicate keys, collapse controls, and terminal-safe
   quoted output.
+- **Editor grammar & LSP:** `tree-sitter-mermaid` adds the `json` grammar (ABI 15 C + WASM) and
+  `merman-lsp` admits `json` / `yaml` headers alongside the existing 34 families.
 
 ## Deferred beyond 0.13.0
 
-- `c4-beta` syntax, `layout: tala` engine, and `theme: "auto"`.
-- `<a>`, `data-ast`, and `--mermaid-*` CSS variables inside `NativeCompact`.
+- `layout: tala` engine.
+- Dual `@media (prefers-color-scheme:dark)` stylesheet emission for `theme: "auto"` (normalized to
+  `"default"` under `Mermaid13`).
+- `<a>`, `data-ast`, `--mermaid-*` CSS variables, and linear gradient fills (such as default
+  `sankey` gradient links) inside `NativeCompact` / `PaintScene`.
 - Unbackticked `a@{ label: "**x**" }` plain-text flip.
-- Vendored Arimo font metric table.
-- Remaining 11 unsupported ASCII diagram families.
 - `v0.14` decoupling of `parity-svg` and `roughr` from default Rust builds (50 render `.rs` files
   reference `roughr-merman`, an in-workspace MIT/Apache-2.0 crate, for `handDrawn` and Parity
   paths; deferred together with `parity-svg` to keep `MermaidV12Parity` default intact in `0.13.0`).

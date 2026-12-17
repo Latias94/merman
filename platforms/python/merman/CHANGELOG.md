@@ -9,7 +9,7 @@ The format is based on Keep a Changelog, and this package follows the merman wor
 ### Changed
 
 - Prebuilt wheels prefer Shoal for supported diagrams and retain Dagre, ELK, and Cytoscape. Set `layout.prefer_shoal` to `false` in Options JSON to keep the family's non-Shoal default, or set `compatibility` to `"mermaid-12"` to restore Mermaid 12.4.1 semantics and disable implicit Shoal (defaults to `"mermaid-13"`).
-- Add the Mermaid 13 `json` / `yaml` diagram family (`json`, `json-beta`, `yaml`, `yaml-beta`; `35` families total, `24/35` ASCII), expand `NativeCompact` / `DrawList v1` / `DirectPaint` coverage from `20` to `27/35` families (adding `swimlane`, `block`, `mindmap`, `architecture`, `requirement`, `usecase`, and `json`), and adopt Mermaid 13 parser, `SecurityLevel::Stricter`, YAML anchor rejection, and fail-closed explicit layout defaults while keeping UniFFI API `8` and Options JSON schema `4`.
+- Add the Mermaid 13 `json` / `yaml` diagram family (`json`, `json-beta`, `yaml`, `yaml-beta`; `35` families total) and `c4-beta` block syntax, reach `35/35` `NativeCompact` / `DrawList v1` / `DirectPaint` coverage (up from `20/34`, with Sankey gradient links failing closed to Parity in `auto` mode) and `35/35` ASCII / Unicode coverage (up from `23/34`), add Arimo calibrated text metrics and `theme: "auto"` -> `"default"` alias, and adopt Mermaid 13 parser, `SecurityLevel::Stricter`, YAML anchor rejection, and fail-closed explicit layout defaults while keeping UniFFI API `8` and Options JSON schema `4`.
 
 ## [0.12.5] - 2026-12-16
 

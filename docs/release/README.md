@@ -8,8 +8,9 @@ The upcoming `0.13.0` release keeps all `0.12.x` wire, schema, and ABI version n
 adding `mermaid@13.0.0` GA dual-track alignment (`CompatibilityPolicy::Mermaid13` default,
 `Mermaid12` opt-in), switching default graph layout to **Shoal** (with zero EPL-2.0 crates in `merman`
 default Rust features and `layout-shoal` added to 19 native/WASI/Rust SVG profiles), shipping the
-single logical **`json` / `yaml`** diagram family (`35` families total), and expanding
-`NativeCompact` / `DrawList v1` / `DirectPaint` coverage to **`27/35`** and ASCII to **`24/35`**.
+single logical **`json` / `yaml`** diagram family (`35` families total), adding **`c4-beta`**,
+Arimo calibrated text metrics, and `theme: "auto"` -> `"default"`, and completing
+`NativeCompact` / `DrawList v1` / `DirectPaint` (**`35/35`**) and ASCII (**`35/35`**) coverage.
 
 - [0.12.x to 0.13.0 upgrade guide](V012X_TO_V0130_UPGRADE_GUIDE.md): Rust, CLI, and binding rollback
   recipes, feature changes, and security defaults.

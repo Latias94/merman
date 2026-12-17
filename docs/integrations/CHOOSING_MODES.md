@@ -21,7 +21,7 @@ needs Parity SVG:
    `handDrawn` look) where you just want fast, accurate visuals → use **Auto** (`Renderer::fast()`,
    `--svg-profile auto`, `svg.profile: "auto"`, T3b / T4 / `@mermanjs/web/slim` + T5c).
 3. **Native GPU or vector canvas** (GPUI, egui, iced, Winc) with no browser SVG DOM → skip SVG
-   Parity and render [DrawList v1](../rendering/DRAW_LIST.md) (T2a–T2c; **27/35** families native).
+   Parity and render [DrawList v1](../rendering/DRAW_LIST.md) (T2a–T2c; **35/35** families native).
 4. **Minimal dependency closure or no EPL-2.0 ELK** → `merman` `0.13.0` defaults are already
    EPL-2.0-free; for the smallest closure, use Lean tiers (T2a, T3a, T5a + T5b: 0 audited heavy
    dependencies) or Shoal-only tiers (T2b, T3b, T4).
@@ -95,8 +95,9 @@ Flowcharts at **34 runtime crates** on the measured target, with `lean-flowchart
 `layout-shoal-flat`, and `lean-draw-list`. T2b adds Sequence, Class, State, ER, Kanban, Packet,
 QuadrantChart, and XYChart. T2c enables all 34 parsers and expands DrawList v1 to 20 native
 families (adding Pie, Radar, Railroad, TreeView, Treemap, Gantt, Timeline, GitGraph, Agentflow,
-Journey, and C4), and `0.13.0` reaches **27/35** native families by adding Swimlane, Block,
-Mindmap, Architecture, Requirement, Usecase, and JSON/YAML. Unsupported drawings return a typed error. See the [DrawList guide](../rendering/DRAW_LIST.md)
+Journey, and C4), and `0.13.0` completes **35/35** native families by adding Swimlane, Block,
+Mindmap, Architecture, Requirement, Usecase, JSON/YAML, Info, Cynefin, EventModeling, Ishikawa,
+Sankey (solid link colors), Wardley, Venn (`look: classic`), and ZenUML. Unsupported constructs (such as `handDrawn` looks, HTML labels, or Sankey gradient links) return a typed error. See the [DrawList guide](../rendering/DRAW_LIST.md)
 for replay, interaction owners, and output limits.
 
 ```rust
