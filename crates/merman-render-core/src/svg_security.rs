@@ -18,11 +18,26 @@ pub enum MermaidNavigationSecurity {
     Loose,
     /// Match Mermaid's DOMPurify-backed strict-like security levels.
     Sanitized,
+    /// Match Mermaid v13's `securityLevel: stricter` (strictly relative URLs only).
+    RelativeOnly,
 }
 
 impl MermaidNavigationSecurity {
     pub const fn from_security_level_loose(loose: bool) -> Self {
         if loose { Self::Loose } else { Self::Sanitized }
+    }
+
+    #[cfg(feature = "config")]
+    pub const fn from_security_level(level: Option<&crate::config::SecurityLevel>) -> Self {
+        match level {
+            Some(crate::config::SecurityLevel::Loose) => Self::Loose,
+            Some(crate::config::SecurityLevel::Stricter) => Self::RelativeOnly,
+            _ => Self::Sanitized,
+        }
+    }
+
+    pub const fn is_loose(self) -> bool {
+        matches!(self, Self::Loose)
     }
 }
 
@@ -104,6 +119,11 @@ pub fn resolve_mermaid_navigation_href(
         cleaned_serialized.as_ref(),
         MermaidSvgUriRepresentation::SerializedSvg,
     )?;
+    if security == MermaidNavigationSecurity::RelativeOnly
+        && !merman_markup::is_relative_navigation_url(&normalized_dom)
+    {
+        return None;
+    }
     Some(ResolvedMermaidNavigationHref {
         value: Cow::Owned(normalized_dom),
         loose_entity_source: None,
@@ -188,6 +208,25 @@ mod tests {
             Some("javascript&amp;colon;ticket".into())
         );
         assert_eq!(strict("javascript:ticket"), None);
+    }
+
+    #[test]
+    fn relative_only_security_rejects_schemes_and_encoded_external_urls() {
+        let rel = |value: &str| {
+            resolve_mermaid_navigation_href(value, MermaidNavigationSecurity::RelativeOnly)
+                .map(|href| href.as_str().to_owned())
+        };
+        assert_eq!(rel("/docs/guide"), Some("/docs/guide".into()));
+        assert_eq!(rel("./local?a=1#b"), Some("./local?a=1#b".into()));
+        assert_eq!(rel("#anchor"), Some("#anchor".into()));
+        assert_eq!(rel("   "), None);
+        assert_eq!(rel("https://example.test/page"), None);
+        assert_eq!(rel("//evil.example/path"), None);
+        assert_eq!(rel(r"/\evil.example"), None);
+        assert_eq!(rel("javascript:alert(1)"), None);
+        assert_eq!(rel("javascriptﬂ°colon¶ßalert(1)"), None);
+        assert_eq!(rel("httpsﬂ°#x3a¶ß//evil.example"), None);
+        assert_eq!(rel("ﬂ°#x2f¶ßﬂ°#x2f¶ßevil.example"), None);
     }
 
     #[test]

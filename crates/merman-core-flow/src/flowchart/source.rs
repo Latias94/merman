@@ -275,7 +275,9 @@ fn build_flowchart_source<'ast, Text: AsRef<str> + 'ast>(
         }));
     }
     let use_grid = config.get_str("layout") == Some("grid");
-    let shape_data_documents = prepare_flowchart_shape_data(ast, use_grid, control)?;
+    let reject_yaml_anchors = config.get_str("securityLevel") == Some("stricter");
+    let shape_data_documents =
+        prepare_flowchart_shape_data(ast, use_grid, reject_yaml_anchors, control)?;
     #[cfg(all(
         feature = "source-config",
         not(all(feature = "rich-html", feature = "links"))

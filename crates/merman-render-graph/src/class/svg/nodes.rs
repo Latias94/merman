@@ -936,13 +936,17 @@ fn render_class_node_id<O: SvgOutput>(
             use merman_render_core::svg_security::{
                 MermaidNavigationSecurity, resolve_mermaid_navigation_href,
             };
+            let link_security =
+                if settings.navigation_security == MermaidNavigationSecurity::RelativeOnly {
+                    MermaidNavigationSecurity::RelativeOnly
+                } else {
+                    MermaidNavigationSecurity::Sanitized
+                };
             let href = node
                 .link
                 .as_deref()
                 .filter(|href| !href.is_empty())
-                .and_then(|href| {
-                    resolve_mermaid_navigation_href(href, MermaidNavigationSecurity::Sanitized)
-                });
+                .and_then(|href| resolve_mermaid_navigation_href(href, link_security));
             let target = href
                 .as_ref()
                 .and(node.link_target.as_deref())
@@ -974,6 +978,7 @@ fn render_class_node_id<O: SvgOutput>(
                 emit: ctx.emit,
                 look: settings.look.as_str(),
                 security_level_loose: settings.security_level_loose,
+                navigation_security: settings.navigation_security,
                 color_index: ctx.class_color_indices.get(n.id.as_str()).copied(),
                 palette_size: ctx.typography_theme.css_binding().palette.len(),
                 opacity_style: &binding.opacity_style,

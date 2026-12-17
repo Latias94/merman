@@ -786,7 +786,7 @@ fn admit_node<'a>(
     let style = stylesheet.node(shape, classes, styles)?;
     let wrapped_in_a = !ctx.is_subgraph_collapsed(id)
         && ctx.nodes_by_id.get(id).is_some_and(|node| {
-            crate::svg::navigation::resolve_node_navigation(node, ctx.security_level_loose)
+            crate::svg::navigation::resolve_node_navigation(node, ctx.root.navigation_security())
                 .is_some()
         });
     let palette_slot = if ctx.diagram_type == "agentflow" && ctx.palette.color_count() > 0 {

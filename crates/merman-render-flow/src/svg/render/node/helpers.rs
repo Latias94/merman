@@ -500,7 +500,7 @@ pub(in crate::svg) fn resolve_node_render_info<'a>(
         let class_attr_base = crate::style::node::node_wrapper_class_base(shape);
 
         let navigation =
-            crate::svg::navigation::resolve_node_navigation(node, ctx.security_level_loose);
+            crate::svg::navigation::resolve_node_navigation(node, ctx.root.navigation_security());
         // Mermaid wraps nodes in `<a>` only when a link is present. Callback-based
         // interactions (`click A someFn`) still mark the node as clickable, but do not
         // emit an anchor element in the SVG.

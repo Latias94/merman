@@ -765,6 +765,7 @@ pub(super) fn prepare_state_paint<'a>(
         caption_cutouts: None,
         parent,
         security_level_loose: state_render_settings.security_level_loose,
+        navigation_security: state_render_settings.navigation_security,
         links: &model.links,
         states: &model.states,
         edges: &model.edges,

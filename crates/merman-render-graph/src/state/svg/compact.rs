@@ -599,9 +599,7 @@ impl Item {
 }
 
 fn state_interaction(ctx: &StateRenderCtx<'_>, id: &str) -> Option<Interaction> {
-    use merman_render_core::svg_security::{
-        MermaidNavigationSecurity, normalize_mermaid_tooltip_attribute,
-    };
+    use merman_render_core::svg_security::normalize_mermaid_tooltip_attribute;
     let links = ctx.links.get(id)?;
     let link = match links {
         StateSvgLinks::One(link) => link,
@@ -609,7 +607,7 @@ fn state_interaction(ctx: &StateRenderCtx<'_>, id: &str) -> Option<Interaction> 
     };
     let href = merman_render_core::svg_security::resolve_mermaid_navigation_href(
         &link.url,
-        MermaidNavigationSecurity::from_security_level_loose(ctx.security_level_loose),
+        ctx.navigation_security,
     )
     .map(|href| href.as_str().to_owned());
     let tooltip = (!link.tooltip.is_empty()).then(|| {

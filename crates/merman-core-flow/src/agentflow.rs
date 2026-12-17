@@ -8,7 +8,7 @@ use merman_core_preprocess::scan::controlled::{
     ControlledScanCheckpoints, find_ascii_pattern_controlled, trim_start_whitespace_controlled,
 };
 use merman_core_preprocess::yaml::{
-    InlineGridNonfinite, parse_mermaid_inline_yaml_with_root_fields_controlled,
+    InlineGridNonfinite, YamlInlineBudget, parse_mermaid_inline_yaml_with_budget_controlled,
 };
 use merman_model::families::agentflow::{
     ALLOWED_SHAPES, AgentflowAuthoredStyles, AgentflowConnector, AgentflowDiagnostic,
@@ -192,6 +192,7 @@ struct Parser<'a> {
     config: &'a MermaidConfig,
     title: Option<&'a str>,
     control: &'a OperationControl,
+    inline_yaml_budget: YamlInlineBudget,
     #[cfg(feature = "editor-facts")]
     observe: Option<&'a mut dyn FnMut(AgentflowObservation<'_>)>,
     authored: AgentflowAuthoredStyles,
@@ -256,6 +257,10 @@ impl<'a> Parser<'a> {
             config,
             title,
             control,
+            inline_yaml_budget: YamlInlineBudget::for_source_len(
+                source.len(),
+                config.get_str("securityLevel") == Some("stricter"),
+            ),
             #[cfg(feature = "editor-facts")]
             observe,
             authored: AgentflowAuthoredStyles::default(),
@@ -461,6 +466,7 @@ impl<'a> Parser<'a> {
                         line_start + line.find(trimmed).unwrap_or(0) + "flow".len(),
                         rest,
                         self.grid_replay.is_some(),
+                        &mut self.inline_yaml_budget,
                         self.control,
                     ) {
                         Ok(value) => value,
@@ -494,6 +500,7 @@ impl<'a> Parser<'a> {
                     line_start + line.find(trimmed).unwrap_or(0) + "connector".len(),
                     rest,
                     self.grid_replay.is_some(),
+                    &mut self.inline_yaml_budget,
                     self.control,
                 ) {
                     Ok(value) => value,
@@ -713,6 +720,7 @@ impl<'a> Parser<'a> {
             line_start,
             line,
             self.grid_replay.is_some(),
+            &mut self.inline_yaml_budget,
             self.control,
         )?;
         let id = declaration.id.clone();
@@ -923,12 +931,11 @@ impl<'a> Parser<'a> {
         if self.edges.len().is_multiple_of(128) {
             self.control.checkpoint().map_err(ParseFailure::Cancelled)?;
         }
-        let limit = self
-            .config
-            .get("maxEdges")
-            .and_then(Value::as_f64)
-            .unwrap_or(500.0);
-        if self.edges.len() as f64 >= limit {
+        let limit = merman_model::config::resolve_max_edges(
+            self.config,
+            merman_model::config::DEFAULT_MAX_EDGES_MERMAID_12,
+        );
+        if self.edges.len() >= limit {
             return Err(self.failure(
                 format!(
                     "Edge limit exceeded. {} edges found, but the limit is {limit}.",
@@ -1699,6 +1706,7 @@ fn parse_declaration(
     line_start: usize,
     line: &str,
     use_grid: bool,
+    inline_yaml_budget: &mut YamlInlineBudget,
     control: &OperationControl,
 ) -> std::result::Result<Declaration, ParseFailure> {
     let statement = statement.trim().trim_end_matches(';').trim();
@@ -1724,10 +1732,14 @@ fn parse_declaration(
         }
         let span = SourceSpan::new(statement_start + start, statement_start + end);
         metadata_span = Some(span);
-        let (metadata, grid_nonfinite) =
-            parse_metadata(&statement[start + 2..end - 1], use_grid, control)
-                .map_err(ParseFailure::Cancelled)?
-                .map_err(|message| ParseFailure::Syntax { message, span })?;
+        let (metadata, grid_nonfinite) = parse_metadata(
+            &statement[start + 2..end - 1],
+            use_grid,
+            inline_yaml_budget,
+            control,
+        )
+        .map_err(ParseFailure::Cancelled)?
+        .map_err(|message| ParseFailure::Syntax { message, span })?;
         (&statement[..start], metadata, grid_nonfinite)
     } else {
         (statement, Map::new(), InlineGridNonfinite::default())
@@ -2157,16 +2169,18 @@ type ParsedMetadata = (Map<String, Value>, InlineGridNonfinite);
 fn parse_metadata(
     body: &str,
     use_grid: bool,
+    inline_yaml_budget: &mut YamlInlineBudget,
     control: &OperationControl,
 ) -> OperationControlResult<Result<ParsedMetadata, String>> {
     let normalized = normalize_metadata_quoted_newlines(body);
     let body = normalized.as_str();
-    let decode = |input: &str| {
+    let mut decode = |input: &str| {
         let mut grid_nonfinite = InlineGridNonfinite::default();
-        parse_mermaid_inline_yaml_with_root_fields_controlled(
+        parse_mermaid_inline_yaml_with_budget_controlled(
             input,
             None,
             use_grid.then_some(&mut grid_nonfinite),
+            inline_yaml_budget,
             control,
         )
         .map(|result| result.map(|value| (value, grid_nonfinite)))

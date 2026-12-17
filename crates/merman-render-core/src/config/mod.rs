@@ -1,5 +1,6 @@
 //! Borrowed render configuration lookups, independent of CSS parsing.
 
+use merman_model::config::CompatibilityPolicy;
 use serde_json::Value;
 
 #[cfg(any(feature = "css-style", feature = "lean-text-layout"))]
@@ -11,6 +12,10 @@ pub use resolved::*;
 
 pub trait ConfigLookup {
     fn get(&self, key: &str) -> Option<&Value>;
+
+    fn compatibility_policy(&self) -> CompatibilityPolicy {
+        CompatibilityPolicy::default()
+    }
 }
 
 impl ConfigLookup for Value {
@@ -28,6 +33,10 @@ impl ConfigLookup for merman_model::MermaidConfig {
 impl ConfigLookup for merman_model::presentation::PresentationConfig {
     fn get(&self, key: &str) -> Option<&Value> {
         Self::get(self, key)
+    }
+
+    fn compatibility_policy(&self) -> CompatibilityPolicy {
+        Self::compatibility_policy(self)
     }
 }
 

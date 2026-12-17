@@ -1,7 +1,7 @@
 use super::*;
 use crate::state::measure::state_leaf_label_width;
 use merman_render_core::svg_security::{
-    MermaidNavigationSecurity, normalize_mermaid_tooltip_attribute, prepare_mermaid_navigation_href,
+    normalize_mermaid_tooltip_attribute, prepare_mermaid_navigation_href,
 };
 use merman_render_core::theme_svg::edge_label_background::text_ink_style;
 
@@ -238,10 +238,8 @@ pub(super) fn render_state_node_svg(
                 node_attrs = title_attr.clone();
             }
 
-            if let Some(href) = prepare_mermaid_navigation_href(
-                &link.url,
-                MermaidNavigationSecurity::from_security_level_loose(ctx.security_level_loose),
-            ) {
+            if let Some(href) = prepare_mermaid_navigation_href(&link.url, ctx.navigation_security)
+            {
                 let target_attr = if ctx.security_level_loose {
                     r#" target="_blank""#
                 } else {

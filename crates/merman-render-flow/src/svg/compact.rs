@@ -1251,11 +1251,11 @@ pub fn with_native_compact_scene<T>(
                 },
             );
         }
-        let security_level_loose =
+        let navigation_security =
             merman_render_core::config::ResolvedRootConfig::from_presentation(
                 request.effective_config,
             )
-            .is_security_level_loose();
+            .navigation_security();
         for node in &model.nodes {
             meter.charge_emit_work(1)?;
             if let Some(href) = node.link.as_deref().filter(|href| !href.is_empty()) {
@@ -1265,7 +1265,7 @@ pub fn with_native_compact_scene<T>(
                 }
             }
             if let Some(link) =
-                super::navigation::resolve_node_navigation(node, security_level_loose)
+                super::navigation::resolve_node_navigation(node, navigation_security)
                 && link.href.is_some()
             {
                 admit_token(&node.id, meter)?;

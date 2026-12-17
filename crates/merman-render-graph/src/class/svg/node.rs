@@ -57,6 +57,7 @@ pub(super) struct ClassNodeShellContext<'a> {
     pub emit: ClassEmitCheckpoint<'a>,
     pub look: &'a str,
     pub security_level_loose: bool,
+    pub navigation_security: MermaidNavigationSecurity,
     pub color_index: Option<usize>,
     pub palette_size: usize,
     pub opacity_style: &'a str,
@@ -221,12 +222,7 @@ pub(super) fn render_class_node_shell_open(
     let has_tooltip = !tooltip.is_empty();
 
     let link = node.link.as_deref().filter(|s| !s.is_empty());
-    let href = link.and_then(|href| {
-        prepare_mermaid_navigation_href(
-            href,
-            MermaidNavigationSecurity::from_security_level_loose(ctx.security_level_loose),
-        )
-    });
+    let href = link.and_then(|href| prepare_mermaid_navigation_href(href, ctx.navigation_security));
     let have_callback = node.have_callback;
 
     if link.is_some() {

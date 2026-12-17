@@ -1,7 +1,13 @@
 //! Shared Mermaid configuration values with iterative ownership and pinned merge behavior.
 
+mod compatibility;
 mod mermaid_compat_merge;
 mod theme_id;
+pub use compatibility::{
+    CompatibilityPolicy, CompatibilityPolicyParseError, DEFAULT_MAX_EDGES_CONSTRAINED,
+    DEFAULT_MAX_EDGES_MERMAID_12, DEFAULT_MAX_EDGES_MERMAID_13, default_max_edges_for,
+    resolve_max_edges,
+};
 pub use mermaid_compat_merge::{mermaid_compat_merge, mermaid_compat_merge_controlled};
 pub use theme_id::{MermaidThemeId, MermaidThemeIdParseError};
 

@@ -31,9 +31,8 @@ use merman_core_flow::grid::InlineGridCoordinates;
 use merman_model::source::SourceParseFailure;
 #[cfg(feature = "editor-facts")]
 use merman_model::text::is_ecmascript_whitespace as is_ecmascript_trim_char;
-use serde_json::Value;
 #[cfg(test)]
-use serde_json::json;
+use serde_json::{Value, json};
 #[cfg(test)]
 use std::cell::Cell;
 #[cfg(feature = "editor-facts")]
@@ -460,16 +459,11 @@ fn parse_flowchart_ast_controlled<'source, M: FlowchartMetadata>(
         }))
 }
 
-#[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
-const DEFAULT_FLOWCHART_MAX_EDGES: usize = 500;
-
 fn flowchart_max_edges<M: FlowchartMetadata>(meta: &M) -> usize {
-    meta.diagram_config()
-        .get("maxEdges")
-        .and_then(Value::as_u64)
-        .map_or(DEFAULT_FLOWCHART_MAX_EDGES, |value| {
-            usize::try_from(value).unwrap_or(usize::MAX)
-        })
+    merman_model::config::resolve_max_edges(
+        meta.diagram_config(),
+        merman_model::config::DEFAULT_MAX_EDGES_MERMAID_12,
+    )
 }
 
 fn controlled_flowchart_lexer<'a>(lexer: Lexer<'a>, control: &OperationControl) -> Lexer<'a> {

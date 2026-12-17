@@ -152,6 +152,7 @@ impl<'a> StateConfigView<'a> {
             label_min_width: self.state_label_min_width(),
             state_padding: self.state_padding() * compatibility.native_layout_scale[0],
             security_level_loose: self.root.is_security_level_loose(),
+            navigation_security: self.root.navigation_security(),
         }
     }
 
@@ -278,6 +279,7 @@ pub(crate) struct StateRenderSettings {
     pub(crate) label_min_width: f64,
     pub(crate) state_padding: f64,
     pub(crate) security_level_loose: bool,
+    pub(crate) navigation_security: merman_render_core::svg_security::MermaidNavigationSecurity,
 }
 
 fn state_wrap_mode(html_labels: bool) -> WrapMode {

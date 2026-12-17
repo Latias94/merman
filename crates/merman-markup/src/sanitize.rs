@@ -1027,6 +1027,7 @@ fn label_prepass(config: &MermaidConfig, require_svg_markup_admission: bool) -> 
     match config.get_str("securityLevel") {
         Some("antiscript" | "strict" | "sandbox") => LabelPrepass::RemoveScript,
         Some("loose") => LabelPrepass::Identity,
+        Some("stricter") => LabelPrepass::EscapeHtml,
         _ => LabelPrepass::EscapeHtml,
     }
 }

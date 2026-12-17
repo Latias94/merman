@@ -10,14 +10,11 @@ pub(super) struct NodeNavigation<'a> {
 
 pub(super) fn resolve_node_navigation(
     node: &FlowNode,
-    security_level_loose: bool,
+    security: MermaidNavigationSecurity,
 ) -> Option<NodeNavigation<'_>> {
     let link = node.link.as_deref().filter(|href| !href.is_empty())?;
-    let href = resolve_mermaid_navigation_href(
-        link,
-        MermaidNavigationSecurity::from_security_level_loose(security_level_loose),
-    );
-    let target = if security_level_loose && href.is_some() {
+    let href = resolve_mermaid_navigation_href(link, security);
+    let target = if security.is_loose() && href.is_some() {
         node.link_target
             .as_deref()
             .map(str::trim)

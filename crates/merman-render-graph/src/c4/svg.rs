@@ -566,12 +566,21 @@ fn write_relation_markers(
     Ok(())
 }
 
-fn open_relation_metadata(out: &mut impl SvgOutput, relation: &C4Relation) -> Result<&'static str> {
+fn open_relation_metadata(
+    out: &mut impl SvgOutput,
+    relation: &C4Relation,
+    navigation_security: MermaidNavigationSecurity,
+) -> Result<&'static str> {
+    let link_security = if navigation_security == MermaidNavigationSecurity::RelativeOnly {
+        MermaidNavigationSecurity::RelativeOnly
+    } else {
+        MermaidNavigationSecurity::Sanitized
+    };
     let href = relation
         .link
         .as_ref()
         .and_then(serde_json::Value::as_str)
-        .and_then(|url| prepare_mermaid_navigation_href(url, MermaidNavigationSecurity::Sanitized))
+        .and_then(|url| prepare_mermaid_navigation_href(url, link_security))
         .filter(|href| !href.as_serialized_str().is_empty());
     let description = relation
         .descr
@@ -2119,7 +2128,10 @@ pub fn render_c4_diagram_svg_typed(
         let metadata_end = if (is_shoal || native.is_some())
             && let Some(source) = model.rels.get(idx)
         {
-            open_relation_metadata(&mut out, source)?
+            let nav_security =
+                merman_render_core::config::ResolvedRootConfig::from_config(effective_config)
+                    .navigation_security();
+            open_relation_metadata(&mut out, source, nav_security)?
         } else {
             ""
         };

@@ -171,6 +171,7 @@ struct StateRenderCtx<'a> {
     caption_cutouts: Option<merman_render_core::svg_output::cutout::CaptionCutouts>,
     parent: FxHashMap<&'a str, &'a str>,
     security_level_loose: bool,
+    navigation_security: merman_render_core::svg_security::MermaidNavigationSecurity,
     links: &'a std::collections::HashMap<String, StateSvgLinks>,
     states: &'a std::collections::HashMap<String, StateSvgState>,
     edges: &'a [StateSvgEdge],

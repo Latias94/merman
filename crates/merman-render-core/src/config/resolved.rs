@@ -21,6 +21,8 @@ use super::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SecurityLevel {
     Strict,
+    /// Mermaid v13 relative-links-only security level.
+    Stricter,
     Loose,
     Antiscript,
     Sandbox,
@@ -32,6 +34,7 @@ impl SecurityLevel {
     pub fn from_raw(raw: &str) -> Self {
         match raw {
             "strict" => Self::Strict,
+            "stricter" => Self::Stricter,
             "loose" => Self::Loose,
             "antiscript" => Self::Antiscript,
             "sandbox" => Self::Sandbox,
@@ -42,6 +45,7 @@ impl SecurityLevel {
     pub fn as_str(&self) -> &str {
         match self {
             Self::Strict => "strict",
+            Self::Stricter => "stricter",
             Self::Loose => "loose",
             Self::Antiscript => "antiscript",
             Self::Sandbox => "sandbox",
@@ -51,6 +55,10 @@ impl SecurityLevel {
 
     pub const fn is_loose(&self) -> bool {
         matches!(self, Self::Loose)
+    }
+
+    pub const fn is_stricter(&self) -> bool {
+        matches!(self, Self::Stricter)
     }
 }
 
@@ -545,6 +553,13 @@ impl ResolvedRootConfig {
 
     pub const fn is_security_level_loose(&self) -> bool {
         matches!(self.security_level, Some(SecurityLevel::Loose))
+    }
+
+    #[cfg(feature = "html")]
+    pub fn navigation_security(&self) -> crate::svg_security::MermaidNavigationSecurity {
+        crate::svg_security::MermaidNavigationSecurity::from_security_level(
+            self.security_level.as_ref(),
+        )
     }
 
     pub const fn hand_drawn_seed(&self) -> HandDrawnSeedConfig {
