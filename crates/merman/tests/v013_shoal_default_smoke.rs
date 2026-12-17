@@ -1,0 +1,439 @@
+use merman::model::family::diagram_family_selectors;
+use merman::svg::{NativeMathFallbackPolicy, RenderCapability, SvgOutputProfile, SvgPipeline};
+use merman::{
+    DrawListRequest, OperationControl, PrepareSourceRequest, RenderError, RenderOutput,
+    RenderRequest, RenderTarget, Renderer, SvgRequest,
+};
+use merman_render::Error;
+use std::collections::BTreeSet;
+
+const FLOWCHART: &str = "---\nconfig:\n  look: classic\n  htmlLabels: false\n  flowchart:\n    htmlLabels: false\n    curve: linear\n---\nflowchart LR\nA[Start] --> B[Finish]";
+const MINDMAP: &str = "mindmap\n  root((Plan))\n    Research\n    Delivery";
+
+const FAMILIES: &[(&str, &str)] = &[
+    (
+        "agentflow",
+        "agentflow-beta LR\nflow Agent[Worker]\nA[Ask] --> B[Reply]\nend",
+    ),
+    (
+        "architecture",
+        "architecture-beta\nservice api(server)[API]\nservice db(database)[DB]\napi:R --> L:db",
+    ),
+    (
+        "block",
+        "block-beta\ncolumns 2\nA[\"App\"] B[\"DB\"]\nA --> B",
+    ),
+    (
+        "c4",
+        "C4Context\nPerson(user, \"Reader\")\nSystem(api, \"Catalog\")\nRel(user, api, \"Browses\")",
+    ),
+    (
+        "class",
+        "classDiagram\nShelf \"1\" *-- \"many\" Book : contains",
+    ),
+    (
+        "cynefin",
+        "cynefin-beta\n  clear\n    \"Runbook\"\n  complex\n    \"Retrospective\"\n  clear --> complex : \"Probe\"",
+    ),
+    ("er", "erDiagram\nCUSTOMER ||--o{ ORDER : places"),
+    (
+        "eventmodeling",
+        "eventmodeling\ntf 01 ui CartScreen\ntf 02 cmd AddItem\ntf 03 evt ItemAdded",
+    ),
+    ("flowchart", "flowchart LR\nA[Start] --> B[Finish]"),
+    (
+        "gantt",
+        "gantt\n  dateFormat YYYY-MM-DD\n  section Plan\n  Draft :draft, 2026-01-01, 2d",
+    ),
+    (
+        "gitGraph",
+        "gitGraph\n  commit\n  branch docs\n  checkout docs\n  commit",
+    ),
+    ("info", "info"),
+    ("ishikawa", "ishikawa-beta\n    Problem\n        Cause A"),
+    (
+        "journey",
+        "journey\n  title Rollout\n  section Plan\n  Ship: 5: Team",
+    ),
+    ("kanban", "kanban\n  Todo[To do]\n    task[Ship]"),
+    ("mindmap", MINDMAP),
+    ("packet", "packet-beta\n0-7: \"Version\"\n8-15: \"Length\""),
+    ("pie", "pie\n  \"Open\" : 2\n  \"Closed\" : 3"),
+    (
+        "quadrantChart",
+        "quadrantChart\n  title Priorities\n  Ship: [0.75, 0.80]",
+    ),
+    ("radar", "radar-beta\naxis A,B,C\ncurve trend{1,2,3}"),
+    (
+        "railroad",
+        "railroad-beta\nword = sequence(terminal(\"a\"), terminal(\"b\")) ;",
+    ),
+    (
+        "requirement",
+        "requirementDiagram\n  requirement Approval {\n    id: 1\n    text: Obtain approval\n    risk: high\n  }",
+    ),
+    ("sankey", "sankey-beta\nSource,Target,5"),
+    ("sequence", "sequenceDiagram\nAlice->>Bob: Hello"),
+    ("state", "stateDiagram-v2\n[*] --> Working\nWorking --> [*]"),
+    (
+        "swimlane",
+        "swimlane-beta LR\nsubgraph Customer\n  Request[Request]\nend\nsubgraph Support\n  Answer[Answer]\nend\nRequest --> Answer",
+    ),
+    (
+        "timeline",
+        "timeline\n  title Releases\n  2025 : Preview\n  2026 : Stable",
+    ),
+    ("treeView", "treeView-beta\n  \"Root\"\n    \"Child\""),
+    (
+        "treemap",
+        "treemap-beta\n\"Root\"\n  \"One\": 1\n  \"Two\": 2",
+    ),
+    (
+        "usecase",
+        "usecase-beta\nactor User\nA[Sign in]\nUser --> A",
+    ),
+    (
+        "venn",
+        "venn-beta\n  set A[\"Alpha\"]:20\n  set B[\"Beta\"]:12\n  union A,B[\"AB\"]:3",
+    ),
+    (
+        "wardley",
+        "wardley-beta\nanchor User [0.95, 0.90]\ncomponent App [0.75, 0.85]\nUser -> App",
+    ),
+    ("xychart", "xychart-beta\n  x-axis [Jan, Feb]\n  bar [2, 3]"),
+    (
+        "zenuml",
+        "zenuml\n  Alice->Bob: Hello\n  Bob-->Alice: Reply",
+    ),
+];
+
+#[test]
+fn default_svg_entry_points_render_every_family() {
+    let covered: BTreeSet<_> = FAMILIES.iter().map(|(family, _)| *family).collect();
+    assert_eq!(covered.len(), 34);
+    assert_eq!(
+        covered,
+        diagram_family_selectors()
+            .iter()
+            .map(|selector| selector.logical_family_kind)
+            .collect()
+    );
+    let renderer = Renderer::new();
+    let builder = Renderer::builder().build().unwrap();
+    for (family, source) in FAMILIES {
+        for output in [
+            renderer.render_svg(source),
+            renderer.render_svg_with(source, SvgRequest::default(), OperationControl::new()),
+            builder.render_svg(source),
+        ] {
+            let output = output.unwrap_or_else(|error| panic!("{family}: {error}"));
+            assert_eq!(output.evidence().family_id().as_str(), *family);
+            assert_eq!(output.output_profile(), SvgOutputProfile::MermaidV12Parity);
+            assert!(output.svg().starts_with("<svg"), "{family}");
+        }
+    }
+}
+
+#[test]
+fn graphical_targets_share_the_implicit_shoal_layout() {
+    let renderer = Renderer::new();
+    let explicit = FLOWCHART.replacen("config:\n", "config:\n  layout: shoal\n", 1);
+    let prepared = renderer
+        .prepare_source(PrepareSourceRequest::new(
+            FLOWCHART,
+            OperationControl::new(),
+        ))
+        .unwrap()
+        .unwrap();
+    let request = SvgRequest::default();
+    let render = |source, target| {
+        renderer
+            .render(RenderRequest::new(source, target, OperationControl::new()))
+            .unwrap()
+    };
+    let RenderOutput::SvgPlan(Some(plan)) =
+        render(FLOWCHART, RenderTarget::SvgPlan(request.clone()))
+    else {
+        panic!("expected a plan");
+    };
+    assert!(plan.is_ready());
+    assert_eq!(
+        plan.required_capabilities(),
+        [RenderCapability::LayoutShoal]
+    );
+    let RenderOutput::SvgPlan(Some(prepared_plan)) = renderer
+        .render_prepared(
+            &prepared,
+            RenderTarget::SvgPlan(request.clone()),
+            OperationControl::new(),
+        )
+        .unwrap()
+    else {
+        panic!("expected a prepared plan");
+    };
+    assert_eq!(prepared_plan, plan);
+
+    for target in [
+        RenderTarget::LayoutJson(request.clone()),
+        RenderTarget::LayoutSnapshot(request.clone()),
+    ] {
+        let RenderOutput::LayoutJson(Some(implicit)) = render(FLOWCHART, target.clone()) else {
+            panic!("expected layout JSON");
+        };
+        let RenderOutput::LayoutJson(Some(authored)) = render(&explicit, target.clone()) else {
+            panic!("expected explicit layout JSON");
+        };
+        let RenderOutput::LayoutJson(Some(retained)) = renderer
+            .render_prepared(&prepared, target, OperationControl::new())
+            .unwrap()
+        else {
+            panic!("expected prepared layout JSON");
+        };
+        let geometry = implicit.layout().get("layout").expect("layout geometry");
+        assert_eq!(Some(geometry), authored.layout().get("layout"));
+        assert_eq!(implicit.layout(), retained.layout());
+    }
+    let edge_geometry = |source| {
+        let RenderOutput::EdgeGeometryJson(Some(geometry)) =
+            render(source, RenderTarget::EdgeGeometryJson(request.clone()))
+        else {
+            panic!("expected edge geometry");
+        };
+        assert_eq!(geometry.edges().len(), 1);
+        serde_json::to_value(geometry).unwrap()
+    };
+    assert_eq!(edge_geometry(FLOWCHART), edge_geometry(&explicit));
+    let RenderOutput::Document(Some(document)) =
+        render(FLOWCHART, RenderTarget::Document(request.clone()))
+    else {
+        panic!("expected a rendered document");
+    };
+    assert_eq!(
+        document.evidence().required_capabilities(),
+        [RenderCapability::LayoutShoal]
+    );
+    let output = renderer.render_svg(FLOWCHART).unwrap();
+    assert_eq!(
+        output.evidence().required_capabilities(),
+        plan.required_capabilities()
+    );
+    assert_eq!(output.svg(), renderer.render_svg(&explicit).unwrap().svg());
+    assert_eq!(
+        renderer
+            .render_prepared_svg_data(&prepared, request, OperationControl::new())
+            .unwrap(),
+        output.svg()
+    );
+    assert_eq!(
+        renderer.render_draw_list(FLOWCHART).unwrap(),
+        renderer.render_draw_list(&explicit).unwrap()
+    );
+    let draw_list = renderer.render_draw_list_json(FLOWCHART).unwrap();
+    assert_eq!(
+        draw_list,
+        renderer.render_draw_list_json(&explicit).unwrap()
+    );
+    assert_eq!(
+        draw_list,
+        renderer
+            .render_prepared_draw_list_json(
+                &prepared,
+                DrawListRequest::default(),
+                OperationControl::new(),
+            )
+            .unwrap()
+    );
+}
+
+#[test]
+fn layout_only_targets_ignore_svg_profile_and_mindmap_defaults_to_tidy_tree() {
+    let renderer = Renderer::new();
+    let compact = SvgRequest::default().with_output_profile(SvgOutputProfile::NativeCompact);
+    let auto = SvgRequest::default().with_auto_output_profile();
+    let layout = |target| {
+        renderer
+            .render(RenderRequest::new(MINDMAP, target, OperationControl::new()))
+            .unwrap()
+    };
+    let RenderOutput::SvgPlan(Some(plan)) = layout(RenderTarget::SvgPlan(compact.clone())) else {
+        panic!("expected a Mindmap plan");
+    };
+    assert!(plan.is_ready());
+    assert!(plan.required_capabilities().is_empty());
+    for request in [compact, auto] {
+        let RenderOutput::LayoutJson(Some(snapshot)) =
+            layout(RenderTarget::LayoutSnapshot(request))
+        else {
+            panic!("expected a Mindmap layout snapshot");
+        };
+        let snapshot = snapshot.layout().as_value();
+        assert_eq!(snapshot["meta"]["effective_config"]["layout"], "tidy-tree");
+    }
+}
+
+#[test]
+fn explicit_unavailable_backends_fail_closed() {
+    let renderer = Renderer::new();
+    for (enabled, source, capability) in [
+        (
+            cfg!(feature = "layout-elk"),
+            "flowchart-elk LR\nA --> B",
+            RenderCapability::LayoutElk,
+        ),
+        (
+            cfg!(feature = "layout-elk"),
+            "%%{init: {'layout': 'elk'}}%%\nflowchart LR\nA --> B",
+            RenderCapability::LayoutElk,
+        ),
+        (
+            cfg!(feature = "layout-elk"),
+            "%%{init: {'layout': 'elk.layered'}}%%\nflowchart LR\nA --> B",
+            RenderCapability::LayoutElk,
+        ),
+        (
+            cfg!(feature = "layout-elk"),
+            "%%{init: {'flowchart': {'layout': 'elk'}}}%%\nflowchart LR\nA --> B",
+            RenderCapability::LayoutElk,
+        ),
+        (
+            cfg!(feature = "layout-dagre"),
+            "%%{init: {'layout': 'dagre'}}%%\nflowchart LR\nA --> B",
+            RenderCapability::LayoutDagre,
+        ),
+        (
+            cfg!(feature = "layout-cytoscape"),
+            "%%{init: {'layout': 'cose-bilkent'}}%%\nflowchart LR\nA --> B",
+            RenderCapability::LayoutCytoscape,
+        ),
+    ] {
+        if !enabled {
+            let error = renderer.render_svg(source).unwrap_err();
+            assert!(
+                matches!(error, RenderError::Svg(Error::MissingCapability { capability: actual, .. }) if actual == capability),
+                "{source}: {error}"
+            );
+        }
+    }
+    for (requested, backend, enabled) in [
+        ("elk.radial", "elk", false),
+        ("tala", "tala", false),
+        ("grid", "grid", cfg!(feature = "layout-grid")),
+        ("layered", "layered", cfg!(feature = "layout-layered")),
+    ] {
+        if enabled {
+            continue;
+        }
+        let source = format!("%%{{init: {{'layout': '{requested}'}}}}%%\nflowchart LR\nA --> B");
+        let error = renderer.render_svg(&source).unwrap_err();
+        assert!(
+            matches!(error, RenderError::Svg(Error::UnsupportedLayoutBackend { backend: actual, .. }) if actual == backend),
+            "{source}: {error}"
+        );
+    }
+    let error = renderer
+        .render(RenderRequest::edge_geometry_json(
+            "%%{init: {'layout': 'tala'}}%%\npie\n  \"Open\" : 2",
+            OperationControl::new(),
+            SvgRequest::default(),
+        ))
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        RenderError::Svg(Error::UnsupportedLayoutBackend {
+            backend: "tala",
+            ..
+        })
+    ));
+}
+
+#[test]
+fn shoal_preference_can_be_disabled_and_fast_is_explicit() {
+    let renderer = Renderer::new();
+    let legacy = Renderer::builder()
+        .with_prefer_shoal_layout(false)
+        .build()
+        .unwrap();
+    let parity = Renderer::parity_v12();
+    for request in [
+        legacy.default_svg_request(),
+        parity.default_svg_request(),
+        SvgRequest::default()
+            .with_prefer_shoal_layout(false)
+            .with_environment(Default::default()),
+    ] {
+        let RenderOutput::SvgPlan(Some(plan)) = renderer
+            .render(RenderRequest::svg_plan(
+                FLOWCHART,
+                OperationControl::new(),
+                request,
+            ))
+            .unwrap()
+        else {
+            panic!("expected a legacy layout plan");
+        };
+        let fallback =
+            if merman_render::layout_elk_available() || !merman_render::layout_dagre_available() {
+                RenderCapability::LayoutElk
+            } else {
+                RenderCapability::LayoutDagre
+            };
+        assert_eq!(plan.required_capabilities(), [fallback]);
+    }
+    assert_eq!(
+        renderer.render_svg(FLOWCHART).unwrap().output_profile(),
+        SvgOutputProfile::MermaidV12Parity
+    );
+    let fast = Renderer::fast();
+    assert_eq!(
+        fast.render_svg(FLOWCHART).unwrap().output_profile(),
+        SvgOutputProfile::NativeCompact
+    );
+    assert_eq!(
+        fast.render_svg("sankey-beta\nSource,Target,5")
+            .unwrap()
+            .output_profile(),
+        SvgOutputProfile::MermaidV12Parity
+    );
+    let request = SvgRequest::default()
+        .with_auto_output_profile()
+        .with_environment(Default::default());
+    assert_eq!(
+        renderer
+            .render_svg_with(FLOWCHART, request.clone(), OperationControl::new())
+            .unwrap()
+            .output_profile(),
+        SvgOutputProfile::NativeCompact
+    );
+    let request = request.with_output_profile(SvgOutputProfile::MermaidV12Parity);
+    assert_eq!(
+        renderer
+            .render_svg_with(FLOWCHART, request, OperationControl::new())
+            .unwrap()
+            .output_profile(),
+        SvgOutputProfile::MermaidV12Parity
+    );
+}
+
+#[test]
+fn native_compact_remains_well_formed_with_readable_and_resvg_safe() {
+    for pipeline in [SvgPipeline::readable(), SvgPipeline::resvg_safe()] {
+        let request = SvgRequest::default()
+            .with_output_profile(SvgOutputProfile::NativeCompact)
+            .with_pipeline(
+                pipeline.with_native_math_fallback(NativeMathFallbackPolicy::FallbackToSourceText),
+            );
+        let output = Renderer::new()
+            .render_svg_with(FLOWCHART, request, OperationControl::new())
+            .unwrap();
+        assert_eq!(output.output_profile(), SvgOutputProfile::NativeCompact);
+        let svg = roxmltree::Document::parse(output.svg()).unwrap();
+        assert!(
+            svg.root_element()
+                .has_tag_name(("http://www.w3.org/2000/svg", "svg"))
+        );
+        assert!(
+            !svg.descendants()
+                .any(|node| node.has_tag_name("foreignObject"))
+        );
+    }
+}

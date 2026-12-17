@@ -116,7 +116,7 @@ pub enum ElkRootAlgorithm {
 impl ElkRootAlgorithm {
     pub fn from_name(name: &str) -> Option<Self> {
         Some(match name {
-            "elk" => Self::Layered,
+            "elk" | "elk.layered" => Self::Layered,
             "elk.stress" => Self::Stress,
             "elk.force" => Self::Force,
             "elk.mrtree" => Self::MrTree,

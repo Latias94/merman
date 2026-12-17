@@ -20,6 +20,12 @@ use super::Renderer;
     feature = "lean-compact-svg"
 ))]
 use super::SvgEnvironment;
+#[cfg(any(
+    feature = "svg",
+    feature = "lean-draw-list",
+    feature = "lean-compact-svg"
+))]
+use super::environment::default_prefer_shoal_layout;
 #[cfg(feature = "svg")]
 use super::profile::SvgOutputProfileSelection;
 #[cfg(feature = "ascii")]
@@ -150,7 +156,7 @@ fn input_policy_is_unbounded(policy: InputResourcePolicy) -> bool {
 /// the configured target defaults. To keep the target defaults with `*_with`, start from the
 /// renderer's default request for that target. [`Renderer::render`] supports a per-operation
 /// input policy and takes target settings from the request.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 #[must_use]
 pub struct RendererBuilder {
     site_config: Option<MermaidConfig>,
@@ -180,7 +186,11 @@ pub struct RendererBuilder {
     background: Option<merman_render::theme::Color>,
     #[cfg(feature = "svg")]
     svg_output_profile: SvgOutputProfileSelection,
-    #[cfg(feature = "svg")]
+    #[cfg(any(
+        feature = "svg",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
     prefer_shoal_layout: bool,
     #[cfg(any(
         feature = "svg",
@@ -202,6 +212,64 @@ pub struct RendererBuilder {
     ascii_resources: Option<AsciiResourcePolicy>,
 }
 
+impl Default for RendererBuilder {
+    fn default() -> Self {
+        Self {
+            site_config: None,
+            default_layout: None,
+            #[cfg(any(
+                feature = "svg",
+                feature = "ascii",
+                feature = "lean-draw-list",
+                feature = "lean-compact-svg"
+            ))]
+            input_resources: None,
+            #[cfg(any(feature = "svg", feature = "ascii"))]
+            theme: None,
+            #[cfg(any(
+                feature = "svg",
+                feature = "lean-draw-list",
+                feature = "lean-compact-svg"
+            ))]
+            svg_environment: None,
+            #[cfg(feature = "svg")]
+            svg_pipeline: None,
+            #[cfg(any(
+                feature = "svg",
+                feature = "lean-draw-list",
+                feature = "lean-compact-svg"
+            ))]
+            background: None,
+            #[cfg(feature = "svg")]
+            svg_output_profile: SvgOutputProfileSelection::Parity,
+            #[cfg(any(
+                feature = "svg",
+                feature = "lean-draw-list",
+                feature = "lean-compact-svg"
+            ))]
+            prefer_shoal_layout: default_prefer_shoal_layout(),
+            #[cfg(any(
+                feature = "svg",
+                feature = "lean-draw-list",
+                feature = "lean-compact-svg"
+            ))]
+            render_resources: None,
+            #[cfg(any(
+                feature = "svg",
+                feature = "lean-draw-list",
+                feature = "lean-compact-svg"
+            ))]
+            text_measurement: None,
+            #[cfg(feature = "ascii")]
+            ascii_options: None,
+            #[cfg(feature = "ascii")]
+            ascii_viewport: None,
+            #[cfg(feature = "ascii")]
+            ascii_resources: None,
+        }
+    }
+}
+
 #[cfg(any(
     feature = "svg",
     feature = "ascii",
@@ -221,7 +289,11 @@ pub(super) struct ErgonomicDefaults {
     svg_pipeline: Option<AssertUnwindSafe<SvgPipeline>>,
     #[cfg(feature = "svg")]
     svg_output_profile: SvgOutputProfileSelection,
-    #[cfg(feature = "svg")]
+    #[cfg(any(
+        feature = "svg",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
     prefer_shoal_layout: bool,
     #[cfg(feature = "ascii")]
     ascii: Option<Box<AsciiRequest>>,
@@ -241,12 +313,13 @@ impl ErgonomicDefaults {
             feature = "lean-draw-list",
             feature = "lean-compact-svg"
         ))]
-        let configured = configured || self.svg_environment.is_some();
+        let configured = configured
+            || self.svg_environment.is_some()
+            || self.prefer_shoal_layout != default_prefer_shoal_layout();
         #[cfg(feature = "svg")]
         let configured = configured
             || self.svg_pipeline.is_some()
-            || self.svg_output_profile != SvgOutputProfileSelection::Parity
-            || self.prefer_shoal_layout;
+            || self.svg_output_profile != SvgOutputProfileSelection::Parity;
         #[cfg(feature = "ascii")]
         let configured = configured || self.ascii.is_some();
         configured.then(|| Arc::new(self))
@@ -349,6 +422,18 @@ impl RendererBuilder {
     #[cfg(feature = "svg")]
     pub fn with_output_profile(mut self, profile: SvgOutputProfile) -> Self {
         self.svg_output_profile = profile.into();
+        self
+    }
+
+    /// Controls whether supported families use Shoal in the renderer's default requests.
+    /// Explicit site and source layouts still take precedence.
+    #[cfg(any(
+        feature = "svg",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
+    pub fn with_prefer_shoal_layout(mut self, prefer: bool) -> Self {
+        self.prefer_shoal_layout = prefer;
         self
     }
 
@@ -558,7 +643,11 @@ impl RendererBuilder {
                 svg_pipeline: self.svg_pipeline.map(AssertUnwindSafe),
                 #[cfg(feature = "svg")]
                 svg_output_profile: self.svg_output_profile,
-                #[cfg(feature = "svg")]
+                #[cfg(any(
+                    feature = "svg",
+                    feature = "lean-draw-list",
+                    feature = "lean-compact-svg"
+                ))]
                 prefer_shoal_layout: self.prefer_shoal_layout,
                 #[cfg(feature = "ascii")]
                 ascii,
@@ -593,6 +682,18 @@ impl Renderer {
             .fast_defaults()
             .build()
             .expect("fast defaults are bounded")
+    }
+
+    /// Creates a parity SVG renderer without the default Shoal preference.
+    /// Enable the corresponding legacy Cargo features to render with those backends.
+    #[cfg(feature = "svg")]
+    pub fn parity_v12() -> Self {
+        // TODO(v0.13-w1-merge): wire CompatibilityPolicy::Mermaid12 into parser/engine once W1-core-syntax merges
+        Self::builder()
+            .with_prefer_shoal_layout(false)
+            .with_output_profile(SvgOutputProfile::MermaidV12Parity)
+            .build()
+            .expect("parity defaults are bounded")
     }
 
     #[cfg(any(feature = "svg", feature = "ascii"))]
@@ -674,20 +775,14 @@ impl Renderer {
     #[cfg(feature = "svg")]
     fn default_graphical_request(&self) -> SvgRequest {
         let defaults = self.ergonomic_defaults.as_deref();
-        let mut request = defaults
-            .and_then(|defaults| defaults.svg_environment.as_deref())
-            .map(|environment| SvgRequest::for_environment(environment.0.clone()))
-            .unwrap_or_default();
+        let mut request = SvgRequest::for_environment(self.scene_environment());
         request.pipeline = defaults
             .and_then(|defaults| defaults.svg_pipeline.as_ref())
             .map(|pipeline| pipeline.0.clone());
-        if let Some(defaults) = defaults {
-            if defaults.svg_output_profile == SvgOutputProfileSelection::Auto {
-                request = request.with_auto_output_profile();
-            }
-            if defaults.prefer_shoal_layout {
-                request = request.with_preferred_shoal_layout();
-            }
+        if defaults
+            .is_some_and(|defaults| defaults.svg_output_profile == SvgOutputProfileSelection::Auto)
+        {
+            request = request.with_auto_output_profile();
         }
         request
     }
@@ -706,13 +801,21 @@ impl Renderer {
         }
     }
 
-    #[cfg(any(feature = "lean-draw-list", feature = "lean-compact-svg"))]
+    #[cfg(any(
+        feature = "svg",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
     pub(super) fn scene_environment(&self) -> SvgEnvironment {
-        self.ergonomic_defaults
-            .as_deref()
+        let defaults = self.ergonomic_defaults.as_deref();
+        let mut environment = defaults
             .and_then(|defaults| defaults.svg_environment.as_deref())
             .map(|environment| environment.0.clone())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        if let Some(defaults) = defaults {
+            environment.prefer_shoal_layout = defaults.prefer_shoal_layout;
+        }
+        environment
     }
 
     /// Copies the SVG target used by [`Self::render_svg`], including the configured environment,

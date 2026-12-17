@@ -6,7 +6,6 @@ use {merman_model::OperationPhase, merman_render::resources::OperationWorkMeter}
 
 pub(super) fn compact_site_defaults() -> merman_core::presentation::SourcePresentationConfig {
     merman_core::presentation::SourcePresentationConfig::from_value(serde_json::json!({
-        "layout": "shoal",
         "theme": "default",
         "look": "classic",
         "htmlLabels": false,
@@ -113,13 +112,19 @@ pub(super) fn render_lean_compact_svg_target(
     request: SceneRequest,
 ) -> Result<String, RenderError> {
     let (parsed, operation) = semantic.into_parts();
+    let input = parsed.projected_diagram(
+        request.environment.projected_config.as_ref(),
+        &operation.control,
+    )?;
+    let diagram = input.parsed();
+    admit_lean_layout(diagram)?;
     let session = request.environment.begin_session_in_context(
-        parsed.metadata(),
+        diagram.metadata(),
         operation.context,
         operation.control,
     )?;
     Ok(merman_render::render_lean_compact_svg(
-        parsed.parsed(),
+        diagram,
         &request.layout,
         &request.options,
         session,
@@ -133,14 +138,20 @@ pub(super) fn render_draw_list_target<T>(
     project: impl FnOnce(DrawList, &OperationWorkMeter) -> Result<T, RenderError>,
 ) -> Result<T, RenderError> {
     let (parsed, operation) = semantic.into_parts();
+    let input = parsed.projected_diagram(
+        request.environment.projected_config.as_ref(),
+        &operation.control,
+    )?;
+    let diagram = input.parsed();
+    admit_lean_layout(diagram)?;
     let session = request.environment.begin_session_in_context(
-        parsed.metadata(),
+        diagram.metadata(),
         operation.context,
         operation.control,
     )?;
     let meter = session.work_meter().clone();
     let draw_list = merman_render::render_lean_draw_list(
-        parsed.parsed(),
+        diagram,
         &request.layout,
         &merman_render::SvgRenderOptions::default(),
         &request.environment.draw_list_options,
@@ -150,4 +161,41 @@ pub(super) fn render_draw_list_target<T>(
         .checkpoint(OperationPhase::Emit)
         .map_err(merman_render::Error::from)?;
     project(draw_list, &meter)
+}
+
+#[cfg(any(feature = "lean-compact-svg", not(feature = "native-compact")))]
+fn admit_lean_layout(
+    parsed: &merman_model::presentation::PresentationDiagram,
+) -> Result<(), RenderError> {
+    let metadata = parsed.metadata();
+    let config = &metadata.effective_config;
+    if !config.compatibility_policy().is_mermaid_13() {
+        return Ok(());
+    }
+    let requested = if metadata.diagram_type == "flowchart-elk" {
+        "elk"
+    } else if profile::owns_layout(config, &metadata.diagram_type) {
+        config.get_str("layout").unwrap_or_default()
+    } else {
+        return Ok(());
+    };
+    let backend = match requested {
+        "shoal" if parsed.family_id() == Some(merman_model::family::DiagramFamilyId::FLOWCHART) => {
+            return Ok(());
+        }
+        "dagre" => "dagre",
+        "cose-bilkent" => "cose-bilkent",
+        "grid" => "grid",
+        "layered" => "layered",
+        "tala" => "tala",
+        "shoal" => "shoal",
+        "elk" | "flowchart-elk" => "elk",
+        name if name.starts_with("elk.") => "elk",
+        _ => return Ok(()),
+    };
+    Err(merman_render::Error::UnsupportedLayoutBackend {
+        backend,
+        diagram_type: metadata.diagram_type.clone(),
+    }
+    .into())
 }

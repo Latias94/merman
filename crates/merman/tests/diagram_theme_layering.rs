@@ -292,10 +292,8 @@ fn render_plan_reports_renderer_capabilities_only() {
         Some(studio_dark()),
     );
 
-    assert_eq!(
-        plain.required_capabilities().is_empty(),
-        !cfg!(any(feature = "layout-cytoscape", feature = "layout-elk"))
-    );
+    assert!(plain.is_ready());
+    assert!(plain.required_capabilities().is_empty());
     assert_eq!(
         plain.required_capabilities(),
         themed.required_capabilities()

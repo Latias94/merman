@@ -10,6 +10,10 @@ use super::RenderError;
 #[cfg(feature = "svg")]
 use super::profile::SvgOutputProfileSelection;
 
+pub(super) const fn default_prefer_shoal_layout() -> bool {
+    cfg!(any(feature = "layout-shoal", feature = "layout-shoal-flat"))
+}
+
 #[cfg(all(
     feature = "native-fonts",
     any(
@@ -73,11 +77,9 @@ pub struct SvgEnvironment {
     backend: BackendRenderEnvironment,
     #[cfg(feature = "svg")]
     pub(super) output_profile_selection: SvgOutputProfileSelection,
-    #[cfg(feature = "svg")]
     pub(super) prefer_shoal_layout: bool,
     #[cfg(feature = "svg")]
     pub(super) export_pipeline_is_default: bool,
-    #[cfg(feature = "svg")]
     pub(super) projected_config: Option<merman_model::presentation::PresentationConfig>,
     #[cfg(feature = "svg")]
     pub(super) native_theme: Option<crate::theme::ThemeSelection>,
@@ -124,11 +126,9 @@ impl SvgEnvironment {
         Self {
             #[cfg(feature = "svg")]
             output_profile_selection: SvgOutputProfileSelection::Parity,
-            #[cfg(feature = "svg")]
-            prefer_shoal_layout: false,
+            prefer_shoal_layout: default_prefer_shoal_layout(),
             #[cfg(feature = "svg")]
             export_pipeline_is_default: false,
-            #[cfg(feature = "svg")]
             projected_config: None,
             #[cfg(feature = "svg")]
             native_theme: None,
@@ -359,7 +359,11 @@ impl SvgEnvironment {
         self
     }
 
-    #[cfg(feature = "svg")]
+    #[cfg(any(
+        feature = "svg",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
     pub(super) const fn capability_policy(&self) -> RenderCapabilityPolicy {
         self.backend.capability_policy()
     }

@@ -74,6 +74,30 @@ pub(crate) enum OperationPreparedSource {
     Retained(PreparedSource),
 }
 
+#[cfg(any(
+    feature = "svg",
+    feature = "lean-draw-list",
+    feature = "lean-compact-svg"
+))]
+pub(super) enum GraphicalInput {
+    Unmodified(OperationPreparedSource),
+    Projected(Box<PresentationDiagram>),
+}
+
+#[cfg(any(
+    feature = "svg",
+    feature = "lean-draw-list",
+    feature = "lean-compact-svg"
+))]
+impl GraphicalInput {
+    pub(super) fn parsed(&self) -> &PresentationDiagram {
+        match self {
+            Self::Unmodified(source) => source.parsed(),
+            Self::Projected(diagram) => diagram,
+        }
+    }
+}
+
 impl OperationPreparedSource {
     pub(crate) fn retain(self) -> PreparedSource {
         match self {
@@ -82,6 +106,46 @@ impl OperationPreparedSource {
             },
             Self::Retained(source) => source,
         }
+    }
+
+    #[cfg(any(
+        feature = "svg",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    ))]
+    pub(super) fn projected_diagram(
+        self,
+        config: Option<&merman_model::presentation::PresentationConfig>,
+        control: &OperationControl,
+    ) -> Result<GraphicalInput, RenderError> {
+        use merman_model::resources::ResourceProfile;
+
+        let Some(config) = config else {
+            return Ok(GraphicalInput::Unmodified(self));
+        };
+        let (mut metadata, model, context) = match self {
+            Self::Fresh(state) => state.parsed.into_presentation().into_parts(),
+            Self::Retained(source) => {
+                let parsed = source.state.parsed();
+                (
+                    parsed.metadata().clone(),
+                    parsed.model().clone(),
+                    parsed.render_context().clone(),
+                )
+            }
+        };
+        metadata.effective_config = config.clone();
+        let projected = PresentationDiagram::try_from_frozen(
+            metadata,
+            model,
+            context,
+            &InputResourcePolicy::for_profile(ResourceProfile::UnboundedForTrustedInput),
+            control,
+        )?
+        .map_err(|error| merman_render::Error::InvalidModel {
+            message: error.to_string(),
+        })?;
+        Ok(GraphicalInput::Projected(Box::new(projected)))
     }
 }
 

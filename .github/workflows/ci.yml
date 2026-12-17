@@ -504,13 +504,17 @@ jobs:
           target/debug/xtask verify-architecture
           target/debug/xtask verify-generated
 
+      - name: Test Shoal defaults without legacy layouts
+        if: runner.os == 'Linux'
+        run: cargo nextest run --locked -p merman --test v013_shoal_default_smoke --cargo-quiet
+
       - name: Test full workspace (Linux and safety-net lifecycles)
         if: runner.os == 'Linux' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
         shell: bash
         env:
           CLI_CONTRACTS_SELECTED: ${{ needs.ci-plan.outputs.cli }}
         run: |
-          features=dugong-graphlib/json,merman/compat-json,merman/editor-facts,xtask/render-parity
+          features=dugong-graphlib/json,merman/layout-mermaid-legacy,merman/compat-json,merman/editor-facts,xtask/render-parity
           if [[ "$RUNNER_OS" != Linux || "$CLI_CONTRACTS_SELECTED" != true ]]; then
             features+=,merman-cli/network-icons
           fi
@@ -518,7 +522,7 @@ jobs:
 
       - name: Compile workspace on ordinary host runners
         if: runner.os != 'Linux' && github.event_name != 'schedule' && github.event_name != 'workflow_dispatch'
-        run: cargo check --workspace --all-targets --locked --features dugong-graphlib/json,xtask/render-parity,merman-cli/network-icons
+        run: cargo check --workspace --all-targets --locked --features dugong-graphlib/json,merman/layout-mermaid-legacy,merman/compat-json,xtask/render-parity,merman-cli/network-icons
 
       - name: Reclaim completed macOS workspace build artifacts
         if: runner.os == 'macOS' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
@@ -906,7 +910,9 @@ jobs:
           cargo nextest run --locked -p merman-cli --features math --test ratex_math --cargo-quiet
           cargo nextest run --locked -p merman-cli --features math --lib \
             -E 'test(rustdoc::document::tests::explicit_math_capability_renders_in_rustdoc_mode)' --cargo-quiet
-          cargo nextest run --locked -p merman --features math --test layout_work_calibration_contract --cargo-quiet
+          cargo nextest run --locked -p merman --no-default-features \
+            --features all-diagrams,svg,layout-mermaid-legacy,compat-json,math \
+            --test layout_work_calibration_contract --cargo-quiet
           cargo nextest run --locked -p merman-render \
             --features all-diagrams,layout-cytoscape,layout-dagre,layout-elk,math \
             --test flowchart_svg_test --test sequence_svg_test --test usecase_svg_test \
@@ -993,7 +999,7 @@ jobs:
       - name: Test native theme consumers
         run: |
           cargo nextest run --locked -p merman \
-            --no-default-features --features all-diagrams,svg,ascii,png,pdf,layout-cytoscape,layout-dagre,system-fonts,compat-json \
+            --no-default-features --features all-diagrams,svg,ascii,png,pdf,layout-mermaid-legacy,system-fonts,compat-json \
             --test native_theme --test render_operation --test prepared_source --cargo-quiet
 
   svg-parity:

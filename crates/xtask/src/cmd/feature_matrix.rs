@@ -1730,9 +1730,8 @@ impl FeatureGraph {
         let expected_defaults = BTreeSet::from([
             "all-diagrams".to_string(),
             "svg".to_string(),
-            "layout-cytoscape".to_string(),
-            "layout-dagre".to_string(),
-            "layout-elk".to_string(),
+            "layout-shoal".to_string(),
+            "native-compact".to_string(),
         ]);
         if facade_defaults != expected_defaults {
             return Err(matrix_error(format!(
@@ -1743,8 +1742,17 @@ impl FeatureGraph {
 
         let rustdoc = self.package("merman-rustdoc")?;
         let rustdoc_defaults = direct_feature_members(rustdoc, "default")?;
-        let expected_rustdoc_defaults = &expected_defaults;
-        if &rustdoc_defaults != expected_rustdoc_defaults {
+        let expected_rustdoc_defaults = [
+            "all-diagrams",
+            "svg",
+            "layout-cytoscape",
+            "layout-dagre",
+            "layout-elk",
+        ]
+        .map(str::to_owned)
+        .into_iter()
+        .collect::<BTreeSet<_>>();
+        if rustdoc_defaults != expected_rustdoc_defaults {
             return Err(matrix_error(format!(
                 "{}: merman-rustdoc default must equal {expected_rustdoc_defaults:?}, found {rustdoc_defaults:?}",
                 rustdoc.manifest_path.display()
