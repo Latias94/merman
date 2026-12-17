@@ -1,3 +1,7 @@
+#![cfg(any(
+    feature = "parity-svg",
+    all(feature = "bundled-fonts", any(feature = "png", feature = "pdf"))
+))]
 #![cfg(all(
     feature = "native-compact",
     any(

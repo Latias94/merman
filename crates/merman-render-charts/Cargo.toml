@@ -18,7 +18,7 @@ third-party-bundle = true
 [features]
 default = []
 rough-svg = ["dep:roughr", "merman-render-core?/rough-svg"]
-native-compact = ["merman-render-core?/paint-scene", "merman-render-core?/text-layout"]
+native-compact = ["dep:svgtypes", "merman-render-core?/paint-scene", "merman-render-core?/text-layout"]
 diagram-pie = [
     "dep:merman-model", "dep:merman-render-core", "dep:merman-theme-contract", "dep:ryu-js",
     "dep:serde", "dep:serde_json", "merman-model/diagram-pie", "merman-render-core/root-svg",
@@ -43,7 +43,7 @@ diagram-treemap = [
 diagram-venn = [
     "dep:indexmap", "dep:libm", "dep:merman-markup", "dep:merman-model", "dep:merman-render-core",
     "dep:merman-theme-contract", "dep:ryu-js", "dep:serde", "dep:serde_json",
-    "dep:svgtypes", "dep:thiserror", "merman-model/diagram-venn", "merman-render-core/root-svg",
+    "dep:thiserror", "merman-model/diagram-venn", "merman-render-core/root-svg",
     "merman-render-core/theme-svg",
 ]
 diagram-wardley = [

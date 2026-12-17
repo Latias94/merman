@@ -1,3 +1,4 @@
+#![cfg(feature = "parity-svg")]
 #![cfg(all(
     feature = "svg",
     feature = "diagram-flowchart",

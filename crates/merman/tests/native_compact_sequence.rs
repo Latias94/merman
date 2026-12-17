@@ -195,6 +195,7 @@ sequenceDiagram
 "##;
 
 #[cfg(feature = "native-compact")]
+#[cfg(feature = "parity-svg")]
 const NUMBERED: &str = r##"---
 config:
   look: classic

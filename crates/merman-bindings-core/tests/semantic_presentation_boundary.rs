@@ -2,7 +2,9 @@
 
 use merman_bindings_core::{BindingEngine, BindingOperationRequest, BindingStatus, execute_once};
 
+#[cfg(feature = "compat-json")]
 const SOURCE: &[u8] = b"flowchart TD\nA --> B";
+#[cfg(feature = "compat-json")]
 const INVALID_VISUAL_THEME: &[u8] = concat!(
     "%%{init: {\"themeVariables\": {\"primaryColor\": \"not-a-color\"}}}%%\n",
     "flowchart TD\nA --> B",

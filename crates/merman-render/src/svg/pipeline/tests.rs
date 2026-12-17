@@ -8,6 +8,32 @@ fn render_session() -> RenderSession {
 }
 
 #[test]
+fn raw_pipelines_require_session_parity_even_when_compiled() {
+    let session = crate::environment::RenderEnvironment::deterministic()
+        .with_capability_policy(
+            crate::RenderCapabilityPolicy::unrestricted()
+                .with_denied(crate::RenderCapability::ParitySvg),
+        )
+        .begin_session()
+        .unwrap();
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"/>"#;
+    let metadata = SvgPostprocessMetadata::new();
+    let safe = SvgPipeline::resvg_safe();
+    for result in [
+        SvgPipeline::parity().process(svg, &session).map(drop),
+        safe.process_resvg_compatible_with_metadata(svg, &metadata, &session)
+            .map(drop),
+        safe.process_owned_resvg_compatible_with_metadata(svg.to_owned(), &metadata, &session)
+            .map(drop),
+    ] {
+        assert_eq!(
+            result.unwrap_err().missing_capability(),
+            Some(crate::RenderCapability::ParitySvg)
+        );
+    }
+}
+
+#[test]
 fn resvg_safe_defaults_to_static_and_respects_explicit_full_generation() {
     let family = crate::DiagramFamilyId::FLOWCHART;
     assert_eq!(

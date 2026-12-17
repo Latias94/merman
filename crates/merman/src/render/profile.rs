@@ -109,20 +109,17 @@ fn admit_svg_profile(
     encoded: bool,
 ) -> Result<bool, RenderError> {
     let metadata = semantic.metadata();
-    if matches!(
+    if merman_render::requests_rough_rendering(
         metadata.effective_config.get_str("look"),
-        Some("handDrawn" | "sketch")
+        metadata.effective_config.get_str("theme"),
+        false,
     ) && (!cfg!(feature = "rough-svg")
         || !request
             .environment
             .capability_policy()
             .allows(RenderCapability::RoughSvg))
     {
-        return Err(Error::MissingCapability {
-            capability: RenderCapability::RoughSvg,
-            diagram_type: metadata.diagram_type.to_owned(),
-        }
-        .into());
+        return Err(merman_render::missing_rough_svg_capability(&metadata.diagram_type).into());
     }
     if metadata
         .effective_config

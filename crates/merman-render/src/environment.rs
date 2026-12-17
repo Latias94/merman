@@ -457,6 +457,11 @@ impl RenderSession {
         self
     }
 
+    #[cfg(any(
+        feature = "svg-runtime",
+        feature = "lean-flowchart",
+        feature = "lean-sequence"
+    ))]
     pub(crate) fn canvas_background(&self) -> Option<crate::theme::Color> {
         self.canvas_background
             .or_else(|| self.native_theme()?.background())
@@ -474,6 +479,11 @@ impl RenderSession {
         self.routed_text_measurer(default_phase, None)
     }
 
+    #[cfg(any(
+        feature = "svg-runtime",
+        feature = "lean-flowchart",
+        feature = "lean-sequence"
+    ))]
     pub(crate) fn controlled_text_measurer(
         &self,
         default_phase: TextMeasurementPhase,
@@ -638,6 +648,11 @@ impl RenderSession {
     }
 
     /// Checks the operation-owned control at an SVG/render phase boundary.
+    #[cfg(any(
+        feature = "svg-runtime",
+        feature = "lean-flowchart",
+        feature = "lean-sequence"
+    ))]
     pub(crate) fn checkpoint(&self, phase: OperationPhase) -> crate::Result<()> {
         self.work_meter().checkpoint(phase).map_err(Into::into)
     }

@@ -332,6 +332,7 @@ markdown = [
 network-icons = ["icons", "dep:merman-icon-fetch"]
 parallel-markdown = ["markdown"]
 rustdoc = [
+    "parity-svg",
     "dep:merman-doc",
     "markdown",
     "layout-cytoscape",

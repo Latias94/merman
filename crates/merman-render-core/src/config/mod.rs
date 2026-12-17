@@ -145,12 +145,30 @@ pub struct DiagramLook<'a> {
     serialized_value: &'a str,
 }
 
+pub fn requests_rough_rendering(
+    look: Option<&str>,
+    theme: Option<&str>,
+    native_sketch: bool,
+) -> bool {
+    native_sketch
+        || matches!(look.map(str::trim), Some("handDrawn" | "sketch"))
+        || theme.map(str::trim) == Some("sketch")
+}
+
+#[cfg(feature = "theme-geometry")]
+pub fn is_sketch_edge(style: merman_theme_contract::v2::EdgeStyle) -> bool {
+    style == merman_theme_contract::v2::EdgeStyle::Sketch
+}
+
 impl<'a> DiagramLook<'a> {
     pub fn from_raw(raw: Option<&'a str>) -> Self {
-        let serialized_value = raw
-            .map(str::trim)
-            .filter(|look| matches!(*look, "classic" | "handDrawn" | "neo" | "default"))
-            .unwrap_or(DEFAULT_DIAGRAM_LOOK);
+        let serialized_value = if requests_rough_rendering(raw, None, false) {
+            "handDrawn"
+        } else {
+            raw.map(str::trim)
+                .filter(|look| matches!(*look, "classic" | "neo" | "default"))
+                .unwrap_or(DEFAULT_DIAGRAM_LOOK)
+        };
         let value = match serialized_value {
             "default" => DEFAULT_DIAGRAM_LOOK,
             value => value,
@@ -204,16 +222,7 @@ pub fn mermaid_config_diagram_look(
     DiagramLook::from_raw(cfg.get_str("look"))
 }
 
-pub fn json_f64(value: &Value) -> Option<f64> {
-    value
-        .as_f64()
-        .or_else(|| value.as_i64().map(|n| n as f64))
-        .or_else(|| value.as_u64().map(|n| n as f64))
-        .or_else(|| {
-            let n = value.as_str()?.trim().parse::<f64>().ok()?;
-            n.is_finite().then_some(n)
-        })
-}
+pub use merman_model::json::finite_number as json_f64;
 
 pub fn config_f64(cfg: &(impl ConfigLookup + ?Sized), path: &[&str]) -> Option<f64> {
     value_at(cfg, path).and_then(json_f64)

@@ -2168,6 +2168,16 @@ impl RenderedFamilySvg {
             return Ok(self);
         }
         let output_metadata = self.output_metadata()?;
+        #[cfg(feature = "svg-inline-contract")]
+        if self.output_profile == SvgOutputProfile::NativeCompact
+            && pipeline.supports_compact_inline(&output_metadata)
+        {
+            self.svg =
+                pipeline.process_compact_inline(self.svg, &output_metadata, &self.session)?;
+            self.output_mutated |= pipeline.has_host_postprocessors(output_metadata.family_id());
+            self.session.checkpoint(OperationPhase::Postprocess)?;
+            return Ok(self);
+        }
         let source_svg = std::mem::take(&mut self.svg);
         // NativeCompact already emitted or applied native math fallback directly in its scene;
         // do not re-run HTML math fallback/projection against Parity placeholder markers.
@@ -3007,12 +3017,7 @@ fn admit_rendered_svg_output(session: &RenderSession, svg: &str) -> Result<()> {
         feature = "diagram-requirement"
     )
 ))]
-pub(crate) fn missing_rough_svg(diagram_type: &str) -> Error {
-    Error::MissingCapability {
-        capability: RenderCapability::RoughSvg,
-        diagram_type: diagram_type.to_owned(),
-    }
-}
+pub(crate) use merman_render_core::missing_rough_svg_capability as missing_rough_svg;
 
 #[inline(never)]
 fn render_family_artifact_svg(
@@ -3190,16 +3195,17 @@ fn prepare_for_with_config<'parsed>(
     let effective = config
         .as_ref()
         .unwrap_or(&parsed.metadata().effective_config);
-    if (matches!(effective.get_str("look"), Some("handDrawn" | "sketch"))
-        || session.native_theme().is_some_and(|theme| {
-            theme.resolved().form().edge_style == merman_theme_contract::v2::EdgeStyle::Sketch
-        }))
-        && !session.supports_capability(RenderCapability::RoughSvg)
+    if crate::requests_rough_rendering(
+        effective.get_str("look"),
+        effective.get_str("theme"),
+        session
+            .native_theme()
+            .is_some_and(|theme| crate::config::is_sketch_edge(theme.resolved().form().edge_style)),
+    ) && !session.supports_capability(RenderCapability::RoughSvg)
     {
-        return Err(Error::MissingCapability {
-            capability: RenderCapability::RoughSvg,
-            diagram_type: parsed.metadata().diagram_type.to_owned(),
-        });
+        return Err(crate::missing_rough_svg_capability(
+            &parsed.metadata().diagram_type,
+        ));
     }
     let (plan, adaptation) =
         capability::plan_render_request_with_config(parsed, Some(options), &session, effective)?;

@@ -22,10 +22,7 @@ pub use render::render_block_diagram_svg_model_with_theme;
 
 #[cfg(not(feature = "rough-svg"))]
 fn missing_rough_svg() -> merman_render_core::Error {
-    merman_render_core::Error::MissingCapability {
-        capability: merman_render_core::RenderCapability::RoughSvg,
-        diagram_type: "block".to_owned(),
-    }
+    merman_render_core::missing_rough_svg_capability("block")
 }
 
 /// Borrowed operation services for the complete Block SVG writer.

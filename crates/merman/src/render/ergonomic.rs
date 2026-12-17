@@ -213,6 +213,17 @@ pub struct RendererBuilder {
     ascii_resources: Option<AsciiResourcePolicy>,
 }
 
+#[cfg_attr(
+    not(any(
+        feature = "svg",
+        feature = "lean-draw-list",
+        feature = "lean-compact-svg"
+    )),
+    allow(
+        clippy::derivable_impls,
+        reason = "Graphical builds compute the default layout preference."
+    )
+)]
 impl Default for RendererBuilder {
     fn default() -> Self {
         Self {

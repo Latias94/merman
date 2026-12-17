@@ -337,6 +337,8 @@ impl SvgEnvironment {
 
         // Apply the facade's own selection even when dependencies unify renderer features.
         for (capability, available) in [
+            (RenderCapability::ParitySvg, cfg!(feature = "parity-svg")),
+            (RenderCapability::RoughSvg, cfg!(feature = "rough-svg")),
             (
                 RenderCapability::LayoutShoal,
                 cfg!(any(feature = "layout-shoal", feature = "layout-shoal-flat"))

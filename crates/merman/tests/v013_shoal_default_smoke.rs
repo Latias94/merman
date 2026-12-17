@@ -486,6 +486,45 @@ fn sealed_export_requires_parity() {
 }
 
 #[test]
+fn policy_denies_late_auto_fallback_and_rough_looks() {
+    let policy = merman::svg::RenderCapabilityPolicy::unrestricted()
+        .with_denied(RenderCapability::ParitySvg)
+        .with_denied(RenderCapability::RoughSvg);
+    let request = SvgRequest::default()
+        .with_auto_output_profile()
+        .with_environment(merman::SvgEnvironment::deterministic().with_capability_policy(policy));
+    let render = |source: &str| {
+        Renderer::new().render_svg_with(source, request.clone(), OperationControl::new())
+    };
+    assert_eq!(
+        render(FLOWCHART).unwrap().output_profile(),
+        SvgOutputProfile::NativeCompact
+    );
+    let gradient =
+        "---\nconfig:\n  sankey:\n    linkColor: gradient\n---\nsankey-beta\nSource,Target,5";
+    assert!(matches!(
+        render(gradient),
+        Err(RenderError::Svg(Error::MissingCapability {
+            capability: RenderCapability::ParitySvg,
+            ..
+        }))
+    ));
+    for look in ["handDrawn", " handDrawn ", "sketch", " sketch "] {
+        let source = FLOWCHART.replace("look: classic", &format!("look: {look:?}"));
+        assert!(
+            matches!(
+                render(&source),
+                Err(RenderError::Svg(Error::MissingCapability {
+                    capability: RenderCapability::RoughSvg,
+                    ..
+                }))
+            ),
+            "{look:?}"
+        );
+    }
+}
+
+#[test]
 fn hand_drawn_requires_rough_svg() {
     let source = FLOWCHART.replace("look: classic", "look: handDrawn");
     let result = Renderer::new().render_svg(&source);
@@ -1166,10 +1205,33 @@ mindmap
         .render_svg_with(&unlocked_str_pad, wide_req.clone(), OperationControl::new())
         .unwrap();
     let wide_10 = renderer
-        .render_svg_with(&unlocked_base_pad, wide_req, OperationControl::new())
+        .render_svg_with(
+            &unlocked_base_pad,
+            wide_req.clone(),
+            OperationControl::new(),
+        )
         .unwrap();
+    let width = |source: &str| {
+        renderer
+            .render_svg_with(source, wide_req.clone(), OperationControl::new())
+            .unwrap()
+            .layout_adaptation()
+            .unwrap()
+            .actual_width()
+    };
+    for (quoted, numeric, output) in [
+        (&unlocked_str_pad, "24", &wide_24),
+        (&unlocked_base_pad, "10", &wide_10),
+    ] {
+        assert_eq!(
+            output.layout_adaptation().unwrap().actual_width(),
+            width(&quoted.replace(&format!("\"{numeric}\""), numeric))
+        );
+    }
+    let node_padding_delta = (2.0 + 6.0 * 4.0) * (24.0 - 10.0);
     let delta_w = wide_24.layout_adaptation().unwrap().actual_width()
-        - wide_10.layout_adaptation().unwrap().actual_width();
+        - wide_10.layout_adaptation().unwrap().actual_width()
+        - node_padding_delta;
     assert!(
         (delta_w - 28.0).abs() < 1e-3,
         "stringified padding: \"24\" should add 28px horizontal viewport padding over \"10\", got delta={delta_w}"

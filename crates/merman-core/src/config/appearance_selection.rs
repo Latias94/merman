@@ -116,10 +116,13 @@ fn read_appearance<'a>(
                     Cow::Owned(canonical.into())
                 })
             }
-            "look" => value
-                .as_str()
-                .is_some_and(|look| matches!(look, "classic" | "handDrawn" | "neo"))
-                .then_some(Cow::Borrowed(value)),
+            "look" => match value.as_str()? {
+                "classic" | "neo" | "handDrawn" => Some(Cow::Borrowed(value)),
+                look if matches!(look.trim(), "handDrawn" | "sketch") => {
+                    Some(Cow::Owned("handDrawn".into()))
+                }
+                _ => None,
+            },
             // Unknown names and non-string values remain the layout registry's responsibility.
             "layout" => Some(Cow::Borrowed(value)),
             _ => None,

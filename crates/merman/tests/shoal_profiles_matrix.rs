@@ -3,12 +3,19 @@
 
 use std::sync::Arc;
 
-use merman::svg::{LayoutAdaptation, LayoutAdaptationObservation, LayoutOptions, SvgPipeline};
+use merman::svg::LayoutOptions;
+#[cfg(all(feature = "parity-svg", feature = "rough-svg"))]
+use merman::svg::SvgPipeline;
+#[cfg(feature = "parity-svg")]
+use merman::svg::{LayoutAdaptation, LayoutAdaptationObservation};
+#[cfg(feature = "parity-svg")]
 use merman::theme::{Appearance, ThemeCompiler, ThemeMode, ThemeSelection};
 use merman::{OperationControl, Renderer, SvgOutput, SvgRequest};
 
+#[cfg(feature = "parity-svg")]
 const HOST_WIDTH: f64 = 480.0;
 
+#[cfg(feature = "parity-svg")]
 const FAMILIES: &[(&str, &str)] = &[
     #[cfg(feature = "diagram-flowchart")]
     (
@@ -78,6 +85,7 @@ fn shoal(body: &str) -> String {
     format!("---\nconfig:\n  layout: shoal\n  look: classic\n  htmlLabels: false\n---\n{body}")
 }
 
+#[cfg(feature = "parity-svg")]
 fn fit_width(width: f64) -> LayoutOptions {
     LayoutOptions::headless_svg_defaults()
         .with_container_size(width, 600.0)
@@ -85,6 +93,7 @@ fn fit_width(width: f64) -> LayoutOptions {
         .with_fold_wide_ranks(true)
 }
 
+#[cfg(feature = "parity-svg")]
 fn assert_fit_width(
     adaptation: Option<LayoutAdaptationObservation>,
     requested_width: f64,
@@ -333,7 +342,11 @@ fn empty_edge_geometry_admits_shoal_without_running_layout() {
     ));
 }
 
-#[cfg(all(feature = "native-compact", feature = "diagram-flowchart"))]
+#[cfg(all(
+    feature = "parity-svg",
+    feature = "native-compact",
+    feature = "diagram-flowchart"
+))]
 mod compact {
     use super::*;
     use merman::draw_list::{DrawItem, DrawPathCommand, DrawRole};

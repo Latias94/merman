@@ -7,7 +7,7 @@ use merman_render_core::svg_scan::{
     CssXmlLocation, SvgTagScanner, XmlCssSource, checkpoint_loop,
     next_svg_quoted_attr_with_checkpoints, start_tag_name,
 };
-#[cfg(feature = "parity-svg")]
+#[cfg(feature = "svg-inline-contract")]
 use merman_render_core::svg_validation::SvgValidation;
 use merman_render_core::svg_xml::SVG_NAMESPACE;
 
@@ -224,7 +224,7 @@ impl<'a> SvgPostprocessExecution<'a> {
             .map_err(Into::into)
     }
 
-    #[cfg(feature = "parity-svg")]
+    #[cfg(feature = "svg-inline-contract")]
     pub(crate) fn validation(self) -> SvgValidation<'a> {
         SvgValidation::new(self.work_meter())
     }

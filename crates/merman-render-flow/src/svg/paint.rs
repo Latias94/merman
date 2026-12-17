@@ -17,7 +17,7 @@ pub(super) fn check_rough_svg(request: FlowchartSvgModelRequest<'_>) -> Result<(
     let theme = request.prepared_theme;
     let rough = theme.compatibility.look.is_hand_drawn()
         || theme.native.as_ref().is_some_and(|native| {
-            native.form.edge_style == merman_theme_contract::v2::EdgeStyle::Sketch
+            merman_render_core::config::is_sketch_edge(native.form.edge_style)
         });
     crate::check_rough_config(request.effective_config, request.diagram_type, rough)
 }

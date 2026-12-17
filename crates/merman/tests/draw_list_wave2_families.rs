@@ -8,8 +8,16 @@
     )
 ))]
 
+#[cfg(any(
+    feature = "parity-svg",
+    all(feature = "bundled-fonts", any(feature = "png", feature = "pdf"))
+))]
 use super::native_compact_contracts as contracts;
 
+#[cfg(any(
+    feature = "parity-svg",
+    all(feature = "bundled-fonts", any(feature = "png", feature = "pdf"))
+))]
 fn assert_draw_list_roundtrip(
     renderer: &merman::Renderer,
     source: &str,
@@ -52,6 +60,10 @@ fn assert_draw_list_roundtrip(
 }
 
 #[cfg(all(feature = "native-compact", feature = "diagram-treemap"))]
+#[cfg(any(
+    feature = "parity-svg",
+    all(feature = "bundled-fonts", any(feature = "png", feature = "pdf"))
+))]
 mod treemap_wave2 {
     use super::{assert_draw_list_roundtrip, contracts};
     use merman::{Renderer, SvgEnvironment, SvgRequest};
@@ -150,6 +162,10 @@ treemap-beta
 }
 
 #[cfg(all(feature = "native-compact", feature = "diagram-gantt"))]
+#[cfg(any(
+    feature = "parity-svg",
+    all(feature = "bundled-fonts", any(feature = "png", feature = "pdf"))
+))]
 mod gantt_wave2 {
     use super::{assert_draw_list_roundtrip, contracts};
     use merman::{Renderer, SvgEnvironment, SvgRequest};
@@ -261,6 +277,10 @@ gantt
 }
 
 #[cfg(all(feature = "native-compact", feature = "diagram-timeline"))]
+#[cfg(any(
+    feature = "parity-svg",
+    all(feature = "bundled-fonts", any(feature = "png", feature = "pdf"))
+))]
 mod timeline_wave2 {
     use super::{assert_draw_list_roundtrip, contracts};
     use merman::{Renderer, SvgEnvironment, SvgRequest};
@@ -356,6 +376,10 @@ timeline
 }
 
 #[cfg(all(feature = "native-compact", feature = "diagram-git-graph"))]
+#[cfg(any(
+    feature = "parity-svg",
+    all(feature = "bundled-fonts", any(feature = "png", feature = "pdf"))
+))]
 mod gitgraph_wave2 {
     use super::{assert_draw_list_roundtrip, contracts};
     use merman::{Renderer, SvgEnvironment, SvgRequest};
@@ -534,8 +558,13 @@ fn dump_wave2_visual_comparison_pngs() {
     feature = "diagram-git-graph"
 ))]
 mod wave2_audit_regressions {
+    #[cfg(any(
+        feature = "parity-svg",
+        all(feature = "bundled-fonts", any(feature = "png", feature = "pdf"))
+    ))]
     use super::contracts;
     use merman::draw_list::DrawItem;
+    #[cfg(feature = "parity-svg")]
     use merman::svg::SvgOutputProfile;
     use merman::{OperationControl, Renderer, SvgEnvironment, SvgRequest};
 

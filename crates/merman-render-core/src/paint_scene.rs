@@ -521,15 +521,16 @@ fn normalize_zero(value: f64) -> f64 {
 }
 
 fn checked_color(color: SceneColor) -> Result<SceneColor> {
-    if [color.red, color.green, color.blue]
+    color_channels_valid(color)
+        .then_some(color)
+        .ok_or_else(|| invalid("invalid resolved color"))
+}
+
+fn color_channels_valid(color: SceneColor) -> bool {
+    [color.red, color.green, color.blue]
         .into_iter()
         .all(|channel| (0.0..=255.0).contains(&channel))
         && (0.0..=1.0).contains(&color.alpha)
-    {
-        Ok(color)
-    } else {
-        Err(invalid("invalid resolved color"))
-    }
 }
 
 fn finite(value: f64) -> Result<CanonicalNumber> {

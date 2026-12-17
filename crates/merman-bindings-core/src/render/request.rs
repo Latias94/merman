@@ -802,6 +802,11 @@ impl RenderOperationConfig {
             .svg
             .as_ref()
             .and_then(|svg| svg.profile)
+            .or_else(|| {
+                artifact
+                    .exposes_capability(crate::CapabilityKey::ParitySvg)
+                    .then_some(SvgOutputProfileSelection::Parity)
+            })
             .unwrap_or_default();
         if compatibility_policy.is_mermaid_12()
             && requested_profile == SvgOutputProfileSelection::Compact

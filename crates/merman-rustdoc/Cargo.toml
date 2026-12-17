@@ -93,7 +93,7 @@ diagram-wardley = ["merman?/diagram-wardley"]
 diagram-xychart = ["merman?/diagram-xychart"]
 diagram-zenuml = ["merman?/diagram-zenuml"]
 default = ["all-diagrams", "svg", "layout-shoal", "native-compact"]
-native-compact = ["svg", "merman/native-compact"]
+native-compact = ["svg", "merman/native-compact", "merman/svg-inline-contract"]
 parity-svg = ["svg", "merman/parity-svg"]
 rough-svg = ["svg", "merman/rough-svg"]
 svg = [
@@ -123,7 +123,7 @@ syn = { workspace = true, optional = true }
 
 [[test]]
 name = "attribute_macro"
-required-features = ["svg", "diagram-flowchart", "layout-dagre"]
+required-features = ["svg", "diagram-flowchart", "layout-dagre", "parity-svg"]
 
 [[test]]
 name = "complete_svg_e2e"

@@ -22,11 +22,7 @@ mod css_font;
 #[cfg(any(feature = "lean-text-layout", feature = "css-style"))]
 #[doc(hidden)]
 pub use css_font::font_family_css;
-#[cfg(any(
-    feature = "lean-text-layout",
-    feature = "css-style",
-    feature = "scene-svg-writer"
-))]
+#[cfg(any(feature = "lean-text-layout", feature = "scene-svg-writer"))]
 pub(crate) use css_font::serialize_font_family_name;
 #[cfg(any(feature = "lean-text-layout", feature = "css-style"))]
 mod spacing;

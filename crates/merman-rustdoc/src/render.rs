@@ -133,17 +133,10 @@ fn render_mermaid_svg(
         root_background_color: Some(options.background.clone()),
         ..Default::default()
     };
-    let pipeline = if cfg!(all(feature = "native-compact", not(feature = "parity-svg")))
-        && options.background == "transparent"
-        && matches!(options.pipeline, PipelineMode::Parity)
-    {
-        None
-    } else {
-        Some(match options.sanitize {
-            SanitizeMode::Strict => policy.pipeline().with_browser_inline_contract(diagram_id),
-            SanitizeMode::Off => policy.pipeline().with_rebased_ids(diagram_id),
-        })
-    };
+    let pipeline = Some(match options.sanitize {
+        SanitizeMode::Strict => policy.pipeline().with_browser_inline_contract(diagram_id),
+        SanitizeMode::Off => policy.pipeline().with_rebased_ids(diagram_id),
+    });
     // Cargo can link optional services enabled by other consumers of the facade.
     let mut capability_policy = RenderCapabilityPolicy::unrestricted();
     for (capability, enabled) in [
@@ -550,23 +543,98 @@ mod tests {
         )
     }
 
+    #[cfg(all(
+        feature = "native-compact",
+        not(feature = "parity-svg"),
+        feature = "diagram-flowchart",
+        feature = "layout-shoal"
+    ))]
+    #[test]
+    fn compact_inline_scopes_ids_and_marker_references_per_embedding() {
+        let mut page_ids = std::collections::BTreeSet::new();
+        for (index, sanitize) in [
+            SanitizeMode::Strict,
+            SanitizeMode::Strict,
+            SanitizeMode::Off,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let options = Options {
+                sanitize,
+                theme: ThemeMode::Mermaid,
+                ..Default::default()
+            };
+            let RenderedDiagram::Single(svg) =
+                render("flowchart LR\nA --> B", index, options).unwrap()
+            else {
+                panic!("expected one SVG")
+            };
+            let document = roxmltree::Document::parse(&svg).unwrap();
+            let scope = format!("merman-rustdoc-test-{index}");
+            assert_eq!(
+                document.root_element().attribute("id"),
+                Some(format!("{scope}-{scope}").as_str())
+            );
+            let ids = document
+                .descendants()
+                .filter_map(|node| node.attribute("id"))
+                .collect::<std::collections::BTreeSet<_>>();
+            assert!(ids.len() > 1, "{svg}");
+            for id in &ids {
+                assert!(
+                    id.starts_with(&scope) && page_ids.insert(id.to_string()),
+                    "{id}"
+                );
+            }
+            let marker = document
+                .descendants()
+                .find_map(|node| node.attribute("marker-end"))
+                .unwrap();
+            assert!(
+                ids.contains(
+                    marker
+                        .strip_prefix("url(#")
+                        .unwrap()
+                        .strip_suffix(')')
+                        .unwrap()
+                )
+            );
+        }
+    }
+
+    #[cfg(all(
+        feature = "native-compact",
+        not(feature = "parity-svg"),
+        feature = "diagram-flowchart",
+        feature = "layout-shoal"
+    ))]
+    #[test]
+    fn readable_requires_parity_on_compact_only_builds() {
+        let options = Options {
+            pipeline: PipelineMode::Readable,
+            ..Default::default()
+        };
+        let error = render("flowchart LR\nA --> B", 0, options)
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("lacks capability `parity-svg`"), "{error}");
+    }
+
     #[cfg(feature = "diagram-flowchart")]
     #[test]
     fn rustdoc_layout_requests_follow_the_owner_features() {
-        use merman::svg::{layout_dagre_available, layout_elk_available};
-
-        let elk_selection = if !layout_elk_available() && layout_dagre_available() {
-            ("layout-dagre", cfg!(feature = "layout-dagre"))
-        } else {
-            ("layout-elk", cfg!(feature = "layout-elk"))
-        };
         for (layout, body, (required, enabled)) in [
             (
                 "dagre",
                 "flowchart LR\nA --> B",
                 ("layout-dagre", cfg!(feature = "layout-dagre")),
             ),
-            ("elk", "flowchart LR\nA --> B", elk_selection),
+            (
+                "elk",
+                "flowchart LR\nA --> B",
+                ("layout-elk", cfg!(feature = "layout-elk")),
+            ),
             (
                 "shoal",
                 "flowchart LR\nA --> B",
@@ -652,6 +720,7 @@ mod tests {
         feature = "diagram-class",
         any(feature = "layout-dagre", feature = "layout-elk")
     ))]
+    #[cfg(feature = "parity-svg")]
     fn default_pipeline_keeps_one_browser_label_representation() {
         let source = r#"classDiagram
     EventConsumer <|.. OnClickConsumer
@@ -773,6 +842,7 @@ mod tests {
         feature = "diagram-flowchart",
         any(feature = "layout-dagre", feature = "layout-elk")
     ))]
+    #[cfg(feature = "parity-svg")]
     fn readable_pipeline_remains_an_explicit_fallback_overlay_option() {
         let rendered = render(
             "flowchart TD\nA[Start] --> B[Done]",

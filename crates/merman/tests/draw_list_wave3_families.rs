@@ -452,6 +452,10 @@ agentflow-beta LR
 }
 
 #[cfg(all(feature = "native-compact", feature = "diagram-journey"))]
+#[cfg(any(
+    feature = "parity-svg",
+    all(feature = "bundled-fonts", any(feature = "png", feature = "pdf"))
+))]
 mod journey_wave3 {
     use super::{assert_draw_list_roundtrip, contracts};
     use merman::{Renderer, SvgEnvironment, SvgRequest};
@@ -656,6 +660,10 @@ journey
 }
 
 #[cfg(all(feature = "native-compact", feature = "diagram-c4"))]
+#[cfg(any(
+    feature = "parity-svg",
+    all(feature = "bundled-fonts", any(feature = "png", feature = "pdf"))
+))]
 mod c4_wave3 {
     use super::{assert_draw_list_roundtrip, contracts};
     use merman::{Renderer, SvgEnvironment, SvgRequest};

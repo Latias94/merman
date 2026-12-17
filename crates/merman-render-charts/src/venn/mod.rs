@@ -38,10 +38,7 @@ pub use theme::VennStyle;
 
 #[cfg(not(feature = "rough-svg"))]
 fn missing_rough_svg() -> merman_render_core::Error {
-    merman_render_core::Error::MissingCapability {
-        capability: merman_render_core::RenderCapability::RoughSvg,
-        diagram_type: "venn".to_owned(),
-    }
+    merman_render_core::missing_rough_svg_capability("venn")
 }
 
 /// Prepares Venn geometry and presentation using the same operation work meter.

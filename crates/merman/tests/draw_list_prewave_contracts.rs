@@ -175,6 +175,10 @@ mod railroad_budget {
 }
 
 #[cfg(all(feature = "native-compact", feature = "diagram-packet"))]
+#[cfg(any(
+    feature = "parity-svg",
+    all(feature = "bundled-fonts", any(feature = "png", feature = "pdf"))
+))]
 mod packet_contracts {
     use super::contracts;
     use merman::{Renderer, SvgEnvironment, SvgRequest};

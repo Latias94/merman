@@ -116,7 +116,7 @@ impl GitGraphDb {
             .to_string();
         let main_order = config
             .get_path(&["gitGraph", "mainBranchOrder"])
-            .and_then(|value| value.as_f64())
+            .and_then(merman_model::json::finite_number)
             .unwrap_or(0.0);
         self.curr_branch = main.clone();
 

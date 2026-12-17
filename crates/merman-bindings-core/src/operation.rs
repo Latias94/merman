@@ -29,12 +29,18 @@ thread_local! {
     static METADATA_SERIALIZATION_COUNT: Cell<u64> = const { Cell::new(0) };
 }
 
-#[cfg(test)]
+#[cfg(all(
+    test,
+    any(feature = "diagram-flowchart", feature = "svg-slim", feature = "png")
+))]
 fn reset_metadata_serialization_count() {
     METADATA_SERIALIZATION_COUNT.with(|count| count.set(0));
 }
 
-#[cfg(test)]
+#[cfg(all(
+    test,
+    any(feature = "diagram-flowchart", feature = "svg-slim", feature = "png")
+))]
 fn metadata_serialization_count() -> u64 {
     METADATA_SERIALIZATION_COUNT.with(Cell::get)
 }

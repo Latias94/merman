@@ -27,6 +27,9 @@ pub mod c4;
 pub mod class;
 #[cfg(feature = "svg-runtime")]
 use merman_render_core::config;
+#[cfg(feature = "svg-runtime")]
+#[doc(hidden)]
+pub use merman_render_core::config::requests_rough_rendering;
 #[cfg(feature = "diagram-cynefin")]
 pub mod cynefin;
 #[cfg(all(test, feature = "layout-elk"))]
@@ -222,7 +225,9 @@ pub use native_compact::with_lean_family_scene;
     feature = "lean-compact-svg"
 ))]
 mod scene_options;
-pub use merman_render_core::{Error, RenderCapability, RenderCapabilityPolicy, Result};
+pub use merman_render_core::{
+    Error, RenderCapability, RenderCapabilityPolicy, Result, missing_rough_svg_capability,
+};
 #[cfg(any(feature = "lean-draw-list", feature = "lean-compact-svg"))]
 pub use scene_options::SvgRenderOptions;
 

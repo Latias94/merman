@@ -61,7 +61,10 @@ fn renderer_builder_rejects_usize_max_as_an_input_ceiling() {
 mod graphical {
     use super::*;
     use merman::model::resources::{InputResourceLimitId, InputResourcePolicy, ResourceProfile};
-    use merman::svg::{RenderCapability, RenderResourcePolicy, ResourceLimitId};
+    #[cfg(feature = "parity-svg")]
+    use merman::svg::RenderCapability;
+    use merman::svg::{RenderResourcePolicy, ResourceLimitId};
+    #[cfg(feature = "parity-svg")]
     use merman::theme::{Appearance, BuiltinPreset, ThemeCompiler, ThemeMode, ThemeSelection};
     use merman::{
         MermaidEngine, OperationPhase, ParseOptions, RenderError, RenderOutput, RenderRequest,

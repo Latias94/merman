@@ -116,6 +116,7 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
             "lean-compact-svg",
             "lean-presentation",
             "native-compact",
+            "svg-inline-contract",
             "outlined-svg",
             "system-fonts",
             "platform-font-query",
@@ -228,6 +229,7 @@ const PUBLIC_FEATURE_ALLOWLIST_EXTRAS: &[(&str, &[&str])] = &[
             "lean-sequence",
             "lean-draw-list",
             "lean-compact-svg",
+            "svg-inline-contract",
             "svg-runtime",
         ],
     ),
@@ -1702,6 +1704,12 @@ impl FeatureGraph {
         }
 
         let cli = self.package("merman-cli")?;
+        if !direct_feature_members(cli, "rustdoc")?.contains("parity-svg") {
+            return Err(matrix_error(format!(
+                "{}: CLI rustdoc must enable parity-svg",
+                cli.manifest_path.display()
+            )));
+        }
         let dist_metadata = cli.metadata.get("dist").ok_or_else(|| {
             matrix_error(format!(
                 "{}: missing published cargo-dist recipe in package metadata",
@@ -3301,7 +3309,7 @@ path = '../local crate'
             ),
             package_with_metadata(
                 "merman-cli",
-                &[("default", &cli_defaults)],
+                &[("default", &cli_defaults), ("rustdoc", &["parity-svg"])],
                 serde_json::json!({
                     "dist": {
                         "default-features": false,

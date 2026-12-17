@@ -14,6 +14,7 @@ pub(crate) struct Limits {
     pub(crate) result_size: usize,
     pub(crate) result_bytes: usize,
     pub(crate) engines: usize,
+    #[cfg(feature = "native-fonts")]
     pub(crate) engine_font_bytes: usize,
     pub(crate) font_bytes: usize,
     pub(crate) json_bytes: usize,
@@ -29,6 +30,7 @@ impl Default for Limits {
             result_size: 32 * 1024 * 1024,
             result_bytes: 64 * 1024 * 1024,
             engines: 16,
+            #[cfg(feature = "native-fonts")]
             engine_font_bytes: 32 * 1024 * 1024,
             font_bytes: 64 * 1024 * 1024,
             json_bytes: 1024 * 1024,

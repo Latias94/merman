@@ -170,7 +170,10 @@ pub mod parent {
             let svg = format!("<svg{}", &segment[..end]);
             let document = roxmltree::Document::parse(&svg).unwrap();
             let root = document.root_element();
-            if root.attribute("aria-roledescription").is_none() {
+            if !root
+                .attribute("id")
+                .is_some_and(|id| id.contains("merman-rustdoc-"))
+            {
                 continue;
             }
             actual_count += 1;

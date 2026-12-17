@@ -369,7 +369,7 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         build = steps["Build CLI for the Shoal stress corpus"]
         self.assertEqual(build.split("run: >-\n", 1)[1].split(), [
             "cargo", "build", "--locked", "-p", "merman-cli", "--bin", "merman-cli",
-            "--no-default-features", "--features", "all-diagrams,layout-shoal,native-fonts",
+            "--no-default-features", "--features", "all-diagrams,layout-shoal,native-fonts,parity-svg,rough-svg",
         ])
         self.assertNotIn("\n        if:", build)
         audit = steps["Audit the Shoal stress corpus"]
@@ -391,7 +391,7 @@ class WorkflowFontDependenciesTests(unittest.TestCase):
         self.assertNotIn("\n        if:", profiles)
         self.assertEqual(profiles.split("run: >-\n", 1)[1].split(), [
             "cargo", "nextest", "run", "--locked", "-p", "merman", "--no-default-features",
-            "--features", "all-diagrams,layout-shoal,native-compact,svg",
+            "--features", "all-diagrams,layout-shoal,native-compact,svg,parity-svg,rough-svg",
             "--test", "shoal_profiles_matrix", "--cargo-quiet",
         ])
 

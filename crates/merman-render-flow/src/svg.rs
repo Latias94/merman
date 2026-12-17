@@ -2,8 +2,10 @@
 
 use std::sync::Arc;
 
+#[cfg(any(feature = "canonical-edge-paint", feature = "rough-svg", test))]
 use merman_model::families::flowchart::FlowEdge;
 use merman_model::runtime::OperationContext;
+#[cfg(any(feature = "canonical-edge-paint", feature = "rough-svg", test))]
 use merman_render_core::svg_edge_parity::edge_path;
 use merman_render_core::{
     Bounds, Error, LayoutCluster, LayoutNode, Result,
@@ -23,6 +25,7 @@ use merman_render_core::{
 use merman_theme_contract::v2::{Canvas, Color, FamilyTheme};
 use rustc_hash::{FxHashMap, FxHashSet};
 
+#[cfg(any(feature = "canonical-edge-paint", feature = "rough-svg", test))]
 use crate::markers::{flowchart_edge_marker_end_base, flowchart_edge_marker_start_base};
 #[cfg(any(feature = "canonical-edge-paint", test))]
 use crate::projection::FlowchartEdgeKey;
@@ -236,6 +239,7 @@ pub fn flowchart_marker_metrics(
     )
 }
 
+#[cfg(any(feature = "canonical-edge-paint", feature = "rough-svg", test))]
 fn flowchart_marker_variant_metrics(
     edge: &FlowEdge,
     margin: bool,

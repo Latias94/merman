@@ -292,17 +292,14 @@ fn check_rough_config(
     diagram_type: &str,
     rough: bool,
 ) -> merman_render_core::Result<()> {
-    if rough
-        || matches!(
-            config.get_str("look").map(str::trim),
-            Some("handDrawn" | "sketch")
-        )
-        || config.get_str("theme").map(str::trim) == Some("sketch")
-    {
-        return Err(merman_render_core::Error::MissingCapability {
-            capability: merman_render_core::RenderCapability::RoughSvg,
-            diagram_type: diagram_type.to_owned(),
-        });
+    if merman_render_core::config::requests_rough_rendering(
+        config.get_str("look"),
+        config.get_str("theme"),
+        rough,
+    ) {
+        return Err(merman_render_core::missing_rough_svg_capability(
+            diagram_type,
+        ));
     }
     Ok(())
 }

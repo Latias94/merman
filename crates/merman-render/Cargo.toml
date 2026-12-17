@@ -105,10 +105,13 @@ svg-runtime = [
     "merman-render-core/styled-html-labels",
     "merman-render-core/theme-svg",
 ]
-parity-svg = [
+svg-inline-contract = [
     "svg-runtime",
-    "merman-render-core/svg-css-postprocess", "merman-render-core/svg-fallback",
     "merman-render-core/svg-identity", "merman-render-core/svg-validation",
+]
+parity-svg = [
+    "svg-inline-contract",
+    "merman-render-core/svg-css-postprocess", "merman-render-core/svg-fallback",
 ]
 rough-svg = [
     "svg-runtime", "dep:roughr", "merman-render-core/rough-svg",

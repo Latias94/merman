@@ -1,6 +1,6 @@
 use crate::Result;
 use crate::svg::pipeline::{SvgPostprocessContext, SvgPostprocessor};
-#[cfg(feature = "parity-svg")]
+#[cfg(feature = "svg-inline-contract")]
 use merman_render_core::svg_css::set_root_background_color;
 use std::borrow::Cow;
 
@@ -31,12 +31,12 @@ impl SvgPostprocessor for RootBackgroundPostprocessor {
         svg: Cow<'a, str>,
         ctx: &SvgPostprocessContext<'_>,
     ) -> Result<Cow<'a, str>> {
-        #[cfg(not(feature = "parity-svg"))]
+        #[cfg(not(feature = "svg-inline-contract"))]
         {
             let _ = svg;
             Err(super::super::missing_parity(ctx.diagram_type()))
         }
-        #[cfg(feature = "parity-svg")]
+        #[cfg(feature = "svg-inline-contract")]
         {
             set_root_background_color(svg, &self.background_color, ctx.execution().work_meter())
         }

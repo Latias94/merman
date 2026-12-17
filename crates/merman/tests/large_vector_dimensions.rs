@@ -1,3 +1,4 @@
+#![cfg(any(feature = "parity-svg", feature = "png"))]
 #![cfg(feature = "svg")]
 
 use merman::{OperationControl, RenderOutput, RenderRequest, Renderer, SvgRequest};

@@ -20,6 +20,10 @@ pub struct SemanticMetadata {
 /// A typed semantic result for the selected built-in diagram families.
 #[non_exhaustive]
 #[derive(Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Feature subsets retain the public by-value family models."
+)]
 pub enum SemanticDiagramModel {
     /// Canonical infrastructure model for an explicit or suppressed parser error.
     Error(crate::families::error::ErrorDiagramModel),

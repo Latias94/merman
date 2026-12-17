@@ -902,7 +902,24 @@ fn node_type_for(start: &str, end: &str) -> i32 {
 #[cfg(feature = "presentation")]
 fn get_i64(cfg: &MermaidConfig, dotted_path: &str) -> Option<i64> {
     let value = cfg.get_dotted_path(dotted_path)?;
-    value.as_i64().or_else(|| value.as_f64().map(|f| f as i64))
+    value
+        .as_i64()
+        .or_else(|| merman_model::json::finite_number(value).map(|number| number as i64))
+}
+
+#[cfg(all(test, feature = "presentation"))]
+#[test]
+fn kanban_dimensions_truncate_finite_values_toward_zero() {
+    let mut config = MermaidConfig::empty_object();
+    for (value, expected) in [
+        (Value::from(18.9), Some(18)),
+        (Value::from(" -18.9 "), Some(-18)),
+        (Value::from("18px"), None),
+        (Value::from("NaN"), None),
+    ] {
+        config.set_value("dimension", value);
+        assert_eq!(get_i64(&config, "dimension"), expected);
+    }
 }
 
 #[cfg(feature = "editor-facts")]

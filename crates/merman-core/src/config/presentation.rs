@@ -526,6 +526,7 @@ pub(crate) fn presentation_config_error(error: PresentationConfigError) -> crate
 /// Projects unowned render defaults onto frozen configuration while preserving its authorship.
 /// Theme changes replay authored variables against the newly selected theme program.
 #[doc(hidden)]
+#[cfg(feature = "presentation")]
 pub fn project_presentation_defaults(
     frozen: &PresentationConfig,
     diagram_type: &str,

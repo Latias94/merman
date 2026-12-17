@@ -15,10 +15,9 @@
 ))]
 fn require_rough_svg(diagram_type: &str, requested: bool) -> merman_render_core::Result<()> {
     if requested && !cfg!(feature = "rough-svg") {
-        return Err(merman_render_core::Error::MissingCapability {
-            capability: merman_render_core::RenderCapability::RoughSvg,
-            diagram_type: diagram_type.to_owned(),
-        });
+        return Err(merman_render_core::missing_rough_svg_capability(
+            diagram_type,
+        ));
     }
     Ok(())
 }

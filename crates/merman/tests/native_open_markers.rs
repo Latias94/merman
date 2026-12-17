@@ -1,3 +1,4 @@
+#![cfg(feature = "parity-svg")]
 #![cfg(all(feature = "all-diagrams", feature = "layout-shoal"))]
 
 use std::collections::BTreeSet;

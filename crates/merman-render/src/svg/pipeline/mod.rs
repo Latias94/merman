@@ -1,9 +1,16 @@
-#[cfg(not(feature = "parity-svg"))]
 fn missing_parity(diagram_type: Option<&str>) -> Error {
     Error::MissingCapability {
         capability: crate::RenderCapability::ParitySvg,
         diagram_type: diagram_type.unwrap_or("svg").to_owned(),
     }
+}
+
+#[cfg(feature = "parity-svg")]
+fn require_parity(session: &RenderSession, diagram_type: Option<&str>) -> Result<()> {
+    if !session.supports_capability(crate::RenderCapability::ParitySvg) {
+        return Err(missing_parity(diagram_type));
+    }
+    Ok(())
 }
 
 mod builtin;
@@ -65,6 +72,7 @@ pub fn validate_static_inline_svg(svg: &str, session: &RenderSession) -> Result<
     }
     #[cfg(feature = "parity-svg")]
     {
+        require_parity(session, None)?;
         SvgPostprocessExecution::new(session)
             .validation()
             .validate_static_inline(svg)
@@ -81,6 +89,7 @@ pub fn validate_static_inline_svg_admission(svg: &str, session: &RenderSession) 
     }
     #[cfg(feature = "parity-svg")]
     {
+        require_parity(session, None)?;
         SvgPostprocessExecution::new(session)
             .validation()
             .validate_static_inline_admission(svg)
@@ -973,6 +982,7 @@ impl SvgPipeline {
         }
         #[cfg(feature = "parity-svg")]
         {
+            require_parity(session, metadata.diagram_type())?;
             let execution = SvgPostprocessExecution::new(session);
             execution.checkpoint()?;
             execution.preflight_svg_byte_count(svg.len())?;
@@ -1209,7 +1219,38 @@ impl SvgPipeline {
         Ok((svg, 0))
     }
 
-    #[cfg(feature = "parity-svg")]
+    #[cfg(feature = "svg-inline-contract")]
+    pub(crate) fn supports_compact_inline(&self, metadata: &SvgPostprocessMetadata) -> bool {
+        self.preset == SvgPipelinePreset::Parity
+            && self.isolate_ids
+            && self.inline_contract != Some(InlineContract::Static)
+            && self
+                .postprocessors
+                .iter()
+                .filter(|entry| entry.applies_to(metadata.family_id()))
+                .all(|entry| entry.supports_compact)
+    }
+
+    #[cfg(feature = "svg-inline-contract")]
+    pub(crate) fn process_compact_inline(
+        &self,
+        svg: String,
+        metadata: &SvgPostprocessMetadata,
+        session: &RenderSession,
+    ) -> Result<String> {
+        let validation = SvgPostprocessExecution::new(session).validation();
+        if self.inline_contract.is_some() {
+            validation.validate_static_inline_admission(&svg)?;
+        }
+        let (output, _) =
+            self.run_postprocessors(Cow::Owned(svg), metadata, session, None, false, &mut 0)?;
+        if self.inline_contract.is_some() {
+            validation.validate_static_inline_admission(&output)?;
+        }
+        Ok(output.into_owned())
+    }
+
+    #[cfg(feature = "svg-inline-contract")]
     fn run_postprocessors<'a>(
         &self,
         mut current: Cow<'a, str>,
@@ -1405,6 +1446,7 @@ impl SvgPipeline {
         }
         #[cfg(feature = "parity-svg")]
         {
+            require_parity(session, metadata.diagram_type())?;
             self.ensure_resvg_safe_contract()?;
             let result = self.run(
                 Cow::Borrowed(svg),
@@ -1439,6 +1481,7 @@ impl SvgPipeline {
         }
         #[cfg(feature = "parity-svg")]
         {
+            require_parity(session, metadata.diagram_type())?;
             self.ensure_resvg_safe_contract()?;
             let result = self.run(
                 Cow::Owned(svg),
@@ -1481,6 +1524,7 @@ impl SvgPipeline {
         }
         #[cfg(feature = "parity-svg")]
         {
+            require_parity(session, metadata.diagram_type())?;
             self.ensure_resvg_safe_contract()?;
             let result = self.run(
                 Cow::Owned(svg),
@@ -1527,6 +1571,32 @@ pub(crate) fn validate_native_compact_svg(svg: &str, session: &RenderSession) ->
 /// Finalizes arbitrary SVG for resvg/raster consumption without a family capability.
 pub fn finalize_resvg_svg(svg: &str, session: &RenderSession) -> Result<ResvgCompatibleSvg> {
     SvgPipeline::resvg_safe().process_resvg_compatible(svg, session)
+}
+
+#[cfg(all(test, feature = "svg-inline-contract"))]
+#[test]
+fn compact_browser_contract_rejects_external_resources_before_rebasing() {
+    let session = crate::environment::RenderEnvironment::deterministic()
+        .with_capability_policy(
+            crate::RenderCapabilityPolicy::unrestricted()
+                .with_denied(crate::RenderCapability::ParitySvg),
+        )
+        .begin_session()
+        .unwrap();
+    let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" id="chart"><image href="https://example.invalid/image.png"/></svg>"#;
+    let metadata = SvgPostprocessMetadata::new();
+    let strict = SvgPipeline::parity().with_browser_inline_contract("page");
+    let off = SvgPipeline::parity().with_rebased_ids("page");
+    assert!(
+        strict
+            .process_compact_inline(svg.into(), &metadata, &session)
+            .is_err()
+    );
+    let output = off
+        .process_compact_inline(svg.into(), &metadata, &session)
+        .unwrap();
+    assert!(output.contains(r#"id="page-chart""#));
+    assert!(output.contains("https://example.invalid/image.png"));
 }
 
 #[cfg(test)]

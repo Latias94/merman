@@ -1,3 +1,4 @@
+#![cfg(any(feature = "parity-svg", feature = "layout-grid"))]
 #![cfg(all(
     feature = "native-compact",
     any(

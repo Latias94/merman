@@ -153,3 +153,12 @@ pub use layout::{
 pub use layout::{layout_bounds, measure_layout_bounds};
 #[cfg(feature = "resources")]
 pub use render_error::{Error, RenderCapability, RenderCapabilityPolicy, Result};
+
+#[cfg(feature = "resources")]
+#[doc(hidden)]
+pub fn missing_rough_svg_capability(diagram_type: &str) -> Error {
+    Error::MissingCapability {
+        capability: RenderCapability::RoughSvg,
+        diagram_type: diagram_type.to_owned(),
+    }
+}

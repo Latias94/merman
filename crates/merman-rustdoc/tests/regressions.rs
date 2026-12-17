@@ -752,6 +752,7 @@ fn assert_unique_svg_ids(svgs: &[&str]) {
 
 #[cfg(any(feature = "layout-dagre", feature = "layout-elk"))]
 #[test]
+#[cfg(feature = "parity-svg")]
 fn strict_mode_rejects_html_resources_and_preserves_css_resource_filtering() {
     for (name, source, evidence, reaches_svg) in [
         (
@@ -1063,8 +1064,8 @@ fn diagram_svgs(html: &str) -> Vec<&str> {
         let document = roxmltree::Document::parse(svg).expect("inline SVG is valid XML");
         if document
             .root_element()
-            .attribute("aria-roledescription")
-            .is_some()
+            .attribute("id")
+            .is_some_and(|id| id.contains("merman-rustdoc-"))
         {
             result.push(svg);
         }

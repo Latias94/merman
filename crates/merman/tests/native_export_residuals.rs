@@ -1,3 +1,4 @@
+#![cfg(any(feature = "parity-svg", feature = "png", feature = "pdf"))]
 #![cfg(all(feature = "svg", feature = "diagram-info"))]
 
 use merman::svg::{

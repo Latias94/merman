@@ -413,24 +413,5 @@ fn validate_font_stack(family: &str, work_meter: &OperationWorkMeter) -> Result<
 }
 
 fn checked_color(color: SceneColor) -> Result<SceneColor> {
-    if ![color.red, color.green, color.blue]
-        .into_iter()
-        .all(|channel| (0.0..=255.0).contains(&channel))
-        || !(0.0..=1.0).contains(&color.alpha)
-    {
-        return Err(unsupported("sankey color channels"));
-    }
-    Ok(color)
-}
-
-fn svg_number(value: f64) -> bool {
-    value.is_finite() && value.abs() <= f64::from(f32::MAX)
-}
-
-fn nonnegative_svg_number(value: f64) -> bool {
-    value >= 0.0 && svg_number(value)
-}
-
-fn positive_svg_number(value: f64) -> bool {
-    svg_number(value) && canonicalize_number(value) > 0.0
+    checked_svg_color(color, "sankey color channels")
 }
