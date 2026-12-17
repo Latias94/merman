@@ -44,6 +44,8 @@ mod tidy_tree;
 pub use svg::render_mindmap_diagram_svg_for_target;
 #[doc(hidden)]
 pub use svg::render_mindmap_diagram_svg_with_title;
+#[cfg(feature = "native-compact")]
+pub use svg::with_native_compact_scene;
 pub use svg::{MindmapSvgContext, render_mindmap_diagram_svg};
 
 pub(crate) use native_theme::MindmapNativeStyle;

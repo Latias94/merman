@@ -55,6 +55,8 @@ use std::fmt::Write as _;
 mod canonical;
 #[cfg(feature = "layout-shoal")]
 pub use canonical::UsecasePaintedEdge;
+#[cfg(feature = "native-compact")]
+mod compact;
 #[cfg(feature = "layout-grid")]
 mod grid;
 #[cfg(feature = "layout-layered")]
@@ -62,6 +64,8 @@ mod layered;
 #[cfg(feature = "layout-shoal")]
 mod paint;
 mod shapes;
+#[cfg(feature = "native-compact")]
+pub use compact::with_native_compact_scene;
 mod sketch;
 #[cfg(all(test, feature = "layout-shoal"))]
 mod tests;
@@ -90,6 +94,8 @@ pub struct UsecaseSvgContext<'a> {
     operation: &'a OperationContext,
     native_theme: Option<&'a FamilyTheme>,
     icon_registry: Option<&'a IconRegistry>,
+    #[cfg(feature = "native-compact")]
+    compact_canvas_background: Option<merman_theme_contract::v2::Color>,
     #[cfg(feature = "layout-shoal")]
     canonical: Option<UsecaseCanonicalSvg<'a>>,
 }
@@ -110,6 +116,8 @@ impl<'a> UsecaseSvgContext<'a> {
             operation,
             native_theme,
             icon_registry,
+            #[cfg(feature = "native-compact")]
+            compact_canvas_background: None,
             #[cfg(feature = "layout-shoal")]
             canonical: None,
         }
@@ -118,6 +126,15 @@ impl<'a> UsecaseSvgContext<'a> {
     #[cfg(feature = "layout-shoal")]
     pub fn with_canonical(mut self, canonical: UsecaseCanonicalSvg<'a>) -> Self {
         self.canonical = Some(canonical);
+        self
+    }
+
+    #[cfg(feature = "native-compact")]
+    pub fn with_canvas_background(
+        mut self,
+        color: Option<merman_theme_contract::v2::Color>,
+    ) -> Self {
+        self.compact_canvas_background = color;
         self
     }
 }

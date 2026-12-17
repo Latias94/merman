@@ -667,7 +667,7 @@ fn push_architecture_diagram_title(
 }
 
 #[cfg(feature = "layout-shoal")]
-fn shoal_caption_fill<'a>(
+pub(super) fn shoal_caption_fill<'a>(
     config: &'a merman_model::presentation::PresentationConfig,
     root: &merman_render_core::config::ResolvedRootConfig,
     native: Option<&super::super::ArchitectureNativeStyle>,

@@ -14,6 +14,8 @@ mod theme;
 pub use css_binding::ArchitectureCssBinding;
 pub use native_theme::ArchitectureNativeStyle;
 pub use preparation::ArchitecturePreparedArtifact;
+#[cfg(all(feature = "native-compact", feature = "layout-shoal"))]
+pub use svg::with_native_compact_scene;
 #[cfg(feature = "layout-shoal")]
 pub use svg::{
     ArchitectureCanonicalEdge, ArchitectureCanonicalGroup, ArchitectureCanonicalSvg,

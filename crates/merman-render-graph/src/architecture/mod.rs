@@ -10,6 +10,9 @@ pub use model::{
 #[cfg(any(feature = "layout-cytoscape", feature = "layout-shoal"))]
 mod renderer;
 
+#[cfg(all(feature = "native-compact", feature = "layout-shoal"))]
+pub use renderer::with_native_compact_scene;
+
 #[cfg(feature = "layout-shoal")]
 pub use renderer::{
     ArchitectureCanonicalEdge, ArchitectureCanonicalGroup, ArchitectureCanonicalSvg,
