@@ -77,11 +77,25 @@ impl VennStyle {
         &self.css_binding
     }
 
-    fn font_family_css(&self) -> &str {
+    pub(super) fn font_family_css(&self) -> &str {
         self.native
             .as_ref()
             .and_then(|native| native.body_family.as_deref())
             .unwrap_or(&self.font_family_css)
+    }
+
+    #[cfg(feature = "native-compact")]
+    pub(super) fn native_text_style(&self) -> Option<(&str, u16, u16)> {
+        self.native.as_ref().map(|native| {
+            (
+                native
+                    .title_family
+                    .as_deref()
+                    .unwrap_or_else(|| self.font_family_css()),
+                native.title_weight,
+                native.label_weight,
+            )
+        })
     }
 
     pub(super) fn stylesheet(&self, diagram_id: &str) -> String {

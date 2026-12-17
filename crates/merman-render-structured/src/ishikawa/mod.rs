@@ -4,6 +4,8 @@ use merman_model::{families::ishikawa::IshikawaDiagramModel, presentation::Prese
 use merman_render_core::{Result, text::TextMeasurer};
 use merman_theme_contract::v2::FamilyTheme;
 
+#[cfg(feature = "native-compact")]
+mod compact;
 mod config;
 mod layout;
 mod model;
@@ -11,6 +13,8 @@ mod render;
 mod svg;
 mod theme;
 
+#[cfg(feature = "native-compact")]
+pub use compact::with_ishikawa_compact_scene;
 pub use config::{IshikawaConfigView, IshikawaLayoutSettings};
 pub use layout::{IshikawaTextBaseline, layout_ishikawa_diagram_typed};
 pub use model::{

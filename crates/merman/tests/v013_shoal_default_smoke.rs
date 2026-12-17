@@ -390,9 +390,19 @@ fn shoal_preference_can_be_disabled_and_fast_is_explicit() {
         SvgOutputProfile::NativeCompact
     );
     assert_eq!(
-        fast.render_svg("sankey-beta\nSource,Target,5")
-            .unwrap()
-            .output_profile(),
+        fast.render_svg(
+            "---\nconfig:\n  sankey:\n    linkColor: source\n---\nsankey-beta\nSource,Target,5"
+        )
+        .unwrap()
+        .output_profile(),
+        SvgOutputProfile::NativeCompact
+    );
+    assert_eq!(
+        fast.render_svg(
+            "---\nconfig:\n  sankey:\n    linkColor: gradient\n---\nsankey-beta\nSource,Target,5"
+        )
+        .unwrap()
+        .output_profile(),
         SvgOutputProfile::MermaidV12Parity
     );
     let request = SvgRequest::default()
@@ -619,8 +629,7 @@ fn kanban_and_sequence_inline_yaml_respect_compatibility_anchor_policy() {
 fn class_native_compact_emits_crisp_box_and_divider_paths() {
     let source = "---\nconfig:\n  look: classic\n  layout: shoal\n---\nclassDiagram\n  class Animal {\n    +int age\n    +isMammal() bool\n  }\n  Animal <|-- Duck\n";
     let renderer = Renderer::new();
-    let mut request = SvgRequest::default();
-    request.output_profile = SvgOutputProfile::NativeCompact;
+    let request = SvgRequest::default().with_output_profile(SvgOutputProfile::NativeCompact);
     let rendered = renderer
         .render_svg_with(source, request, OperationControl::new())
         .unwrap();

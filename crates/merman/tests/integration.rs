@@ -52,6 +52,9 @@ mod draw_list_wave3_families;
 #[path = "draw_list_wave4_families.rs"]
 mod draw_list_wave4_families;
 
+#[path = "draw_list_wave5_families.rs"]
+mod draw_list_wave5_families;
+
 #[path = "edge_geometry_output.rs"]
 mod edge_geometry_output;
 

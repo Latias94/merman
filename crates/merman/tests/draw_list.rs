@@ -1058,7 +1058,7 @@ fn rejects_unadmitted_families_and_flowchart_constructs() {
     let renderer = merman::Renderer::new();
     let sources = [
         #[cfg(feature = "diagram-sankey")]
-        "sankey-beta\nA,B,10",
+        "---\nconfig:\n  sankey:\n    linkColor: gradient\n---\nsankey-beta\nA,B,10",
         #[cfg(all(feature = "diagram-flowchart", feature = "layout-dagre"))]
         "---\nconfig:\n  layout: dagre\n  htmlLabels: true\n  flowchart:\n    curve: linear\n---\nflowchart LR\nA --> B",
         #[cfg(all(feature = "diagram-flowchart", feature = "layout-dagre"))]

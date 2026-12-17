@@ -12,7 +12,12 @@ use merman_render_core::{
 use merman_theme_contract::v2::{Color, FamilyTheme};
 use serde::{Deserialize, Serialize};
 
+#[cfg(feature = "native-compact")]
+mod compact;
 mod svg;
+
+#[cfg(feature = "native-compact")]
+pub use compact::with_info_compact_scene;
 pub use svg::render_info_svg;
 
 const INFO_BASELINE_WIDTH_PX: f64 = 400.0;

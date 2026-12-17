@@ -18,6 +18,8 @@ use merman_theme_contract::v2::FamilyTheme;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
+#[cfg(feature = "native-compact")]
+mod compact;
 mod config;
 mod css_binding;
 mod model;
@@ -25,6 +27,8 @@ mod native_theme;
 mod svg;
 mod theme;
 
+#[cfg(feature = "native-compact")]
+pub use compact::with_eventmodeling_compact_scene;
 use css_binding::EventModelingCssBinding;
 pub use model::{
     EventModelingBoxLayout, EventModelingDiagramLayout, EventModelingRelationLayout,

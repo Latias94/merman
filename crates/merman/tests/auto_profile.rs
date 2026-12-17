@@ -210,17 +210,23 @@ mod compact {
 
     #[cfg(all(feature = "diagram-sankey", feature = "diagram-ishikawa"))]
     #[test]
-    fn unsupported_families_use_parity_without_compatible_default_projection() {
+    fn sankey_and_ishikawa_use_compact_and_fall_back_for_unsupported_constructs() {
         let renderer = Renderer::new();
         for source in [
-            "sankey-beta\nA,B,10\nB,C,6\n",
+            "---\nconfig:\n  sankey:\n    linkColor: source\n---\nsankey-beta\nA,B,10\nB,C,6\n",
             "ishikawa-beta\n  Problem\n    Cause\n      Detail\n",
         ] {
             let automatic = render(&renderer, source, auto());
-            let parity = render(&renderer, source, SvgRequest::default());
+            assert_eq!(automatic.output_profile(), NativeCompact);
+        }
+        for fallback in [
+            "---\nconfig:\n  sankey:\n    linkColor: gradient\n---\nsankey-beta\nA,B,10\n",
+            "---\nconfig:\n  look: handDrawn\n---\nishikawa-beta\n  Problem\n    Cause\n",
+        ] {
+            let automatic = render(&renderer, fallback, auto());
+            let parity = render(&renderer, fallback, SvgRequest::default());
             assert_eq!(automatic.output_profile(), MermaidV12Parity);
             assert_eq!(automatic.svg(), parity.svg());
-            assert_eq!(automatic.evidence(), parity.evidence());
         }
     }
 

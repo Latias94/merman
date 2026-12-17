@@ -505,6 +505,127 @@ pub(crate) fn with_native_compact_family_scene<T>(
                 |scene| visit(scene, Default::default(), id),
             )
         }
+        #[cfg(feature = "diagram-info")]
+        crate::family::BuiltinFamilyArtifact::Info(artifact) => {
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let id = execution.diagram_id_or("merman");
+            merman_render_structured::info::with_info_compact_scene(
+                artifact.pair().layout(),
+                artifact.typography_theme(),
+                execution.text_measurer(),
+                &execution.root_viewport(execution.family_id(), id),
+                canvas,
+                execution.work_meter(),
+                |scene| visit(scene, Default::default(), id),
+            )
+        }
+        #[cfg(feature = "diagram-cynefin")]
+        crate::family::BuiltinFamilyArtifact::Cynefin(artifact) => {
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let id = execution.diagram_id_or("cynefin");
+            merman_render_structured::cynefin::with_cynefin_compact_scene(
+                artifact.pair().layout(),
+                artifact.pair().semantic(),
+                artifact.style(),
+                metadata.title.as_deref(),
+                execution.text_measurer(),
+                &execution.root_viewport(execution.family_id(), id),
+                canvas,
+                execution.work_meter(),
+                |scene| visit(scene, Default::default(), id),
+            )
+        }
+        #[cfg(feature = "diagram-event-modeling")]
+        crate::family::BuiltinFamilyArtifact::EventModeling(artifact) => {
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let id = execution.diagram_id_or("eventmodeling");
+            merman_render_structured::eventmodeling::with_eventmodeling_compact_scene(
+                artifact.pair().layout(),
+                artifact.pair().semantic(),
+                artifact.prepared(),
+                execution.text_measurer(),
+                &execution.root_viewport(execution.family_id(), id),
+                canvas,
+                execution.work_meter(),
+                |scene| visit(scene, Default::default(), id),
+            )
+        }
+        #[cfg(feature = "diagram-ishikawa")]
+        crate::family::BuiltinFamilyArtifact::Ishikawa(artifact) => {
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let id = execution.diagram_id_or("ishikawa");
+            merman_render_structured::ishikawa::with_ishikawa_compact_scene(
+                artifact.pair().layout(),
+                artifact.pair().semantic(),
+                artifact.text_theme(),
+                execution.text_measurer(),
+                &execution.root_viewport(execution.family_id(), id),
+                canvas,
+                execution.work_meter(),
+                |scene| visit(scene, Default::default(), id),
+            )
+        }
+        #[cfg(feature = "diagram-sankey")]
+        crate::family::BuiltinFamilyArtifact::Sankey(artifact) => {
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let id = execution.diagram_id_or("sankey");
+            merman_render_charts::sankey::with_sankey_compact_scene(
+                artifact.pair().layout(),
+                artifact.style(),
+                execution.text_measurer(),
+                &execution.root_viewport(execution.family_id(), id),
+                canvas,
+                execution.work_meter(),
+                |scene| visit(scene, Default::default(), id),
+            )
+        }
+        #[cfg(feature = "diagram-wardley")]
+        crate::family::BuiltinFamilyArtifact::Wardley(artifact) => {
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let id = execution.diagram_id_or("wardley");
+            merman_render_charts::wardley::with_wardley_compact_scene(
+                artifact.pair().layout(),
+                artifact.pair().semantic(),
+                artifact.style(),
+                execution.text_measurer(),
+                &execution.root_viewport(execution.family_id(), id),
+                canvas,
+                execution.work_meter(),
+                |scene| visit(scene, Default::default(), id),
+            )
+        }
+        #[cfg(feature = "diagram-venn")]
+        crate::family::BuiltinFamilyArtifact::Venn(artifact) => {
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let id = execution.diagram_id_or("venn");
+            merman_render_charts::venn::with_venn_compact_scene(
+                artifact.pair().layout(),
+                artifact.pair().semantic(),
+                artifact.style(),
+                metadata.title.as_deref(),
+                execution.text_measurer(),
+                &execution.root_viewport(execution.family_id(), id),
+                canvas,
+                execution.work_meter(),
+                |scene| visit(scene, Default::default(), id),
+            )
+        }
+        #[cfg(feature = "diagram-zenuml")]
+        crate::family::BuiltinFamilyArtifact::Zenuml(artifact) => {
+            let canvas = compact_structured_canvas(&execution, &metadata.effective_config)?;
+            let id = execution.diagram_id_or("zenuml");
+            merman_render_sequence::zenuml::with_zenuml_compact_scene(
+                artifact.pair().layout(),
+                artifact.pair().semantic(),
+                artifact.style(),
+                metadata.title.as_deref(),
+                execution.text_measurer(),
+                &execution.root_viewport(execution.family_id(), id),
+                canvas,
+                execution.work_meter(),
+                |scene| visit(scene, Default::default(), id),
+            )
+        }
         _ => Err(crate::family::compact_family_unavailable()),
     };
     execution.finish_diagram_id_projection()?;
@@ -528,6 +649,14 @@ pub(crate) fn with_native_compact_family_scene<T>(
         feature = "diagram-git-graph",
         feature = "diagram-journey",
         feature = "diagram-json",
+        feature = "diagram-info",
+        feature = "diagram-cynefin",
+        feature = "diagram-event-modeling",
+        feature = "diagram-ishikawa",
+        feature = "diagram-sankey",
+        feature = "diagram-wardley",
+        feature = "diagram-venn",
+        feature = "diagram-zenuml",
         feature = "diagram-c4"
     )
 ))]

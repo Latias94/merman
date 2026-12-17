@@ -8,6 +8,8 @@ use merman_render_core::{Result, resources::OperationWorkMeter};
 use merman_theme_contract::v2::{Color, FamilyTheme};
 use serde_json::Value;
 
+#[cfg(feature = "native-compact")]
+mod compact;
 mod config;
 mod layout;
 mod model;
@@ -16,6 +18,8 @@ mod solver;
 mod svg;
 mod theme;
 
+#[cfg(feature = "native-compact")]
+pub use compact::with_venn_compact_scene;
 pub use layout::{VennFontSizes, layout_venn_diagram_typed_with_work_meter};
 pub use model::{
     VennAreaLayout, VennCircleLayout, VennDiagramLayout, VennTextAreaLayout,

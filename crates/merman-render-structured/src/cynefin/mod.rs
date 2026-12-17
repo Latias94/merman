@@ -1,5 +1,7 @@
 //! Cynefin preparation, layout, presentation binding, and SVG emission.
 
+#[cfg(feature = "native-compact")]
+mod compact;
 mod font_binding;
 mod model;
 mod svg;
@@ -7,6 +9,8 @@ mod theme;
 
 use theme::{CynefinNativeStyle, CynefinTextRole};
 
+#[cfg(feature = "native-compact")]
+pub use compact::with_cynefin_compact_scene;
 pub use model::{
     CynefinDiagramLayout, CynefinDomainLayout, CynefinItemLayout, CynefinTransitionLayout,
 };

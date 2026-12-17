@@ -100,6 +100,15 @@ pub fn validate_svg_output_profile(
         cfg!(feature = "diagram-requirement") && family == Some(DiagramFamilyId::REQUIREMENT);
     let usecase = cfg!(feature = "diagram-usecase") && family == Some(DiagramFamilyId::USECASE);
     let json = cfg!(feature = "diagram-json") && family == Some(DiagramFamilyId::JSON);
+    let info = cfg!(feature = "diagram-info") && family == Some(DiagramFamilyId::INFO);
+    let cynefin = cfg!(feature = "diagram-cynefin") && family == Some(DiagramFamilyId::CYNEFIN);
+    let event_modeling =
+        cfg!(feature = "diagram-event-modeling") && family == Some(DiagramFamilyId::EVENT_MODELING);
+    let ishikawa = cfg!(feature = "diagram-ishikawa") && family == Some(DiagramFamilyId::ISHIKAWA);
+    let sankey = cfg!(feature = "diagram-sankey") && family == Some(DiagramFamilyId::SANKEY);
+    let wardley = cfg!(feature = "diagram-wardley") && family == Some(DiagramFamilyId::WARDLEY);
+    let venn = cfg!(feature = "diagram-venn") && family == Some(DiagramFamilyId::VENN);
+    let zenuml = cfg!(feature = "diagram-zenuml") && family == Some(DiagramFamilyId::ZENUML);
     if cfg!(feature = "native-compact")
         && (sequence
             || flowchart
@@ -110,6 +119,14 @@ pub fn validate_svg_output_profile(
             || mindmap
             || architecture
             || json
+            || info
+            || cynefin
+            || event_modeling
+            || ishikawa
+            || sankey
+            || wardley
+            || venn
+            || zenuml
             || kanban
             || packet
             || quadrant
