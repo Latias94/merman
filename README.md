@@ -25,8 +25,8 @@ Not sure whether you need Mermaid v12 SVG parity? Pick by what consumes Merman's
   possible (**799.7 KiB** Slim Flowchart Brotli, **-85.6%** SVG bytes), with automatic Mermaid v12
   Parity fallback for all 35 families (34 in `0.12.5`) and HTML labels.
 - **Native GPU or vector UI** (GPUI, egui, iced, Winc) — Replay [DrawList v1] directly with no SVG
-  DOM (**34 runtime crates** for lean flat Flowchart, Core 9 in `T2b`, or **27 native families** on
-  `0.13.0` / 20 in `0.12.5` in `T2c`).
+  DOM (**34 runtime crates** for lean flat Flowchart, Core 9 in `T2b`, or **35/35 native families**
+  on `0.13.0` / 20 in `0.12.5` in `T2c`).
 - **Strict Mermaid v12 drop-in** (custom CSS selectors, `themeCSS`, `<foreignObject>` HTML, legacy
   layouts) — Keep default **Parity** (`Renderer::new()` / `merman = "0.12.5"`, or
   `Renderer::parity_v12()` with `layout-mermaid-legacy` on `0.13.0`).
@@ -109,7 +109,7 @@ map.
 ## Optional themes
 
 Theme v2 offers 21 native presets and 31 appearances
-across all 34 SVG diagram families, including Studio, Paper Cut, and Pop Art. Use
+across all 35 SVG diagram families (34 in `0.12.5`), including Studio, Paper Cut, and Pop Art. Use
 `merman-cli theme list` to inspect presets and appearances, or export an editable JSON document
 with `merman-cli theme export studio -o studio.theme.json`. [Theme guide][theme guide]
 
@@ -142,8 +142,10 @@ Use the [changelog] and [release and upgrade index] when moving between releases
 ## License and attribution
 
 Merman's own code is available under the [Apache License 2.0](https://github.com/Latias94/merman/blob/main/LICENSE-APACHE) or [MIT License](https://github.com/Latias94/merman/blob/main/LICENSE-MIT).
-Distributed components retain their own licenses and notices, including EPL-2.0 ELK in default
-Rust rendering features. See [THIRD_PARTY_NOTICES.md](https://github.com/Latias94/merman/blob/main/THIRD_PARTY_NOTICES.md) for the
+Distributed components retain their own licenses and notices. On `0.13.0`, default Rust `merman`
+features are EPL-2.0-free (`layout-shoal` + `native-compact`); EPL-2.0 ELK is only included when
+enabling `layout-elk` / `layout-mermaid-legacy` (or in full prebuilt binaries/SDKs that retain
+legacy layouts). See [THIRD_PARTY_NOTICES.md](https://github.com/Latias94/merman/blob/main/THIRD_PARTY_NOTICES.md) for the
 feature-dependent requirements.
 
 Merman is independent of, and not affiliated with, endorsed by, or sponsored by the Mermaid

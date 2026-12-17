@@ -4,10 +4,16 @@ All notable changes to the `@mermanjs/node` package group will be documented in 
 
 ## [Unreleased]
 
+### Added
+
+- Support `json` / `yaml` diagrams (`35` families total) and `c4-beta` block syntax under default `"mermaid-13"` compatibility.
+- Expand `NativeCompact` / `DrawList v1` / `DirectPaint` (`20/34 -> 35/35`, including Shoal-routed C4) and ASCII / Unicode (`23/34 -> 35/35`) coverage.
+- Add calibrated Arimo text metrics, `theme: "auto"` -> `"default"` alias, and opt-in `layout: "shoal"` for `eventmodeling` and `mindmap`.
+
 ### Changed
 
-- Both Node transports now prefer Shoal for supported diagrams without the `fast` preset. Set `bindingOptions.layout.prefer_shoal` to `false` to keep the family's non-Shoal default, or set `bindingOptions.compatibility` to `"mermaid-12"` to restore Mermaid 12.4.1 semantics and disable implicit Shoal (defaults to `"mermaid-13"`).
-- Add the Mermaid 13 `json` / `yaml` diagram family (`json`, `json-beta`, `yaml`, `yaml-beta`; `35` families total) and `c4-beta` block syntax, reach `35/35` `NativeCompact` / `DrawList v1` / `DirectPaint` coverage (up from `20/34`, with Sankey gradient links failing closed so `auto` falls back to Parity and Venn requiring `look: "classic"` explicitly while `auto` projects `default`/`classic`), reach `35/35` ASCII / Unicode coverage (up from `23/34`), add Arimo calibrated text metrics and `theme: "auto"` -> `"default"` alias, enforce shared inline YAML budgets and anchor rejection in Kanban and Sequence metadata, emit crisp straight border/divider paths for Class diagrams in `NativeCompact` (cutting `compare-class` compact SVG size by `48.1%`, `10,809 -> 5,611 B`, leaving Parity unchanged), and adopt Mermaid 13 parser, `SecurityLevel::Stricter`, and fail-closed explicit layout defaults while keeping Node transport API `3` and Options JSON schema `4`.
+- Both Node transports now prefer Shoal by default across the 11 graph families (still bundling Dagre, ELK, and Cytoscape). Set `bindingOptions.layout.prefer_shoal: false` or `bindingOptions.compatibility: "mermaid-12"` to restore Mermaid `12.4.1` behavior.
+- Adopt Mermaid 13 semantic alignment (keeping the `12.4.1` SVG DOM baseline intentionally frozen), `SecurityLevel::Stricter`, YAML anchor rejection, fail-closed explicit layout requests, and crisp straight borders in Class `NativeCompact`. Node transport API `3` and Options JSON schema `4` are unchanged.
 
 ## [0.12.5] - 2026-12-16
 

@@ -6,10 +6,16 @@ The format is based on Keep a Changelog, and this package follows the merman wor
 
 ## [Unreleased]
 
+### Added
+
+- Support `json` / `yaml` diagrams (`35` families total) and `c4-beta` block syntax under default `"mermaid-13"` compatibility.
+- Expand `NativeCompact` / `DrawList v1` / `DirectPaint` (`20/34 -> 35/35`, including Shoal-routed C4) and ASCII / Unicode (`23/34 -> 35/35`) coverage.
+- Add calibrated Arimo text metrics, `theme: "auto"` -> `"default"` alias, and opt-in `layout: "shoal"` for `eventmodeling` and `mindmap`.
+
 ### Changed
 
-- The default AAR prefers Shoal for supported diagrams and retains Dagre, ELK, and Cytoscape. Set `layout.prefer_shoal` to `false` in Options JSON to keep the family's non-Shoal default, or set `compatibility` to `"mermaid-12"` to restore Mermaid 12.4.1 semantics and disable implicit Shoal (defaults to `"mermaid-13"`).
-- Add the Mermaid 13 `json` / `yaml` diagram family (`json`, `json-beta`, `yaml`, `yaml-beta`; `35` families total) and `c4-beta` block syntax, reach `35/35` `NativeCompact` / `DrawList v1` / `DirectPaint` coverage (up from `20/34`, with Sankey gradient links failing closed to Parity in `auto` mode) and `35/35` ASCII / Unicode coverage (up from `23/34`), add Arimo calibrated text metrics and `theme: "auto"` -> `"default"` alias, and adopt Mermaid 13 parser, `SecurityLevel::Stricter`, YAML anchor rejection, and fail-closed explicit layout defaults while keeping Android JNI transport `2` and Options JSON schema `4`.
+- The default AAR now prefers Shoal by default across the 11 graph families (still bundling Dagre, ELK, and Cytoscape). Set `layout.prefer_shoal: false` or `compatibility: "mermaid-12"` in Options JSON to restore Mermaid `12.4.1` behavior.
+- Adopt Mermaid 13 semantic alignment (keeping the `12.4.1` SVG DOM baseline intentionally frozen), `SecurityLevel::Stricter`, YAML anchor rejection, and fail-closed explicit layout requests. Android JNI transport `2` and Options JSON schema `4` are unchanged.
 
 ## [0.12.5] - 2026-12-16
 

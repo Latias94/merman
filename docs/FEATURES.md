@@ -1,6 +1,7 @@
 # Choosing Merman capabilities
 
-This guide describes the current `main` source, targeting Mermaid `12.4.1` (with `elkjs 0.12.1`,
+This guide describes the current `main` source, aligning with Mermaid `13.0.0` semantics (while
+keeping the Mermaid `12.4.1` SVG DOM baseline intentionally frozen, with `elkjs 0.12.1`,
 Cytoscape `3.34.4`, and reference CLI `12.2.0`), [Theme v2](rendering/custom-diagram-themes.md),
 [Shoal layout](rendering/SHOAL_LAYOUT.md), [Outlined SVG](rendering/SVG_OUTPUT_PIPELINE.md#outlined-svg),
 and [DrawList v1](rendering/DRAW_LIST.md). Use the [host guide](release/PREBUILT_PRODUCTS.md) for
@@ -29,7 +30,7 @@ Reproducible release build recipes live in [`capabilities/artifact-profiles-v2.j
 | Capability | Meaning | Global semantic implication |
 | --- | --- | --- |
 | `svg` | Mermaid-parity SVG and layout JSON | None (facade forwards `presentation`) |
-| `draw-list` / `native-compact` | Compact native SVG (`SvgOutputProfile::NativeCompact`) and `DrawList v1` (`flowchart`, `sequence`, `class`, `state`, `er`) | Implies `svg` (`draw-list` implies `native-compact`) |
+| `draw-list` / `native-compact` | Compact native SVG (`SvgOutputProfile::NativeCompact`) and `DrawList v1` (all `35/35` logical families) | Implies `svg` (`draw-list` implies `native-compact`) |
 | `lean-draw-list` / `lean-compact-svg` | Independent `DrawList v1` and typed Compact SVG outputs for `lean-flowchart` and `lean-sequence` | None |
 | `outlined-svg` | Glyph-to-path standalone SVG export (`--svg-outlines`) | Implies `svg` and `native-fonts` |
 | `png`, `jpeg`, `pdf` | Independent native image and vector PDF exports | Facade forwards `svg`; independent of `system-fonts` |
@@ -54,9 +55,10 @@ ASCII use canonical semantics without visual theme evaluation. Native binding cr
 
 ### Facade defaults and convenience groups
 
-- **`merman` default features:** `all-diagrams`, `svg`, `layout-cytoscape`, `layout-dagre`,
-  `layout-elk` (includes EPL-2.0 ELK; omits `math`, `layout-shoal`, `native-compact`,
-  `outlined-svg`, `png`/`jpeg`/`pdf`).
+- **`merman` default features (`0.13.0`):** `all-diagrams`, `svg`, `layout-shoal`,
+  `native-compact` (zero EPL-2.0 dependencies; omits `layout-mermaid-legacy`, `math`,
+  `outlined-svg`, `png`/`jpeg`/`pdf`). On `0.12.x`, default was `all-diagrams`, `svg`,
+  `layout-cytoscape`, `layout-dagre`, `layout-elk`.
 - **`complete-svg`** (`merman` and `merman-rustdoc`): `svg + layout-cytoscape + layout-dagre` (no
   diagram families, no ELK, no `math`).
 - **`complete-svg-elk`** (`merman` and `merman-rustdoc`): `complete-svg + layout-elk` (no diagram
@@ -82,9 +84,10 @@ See [DrawList and Compact SVG recipes](rendering/DRAW_LIST.md#lean-rust-builds).
 
 ### Try the experimental Shoal layout
 
-Default and release `merman-cli` builds, `@mermanjs/web`, `@mermanjs/web-render`, `@mermanjs/node`,
-`@mermanjs/node-wasm`, Typst (`0.7.0`), and the Playground bundle `layout-shoal` out of the box.
-For the Rust library crate `merman`, opt in with `features = ["layout-shoal"]`.
+Starting in `0.13.0`, default Rust builds of `merman`, `merman-cli`, `@mermanjs/web`,
+`@mermanjs/web-render`, `@mermanjs/node`, `@mermanjs/node-wasm`, native SDK packages, Typst
+(`0.7.0`), and the Playground bundle `layout-shoal` and prefer Shoal by default (with zero EPL-2.0
+dependencies in default Rust builds).
 
 Select Shoal in diagram frontmatter, CLI `--layout shoal`, or Rust
 `Renderer::builder().with_default_layout(LayoutBackend::Shoal)`:
@@ -98,10 +101,11 @@ flowchart LR
     A[Review] -->|approved| B[Publish]
 ```
 
-Shoal covers **11 families** (Flowchart, Agentflow, Swimlane, Class, State, ER, Requirement,
-Usecase, Architecture, C4, and Block), supports `--fit-width` width adaptation and wide-fan
-folding, `swimlane.lineHops`, and interactive `ShoalLayoutFrame` edit-replay hints. Mindmap uses
-`layout: tidy-tree` (built into Mindmap SVG) rather than Shoal.
+Shoal is the default for **11 families** (Flowchart, Agentflow, Swimlane, Class, State, ER,
+Requirement, Usecase, Architecture, C4, and Block) and is also available opt-in via `layout: shoal`
+for **EventModeling** (orthogonal relation routing) and **Mindmap** (layered hierarchy, keeping
+`tidy-tree` as default) — **13 families** total. It supports `--fit-width` width adaptation and
+wide-fan folding, `swimlane.lineHops`, and interactive `ShoalLayoutFrame` edit-replay hints.
 
 See the [Shoal layout guide](rendering/SHOAL_LAYOUT.md),
 [width adaptation and preview frames](rendering/HEADLESS_LAYOUT.md#shoal-width-adaptation-and-preview-frames),
@@ -138,9 +142,9 @@ see [CLI Explicit Fonts](../crates/merman-cli/README.md#explicit-fonts) and
 
 | Workflow | Recommended package | Typical selection |
 | --- | --- | --- |
-| Deterministic SVG in Rust | `merman` | Defaults (`all-diagrams + svg + layout-cytoscape + layout-dagre + layout-elk`), or `default-features = false, features = ["diagram-sequence", "diagram-pie", "svg"]` |
+| Deterministic SVG in Rust | `merman` | Defaults (`all-diagrams + svg + layout-shoal + native-compact`), or `default-features = false, features = ["diagram-sequence", "diagram-pie", "svg"]` |
 | Lean graph SVG in Rust (no ELK) | `merman` | `default-features = false, features = ["core-diagrams", "svg", "layout-dagre"]` or `layout-shoal` |
-| SVG + DrawList v1 / NativeCompact | `merman` | Add `native-compact` alongside supported families (`flowchart`, `sequence`, `class`, `state`, `er`) and layouts |
+| SVG + DrawList v1 / NativeCompact | `merman` | Included in defaults (`native-compact`), covering all `35/35` logical families |
 | Outlined SVG, PNG, JPEG, PDF in Rust | `merman` | Add `outlined-svg`, `png`, `jpeg`, and/or `pdf` plus `system-fonts` or explicit `NativeFontContext` |
 | Lint and diagnostics | `merman-analysis` | `all-diagrams` (or `diagram-*`); add `fixes` for edits |
 | Editor library | `merman-editor-core` or `merman` | `default-features = false, features = ["all-diagrams", "editor"]` |
@@ -153,12 +157,12 @@ see [CLI Explicit Fonts](../crates/merman-cli/README.md#explicit-fonts) and
 | Node.js / SSG rendering | `@mermanjs/node` / `@mermanjs/node-wasm` | Bundled SVG, Layout JSON, Edge Geometry, DrawList v1, math, Dagre/ELK/Cytoscape/Shoal, Theme v2 |
 | Typst rendering | `@preview/merman` | Wrapper `0.7.0` bundles SVG, analysis, Dagre/ELK/Cytoscape/Shoal, and Theme v2 |
 | Native C / WASI embedding | `sdk-native-full` / `sdk-wasi-full` | Native C ABI 4 includes SVG, Outlined SVG, DrawList v1, PNG/JPEG/PDF, ASCII, analysis, fixes, math, ELK, caller fonts; WASI ABI 1 includes SVG, PNG, math, ELK, caller fonts |
-| Flutter / Python / Apple / Android | Registry / release package | Current source bundles SVG, DrawList v1, ASCII, analysis, fixes, math, Dagre/ELK/Cytoscape (Flutter uses ABI 4; Python/Apple use UniFFI API 8; Android uses JNI API 2) |
+| Flutter / Python / Apple / Android | Registry / release package | Current source bundles SVG, DrawList v1, ASCII, analysis, fixes, math, Shoal (default), Dagre/ELK/Cytoscape (Flutter uses ABI 4; Python/Apple use UniFFI API 8; Android uses JNI API 2) |
 
 ## Select diagram families
 
 Positive `diagram-*` features gate data models, parsers, and family renderers across all crates.
-`merman_model::family::diagram_family_selectors()` lists all 34 selectors (`all-diagrams` is their
+`merman_model::family::diagram_family_selectors()` lists all 35 selectors (`all-diagrams` is their
 union). Aliases (`graph`, `flowchart-v2`, `agentflow-beta`, `xychart-beta`) belong to their owning
 family; `diagram-flowchart` and `diagram-swimlane` are selected independently.
 
@@ -214,11 +218,11 @@ Usecase, Agentflow, Swimlane) require at least one compiled graph layout engine:
 | --- | --- |
 | `layout-dagre` | `layout: dagre`, or fallback when ELK is absent |
 | `layout-elk` | Mermaid 12 default (`layout: elk` / ELK algorithms; EPL-2.0) |
-| `layout-shoal` | Pure-Rust `layout: shoal` across 11 families |
+| `layout-shoal` | Pure-Rust `layout: shoal` (default across 11 families; opt-in for EventModeling and Mindmap) |
 | `layout-shoal-flat` | Lean flat-graph-only `layout: shoal` subset for size-constrained Flowchart builds |
 | `layout-grid` | Mermaid 12.4 `layout: grid` (9 graph/mindmap families) |
 | `layout-layered` | Mermaid 12.4 `layout: layered` (9 graph/mindmap families) |
-| No graph engine | Default request reports missing `layout-elk`; explicit `layout: dagre` reports missing `layout-dagre` |
+| No graph engine | Default request reports missing `layout-shoal` (or `layout-elk` with `prefer_shoal: false`); explicit `layout: dagre` reports missing `layout-dagre` |
 
 With `default-features = false`, always include `layout-dagre` (or `layout-shoal` / `layout-elk`)
 when rendering graph diagrams, and allow the corresponding `RenderCapability::Layout*` when using a
