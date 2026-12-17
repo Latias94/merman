@@ -486,6 +486,58 @@ enum YamlEventScanError {
     Value(String),
 }
 
+/// Checks tokenized YAML for anchors and aliases before decoding frontmatter fields.
+/// Syntax and resource errors remain the responsibility of the bounded field decoder.
+pub(crate) fn contains_yaml_anchor_controlled(
+    input: &str,
+    control: &OperationControl,
+) -> OperationControlResult<bool> {
+    if input.len() > YAML_PARSER_MAX_INPUT_BYTES {
+        return Ok(false);
+    }
+    let mut has_marker = false;
+    for chunk in input
+        .as_bytes()
+        .chunks(crate::scan::controlled::CONTROLLED_SCAN_CHECKPOINT_BYTES)
+    {
+        control.checkpoint()?;
+        if chunk.contains(&b'&') || chunk.contains(&b'*') {
+            has_marker = true;
+            break;
+        }
+    }
+    if !has_marker {
+        return Ok(false);
+    }
+    let mut parser =
+        Parser::new_from_str_with_options(input, granit_parser::options! { emit_comments: false });
+    let mut depth = 0usize;
+    let mut index = 0usize;
+    while let Some(Ok((event, _))) = parser.next_event() {
+        if index.is_multiple_of(64) {
+            control.checkpoint()?;
+        }
+        index += 1;
+        match event {
+            Event::Alias(_) => return Ok(true),
+            Event::Scalar(_, _, anchor, _) if anchor != 0 => return Ok(true),
+            Event::SequenceStart(_, anchor, _) | Event::MappingStart(_, anchor, _) => {
+                if anchor != 0 {
+                    return Ok(true);
+                }
+                depth += 1;
+                if depth > MAX_DIAGRAM_NESTING_DEPTH {
+                    return Ok(false);
+                }
+            }
+            Event::SequenceEnd | Event::MappingEnd => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+    }
+    control.checkpoint()?;
+    Ok(false)
+}
+
 #[inline(never)]
 fn scan_yaml_events_controlled(
     input: &str,

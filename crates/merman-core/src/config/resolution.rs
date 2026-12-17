@@ -9,12 +9,12 @@
 //! 4. Filter authored source metadata under the site's `SiteConfigState`.
 //! 5. Sanitize the frontmatter title with cooperative cancellation checkpoints.
 
-use super::SiteConfigState;
 #[cfg(feature = "lean-presentation")]
 use super::presentation::SourcePresentationConfig;
+use super::{SiteConfigState, compatibility};
 #[cfg(feature = "editor-facts")]
 use crate::preprocess::SourceConfigEvidence;
-use crate::{MermaidConfig, OperationControl, OperationControlResult, Result};
+use crate::{CompatibilityPolicy, MermaidConfig, OperationControl, OperationControlResult, Result};
 
 /// Selects whether per-operation configuration resolution computes semantic-only
 /// configuration or full presentation configuration with theme materialization.
@@ -37,6 +37,14 @@ pub(crate) enum ResolvedEffectiveConfig {
 }
 
 impl ResolvedEffectiveConfig {
+    fn set_computed_value(&mut self, path: &str, value: serde_json::Value) {
+        match self {
+            Self::Semantic(config) => config.set_value(path, value),
+            #[cfg(feature = "lean-presentation")]
+            Self::Presentation(config) => config.set_computed_value(path, value),
+        }
+    }
+
     fn as_config(&self) -> &MermaidConfig {
         match self {
             Self::Semantic(config) => config,
@@ -76,6 +84,7 @@ pub(crate) struct ResolvedOperationConfig {
 /// Shared configuration resolution pipeline parameterized by [`ConfigResolutionMode`].
 pub(crate) struct ConfigResolutionPipeline<'a> {
     site: &'a SiteConfigState,
+    compatibility_policy: CompatibilityPolicy,
     diagram_type: &'a str,
     raw_source_config: MermaidConfig,
     raw_title: Option<&'a str>,
@@ -87,9 +96,11 @@ impl<'a> ConfigResolutionPipeline<'a> {
         diagram_type: &'a str,
         raw_source_config: MermaidConfig,
         raw_title: Option<&'a str>,
+        compatibility_policy: CompatibilityPolicy,
     ) -> Self {
         Self {
             site,
+            compatibility_policy,
             diagram_type,
             raw_source_config,
             raw_title,
@@ -99,12 +110,13 @@ impl<'a> ConfigResolutionPipeline<'a> {
     pub(crate) fn resolve_operation_config(
         self,
         mode: ConfigResolutionMode<'_>,
-        #[cfg(feature = "editor-facts")] source_evidence: Option<&mut SourceConfigEvidence>,
+        #[cfg(feature = "editor-facts")] mut source_evidence: Option<&mut SourceConfigEvidence>,
         control: &OperationControl,
     ) -> OperationControlResult<Result<ResolvedOperationConfig>> {
         control.checkpoint()?;
 
-        let effective_config = match mode {
+        let policy = self.compatibility_policy;
+        let mut effective_config = match mode {
             ConfigResolutionMode::SemanticOnly { site_config } => {
                 let upstream_defaults = crate::generated::upstream_default_config();
                 let admitted_source = crate::config::source_filtered_overrides(
@@ -113,7 +125,7 @@ impl<'a> ConfigResolutionPipeline<'a> {
                     control,
                 )?;
                 #[cfg(feature = "editor-facts")]
-                if let Some(evidence) = source_evidence {
+                if let Some(evidence) = source_evidence.as_deref_mut() {
                     evidence.freeze_appearance(self.diagram_type, &admitted_source);
                 }
                 let mut semantic_config = site_config.clone();
@@ -125,25 +137,55 @@ impl<'a> ConfigResolutionPipeline<'a> {
                     &admitted_source,
                     self.site.overrides(),
                     &upstream_defaults,
+                    policy,
                     &mut semantic_config,
                     control,
                 )?;
+                if policy.is_mermaid_13() {
+                    for (root, scoped) in compatibility::ROOT_FALLBACKS {
+                        if let Some(value) = semantic_config.get(root)
+                            && compatibility::admits_root_overlay(root, value) == Some(true)
+                            && admitted_source.get_dotted_path(scoped).is_none()
+                            && self.site.overrides().get_dotted_path(scoped).is_none()
+                        {
+                            semantic_config.set_value(scoped, value.clone());
+                        }
+                    }
+                }
                 crate::detect::builtin_config_effect(self.diagram_type).apply(&mut semantic_config);
                 ResolvedEffectiveConfig::Semantic(semantic_config)
             }
             #[cfg(feature = "lean-presentation")]
             ConfigResolutionMode::Presentation { engine, builder } => {
                 #[cfg(feature = "editor-facts")]
-                if let Some(evidence) = source_evidence {
+                if let Some(evidence) = source_evidence.as_deref_mut() {
                     evidence.freeze_appearance(self.diagram_type, builder.filtered_source());
                 }
-                let effective = match builder.finalize(engine, self.diagram_type, control)? {
-                    Ok(config) => config,
-                    Err(error) => return Ok(Err(error)),
-                };
+                let effective =
+                    match builder.finalize(engine, self.diagram_type, policy, control)? {
+                        Ok(config) => config,
+                        Err(error) => return Ok(Err(error)),
+                    };
                 ResolvedEffectiveConfig::Presentation(effective)
             }
         };
+
+        if let Some(limit) =
+            compatibility::max_edges_ceiling(effective_config.as_config(), policy, control)
+        {
+            effective_config.set_computed_value("maxEdges", limit.into());
+        }
+        if let Some(level) =
+            compatibility::legacy_security_level(policy, effective_config.as_config())
+        {
+            #[cfg(feature = "editor-facts")]
+            if let Some(evidence) = source_evidence {
+                evidence.push_warning(compatibility::security_warning(level));
+            }
+            #[cfg(not(feature = "editor-facts"))]
+            let _ = level;
+            effective_config.set_computed_value("securityLevel", "strict".into());
+        }
 
         // Public parse metadata follows upstream source authority while effective config
         // retains Merman's hardened secure keys and presentation-value admission.

@@ -254,6 +254,7 @@ fn fixtures_match_golden_snapshots() {
 
     // Keep time-dependent diagrams (e.g. Gantt) deterministic for fixtures.
     let engine = MermaidEngine::new()
+        .with_compatibility_policy(merman_core::CompatibilityPolicy::Mermaid12)
         .with_fixed_today(Some(CivilDate::new(2026, 2, 15).expect("valid date")))
         // Gantt date handling follows JavaScript local-time semantics, which varies by runner timezone.
         // Pin a fixed offset so snapshots are stable across CI environments.

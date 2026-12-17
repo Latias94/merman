@@ -1,6 +1,8 @@
-use super::site_security::{SiteSecurityPolicy, authored_site_authority};
+use super::site_security::{SiteSecurityPolicy, authored_site_authority, normalized_site_theme};
 use crate::json_value::clone_value_nonrecursive;
-use crate::{MermaidConfig, OperationControl, OperationControlResult, generated};
+use crate::{
+    CompatibilityPolicy, MermaidConfig, OperationControl, OperationControlResult, generated,
+};
 
 #[derive(Clone, Debug, Default)]
 pub(crate) struct SiteConfigState {
@@ -90,9 +92,12 @@ impl SiteConfigState {
         super::authored_source_overrides(authority, source, control)
     }
 
-    pub(crate) fn semantic_config(&self) -> MermaidConfig {
-        let mut config = generated::default_site_config();
+    pub(crate) fn semantic_config(&self, policy: CompatibilityPolicy) -> MermaidConfig {
+        let mut config = super::compatibility::semantic_site_defaults(policy);
         Self::merge_into(&self.overrides, &mut config, &mut |_| {});
+        if let Some(theme) = normalized_site_theme(&config, policy) {
+            config.set_value("theme", theme.into());
+        }
         config
     }
 

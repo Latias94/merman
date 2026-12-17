@@ -1120,7 +1120,8 @@ fn kanban_detector_and_known_type_parser_preserve_distinct_upstream_case_rules()
 
 #[test]
 fn c4_detector_preserves_upstream_ungrouped_regex_shape() {
-    let engine = MermaidEngine::new();
+    let engine =
+        MermaidEngine::new().with_compatibility_policy(crate::CompatibilityPolicy::Mermaid12);
 
     let anchored = engine
         .parse_metadata_sync("  C4Context\nPerson(a, \"A\")")
@@ -1212,16 +1213,18 @@ fn malformed_directive_json_is_removed_without_rejecting_the_diagram() {
 #[test]
 fn strict_unterminated_directive_marker_truncates_like_mermaid() {
     let source = "%%{\nflowchart TD\nA-->B\n";
-    let registry = DetectorRegistry::pinned_mermaid_baseline();
+    let engine =
+        MermaidEngine::new().with_compatibility_policy(crate::CompatibilityPolicy::Mermaid12);
+    let registry = engine.registry();
     let mut config = SourcePresentationConfig::empty_object();
 
     assert!(registry.detect_type(source, &mut config).is_err());
 
-    let preprocessed = preprocess_diagram(source, &registry)
+    let preprocessed = preprocess_diagram(source, registry)
         .expect("strict preprocessing truncates an unterminated directive");
     assert_eq!(preprocessed.code(), "");
 
-    let error = MermaidEngine::new()
+    let error = engine
         .parse_diagram_sync(source, ParseOptions::strict())
         .unwrap_err();
     assert!(matches!(error, crate::Error::DetectType(_)));

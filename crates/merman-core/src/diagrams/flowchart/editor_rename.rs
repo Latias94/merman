@@ -16,6 +16,8 @@ pub(crate) fn rename_preserves_targets(
         source,
         Some("flowchart-v2"),
         DirectiveRecoveryMode::RecoverLine,
+        crate::CompatibilityPolicy::default(),
+        &crate::MermaidConfig::empty_object(),
         &OperationControl::new(),
     ) else {
         return false;

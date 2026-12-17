@@ -3,14 +3,14 @@ use crate::SourcePresentationMetadata;
 #[cfg(feature = "editor-facts")]
 use crate::family::EditorFactsDemand;
 use crate::parse_diagnostic::{unexpected_eof_message, unexpected_token_name_message};
+use crate::{
+    CompatibilityPolicy, Error, MermaidConfig, OperationControl, OperationControlResult,
+    ParseDiagnostic, ParseDiagnosticSpanKind, Result, SourceSpan,
+};
 #[cfg(feature = "editor-facts")]
 use crate::{
     EditorExpectedSyntax, EditorExpectedSyntaxKind, EditorRenamePolicy, EditorSemanticFacts,
     EditorSemanticKind, EditorSemanticRole, EditorSemanticSymbol,
-};
-use crate::{
-    Error, MermaidConfig, OperationControl, OperationControlResult, ParseDiagnostic,
-    ParseDiagnosticSpanKind, Result, SourceSpan,
 };
 #[cfg(test)]
 use merman_core_flow::flowchart::TitleKind;
@@ -23,7 +23,7 @@ use merman_core_flow::flowchart::{
 };
 use merman_core_flow::flowchart::{
     FlowchartAccessibility, FlowchartAst, FlowchartLexer as Lexer, FlowchartSyntaxDiagnostic,
-    parse_flowchart,
+    parse_flowchart_with_policy,
 };
 #[cfg(any(test, feature = "editor-facts"))]
 use merman_core_flow::flowchart::{FlowchartToken as Tok, StatementEvent, Stmt};
@@ -105,6 +105,7 @@ pub(crate) fn sanitize_common_db_fields(model: &mut FlowchartModel, config: &Mer
 pub(crate) trait FlowchartMetadata {
     fn diagram_type(&self) -> &str;
     fn diagram_config(&self) -> &MermaidConfig;
+    fn compatibility_policy(&self) -> CompatibilityPolicy;
 }
 
 #[cfg(all(
@@ -119,9 +120,28 @@ impl FlowchartMetadata for SourcePresentationMetadata {
     fn diagram_config(&self) -> &MermaidConfig {
         self.effective_config.as_config()
     }
+
+    fn compatibility_policy(&self) -> CompatibilityPolicy {
+        self.effective_config.compatibility_policy()
+    }
 }
 
 #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
+impl FlowchartMetadata for (&crate::SemanticMetadata, CompatibilityPolicy) {
+    fn diagram_type(&self) -> &str {
+        &self.0.diagram_type
+    }
+
+    fn diagram_config(&self) -> &MermaidConfig {
+        &self.0.semantic_config
+    }
+
+    fn compatibility_policy(&self) -> CompatibilityPolicy {
+        self.1
+    }
+}
+
+#[cfg(all(test, any(feature = "lean-flowchart", feature = "diagram-swimlane")))]
 impl FlowchartMetadata for crate::SemanticMetadata {
     fn diagram_type(&self) -> &str {
         &self.diagram_type
@@ -129,6 +149,10 @@ impl FlowchartMetadata for crate::SemanticMetadata {
 
     fn diagram_config(&self) -> &MermaidConfig {
         &self.semantic_config
+    }
+
+    fn compatibility_policy(&self) -> CompatibilityPolicy {
+        CompatibilityPolicy::default()
     }
 }
 
@@ -179,59 +203,62 @@ fn construct_flowchart_captured_semantic_model_controlled<M: FlowchartMetadata>(
     control.checkpoint()?;
     let mut trace = construct_flowchart_token_trace(code, control)?;
     let accessibility = std::mem::take(&mut trace.accessibility);
-    let max_edges = flowchart_max_edges(meta);
+    let max_edges = flowchart_max_edges(meta, control);
     control.checkpoint()?;
-    let (model, facts) =
-        match parse_flowchart(trace.parser_items(), control, max_edges, code.len())? {
-            Ok(ast) => {
-                let mut facts = EditorSemanticFacts::new();
-                if editor_demand.captures_rich() {
-                    facts = editor_facts_from_flowchart_ast(&ast, control)?;
-                    control.checkpoint()?;
-                    collect_accessibility_directive_prefixes(
-                        accessibility.statements(),
-                        &mut facts,
-                        control,
-                    )?;
-                    collect_expected_syntax_from_tokens(code, &trace, &mut facts, control)?;
-                }
-                let (acc_title, acc_descr) = flowchart_accessibility_metadata(&accessibility, code);
-                let model = finish_grid_validation(
-                    ast.into_model_with_grid_coordinates_checked(
-                        meta.diagram_type(),
-                        meta.diagram_config(),
-                        acc_title,
-                        acc_descr,
-                        control,
-                    )?,
-                    meta,
-                    control,
-                )?;
+    let (model, facts) = match parse_flowchart_with_policy(
+        trace.parser_items(),
+        control,
+        max_edges,
+        code.len(),
+        meta.compatibility_policy(),
+    )? {
+        Ok(ast) => {
+            let mut facts = EditorSemanticFacts::new();
+            if editor_demand.captures_rich() {
+                facts = editor_facts_from_flowchart_ast(&ast, control)?;
                 control.checkpoint()?;
-                (model, facts)
-            }
-            Err(error) => {
-                let (diagnostic, recovery_span) = flowchart_parse_diagnostic(error);
-                let (facts, eof_insertion) = flowchart_recovery_facts(
-                    code,
-                    trace,
+                collect_accessibility_directive_prefixes(
                     accessibility.statements(),
-                    &diagnostic,
-                    recovery_span,
-                    editor_demand,
+                    &mut facts,
                     control,
                 )?;
-                let diagnostic = match eof_insertion {
-                    Some(insertion) => {
-                        diagnostic.map_span(|_| SourceSpan::new(insertion, insertion))
-                    }
-                    None => diagnostic,
-                };
-                let error =
-                    Error::diagram_parse_diagnostic(meta.diagram_type().to_string(), diagnostic);
-                (Err(error), facts)
+                collect_expected_syntax_from_tokens(code, &trace, &mut facts, control)?;
             }
-        };
+            let (acc_title, acc_descr) = flowchart_accessibility_metadata(&accessibility, code);
+            let model = finish_grid_validation(
+                ast.into_model_with_grid_coordinates_checked(
+                    meta.diagram_type(),
+                    meta.diagram_config(),
+                    acc_title,
+                    acc_descr,
+                    control,
+                )?,
+                meta,
+                control,
+            )?;
+            control.checkpoint()?;
+            (model, facts)
+        }
+        Err(error) => {
+            let (diagnostic, recovery_span) = flowchart_parse_diagnostic(error);
+            let (facts, eof_insertion) = flowchart_recovery_facts(
+                code,
+                trace,
+                accessibility.statements(),
+                &diagnostic,
+                recovery_span,
+                editor_demand,
+                control,
+            )?;
+            let diagnostic = match eof_insertion {
+                Some(insertion) => diagnostic.map_span(|_| SourceSpan::new(insertion, insertion)),
+                None => diagnostic,
+            };
+            let error =
+                Error::diagram_parse_diagnostic(meta.diagram_type().to_string(), diagnostic);
+            (Err(error), facts)
+        }
+    };
     control.checkpoint()?;
     Ok(crate::family::SemanticConstruction {
         model,
@@ -300,14 +327,16 @@ pub(crate) fn parse_flowchart_model_with_render_context_controlled(
 pub(crate) fn parse_semantic_model_controlled(
     code: &str,
     meta: &crate::SemanticMetadata,
+    compatibility_policy: CompatibilityPolicy,
     #[cfg(feature = "editor-facts")] editor_demand: crate::family::EditorFactsDemand,
     control: &OperationControl,
 ) -> OperationControlResult<crate::family::SemanticConstruction<FlowchartModel>> {
+    let source_meta = (meta, compatibility_policy);
     #[cfg(feature = "editor-facts")]
     if editor_demand.needs_recovery() {
         let mut construction = construct_flowchart_captured_semantic_model_controlled(
             code,
-            meta,
+            &source_meta,
             editor_demand,
             control,
         )?;
@@ -317,7 +346,7 @@ pub(crate) fn parse_semantic_model_controlled(
         control.checkpoint()?;
         return Ok(construction);
     }
-    let model = parse_flowchart_model_controlled(code, meta, control)?.map(|mut model| {
+    let model = parse_flowchart_model_controlled(code, &source_meta, control)?.map(|mut model| {
         sanitize_common_db_fields(&mut model, &meta.semantic_config);
         model
     });
@@ -370,14 +399,15 @@ pub(crate) fn parse_indexed_flowchart_controlled(
     control: &OperationControl,
 ) -> OperationControlResult<Result<merman_model::families::flowchart::IndexedFlowchart>> {
     use merman_core_flow::flowchart::{
-        IndexedFlowchartParseError, parse_indexed_flowchart_checked,
+        IndexedFlowchartParseError, parse_indexed_flowchart_with_policy_checked,
     };
 
-    let parsed = parse_indexed_flowchart_checked(
+    let parsed = parse_indexed_flowchart_with_policy_checked(
         code,
         meta.diagram_type(),
         meta.diagram_config(),
-        flowchart_max_edges(meta),
+        flowchart_max_edges(meta, control),
+        meta.compatibility_policy(),
         control,
     )?;
     let (mut graph, coordinates) = match parsed {
@@ -448,9 +478,15 @@ fn parse_flowchart_ast_controlled<'source, M: FlowchartMetadata>(
     control: &OperationControl,
 ) -> OperationControlResult<Result<(FlowchartAst<&'source str>, FlowchartAccessibility)>> {
     control.checkpoint()?;
-    let max_edges = flowchart_max_edges(meta);
+    let max_edges = flowchart_max_edges(meta, control);
     let mut lexer = controlled_flowchart_lexer(Lexer::new(code), control);
-    let parsed = parse_flowchart(lexer.borrowed_events(), control, max_edges, code.len())?;
+    let parsed = parse_flowchart_with_policy(
+        lexer.borrowed_events(),
+        control,
+        max_edges,
+        code.len(),
+        meta.compatibility_policy(),
+    )?;
     Ok(parsed
         .map(|ast| (ast, lexer.into_accessibility()))
         .map_err(|error| {
@@ -459,10 +495,13 @@ fn parse_flowchart_ast_controlled<'source, M: FlowchartMetadata>(
         }))
 }
 
-fn flowchart_max_edges<M: FlowchartMetadata>(meta: &M) -> usize {
+fn flowchart_max_edges<M: FlowchartMetadata>(meta: &M, control: &OperationControl) -> usize {
     merman_model::config::resolve_max_edges(
         meta.diagram_config(),
-        merman_model::config::DEFAULT_MAX_EDGES_MERMAID_12,
+        merman_model::config::default_max_edges_for(
+            meta.compatibility_policy(),
+            crate::config::compatibility::resource_profile(control),
+        ),
     )
 }
 
@@ -1900,6 +1939,7 @@ mod tests {
             let omitted = parse_semantic_model_controlled(
                 source,
                 &meta,
+                CompatibilityPolicy::default(),
                 crate::family::EditorFactsDemand::Omit,
                 &OperationControl::new(),
             )
@@ -1910,6 +1950,7 @@ mod tests {
             let captured = parse_semantic_model_controlled(
                 source,
                 &meta,
+                CompatibilityPolicy::default(),
                 crate::family::EditorFactsDemand::Capture,
                 &OperationControl::new(),
             )
@@ -1934,6 +1975,7 @@ mod tests {
             let failed = parse_semantic_model_controlled(
                 "flowchart TD\nA-->B\nC -->",
                 &meta,
+                CompatibilityPolicy::default(),
                 crate::family::EditorFactsDemand::Capture,
                 &OperationControl::new(),
             )
@@ -1958,6 +2000,7 @@ mod tests {
             let failed = parse_semantic_model_controlled(
                 bad_shape,
                 &meta,
+                CompatibilityPolicy::default(),
                 EditorFactsDemand::Capture,
                 &OperationControl::new(),
             )
@@ -1988,6 +2031,7 @@ mod tests {
             let failed = parse_semantic_model_controlled(
                 &incomplete,
                 &meta,
+                CompatibilityPolicy::default(),
                 EditorFactsDemand::Capture,
                 &OperationControl::new(),
             )

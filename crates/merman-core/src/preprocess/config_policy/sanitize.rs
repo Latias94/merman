@@ -1,7 +1,7 @@
 //! Admission checks for values authored through Mermaid directives and frontmatter.
 
 use crate::generated::ConfigSchemaNode;
-use crate::{OperationControl, OperationControlResult};
+use crate::{CompatibilityPolicy, OperationControl, OperationControlResult};
 use merman_model::family::FAMILY_CATALOG;
 use merman_model::text::is_ecmascript_whitespace;
 use serde_json::{Map, Value};
@@ -37,13 +37,14 @@ enum SourceDictionaryKind {
 #[cfg(all(test, feature = "source-config"))]
 pub(in crate::preprocess) fn sanitize_directive(value: &mut Value) {
     let control = OperationControl::new();
-    sanitize_directive_controlled(value, &control)
+    sanitize_directive_controlled(value, CompatibilityPolicy::Mermaid12, &control)
         .expect("a private parse control cannot be cancelled");
 }
 
 #[cfg(feature = "source-config")]
 pub(in crate::preprocess) fn sanitize_directive_controlled(
     value: &mut Value,
+    policy: CompatibilityPolicy,
     control: &OperationControl,
 ) -> OperationControlResult<()> {
     sanitize_source_shape(
@@ -51,6 +52,7 @@ pub(in crate::preprocess) fn sanitize_directive_controlled(
         SourceConfigLocation::Root,
         SchemaState::Known(crate::generated::default_config_schema()),
         SourceConfigSyntax::Directive,
+        policy,
         control,
     )
 }
@@ -59,6 +61,7 @@ pub(in crate::preprocess) fn sanitize_directive_controlled(
 pub(super) fn sanitize_frontmatter_config_controlled(
     config: &mut Value,
     admits_extension: &dyn Fn(&str) -> bool,
+    policy: CompatibilityPolicy,
     control: &OperationControl,
 ) -> OperationControlResult<()> {
     if !config.is_object() {
@@ -69,6 +72,7 @@ pub(super) fn sanitize_frontmatter_config_controlled(
         SourceConfigLocation::Root,
         SchemaState::Known(crate::generated::default_config_schema()),
         SourceConfigSyntax::Frontmatter(admits_extension),
+        policy,
         control,
     )
 }
@@ -92,6 +96,7 @@ pub(in crate::preprocess) fn sanitize_grid_config_controlled(
             SourceConfigLocation::Section("grid"),
             SchemaState::Known(grid_schema),
             SourceConfigSyntax::Directive,
+            CompatibilityPolicy::Mermaid12,
             control,
         )?,
         None => {}
@@ -104,6 +109,7 @@ fn sanitize_source_shape(
     location: SourceConfigLocation<'_>,
     schema: SchemaState<'_>,
     syntax: SourceConfigSyntax<'_>,
+    policy: CompatibilityPolicy,
     control: &OperationControl,
 ) -> OperationControlResult<()> {
     control.checkpoint()?;
@@ -121,7 +127,15 @@ fn sanitize_source_shape(
             Value::Object(map) => {
                 retain_config_keys(map, control, |key, value| {
                     !(directive && value.is_null())
-                        && admits_config_key(syntax, location, schema, key)
+                        && if policy.is_mermaid_13()
+                            && matches!(location, SourceConfigLocation::Root)
+                            && let Some(admits) =
+                                crate::config::compatibility::admits_root_overlay(key, value)
+                        {
+                            admits
+                        } else {
+                            admits_config_key(syntax, location, schema, key)
+                        }
                 })?;
                 for (key, child) in map.iter_mut().rev() {
                     // Defer frontmatter Grid until source merging and ordered coordinate

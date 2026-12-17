@@ -1,8 +1,10 @@
 //! Locates Mermaid frontmatter and decodes its YAML fields.
 
 use crate::scan::controlled::{
-    ControlledScanCheckpoints, find_line_break_controlled, push_str_controlled,
+    ControlledScanCheckpoints, find_ascii_pattern_controlled, find_line_break_controlled,
+    push_str_controlled,
 };
+use merman_model::config::CompatibilityPolicy;
 use merman_model::text::is_ecmascript_whitespace;
 use merman_model::{OperationControl, OperationControlResult};
 #[cfg(feature = "yaml")]
@@ -151,6 +153,258 @@ pub fn locate_frontmatter_block_controlled<'a>(
         indent,
         stripped: &input[end..],
     }))
+}
+
+/// Locates the fenced block for a selected input contract. Only the returned full range is
+/// frontmatter; in particular, callers must retain any preamble before that range.
+pub fn locate_versioned_frontmatter_controlled<'a>(
+    input: &'a str,
+    policy: CompatibilityPolicy,
+    control: &OperationControl,
+) -> OperationControlResult<Option<FrontmatterBlockLocation<'a>>> {
+    if !policy.is_mermaid_13() {
+        return locate_frontmatter_block_controlled(input, control);
+    }
+    let mut checkpoints = ControlledScanCheckpoints::new(control)?;
+    let Some((start, fence)) = frontmatter_preamble_end(input, &mut checkpoints)? else {
+        checkpoints.finish()?;
+        return Ok(None);
+    };
+    let Some((_, body_start)) = fence_line_end(input, fence, &mut checkpoints)? else {
+        checkpoints.finish()?;
+        return Ok(None);
+    };
+    let indent = &input[start..fence];
+    let mut line_start = body_start;
+    let mut body_end = body_start;
+    while line_start < input.len() {
+        if frontmatter_has_prefix_controlled(&input[line_start..], indent, &mut checkpoints)?
+            && let Some((_, end)) =
+                fence_line_end(input, line_start + indent.len(), &mut checkpoints)?
+        {
+            checkpoints.finish()?;
+            return Ok(Some(FrontmatterBlockLocation {
+                full: FrontmatterByteSpan { start, end },
+                body: FrontmatterByteSpan {
+                    start: body_start,
+                    end: body_end,
+                },
+                indent,
+                stripped: &input[end..],
+            }));
+        }
+        let Some((end, next)) =
+            find_physical_line_ending_controlled(input, line_start, &mut checkpoints)?
+        else {
+            break;
+        };
+        body_end = end;
+        line_start = next;
+    }
+    checkpoints.finish()?;
+    Ok(None)
+}
+
+#[cfg(feature = "yaml")]
+fn decode_fenced_frontmatter<'a>(
+    input: &'a str,
+    capture_keys: bool,
+    control: &OperationControl,
+) -> OperationControlResult<Option<DecodedFrontmatter<'a>>> {
+    #[cfg(feature = "yaml-editor")]
+    if capture_keys {
+        return decode_frontmatter_with_evidence_controlled(input, control);
+    }
+    let _ = capture_keys;
+    decode_frontmatter_controlled(input, control)
+}
+
+/// Decodes frontmatter under the selected version and anchor policy, with original input ranges.
+#[cfg(feature = "yaml")]
+pub fn decode_versioned_frontmatter_controlled<'a>(
+    input: &'a str,
+    policy: CompatibilityPolicy,
+    reject_anchors: bool,
+    capture_keys: bool,
+    control: &OperationControl,
+) -> OperationControlResult<Option<DecodedFrontmatter<'a>>> {
+    if !policy.is_mermaid_13() && !reject_anchors {
+        return decode_fenced_frontmatter(input, capture_keys, control);
+    }
+    let Some(location) = locate_versioned_frontmatter_controlled(input, policy, control)? else {
+        return Ok(None);
+    };
+    let body = &input[location.body.start..location.body.end];
+    let without_fields = |result, error_span| DecodedFrontmatter {
+        full: location.full,
+        result,
+        error_span,
+        grid_placements: None,
+        #[cfg(feature = "yaml-editor")]
+        body: location.body,
+        #[cfg(feature = "yaml-editor")]
+        keys: Vec::new(),
+        #[cfg(feature = "yaml-editor")]
+        rewrite_safe: error_span.is_none(),
+        #[cfg(feature = "yaml-editor")]
+        insert_order: (capture_keys && error_span.is_none())
+            .then_some(crate::yaml::YamlInsertOrder::NoRoutes),
+        #[cfg(feature = "yaml-editor")]
+        config_replacement: None,
+        indent: location.indent,
+    };
+    if reject_anchors {
+        let yaml = dedent_frontmatter_body_controlled(body, location.indent, control)?;
+        if crate::yaml::contains_yaml_anchor_controlled(&yaml, control)? {
+            return Ok(Some(without_fields(
+                Err("YAML anchors and aliases are not supported in this context".to_owned()),
+                Some(merman_model::SourceSpan::new(
+                    location.body.start,
+                    location.body.end,
+                )),
+            )));
+        }
+    }
+    if !policy.is_mermaid_13() {
+        return decode_fenced_frontmatter(input, capture_keys, control);
+    }
+
+    let fenced = &input[location.full.start..location.full.end];
+    let terminated = if fenced.ends_with(['\r', '\n']) {
+        Cow::Borrowed(fenced)
+    } else {
+        let mut checkpoints = ControlledScanCheckpoints::new(control)?;
+        let mut terminated = String::with_capacity(fenced.len() + 1);
+        push_str_controlled(&mut terminated, fenced, &mut checkpoints)?;
+        terminated.push('\n');
+        checkpoints.finish()?;
+        Cow::Owned(terminated)
+    };
+    let Some(decoded) = decode_fenced_frontmatter(&terminated, capture_keys, control)? else {
+        return Ok(Some(without_fields(
+            Ok(FrontmatterFields {
+                fields: Map::new(),
+                title: None,
+                display_mode: None,
+            }),
+            None,
+        )));
+    };
+    let offset = location.full.start;
+    let rebase = |span: merman_model::SourceSpan| {
+        merman_model::SourceSpan::new(offset + span.start, offset + span.end)
+    };
+    let mut grid_placements = decoded.grid_placements;
+    if let Some(placements) = &mut grid_placements {
+        for span in placements.key_spans_mut().flatten() {
+            span.start += offset;
+            span.end += offset;
+        }
+    }
+    Ok(Some(DecodedFrontmatter {
+        full: location.full,
+        result: decoded.result,
+        error_span: decoded.error_span.map(rebase),
+        grid_placements,
+        #[cfg(feature = "yaml-editor")]
+        body: FrontmatterByteSpan {
+            start: offset + decoded.body.start,
+            end: offset + decoded.body.end,
+        },
+        #[cfg(feature = "yaml-editor")]
+        keys: decoded
+            .keys
+            .into_iter()
+            .map(|mut key| {
+                if let Some(span) = &mut key.span {
+                    span.start += offset;
+                    span.end += offset;
+                }
+                key
+            })
+            .collect(),
+        #[cfg(feature = "yaml-editor")]
+        rewrite_safe: decoded.rewrite_safe,
+        #[cfg(feature = "yaml-editor")]
+        insert_order: decoded.insert_order,
+        #[cfg(feature = "yaml-editor")]
+        config_replacement: decoded.config_replacement.map(|mut replacement| {
+            replacement.value_span = rebase(replacement.value_span);
+            replacement
+        }),
+        indent: location.indent,
+    }))
+}
+
+fn frontmatter_preamble_end(
+    input: &str,
+    checkpoints: &mut ControlledScanCheckpoints<'_>,
+) -> OperationControlResult<Option<(usize, usize)>> {
+    let eof = input.len();
+    let mut cursor = if input.starts_with('\u{feff}') {
+        '\u{feff}'.len_utf8()
+    } else {
+        0
+    };
+    let mut line_start = cursor;
+    let mut close = 0;
+    let mut next_open = 0;
+    while cursor < eof {
+        let offset = cursor + frontmatter_indent_end_controlled(&input[cursor..], checkpoints)?;
+        let rest = &input[offset..];
+        if cursor == line_start && rest.starts_with("---") {
+            return Ok(Some((line_start, offset)));
+        }
+        if rest.starts_with("%%{") {
+            let body_start = offset + 3;
+            if close < body_start {
+                close = find_ascii_pattern_controlled(input, body_start, b"}%%", checkpoints)?
+                    .unwrap_or(eof);
+            }
+            if next_open < body_start {
+                next_open = find_ascii_pattern_controlled(input, body_start, b"%%{", checkpoints)?
+                    .unwrap_or(eof);
+            }
+            if close < next_open {
+                cursor = close + 3;
+                continue;
+            }
+            let end = find_physical_line_ending_controlled(input, offset, checkpoints)?
+                .map_or(eof, |(_, end)| end);
+            if next_open < end {
+                cursor = next_open;
+                continue;
+            }
+        }
+        let end = if rest.starts_with("%%") {
+            find_physical_line_ending_controlled(input, offset, checkpoints)?.map(|(_, end)| end)
+        } else {
+            frontmatter_line_break_end(input, offset)
+        };
+        let Some(end) = end else {
+            return Ok(None);
+        };
+        cursor = end;
+        line_start = end;
+    }
+    Ok(None)
+}
+
+fn fence_line_end(
+    input: &str,
+    fence: usize,
+    checkpoints: &mut ControlledScanCheckpoints<'_>,
+) -> OperationControlResult<Option<(usize, usize)>> {
+    if !input[fence..].starts_with("---") {
+        return Ok(None);
+    }
+    let after = fence + 3;
+    let end = after + frontmatter_indent_end_controlled(&input[after..], checkpoints)?;
+    Ok(if end == input.len() {
+        Some((end, end))
+    } else {
+        frontmatter_line_break_end(input, end).map(|next| (end, next))
+    })
 }
 
 /// Splits an optional frontmatter block while observing cooperative cancellation.

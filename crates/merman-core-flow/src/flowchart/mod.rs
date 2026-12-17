@@ -43,13 +43,17 @@ pub use lexer::node_rename_text;
 use link::{destruct_end_link, destruct_labeled_end_link, destruct_start_link};
 use merman_model::families::flowchart::{FlowEdgeMarker, FlowEdgeStroke, FlowEdgeVisibility};
 #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
-pub use parser::{FlowchartExpectedTokens, FlowchartSyntaxDiagnostic, parse_flowchart};
+pub use parser::{
+    FlowchartExpectedTokens, FlowchartSyntaxDiagnostic, parse_flowchart,
+    parse_flowchart_with_policy,
+};
 #[cfg(feature = "editor-facts")]
 pub use shape_value::shape_value_expected_span;
 #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 #[doc(hidden)]
 pub use source::{
     IndexedFlowchartParseError, parse_indexed_flowchart, parse_indexed_flowchart_checked,
+    parse_indexed_flowchart_with_policy_checked,
 };
 #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 pub use text::trim_flowdb_label_text;

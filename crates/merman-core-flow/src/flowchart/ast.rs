@@ -305,6 +305,7 @@ struct StatementRecord<Text> {
 #[derive(Debug, Clone)]
 #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 pub(super) struct StatementArena<Text> {
+    pub(super) compatibility_policy: merman_model::config::CompatibilityPolicy,
     records: Vec<StatementRecord<Text>>,
     pub(super) occurrences: Vec<NodeAction<Text>>,
     node_attributes: Vec<NodeAttributes>,
@@ -354,8 +355,9 @@ impl StatementListBuilder {
 
 #[cfg(any(feature = "lean-flowchart", feature = "diagram-swimlane"))]
 impl<Text> StatementArena<Text> {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(compatibility_policy: merman_model::config::CompatibilityPolicy) -> Self {
         Self {
+            compatibility_policy,
             records: Vec::new(),
             occurrences: Vec::new(),
             node_attributes: Vec::new(),

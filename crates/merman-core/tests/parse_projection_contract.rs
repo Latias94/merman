@@ -357,7 +357,8 @@ fn shared_assertion_rejects_different_real_edge_endpoints_with_the_same_metadata
 #[cfg(feature = "diagram-git-graph")]
 #[test]
 fn incomplete_directive_recovery_preserves_each_parse_path_contract() {
-    let engine = deterministic_engine();
+    let engine = deterministic_engine()
+        .with_compatibility_policy(merman_core::CompatibilityPolicy::Mermaid12);
     for (source, strict_source, recovered_source) in [
         (
             "gitGraph\n%%{\nmerge x\n",
@@ -414,7 +415,8 @@ fn incomplete_directive_recovery_preserves_each_parse_path_contract() {
 #[cfg(feature = "diagram-git-graph")]
 #[test]
 fn recovery_can_change_successful_models_without_changing_the_diagram_type() {
-    let engine = deterministic_engine();
+    let engine = deterministic_engine()
+        .with_compatibility_policy(merman_core::CompatibilityPolicy::Mermaid12);
     let source = "gitGraph\n%%{\ncommit\n";
     let strict = engine
         .parse_diagram_sync(source, ParseOptions::strict())
@@ -463,7 +465,8 @@ fn recovery_can_change_successful_models_without_changing_the_diagram_type() {
 #[test]
 #[should_panic(expected = "different parser acceptance")]
 fn recovery_does_not_hide_a_strict_typed_path_acceptance_change() {
-    let engine = deterministic_engine();
+    let engine = deterministic_engine()
+        .with_compatibility_policy(merman_core::CompatibilityPolicy::Mermaid12);
     let source = "gitGraph\n%%{\nmerge x\n";
     let semantic = engine.parse_diagram_with_type_sync("gitGraph", source, ParseOptions::strict());
     assert!(matches!(&semantic, Ok(Some(parsed)) if parsed.meta.diagram_type == "gitGraph"));
@@ -951,6 +954,7 @@ fn strict_and_lenient_failures_retain_their_actual_preprocessing_boundaries() {
         Err(Error::MalformedFrontMatter { .. })
     ));
     let recoverable = "%%{init: {\"flowchart\": \nflowchart TD\nA-->B\n";
+    let engine = engine.with_compatibility_policy(merman_core::CompatibilityPolicy::Mermaid12);
     assert!(matches!(
         engine.parse_diagram_sync(recoverable, ParseOptions::strict()),
         Err(Error::DetectType(_))

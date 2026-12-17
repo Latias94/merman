@@ -2,7 +2,7 @@ use super::{
     MermaidConfig, SiteConfigState, config_values_equal, drop_value_nonrecursive,
     replace_value_nonrecursive,
 };
-use crate::{OperationControl, OperationControlResult};
+use crate::{CompatibilityPolicy, OperationControl, OperationControlResult};
 use merman_model::config::SectionOverride;
 use merman_model::json::clone_value_nonrecursive;
 use merman_model::presentation::{
@@ -18,6 +18,7 @@ use std::sync::{Arc, OnceLock};
 #[derive(Clone)]
 pub struct SourcePresentationConfig {
     inputs: MermaidConfig,
+    compatibility_policy: CompatibilityPolicy,
     authored_paths: Arc<BTreeSet<Arc<str>>>,
     detection: Option<Arc<DetectionBaseline>>,
     site_appearance: Option<Arc<SiteAppearance>>,
@@ -28,6 +29,7 @@ pub struct SourcePresentationConfig {
 #[derive(Debug)]
 pub(crate) struct SiteAppearance {
     inputs: MermaidConfig,
+    compatibility_policy: CompatibilityPolicy,
     authored_paths: Arc<BTreeSet<Arc<str>>>,
     frozen: OnceLock<PresentationConfig>,
     inherited: bool,
@@ -38,6 +40,7 @@ impl SiteAppearance {
         config.finish_detection();
         Self {
             inputs: config.inputs,
+            compatibility_policy: config.compatibility_policy,
             authored_paths: config.authored_paths,
             frozen: OnceLock::new(),
             inherited: false,
@@ -54,6 +57,7 @@ impl SiteAppearance {
     pub(crate) fn fork(self: &Arc<Self>) -> SourcePresentationConfig {
         SourcePresentationConfig {
             inputs: self.inputs.clone(),
+            compatibility_policy: self.compatibility_policy,
             authored_paths: Arc::clone(&self.authored_paths),
             detection: None,
             site_appearance: Some(Arc::clone(self)),
@@ -77,7 +81,7 @@ impl fmt::Debug for SourcePresentationConfig {
 
 impl PartialEq for SourcePresentationConfig {
     fn eq(&self, other: &Self) -> bool {
-        self.inputs == other.inputs
+        self.compatibility_policy == other.compatibility_policy && self.inputs == other.inputs
     }
 }
 
@@ -100,6 +104,7 @@ impl SourcePresentationConfig {
     pub fn from_config(inputs: MermaidConfig) -> Self {
         Self {
             inputs,
+            compatibility_policy: CompatibilityPolicy::default(),
             authored_paths: Arc::default(),
             detection: None,
             site_appearance: None,
@@ -108,6 +113,16 @@ impl SourcePresentationConfig {
 
     pub fn as_config(&self) -> &MermaidConfig {
         &self.inputs
+    }
+
+    pub(crate) fn with_compatibility_policy(mut self, policy: CompatibilityPolicy) -> Self {
+        self.compatibility_policy = policy;
+        self
+    }
+
+    /// Returns the input policy that applies to source parsing and the subsequent freeze.
+    pub const fn compatibility_policy(&self) -> CompatibilityPolicy {
+        self.compatibility_policy
     }
 
     pub(crate) fn into_config(self) -> MermaidConfig {
@@ -157,6 +172,7 @@ impl SourcePresentationConfig {
         control.checkpoint()?;
         Ok(Self {
             inputs: config.as_config().clone(),
+            compatibility_policy: config.compatibility_policy(),
             authored_paths: Arc::clone(config.shared_explicit_config_paths()),
             detection: None,
             site_appearance: None,
@@ -175,6 +191,7 @@ impl SourcePresentationConfig {
         // ordinary source parse policy. Arbitrary host policies still check the same data.
         let site = self.site_appearance.take().filter(|site| {
             self.inputs.shares_storage_with(&site.inputs)
+                && self.compatibility_policy == site.compatibility_policy
                 && Arc::ptr_eq(&self.authored_paths, &site.authored_paths)
                 && *policy == source_config_construction_policy()
         });
@@ -192,6 +209,7 @@ impl SourcePresentationConfig {
             work.authored_path_validations += self.authored_paths.len()
         });
         let parts = FrozenPresentationConfigParts::new(self.inputs)
+            .with_compatibility_policy(self.compatibility_policy)
             .with_explicit_config_paths(self.authored_paths);
         let result = PresentationConfig::try_from_frozen_parts_controlled(parts, policy, control)?;
         if let (Some(site), Ok(frozen)) = (site, &result) {
@@ -275,6 +293,11 @@ impl SourcePresentationConfig {
                 Arc::make_mut(paths).insert(Arc::from(segments.join(".")));
             },
         );
+        if let Some(theme) =
+            super::site_security::normalized_site_theme(&self.inputs, self.compatibility_policy)
+        {
+            self.set_computed_value("theme", theme.into());
+        }
     }
 
     fn claim_path(&mut self, dotted_path: &str) {

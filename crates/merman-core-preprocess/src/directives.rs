@@ -150,6 +150,19 @@ pub struct ScannedDirective<'a> {
     pub argument: Option<DirectiveArgument<'a>>,
 }
 
+/// Distinguishes a structured argument that failed to decode from an absent argument.
+#[cfg(feature = "directive-config")]
+pub fn has_structured_directive_argument_controlled(
+    raw: &str,
+    control: &OperationControl,
+) -> OperationControlResult<bool> {
+    let mut checkpoints = ControlledScanCheckpoints::new(control)?;
+    let has_argument = scan_directive_body(raw, true, &mut checkpoints)?
+        .is_some_and(|body| matches!(body.argument, Some(DirectiveArgument::Structured { .. })));
+    checkpoints.finish()?;
+    Ok(has_argument)
+}
+
 /// Reads a normalized directive body on the caller's scan checkpoints.
 ///
 /// In recovery mode only the keyword is observed. When an argument begins with a

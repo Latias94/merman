@@ -20,6 +20,8 @@ pub(crate) fn editor_rename_edits(
             source,
             Some("classDiagram"),
             crate::preprocess::DirectiveRecoveryMode::RecoverLine,
+            crate::CompatibilityPolicy::default(),
+            &crate::MermaidConfig::empty_object(),
             &control,
         )
         .ok()?

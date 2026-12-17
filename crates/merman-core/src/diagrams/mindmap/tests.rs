@@ -939,7 +939,7 @@ fn mindmap_get_data_basic_nodes_edges_and_layout_defaults() {
 
     assert_eq!(model["nodes"].as_array().unwrap().len(), 3);
     assert_eq!(model["edges"].as_array().unwrap().len(), 2);
-    assert_eq!(model["config"]["layout"].as_str().unwrap(), "cose-bilkent");
+    assert_eq!(model["config"]["layout"].as_str().unwrap(), "tidy-tree");
     assert!(model.get("diagramId").is_none());
 
     let root = model["nodes"]

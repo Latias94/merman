@@ -39,6 +39,16 @@ macro_rules! define_mermaid_theme_ids {
                 value.parse()
             }
 
+            /// Resolves a pinned theme identifier or a Mermaid 13 alias to its catalog name.
+            pub fn canonical_name(name: &str) -> Option<&'static str> {
+                match name {
+                    "classic" => Some(Self::Default.as_str()),
+                    "classic-dark" => Some(Self::Dark.as_str()),
+                    $($name => Some($name),)+
+                    _ => None,
+                }
+            }
+
             /// Returns whether the selected upstream theme uses a dark visual palette.
             ///
             /// This classification does not set or imply Mermaid's independent

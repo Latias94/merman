@@ -11,6 +11,29 @@ use merman_core_preprocess::text::{
 };
 use serde_json::{Map, Value, json};
 
+fn preprocess_builtin<'source>(
+    input: &'source str,
+    diagram_type: Option<&str>,
+    control: &OperationControl,
+) -> OperationControlResult<Result<PreprocessResult<'source>>> {
+    preprocess_builtin_semantic_controlled(
+        input,
+        diagram_type,
+        CompatibilityPolicy::default(),
+        &MermaidConfig::empty_object(),
+        control,
+    )
+}
+
+fn preprocess_policy(recovery: DirectiveRecoveryMode) -> PreprocessPolicy {
+    PreprocessPolicy::new(
+        CompatibilityPolicy::default(),
+        recovery,
+        &MermaidConfig::empty_object(),
+        &OperationControl::new(),
+    )
+}
+
 #[test]
 fn wrap_requires_an_assignable_single_init_argument() {
     let control = OperationControl::new();
@@ -24,7 +47,7 @@ fn wrap_requires_an_assignable_single_init_argument() {
     ] {
         let source = format!("{directives}\ngantt\nTask :a1, 2024-01-01, 3d\n");
         assert!(matches!(
-            preprocess_builtin_semantic_controlled(&source, Some("gantt"), &control).unwrap(),
+            preprocess_builtin(&source, Some("gantt"), &control).unwrap(),
             Err(Error::InvalidDirectiveJson { .. })
         ));
         #[cfg(feature = "editor-facts")]
@@ -50,7 +73,7 @@ fn wrap_requires_an_assignable_single_init_argument() {
         ("%%{wrap}%%", true),
     ] {
         let source = format!("{directives}\ngantt\n");
-        let parsed = preprocess_builtin_semantic_controlled(&source, Some("gantt"), &control)
+        let parsed = preprocess_builtin(&source, Some("gantt"), &control)
             .unwrap()
             .unwrap();
         assert_eq!(parsed.code(), "gantt\n");
@@ -74,13 +97,9 @@ fn builtin_preprocess_borrows_source_through_frontmatter_removal() {
     let prefix = "\u{feff}---\ntitle: Démo\n---\n \n";
     let body = "flowchart TD\n甲-->乙\n";
     let original = format!("{prefix}{body}");
-    let result = preprocess_builtin_semantic_controlled(
-        &original,
-        Some("flowchart"),
-        &OperationControl::new(),
-    )
-    .unwrap()
-    .unwrap();
+    let result = preprocess_builtin(&original, Some("flowchart"), &OperationControl::new())
+        .unwrap()
+        .unwrap();
     assert_eq!(result.code().as_ptr(), original[prefix.len()..].as_ptr());
     assert_eq!(result.code(), body);
     assert_eq!(result.title.as_deref(), Some("Démo"));
@@ -112,7 +131,7 @@ fn init_rewrite_uses_first_detector_namespace_without_scanning_the_diagram_tail(
         &detector,
         &|_| false,
         Some("flowchart"),
-        DirectiveRecoveryMode::Strict,
+        preprocess_policy(DirectiveRecoveryMode::Strict),
         SourceConfigCaptureMode::Collect,
         &OperationControl::new(),
     )
@@ -174,9 +193,16 @@ fn frontmatter_collection_text_preserves_source_order() {
         );
     };
     let control = OperationControl::new();
+    let policy = PreprocessPolicy::new(
+        CompatibilityPolicy::Mermaid12,
+        DirectiveRecoveryMode::Strict,
+        &MermaidConfig::empty_object(),
+        &control,
+    );
     assert_fields(
         process_frontmatter_controlled(
             &source,
+            policy,
             &|_| false,
             #[cfg(feature = "editor-facts")]
             SourceConfigCaptureMode::Omit,
@@ -188,6 +214,7 @@ fn frontmatter_collection_text_preserves_source_order() {
     {
         let captured = process_frontmatter_controlled(
             &source,
+            policy,
             &|_| false,
             SourceConfigCaptureMode::Collect,
             &control,
@@ -305,13 +332,9 @@ fn preprocessing_retains_bom_column_only_for_the_original_parser_start() {
         ("\u{feff}  flowchart TD\nA", (0, 0)),
         ("\u{feff}%% leading comment\nflowchart TD\nA", (0, 0)),
     ] {
-        let result = preprocess_builtin_semantic_controlled(
-            input,
-            Some("flowchart-v2"),
-            &OperationControl::new(),
-        )
-        .unwrap()
-        .unwrap();
+        let result = preprocess_builtin(input, Some("flowchart-v2"), &OperationControl::new())
+            .unwrap()
+            .unwrap();
         assert_eq!(
             result.source.parser_position_offset(),
             expected_offset,
@@ -332,13 +355,9 @@ fn preprocessing_keeps_unicode_spans_across_scan_chunks() {
         ),
     ] {
         let input = format!("{prefix}{padding}{suffix}");
-        let result = preprocess_builtin_semantic_controlled(
-            &input,
-            Some("flowchart-v2"),
-            &OperationControl::new(),
-        )
-        .unwrap()
-        .unwrap();
+        let result = preprocess_builtin(&input, Some("flowchart-v2"), &OperationControl::new())
+            .unwrap()
+            .unwrap();
         assert_eq!(
             result.code(),
             format!("flowchart TD\nA[\"{padding}{expected_suffix}")
@@ -368,10 +387,9 @@ fn comment_runs_preserve_original_utf8_spans_after_source_cleanup() {
         "flowchart TD\r\nA[\"`first\r\n%% comment\r\n\r\n%% comment\r\nlast 雪`\"]\r\n",
     );
     for known_type in [None, Some("flowchart-v2")] {
-        let result =
-            preprocess_builtin_semantic_controlled(input, known_type, &OperationControl::new())
-                .expect("active operation")
-                .expect("source preprocessing");
+        let result = preprocess_builtin(input, known_type, &OperationControl::new())
+            .expect("active operation")
+            .expect("source preprocessing");
         assert_eq!(result.title.as_deref(), Some("Comments"));
         assert_eq!(result.config.as_value()["flowchart"]["htmlLabels"], false);
         assert_eq!(result.code(), "flowchart TD\nA[\"`first\nlast 雪`\"]\n");
@@ -426,7 +444,7 @@ fn preprocess_keeps_entity_encoding_and_source_maps_on_both_parser_buffers() {
         );
         for known_type in [None, Some(diagram_type)] {
             let control = OperationControl::new();
-            let result = preprocess_builtin_semantic_controlled(&input, known_type, &control)
+            let result = preprocess_builtin(&input, known_type, &control)
                 .expect("active operation")
                 .expect("built-in preprocessing");
             assert_eq!(result.title.as_deref(), Some("Encoding"));
@@ -464,13 +482,9 @@ fn builtin_preprocess_preserves_family_comments_without_a_full_registry() {
     ] {
         let input = format!("{header}\n%% family comment\nNode");
         for known_type in [None, Some(diagram_type)] {
-            let result = preprocess_builtin_semantic_controlled(
-                &input,
-                known_type,
-                &OperationControl::new(),
-            )
-            .expect("active operation")
-            .expect("built-in preprocessing");
+            let result = preprocess_builtin(&input, known_type, &OperationControl::new())
+                .expect("active operation")
+                .expect("built-in preprocessing");
             assert!(!result.code().contains("%% family comment"));
             assert!(
                 result
@@ -497,7 +511,7 @@ fn captured_detection_panic_does_not_swallow_cancellation() {
         &detector,
         &|_| false,
         None,
-        DirectiveRecoveryMode::Strict,
+        preprocess_policy(DirectiveRecoveryMode::Strict),
         SourceConfigCaptureMode::Collect,
         &control,
     );
@@ -525,10 +539,9 @@ fn frontmatter_depth_ignores_brackets_in_yaml_comments_and_block_scalars() {
         ),
     ] {
         let input = format!("---\n{body}---\nerror\n");
-        let result =
-            preprocess_builtin_semantic_controlled(&input, Some("error"), &OperationControl::new())
-                .expect("active operation")
-                .expect("brackets in comments and scalars do not add YAML collections");
+        let result = preprocess_builtin(&input, Some("error"), &OperationControl::new())
+            .expect("active operation")
+            .expect("brackets in comments and scalars do not add YAML collections");
 
         assert_eq!(result.config.get_str("theme"), Some("dark"));
         assert_eq!(result.config.get_str("themeCSS"), expected_css);
@@ -548,10 +561,9 @@ fn frontmatter_depth_rejects_actual_flow_and_block_collections() {
         format!("config:\n  values:\n    {}0\n", "- ".repeat(depth)),
     ] {
         let input = format!("---\n{body}---\nerror\n");
-        let error =
-            preprocess_builtin_semantic_controlled(&input, Some("error"), &OperationControl::new())
-                .expect("active operation")
-                .expect_err("real collection depth remains bounded by the YAML parser");
+        let error = preprocess_builtin(&input, Some("error"), &OperationControl::new())
+            .expect("active operation")
+            .expect_err("real collection depth remains bounded by the YAML parser");
         let Error::InvalidFrontMatterYaml { message, .. } = error else {
             panic!("unexpected frontmatter error: {error}");
         };
@@ -848,15 +860,21 @@ fn bounded_frontmatter_yaml_fields_honor_caller_materialization_limits() {
 
 #[cfg(feature = "editor-facts")]
 fn capture_source_config(input: &str) -> PreprocessCaptureOutcome<'_> {
-    let detector = |text: &str, control: &OperationControl| {
-        Ok(crate::detect::detect_builtin_controlled(text, control)?.map(|fact| fact.id))
-    };
+    let detector =
+        |text: &str, control: &OperationControl| {
+            Ok(crate::detect::detect_builtin_controlled(
+                text,
+                CompatibilityPolicy::default(),
+                control,
+            )?
+            .map(|fact| fact.id))
+        };
     preprocess_source_capture_controlled(
         input,
         &detector,
         &|_| false,
         Some("flowchart-v2"),
-        DirectiveRecoveryMode::RecoverLine,
+        preprocess_policy(DirectiveRecoveryMode::RecoverLine),
         SourceConfigCaptureMode::Collect,
         &OperationControl::new(),
     )
@@ -1678,13 +1696,9 @@ fn path_aware_schema_rejects_misplaced_security_and_config_keys_in_directives_an
         "flowchart TD\n",
         "A-->B\n",
     );
-    let result = preprocess_builtin_semantic_controlled(
-        frontmatter,
-        Some("flowchart"),
-        &OperationControl::new(),
-    )
-    .expect("active operation")
-    .expect("frontmatter preprocessing");
+    let result = preprocess_builtin(frontmatter, Some("flowchart"), &OperationControl::new())
+        .expect("active operation")
+        .expect("frontmatter preprocessing");
     assert_eq!(
         result.config.as_value(),
         &json!({
@@ -1705,10 +1719,9 @@ fn path_aware_schema_rejects_misplaced_security_and_config_keys_in_directives_an
 #[test]
 fn frontmatter_replaces_unbalanced_theme_css_like_directives() {
     let input = "---\nconfig:\n  themeCSS: \".a { color: red;\"\n---\nflowchart TD\nA-->B\n";
-    let result =
-        preprocess_builtin_semantic_controlled(input, Some("flowchart"), &OperationControl::new())
-            .expect("active operation")
-            .expect("frontmatter preprocessing");
+    let result = preprocess_builtin(input, Some("flowchart"), &OperationControl::new())
+        .expect("active operation")
+        .expect("frontmatter preprocessing");
 
     assert_eq!(
         result.config.get_str("themeCSS"),
@@ -1730,10 +1743,9 @@ fn frontmatter_drops_nested_suspicious_keys_while_keeping_valid_options() {
         "flowchart TD\n",
         "A-->B\n",
     );
-    let result =
-        preprocess_builtin_semantic_controlled(input, Some("flowchart"), &OperationControl::new())
-            .expect("active operation")
-            .expect("frontmatter preprocessing");
+    let result = preprocess_builtin(input, Some("flowchart"), &OperationControl::new())
+        .expect("active operation")
+        .expect("frontmatter preprocessing");
 
     assert_eq!(
         result.config.as_value(),
@@ -1757,10 +1769,9 @@ fn frontmatter_preserves_literal_dictionary_keys_with_leading_underscores() {
         "flowchart TD\n",
         "A-->B\n",
     );
-    let result =
-        preprocess_builtin_semantic_controlled(input, Some("flowchart"), &OperationControl::new())
-            .expect("active operation")
-            .expect("frontmatter preprocessing");
+    let result = preprocess_builtin(input, Some("flowchart"), &OperationControl::new())
+        .expect("active operation")
+        .expect("frontmatter preprocessing");
 
     assert_eq!(
         result.config.as_value(),
@@ -1777,10 +1788,9 @@ fn frontmatter_preserves_literal_dictionary_keys_with_leading_underscores() {
 #[test]
 fn directive_root_font_family_replaces_unbalanced_css() {
     let input = "%%{init: {\"fontFamily\": \"Arial { broken\"}}%%\nflowchart TD\nA-->B\n";
-    let result =
-        preprocess_builtin_semantic_controlled(input, Some("flowchart"), &OperationControl::new())
-            .expect("active operation")
-            .expect("directive preprocessing");
+    let result = preprocess_builtin(input, Some("flowchart"), &OperationControl::new())
+        .expect("active operation")
+        .expect("directive preprocessing");
 
     assert_eq!(
         result.config.get_str("fontFamily"),

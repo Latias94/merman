@@ -259,6 +259,8 @@ mod tests {
         let preprocessed = crate::preprocess::preprocess_builtin_semantic_controlled(
             source,
             Some("custom-test"),
+            crate::CompatibilityPolicy::default(),
+            &crate::MermaidConfig::empty_object(),
             &control,
         )
         .unwrap()
@@ -273,7 +275,8 @@ mod tests {
     #[cfg(feature = "lean-flowchart")]
     #[test]
     fn grid_frontmatter_alias_preserves_nonfinite_coordinate_through_slot_merges() {
-        let parser = crate::SemanticParser::new();
+        let parser = crate::SemanticParser::new()
+            .with_compatibility_policy(crate::CompatibilityPolicy::Mermaid12);
         let frontmatter = "---\ncoordinate: &bad .nan\nconfig:\n  grid:\n    placements:\n      A: [{row: *bad}]\n---\n";
         let retain_row =
             "%%{init: {\"grid\": {\"placements\": {\"A\": {\"0\": {\"column\": 2}}}}}}%%\n";

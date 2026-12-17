@@ -501,6 +501,8 @@ fn markdown_comment_combinations_preserve_labels_in_all_shared_parser_paths() {
             let preprocessed = crate::preprocess::preprocess_builtin_semantic_controlled(
                 &input,
                 Some("flowchart-v2"),
+                CompatibilityPolicy::default(),
+                &MermaidConfig::empty_object(),
                 &OperationControl::new(),
             )
             .expect("active operation")
