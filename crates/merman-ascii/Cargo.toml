@@ -62,23 +62,34 @@ ascii-diagrams = [
     "diagram-block",
     "diagram-c4",
     "diagram-class",
+    "diagram-cynefin",
     "diagram-er",
+    "diagram-event-modeling",
     "diagram-flowchart",
     "diagram-gantt",
     "diagram-git-graph",
+    "diagram-info",
+    "diagram-ishikawa",
     "diagram-journey",
     "diagram-json",
     "diagram-kanban",
     "diagram-mindmap",
     "diagram-packet",
     "diagram-pie",
+    "diagram-quadrant-chart",
+    "diagram-radar",
+    "diagram-railroad",
     "diagram-requirement",
+    "diagram-sankey",
     "diagram-sequence",
     "diagram-state",
     "diagram-swimlane",
     "diagram-timeline",
     "diagram-tree-view",
+    "diagram-treemap",
     "diagram-usecase",
+    "diagram-venn",
+    "diagram-wardley",
     "diagram-xychart",
     "diagram-zenuml",
 ]
@@ -110,7 +121,13 @@ diagram-class = [
     "dep:merman-ascii-graph",
     "merman-ascii-graph/diagram-class",
 ]
-diagram-cynefin = ["merman-model/diagram-cynefin", "merman-core/diagram-cynefin"]
+diagram-cynefin = [
+    "merman-model/diagram-cynefin",
+    "merman-core/diagram-cynefin",
+    "merman-ascii-core/diagram-cynefin",
+    "dep:merman-ascii-structured",
+    "merman-ascii-structured/diagram-cynefin",
+]
 diagram-er = [
     "merman-model/diagram-er",
     "merman-core/diagram-er",
@@ -118,7 +135,13 @@ diagram-er = [
     "dep:merman-ascii-graph",
     "merman-ascii-graph/diagram-er",
 ]
-diagram-event-modeling = ["merman-model/diagram-event-modeling", "merman-core/diagram-event-modeling"]
+diagram-event-modeling = [
+    "merman-model/diagram-event-modeling",
+    "merman-core/diagram-event-modeling",
+    "merman-ascii-core/diagram-event-modeling",
+    "dep:merman-ascii-structured",
+    "merman-ascii-structured/diagram-event-modeling",
+]
 diagram-agentflow = [
     "merman-model/diagram-agentflow",
     "merman-core/diagram-agentflow",
@@ -154,8 +177,20 @@ diagram-git-graph = [
     "dep:merman-ascii-structured",
     "merman-ascii-structured/diagram-git-graph",
 ]
-diagram-info = ["merman-model/diagram-info", "merman-core/diagram-info"]
-diagram-ishikawa = ["merman-model/diagram-ishikawa", "merman-core/diagram-ishikawa"]
+diagram-info = [
+    "merman-model/diagram-info",
+    "merman-core/diagram-info",
+    "merman-ascii-core/diagram-info",
+    "dep:merman-ascii-structured",
+    "merman-ascii-structured/diagram-info",
+]
+diagram-ishikawa = [
+    "merman-model/diagram-ishikawa",
+    "merman-core/diagram-ishikawa",
+    "merman-ascii-core/diagram-ishikawa",
+    "dep:merman-ascii-structured",
+    "merman-ascii-structured/diagram-ishikawa",
+]
 diagram-journey = [
     "merman-model/diagram-journey",
     "merman-core/diagram-journey",
@@ -199,9 +234,27 @@ diagram-pie = [
     "dep:merman-ascii-structured",
     "merman-ascii-structured/diagram-pie",
 ]
-diagram-quadrant-chart = ["merman-model/diagram-quadrant-chart", "merman-core/diagram-quadrant-chart"]
-diagram-radar = ["merman-model/diagram-radar", "merman-core/diagram-radar"]
-diagram-railroad = ["merman-model/diagram-railroad", "merman-core/diagram-railroad"]
+diagram-quadrant-chart = [
+    "merman-model/diagram-quadrant-chart",
+    "merman-core/diagram-quadrant-chart",
+    "merman-ascii-core/diagram-quadrant-chart",
+    "dep:merman-ascii-structured",
+    "merman-ascii-structured/diagram-quadrant-chart",
+]
+diagram-radar = [
+    "merman-model/diagram-radar",
+    "merman-core/diagram-radar",
+    "merman-ascii-core/diagram-radar",
+    "dep:merman-ascii-structured",
+    "merman-ascii-structured/diagram-radar",
+]
+diagram-railroad = [
+    "merman-model/diagram-railroad",
+    "merman-core/diagram-railroad",
+    "merman-ascii-core/diagram-railroad",
+    "dep:merman-ascii-structured",
+    "merman-ascii-structured/diagram-railroad",
+]
 diagram-requirement = [
     "merman-model/diagram-requirement",
     "merman-core/diagram-requirement",
@@ -209,7 +262,13 @@ diagram-requirement = [
     "dep:merman-ascii-graph",
     "merman-ascii-graph/diagram-requirement",
 ]
-diagram-sankey = ["merman-model/diagram-sankey", "merman-core/diagram-sankey"]
+diagram-sankey = [
+    "merman-model/diagram-sankey",
+    "merman-core/diagram-sankey",
+    "merman-ascii-core/diagram-sankey",
+    "dep:merman-ascii-structured",
+    "merman-ascii-structured/diagram-sankey",
+]
 diagram-sequence = [
     "merman-model/diagram-sequence",
     "merman-core/diagram-sequence",
@@ -245,9 +304,27 @@ diagram-tree-view = [
     "dep:merman-ascii-structured",
     "merman-ascii-structured/diagram-tree-view",
 ]
-diagram-treemap = ["merman-model/diagram-treemap", "merman-core/diagram-treemap"]
-diagram-venn = ["merman-model/diagram-venn", "merman-core/diagram-venn"]
-diagram-wardley = ["merman-model/diagram-wardley", "merman-core/diagram-wardley"]
+diagram-treemap = [
+    "merman-model/diagram-treemap",
+    "merman-core/diagram-treemap",
+    "merman-ascii-core/diagram-treemap",
+    "dep:merman-ascii-structured",
+    "merman-ascii-structured/diagram-treemap",
+]
+diagram-venn = [
+    "merman-model/diagram-venn",
+    "merman-core/diagram-venn",
+    "merman-ascii-core/diagram-venn",
+    "dep:merman-ascii-structured",
+    "merman-ascii-structured/diagram-venn",
+]
+diagram-wardley = [
+    "merman-model/diagram-wardley",
+    "merman-core/diagram-wardley",
+    "merman-ascii-core/diagram-wardley",
+    "dep:merman-ascii-structured",
+    "merman-ascii-structured/diagram-wardley",
+]
 diagram-xychart = [
     "merman-model/diagram-xychart",
     "merman-core/diagram-xychart",

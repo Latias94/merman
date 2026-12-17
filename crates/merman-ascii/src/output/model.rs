@@ -58,8 +58,12 @@ pub(crate) fn prepare_model<'a>(
                 |units| resources.charge_layout_work(units),
             )?))
         }
+        #[cfg(feature = "diagram-cynefin")]
+        SemanticDiagramModel::Cynefin(model) => AsciiDiagram::Cynefin(model),
         #[cfg(feature = "diagram-er")]
         SemanticDiagramModel::Er(model) => AsciiDiagram::Er(model),
+        #[cfg(feature = "diagram-event-modeling")]
+        SemanticDiagramModel::EventModeling(model) => AsciiDiagram::EventModeling(model),
         #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
         SemanticDiagramModel::Flowchart(model) => AsciiDiagram::Flowchart(model),
         #[cfg(feature = "diagram-gantt")]
@@ -71,6 +75,10 @@ pub(crate) fn prepare_model<'a>(
         ),
         #[cfg(feature = "diagram-git-graph")]
         SemanticDiagramModel::GitGraph(model) => AsciiDiagram::GitGraph(model),
+        #[cfg(feature = "diagram-info")]
+        SemanticDiagramModel::Info(model) => AsciiDiagram::Info(model),
+        #[cfg(feature = "diagram-ishikawa")]
+        SemanticDiagramModel::Ishikawa(model) => AsciiDiagram::Ishikawa(model),
         #[cfg(feature = "diagram-journey")]
         SemanticDiagramModel::Journey(model) => AsciiDiagram::Journey(model),
         #[cfg(feature = "diagram-json")]
@@ -90,8 +98,16 @@ pub(crate) fn prepare_model<'a>(
         SemanticDiagramModel::Packet(model) => AsciiDiagram::Packet(model),
         #[cfg(feature = "diagram-pie")]
         SemanticDiagramModel::Pie(model) => AsciiDiagram::Pie(model),
+        #[cfg(feature = "diagram-quadrant-chart")]
+        SemanticDiagramModel::QuadrantChart(model) => AsciiDiagram::QuadrantChart(model),
+        #[cfg(feature = "diagram-radar")]
+        SemanticDiagramModel::Radar(model) => AsciiDiagram::Radar(model),
+        #[cfg(feature = "diagram-railroad")]
+        SemanticDiagramModel::Railroad(model) => AsciiDiagram::Railroad(model),
         #[cfg(feature = "diagram-requirement")]
         SemanticDiagramModel::Requirement(model) => AsciiDiagram::Requirement(model),
+        #[cfg(feature = "diagram-sankey")]
+        SemanticDiagramModel::Sankey(model) => AsciiDiagram::Sankey(model),
         #[cfg(feature = "diagram-sequence")]
         SemanticDiagramModel::Sequence(model) => AsciiDiagram::Sequence(model),
         #[cfg(feature = "diagram-state")]
@@ -102,8 +118,14 @@ pub(crate) fn prepare_model<'a>(
         SemanticDiagramModel::Timeline(model) => AsciiDiagram::Timeline(model),
         #[cfg(feature = "diagram-tree-view")]
         SemanticDiagramModel::TreeView(model) => AsciiDiagram::TreeView(model),
+        #[cfg(feature = "diagram-treemap")]
+        SemanticDiagramModel::Treemap(model) => AsciiDiagram::Treemap(model),
         #[cfg(feature = "diagram-usecase")]
         SemanticDiagramModel::Usecase(model) => AsciiDiagram::Usecase(model),
+        #[cfg(feature = "diagram-venn")]
+        SemanticDiagramModel::Venn(model) => AsciiDiagram::Venn(model),
+        #[cfg(feature = "diagram-wardley")]
+        SemanticDiagramModel::Wardley(model) => AsciiDiagram::Wardley(model),
         #[cfg(feature = "diagram-xychart")]
         SemanticDiagramModel::XyChart(model) => AsciiDiagram::XyChart {
             model,
@@ -149,8 +171,16 @@ pub(super) fn complexity(
         AsciiDiagram::Class(model) => {
             merman_model::families::class::class_topology_complexity(model)
         }
+        #[cfg(feature = "diagram-cynefin")]
+        AsciiDiagram::Cynefin(model) => {
+            ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+        }
         #[cfg(feature = "diagram-er")]
         AsciiDiagram::Er(model) => {
+            ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+        }
+        #[cfg(feature = "diagram-event-modeling")]
+        AsciiDiagram::EventModeling(model) => {
             ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
         }
         #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
@@ -203,6 +233,14 @@ pub(super) fn complexity(
         AsciiDiagram::GitGraph(model) => {
             return merman_ascii_structured::git_graph_complexity(model, resources);
         }
+        #[cfg(feature = "diagram-info")]
+        AsciiDiagram::Info(model) => {
+            ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+        }
+        #[cfg(feature = "diagram-ishikawa")]
+        AsciiDiagram::Ishikawa(model) => {
+            ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+        }
         #[cfg(feature = "diagram-journey")]
         AsciiDiagram::Journey(model) => {
             ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
@@ -223,8 +261,24 @@ pub(super) fn complexity(
         AsciiDiagram::Pie(model) => {
             ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
         }
+        #[cfg(feature = "diagram-quadrant-chart")]
+        AsciiDiagram::QuadrantChart(model) => {
+            ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+        }
+        #[cfg(feature = "diagram-radar")]
+        AsciiDiagram::Radar(model) => {
+            ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+        }
+        #[cfg(feature = "diagram-railroad")]
+        AsciiDiagram::Railroad(model) => {
+            ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+        }
         #[cfg(feature = "diagram-requirement")]
         AsciiDiagram::Requirement(model) => {
+            ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+        }
+        #[cfg(feature = "diagram-sankey")]
+        AsciiDiagram::Sankey(model) => {
             ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
         }
         #[cfg(feature = "diagram-sequence")]
@@ -241,8 +295,20 @@ pub(super) fn complexity(
         AsciiDiagram::TreeView(model) => {
             ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
         }
+        #[cfg(feature = "diagram-treemap")]
+        AsciiDiagram::Treemap(model) => {
+            ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+        }
         #[cfg(feature = "diagram-usecase")]
         AsciiDiagram::Usecase(model) => {
+            ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+        }
+        #[cfg(feature = "diagram-venn")]
+        AsciiDiagram::Venn(model) => {
+            ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
+        }
+        #[cfg(feature = "diagram-wardley")]
+        AsciiDiagram::Wardley(model) => {
             ModelComplexity::try_from_serializable_with_checkpoint(model, check_progress)?
         }
         #[cfg(feature = "diagram-xychart")]

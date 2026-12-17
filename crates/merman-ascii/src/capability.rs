@@ -30,23 +30,34 @@ pub(crate) fn local_handler_available(diagram_type: &str) -> bool {
         "block" => cfg!(feature = "diagram-block"),
         "c4" => cfg!(feature = "diagram-c4"),
         "class" => cfg!(feature = "diagram-class"),
+        "cynefin" => cfg!(feature = "diagram-cynefin"),
         "er" => cfg!(feature = "diagram-er"),
+        "eventmodeling" => cfg!(feature = "diagram-event-modeling"),
         "flowchart" => cfg!(feature = "diagram-flowchart"),
         "gantt" => cfg!(feature = "diagram-gantt"),
         "gitGraph" => cfg!(feature = "diagram-git-graph"),
+        "info" => cfg!(feature = "diagram-info"),
+        "ishikawa" => cfg!(feature = "diagram-ishikawa"),
         "journey" => cfg!(feature = "diagram-journey"),
         "json" => cfg!(feature = "diagram-json"),
         "kanban" => cfg!(feature = "diagram-kanban"),
         "mindmap" => cfg!(feature = "diagram-mindmap"),
         "packet" => cfg!(feature = "diagram-packet"),
         "pie" => cfg!(feature = "diagram-pie"),
+        "quadrantChart" => cfg!(feature = "diagram-quadrant-chart"),
+        "radar" => cfg!(feature = "diagram-radar"),
+        "railroad" => cfg!(feature = "diagram-railroad"),
         "requirement" => cfg!(feature = "diagram-requirement"),
+        "sankey" => cfg!(feature = "diagram-sankey"),
         "sequence" => cfg!(feature = "diagram-sequence"),
         "state" => cfg!(feature = "diagram-state"),
         "swimlane" => cfg!(feature = "diagram-swimlane"),
         "timeline" => cfg!(feature = "diagram-timeline"),
         "treeView" => cfg!(feature = "diagram-tree-view"),
+        "treemap" => cfg!(feature = "diagram-treemap"),
         "usecase" => cfg!(feature = "diagram-usecase"),
+        "venn" => cfg!(feature = "diagram-venn"),
+        "wardley" => cfg!(feature = "diagram-wardley"),
         "xychart" => cfg!(feature = "diagram-xychart"),
         "zenuml" => cfg!(feature = "diagram-zenuml"),
         _ => false,
@@ -221,23 +232,34 @@ mod tests {
                 "block",
                 "c4",
                 "class",
+                "cynefin",
                 "er",
+                "eventmodeling",
                 "flowchart",
                 "gantt",
                 "gitgraph",
+                "info",
+                "ishikawa",
                 "journey",
                 "json",
                 "kanban",
                 "mindmap",
                 "packet",
                 "pie",
+                "quadrantchart",
+                "radar",
+                "railroad",
                 "requirement",
+                "sankey",
                 "sequence",
                 "state",
                 "swimlane",
                 "timeline",
                 "treeView",
+                "treemap",
                 "usecase",
+                "venn",
+                "wardley",
                 "xychart",
                 "zenuml",
             ]
@@ -310,12 +332,12 @@ mod tests {
             assert_eq!(capability.fallback_encodings, &[AsciiOutputEncoding::Plain]);
         }
 
-        let unsupported = find("wardley");
-        assert!(unsupported.layout_profiles.is_empty());
-        assert!(unsupported.width_profiles.is_empty());
-        assert!(unsupported.encodings.is_empty());
-        assert!(unsupported.fallback_encodings.is_empty());
-        assert!(unsupported.graph_presentations.is_empty());
+        let wardley = find("wardley");
+        assert_eq!(wardley.layout_profiles, &[AsciiLayoutProfile::Canonical]);
+        assert_eq!(wardley.width_profiles, TERMINAL_WIDTH_PROFILES);
+        assert_eq!(wardley.encodings, OUTPUT_ENCODINGS);
+        assert_eq!(wardley.fallback_encodings, &[AsciiOutputEncoding::Plain]);
+        assert_eq!(wardley.graph_presentations, STRICT_GRAPH_PRESENTATIONS);
     }
 
     #[test]
@@ -383,7 +405,23 @@ mod tests {
         );
 
         for diagram_type in [
-            "journey", "json", "kanban", "mindmap", "timeline", "treeView",
+            "cynefin",
+            "eventmodeling",
+            "info",
+            "ishikawa",
+            "journey",
+            "json",
+            "kanban",
+            "mindmap",
+            "quadrantchart",
+            "radar",
+            "railroad",
+            "sankey",
+            "timeline",
+            "treeView",
+            "treemap",
+            "venn",
+            "wardley",
         ] {
             let capability = find(diagram_type);
             assert_eq!(
@@ -712,7 +750,11 @@ mod tests {
             let cap = capability_for_diagram_type(dialect)
                 .unwrap_or_else(|| panic!("expected capability record for {dialect}"));
             assert_eq!(cap.diagram_type, "railroad");
-            assert!(!cap.is_supported());
+            assert!(cap.is_supported());
+            assert_eq!(
+                cap.primary_projection,
+                AsciiPrimaryProjection::StructuredText
+            );
         }
 
         let swimlane = find("swimlane");

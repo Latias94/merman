@@ -13,8 +13,12 @@ pub(crate) fn view(model: &RenderSemanticModel) -> AsciiDiagram<'_> {
         RenderSemanticModel::C4(model) => AsciiDiagram::C4(model),
         #[cfg(feature = "diagram-class")]
         RenderSemanticModel::Class(model) => AsciiDiagram::Class(Box::new(model.topology_view())),
+        #[cfg(feature = "diagram-cynefin")]
+        RenderSemanticModel::Cynefin(model) => AsciiDiagram::Cynefin(model),
         #[cfg(feature = "diagram-er")]
         RenderSemanticModel::Er(model) => AsciiDiagram::Er(model),
+        #[cfg(feature = "diagram-event-modeling")]
+        RenderSemanticModel::EventModeling(model) => AsciiDiagram::EventModeling(model),
         #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
         RenderSemanticModel::Flowchart(model) => AsciiDiagram::Flowchart(model),
         #[cfg(feature = "diagram-gantt")]
@@ -23,6 +27,10 @@ pub(crate) fn view(model: &RenderSemanticModel) -> AsciiDiagram<'_> {
         ),
         #[cfg(feature = "diagram-git-graph")]
         RenderSemanticModel::GitGraph(model) => AsciiDiagram::GitGraph(model),
+        #[cfg(feature = "diagram-info")]
+        RenderSemanticModel::Info(model) => AsciiDiagram::Info(model),
+        #[cfg(feature = "diagram-ishikawa")]
+        RenderSemanticModel::Ishikawa(model) => AsciiDiagram::Ishikawa(model),
         #[cfg(feature = "diagram-journey")]
         RenderSemanticModel::Journey(model) => AsciiDiagram::Journey(model),
         #[cfg(feature = "diagram-json")]
@@ -39,8 +47,16 @@ pub(crate) fn view(model: &RenderSemanticModel) -> AsciiDiagram<'_> {
         RenderSemanticModel::Packet(model) => AsciiDiagram::Packet(model),
         #[cfg(feature = "diagram-pie")]
         RenderSemanticModel::Pie(model) => AsciiDiagram::Pie(model),
+        #[cfg(feature = "diagram-quadrant-chart")]
+        RenderSemanticModel::QuadrantChart(model) => AsciiDiagram::QuadrantChart(model),
+        #[cfg(feature = "diagram-radar")]
+        RenderSemanticModel::Radar(model) => AsciiDiagram::Radar(model),
+        #[cfg(feature = "diagram-railroad")]
+        RenderSemanticModel::Railroad(model) => AsciiDiagram::Railroad(model),
         #[cfg(feature = "diagram-requirement")]
         RenderSemanticModel::Requirement(model) => AsciiDiagram::Requirement(model),
+        #[cfg(feature = "diagram-sankey")]
+        RenderSemanticModel::Sankey(model) => AsciiDiagram::Sankey(model),
         #[cfg(feature = "diagram-sequence")]
         RenderSemanticModel::Sequence(model) => AsciiDiagram::Sequence(model),
         #[cfg(feature = "diagram-state")]
@@ -51,8 +67,14 @@ pub(crate) fn view(model: &RenderSemanticModel) -> AsciiDiagram<'_> {
         RenderSemanticModel::Timeline(model) => AsciiDiagram::Timeline(model),
         #[cfg(feature = "diagram-tree-view")]
         RenderSemanticModel::TreeView(model) => AsciiDiagram::TreeView(model),
+        #[cfg(feature = "diagram-treemap")]
+        RenderSemanticModel::Treemap(model) => AsciiDiagram::Treemap(&model.semantic),
         #[cfg(feature = "diagram-usecase")]
         RenderSemanticModel::Usecase(model) => AsciiDiagram::Usecase(model),
+        #[cfg(feature = "diagram-venn")]
+        RenderSemanticModel::Venn(model) => AsciiDiagram::Venn(model),
+        #[cfg(feature = "diagram-wardley")]
+        RenderSemanticModel::Wardley(model) => AsciiDiagram::Wardley(model),
         #[cfg(feature = "diagram-xychart")]
         RenderSemanticModel::XyChart(model) => AsciiDiagram::XyChart {
             model: &model.semantic,

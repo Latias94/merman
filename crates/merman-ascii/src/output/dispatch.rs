@@ -67,9 +67,19 @@ pub(crate) fn render_primary(
             merman_ascii_graph::render_class_diagram_with_execution(model, options, execution)
                 .map(_static_primary)
         }
+        #[cfg(feature = "diagram-cynefin")]
+        AsciiDiagram::Cynefin(model) => {
+            merman_ascii_structured::render_cynefin_model(model, options, &execution)
+                .map(_static_primary)
+        }
         #[cfg(feature = "diagram-er")]
         AsciiDiagram::Er(model) => {
             merman_ascii_graph::render_er_diagram_with_execution(model, options, execution)
+                .map(_static_primary)
+        }
+        #[cfg(feature = "diagram-event-modeling")]
+        AsciiDiagram::EventModeling(model) => {
+            merman_ascii_structured::render_event_modeling_model(model, options, &execution)
                 .map(_static_primary)
         }
         #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
@@ -87,6 +97,16 @@ pub(crate) fn render_primary(
         #[cfg(feature = "diagram-git-graph")]
         AsciiDiagram::GitGraph(model) => {
             super::retained::render_git_graph(model, options, _source, execution)
+        }
+        #[cfg(feature = "diagram-info")]
+        AsciiDiagram::Info(model) => {
+            merman_ascii_structured::render_info_model(model, options, &execution)
+                .map(_static_primary)
+        }
+        #[cfg(feature = "diagram-ishikawa")]
+        AsciiDiagram::Ishikawa(model) => {
+            merman_ascii_structured::render_ishikawa_model(model, options, &execution)
+                .map(_static_primary)
         }
         #[cfg(feature = "diagram-journey")]
         AsciiDiagram::Journey(model) => {
@@ -126,6 +146,26 @@ pub(crate) fn render_primary(
         ),
         #[cfg(feature = "diagram-pie")]
         AsciiDiagram::Pie(model) => super::retained::render_pie(model, options, _source, execution),
+        #[cfg(feature = "diagram-quadrant-chart")]
+        AsciiDiagram::QuadrantChart(model) => {
+            merman_ascii_structured::render_quadrant_chart_model(model, options, &execution)
+                .map(_static_primary)
+        }
+        #[cfg(feature = "diagram-radar")]
+        AsciiDiagram::Radar(model) => {
+            merman_ascii_structured::render_radar_model(model, options, &execution)
+                .map(_static_primary)
+        }
+        #[cfg(feature = "diagram-railroad")]
+        AsciiDiagram::Railroad(model) => {
+            merman_ascii_structured::render_railroad_model(model, options, &execution)
+                .map(_static_primary)
+        }
+        #[cfg(feature = "diagram-sankey")]
+        AsciiDiagram::Sankey(model) => {
+            merman_ascii_structured::render_sankey_model(model, options, &execution)
+                .map(_static_primary)
+        }
         #[cfg(feature = "diagram-sequence")]
         AsciiDiagram::Sequence(model) => merman_ascii_sequence::render_sequence_model(
             model,
@@ -161,6 +201,11 @@ pub(crate) fn render_primary(
             merman_ascii_structured::render_tree_view_model(model, options, &execution)
                 .map(_static_primary)
         }
+        #[cfg(feature = "diagram-treemap")]
+        AsciiDiagram::Treemap(model) => {
+            merman_ascii_structured::render_treemap_model(model, options, &execution)
+                .map(_static_primary)
+        }
         #[cfg(feature = "diagram-usecase")]
         AsciiDiagram::Usecase(model) => merman_ascii_graph::render_usecase_diagram_with_execution(
             model,
@@ -169,6 +214,16 @@ pub(crate) fn render_primary(
             execution,
         )
         .map(_static_primary),
+        #[cfg(feature = "diagram-venn")]
+        AsciiDiagram::Venn(model) => {
+            merman_ascii_structured::render_venn_model(model, options, &execution)
+                .map(_static_primary)
+        }
+        #[cfg(feature = "diagram-wardley")]
+        AsciiDiagram::Wardley(model) => {
+            merman_ascii_structured::render_wardley_model(model, options, &execution)
+                .map(_static_primary)
+        }
         #[cfg(feature = "diagram-zenuml")]
         AsciiDiagram::Zenuml(model) => {
             super::retained::render_zenuml(model, options, _source, execution)

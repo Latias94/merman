@@ -164,18 +164,33 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
   },
   {
     "diagram_type": "cynefin",
-    "display_name": "cynefin",
-    "semantic_coverage": null,
-    "primary_projection": "none",
-    "structured_text_fallback": false,
-    "layout_profiles": [],
-    "graph_presentations": [],
-    "width_profiles": [],
-    "encodings": [],
-    "fallback_encodings": [],
-    "support_level": "unsupported",
+    "display_name": "Cynefin",
+    "semantic_coverage": "partial",
+    "primary_projection": "structured_text",
+    "structured_text_fallback": true,
+    "layout_profiles": [
+      "canonical"
+    ],
+    "graph_presentations": [
+      "strict"
+    ],
+    "width_profiles": [
+      "unicode",
+      "cjk"
+    ],
+    "encodings": [
+      "plain",
+      "ansi16",
+      "ansi256",
+      "truecolor",
+      "html"
+    ],
+    "fallback_encodings": [
+      "plain"
+    ],
+    "support_level": "summary",
     "limits": [
-      "no terminal projection is available"
+      "does not draw two-dimensional Cynefin framework region geometry"
     ]
   },
   {
@@ -211,18 +226,33 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
   },
   {
     "diagram_type": "eventmodeling",
-    "display_name": "eventmodeling",
-    "semantic_coverage": null,
-    "primary_projection": "none",
-    "structured_text_fallback": false,
-    "layout_profiles": [],
-    "graph_presentations": [],
-    "width_profiles": [],
-    "encodings": [],
-    "fallback_encodings": [],
-    "support_level": "unsupported",
+    "display_name": "Event Modeling",
+    "semantic_coverage": "partial",
+    "primary_projection": "structured_text",
+    "structured_text_fallback": true,
+    "layout_profiles": [
+      "canonical"
+    ],
+    "graph_presentations": [
+      "strict"
+    ],
+    "width_profiles": [
+      "unicode",
+      "cjk"
+    ],
+    "encodings": [
+      "plain",
+      "ansi16",
+      "ansi256",
+      "truecolor",
+      "html"
+    ],
+    "fallback_encodings": [
+      "plain"
+    ],
+    "support_level": "summary",
     "limits": [
-      "no terminal projection is available"
+      "does not draw two-dimensional Event Modeling swimlane timeline geometry"
     ]
   },
   {
@@ -323,34 +353,64 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
   },
   {
     "diagram_type": "info",
-    "display_name": "info",
-    "semantic_coverage": null,
-    "primary_projection": "none",
-    "structured_text_fallback": false,
-    "layout_profiles": [],
-    "graph_presentations": [],
-    "width_profiles": [],
-    "encodings": [],
-    "fallback_encodings": [],
-    "support_level": "unsupported",
+    "display_name": "Info",
+    "semantic_coverage": "partial",
+    "primary_projection": "structured_text",
+    "structured_text_fallback": true,
+    "layout_profiles": [
+      "canonical"
+    ],
+    "graph_presentations": [
+      "strict"
+    ],
+    "width_profiles": [
+      "unicode",
+      "cjk"
+    ],
+    "encodings": [
+      "plain",
+      "ansi16",
+      "ansi256",
+      "truecolor",
+      "html"
+    ],
+    "fallback_encodings": [
+      "plain"
+    ],
+    "support_level": "summary",
     "limits": [
-      "no terminal projection is available"
+      "does not emit styled browser banner SVG geometry"
     ]
   },
   {
     "diagram_type": "ishikawa",
-    "display_name": "ishikawa",
-    "semantic_coverage": null,
-    "primary_projection": "none",
-    "structured_text_fallback": false,
-    "layout_profiles": [],
-    "graph_presentations": [],
-    "width_profiles": [],
-    "encodings": [],
-    "fallback_encodings": [],
-    "support_level": "unsupported",
+    "display_name": "Ishikawa",
+    "semantic_coverage": "partial",
+    "primary_projection": "structured_text",
+    "structured_text_fallback": true,
+    "layout_profiles": [
+      "canonical"
+    ],
+    "graph_presentations": [
+      "strict"
+    ],
+    "width_profiles": [
+      "unicode",
+      "cjk"
+    ],
+    "encodings": [
+      "plain",
+      "ansi16",
+      "ansi256",
+      "truecolor",
+      "html"
+    ],
+    "fallback_encodings": [
+      "plain"
+    ],
+    "support_level": "summary",
     "limits": [
-      "no terminal projection is available"
+      "outline output does not draw fishbone spine-and-rib geometry"
     ]
   },
   {
@@ -541,50 +601,95 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
   },
   {
     "diagram_type": "quadrantchart",
-    "display_name": "quadrantchart",
-    "semantic_coverage": null,
-    "primary_projection": "none",
-    "structured_text_fallback": false,
-    "layout_profiles": [],
-    "graph_presentations": [],
-    "width_profiles": [],
-    "encodings": [],
-    "fallback_encodings": [],
-    "support_level": "unsupported",
+    "display_name": "Quadrant",
+    "semantic_coverage": "partial",
+    "primary_projection": "structured_text",
+    "structured_text_fallback": true,
+    "layout_profiles": [
+      "canonical"
+    ],
+    "graph_presentations": [
+      "strict"
+    ],
+    "width_profiles": [
+      "unicode",
+      "cjk"
+    ],
+    "encodings": [
+      "plain",
+      "ansi16",
+      "ansi256",
+      "truecolor",
+      "html"
+    ],
+    "fallback_encodings": [
+      "plain"
+    ],
+    "support_level": "summary",
     "limits": [
-      "no terminal projection is available"
+      "does not draw two-dimensional scatter plot or quadrant box geometry"
     ]
   },
   {
     "diagram_type": "radar",
-    "display_name": "radar",
-    "semantic_coverage": null,
-    "primary_projection": "none",
-    "structured_text_fallback": false,
-    "layout_profiles": [],
-    "graph_presentations": [],
-    "width_profiles": [],
-    "encodings": [],
-    "fallback_encodings": [],
-    "support_level": "unsupported",
+    "display_name": "Radar",
+    "semantic_coverage": "partial",
+    "primary_projection": "structured_text",
+    "structured_text_fallback": true,
+    "layout_profiles": [
+      "canonical"
+    ],
+    "graph_presentations": [
+      "strict"
+    ],
+    "width_profiles": [
+      "unicode",
+      "cjk"
+    ],
+    "encodings": [
+      "plain",
+      "ansi16",
+      "ansi256",
+      "truecolor",
+      "html"
+    ],
+    "fallback_encodings": [
+      "plain"
+    ],
+    "support_level": "summary",
     "limits": [
-      "no terminal projection is available"
+      "does not draw polar graticule or polygon radar geometry"
     ]
   },
   {
     "diagram_type": "railroad",
-    "display_name": "railroad",
-    "semantic_coverage": null,
-    "primary_projection": "none",
-    "structured_text_fallback": false,
-    "layout_profiles": [],
-    "graph_presentations": [],
-    "width_profiles": [],
-    "encodings": [],
-    "fallback_encodings": [],
-    "support_level": "unsupported",
+    "display_name": "Railroad",
+    "semantic_coverage": "partial",
+    "primary_projection": "structured_text",
+    "structured_text_fallback": true,
+    "layout_profiles": [
+      "canonical"
+    ],
+    "graph_presentations": [
+      "strict"
+    ],
+    "width_profiles": [
+      "unicode",
+      "cjk"
+    ],
+    "encodings": [
+      "plain",
+      "ansi16",
+      "ansi256",
+      "truecolor",
+      "html"
+    ],
+    "fallback_encodings": [
+      "plain"
+    ],
+    "support_level": "summary",
     "limits": [
-      "no terminal projection is available"
+      "outline output does not draw two-dimensional track-and-loop railroad geometry"
     ]
   },
   {
@@ -621,18 +726,33 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
   },
   {
     "diagram_type": "sankey",
-    "display_name": "sankey",
-    "semantic_coverage": null,
-    "primary_projection": "none",
-    "structured_text_fallback": false,
-    "layout_profiles": [],
-    "graph_presentations": [],
-    "width_profiles": [],
-    "encodings": [],
-    "fallback_encodings": [],
-    "support_level": "unsupported",
+    "display_name": "Sankey",
+    "semantic_coverage": "partial",
+    "primary_projection": "structured_text",
+    "structured_text_fallback": true,
+    "layout_profiles": [
+      "canonical"
+    ],
+    "graph_presentations": [
+      "strict"
+    ],
+    "width_profiles": [
+      "unicode",
+      "cjk"
+    ],
+    "encodings": [
+      "plain",
+      "ansi16",
+      "ansi256",
+      "truecolor",
+      "html"
+    ],
+    "fallback_encodings": [
+      "plain"
+    ],
+    "support_level": "summary",
     "limits": [
-      "no terminal projection is available"
+      "does not draw proportional curved flow-band SVG geometry"
     ]
   },
   {
@@ -798,18 +918,33 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
   },
   {
     "diagram_type": "treemap",
-    "display_name": "treemap",
-    "semantic_coverage": null,
-    "primary_projection": "none",
-    "structured_text_fallback": false,
-    "layout_profiles": [],
-    "graph_presentations": [],
-    "width_profiles": [],
-    "encodings": [],
-    "fallback_encodings": [],
-    "support_level": "unsupported",
+    "display_name": "Treemap",
+    "semantic_coverage": "partial",
+    "primary_projection": "structured_text",
+    "structured_text_fallback": true,
+    "layout_profiles": [
+      "canonical"
+    ],
+    "graph_presentations": [
+      "strict"
+    ],
+    "width_profiles": [
+      "unicode",
+      "cjk"
+    ],
+    "encodings": [
+      "plain",
+      "ansi16",
+      "ansi256",
+      "truecolor",
+      "html"
+    ],
+    "fallback_encodings": [
+      "plain"
+    ],
+    "support_level": "summary",
     "limits": [
-      "no terminal projection is available"
+      "outline output does not draw area-packed rectangle geometry"
     ]
   },
   {
@@ -845,34 +980,64 @@ export const GENERATED_ASCII_CAPABILITIES: readonly PlaygroundAsciiCapability[] 
   },
   {
     "diagram_type": "venn",
-    "display_name": "venn",
-    "semantic_coverage": null,
-    "primary_projection": "none",
-    "structured_text_fallback": false,
-    "layout_profiles": [],
-    "graph_presentations": [],
-    "width_profiles": [],
-    "encodings": [],
-    "fallback_encodings": [],
-    "support_level": "unsupported",
+    "display_name": "Venn",
+    "semantic_coverage": "partial",
+    "primary_projection": "structured_text",
+    "structured_text_fallback": true,
+    "layout_profiles": [
+      "canonical"
+    ],
+    "graph_presentations": [
+      "strict"
+    ],
+    "width_profiles": [
+      "unicode",
+      "cjk"
+    ],
+    "encodings": [
+      "plain",
+      "ansi16",
+      "ansi256",
+      "truecolor",
+      "html"
+    ],
+    "fallback_encodings": [
+      "plain"
+    ],
+    "support_level": "summary",
     "limits": [
-      "no terminal projection is available"
+      "does not draw proportional overlapping circle SVG geometry"
     ]
   },
   {
     "diagram_type": "wardley",
-    "display_name": "wardley",
-    "semantic_coverage": null,
-    "primary_projection": "none",
-    "structured_text_fallback": false,
-    "layout_profiles": [],
-    "graph_presentations": [],
-    "width_profiles": [],
-    "encodings": [],
-    "fallback_encodings": [],
-    "support_level": "unsupported",
+    "display_name": "Wardley",
+    "semantic_coverage": "partial",
+    "primary_projection": "structured_text",
+    "structured_text_fallback": true,
+    "layout_profiles": [
+      "canonical"
+    ],
+    "graph_presentations": [
+      "strict"
+    ],
+    "width_profiles": [
+      "unicode",
+      "cjk"
+    ],
+    "encodings": [
+      "plain",
+      "ansi16",
+      "ansi256",
+      "truecolor",
+      "html"
+    ],
+    "fallback_encodings": [
+      "plain"
+    ],
+    "support_level": "summary",
     "limits": [
-      "no terminal projection is available"
+      "does not draw two-dimensional value-chain and evolution map geometry"
     ]
   },
   {

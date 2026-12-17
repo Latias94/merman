@@ -56,12 +56,23 @@ ASCII_DIAGRAMMATIC_FAMILIES = {
     "zenuml",
 }
 ASCII_SUMMARY_FAMILIES = {
+    "cynefin",
+    "eventmodeling",
+    "info",
+    "ishikawa",
     "journey",
     "json",
     "kanban",
     "mindmap",
+    "quadrantchart",
+    "radar",
+    "railroad",
+    "sankey",
     "timeline",
     "treeView",
+    "treemap",
+    "venn",
+    "wardley",
 }
 ASCII_COMPACT_FAMILIES = {"flowchart", "sequence", "swimlane"}
 ASCII_FAMILIES = (

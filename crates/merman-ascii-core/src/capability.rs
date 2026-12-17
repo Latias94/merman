@@ -1189,6 +1189,284 @@ const ASCII_CAPABILITY_DEFINITIONS: &[AsciiCapabilityDefinition] = &[
             },
         ],
     },
+    AsciiCapabilityDefinition {
+        diagram_type: "cynefin",
+        display_name: "Cynefin",
+        semantic_coverage: Some(AsciiSemanticCoverage::Partial),
+        primary_projection: AsciiPrimaryProjection::StructuredText,
+        structured_text_fallback: true,
+        supported_semantics: &[
+            "titles and accessibility metadata",
+            "domains, items, and transitions in declaration order",
+            "length-framed authored report fields",
+        ],
+        limits: &["does not draw two-dimensional Cynefin framework region geometry"],
+        evidence: &[
+            AsciiCapabilityEvidence {
+                kind: AsciiEvidenceKind::LocalSemanticProbe,
+                source: "crates/merman-ascii-structured/src/cynefin.rs",
+                note: "unit tests cover domain, item, and transition records with terminal-safe framing",
+            },
+            AsciiCapabilityEvidence {
+                kind: AsciiEvidenceKind::SupportMatrix,
+                source: "docs/rendering/ASCII_SUPPORT_MATRIX.md#structured-text-outputs",
+                note: "support matrix classifies Cynefin as structured-text output",
+            },
+        ],
+    },
+    AsciiCapabilityDefinition {
+        diagram_type: "eventmodeling",
+        display_name: "Event Modeling",
+        semantic_coverage: Some(AsciiSemanticCoverage::Partial),
+        primary_projection: AsciiPrimaryProjection::StructuredText,
+        structured_text_fallback: true,
+        supported_semantics: &[
+            "titles and accessibility metadata",
+            "frames with kind, entity type, identifier, source links, and inline or referenced data",
+            "data entities and block payloads",
+            "length-framed authored report fields",
+        ],
+        limits: &["does not draw two-dimensional Event Modeling swimlane timeline geometry"],
+        evidence: &[
+            AsciiCapabilityEvidence {
+                kind: AsciiEvidenceKind::LocalSemanticProbe,
+                source: "crates/merman-ascii-structured/src/event_modeling.rs",
+                note: "unit tests cover frame records, links, and data entities with terminal-safe framing",
+            },
+            AsciiCapabilityEvidence {
+                kind: AsciiEvidenceKind::SupportMatrix,
+                source: "docs/rendering/ASCII_SUPPORT_MATRIX.md#structured-text-outputs",
+                note: "support matrix classifies Event Modeling as structured-text output",
+            },
+        ],
+    },
+    AsciiCapabilityDefinition {
+        diagram_type: "info",
+        display_name: "Info",
+        semantic_coverage: Some(AsciiSemanticCoverage::Partial),
+        primary_projection: AsciiPrimaryProjection::StructuredText,
+        structured_text_fallback: true,
+        supported_semantics: &["showInfo flag disclosure"],
+        limits: &["does not emit styled browser banner SVG geometry"],
+        evidence: &[
+            AsciiCapabilityEvidence {
+                kind: AsciiEvidenceKind::LocalSemanticProbe,
+                source: "crates/merman-ascii-structured/src/info.rs",
+                note: "unit tests cover showInfo disclosure and resource budgets",
+            },
+            AsciiCapabilityEvidence {
+                kind: AsciiEvidenceKind::SupportMatrix,
+                source: "docs/rendering/ASCII_SUPPORT_MATRIX.md#structured-text-outputs",
+                note: "support matrix classifies Info as structured-text output",
+            },
+        ],
+    },
+    AsciiCapabilityDefinition {
+        diagram_type: "ishikawa",
+        display_name: "Ishikawa",
+        semantic_coverage: Some(AsciiSemanticCoverage::Partial),
+        primary_projection: AsciiPrimaryProjection::StructuredText,
+        structured_text_fallback: true,
+        supported_semantics: &[
+            "titles and accessibility metadata",
+            "iterative hierarchical cause-and-effect outline with ASCII and Unicode tree connectors",
+            "length-framed authored report fields",
+        ],
+        limits: &[
+            "outline output does not draw fishbone spine-and-rib geometry",
+            "out-of-range, repeated, or cyclic child indices are rejected",
+        ],
+        evidence: &[
+            AsciiCapabilityEvidence {
+                kind: AsciiEvidenceKind::LocalSemanticProbe,
+                source: "crates/merman-ascii-structured/src/ishikawa.rs",
+                note: "unit tests cover iterative tree outline rendering and invalid-index rejection",
+            },
+            AsciiCapabilityEvidence {
+                kind: AsciiEvidenceKind::SupportMatrix,
+                source: "docs/rendering/ASCII_SUPPORT_MATRIX.md#structured-text-outputs",
+                note: "support matrix classifies Ishikawa as structured-text output",
+            },
+        ],
+    },
+    AsciiCapabilityDefinition {
+        diagram_type: "quadrantchart",
+        display_name: "Quadrant",
+        semantic_coverage: Some(AsciiSemanticCoverage::Partial),
+        primary_projection: AsciiPrimaryProjection::StructuredText,
+        structured_text_fallback: true,
+        supported_semantics: &[
+            "titles, accessibility metadata, axis endpoints, and quadrant labels",
+            "exact point coordinates, finite Q1-Q4 classification, classes, and point styles",
+            "length-framed authored report fields",
+        ],
+        limits: &["does not draw two-dimensional scatter plot or quadrant box geometry"],
+        evidence: &[
+            AsciiCapabilityEvidence {
+                kind: AsciiEvidenceKind::LocalSemanticProbe,
+                source: "crates/merman-ascii-structured/src/quadrant_chart.rs",
+                note: "unit tests cover axes, quadrants, point coordinates, non-finite values, and escape safety",
+            },
+            AsciiCapabilityEvidence {
+                kind: AsciiEvidenceKind::SupportMatrix,
+                source: "docs/rendering/ASCII_SUPPORT_MATRIX.md#structured-text-outputs",
+                note: "support matrix classifies Quadrant as structured-text output",
+            },
+        ],
+    },
+    AsciiCapabilityDefinition {
+        diagram_type: "radar",
+        display_name: "Radar",
+        semantic_coverage: Some(AsciiSemanticCoverage::Partial),
+        primary_projection: AsciiPrimaryProjection::StructuredText,
+        structured_text_fallback: true,
+        supported_semantics: &[
+            "titles, accessibility metadata, and chart options",
+            "axes and per-curve entries paired with axis names in original units",
+            "length-framed authored report fields",
+        ],
+        limits: &["does not draw polar graticule or polygon radar geometry"],
+        evidence: &[
+            AsciiCapabilityEvidence {
+                kind: AsciiEvidenceKind::LocalSemanticProbe,
+                source: "crates/merman-ascii-structured/src/radar.rs",
+                note: "unit tests cover options, axes, curves, extra entries, and non-finite values",
+            },
+            AsciiCapabilityEvidence {
+                kind: AsciiEvidenceKind::SupportMatrix,
+                source: "docs/rendering/ASCII_SUPPORT_MATRIX.md#structured-text-outputs",
+                note: "support matrix classifies Radar as structured-text output",
+            },
+        ],
+    },
+    AsciiCapabilityDefinition {
+        diagram_type: "railroad",
+        display_name: "Railroad",
+        semantic_coverage: Some(AsciiSemanticCoverage::Partial),
+        primary_projection: AsciiPrimaryProjection::StructuredText,
+        structured_text_fallback: true,
+        supported_semantics: &[
+            "titles and accessibility metadata",
+            "iterative grammar AST outlines for terminal, nonterminal, sequence, choice, optional, repetition, and special nodes",
+            "ASCII and Unicode tree connectors and length-framed authored report fields",
+        ],
+        limits: &["outline output does not draw two-dimensional track-and-loop railroad geometry"],
+        evidence: &[
+            AsciiCapabilityEvidence {
+                kind: AsciiEvidenceKind::LocalSemanticProbe,
+                source: "crates/merman-ascii-structured/src/railroad.rs",
+                note: "unit tests cover iterative AST rule outlines and repetition bounds",
+            },
+            AsciiCapabilityEvidence {
+                kind: AsciiEvidenceKind::SupportMatrix,
+                source: "docs/rendering/ASCII_SUPPORT_MATRIX.md#structured-text-outputs",
+                note: "support matrix classifies Railroad as structured-text output",
+            },
+        ],
+    },
+    AsciiCapabilityDefinition {
+        diagram_type: "sankey",
+        display_name: "Sankey",
+        semantic_coverage: Some(AsciiSemanticCoverage::Partial),
+        primary_projection: AsciiPrimaryProjection::StructuredText,
+        structured_text_fallback: true,
+        supported_semantics: &[
+            "nodes and links in exact declaration order including repeated links",
+            "exact authored flow values",
+            "length-framed authored report fields",
+        ],
+        limits: &["does not draw proportional curved flow-band SVG geometry"],
+        evidence: &[
+            AsciiCapabilityEvidence {
+                kind: AsciiEvidenceKind::LocalSemanticProbe,
+                source: "crates/merman-ascii-structured/src/sankey.rs",
+                note: "unit tests cover empty graphs, node lists, link order, duplicates, and value forms",
+            },
+            AsciiCapabilityEvidence {
+                kind: AsciiEvidenceKind::SupportMatrix,
+                source: "docs/rendering/ASCII_SUPPORT_MATRIX.md#structured-text-outputs",
+                note: "support matrix classifies Sankey as structured-text output",
+            },
+        ],
+    },
+    AsciiCapabilityDefinition {
+        diagram_type: "treemap",
+        display_name: "Treemap",
+        semantic_coverage: Some(AsciiSemanticCoverage::Partial),
+        primary_projection: AsciiPrimaryProjection::StructuredText,
+        structured_text_fallback: true,
+        supported_semantics: &[
+            "titles and accessibility metadata",
+            "iterative hierarchical outline with node names, values, class selectors, and class definitions",
+            "ASCII and Unicode tree connectors and length-framed authored report fields",
+        ],
+        limits: &[
+            "outline output does not draw area-packed rectangle geometry",
+            "out-of-range, repeated, or cyclic child indices are rejected",
+        ],
+        evidence: &[
+            AsciiCapabilityEvidence {
+                kind: AsciiEvidenceKind::LocalSemanticProbe,
+                source: "crates/merman-ascii-structured/src/treemap.rs",
+                note: "unit tests cover hierarchical outline rendering, values, class definitions, and invalid indices",
+            },
+            AsciiCapabilityEvidence {
+                kind: AsciiEvidenceKind::SupportMatrix,
+                source: "docs/rendering/ASCII_SUPPORT_MATRIX.md#structured-text-outputs",
+                note: "support matrix classifies Treemap as structured-text output",
+            },
+        ],
+    },
+    AsciiCapabilityDefinition {
+        diagram_type: "venn",
+        display_name: "Venn",
+        semantic_coverage: Some(AsciiSemanticCoverage::Partial),
+        primary_projection: AsciiPrimaryProjection::StructuredText,
+        structured_text_fallback: true,
+        supported_semantics: &[
+            "titles and accessibility metadata",
+            "subsets with member sets, sizes, and labels, text nodes, and style entries",
+            "length-framed authored report fields",
+        ],
+        limits: &["does not draw proportional overlapping circle SVG geometry"],
+        evidence: &[
+            AsciiCapabilityEvidence {
+                kind: AsciiEvidenceKind::LocalSemanticProbe,
+                source: "crates/merman-ascii-structured/src/venn.rs",
+                note: "unit tests cover subsets, text nodes, and deterministic style entry records",
+            },
+            AsciiCapabilityEvidence {
+                kind: AsciiEvidenceKind::SupportMatrix,
+                source: "docs/rendering/ASCII_SUPPORT_MATRIX.md#structured-text-outputs",
+                note: "support matrix classifies Venn as structured-text output",
+            },
+        ],
+    },
+    AsciiCapabilityDefinition {
+        diagram_type: "wardley",
+        display_name: "Wardley",
+        semantic_coverage: Some(AsciiSemanticCoverage::Partial),
+        primary_projection: AsciiPrimaryProjection::StructuredText,
+        structured_text_fallback: true,
+        supported_semantics: &[
+            "titles, accessibility metadata, size, and axes with evolution stages",
+            "nodes, coordinates, links, trends, pipelines, annotations, notes, and accelerators",
+            "length-framed authored report fields",
+        ],
+        limits: &["does not draw two-dimensional value-chain and evolution map geometry"],
+        evidence: &[
+            AsciiCapabilityEvidence {
+                kind: AsciiEvidenceKind::LocalSemanticProbe,
+                source: "crates/merman-ascii-structured/src/wardley.rs",
+                note: "unit tests cover map axes, nodes, links, trends, pipelines, annotations, and notes",
+            },
+            AsciiCapabilityEvidence {
+                kind: AsciiEvidenceKind::SupportMatrix,
+                source: "docs/rendering/ASCII_SUPPORT_MATRIX.md#structured-text-outputs",
+                note: "support matrix classifies Wardley as structured-text output",
+            },
+        ],
+    },
 ];
 
 /// Builds a terminal capability table using the adapters available to the caller.

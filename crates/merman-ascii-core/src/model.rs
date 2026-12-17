@@ -46,14 +46,22 @@ pub enum AsciiDiagram<'a> {
     C4(&'a merman_model::families::c4::C4DiagramModel),
     #[cfg(feature = "diagram-class")]
     Class(Box<merman_model::families::class::ClassTopologyView<'a>>),
+    #[cfg(feature = "diagram-cynefin")]
+    Cynefin(&'a merman_model::families::cynefin::CynefinDiagramModel),
     #[cfg(feature = "diagram-er")]
     Er(&'a merman_model::families::er::ErDiagramModel),
+    #[cfg(feature = "diagram-event-modeling")]
+    EventModeling(&'a merman_model::families::event_modeling::EventModelingDiagramModel),
     #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
     Flowchart(&'a merman_model::families::flowchart::FlowchartModel),
     #[cfg(feature = "diagram-gantt")]
     Gantt(merman_model::families::gantt::GanttTerminalView<'a>),
     #[cfg(feature = "diagram-git-graph")]
     GitGraph(&'a merman_model::families::git_graph::GitGraphDiagramModel),
+    #[cfg(feature = "diagram-info")]
+    Info(&'a merman_model::families::info::InfoDiagramModel),
+    #[cfg(feature = "diagram-ishikawa")]
+    Ishikawa(&'a merman_model::families::ishikawa::IshikawaDiagramModel),
     #[cfg(feature = "diagram-journey")]
     Journey(&'a merman_model::families::journey::JourneyDiagramModel),
     #[cfg(feature = "diagram-json")]
@@ -66,8 +74,16 @@ pub enum AsciiDiagram<'a> {
     Packet(&'a merman_model::families::packet::PacketDiagramModel),
     #[cfg(feature = "diagram-pie")]
     Pie(&'a merman_model::families::pie::PieDiagramModel),
+    #[cfg(feature = "diagram-quadrant-chart")]
+    QuadrantChart(&'a merman_model::families::quadrant_chart::QuadrantChartDiagramModel),
+    #[cfg(feature = "diagram-radar")]
+    Radar(&'a merman_model::families::radar::RadarDiagramModel),
+    #[cfg(feature = "diagram-railroad")]
+    Railroad(&'a merman_model::families::railroad::RailroadDiagramModel),
     #[cfg(feature = "diagram-requirement")]
     Requirement(&'a merman_model::families::requirement::RequirementDiagramModel),
+    #[cfg(feature = "diagram-sankey")]
+    Sankey(&'a merman_model::families::sankey::SankeyDiagramModel),
     #[cfg(feature = "diagram-sequence")]
     Sequence(&'a merman_model::families::sequence::SequenceDiagramModel),
     #[cfg(feature = "diagram-state")]
@@ -76,8 +92,14 @@ pub enum AsciiDiagram<'a> {
     Timeline(&'a merman_model::families::timeline::TimelineDiagramModel),
     #[cfg(feature = "diagram-tree-view")]
     TreeView(&'a merman_model::families::tree_view::TreeViewDiagramModel),
+    #[cfg(feature = "diagram-treemap")]
+    Treemap(&'a merman_model::families::treemap::TreemapDiagramModel),
     #[cfg(feature = "diagram-usecase")]
     Usecase(&'a merman_model::families::usecase::UsecaseDiagramModel),
+    #[cfg(feature = "diagram-venn")]
+    Venn(&'a merman_model::families::venn::VennDiagramModel),
+    #[cfg(feature = "diagram-wardley")]
+    Wardley(&'a merman_model::families::wardley::WardleyDiagramModel),
     #[cfg(feature = "diagram-xychart")]
     XyChart {
         model: &'a merman_model::families::xy_chart::XyChartDiagramModel,
@@ -102,14 +124,22 @@ impl<'a> AsciiDiagram<'a> {
             Self::C4(_) => "c4",
             #[cfg(feature = "diagram-class")]
             Self::Class(_) => "class",
+            #[cfg(feature = "diagram-cynefin")]
+            Self::Cynefin(_) => "cynefin",
             #[cfg(feature = "diagram-er")]
             Self::Er(_) => "er",
+            #[cfg(feature = "diagram-event-modeling")]
+            Self::EventModeling(_) => "eventmodeling",
             #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
             Self::Flowchart(_) => "flowchart",
             #[cfg(feature = "diagram-gantt")]
             Self::Gantt(_) => "gantt",
             #[cfg(feature = "diagram-git-graph")]
             Self::GitGraph(_) => "gitGraph",
+            #[cfg(feature = "diagram-info")]
+            Self::Info(_) => "info",
+            #[cfg(feature = "diagram-ishikawa")]
+            Self::Ishikawa(_) => "ishikawa",
             #[cfg(feature = "diagram-journey")]
             Self::Journey(_) => "journey",
             #[cfg(feature = "diagram-json")]
@@ -122,8 +152,16 @@ impl<'a> AsciiDiagram<'a> {
             Self::Packet(_) => "packet",
             #[cfg(feature = "diagram-pie")]
             Self::Pie(_) => "pie",
+            #[cfg(feature = "diagram-quadrant-chart")]
+            Self::QuadrantChart(_) => "quadrantChart",
+            #[cfg(feature = "diagram-radar")]
+            Self::Radar(_) => "radar",
+            #[cfg(feature = "diagram-railroad")]
+            Self::Railroad(_) => "railroad",
             #[cfg(feature = "diagram-requirement")]
             Self::Requirement(_) => "requirement",
+            #[cfg(feature = "diagram-sankey")]
+            Self::Sankey(_) => "sankey",
             #[cfg(feature = "diagram-sequence")]
             Self::Sequence(_) => "sequence",
             #[cfg(feature = "diagram-state")]
@@ -132,8 +170,14 @@ impl<'a> AsciiDiagram<'a> {
             Self::Timeline(_) => "timeline",
             #[cfg(feature = "diagram-tree-view")]
             Self::TreeView(_) => "treeView",
+            #[cfg(feature = "diagram-treemap")]
+            Self::Treemap(_) => "treemap",
             #[cfg(feature = "diagram-usecase")]
             Self::Usecase(_) => "usecase",
+            #[cfg(feature = "diagram-venn")]
+            Self::Venn(_) => "venn",
+            #[cfg(feature = "diagram-wardley")]
+            Self::Wardley(_) => "wardley",
             #[cfg(feature = "diagram-xychart")]
             Self::XyChart { .. } => "xychart",
             #[cfg(feature = "diagram-zenuml")]
@@ -156,8 +200,12 @@ impl Serialize for AsciiDiagram<'_> {
             Self::C4(model) => model.serialize(serializer),
             #[cfg(feature = "diagram-class")]
             Self::Class(model) => model.serialize(serializer),
+            #[cfg(feature = "diagram-cynefin")]
+            Self::Cynefin(model) => model.serialize(serializer),
             #[cfg(feature = "diagram-er")]
             Self::Er(model) => model.serialize(serializer),
+            #[cfg(feature = "diagram-event-modeling")]
+            Self::EventModeling(model) => model.serialize(serializer),
             #[cfg(any(feature = "diagram-flowchart", feature = "diagram-swimlane"))]
             Self::Flowchart(model) => {
                 #[derive(Serialize)]
@@ -188,6 +236,10 @@ impl Serialize for AsciiDiagram<'_> {
             Self::Gantt(model) => model.serialize(serializer),
             #[cfg(feature = "diagram-git-graph")]
             Self::GitGraph(model) => model.serialize(serializer),
+            #[cfg(feature = "diagram-info")]
+            Self::Info(model) => model.serialize(serializer),
+            #[cfg(feature = "diagram-ishikawa")]
+            Self::Ishikawa(model) => model.serialize(serializer),
             #[cfg(feature = "diagram-journey")]
             Self::Journey(model) => model.serialize(serializer),
             #[cfg(feature = "diagram-json")]
@@ -200,8 +252,16 @@ impl Serialize for AsciiDiagram<'_> {
             Self::Packet(model) => model.serialize(serializer),
             #[cfg(feature = "diagram-pie")]
             Self::Pie(model) => model.serialize(serializer),
+            #[cfg(feature = "diagram-quadrant-chart")]
+            Self::QuadrantChart(model) => model.serialize(serializer),
+            #[cfg(feature = "diagram-radar")]
+            Self::Radar(model) => model.serialize(serializer),
+            #[cfg(feature = "diagram-railroad")]
+            Self::Railroad(model) => model.serialize(serializer),
             #[cfg(feature = "diagram-requirement")]
             Self::Requirement(model) => model.serialize(serializer),
+            #[cfg(feature = "diagram-sankey")]
+            Self::Sankey(model) => model.serialize(serializer),
             #[cfg(feature = "diagram-sequence")]
             Self::Sequence(model) => {
                 #[derive(Serialize)]
@@ -224,8 +284,14 @@ impl Serialize for AsciiDiagram<'_> {
             Self::Timeline(model) => model.serialize(serializer),
             #[cfg(feature = "diagram-tree-view")]
             Self::TreeView(model) => model.serialize(serializer),
+            #[cfg(feature = "diagram-treemap")]
+            Self::Treemap(model) => model.serialize(serializer),
             #[cfg(feature = "diagram-usecase")]
             Self::Usecase(model) => model.serialize(serializer),
+            #[cfg(feature = "diagram-venn")]
+            Self::Venn(model) => model.serialize(serializer),
+            #[cfg(feature = "diagram-wardley")]
+            Self::Wardley(model) => model.serialize(serializer),
             #[cfg(feature = "diagram-xychart")]
             Self::XyChart { model, display } => {
                 #[derive(Serialize)]

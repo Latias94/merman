@@ -79,9 +79,9 @@ fn ascii_metadata_exposes_the_total_capability_contract() {
     let capabilities = capabilities.as_array().unwrap();
 
     #[cfg(feature = "all-diagrams")]
-    assert_eq!(capabilities.len(), 34);
+    assert_eq!(capabilities.len(), 35);
     #[cfg(all(feature = "ascii-diagrams", not(feature = "all-diagrams")))]
-    assert_eq!(capabilities.len(), 23);
+    assert_eq!(capabilities.len(), 35);
     let flowchart = capabilities
         .iter()
         .find(|capability| capability["diagram_type"] == "flowchart")

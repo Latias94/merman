@@ -205,37 +205,32 @@ as its own product policy, but neither is the renderer's complete structured fal
 
 | Mermaid family | Semantic coverage | Primary projection | What the report preserves | Why it is not counted as an ASCII diagram |
 | --- | --- | --- | --- | --- |
+| Cynefin | Partial | Structured text | Titles, accessibility metadata, domains, items, and transitions in declaration order, with quoted byte-length framing for authored fields. | Does not draw two-dimensional Cynefin framework region geometry. |
+| Event Modeling | Partial | Structured text | Titles, accessibility metadata, frames (kind, entity type, identifier, source links, inline or referenced data), and data entities with quoted byte-length framing. | Does not draw two-dimensional Event Modeling swimlane timeline geometry. |
+| Info | Partial | Structured text | `showInfo` flag disclosure. | Does not emit styled browser banner SVG geometry. |
+| Ishikawa | Partial | Structured text | Titles, accessibility metadata, and iterative hierarchical cause-and-effect outlines with ASCII/Unicode tree connectors and quoted byte-length framing. | Does not draw fishbone spine-and-rib geometry; out-of-range, repeated, or cyclic child indices are rejected. |
 | Journey | Partial | Structured text | Sections, tasks, actors, and scores, with quoted byte-length framing for authored strings and list items. | Does not draw Mermaid journey geometry. |
 | JSON / YAML | Partial | Structured text | Hierarchical object and array outlines for `json`, `json-beta`, `yaml`, and `yaml-beta`, source key order, repeated keys, exact authored numeric text, multiline markers, `collapseDepth` / `@{ view }` folding, charset-aware connectors, and terminal-safe quoted keys and values. | Outline output does not draw Mermaid 13 two-dimensional box-and-edge JSON geometry; `classDef`, `style`, and hex color swatches are omitted. |
 | Kanban | Partial | Structured text | Columns, stable authored group/card ids, independent repeated card occurrences, group parent ownership, assignments, metadata, and deterministic `Unassigned` grouping. Authored labels and metadata use quoted byte-length framing. | Drag/drop and nested board geometry are not represented; group parent ownership is disclosed as text; duplicate group ids and empty ids are rejected. |
 | Mindmap | Partial | Structured text | Label-first hierarchy with charset-aware connectors, cycles/disconnected components, and referenced details for distinct authored ids, nondefault shapes, icons, and custom sections. Ambiguous labels are quoted; detail fields retain quoted byte-length framing. | Standard branch-derived sections are omitted only when the entire graph follows that rule. Rich browser node geometry is not reproduced; duplicate internal/authored ids, missing authored ids, duplicate edges, and missing endpoints are rejected. |
+| Quadrant | Partial | Structured text | Titles, accessibility metadata, axis endpoints, quadrant labels, exact point coordinates with finite Q1-Q4 classification, classes, and point styles with quoted byte-length framing. | Does not draw two-dimensional scatter plot or quadrant box geometry. |
+| Radar | Partial | Structured text | Titles, accessibility metadata, chart options, axes, and per-curve entries paired with axis names in original units with quoted byte-length framing. | Does not draw polar graticule or polygon radar geometry. |
+| Railroad | Partial | Structured text | Titles, accessibility metadata, and iterative grammar AST outlines (`terminal`, `nonterminal`, `sequence`, `choice`, `optional`, `repetition`, `special`) with ASCII/Unicode tree connectors and quoted byte-length framing. | Does not draw two-dimensional track-and-loop railroad geometry. |
+| Sankey | Partial | Structured text | Nodes and links in exact declaration order (including repeated links) and exact authored flow values with quoted byte-length framing. | Does not draw proportional curved flow-band SVG geometry. |
 | Timeline | Partial | Structured text | Direction, sections, and events in ordered grouped text; authored task, event, section, title, and accessibility fields use quoted byte-length framing. | Does not draw Mermaid timeline geometry; parser bookkeeping score is omitted. |
 | TreeView | Partial | Structured text | Root and node identities, authored levels, hierarchy, file/directory types, charset-aware connectors, and icon/class/description disclosure. Authored fields use quoted byte-length framing. | It is an outline rather than two-dimensional diagram geometry; duplicate node ids and unknown node types are rejected, and browser icons/CSS classes are disclosed rather than styled. |
+| Treemap | Partial | Structured text | Titles, accessibility metadata, iterative hierarchical outlines (names, values, class selectors), and class definitions with ASCII/Unicode tree connectors and quoted byte-length framing. | Does not draw area-packed rectangle geometry; out-of-range, repeated, or cyclic child indices are rejected. |
+| Venn | Partial | Structured text | Titles, accessibility metadata, subsets (member sets, sizes, labels), text nodes, and style entries with quoted byte-length framing. | Does not draw proportional overlapping circle SVG geometry. |
+| Wardley | Partial | Structured text | Titles, accessibility metadata, size, axes with evolution stages, nodes, coordinates, links, trends, pipelines, annotations, notes, and accelerators with quoted byte-length framing. | Does not draw two-dimensional value-chain and evolution map geometry. |
 
 ## Unsupported Families
 
-These families may parse or render to SVG elsewhere in `merman`, but they are not currently exposed
-as ASCII/Unicode render targets. Railroad, Ishikawa, and Quadrant have completed the
-R34 evaluation rather than merely waiting in an unclassified backlog; the tracked
-[Phase 0-3 and admission report](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_PHASE_GATE_REPORT.md) records their representative tasks,
-fixtures, spatial facts, StructuredText comparison, and 80/100/120-column rejection matrices.
-Requirement has since reopened admission with shared-endpoint geometry and complete records;
-the [new evidence](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_PHASE_GATE_REPORT.md#requirement-spatial-admission) supersedes its
-historical tree-expansion rejection.
-
-| Mermaid family | ASCII status | Notes |
-| --- | --- | --- |
-| Cynefin | Unsupported | No terminal projection has been admitted. |
-| Event Modeling | Unsupported | No terminal projection has been admitted. |
-| Info | Unsupported | Not useful as terminal diagram output today. |
-| Ishikawa | Unsupported | [R34 evaluation rejected the current depth-limited prototype](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_PHASE_GATE_REPORT.md#ishikawa-r34); its typical case adds spatial value, but dense recursive ownership is incomplete. |
-| Quadrant | Unsupported | [R34 evaluation rejected the current collision prototype](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_PHASE_GATE_REPORT.md#quadrant-r34); small/typical cases add spatial value, but dense relative order collapses at all required widths. |
-| Radar | Unsupported | No terminal radar approximation yet. |
-| Railroad | Unsupported | [R34 evaluation rejected the current route-expansion prototype](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_PHASE_GATE_REPORT.md#railroad-r34); choice paths are visible, but repetition loops and dense shared prefixes are not. |
-| Sankey | Unsupported | Flow widths are SVG-specific. |
-| Treemap | Unsupported | Rectangle packing is SVG-specific. |
-| Venn | Unsupported | No terminal set-overlap projection has been admitted. |
-| Wardley | Unsupported | No terminal map projection has been admitted. |
+All 35 concrete built-in typed families now expose terminal output (18 diagrammatic and 17
+structured-text families). Only unknown/custom host families (or families omitted from a
+feature-sliced build) report `Unsupported`. Historical diagrammatic-admission evaluations for
+Railroad, Ishikawa, and Quadrant remain recorded in the tracked
+[Phase 0-3 and admission report](https://github.com/Latias94/merman/blob/v0.11.0/docs/rendering/ASCII_PHASE_GATE_REPORT.md);
+those families remain classified as `structured_text` rather than `diagrammatic`.
 
 ### Further projection candidates
 
